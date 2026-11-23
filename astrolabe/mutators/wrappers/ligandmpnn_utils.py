@@ -19,7 +19,7 @@ import numpy as np
 import prody
 import torch
 import torch.utils
-from prody import confProDy, parsePDB, writePDB
+from prody import confProDy, parseMMCIF, parsePDB, writePDB
 
 from astrolabe.core import global_config
 from astrolabe.core.protomer_utils import cached_ccd
@@ -899,7 +899,7 @@ def parse_PDB(
             "NZ",
         ]
 
-    atoms = parsePDB(input_path)
+    atoms = parseMMCIF(input_path) if str(input_path).lower().endswith((".cif", ".mmcif")) else parsePDB(input_path)
     if not parse_atoms_with_zero_occupancy:
         atoms = atoms.select("occupancy > 0")
     if chains:

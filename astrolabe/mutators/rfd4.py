@@ -28,7 +28,7 @@ from astrolabe.utils.mmcif_ids import int_id_to_str_id
 AMINO_ACIDS = frozenset("ACDEFGHIKLMNPQRSTVWY")
 
 
-def structure_sequences(path: str | Path, chains: tuple[ChainSpec, ...] = ()) -> dict[str, str]:
+def structure_sequences(path: str | Path, chains: tuple[ChainSpec, ...] = (), *, use_author_identifiers: bool = False) -> dict[str, str]:
     """Read protein sequences and explicitly declared single-CCD ligand chains."""
     from Bio.PDB import PDBParser
     from Bio.SeqUtils import seq1
@@ -48,8 +48,12 @@ def structure_sequences(path: str | Path, chains: tuple[ChainSpec, ...] = ()) ->
             raise ValueError("RFD4 does not support covalent or disulfide constraints")
         names = record["_atom_site.label_comp_id"]
         count = len(names)
-        rows = zip(record["_atom_site.group_PDB"], record["_atom_site.label_asym_id"],
-                   record["_atom_site.label_seq_id"], names,
+        chain_ids = record["_atom_site.auth_asym_id"] if use_author_identifiers else record["_atom_site.label_asym_id"]
+        positions = record["_atom_site.auth_seq_id"] if use_author_identifiers else record["_atom_site.label_seq_id"]
+        if use_author_identifiers and any(value not in {".", "?"} for value in record.get("_atom_site.pdbx_PDB_ins_code", ["?"] * count)):
+            raise ValueError("Author-numbered generated structures cannot have insertion codes")
+        rows = zip(record["_atom_site.group_PDB"], chain_ids,
+                   positions, names,
                    record.get("_atom_site.label_alt_id", ["."] * count),
                    record.get("_atom_site.pdbx_PDB_model_num", ["1"] * count),
                    record.get("_atom_site.auth_seq_id", ["."] * count), strict=True)

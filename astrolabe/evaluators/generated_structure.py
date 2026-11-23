@@ -74,7 +74,13 @@ class GeneratedStructureEvaluator(Evaluator):
                         or digest != file_record["sha256"]
                         or len(content) != file_record["size"]):
                     raise ValueError("Generated structure digest mismatch")
-            if structure_sequences(path, tuple(chains)) != expected:
+            use_author_identifiers = False
+            if path.suffix.lower() in {".cif", ".mmcif"}:
+                from Bio.PDB.MMCIF2Dict import MMCIF2Dict
+                cif = MMCIF2Dict(str(path))
+                positions = cif.get("_atom_site.label_seq_id", ())
+                use_author_identifiers = bool(positions) and all(value in {".", "?"} for value in positions)
+            if structure_sequences(path, tuple(chains), use_author_identifiers=use_author_identifiers) != expected:
                 raise ValueError(f"Generated structure sequence differs from evaluation input for {assembly}")
             paths[assembly] = path
         return StandardScores(names=list(inputs), plddt={}, complex_paths=paths)
