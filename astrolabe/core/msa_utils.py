@@ -432,6 +432,32 @@ def parse_homology_arg(
     key: Literal["unpairedMsa", "pairedMsa", "templates"] | None = None,
     mask_mutable_msa: bool = True,
 ):
+    # Preserve the complete A3M only for a fixed chain.  The usual masking
+    # path intentionally strips insertions and filters gappy rows; that changes
+    # the MSA features consumed by ESMFold2.
+    if isinstance(homologies, (dict, DictConfig)) and homologies.get("preserveA3m", False):
+        if set(homologies) != {"unpairedMsa", "preserveA3m"}:
+            raise ValueError("preserveA3m requires only unpairedMsa and preserveA3m")
+        if sorted(fixed_residues) != list(range(len(sequence))):
+            raise ValueError("preserveA3m requires a completely fixed chain")
+        source = homologies["unpairedMsa"]
+        if not isinstance(source, str) or not source.endswith(".a3m"):
+            raise ValueError("preserveA3m requires an A3M file path")
+        text = pathlib.Path(source).read_text(encoding="utf-8")
+        if SeqIO is None:
+            raise RuntimeError("Biopython is required to read an A3M")
+        records = list(SeqIO.parse(StringIO(text), "fasta"))
+        if len(records) < 2 or str(records[0].seq) != sequence:
+            raise ValueError("A3M must have the exact fixed-chain query and at least one homolog")
+        allowed = set("ACDEFGHIKLMNPQRSTVWYXBZUO-acdefghiklmnpqrstvwyxbzuo.")
+        for record in records:
+            row = str(record.seq)
+            aligned = "".join(c for c in row if not c.islower() and c != ".")
+            if set(row) - allowed or len(aligned) != len(sequence):
+                raise ValueError(f"Invalid A3M row: {record.id}")
+        if not any(any(c.isupper() for c in str(r.seq)) for r in records[1:]):
+            raise ValueError("A3M contains no non-gap homolog")
+        return {"unpairedMsa": text}
     if isinstance(homologies, (dict, DictConfig)) and "maskMutableResidues" in homologies:
         mask_mutable_msa = bool(homologies["maskMutableResidues"])
     retained_msa_positions = (

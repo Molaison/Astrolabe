@@ -244,6 +244,59 @@ def _job_result(result: Any, *, name: str, output_dir: str) -> dict[str, Any]:
     }
 
 
+def _chain_ptm_from_logits(output: dict[str, Any], features: dict[str, Any]) -> list[float]:
+    """Calculate single-chain pTM from native ESMFold2 PAE distributions.
+
+    Use each chain's length for d0 and the maximum per-alignment mean,
+    matching the AF3 chain-pTM aggregation. This is not the diagonal of
+    ESMFold2's pair_chains_iptm, which uses a global d0 and pairwise mean.
+    """
+    import torch
+
+    logits = output.get("pae_logits")
+    if logits is None or logits.shape[0] < 1:
+        raise ValueError("ESMFold2 chain pTM requires PAE logits")
+    # _job_result likewise selects the first decoded sample.
+    logits = logits[0].float()
+    asym = features["asym_id"][0]
+    mask = features["token_attention_mask"][0].bool()
+    if logits.ndim != 3 or logits.shape[:2] != (asym.numel(), asym.numel()):
+        raise ValueError("ESMFold2 PAE logits do not match token chain identities")
+    bins = logits.shape[-1]
+    centers = (torch.arange(bins, device=logits.device, dtype=logits.dtype) + 0.5) * (32.0 / bins)
+    scores = []
+    for chain_id in torch.unique(asym[mask], sorted=True):
+        indices = torch.nonzero(mask & (asym == chain_id), as_tuple=True)[0]
+        length = int(indices.numel())
+        d0 = 1.24 * (max(length, 19) - 15) ** (1.0 / 3.0) - 1.8
+        terms = 1.0 / (1.0 + (centers / d0) ** 2)
+        selected = logits.index_select(0, indices).index_select(1, indices)
+        expected = (torch.softmax(selected, dim=-1) * terms).sum(dim=-1)
+        scores.append(float(expected.mean(dim=-1).max().item()))
+    if not scores:
+        raise ValueError("ESMFold2 chain pTM has no unmasked chains")
+    return scores
+
+
+def _protein_inputs(chains: list[dict[str, Any]]) -> list[Any]:
+    from Bio import SeqIO
+    from esm.models.esmfold2 import ProteinInput
+    from esm.utils.msa import MSA
+    from esm.utils.parsing import FastaEntry
+
+    inputs = []
+    for chain in chains:
+        msa_text = chain.get("unpaired_msa")
+        msa = None
+        if msa_text:
+            records = list(SeqIO.parse(StringIO(msa_text), "fasta"))
+            if not records or str(records[0].seq) != str(chain["sequence"]):
+                raise ValueError("ESMFold2 MSA query does not match its chain sequence")
+            msa = MSA([FastaEntry(r.description, str(r.seq)) for r in records])
+        inputs.append(ProteinInput(id=str(chain["id"]), sequence=str(chain["sequence"]), msa=msa))
+    return inputs
+
+
 @dataclass
 class _PreparedESMFold2:
     request: dict[str, Any]
@@ -329,7 +382,7 @@ class _ESMFold2Worker:
         )
 
     def _prepare_native(self, value):
-        from esm.models.esmfold2 import ProteinInput, StructurePredictionInput
+        from esm.models.esmfold2 import StructurePredictionInput
         from astrolabe.model_execution import preserve_remote_cuda_state
 
         request, capture_logs = value
@@ -349,8 +402,7 @@ class _ESMFold2Worker:
         job = request["jobs"][0]
         prepared = _PreparedESMFold2(request, None, None, capture_logs)
         with prepared.logs():
-            chains = [ProteinInput(id=str(chain["id"]), sequence=str(chain["sequence"]))
-                      for chain in job["chains"]]
+            chains = _protein_inputs(job["chains"])
             seed = options.get("seed")
             # Native preparation restores actual RNG state when explicitly
             # seeded. Preserve only the runtime's virtual CUDA receipt around it.
@@ -402,6 +454,7 @@ class _ESMFold2Worker:
             )
             result = _job_result(decoded, name=str(job["name"]), output_dir=request["output_dir"])
             result["fold_counts"] = {key: request["fold_kwargs"][key] for key in _FOLD_COUNTS}
+            result["chain_ptm"] = _chain_ptm_from_logits(prepared.output, prepared.features)
         if prepared.capture_logs:
             result = {"result": result, "stdout": prepared.stdout.getvalue(),
                       "stderr": prepared.stderr.getvalue()}

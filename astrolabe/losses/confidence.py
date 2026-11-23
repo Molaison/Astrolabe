@@ -738,6 +738,44 @@ def ipsae(eval_result, chain_a, chain_b, pae_cutoff: float = 10.0):
     return scores
 
 
+@loss_registry.register(
+    name="ipsae_min",
+    description="Minimum directional ipSAE across all selected chain pairs",
+    required_params=["chain_a", "chain_b"],
+    optional_params=["pae_cutoff"],
+    supports_oligomer_specific=True,
+)
+def ipsae_min(eval_result, chain_a, chain_b, pae_cutoff: float = 10.0):
+    """Take the minimum of both directions and every selected chain pair."""
+    scores = {}
+    for oligo_name in eval_result.names:
+        mats = _resolve_residue_level_pae_matrices(eval_result, oligo_name=oligo_name)
+        structure_path = (getattr(eval_result, "complex_paths", {}) or {}).get(oligo_name)
+        if not mats or structure_path is None:
+            raise ValueError(f"ipsae_min requires PAE and structure for {oligo_name}")
+        selected_a, selected_b = _resolve_chain_pair_ids(oligo_name, chain_a=chain_a, chain_b=chain_b)
+        pairs = [(a, b) for a in selected_a for b in selected_b if a != b]
+        if not pairs:
+            raise ValueError(f"ipsae_min has no selected chain pairs for {oligo_name}")
+        matrix_scores = []
+        for matrix in mats:
+            if matrix.ndim != 2 or matrix.shape[0] != matrix.shape[1] or not np.isfinite(matrix).all():
+                raise ValueError(f"ipsae_min requires a finite square PAE matrix for {oligo_name}")
+            values = []
+            for a, b in pairs:
+                a_idx = _chain_residue_indices(structure_path, a)
+                b_idx = _chain_residue_indices(structure_path, b)
+                if not a_idx.size or not b_idx.size:
+                    raise ValueError(f"ipsae_min missing chain {a} or {b} in {oligo_name}")
+                if max(int(a_idx.max()), int(b_idx.max())) >= matrix.shape[0]:
+                    raise ValueError(f"ipsae_min PAE is shorter than the structure for {oligo_name}")
+                values.append(_ipsae_directional(matrix, chain_a_idx=a_idx, chain_b_idx=b_idx, pae_cutoff=pae_cutoff))
+                values.append(_ipsae_directional(matrix, chain_a_idx=b_idx, chain_b_idx=a_idx, pae_cutoff=pae_cutoff))
+            matrix_scores.append(min(values))
+        scores[oligo_name] = float(np.mean(matrix_scores))
+    return scores
+
+
 def _pae_min_between_chains(
     pae: np.ndarray, *, chain_a_idx: np.ndarray, chain_b_idx: np.ndarray
 ) -> float:

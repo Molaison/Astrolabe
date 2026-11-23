@@ -576,7 +576,9 @@ class Protomer:
         self._ptm_dict = {}
         self._locked_positions: set[int] = set()
         self._mask_mutable_msa = True
+        self._preserve_a3m = False
         if isinstance(homologies, (dict, DictConfig)):
+            self._preserve_a3m = bool(homologies.get("preserveA3m", False))
             self._mask_mutable_msa = bool(
                 homologies.get("maskMutableResidues", True)
             )
@@ -658,6 +660,10 @@ class Protomer:
             return self._homology
 
         seq = self.mutated_sequence
+        if self._preserve_a3m:
+            if seq != self.sequence or np.any(self.mutable_mask):
+                raise ValueError("preserveA3m chain must remain fixed")
+            return self._homology
         if getattr(self, "_homology_seq", None) == seq:
             return self._homology
 

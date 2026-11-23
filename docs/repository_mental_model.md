@@ -91,6 +91,14 @@ configuration boundary.
 
 ## Constraints that are easy to miss
 
+- ESMFold2 may receive an unpaired target MSA via the existing homology input.
+  The opt-in `preserveA3m` mode requires a wholly fixed chain and preserves the
+  input A3M rows, headers and insertions; a separate paired MSA is rejected.
+  `ipsae_min` is the minimum over both directions and all selected chain pairs.
+  ESMFold2 chain pTM is derived from the prediction's PAE logits with a
+  chain-length d0 and a maximum per-alignment mean; the diagonal of native
+  `pair_chains_iptm` is a different statistic. These adapters do not establish
+  that the optimized exact provider is active.
 - Mol-1 (`mol1`/`mol-1`) defaults to automatic base/Constraint selection using the existing native family/client owner and strict protein/SITE/CONTACT/EXCLUSION translation. Config/durable identity freezes both switchable weights; each native client binds its actual selected model/checkpoint/source/references. Late input IR reselects per job; switching shuts down the old client, without clearing failure fences or retaining two local models. Real deterministic base → Constraint → base requests matched native coordinates/confidence exactly on the main integration tree; full recovery/service/performance qualification remains pending. See [Mol-1 usage](mol1_constraint.md).
 
 - `RuntimeContext()` captures the active store; `reset()` replaces the facade's store without retargeting existing contexts. Use init/update/set methods, not registered public module assignments. This does not isolate native backend globals or make legacy concurrent runs safe.

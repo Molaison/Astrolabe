@@ -90,7 +90,10 @@ class ESMFold2Evaluator(Evaluator):
                 raise ValueError("ESMFold2 currently supports protein chains only")
             chains = []
             for chain_id, chain in zip(oligo_name, folding_input.protein_chains):
-                chains.append({"id": chain_id, "sequence": chain.sequence})
+                if chain.paired_msa:
+                    raise ValueError("ESMFold2 does not accept a separate paired MSA")
+                chains.append({"id": chain_id, "sequence": chain.sequence,
+                               "unpaired_msa": chain.unpaired_msa})
             job = {"name": oligo_name, "chains": chains}
             seeds = tuple(folding_input.rng_seeds)
             if len(seeds) > 1:
@@ -119,6 +122,7 @@ class ESMFold2Evaluator(Evaluator):
         iptm = {}
         pae = {}
         pde = {}
+        chain_pair_scores = {}
         per_proto_scores = defaultdict(list)
         journal = global_config.build_runtime_context().get_const("evaluation_journal", None)
 
@@ -160,6 +164,8 @@ class ESMFold2Evaluator(Evaluator):
                 pae[oligo_name] = _as_array(job["pae"])
             if job.get("pde") is not None:
                 pde[oligo_name] = _as_array(job["pde"])
+            if job.get("chain_ptm") is not None:
+                chain_pair_scores[oligo_name] = {"chain_ptm": [_as_array(job["chain_ptm"])]}
 
             offset = 0
             for chain_id in oligo_name:
@@ -176,4 +182,5 @@ class ESMFold2Evaluator(Evaluator):
             iptm=iptm or None,
             pae=pae or None,
             pde=pde or None,
+            chain_pair_scores=chain_pair_scores or None,
         )

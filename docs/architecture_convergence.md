@@ -467,3 +467,17 @@ From a second checkout, `astrolabe run --help` initially loaded that directory's
 CLI through Python's implicit import path. The container launch now keeps the
 caller's working directory for inputs while importing AstroLabe from the source
 mount on `PYTHONPATH`.
+
+# Changjiang ESMFold2 MSA and confidence adapter
+
+An isolated branch adds opt-in fixed-chain A3M preservation, native ESMFold2
+MSA transport, directional and cross-chain `ipsae_min`, and per-chain pTM
+from native PAE logits. Seven real target A3M queries match the original Full
+screening manifest. The original IL7R A3M built a 961-by-333 native CPU MSA
+feature with no binder MSA. Real Full IL7R and TL1A PAE results produced
+0.58579149 and 0.26163294, respectively, consistent with the minimum of the
+existing directional records. Seven target overlays passed the native CLI
+dry-run with example input sequences. These observations do not verify chain
+pTM against a live model, optimized exact activation, GPU inference, or the
+full mutation/acceptance workflow. Existing Full outputs do not contain PAE
+logits or binder pTM; do not rank them by a fabricated substitute.
