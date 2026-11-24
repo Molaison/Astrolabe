@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager, nullcontext, redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
+import inspect
 from io import StringIO
 import json
 import os
@@ -19,6 +20,7 @@ from astrolabe.evaluators.runtime_stages import (
 
 
 _DAEMON_FACTORY = "astrolabe.evaluators.wrappers.esmfold2:daemon_factory"
+_FOLD_COUNTS = ("num_loops", "num_sampling_steps", "num_diffusion_samples")
 
 
 def _repo_root() -> Path:
@@ -181,14 +183,11 @@ def _model_identity(payload: dict[str, Any]) -> dict[str, Any]:
 
 def _fold_request(payload: dict[str, Any], identity: dict[str, Any]) -> dict[str, Any]:
     _validate_scientific_knobs(payload)
-    fold_kwargs = {
-        "num_loops": int(payload.get("num_loops", 3)),
-        "num_sampling_steps": int(payload.get("num_sampling_steps", 50)),
-        "num_diffusion_samples": int(payload.get("num_diffusion_samples", 1)),
-        "seed": payload.get("seed"),
-        "early_exit": bool(payload.get("early_exit", False)),
-    }
-    for key in ("noise_scale", "step_scale", "max_inference_sigma"):
+    fold_kwargs = {"seed": payload.get("seed")}
+    for key in _FOLD_COUNTS:
+        if payload.get(key) is not None:
+            fold_kwargs[key] = int(payload[key])
+    for key in ("early_exit", "noise_scale", "step_scale", "max_inference_sigma"):
         if payload.get(key) is not None:
             fold_kwargs[key] = payload[key]
     return {
@@ -197,6 +196,25 @@ def _fold_request(payload: dict[str, Any], identity: dict[str, Any]) -> dict[str
         "jobs": payload["jobs"],
         "fold_kwargs": fold_kwargs,
     }
+
+
+def _resolve_native_fold_counts(options: dict[str, Any], native_fold) -> dict[str, Any]:
+    """Match the installed public fold API while executing its stages separately."""
+    missing = [key for key in _FOLD_COUNTS if options.get(key) is None]
+    if not missing:
+        return options
+    parameters = inspect.signature(native_fold).parameters
+    resolved = dict(options)
+    for key in missing:
+        parameter = parameters.get(key)
+        default = parameter.default if parameter is not None else inspect.Parameter.empty
+        if type(default) is not int or default <= 0:
+            raise ValueError(
+                f"Biohub fold does not declare a positive integer default for {key}; "
+                f"set {key} explicitly for this backend"
+            )
+        resolved[key] = default
+    return resolved
 
 
 def _validate_scientific_knobs(options: dict[str, Any]) -> None:
@@ -340,6 +358,8 @@ class _ESMFold2Worker:
         unknown = options.keys() - supported
         if unknown:
             raise ValueError(f"Unsupported Biohub ESMFold2 fold options: {sorted(unknown)}")
+        options = _resolve_native_fold_counts(options, self.builder.fold)
+        request = {**request, "fold_kwargs": options}
         job = request["jobs"][0]
         prepared = _PreparedESMFold2(request, None, None, capture_logs)
         with prepared.logs():
@@ -395,6 +415,7 @@ class _ESMFold2Worker:
                 complex_id=str(job["name"]),
             )
             result = _job_result(decoded, name=str(job["name"]), output_dir=request["output_dir"])
+            result["fold_counts"] = {key: request["fold_kwargs"][key] for key in _FOLD_COUNTS}
         if prepared.capture_logs:
             result = {"result": result, "stdout": prepared.stdout.getvalue(),
                       "stderr": prepared.stderr.getvalue()}
@@ -497,9 +518,9 @@ class ESMFold2Runner:
         cache_dir: str | None = None,
         device: str | None = None,
         esmc_precision: str = "bf16",
-        num_loops: int = 3,
-        num_sampling_steps: int = 50,
-        num_diffusion_samples: int = 1,
+        num_loops: int | None = None,
+        num_sampling_steps: int | None = None,
+        num_diffusion_samples: int | None = None,
         seed: int | None = None,
         lm_dropout: float | None = None,
         msa_max_depth: int | None = None,
@@ -507,7 +528,7 @@ class ESMFold2Runner:
         noise_scale: float | None = None,
         step_scale: float | None = None,
         max_inference_sigma: int | None = None,
-        early_exit: bool = False,
+        early_exit: bool | None = None,
         chunk_size: int | None = 64,
         local_files_only: bool = False,
         timeout_seconds: float | None = None,

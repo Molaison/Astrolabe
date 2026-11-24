@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -35,9 +36,9 @@ class ESMFold2Evaluator(Evaluator):
         cache_dir: str | None = None,
         device: str | None = None,
         esmc_precision: str = "bf16",
-        num_loops: int = 3,
-        num_sampling_steps: int = 50,
-        num_diffusion_samples: int = 1,
+        num_loops: int | None = None,
+        num_sampling_steps: int | None = None,
+        num_diffusion_samples: int | None = None,
         seed: int | None = None,
         lm_dropout: float | None = None,
         msa_max_depth: int | None = None,
@@ -45,7 +46,7 @@ class ESMFold2Evaluator(Evaluator):
         noise_scale: float | None = None,
         step_scale: float | None = None,
         max_inference_sigma: int | None = None,
-        early_exit: bool = False,
+        early_exit: bool | None = None,
         chunk_size: int | None = 64,
         local_files_only: bool = False,
         timeout_seconds: float | None = None,
@@ -122,6 +123,8 @@ class ESMFold2Evaluator(Evaluator):
 
         for job in output["jobs"]:
             oligo_name = job["name"]
+            if global_config.step == 0 and "fold_counts" in job:
+                logging.info("ESMFold2 effective fold counts for %s: %s", oligo_name, job["fold_counts"])
             jobname = f"step_{global_config.step:03d}_{oligo_name}"
             source_path = Path(job["structure_path"])
             target_path = structure_dir / f"{jobname}_model.cif"

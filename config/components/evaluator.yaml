@@ -178,9 +178,10 @@ evaluator:
     chunk_size: 64
     local_files_only: false
     timeout_seconds: null
-    recycles: 3
-    samples: 1
-    diffusion_steps: 50
+    # Null inherits the installed Biohub fold defaults.
+    recycles: null
+    samples: null
+    diffusion_steps: null
   protenix:
     model_name: protenix-v2
     dynamic_binding_site: false
