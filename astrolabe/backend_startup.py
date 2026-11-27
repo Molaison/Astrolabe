@@ -395,7 +395,8 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
             cfg = normalize_evaluator_options(kind, cfg, path=root)
         except ValueError as error:
             return [str(error)]
-    errors.extend(component_ownership_errors(family, kind, cfg, path=root))
+    errors.extend(component_ownership_errors(family, kind, cfg, path=root,
+                                             allow_unresolved=allow_unresolved))
     if family == 'evaluator' and kind in {'mol1', 'mol-1'}:
         from astrolabe.evaluators.mol1_contract import configuration_errors
 

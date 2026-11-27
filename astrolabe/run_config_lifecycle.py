@@ -839,6 +839,11 @@ def finish_run_provenance(
         )
         if error is not None:
             payload["error"] = {"type": type(error).__name__, "message": str(error)}
+        from astrolabe.core import global_config
+
+        journal = global_config.build_runtime_context().get_const("evaluation_journal", None)
+        if journal is not None and journal.run_id == str(path.parent.resolve()) and journal.esmfold2_fold_counts:
+            payload["esmfold2_fold_counts"] = journal.esmfold2_fold_counts
         _write_provenance(path, payload)
         return path
     except Exception:

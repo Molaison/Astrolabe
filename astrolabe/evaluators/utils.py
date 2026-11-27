@@ -359,36 +359,11 @@ def _esmfold_kwargs_from_config(config) -> dict[str, typing.Any]:
 
 
 def _esmfold2_kwargs_from_config(config) -> dict[str, typing.Any]:
-    kwargs: dict[str, typing.Any] = {}
+    from astrolabe.component_contracts import esmfold2_arguments
+
     if config is None:
-        return kwargs
-    if isinstance(config, dict):
-        container: typing.Any = dict(config)
-    else:
-        container = OmegaConf.to_container(config, resolve=True)
-    allowed = {
-        "python_bin",
-        "esm_repo_path",
-        "transformers_repo_path",
-        "model_name",
-        "cache_dir",
-        "device",
-        "esmc_precision",
-        "num_loops",
-        "num_sampling_steps",
-        "num_diffusion_samples",
-        "seed",
-        "lm_dropout",
-        "msa_max_depth",
-        "msa_column_mask_rate",
-        "chunk_size",
-        "local_files_only",
-        "timeout_seconds",
-        "execution_mode",
-    }
-    if isinstance(container, dict):
-        kwargs.update({k: v for k, v in container.items() if k in allowed})
-    return kwargs
+        return {}
+    return esmfold2_arguments(dict(config))
 
 
 @register_evaluator_factory("esmfold")

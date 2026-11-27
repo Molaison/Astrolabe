@@ -120,11 +120,16 @@ class ESMFold2Evaluator(Evaluator):
         pae = {}
         pde = {}
         per_proto_scores = defaultdict(list)
+        journal = global_config.build_runtime_context().get_const("evaluation_journal", None)
 
         for job in output["jobs"]:
             oligo_name = job["name"]
-            if global_config.step == 0 and "fold_counts" in job:
-                logging.info("ESMFold2 effective fold counts for %s: %s", oligo_name, job["fold_counts"])
+            if "fold_counts" in job:
+                if journal is not None:
+                    alias = getattr(self, "alias", "esmfold2")
+                    journal.esmfold2_fold_counts.setdefault(alias, {})[oligo_name] = dict(job["fold_counts"])
+                if global_config.step == 0:
+                    logging.info("ESMFold2 effective fold counts for %s: %s", oligo_name, job["fold_counts"])
             jobname = f"step_{global_config.step:03d}_{oligo_name}"
             source_path = Path(job["structure_path"])
             target_path = structure_dir / f"{jobname}_model.cif"

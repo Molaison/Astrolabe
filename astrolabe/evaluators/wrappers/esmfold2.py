@@ -218,25 +218,11 @@ def _resolve_native_fold_counts(options: dict[str, Any], native_fold) -> dict[st
 
 
 def _validate_scientific_knobs(options: dict[str, Any]) -> None:
-    # The previous wrapper passed lm_dropout/MSA kwargs to builder.fold, whose
-    # installed signature rejects them with TypeError. There is no successful
-    # legacy behavior for those arguments to preserve. Null selects native
-    # Biohub semantics; explicit values require a separately approved mapping.
-    unsupported = [key for key in (
-        "lm_dropout", "msa_max_depth", "msa_column_mask_rate", "lm_mask_pct",
-        # Released ESMFold2Model.forward takes **kwargs but does not consume
-        # these builder.fold overrides or pass them to structure_head.sample.
-        "noise_scale", "step_scale", "max_inference_sigma",
-    ) if options.get(key) is not None]
-    if options.get("early_exit"):
-        unsupported.append("early_exit")
-    if unsupported:
-        raise ValueError(
-            "Installed Biohub ESMFold2 does not support these request knobs: "
-            + ", ".join(unsupported)
-            + ". Set them to null to use native Biohub behavior; no values "
-            "are silently ignored or mapped to different scientific controls."
-        )
+    from astrolabe.component_contracts import esmfold2_request_errors
+
+    errors = esmfold2_request_errors(options, path="evaluator.esmfold2")
+    if errors:
+        raise ValueError("\n".join(errors))
 
 
 def _job_result(result: Any, *, name: str, output_dir: str) -> dict[str, Any]:
@@ -565,6 +551,8 @@ class ESMFold2Runner:
 
     @classmethod
     def from_config(cls, config: Any) -> "ESMFold2Runner":
+        from astrolabe.component_contracts import esmfold2_arguments, normalize_evaluator_options
+
         if hasattr(config, "items"):
             container = dict(config)
         else:
@@ -573,32 +561,8 @@ class ESMFold2Runner:
             container = OmegaConf.to_container(config, resolve=True)
         if not isinstance(container, dict):
             raise TypeError("ESMFold2 config must resolve to a mapping")
-        _validate_scientific_knobs(container)
-        allowed = {
-            "python_bin",
-            "esm_repo_path",
-            "transformers_repo_path",
-            "model_name",
-            "cache_dir",
-            "device",
-            "esmc_precision",
-            "num_loops",
-            "num_sampling_steps",
-            "num_diffusion_samples",
-            "seed",
-            "lm_dropout",
-            "msa_max_depth",
-            "msa_column_mask_rate",
-            "noise_scale",
-            "step_scale",
-            "max_inference_sigma",
-            "early_exit",
-            "chunk_size",
-            "local_files_only",
-            "timeout_seconds",
-            "execution_mode",
-        }
-        return cls(**{k: v for k, v in container.items() if k in allowed})
+        normalized = normalize_evaluator_options("esmfold2", container)
+        return cls(**esmfold2_arguments(normalized))
 
     def _payload(
         self, jobs: list[dict[str, Any]], output_dir: Path

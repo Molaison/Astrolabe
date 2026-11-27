@@ -26,6 +26,16 @@ INFERENCE_FIELDS = {
                  "diffusion_steps": "num_sampling_steps"},
 }
 _INFERENCE_NAMES = frozenset({"recycles", "samples", "diffusion_steps"})
+_ESMFOLD2_UNUSED = frozenset({
+    "lm_dropout", "msa_max_depth", "msa_column_mask_rate", "lm_mask_pct",
+    "noise_scale", "step_scale", "max_inference_sigma",
+})
+_ESMFOLD2_ARGUMENTS = frozenset({
+    "python_bin", "esm_repo_path", "transformers_repo_path", "model_name",
+    "cache_dir", "device", "esmc_precision", "seed", "chunk_size",
+    "local_files_only", "timeout_seconds", "execution_mode", "early_exit",
+    *INFERENCE_FIELDS["esmfold2"].values(),
+})
 _ABSENT = object()
 _EXECUTION_FIELDS = frozenset({
     "execution", "execution_mode", "execution_python_bin", "execution_cwd",
@@ -88,10 +98,40 @@ def normalize_evaluator_options(kind, options, *, path="evaluator"):
     return result
 
 
-def component_ownership_errors(family, kind, options, *, path, runtime=False):
+def esmfold2_request_errors(options, *, path):
+    errors = []
+    for key in sorted(_ESMFOLD2_UNUSED & options.keys()):
+        if options[key] is not None:
+            errors.append(f"{path}.{key}: the staged ESMFold2 evaluator does not apply this override")
+    if options.get("early_exit") is not None and options["early_exit"] is not False:
+        errors.append(f"{path}.early_exit: this adapter requires false or null")
+    for key in INFERENCE_FIELDS["esmfold2"].values():
+        value = options.get(key)
+        if value is not None and (type(value) is not int or value < 1):
+            errors.append(f"{path}.{key}: expected a positive integer or null")
+    return errors
+
+
+def esmfold2_arguments(options):
+    """Validate normalized component options before handing them to the runner."""
+    errors = component_ownership_errors("evaluator", "esmfold2", options, path="evaluator.esmfold2")
+    if errors:
+        raise ValueError("\n".join(errors))
+    return {k: v for k, v in options.items() if k in _ESMFOLD2_ARGUMENTS}
+
+
+def component_ownership_errors(family, kind, options, *, path, runtime=False, allow_unresolved=False):
     """Reject fields that Astrolabe or a checkpoint owns, before model loading."""
     errors = []
     kind = str(kind).lower()
+    if family == "evaluator" and kind == "esmfold2":
+        unknown = options.keys() - _ESMFOLD2_ARGUMENTS - _ESMFOLD2_UNUSED - {"_type"}
+        for key in sorted(unknown):
+            errors.append(f"{path}.{key}: unknown ESMFold2 evaluator setting")
+        known = options
+        if allow_unresolved:
+            known = {k: v for k, v in options.items() if not (isinstance(v, str) and "${" in v)}
+        errors.extend(esmfold2_request_errors(known, path=path))
     if family == "evaluator" and kind == "protenix":
         allowed = _PROTENIX_FIELDS | ({"dump_dir", "input_json_path", "skip_amp"} if runtime else set())
         for key in options.keys() - allowed:

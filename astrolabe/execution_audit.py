@@ -38,6 +38,7 @@ class EvaluationJournal:
     cache_reuses: list[dict[str, Any]] = field(default_factory=list)
     observation_errors: list[dict[str, str]] = field(default_factory=list)
     _execution_stages: list[str | None] = field(default_factory=list, repr=False)
+    esmfold2_fold_counts: dict[str, dict[str, dict[str, int]]] = field(default_factory=dict)
 
     @contextmanager
     def execution_stage(self, stage: str | None):
