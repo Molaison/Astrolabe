@@ -194,7 +194,8 @@ def construct_evaluators(
                 )
                 if errors:
                     raise ValueError("; ".join(errors))
-                _execution_controls(OmegaConf.create(OmegaConf.to_container(term_conf)))
+                if name != "esmfold2":
+                    _execution_controls(OmegaConf.create(OmegaConf.to_container(term_conf)))
             except Exception as exc:
                 raise ValueError(f"Invalid evaluator config for alias {alias!r} ({name}): {exc}") from exc
             plan.append((alias, name, factory, term_conf))

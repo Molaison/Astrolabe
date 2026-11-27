@@ -15,8 +15,6 @@ import subprocess
 import threading
 from typing import Any, Literal
 
-from omegaconf import OmegaConf
-
 from astrolabe.backend_catalog import get_backend
 
 
@@ -276,6 +274,8 @@ _PROCESS_FAILURES: dict[str, BaseException] = {}
 
 def load_manifest(path: str | Path | None = None) -> dict[str, Any]:
     """Load and validate the single Anthropic kit manifest."""
+    from omegaconf import OmegaConf
+
     manifest_path = Path(path or MANIFEST_PATH).expanduser().resolve()
     value = OmegaConf.to_container(OmegaConf.load(str(manifest_path)), resolve=True)
     if not isinstance(value, dict):
