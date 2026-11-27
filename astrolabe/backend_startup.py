@@ -658,6 +658,14 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
             for field in ('esm_repo_path', 'transformers_repo_path'):
                 if value(field) not in _MISSING:
                     asset(field, kind='dir')
+            if check_paths and (os.environ.get('ASTROLABE_MODEL_PROVIDERS') or os.environ.get('ESMFOLD2_OPT')):
+                from astrolabe.optimized_backends import OptimizedBackendError
+                from astrolabe.provider_runtime import validate_staged_esmfold2_provider
+
+                try:
+                    validate_staged_esmfold2_provider()
+                except OptimizedBackendError as error:
+                    fail('provider', str(error))
         elif kind in {'mol1', 'mol-1'}:
             for field, asset_kind in (('repo_path', 'dir'), ('mol_root_dir', 'dir')):
                 asset(field, required=True, kind=asset_kind)

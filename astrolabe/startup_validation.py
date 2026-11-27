@@ -460,7 +460,7 @@ def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment
                     value = mode if mode is not None else legacy
                     if not resolve_environment and isinstance(value, str) and "${" in value:
                         continue
-                    if kind != "bioemu2":
+                    if kind not in {"bioemu2", "esmfold2"}:
                         execution_mode(value)
                     if kind == "alphafold2" and execution_mode(value).value == "in_process":
                         resource_config = resolve(cfg.get("execution", {}), "execution")
@@ -474,7 +474,7 @@ def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment
                                 "or an externally owned resource session; use "
                                 "execution_mode=daemon with a local resource owner"
                             )
-                    if kind != "bioemu2" and mode is not None and legacy is not None and execution_mode(mode) != execution_mode(legacy):
+                    if kind not in {"bioemu2", "esmfold2"} and mode is not None and legacy is not None and execution_mode(mode) != execution_mode(legacy):
                         raise ValueError("execution_mode and execution disagree")
                 except ValueError as exc:
                     errors.append(f"{path}: {exc}")

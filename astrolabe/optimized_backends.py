@@ -230,9 +230,8 @@ _PROVIDER_RULES: dict[str, _ProviderRule] = {
             "ESMFOLD2_OPT",
             "outside",
             True,
-            "Enable before ESMFold2Model construction; the kit server applies its "
-            "configuration on that model's first fold. The current Astrolabe worker "
-            "starts a fresh subprocess for every batch.",
+            "The staged worker calls the model directly. It requires a configured "
+            "provider report for the loaded model before the first forward.",
         ),
     ),
     "opendde": _ProviderRule(
@@ -461,11 +460,17 @@ def build_kit_selection(
 
     source = data["source"]
     if verify_source:
-        root = verify_source_checkout(
-            kit_root or ROOT / str(source["path"]),
-            str(source["revision"]),
-        )
-        _validate_kit_tree(root, kit)
+        try:
+            root = verify_source_checkout(
+                kit_root or ROOT / str(source["path"]),
+                str(source["revision"]),
+            )
+            _validate_kit_tree(root, kit)
+        except (SourceUnavailableError, SourceRevisionMismatchError) as error:
+            raise type(error)(
+                f"{backend_record.name} requires {kit} {requested_mode} "
+                f"at {source['revision']}: {error}"
+            ) from error
 
     spec = KitSpec(
         name=kit,

@@ -411,6 +411,10 @@ class _ESMFold2Worker:
 
 
 def _load_worker(settings: dict[str, Any]) -> _ESMFold2Worker:
+    if os.environ.get("ASTROLABE_MODEL_PROVIDERS") or os.environ.get("ESMFOLD2_OPT"):
+        from astrolabe.provider_runtime import validate_staged_esmfold2_provider
+
+        validate_staged_esmfold2_provider()
     identity = dict(settings["identity"])
     _prepend_path(_path_with_optional_src(identity["transformers_repo_path"]))
     _prepend_path(_path_with_optional_src(identity["esm_repo_path"]))

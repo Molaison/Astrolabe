@@ -43,6 +43,26 @@ class ProviderConfig:
     kit_root: str | None = None
 
 
+def validate_staged_esmfold2_provider() -> None:
+    """Diagnose an explicit provider request before scientific work is issued."""
+    from astrolabe.model_daemon import DaemonSpec
+
+    spec = DaemonSpec(backend="esmfold2", factory="", settings={})
+    config = _provider_config(spec)
+    if config is not None and config.provider == "anthropic":
+        selection = build_kit_selection(
+            spec.backend, config.mode, config.model_variant, kit_root=config.kit_root
+        )
+        _require_daemon_capability(selection)
+    elif config is not None:
+        _validate_native_config(config, spec.backend)
+    mode = os.environ.get("ESMFOLD2_OPT", "").strip().lower()
+    if mode not in {"", "off"}:
+        raise UnsupportedActivationError(
+            f"ESMFold2 requested kit mode {mode!r} without verified activation on the staged model"
+        )
+
+
 def prepare_provider_spec(spec: Any) -> Any:
     """Validate provider selection and prepare child startup without activating it."""
     config = _provider_config(spec)
@@ -373,8 +393,8 @@ def _require_daemon_capability(selection: KitSelection) -> None:
         or not api.daemon_model_compatible
     ):
         raise UnsupportedActivationError(
-            f"{selection.spec.backend} cannot use {selection.spec.name} in the "
-            f"current persistent daemon: {api.note}"
+            f"{selection.spec.backend} cannot use {selection.spec.name} "
+            f"{selection.mode} at {selection.revision} in the model worker: {api.note}"
         )
 
 
