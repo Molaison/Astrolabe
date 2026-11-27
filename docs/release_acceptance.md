@@ -5,6 +5,38 @@ source archive, and separate installation of selected model backends.
 This page records the validation scope; runnable instructions and expected
 outputs are in [reproducibility](reproducibility.md).
 
+## ESMFold2 configuration and Uplift recovery, 2026-11-27
+
+On f102, two native ESMFold2 daemon runs used the same fixed 20-residue
+monomer and one RTX 3090. The worker reported the following counts in each
+delivered `provenance.json`.
+
+| Input settings | Loops | Diffusion steps | Samples |
+|---|---:|---:|---:|
+| Omitted, resolved by the installed Biohub interface | 3 | 200 | 1 |
+| Explicit task settings | 1 | 3 | 1 |
+
+Uplift delivered one coordinate per task in run
+`b7ecd571d634411aaa92448cae5ea1c2`, and Structset ingested both. A separate
+one-shot worker delivered the explicit case with the same counts. A real
+standalone dry run rejected `msa_max_depth` before loading the model.
+With an explicit `exact` request and a missing kit checkout, each worker
+mode returned exit 2 at startup with the evaluator alias, required revision
+and missing path. These runs exercised native Biohub inference and provider
+diagnostics. Kit numerical parity and GPU length calibration are unqualified
+by this check.
+
+A separate, fixed-seed single-chain AF3 workflow exercised recovery. After the
+first evaluation completion event, the validation interrupted the native
+process group. Uplift recorded exit `-9` on attempt
+`8b09affbbe5c45d18c59b733cf4283f1`. The checkpoint resume completed on
+attempt `7507ef141c7142518d39e414a190b90a` under the original task ID.
+The catalog delivered coordinates for evaluation IDs 0 through 3 and Structset
+ingested all four. Repeating the resume command returned `already_delivered` with the
+same attempt ID. Recovery protocol v3 binds the checkpoint to the original
+request, scientific state and coordinates. Existing v2 checkpoints need the
+runtime that created them.
+
 ## Methods alignment checks (2026-10-09)
 
 The current release has 77 design/evaluation protocols, including explicitly

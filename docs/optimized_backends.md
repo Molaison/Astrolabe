@@ -114,8 +114,10 @@ The pinned ESMFold2 implementation returns `active=True`,
 the lazy hook is armed. The helper refuses it. After the kit's `apply_to()`
 configures a model, the same report changes to `applied="configured"` with the
 model's applied levers; that qualified form can be published as active. The
-current Astrolabe ESMFold2 worker still starts a fresh batch process, so daemon
-integration remains unsupported independently of this report gate.
+Astrolabe ESMFold2 worker can serve repeated requests as a daemon. Its staged
+forward bypasses the kit's first-fold hook. Both daemon and one-shot execution
+require verified activation before an explicitly requested kit run can proceed.
+The deployment rule is recorded in the [provider identity decision](adr/0001-evaluator-provider-identity.md).
 This comes from the pinned
 [`stack.py` deferred report](https://github.com/anthropics/uplifting-biomolecular-modeling/blob/f4f62fa6592ae4938d49b1757bea0cfeff9f468e/esmfold2/opt/esmfold2_opt/stack.py#L1265)
 and its

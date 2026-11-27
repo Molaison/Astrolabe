@@ -543,6 +543,10 @@ Leave `recycles`, `diffusion_steps`, and `samples` unset or null to use the
 installed Biohub `ESMFold2InputBuilder.fold` defaults. Their values can differ
 between backend releases. Set numeric values only for an intentional,
 recorded experiment override. The initial evaluation logs the effective counts.
+For runs using the evaluation journal, terminal `provenance.json` includes
+`esmfold2_fold_counts[alias][assembly]` from the last completed fold for each
+observed alias and assembly. Uplift lists this file as `native_provenance`
+in `uplift catalog OUT --format json`.
 
 Initialize the source and runtime env:
 
