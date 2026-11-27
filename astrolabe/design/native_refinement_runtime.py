@@ -66,7 +66,7 @@ from .types import (
 )
 
 
-_CODE_VERSION = "astrolabe.native-refinement-recovery/v2"
+_CODE_VERSION = "astrolabe.native-refinement-recovery/v3"
 _BOOTSTRAP_WORK = "native-refinement/bootstrap/v1"
 _PROPOSAL_ALIAS = "native-refinement/propose"
 _PREDICTION_ALIAS = "native-refinement/predict"
@@ -354,6 +354,7 @@ class DurableNativeRefinementOwner:
             request_codec=_MEASUREMENT_REQUEST_CODEC,
             result_codec=_BRANCH_MEMBER_RESULT_CODEC,
             paid_boundary="measure",
+            reconciler=self._reconcile_member,
             **common,
         )
         self.scoring_operation = operation(
@@ -844,6 +845,8 @@ class DurableNativeRefinementOwner:
             score=record.score,
             eligible=True,
         )
+        if request.score is not None:
+            self._record_member_checkpoint(request, member, receipt)
         self.spec.event(
             "evaluation_completed",
             evaluation_id=request.job.id,
@@ -857,6 +860,55 @@ class DurableNativeRefinementOwner:
             structure_path=record.structure_path,
         )
         return member
+
+    def _record_member_checkpoint(self, request, member, score):
+        """Publish a bound member and RNG before reporting the evaluation complete."""
+        job = request.job
+        slot = key_for((self._job_work_id(job),
+                        f"native-refinement/{job.phase}/{job.id}/measurement")).digest
+        row = self.runtime._read("attempt", slot)
+        if row is None or row["status"] != "issued":
+            raise ContractConflict("Member checkpoint requires its issued measurement")
+        before = Blob(Key(row["before"]["identity"]), row["before"]["codec"])
+        result = self.data.put(member, _BRANCH_MEMBER_RESULT_CODEC)
+        rng = self.data.put(RNGReceipt(before, score.after_rng,
+                                      self.runtime.scientific_contract), design_codec)
+        self.runtime.save("native-refinement/member/" + slot, {
+            "binding": row["binding"], "request": row["request"],
+            "score": request.score, "result": result, "rng": rng,
+        })
+
+    def _reconcile_member(self, attempt, row, data):
+        checkpoint = self.runtime.load("native-refinement/member/" + attempt)
+        if checkpoint is None:
+            proof = data.put({"binding": row["binding"], "reason": "no owner member checkpoint"}, _JSON)
+            return Reconciliation(attempt, "unknown", proof)
+        if checkpoint["binding"] != row["binding"] or checkpoint["request"] != row["request"]:
+            raise ContractConflict("Member checkpoint belongs to another measurement")
+        request_ref = Blob(Key(row["request"]["identity"]), row["request"]["codec"])
+        request = data.get(request_ref, _MEASUREMENT_REQUEST_CODEC)
+        if request.protocol != self.protocol or request.score is None or checkpoint["score"] != request.score:
+            raise ContractConflict("Member checkpoint has a different score contract")
+        raw = data.get(request.prediction, _RAW_PREDICTION_CODEC)
+        score = data.get(request.score, _SCORE_RECEIPT_CODEC)
+        member = data.get(checkpoint["result"], _BRANCH_MEMBER_RESULT_CODEC)
+        record = data.get(member.value, _MEMBER_CODEC)
+        rng = data.get(checkpoint["rng"], design_codec)
+        if (raw.job != request.job or score.scoring_identity != self.protocol
+                or score.raw_scores != raw.scores or score.request_identity != self._scoring_identity(request)
+                or member.id != request.job.id or member.score != score.measurement.score
+                or record.candidate != raw.candidate or record.scores != score.measured_scores
+                or record.structure_path != score.measurement.structure_path or rng.after != score.after_rng):
+            raise ContractConflict("Member checkpoint disagrees with its original prediction, score or RNG receipt")
+        paths = score.measurement.metrics.get("structure_paths") or {"member": record.structure_path}
+        if any(not Path(path).is_file() for path in paths.values()):
+            raise ContractConflict("A checkpoint coordinate is no longer present")
+        proof = data.put({
+            "binding": row["binding"],
+            "result": {"identity": checkpoint["result"].identity.digest, "codec": checkpoint["result"].codec},
+            "rng": {"identity": checkpoint["rng"].identity.digest, "codec": checkpoint["rng"].codec},
+        }, _JSON)
+        return Reconciliation(attempt, "completed", proof)
 
     @staticmethod
     def _job_key(job: BranchJob) -> tuple[str, int]:
@@ -1061,9 +1113,12 @@ class DurableNativeRefinementOwner:
             if component is None:
                 continue
             if attempt.status in ("issued", "unknown"):
-                if component is self.proposal_operation:
+                if component in (self.proposal_operation, self.measurement_operation):
                     terminal = self.runtime.reconcile(attempt.identity)
                     if terminal.status == "completed":
+                        if component is self.measurement_operation:
+                            self.spec.event("measurement_reconciled", attempt=attempt.identity,
+                                            operation=attempt.key.named_round)
                         continue
                 raise OutcomeUnknown(attempt.identity)
             if attempt.status == "completed":
