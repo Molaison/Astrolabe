@@ -515,6 +515,23 @@ Profiles must be scoped to the tested model, input shapes, runtime and hardware.
 Conflicting explicit `device`/`gpu_device` declarations, including declarations
 in different constructor/configuration scopes, are refused for certification.
 
+An AF3 two-owner qualification sets `af3_inference_qualification` on the shared
+broker with `device_uuid`, `identity` and `shape`, and sets `max_concurrency` to
+2. Each of the two serial trajectories uses a fresh shared control directory
+with `execution.af3_qualification` fields `directory`, `rank` (0 or 1) and the
+expected number of `forwards`. Its `profile.json` supplies the runtime, selected
+weights, source and allocation evidence, with `qualification`, `af3_paired_trial`
+and `concurrency_certified` set to `true`. The worker and native daemon both
+check the same broker scope and use immediate GPU admission. A readiness
+rendezvous orders the two loads and aligns the individual forward submissions.
+
+The broker grants the trial slot to the same two registered owners only when
+both stages have their own admitted memory reservation and live telemetry
+supports the overlap. A registration change, GPU fence, OOM or capacity
+backoff retires that pair. The normal controller keeps its own ceiling. The
+f102 trial paired four actual AF3 forwards per owner, followed by one ordinary
+refill. See the [execution ledger](development/08_evaluator_score_execution.md#实施验收).
+
 For the AF3 daemon, the automatic check resolves `config.model_dir` using the
 native parameter loader. Include every file selected by that loader in
 `weights_sha256`, and include its `alphafold3/model/params.py` in `asset_sha256`.
