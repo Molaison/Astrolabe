@@ -53,6 +53,24 @@ loss:
 
 结构输入初版要求一个坐标模型；结构所含聚合物残基须与声明序列对齐。未声明同一物理链的不同文件不共享身份。聚合物与配体共用同一个作者链 ID 的结构，需要先提供分开的坐标链。常驻 ANARCII 和请求内结构缓存与模型调度无关。
 
+<a id="selector-loss-evidence"></a>
+## Selector 与 Evaluator、Loss 的交接
+
+**待接入**：Evaluator 的 `CoreEvaluation` 可以发布逐样本原子、残基或 token 轴；上表的置信度 Loss 仍读旧 `residue_order`，不能直接消费这些新增证据。接入时，沿实际分数样本的物理链副本和坐标标签取轴；混有 PTM、拆成多个 token 的残基或配体时，要明确每个选中对象对应哪些索引。没有可以核对的映射就拒绝该选区，不用数组长度、文件名或最佳 CIF 补配。
+
+验收至少覆盖：一个多样本复合物中坐标与分数样本不可以互换；一个含聚合物和配体的输入中，两份结构的原子顺序或名称改变但显式映射不变；一个索引缺失或无法唯一映射的对照。分别报告逐点、成对归约和缺失行为，不把未支持的轴写成得分零。Evaluator 证据侧见[未完成事项](10_evaluator_unification_remaining.md)。
+
+### 已有行为与待定语义
+
+| 问题 | 当前行为 | 尚未决定 |
+| --- | --- | --- |
+| identity 与集合运算的先后 | 先将叶子选区投影到指定 identity，再做集合运算。若 X 只命中 `AB.A2`、Y 只命中 `AC.A2`，`chain` 级 `X & Y` 命中两份 A2。 | 若先在各结构中求交、再按 identity 汇总，上例为空。用户的单叶子并集例子没有选择一般表达式的先后规则；不能把另一种写法当等价重构。 |
+| 结构选区与分数样本 | 给定结构定义的选区可裁剪共享已核验轴的多个分数样本；不声称这些分数来自该结构。PAE/PDE 两条轴用同一区域。 | 是否还需“每个样本用自己结构产生的掩码”和“左右轴不同的区域”，例如只算 A 选区相对于 B 的误差。 |
+| 配体原子 | 当前只接受显式配对，不按原子顺序或同名推断。 | 对称等价原子、缺原子或不同质子化状态的匹配规则；是否有用户授权的自动配对及歧义时如何拒绝。 |
+| CDR 协议与旧入口 | 当前 `scheme` 选择相应 CDR 定义；旧 `long_*` 和独立膜孔别名仍可读。`membrane()` 管膜，`surface()` 只管溶剂暴露，`pore_bottleneck()` 独立保留。 | 是否把编号 scheme 和 CDR 边界定义拆开配置；是否要迁移旧别名及膜孔对 `complex/segment` 的支持。 |
+
+后端替代不只换依赖名：比较同一输入上的实际位点、科学定义、首轮和跨轮耗时。候选工具与关闭条件见 [Rosetta 替代比较](../thirdparty_tool_replace_rosetta.md)。安装计划当前未完整识别显式 Selector 后端，见[已复现的交接缺口](../architecture_convergence.md#selector-environment-handoff)。
+
 ## f102 CPU 验收
 
 - 公共 `astrolabe run`：用仓库现有 Sequence/MCMC CPU YAML、seed 17、每步 1 次编辑预算；有效表达式为 `positions("2-3", protomer="A") and not positions(3)`。实际 MCMC 只提案 A2:C→G；随后按原权重拒绝，流程成功。相同配置将 identity 改成 `complex`，在启动校验被拒绝。

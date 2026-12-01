@@ -9,6 +9,11 @@ and [runtime qualification](adaptive_runtime.md#qualified-release-boundary)
 before reusing evidence. The older [implementation ledger](architecture_convergence.md)
 records the scope of the convergence work.
 
+The [module roadmap](development/module_roadmap.md) names the development
+contracts and handoff checks for Evaluator, Selector, Predocker, Mutator, and
+environment preparation. Open decisions are recorded there and in the owning
+module pages, not treated as implementation defaults.
+
 `configuration.py` also routes explicit typed search to `design/`, whose durable
 raw/Score receipts and scientific identity checks own recovery. The observational
 `execution_audit.json` described below remains a separate artifact; it cannot
@@ -93,7 +98,8 @@ one equally weighted contribution per participating alias. The ordinary
 trajectory retains stage order and its existing RNG path. `mode: stack` draws
 one candidate; each subsequent MCMC alias sees the materialized sequence from
 the previous step. Neither mode changes evaluator structures or acceptance.
-See [CLI and acceptance](architecture_convergence.md#mutator-daemon-proposal-batch-v1).
+See the [Mutator development contract](development/mutator.md) and
+[CLI and acceptance](architecture_convergence.md#mutator-daemon-proposal-batch-v1).
 
 User profiles may intentionally contain `???`. Preserve those missing values
 until the actual case supplies them; validation must not invent inputs, scores

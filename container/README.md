@@ -40,6 +40,11 @@ selected mutator Predockers and needed losses, not every component definition.
 An AF3 service attachment retains the local AF3 input/chemistry package, but
 does not install or check model weights or HMMER for the service.
 
+For Selector providers, see the [known installation-plan gap](../docs/architecture_convergence.md#selector-environment-handoff).
+A current plan can omit the selected optional provider or list PyRosetta for
+a non-Rosetta selector. Verify the provider against the effective Selector
+configuration rather than treating the plan as proof of availability.
+
 Build a foundation and add a task to a separate image:
 
 ```bash

@@ -346,6 +346,14 @@ experimental predockers out of shared examples.
 
 ## Refactor Plan
 
+- Treat `align` and `named_files` as the published structure-expression
+  entry for Predocker and its direct consumers. The broader migration is
+  undecided: this does not require all modules to replace their structure
+  references, and does not retire Mutator's `.<module_alias>.structure`.
+- Keep score-based `hotspot_reference_align` as a compatibility exception.
+  A future structure-only path needs an explicit decision about who chooses
+  the reference using scores before calling `align`. Do not turn a
+  score-selected reference into a fixed reference during migration.
 - Keep the current config shape and merge order.
 - Keep `_condition` on `StructureProcessor`, evaluated through loss score context.
 - Keep env/path parameters backend-owned until an env contract migration is
@@ -353,3 +361,9 @@ experimental predockers out of shared examples.
 - Add new predocker types through the shared dispatch and lazy registry.
   Verify the effective defaults, alias overrides, artifacts and visible
   failures using the relevant CLI and native structure entry points.
+- Close structure handoff with the actual Mutator input: the mobile assembly
+  gets a distinct path, the original coordinates and scores do not change,
+  and a second same-basename input cannot overwrite a cached artifact. Close
+  each backend with its own native result; a dry-run or the fpocket centroid
+  fallback is not a positive native pocket result. See the
+  [implementation and acceptance ledger](architecture_convergence.md#predocker-unification-acceptance).

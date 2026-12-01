@@ -2,6 +2,10 @@
 
 This is in-place migration on baseline `b537b8a`, not a second engine. Public CLI, Hydra/Python entry points, family registries, search rules and CSV consumers remain the compatibility boundary. No end-to-end model or GPU test was run for this change.
 
+The [module roadmap](development/module_roadmap.md) links the current development
+contracts, handoff checks, and open decisions. This ledger records acceptance
+evidence separately from those contracts.
+
 | Area | Implemented | Limit |
 |---|---|---|
 | Registered state | RuntimeState owns constants/variables; RuntimeContext binds a store; facade has no per-field mirrors. | Legacy globals and native backend state are not independent concurrent trajectories. |
@@ -175,6 +179,10 @@ identities are recorded separately in release evidence.
 ## Configuration and mutation boundaries
 
 ### Mutator daemon proposal batch v1
+
+The [Mutator development contract](development/mutator.md) records the long-term
+request, daemon, composition, and multistate requirements; this section documents
+only what v1 implemented or exercised.
 
 This opt-in route starts from the default stage's evaluated base. It uses the
 existing daemon owner: one CPU worker for MCMC/PoreBlocker point sampling, and the
@@ -583,3 +591,41 @@ already covering a task is reused. Source and checkpoints for site-owned
 runtimes stay external, and incompatible external interpreters are not
 silently converted to the shared stack. See the
 [container guide](../container/README.md#task-driven-partial-images).
+
+<a id="selector-environment-handoff"></a>
+## Selector backend and installation handoff
+
+**Open integration gap, reproduced on local `main@311e7b5`.** In the
+Sequence/MCMC CPU configuration with `enable_pyrosetta: false`, changing only
+the MCMC `position_selector` produced the following read-only
+`scripts/install.py --plan` results:
+
+| Selector setting | Observed installation plan |
+| --- | --- |
+| String: `cdr("A", scheme="imgt")` | Listed PyRosetta, not ANARCII. |
+| Same expression in `{identity: chain, expression: ...}` | Listed no software. |
+| String: `surface(backend="biotite", min_sasa=20)` | Listed PyRosetta. |
+
+`astrolabe/runtime_requirements.py` in this baseline only extracts string
+selectors from selected Mutator terms and uses old selector names to infer
+PyRosetta without reading the backend option. The install catalog did not
+list ANARCII, AbNumber or TMol. The plan logs and catalog output are on f102
+under `/tmp/astrolabe-requirement-audit.E8XrOT`; no package or image was installed.
+
+**Close the gap at the existing owners.** Resolve the effective selector
+(including alias resolution and both string and mapping forms), and use the
+same selected provider in run startup, doctor, and the install plan. Check
+active Mutator and Loss selectors. Repeat the three controls above, plus a
+selector explicitly requesting Rosetta and an unselected selector with a
+missing dependency. The plans must identify the selected provider and why
+its resources are required. Optional providers must have an installation or
+site-runtime route in the catalog before claiming that planning covers them.
+
+**Decisions still open.** The shared Torch/JAX lock in the current guide covers
+managed images; it does not harmonize incompatible site interpreters.
+Whether a single lock must also govern external runtimes is not decided.
+Likewise, static selection identifies configured routes before runtime
+conditions are evaluated; when a conditionally reachable backend should be
+prepared or deferred needs an explicit policy. Neither ambiguity authorizes
+changing an external runtime, installing unrelated packages, or claiming a
+read-only plan proves a base-to-child image build.
