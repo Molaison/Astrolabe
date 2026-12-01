@@ -23,6 +23,7 @@ MUTATOR_DEFAULTS = {
 
 
 MCMC_PROPOSAL_TYPES = frozenset({"mcmc", "pore_blocker_mcmc"})
+LOCAL_EDIT_PROPOSAL_TYPES = MCMC_PROPOSAL_TYPES | {"xmix"}
 MPNN_PROPOSAL_TYPES = frozenset(
     kind for kind, defaults in MUTATOR_DEFAULTS.items() if defaults == ("LigandMPNN",)
 )
@@ -145,7 +146,7 @@ def _validate_batch_stage(batch, mutator, stage, terms, evaluator_terms, effecti
         raw_term = terms.get(alias) or {}
         term = effective_mutators.get(alias) or raw_term
         kind = str(raw_term.get("_type", "")).strip().lower()
-        if kind not in MCMC_PROPOSAL_TYPES | MPNN_PROPOSAL_TYPES | STRUCTURE_PROPOSAL_TYPES:
+        if kind not in LOCAL_EDIT_PROPOSAL_TYPES | MPNN_PROPOSAL_TYPES | STRUCTURE_PROPOSAL_TYPES:
             raise ValueError(f"mutator.proposal_batch: {alias!r} ({kind}) has no unified proposal adapter")
         if kind in STRUCTURE_PROPOSAL_TYPES and batch.mode != "stack":
             raise ValueError(f"mutator.proposal_batch: {alias!r} requires an ordered stack")

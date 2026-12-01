@@ -378,13 +378,15 @@ def _build_canonical_mpnn_mutator(term_conf, *, alias, mutator_conf, raw_model_r
         if "state_betas" in term_conf or "translation_x" in term_conf:
             raise ValueError("MPNN state_betas and translation_x require multistate: tied.")
         mutator_cls = LogitMPNNMutator if mode == "logits" else LigandMPNNMutator
-    return _build_mpnn_mutator(
+    mutator = _build_mpnn_mutator(
         mutator_cls,
         term_conf,
         mutator_conf=mutator_conf,
         raw_model_results_dir=raw_model_results_dir,
         output_name=f"MPNN_{alias}",
     )
+    mutator.proposal_multistate = mode
+    return mutator
 
 
 @register_mutator_factory("ligandmpnn")

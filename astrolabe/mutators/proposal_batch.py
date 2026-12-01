@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 import json
 from pathlib import Path
 import random
+import re
 import shutil
 import uuid
 
@@ -26,6 +27,7 @@ from astrolabe.mutators.native_daemons import NativeSequenceRunner, proposal_dae
 from astrolabe.mutators.proteinmpnn import MultistateProteinMPNNMutator
 from astrolabe.mutators.random_substitution import RandomSubstitutionMutator, generate_aa_freqs
 from astrolabe.mutators.vdm import VDM_PAIR_DAEMON_FACTORY, VdmPairMutator, _structure_sequences
+from astrolabe.mutators.x_mix import XMixMutator
 from astrolabe.mutators.utils import (
     aggregate_per_proto_scores,
     build_mutator_runtime_config,
@@ -84,6 +86,9 @@ def mcmc_daemon_factory(settings):
         def propose(request):
             if request["protocol"] != _PROTOCOL:
                 raise ValueError("unsupported MCMC proposal protocol")
+            if request.get("policy") == "xmix":
+                samples = _sample_xmix(request)
+                return {"request_id": request["request_id"], "alias": request["alias"], "samples": samples}
             segments = {}
             for name, kind, sequence, probabilities, scores in request["segments"]:
                 segment = Segment(sequence, {}, False, kind)
@@ -107,12 +112,29 @@ def mcmc_daemon_factory(settings):
                 })
             return {"request_id": request["request_id"], "alias": request["alias"], "samples": samples}
 
-        return propose, {"device": "cpu", "proposal_protocol": _PROTOCOL}
+        return propose, {"device": "cpu", "proposal_protocol": _PROTOCOL, "explicit_seed_only": True}
 
     return kernel_handler(
         settings, load, torch_device="cpu",
         lifecycle={"backend": "mcmc_proposal", "resource": "cpu", "weights_loaded": False},
     )
+
+
+def _sample_xmix(request):
+    sequence_rows = request["sites"]
+    quota = min(request["budget"], len(sequence_rows))
+    select = np.random.default_rng(request["seed"])
+    substitute = random.Random(request["seed"])
+    samples = []
+    for _ in range(request["count"]):
+        edits = {}
+        for index in sorted(select.choice(len(sequence_rows), size=quota, replace=False)):
+            site, before = sequence_rows[index]
+            residue = "X" if substitute.random() < request["x_fraction"] else substitute.choice(request["residue_set"])
+            if residue != before:
+                edits[site] = residue
+        samples.append(edits)
+    return samples
 
 
 class _Base:
@@ -232,16 +254,40 @@ def _mcmc_proposal(mutator, base, scores, runtime, budget, count, seed, client):
                 row[:] = rows[name, position]
         if matrix.any():
             frozen.append((name, segment.type, str(segment.sequence), matrix, segment_scores[name]))
+    return _cpu_samples(mutator, client, budget, count, seed, {"segments": frozen})
+
+
+def _xmix_proposal(mutator, base, scores, runtime, budget, count, seed, client):
+    excluded = prepare_exclude_sites(
+        mutator.position_selector, scores, base.mutable_protomers, runtime_config=runtime,
+        mutator_alias=mutator.alias,
+    )
+    eligible = set()
+    for name, proto in base.mutable_protomers.items():
+        if proto.type != ProtomerTypes.PROTEIN:
+            continue
+        blocked = set(excluded.get(name, ()))
+        eligible.update(
+            site for position, site in enumerate(base.sites[name])
+            if position not in blocked and site not in base.protected
+        )
+    return _cpu_samples(mutator, client, budget, count, seed, {
+        "policy": "xmix", "sites": [(site, base.before[site]) for site in sorted(eligible)],
+        "x_fraction": mutator.x_fraction, "residue_set": tuple(mutator.residue_set),
+    })
+
+
+def _cpu_samples(mutator, client, budget, count, seed, payload):
     request_id = uuid.uuid4().hex
     response = client.request({
         "protocol": _PROTOCOL, "request_id": request_id, "alias": mutator.alias,
-        "segments": frozen, "budget": budget, "count": count, "seed": seed,
+        "budget": budget, "count": count, "seed": seed, **payload,
     })
     if response["request_id"] != request_id or response["alias"] != mutator.alias:
-        raise RuntimeError("MCMC daemon response does not match the proposal request")
+        raise RuntimeError("CPU mutator daemon response does not match the proposal request")
     samples = tuple(response["samples"])
     if len(samples) != count:
-        raise RuntimeError("MCMC daemon did not return the requested number of draws")
+        raise RuntimeError("CPU mutator daemon did not return the requested number of draws")
     return AliasProposal(mutator.alias, budget, samples, {}, (proposal_daemon_receipt(client),), {})
 
 
@@ -278,7 +324,7 @@ def _project_structure(scores, state, reference, structures):
     if tuple(scores.names) != (bound.assembly,):
         raise ValueError(f"{bound.producer}.structure does not cover the requested assemblies")
     # This is a geometry view, not new Evaluator confidence or observations.
-    return StandardScores(names=[bound.assembly], complex_paths={bound.assembly: bound.path})
+    return StandardScores(names=[bound.assembly], plddt={}, complex_paths={bound.assembly: bound.path})
 
 
 def _vdm_proposal(mutator, base, scores, runtime, budget, pool):
@@ -324,6 +370,58 @@ def _vdm_proposal(mutator, base, scores, runtime, budget, pool):
     return result, bound
 
 
+def _bind_mpnn_features(mutator, base, prepared, exclusions):
+    """Use the exact coordinate numbering for fixed sites, ties and masks."""
+    for assembly, features in prepared.items():
+        chain_protos = tuple(
+            (int_id_to_str_id(index + 1), proto)
+            for index, proto in enumerate(assembly)
+            if base.protomers[proto].type == ProtomerTypes.PROTEIN
+        )
+        expected_sequences = {chain: base.sequences[proto] for chain, proto in chain_protos}
+        inputs = [features, *(item["features"] for item in features.get("supplemental_inputs", ()))]
+        for native in inputs:
+            path = native["pdb_path"]
+            observed, _, author_chains = _structure_sequences(path)
+            by_author = {author_chains[chain]: sequence for chain, sequence in observed.items()}
+            if set(by_author) != set(expected_sequences) or any(
+                len(by_author[chain]) != len(sequence) for chain, sequence in expected_sequences.items()
+            ):
+                raise ValueError(f"{mutator.alias!r}: {assembly!r} has incompatible coordinate chains or residue counts")
+            if getattr(mutator, "multistate", None) != "logits" and by_author != expected_sequences:
+                raise ValueError(f"{mutator.alias!r}: {assembly!r} coordinates do not encode the working sequences")
+            identifiers = mutator._pdb_residue_ids_by_chain(path)
+            mapping = {
+                f"{chain}{position + 1}": residue
+                for chain, proto in chain_protos
+                for position, residue in enumerate(identifiers[chain])
+            }
+            native["fixed_residues"] = " ".join(
+                mapping[f"{chain}{position + 1}"]
+                for chain, proto in chain_protos
+                for position in exclusions.get(proto, ())
+            )
+            for key in ("symmetry_residues", "membrane_interface", "membrane_buried"):
+                if native.get(key):
+                    native[key] = re.sub(r"[^,|\s]+", lambda token: mapping[token.group()], native[key])
+
+
+def _state_probability_rows(base, outputs, scores, exclusions, mutator):
+    # Each state has one vote per independent Segment position, even when
+    # an assembly repeats a protomer or when two chains share the Segment.
+    rows_by_site = defaultdict(list)
+    for assembly, output in sorted(outputs.items()):
+        views = scores.filter_by_oligomer([assembly])
+        protomer_rows = collect_proto_probabilities(views, {assembly: output})
+        rows = base.map_rows({
+            name: sort_probabilities_by_aaorder(values, mutator.aa_order)
+            for name, values in protomer_rows.items()
+        }, exclusions)
+        for site, row in rows.items():
+            rows_by_site[site].append(row)
+    return {site: np.mean(values, axis=0) for site, values in rows_by_site.items()}
+
+
 def _mpnn_proposal(mutator, base, scores, runtime, budget, reference, commit_probability):
     runner = mutator.runner
     if not isinstance(runner, NativeSequenceRunner) or not getattr(runner.client.owner, "socket_path", None):
@@ -350,6 +448,7 @@ def _mpnn_proposal(mutator, base, scores, runtime, budget, reference, commit_pro
     )
     if not prepared:
         raise ValueError(f"{mutator.alias!r}: no structures available after assembly filtering")
+    _bind_mpnn_features(mutator, base, prepared, exclusions)
     with runner.capture_proposal_requests() as requests:
         outputs = mutator.compute_proposal(prepared, working_sequences=base.sequences)
     # The legacy probability aggregator slices rows in assembly chain order.
@@ -364,14 +463,15 @@ def _mpnn_proposal(mutator, base, scores, runtime, budget, reference, commit_pro
         probabilities = probabilities_to_numpy(output["sampling_probs"])
         if probabilities.ndim != 3 or probabilities.shape[1] != len(expected):
             raise ValueError(f"{mutator.alias!r} returned the wrong number of probability rows for {assembly!r}")
+        expected_sequence = "".join(
+            base.sequences[name] for name in assembly
+            if base.protomers[name].type == ProtomerTypes.PROTEIN
+        )
+        if output.get("native_input_sequence") != expected_sequence:
+            raise ValueError(f"{mutator.alias!r} returned probabilities for a different working sequence in {assembly!r}")
         if not isinstance(mutator, MultistateProteinMPNNMutator):
             if tuple(output.get("chain_letters", ())) != expected:
                 raise ValueError(f"{mutator.alias!r} returned a different chain row order for {assembly!r}")
-    probabilities = collect_proto_probabilities(scores, outputs)
-    probabilities = {
-        name: sort_probabilities_by_aaorder(values, mutator.aa_order)
-        for name, values in probabilities.items()
-    }
     structures = {
         name: {
             "source": str(scores.complex_paths[name]),
@@ -379,7 +479,14 @@ def _mpnn_proposal(mutator, base, scores, runtime, budget, reference, commit_pro
         }
         for name, features in prepared.items()
     }
-    rows = base.map_rows(probabilities, exclusions)
+    if getattr(mutator, "proposal_multistate", None) == "probability":
+        rows = _state_probability_rows(base, outputs, scores, exclusions, mutator)
+    else:
+        probabilities = collect_proto_probabilities(scores, outputs)
+        rows = base.map_rows({
+            name: sort_probabilities_by_aaorder(values, mutator.aa_order)
+            for name, values in probabilities.items()
+        }, exclusions)
     # Commit high-confidence non-WT identities deterministically, leaving all
     # other eligible sites as probabilities. Committed sites still compete with
     # other aliases in unordered mode; this is not a global hard constraint.
@@ -398,6 +505,12 @@ def _mpnn_proposal(mutator, base, scores, runtime, budget, reference, commit_pro
         assembly: {
             "sample_count": int(output.get("native_sample_count", len(output["sampling_probs"]))),
             "value_domain": "sampling_probs",
+            "input_sequence": output["native_input_sequence"],
+            "native_residue_ids": list(output["native_residue_ids"]),
+            "designed_residue_ids": [
+                residue for residue, selected in zip(output["native_residue_ids"], output["chain_mask"], strict=True)
+                if selected
+            ],
         }
         for assembly, output in outputs.items()
     }
@@ -420,8 +533,7 @@ def _draw(results, base, rng):
         if result.samples:
             sampled.update(result.samples[int(rng.integers(len(result.samples)))])
         for site, residue in sorted(sampled.items()):
-            alphabet = get_aa_order(base.site_kind[site])
-            pools[site][result.alias] = (alphabet == residue).astype(float)
+            pools[site][result.alias] = residue
         available = []
         for site, row in sorted(result.distributions.items()):
             if site in sampled:
@@ -439,13 +551,25 @@ def _draw(results, base, rng):
     edits = {}
     sources = {}
     for site, by_alias in sorted(pools.items()):
-        probabilities = np.mean(tuple(by_alias.values()), axis=0)
+        alphabet = list(get_aa_order(base.site_kind[site]))
+        values = tuple(by_alias.values())
+        if "X" in [value for value in values if isinstance(value, str)] and "X" not in alphabet:
+            alphabet.append("X")
+        rows = []
+        for value in values:
+            if isinstance(value, str):
+                if value not in alphabet:
+                    raise ValueError(f"unexpected sampled identity {value!r} at {site!r}")
+                rows.append(np.equal(alphabet, value).astype(float))
+            else:
+                rows.append(np.pad(value, (0, len(alphabet) - len(value))))
+        probabilities = np.mean(rows, axis=0)
         probabilities /= probabilities.sum()
         index = int(rng.choice(len(probabilities), p=probabilities))
-        residue = str(get_aa_order(base.site_kind[site])[index])
+        residue = str(alphabet[index])
         if residue != base.before[site]:
             edits[site] = residue
-            sources[site] = [alias for alias, row in by_alias.items() if row[index] > 0]
+            sources[site] = [alias for alias, row in zip(by_alias, rows, strict=True) if row[index] > 0]
     return edits, sources
 
 
@@ -495,7 +619,9 @@ class ProposalDaemonPool:
 
     def client(self, backend, factory):
         if (backend, factory) not in self.clients:
-            client = NativeModelClient(backend, factory, {}, poolable=False)
+            client = NativeModelClient(
+                backend, factory, {}, poolable=False, explicit_seed_only=(factory == _CPU_FACTORY),
+            )
             global_config.get_const("resource_owner").add(client, f"mutator.proposal_batch.{backend}")
             self.clients[backend, factory] = client
         return self.clients[backend, factory]
@@ -524,9 +650,10 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
             unordered=(settings.mode == "unordered"),
         )
         reference = settings.structure_refs.get(mutator.alias)
-        if isinstance(mutator, RandomSubstitutionMutator):
+        if isinstance(mutator, (RandomSubstitutionMutator, XMixMutator)):
             input_scores = _project_structure(scores, current, None, structures) if structures else scores
-            result = _mcmc_proposal(
+            propose_cpu = _xmix_proposal if isinstance(mutator, XMixMutator) else _mcmc_proposal
+            result = propose_cpu(
                 mutator, current, input_scores, runtime, budget, settings.count,
                 seeded(mutator.alias), pool.client("mcmc_proposal", _CPU_FACTORY),
             )
@@ -648,11 +775,13 @@ class TrajectoryProposalSupply:
         self.parent = None
         self.scores = None
         self.receipt = None
+        self.selector_contexts = ()
         self.next_draw = 0
 
     def invalidate(self):
         self.parent = self.scores = self.receipt = None
         self.next_draw = 0
+        self.selector_contexts = ()
 
     @staticmethod
     def _publish(path, payload):
@@ -682,7 +811,13 @@ class TrajectoryProposalSupply:
         if (not reusable or self.parent != parent or self.scores is not scores or self.receipt is None
                 or self.next_draw >= len(self.receipt["draw_order"])):
             self.invalidate()
-            self.receipt = run_proposal_batch(args, stage_manager, scores, runtime, step=step, pool=self.daemons)
+            contexts = []
+            self.receipt = run_proposal_batch(
+                args, stage_manager, scores,
+                {**runtime, "record_mutator_selector_scores": True, "mutator_selector_score_contexts": contexts},
+                step=step, pool=self.daemons,
+            )
+            self.selector_contexts = tuple(contexts)
             self.parent = parent
             self.scores = scores
             self._publish(out / f"supply-{step:06d}.json", {
@@ -690,6 +825,7 @@ class TrajectoryProposalSupply:
             })
         if self.receipt["status"] == "infeasible":
             return ProposalInfeasible(self.receipt["reason"], "unified mutator produced no viable joint proposal")
+        runtime["mutator_selector_score_contexts"] = list(self.selector_contexts)
         draw = self.next_draw
         candidate = {
             **self.receipt["candidates"][self.receipt["draw_order"][draw]],

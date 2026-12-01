@@ -1375,9 +1375,12 @@ class NativeModelClient:
                  max_frame_bytes=DEFAULT_MODEL_FRAME_BYTES, socket_path=None,
                  startup_timeout=300, shutdown_timeout=30, max_pending=4,
                  provider=None, resource_profile=None, direct_payload=False,
-                 poolable=True):
+                 poolable=True, explicit_seed_only=False):
+        if explicit_seed_only and (direct_payload or poolable):
+            raise ValueError("Explicit-seed clients require a private kernel daemon")
+        self._transfer_rng = not explicit_seed_only
         independent_state = _INITIALIZATION_RANDOM_STATE.get()
-        guard = (_CALLER_RANDOM_LOCK if independent_state is None and not direct_payload
+        guard = (_CALLER_RANDOM_LOCK if independent_state is None and not direct_payload and self._transfer_rng
                  else nullcontext())
         with guard:
             self._initialize(
@@ -1402,7 +1405,7 @@ class NativeModelClient:
         self.last_runtime_receipt = None
         self.direct_payload = direct_payload
         settings = dict(settings)
-        if not direct_payload:
+        if not direct_payload and self._transfer_rng:
             settings["_initial_random_state"] = (
                 capture_random_state() if independent_state is None else independent_state
             )
@@ -1463,10 +1466,12 @@ class NativeModelClient:
                 self.owner = owner_type(spec, **owner_kwargs)
             description = self.owner.request({"operation": "describe"})
             self.metadata = description["metadata"]
+            if not self._transfer_rng and self.metadata.get("explicit_seed_only") is not True:
+                raise ValueError("The selected daemon does not declare explicit request-local seeds")
             if shared_endpoint is not None:
                 self.metadata = _shared_model_metadata(
                     self.metadata, self.owner, spec, identity, shared_broker)
-            if not direct_payload:
+            if not direct_payload and self._transfer_rng:
                 if independent_state is None:
                     restore_random_state(description["random_state"])
                 else:
@@ -1484,7 +1489,8 @@ class NativeModelClient:
             raise
 
     def request(self, payload):
-        guard = nullcontext() if getattr(self, "direct_payload", False) else _CALLER_RANDOM_LOCK
+        guard = (nullcontext() if getattr(self, "direct_payload", False) or not self._transfer_rng
+                 else _CALLER_RANDOM_LOCK)
         with guard:
             return self._request(payload)
 
@@ -1506,7 +1512,7 @@ class NativeModelClient:
                 with span("ipc.model_request_wait", request_id=request_id):
                     response = self.owner.request({
                         "operation": "infer", "payload": payload,
-                        "random_state": capture_random_state(),
+                        "random_state": capture_random_state() if self._transfer_rng else {},
                         "runtime_request_id": request_id,
                         "concurrency_certified": (
                             os.environ.get("ASTROLABE_REQUEST_CONCURRENCY") != "0"),
@@ -1519,7 +1525,8 @@ class NativeModelClient:
                     if runtime is None or runtime.get("model_id") != expected_model:
                         raise RuntimeError("Pooled kernel result has no matching model identity")
                 self.last_runtime_receipt = runtime
-                restore_random_state(response["random_state"])
+                if self._transfer_rng:
+                    restore_random_state(response["random_state"])
                 _request_evidence("request_finished", self.owner, self.metadata,
                                   request_id=request_id, ok=response["ok"],
                                   runtime=runtime)
