@@ -24,7 +24,10 @@ from alphafold3.common.folding_input import ProteinChain
 from alphafold3.data import featurisation
 from astrolabe.core.cyclization import serialize_cyclic_relative_patches
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
-from astrolabe.af3_featurisation_settings import featurisation_environment
+from astrolabe.af3_featurisation_settings import (
+    featurisation_environment,
+    msa_caching_enabled,
+)
 from astrolabe.core import global_config
 from astrolabe.core.evaluation_conditions import CoreFeature, CyclicEncoding
 from astrolabe.core.protomer_config_parser import ProtomerTypes
@@ -36,6 +39,7 @@ from astrolabe.evaluators.af3_inputs import (
     validate_legacy_input,
     validate_native_projection,
 )
+from astrolabe.evaluators.af3_preparation import MsaRowCache, msa_row_cache_scope
 from astrolabe.evaluators.base import Evaluator
 from astrolabe.evaluators.contract import (
     CoreExecution,
@@ -86,6 +90,8 @@ class AlphaFold3Evaluator(Evaluator):
         self.af3_conf = af3_conf
         self._pre_eval_hook_reports = {}
         self._af3_antibody_msa_cache = None
+        # The request facade is a shallow copy and shares this immutable-row owner.
+        self._msa_rows = MsaRowCache()
         from astrolabe.af3_buckets import PREFERRED_BUCKETS
 
         self._bucket_size = 40
@@ -135,7 +141,11 @@ class AlphaFold3Evaluator(Evaluator):
         )
 
     def shutdown(self) -> None:
-        shutdown_model_handles(self.model_runner)
+        try:
+            shutdown_model_handles(self.model_runner)
+        finally:
+            with featurisation_environment(None):
+                self._msa_rows.clear()
 
     def evaluate(self, inputs=None, runtime_config=None):
         scores, _ = self._evaluate_af3(inputs, runtime_config, include_predictions=False)
@@ -430,6 +440,7 @@ class AlphaFold3Evaluator(Evaluator):
                 model_runner=self.model_runner,
                 buckets=self.buckets.get(oligo),
                 featurisation_config=self.af3_conf,
+                msa_row_cache=self._msa_rows,
                 **self.kwargs[oligo],
             )
         return output
@@ -806,7 +817,8 @@ class AlphaFold3Evaluator(Evaluator):
         return patched
 
     @staticmethod
-    def predict_structure(fold_input, model_runner, buckets, *, featurisation_config=None, **kwargs):
+    def predict_structure(fold_input, model_runner, buckets, *, featurisation_config=None,
+                          msa_row_cache=None, **kwargs):
         """Runs the full inference pipeline to predict structures for each seed."""
 
         cyclic_asym_ids = tuple(
@@ -841,9 +853,10 @@ class AlphaFold3Evaluator(Evaluator):
         if isinstance(buckets, TokenBuckets):
             install_bucket_dispatch(featurisation.pipeline)
         with featurisation_environment(featurisation_config), allow_all_x_protein_chains_during_featurisation(fold_input):
-            featurised_examples = featurisation.featurise_input(
-                fold_input=fold_input, buckets=buckets, ccd=ccd, verbose=True, **kwargs
-            )
+            with msa_row_cache_scope(msa_row_cache if msa_caching_enabled() else None):
+                featurised_examples = featurisation.featurise_input(
+                    fold_input=fold_input, buckets=buckets, ccd=ccd, verbose=True, **kwargs
+                )
         for example in featurised_examples if projected_bonds or cyclic_chain_order else ():
             validate_native_projection(example, projected_bonds, cyclic_chain_order)
         if feature_masks:

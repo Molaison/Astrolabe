@@ -59,6 +59,17 @@ def _configure_msa_env(config) -> None:
             logging.warning("Ignoring invalid msa_cache_max_entries=%r", max_entries)
 
 
+def msa_caching_enabled() -> bool:
+    if os.environ.get("ALPHAFOLD3_MSA_CACHE", "").strip().lower() not in {
+        "1", "true", "t", "yes", "y", "on",
+    }:
+        return False
+    try:
+        return int(os.environ.get("ALPHAFOLD3_MSA_CACHE_MAX_ENTRIES", "8")) > 0
+    except ValueError:
+        # The native cache also falls back to its positive default.
+        return True
+
 
 @contextmanager
 def featurisation_environment(config):
