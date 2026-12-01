@@ -65,6 +65,10 @@ _EXCLUDED_SCIENTIFIC_KEYS = frozenset(
         "root_prediction_receipt",
     }
 )
+_RAW_SCRATCH_FIELDS = (
+    "_raw_model_results_dir_auto_managed",
+    "_raw_model_results_dir_marker",
+)
 _ASSET_MANIFEST_SCHEMA = "astrolabe.configured-refinement.assets/v1"
 _WEIGHTLESS_COMPONENT_TYPES = frozenset(
     {
@@ -1590,6 +1594,12 @@ def _validate_persisted_scientific_config(args: Any) -> dict[str, Any]:
     current = _scientific_config_payload(args)
     saved_path = Path(args.out_dir) / "config.yaml"
     saved = _scientific_config_payload(OmegaConf.load(saved_path))
+    # The parser can allocate new scratch after an interrupted attempt.
+    # Retain the values already included in this journal's scientific identity.
+    for key in _RAW_SCRATCH_FIELDS:
+        current.pop(key, None)
+        if key in saved:
+            current[key] = saved[key]
     if current != saved:
         raise ValueError(
             f"Scientific configuration changed on resume: {saved_path}"
@@ -1655,6 +1665,8 @@ def _prepare_root_prediction_import(args, search, selected_assets, candidate):
     if receipt["scoring_identity"] != old_protocol.digest:
         raise ContractConflict("source receipt is not bound to its saved config/assets")
     for payload in (old_science, new_science):
+        for key in _RAW_SCRATCH_FIELDS:
+            payload.pop(key, None)
         payload.pop("loss", None)
         # These broker-only controls cannot change a completed prediction.
         # Device allocation, execution mode and all prediction controls remain
