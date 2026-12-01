@@ -372,3 +372,13 @@ CIF，与带 trace 的 `off` 对照仅写入时间不同，pLDDT 和 pTM 同值�
 （`266ce4c`），固定 kit 的版本检查要求 `1.1.1`。f102 的常规 Foundry 工作树为
 `e760139`，RF3 GPU 验收使用独立固定的 `4010e3e2e` 环境。拒绝记录与 kit
 版本检查在 `/tmp/astrolabe-evaluator-exact.E64Mum/main-compatibility.C4NkiO`。
+
+本地 `main` 的 `e479df7` 复验挂载了原 AF3 权重目录及 OpenDDE 的原解释器、
+源码和权重目录。两个 `astrolabe run` 启动检查均只报各自的 provider
+不兼容，退出码均为 2。AF3 JAX kit 的参数检查也确认，已有 `af3.bin`
+的目录缺少 P2 转换文件 `of3_ported_weights.bin.zst`。Boltz-1 的 loader
+调用 `Boltz1.load_from_checkpoint`，默认读 `boltz1_conf.ckpt`，而固定 kit
+登记的是 `boltz2_conf.ckpt`。ESMFold v1 的 loader 使用
+`esmfold.v1.esmfold.ESMFold` 和默认 `esmfold_3B_v1.pt`，固定 kit 登记的是
+`biohub/ESMFold2` 和 `biohub/ESMFold2-Fast`。实际部署路径的启动和参数检查记录在
+`/tmp/astrolabe-evaluator-exact.E64Mum/deployed-source-compatibility.u8fap2`。
