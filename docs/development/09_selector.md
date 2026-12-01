@@ -84,3 +84,19 @@ loss:
 - 真实 ANARCII 2.0.8 对仓库 `vhh__boltzgen_7eow` 一条序列：IMGT 37 个选中位点、Chothia 32 个；两个协议不应混用。合成配体对照调换原子顺序和名字：无显式映射只选 `AB.O1`，提供映射后同时选中 `AC.OX`。
 - 证据目录：`/tmp/astrolabe-selector-acceptance.5yTG02`。未进行 AF2/AF3 原生推理、真实膜孔回放或生产部署。
 - `membrane()` 改名验收（基线 `c33d543`）：从 1BRS A 链生成两条各 108 残基的 C2 几何对照，`membrane()`、显式 `membrane(region="outer")` 和旧 `membrane_outer_surface()` 选中同样的 58 个物理位置。CLI 预演接受新语法并拒绝 `surface(region="membrane_outer")`；孔壁选项通过预检，未执行 HOLE 扫描。证据：`/tmp/astrolabe-membrane-entry.Z8xunZ`。
+
+### f102 原生 HOLE 膜孔回放（`86c4f76`）
+
+在项目已登记的光控通道预测坐标 `R13SB__e1_112__152_9_9_mpnn` 上，公开 `select()` 的孔壁和瓶颈入口均能从无缓存目录执行 HOLE。只回放 selector 叶子：不执行配体接触扣除、Mutator、结构预测或膜外选择；不把坐标回放当作实验孔径验证。
+
+- **原输入与配置**：取 `/xcfhome/tlwang/light_gated_channel/13_hallucinaction/input_0515/02_medium_strict/R13SB__e1_112__152_9_9_mpnn/` 下的同名 PDB 和 `x04_y03_spheres.pdb`；同一 PDB 作为参考与待测结构。PDB 有一套坐标，A 链的 234 个序列位置与作者编号 1–234 逐一对应，B 链的 R13 配体 20 个原子仍参与 HOLE 扫描；对齐产物的 1,867 个原子标签与坐标均与原结构一致（PDB 精度）。按 `20260620-pocketfixed-poreselector/raw/00_configs/config_audit.tsv` 的已记录参数，以 A 链对齐，`identity: chain`，孔壁 `surface_gap_max=1.5`，瓶颈 `scan_kind='best_channel', top_n=9999, target_min_radius=1.2, sidechain_only=True`；完整表达式见回执。按同任务的 `raw/02_smoke/tasks_smoke.txt` 使用 `/xcfhome/tlwang/hole2/exe/hole`（2.2.005）与 `/xcfhome/tlwang/hole2/rad/simple.rad`；没有用 f102 默认 PATH 的 2.3.1 替代。
+- **实际选区**：在同一份生成的 scan 上，`membrane(region="pore")` 与旧 `hole_surface()` 两次回放均逐位相同，每次选中 A 链 59/234 位；不同回放的 59 位不是同一集合。第一次在同一 scan 上 `pore_bottleneck()` 选 13 位：A42、45、49、52、111、114、118、121、152、160、202、205、207；它自己从空目录起扫则选 10 位（不含 A202、205、207）。第一次的孔壁、瓶颈冷跑各 9/9 条 scan 有 profile，胜出分别为 `x04_y03__dx+1_dy+0`（有效长度 48.25 Å、最小半径 0.46826 Å）和 `x04_y03__dx+0_dy+0`（47.125 Å、0.98488 Å）。同偏移的原生输入卡一致，但 HOLE 的种子由程序决定，冷跑观测到半径和入选 scan 改变；alias 等价只在同一 scan 上比较，不把新扫描与历史参考球或另一次冷跑视为同一观测。
+- **失败行为**：保留真实 summary 和对齐结构，但不提供所选 spheres 文件时，两入口均报 `FileNotFoundError`；用空半径文件使真实 HOLE 不产 profile，孔壁入口报 `ValueError: No HOLE profile rows found` 且没有写 summary。无坐标、孔壁用 `complex`、瓶颈用 `segment` 均报错；没有覆盖这些 identity 下的选区。
+
+证据目录 `/tmp/astrolabe-selector-membrane-hole.FnbiZI`：`provenance.txt` 记录原任务配置和二进制来源，`selection.json` / `selection-02.json` 记录完整位点、所选 scan 和拒绝原因；对应 `replay-01/` / `replay-02/` 内保留四组 `scan_summary.tsv`、原生 HOLE 日志与 spheres 文件。f102 上从检出的仓库根目录复跑（只写新临时目录）：
+
+```bash
+evidence=/tmp/astrolabe-selector-membrane-hole.FnbiZI
+replay=$(mktemp -d /tmp/astrolabe-membrane-replay.XXXXXX)
+bash "$evidence/replay.sh" "$replay/native" > "$replay/selection.json"
+```
