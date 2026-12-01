@@ -2433,8 +2433,8 @@ def _evaluate_with_observability(
     ) as span:
         try:
             if capture is not None:
-                if sample_loss or publish_hipae_pae:
-                    raise ValueError("Durable frozen prediction cannot supply live sample or HiPAE matrices")
+                if publish_hipae_pae:
+                    raise ValueError("Durable frozen prediction cannot supply live HiPAE matrices")
                 evaluation_result = capture(evaluator, outgoing, runtime_config)
             elif sample_loss:
                 evaluation_result = evaluator.evaluate_for_sample_loss(

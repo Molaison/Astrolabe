@@ -305,11 +305,11 @@ class _Worker:
         cfg = OmegaConf.create(config_yaml)
         cfg._set_flag("allow_objects", True)
         self.prediction_artifact = OmegaConf.select(cfg, "search.prediction_artifact")
-        self.frozen_queries = {}
+        self.frozen_plan = None
         if self.prediction_artifact is not None and role != "score":
             from .configured_refinement import _validate_configured_losses
 
-            self.frozen_queries = _validate_configured_losses(self.run, cfg)
+            self.frozen_plan = _validate_configured_losses(self.run, cfg)
         self.data.reuse_durable_closures = bool(
             OmegaConf.select(cfg, "search.execution.reuse_durable_closures", default=False)
         )
@@ -725,7 +725,7 @@ class _Worker:
                                 **_prediction_capture(
                                     self.prediction_artifact, self.data,
                                     raw.parent / "structures" / "frozen-af3", request_hash,
-                                    self.frozen_queries,
+                                    self.frozen_plan,
                                 ),
                             )
                         finally:

@@ -96,6 +96,12 @@ loss:
 
 同一次 Runtime 调用发布默认 Raw 和版本化附加回执。附加回执保存计划、每个 `SampleKey` 实际选中的残基，以及各物理链对的接触数、方向摘要和归约结果。`read_named_contact_pae(required=...)` 只接受精确覆盖的计划项。恢复读取同一回执，改动已发出请求的 Selector、方向、归约或 cutoff 会触发 Runtime 的输入冲突。原有默认 Raw v1 仍由原入口恢复。
 
+配置型 `af3_frozen_confidence` 可以直接使用 `contact_pae` Loss。将
+`contact_method` 设为 `ca`，两侧使用 `source: sample`、`identity: complex`
+的 `positions()` 选区。启用的 Loss alias 和适用复合物决定 Raw 中的具名计划。
+Score 沿用各样本等权、原单位 Å 的归约。根导入在改变选区、方向、归约或
+cutoff 后，只接受原 Raw 中已有的精确计划项。
+
 当原生 token 能唯一映射到 PAE 行时，AF3 Core 在同一样本中发布 `reference_frame_mask`，其 token 轴与 PAE 的参考方向一致。重复残基标签或启用 query 位置跳号时，适配器暂不发布此掩码。f102 即时 CPU 回放使用原生 AF3 featurisation 和样本提取、两个合成蛋白链、一个单原子镁离子及两份受控前向响应。32 个补齐位置裁为 9 个实际 token，8 个蛋白位置具有参考帧，离子所在行缺少参考帧。两份样本各有 24 个已有指标与原生提取后直接投影的对照逐值一致。证据 `/tmp/astrolabe-audit-af3-frame.TA0FJm1S/replay.log`。
 
 具名计划在默认 Core 入口使用 `save_all_samples` 取得原始样本坐标，该入口生成的 `*_confidences.json` 含完整 PAE。显式调用 [`make_archive_free_named_pae_af3_operation`](../../astrolabe/design/native_archive_free_prediction.py) 时，每份样本的原始坐标作为 Runtime 产物交付，临时坐标目录在预测结束后清理。f102 CPU 回放在 `save_all_samples=False` 交付两份 CIF 及具名冻结值，原生调用累计一次。冷进程读取原回执，改 cutoff、Selector、名称或双向归约均拒绝。回放证据 `/tmp/astrolabe-audit-af3-named-archive-main.i9e4gy0R`。
@@ -106,7 +112,14 @@ loss:
 
 [`make_archive_free_protein_ipsae2_af3_operation`](../../astrolabe/design/native_ipsae2_prediction.py) 是显式版本。它在无归档预测中为每份样本附加所有未修饰蛋白链对的双向冻结结果，使用原生参考帧掩码和 10 Å cutoff，不按空间接触过滤已纳入的链对。附加回执记录最佳帧、iPAE、计分残基数、`d0` 和链对最大、最小摘要。有效参考帧但无合格残基时，方向分数为零、iPAE 缺失。任一方向无参考帧时，对级最小值缺失。证据经 `read_protein_ipsae2` 回读，原 Raw v1 的 iPSAE/iPAE 覆盖仍记录缺项。
 
-f102 的两样本 CPU 回放直接对照固定 IPSAE2 0.1.13 的方向归约。样本 0 同分取 A1，10 Å 的单个残基计分，反向保留有效零。样本 1 计入 60 个 B 链残基，`d0` 约 2.61 Å，反向无参考帧，`ipsae_min` 缺失。两份样本附件分别交付原始 CIF，冷启动读取原回执时没有新增预测。证据 `/tmp/astrolabe-audit-af3-ipsae2.GBa8RBr4`。具名区间、PTM/核酸/配体的方向归约、配置型串行和隔离 worker、成员提交及 root 导入继续由 Astrolabe-izo.3 跟踪。
+配置型 `af3_frozen_confidence` 会冻结每份样本中所有未修饰蛋白链对的 IPSAE2。
+用 `frozen_af3_confidence` 请求
+`quantity: ipsae`、物理链 `chains: [A, B]` 和 `cutoff: 10`，可读取该链对的
+IPSAE2 冻结值。`direction: reference_to_scored` 按 `chains` 顺序选择方向，
+同一方向也可用 `quantity: ipae`。`quantity: ipsae_min` 配合 `reduction: min`
+要求两个方向均有定义。需要的值缺失时由 Score 报出样本身份。
+
+f102 的两样本 CPU 回放直接对照固定 IPSAE2 0.1.13 的方向归约。样本 0 同分取 A1，10 Å 的单个残基计分，反向保留有效零。样本 1 计入 60 个 B 链残基，`d0` 约 2.61 Å，反向无参考帧，`ipsae_min` 缺失。两份样本附件分别交付原始 CIF，冷启动读取原回执时没有新增预测。证据 `/tmp/astrolabe-audit-af3-ipsae2.GBa8RBr4`。基于残基子区间及 PTM、核酸、配体的 IPSAE2 需要单独定义方向、参考帧和计分范围。
 
 <a id="selector-metrics"></a>
 ## 2. 迁移：共享 Selector 与指标方法

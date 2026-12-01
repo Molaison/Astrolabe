@@ -184,10 +184,17 @@ def contact_pae(
     contact_method="sc", cutoff=None, selector_protomers=None, loss_alias=None,
 ):
     """Combine directions per contact, reduce contacts per chain pair, and average pairs and samples."""
+    from .frozen_af3 import frozen_contact_scores
+
+    options = dict(
+        left=left, right=right, direction=direction, reduction=reduction,
+        direction_reduction=direction_reduction, contact_method=contact_method, cutoff=cutoff,
+    )
+    frozen = frozen_contact_scores(eval_result.names, loss_alias, options)
+    if frozen is not None:
+        return frozen
     return _selected_pair_pae(
-        eval_result, "contact_pae",
-        dict(left=left, right=right, direction=direction, reduction=reduction,
-             direction_reduction=direction_reduction, contact_method=contact_method, cutoff=cutoff),
+        eval_result, "contact_pae", options,
         protomers=global_config.protomers if selector_protomers is None else selector_protomers,
         alias=loss_alias,
     )

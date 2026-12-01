@@ -937,7 +937,7 @@ def _validate_configured_losses(run_module: Any, cfg: Any):
     measured = (
         referenced | set(selected_explicit_losses(cfg)) if active is None else set(active)
     )
-    frozen_queries = {}
+    frozen_queries, contact_plan = {}, []
 
     # Defined terms are inspected conservatively even when this stage does not
     # reference them.  That keeps the gate independent of expression pruning.
@@ -963,13 +963,21 @@ def _validate_configured_losses(run_module: Any, cfg: Any):
                         f"{path}: source: sample requires live sample evidence; "
                         "durable refinement cannot store it in Raw prediction receipts"
                     )
+        planned_contact = frozen and spec_name == "contact_pae" and name in measured
         needs_native_confidence = spec_name in unsupported_frozen_losses or (
             spec_name == "plddt" and configured is not None and configured.get("selector") is not None
         )
-        if frozen and name in measured and needs_native_confidence:
+        if frozen and name in measured and needs_native_confidence and not planned_contact:
             raise ValueError(
                 f"loss {name!r} ({spec_name}): {_FROZEN_AF3} does not supply this legacy confidence query"
             )
+        if planned_contact:
+            from astrolabe.losses.frozen_af3 import contact_requests
+
+            selected = loss_oligomers(configured or {})
+            states = tuple(state for state in stage.get("oligo") or ()
+                           if selected is None or state in selected)
+            contact_plan.extend(contact_requests(states, name, configured or {}))
         if spec_name == "frozen_af3_confidence" and name in measured:
             from astrolabe.losses.frozen_af3 import confidence_query
 
@@ -1003,7 +1011,7 @@ def _validate_configured_losses(run_module: Any, cfg: Any):
                 "configured refinement loss requires live complex poses or a "
                 f"post-eval hook ({name!r}); an exact pose codec is required"
             )
-    return frozen_queries
+    return frozen_queries, tuple(contact_plan)
 
 
 def _validate_static_preflight(run_module: Any, args: Any):
@@ -1238,10 +1246,10 @@ def measure_configured_scores(
 
     if frozen_request_id is not None or getattr(scores, "frozen_af3_raw", None) is not None:
         from astrolabe.losses.frozen_af3 import frozen_af3_score_context
-        from .configured_frozen_af3 import read_configured_frozen_af3
+        from .configured_frozen_af3 import read_configured_frozen_af3_queries
 
-        raw = read_configured_frozen_af3(scores, data, request_id=frozen_request_id)
-        with frozen_af3_score_context(raw):
+        evidence = read_configured_frozen_af3_queries(scores, data, request_id=frozen_request_id)
+        with frozen_af3_score_context(*evidence):
             weighted_score, terms = loss_computer.compute_loss(scores, runtime_config)
     else:
         weighted_score, terms = loss_computer.compute_loss(scores, runtime_config)
@@ -1283,11 +1291,13 @@ def snapshot_score_context(runtime_config, data) -> Blob:
     return reference
 
 
-def _prediction_capture(mode, data, directory, request_id, required):
+def _prediction_capture(mode, data, directory, request_id, frozen_plan):
     if mode is None:
         return {}
     from .configured_frozen_af3 import capture_frozen_af3
     from .native_confidence_prediction import _default_plan
+
+    required, contact_plan = frozen_plan
 
     def capture(evaluator, inputs, runtime_config):
         if required:
@@ -1298,6 +1308,8 @@ def _prediction_capture(mode, data, directory, request_id, required):
                         raise ValueError(f"{state}: {_FROZEN_AF3} does not cover {query}")
         return capture_frozen_af3(
             evaluator, inputs, runtime_config, data=data, directory=directory, request_id=request_id,
+            contact_plan=contact_plan,
+            protein_ipsae2=any(len(fold.chains) > 1 for fold in inputs.values()),
         )
 
     return {"capture": capture}
@@ -1702,7 +1714,7 @@ def _write_json_atomic(path: Path, value: Any) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def _prepare_root_prediction_import(args, search, selected_assets, candidate, *, frozen_queries):
+def _prepare_root_prediction_import(args, search, selected_assets, candidate, *, frozen_plan):
     """Verify a raw-only root in a separate source epoch, before model loading.
 
     Deliberately not resume/migration: only loss configuration and the stage's
@@ -1779,17 +1791,22 @@ def _prepare_root_prediction_import(args, search, selected_assets, candidate, *,
         raise ContractConflict("root import raw structures do not match the selected assemblies")
     if search.prediction_artifact == _FROZEN_AF3:
         from tempfile import TemporaryDirectory
-        from astrolabe.losses.frozen_af3 import covered_confidence
-        from .configured_frozen_af3 import read_configured_frozen_af3
+        from astrolabe.losses.frozen_af3 import covered_confidence, covered_contact_pae
+        from .configured_frozen_af3 import read_configured_frozen_af3_queries
         from .native_scores import restore_scores
 
+        frozen_queries, contact_plan = frozen_plan
         try:
             with TemporaryDirectory(prefix="astrolabe-frozen-root-") as destination:
                 scores = restore_scores(_blob(receipt["raw_scores"]), source_data, destination)
-                raw = read_configured_frozen_af3(scores, source_data, request_id=receipt["_request_hash"])
+                raw, contacts, ipsae2 = read_configured_frozen_af3_queries(
+                    scores, source_data, request_id=receipt["_request_hash"],
+                )
             for state in raw.states:
                 for query in frozen_queries.get(state.state, ()):
-                    covered_confidence(state, query)
+                    covered_confidence(state, query, ipsae2)
+            for entry in contact_plan:
+                covered_contact_pae(contacts, entry)
         except (ValueError, KeyError, TypeError) as error:
             raise ContractConflict(f"root import frozen AF3 evidence: {error}") from error
     return {"path": str(path), "source_sha256": hashlib.sha256(original).hexdigest()}
@@ -1862,7 +1879,7 @@ def _run_configured_refinement_locked(
     global_config.reset()
     run_module = _load_run_module()
 
-    frozen_queries = _validate_static_preflight(run_module, run_cfg)
+    frozen_plan = _validate_static_preflight(run_module, run_cfg)
     try:
         existing_run_dir = (
             Path(str(run_cfg.out_dir)).expanduser().resolve()
@@ -2013,7 +2030,7 @@ def _run_configured_refinement_locked(
             raise ValueError("translated assemblies differ from selected stage assemblies")
         expected_assemblies = assemblies
         root_prediction_import = _prepare_root_prediction_import(
-            args, search, selected_assets, initial_candidate, frozen_queries=frozen_queries,
+            args, search, selected_assets, initial_candidate, frozen_plan=frozen_plan,
         )
         root_score_only = root_prediction_import is not None and (
             search.max_evaluations == 1 or search.max_generations == 0
@@ -2188,7 +2205,7 @@ def _run_configured_refinement_locked(
                 loss_computer=session.loss_computer,
                 **_prediction_capture(
                     search.prediction_artifact, data, output / "frozen-af3",
-                    frozen_request_id(proposal_id, candidate), frozen_queries,
+                    frozen_request_id(proposal_id, candidate), frozen_plan,
                 ),
             )
 
