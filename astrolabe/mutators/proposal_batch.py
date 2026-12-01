@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 from collections import defaultdict
+from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import replace
 import hashlib
@@ -20,6 +21,7 @@ from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import MutableTypes, ProtomerTypes, Segment, get_aa_order
 from astrolabe.design.proposal_rejection import ProposalInfeasible
 from astrolabe.evaluators.utils import StandardScores
+from astrolabe.model_daemon import RequestOutcomeUnknown
 from astrolabe.model_execution import NativeModelClient, capture_native_proposal_requests, kernel_handler
 from astrolabe.mutation_budget import (
     current_mutation_count, exceeded_stack_reference_budget, proposal_allocation, stack_reference_constraints,
@@ -344,13 +346,20 @@ def _dispatch_cpu_proposal(client, alias, budget, count, seed, payload, *, propo
         "protocol": _PROTOCOL, "request_id": request_id, "alias": alias,
         "budget": budget, "count": count, "seed": seed, **payload,
     })
-    if response["request_id"] != request_id or response["alias"] != alias:
-        raise RuntimeError("CPU mutator daemon response does not match the proposal request")
-    samples = tuple(response["samples"])
-    if len(samples) != count:
-        raise RuntimeError("CPU mutator daemon did not return the requested number of draws")
-    receipt = {**proposal_daemon_receipt(client), "seed": seed}
-    return AliasProposal(alias, budget, samples, {}, (receipt,), {})
+    try:
+        if (not isinstance(response, Mapping) or response.get("request_id") != request_id
+                or response.get("alias") != alias):
+            raise ValueError("reply does not match the proposal request")
+        samples = response.get("samples")
+        if (not isinstance(samples, (list, tuple)) or len(samples) != count
+                or any(not isinstance(sample, dict) for sample in samples)):
+            raise ValueError(f"reply does not contain {count} valid draw records")
+        receipt = {**proposal_daemon_receipt(client), "seed": seed}
+    except (KeyError, RuntimeError, TypeError, ValueError) as error:
+        raise RequestOutcomeUnknown(
+            f"CPU mutator proposal {request_id} has an unverified reply: {error}"
+        ) from error
+    return AliasProposal(alias, budget, tuple(samples), {}, (receipt,), {})
 
 
 def _cpu_payload(request):
