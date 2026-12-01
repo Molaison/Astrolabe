@@ -259,6 +259,19 @@ class Runtime:
                 raise ContractConflict("Operation result metadata could not be rebound") from error
         return result
 
+    def _validate_result(self, operation, prepared, result):
+        """Check an owner's result against the issued inputs before accepting it."""
+        validator = getattr(operation, "validate_result", None)
+        if validator is not None:
+            before = self._capture_rng()
+            try:
+                validator(prepared, result)
+                if self._capture_rng() != before:
+                    raise ValueError("Result validation consumed RNG")
+            except Exception as error:
+                self._restore_rng(before)
+                raise ContractConflict("Operation result could not be verified against its issued inputs") from error
+
     def preflight(self, requirements):
         requirements = tuple(requirements)
         if self._preflight is not None:
@@ -359,7 +372,9 @@ class Runtime:
             if previous["status"] == "completed":
                 receipt = self.data.get(_blob(previous["rng"]), design_codec)
                 restore_random_state(self.data.get(receipt.after, design_codec))
-                return self._deliver(operation, self.data.get(_blob(previous["result"]), descriptor.result_codec))
+                result = self.data.get(_blob(previous["result"]), descriptor.result_codec)
+                self._validate_result(operation, prepared, result)
+                return self._deliver(operation, result)
             if previous["status"] in ("issued", "unknown"):
                 if previous["status"] == "issued":
                     previous["status"] = "unknown"
@@ -398,6 +413,7 @@ class Runtime:
                 result = yield from continuation(prepared)
             returned = True
             reference = self.data.put(result, descriptor.result_codec)
+            self._validate_result(operation, prepared, result)
             after = self.data.put(capture_random_state(), design_codec)
             receipt_ref = self.data.put(RNGReceipt(before, after, self.scientific_contract), design_codec)
             self._durable(reference, receipt_ref)

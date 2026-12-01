@@ -28,10 +28,13 @@ from .native_prediction import (
 from .native_scores import (
     NATIVE_STRUCTURE_BYTES_CODEC, restore_scores, snapshot_scores,
 )
+from .native_support import native_score_artifact
 from .operations import _describe_operation
 from .owner import SCIENTIFIC_OWNER
 from .store import ArrayCodec, DataStore, DataclassCodec, JSONCodec
-from .types import Artifact, Blob, Dependency, Evidence, Key, PredictRequest, key_for, manifest
+from .types import (
+    Artifact, Blob, Dependency, Evidence, InputManifest, Key, PredictRequest, key_for, manifest,
+)
 
 
 @dataclass(frozen=True)
@@ -147,8 +150,13 @@ def store_core_conditions(
     return data.put(CoreConditions(states, tuple(attachments)), CORE_CONDITIONS_CODEC)
 
 
-def _load_folding_inputs(data: DataStore, reference: Blob, directory: Path | None = None):
+def _load_folding_inputs(
+    data: DataStore, reference: Blob, directory: Path | None = None, *,
+    expected_folding: Blob | None = None,
+):
     typed = data.get(reference, TYPED_FOLDING_INPUT_CODEC)
+    if expected_folding is not None and typed.folding != expected_folding:
+        raise ValueError("Typed folding input does not match the issued base folding input")
     folds = data.get(typed.folding, FOLDING_INPUT_CODEC)
     bundle = data.get(typed.conditions, CORE_CONDITIONS_CODEC)
     if set(bundle.states) - set(folds):
@@ -234,31 +242,41 @@ def _snapshot_predictions(data, folds, predictions, receipts):
     )
 
 
-def read_typed_prediction(evidence: Evidence, data: DataStore) -> TypedPredictionRaw:
-    """Read and validate the published Core outcome without entering its evaluator."""
+def read_typed_prediction(
+    evidence: Evidence, data: DataStore, *, issued_inputs: InputManifest | None = None,
+) -> TypedPredictionRaw:
+    """Validate a Core outcome and, when supplied, its original Runtime input manifest."""
     artifacts = [row for row in evidence.artifacts if row.content.codec == TYPED_PREDICTION_RAW_CODEC.identity]
     if len(artifacts) != 1:
         raise ValueError("Evidence requires exactly one typed prediction Raw artifact")
     artifact = artifacts[0]
     raw = data.get(artifact.content, TYPED_PREDICTION_RAW_CODEC)
+    dependencies = artifact.inputs.dependencies
     if (raw.request_id != artifact.inputs.identity.digest
             or artifact.candidate != evidence.evaluated_candidate
-            or manifest(artifact.inputs.dependencies) != artifact.inputs
-            or not set(artifact.inputs.dependencies).issubset(evidence.inputs.dependencies)
-            or Dependency("typed-folding-input", raw.folding.identity) not in artifact.inputs.dependencies
-            or Dependency("runtime-config", raw.runtime_config.identity) not in artifact.inputs.dependencies
+            or manifest(dependencies) != artifact.inputs
+            or (issued_inputs is not None and artifact.inputs != issued_inputs)
+            or not set(dependencies).issubset(evidence.inputs.dependencies)
+            or Dependency("candidate", artifact.candidate) not in dependencies
+            or Dependency("sample", key_for(artifact.sample)) not in dependencies
+            or Dependency("typed-folding-input", raw.folding.identity) not in dependencies
+            or Dependency("runtime-config", raw.runtime_config.identity) not in dependencies
             or artifact.identity != _raw_artifact_identity(artifact)):
         raise ValueError("Typed prediction Raw does not match the issued input proof")
-    folds = _load_folding_inputs(data, raw.folding)
+    folding, = (row.identity for row in dependencies if row.role == "folding-input")
+    folds = _load_folding_inputs(
+        data, raw.folding, expected_folding=Blob(folding, FOLDING_INPUT_CODEC.identity),
+    )
     data.get(raw.runtime_config, _JSON)
-    for legacy in evidence.artifacts:
-        if (legacy.content == raw.scores and legacy.inputs == artifact.inputs
-                and legacy.sample == artifact.sample and legacy.candidate == artifact.candidate):
-            break
-    else:
+    legacy = native_score_artifact(evidence)
+    if (legacy.content != raw.scores or legacy.inputs != artifact.inputs
+            or legacy.sample != artifact.sample or legacy.candidate != artifact.candidate
+            or legacy.occurrences != artifact.occurrences or legacy.derived_from != artifact.derived_from):
         raise ValueError("Typed prediction Raw has no matching native score snapshot")
     with TemporaryDirectory(prefix="astrolabe-core-score-proof-") as directory:
-        restore_scores(raw.scores, data, directory)
+        scores = restore_scores(raw.scores, data, directory)
+    if len(scores.names) != len(folds) or set(scores.names) != set(folds):
+        raise ValueError("Typed prediction Raw score states do not match the issued input proof")
     if tuple(row.state for row in raw.states) != tuple(folds):
         raise ValueError("Typed prediction Raw states do not match the issued input proof")
     receipts = _check_receipts(folds, tuple(receipt for state in raw.states for receipt in state.conditions))
@@ -340,8 +358,16 @@ class NativeCorePredictionOperation(NativePredictionOperation):
         )
         return result.with_measurements(evidence.measurements)
 
-    def _read_result(self, evidence):
-        read_typed_prediction(evidence, self.bindings.data)
+    def validate_result(self, prepared, evidence):
+        # Runtime calls this before committing completion and again when
+        # recovering the same slot. The issued proof comes from the caller.
+        read_typed_prediction(evidence, self.bindings.data, issued_inputs=prepared.inputs)
+        snapshot = native_score_artifact(evidence)
+        request = prepared.request
+        occurrences = tuple(row for row in request.system.occurrences if row.assembly in request.assemblies)
+        if (snapshot.occurrences != occurrences
+                or snapshot.derived_from != tuple(row.identity for row in request.sources)):
+            raise ValueError("Typed prediction Raw does not match the issued occurrences or sources")
 
 
 def make_typed_evaluator_operation(alias, factory, bindings, *, version, model_identity):
@@ -356,7 +382,6 @@ def make_typed_evaluator_operation(alias, factory, bindings, *, version, model_i
         model_identity=base.descriptor.identity,
         request_codec=TYPED_PREDICT_REQUEST_CODEC,
         paid_boundary="predict", reference_codecs=codecs,
-        on_result=NativeCorePredictionOperation._read_result,
     )
     operation = NativeCorePredictionOperation(
         descriptor, factory=factory, bindings=bindings, options={},
@@ -365,5 +390,4 @@ def make_typed_evaluator_operation(alias, factory, bindings, *, version, model_i
         owner=base.owner,
     )
     operation.reference_codecs = codecs
-    operation.on_result = operation._read_result
     return operation
