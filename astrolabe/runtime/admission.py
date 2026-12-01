@@ -93,6 +93,15 @@ preceding window halves concurrency; OOM does so immediately. These are tunable
 conservative policy defaults, not measured performance claims. Sampling and
 waiting happen on broker threads, with one thread per bounded client connection.
 Scientific budgets, model semantics, batch sizes, seeds and retries are untouched.
+
+An optional broker-local af3_inference_qualification={device_uuid, identity,
+shape} requires max_concurrency=2. It binds once to the first two matching
+GPU model registrations, identified by model ID and PID/start epoch. It can
+admit a second certified no-wait infer only between those distinct owners,
+with live, positive evaluation_memory reservations and fresh device headroom.
+Changing the bound registrations, OOM, fencing or capacity backoff retires
+the qualification for this broker. The broker does not promote the adaptive
+limit from trial overlaps. Clients use the ordinary staged lease protocol.
 """
 
 from __future__ import annotations
@@ -239,6 +248,7 @@ class _Controller:
         self.utilization_sum = 0.0
         self.utilization_samples = 0
         self.peak_memory_fraction = 0.0
+        self.window_qualified = False
         self.last_decision = "conservative_start"
 
     def tick(self):
@@ -265,6 +275,21 @@ class ResourceBroker:
         self.min_observations = nonnegative(config.get("min_observations", 4), "min_observations")
         if self.cap < 1 or self.min_observations < 1:
             raise ValueError("concurrency and observation counts must be positive")
+        self._af3_qualification_key = None
+        self._af3_qualification_pair = None
+        self._af3_qualification_retired = None
+        if "af3_inference_qualification" in config:
+            trial = config["af3_inference_qualification"]
+            fields = ("device_uuid", "identity", "shape")
+            if (not isinstance(trial, dict) or set(trial) != set(fields)
+                    or any(not isinstance(trial[name], str) or not trial[name].strip()
+                           or len(trial[name]) > 512 for name in fields)
+                    or not trial["device_uuid"].startswith("GPU-")):
+                raise ValueError("af3_inference_qualification requires an exact device_uuid, identity and shape")
+            if self.cap != 2:
+                raise ValueError("af3_inference_qualification requires max_concurrency=2")
+            self._af3_qualification_key = ("alphafold3", trial["identity"], trial["shape"],
+                                           "infer", trial["device_uuid"])
         self.interval = _positive(config.get("sample_interval", 1.0), "sample_interval")
         self.max_age = _positive(config.get("sample_max_age", 5.0), "sample_max_age")
         self.telemetry_recovery = config.get("telemetry_recovery", False)
@@ -506,6 +531,9 @@ class ResourceBroker:
                 self._sample = validate_sample(self.sampler()) if self.config["devices"] else {}
                 self._sample_at = time.monotonic()
                 self._resolve_devices(self._sample)
+                if (self._af3_qualification_key is not None
+                        and self._af3_qualification_key[-1] not in self._devices):
+                    raise AdmissionError("AF3 qualification GPU UUID is not an exact configured device")
                 self._take_locks()
                 directory = str(self.config.get("socket_dir", f"/tmp/astrolabe-resource-{os.getuid()}"))
                 self._private_dir(directory)
@@ -615,6 +643,7 @@ class ResourceBroker:
                             1, self._device_limits[device] // 2)
                         controller.limit = max(1, controller.limit // 2)
                         controller.last_decision = "memory_pressure"
+                        self._retire_af3_qualification(device, "memory_pressure")
                 try:
                     snapshot = self._snapshot()
                     self._event("sample", healthy=snapshot["healthy"],
@@ -653,6 +682,8 @@ class ResourceBroker:
                     pass  # A telemetry fault must never prevent cleanup.
         for owner in dead:
             self._rss_residents.pop(owner, None)
+        if dead:
+            self._refresh_af3_qualification_pair()
         if not self._rss_residents:
             self._ram_observation_error = None
         self._cv.notify_all()
@@ -873,6 +904,63 @@ class ResourceBroker:
             return None
         return needed
 
+    def _retire_af3_qualification(self, device, reason):
+        if (self._af3_qualification_key is not None
+                and self._af3_qualification_key[-1] == device
+                and self._af3_qualification_retired is None):
+            self._af3_qualification_retired = reason
+
+    def _refresh_af3_qualification_pair(self):
+        if self._af3_qualification_key is None or self._af3_qualification_retired is not None:
+            return
+        backend, identity, _, _, device = self._af3_qualification_key
+        registrations = {}
+        for model_id, model in self._models.items():
+            metadata = model["metadata"] or {}
+            if (model["device"] == device and metadata.get("backend") == backend
+                    and metadata.get("identity") == identity):
+                registrations[model_id] = model["owner"]
+        if self._af3_qualification_pair is not None:
+            if registrations != self._af3_qualification_pair:
+                self._retire_af3_qualification(device, "owner_pair_changed")
+        elif len(registrations) == 2 and len({owner[0] for owner in registrations.values()}) == 2:
+            self._af3_qualification_pair = registrations
+        elif len(registrations) >= 2:
+            self._retire_af3_qualification(device, "owner_pair_ambiguous")
+
+    def _qualified_af3_peer(self, request, active):
+        pair = self._af3_qualification_pair
+        if (pair is None or self._af3_qualification_retired is not None
+                or request["key"] != self._af3_qualification_key or len(active) != 1):
+            return None
+        peer = active[0]
+        device = request["affinity"]
+        if (peer["key"] != request["key"] or
+                {request["owner"], peer["owner"]} != set(pair.values())):
+            return None
+        for model_id, owner in pair.items():
+            if _owner_exited(owner):
+                self._retire_af3_qualification(device, "owner_pair_changed")
+                return None
+            model = self._models[model_id]
+            if not model["declared_bytes"] or not model["reserved"]:
+                return None
+        for inference in (request, peer):
+            if not inference["evaluator_inference"] or not inference["no_wait"]:
+                return None
+            reservation = self._evaluation_reservation(inference)
+            if reservation["phase"] != "evaluation_memory" or not reservation["reserved"] or reservation["unknown"]:
+                return None
+        sample = self._sample[device]
+        if 1 - sample["free_bytes"] / sample["total_bytes"] >= self.memory_pressure_fraction:
+            self._retire_af3_qualification(device, "memory_pressure")
+            return None
+        # Borrowed stages normally trust the earlier capacity admission.
+        # Recheck backing for all held reservations before adding this overlap.
+        if self._device_fit(dict(request, reservation_token=None), device) is None:
+            return None
+        return peer
+
     def _fit(self, request):
         if request.get("reservation_token") is not None:
             self._evaluation_reservation(request)
@@ -896,9 +984,9 @@ class ResourceBroker:
             return None
         if request["resource"] == "cpu":
             if request.get("capacity_only"):
-                return None, 0
-            return (None, 0) if sum(r["resource"] == "cpu" and not r.get("capacity_only")
-                                    for r in leases) < self.cpu_slots else None
+                return None, 0, None
+            return (None, 0, None) if sum(r["resource"] == "cpu" and not r.get("capacity_only")
+                                          for r in leases) < self.cpu_slots else None
         controller = self._controllers.setdefault(request["key"], _Controller())
         bound_devices = {r["device"] for r in self._models.values() if self._model_matches(r, request) and r["device"]}
         for device in self._devices:
@@ -909,10 +997,9 @@ class ResourceBroker:
             device_leases = [r for r in leases if r["device"] == device]
             if any(r.get("fenced") for r in device_leases):
                 continue
+            qualified_peer = None
             if _uses_gpu_slot(request):
                 active = [r for r in device_leases if _uses_gpu_slot(r)]
-                if len(active) >= self._device_limits[device]:
-                    continue
                 if active and (not request["certified"] or request["phase"] == "load"
                                or any(not r["certified"] or r["phase"] == "load" for r in active)):
                     continue
@@ -925,11 +1012,13 @@ class ResourceBroker:
                         and r["identity"] == request["identity"])
                     for r in active
                 )
-                if same_scope_count >= controller.limit:
-                    continue
+                if len(active) >= self._device_limits[device] or same_scope_count >= controller.limit:
+                    qualified_peer = self._qualified_af3_peer(request, active)
+                    if qualified_peer is None:
+                        continue
             reserved = self._device_fit(request, device)
             if reserved is not None:
-                return device, reserved
+                return device, reserved, qualified_peer
         return None
 
     def _acquire(self, raw, owner, conn):
@@ -945,6 +1034,7 @@ class ResourceBroker:
             nonnegative_timeout = isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and math.isfinite(timeout) and timeout >= 0
             if not nonnegative_timeout:
                 raise AdmissionError("invalid timeout")
+        request["no_wait"] = timeout == 0
         deadline = None if timeout is None else time.monotonic() + timeout
         fit = self._fit(request) if ready else None
         if fit is None and timeout == 0 and request["resource"] == "gpu":
@@ -1020,11 +1110,16 @@ class ResourceBroker:
             if queued and deadline is not None and time.monotonic() >= deadline:
                 raise AdmissionTimeout("admission deadline expired")
             token = uuid_module.uuid4().hex
-            device, reserved = fit
+            device, reserved, qualified_peer = fit
             request.update(device=device, reserved=reserved, token=token, connection=conn, fenced=False)
-            self._event("acquire", token=token, pid=owner[0], device=device, key=request["key"], reserved_bytes=reserved)
+            qualification = ({"af3_qualification_peer_pid": qualified_peer["owner"][0]}
+                             if qualified_peer is not None else {})
+            self._event("acquire", token=token, pid=owner[0], device=device, key=request["key"],
+                        reserved_bytes=reserved, **qualification)
             self._persist_fence(device, "lease", token, owner)
             self._leases[token] = request
+            if qualified_peer is not None:
+                qualified_peer["af3_qualification"] = request["af3_qualification"] = True
             if _uses_gpu_slot(request):
                 controller = self._controllers[request["key"]]
                 controller.tick()
@@ -1051,6 +1146,7 @@ class ResourceBroker:
             record["connection"] = None
             if record["device"]:
                 self._controllers[record["key"]].limit = 1
+                self._retire_af3_qualification(record["device"], "fenced")
             try:
                 self._event("fence", token=token, pid=record["owner"][0], error=error)
             except AdmissionError:
@@ -1085,22 +1181,27 @@ class ResourceBroker:
         request = self._leases.get(token)
         if request is None:
             return True
+        out_of_memory = oom or (error and ("out of memory" in error.lower() or "oom" in error.lower()))
+        if out_of_memory:
+            self._retire_af3_qualification(request["device"], "oom")
         if (request.get("capacity_only") and not _owner_exited(request["owner"])
                 and any(r.get("reservation_token") == token for r in self._leases.values())):
             # A disconnect or out-of-order finish is not device completion.
             request["fenced"] = True
+            self._retire_af3_qualification(request["device"], "fenced")
             return False
         try:
             self._persist_fence(request["device"], "lease", token)
         except AdmissionError:
             request["fenced"] = True
+            self._retire_af3_qualification(request["device"], "fenced")
             return False
         del self._leases[token]
         if _uses_gpu_slot(request):
             controller = self._controllers[request["key"]]
             controller.tick()
             controller.active -= 1
-            if oom or (error and ("out of memory" in error.lower() or "oom" in error.lower())):
+            if out_of_memory:
                 controller.limit = max(1, controller.limit // 2)
                 self._device_limits[request["device"]] = max(
                     1, self._device_limits[request["device"]] // 2)
@@ -1108,9 +1209,11 @@ class ResourceBroker:
                 controller.window_completed = 0
                 controller.busy = 0.0
                 controller.throughput = None
+                controller.window_qualified = False
             elif error is None:
                 controller.completed += 1
                 controller.window_completed += 1
+                controller.window_qualified |= request.get("af3_qualification", False)
                 if controller.window_completed >= self.min_observations and controller.busy >= self.window:
                     rate = controller.window_completed / controller.busy
                     degraded = controller.throughput is not None and rate < controller.throughput * (1 - self.drop)
@@ -1127,8 +1230,12 @@ class ResourceBroker:
                         self._device_limits[request["device"]] = max(
                             1, self._device_limits[request["device"]] // 2)
                         controller.last_decision = "throughput_regression"
+                        self._retire_af3_qualification(request["device"], "throughput_regression")
                     elif pressure:
                         controller.last_decision = "memory_pressure"
+                        self._retire_af3_qualification(request["device"], "memory_pressure")
+                    elif controller.window_qualified:
+                        controller.last_decision = "qualification_overlap"
                     elif (ready and request["certified"] and utilization is not None
                           and utilization < self.target_utilization):
                         controller.limit = min(self.cap, controller.limit + 1)
@@ -1157,6 +1264,7 @@ class ResourceBroker:
                     controller.utilization_sum = 0.0
                     controller.utilization_samples = 0
                     controller.peak_memory_fraction = 0.0
+                    controller.window_qualified = False
         try:
             self._event("release", token=token, error=error, oom=oom)
         except AdmissionError:
@@ -1417,6 +1525,7 @@ class ResourceBroker:
         del self._models[prepared_id]
         load["reserved"] -= size_for_device
         load["resident_bytes"] = max(0, load["resident_bytes"] - size_for_device)
+        self._refresh_af3_qualification_pair()
         self._cv.notify_all()
         return dict(model_id=request["model_id"], device=device, resident_bytes=size_for_device,
                     resident_ram_bytes=resident_ram, resident_ram_source="declared",
@@ -1494,6 +1603,7 @@ class ResourceBroker:
             self._models[model_id] = dict(owner=owner, registrar=peer, worker_epoch=worker_epoch,
                                          device=device, reserved=size_for_device, declared_bytes=size,
                                          resident_ram_bytes=resident_ram, resident_ram_source=source, unknown=(size == 0), observed=False, metadata=metadata)
+            self._refresh_af3_qualification_pair()
             return dict(model_id=model_id, device=device, resident_bytes=size_for_device, resident_ram_bytes=resident_ram, resident_ram_source=source)
         raise AdmissionError("model resident reservation unavailable")
 
@@ -1518,6 +1628,7 @@ class ResourceBroker:
             raise AdmissionError("cannot unregister a model while its owner holds a device lease")
         self._persist_fence(record["device"], "model", model_id)
         del self._models[model_id]
+        self._refresh_af3_qualification_pair()
         try:
             self._event("unregister_model", model_id=model_id)
         except AdmissionError:
@@ -1540,7 +1651,7 @@ class ResourceBroker:
                       "no_ready_device_request")
             return dict(**spec, sample=row, concurrency=self._device_limits[device],
                         activity_reason=reason)
-        return dict(closed=self._closed, healthy=not (self._closed or self.log.error or self._sample_error or self._fence_error or self._ram_observation_error or age > self.max_age),
+        snapshot = dict(closed=self._closed, healthy=not (self._closed or self.log.error or self._sample_error or self._fence_error or self._ram_observation_error or age > self.max_age),
                     telemetry_error=self.log.error or self._sample_error, fence_error=self._fence_error,
                     ram_observation_error=self._ram_observation_error, sample_age=age,
                     devices={uuid: device_state(uuid, spec) for uuid, spec in self._devices.items()},
@@ -1564,6 +1675,15 @@ class ResourceBroker:
                                       utilization_samples=v.utilization_samples,
                                       last_decision=v.last_decision,
                                       queue=sum(r["key"] == k for r in self._pending)) for k, v in self._controllers.items()])
+        if self._af3_qualification_key is not None:
+            _, identity, shape, _, device = self._af3_qualification_key
+            snapshot["af3_inference_qualification"] = dict(
+                device_uuid=device, identity=identity, shape=shape,
+                owners=[dict(model_id=model_id, pid=owner[0], process_epoch=owner[1])
+                        for model_id, owner in (self._af3_qualification_pair or {}).items()],
+                retired_reason=self._af3_qualification_retired,
+            )
+        return snapshot
 
     def close(self):
         with self._close_lock:
