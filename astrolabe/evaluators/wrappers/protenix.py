@@ -12,6 +12,7 @@ from collections import defaultdict
 from collections.abc import Mapping as ABCMapping, MutableMapping
 from contextlib import nullcontext
 from copy import deepcopy
+from io import StringIO
 from os.path import join as opjoin
 from pathlib import Path
 from typing import Mapping, Any
@@ -24,6 +25,7 @@ from torch import distributed as dist
 
 from astrolabe.core import global_config
 from astrolabe.core.folding_input import DnaChain, Ligand, ProteinChain, RnaChain
+from astrolabe.design.types import key_for
 from astrolabe.evaluators.x_masking import preserve_unknown_residue_sequence
 
 # Prefer vendored Protenix code under `vendor/protenix` over any globally installed
@@ -722,10 +724,6 @@ def _minimal_a3m(sequence: str, header: str = "query") -> str:
     return f">{header}\n{sequence}\n"
 
 
-def _template_dir_for_protenix(*, cplx: str) -> Path:
-    return Path(global_config.out_dir) / "sequences" / "protenix_templates" / str(cplx)
-
-
 def _get_nested_config_value(configs: Any, path: str, default: Any = None) -> Any:
     cur = configs
     for part in path.split("."):
@@ -748,12 +746,33 @@ def _inline_template_pdb_id(mmcif: str) -> str:
     return match.group(1).lower()
 
 
-def _materialize_inline_templates(
-    *, chain: ProteinChain, cplx: str, entity_id: int
-) -> str | None:
-    templates = getattr(chain, "templates", None) or ()
-    if not templates:
-        return None
+def _normalize_inline_template_cif(mmcif: str) -> str:
+    """Use the peptide spelling recognized by Protenix's native TemplateParser."""
+    from biotite.structure.io.pdbx import CIFColumn, CIFFile
+
+    cif = CIFFile.read(StringIO(mmcif))
+    changed = False
+    for block in cif.values():
+        components = block.get("chem_comp")
+        if components is None or "type" not in components:
+            continue
+        column = components["type"]
+        values = column.as_array(str)
+        normalized = [
+            value.lower() if "peptide" in value.lower() else value
+            for value in values
+        ]
+        if not np.array_equal(values, normalized):
+            components["type"] = CIFColumn(normalized, mask=column.mask)
+            changed = True
+    if not changed:
+        return mmcif
+    output = StringIO()
+    cif.write(output)
+    return output.getvalue()
+
+
+def _materialize_inline_templates(*, cplx: str, chains: Mapping[int, ProteinChain]) -> dict[int, str]:
     _lazy_import_protenix()
     if TemplateParser is None:
         raise RuntimeError(
@@ -761,63 +780,73 @@ def _materialize_inline_templates(
             "in the vendored Protenix installation."
         )
 
-    root = _template_dir_for_protenix(cplx=cplx)
-    mmcif_dir = root / "mmcif"
-    hits: list[str] = []
-    release_dates_path = root / "release_date_cache.json"
-    release_dates = (
-        json.loads(release_dates_path.read_text(encoding="utf-8"))
-        if release_dates_path.exists()
-        else {}
-    )
-    if not isinstance(release_dates, dict):
-        raise ValueError(f"Invalid Protenix template release-date cache: {release_dates_path}")
+    originals: dict[str, str] = {}
+    cifs: dict[str, str] = {}
+    release_dates: dict[str, dict[str, str]] = {}
+    chain_sequences: dict[str, Mapping[str, str]] = {}
+    entity_hits: dict[int, str] = {}
+    for entity_id, chain in chains.items():
+        hits: list[str] = []
+        for template in chain.templates or ():
+            mmcif = getattr(template, "mmcif", None)
+            if not isinstance(mmcif, str) or not mmcif.strip():
+                raise ValueError("Inline AF3 template is missing its mmCIF content.")
+            pdb_id = _inline_template_pdb_id(mmcif)
+            if originals.setdefault(pdb_id, mmcif) != mmcif:
+                raise ValueError(
+                    f"Conflicting inline mmCIF content for Protenix template {pdb_id} in {cplx!r}."
+                )
+            if pdb_id not in cifs:
+                native_mmcif = _normalize_inline_template_cif(mmcif)
+                parsed = TemplateParser.parse(file_id=pdb_id, mmcif_string=native_mmcif)
+                if parsed.mmcif_object is None:
+                    raise ValueError(
+                        f"Failed to parse inline AF3 template {pdb_id}: {parsed.errors!r}"
+                    )
+                release_date = parsed.mmcif_object.header.get("release_date")
+                if not release_date:
+                    raise ValueError(
+                        f"Inline AF3 template {pdb_id} has no mmCIF release date."
+                    )
+                cifs[pdb_id] = native_mmcif
+                release_dates[pdb_id] = {"release_date": release_date}
+                chain_sequences[pdb_id] = parsed.mmcif_object.chain_to_seqres
 
-    for template in templates:
-        mmcif = getattr(template, "mmcif", None)
-        if not isinstance(mmcif, str) or not mmcif.strip():
-            raise ValueError("Inline AF3 template is missing its mmCIF content.")
-        pdb_id = _inline_template_pdb_id(mmcif)
-        parsed = TemplateParser.parse(file_id=pdb_id, mmcif_string=mmcif)
-        if parsed.mmcif_object is None:
-            raise ValueError(
-                f"Failed to parse inline AF3 template {pdb_id}: {parsed.errors!r}"
+            # Protenix builds its own alignment. AF3 indices only narrow the
+            # possible source chains here.
+            template_map = getattr(template, "query_to_template_map", {}) or {}
+            last_mapped_index = max((int(index) for index in template_map.values()), default=-1)
+            candidates = [
+                (chain_id, sequence)
+                for chain_id, sequence in chain_sequences[pdb_id].items()
+                if last_mapped_index < len(sequence)
+            ]
+            if len(candidates) != 1:
+                raise ValueError(
+                    f"Inline AF3 template {pdb_id} must resolve to exactly one chain "
+                    f"compatible with templateIndices; found {[chain_id for chain_id, _ in candidates]!r}."
+                )
+            chain_id, sequence = candidates[0]
+            hits.append(
+                f">{pdb_id}_{chain_id}/1-{len(sequence)} mol:protein "
+                f"length:{len(sequence)}\n{sequence}\n"
             )
-        release_date = parsed.mmcif_object.header.get("release_date")
-        if not release_date:
-            raise ValueError(
-                f"Inline AF3 template {pdb_id} has no mmCIF release date."
-            )
-        template_map = getattr(template, "query_to_template_map", {}) or {}
-        mapped_indices = [int(index) for index in template_map.values()]
-        candidates = [
-            (chain_id, sequence)
-            for chain_id, sequence in parsed.mmcif_object.chain_to_seqres.items()
-            if not mapped_indices or max(mapped_indices) < len(sequence)
-        ]
-        if len(candidates) != 1:
-            raise ValueError(
-                f"Inline AF3 template {pdb_id} must resolve to exactly one chain "
-                f"compatible with templateIndices; found {[chain_id for chain_id, _ in candidates]!r}."
-            )
-        chain_id, template_sequence = candidates[0]
-        cif_path = mmcif_dir / f"{pdb_id}.cif"
-        if cif_path.exists() and cif_path.read_text(encoding="utf-8") != mmcif:
-            raise ValueError(
-                f"Conflicting inline mmCIF content for Protenix template {pdb_id} in {cplx!r}."
-            )
-        _write_text_atomic(cif_path, mmcif)
-        release_dates[pdb_id] = {"release_date": release_date}
-        hits.append(
-            f">{pdb_id}_{chain_id}/1-{len(template_sequence)} mol:protein "
-            f"length:{len(template_sequence)}\n{template_sequence}\n"
-        )
+        entity_hits[entity_id] = "".join(hits)
 
-    _write_text_atomic(release_dates_path, json.dumps(release_dates, sort_keys=True))
+    # Protenix caches release dates by filename and reads coordinates by PDB ID.
+    # Give both paths the identity of this complete set of template inputs.
+    revision = key_for((cifs, tuple(sorted(entity_hits.items())))).digest
+    root = Path(global_config.out_dir) / "sequences" / "protenix_templates" / str(cplx) / revision
+    for pdb_id, mmcif in cifs.items():
+        _write_text_atomic(root / "mmcif" / f"{pdb_id}.cif", mmcif)
+    _write_text_atomic(root / "release_date_cache.json", json.dumps(release_dates, sort_keys=True))
     _write_text_atomic(root / "obsolete_to_successor.json", "{}")
-    hit_path = root / str(entity_id) / "inline_templates.a3m"
-    _write_text_atomic(hit_path, "".join(hits))
-    return str(hit_path)
+    paths: dict[int, str] = {}
+    for entity_id, hits in entity_hits.items():
+        hit_path = root / str(entity_id) / "inline_templates.a3m"
+        _write_text_atomic(hit_path, hits)
+        paths[entity_id] = str(hit_path)
+    return paths
 
 
 def _make_inline_template_featurizer(configs: Any, *, template_paths: list[str]):
@@ -869,6 +898,7 @@ def from_af3_to_protenix(
 ):
     protenix_inputs = {"name": cplx, "sequences": []}
     chain_id_to_entities: dict[str, list[int]] = defaultdict(list)
+    template_chains: dict[int, ProteinChain] = {}
 
     def _single_entity_id(chain_id: str, *, purpose: str) -> int:
         entities = chain_id_to_entities.get(str(chain_id)) or []
@@ -917,12 +947,8 @@ def from_af3_to_protenix(
                 "precomputed_msa_dir": str(msa_dir),
                 "pairing_db": "uniref100",
             }
-            if use_templates:
-                templates_path = _materialize_inline_templates(
-                    chain=chain, cplx=cplx, entity_id=entity_id
-                )
-                if templates_path is not None:
-                    chain_input["templatesPath"] = templates_path
+            if use_templates and getattr(chain, "templates", None):
+                template_chains[entity_id] = chain
             chain_type = "proteinChain"
             protenix_inputs["sequences"].append({chain_type: chain_input})
         elif isinstance(chain, DnaChain):
@@ -983,6 +1009,10 @@ def from_af3_to_protenix(
                     )
             else:
                 raise ValueError("Ligand chain must have either smiles or ccd_ids")
+
+    if template_chains:
+        for entity_id, path in _materialize_inline_templates(cplx=cplx, chains=template_chains).items():
+            protenix_inputs["sequences"][entity_id - 1]["proteinChain"]["templatesPath"] = path
 
     bonded = getattr(cplx_input, "bonded_atom_pairs", None) or []
     if bonded:
