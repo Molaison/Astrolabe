@@ -81,10 +81,13 @@ No fit/device/reservation action occurs while telemetry is unknown. Startup,
 model registration and already-granted work keep their old contracts.
 
 Controller key is (backend, identity, shape, phase/operation). Unknown concurrency
-starts at one. Uncertified GPU work and all GPU load phases exclusively hold the
-physical device. All overlapping work must be certified and share a device-wide
-max_concurrency cap. Only explicitly certified ready work may probe up to configured
-max_concurrency (default 1), after min_observations=4 completions AND a 1s
+starts at one. Staged inference and legacy device computation share the same device
+slots. Uncertified computation and GPU load phases require exclusive use of those
+slots on the physical device. All overlapping computations must be certified and
+share a device-wide max_concurrency cap. Capacity reservations and their
+prepare/finalize operations consume no device slot. Only explicitly certified ready
+work may probe up to configured max_concurrency (default 1), after
+min_observations=4 completions AND a 1s
 observation_window of busy time. A throughput_drop_fraction=0.15 relative to the
 preceding window halves concurrency; OOM does so immediately. These are tunable
 conservative policy defaults, not measured performance claims. Sampling and
@@ -191,6 +194,11 @@ def _positive(value, name):
     if isinstance(value, bool) or not isinstance(value, (float, int)) or not math.isfinite(value) or value <= 0:
         raise ValueError(f"{name} must be positive and finite")
     return value
+
+
+def _uses_gpu_slot(request):
+    return (request["resource"] == "gpu" and not request["capacity_only"]
+            and (request["reservation_token"] is None or request["evaluator_inference"]))
 
 
 def _send(sock, obj, limit):
@@ -901,26 +909,23 @@ class ResourceBroker:
             device_leases = [r for r in leases if r["device"] == device]
             if any(r.get("fenced") for r in device_leases):
                 continue
-            if request.get("evaluator_inference"):
-                self._evaluation_reservation(request)
-                # Evaluator slots count complete model computations only.
-                active = [r for r in device_leases if r.get("evaluator_inference")
-                          and r["backend"] == request["backend"]
-                          and r["identity"] == request["identity"]]
-                if len(active) >= (controller.limit if request["certified"] else 1):
-                    continue
-            elif not request.get("capacity_only") and not request.get("reservation_token"):
-                # Preserve legacy scheduling for unconverted modules. A staged
-                # evaluator and its transfers do not consume this compute gate.
-                active = [r for r in device_leases
-                          if not r.get("capacity_only") and not r.get("reservation_token")]
+            if _uses_gpu_slot(request):
+                active = [r for r in device_leases if _uses_gpu_slot(r)]
                 if len(active) >= self._device_limits[device]:
                     continue
                 if active and (not request["certified"] or request["phase"] == "load"
                                or any(not r["certified"] or r["phase"] == "load" for r in active)):
                     continue
-                same_key = [r for r in active if r["key"] == request["key"]]
-                if len(same_key) >= (controller.limit if request["certified"] else 1):
+                # Staged inference charges the model's active forwards across
+                # shapes against the incoming request's controller limit.
+                same_scope_count = sum(
+                    r["key"] == request["key"]
+                    or (request["evaluator_inference"] and r["evaluator_inference"]
+                        and r["backend"] == request["backend"]
+                        and r["identity"] == request["identity"])
+                    for r in active
+                )
+                if same_scope_count >= controller.limit:
                     continue
             reserved = self._device_fit(request, device)
             if reserved is not None:
@@ -1020,8 +1025,7 @@ class ResourceBroker:
             self._event("acquire", token=token, pid=owner[0], device=device, key=request["key"], reserved_bytes=reserved)
             self._persist_fence(device, "lease", token, owner)
             self._leases[token] = request
-            if (device and not request.get("capacity_only")
-                    and (not request.get("reservation_token") or request.get("evaluator_inference"))):
+            if _uses_gpu_slot(request):
                 controller = self._controllers[request["key"]]
                 controller.tick()
                 controller.active += 1
@@ -1092,8 +1096,7 @@ class ResourceBroker:
             request["fenced"] = True
             return False
         del self._leases[token]
-        if (request["device"] and not request.get("capacity_only")
-                and (not request.get("reservation_token") or request.get("evaluator_inference"))):
+        if _uses_gpu_slot(request):
             controller = self._controllers[request["key"]]
             controller.tick()
             controller.active -= 1
