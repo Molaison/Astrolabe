@@ -1,0 +1,16 @@
+# Separate two-alias invalidation replay. Each alias has one distinct shared site.
+steps: 3
+mutator:
+  mutator_terms:
+    XMix:
+      _type: xmix
+      x_fraction: 0.0
+      aa_set: [Y]
+      position_selector:
+        identity: segment
+        expression: positions(5, chain='A') | positions(5, chain='B')
+stages:
+  default:
+    mutators: [MCMC, XMix]
+    mutation_num: 2
+    acceptance_gate: 'step == 1'
