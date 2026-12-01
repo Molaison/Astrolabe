@@ -14,6 +14,7 @@ class SelectorBackend:
 
 SEQUENCE = SelectorBackend("sequence")
 EVALUATION_SCORES = SelectorBackend("evaluation_scores")
+HIPAE = SelectorBackend("evaluation_scores", ("Bio", "scipy"))
 ROSETTA = SelectorBackend("rosetta", ("pyrosetta",))
 NATIVE_COORDINATES = SelectorBackend("native", ("gemmi",))
 NATIVE_DISTANCES = SelectorBackend("native", ("gemmi", "scipy"))

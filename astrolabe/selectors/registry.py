@@ -189,6 +189,14 @@ def _register_defaults() -> None:
             pose_required=False,
             backend=backend,
         )
+    SelectorRegistry.register(
+        "hipae_interface",
+        module="astrolabe.selectors.hipae",
+        class_name="hipae_interface",
+        context="selection_context",
+        pose_required=False,
+        backend=backends.HIPAE,
+    )
     for name in ("hole_surface", "pore_bottleneck"):
         SelectorRegistry.register(
             name,
