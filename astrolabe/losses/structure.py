@@ -5,6 +5,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import List, Optional
 
 import Bio
@@ -478,6 +480,7 @@ _USALIGN_RMSD_RE = re.compile(r"RMSD=\s*([0-9]+(?:\.[0-9]+)?)")
 _USALIGN_TMSCORE_RE = re.compile(
     r"TM-score=\s*([0-9]+(?:\.[0-9]+)?)\s*\(normalized by length of Structure_(\d):"
 )
+_USALIGN_NORMALIZER_RE = re.compile(r"\(normalized by length of Structure_([12]):\s*L=(\d+)\b")
 
 
 def _parse_usalign_output(
@@ -523,14 +526,7 @@ def _parse_usalign_output(
     return float(rmsd), float(preferred)
 
 
-def usalign_wrapper(
-    query_structure,
-    reference_structure,
-    force_alignment=None,
-    *,
-    multimer: bool = True,
-    tm_normalize_by: str = "reference",
-):
+def _run_usalign(query_structure, reference_structure, force_alignment, *, multimer):
     try:
         usalign_exec = global_config.usalign_path
     except Exception:
@@ -542,7 +538,18 @@ def usalign_wrapper(
         cmd += ["-I", str(force_alignment)]
 
     res = subprocess.run(cmd, check=True, capture_output=True, text=True)
-    out = res.stdout or ""
+    return res.stdout or ""
+
+
+def usalign_wrapper(
+    query_structure,
+    reference_structure,
+    force_alignment=None,
+    *,
+    multimer: bool = True,
+    tm_normalize_by: str = "reference",
+):
+    out = _run_usalign(query_structure, reference_structure, force_alignment, multimer=multimer)
     return _parse_usalign_output(out, tm_normalize_by=tm_normalize_by)
 
 
@@ -558,14 +565,118 @@ def tmalign_wrapper(template, temp_pdbfile, force_alignment=None):
     )
 
 
-def _prepare_chain_selected_structure(
-    structure_path: str | pathlib.Path,
-    chain_id: str | None,
-) -> tuple[pathlib.Path, bool]:
-    path = pathlib.Path(structure_path)
-    if chain_id is None:
-        return path, False
-    return _extract_single_chain_to_pdb(path, str(chain_id)), True
+@dataclass(frozen=True)
+class _TmInput:
+    path: pathlib.Path
+    description: str
+    selected_length: int | None = None
+
+
+def _write_legacy_tm_chain(source, output, chain_id):
+    # Keep the historical whole-author-chain PDB export, including its
+    # treatment of nonpolymer records. Do not reinterpret these old strings
+    # as protomer names, Selector expressions, or partial polymer positions.
+    parser = MMCIFParser(QUIET=True) if source.suffix.lower() == ".cif" else PDBParser(QUIET=True)
+    structure = parser.get_structure("tmscore", str(source))
+    if not any(chain.id == chain_id for chain in structure.get_chains()):
+        raise ValueError(f"physical chain {chain_id!r} is absent from {source}")
+
+    class ChainSelect(Select):
+        def accept_chain(self, chain):
+            return chain.id == chain_id
+
+    writer = PDBIO()
+    writer.set_structure(structure)
+    writer.save(str(output), ChainSelect())
+
+
+def _write_tm_selection(source, output, name, spec, *, fixed_template):
+    import gemmi
+
+    from astrolabe.selectors.selection import SelectionContext
+    from astrolabe.selectors.spec import EVALUATION, resolve_selector_spec
+    from astrolabe.selectors.utils import select, validate_selector_occurrences
+
+    parsed = resolve_selector_spec(spec)
+    if parsed.source is not None and (fixed_template or parsed.source != EVALUATION):
+        raise ValueError(
+            f"source {parsed.source!r} is not supported here; "
+            "use the structure bound to this side of the loss"
+        )
+    context = SelectionContext.from_structures({name: source})
+    validate_selector_occurrences(spec, context)
+    sites = select(spec, context).sites
+    if not sites:
+        raise ValueError("Selector selected no residues")
+    if any(not isinstance(site.position, int) for site in sites):
+        raise ValueError("USalign Selector requires polymer residue positions, not ligand atoms")
+
+    residues_by_chain = {}
+    for chain_id in sorted({site.chain for site in sites}):
+        chain = context.by_chain[name, chain_id]
+        labels = context.coordinates.atoms(chain).residue_labels
+        author_ids = [label[1:3] for label in labels.values()]
+        if len(set(author_ids)) != len(author_ids):
+            raise ValueError(f"ambiguous author residue labels on physical chain {chain_id!r}")
+        residues_by_chain[chain_id] = {
+            labels[site][1:] for site in sites if site.chain == chain_id
+        }
+
+    # Crop a copy of the same model used to select. mmCIF preserves author
+    # chain IDs, insertion codes, atom records and order without PDB ID limits.
+    model = context.model(name).clone()
+    for chain_index in range(len(model) - 1, -1, -1):
+        chain = model[chain_index]
+        selected = residues_by_chain.get(chain.name)
+        if selected is None:
+            del model[chain_index]
+            continue
+        for residue_index in range(len(chain) - 1, -1, -1):
+            residue = chain[residue_index]
+            label = residue.seqid.num, residue.seqid.icode.strip(), residue.name
+            if label not in selected:
+                del chain[residue_index]
+        if len(chain) != len(selected):
+            raise ValueError(f"could not uniquely crop physical chain {chain.name!r}")
+    cropped = gemmi.Structure()
+    cropped.name = "tmscore_selection"
+    cropped.add_model(model)
+    cropped.make_mmcif_document().write_file(str(output))
+    return len(sites)
+
+
+def _prepare_tm_input(source, output, name, *, chain, selector, side, fixed_template=False):
+    path = pathlib.Path(source)
+    description = f"{side} {name!r} ({path})"
+    if chain is not None and selector is not None:
+        raise ValueError(f"tmscore {description}: use either {side}_chain or {side}_selector")
+    if not path.is_file():
+        raise ValueError(f"tmscore {description}: coordinate file does not exist")
+    try:
+        if selector is not None:
+            output = output.with_suffix(".cif")
+            length = _write_tm_selection(path, output, name, selector, fixed_template=fixed_template)
+            return _TmInput(output, description, length)
+        if chain is not None:
+            output = output.with_suffix(".pdb")
+            _write_legacy_tm_chain(path, output, str(chain))
+            return _TmInput(output, description)
+    except (OSError, RuntimeError, SyntaxError, TypeError, ValueError) as exc:
+        raise ValueError(f"tmscore {description}: {exc}") from exc
+    return _TmInput(path, description)
+
+
+def _run_tm_alignment(query, reference):
+    out = _run_usalign(query.path, reference.path, None, multimer=True)
+    lengths = dict(_USALIGN_NORMALIZER_RE.findall(out))
+    for index, prepared in (("1", query), ("2", reference)):
+        expected = prepared.selected_length
+        if expected is not None and lengths.get(index) != str(expected):
+            raise ValueError(
+                f"tmscore {prepared.description}: selected {expected} residues but "
+                f"USalign reported {lengths.get(index, 'no length')} for Structure_{index}"
+            )
+    return out
 
 
 def tmalign(
@@ -574,91 +685,78 @@ def tmalign(
     *,
     query_chain: str | None = None,
     reference_chain: str | None = None,
+    query_selector=None,
+    reference_selector=None,
+    query_name: str = "query",
 ):
-    # write temporary pdbfile to compute tmscore.
-    # todo: align all chains instead of just the first one
-    # todo: specify the alignment for task like antibody-antigen
-    score = []
-    query_path, cleanup_query = _prepare_chain_selected_structure(path, query_chain)
-    try:
-        for template_file in template_files:
-            reference_path, cleanup_reference = _prepare_chain_selected_structure(
-                template_file,
-                reference_chain,
+    if not template_files:
+        raise ValueError("tmscore requires at least one reference template")
+    scores = []
+    with tempfile.TemporaryDirectory(prefix="astrolabe-tmscore-") as directory:
+        work = pathlib.Path(directory)
+        query = _prepare_tm_input(
+            path, work / "query", query_name, chain=query_chain, selector=query_selector, side="query",
+        )
+        references = [
+            _prepare_tm_input(
+                template, work / f"reference_{index}", "reference",
+                chain=reference_chain, selector=reference_selector, side="reference", fixed_template=True,
             )
-            try:
-                tm_rmsd, tm_score = tmalign_wrapper(reference_path, query_path, None)
-                logging.debug(f"tm_RMSD, tmscore {tm_rmsd}, {tm_score}")
-                score.append(tm_score)
-            finally:
-                if cleanup_reference:
-                    try:
-                        reference_path.unlink()
-                    except FileNotFoundError:
-                        pass
-    finally:
-        if cleanup_query:
-            try:
-                query_path.unlink()
-            except FileNotFoundError:
-                pass
-    return np.mean(score)
-
-
-def _extract_single_chain_to_pdb(structure_path: pathlib.Path, chain_id: str) -> pathlib.Path:
-    import tempfile
-
-    from Bio.PDB import MMCIFParser, PDBIO, PDBParser, Select
-
-    structure_path = pathlib.Path(structure_path)
-    parser = MMCIFParser(QUIET=True) if structure_path.suffix.lower() == ".cif" else PDBParser(QUIET=True)
-    structure = parser.get_structure("binder_pair", str(structure_path))
-
-    class _ChainSelect(Select):
-        def accept_chain(self, chain):
-            return chain.id == chain_id
-
-    handle = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False, suffix=".pdb")
-    handle.close()
-    io = PDBIO()
-    io.set_structure(structure)
-    io.save(handle.name, _ChainSelect())
-    return pathlib.Path(handle.name)
+            for index, template in enumerate(template_files)
+        ]
+        for reference in references:
+            out = _run_tm_alignment(query, reference)
+            tm_rmsd, tm_score = _parse_usalign_output(out, tm_normalize_by="reference")
+            logging.debug(f"tm_RMSD, tmscore {tm_rmsd}, {tm_score}")
+            scores.append(tm_score)
+    return np.mean(scores)
 
 
 @loss_registry.register(
     name="binder_pair_tmscore",
     description="Mean binder-chain TM-score between two predicted oligomers using USalign",
-    required_params=["oligo_a", "oligo_b", "binder_chain"],
+    required_params=["oligo_a", "oligo_b"],
+    optional_params=["binder_chain", "query_selector", "reference_selector"],
 )
-def binder_pair_tmscore(eval_result, oligo_a: str, oligo_b: str, binder_chain: str):
+def binder_pair_tmscore(
+    eval_result, oligo_a: str, oligo_b: str, binder_chain: str | None = None,
+    *, query_selector=None, reference_selector=None,
+):
+    if binder_chain is None:
+        if query_selector is None or reference_selector is None:
+            raise ValueError("binder_pair_tmscore requires binder_chain or both query_selector and reference_selector")
+    elif query_selector is not None or reference_selector is not None:
+        raise ValueError("binder_pair_tmscore cannot combine binder_chain with query_selector or reference_selector")
+
     complex_paths = getattr(eval_result, "complex_paths", {}) or {}
-    path_a_str = complex_paths.get(str(oligo_a))
-    path_b_str = complex_paths.get(str(oligo_b))
-    if path_a_str is None or path_b_str is None:
-        return {name: 0.0 for name in getattr(eval_result, "names", [])}
+    path_a = complex_paths.get(str(oligo_a))
+    path_b = complex_paths.get(str(oligo_b))
+    if path_a is None or path_b is None:
+        if binder_chain is not None:
+            return {name: 0.0 for name in getattr(eval_result, "names", [])}
+        side, name = ("query", oligo_a) if path_a is None else ("reference", oligo_b)
+        raise ValueError(f"binder_pair_tmscore {side} {name!r}: missing evaluation coordinates")
 
-    path_a = pathlib.Path(path_a_str)
-    path_b = pathlib.Path(path_b_str)
-
-    chain_a = _extract_single_chain_to_pdb(path_a, str(binder_chain))
-    chain_b = _extract_single_chain_to_pdb(path_b, str(binder_chain))
-    try:
-        _, tm_query = usalign_wrapper(chain_a, chain_b, None, multimer=True, tm_normalize_by="query")
-        _, tm_reference = usalign_wrapper(chain_a, chain_b, None, multimer=True, tm_normalize_by="reference")
+    with tempfile.TemporaryDirectory(prefix="astrolabe-tmscore-") as directory:
+        work = pathlib.Path(directory)
+        query = _prepare_tm_input(
+            path_a, work / "query", str(oligo_a), chain=binder_chain, selector=query_selector, side="query",
+        )
+        reference = _prepare_tm_input(
+            path_b, work / "reference", str(oligo_b), chain=binder_chain, selector=reference_selector, side="reference",
+        )
+        out = _run_tm_alignment(query, reference)
+        _, tm_query = _parse_usalign_output(out, tm_normalize_by="query")
+        _, tm_reference = _parse_usalign_output(out, tm_normalize_by="reference")
         value = float((tm_query + tm_reference) / 2.0)
-    finally:
-        for tmp_path in (chain_a, chain_b):
-            try:
-                tmp_path.unlink()
-            except FileNotFoundError:
-                pass
-
     return {name: value for name in eval_result.names}
 
 
 @loss_registry.register(
-    optional_params=["template_files", "template_file_alias", "query_chain", "reference_chain"],
+    optional_params=[
+        "template_files", "template_file_alias", "query_chain", "reference_chain",
+        "query_selector", "reference_selector",
+    ],
     description="USalign TM-score against template/reference structures",
     supports_oligomer_specific=True,
 )
@@ -668,6 +766,9 @@ def tmscore(
     template_file_alias: str | List[str] | None = None,
     query_chain: str | None = None,
     reference_chain: str | None = None,
+    *,
+    query_selector=None,
+    reference_selector=None,
 ):
     """Calculate TM-scores using USalign.
 
@@ -675,19 +776,21 @@ def tmscore(
       - `template_files`: list of structure paths, or
       - `template_file_alias`: alias(es) from config `named_files` (e.g. 'initial').
     """
+    if template_files is not None and template_file_alias is not None:
+        raise ValueError("tmscore requires exactly one of template_files and template_file_alias")
     if template_files is None:
         if template_file_alias is None:
             raise ValueError("tmscore requires template_files or template_file_alias")
 
-        aliases = (
-            [template_file_alias]
-            if isinstance(template_file_alias, str)
-            else list(template_file_alias)
-        )
+        aliases = [template_file_alias] if isinstance(template_file_alias, str) else template_file_alias
+        if not isinstance(aliases, Sequence) or not aliases or not all(
+            isinstance(alias, str) and alias.strip() for alias in aliases
+        ):
+            raise ValueError("tmscore template_file_alias requires a nonempty alias or list of aliases")
         named_files = getattr(global_config, "named_files", {}) or {}
         resolved: list[str] = []
         for alias in aliases:
-            pf = named_files.get(str(alias))
+            pf = named_files.get(alias)
             if pf is None:
                 raise ValueError(f"tmscore template_file_alias '{alias}' not found in named_files")
             path = getattr(pf, "file_path", None)
@@ -696,13 +799,24 @@ def tmscore(
             resolved.append(str(path))
         template_files = resolved
 
+    if not isinstance(template_files, Sequence) or isinstance(template_files, str) or not template_files or not all(
+        isinstance(path, (str, pathlib.Path)) and str(path).strip() for path in template_files
+    ):
+        raise ValueError("tmscore template_files requires a nonempty list of coordinate paths")
     scores = {}
+    complex_paths = eval_result.complex_paths or {}
     for name in eval_result.names:
+        path = complex_paths.get(name)
+        if path is None:
+            raise ValueError(f"tmscore query {name!r}: missing evaluation coordinates")
         scores[name] = tmalign(
-            eval_result.complex_paths[name],
+            path,
             template_files,
             query_chain=query_chain,
             reference_chain=reference_chain,
+            query_selector=query_selector,
+            reference_selector=reference_selector,
+            query_name=name,
         )
     return scores
 

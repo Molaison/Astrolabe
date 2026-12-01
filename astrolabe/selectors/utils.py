@@ -85,6 +85,41 @@ def validate_selector(spec, *, default_identity=None, mutation=False):
     _validated_expression(spec, default_identity=default_identity, mutation=mutation)
 
 
+def validate_selector_occurrences(spec, context: SelectionContext):
+    """Require explicitly filtered occurrences in a bound input.
+
+    This opt-in check is for consumers that cannot score a partial selection
+    when a configured input chain is absent. It does not evaluate leaves or
+    change ordinary select() behavior when a leaf returns the empty set.
+    """
+    occurrence_fields = {"chain": "name", "complex": "complex", "protomer": "protomer"}
+    for node in ast.walk(_validated_expression(spec)):
+        if not isinstance(node, ast.Call):
+            continue
+        _, kwargs = _arguments(node)
+        filters = {}
+        for field in occurrence_fields:
+            value = kwargs.get(field)
+            if value is None:
+                continue
+            values = (value,) if isinstance(value, str) else value
+            if not isinstance(values, (tuple, list, set)) or not values or not all(
+                isinstance(item, str) and item for item in values
+            ):
+                raise ValueError(f"{node.func.id}(): {field} requires nonempty occurrence labels")
+            filters[field] = set(values)
+        if not filters:
+            continue
+        matching = [
+            chain for chain in context.observed_chains()
+            if all(getattr(chain, occurrence_fields[field]) in values for field, values in filters.items())
+        ]
+        for field, labels in filters.items():
+            missing = labels - {getattr(chain, occurrence_fields[field]) for chain in matching}
+            if missing:
+                raise ValueError(f"{node.func.id}(): no matching occurrence for {field}={sorted(missing)!r}")
+
+
 def selector_backends(spec, *, default_identity=None, mutation=False):
     tree = _validated_expression(spec, default_identity=default_identity, mutation=mutation)
     # Both operands of every Selector set operator are evaluated, including

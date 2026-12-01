@@ -114,7 +114,31 @@ weighted, terms = loss_engine.compute_loss(scores, runtime_config)
 
 配体 pLDDT 用已标注的原生原子 pLDDT（或已标注原子的 native pLDDT token），不与聚合物残基 pLDDT 混成一个选区均值。PAE/PDE 的每个配体侧要求 `atom` 轴或有具体原子名的 `token` 轴；`(chain_id, residue_index, atom_name)` 必须唯一指向当前样本局部坐标中的原子。canonical ID 不是 token 索引；仅有链和残基号的 AF3 配体 token 仍不能用于该裁剪。不推断对称等价、化学对应或聚合物原子权重。
 
-**`tmscore` 只留一个新入口。** 两侧都使用全局 Selector，可指向预测→具名参考文件，也可指向两份评估或两份派生结构。方法声明 USalign 单链/多链、自由求对应或显式约束，以及 query/reference 长度归一化；对齐和测量不同区域时单独指定集合。旧 [`tmscore` 与 `binder_pair_tmscore`](../../astrolabe/losses/structure.py)即使选后只有单链也固定 `-mm 1`；不要据裁剪结果改成 `-mm 0`。迁移旧模板入口时，原链参数转为物理链选区，保留每个模板按 reference 长度归一化、再对模板等权平均，按各 query 复合物出值。迁移旧 binder-pair 入口时，用两份指定复合物的结构和各自选区，在**同一次对齐、同一输入顺序**下对按 query 和 reference 长度归一化的两值取均值（不是交换结构重跑），保留旧入口把这一个数映射到所有输出复合物的行为。不能仅因 [ODesign 实现](../../astrolabe/losses/design_screening.py)也叫 TM-score 就换成 USalign；先对照归一化、对应和数值，再决定同方法或显式后端变体。pTM 不并入。
+<a id="tmscore-selectors"></a>
+### L3 已接通：对 USalign 的两份坐标分别选区
+
+[`tmscore`](../../astrolabe/losses/structure.py) 从当前评分视图的 `complex_paths` 读取 query，对每份明示模板独立运行同一个 `reference_selector`。用 `template_files` 或 `template_file_alias`（`named_files`）之一，不能为空。两侧的 Selector 可独立指定；没有 Selector 的一侧仍用旧 `query_chain` / `reference_chain` 或整个文件。不能在同一侧同时指定旧链参数和 Selector。
+
+```yaml
+loss:
+  loss_terms:
+    reference_tm:
+      _type: tmscore
+      _for: [AB]
+      template_file_alias: initial
+      query_selector:
+        identity: complex
+        expression: positions("2-12", chain="B")
+      reference_selector:
+        identity: complex
+        expression: positions("2-16", chain="Target")
+```
+
+两侧都复用全局 Selector 语法，但每份文件独立建立坐标 context；`chain=` 是物理作者链 ID，`positions()` 是该链坐标聚合物序列的 1-based 位置，不是 PDB 作者编号。query 的 `complex=` 是当前复合物名，固定模板是 `reference`；没有跨文件设计链或 segment 映射，不能从同名链、相同序列或长度推断对应。评估坐标侧允许省略 `source` 或写 `source: evaluation`，固定模板侧省略 `source`；两者都不支持 `source: sample`。每个文件都必须能解析显式叶参数中的 `chain`、`complex`、`protomer`，即使表达式的并集还有其他位点。空选区、配体原子、含歧义作者残基标签或实际 USalign 归一化长度不等于裁剪残基数均拒绝，不跳过坏模板。
+
+两入口即使选后只有一条链也固定 `-mm 1`，保持原有自由对齐。每次模板对齐用 Structure_2（reference）长度归一化，再按模板等权平均，按各 query 复合物出值。旧 `binder_pair_tmscore` 继续接受 `binder_chain`；不用它时，`oligo_a` / `oligo_b` 是既有 query / reference 坐标，且必须一起给出 `query_selector` 和 `reference_selector`。从**同一次、同顺序**的对齐取两个分母的分数后等权平均，再把同一值映射到全部输出复合物。旧 `binder_chain` 写法仍保留缺少指定复合物路径时返回零的行为；新 Selector 写法拒绝。见 [旧 YAML、新选区和拒绝行为的原生 CPU 回放](../../verification/selector/tmscore-replay.md)。
+
+任意跨模块结构引用、派生结构选择、显式对齐约束和独立对齐/测量选区不在这次迁移内。不能仅因 [ODesign 实现](../../astrolabe/losses/design_screening.py)也叫 TM-score 就换成 USalign；先核对归一化、对应和数值。pTM 不并入。
 
 | 源码中的分散入口 | 统一方向与不能混算的内容 |
 | --- | --- |
