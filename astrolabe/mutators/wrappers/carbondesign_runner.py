@@ -76,12 +76,12 @@ class CarbonDesignRunner:
             CarbonDesign, model_config, self._get("model_ckpt")
         )
 
-    def prepare_design(self, data_dir: str, name_idx: List[str]):
-        return str(data_dir), list(name_idx)
+    def prepare_design(self, data_dir: str, name_idx: List[str], return_row_identity=False):
+        return str(data_dir), list(name_idx), return_row_identity
 
     @guarded_device("carbondesign")
     def execute_design(self, prepared):
-        data_dir, name_idx = prepared
+        data_dir, name_idx, return_row_identity = prepared
         if not name_idx:
             return []
         loader = self._dataset_test.load(
@@ -108,20 +108,30 @@ class CarbonDesignRunner:
                 temperature = self.temperature if self.temperature > 0 else 1.0
                 probs = torch.softmax(logits[..., :self.num_aa] / temperature, dim=-1)
                 mask = batch["mask"].to(torch.bool)
-                outputs.append((batch["name"], probs.detach().cpu(), mask.cpu()))
+                # Native `mask` represents C-alpha presence, not a prefix of
+                # real rows. The unpadded loader sequence supplies row count.
+                lengths = [len(sequence) for sequence in batch["str_seq"]] if return_row_identity else None
+                outputs.append((batch["name"], probs.detach().cpu(), mask.cpu(), lengths))
         return outputs
 
     @staticmethod
     def finalize_design(batches):
         outputs = {}
-        for names, probs, mask in batches:
+        for names, probs, mask, lengths in batches:
             for i, name in enumerate(names):
-                valid_len = int(mask[i].sum().item())
-                outputs[name] = {"sampling_probs": probs[i:i+1, :valid_len]}
+                if lengths is None:
+                    valid_len = int(mask[i].sum().item())
+                    outputs[name] = {"sampling_probs": probs[i:i+1, :valid_len]}
+                else:
+                    length = lengths[i]
+                    outputs[name] = {
+                        "sampling_probs": probs[i:i+1, :length],
+                        "native_row_mask": mask[i, :length],
+                    }
         return outputs
 
-    def design_sequences(self, data_dir: str, name_idx: List[str]):
-        return self.finalize_design(self.execute_design(self.prepare_design(data_dir, name_idx)))
+    def design_sequences(self, data_dir: str, name_idx: List[str], return_row_identity=False):
+        return self.finalize_design(self.execute_design(self.prepare_design(data_dir, name_idx, return_row_identity)))
 
     # --------------------------------------------------------------------- #
     # Internal helpers

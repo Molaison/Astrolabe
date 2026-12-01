@@ -168,6 +168,7 @@ def filter_dplm_sequences(
     *,
     cfg: DplmQualityFilterConfig,
     expected_length: int | None = None,
+    retained_indices: list[int] | None = None,
 ) -> tuple[list[str], dict[str, float | int | None]]:
     """Filter DPLM samples. Preserves order, removes duplicates, returns stats."""
     kept: list[str] = []
@@ -184,7 +185,7 @@ def filter_dplm_sequences(
     }
     seen: set[str] = set()
     entropy_values: list[float] = []
-    for raw in sequences or ():
+    for source_index, raw in enumerate(sequences or ()):
         seq = (raw or "").strip().upper()
         if not seq:
             stats["raw"] += 1
@@ -210,6 +211,8 @@ def filter_dplm_sequences(
             stats["rejected_low_quality"] += 1
             continue
         kept.append(seq)
+        if retained_indices is not None:
+            retained_indices.append(source_index)
     stats["kept"] = len(kept)
     if entropy_values:
         stats["entropy_norm_mean"] = float(sum(entropy_values) / len(entropy_values))

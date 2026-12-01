@@ -178,6 +178,12 @@ class ESM3Mutator(Mutator):
     def _build_protein_prompt(self, sequence: str) -> "ESMProtein":
         return self._esm_protein_cls(sequence=sequence)
 
+    def prepare_proposal_features(self, prompts):
+        return {
+            name: {"protein_prompt": self._build_protein_prompt("".join(prompt))}
+            for name, prompt in prompts.items()
+        }
+
     def _mutation_quota(self, sequence_length: int) -> int:
         return self.n_mutations(maximum=sequence_length)
 

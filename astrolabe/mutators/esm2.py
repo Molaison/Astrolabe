@@ -1,3 +1,4 @@
+from argparse import Namespace
 from typing import Dict, Any
 
 import esm2
@@ -57,11 +58,12 @@ class ESM2Mutator(Mutator):
             )
             self.alphabet = self.runner.alphabet
         else:
-            with device_guard("esm2", phase="load"):
+            self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+            with device_guard("esm2", device=self.device, phase="load"), torch.serialization.safe_globals([Namespace]):
                 model, self.alphabet = esm2.pretrained.esm2_t33_650M_UR50D()
                 # use eval mode for deterministic mutation_output e.g. without random dropout
                 model.eval()
-                self.runner = model.cuda()
+                self.runner = model.to(self.device)
         self.predocker = predocker
         self.position_selector = position_selector
         self.aa_order = self.alphabet.all_toks[4:24]  # ESM2 uses a specific token order
@@ -71,6 +73,16 @@ class ESM2Mutator(Mutator):
             return self.runner.compute_mutation(mutation_input_features)
         with device_guard("esm2", device=getattr(self, "device", getattr(self.runner, "device", None))):
             return host_result(self._compute_device(mutation_input_features))
+
+    def prepare_proposal_features(self, prompts):
+        converter = self.alphabet.get_batch_converter()
+        features = {}
+        for name, prompt in prompts.items():
+            _, _, tokens = converter([(name, "".join(prompt))])
+            if tokens.shape != (1, len(prompt) + 2):
+                raise ValueError(f"ESM2 token rows do not match the residue axis for {name!r}")
+            features[name] = {"batch_tokens": tokens}
+        return features
 
     def _compute_device(self, mutation_input_features):
         mutation_output = {}

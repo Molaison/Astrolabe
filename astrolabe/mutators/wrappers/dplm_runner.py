@@ -299,13 +299,13 @@ class DPLMRunner:
             self._unknown = error
             raise
 
-    def _daemon_infer(self, tasks: Sequence[Dict[str, Any]]) -> Dict[str, List[str]]:
+    def _daemon_infer(self, tasks: Sequence[Dict[str, Any]], *, seed=None, receipts=None) -> Dict[str, List[str]]:
         request_id = uuid.uuid4().hex
         self._last_request_id = request_id
         req = {
             "type": "infer",
             "id": request_id,
-            "seed": randint(0, 1_000_000),
+            "seed": randint(0, 1_000_000) if seed is None else seed,
             "tasks": list(tasks),
             "max_iter": self.max_iter,
             "sampling_strategy": self.sampling_strategy,
@@ -324,11 +324,30 @@ class DPLMRunner:
                 if name is None:
                     continue
                 results[name] = item.get("samples", []) or []
+            if receipts is not None:
+                runtime = resp.get("runtime") or {}
+                receipts.append({
+                    "request_id": resp["id"], "model_id": runtime.get("model_id"),
+                    "pid": self._proc.pid, "device": self.model_metadata.get("device"),
+                    "stages": runtime.get("stages", ()), "seed": req["seed"],
+                })
             return results
         except Exception as error:
             self._unknown = RequestOutcomeUnknown(
                 "DPLM output validation failed; not replayed", request_id=request_id)
             raise self._unknown from error
+
+    def design_proposal_bank(self, task, *, seed):
+        """One seed-bound resident request; the legacy cache omits seeds."""
+        if not self.daemon:
+            raise ValueError("DPLM unified proposals require daemon=true")
+        with self._lock:
+            self._ensure_open()
+            receipts = []
+            results = self._daemon_infer([task], seed=seed, receipts=receipts)
+        if set(results) != {task["name"]}:
+            raise ValueError(f"DPLM returned the wrong native task identity for {task['name']!r}")
+        return results[task["name"]], tuple(receipts)
 
     def shutdown(self) -> None:
         with self._lock:

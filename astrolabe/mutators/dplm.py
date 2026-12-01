@@ -221,6 +221,34 @@ class DPLMMutator(Mutator):
             return 1
         return max(1, int(self._quality_filter_max_rounds or 0))
 
+    def compute_proposal_bank(self, *, assembly, sequence, mask_positions, seed):
+        """Filter one native bank without advancing the legacy prefetch cursor."""
+        num_samples = self.runner.num_samples
+        if num_samples < 1:
+            raise ValueError(f"{self.alias}: DPLM num_samples must be positive")
+        if self._quality_filter_rounds() != 1 or self._request_num_samples() != num_samples:
+            raise ValueError(f"{self.alias}: DPLM unified proposals filter one configured native bank; "
+                             "quality filter resampling or extra attempts are unsupported")
+        raw, receipts = self.runner.design_proposal_bank({
+            "name": assembly,
+            "masked_sequence": self._masked_sequence(sequence, mask_positions),
+            "num_samples": num_samples,
+        }, seed=seed)
+        if len(raw) > num_samples:
+            raise ValueError(f"{self.alias}: DPLM returned more draws than requested")
+        retained, stats = list(enumerate(raw)), None
+        if self._quality_filter_enable:
+            retained_indices = []
+            filtered, stats = filter_dplm_sequences(
+                raw, cfg=self._quality_cfg, expected_length=len(sequence), retained_indices=retained_indices,
+            )
+            if filtered or not self._quality_filter_fallback_to_raw:
+                retained = list(zip(retained_indices, filtered, strict=True))
+        return retained, receipts, {
+            "configured_sample_count": num_samples, "native_sample_count": len(raw),
+            "quality_filter_stats": stats,
+        }
+
     def compute_mutation(self, mutation_input_features: Dict[str, Dict[str, Any]]):
         self.runner._ensure_open()
         tasks: list[dict[str, Any]] = []
