@@ -584,6 +584,8 @@ establish real AF2/AF3 inference or membrane-pore acceptance.
 
 **跨迭代增量准备（基线 `aa91b35`）**：普通 Mutator 和标准置信度 Loss 使用同一运行内的代表坐标准备 owner。1BRS 同路径改动 D 时，复用 A/B 原子表、树和不含 D 的距离/SASA；所有受影响项目与全量重建的掩码、逐位置值和最终 Loss 相同。TMol 跨 context 仍全量准备，但不会把已绑定的旧坐标标签与下一候选覆盖后的坐标配对。未核对的候选和 `source: sample` 不共享准备。见[CPU 回放及限制](../verification/selector/preparation-replay.md)。
 
+**HOLE 扫描归属（基线 `aa91b35`）**：[f102 原生 CPU 回放](development/09_selector.md#hole-selector-scan-binding)区分同一步的两个 AB 构象，检测同路径替换，并保留历史产物。孔壁和瓶颈共享同输入扫描，先返回物理链位点，再按 identity 投影。远移 C 链的对照区分了 complex、chain 和共享 segment 三种结果；没有启动新预测或生产运行。
+
 # Configuration-driven environment preparation
 
 The installer composes the same task, standalone file, overlay and Hydra

@@ -73,7 +73,7 @@ loss:
 | `interface`、`bfactor`、`surface` | Gemmi 按请求读取坐标；SciPy cKDTree 计算最近重原子距离；同一请求复用原子表和距离。Biotite 以 Gemmi 元素半径和 1.4 Å probe 算 SASA，`interface(mode="buried_sasa")` 取解离单链和成对结合的面积差，`surface` 默认取单链 SASA ≥20 Å²。不是原 Rosetta 数值定义；仓库原有相关模板显式固定 `backend='rosetta'` 保留原算法。 |
 | `interface_energy` | 可选 TMol CPU 从原文件构建化学拓扑，核对链及残基标签后，仅提取用户指定的 residue-pair term，例如 `fa_ljrep`、`fa_elec`、`hbond`。数值是指定一侧残基与另一组链的未加权跨链项之和，不是复合体解离或重打包 ΔG。初版限标准蛋白。FoldX 尚未接入；其 [AnalyseComplex](https://foldxsuite.crg.es/command/AnalyseComplex) 的链组分项与 [SequenceDetail](https://foldxsuite.crg.eu/command/SequenceDetail) 的逐残基总量不能直接当成同一个量。 |
 | `cdr` | 默认可选依赖 ANARCII，显式指定 `scheme="imgt" / "chothia" / "kabat"`；按 [IMGT 边界](https://www.imgt.org/IMGTScientificChart/Nomenclature/IMGT-FRCDRdefinition.html)及 [AbNumber 的 Chothia/Kabat 区间](https://raw.githubusercontent.com/prihoda/AbNumber/master/abnumber/common.py)将编号映回输入位置。CPU 单线程、speed 模式、进程常驻与按序列/协议缓存。单次只接受能映回输入的一段可变结构域；不要用它猜 scFv 两个结构域的切分。另有 AbNumber adapter（可用 North，未实跑）；[SAbR](https://github.com/delalamo/SAbR) / IMGT DomainGapAlign 未接入。 |
-| 配体与膜孔 | 常规小分子接触走 `interface(source="polymer", partner="ligand")`，旧 `ligand_contact` 走相同的距离内核。`membrane()` 默认选膜外表面（`region="outer"`），`membrane(region="pore")` 选孔壁；`surface()` 只管溶剂暴露。`pore_bottleneck()` 保留瓶颈排名。旧的 `membrane_outer_surface()` 和 `hole_surface()` 继续可读；HOLE 可直接用结构路径，不必先构造 Rosetta Pose。真实孔道预测坐标上的孔壁与瓶颈已回放；膜外、孔壁和瓶颈仍只返回 legacy chain mask。 |
+| 配体与膜孔 | 常规小分子接触走 `interface(source="polymer", partner="ligand")`，旧 `ligand_contact` 走相同的距离内核。`membrane()` 默认选膜外表面（`region="outer"`），仍只支持 legacy chain mask。`membrane(region="pore")` 与旧 `hole_surface()` 等价；两者与保留原排名的 `pore_bottleneck()` 都按物理链取位，再按指定 identity 投影。HOLE 不需要先构造 Rosetta Pose；孔壁和瓶颈只复用[绑定到本次坐标和扫描设置的产物](#hole-selector-scan-binding)。`surface()` 只管溶剂暴露。 |
 | `buried_unsat` 和旧别名 | `buried_unsat(backend="rosetta", target="polymer" / "ligand_neighbors")` 集中现有入口；旧配体算法选的是周边残基，不冒充配体原子埋藏。独立后端须核对逐原子 SASA、donor/acceptor 与链内和跨链氢键；尚未接入。`long_helix_core` / `long_loop` 保留给旧配置，不作为新语法推广；`sse`、SAP、cavity 的旧实现不在本轮换算。 |
 
 结构输入初版要求一个坐标模型；结构所含聚合物残基须与声明序列对齐。未声明同一物理链的不同文件不共享身份。聚合物与配体共用同一个作者链 ID 的结构，需要先提供分开的坐标链。常驻 ANARCII 和请求内结构缓存与模型调度无关。
@@ -117,7 +117,7 @@ loss:
 | identity 与集合运算的先后 | **已确认（交互 03）：先投影，再做集合运算。** 每个叶子先在物理副本上选位置，再投影到指定 identity。`chain` / `segment` 在各自的共享 identity 空间做集合运算，`complex` 保持各物理副本独立；运算结束后才将结果展开到物理副本。 | — |
 | 结构选区与分数样本 | 未启用 sample 时，旧结构选区裁剪共享已核验轴的多个分数样本；PAE/PDE 两轴同区域。启用 sample 时，每样本重新选区、按各自轴裁剪，PAE/PDE 可选不同左右区域。 | 新合同下跨请求显式冻结参考与原子对应。 |
 | 配体原子 | 当前只接受显式配对，不按原子顺序或同名推断。 | 对称等价原子、缺原子或不同质子化状态的匹配规则；是否有用户授权的自动配对及歧义时如何拒绝。 |
-| CDR 协议与旧入口 | 当前 `scheme` 选择相应 CDR 定义；旧 `long_*` 和独立膜孔别名仍可读。`membrane()` 管膜，`surface()` 只管溶剂暴露，`pore_bottleneck()` 独立保留。 | 是否把编号 scheme 和 CDR 边界定义拆开配置；是否要迁移旧别名及膜孔对 `complex/segment` 的支持。 |
+| CDR 协议与旧入口 | 当前 `scheme` 选择相应 CDR 定义；旧 `long_*` 和独立膜孔别名仍可读。`membrane()` 管膜，`surface()` 只管溶剂暴露，`pore_bottleneck()` 独立保留。 | 是否把编号 scheme 和 CDR 边界定义拆开配置；是否迁移旧别名或让膜外表面也支持 `complex/segment`。 |
 
 `complex=` 只限制叶子的取位来源。若 X 只在 `AB` 选中 `A2`，Y 只在 `AC` 选中同一设计链的 `A2`，`X & Y` 在 `chain` 下选中两份 A2，在 `complex` 下为空；`X | Y` 在两种 identity 下都选中两份 A2，并集不能单独区分运算顺序。共享 identity 不是先在各结构中运算再汇总，也不新增这种计算选项。见 [TLA+ 有限模型、错误顺序反例和公开 `select()` 对照](../../verification/selector/README.md)。
 
@@ -148,3 +148,24 @@ evidence=/tmp/astrolabe-selector-membrane-hole.FnbiZI
 replay=$(mktemp -d /tmp/astrolabe-membrane-replay.XXXXXX)
 bash "$evidence/replay.sh" "$replay/native" > "$replay/selection.json"
 ```
+
+<a id="hole-selector-scan-binding"></a>
+### 膜孔扫描只跟随当前坐标，不跟随 step 中上一次扫描
+
+选择器读取当前 `SelectionContext` 的坐标路径；在旧 evaluation 入口、没有指定文件时才可导出本次 Pose。路径不存在会报错，不找其他坐标；`source: sample` 不读取 evaluation Pose。每次取位核对已对齐 PDB 的物理链 ID 和聚合物残基数，按该链的序列位置生成掩码，不按 PDB 链出现顺序或 protomer 名猜物理副本。公开 `select()` 默认让集合运算按 `complex`、`chain` 或 `segment` 的通用规则处理这些掩码；显式旧选项 `merge="all"` 仍只允许 `chain`（先对同复合物的同 protomer 副本取并，再跨复合物取交）。
+
+每个绑定发布到 `raw_model_results/channel_hole/step_<NNN>_<complex>/selector-scans/<binding-id>/`。其中 `scan-binding.json` 区分三类证据：
+
+- **待测坐标**：解析后的源路径和文件内容标识；Pose 使用本次导出 PDB 的内容标识。
+- **参考**：参考结构和参考 spheres 分别记录源路径和内容标识；它们不能充当待测坐标。保留参考 spheres 文件名，因为 HOLE scan ID 由该名产生。
+- **有效设置**：参考系、对齐链、网格偏移、终止半径、有效半径截断、选取最佳通道的路径长度门槛，以及实际 HOLE 可执行文件和半径表的路径及内容标识。随机种子继续用原生 HOLE 默认设置；不指定新种子。
+
+扫描使用绑定时保存的坐标、参考与半径表副本，在独立目录运行；完成后才发布绑定和产物。孔壁、瓶颈、别名或不同 `top_n` 读取同一个有效绑定时共享 scan。结构被换成另一文件、同路径内容被替换、参考或有效设置变化时另扫。原有 step/复合物根目录的 `scan_summary.tsv`、aligned PDB、spheres 和原生日志不被选区读取、迁移、覆盖或删除；仍可从原有历史报表入口读取。由于同 step/复合物下可以有多份 selector scan，历史报表不会把新目录中任意一份赋给整个 step/复合物。
+
+**f102 CPU 对照（基线 `aa91b35`）：** 用前节同一登记结构和 HOLE 2.2.005，保持原半径表、对齐和默认种子；原生日志显示种子设置为 0（由程序决定）。公开 `select()` 的基线冷跑产出 9 条 profile，但同 step/AB 再给平移 B 链配体 10 Å 的结构或不存在的路径，两种调用均原样返回首次位点（孔壁 58、瓶颈 9）。修复后：
+
+- 原坐标上孔壁、旧别名、瓶颈、`top_n` 对照和旧 `construct_position_selector()` 读取同一份 9 条 profile 的绑定；这次孔壁选中 A 链 59/234 位，瓶颈选中 10/234 位。其他结构路径及同路径替换分别另扫；后者保留原 151,713 字节大小和 mtime。对齐产物中 B 链 20 个配体原子的 +10 Å 平移与输入一致。两入口拒绝不存在的路径及未提供的样本坐标。
+- 分别换参考结构、参考 spheres、指定半径表的内容或把门槛在对照请求中从默认 40 改为 41 Å，均发布新绑定。空半径表由原生 HOLE 返回无 profile，未发布绑定。复制到验证目录的 38 个 legacy 文件逐文件保持不变；原历史报表仍只读根目录那份旧 summary。
+- 将同序列 C 链移到距原位置 150 Å，PDB 链按 B/C/A 写出。在同一份三链 scan 上，`complex` 的孔壁和瓶颈只选 A 链 57/234 和 9/234 位，C 链均为空；声明 A、C 为同一 protomer 后，`chain` 将对应位置扩到 C；改为不同 protomer 但声明共享 Segment 后，只有 `segment` 扩到 C。这个对照可以区分真实物理链掩码与预先合并的 protomer 掩码。
+
+完整位点、`scan-binding.json`、原生日志及公开入口回放见 `/tmp/astrolabe-hole-scan-provenance.8PtzWzbw/` 的 `baseline.log`、`candidate-final.log`、`replay.sh` 和相应产物目录。它们验证的是坐标绑定和 identity，不把独立 HOLE 扫描的掩码逐位比较，不验证新结构预测或膜孔实验。

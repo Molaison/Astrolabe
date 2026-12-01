@@ -255,7 +255,12 @@ def bfactor(evaluator, lower_bound=0.0, upper_bound=100.0, *, backend="native"):
 
 def membrane(evaluator, *, region="outer", backend=None, **options):
     """Select the exterior membrane-facing surface or the pore wall."""
-    return evaluator.local_sites(membrane_provider(region, backend), **options)
+    provider = membrane_provider(region, backend)
+    if provider == "hole_surface":
+        from astrolabe.selectors.hole import hole_surface
+
+        return hole_surface(evaluator, **options)
+    return evaluator.local_sites(provider, **options)
 
 
 def validate_surface_region(region):

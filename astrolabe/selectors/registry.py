@@ -150,16 +150,12 @@ def _register_defaults() -> None:
         ("ligand_unsat", "astrolabe.selectors.ligand", "LigandUnsatisfiedPolarPositionSelector", "complex_poses", True, False),
         ("legacy_ligand_contact", "astrolabe.selectors.ligand", "LigandContactPositionSelector", "complex_poses", True, False),
         ("membrane_outer_surface", "astrolabe.selectors.ligand", "MembraneOuterSurfacePositionSelector", "complex_poses", True, True),
-        ("hole_surface", "astrolabe.selectors.hole", "HoleSurfacePositionSelector", "complex_poses", True, True),
-        ("pore_bottleneck", "astrolabe.selectors.hole", "PoreBottleneckPositionSelector", "complex_poses", True, True),
         ("long_helix_core", "astrolabe.selectors.sse", "LongHelixCorePositionSelector", "complex_poses", True, False),
         ("long_loop", "astrolabe.selectors.sse", "LongLoopPositionSelector", "complex_poses", True, False),
         ("rosetta_interface_energy", "astrolabe.selectors.rosetta_interface_energy", "RosettaInterfaceEnergyPositionSelector", "evaluation_result,protomers", False, False),
     )
     legacy_backends = {
         "membrane_outer_surface": backends.MEMBRANE_OUTER,
-        "hole_surface": backends.HOLE,
-        "pore_bottleneck": backends.HOLE,
         "rosetta_interface_energy": backends.EVALUATION_SCORES,
     }
     for name, module, class_name, context, pose_required, path_only in defaults:
@@ -192,6 +188,16 @@ def _register_defaults() -> None:
             context="selection_context",
             pose_required=False,
             backend=backend,
+        )
+    for name in ("hole_surface", "pore_bottleneck"):
+        SelectorRegistry.register(
+            name,
+            module="astrolabe.selectors.hole",
+            class_name=name,
+            context="selection_context",
+            pose_required=True,
+            path_only=True,
+            backend=backends.HOLE,
         )
 
 

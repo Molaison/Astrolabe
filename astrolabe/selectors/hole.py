@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from pathlib import Path
+from types import SimpleNamespace
 from typing import Mapping, Sequence
 
 import numpy as np
 from Bio.PDB import PDBParser
 
 from astrolabe.core import global_config
-from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.evaluators.utils import ComplexPoses
 from astrolabe.losses.channel_hole import (
     DEFAULT_RADIUS_GATE_PATH_LEN_THRESHOLD,
@@ -16,10 +15,12 @@ from astrolabe.losses.channel_hole import (
     _load_reference_spheres,
     _polymer_residues,
     channel_hole_metrics_from_scan_rows,
-    compute_channel_hole_metrics_for_structure,
     load_channel_scan_summary,
 )
 from astrolabe.selectors.base import PositionSelector
+from astrolabe.selectors.hole_scan import bound_selector_scan
+from astrolabe.selectors.selection import SelectionContext
+from astrolabe.selectors.spec import SAMPLE
 
 _VDW_BY_ELEMENT = {
     "C": 1.85,
@@ -39,18 +40,136 @@ def _vdw_radius_for_atom(atom) -> float:
     return _VDW_BY_ELEMENT.get(atom_name[:1], 1.85)
 
 
-class HoleSurfacePositionSelector(PositionSelector):
+class _HolePositionSelector(PositionSelector):
+    def __init__(
+        self, complex_poses, reference_structure_path, reference_spheres_path,
+        alignment_chains, scan_kind, radius_gate_path_len_threshold,
+        hole_executable, hole_radius_file, merge,
+    ):
+        self.reference_structure_path = str(reference_structure_path)
+        self.reference_spheres_path = str(reference_spheres_path)
+        self.alignment_chains = alignment_chains
+        self.scan_kind = str(scan_kind).strip() or "best_channel"
+        if self.scan_kind not in {"best_channel", "max_geometric"}:
+            raise ValueError(
+                f"scan_kind must be 'best_channel' or 'max_geometric', got {self.scan_kind!r}"
+            )
+        self.radius_gate_path_len_threshold = float(radius_gate_path_len_threshold)
+        self.hole_executable = hole_executable
+        self.hole_radius_file = hole_radius_file
+        self.merge = merge
+        if complex_poses is None:
+            self.set_merge_func(merge)
+        else:
+            super().__init__(complex_poses, merge=merge)
+
+    def select_positions(self, **_) -> Mapping[str, np.ndarray]:
+        # Direct PositionSelector callers still receive one mask per protomer.
+        paths = getattr(self.complex_poses, "complex_paths", {})
+        view = SimpleNamespace(
+            names=list(dict.fromkeys((*paths, *self.complex_poses.poses))),
+            complex_paths=paths,
+            complex_poses=self.complex_poses,
+        )
+        protomers = global_config.protomers
+        context = SelectionContext.from_evaluation(view, protomers)
+        masks = self._merge_occurrence_masks(context, self._occurrence_masks(context))
+        self.sites = {
+            proto: masks[proto] if proto in masks else np.zeros(protomer.length, dtype=bool)
+            for proto, protomer in protomers.items()
+        }
+        return self.sites
+
+    def occurrence_sites(self, context, identity):
+        if self.merge == "all" and identity != "chain":
+            raise ValueError("HOLE merge='all' is only supported for legacy chain identity")
+        masks = self._occurrence_masks(context)
+        if self.merge == "all":
+            by_protomer = self._merge_occurrence_masks(context, masks)
+            masks = {key: by_protomer[context.by_chain[key].protomer] for key in masks}
+        return {
+            context.by_chain[key].site(int(index) + 1)
+            for key, mask in masks.items()
+            for index in np.flatnonzero(mask)
+        }
+
+    def _merge_occurrence_masks(self, context, masks):
+        # Legacy masks union repeated copies within a complex, then merge
+        # across complexes. Native leaves keep copies local until projection.
+        per_complex = {}
+        for key, mask in masks.items():
+            group = key[0], context.by_chain[key].protomer
+            per_complex.setdefault(group, np.zeros_like(mask))[:] |= mask
+        by_protomer = defaultdict(list)
+        for (_, proto), mask in per_complex.items():
+            by_protomer[proto].append(mask)
+        return {proto: self.merge_func(items, axis=0) for proto, items in by_protomer.items()}
+
+    def _occurrence_masks(self, context):
+        paths = context.structures
+        poses = {}
+        if context.source != SAMPLE:
+            poses = getattr(getattr(context.evaluation_result, "complex_poses", None), "poses", None) or {}
+        if not paths and not poses:
+            raise ValueError("HOLE selectors require evaluated complex coordinates")
+        chains_by_complex = defaultdict(list)
+        for chain in context.observed_chains():
+            if chain.polymer_type == "p" and chain.sequence is not None:
+                chains_by_complex[chain.complex].append(chain)
+
+        masks = {}
+        for name, chains in chains_by_complex.items():
+            path, pose = paths.get(name), poses.get(name)
+            if path is None and pose is None:
+                raise ValueError(f"HOLE selector has no coordinates for complex {name!r}")
+            scan_dir, aligned_path = bound_selector_scan(
+                _channel_hole_output_dir(name),
+                structure_path=path,
+                pose=pose,
+                reference_structure_path=self.reference_structure_path,
+                reference_spheres_path=self.reference_spheres_path,
+                alignment_chains=self.alignment_chains,
+                radius_gate_path_len_threshold=self.radius_gate_path_len_threshold,
+                hole_executable=self.hole_executable,
+                hole_radius_file=self.hole_radius_file,
+            )
+            summary = scan_dir / "scan_summary.tsv"
+            metrics = channel_hole_metrics_from_scan_rows(
+                load_channel_scan_summary(summary),
+                radius_gate_path_len_threshold=self.radius_gate_path_len_threshold,
+            )
+            prefix = "best_channel" if self.scan_kind == "best_channel" else "max_geometric_channel"
+            scan_id = str(metrics.get(f"{prefix}_scan_id", "")).strip()
+            if not scan_id:
+                raise ValueError(f"HOLE selector could not resolve {self.scan_kind} scan from {summary}")
+            spheres_path = scan_dir / scan_id / f"{scan_id}_spheres.pdb"
+            centers, radii = _load_reference_spheres(spheres_path)
+            min_radius = float(metrics.get(f"{prefix}_min_radius", 0.0) or 0.0)
+            model = PDBParser(QUIET=True).get_structure("aligned", str(aligned_path))[0]
+            for chain in chains:
+                if chain.name not in model:
+                    raise ValueError(f"Aligned HOLE coordinates are missing physical chain {chain.key}")
+                residues = _polymer_residues(model[chain.name])
+                if len(residues) != len(chain.sequence):
+                    raise ValueError(
+                        f"Aligned HOLE chain {chain.key} has {len(residues)} residues; "
+                        f"expected {len(chain.sequence)} sequence positions"
+                    )
+                masks[chain.key] = self._chain_mask(residues, centers, radii, min_radius)
+        return masks
+
+
+class HoleSurfacePositionSelector(_HolePositionSelector):
     """
     Select protein residues close to the HOLE centerline surface.
 
-    The selector reuses the current step's `channel_hole` artifacts when present.
-    When the artifacts are missing, it exports the current pose and computes the
-    HOLE scans with the same helper used by the loss pipeline.
+    Only artifacts bound to the current coordinates, reference and HOLE
+    settings can be shared with other pore selectors.
     """
 
     def __init__(
         self,
-        complex_poses: ComplexPoses,
+        complex_poses: ComplexPoses | None,
         reference_structure_path: str,
         reference_spheres_path: str,
         alignment_chains: str | Sequence[str] | None = None,
@@ -62,134 +181,25 @@ class HoleSurfacePositionSelector(PositionSelector):
         hole_radius_file: str | None = None,
         merge: str = "any",
     ):
-        self.reference_structure_path = str(reference_structure_path)
-        self.reference_spheres_path = str(reference_spheres_path)
-        self.alignment_chains = alignment_chains
-        self.scan_kind = str(scan_kind).strip() or "best_channel"
         self.surface_gap_min = float(surface_gap_min)
         self.surface_gap_max = float(surface_gap_max)
-        self.radius_gate_path_len_threshold = float(radius_gate_path_len_threshold)
-        self.hole_executable = hole_executable
-        self.hole_radius_file = hole_radius_file
-        if self.scan_kind not in {"best_channel", "max_geometric"}:
-            raise ValueError(
-                f"scan_kind must be 'best_channel' or 'max_geometric', got {self.scan_kind!r}"
-            )
         if self.surface_gap_min > self.surface_gap_max:
             raise ValueError("surface_gap_min must be <= surface_gap_max")
-        super().__init__(complex_poses, merge=merge)
-
-    def select_positions(self, **_) -> Mapping[str, np.ndarray]:
-        self.sites = self._compute_hole_surface_masks()
-        return self.sites
-
-    def _compute_hole_surface_masks(self) -> Mapping[str, np.ndarray]:
-        proto2masks: dict[str, list[np.ndarray]] = defaultdict(list)
-        paths = getattr(self.complex_poses, "complex_paths", {})
-        for oligo_name in self.complex_poses.poses.keys() | paths.keys():
-            pose = self.complex_poses.poses.get(oligo_name)
-            step_dir, selected_scan_id = self._ensure_scan_artifacts(oligo_name, pose)
-            aligned_structure_path = self._resolve_aligned_structure_path(step_dir)
-            spheres_path = step_dir / selected_scan_id / f"{selected_scan_id}_spheres.pdb"
-            if not spheres_path.exists():
-                raise FileNotFoundError(
-                    f"Missing HOLE spheres file for selector scan {selected_scan_id!r}: {spheres_path}"
-                )
-            per_proto = self._select_from_aligned_structure(
-                oligo_name=oligo_name,
-                aligned_structure_path=aligned_structure_path,
-                spheres_path=spheres_path,
-            )
-            for proto, mask in per_proto.items():
-                proto2masks[proto].append(mask)
-
-        selected_sites: dict[str, np.ndarray] = {}
-        for proto, protomer in global_config.protomers.items():
-            if protomer.type != ProtomerTypes.PROTEIN:
-                selected_sites[proto] = np.zeros(protomer.length, dtype=bool)
-                continue
-            if proto not in proto2masks:
-                selected_sites[proto] = np.zeros(protomer.length, dtype=bool)
-                continue
-            selected_sites[proto] = self.merge_func(proto2masks[proto], axis=0)
-        return selected_sites
-
-    def _ensure_scan_artifacts(self, oligo_name: str, pose) -> tuple[Path, str]:
-        step_dir = _channel_hole_output_dir(oligo_name)
-        scan_summary_path = step_dir / "scan_summary.tsv"
-        if not scan_summary_path.exists():
-            step_dir.mkdir(parents=True, exist_ok=True)
-            export_path = getattr(self.complex_poses, "complex_paths", {}).get(oligo_name)
-            if export_path is None:
-                export_path = step_dir / f"selector_step_{int(getattr(global_config, 'step', 0) or 0):03d}_{oligo_name}.pdb"
-                pose.dump_pdb(str(export_path))
-            compute_channel_hole_metrics_for_structure(
-                structure_path=export_path,
-                reference_structure_path=self.reference_structure_path,
-                reference_spheres_path=self.reference_spheres_path,
-                output_dir=step_dir,
-                alignment_chains=self.alignment_chains,
-                radius_gate_path_len_threshold=self.radius_gate_path_len_threshold,
-                hole_executable=self.hole_executable,
-                hole_radius_file=self.hole_radius_file,
-            )
-
-        rows = load_channel_scan_summary(scan_summary_path)
-        metrics = channel_hole_metrics_from_scan_rows(
-            rows,
-            radius_gate_path_len_threshold=self.radius_gate_path_len_threshold,
+        super().__init__(
+            complex_poses, reference_structure_path, reference_spheres_path,
+            alignment_chains, scan_kind, radius_gate_path_len_threshold,
+            hole_executable, hole_radius_file, merge,
         )
-        key = (
-            "best_channel_scan_id"
-            if self.scan_kind == "best_channel"
-            else "max_geometric_channel_scan_id"
-        )
-        selected_scan_id = str(metrics.get(key, "")).strip()
-        if not selected_scan_id:
-            raise ValueError(
-                f"HoleSurfacePositionSelector could not resolve scan id from {scan_summary_path}"
-            )
-        return step_dir, selected_scan_id
 
-    @staticmethod
-    def _resolve_aligned_structure_path(step_dir: Path) -> Path:
-        matches = sorted(step_dir.glob("*__channel_hole_aligned.pdb"))
-        if not matches:
-            raise FileNotFoundError(
-                f"Missing aligned structure artifact in HOLE selector directory: {step_dir}"
+    def _chain_mask(self, residues, sphere_centers, sphere_radii, _min_radius):
+        mask = np.zeros(len(residues), dtype=bool)
+        for idx, residue in enumerate(residues):
+            gap = self._residue_min_surface_gap(
+                residue=residue, sphere_centers=sphere_centers, sphere_radii=sphere_radii,
             )
-        return matches[0]
-
-    def _select_from_aligned_structure(
-        self,
-        *,
-        oligo_name: str,
-        aligned_structure_path: Path,
-        spheres_path: Path,
-    ) -> Mapping[str, np.ndarray]:
-        structure = PDBParser(QUIET=True).get_structure(aligned_structure_path.stem, str(aligned_structure_path))
-        model = next(structure.get_models())
-        sphere_centers, sphere_radii = _load_reference_spheres(spheres_path)
-        chain_entries = list(model.get_chains())
-        per_proto: dict[str, np.ndarray] = {}
-        for chain, proto in zip(chain_entries, oligo_name):
-            protomer = global_config.protomers.get(proto)
-            if protomer is None or protomer.type != ProtomerTypes.PROTEIN:
-                continue
-            mask = np.zeros(protomer.length, dtype=bool)
-            residues = _polymer_residues(chain)
-            for idx, residue in enumerate(residues):
-                if idx >= mask.shape[0]:
-                    break
-                min_surface_gap = self._residue_min_surface_gap(
-                    residue=residue,
-                    sphere_centers=sphere_centers,
-                    sphere_radii=sphere_radii,
-                )
-                if self.surface_gap_min <= min_surface_gap <= self.surface_gap_max:
-                    mask[idx] = True
-            per_proto.setdefault(proto, np.zeros_like(mask))[:] |= mask
-        return per_proto
+            if self.surface_gap_min <= gap <= self.surface_gap_max:
+                mask[idx] = True
+        return mask
 
     @staticmethod
     def _residue_min_surface_gap(
@@ -214,7 +224,7 @@ class HoleSurfacePositionSelector(PositionSelector):
         return float(min_gap)
 
 
-class PoreBottleneckPositionSelector(PositionSelector):
+class PoreBottleneckPositionSelector(_HolePositionSelector):
     """
     Select protein residues that are closest to current HOLE bottlenecks.
 
@@ -231,7 +241,7 @@ class PoreBottleneckPositionSelector(PositionSelector):
 
     def __init__(
         self,
-        complex_poses: ComplexPoses,
+        complex_poses: ComplexPoses | None,
         reference_structure_path: str,
         reference_spheres_path: str,
         alignment_chains: str | Sequence[str] | None = None,
@@ -251,10 +261,6 @@ class PoreBottleneckPositionSelector(PositionSelector):
         sidechain_only: bool = True,
         merge: str = "any",
     ):
-        self.reference_structure_path = str(reference_structure_path)
-        self.reference_spheres_path = str(reference_spheres_path)
-        self.alignment_chains = alignment_chains
-        self.scan_kind = str(scan_kind).strip() or "best_channel"
         self.top_n = max(1, int(top_n))
         if max_total_positions in (None, "", 0, "0", "None"):
             self.max_total_positions = None
@@ -277,136 +283,27 @@ class PoreBottleneckPositionSelector(PositionSelector):
             raise ValueError(
                 "region_offset_source must be 'static', 'step', or 'activation'."
             )
-        self.radius_gate_path_len_threshold = float(radius_gate_path_len_threshold)
-        self.hole_executable = hole_executable
-        self.hole_radius_file = hole_radius_file
         self.sidechain_only = bool(sidechain_only)
-        if self.scan_kind not in {"best_channel", "max_geometric"}:
-            raise ValueError(
-                f"scan_kind must be 'best_channel' or 'max_geometric', got {self.scan_kind!r}"
-            )
-        super().__init__(complex_poses, merge=merge)
-
-    def select_positions(self, **_) -> Mapping[str, np.ndarray]:
-        self.sites = self._compute_bottleneck_masks()
-        return self.sites
-
-    def _compute_bottleneck_masks(self) -> Mapping[str, np.ndarray]:
-        proto2masks: dict[str, list[np.ndarray]] = defaultdict(list)
-        paths = getattr(self.complex_poses, "complex_paths", {})
-        for oligo_name in self.complex_poses.poses.keys() | paths.keys():
-            pose = self.complex_poses.poses.get(oligo_name)
-            step_dir, selected_scan_id, min_radius = self._ensure_scan_artifacts(
-                oligo_name, pose
-            )
-            aligned_structure_path = HoleSurfacePositionSelector._resolve_aligned_structure_path(
-                step_dir
-            )
-            spheres_path = step_dir / selected_scan_id / f"{selected_scan_id}_spheres.pdb"
-            if not spheres_path.exists():
-                raise FileNotFoundError(
-                    f"Missing HOLE spheres file for bottleneck scan {selected_scan_id!r}: {spheres_path}"
-                )
-            per_proto = self._select_from_aligned_structure(
-                oligo_name=oligo_name,
-                aligned_structure_path=aligned_structure_path,
-                spheres_path=spheres_path,
-                min_radius=min_radius,
-            )
-            for proto, mask in per_proto.items():
-                proto2masks[proto].append(mask)
-
-        selected_sites: dict[str, np.ndarray] = {}
-        for proto, protomer in global_config.protomers.items():
-            if protomer.type != ProtomerTypes.PROTEIN:
-                selected_sites[proto] = np.zeros(protomer.length, dtype=bool)
-                continue
-            if proto not in proto2masks:
-                selected_sites[proto] = np.zeros(protomer.length, dtype=bool)
-                continue
-            selected_sites[proto] = self.merge_func(proto2masks[proto], axis=0)
-        return selected_sites
-
-    def _ensure_scan_artifacts(self, oligo_name: str, pose) -> tuple[Path, str, float]:
-        step_dir = _channel_hole_output_dir(oligo_name)
-        scan_summary_path = step_dir / "scan_summary.tsv"
-        if not scan_summary_path.exists():
-            step_dir.mkdir(parents=True, exist_ok=True)
-            export_path = getattr(self.complex_poses, "complex_paths", {}).get(oligo_name)
-            if export_path is None:
-                export_path = step_dir / f"selector_step_{int(getattr(global_config, 'step', 0) or 0):03d}_{oligo_name}.pdb"
-                pose.dump_pdb(str(export_path))
-            compute_channel_hole_metrics_for_structure(
-                structure_path=export_path,
-                reference_structure_path=self.reference_structure_path,
-                reference_spheres_path=self.reference_spheres_path,
-                output_dir=step_dir,
-                alignment_chains=self.alignment_chains,
-                radius_gate_path_len_threshold=self.radius_gate_path_len_threshold,
-                hole_executable=self.hole_executable,
-                hole_radius_file=self.hole_radius_file,
-            )
-
-        rows = load_channel_scan_summary(scan_summary_path)
-        metrics = channel_hole_metrics_from_scan_rows(
-            rows,
-            radius_gate_path_len_threshold=self.radius_gate_path_len_threshold,
+        super().__init__(
+            complex_poses, reference_structure_path, reference_spheres_path,
+            alignment_chains, scan_kind, radius_gate_path_len_threshold,
+            hole_executable, hole_radius_file, merge,
         )
-        key = (
-            "best_channel_scan_id"
-            if self.scan_kind == "best_channel"
-            else "max_geometric_channel_scan_id"
-        )
-        min_radius_key = (
-            "best_channel_min_radius"
-            if self.scan_kind == "best_channel"
-            else "max_geometric_channel_min_radius"
-        )
-        selected_scan_id = str(metrics.get(key, "")).strip()
-        if not selected_scan_id:
-            raise ValueError(
-                f"PoreBottleneckPositionSelector could not resolve scan id from {scan_summary_path}"
-            )
-        return step_dir, selected_scan_id, float(metrics.get(min_radius_key, 0.0) or 0.0)
 
-    def _select_from_aligned_structure(
-        self,
-        *,
-        oligo_name: str,
-        aligned_structure_path: Path,
-        spheres_path: Path,
-        min_radius: float,
-    ) -> Mapping[str, np.ndarray]:
-        structure = PDBParser(QUIET=True).get_structure(
-            aligned_structure_path.stem,
-            str(aligned_structure_path),
-        )
-        model = next(structure.get_models())
-        sphere_centers, sphere_radii = _load_reference_spheres(spheres_path)
+    def _chain_mask(self, residues, sphere_centers, sphere_radii, min_radius):
         bottleneck_regions = self._bottleneck_regions(
             sphere_radii=sphere_radii,
             min_radius=min_radius,
         )
-
-        chain_entries = list(model.get_chains())
-        per_proto: dict[str, np.ndarray] = {}
-        for chain, proto in zip(chain_entries, oligo_name):
-            protomer = global_config.protomers.get(proto)
-            if protomer is None or protomer.type != ProtomerTypes.PROTEIN:
-                continue
-            mask = np.zeros(protomer.length, dtype=bool)
-            residues = _polymer_residues(chain)
-            selected_indices = self._select_residue_indices_for_regions(
-                residues=residues,
-                mask_length=mask.shape[0],
-                sphere_centers=sphere_centers,
-                sphere_radii=sphere_radii,
-                bottleneck_regions=bottleneck_regions,
-            )
-            for idx in selected_indices:
-                mask[idx] = True
-            per_proto.setdefault(proto, np.zeros_like(mask))[:] |= mask
-        return per_proto
+        mask = np.zeros(len(residues), dtype=bool)
+        selected_indices = self._select_residue_indices_for_regions(
+            residues=residues,
+            sphere_centers=sphere_centers,
+            sphere_radii=sphere_radii,
+            bottleneck_regions=bottleneck_regions,
+        )
+        mask[selected_indices] = True
+        return mask
 
     def _bottleneck_regions(
         self,
@@ -465,7 +362,6 @@ class PoreBottleneckPositionSelector(PositionSelector):
         self,
         *,
         residues,
-        mask_length: int,
         sphere_centers: np.ndarray,
         sphere_radii: np.ndarray,
         bottleneck_regions: Sequence[np.ndarray],
@@ -477,8 +373,6 @@ class PoreBottleneckPositionSelector(PositionSelector):
             region_radii = sphere_radii[region_indices]
             ranked: list[tuple[float, int]] = []
             for idx, residue in enumerate(residues):
-                if idx >= mask_length:
-                    break
                 min_surface_gap = self._residue_min_bottleneck_gap(
                     residue=residue,
                     sphere_centers=region_centers,
@@ -548,3 +442,13 @@ class PoreBottleneckPositionSelector(PositionSelector):
         if min_gap is None:
             return float("inf")
         return float(min_gap)
+
+
+def hole_surface(evaluator, *args, **kwargs):
+    selector = HoleSurfacePositionSelector(None, *args, **kwargs)
+    return selector.occurrence_sites(evaluator.context, evaluator.identity)
+
+
+def pore_bottleneck(evaluator, *args, **kwargs):
+    selector = PoreBottleneckPositionSelector(None, *args, **kwargs)
+    return selector.occurrence_sites(evaluator.context, evaluator.identity)
