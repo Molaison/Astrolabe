@@ -16,7 +16,7 @@ from pathlib import Path
 
 
 _RNA = frozenset({'drfold2', 'numonomer', 'zfold', 'rnabpflow'})
-_MPNN = frozenset({'ligandmpnn', 'grouped_ligandmpnn', 'ProteinMPNN',
+_MPNN = frozenset({'mpnn', 'ligandmpnn', 'grouped_ligandmpnn', 'ProteinMPNN',
                   'MultistateProteinMPNN', 'multistate_proteinmpnn',
                   'FarApartTiedMultitargetLigandMPNN', 'far_apart_tied_multitarget_ligandmpnn'})
 _MPNN_CHECKPOINTS = {
@@ -739,6 +739,10 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
                     validate_generation(generation)
                 except (TypeError, ValueError) as error:
                     fail('generation', str(error))
+        elif normalized_kind in {'mcmc', 'pore_blocker_mcmc'}:
+            modes = {'substitution', 'pore_blocker'} if normalized_kind == 'mcmc' else {'pore_blocker'}
+            fallback_mode = 'substitution' if normalized_kind == 'mcmc' else 'pore_blocker'
+            choice('mode', modes, fallback_mode)
         elif normalized_kind == 'vdm_pair':
             asset('library_path', required=True)
             if value('site_map') not in _MISSING:
@@ -790,6 +794,15 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
                     if value(field) not in _MISSING:
                         asset(field)
         elif normalized_kind in {name.lower() for name in _MPNN}:
+            if normalized_kind == 'mpnn':
+                choice('multistate', {'probability', 'logits', 'tied'}, 'probability')
+                if value('multistate') == 'tied' and str(value('model_type')).lower() != 'protein_mpnn':
+                    fail('model_type', 'tied mode requires explicit model_type: protein_mpnn')
+                if value('multistate') == 'logits':
+                    if value('enforce_mutation_num'):
+                        fail('enforce_mutation_num', 'is not supported by logits multistate')
+                    if str(value('model_type')).lower() == 'ligand_mpnn' and value('ligand_mpnn_use_side_chain_context') != 0:
+                        fail('ligand_mpnn_use_side_chain_context', 'logits requires 0 when using ligand_mpnn')
             if allow_unresolved and isinstance(value('model_type'), str) and '${' in value('model_type'):
                 return errors  # The selected checkpoint cannot yet be determined.
             subtype = str(cfg.get('model_type') or 'protein_mpnn').lower()

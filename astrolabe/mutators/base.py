@@ -273,10 +273,7 @@ _build_rfd4_mutator.requires_native_preparation = True
 
 @register_mutator_factory("mcmc")
 def _build_mcmc_mutator(term_conf, *, alias, mutator_conf, raw_model_results_dir):
-    from astrolabe.mutators.random_substitution import RandomSubstitutionMutator
-
-    kwargs = OmegaConf.to_container(merge_component_config(mutator_conf, ("MCMC",), term_conf), resolve=True)
-    return RandomSubstitutionMutator(**kwargs)
+    return _mcmc_from_config(term_conf, mutator_conf)
 
 
 @register_mutator_factory("pore_blocker_mcmc")
@@ -287,9 +284,20 @@ def _build_pore_blocker_mcmc_mutator(
     mutator_conf,
     raw_model_results_dir,
 ):
-    from astrolabe.mutators.random_substitution import PoreBlockingSubstitutionMutator
+    return _mcmc_from_config(term_conf, mutator_conf, legacy_pore=True)
 
+
+def _mcmc_from_config(term_conf, mutator_conf, *, legacy_pore=False):
+    from astrolabe.mutators.random_substitution import (
+        PoreBlockingSubstitutionMutator,
+        RandomSubstitutionMutator,
+    )
     kwargs = OmegaConf.to_container(merge_component_config(mutator_conf, ("MCMC",), term_conf), resolve=True)
+    mode = kwargs.pop("mode", "pore_blocker" if legacy_pore else "substitution")
+    if mode == "substitution" and not legacy_pore:
+        return RandomSubstitutionMutator(**kwargs)
+    if mode != "pore_blocker":
+        raise ValueError("MCMC mode must be substitution or pore_blocker; the legacy pore alias requires pore_blocker")
     kwargs.setdefault("mutation_method", "frequency_adjusted")
     kwargs.setdefault("select_positions", "plddt")
     return PoreBlockingSubstitutionMutator(**kwargs)

@@ -3186,11 +3186,24 @@ def _advance_optimization_state(
     )
     # Mutation phase
     is_accepted = False
+    supply = None
+    preceding_stage = stage_manager.current_stage
     try:
-        rejection = execute_mutation_step(
-            stage_manager.current_mutators, mutation_input_scores, runtime_config, step,
-            record_rejection=True,
-        )
+        if getattr(getattr(args, "mutator", None), "proposal_batch", None) is not None:
+            supply = global_config.get_const("proposal_supply")
+            runtime_config["generated_structure_records"] = {}
+            runtime_config["mutator_selector_score_contexts"] = []
+            runtime_config.pop("vdm_pair_roles", None)
+            runtime_config.pop("vdm_pair_preview", None)
+            rejection = supply.stage_next(
+                args, stage_manager, mutation_input_scores, runtime_config,
+                step=step, accepted_revision=decisions.last_accepted,
+            )
+        else:
+            rejection = execute_mutation_step(
+                stage_manager.current_mutators, mutation_input_scores, runtime_config, step,
+                record_rejection=True,
+            )
         if rejection is not None:
             _finalize_mutator_stack_pre_update(runtime_config, accepted=False)
             native_call("decision", decisions.reject_infeasible_proposal, step, rejection)
@@ -3229,6 +3242,9 @@ def _advance_optimization_state(
         )
 
     except BaseException:
+        if supply is not None:
+            global_config.segment_manager.clear_mutations()
+            supply.invalidate()
         _finalize_mutator_stack_pre_update(runtime_config, accepted=False)
         raise
 
@@ -3240,6 +3256,8 @@ def _advance_optimization_state(
             runtime_config, decisions, step,
         )
     )
+    if supply is not None and (is_accepted or preceding_stage != stage_manager.current_stage):
+        supply.invalidate()
 
     if is_early_stop:
         logging.info("Metrics have converged. Early stopping triggered.")
@@ -3411,6 +3429,10 @@ def _run_pipeline(cfg) -> None:
 
             # Initialize components
             loss_computer, stage_manager, inputs = initialize_pipeline_components(args)
+            if getattr(args.mutator, "proposal_batch", None) is not None and not cfg.get("proposal_only", False):
+                from astrolabe.mutators.proposal_batch import TrajectoryProposalSupply
+
+                global_config.init_const("proposal_supply", TrajectoryProposalSupply())
             runtime_config = {}
             runtime_config["mutator_stack_pre_update"] = bool(
                 getattr(getattr(args, "mutator", None), "stack_pre_update", False)

@@ -1000,8 +1000,11 @@ def prepare_exclude_sites(
         Dictionary mapping protomers to lists of positions to exclude from mutation
     """
     # Get mask of positions that can be mutated based on position_selector criteria
+    # The occurrence context needs non-editable participants (including
+    # ligands); the mutation projection below still uses only target protomers.
+    selector_protomers = (runtime_config or {}).get("proposal_selector_protomers", protomers)
     mutable_mask_selector = construct_position_selector(
-        position_selector, evaluation_result, protomers
+        position_selector, evaluation_result, selector_protomers
     )
     mutable_mask_protomer = {
         proto: protomers[proto].mutable_mask for proto in protomers.keys()

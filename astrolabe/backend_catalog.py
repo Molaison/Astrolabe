@@ -53,7 +53,7 @@ BACKENDS = (
     Backend("rosetta_crystal", "evaluator", ("rosetta_crystal",), ("pyrosetta",), "local",
             "PyRosetta scoring has no neural model weights."),
     Backend("ligandmpnn", "mutator",
-            ("ligandmpnn", "grouped_ligandmpnn", "ProteinMPNN", "MultistateProteinMPNN",
+            ("mpnn", "ligandmpnn", "grouped_ligandmpnn", "ProteinMPNN", "MultistateProteinMPNN",
              "multistate_proteinmpnn", "FarApartTiedMultitargetLigandMPNN",
              "far_apart_tied_multitarget_ligandmpnn"),
             ("ligandmpnn",), "daemon", "The owner retains the selected MPNN model subtype."),

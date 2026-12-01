@@ -324,6 +324,7 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
     if any(
         t.lower()
         in {
+            "mpnn",
             "ligandmpnn",
             "grouped_ligandmpnn",
             "proteinmpnn",
@@ -635,7 +636,7 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
             "required by RFD3 initializer subprocess",
         )
     if any(
-        t.lower() in {"ligandmpnn", "grouped_ligandmpnn"}
+        t.lower() in {"mpnn", "ligandmpnn", "grouped_ligandmpnn"}
         for t in mutator_types_used
     ):
         _note_env(["weight_path.ligandmpnn"], "required by MPNN mutator checkpoints")

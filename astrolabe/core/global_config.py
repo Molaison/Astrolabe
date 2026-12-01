@@ -33,6 +33,7 @@ constants_names = [
     "decisions",
     "evaluation_journal",
     "resource_owner",
+    "proposal_supply",
     "obabel_path",
     "molfile_to_params",
     "dssp_path",
