@@ -638,6 +638,6 @@ read-only plan proves a base-to-child image build.
 
 | 交接 | 基线中的事实 | 关闭条件 |
 | --- | --- | --- |
-| Evaluator → Selector / Score | AF3 已有逐样本 `full_pae`，旧 Loss 仍有残基 PAE/sidecar 入口；两条路径的轴和样本范围不等价。 | 样本与选区匹配；无 PAE 文件的新 Raw 可恢复 Score；旧 AF3 聚合和 gate 不换值。 |
-| 结构指标 → 通用 Selector | `tmscore` 用独立的单链裁剪入口；`ipae_min` 存在同名注册。 | 双侧均走 Selector；重复注册有诊断，旧重名指标有经实际入口核对的迁移映射。 |
-| 原生结果及运行状态 → 各自 owner | Rosetta 原生逐样本分量已存在，部分聚合仍在 legacy 附加字段；AutoDock 失败仍有 Loss 包装。 | 通用结果引用能访问对应状态统计；结构处理失败不成为数值分项。 |
+| Evaluator → Selector / Score | AF3 已有逐样本 `full_pae`，旧 Loss 仍有残基 PAE/sidecar 入口；两条路径的轴和样本范围不等价。隔离 CPU Score 在 Raw 后运行；旧 root 导入允许更换 Loss。 | 预测侧在 Raw 前配对样本与选区并出分；无矩阵 Raw 可恢复，root 导入会拒绝不覆盖的计划；旧 AF3 聚合和 gate 不换值。 |
+| 结构指标 → 通用 Selector | `tmscore` 用独立的单链裁剪入口；`ipae_min` 存在同名注册。 | 双侧均走 Selector，保留旧 USalign 模式及归一化；旧重名指标有经有效 `_type` 和实际入口核对的映射，链对/接触权重不混用。 |
+| 原生结果及运行状态 → 各自 owner | Rosetta 原生逐样本分量已存在，部分聚合仍在 legacy 附加字段；AutoDock 失败仍有 Loss 包装，软失败也可能返回可读路径。 | 通用结果引用能访问对应状态统计；失败副本不是可交付结构，失败不成为数值分项。 |

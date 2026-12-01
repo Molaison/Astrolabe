@@ -357,6 +357,12 @@ experimental predockers out of shared examples.
   score-selected reference into a fixed reference during migration.
 - Keep the current config shape and merge order.
 - Keep `_condition` on `StructureProcessor`, evaluated through loss score context.
+- For the new [Loss handoff](development/loss.md), gate downstream structure
+  consumption on the Predocker outcome and provenance, not a readable path.
+  A successful transform or explicitly configured fallback can supply
+  coordinates. An input copy written on a soft failure is diagnostic only.
+  The workflow handles failure or skips an optional step; Loss adds no
+  docking failure penalty. The current path-only interface is not this contract.
 - Keep env/path parameters backend-owned until an env contract migration is
   planned.
 - Add new predocker types through the shared dispatch and lazy registry.
