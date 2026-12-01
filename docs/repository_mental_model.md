@@ -47,6 +47,20 @@ CLI / Hydra -> Astrolabe.run -> run_repeats -> _run_pipeline
 | AF3 compilation reuse | `af3_buckets.py`, `af3_compilation.py`, `launcher.py` | Native chemical token counts select the 40-token grid with inclusive 256/512/1024 windows. JAX owns executable compatibility; the launcher mounts its default disk cache outside ephemeral container HOME. Predictions and RNG remain fresh. See [cache controls](adaptive_runtime.md#af3-compilation-buckets-and-persistent-cache). |
 | Profiling | `profiling/`, public application/repeat scopes and module spans | Optional observations, separate per-process files and bounded resource sampling; no RNG, synchronization, scheduling or recovery authority. See [profiling](profiling.md). |
 
+<a id="cross-module-development-rules"></a>
+## 跨模块开发规则
+
+这些规则适用于新增或改动模块的公开入口、模块间交接与执行路径。
+每个模块的算法、配置细节和当前验收状态仍由[逐模块开发路线](development/module_roadmap.md)及对应合同维护。
+
+1. **统一语义，保留后端能力差异。** 公共输入表达实际能力的并集；适配器只投影本后端能消费的部分。必需条件不支持时提前失败，可选条件跳过要有回执；结果没有的字段不填零。名称相似不等于等价，例如共价键、数值距离和关注位点不互换。用实际后端和消费端确认新发现，不把第一批示例当白名单。
+2. **一份有效配置，一处解释。** `run`、启动预检、环境计划、保存配置和重放复用配置 owner 的解析与依赖判断；不按字符串另猜后端。区分任务意图、环境、后端不变量和实时状态。配置声明了条件可达的工具不表示该工具已执行；计划与实装分别记录。
+3. **可跨模块消费的结果用层级引用寻址。** 例如 `<oligomer>.<evaluator_alias>.<metric>` 可供 Loss 与 Predocker 准入条件读取，`<evaluator_alias>.structure`、`<mutator_alias>.structure` 指向对应生产者的结构；它们是[目标引用合同](development/module_handoffs.md#references)，不是对现有入口可用范围的声明。统一解析器必须在明确的版本和作用域中找结果，不从文件名或当前位置猜来源。结果还带请求/样本、对象 identity、轴、单位和必要的归约说明。
+4. **定义组合规则，也核对隐藏状态机。** 进入组合前明确对象范围、identity 投影顺序、概率值域和预算。对看似只读的查询、缓存、预处理和采样，检查是否消耗 RNG、推进候选池游标、写入动态位点或修改工作序列。写清哪个 owner 在何时改变哪份状态，接受、拒绝、回退、故障和恢复分别留下什么；以上行为不能被缓存、并发或重排隐式改变。见[源码例证和验收情形](development/module_handoffs.md#hidden-state)。
+5. **生产、观测、归约和提交分开。** Mutator 提案 → Evaluator 评估 → Loss 归约 → Trial/Stage/Search policy 判定并提交。Predocker 发布派生坐标，不能替代预测证据。线程、daemon、资源调度器和回执只处理执行，不获得选样、接受或重发不明请求的权限。
+6. **默认找可复用的工作，让生产者提前补位。** 在依赖可证明不变时优先复用常驻模型、稳定输入、中间特征及兼容的编译产物；分别定义失效条件和完成点。对 Evaluator 消耗的候选，Mutator 应能按搜索策略在同一有效父状态下多生产、限量缓冲和及时补位，不能因串行准备持续饿住 Evaluator。**新的评估结果被接受并提交为有效父状态后，旧父状态不再可用的候选退出派发队列**；不以评估完成、拒绝或试进阶段失败触发全局清空，也不把执行记录和仍可复用的准备结果一起丢弃。见[生产者—消费者合同](development/module_handoffs.md#proposal-supply)。
+7. **从实际消费者验收，科学变化另记。** 至少用正常样例和能区分错误实现的对照，从公开入口核对下游读到的配置、对象和结果。分别标记配置预演、原生 CPU/GPU、端到端、性能和部署，不能相互替代。改变归约、采样／RNG、接受规则或后端科学定义时单独记录，不能以“接口统一”静默改变旧实验。
+
 ## Configuration and mutation ownership
 
 The configuration migration is grounded at `09f0460feb733b4675923ee580c977c7f7423e13`.

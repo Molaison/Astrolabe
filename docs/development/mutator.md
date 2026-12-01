@@ -23,6 +23,8 @@
 
 **未定**：v1 的每 alias 等权是否作为长期默认；是否允许独立的冲突权重（它不是用于分配突变预算的权重）；候选批按固定抽样预算还是目标唯一数量；有结构的 stack 是否要同时保留多条候选分支。先记录现有口径，不加默认值，不假定穷举组合。
 
+候选批接到 Evaluation 时，遵守[提前供给和父状态失效规则](module_handoffs.md#proposal-supply)：同一有效父状态下尽量提前备好候选，接受并提交新父状态后停发失效的旧候选；这不是 v1 已有行为。
+
 ## 家族与三档 MPNN multistate
 
 目标是让 `mcmc` 与 `pore_blocker_mcmc` 共享 MCMC 家族请求，让 LigandMPNN、ProteinMPNN 及其派生路径使用同一 MPNN 家族入口，保留后端差异与旧任务别名。**multistate 是选择执行语义，不是三个名字互换。**

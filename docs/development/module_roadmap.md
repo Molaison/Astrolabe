@@ -2,6 +2,8 @@
 
 从 [Evaluator](08_evaluator_score_execution.md) 的输入、按样本输出和执行合同开始，再沿调用关系验收消费端。模块可以并行开发；**是否能交给下游由下表的可观察结果决定，不由合并顺序决定。** 架构职责以[仓库架构](../repository_mental_model.md)为准，实测结果由各模块验收台账维护。本页以本地 `main@311e7b5` 的需求审计为起点，不把旧工作树的走读或测试当作主线结果。
 
+各模块遵守同一组[项目级开发规则](../repository_mental_model.md#cross-module-development-rules)；涉及结果引用、隐藏状态或 Mutator 提前供给时，使用[跨模块交接合同](module_handoffs.md)，在实际下游入口核对。
+
 <a id="module-handoffs"></a>
 ## 开发工作与交接条件
 

@@ -347,9 +347,10 @@ experimental predockers out of shared examples.
 ## Refactor Plan
 
 - Treat `align` and `named_files` as the published structure-expression
-  entry for Predocker and its direct consumers. The broader migration is
-  undecided: this does not require all modules to replace their structure
-  references, and does not retire Mutator's `.<module_alias>.structure`.
+  entry for Predocker and its direct consumers. For scores in `_condition`
+  and results produced by aliases, follow the [shared reference contract](development/module_handoffs.md#references).
+  It does not yet replace the existing expression entry or retire Mutator's
+  `.<module_alias>.structure` spelling.
 - Keep score-based `hotspot_reference_align` as a compatibility exception.
   A future structure-only path needs an explicit decision about who chooses
   the reference using scores before calling `align`. Do not turn a
