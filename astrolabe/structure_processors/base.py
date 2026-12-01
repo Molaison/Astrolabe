@@ -1,9 +1,6 @@
-import hashlib
 import importlib
 import logging
 import os
-import pickle
-import shutil
 import tempfile
 import random
 from abc import ABC, abstractmethod
@@ -22,7 +19,7 @@ from astrolabe.predocker_config import (
     merge_predocker_config, predocker_implementation, validate_predocker_options,
 )
 from astrolabe.mutators.state_protocol import (
-    ScientificState, fields, natural, file_reference, validate_reference,
+    ScientificState, digest, fields, natural, file_reference, validate_reference,
 )
 
 _PROPOSAL_SCORE_CONTEXT = ContextVar("predocker_proposal_score_context", default=None)
@@ -265,7 +262,6 @@ class StructureProcessor(ABC):
         self.debug = global_config.is_debug
         self.out_dir = global_config.out_dir
         self.cache_enabled = cache_enabled
-        self.isolate_outputs = kwargs.get("_type") in {"small_molecule", "haddock3"}
         self._operation_dir: Path | None = None
         self._cache: Dict[str, Any] = {}
         self._cache_candidate_bank: Dict[str, list[Any]] = {}
@@ -292,21 +288,16 @@ class StructureProcessor(ABC):
             shutdown()
 
     def _generate_cache_key(self, input_file) -> str:
-        """
-        Generate a unique cache key based on input parameters.
+        # A mutable path is an address, not a coordinate revision. Keep the
+        # path as well because processors may derive metadata from its name.
+        return digest({
+            "input": file_reference(input_file),
+            "dependencies": self._cache_dependencies(input_file),
+        })
 
-        Returns:
-            MD5 hash as cache key
-        """
-        # Convert args and kwargs to a hashable representation
-        cache_data = {
-            "input_file": input_file,
-            "class_name": self.__class__.__name__,
-        }
-
-        # Serialize and hash
-        serialized = pickle.dumps(cache_data, protocol=pickle.HIGHEST_PROTOCOL)
-        return hashlib.md5(serialized).hexdigest()
+    def _cache_dependencies(self, input_file):
+        """Extra request inputs beyond the primary structure and instance config."""
+        return None
 
     def eval_condition(self) -> bool:
         eval_result = _PROPOSAL_SCORE_CONTEXT.get()
@@ -423,9 +414,11 @@ class StructureProcessor(ABC):
             # Check cache
             if cache_key in self._cache:
                 result = self.take_cache(cache_key)
-                self._last_operation = {"status": self._cache_outcomes.get(cache_key, "bank"),
-                                        "bank": cache_key,
-                                        "consume": self._cache_consumptions.get(cache_key, 0)}
+                outcome = self._cache_outcomes[cache_key]
+                self._after_cache_hit(input_file, outcome)
+                self._last_operation = {
+                    **outcome, "bank": cache_key, "consume": self._cache_consumptions[cache_key],
+                }
                 log_event(
                     logger=logger,
                     level=logging.DEBUG,
@@ -457,11 +450,11 @@ class StructureProcessor(ABC):
 
             # Run implementation and cache result
             result = self._execute_scientific(input_file)
-            cached_result = self._prepare_cached_result(cache_key, input_file, result)
+            cached_result = str(result)
 
-            self._cache[cache_key] = cached_result
-            self._cache_outcomes[cache_key] = self._last_operation["status"]
             self._after_cache_store(cache_key, input_file, cached_result)
+            self._cache[cache_key] = cached_result
+            self._cache_outcomes[cache_key] = self._last_operation
             log_event(
                 logger=logger,
                 level=logging.DEBUG,
@@ -482,8 +475,9 @@ class StructureProcessor(ABC):
     def _execute_scientific(self, input_file):
         self._known_scientific_failure = None
         try:
-            if self.isolate_outputs:
-                self._operation_dir = Path(tempfile.mkdtemp(prefix="operation-", dir=self.debug_dir))
+            # The caller may retain a delivered path even without caching.
+            # A later operation (possibly from another alias) must not reuse it.
+            self._operation_dir = Path(tempfile.mkdtemp(prefix="operation-", dir=self.debug_dir))
             result = self._run_impl(input_file)
         except Exception as error:
             from astrolabe.design.runtime import outcome_is_unknown
@@ -522,6 +516,14 @@ class StructureProcessor(ABC):
             return choice
         return self._cache[cache_key]
 
+    def _bank_state_identity(self, binding):
+        return {
+            "binding": binding,
+            "class": f"{type(self).__module__}.{type(self).__qualname__}",
+            "cache_enabled": self.cache_enabled,
+            "bank_format": 2,
+        }
+
     def snapshot_bank_state(self, *, binding):
         """Project only this cache owner, NOT subclass/native/dynamic-site state.
 
@@ -533,9 +535,7 @@ class StructureProcessor(ABC):
             raise self._scientific_unknown
         if getattr(runner, "_unknown", None) is not None:
             raise runner._unknown
-        return ScientificState.create("predocker-bank", {"binding": binding,
-            "class": f"{type(self).__module__}.{type(self).__qualname__}",
-            "cache_enabled": self.cache_enabled}, {
+        return ScientificState.create("predocker-bank", self._bank_state_identity(binding), {
                 "cache": {key: file_reference(path) for key, path in self._cache.items()},
                 "banks": {key: [file_reference(path) for path in bank]
                           for key, bank in self._cache_candidate_bank.items()},
@@ -549,9 +549,7 @@ class StructureProcessor(ABC):
             raise self._scientific_unknown
         if getattr(runner, "_unknown", None) is not None:
             raise runner._unknown
-        payload = ScientificState.validate(state, "predocker-bank", {"binding": binding,
-            "class": f"{type(self).__module__}.{type(self).__qualname__}",
-            "cache_enabled": self.cache_enabled})
+        payload = ScientificState.validate(state, "predocker-bank", self._bank_state_identity(binding))
         fields(payload, ("cache", "banks", "consumptions", "rng", "outcomes", "last_operation"))
         if not all(isinstance(payload[k], dict) for k in ("cache", "banks", "consumptions")):
             raise ValueError("Invalid predocker bank maps")
@@ -565,35 +563,34 @@ class StructureProcessor(ABC):
         if set(consumptions) - set(cache):
             raise ValueError("Invalid predocker consumption identity")
         outcomes = payload["outcomes"]
-        if (not isinstance(outcomes, dict) or set(outcomes) - set(cache)
-                or any(v not in ("bank", "known_scientific_failure") for v in outcomes.values())
-                or (payload["last_operation"] is not None
-                    and (not isinstance(payload["last_operation"], dict)
-                         or payload["last_operation"].get("status") not in
-                         ("skipped", "bank", "known_scientific_failure")))):
+        if not isinstance(outcomes, dict) or set(outcomes) != set(cache):
+            raise ValueError("Invalid predocker bank outcome identities")
+        for outcome in outcomes.values():
+            fields(outcome, ("status", "input", "failure"))
+            status, failure = outcome["status"], outcome["failure"]
+            if (not isinstance(outcome["input"], str)
+                    or not ((status == "bank" and failure is None)
+                            or (status == "known_scientific_failure" and isinstance(failure, dict)))):
+                raise ValueError("Invalid predocker bank outcome")
+        last_operation = payload["last_operation"]
+        if (last_operation is not None and (not isinstance(last_operation, dict)
+                or last_operation.get("status") not in ("skipped", "bank", "known_scientific_failure"))):
             raise ValueError("Invalid predocker scientific outcome")
         rng = random.Random()
         version, values, gaussian = payload["rng"]
         rng.setstate((version, tuple(values), gaussian))
         self._cache, self._cache_candidate_bank = cache, banks
         self._cache_consumptions, self._cache_rng = consumptions, rng
-        self._cache_outcomes, self._last_operation = outcomes, payload["last_operation"]
+        self._cache_outcomes, self._last_operation = outcomes, last_operation
 
     def _after_cache_store(self, cache_key, input_file, result):
         """Hook for subclasses to capture metadata after caching a result."""
         # Default implementation is a no-op.
         return None
 
-    def _prepare_cached_result(self, cache_key, input_file, result):
-        """Normalize a fresh result into the path stored in `_cache`."""
-        if self.isolate_outputs:
-            return str(result)
-        cached_result = str(self.debug_dir / os.path.basename(result))
-        if os.path.abspath(str(result)) != os.path.abspath(cached_result):
-            shutil.move(result, cached_result)
-        else:
-            cached_result = str(result)
-        return cached_result
+    def _after_cache_hit(self, input_file, outcome):
+        """Republish any step-local metadata owned by this operation."""
+        return None
 
     def preprocess(self, input_file) -> Any:
         """

@@ -120,14 +120,29 @@ predocker:
 - `_type`: required in each alias term; selects the predocker class.
 - `_condition`: optional loss expression evaluated through the loss score
   context. If false, the predocker returns the input unchanged and logs the
-  skip.
+  skip without consuming a cached pose.
 - `cache_enabled`: optional `StructureProcessor` cache toggle. Cache keys are
-  in-memory and scoped to the predocker instance.
+  in-memory and scoped to the predocker instance. The primary structure's path
+  and contents identify a request. Rewriting coordinates in place causes a
+  miss. Vina also checks the contents of its reference structure when running
+  reference-pocket placement or the alpha-shape pose filter.
 - Any backend parameter may be placed either in the type-level defaults section
   or directly on the alias. Alias-level values win.
 
-Artifacts are written under `<out_dir>/predocker`. Runtime failures should
-raise or write explicit penalty metadata; hidden fallback is not allowed.
+Artifacts are written under `<out_dir>/predocker`. Each fresh
+`StructureProcessor.run()` writes into its own `operation-*` directory,
+including with caching disabled. Use the returned path; a derived file name
+alone does not identify its input. Runtime failures should raise or write
+explicit penalty metadata; hidden fallback is not allowed.
+
+Reading a bank takes one candidate and increments its consumption count;
+only banks with more than one candidate draw from the cache RNG.
+`snapshot_bank_state()` records the bank, counts, outcomes and cache RNG for
+the caller's binding. `restore_bank_state()` checks the binding and coordinate
+references before restoring. Pre-change bank snapshots are rejected: they can
+contain paths rebound to a different coordinate revision. This is an owner
+projection, not a resume entry point for Trial, inference or dynamic binding
+sites.
 
 ## Registered Types
 
@@ -186,7 +201,10 @@ Runs the AutoDock Vina docking workflow for protein-ligand complexes.
 - Artifacts: docking pose candidates, selected pose, binding-site metadata, and
   optional penalty metadata.
 - Fallback: docking penalty paths are explicit artifacts and score terms; they
-  are not reported as normal docking success.
+  are not reported as normal docking success. With `fail_on_error: false`,
+  a known Vina docking failure supplies a copy of the prepared input, not a
+  pose from another request. Reusing this bank entry publishes the same
+  penalty for the current step. With `fail_on_error: true` it raises instead.
 
 ```yaml
 predocker:
@@ -294,7 +312,7 @@ structures before refinement.
   `rpxdock_willutil_repo`, `rpxdock_timeout_s`.
 - Fallback: rpxdock fallback must be one of `rfdiffusion`, `input`, or `raise`.
 - Artifacts: symmetry case directories and manifest-like intermediate outputs
-  under `<out_dir>/predocker/symmetry_cases`.
+  under `<out_dir>/predocker/operation-*/symmetry_cases`.
 
 ```yaml
 predocker:

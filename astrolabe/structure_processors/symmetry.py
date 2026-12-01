@@ -873,10 +873,8 @@ class SymmetryRescueProcessor(StructureProcessor):
             clone._allows_runtime_oligo = False
         return clone
 
-    def _generate_cache_key(self, input_file) -> str:
-        payload = {
-            "input_file": str(input_file),
-            "class_name": self.__class__.__name__,
+    def _cache_dependencies(self, input_file):
+        return {
             "mode": self.mode,
             "backend": self.backend,
             "oligo": self.oligo,
@@ -893,9 +891,6 @@ class SymmetryRescueProcessor(StructureProcessor):
             "rpxdock_extra_args": self.rpxdock_extra_args,
             "rpxdock_failure_fallback": self.rpxdock_failure_fallback,
         }
-        return hashlib.md5(
-            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        ).hexdigest()
 
     def _internal_repeat_fit_groups(
         self,
@@ -929,17 +924,12 @@ class SymmetryRescueProcessor(StructureProcessor):
             suffix = ".cif"
         else:
             suffix = ".pdb"
-        fd, output_path = tempfile.mkstemp(prefix="symmetry_", suffix=suffix)
+        fd, output_path = tempfile.mkstemp(
+            prefix="symmetry_", suffix=suffix, dir=self._operation_dir or self.debug_dir,
+        )
         os.close(fd)
         save_structure(structure, output_path, like_input=input_path)
         return output_path
-
-    def _prepare_cached_result(self, cache_key, input_file, result):
-        result_path = Path(str(result)).resolve()
-        case_root = (self.debug_dir / "symmetry_cases").resolve()
-        if result_path.is_relative_to(case_root):
-            return str(result_path)
-        return super()._prepare_cached_result(cache_key, input_file, result)
 
     def _after_cache_store(self, cache_key, input_file, result):
         manifest_path = Path(str(result)).resolve().with_name("03_manifest.json")
@@ -1056,7 +1046,7 @@ class SymmetryRescueProcessor(StructureProcessor):
             ).encode("utf-8")
         ).hexdigest()[:8]
         case_name = f"{Path(input_file).stem}_{self.backend}_{self.mode}_{digest}"
-        case_dir = self.debug_dir / "symmetry_cases" / case_name
+        case_dir = Path(self._get_output_path("symmetry_cases")) / case_name
         case_dir.mkdir(parents=True, exist_ok=True)
         return case_dir
 

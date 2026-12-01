@@ -34,7 +34,6 @@ class AllAlanineStructureProcessor(StructureProcessor):
 
     def __init__(self, **kwargs: Any):
         super().__init__(**kwargs)
-        self.isolate_outputs = True
         included_chains = kwargs.get("included_chains")
         if isinstance(included_chains, str):
             included_chains = [chain.strip() for chain in included_chains.split(",")]

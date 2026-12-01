@@ -13,6 +13,7 @@ from io import StringIO
 import numpy as np
 import prody as pr
 from astrolabe.model_execution import device_operation
+from astrolabe.mutators.state_protocol import file_reference
 from Bio import Align
 from Bio.PDB import MMCIFParser, PDBParser, PDBIO, Structure
 from Bio.SeqUtils import seq1
@@ -124,8 +125,6 @@ class AutoDockProcessorBase(StructureProcessor):
         """
         super().__init__(**kwargs)
         self.all_alanine, self.alanine_chains = alanine_preprocessing(kwargs.get("all_alanine", False))
-        if self.all_alanine:
-            self.isolate_outputs = True
 
         self.num_docking_modes = kwargs.get("num_modes", 5)
         self.search_exhaustiveness = kwargs.get("exhaustiveness", 8)
@@ -462,18 +461,9 @@ class AutoDockProcessorBase(StructureProcessor):
         output_path = Path(
             self._get_output_path(f"autodock_penalty_{input_path.name}")
         )
-        if output_path.exists():
-            output_path.unlink()
-        try:
-            os.link(input_path, output_path)
-        except OSError as exc:
-            logging.warning(
-                "Could not hardlink penalty artifact %s -> %s (%s); copying instead.",
-                input_path,
-                output_path,
-                exc,
-            )
-            shutil.copy2(input_path, output_path)
+        # A hard link would let a later in-place update to the input change the
+        # already delivered fallback and its checkpoint reference.
+        shutil.copy2(input_path, output_path)
         return str(output_path)
 
     def _convert_cif_to_pdb(self, input_path: str) -> str:
@@ -1985,7 +1975,10 @@ class AutoDockProcessorBase(StructureProcessor):
 
     def _after_cache_store(self, cache_key, input_file, result):
         """Persist pose bank metadata for cache hits."""
-        pose_bank = getattr(self, "_last_pose_candidates", None) or []
+        if self._known_scientific_failure is not None:
+            self._set_cache_candidates(cache_key, [result])
+            return
+        pose_bank = self._last_pose_candidates
         if not pose_bank:
             pose_bank = [result]
         else:
@@ -2168,6 +2161,29 @@ class AutoDockGPUProcessor(AutoDockProcessorBase):
 class AutoDockVinaLigandPoseRescue(AutoDockProcessorBase):
     """AutoDock Vina implementation for molecular docking."""
 
+    def _cache_dependencies(self, input_file):
+        uses_reference = self.binding_site_strategy in {
+            "aligned_reference_pocket", "reference_pocket_aligned",
+        } or self.rank_alpha_shape_occupancy
+        if not uses_reference or not self.reference_structure_path:
+            return None
+        reference = Path(self.reference_structure_path)
+        try:
+            return file_reference(reference)
+        except OSError:
+            # Let the workflow retain its own unreadable-reference behavior.
+            return {"unreadable_reference": str(reference.absolute())}
+
+    def _after_cache_hit(self, input_file, outcome):
+        failure = outcome["failure"]
+        self._write_penalty_metadata(
+            input_file_path=input_file,
+            penalty_active=failure is not None,
+            reason=failure["reason"] if failure else "ok",
+            message=failure["message"] if failure else "",
+            details=failure["details"] if failure else None,
+        )
+
     def _run_impl(self, input_file_path: str) -> str:
         """Implementation of the docking workflow."""
         return self._run_complete_vina_workflow(self._prepare_autodock_structure(input_file_path))
@@ -2186,6 +2202,7 @@ class AutoDockVinaLigandPoseRescue(AutoDockProcessorBase):
         """
         input_file_path = str(input_file_path)
         logging.info("Starting complete AutoDock Vina docking workflow")
+        self._last_pose_candidates = []
         self._last_binding_site_debug = None
         self._last_binding_site_box_debug = None
         self._last_binding_site_transform = None
@@ -2454,7 +2471,6 @@ class AutoDockVinaLigandPoseRescue(AutoDockProcessorBase):
             docked_ligand_pdbqt_path
         )
 
-        ligand_structure = parser.get_structure("ligand", ligand_pdb_path)
         receptor_structure = parser.get_structure("receptor", receptor_pdb_path)
         oligo_name = self._infer_oligo_name(receptor_pdb_path)
         configured_ligand_chain_id = (
@@ -2469,15 +2485,16 @@ class AutoDockVinaLigandPoseRescue(AutoDockProcessorBase):
         )
         results: Dict[int, Tuple[str, str]] = {}
         valid_pose_idx = 0
-        for raw_model_idx, model in enumerate(ligand_structure):
-            ligand_chains = list(model)
-            if not ligand_chains:
-                logging.warning(
-                    "Skipping empty Vina PDB model %d from %s",
-                    raw_model_idx,
-                    ligand_pdb_path,
-                )
+        # OpenBabel can write a copied MODEL record and CONECT records inside
+        # each pose. Bio.PDB stops at the first CONECT when reading the combined
+        # file; parse one ENDMDL-delimited pose at a time instead.
+        converted = Path(ligand_pdb_path).read_text(encoding="utf-8")
+        for raw_model_idx, block in enumerate(re.split(r"^ENDMDL[ \t]*$", converted, flags=re.M)):
+            records = block.splitlines(keepends=True)
+            if not any(line[:6] in {"ATOM  ", "HETATM"} for line in records):
                 continue
+            pose = StringIO("".join(line for line in records if line[:6] != "MODEL "))
+            ligand_chains = list(parser.get_structure("ligand", pose)[0])
 
             sample_id = sample_id_offset + valid_pose_idx
             merged_pdb_path = self._get_output_path(

@@ -52,6 +52,13 @@ with the developer's acceptance artifacts, not in the source tree.
 AutoDock-GPU and PLACER inference, a positive fpocket pocket, and production
 deployment are not verified by these checks.
 
+The [Predocker bank ownership replay](../verification/predocker_state/README.md)
+uses baseline `aa91b35` and the real LigandMPNN input preparer. It verifies
+same-name and rewritten inputs, C2 case ownership, all native Vina poses before
+ranking, the next cached draw after an owner-state restore, and per-step
+penalties for the current request's fallback. No prediction or Trial resume
+was performed.
+
 ## Compatibility and recovery
 
 `scores.csv` keeps its columns and multiple-assessment-per-step rows. Its existing full-history rewrite is now an atomic single-file replacement. The `incremental` argument remains accepted. The writer preserves destination permissions and symlink targets; serialization/replace failure preserves the old file and removes the temporary output.
