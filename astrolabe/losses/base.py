@@ -53,6 +53,7 @@ class ScoreBinding:
     working_sequences: Any
     dynamic_binding_site: Any
     raw_identity: Any = None
+    tmscore_templates: tuple = ()
 
 
 class _ScoreContext(dict):
@@ -806,10 +807,10 @@ class LossEngine:
             # Reuse the native score codec: arrays, evidence and referenced
             # structure bytes all enter the identity. No file is persisted.
             raw_identity = snapshot_scores(eval_result, DataStore()).identity
-            binding = self._score_cache_token(raw_identity)
+            binding = self._score_cache_token(raw_identity, oligomers=eval_result.names)
         except (TypeError, ValueError, OSError, RecursionError):
-            # Live poses/opaque values have no complete revision contract.
-            # Recompute rather than treating their object address as proof.
+            # Unbound inputs bypass reuse. The Loss still owns diagnostics
+            # for missing inputs, including TM-score references.
             return self._extract_scores_from_specs(eval_result, self.loss_specs)
         result = self._extract_scores_with_registry_cached(eval_result, binding)
         # Callers own their result mappings, never the memoized instance.
@@ -818,7 +819,7 @@ class LossEngine:
     def _clear_score_cache(self) -> None:
         self._extract_scores_with_registry_cached.cache_clear()
 
-    def _score_cache_token(self, raw_identity=None):
+    def _score_cache_token(self, raw_identity=None, *, oligomers=()):
         # Sequence-dependent losses read the current working protomers rather
         # than the scores object, which may intentionally be reused while a
         # mutation stack proposes a new sequence.
@@ -830,29 +831,46 @@ class LossEngine:
             ))
         except RuntimeError:
             sequences = ()
+        loss_specs = getattr(self, "loss_specs", {})
         uses_dynamic_binding = any(
             spec == DYNAMIC_BINDING_SITE_LOSS
-            for spec, _loss_func, _params in getattr(self, "loss_specs", {}).values()
+            for spec, _loss_func, _params in loss_specs.values()
         )
+        tmscore_templates = []
+        scored_oligomers = set(oligomers)
+        for name, (spec, _, params) in loss_specs.items():
+            selected = params.get("oligomer_specific")
+            if spec != "tmscore" or not scored_oligomers or (
+                selected is not None and scored_oligomers.isdisjoint(selected)
+            ):
+                continue
+            from astrolabe.losses.structure import snapshot_tmscore_templates
+
+            tmscore_templates.append((name, snapshot_tmscore_templates(
+                params.get("template_files"), params.get("template_file_alias"),
+            )))
         return ScoreBinding(
             run_id=self.runtime_context.run_id,
             configuration=tuple(
                 (name, spec, id(function), _freeze_cache_value(params))
-                for name, (spec, function, params) in getattr(self, "loss_specs", {}).items()
+                for name, (spec, function, params) in loss_specs.items()
             ),
             working_sequences=sequences,
             dynamic_binding_site=_freeze_cache_value(
                 self.runtime_context.get_const("dynamic_binding_site", None)
             ) if uses_dynamic_binding else None,
             raw_identity=raw_identity,
+            tmscore_templates=tuple(tmscore_templates),
         )
 
     @functools.lru_cache(maxsize=4)
-    def _extract_scores_with_registry_cached(self, eval_result, _cache_token) -> tuple:
+    def _extract_scores_with_registry_cached(self, eval_result, binding) -> tuple:
         """Extract scores using registered loss functions."""
-        return self._extract_scores_from_specs(eval_result, self.loss_specs)
+        return self._extract_scores_from_specs(
+            eval_result, self.loss_specs, tmscore_templates=dict(binding.tmscore_templates),
+        )
 
-    def _extract_scores_from_specs(self, eval_result, loss_specs) -> tuple:
+    def _extract_scores_from_specs(self, eval_result, loss_specs, *, tmscore_templates=None) -> tuple:
         """Extract scores using an explicit set of loss specs."""
         loss_per_term_per_oligo = {}
         selector_context = None
@@ -863,6 +881,8 @@ class LossEngine:
             # this method is cached.
             oligomer_specific = params.get("oligomer_specific", None)
             call_params = {k: v for k, v in params.items() if k not in INTRINSIC_PARAMS}
+            if tmscore_templates and loss_name in tmscore_templates:
+                call_params["_template_snapshots"] = tmscore_templates[loss_name]
             sample_loss = (spec in SAMPLE_CONFIDENCE_LOSSES
                            and resolve_confidence_selectors(spec, call_params)[0] == SAMPLE)
             this_eval_result = (

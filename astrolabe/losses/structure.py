@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import tempfile
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import List, Optional
 
 import Bio
@@ -573,6 +573,12 @@ class _TmInput:
     selected_length: int | None = None
 
 
+@dataclass(frozen=True)
+class _TmTemplateSnapshot:
+    path: pathlib.Path
+    contents: bytes = field(repr=False)
+
+
 def _write_legacy_tm_chain(source, output, chain_id):
     # Keep the historical whole-author-chain PDB export, including its
     # treatment of nonpolymer records. Do not reinterpret these old strings
@@ -641,13 +647,20 @@ def _write_tm_selection(source, output, name, spec, *, fixed_template):
 
 
 def _prepare_tm_input(source, output, name, *, chain, selector, side, fixed_template=False):
-    path = pathlib.Path(source)
+    snapshot = source if isinstance(source, _TmTemplateSnapshot) else None
+    path = snapshot.path if snapshot is not None else pathlib.Path(source)
     description = f"{side} {name!r} ({path})"
     if chain is not None and selector is not None:
         raise ValueError(f"tmscore {description}: use either {side}_chain or {side}_selector")
-    if not path.is_file():
+    if snapshot is None and not path.is_file():
         raise ValueError(f"tmscore {description}: coordinate file does not exist")
     try:
+        if snapshot is not None:
+            # Consume the exact bytes used by the score cache, even if the
+            # caller replaces the published template before USalign starts.
+            path = output / path.name
+            path.parent.mkdir()
+            path.write_bytes(snapshot.contents)
         if selector is not None:
             output = output.with_suffix(".cif")
             length = _write_tm_selection(path, output, name, selector, fixed_template=fixed_template)
@@ -676,7 +689,7 @@ def _run_tm_alignment(query, reference):
 
 def tmalign(
     path,
-    template_files: list,
+    template_files: Sequence,
     *,
     query_chain: str | None = None,
     reference_chain: str | None = None,
@@ -747,30 +760,7 @@ def binder_pair_tmscore(
     return {name: value for name in eval_result.names}
 
 
-@loss_registry.register(
-    optional_params=[
-        "template_files", "template_file_alias", "query_chain", "reference_chain",
-        "query_selector", "reference_selector",
-    ],
-    description="USalign TM-score against template/reference structures",
-    supports_oligomer_specific=True,
-)
-def tmscore(
-    eval_result,
-    template_files: Optional[List[str]] = None,
-    template_file_alias: str | List[str] | None = None,
-    query_chain: str | None = None,
-    reference_chain: str | None = None,
-    *,
-    query_selector=None,
-    reference_selector=None,
-):
-    """Calculate TM-scores using USalign.
-
-    Provide either:
-      - `template_files`: list of structure paths, or
-      - `template_file_alias`: alias(es) from config `named_files` (e.g. 'initial').
-    """
+def _resolve_tmscore_templates(template_files, template_file_alias):
     if template_files is not None and template_file_alias is not None:
         raise ValueError("tmscore requires exactly one of template_files and template_file_alias")
     if template_files is None:
@@ -798,6 +788,44 @@ def tmscore(
         isinstance(path, (str, pathlib.Path)) and str(path).strip() for path in template_files
     ):
         raise ValueError("tmscore template_files requires a nonempty list of coordinate paths")
+    return template_files
+
+
+def snapshot_tmscore_templates(template_files, template_file_alias):
+    """Resolve the active template paths and bind the bytes consumed on a cache miss."""
+    snapshots = []
+    for source in _resolve_tmscore_templates(template_files, template_file_alias):
+        path = pathlib.Path(source).absolute()
+        if not path.is_file():
+            raise FileNotFoundError(f"tmscore reference coordinate file does not exist: {path}")
+        snapshots.append(_TmTemplateSnapshot(path, path.read_bytes()))
+    return tuple(snapshots)
+
+
+@loss_registry.register(
+    optional_params=[
+        "template_files", "template_file_alias", "query_chain", "reference_chain",
+        "query_selector", "reference_selector",
+    ],
+    description="USalign TM-score against template/reference structures",
+    supports_oligomer_specific=True,
+)
+def tmscore(
+    eval_result,
+    template_files: Optional[List[str]] = None,
+    template_file_alias: str | List[str] | None = None,
+    query_chain: str | None = None,
+    reference_chain: str | None = None,
+    *,
+    query_selector=None,
+    reference_selector=None,
+    _template_snapshots=None,
+):
+    """Calculate TM-scores using USalign against paths or named_files aliases."""
+    templates = (
+        _template_snapshots if _template_snapshots is not None
+        else _resolve_tmscore_templates(template_files, template_file_alias)
+    )
     scores = {}
     complex_paths = eval_result.complex_paths or {}
     for name in eval_result.names:
@@ -806,7 +834,7 @@ def tmscore(
             raise ValueError(f"tmscore query {name!r}: missing evaluation coordinates")
         scores[name] = tmalign(
             path,
-            template_files,
+            templates,
             query_chain=query_chain,
             reference_chain=reference_chain,
             query_selector=query_selector,
