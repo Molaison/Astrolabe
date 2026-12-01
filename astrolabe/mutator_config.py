@@ -229,6 +229,10 @@ def _validate_batch_stage(batch, mutator, stage, terms, evaluator_terms, effecti
             path = "mutator.proposal_batch.prefetch"
             if kind not in {"mcmc", "xmix"}:
                 raise ValueError(f"{path}: {alias!r} ({kind}) does not have request-local refill; use mcmc or xmix")
+            if kind == "mcmc":
+                default_mode = (mutator.get("MCMC") or {}).get("mode", "substitution")
+                if term.get("mode", default_mode) != "substitution":
+                    raise ValueError(f"{path}: {alias!r} requires MCMC mode: substitution")
             if term.get("position_selector") is None and legacy_selectors is None:
                 legacy_selectors = legacy_mutator_selectors(mutator.get("selector_expression"), aliases)
             spec, _ = mutator_position_selector(alias, kind, term, legacy_selectors)
