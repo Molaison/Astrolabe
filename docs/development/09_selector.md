@@ -44,7 +44,7 @@ loss:
 | 入口 | 本轮行为 |
 | --- | --- |
 | Mutator `position_selector` | 新映射接受 `chain` / `segment`；不把 complex-local 掩码压成单一突变名单。显式映射选空时不回到全可变区域；历史字符串仍用 chain identity 和它原有的空选区回退配置。 |
-| Loss `plddt` / `pae` / `pde` | 按已验证的 `residue_order` 取位置。PAE/PDE 对两条轴都用同一选区；每个样本独立裁剪再求均值，`_for` 只限制出分复合物，不提前丢弃用于并集的复合物。无轴、形状不符、选区为空不补零。AF2 在输出链索引和残基序列都能核对时提供轴；不按 AF3 数组长度或最佳 CIF 猜轴。结构 selector 使用指定坐标定义区域，不声称该坐标与每个分数样本是同一个预测。 |
+| Loss `plddt` / `pae` / `pde` | 旧配置按已验证的 `residue_order` 取位置。PAE/PDE 对两条轴都用同一选区；每个样本独立裁剪再求均值，`_for` 只限制出分复合物，不提前丢弃用于并集的复合物。无轴、形状不符、选区为空不补零。AF2 在输出链索引和残基序列都能核对时提供轴；不按 AF3 数组长度或最佳 CIF 猜轴。旧结构 selector 使用指定坐标定义区域，不声称该坐标与每个分数样本是同一个预测。新的 opt-in 逐样本和两侧选区见[交接](#selector-loss-evidence)。 |
 | `interface`、`bfactor`、`surface` | Gemmi 按请求读取坐标；SciPy cKDTree 计算最近重原子距离；同一请求复用原子表和距离。Biotite 以 Gemmi 元素半径和 1.4 Å probe 算 SASA，`interface(mode="buried_sasa")` 取解离单链和成对结合的面积差，`surface` 默认取单链 SASA ≥20 Å²。不是原 Rosetta 数值定义；仓库原有相关模板显式固定 `backend='rosetta'` 保留原算法。 |
 | `interface_energy` | 可选 TMol CPU 从原文件构建化学拓扑，核对链及残基标签后，仅提取用户指定的 residue-pair term，例如 `fa_ljrep`、`fa_elec`、`hbond`。数值是指定一侧残基与另一组链的未加权跨链项之和，不是复合体解离或重打包 ΔG。初版限标准蛋白。FoldX 尚未接入；其 [AnalyseComplex](https://foldxsuite.crg.es/command/AnalyseComplex) 的链组分项与 [SequenceDetail](https://foldxsuite.crg.eu/command/SequenceDetail) 的逐残基总量不能直接当成同一个量。 |
 | `cdr` | 默认可选依赖 ANARCII，显式指定 `scheme="imgt" / "chothia" / "kabat"`；按 [IMGT 边界](https://www.imgt.org/IMGTScientificChart/Nomenclature/IMGT-FRCDRdefinition.html)及 [AbNumber 的 Chothia/Kabat 区间](https://raw.githubusercontent.com/prihoda/AbNumber/master/abnumber/common.py)将编号映回输入位置。CPU 单线程、speed 模式、进程常驻与按序列/协议缓存。单次只接受能映回输入的一段可变结构域；不要用它猜 scFv 两个结构域的切分。另有 AbNumber adapter（可用 North，未实跑）；[SAbR](https://github.com/delalamo/SAbR) / IMGT DomainGapAlign 未接入。 |

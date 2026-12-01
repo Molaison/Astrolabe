@@ -17,12 +17,12 @@
 | --- | --- | --- |
 | **配置与 Core** | 先落实[配置归属](../repository_mental_model.md#configuration-and-mutation-ownership)、候选/样本的身份与公共引用，区分静态声明和实际运行时绑定。 | 同一有效配置在运行、预检和保存处解释一致；共享设计位置能映射到物理链副本，但不会借此对齐不同预测样本。 |
 | **Evaluator** | 实现 [八项接入要求](08_evaluator_score_execution.md#实施验收)：输入和输出并集、适配器、输入准备与环化、daemon、GPU 调度、后端特有条件、编译或融合。按运行时注册表和实际原生行为查新能力，不把八项示例当白名单。未完成的开发和验收见[单独清单](10_evaluator_unification_remaining.md)。 | 调用方能核对一个条件是否实际生效、一份坐标和一个分数数组来自哪个样本、每条轴映射到什么对象；不以新证据改写旧选样和分数归约。daemon 元数据、权重前向、同卡并发及冷/热耗时分别验收。 |
-| **Selector** | 统一序列、结构和显式位置的选区表达式，区分 `complex/chain/segment` identity；新几何后端可不依赖 Rosetta，旧算法按配置保留。续做 [Core 样本轴与 Loss 的交接](09_selector.md#selector-loss-evidence)，按[后端替代比较](../thirdparty_tool_replace_rosetta.md)验证缺项。 | Mutator 收到可修改位置；Loss 按对应样本及数组轴取值。用同一组 AB/AC 坐标、共享 segment、配体原子映射与错误轴对照，验证没有把不同样本或不同原子当成同一对象。 |
+| **Selector** | 统一序列、结构和显式位置的选区表达式，区分 `complex/chain/segment` identity；新几何后端可不依赖 Rosetta，旧算法按配置保留。[Core 样本轴已接通 opt-in 实时 Loss](09_selector.md#selector-loss-evidence)；继续验证其他布局和[后端替代缺项](../thirdparty_tool_replace_rosetta.md)。 | Mutator 收到可修改位置；Loss 按对应样本及数组轴取值。用同一组 AB/AC 坐标、共享 segment、配体原子映射与错误轴对照，验证没有把不同样本或不同原子当成同一对象。 |
 | **Loss / Score** | 按 [L0–L4](loss.md#loss-implementation) 锁定旧口径 → 接 Core 样本轴和 Selector → 发布默认置信度并撤掉新协议的 PAE 文件 → 合并结构指标 → 将失败状态及原生统计交还生产者。 | 未引用的默认分数仍能按样本交付及恢复；`tmscore` 的两侧均用全局 Selector；旧表达式的数值、门槛与接受结果不被静默改变。 |
 | **Predocker** | 用统一小分子入口和 `align` 处理坐标；按[结构交接和验收](../predockers.md#refactor-plan)追踪派生文件、方法参数和兼容例外。 | Mutator 实际读到派生结构，Evaluator 保留原坐标及置信度；不同输入的同名文件不会互相覆盖。记录所选后端及回退，区分配置通过和实际后端生成结构。 |
 | **Mutator** | [Mutator 长期合同](mutator.md)定义结构引用、编辑与概率、daemon、有序与无序组合，以及 MCMC/MPNN 家族和三档 multistate。已有 v1 是 opt-in 提案批次，不替代普通轨迹。 | 提案携带可追溯的当前序列、位点、预算和请求；联合序列/结构不拆开。固定输入核对无序 alias 重排、stack 传递及三档 MPNN 的输出值域和请求数。候选验收仍由下游负责。 |
 | **Trial / Stage / Search 与恢复** | 使用相同的工作候选、测量证据和执行回执，但由策略声明评估和提交顺序，保留候选接受与阶段切换两个边界。接入次序见[状态交接](module_handoffs.md#hidden-state)及 [Evaluator 恢复合同](08_evaluator_score_execution.md#rawscore-与成员提交)。 | 同一策略在正常、拒绝、试进失败及中断时仍按原规则记录接受修订、尝试、RNG 和已完成结果；未知请求没有因切换执行方式被自动重发。 |
-| **环境准备** | 按有效配置选依赖，为每个选中工具声明受管镜像、已有环境或挂载路线；按 [容器指南](../../container/README.md#task-driven-partial-images)验证部分安装和只读父 SIF 上的增量安装。补齐 [Selector 后端依赖](../architecture_convergence.md#selector-environment-handoff)。 | `run`、`doctor`、`install --plan` 对同一有效配置和实际会用的后端给出一致结果；计划说明资源为何被选中，实建区分受管运行时复用和外部挂载。 |
+| **环境准备** | 按有效配置选依赖，为每个选中工具声明受管镜像、已有环境或挂载路线。[Selector 后端预检和计划](../architecture_convergence.md#selector-environment-handoff)已接通；实际安装和条件工具仍按 [容器指南](../../container/README.md#task-driven-partial-images)分开核验。 | `run`、`doctor`、`install --plan` 对同一有效配置和实际会用的后端给出一致结果；计划说明资源为何被选中，实建区分受管运行时复用和外部挂载。 |
 
 ## 调用链上的共同边界
 

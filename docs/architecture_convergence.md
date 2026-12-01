@@ -623,6 +623,14 @@ This is not an import, version, or native-readiness check. `run --dry-run`
 continues to validate configuration without probing dependencies. No geometry,
 identity projection, or scientific backend defaults changed.
 
+Confidence Loss in `selector_mode: sample` also declares Gemmi for verifying
+native coordinate labels, even when both selections are explicit positions.
+The same resolver inspects either the single `selector` or each of `left` and
+`right`. An integration control used ANARCII on the left and Biotite on the
+right: the plan and Doctor agreed on both routes and the Gemmi dependency;
+run rejected missing modules before creating either configured output path.
+Receipts: f102 `/tmp/astrolabe-sample-loss-integration.RAWjoS/`.
+
 **CPU CLI evidence (f102):** baseline plans in
 `/tmp/astrolabe-gap-review.T9Jqg1/`; new plans, input overlays, effective config,
 Doctor JSON and run startup transcripts in
@@ -653,6 +661,7 @@ L1 逐样本切片以 `86c4f76` 为兼容基线，默认不启用：
 - 公开 LossEngine 用 AB 的两份 CPU 坐标，分别选 A1 与 A2/A3；独立打乱两条矩阵轴。pLDDT 0.475；PAE 正向/反向和 PDE（均除以 20）为 2.0/4.125/4.0。正向取样本等权 2.0，合并全部 3 个选中单元则会得到 2.333333。缺/多义轴、空选区、重复使用另一 `SampleKey` 的坐标路径和同状态替换时的旧证据全部被拒绝。相同旧 YAML/输入在 `86c4f76` 和候选均给出 0.25/0.6875/0.8125，目标值 −1.25。
 - 回执：f102 `/tmp/astrolabe-sample-loss.KJPljd/{af3-replay.log,loss-live.log,loss-baseline.log}`。未重跑 AF3 权重、未扩展其他原生布局或跨进程恢复覆盖。
 - 配体原子独立切片：f102 公开 LossEngine 接收 AB 两组 CPU 结构及标签，配体坐标顺序从 `O1,C1` 改为 `CY,OX`，原生轴另行打乱。将 O1/OX 显式绑定为同一 canonical ID，得到配体 pLDDT 0.65、配体→聚合物和反向 PAE 0.4/1.15、配体原子 PDE 0.4（PAE/PDE 均以 20 归一化）。错请求、错样本/坐标、缺和多义映射、无原子名的 token 与重复轴标签均拒绝。旧 Selector 的宽松 ID 过滤不变。回执同目录 `ligand-loss-live.log`；这是人工分数和坐标的 CPU 验收，不是带配体的模型推理或 AF3 token 归因。
+- 与 Selector 后端依赖解析合并后，原样复跑上述旧口径、双样本裁剪、AF3 归档和配体对照；含运行侧缺依赖拒绝的合并验收证据见 f102 `/tmp/astrolabe-sample-loss-integration.RAWjoS/`。
 
 以下是仍未关闭的交接项：
 

@@ -140,7 +140,7 @@ weighted, terms = loss_engine.compute_loss(scores, runtime_config)
 <a id="loss-implementation"></a>
 ## 4. 按可交接结果逐步开发
 
-所有步骤保留可独立核对的输入、源码基线、实际算法和样本数；下表是验收要求，尚未执行。先用实际 CPU 入口和已有/合成预测证据，原生后端覆盖另记；不以 YAML 预演替代数值验证。
+所有步骤保留可独立核对的输入、源码基线、实际算法和样本数。下表是完整验收要求；已通过的实时逐样本切片单列在[实施台账](../architecture_convergence.md#loss-development-status)。先用实际 CPU 入口和已有/合成预测证据，原生后端覆盖另记；不以 YAML 预演替代数值验证。
 
 | 顺序与 owner | 开发工作 | 交接验收 |
 | --- | --- | --- |
