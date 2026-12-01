@@ -103,9 +103,35 @@ f102 用已有 a13 SIF、原 CCD、CPU、固定 seed 17 做受控对照。输入
 覆盖 RNA 修饰和环化特征，[配体参考坐标记录](../evaluator_unification/protenix-reference.log)
 覆盖原生参考坐标。
 
+### 化学、拓扑与模板的 CPU 对照
+
+沿用两条合成蛋白链、每条链 301 行 A3M、固定 seed 和原生 v2.0.0 CCD。
+与缓存实现合入前的全量准备逐字段比较，共 11 组，全部一致。每组有 90 个
+原生字段，环化组有 92 个。
+
+| 对同一请求的修改 | 原生特征变化 | 增量组的多行 MSA 编码 |
+| --- | --- | --- |
+| A16 改为磷酸丝氨酸 SEP | token 从 30 增至 39，参考原子从 245 增至 249 | 0 |
+| 给 A 链加入首尾循环 offsets | 新增 `cyclic_relative_patches` 和 `cyclic_asym_ids` | 0 |
+| 加入 A1 N 到 A20 C 的共价键 | `token_bonds` 改变，参考原子从 245 减至 244 | 0 |
+
+同一重复中的三次暖态整段中位数由 57.442 ms 降至 44.25 ms，特征阶段由
+24.389 ms 降至 9.695 ms。新 owner 收到同一 SEP 请求会重新编码两条链。
+证据 `/tmp/astrolabe-audit-protenix-topology.rBzAMwRS/comparison.log`。
+
+`main@156cbf3` 使用原生 AF3 写出的 20 残基 mmCIF。同一 Protenix owner
+连续收到原模板、重复请求、同一 ID 修改坐标、恢复原模板和冲突后重新请求。
+原生特征中第 7 位 Cα 相对相邻两点的 y 位移依次为
+0、0、1.25、0 和 1.25 Å。首次编码两条链，后四次都复用。五份有效结果与
+对应的独立全量准备相比，各 90 个原生字段逐值相同。变化限于
+`template_atom_positions` 和 `template_unit_vector`。同一请求中同链或跨链
+传入两份同 ID 且内容不同的模板都会报错。原生 Protenix 使用自己的对齐，
+AF3 的显式 query-to-template map 仅用于适配器选择源链，未进入这次原生
+对齐验收。证据 `/tmp/astrolabe-audit-protenix-template-main.AVASweFB/compare.jsonl`。
+
 历史 RTX 3090 / `protenix-v2.pt` 对照中，基线复跑与候选各有两个
 168 原子输出。基线复跑对齐 RMSD 为 0.0711 / 0.0746 Å，候选为
 0.0781 / 0.0699 Å，两组都超过原逐坐标 0.001 Å 精确阈值，差异
-归因未定。上述主线 CPU 对照未使用模型权重，模板、化学和拓扑变化下的
-Protenix 增量准备仍需补齐针对性证据。
+归因未定。该历史 GPU 对照早于逐链缓存。Protenix 和 RF3 含显式 A3M
+的 GPU 缓存命中和端到端耗时仍待验证。
 [历史 GPU 对照](../evaluator_unification/protenix-gpu-repeated-control.txt)
