@@ -28,6 +28,7 @@ from astrolabe.utils.constant import aa_order
 
 class LigandMPNNMutator(Mutator):
     name = "LigandMPNN"
+    multistate = "probability"
     capabilities = MutatorCapabilities(
         supported_types=PROTEIN_ONLY,
         needs_structure=True,
@@ -84,6 +85,19 @@ class LigandMPNNMutator(Mutator):
     def compute_mutation(self, mutation_input_features):
         from astrolabe.design.continuation import complete
         return complete(self.compute_mutation_continuation(mutation_input_features, _cooperative=False))
+
+    def compute_proposal(self, prepared, *, working_sequences):
+        """Use all configured native draws on the structure's sequence context."""
+        proposal_inputs = {}
+        for assembly, features in prepared.items():
+            primary = {**features, "proposal_all_samples": True}
+            if "supplemental_inputs" in features:
+                primary["supplemental_inputs"] = [
+                    {**item, "features": {**item["features"], "proposal_all_samples": True}}
+                    for item in features["supplemental_inputs"]
+                ]
+            proposal_inputs[assembly] = primary
+        return self.compute_mutation(proposal_inputs)
 
     def compute_mutation_continuation(self, mutation_input_features, *, _cooperative=True):
         mutation_output = {}

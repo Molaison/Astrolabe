@@ -1638,6 +1638,55 @@ class ProteinMPNN(torch.nn.Module):
             }
         return output_dict
 
+    def conditional_site_logits(self, feature_dict, site_ids, eligible):
+        """Teacher-force the parent, holding one design site (all copies) out.
+
+        Other residues have a deterministic order by design identity, with
+        physical row index breaking ties. Target copies share the final rank,
+        so none sees the input residue identity of another copy. No amino acid
+        is sampled in this method.
+        """
+        sequence = feature_dict["S"]
+        mask = feature_dict["mask"]
+        _, length = sequence.shape
+        target_sites = torch.unique(site_ids[eligible])
+        logits = self.W_out.weight.new_zeros((length, self.W_out.out_features))
+        if not target_sites.numel():
+            return logits
+
+        nodes, edges, neighbors = self.encode(feature_dict)
+        sequence_embeddings = self.W_s(sequence)
+        decoder_edges = cat_neighbors_nodes(sequence_embeddings, edges, neighbors)
+        encoder_edges = cat_neighbors_nodes(torch.zeros_like(sequence_embeddings), edges, neighbors)
+        encoder_context = cat_neighbors_nodes(nodes, encoder_edges, neighbors)
+        context_order = torch.argsort(site_ids, stable=True)
+        ranks = torch.argsort(context_order)
+        neighbor_rows = neighbors[0]
+        neighbor_valid = mask[0, neighbor_rows].bool()
+
+        # Bound the additional decoder working set. Unlike the legacy scoring
+        # helper, the attention masks are over graph edges, not all L x L pairs.
+        chunk_size = max(1, min(8, 8192 // (length * neighbor_rows.shape[-1])))
+        for chunk in target_sites.split(chunk_size):
+            held_out = site_ids[None, :] == chunk[:, None]
+            order = torch.where(held_out, length, ranks[None, :])
+            backward = (order[:, neighbor_rows] < order[:, :, None]) & neighbor_valid
+            backward = backward[..., None]
+            forward_context = (~backward) * mask[:, :, None, None] * encoder_context
+            batch_nodes = nodes.expand(len(chunk), -1, -1)
+            batch_neighbors = neighbors.expand(len(chunk), -1, -1)
+            for layer in self.decoder_layers:
+                previous = cat_neighbors_nodes(
+                    batch_nodes, decoder_edges.expand(len(chunk), -1, -1, -1),
+                    batch_neighbors,
+                )
+                batch_nodes = layer(
+                    batch_nodes, backward * previous + forward_context, mask
+                )
+            batch_index, residue_index = torch.where(held_out & eligible)
+            logits[residue_index] = self.W_out(batch_nodes[batch_index, residue_index])
+        return logits
+
     def single_aa_score(self, feature_dict, use_sequence: bool):
         """
         feature_dict - input features
