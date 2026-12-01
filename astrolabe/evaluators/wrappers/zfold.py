@@ -5,8 +5,10 @@ checkpoint or its directory, and ``lm_weights_path`` names the structRFM
 checkpoint directory. Default ``msa_mode='file'`` requires a sequence-matching
 ``msa_path``. Explicit ``msa_mode='single_sequence'`` builds a fresh query-only
 alignment for each request. It has no homologs and is not rMSA-equivalent.
-Both modes require ``ss_path``. Secondary-structure formats are dot_bracket,
-ct, spot_prob, and npy. Geometry settings retain the upstream crop rules.
+The ``both`` feature mode requires ``ss_path``. The ``LM`` feature mode
+accepts legacy secondary-structure files and uses only structRFM features.
+Secondary-structure formats are dot_bracket, ct, spot_prob, and npy.
+Geometry settings retain the upstream crop rules.
 The request seed controls Python, NumPy and torch sampling during execute.
 Native fold.py has no seed option, so CPU folding remains uncontrolled.
 """
@@ -164,11 +166,13 @@ class ZfoldBackend:
         msa_mode = request.get("msa_mode", self.settings.get("msa_mode", "file"))
         if msa_mode not in {"file", "single_sequence"}:
             raise ValueError("Zfold msa_mode must be file or single_sequence")
-        ss_path = _existing_path(
-            request.get("ss_path", self.settings.get("ss_path", self.settings.get("ss_file"))),
-            "ss_path",
+        ss_source = request.get("ss_path", self.settings.get("ss_path", self.settings.get("ss_file")))
+        ss_path = (
+            _existing_path(ss_source, "ss_path")
+            if ss_source is not None or self.feature_type == "both"
+            else None
         )
-        inputs = {"ss_path": str(ss_path)}
+        inputs = {"ss_path": str(ss_path)} if ss_path is not None else {}
         if msa_mode == "single_sequence":
             msa = np.array([["AUCG".index(nt) for nt in sequence]], dtype=np.uint8)
         else:
@@ -192,20 +196,22 @@ class ZfoldBackend:
             msa = self.misc.parse_a3m(str(msa_path), limit=20000)
         if msa.ndim != 2 or msa.shape[1] != len(sequence):
             raise ValueError("Zfold MSA columns do not match the requested RNA sequence")
-        fmt = request.get("ss_fmt", self.settings.get("ss_fmt", "dot_bracket"))
-        if fmt == "dot_bracket":
-            ss = self.misc.ss2mat(ss_path.read_text().rstrip().splitlines()[-1].strip())
-        elif fmt == "ct":
-            ss = self.misc.parse_ct(str(ss_path), length=len(sequence))
-        elif fmt == "spot_prob":
-            ss = np.loadtxt(ss_path)
-            ss = ss + ss.T
-        elif fmt == "npy":
-            ss = np.load(ss_path, allow_pickle=False)
-        else:
-            raise ValueError(f"Unsupported Zfold ss_fmt: {fmt}")
-        if ss.shape != (len(sequence), len(sequence)) or not np.isfinite(ss).all():
-            raise ValueError("Zfold secondary-structure map must be a finite L x L array")
+        ss = None
+        if ss_path is not None:
+            fmt = request.get("ss_fmt", self.settings.get("ss_fmt", "dot_bracket"))
+            if fmt == "dot_bracket":
+                ss = self.misc.ss2mat(ss_path.read_text().rstrip().splitlines()[-1].strip())
+            elif fmt == "ct":
+                ss = self.misc.parse_ct(str(ss_path), length=len(sequence))
+            elif fmt == "spot_prob":
+                ss = np.loadtxt(ss_path)
+                ss = ss + ss.T
+            elif fmt == "npy":
+                ss = np.load(ss_path, allow_pickle=False)
+            else:
+                raise ValueError(f"Unsupported Zfold ss_fmt: {fmt}")
+            if ss.shape != (len(sequence), len(sequence)) or not np.isfinite(ss).all():
+                raise ValueError("Zfold secondary-structure map must be a finite L x L array")
         output_dir = Path(request["output_dir"]).expanduser().resolve()
         output_dir.mkdir(parents=True, exist_ok=True)
         return _Prepared(
@@ -239,7 +245,7 @@ class ZfoldBackend:
         torch.manual_seed(prepared.seed)
         with torch.no_grad():
             msa = torch.from_numpy(prepared.msa).to(self.device)
-            ss = torch.from_numpy(prepared.ss).to(self.device).unsqueeze(-1)
+            ss = None if prepared.ss is None else torch.from_numpy(prepared.ss).to(self.device).unsqueeze(-1)
             length = len(prepared.sequence)
             residue_ids = torch.arange(length, device=self.device).view(1, length)
             if length <= 2 * self.window:
@@ -269,7 +275,8 @@ class ZfoldBackend:
                         cropped_msa = msa[:, selected]
                         keep = (cropped_msa == 4).sum(dim=-1) < 0.7 * selected.sum()
                         cropped_seq = "".join(nt for nt, flag in zip(prepared.sequence, selected) if flag)
-                        feature = self._structural_feature(cropped_seq, ss[selected][:, selected])
+                        cropped_ss = None if ss is None else ss[selected][:, selected]
+                        feature = self._structural_feature(cropped_seq, cropped_ss)
                         crop = self.model(
                             cropped_msa[keep].unsqueeze(0), feature.unsqueeze(0),
                             res_id=residue_ids[:, selected], msa_cutoff=self.nrows,
