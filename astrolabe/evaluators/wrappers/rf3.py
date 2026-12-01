@@ -3,6 +3,7 @@ from __future__ import annotations
 import atexit
 import inspect
 import json
+import os
 import random
 import subprocess
 import sys
@@ -141,6 +142,7 @@ class RF3RunnerResponse:
     confidences_path: Path | None
     ranking_scores_path: Path | None
     error: str | None = None
+    execution_provider: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -157,6 +159,20 @@ class RF3RunnerService:
             self.base_config.get("python_bin"),
             label="python_bin",
         )
+        from astrolabe.model_daemon import DaemonSpec
+        from astrolabe.provider_runtime import PROVIDER_REQUEST_KEY, prepare_provider_spec
+
+        if os.environ.get("ROSETTAFOLD3_OPT", "").strip().lower() not in {"", "off"}:
+            raise ValueError("Select RF3 exact through ASTROLABE_MODEL_PROVIDERS, not ROSETTAFOLD3_OPT")
+        provider_spec = prepare_provider_spec(DaemonSpec(backend="rf3", factory="", settings={}))
+        provider = provider_spec.settings.get(PROVIDER_REQUEST_KEY)
+        self._exact_provider = (
+            provider if provider and provider["provider"] == "anthropic" and provider["mode"] == "exact"
+            else None
+        )
+        if self._exact_provider is not None and self.python_bin is None:
+            raise ValueError("RF3 exact requires the kit's patched worker interpreter, not in-process RF3")
+        self._provider_env = dict(provider_spec.env or {})
         self.daemon_script_path = Path(__file__).resolve().parent / "rf3_daemon.py"
         self.repo_root = Path(__file__).resolve().parents[3]
         self._engine_cache: dict[str, _CachedEngine] = {}
@@ -214,6 +230,7 @@ class RF3RunnerService:
             stderr=None,
             text=True,
             bufsize=1,
+            env={**os.environ, **self._provider_env},
         )
         self._proc = proc
         return proc
@@ -247,7 +264,7 @@ class RF3RunnerService:
         return kwargs
 
     @staticmethod
-    def _build_response(request: RF3RunnerRequest) -> RF3RunnerResponse:
+    def _build_response(request: RF3RunnerRequest, *, execution_provider=None) -> RF3RunnerResponse:
         example_id = json.loads(request.prepared_input_path.read_text(encoding="utf-8"))["name"]
         output_dir = Path(request.output_dir)
         candidate_dirs = [output_dir, output_dir / example_id]
@@ -280,6 +297,7 @@ class RF3RunnerService:
             confidences_path=confidences_path,
             ranking_scores_path=ranking_scores_path,
             error=None,
+            execution_provider=execution_provider,
         )
 
     def _submit_via_daemon(self, request: RF3RunnerRequest) -> RF3RunnerResponse:
@@ -296,6 +314,7 @@ class RF3RunnerService:
                     request.ground_truth_conformer_selection
                 ),
                 "add_missing_atoms": bool(request.rf3_overrides.get("add_missing_atoms", True)),
+                **({"execution_provider": self._exact_provider} if self._exact_provider is not None else {}),
             }
         )
         if response.get("type") != "result" or response.get("id") != request.request_id:
@@ -313,7 +332,15 @@ class RF3RunnerService:
                 ranking_scores_path=None,
                 error=error,
             )
-        return self._build_response(request)
+        execution_provider = response.get("execution_provider")
+        if self._exact_provider is not None:
+            from astrolabe.provider_runtime import assert_provider_attestation
+
+            assert_provider_attestation(self._exact_provider, execution_provider)
+            (Path(request.output_dir) / "rf3_execution_provider.json").write_text(
+                json.dumps(execution_provider, indent=2) + "\n", encoding="utf-8",
+            )
+        return self._build_response(request, execution_provider=execution_provider)
 
     def shutdown(self) -> None:
         with self._lock:
@@ -370,7 +397,9 @@ _RUNNER_CACHE: dict[str, RF3RunnerService] = {}
 
 def rf3_setup(config: Any) -> RF3RunnerService:
     normalized = _normalize_config(config)
-    cache_key = _config_cache_key(normalized)
+    from astrolabe.provider_runtime import PROVIDER_ENV
+
+    cache_key = _config_cache_key({"config": normalized, "provider": os.environ.get(PROVIDER_ENV)})
     runner = _RUNNER_CACHE.get(cache_key)
     if runner is not None:
         return runner

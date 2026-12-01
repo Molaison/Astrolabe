@@ -4,7 +4,9 @@ from __future__ import annotations
 import inspect
 import json
 import random
+import subprocess
 import sys
+from contextlib import nullcontext, redirect_stdout
 from pathlib import Path
 from typing import Any
 
@@ -30,17 +32,18 @@ def _config_cache_key(config: dict[str, Any]) -> str:
     return json.dumps(config, sort_keys=True, default=str)
 
 
-def _load_rf3_inference_engine(repo_path: str | Path):
+def _load_rf3_inference_engine(repo_path: str | Path, *, patched_interpreter=False):
     script_dir = Path(__file__).resolve().parent
     sys.path = [entry for entry in sys.path if Path(entry or ".").resolve() != script_dir]
-    sys.modules.pop("rf3", None)
+    if not patched_interpreter:
+        sys.modules.pop("rf3", None)
 
     repo_root = Path(repo_path).expanduser().resolve()
     import_roots = (
         repo_root / "src",
         repo_root / "models" / "rf3" / "src",
     )
-    for import_root in import_roots:
+    for import_root in () if patched_interpreter else import_roots:
         import_root_str = str(import_root)
         if import_root.exists() and import_root_str not in sys.path:
             sys.path.insert(0, import_root_str)
@@ -48,6 +51,32 @@ def _load_rf3_inference_engine(repo_path: str | Path):
     from rf3.inference_engines.rf3 import RF3InferenceEngine
 
     return RF3InferenceEngine
+
+
+def _require_stock_repo(repo_path, request):
+    required = request["model_identity"].rsplit("@", 1)[-1]
+    source = Path(repo_path).expanduser().resolve()
+    observed = subprocess.run(
+        ["git", "-C", str(source), "rev-parse", "--show-toplevel", "HEAD"],
+        capture_output=True, text=True, check=False,
+    ).stdout.splitlines()
+    if observed != [str(source), required]:
+        raise ValueError(
+            f"RF3 exact requires Foundry {required}; configured repo_path {source} "
+            f"resolved to {observed[-1] if observed else 'no Git revision'}"
+        )
+    if subprocess.run(
+        ["git", "-C", str(source), "diff", "--quiet", "HEAD", "--", "models/rf3", "src/foundry"],
+        check=False,
+    ).returncode != 0:
+        raise ValueError(f"RF3 exact cannot replace a locally edited Foundry model at {source}")
+
+
+def _require_patched_engine(kit, engine):
+    site_packages = kit.status().get("site_packages")
+    engine_file = Path(inspect.getfile(type(engine))).resolve()
+    if not site_packages or not engine_file.is_relative_to(Path(site_packages).resolve() / "rf3"):
+        raise ValueError(f"RF3 exact engine was not imported from the kit's patched interpreter: {engine_file}")
 
 
 def _accepts_keyword(callable_obj: Any, keyword: str) -> bool:
@@ -93,6 +122,7 @@ def _restore_rng_state(snapshot: dict[str, Any]) -> None:
 
 def main() -> int:
     engine_cache: dict[str, dict[str, Any]] = {}
+    bound_request, provider_report = None, None
 
     for raw in sys.stdin:
         line = raw.strip()
@@ -132,13 +162,42 @@ def main() -> int:
             continue
 
         try:
+            provider_request = message.get("execution_provider")
+            if engine_cache and provider_request != bound_request:
+                raise ValueError("RF3 provider changed after the first model initialization")
             cache_key = _config_cache_key({"repo_path": str(repo_path), **config})
             cached = engine_cache.get(cache_key)
+            # A provider may print its activation lines to stdout. Keep the
+            # existing JSON request protocol distinct from those diagnostics.
+            diagnostics = redirect_stdout(sys.stderr) if provider_request else nullcontext()
             if cached is None:
-                engine_cls = _load_rf3_inference_engine(repo_path)
                 from astrolabe.evaluators.runtime_stages import resident_engine_kernel
 
-                engine, kernel = resident_engine_kernel(engine_cls, config)
+                with diagnostics:
+                    if provider_request is None:
+                        build_engine = _load_rf3_inference_engine(repo_path)
+                    else:
+                        from astrolabe.provider_runtime import PROVIDER_REQUEST_KEY, load_with_model_provider
+
+                        _require_stock_repo(repo_path, provider_request)
+
+                        def build_engine(**settings):
+                            nonlocal provider_report, bound_request
+
+                            def load():
+                                engine_cls = _load_rf3_inference_engine(repo_path, patched_interpreter=True)
+                                return engine_cls(**settings)
+
+                            if provider_report is None:
+                                engine, provider_report = load_with_model_provider(
+                                    "rf3", {PROVIDER_REQUEST_KEY: provider_request}, load,
+                                    _require_patched_engine,
+                                )
+                                bound_request = provider_request
+                                return engine
+                            return load()
+
+                    engine, kernel = resident_engine_kernel(build_engine, config)
                 cached = {
                     "engine": engine,
                     "kernel": kernel,
@@ -160,8 +219,12 @@ def main() -> int:
                 run_kwargs["add_missing_atoms"] = bool(
                     message.get("add_missing_atoms", True)
                 )
-            cached["kernel"](run_kwargs)
-            _write({"type": "result", "id": request_id, "status": "success"})
+            with diagnostics:
+                cached["kernel"](run_kwargs)
+            _write({
+                "type": "result", "id": request_id, "status": "success",
+                **({"execution_provider": provider_report} if provider_report is not None else {}),
+            })
         except Exception as exc:
             _write(
                 {

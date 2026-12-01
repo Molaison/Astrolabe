@@ -92,7 +92,7 @@ does not establish numerical equivalence, GPU fit, or throughput.
 | `chai1` | `exact`, explicit `fast`, `big` | `chai1_opt.enable(...)` patches `chai_lab.chai1`. Upstream `run_inference` reloads TorchScript components each call, so a daemon needs a new direct runner that caches them. |
 | `esmfold2` | `exact` | The model loader arms the kit and configures the loaded model and builder before the first staged forward. This is ESMFold2 only; `esmfold` is a different model family. |
 | `opendde` | `exact`, explicit `fast`, `big` | `opendde_opt.enable(...)` installs the served-runner hook. The existing Astrolabe wrapper starts a new CLI process per request, so retaining the model requires a new in-process owner. |
-| `rf3` | `exact`, explicit `fast`, `big` | `rosettafold3_opt.enable(...)` must run before `rf3.graph_flags` imports, but its immediate report is `applied="deferred"`. The helper refuses that report. Only a later qualified configured report can establish activation. |
+| `rf3` | `exact` | The isolated RF3 worker arms the kit before importing the engine and requires the configured graph and FPF reports before the first fold. Use the patched interpreter and an unmodified checkout at the kit's Foundry pin; the worker refuses to replace another Foundry version. |
 
 `alphafold3` returns provider environment for the explicit `p2` OF3-converted
 route, but `activate_provider` refuses it because the existing loaded

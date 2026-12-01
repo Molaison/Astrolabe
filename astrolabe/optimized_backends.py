@@ -259,10 +259,9 @@ _PROVIDER_RULES: dict[str, _ProviderRule] = {
             "ROSETTAFOLD3_OPT",
             "exact",
             True,
-            "Enable before rf3.graph_flags is imported. RF3RunnerService caches the "
-            "configured inference engine for later requests, but the immediate "
-            "enable report is deferred until that import; publish active only after "
-            "a qualified configured report.",
+            "Enable on the kit's patched interpreter before rf3.graph_flags is "
+            "imported. Require a configured import and FPF report before serving.",
+            owner="model_loader",
         ),
     ),
 }
@@ -734,6 +733,11 @@ def _qualified_activation_state(
                 "require applied='configured', non-empty levers_applied, and no "
                 "deferred levers"
             )
+    if selection.spec.backend == "rf3":
+        fpf = report.get("fpf")
+        if (normalized_state != "configured" or not applied_levers
+                or not isinstance(fpf, Mapping) or fpf.get("applied") != "configured"):
+            raise ActivationNotActiveError("RF3 exact has not configured its engine and FPF arm")
     if selection.spec.backend == "chai1":
         if not applied_levers:
             raise ActivationNotActiveError(

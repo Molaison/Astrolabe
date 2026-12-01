@@ -84,6 +84,8 @@ def prepare_provider_spec(spec: Any) -> Any:
     backend = _backend_name(getattr(spec, "backend", None))
     if backend == "esmfold2":
         _require_esmfold2_owned_mode({**os.environ, **(getattr(spec, "env", None) or {})})
+    if backend in {"rf3", "chai1"} and config.provider == "anthropic" and config.mode not in {"off", "exact"}:
+        raise ProviderConfigError(f"The resident {backend} evaluator only supports kit mode 'exact'")
     if config.provider == "native":
         _validate_native_config(config, backend)
         request = _native_request(backend)
@@ -204,6 +206,16 @@ def load_with_model_provider(backend, settings, load, configure):
 
     report = _activate_selection(config, selection, bind_model=bind_model)
     return loaded[0], report
+
+
+def assert_provider_attestation(request, result):
+    """Require a response from the configured provider, not a stale native owner."""
+    provenance = result.get("provenance") if isinstance(result, Mapping) else None
+    if (not isinstance(provenance, Mapping)
+            or result.get("active") is not True
+            or any(provenance.get(key) != request[key]
+                   for key in ("backend", "provider", "kit", "mode", "revision", "model_identity"))):
+        raise ProviderRuntimeError("Evaluator response does not attest its requested exact provider")
 
 
 def _activate_selection(config, selection, *, bind_model=None):
