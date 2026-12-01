@@ -141,6 +141,26 @@ loss:
 
 Raw 按 Loss 名和 `SampleKey` 保存两方向、参考帧、计分残基数和 `d0`，区间分别在原生 PAE 的行、列轴上核对。冻结时使用同一样本的原生参考帧掩码，Raw 只交付区间内的有效帧标签和归约证据。旧 Raw 或修改 Loss 名、区间、cutoff、方向或请求量的冷读要求精确覆盖。该入口限于未修饰的标准蛋白残基。
 
+#### 混合化学的显式方向 IPSAE2
+
+`search.prediction_artifact: af3_frozen_confidence` 下可显式配置 `frozen_af3_mixed_ipsae2`。每侧列出物理链，聚合物可加 1-based 闭区间。PTM 必须以完整残基选择。非聚合物使用完整的单 CCD 物理链，原生 token/原子标签必须逐项对应同一样本的原子。每个列表只在当前查询中定义。两侧及各成员的选择必须互斥。
+
+```yaml
+loss:
+  loss_terms:
+    RNAtoSEP_NAG:
+      _type: frozen_af3_mixed_ipsae2
+      quantity: ipsae
+      left: [{chain: E}]
+      right: [{chain: A, start: 2, end: 2}, {chain: D}]
+      direction: left_to_right
+      cutoff: 10
+```
+
+`direction` 必填，接受 `left_to_right`、`right_to_left`。`quantity` 接受 `ipsae` 或 `ipae`，后者读取同一胜出帧的 iPAE（Å）。有聚合物的计分侧对全侧应用含边界的 cutoff，默认 10 Å。仅含配体或离子时要求全侧 PAE 有限，计分不使用 cutoff。聚合物先对每个残基内通过阈值的 token 平均核值和 PAE，再对合格残基及合格非聚合物 token 等权平均。存在计分蛋白时 `d0` 根据合格蛋白残基数计算，下限为 2 Å，其余情况固定 2 Å。原生帧掩码缺失或参考侧无有效帧时方向缺失。有有效帧而分母为零时 IPSAE 为 0，iPAE 缺失。可识别的单原子 CCD 离子可在计分侧贡献一个 token，没有参考帧，两侧均仅含离子时拒绝。
+
+显式混合项在同一次 AF3 请求中冻结。Raw 保存原生 token/原子轴、有效参考帧标签、胜出帧和计分证据。Score 使用各样本等权平均，冷读核对 Loss 名、两侧选区、方向、请求量和 cutoff。混合化学状态需要至少一个显式混合项，其 PAE 覆盖来自这些查询。标准蛋白状态沿用原默认计划。此处的非聚合物不支持 SMILES、多 CCD 链或原子子集。具名组合对象和无方向的异类汇总由 Astrolabe-izo.43 决定。
+
 <a id="selector-metrics"></a>
 ## 2. 迁移：共享 Selector 与指标方法
 
