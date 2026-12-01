@@ -121,6 +121,47 @@ def _seed(request, *identity):
     return random.Random(f"{request.seed}:{request.draw_index}:{identity!r}").getrandbits(32)
 
 
+def _dynamic_shared_targets(assemblies, axes, base, exclusions):
+    """Find one complete shared canonical chain that covers all editable occurrences."""
+    if len(assemblies) != 2:
+        raise ValueError("The built-in DynamicMPNN multi-chain backend requires exactly two states")
+
+    def options(assembly):
+        chains = defaultdict(list)
+        for row in axes[assembly]:
+            chains[row[0]].append(row)
+        editable_chains = {
+            chain for chain, rows in chains.items()
+            if any(_eligible(base, proto, position, exclusions) for _, proto, position, _, _ in rows)
+        }
+        if len(editable_chains) > 1:
+            raise ValueError(f"DynamicMPNN {assembly!r} has more than one editable chain")
+        return [
+            (chain, tuple(base.sites[proto][position] for _, proto, position, _, _ in rows), rows)
+            for chain, rows in chains.items() if not editable_chains or chain in editable_chains
+        ], bool(editable_chains)
+
+    left, edits_left = options(assemblies[0])
+    right, edits_right = options(assemblies[1])
+    if not (edits_left or edits_right):
+        return None
+    aligned_pairs = [
+        (a, b) for a in left for b in right if a[1] == b[1]
+    ]
+    if len(aligned_pairs) != 1:
+        raise ValueError("DynamicMPNN needs one unambiguous full shared Segment chain across both states")
+    (chain_left, _, rows_left), (chain_right, _, rows_right) = aligned_pairs[0]
+    if not any(
+        _eligible(base, a[1], a[2], exclusions) and _eligible(base, b[1], b[2], exclusions)
+        for a, b in zip(rows_left, rows_right, strict=True)
+    ):
+        return None
+    return {
+        name: {"target_chain": chain, "target_residue_ids": [row[3] for row in rows]}
+        for name, chain, rows in zip(assemblies, (chain_left, chain_right), (rows_left, rows_right), strict=True)
+    }
+
+
 def _dynamic(request):
     mutator, base = request.mutator, request.base
     if mutator._feature_helper.enforce_mutation_num:
@@ -139,9 +180,17 @@ def _dynamic(request):
     if not prepared:
         return AliasProposal(mutator.alias, request.budget)
 
-    rows, sampling = defaultdict(list), {}
+    rows, sampling, receipts = defaultdict(list), {}, []
+    targets_seen = {}
+
+    def select_targets(group):
+        targets = _dynamic_shared_targets(group, axes, base, exclusions)
+        if targets is not None:
+            targets_seen[group] = targets
+        return targets
+
     for group, output in mutator.compute_grouped_proposals(
-        prepared, axes, seed_for=lambda group: _seed(request, *group)
+        prepared, axes, seed_for=lambda group: _seed(request, *group), targets_for=select_targets,
     ):
         probabilities = output["sampling_probs"]
         alphabet = tuple(output["native_alphabet"])
@@ -153,37 +202,71 @@ def _dynamic(request):
         identity_by_assembly = output["native_axes"]
         if set(identity_by_assembly) != set(group):
             raise ValueError(f"{mutator.alias!r}: DynamicMPNN native state identities do not match the group")
-        paired_rows = []
+        pairs, eligible_positions = [], []
+        targets = targets_seen.get(group)
         for assembly in group:
             axis = axes[assembly]
-            native_ids = tuple(identity_by_assembly[assembly]["residue_ids"])
-            native_input = identity_by_assembly[assembly]["input_sequence"]
+            native = identity_by_assembly[assembly]
+            native_ids = tuple(native["residue_ids"])
+            native_input = native["input_sequence"]
             by_id = {residue: (chain, proto, position, residue, aa)
                      for chain, proto, position, residue, aa in axis}
-            if (len(native_ids) != len(axis) or set(native_ids) != set(by_id)
-                    or len(matrix) != len(native_ids)
-                    or native_input != "".join(by_id[residue][-1] for residue in native_ids)):
-                raise ValueError(f"{mutator.alias!r}: DynamicMPNN native rows do not encode {assembly!r}")
+            if len(set(native_ids)) != len(native_ids) or len(matrix) != len(native_ids):
+                raise ValueError(f"{mutator.alias!r}: invalid DynamicMPNN native axis length")
+            if targets is not None:
+                expected_ids = tuple(targets[assembly]["target_residue_ids"])
+                if native_ids != expected_ids:
+                    raise ValueError(f"{mutator.alias!r}: wrong ordered DynamicMPNN target axis for {assembly!r}")
+            elif set(native_ids) != set(by_id):
+                raise ValueError(f"{mutator.alias!r}: wrong DynamicMPNN native author IDs for {assembly!r}")
             native_axis = [by_id[residue] for residue in native_ids]
-            paired_rows.append([
-                base.sites[proto][position] if _eligible(base, proto, position, exclusions) else None
-                for _, proto, position, _, _ in native_axis
-            ])
-            for site, row in _project_rows(base, native_axis, matrix, exclusions).items():
+            if native_input != "".join(row[-1] for row in native_axis):
+                raise ValueError(f"{mutator.alias!r}: DynamicMPNN native rows do not encode {assembly!r}")
+            eligibility = [_eligible(base, proto, position, exclusions)
+                           for _, proto, position, _, _ in native_axis]
+            pairs.append((assembly, native_axis))
+            eligible_positions.append(eligibility)
+
+        if targets is not None:
+            selected = [all(pair) for pair in zip(*eligible_positions, strict=True)]
+            if output["native_fixed_sites_verified"] != selected.count(False):
+                raise ValueError(f"{mutator.alias!r}: DynamicMPNN did not verify the fixed native draws")
+            for assembly, axis in pairs:
+                expected_designed = [row[3] for row, design in zip(axis, selected, strict=True) if design]
+                if identity_by_assembly[assembly]["designed_residue_ids"] != expected_designed:
+                    raise ValueError(f"{mutator.alias!r}: DynamicMPNN native fixed-site mask differs from request")
+        else:
+            paired_sites = []
+            for (_, axis), eligibility in zip(pairs, eligible_positions, strict=True):
+                paired_sites.append([
+                    base.sites[proto][position] if allowed else None
+                    for (_, proto, position, _, _), allowed in zip(axis, eligibility, strict=True)
+                ])
+            if any(len({site for site in linked if site is not None}) > 1
+                   for linked in zip(*paired_sites, strict=True)):
+                raise ValueError(f"{mutator.alias!r}: DynamicMPNN tied different editable sites in one row")
+
+        for _, axis in pairs:
+            visible_axis, visible_matrix = axis, matrix
+            if targets is not None:
+                visible_axis = [row for row, design in zip(axis, selected, strict=True) if design]
+                visible_matrix = matrix[selected]
+            for site, row in _project_rows(base, visible_axis, visible_matrix, exclusions).items():
                 group_rows[site].append(row)
-        if any(len({site for site in linked if site is not None}) > 1
-               for linked in zip(*paired_rows, strict=True)):
-            raise ValueError(f"{mutator.alias!r}: DynamicMPNN tied different editable sites in one row")
+        if "proposal_receipt" in output:
+            receipts.append(output["proposal_receipt"])
         for site, row in _mean_rows(group_rows).items():
             rows[site].append(row)
         sampling["/".join(group)] = {
+            **({"native_fixed_sites_verified": output["native_fixed_sites_verified"]} if targets else {}),
             "value_domain": "grouped_sampling_probabilities",
             "native_probability_planes": len(probabilities),
+            "scope": output.get("native_scope", "whole_state_axis"),
             "sample_count": output.get("native_sample_count"),
             "states": identity_by_assembly,
         }
     return AliasProposal(
-        mutator.alias, request.budget, distributions=_mean_rows(rows),
+        mutator.alias, request.budget, distributions=_mean_rows(rows), requests=tuple(receipts),
         structures={name: _source(request.scores, name, features["pdb_path"])
                     for name, features in prepared.items()},
         entropy_cutoff=mutator.entropy_cutoff, native_sampling=sampling,

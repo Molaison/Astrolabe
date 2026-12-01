@@ -5,11 +5,14 @@ from collections.abc import Mapping
 from typing import Any
 
 from astrolabe.mutators.runtime_stages import mutator_kernel_handler
+from astrolabe.mutators.wrappers.dynamicmpnn_multichain import FACTORY as MULTICHAIN_FACTORY
 
 
 DYNAMICMPNN_DAEMON_FACTORY = (
     "astrolabe.mutators.wrappers.native_dynamicmpnn:create_handler"
 )
+
+
 def _resolve_callable(path: str) -> Any:
     module_name, separator, attr_path = str(path).strip().partition(":")
     if not separator:
@@ -65,6 +68,8 @@ def _load_backend(settings: dict[str, Any]):
         "backend_factory": factory_path,
         "resident_backend_type": type(backend).__qualname__,
     }
+    if factory_path in {MULTICHAIN_FACTORY, MULTICHAIN_FACTORY.replace(":", ".")}:
+        metadata.update(residency="resident_model", explicit_seed_only=True)
     return run, metadata
 
 
@@ -75,6 +80,11 @@ def kernel_handler(settings, loader, *, torch_device=None):
 
 
 def create_handler(settings: dict[str, Any]):
+    if settings.get("backend_factory") in {MULTICHAIN_FACTORY, MULTICHAIN_FACTORY.replace(":", ".")}:
+        return mutator_kernel_handler(
+            settings, _load_backend, backend="dynamicmpnn",
+            torch_device=settings.get("torch_device"), residency="resident_model",
+        )
     return kernel_handler(
         settings,
         _load_backend,
