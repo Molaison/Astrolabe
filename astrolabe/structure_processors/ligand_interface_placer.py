@@ -1,5 +1,5 @@
+from io import StringIO
 import logging
-import os
 from pathlib import Path
 from typing import Any
 import numpy as np
@@ -50,7 +50,7 @@ class DimerInterfacePlacementProcessor(StructureProcessor):
     def _run_impl(
         self,
         input_file: str,
-    ) -> dict:
+    ) -> str:
         """
         Implementation of the predocker run method.
         """
@@ -415,7 +415,7 @@ class DimerInterfacePlacementProcessor(StructureProcessor):
         window_size: float = 3.0,
         step_size: float = 0.5,
         density_threshold: float = None,
-    ) -> dict:
+    ) -> str:
         """
         Execute the complete analysis and placement workflow.
 
@@ -442,8 +442,8 @@ class DimerInterfacePlacementProcessor(StructureProcessor):
 
         Returns:
         --------
-        dict:
-            A dictionary containing all analysis and operation results.
+        str:
+            Path to the saved structure.
         """
 
         # Step 1: Analyze cavity
@@ -454,9 +454,7 @@ class DimerInterfacePlacementProcessor(StructureProcessor):
 
         # Step 2: Move chain
 
-        move_results = self._move_chain_to_cavity(
-            target_chain, cavity_results["cavity_center"]
-        )
+        self._move_chain_to_cavity(target_chain, cavity_results["cavity_center"])
 
         # Step 3: Save file
 
@@ -556,7 +554,8 @@ class ChemNetPlacementProcessor(StructureProcessor):
         Implementation of the predocker run method.
         """
         self.target_chain_id = self._get_target_chain(input_file)[2].id
-        output_file = self._get_output_path(f"chemnet_{Path(input_file).stem}.pdb")
+        source = Path(input_file)
+        output_file = self._get_output_path(f"chemnet_{source.stem}{source.suffix}")
         return self.resample_chain(input_file, self.target_chain_id, output_file)
 
     def resample_chain(self, input_file, target_chain_id, output_file):
@@ -582,20 +581,11 @@ class ChemNetPlacementProcessor(StructureProcessor):
 
         prmsd_index = [(i, output["prmsd"]) for i, output in outputs.items()]
         lowest_prmsd_index = sorted(prmsd_index, key=lambda x: x[1])[0][0]
-        to_path = input_file.replace(".pdb", "_resampled.pdb")
-
-        with open(to_path, "w") as f:
-            f.write(outputs[lowest_prmsd_index]["model"])
-
-        # take third chain coordinates from the resampled structure, replacing the original third chain
-        from Bio import PDB
-
-        # Parse original structure
-        parser = PDB.PDBParser(QUIET=True)
-        original_structure = parser.get_structure("original", input_file)
-
-        # Parse resampled structure
-        resampled_structure = parser.get_structure("resampled", to_path)
+        # PLACER returns a PDB model as text; never write it over the source file.
+        original_structure = self._load_structure(input_file)
+        resampled_structure = PDBParser(QUIET=True).get_structure(
+            "resampled", StringIO(outputs[lowest_prmsd_index]["model"]),
+        )
 
         # Get the third chain from resampled structure
         resampled_chain = None
@@ -619,10 +609,9 @@ class ChemNetPlacementProcessor(StructureProcessor):
             model.add(resampled_chain.copy())
 
         # Write the modified structure
-        io = PDB.PDBIO()
+        io = MMCIFIO() if Path(output_file).suffix.lower() == ".cif" else PDBIO()
         io.set_structure(original_structure)
         io.save(output_file)
-        os.remove(to_path)  # Clean up the resampled file
 
         return output_file
 

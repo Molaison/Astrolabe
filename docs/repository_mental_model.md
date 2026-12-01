@@ -31,7 +31,7 @@ CLI / Hydra -> Astrolabe.run -> run_repeats -> _run_pipeline
 | Prediction / evidence | `core/folding_input.py`, `evaluators/{utils,evidence}.py` | Isolated outgoing transport graph; numerical and evidence fields merge separately; unknown sample alignment stays unknown. |
 | Assessment / acceptance | `losses/base.py`, `decision_context.py`, `decision_maker.py` | Higher is better; last accepted baseline; hard gates; rejected evidence can affect prefix stopping. |
 | Stage entry | `stage_manager.py`, `stage_transaction.py`, `stage_transition.py` | Committed source may differ from execution target. A rejected direct stage entry does not undo an already accepted mutation. |
-| Structure transformation | `structure_processors/`, `post_eval_hooks/` | Changed geometry is not a new prediction. Keep original confidence and derived-path provenance distinct. |
+| Structure transformation | `structure_expressions.py`, `structure_processors/`, `post_eval_hooks/` | Predocker takes assembly-keyed structures and per-operation settings and returns structures. Changed geometry is not a new prediction; keep original confidence and derived paths distinct. |
 | Resources / overlap | `runtime_support.py`, backend lifecycle methods, `run.py` | Explicit deduplicated cleanup; serial prediction, bounded ordered CPU finalization. |
 | Persistence | `decision_maker.py`, `run_config_lifecycle.py`, `execution_audit.py`, `posthoc/` | Same CSV row/column semantics. Single-file atomic replacement is not exact resume. |
 | Run Git provenance | `launcher.py`, `git_provenance.py`, `run_config_lifecycle.py` | For container runs, the launcher observes the host checkout at dispatch. Each run uses that record when it matches the imported source root. |

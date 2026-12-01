@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from astrolabe.runtime_usage import analyze_runtime_usage
+from astrolabe.predocker_config import predocker_implementation
 
 
 def _repo_root() -> Path:
@@ -150,6 +151,10 @@ def task_requirements(task_cfg: Any) -> dict:
     evaluator_types_used = usage.evaluator_types
     mutator_types_used = usage.mutator_types
     predocker_types_used = usage.predocker_types
+    predocker_implementations = {
+        predocker_implementation(str(conf.get("_type") or "").strip(), conf)
+        for conf in predocker_terms_used.values()
+    }
 
     if initializer_mode in {"rfd3", "rfd-3"}:
         req_env_keys |= {
@@ -472,7 +477,7 @@ def task_requirements(task_cfg: Any) -> dict:
         }
 
     # Predocker requirements
-    if any(t.lower() == "autodock_gpu" for t in predocker_types_used):
+    if "autodock_gpu" in predocker_implementations:
         req_env_keys |= {
             "obabel_path",
             "autodock.autodock_gpu_path",
@@ -482,7 +487,7 @@ def task_requirements(task_cfg: Any) -> dict:
             "subprocess_envs.meeko.python_bin",
         }
 
-    if any(t.lower() == "autodock_vina" for t in predocker_types_used):
+    if "autodock_vina" in predocker_implementations:
         req_env_keys |= {
             "obabel_path",
             "autodock.vina_path",
@@ -490,17 +495,13 @@ def task_requirements(task_cfg: Any) -> dict:
             "subprocess_envs.meeko.python_bin",
         }
 
-    if any(t.lower() == "rapidock" for t in predocker_types_used):
-        req_env_keys |= {
-            "weight_path.rapidock",
-            "subprocess_envs.rapidock.python_bin",
-            "subprocess_envs.rapidock.repo_path",
-        }
+    if predocker_implementations & {"ligand_centroid_alignment", "ligand_fpocket_alignment"}:
+        req_env_keys.add("obabel_path")
 
-    if any(t.lower() in {"haddock3_nucleic", "haddock3-nucleic"} for t in predocker_types_used):
+    if "haddock3" in predocker_implementations:
         req_env_keys.add("subprocess_envs.haddock3.haddock3_bin")
 
-    if any(t.lower() == "symmetry_canonicalizer" for t in predocker_types_used):
+    if "symmetry_canonicalizer" in predocker_implementations:
         symmetry_terms = [
             conf for conf in predocker_terms_used.values()
             if isinstance(conf, dict) and str(conf.get("_type") or "").lower() == "symmetry_canonicalizer"
@@ -680,7 +681,7 @@ def task_requirements(task_cfg: Any) -> dict:
             ],
             "required by CarbonDesign mutator",
         )
-    if any(t.lower() == "autodock_gpu" for t in predocker_types_used):
+    if "autodock_gpu" in predocker_implementations:
         _note_env(
             [
                 "obabel_path",
@@ -692,7 +693,7 @@ def task_requirements(task_cfg: Any) -> dict:
             ],
             "required by AutoDock-GPU predocker",
         )
-    if any(t.lower() == "autodock_vina" for t in predocker_types_used):
+    if "autodock_vina" in predocker_implementations:
         _note_env(
             [
                 "obabel_path",
@@ -702,16 +703,9 @@ def task_requirements(task_cfg: Any) -> dict:
             ],
             "required by AutoDock Vina predocker",
         )
-    if any(t.lower() == "rapidock" for t in predocker_types_used):
-        _note_env(
-            [
-                "weight_path.rapidock",
-                "subprocess_envs.rapidock.python_bin",
-                "subprocess_envs.rapidock.repo_path",
-            ],
-            "required by RAPiDock predocker",
-        )
-    if any(t.lower() in {"haddock3_nucleic", "haddock3-nucleic"} for t in predocker_types_used):
+    if predocker_implementations & {"ligand_centroid_alignment", "ligand_fpocket_alignment"}:
+        _note_env(["obabel_path"], "required by ligand centroid/fpocket placement")
+    if "haddock3" in predocker_implementations:
         _note_env(
             ["subprocess_envs.haddock3.haddock3_bin"],
             "required by HADDOCK3 nucleic-acid predocker",

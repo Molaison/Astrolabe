@@ -1,0 +1,69 @@
+"""Shared Predocker dispatch and default precedence for startup and runtime."""
+from collections.abc import Mapping
+
+SMALL_MOLECULE_METHODS = {
+    "autodock_vina": "autodock_vina",
+    "autodock_gpu": "autodock_gpu",
+    "fpocket": "ligand_fpocket_alignment",
+    "centroid": "ligand_centroid_alignment",
+    "chemnet": "chemnet_placer",
+    "dimer_interface": "dimer_interface_placer",
+}
+AUTODOCK_METHODS = {"autodock_vina", "autodock_gpu"}
+HADDOCK_TYPES = {"haddock3", "haddock3_nucleic", "HADDOCK3_nucleic", "haddock3-nucleic"}
+
+
+def public_predocker_types(native_types):
+    legacy = set(SMALL_MOLECULE_METHODS.values()) | {"all_alanine", "hotspot_reference_align"}
+    return sorted((set(native_types) - legacy) | {"small_molecule"})
+
+
+def predocker_implementation(kind, options):
+    """Return the native implementation key, without importing the backend."""
+    if kind.lower() == "rapidock":
+        raise ValueError("RAPiDock is temporarily disabled as a predocker; no substitute is selected")
+    if kind in HADDOCK_TYPES:
+        return "haddock3"
+    if kind != "small_molecule":
+        return kind
+    method = options.get("method")
+    if not isinstance(method, str) or method not in SMALL_MOLECULE_METHODS:
+        raise ValueError(f"small_molecule.method must be one of {', '.join(SMALL_MOLECULE_METHODS)}")
+    return SMALL_MOLECULE_METHODS[method]
+
+
+def merge_predocker_config(section, term, *, resolve=True):
+    from astrolabe.component_config import merge_component_config
+
+    kind = str(term.get("_type", "")).strip()
+    implementation = predocker_implementation(kind, term)
+    if kind == "small_molecule":
+        keys = ("small_molecule", implementation)
+    elif kind in HADDOCK_TYPES:
+        # Keep the precedence of historical overrides; only canonical defaults ship.
+        keys = tuple(dict.fromkeys(("haddock3", "haddock3_nucleic", kind))) if kind != "haddock3" else (kind,)
+    else:
+        keys = (kind,)
+    return merge_component_config(section, keys, term, resolve=resolve)
+
+
+def alanine_preprocessing(value):
+    """Normalize the AutoDock all_alanine parameter to (enabled, chain selection)."""
+    if isinstance(value, bool):
+        return value, None
+    if isinstance(value, Mapping) and set(value) <= {"included_chains"}:
+        chains = value.get("included_chains")
+        if chains is None:
+            return True, None
+        if isinstance(chains, (list, tuple)) and chains and all(
+            isinstance(chain, str) and chain.strip() for chain in chains
+        ):
+            return True, [chain.strip() for chain in chains]
+    raise ValueError("all_alanine must be a Boolean or a mapping with included_chains (a nonempty list)")
+
+
+def validate_predocker_options(implementation, options):
+    if "all_alanine" in options:
+        if implementation not in AUTODOCK_METHODS:
+            raise ValueError("all_alanine is only supported for autodock_vina and autodock_gpu")
+        alanine_preprocessing(options["all_alanine"])

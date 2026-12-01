@@ -5149,11 +5149,13 @@ def _compose_section_loss(overlay_obj: dict) -> None:
 
 
 def _compose_section_predocker(overlay_obj: dict) -> None:
+    from astrolabe.predocker_config import SMALL_MOLECULE_METHODS, public_predocker_types
     from astrolabe.structure_processors.base import _PREDOCKER_TYPE_TO_MODULE  # type: ignore
+    from astrolabe.structure_expressions import parse_structure_expression
 
     pred_terms = _ensure_dict_at(overlay_obj, "predocker.predocker_terms")
 
-    types = sorted([str(x) for x in _PREDOCKER_TYPE_TO_MODULE.keys()])
+    types = public_predocker_types(_PREDOCKER_TYPE_TO_MODULE)
 
     def _edit_alias(alias: str) -> None:
         conf = pred_terms.get(alias) or {}
@@ -5185,11 +5187,27 @@ def _compose_section_predocker(overlay_obj: dict) -> None:
             t = _prompt_choice_from_list("type (Tab to complete): ", types, allow_empty=True)
             if not t:
                 continue
+            config = {"_type": t}
+            if t == "small_molecule":
+                method = _prompt_choice_from_list("method: ", list(SMALL_MOLECULE_METHODS), allow_empty=True)
+                if not method:
+                    continue
+                config["method"] = method
+            elif t == "align":
+                expression = input("expression (e.g. align(AB,AC,by={B,C})): ").strip()
+                if not expression:
+                    continue
+                try:
+                    parse_structure_expression(expression)
+                except ValueError as exc:
+                    print(f"ERR: {exc}")
+                    continue
+                config["expression"] = expression
             alias_default = t
             alias = input(f"alias [{alias_default}]: ").strip() or alias_default
             if not alias:
                 continue
-            pred_terms[alias] = {"_type": t}
+            pred_terms[alias] = config
             # Immediately allow setting fields like exhaustiveness (press Enter to skip).
             _edit_alias(alias)
             continue

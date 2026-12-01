@@ -13,7 +13,7 @@ from Bio.PDB import PDBIO
 from Bio.PDB.MMCIFParser import MMCIFParser
 
 from astrolabe.core import global_config
-from astrolabe.structure_processors import StructureProcessor, register_structure_processor
+from astrolabe.structure_processors import StructureProcessor
 from astrolabe.structure_processors.wrappers import RAPiDockRunner
 
 
@@ -210,7 +210,6 @@ def create_hotspot_mask(oligo_name: str, hotspot_alias: str) -> np.ndarray:
         raise PeptideDockingError(f"Failed to create hotspot mask: {e}") from e
 
 
-@register_structure_processor("RAPiDock")
 class RAPiDockPeptideDockingProcessor(StructureProcessor):
     """Predocker for peptide-protein docking using RAPiDock."""
 

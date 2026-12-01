@@ -21,10 +21,11 @@ skip_complex_poses: true
 predocker:
   predocker_terms:
     centroid:
-      _type: ligand_centroid_alignment
-      obabel_path: ${obabel_path}
+      _type: small_molecule
+      method: centroid
     vina:
-      _type: autodock_vina
+      _type: small_molecule
+      method: autodock_vina
       binding_site_strategy: ligand
       exhaustiveness: 1
       num_modes: 1
