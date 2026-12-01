@@ -3878,6 +3878,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--skip-build", action="store_true", help="Do not build SIF; generate config/runner only.")
     p.add_argument("--force", action="store_true", help="Force SIF rebuild.")
     p.add_argument("--fakeroot", action="store_true", help="Build SIF with Apptainer --fakeroot.")
+    p.add_argument("--fakeroot-bin",
+                   help="Use this existing fakeroot executable inside the selected Apptainer build.")
     p.add_argument("--remote", action="store_true", help="Build SIF with Apptainer --remote.")
     p.add_argument(
         "--container-builder",
@@ -4350,6 +4352,8 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.remote and args.fakeroot:
         raise SystemExit("--remote and --fakeroot are mutually exclusive build modes.")
+    if args.fakeroot_bin and (not args.fakeroot or args.container_builder != "apptainer"):
+        raise SystemExit("--fakeroot-bin requires a local Apptainer --fakeroot build.")
     args.docker_bin_resolved = None
     args.fakeroot_bin_resolved = None
     args.af3_build_data_inputs = []
@@ -4672,7 +4676,7 @@ def main(argv: list[str] | None = None) -> int:
             # Only host runtimes using their vendored default need submodules;
             # --site-software is an explicit policy to use an existing runtime.
             extra_submodules = selected_submodules(sorted(needed_sources))
-            if (not args.skip_build and args.fakeroot
+            if (not args.skip_build and args.fakeroot and not args.fakeroot_bin
                     and not shutil.which("fakeroot")
                     and not (root / "tools/fakeroot/bin/fakeroot").is_file()):
                 extra_submodules = (*extra_submodules, "vendor/fakeroot")
@@ -4707,6 +4711,7 @@ def main(argv: list[str] | None = None) -> int:
             not args.skip_build
             and args.container_builder == "apptainer"
             and args.fakeroot
+            and not args.fakeroot_bin
             and shutil.which("fakeroot") is None
         )
         apptainer_bin = _detect_apptainer(
@@ -4772,7 +4777,17 @@ def main(argv: list[str] | None = None) -> int:
         and args.container_builder == "apptainer"
         and args.fakeroot
     ):
-        args.fakeroot_bin_resolved = _ensure_fakeroot(root, dry_run=args.dry_run)
+        if args.fakeroot_bin:
+            # Site-owned fakeroot may only work inside Apptainer's user
+            # namespace. Let the real build exercise it; do not require that
+            # it emulate foreign ownership on the host outside that namespace.
+            binary = _expand(args.fakeroot_bin)
+            if not args.dry_run:
+                _require_path(binary, label="explicit fakeroot binary", executable=True)
+                _run([str(binary), "--version"])
+            args.fakeroot_bin_resolved = str(binary)
+        else:
+            args.fakeroot_bin_resolved = _ensure_fakeroot(root, dry_run=args.dry_run)
 
     host_env_only = (
         selected_host_envs(

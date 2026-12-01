@@ -148,6 +148,7 @@ python3 scripts/install.py --help
 | Reuse an image | `--skip-build --sif /absolute/path/image.sif` |
 | Use a cached OCI base when Docker Hub is unreachable | `--oci-base-archive /absolute/path/base.oci.tar` (fresh local build; the archive must contain the exact pinned base manifest) |
 | Use a site container engine | `--apptainer-bin /absolute/path/apptainer` |
+| Use an existing fakeroot for the build namespace | `--fakeroot --fakeroot-bin /absolute/path/fakeroot` |
 | Require an existing engine | `--bootstrap-apptainer never` |
 | Reuse build downloads | `--container-build-cache /absolute/path/cache` |
 | Download supported public model assets | `--download-public-assets` |
