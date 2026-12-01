@@ -5,6 +5,8 @@ from contextvars import ContextVar
 from functools import wraps
 from threading import Lock
 
+from astrolabe.profiling import span
+
 
 _MAX_BYTES = 64 * 1024 * 1024
 _MAX_ENTRIES = 128
@@ -31,9 +33,11 @@ class ProtenixMSAEncodingCache:
                 self._entries.move_to_end(key)
         if existing is not None:
             matrix, deletions, _ = existing
-            return matrix.copy(), deletions.copy()
+            with span("evaluator.protenix.msa_encoding", rows=len(alignment), cache="hit"):
+                return matrix.copy(), deletions.copy()
 
-        matrix, deletions = encoder(sequences, chain_type)
+        with span("evaluator.protenix.msa_encoding", rows=len(alignment), cache="miss"):
+            matrix, deletions = encoder(sequences, chain_type)
         size = matrix.nbytes + deletions.nbytes + sum(len(sequence) + 64 for sequence in alignment)
         if size <= _MAX_BYTES:
             with self._lock:
