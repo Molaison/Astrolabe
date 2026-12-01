@@ -152,7 +152,12 @@ def _af3_factory(settings: dict[str, Any]) -> Callable[[dict[str, Any]], Any]:
     # AF3 has not been qualified for concurrent scientific execution.
     profile = settings.get("_runtime_profile")
     if isinstance(profile, Mapping) and profile.get("concurrency_certified") is True:
-        settings = dict(settings, _runtime_profile=dict(profile, concurrency_certified=False))
+        if profile.get("af3_paired_trial") is True:
+            from astrolabe.runtime.af3_qualification import require_broker_scope
+
+            require_broker_scope(profile)
+        else:
+            settings = dict(settings, _runtime_profile=dict(profile, concurrency_certified=False))
 
     def loader(raw_settings: dict[str, Any]):
         clean = _factory_settings(raw_settings)
@@ -225,6 +230,7 @@ class NativeAF3Runner:
     ) -> None:
         from omegaconf import OmegaConf
         from astrolabe.evaluators.wrappers.alphafold3 import service_model_settings
+        from astrolabe.runtime.af3_qualification import active_trial
 
         container = OmegaConf.to_container(config, resolve=True)
         if not isinstance(container, dict):
@@ -233,6 +239,13 @@ class NativeAF3Runner:
         self._cyclic_asym_ids = tuple(int(x) for x in getattr(config, "cyclic_asym_ids", ()))
         self._cyclic_relative_patches = tuple(tuple(int(y) for y in x) for x in
                                              getattr(config, "cyclic_relative_patches", ()))
+        self._trial = trial = active_trial()
+        profile = None
+        if trial is not None:
+            profile = trial.profile()
+            trial.publish("started")
+            if trial.rank == 1:
+                trial.wait_for_peer("ready")
         self._client = _KernelClient(
             "alphafold3",
             "astrolabe.evaluators.native_daemons:_af3_factory",
@@ -242,7 +255,28 @@ class NativeAF3Runner:
             env=env,
             request_timeout=request_timeout,
             max_frame_bytes=max_frame_bytes,
+            resource_profile=profile,
+            poolable=trial is None,
         )
+        if trial is not None:
+            try:
+                trial.synchronize("ready")
+            except BaseException:
+                self._client.shutdown()
+                raise
+
+    def _forward(self, payload):
+        trial = self._trial
+        if trial is None:
+            return self._client.request(payload)
+        if trial.completed >= trial.forwards:
+            raise RuntimeError("AF3 qualification has exhausted its forward count")
+        trial.synchronize(f"forward-{trial.completed}")
+        result = self._client.request(payload)
+        # The evaluator shallow-copies this runner for each evaluation. The
+        # progress belongs to the resident owner shared by those views.
+        trial.completed += 1
+        return result
 
     def set_cyclic_asym_ids(self, ids) -> None:
         self._cyclic_asym_ids = tuple(int(item) for item in (ids or ()))
@@ -256,7 +290,7 @@ class NativeAF3Runner:
         import jax
         import numpy as np
 
-        return self._client.request(
+        return self._forward(
             {
                 "model": "alphafold3",
                 "settings": self._settings,
@@ -271,7 +305,7 @@ class NativeAF3Runner:
         import jax
         import numpy as np
 
-        return self._client.request({
+        return self._forward({
             "model": "alphafold3", "settings": self._settings,
             "features": jax.tree.map(np.asarray, featurised_example),
             "rng_seed": int(seed),
@@ -283,7 +317,7 @@ class NativeAF3Runner:
         import jax
         import numpy as np
 
-        return self._client.request({
+        return self._forward({
             "model": "alphafold3", "settings": dict(self._settings),
             "features": jax.tree.map(np.asarray, batch), "rng_seed": int(seed),
             "target_name": target_name,
@@ -306,6 +340,10 @@ class NativeAF3Runner:
 
     def shutdown(self) -> None:
         self._client.shutdown()
+        trial = self._trial
+        if trial is not None and trial.completed == trial.forwards and not trial.drained:
+            trial.synchronize("drained")
+            trial.drained = True
 
 
 def _boltz_factory(settings: dict[str, Any]) -> Callable[[dict[str, Any]], Any]:

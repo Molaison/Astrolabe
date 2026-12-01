@@ -220,14 +220,19 @@ class IndependentCommand:
 
 @contextmanager
 def resource_session(config=None):
+    from .af3_qualification import trial_scope
+
     config = dict(config or {})
     owner = config.pop("model_owner", os.environ.get("ASTROLABE_MODEL_OWNER", "daemon"))
+    qualification = config.pop("af3_qualification", None)
     if owner not in {"daemon", "trajectory"}:
         raise ValueError("execution.model_owner must be daemon or trajectory")
+    if qualification is not None and owner != "daemon":
+        raise ValueError("AF3 qualification requires separate native model daemons")
     previous = os.environ.get("ASTROLABE_MODEL_OWNER")
     os.environ["ASTROLABE_MODEL_OWNER"] = owner
     try:
-        with _resource_session_owned(config) as client:
+        with trial_scope(qualification), _resource_session_owned(config) as client:
             yield client
     finally:
         if previous is None:

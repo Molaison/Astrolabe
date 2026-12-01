@@ -282,9 +282,10 @@ def _profile_device(settings):
     return declarations[0] if declarations else "cuda:0"
 
 
-def _validate_production_profile(profile, backend, settings, factory, cwd=None):
+def _validate_production_profile(profile, backend, settings, factory, cwd=None, *,
+                                 require_verified=True):
     """Reject incomplete certificates before loading any scientific model."""
-    if profile.get("verified") is not True:
+    if require_verified and profile.get("verified") is not True:
         raise ValueError("Automatic resource profiles require verified evidence")
     assets = profile.get("asset_sha256")
     weights = profile.get("weights_sha256")
@@ -342,6 +343,8 @@ def _validate_production_profile(profile, backend, settings, factory, cwd=None):
     if module_spec is None or not module_spec.origin:
         raise ValueError("Cannot resolve selected model factory implementation")
     required_source.add(Path(module_spec.origin).resolve())
+    if not require_verified:
+        required_source.add(Path(__file__).parent / "runtime/af3_qualification.py")
     if weight_loader_source is not None:
         required_source.add(weight_loader_source)
     if not required_source <= {Path(path).resolve() for path in assets}:
@@ -1085,7 +1088,12 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
             with _kernel_random_scope(request["random_state"], torch_device):
                 payload = request["payload"]
                 if isinstance(infer, EvaluatorStages):
-                    result = run_evaluator(payload, timings, shape, profile_active)
+                    result = run_evaluator(
+                        payload, timings, shape, profile_active,
+                        concurrency_allowed=(backend == "alphafold3" and not request_serial
+                                             and profile.get("qualification") is True
+                                             and profile.get("af3_paired_trial") is True),
+                    )
                 elif isinstance(infer, KernelStages):
                     resource = (infer.resource(payload) if callable(infer.resource)
                                 else infer.resource)
@@ -1481,11 +1489,16 @@ class NativeModelClient:
                 resource_profile = json.load(handle).get("profiles", {}).get(identity)
             if resource_profile and resource_profile.get("verified") is not True:
                 raise ValueError("Automatic resource profiles require verified evidence")
+            if resource_profile and resource_profile.get("af3_paired_trial") is True:
+                raise ValueError("AF3 paired qualification requires an explicit trial profile")
         if resource_profile is not None:
             resource_profile = dict(resource_profile)
             if resource_profile.get("identity", identity) != identity:
                 raise ValueError("Resource profile does not match the selected model")
-            if automatic_profile or resource_profile.get("qualification") is not True:
+            paired_trial = resource_profile.get("af3_paired_trial") is True
+            if paired_trial and (backend != "alphafold3" or resource_profile.get("qualification") is not True):
+                raise ValueError("AF3 paired qualification requires an explicit AF3 trial profile")
+            if automatic_profile or resource_profile.get("qualification") is not True or paired_trial:
                 if (Path(spec.python_bin).resolve() != Path(sys.executable).resolve()
                         or spec.provider is not None
                         or any(str(value) != os.environ.get(str(key))
@@ -1496,7 +1509,8 @@ class NativeModelClient:
                         "must use an explicit bounded trial"
                     )
                 _validate_production_profile(
-                    resource_profile, backend, spec.settings, spec.factory, spec.cwd)
+                    resource_profile, backend, spec.settings, spec.factory, spec.cwd,
+                    require_verified=not paired_trial)
             else:
                 _verify_asset_hashes(resource_profile.get("asset_sha256", {}))
             resource_profile["identity"] = identity
