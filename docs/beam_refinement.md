@@ -18,6 +18,13 @@ astrolabe run -t beam_refinement env=env
 `execution.mode: resident_serial` 保持模型请求串行，同时允许准备、评分和
 proposal 供给重叠。CPU worker 数不代表模型推理并发数。
 
+隔离模式省略 `search.execution.model_sharing` 时默认使用 `shared`。
+当 `stages.default.evaluator` 选中 BioEmu2 时，daemon 归各 worker 私有，
+需显式设置 `search.execution.model_sharing: replicated`，
+并将 `search.execution.score_queue_size` 保持为 `0`。`run --dry-run`
+会报告选中 evaluator 的这项能力。`astrolabe daemon backends --json` 在
+BioEmu2 的 `isolated_refinement` 字段公开支持的模式和 daemon 归属。
+
 父进程按稳定顺序生成 proposal 并提交结果，每代评分完成后再选择下一代父代。
 候选不会因 worker 先完成而优先入选。`prediction_rng: fixed_request` 是并行
 模式的显式科学合同；未配置执行模式时，旧串行 `continuation` 随机流仍保留。

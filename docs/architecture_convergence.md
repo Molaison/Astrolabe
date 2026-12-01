@@ -197,6 +197,20 @@ identities are recorded separately in release evidence.
 
 ## Configuration and mutation boundaries
 
+### BioEmu2 isolation preflight
+
+Astrolabe-izo.24, f102 CPU, baseline `f8d26e6`. The baseline dry-run accepted
+the isolated default, and the actual run constructed the BioEmu2 evaluator
+before `_shared_models` rejected it. On the candidate, both public entry
+points exited with code 2 for default `shared` and positive `score_queue_size`,
+identified the relevant configuration field, and created no run directory.
+Dry-run accepted explicit `replicated` and reported private daemon ownership.
+The actual replicated route reached the resource-owner check with
+`execution.mode=legacy`. The Dummy control kept the unselected BioEmu2 alias
+in the config and completed one root evaluation each with queue sizes 0
+and 2. `daemon backends --json` exposed the same private/replicated capability.
+BioEmu2 model execution and attachment to a common owner remain unverified.
+
 ### Mutator daemon proposal batch v1
 
 The [Mutator development contract](development/mutator.md) records the long-term

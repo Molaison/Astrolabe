@@ -22,6 +22,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from astrolabe.design.refinement_execution import refinement_model_sharing
 from astrolabe.design.repeats import RepeatRun
 from astrolabe.design.owner import SCIENTIFIC_OWNER
 from astrolabe.design.store import DataclassCodec, design_codec
@@ -262,15 +263,11 @@ def _search_settings(cfg: Any) -> _SearchSettings:
     if type(proposal_cap) is not int or proposal_cap < 1:
         raise ValueError("cfg.search.proposal_cap must be a positive integer")
     execution = search.get("execution", {})
-    if not isinstance(execution, Mapping):
-        raise ValueError("search.execution must be a mapping")
+    mode, sharing, score_queue_size = refinement_model_sharing(execution)
     unknown_execution = set(execution) - {"mode", "workers", "in_flight", "model_sharing",
                                             "reuse_durable_closures", "async_mutator", "score_queue_size"}
     if unknown_execution:
         raise ValueError(f"Unsupported search.execution fields: {sorted(unknown_execution)}")
-    mode = str(execution.get("mode", "serial"))
-    if mode not in {"serial", "isolated"}:
-        raise ValueError("search.execution.mode must be 'serial' or 'isolated'")
     available_cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
     workers = execution.get("workers", min(2, available_cpus) if mode == "isolated" else 1)
     in_flight = execution.get("in_flight", workers)
@@ -280,19 +277,14 @@ def _search_settings(cfg: Any) -> _SearchSettings:
         raise ValueError("search.execution.in_flight must be positive and <= workers")
     if mode == "serial" and (workers != 1 or in_flight != 1):
         raise ValueError("Multiple evaluator workers require search.execution.mode='isolated'")
-    sharing = str(execution.get("model_sharing", "shared" if mode == "isolated" else "replicated"))
-    if sharing not in {"replicated", "shared"}:
-        raise ValueError("search.execution.model_sharing must be replicated or shared")
-    if mode == "serial" and sharing != "replicated":
-        raise ValueError("Model sharing applies to isolated evaluator workers")
     for name in ("reuse_durable_closures", "async_mutator"):
         if type(execution.get(name, False)) is not bool:
             raise ValueError(f"search.execution.{name} must be a boolean")
-    score_queue_size = execution.get("score_queue_size", 0)
-    if type(score_queue_size) is not int or score_queue_size < 0:
-        raise ValueError("search.execution.score_queue_size must be a nonnegative integer")
     if score_queue_size and (mode != "isolated" or sharing != "shared"):
-        raise ValueError("Separate Score capacity requires isolated shared-model execution")
+        raise ValueError(
+            "search.execution.score_queue_size requires search.execution.mode='isolated' "
+            "and search.execution.model_sharing='shared'"
+        )
     width = _positive_int({"width": search.get("width", 2)}, "width")
     per_parent = _positive_int(
         {"proposals_per_parent": search.get("proposals_per_parent", 2)},

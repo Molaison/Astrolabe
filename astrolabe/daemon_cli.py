@@ -9,7 +9,7 @@ service mode for development or site-managed supervision.
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import json
 import os
 from pathlib import Path
@@ -20,7 +20,7 @@ import tempfile
 import threading
 from typing import Any, Mapping, Sequence
 
-from astrolabe.backend_catalog import BACKENDS, catalog_payload
+from astrolabe.backend_catalog import catalog_payload
 from astrolabe.cli_command_definitions import set_handler
 from astrolabe.model_daemon import (
     MAX_FRAME_BYTES,
@@ -598,18 +598,30 @@ def serve_foreground(
 
 
 def _print_backends(*, as_json: bool) -> None:
+    from astrolabe.design.refinement_execution import EvaluatorIsolation, evaluator_isolation
+
     payload = catalog_payload()
+    capabilities: dict[str, EvaluatorIsolation] = {}
+    for record in payload:
+        if record["component"] == "evaluator":
+            capability = evaluator_isolation(record["name"])
+            if capability is not None:
+                record["isolated_refinement"] = asdict(capability)
+                capabilities[record["name"]] = capability
     if as_json:
         print(json.dumps(payload, indent=2, sort_keys=True))
         return
     print(f"{'backend':26} {'component':12} {'execution':22} software")
-    for record in BACKENDS:
-        software = ",".join(record.software) or "-"
+    for record in payload:
+        software = ",".join(record["software"]) or "-"
         print(
-            f"{record.name:26} {record.component:12} "
-            f"{record.execution:22} {software}"
+            f"{record['name']:26} {record['component']:12} "
+            f"{record['execution']:22} {software}"
         )
-        print(f"  {record.detail}")
+        print(f"  {record['detail']}")
+        capability = capabilities.get(record["name"])
+        if capability is not None:
+            print(f"  {capability.describe()}")
 
 
 def _print_status(records: Sequence[Mapping[str, Any]], *, as_json: bool) -> None:

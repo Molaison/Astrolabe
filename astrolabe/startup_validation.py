@@ -248,16 +248,20 @@ def _source_specs():
     return specs
 
 
-def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment=True, require_inputs=False):
+def validate_startup_config(
+    cfg, *, check_dependencies=True, resolve_environment=True, require_inputs=False,
+    preview_messages: list[str] | None = None,
+):
     """Validate selected configuration, leaving unused backend defaults unresolved.
 
     Returns resolved active loss terms for dependency checks. No output directory,
     model owner, random state or global scientific configuration is changed.
+    If provided, preview_messages receives selected capability notes on success.
     """
     if not isinstance(cfg, Mapping):
         raise StartupValidationError("config: expected a mapping")
     validated = _VALIDATED_CONFIG.get()
-    if (validated is not None and validated[0] is cfg
+    if (preview_messages is None and validated is not None and validated[0] is cfg
             and (validated[1] or not require_inputs)
             and validated[2] == _config_revision(cfg)):
         return {}
@@ -464,6 +468,8 @@ def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment
     active_predocker_aliases = set()
     active_loss_names = set()
     default_stage = stages.get("default") or {}
+    default_evaluator_alias = default_stage.get("evaluator") if isinstance(default_stage, dict) else None
+    default_evaluator_kind = None
     all_losses = not bool(stages)
     for stage in stages.values():
         if not isinstance(stage, dict):
@@ -506,6 +512,8 @@ def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment
                 selected_kind = str(selected_term_cfg.get("_type", "")).strip()
                 if family == "evaluator":
                     raw_kind = selected_kind.lower()
+                    if alias == default_evaluator_alias:
+                        default_evaluator_kind = raw_kind
                     base_kind = {"mol-1": "mol1"}.get(raw_kind, raw_kind)
                     merged_cfg = merge_component_config(section_cfg, (base_kind,), selected_term_cfg, resolve=resolve_environment, family="evaluator")
                     resolved = OmegaConf.to_container(merged_cfg, resolve=resolve_environment)
@@ -850,10 +858,19 @@ def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment
             errors.append(f"seed: {exc}")
 
     from astrolabe.configuration import validate_execution_selection
+    from astrolabe.design.refinement_execution import validate_evaluator_isolation
     from astrolabe.evaluator_startup import initialization_options, validate_independent_plan
     from astrolabe.mutator_config import validate_proposal_batch
+    evaluator_isolation_preview = None
     try:
-        validate_execution_selection(cfg)
+        search_target = validate_execution_selection(cfg)
+        # Native refinement evaluates only the alias selected by its static stage.
+        if search_target == ("branching", "native_refinement") and default_evaluator_kind is not None:
+            evaluator_isolation_preview = validate_evaluator_isolation(
+                cfg.search.get("execution", {}),
+                alias=default_evaluator_alias,
+                kind=default_evaluator_kind,
+            )
         validate_proposal_batch(
             raw, stages, terms_by_family["mutator"], terms_by_family["evaluator"],
             effective_mutators={alias: options for alias, _kind, options in active_mutators},
@@ -882,4 +899,6 @@ def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment
         })
         if require_inputs:
             check_core_runtime_dependencies()
+    if preview_messages is not None and evaluator_isolation_preview is not None:
+        preview_messages.append(evaluator_isolation_preview)
     return active_losses

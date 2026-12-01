@@ -802,7 +802,13 @@ def _cmd_run(ns: argparse.Namespace) -> int:
     if ns.dry_run:
         from astrolabe.startup_validation import validate_startup_config
 
-        validate_startup_config(cfg, check_dependencies=False, resolve_environment=False)
+        preview_messages = []
+        validate_startup_config(
+            cfg, check_dependencies=False, resolve_environment=False,
+            preview_messages=preview_messages,
+        )
+        for message in preview_messages:
+            print(f"[astrolabe] {message}", file=sys.stderr)
     if planned_repeats is not None:
         for repeat in planned_repeats:
             gpu = f", GPU {gpus[repeat.index % len(gpus)]}" if gpus is not None else ""
