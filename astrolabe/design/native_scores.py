@@ -24,6 +24,8 @@ from .types import Blob, Key
 
 _SCHEMA = "astrolabe.design.native-scores-envelope/v2"
 _FIELDS_SCHEMA = "astrolabe.design.native-scores-fields/v2"
+_FROZEN_AF3_FIELD = "frozen_af3_raw"
+_FROZEN_AF3_TAG = "$frozen_af3_raw"
 
 
 class UnsupportedNativeScoresState(ValueError):
@@ -92,6 +94,8 @@ class NativeScoresFieldCodec:
         )
 
     def references(self, value: Any) -> tuple[Blob, ...]:
+        if isinstance(value, dict) and set(value) == {_FROZEN_AF3_TAG}:
+            return (_decode_frozen_af3_reference(value),)
         result: list[Blob] = []
 
         def visit(item: Any) -> None:
@@ -205,6 +209,27 @@ NATIVE_SCORES_REFERENCE_CODECS = (
 
 def _blob_record(blob: Blob) -> dict[str, str]:
     return {"codec": blob.codec, "digest": blob.identity.digest}
+
+
+def _decode_frozen_af3_reference(value: Any, data: DataStore | None = None) -> Blob:
+    # The prediction codecs import the native score envelope. Resolve the
+    # specific Raw codec only when this extension is present.
+    from .native_confidence_prediction import MATRIX_FREE_PREDICTION_RAW_CODEC
+
+    if not isinstance(value, dict) or set(value) != {_FROZEN_AF3_TAG}:
+        raise UnsupportedNativeScoresState("frozen_af3_raw requires a frozen AF3 Raw reference")
+    record = value[_FROZEN_AF3_TAG]
+    if not isinstance(record, dict) or set(record) != {"codec", "digest"}:
+        raise UnsupportedNativeScoresState("invalid frozen AF3 Raw reference")
+    codec, digest = record["codec"], record["digest"]
+    if codec != MATRIX_FREE_PREDICTION_RAW_CODEC.identity:
+        raise UnsupportedNativeScoresState(f"unexpected frozen AF3 Raw codec {codec!r}")
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise UnsupportedNativeScoresState("invalid frozen AF3 Raw digest")
+    reference = Blob(Key(digest), codec)
+    if data is not None:
+        data.get(reference, MATRIX_FREE_PREDICTION_RAW_CODEC)
+    return reference
 
 
 def _float_record(value: float) -> float | dict[str, str]:
@@ -659,7 +684,13 @@ def snapshot_scores(
                 )
             )
         for name, value in extensions:
-            encoded = _encode_value(value, data, active)
+            if name == _FROZEN_AF3_FIELD:
+                if type(value) is not Blob or type(value.identity) is not Key:
+                    raise UnsupportedNativeScoresState("frozen_af3_raw requires a frozen AF3 Raw Blob")
+                encoded = {_FROZEN_AF3_TAG: _blob_record(value)}
+                _decode_frozen_af3_reference(encoded, data)
+            else:
+                encoded = _encode_value(value, data, active)
             rows.append(
                 NativeScoreField(
                     name=name,
@@ -813,6 +844,8 @@ def _restore_scores(
                 envelope.structures,
                 targets,
             )
+        elif row.name == _FROZEN_AF3_FIELD:
+            value = _decode_frozen_af3_reference(encoded, data)
         else:
             value = _decode_value(
                 encoded,
