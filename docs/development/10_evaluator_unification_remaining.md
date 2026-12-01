@@ -7,7 +7,7 @@
 | 优先级 | 项目与当前状态 | 完成条件 |
 | --- | --- | --- |
 | P1 | **AF3 已验证指定 GPU 和形状上的双进程前向。RF3、Chai-1 等仍有未拆开的原生调用。** AF3 的显式资格试验在共享 broker 下完成四轮前向重叠，第三条轨迹补位，12 份输出已与单 worker 对照。 | 其余候选后端分别接通 prepare、execute、finalize 和实际设备完成点，再按同模型、权重、输入及设备验证分段资源、并发、故障收尾和数值。AF3 资格仅覆盖试验绑定的 GPU、模型和形状。 |
-| P0 | **AF2、ESMFold2 和 RNA 后端的显式 Core 条件还需权重证据。** AF2 初猜、ESMFold2 PTM/多样本和 RNA 二级结构已有不同程度的 CPU 或归档证据。AF2 与 ESMFold2 分别由 `Astrolabe-izo.49`、`Astrolabe-izo.50` 跟踪。 | 使用各后端的统一入口跑最小有代表性的原生请求，核对条件实际进入模型、支持和拒绝回执、逐样本结构与指标的对应。 |
+| P0 | **AF2 初猜、ESMFold2 PTM/多样本和 Zfold 的二级结构还需权重证据。** AF2 与 ESMFold2 分别由 `Astrolabe-izo.49`、`Astrolabe-izo.50` 跟踪。RNAbpFlow 已通过原 CPU 权重的 typed 单链对照，适用范围见 `Astrolabe-izo.52`。 | 使用各后端的统一入口跑最小有代表性的原生请求，核对条件实际进入模型、支持和拒绝回执、逐样本结构与指标的对应。 |
 | P0 | **RF3 的 `ADD` 构象到达模型边界，固定模型缺少读取该张量的入口。** 真实 GPU 对照的 `ref_pos` 中 15 个配体重原子坐标逐值一致，`ref_pos_ground_truth` 在条件复跑中含 15 个重原子坐标。 | `Astrolabe-izo.45` 跟踪真正消费配体构象的原生模型路径。若采用 `REPLACE`，须先确定以输入坐标替换模型默认构象的科学语义，再沿原生模型和公共回执验收。 |
 | P1 | **AF3 和 BioEmu2 Core 的逐样本指标尚未进入 Structset。** Uplift 的 `native_provenance` 可定位 AF3 四份 CIF 的指标和轴，也可定位 BioEmu2 单帧的布尔物理检查。两批受管入库分别得到四份和一份结构，分数查询均返回零条。 | `Astrolabe-izo.44` 跟踪 Uplift 的公开指标清单和 Structset 受管同步。用已经交付的 OUT 核对样本身份、指标、单位和来源，并验证旧首 seed 的 step 0 归约和既有 Beam 输出。 |
 | P1 | **常驻迁移和失败收尾尚未覆盖全部兼容路径。** AF3 与 BioEmu2 已观察到同一 owner 连续执行；部分 legacy subprocess、进程内和外接路径按原行为保留。Chai-1、Boltz-1 的 CPU ready 不等于 GPU 请求完成。 | 逐个核对 registry 的模型执行路径，迁移仍直接持有模型执行的兼容入口；实际使用的后端以两个兼容请求验证一次加载、同 owner 重用、逐请求结果身份、错误及退出后的清理。无法证明的后端在矩阵保留“未验证”，不把 ready 当完成。 |

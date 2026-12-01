@@ -238,14 +238,10 @@ def _source_specs():
                             required = tuple(required_names - {"eval_result", "runtime_config", "oligo2complex"})
                     key = str(name).lower() if family == "evaluator" else str(name)
                     specs[family][key] = tuple(required)
-    # Programmatic RNA registration has literal backend descriptors.
-    rna_source = root / "evaluators" / "rna.py"
-    if rna_source.is_file():
-        for node in ast.walk(ast.parse(rna_source.read_text(encoding="utf-8"))):
-            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                    and node.func.id == "RnaBackend" and node.args
-                    and isinstance(node.args[0], ast.Constant)):
-                specs["evaluator"][node.args[0].value] = ()
+    # The catalog is also used by the runtime factories and does not import model dependencies.
+    from astrolabe.rna_backend_catalog import RNA_BACKENDS
+
+    specs["evaluator"].update(dict.fromkeys(RNA_BACKENDS, ()))
     return specs
 
 
@@ -579,6 +575,16 @@ def validate_startup_config(
                         seed = merged_cfg.get("seed")
                         if seed is not None and seed != explicit_core_plan.rng_seeds[0]:
                             errors.append(f"{path}.seed: conflicts with explicit_core.rng_seeds")
+                    if explicit_core_evaluator == raw_kind == "rnabpflow" and alias == default_evaluator_alias:
+                        samples = merged_cfg.get("samples_per_sequence")
+                        if type(samples) is not int or samples < 1:
+                            errors.append(f"{path}.samples_per_sequence: explicit_core requires a positive sample count")
+                        elif explicit_core_plan.rng_seeds[0] + samples > 2**32:
+                            errors.append(f"{path}.samples_per_sequence: explicit_core sample seeds exceed uint32")
+                        if (any(merged_cfg.get(key) is not None for key in (
+                                "conditioning_dot_bracket", "conditioning_path", "map_paths",
+                            )) or merged_cfg.get("use_target_dot_bracket")):
+                            errors.append(f"{path}: configure secondary structure only in explicit_core.conditions")
                 elif family == "mutator":
                     raw_kind = mutator_implementation(selected_term_cfg)
                     canonical = effective_mutator_fields(selected_term_cfg)

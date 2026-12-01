@@ -9,7 +9,8 @@ import numpy as np
 from omegaconf import OmegaConf
 
 from astrolabe.core.evaluation_conditions import (
-    BioEmu2PropagationStart, Condition, FeatureMask, ResidueRef, StructureReference,
+    BioEmu2PropagationStart, Condition, FeatureMask, ResidueRef, RNASecondaryStructure,
+    StructureReference,
 )
 from astrolabe.evaluators.contract import EvaluationRequest, SampleKey, validate_condition_scope
 from astrolabe.runtime_support import atomic_text_writer
@@ -17,6 +18,7 @@ from astrolabe.runtime_support import atomic_text_writer
 
 _AF3_SCHEMA = "astrolabe.af3-explicit-core/v1"
 _BIOEMU2_SCHEMA = "astrolabe.bioemu2-explicit-core/v1"
+_RNABPFLOW_SCHEMA = "astrolabe.rnabpflow-explicit-core/v1"
 _RECEIPT = "core_evaluation.json"
 
 
@@ -54,9 +56,21 @@ def _bioemu2_start(spec):
     return Condition(BioEmu2PropagationStart(StructureReference(**reference)), required=spec.get("required", True))
 
 
+def _rna_secondary_structure(spec):
+    if (not isinstance(spec, dict) or spec.get("feature") != RNASecondaryStructure.feature.value
+            or set(spec) - {"feature", "required", "chain_ids", "dot_bracket"}):
+        raise ValueError("RNAbpFlow explicit_core supports inline RNA_secondary_structure conditions")
+    chains, bracket = spec.get("chain_ids"), spec.get("dot_bracket")
+    if (not isinstance(chains, list) or not all(isinstance(chain, str) and chain for chain in chains)
+            or not isinstance(bracket, str) or not bracket):
+        raise ValueError("RNAbpFlow secondary structure requires ordered chain_ids and a dot_bracket string")
+    return Condition(RNASecondaryStructure(tuple(chains), dot_bracket=bracket), required=spec.get("required", True))
+
+
 _PROTOCOLS = {
     _AF3_SCHEMA: ("alphafold3", _feature_mask),
     _BIOEMU2_SCHEMA: ("bioemu2", _bioemu2_start),
+    _RNABPFLOW_SCHEMA: ("rnabpflow", _rna_secondary_structure),
 }
 
 
@@ -90,6 +104,8 @@ def parse_explicit_core(cfg):
             raise ValueError("BioEmu2 explicit_core requires exactly one RNG seed")
         if len(conditions) != 1:
             raise ValueError("BioEmu2 explicit_core requires exactly one propagation start")
+    if schema == _RNABPFLOW_SCHEMA and (len(seeds) != 1 or len(conditions) != 1):
+        raise ValueError("RNAbpFlow explicit_core requires one RNG seed and one secondary structure")
     _, parse_condition = _PROTOCOLS[schema]
     return ExplicitCoreEvaluation(schema, tuple(seeds), tuple(parse_condition(spec) for spec in conditions))
 
@@ -111,6 +127,17 @@ class ExplicitCoreEvaluation:
         for index, condition in enumerate(self.conditions):
             try:
                 validate_condition_scope(folding_input, condition.value)
+                if self.schema == _RNABPFLOW_SCHEMA:
+                    secondary = condition.value
+                    if secondary.chain_ids != tuple(chain.id for chain in folding_input.chains):
+                        raise ValueError("secondary structure chain order must match the complete RNA input")
+                    bracket = secondary.dot_bracket
+                    lengths = [len(chain.sequence) for chain in folding_input.rna_chains]
+                    if [len(strand) for strand in bracket.split("+")] != lengths:
+                        raise ValueError("dot bracket strand lengths differ from RNA sequence lengths")
+                    from astrolabe.evaluators.wrappers.rnabpflow import dot_bracket_pairs
+
+                    dot_bracket_pairs(bracket.replace("+", ""), sum(lengths))
             except ValueError as error:
                 raise ValueError(f"explicit_core {state} condition {index}: {error}") from error
         return {
@@ -131,7 +158,7 @@ class ExplicitCoreEvaluation:
                 SampleKey(f"sample-{index}", seed)
                 for seed in self.rng_seeds for index in range(num_samples)
             )
-        else:
+        elif self.schema == _BIOEMU2_SCHEMA:
             from astrolabe.evaluators.bioemu2 import BioEmu2Evaluator
 
             if not isinstance(evaluator, BioEmu2Evaluator) or evaluator.options["mode"] != "propagation":
@@ -141,6 +168,15 @@ class ExplicitCoreEvaluation:
                 raise ValueError("BioEmu2 evaluator seed conflicts with explicit_core.rng_seeds")
             num_samples = evaluator.options["num_samples"]
             expected = tuple(SampleKey(f"frame:{index}") for index in range(num_samples))
+        else:
+            from astrolabe.evaluators.rna import RnaEvaluator
+            from astrolabe.evaluators.wrappers.rnabpflow import sample_seeds
+
+            if not isinstance(evaluator, RnaEvaluator) or evaluator.backend != "rnabpflow":
+                raise ValueError("explicit_core requires an RNAbpFlow evaluator")
+            num_samples = evaluator.settings["samples_per_sequence"]
+            seeds = sample_seeds(self.rng_seeds[0], num_samples)
+            expected = tuple(SampleKey(f"Sample_{index}", seed) for index, seed in enumerate(seeds))
         return partial(self._evaluate, expected=expected, num_samples=num_samples, output=Path(output))
 
     def _evaluate(self, evaluator, inputs, runtime_config, *, expected, num_samples, output):
@@ -165,7 +201,15 @@ def _numeric_json(values):
 
 
 def _copy_sample(source, destination):
-    # CIF is text. Use the run's atomic writer so an interrupted copy is never a coordinate.
+    if source.suffix.lower() == ".pdb":
+        from Bio.PDB import MMCIFIO, PDBParser
+
+        structure = PDBParser(QUIET=True).get_structure(destination.stem, source)
+        writer = MMCIFIO()
+        writer.set_structure(structure)
+        with atomic_text_writer(destination) as stream:
+            writer.save(stream)
+        return
     with atomic_text_writer(destination) as stream:
         stream.write(source.read_text(encoding="utf-8"))
 
@@ -182,7 +226,8 @@ def _publish(core, prediction, plan, num_samples, output):
         for sample in prediction.samples
     ):
         raise ValueError("Core did not materialize the required sample coordinates")
-    if bioemu2:
+    af3 = plan.schema == _AF3_SCHEMA
+    if not af3:
         structures.mkdir(parents=True, exist_ok=True)
         representative = structures / f"step_000_{state}_model.cif"
         _copy_sample(legacy_coordinate, representative)
@@ -198,8 +243,8 @@ def _publish(core, prediction, plan, num_samples, output):
         if sample.structure is None:
             coordinate = None
         elif sample.key != prediction.selected:
-            sample_name = (sample.key.native_id.replace(":", "-") if bioemu2
-                           else f"seed-{sample.key.seed}_{sample.key.native_id}")
+            sample_name = (f"seed-{sample.key.seed}_{sample.key.native_id}" if af3
+                           else sample.key.native_id.replace(":", "-"))
             coordinate = structures / f"{prefix}_{sample_name}_model.cif"
             _copy_sample(sample.structure, coordinate)
         rows.append({
@@ -225,7 +270,7 @@ def _publish(core, prediction, plan, num_samples, output):
         "selected": asdict(prediction.selected),
         "samples": rows,
     }
-    if not bioemu2:
+    if af3:
         seed = plan.rng_seeds[0]
         receipt["legacy_first_seed"] = {
             "seed": seed,

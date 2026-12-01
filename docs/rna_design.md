@@ -104,6 +104,25 @@ Zfold's supplied MSA must match each requested sequence. For random sequence opt
 
 RNAbpFlow conditioning is never silently copied from the secondary optimization target. DRfold2 includes CPU potential-based folding and Arena reconstruction after neural inference. RNAbpFlow retains all requested samples and returns the first, without an invented confidence ranking.
 
+For a standalone RNAbpFlow evaluation with one folding state, use `steps: 1`,
+`repeats: 1`, an explicit `samples_per_sequence`, and one inline secondary
+structure. Use the physical chain order of the folding state.
+
+```yaml
+explicit_core:
+  schema: astrolabe.rnabpflow-explicit-core/v1
+  rng_seeds: [17]
+  conditions:
+    - feature: RNA_secondary_structure
+      chain_ids: [A]
+      dot_bracket: '(((...)))'
+```
+
+The run's `provenance.json` points to `core_evaluation.json`, which lists
+the seeds and coordinates of the native samples. The first sample is
+published as `structures/step_000_<state>_model.cif`. Configure
+`raw_model_results_dir` to retain the native PDB files.
+
 Unavailable pLDDT, pTM, ipTM, and PAE remain unavailable. Do not select a confidence loss that the chosen backend cannot produce.
 
 Each evaluation gets its own directory. `astrolabe_prediction.json` records the sequence, seed, selected structure, auxiliary artifacts, and stage contract.

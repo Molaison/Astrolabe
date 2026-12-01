@@ -32,6 +32,16 @@ UPSTREAM_REVISION = "e8b1c077f7951d4d6ebe00c851d22c37777dfc9f"
 UPSTREAM_URL = "https://github.com/Bhattacharya-Lab/RNAbpFlow"
 
 
+def sample_seeds(base_seed: int | None, count: int) -> tuple[int, ...]:
+    if base_seed is None:
+        seeds = tuple(420 * (index + 1) for index in range(count))
+    else:
+        seeds = tuple(base_seed + index for index in range(count))
+    if any(seed < 0 or seed >= 2**32 for seed in seeds):
+        raise ValueError("RNAbpFlow sample seeds must fit NumPy's unsigned 32-bit seed range")
+    return seeds
+
+
 @dataclass(frozen=True)
 class _Chain:
     chain_id: str
@@ -62,25 +72,33 @@ def _existing_path(value: Any, label: str) -> Path:
     return path
 
 
-def _dot_bracket_map(dot_bracket: str, length: int):
-    import numpy as np
-
+def dot_bracket_pairs(dot_bracket: str, length: int) -> list[tuple[int, int]]:
     if len(dot_bracket) != length:
         raise ValueError("RNAbpFlow conditioning dot bracket must match sequence length")
     pairs = dict(zip("([{<" + string.ascii_uppercase, ")]}>" + string.ascii_lowercase))
     stacks = {opening: [] for opening in pairs}
     closing = {right: left for left, right in pairs.items()}
-    matrix = np.zeros((length, length), dtype=np.float32)
+    paired_positions = []
     for index, symbol in enumerate(dot_bracket):
         if symbol in stacks:
             stacks[symbol].append(index)
         elif symbol in closing and stacks[closing[symbol]]:
             partner = stacks[closing[symbol]].pop()
-            matrix[index, partner] = matrix[partner, index] = 1
+            paired_positions.append((partner, index))
         elif symbol != ".":
             raise ValueError("RNAbpFlow conditioning contains invalid or unmatched dot bracket")
     if any(stacks.values()):
         raise ValueError("RNAbpFlow conditioning contains unmatched dot bracket")
+    return paired_positions
+
+
+def _dot_bracket_map(dot_bracket: str, length: int):
+    import numpy as np
+
+    pairs = dot_bracket_pairs(dot_bracket, length)
+    matrix = np.zeros((length, length), dtype=np.float32)
+    for left, right in pairs:
+        matrix[left, right] = matrix[right, left] = 1
     return matrix
 
 
@@ -250,13 +268,7 @@ class RNAbpFlowBackend:
             "atom_map": self.transforms.genMap(aatype).cpu(),
             "onehot": onehot,
         }
-        if "seed" in request:
-            base_seed = int(request["seed"])
-            seeds = tuple(base_seed + index for index in range(self.sample_count))
-        else:
-            seeds = tuple(42 * (index + 1) * 10 for index in range(self.sample_count))
-        if any(seed < 0 or seed >= 2**32 for seed in seeds):
-            raise ValueError("RNAbpFlow sample seeds must fit NumPy's unsigned 32-bit seed range")
+        seeds = sample_seeds(int(request["seed"]) if "seed" in request else None, self.sample_count)
         output_dir = Path(request["output_dir"]).expanduser().resolve()
         output_dir.mkdir(parents=True, exist_ok=True)
         return _Prepared(sequence, chain_id, output_dir, seeds, ss, onehot, mapfeat, conditioning, chains)
