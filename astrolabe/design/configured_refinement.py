@@ -894,11 +894,13 @@ def _validate_configured_losses(run_module: Any, cfg: Any) -> None:
         raise ValueError(
             "configured refinement cannot preflight registered losses"
         ) from exc
+    from astrolabe.loss_config import SAMPLE_CONFIDENCE_LOSSES, resolve_confidence_selectors
     from astrolabe.losses.base import (
         extract_best_namespace_terms,
         extract_loss_terms,
         loss_registry,
     )
+    from astrolabe.selectors.spec import SAMPLE
 
     loss_cfg = _plain_mapping(cfg.get("loss"))
     stages = _plain_mapping(cfg.get("stages"))
@@ -932,6 +934,17 @@ def _validate_configured_losses(run_module: Any, cfg: Any) -> None:
             spec_name = str(configured.get("_type", "")).strip()
             if not spec_name:
                 continue
+            if spec_name in SAMPLE_CONFIDENCE_LOSSES:
+                path = f"loss.loss_terms.{name}"
+                try:
+                    source, _ = resolve_confidence_selectors(spec_name, configured)
+                except ValueError as exc:
+                    raise ValueError(f"{path}: {exc}") from exc
+                if source == SAMPLE:
+                    raise ValueError(
+                        f"{path}: source: sample requires live sample evidence; "
+                        "durable refinement cannot store it in Raw prediction receipts"
+                    )
         try:
             function = loss_registry.get_function(spec_name)
         except (KeyError, ValueError) as exc:
