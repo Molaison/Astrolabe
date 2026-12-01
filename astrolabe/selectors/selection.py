@@ -14,9 +14,11 @@ import numpy as np
 from astrolabe.selectors.spec import EVALUATION, IDENTITIES
 
 if TYPE_CHECKING:
+    from astrolabe.evaluators.evidence import InputObservation
     from astrolabe.selectors.preparation import CoordinatePreparation
 
 Identity = Literal["complex", "chain", "segment"]
+_INPUT_CHAIN_TYPES = {"p": "ProteinChain", "r": "RnaChain", "d": "DnaChain", "s": "Ligand", "c": "Ligand"}
 
 
 @dataclass(frozen=True)
@@ -113,7 +115,15 @@ class SelectionContext:
         return context
 
     @classmethod
-    def from_evaluation(cls, evaluation_result, protomers, *, include_unobserved=False, preparation=None):
+    def from_evaluation(
+        cls, evaluation_result, protomers, *, include_unobserved=False,
+        preparation=None, input_observation: InputObservation | None = None,
+    ):
+        """Use dispatch sequences for scoring and the accepted layout for mutation masks.
+
+        Legacy views without dispatch records still use the declared sequences.
+        A sample supplies its own observation instead of the evaluation's records.
+        """
         from astrolabe.core.chain_resolution import chain_to_protomer
 
         paths = getattr(evaluation_result, "complex_paths", None) or {}
@@ -123,15 +133,43 @@ class SelectionContext:
             names = tuple(getattr(poses, "poses", None) or ())
         chains = []
         seen = set()
+        observed_inputs = {}
+        if input_observation is not None:
+            observations = (input_observation,)
+        elif include_unobserved:
+            observations = ()
+        else:
+            observations = (
+                record.input for record in getattr(evaluation_result, "evaluation_records", None) or ()
+            )
+        for observation in observations:
+            name = observation.oligomer
+            if name not in names:
+                continue
+            dispatched = {chain: (kind, sequence) for chain, kind, sequence in observation.chains}
+            if len(dispatched) != len(observation.chains):
+                raise ValueError(f"Selector dispatch for {name!r} contains duplicate physical chain IDs")
+            # Merged evaluations may have several dispatches per state. The
+            # legacy confidence view does not associate its axes to one of them.
+            if observed_inputs.setdefault(name, dispatched) != dispatched:
+                raise ValueError(f"Selector has conflicting dispatched chains for {name!r}")
 
-        def add(complex_name, chain_name, proto):
+        def add(complex_name, chain_name, proto, dispatched_chain=None):
             if proto not in protomers:
                 raise ValueError(f"Unknown selector protomer {proto!r} in {complex_name!r}")
             protomer = protomers[proto]
             kind = getattr(getattr(protomer, "type", None), "value", "p")
-            sequence = None if kind in {"s", "c"} else getattr(protomer, "sequence", None)
-            if sequence is None and kind not in {"s", "c"}:
-                sequence = "X" * int(protomer.length)
+            polymer = kind not in {"s", "c"}
+            if dispatched_chain is None:
+                sequence = getattr(protomer, "sequence", None) if polymer else None
+                if sequence is None and polymer:
+                    sequence = "X" * int(protomer.length)
+            else:
+                input_kind, sequence = dispatched_chain
+                if input_kind != _INPUT_CHAIN_TYPES.get(kind) or polymer != (sequence is not None):
+                    raise ValueError(
+                        f"Selector chain {(complex_name, chain_name)!r} has a different type from the dispatched input"
+                    )
             spans = tuple(
                 SegmentSpan(segment, span.start + 1, span.stop)
                 for segment, span in zip(
@@ -140,12 +178,21 @@ class SelectionContext:
                     strict=True,
                 )
             ) if sequence is not None else ()
+            if dispatched_chain is not None and len(spans) == 1:
+                # A reconstructed single-segment chain has no internal
+                # boundary. Its dispatched length defines the full span.
+                (span,) = spans
+                spans = (SegmentSpan(span.identity, span.start, len(sequence)),)
             chains.append(Chain(complex_name, chain_name, proto, sequence, spans, kind))
             seen.add(proto)
 
         for name in dict.fromkeys(names):
-            for chain_name, proto in chain_to_protomer(name).items():
-                add(name, chain_name, proto)
+            declared = chain_to_protomer(name)
+            dispatched = observed_inputs.get(name)
+            if dispatched is not None and dispatched.keys() != declared.keys():
+                raise ValueError(f"Selector chains for {name!r} do not match the dispatched physical chain IDs")
+            for chain_name, proto in declared.items():
+                add(name, chain_name, proto, dispatched[chain_name] if dispatched is not None else None)
         unobserved = set()
         if not names or include_unobserved:
             for proto in sorted(protomers.keys() - seen):

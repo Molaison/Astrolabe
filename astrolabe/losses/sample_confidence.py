@@ -18,32 +18,18 @@ _NATIVE_METRICS = {
     "pae": {"pae", "full_pae"},
     "pde": {"pde", "full_pde"},
 }
-_POLYMER_TYPES = {"ProteinChain": "p", "RnaChain": "r", "DnaChain": "d"}
 
 
 def _sample_context(state, path, observation, protomers, ligand_atom_ids):
     # Do not expose the canonical result, poses or other states to this Selector.
     # A sample index or seed is not a relationship between separate predictions.
     view = SimpleNamespace(names=[state], complex_paths={state: path})
-    context = SelectionContext.from_evaluation(view, protomers)
-    dispatched = {chain: (kind, sequence) for chain, kind, sequence in observation.chains}
-    if len(dispatched) != len(observation.chains) or set(dispatched) != {chain.name for chain in context.chains}:
-        raise ValueError("selector chains do not match the dispatched physical chain IDs")
-    chains = []
-    for chain in context.chains:
-        kind, sequence = dispatched[chain.name]
-        if ((chain.sequence is None) != (sequence is None)
-                or (sequence is not None and _POLYMER_TYPES.get(kind) != chain.polymer_type)
-                or (sequence is None and kind != "Ligand")):
-            raise ValueError(f"selector chain {chain.name!r} has a different type from the dispatched input")
-        # The active protomer may still store the last accepted sequence. Use
-        # exactly the sequence observed at this dispatch, including pending edits.
-        chains.append(replace(chain, sequence=sequence))
+    context = SelectionContext.from_evaluation(view, protomers, input_observation=observation)
     context = replace(
-        context, chains=tuple(chains), ligand_atom_ids=ligand_atom_ids, require_ligand_atom_ids=True,
+        context, ligand_atom_ids=ligand_atom_ids, require_ligand_atom_ids=True,
         source=SAMPLE,
     )
-    if {chain.name for chain in context.model(state)} != set(dispatched):
+    if {chain.name for chain in context.model(state)} != {chain.name for chain in context.chains}:
         raise ValueError("sample coordinate chains do not match the dispatched physical chain IDs")
     return context
 
