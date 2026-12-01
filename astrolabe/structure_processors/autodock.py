@@ -37,6 +37,7 @@ from astrolabe.core import global_config
 from astrolabe.core.chain_resolution import chain_ids_for_oligo, chain_to_protomer
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.structure_processors import StructureProcessor, register_structure_processor
+from astrolabe.predocker_config import alanine_preprocessing
 from astrolabe.utils.extra_residues import resolve_ligand_resname_for_protomer
 
 # Constants for atom types used in AutoDock
@@ -122,6 +123,9 @@ class AutoDockProcessorBase(StructureProcessor):
                 - autogrid4_path (str): Path to AutoGrid4 executable
         """
         super().__init__(**kwargs)
+        self.all_alanine, self.alanine_chains = alanine_preprocessing(kwargs.get("all_alanine", False))
+        if self.all_alanine:
+            self.isolate_outputs = True
 
         self.num_docking_modes = kwargs.get("num_modes", 5)
         self.search_exhaustiveness = kwargs.get("exhaustiveness", 8)
@@ -1990,6 +1994,17 @@ class AutoDockProcessorBase(StructureProcessor):
         super()._after_cache_store(cache_key, input_file, result)
 
 
+    def _prepare_autodock_structure(self, input_path):
+        if not self.all_alanine:
+            return input_path
+        from astrolabe.structure_processors.all_alanine import write_alanine_structure
+
+        return write_alanine_structure(
+            input_path, self._get_output_path(f"allala_{Path(input_path).stem}.pdb"),
+            self.alanine_chains,
+        )
+
+
 @register_structure_processor("autodock_gpu")
 class AutoDockGPUProcessor(AutoDockProcessorBase):
     """AutoDock-GPU implementation for molecular docking."""
@@ -2116,7 +2131,7 @@ class AutoDockGPUProcessor(AutoDockProcessorBase):
 
     def _run_impl(self, input_file_path: str) -> str:
         """Implementation of the docking workflow."""
-        return self._run_complete_autodock_gpu_workflow(input_file_path)
+        return self._run_complete_autodock_gpu_workflow(self._prepare_autodock_structure(input_file_path))
 
     def _run_complete_autodock_gpu_workflow(self, input_file_path: str) -> str:
         """Run complete AutoDock-GPU docking workflow.
@@ -2155,7 +2170,7 @@ class AutoDockVinaLigandPoseRescue(AutoDockProcessorBase):
 
     def _run_impl(self, input_file_path: str) -> str:
         """Implementation of the docking workflow."""
-        return self._run_complete_vina_workflow(input_file_path)
+        return self._run_complete_vina_workflow(self._prepare_autodock_structure(input_file_path))
 
     def _run_complete_vina_workflow(self, input_file_path: str) -> str:
         """Run complete AutoDock Vina docking workflow.

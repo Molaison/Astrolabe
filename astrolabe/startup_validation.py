@@ -18,6 +18,7 @@ from astrolabe.scoring_startup import validate_scoring_settings
 from astrolabe.component_config import merge_component_config
 from astrolabe.loss_config import loss_parameter_errors
 from astrolabe.mutator_config import MUTATOR_DEFAULTS, mutator_position_selector
+from astrolabe.predocker_config import merge_predocker_config, predocker_implementation, validate_predocker_options
 from astrolabe.stage_config import resolve_mutation_num
 from astrolabe.task_startup import validate_task_config
 
@@ -382,6 +383,7 @@ def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment
     active_losses = {}
     active_evaluators = []
     active_mutators = []
+    active_alignments = {}
     active_loss_names = set()
     default_stage = stages.get("default") or {}
     all_losses = not bool(stages)
@@ -433,10 +435,7 @@ def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment
                     merged_cfg = merge_component_config(section_cfg, MUTATOR_DEFAULTS.get(raw_kind, ()), selected_term_cfg, resolve=resolve_environment)
                     resolved = OmegaConf.to_container(merged_cfg, resolve=resolve_environment)
                 elif family == "predocker":
-                    raw_kind = selected_kind
-                    canonical = "haddock3_nucleic" if raw_kind == "HADDOCK3_nucleic" else raw_kind
-                    keys = ("haddock3", canonical, raw_kind) if canonical == "haddock3_nucleic" else (canonical, raw_kind)
-                    merged_cfg = merge_component_config(section_cfg, keys, selected_term_cfg, resolve=resolve_environment)
+                    merged_cfg = merge_predocker_config(section_cfg, selected_term_cfg, resolve=resolve_environment)
                     resolved = OmegaConf.to_container(merged_cfg, resolve=resolve_environment)
                 else:
                     resolved = resolve(selected_term_cfg, path)
@@ -501,8 +500,23 @@ def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment
                         _check_selector(selector, selector_path, errors)
                 except (ValueError, TypeError) as exc:
                     errors.append(str(exc))
-            if family == "predocker" and kind not in processor_names:
-                errors.append(f"{path}._type: unknown predocker {kind!r}")
+            if family == "predocker":
+                from astrolabe.structure_expressions import parse_structure_expression
+                try:
+                    kind = predocker_implementation(kind, resolved)
+                    validate_predocker_options(kind, resolved)
+                    if kind == "align":
+                        expression = resolved.get("expression")
+                        if resolve_environment or not isinstance(expression, str) or "${" not in expression:
+                            active_alignments[path] = parse_structure_expression(expression)
+                        atom_name = resolved.get("atom_name", "CA")
+                        if not isinstance(atom_name, str) or not atom_name.strip():
+                            raise ValueError("align.atom_name must be a nonempty atom name")
+                except ValueError as exc:
+                    errors.append(f"{path}: {exc}")
+                    continue
+                if kind not in processor_names:
+                    errors.append(f"{path}._type: unknown predocker {kind!r}")
             if family in {"loss", "predocker"}:
                 errors.extend(validate_scoring_settings(
                     family, kind, resolved, path=path,
@@ -539,6 +553,14 @@ def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment
             for stage in stages.values() if isinstance(stage, dict)
             for oligo in stage.get("oligo") or [] if isinstance(oligo, str)
         }
+        for path, expression in active_alignments.items():
+            try:
+                if oligos:
+                    expression.validate_references(oligos, files)
+                elif expression.explicit_named_reference:
+                    expression.reference_is_named(oligos, files)
+            except ValueError as exc:
+                reference_error(f"{path}.expression", str(exc))
         for alias, options in active_losses.items():
             validate_loss_references(
                 options, path=f"loss.loss_terms.{alias}", oligos=oligos,

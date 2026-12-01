@@ -7,4 +7,7 @@ Do not eagerly import optional backends here. Processors load on demand via
 `StructureProcessorRegistry.get(...)` in `astrolabe/structure_processors/base.py`.
 """
 
-from .base import BaseProcessor, StructureProcessor, StructureProcessorRegistry, register_structure_processor
+from .base import (
+    BaseProcessor, StructureProcessor, StructureProcessorRegistry,
+    register_structure_processor, run_nested_predocker_on_structures,
+)

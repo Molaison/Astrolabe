@@ -381,13 +381,16 @@ mutator:
   mutator_terms:
     Propose:
       _type: LigandMPNN
+      predocker: [Align]
 predocker:
   predocker_terms:
     Align:
-      _type: hotspot_reference_align
+      _type: align
+      expression: 'align(AB,AC,by={B,C})'
 stages:
   default:
     evaluator: Fold
+    oligo: [AB, AC]
     mutators: [Propose]
 ```
 

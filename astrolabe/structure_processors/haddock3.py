@@ -246,10 +246,11 @@ def _contact_residue_pairs(
     return pairs
 
 
-@register_structure_processor("HADDOCK3_nucleic")
-@register_structure_processor("haddock3_nucleic")
+@register_structure_processor("haddock3")
 class HADDOCK3NucleicDockingProcessor(StructureProcessor):
     """Rigid-body predocker for protein-nucleic acid complexes using HADDOCK3."""
+
+    requires_legacy_scores = False
 
     def __init__(
         self,
@@ -333,19 +334,18 @@ class HADDOCK3NucleicDockingProcessor(StructureProcessor):
         )
         return digest.hexdigest()
 
-    def run_on_scores(self, evaluation_scores: StandardScores) -> StandardScores:
-        if self._condition is not None and not self.eval_condition():
-            logging.info(
-                "Condition for %s not met, skipping predocker.",
-                self.__class__.__name__,
-            )
-            return evaluation_scores
+    def transform(self, structures):
+        return {
+            oligo: Path(self.run_for_oligo(str(path), oligo))
+            for oligo, path in structures.items()
+        }
 
-        updated_paths = dict(evaluation_scores.complex_paths)
-        for oligo_name, complex_path in evaluation_scores.complex_paths.items():
-            updated_paths[oligo_name] = self.run_for_oligo(str(complex_path), oligo_name)
+    def run_on_scores(self, evaluation_scores: StandardScores) -> StandardScores:
+        """Compatibility for callers of the former score-shaped interface."""
+        if self._condition is not None and not self.eval_condition():
+            return evaluation_scores
         updated = evaluation_scores.clone()
-        updated.complex_paths = updated_paths
+        updated.complex_paths = self.transform(evaluation_scores.complex_paths)
         return updated
 
     def run_for_oligo(self, input_file: str, oligo_name: str) -> str:
@@ -655,7 +655,7 @@ class HADDOCK3NucleicDockingProcessor(StructureProcessor):
 
     def _prepare_work_dir(self, input_path: Path) -> Path:
         digest = hashlib.md5(str(input_path.resolve()).encode()).hexdigest()[:10]
-        work_dir = self.debug_dir / f"haddock3_work_{_safe_name(input_path.stem)}_{digest}"
+        work_dir = Path(self._get_output_path(f"haddock3_work_{_safe_name(input_path.stem)}_{digest}"))
         if work_dir.exists():
             shutil.rmtree(work_dir)
         work_dir.mkdir(parents=True)

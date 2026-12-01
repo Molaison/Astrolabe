@@ -7,6 +7,7 @@ import shutil
 import tempfile
 import random
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Dict, Optional
 from omegaconf import OmegaConf
@@ -15,7 +16,9 @@ from astrolabe.core import global_config
 from astrolabe.runtime_support import ResourceOwner
 from astrolabe.design.operations import OperationOwner
 from astrolabe.utils.log_events import event_span, log_event
-from astrolabe.component_config import merge_component_config
+from astrolabe.predocker_config import (
+    merge_predocker_config, predocker_implementation, validate_predocker_options,
+)
 from astrolabe.mutators.state_protocol import (
     ScientificState, fields, natural, file_reference, validate_reference,
 )
@@ -43,8 +46,9 @@ class StructureProcessorRegistry(OperationOwner):
         logging.info(f"Registered predocker: {name} -> {predocker_class.__name__}")
 
     @classmethod
-    def get(cls, name: str) -> type:
+    def get(cls, name: str, *, options: Mapping | None = None) -> type:
         """Resolve a structure processor by its configuration key."""
+        name = predocker_implementation(name, options or {})
         if name not in cls._registry:
             # Lazy-import predocker modules on demand to keep CLI startup fast.
             module = _PREDOCKER_TYPE_TO_MODULE.get(name)
@@ -74,10 +78,13 @@ def initialize_predockers(predocker_args, *, resource_owner: ResourceOwner | Non
             config = predocker_terms.get(alias)
             if config is None:
                 raise ValueError(f"Predocker alias {alias!r} is undefined or disabled")
-            kind = str(config.get("_type", ""))
-            predocker_class = StructureProcessorRegistry.get(kind)
-            merged = merge_component_config(predocker_args, _predocker_default_keys(kind), config)
-            planned.append((alias, predocker_class, OmegaConf.to_container(merged, resolve=True)))
+            merged = merge_predocker_config(predocker_args, config)
+            kwargs = OmegaConf.to_container(merged, resolve=True)
+            kind = str(kwargs.get("_type", "")).strip()
+            implementation = predocker_implementation(kind, kwargs)
+            validate_predocker_options(implementation, kwargs)
+            predocker_class = StructureProcessorRegistry.get(kind, options=kwargs)
+            planned.append((alias, predocker_class, kwargs))
         for alias, predocker_class, kwargs in planned:
             predocker = predocker_class(**kwargs)
             owner.add(predocker, f"predockers.{alias}")
@@ -92,18 +99,6 @@ def initialize_predockers(predocker_args, *, resource_owner: ResourceOwner | Non
             except BaseException:
                 logging.exception("Failed to clean up resources after construction error")
         raise
-
-
-def _predocker_default_keys(predocker_type: str) -> list[str]:
-    canonical = _PREDOCKER_TYPE_ALIASES.get(predocker_type, predocker_type)
-    keys = []
-    for key in _PREDOCKER_DEFAULT_BASES.get(canonical, ()):
-        if key not in keys:
-            keys.append(key)
-    for key in (canonical, predocker_type):
-        if key not in keys:
-            keys.append(key)
-    return keys
 
 
 def assign_predocker_to_mutators(mutators, predocker_args):
@@ -128,6 +123,18 @@ def run_nested_predocker(predocker_names, input_file, *, runtime_oligo: str | No
     return input_file
 
 
+def run_nested_predocker_on_structures(
+    predocker_names, structures: Mapping[str, str | Path],
+) -> dict[str, Path]:
+    """Apply configured processors in order; both input and output are structures."""
+    paths = {assembly: Path(path) for assembly, path in structures.items()}
+    if isinstance(predocker_names, str):
+        predocker_names = [predocker_names]
+    for alias in predocker_names:
+        paths = global_config.predockers[alias].transform(paths)
+    return paths
+
+
 def _current_stage_name() -> str | None:
     try:
         stage_manager = global_config.stage_manager
@@ -146,19 +153,19 @@ def _current_step() -> int | None:
 
 
 def run_nested_predocker_on_scores(predocker_names, evaluation_scores):
-    """Run a mutator predocker chain against full evaluator scores when supported."""
+    """Compatibility projection; normal processors do not receive score arrays."""
     scores = evaluation_scores
+    if isinstance(predocker_names, str):
+        predocker_names = [predocker_names]
     for alias in predocker_names:
         predocker = global_config.predockers[alias]
+        # Keep the historical hotspot workflow and external score-aware adapters.
         run_on_scores = getattr(predocker, "run_on_scores", None)
-        if callable(run_on_scores):
+        if callable(run_on_scores) and getattr(predocker, "requires_legacy_scores", True):
             scores = run_on_scores(scores)
             continue
 
-        updated_paths = {
-            oligo: run_nested_predocker([alias], path, runtime_oligo=oligo)
-            for oligo, path in scores.complex_paths.items()
-        }
+        updated_paths = predocker.transform(scores.complex_paths)
         scores = scores.clone()
         scores.complex_paths = updated_paths
     return scores
@@ -244,6 +251,8 @@ class StructureProcessor(ABC):
         self.debug = global_config.is_debug
         self.out_dir = global_config.out_dir
         self.cache_enabled = cache_enabled
+        self.isolate_outputs = kwargs.get("_type") in {"small_molecule", "haddock3"}
+        self._operation_dir: Path | None = None
         self._cache: Dict[str, Any] = {}
         self._cache_candidate_bank: Dict[str, list[Any]] = {}
         self._cache_rng = random.Random()
@@ -310,7 +319,18 @@ class StructureProcessor(ABC):
         Returns:
             Full output path
         """
-        return str(self.debug_dir / filename)
+        return str((self._operation_dir or self.debug_dir) / filename)
+
+    def transform(self, structures: Mapping[str, str | Path]) -> dict[str, Path]:
+        """Process each assembly independently, unless the operation needs the set."""
+        results = {}
+        for assembly, path in structures.items():
+            processor = self
+            runtime_clone = getattr(self, "runtime_clone", None)
+            if callable(runtime_clone):
+                processor = runtime_clone(oligo=assembly)
+            results[assembly] = Path(processor.run(str(path)))
+        return results
 
     def _event_alias(self) -> str:
         return str(getattr(self, "alias", None) or self.__class__.__name__)
@@ -441,6 +461,8 @@ class StructureProcessor(ABC):
     def _execute_scientific(self, input_file):
         self._known_scientific_failure = None
         try:
+            if self.isolate_outputs:
+                self._operation_dir = Path(tempfile.mkdtemp(prefix="operation-", dir=self.debug_dir))
             result = self._run_impl(input_file)
         except Exception as error:
             from astrolabe.design.runtime import outcome_is_unknown
@@ -448,6 +470,8 @@ class StructureProcessor(ABC):
                 self._scientific_unknown = error
                 self._last_operation = {"status": "outcome_unknown", "input": str(input_file)}
             raise
+        finally:
+            self._operation_dir = None
         self._last_operation = {
             "status": "known_scientific_failure" if self._known_scientific_failure else "bank",
             "input": str(input_file), "failure": self._known_scientific_failure}
@@ -541,6 +565,8 @@ class StructureProcessor(ABC):
 
     def _prepare_cached_result(self, cache_key, input_file, result):
         """Normalize a fresh result into the path stored in `_cache`."""
+        if self.isolate_outputs:
+            return str(result)
         cached_result = str(self.debug_dir / os.path.basename(result))
         if os.path.abspath(str(result)) != os.path.abspath(cached_result):
             shutil.move(result, cached_result)
@@ -605,21 +631,12 @@ _PREDOCKER_TYPE_TO_MODULE: dict[str, str] = {
     "autodock_vina": "astrolabe.structure_processors.autodock",
     "ligand_fpocket_alignment": "astrolabe.structure_processors.autodock",
     "ligand_centroid_alignment": "astrolabe.structure_processors.autodock",
-    "RAPiDock": "astrolabe.structure_processors.peptide_docker",
     "dimer_interface_placer": "astrolabe.structure_processors.ligand_interface_placer",
     "chemnet_placer": "astrolabe.structure_processors.ligand_interface_placer",
     "symmetry_canonicalizer": "astrolabe.structure_processors.symmetry",
     "hotspot_reference_align": "astrolabe.structure_processors.hotspot_reference",
-    "haddock3_nucleic": "astrolabe.structure_processors.haddock3",
-    "HADDOCK3_nucleic": "astrolabe.structure_processors.haddock3",
-}
-
-_PREDOCKER_TYPE_ALIASES: dict[str, str] = {
-    "HADDOCK3_nucleic": "haddock3_nucleic",
-}
-
-_PREDOCKER_DEFAULT_BASES: dict[str, tuple[str, ...]] = {
-    "haddock3_nucleic": ("haddock3",),
+    "align": "astrolabe.structure_processors.alignment",
+    "haddock3": "astrolabe.structure_processors.haddock3",
 }
 
 

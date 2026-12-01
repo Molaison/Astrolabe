@@ -49,6 +49,11 @@ def analyze_runtime_usage(task_cfg: Any) -> RuntimeUsage:
     mutator_terms = _terms(task_cfg, "mutator", "mutator_terms")
     predocker_terms = _terms(task_cfg, "predocker", "predocker_terms")
     loss_terms = _terms(task_cfg, "loss", "loss_terms")
+    predocker_config = task_cfg.get("predocker")
+    if isinstance(predocker_config, Mapping):
+        enabled = predocker_config.get("enabled_aliases")
+        if isinstance(enabled, (list, tuple)):
+            predocker_terms = _select_terms(predocker_terms, enabled)
 
     used_evaluator_aliases = _used_evaluator_aliases(task_cfg)
     used_mutator_aliases = _used_mutator_aliases(task_cfg)

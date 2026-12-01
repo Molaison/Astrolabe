@@ -15,6 +15,38 @@ This is in-place migration on baseline `b537b8a`, not a second engine. Public CL
 | AF3 compilation reuse | Immutable 40-token policy at native tokenisation; inclusive preferred 256/512/1024 windows; JAX disk-cache setup/reset and a persistent host mount for native containers. | Explicit old bucket lists retain nearby/exact behavior. No output cache or same-result promise across different padding; JAX 0.4.34/cuDNN still needs its qualified PJRT serialization fix. |
 | Module profiling | Opt-in shared configuration, spans across execution owners, process/resource sampling and offline HTML/JSON/Perfetto reports. | Diagnostic host spans and device samples do not prove kernel parallelism, scientific equivalence or performance improvement; original scientific and cleanup owners remain authoritative. |
 | Fresh root raw import | Explicit `root_prediction_receipt`, original worker validation, new raw/import/Score evidence; root inference count zero. | Not checkpoint migration; fresh isolated fixed-request root only, unchanged prediction inputs/assets. Child predictions and old unknown fences unchanged. |
+| Predocker structure boundary | Assembly-keyed structures in/out; `small_molecule.method` selects the existing engine, optional AutoDock all-alanine preprocessing, one HADDOCK3 default block, and shared `align(...)` expressions. New operations do not consume confidence arrays. | The historical score-selected hotspot adapter is kept explicitly for compatibility. Existing Vina penalty metadata and HADDOCK3 dynamic binding-site behavior stay on their existing owner paths. |
+
+### Predocker unification acceptance
+
+Baseline `34f498b`, f102, 2026-12-01; actual f102 CPU runtime and three
+hand-authored structure inputs (PDB reference, PDB mobile, and its mmCIF copy)
+were used for alignment. The PDB/PDB and named-file/mmCIF routes returned the
+reference atom positions to file precision, including an unselected chain
+and the ligand; the original path and coordinates stayed unchanged. Mutator
+input preparation consumed the derived path without changing source scores.
+
+Native `small_molecule` calls delivered PDBs for centroid placement,
+dimer-interface placement and one Vina request (one CPU and one requested pose).
+In the Vina output only the selected protein chain was changed to alanine; the
+ligand and other chain were present. The native fpocket invocation on the
+small input did not return a pocket file: the existing centroid fallback
+returned a readable structure. The prior same-basename regression read
+8, 18, then 8 Å for chain B Cα through two writes and the first input's cache
+hit. CLI dry-runs covered valid combined configuration and both HADDOCK3
+spellings, as well as rejection of a missing named reference, unsupported
+alanine preparation and active RAPiDock. The valid HADDOCK3 spellings
+resolved to the same class; the native executable was not run.
+
+The interactive `astrolabe config compose` entry wrote a `small_molecule`
+alias with `method: centroid` and an `align` alias with the explicit
+expression, after the prompts were driven through a terminal. The migrated
+`container_ligand_matrix_smoke` template passed the native CLI dry-run.
+
+The geometry, Vina, fpocket, editor and configuration logs were retained
+with the developer's acceptance artifacts, not in the source tree.
+AutoDock-GPU and PLACER inference, a positive fpocket pocket, and production
+deployment are not verified by these checks.
 
 ## Compatibility and recovery
 

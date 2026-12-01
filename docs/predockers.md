@@ -1,8 +1,10 @@
 # Predocker Configuration
 
-Predockers prepare evaluator output structures before a mutator consumes them.
-They are configured by alias under `predocker.predocker_terms`; mutators refer
-to those aliases with their `predocker` list.
+Predockers take structures and operation-specific parameters and return
+structures for a mutator. The input and returned mappings are keyed by assembly;
+an operation can read one assembly or align it against another. Original
+evaluator coordinates and confidence scores are not changed. Mutators refer
+to the configured aliases under `predocker.predocker_terms` in execution order.
 
 The mainline registry is lazy. Adding a predocker type requires updating
 `astrolabe/structure_processors/base.py` so the type can be imported on demand without
@@ -14,9 +16,12 @@ slowing CLI startup.
 predocker:
   predocker_terms:
     vina_box:
-      _type: autodock_vina
+      _type: small_molecule
+      method: autodock_vina
       _condition: target_ligand_in_target_pocket < 0.8
       binding_site_strategy: aligned_reference_pocket
+      all_alanine:
+        included_chains: [A]
 
   autodock_vina:
     vina_path: /path/to/vina
@@ -29,10 +34,61 @@ mutator:
       predocker: [vina_box]
 ```
 
-Type-level sections such as `predocker.autodock_vina` provide defaults.
-Alias-level fields under `predocker.predocker_terms.<alias>` override those
-defaults. Alias names are user-facing because mutators and stages refer to
-them; do not rename aliases in generated configs.
+For `small_molecule`, shared defaults in `predocker.small_molecule` are
+applied first, then the method defaults (for example `predocker.autodock_vina`),
+then the alias fields. Set `method` on the alias. The aliases are user-facing:
+do not rename them when migrating configurations.
+
+| `method` | Existing implementation |
+| --- | --- |
+| `autodock_vina` | AutoDock Vina |
+| `autodock_gpu` | AutoDock-GPU |
+| `fpocket` | Pocket-centroid placement |
+| `centroid` | Protein-centroid placement |
+| `chemnet` | PLACER/ChemNet |
+| `dimer_interface` | Dimer-interface placement |
+
+AutoDock alone accepts `all_alanine: true` (all protein chains) or
+`all_alanine: {included_chains: [A]}`. The preprocessing runs inside the
+AutoDock step, after its condition and only on a cache miss when caching is
+enabled. It does not change the evaluator file. Only fold a legacy
+`all_alanine → AutoDock` chain into this parameter when the first step had
+the same condition and was not consumed separately. The previous six `_type`
+spellings and standalone `all_alanine` remain readable for existing tasks.
+
+## Shared structure expression: `align`
+
+`align(AB,AC,by={B,C})` holds `AB` fixed and moves the **whole** structure
+`AC` so the selected atoms of `C` match those of `B`. The two selectors
+are ordered. This is rigid alignment, not sequence alignment or score-based
+reference selection. For an external reference use a configured
+`named_files` alias, for example:
+
+```yaml
+named_files:
+  known: /path/to/reference.pdb
+predocker:
+  predocker_terms:
+    LineUp:
+      _type: align
+      expression: 'align(<known>,AC,by={B[11-13],protomer:C[21-23]})'
+      atom_name: CA
+```
+
+- An unqualified selector first matches an author chain ID. For an assembly,
+  if no such chain exists, it can match a unique protomer. Use
+  `chain:<ID>` or `protomer:<ID>` to disambiguate. Named files use author chains.
+- Without brackets, pair polymer residues in file order. Brackets select
+  author residue numbers in the order of the ranges; missing or ambiguous
+  numbers fail. Both selections must have the same number of matching atoms
+  and at least three non-collinear pairs. The default atom is `CA`.
+- An explicit `<known>` always refers to `named_files.known`. A bare name
+  that is present in both namespaces is rejected. The reference and other
+  input paths are left unchanged; only the mobile entry receives a new file.
+- Python consumers can call
+  `astrolabe.structure_expressions.resolve_structure_expression` from
+  anywhere a structure mapping is available. Predocker aliases expose the
+  same behavior through `run_nested_predocker_on_structures`.
 
 ## Shared Parameters
 
@@ -50,7 +106,7 @@ raise or write explicit penalty metadata; hidden fallback is not allowed.
 
 ## Registered Types
 
-### `all_alanine`
+### `all_alanine` (compatibility)
 
 Mutates protein residues to alanine while preserving non-amino-acid atoms.
 
@@ -84,7 +140,8 @@ Runs the AutoDock-GPU docking workflow for protein-ligand complexes.
 predocker:
   predocker_terms:
     gpu_dock:
-      _type: autodock_gpu
+      _type: small_molecule
+      method: autodock_gpu
       binding_site_strategy: interface
 ```
 
@@ -110,7 +167,8 @@ Runs the AutoDock Vina docking workflow for protein-ligand complexes.
 predocker:
   predocker_terms:
     vina_box:
-      _type: autodock_vina
+      _type: small_molecule
+      method: autodock_vina
       binding_site_strategy: residue
       binding_site_coverage: 80
 ```
@@ -131,7 +189,8 @@ design.
 predocker:
   predocker_terms:
     fpocket_align:
-      _type: ligand_fpocket_alignment
+      _type: small_molecule
+      method: fpocket
       pocket_rank: 1
 ```
 
@@ -148,29 +207,14 @@ Translates the ligand so its centroid matches the protein centroid.
 predocker:
   predocker_terms:
     centroid_align:
-      _type: ligand_centroid_alignment
+      _type: small_molecule
+      method: centroid
 ```
 
-### `RAPiDock`
+### `RAPiDock` (temporarily disabled)
 
-Runs peptide-protein docking through the RAPiDock runner.
-
-- Required parameters: `model_dir` and `ckpt`.
-- Backend-private parameters: `hotspot`, `max_peptide_length`, and runner
-  parameters consumed by `RAPiDockRunner`.
-- Artifacts: split protein/peptide structures, RAPiDock candidate materialized
-  into the predocker directory, and merged selected complex.
-- Failure mode: docking pipeline failures are raised as `PeptideDockingError`
-  with the original exception chained.
-
-```yaml
-predocker:
-  predocker_terms:
-    peptide_dock:
-      _type: RAPiDock
-      model_dir: /path/to/rapidock/model
-      ckpt: /path/to/rapidock.ckpt
-```
+Startup rejects active RAPiDock predocker aliases without substituting a
+backend. Standalone runner code and installations are retained.
 
 ### `dimer_interface_placer`
 
@@ -187,7 +231,8 @@ Moves a ligand-like chain toward a low-density dimer interface region.
 predocker:
   predocker_terms:
     dimer_place:
-      _type: dimer_interface_placer
+      _type: small_molecule
+      method: dimer_interface
       radius_cutoff: 5.0
 ```
 
@@ -205,7 +250,8 @@ Resamples a ligand chain with PLACER/ChemNet.
 predocker:
   predocker_terms:
     chemnet:
-      _type: chemnet_placer
+      _type: small_molecule
+      method: chemnet
       num_samples: 5
 ```
 
@@ -234,10 +280,13 @@ predocker:
       backend: rfdiffusion
 ```
 
-### `hotspot_reference_align`
+### `hotspot_reference_align` (legacy score-based selection)
 
 Chooses a reference complex from evaluator `StandardScores` and aligns other
 complexes into its hotspot frame.
+Use `align` for new configurations with an explicit reference. Historical
+configurations keep the score-selected reference and are not silently
+converted to fixed-reference alignment.
 
 - Required parameters: `hotspot_scores` and `target_hotspots`.
 - Optional parameters: `binder_chain`, `tie_delta`, `atom_name`.
@@ -259,7 +308,7 @@ predocker:
         AC: C:10,11,12
 ```
 
-### `haddock3_nucleic`
+### `haddock3`
 
 Runs HADDOCK3 (Haddock) docking for nucleic-acid focused complexes, generating
 ambiguous restraints from configured binder, target, and anchor chains.
@@ -280,22 +329,20 @@ ambiguous restraints from configured binder, target, and anchor chains.
 predocker:
   predocker_terms:
     haddock_nucleic:
-      _type: haddock3_nucleic
+      _type: haddock3
       binder_chain: A
       target_chains: [B]
 ```
 
-### `HADDOCK3_nucleic`
-
-Compatibility spelling for `haddock3_nucleic`. New configs should use the
-lowercase type; this alias stays registered for older overlays and generated
-configs.
+The older `haddock3_nucleic` and `HADDOCK3_nucleic` spellings resolve to
+the same implementation and the same shipped defaults. Explicit legacy
+overrides are still read for the old spellings.
 
 ## Branch-Only Or Absent Types
 
-Do not document a predocker as available until it is present in
-`_PREDOCKER_TYPE_TO_MODULE`. Treat any unregistered experimental predocker as
-branch-only and keep its config out of shared examples.
+Document a predocker as available only when the shared configuration
+dispatch and the lazy native registry can resolve it. Keep unregistered
+experimental predockers out of shared examples.
 
 ## Refactor Plan
 
@@ -303,6 +350,6 @@ branch-only and keep its config out of shared examples.
 - Keep `_condition` on `StructureProcessor`, evaluated through loss score context.
 - Keep env/path parameters backend-owned until an env contract migration is
   planned.
-- Add new predocker types by updating the lazy registry map, adding a docs
-  section, and adding focused tests for defaults, alias override, artifacts, and
-  failure visibility.
+- Add new predocker types through the shared dispatch and lazy registry.
+  Verify the effective defaults, alias overrides, artifacts and visible
+  failures using the relevant CLI and native structure entry points.
