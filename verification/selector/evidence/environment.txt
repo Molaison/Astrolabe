@@ -1,0 +1,9 @@
+Host: f102.hn.org (local CPU, no queue)
+Date: 2026-12-01 +08:00
+Selector source baseline: local main 61a3f234fa8850548799cb918af49a79126ec0a4
+Java: /usr/bin/java (OpenJDK 1.8.0_514)
+TLA2TOOLS_JAR: /xcf26/zpzeng/practice_arena/224_astrolabe_architecture_handoff/scratch/001_execution_architecture/01_shared_contracts/33_acceptance_contracts/tla2tools.jar
+TLC: 2.19 rev 5a47802
+PY: /xcfhome/yhliu/002_software/001_conda/envs/rfd4-proteina/bin/python
+Python 3.12.12, NumPy 2.5.4, Gemmi 0.7.5
+Original log and state directory: /tmp/astrolabe-selector-formal.oJbgRF

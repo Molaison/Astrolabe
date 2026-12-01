@@ -1,0 +1,39 @@
+Python 3.12.12, NumPy 2.5.4, Gemmi 0.7.5
+select source: /xcf26/zpzeng/gitrepo/Astrolabe__worktrees/selector-formal-verification-20261201/astrolabe/selectors/utils.py
+
+Polymer: AB.A2 and AC.A2 share a design-chain position; AB.B1 shares their Segment offset.
+complex positions(2, chain="A", complex="AB") & positions(2, chain="A", complex="AC") -> []; reversed input -> []
+chain   positions(2, chain="A", complex="AB") & positions(2, chain="A", complex="AC") -> ['AB.A2', 'AC.A2']; reversed input -> ['AB.A2', 'AC.A2']
+segment positions(2, chain="A", complex="AB") & positions(2, chain="A", complex="AC") -> ['AB.A2', 'AB.B1', 'AC.A2']; reversed input -> ['AB.A2', 'AB.B1', 'AC.A2']
+complex positions(2, chain="A", complex="AB") | positions(2, chain="A", complex="AC") -> ['AB.A2', 'AC.A2']; reversed input -> ['AB.A2', 'AC.A2']
+chain   positions(2, chain="A", complex="AB") | positions(2, chain="A", complex="AC") -> ['AB.A2', 'AC.A2']; reversed input -> ['AB.A2', 'AC.A2']
+segment positions(2, chain="A", complex="AB") | positions(2, chain="A", complex="AC") -> ['AB.A2', 'AB.B1', 'AC.A2']; reversed input -> ['AB.A2', 'AB.B1', 'AC.A2']
+complex positions(2, chain="A", complex="AB") - positions(2, chain="A", complex="AC") -> ['AB.A2']; reversed input -> ['AB.A2']
+chain   positions(2, chain="A", complex="AB") - positions(2, chain="A", complex="AC") -> []; reversed input -> []
+segment positions(2, chain="A", complex="AB") - positions(2, chain="A", complex="AC") -> []; reversed input -> []
+complex positions(2, chain="A", complex="AB") ^ positions(2, chain="A", complex="AC") -> ['AB.A2', 'AC.A2']; reversed input -> ['AB.A2', 'AC.A2']
+chain   positions(2, chain="A", complex="AB") ^ positions(2, chain="A", complex="AC") -> []; reversed input -> []
+segment positions(2, chain="A", complex="AB") ^ positions(2, chain="A", complex="AC") -> []; reversed input -> []
+complex ~positions(2, chain="A", complex="AB") -> ['AB.A1', 'AB.B1', 'AB.B2', 'AC.A1', 'AC.A2', 'AC.C1', 'AC.C2']; reversed input -> ['AB.A1', 'AB.B1', 'AB.B2', 'AC.A1', 'AC.A2', 'AC.C1', 'AC.C2']
+chain   ~positions(2, chain="A", complex="AB") -> ['AB.A1', 'AB.B1', 'AB.B2', 'AC.A1', 'AC.C1', 'AC.C2']; reversed input -> ['AB.A1', 'AB.B1', 'AB.B2', 'AC.A1', 'AC.C1', 'AC.C2']
+segment ~positions(2, chain="A", complex="AB") -> ['AB.A1', 'AB.B2', 'AC.A1', 'AC.C1', 'AC.C2']; reversed input -> ['AB.A1', 'AB.B2', 'AC.A1', 'AC.C1', 'AC.C2']
+Wrong order: intersect physical leaves first -> []
+complex positions(2, chain="A", complex="AB") & positions(1, chain="B", complex="AB") -> []; reversed input -> []
+chain   positions(2, chain="A", complex="AB") & positions(1, chain="B", complex="AB") -> []; reversed input -> []
+segment positions(2, chain="A", complex="AB") & positions(1, chain="B", complex="AB") -> ['AB.A2', 'AB.B1', 'AC.A2']; reversed input -> ['AB.A2', 'AB.B1', 'AC.A2']
+complex positions(2, chain="A", complex="AB") & positions(2, chain="C", complex="AC") -> []; reversed input -> []
+chain   positions(2, chain="A", complex="AB") & positions(2, chain="C", complex="AC") -> []; reversed input -> []
+segment positions(2, chain="A", complex="AB") & positions(2, chain="C", complex="AC") -> []; reversed input -> []
+
+Ligand: different O names mapped, same-named C1 atoms unmapped.
+complex ligand_atoms(names="O1", complex="AB", chain="L") -> ['AB.L.O1']; reversed input -> ['AB.L.O1']
+chain   ligand_atoms(names="O1", complex="AB", chain="L") -> ['AB.L.O1', 'AC.L.OX']; reversed input -> ['AB.L.O1', 'AC.L.OX']
+segment ligand_atoms(names="O1", complex="AB", chain="L") -> ['AB.L.O1', 'AC.L.OX']; reversed input -> ['AB.L.O1', 'AC.L.OX']
+complex ligand_atoms(names="C1", complex="AB", chain="L") -> ['AB.L.C1']; reversed input -> ['AB.L.C1']
+chain   ligand_atoms(names="C1", complex="AB", chain="L") -> ['AB.L.C1']; reversed input -> ['AB.L.C1']
+segment ligand_atoms(names="C1", complex="AB", chain="L") -> ['AB.L.C1']; reversed input -> ['AB.L.C1']
+
+Same ligand coordinates with no map.
+complex ligand_atoms(names="O1", complex="AB", chain="L") -> ['AB.L.O1']; reversed input -> ['AB.L.O1']
+chain   ligand_atoms(names="O1", complex="AB", chain="L") -> ['AB.L.O1']; reversed input -> ['AB.L.O1']
+segment ligand_atoms(names="O1", complex="AB", chain="L") -> ['AB.L.O1']; reversed input -> ['AB.L.O1']

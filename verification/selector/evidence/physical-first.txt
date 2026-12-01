@@ -1,0 +1,21 @@
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 74 and seed -8642607175210172272 with 1 worker on 20 cores with 736MB heap and 64MB offheap memory (Linux 4.18.0-553.190.1.el8_10.x86_64 amd64, Red Hat, Inc. 1.8.0_514 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /xcf26/zpzeng/gitrepo/Astrolabe__worktrees/selector-formal-verification-20261201/verification/selector/SelectorIdentity.tla
+Parsing file /tmp/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module SelectorIdentity
+Starting... (2026-12-01 20:41:33)
+Computing initial states...
+Error: Invariant MatchesClassLogic is violated by the initial state:
+/\ fixture = "polymer"
+/\ right = {"AC.A2"}
+/\ identity = "chain"
+/\ left = {"AB.A2"}
+/\ output = [ union |-> {"AB.A2", "AC.A2"},
+  intersection |-> {},
+  difference |-> {"AB.A2", "AC.A2"},
+  complement |->
+      {"AB.A1", "AB.A2", "AC.A1", "AC.A2", "AB.B1", "AB.B2", "AC.C1", "AC.C2"},
+  xor |-> {"AB.A2", "AC.A2"} ]
+
+Finished in 00s at (2026-12-01 20:41:33)
