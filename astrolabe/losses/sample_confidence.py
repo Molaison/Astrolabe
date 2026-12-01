@@ -29,8 +29,14 @@ def _sample_context(state, path, observation, protomers, ligand_atom_ids):
         context, ligand_atom_ids=ligand_atom_ids, require_ligand_atom_ids=True,
         source=SAMPLE,
     )
-    if {chain.name for chain in context.model(state)} != {chain.name for chain in context.chains}:
-        raise ValueError("sample coordinate chains do not match the dispatched physical chain IDs")
+    coordinate_chains = {chain.name for chain in context.model(state)}
+    dispatched_chains = {chain.name for chain in context.chains}
+    if coordinate_chains != dispatched_chains:
+        raise ValueError(
+            "sample coordinate chains do not match the dispatched physical chain IDs: "
+            f"missing {sorted(dispatched_chains - coordinate_chains)!r}, "
+            f"unexpected {sorted(coordinate_chains - dispatched_chains)!r}"
+        )
     return context
 
 
@@ -112,29 +118,20 @@ def _axis_indices(axis, size, context, polymer_labels, selected):
     return np.asarray([indices[site] for site in sorted(selected, key=physical_order)], dtype=int)
 
 
-def _sample_mean(sample, metric, selectors, context):
-    rank = len(selectors)
-    selected_axes = []
-    for dimension, spec in enumerate(selectors):
-        side = ("left", "right")[dimension] if rank == 2 else "selector"
-        try:
-            selected = select(spec, context).sites
-        except ValueError as exc:
-            raise ValueError(f"{side}: {exc}") from exc
-        if not selected:
-            raise ValueError(f"{side} selected no sites")
-        if any(isinstance(site.position, AtomName) and site not in context.ligand_atom_ids for site in selected):
-            raise ValueError(f"{side}: selected ligand atom lacks explicit canonical identity")
-        selected_axes.append((side, selected))
+def _select_sample_sites(spec, context, side):
+    try:
+        selected = select(spec, context).sites
+    except ValueError as exc:
+        raise ValueError(f"{side}: {exc}") from exc
+    if not selected:
+        raise ValueError(f"{side} selected no sites")
+    if any(isinstance(site.position, AtomName) and site not in context.ligand_atom_ids for site in selected):
+        raise ValueError(f"{side}: selected ligand atom lacks explicit canonical identity")
+    return selected
 
-    native_names = _NATIVE_METRICS[metric]
-    if metric == "plddt":
-        selected = selected_axes[0][1]
-        num_ligand_atoms = sum(isinstance(site.position, AtomName) for site in selected)
-        if num_ligand_atoms:
-            if num_ligand_atoms != len(selected):
-                raise ValueError("pLDDT cannot mix ligand atoms and polymer residues in one selector")
-            native_names = {"plddt", "atom_plddt"}
+
+def _native_confidence(sample, metric, rank, *, atom_plddt=False):
+    native_names = {"plddt", "atom_plddt"} if atom_plddt else _NATIVE_METRICS[metric]
     observations = [
         value for value in sample.metrics if value.name in native_names and len(value.axes) == rank
     ]
@@ -147,13 +144,29 @@ def _sample_mean(sample, metric, selectors, context):
     values = np.asarray(observation.values)
     if values.ndim != rank:
         raise ValueError(f"native {metric} no longer has rank {rank}")
+    return observation.axes, values, scales[observation.unit]
+
+
+def _sample_mean(sample, metric, selectors, context):
+    rank = len(selectors)
+    sides = ("left", "right") if rank == 2 else ("selector",)
+    selected_axes = [(side, _select_sample_sites(spec, context, side))
+                     for side, spec in zip(sides, selectors, strict=True)]
+    atom_plddt = False
+    if metric == "plddt":
+        selected = selected_axes[0][1]
+        num_ligand_atoms = sum(isinstance(site.position, AtomName) for site in selected)
+        if 0 < num_ligand_atoms < len(selected):
+            raise ValueError("pLDDT cannot mix ligand atoms and polymer residues in one selector")
+        atom_plddt = num_ligand_atoms > 0
+    axes, values, scale = _native_confidence(sample, metric, rank, atom_plddt=atom_plddt)
     polymer_labels = (
         _polymer_sites_by_label(context)
         if any(isinstance(site.position, int) for _, sites in selected_axes for site in sites)
         else {}
     )
     indices = []
-    for dimension, (axis, (side, selected)) in enumerate(zip(observation.axes, selected_axes, strict=True)):
+    for dimension, (axis, (side, selected)) in enumerate(zip(axes, selected_axes, strict=True)):
         try:
             indices.append(_axis_indices(axis, values.shape[dimension], context, polymer_labels, selected))
         except ValueError as exc:
@@ -161,10 +174,11 @@ def _sample_mean(sample, metric, selectors, context):
     subset = values[indices[0]] if rank == 1 else values[np.ix_(*indices)]
     if not np.isfinite(subset).all():
         raise ValueError("selected confidence includes non-finite values")
-    return float(np.mean(subset)) * scales[observation.unit]
+    return float(np.mean(subset)) * scale
 
 
-def selected_sample_confidence(eval_result, metric, selectors, *, protomers):
+def mean_sample_scores(eval_result, metric, *, protomers, measure):
+    """Measure every bound sample independently, then give each sample equal weight."""
     states = getattr(eval_result, "sample_loss_evidence", {})
     result = {}
     for state in eval_result.names:
@@ -182,8 +196,15 @@ def selected_sample_confidence(eval_result, metric, selectors, *, protomers):
                     state, sample.structure, evidence.input, protomers,
                     evidence.ligand_atom_ids.get(sample.key, {}),
                 )
-                means.append(_sample_mean(sample, metric, selectors, context))
+                means.append(measure(sample, context, evidence.request_id))
             except (OSError, RuntimeError, ValueError) as exc:
                 raise ValueError(f"{metric} {state!r} {sample.key} (request {evidence.request_id}): {exc}") from exc
         result[state] = fsum(means) / len(means)
     return result
+
+
+def selected_sample_confidence(eval_result, metric, selectors, *, protomers):
+    return mean_sample_scores(
+        eval_result, metric, protomers=protomers,
+        measure=lambda sample, context, _request: _sample_mean(sample, metric, selectors, context),
+    )

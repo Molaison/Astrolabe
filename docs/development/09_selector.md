@@ -106,6 +106,8 @@ loss:
 
 **逐样本裁剪**：用 Selector 的 [`source: sample`](loss.md#sample-confidence-loss) 让 pLDDT/PAE/PDE 读取 `CoreEvaluation` 中的 `SampleKey`、原始坐标与 `Metric` 轴；不把 legacy 分数数组与 CIF 对号入座。每次普通或带显式条件的轨迹评估只派发一次。AF3 普通评估沿用原生输入准备；带条件时沿用 Core 条件投影。AF3 即使 `save_all_samples=false`，也临时提供每个原生样本的独立坐标；不多写任何 PAE 文件。其他适配器只使用其原本已发布的 Core 样本证据。
 
+[双侧接触及全区块 PAE](loss.md#selector-pair-pae) 沿用同一绑定，两侧分别做 Selector identity 投影，再用当前样本的行列轴索引实际物理残基。选择相同方向时，接触 PAE 在所选链对的接触位置取值，全区块 PAE 在两侧选区的全部单元取值。启动和安装计划检查两侧表达式各自所需的后端，两侧均需 Gemmi 核对坐标标签。接触 PAE 核还需 SciPy，使用纯 `positions()` 选区时也会申报这个依赖。
+
 这份证据只在当前评估结果及其筛选、复制视图存活时可用，独立于后处理结构；合并时同复合物的新结果不继承旧请求的证据。不写入旧 native score envelope、debug initial cache 或跨进程恢复回执。只有可核对的原生归档可用 `bind_sample_loss_evidence` 接入同一 LossEngine；没有足够证据的旧归档不能补配。AF3 结构起点 soft-select 的单候选视图不从主结果借用样本证据。
 
 配体原子可经 [显式原子 identity 入口](loss.md#sample-ligand-atom-ids) 接入同一个 Loss：先把该样本坐标中的局部原子交给 `SelectionContext.ligand_atom_ids`，再核验实际分数轴。跨结构的冻结参考、新几何指标的两侧选区和未标注原子的 token 仍按 [Loss 目标合同](loss.md#selector-metrics) 分开处理。Evaluator 证据侧见[未完成事项](10_evaluator_unification_remaining.md)。

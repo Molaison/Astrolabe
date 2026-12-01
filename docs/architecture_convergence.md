@@ -710,6 +710,7 @@ L1 逐样本切片以 `86c4f76` 为兼容基线，默认不启用：
 - 配体原子独立切片：f102 公开 LossEngine 接收 AB 两组 CPU 结构及标签，配体坐标顺序从 `O1,C1` 改为 `CY,OX`，原生轴另行打乱。将 O1/OX 显式绑定为同一 canonical ID，得到配体 pLDDT 0.65、配体→聚合物和反向 PAE 0.4/1.15、配体原子 PDE 0.4（PAE/PDE 均以 20 归一化）。错请求、错样本/坐标、缺和多义映射、无原子名的 token 与重复轴标签均拒绝。旧 Selector 的宽松 ID 过滤不变。回执同目录 `ligand-loss-live.log`；这是人工分数和坐标的 CPU 验收，不是带配体的模型推理或 AF3 token 归因。
 - 与 Selector 后端依赖解析合并后，原样复跑上述旧口径、双样本裁剪、AF3 归档和配体对照；含运行侧缺依赖拒绝的合并验收证据见 f102 `/tmp/astrolabe-sample-loss-integration.RAWjoS/`。
 - L0 的 `ipae_min` 重名已拆开：保留 `aa91b35` 正常发现的接触版，原区块版显式用 `interchain_pae_block_min`。三链、双样本、方向非对称 PAE 的 [CLI + CPU LossEngine 对照](development/loss.md#ipae-l0) 保持旧分项、加权目标和 gate；没有改动 evaluator 默认或启动新推理。
+- `Astrolabe-izo.28` 接通显式 [双侧 PAE Loss](development/loss.md#selector-pair-pae)。用 f102 既有 a13 SIF 和公开 CLI / LossEngine 对照 `7a4df64`。基线与候选的旧接触、区块最小值和 `_type: pae_min` 摘要分别为 3.0、0.625、4.0 Å，组合目标 4.0625，gate 均通过。用同一份 ABC 输入，新入口复现 3.0、0.625 Å，A 对 B/C 的两个链对各有 1、2 个接触，等权结果为 5.5 Å。AB 两个样本的独立坐标给出 1、2 个接触，接触值 20、60 Å 等权得到 40 Å，两个全区块方向均值分别为 45 和 85 Å，双向均值和最小值为 65 和 25 Å。单样本对照把两个接触的较小值分置在相反方向，旧、新接触入口均得 30 Å，同一批接触的两个方向均值分别为 60、50 Å。缺反向轴、缺坐标链、第二样本缺 A–C 接触均按用例拒绝。有效配置、退出码、逐样本与逐方向日志见 f102 `/tmp/astrolabe-audit-pae-final.EUNk2NZ0/`。此回放使用合成证据，预测发布、Raw 和恢复仍见 `Astrolabe-izo.3`。
 - 以 `aa91b35` 为基线，Loss 与 Predocker 准入新增[限定标量引用](development/module_handoffs.md#references)。f102 两次跨阶段 Dummy CPU 轨迹的限定/两段式对照均为初始 0.65、重评估 0.82、同分候选拒绝；合并的两份同复合物调用仍分别读取 0.65/0.82，Predocker 继续取最后接受的评估。配置与回执见 [CPU 验收记录](../verification/evaluator_unification/qualified-score-reference.md)。未接通 PAE/Rosetta 扩展指标或新预测。
 - 阶段预检沿评分表达式和分项别名查引用。只会在其他阶段发布的装配与 alias 在模型构造前拒绝，入口条件按前序阶段检查，Predocker 执行时仍核对绑定的评估。f102 的直接、间接、继承及入口配置对照和 Predocker 已接受评估回放见 `/tmp/astrolabe-stage-audit-fixes.c6mlYVfe/`。
 
@@ -718,7 +719,7 @@ L1 逐样本切片以 `86c4f76` 为兼容基线，默认不启用：
 | 交接 | 基线中的事实 | 关闭条件 |
 | --- | --- | --- |
 | Evaluator → Selector / Score | AF3 已有逐样本 `full_pae`，旧 Loss 仍有残基 PAE/sidecar 入口；两条路径的轴和样本范围不等价。隔离 CPU Score 在 Raw 后运行；旧 root 导入允许更换 Loss。 | 预测侧在 Raw 前配对样本与选区并出分；无矩阵 Raw 可恢复，root 导入会拒绝不覆盖的计划；旧 AF3 聚合和 gate 不换值。 |
-| 结构指标 → 通用 Selector | `tmscore` 用独立的单链裁剪入口；旧接触 iPAE 与全区块 iPAE 已有不同 Loss 名称，仍使用旧链选择与归约。 | 双侧均走 Selector，保留旧 USalign 模式及归一化；迁移 iPAE 时按有效 `_type` 和实际入口匹配，链对/接触权重不混用。 |
+| 结构指标 → 通用 Selector | `tmscore` 用独立的单链裁剪入口。`contact_pae` 与 `interchain_pae` 已接通双侧逐样本 Selector；旧 iPAE 项仍按旧配置求值。 | TM-score 迁移保留旧 USalign 模式及归一化。旧 iPAE 配置按有效 `_type` 和证据来源核对后迁移，接触与全区块归约分别核验。 |
 | 原生结果及运行状态 → 各自 owner | Rosetta 原生逐样本分量已存在，部分聚合仍在 legacy 附加字段；AutoDock 失败仍有 Loss 包装，软失败也可能返回可读路径。 | 通用结果引用能访问对应状态统计；失败副本不是可交付结构，失败不成为数值分项。 |
 
 ### Mutator daemon audit follow-up

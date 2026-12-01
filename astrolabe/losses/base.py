@@ -25,8 +25,8 @@ from astrolabe.evaluation_metric_reference import (
 )
 from astrolabe.evaluators.evidence import resolve_evaluation_scalar
 from astrolabe.loss_config import (
-    INTRINSIC_PARAMS, SAMPLE_CONFIDENCE_LOSSES, TMSCORE_LOSSES, loss_oligomers,
-    loss_parameter_errors, resolve_confidence_selectors, resolve_tmscore_selectors,
+    INTRINSIC_PARAMS, PAIR_PAE_LOSSES, SAMPLE_SELECTOR_LOSSES, TMSCORE_LOSSES, loss_oligomers,
+    loss_parameter_errors, resolve_sample_loss_selectors, resolve_tmscore_selectors,
 )
 from astrolabe.losses.utils import LossRegistry
 from astrolabe.score_contributions import (
@@ -198,9 +198,9 @@ class LossEngine:
             try:
                 spec = self.defined_losses[alias]
                 kind = spec.get("_type") if isinstance(spec, Mapping) else None
-                if not isinstance(kind, str) or kind not in SAMPLE_CONFIDENCE_LOSSES:
+                if not isinstance(kind, str) or kind not in SAMPLE_SELECTOR_LOSSES:
                     continue
-                source, _ = resolve_confidence_selectors(kind, spec)
+                source, _ = resolve_sample_loss_selectors(kind, spec)
                 if source != SAMPLE:
                     continue
                 selected = loss_oligomers(spec)
@@ -375,9 +375,9 @@ class LossEngine:
                 oligomers = loss_oligomers(params)
             except ValueError as exc:
                 raise ValueError(f"{path}.{field}: {exc}") from exc
-            if spec_string in SAMPLE_CONFIDENCE_LOSSES:
+            if spec_string in SAMPLE_SELECTOR_LOSSES:
                 try:
-                    _, selectors = resolve_confidence_selectors(spec_string, loss_names[loss_name])
+                    _, selectors = resolve_sample_loss_selectors(spec_string, loss_names[loss_name])
                 except (ValueError, OmegaConfBaseException) as exc:
                     raise ValueError(f"{path}: {exc}") from exc
                 params.pop("selector_mode", None)
@@ -774,8 +774,8 @@ class LossEngine:
             oligomers = options.get("oligomer_specific")
             if oligomers is not None and names.isdisjoint(oligomers):
                 continue
-            if kind in SAMPLE_CONFIDENCE_LOSSES:
-                _, selectors = resolve_confidence_selectors(kind, options)
+            if kind in SAMPLE_SELECTOR_LOSSES:
+                _, selectors = resolve_sample_loss_selectors(kind, options)
             elif kind in TMSCORE_LOSSES:
                 selectors = resolve_tmscore_selectors(kind, options)
             else:
@@ -883,8 +883,8 @@ class LossEngine:
             call_params = {k: v for k, v in params.items() if k not in INTRINSIC_PARAMS}
             if tmscore_templates and loss_name in tmscore_templates:
                 call_params["_template_snapshots"] = tmscore_templates[loss_name]
-            sample_loss = (spec in SAMPLE_CONFIDENCE_LOSSES
-                           and resolve_confidence_selectors(spec, call_params)[0] == SAMPLE)
+            sample_loss = (spec in SAMPLE_SELECTOR_LOSSES
+                           and resolve_sample_loss_selectors(spec, call_params)[0] == SAMPLE)
             this_eval_result = (
                 eval_result.filter_by_oligomer(oligomer_specific)
                 if oligomer_specific is not None
@@ -920,6 +920,8 @@ class LossEngine:
                             f"Loss {loss_name!r} requires sample confidence, but the evaluation has no oligomers"
                         )
                     call_params["selector_protomers"] = self.runtime_context.protomers
+                    if spec in PAIR_PAE_LOSSES:
+                        call_params["loss_alias"] = loss_name
                 if oligomer_specific is not None and not oligo_names:
                     scores = {}
                     span.skip(result="no_matching_oligomer", result_count=0)

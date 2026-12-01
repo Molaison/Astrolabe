@@ -161,13 +161,42 @@ loss:
 
 在 `aa91b35` 的完整环境里，`design_screening` 先注册、`interaction` 后覆盖；只反转 Loss 模块发现顺序即得到区块版。实际发现 194 次注册、193 个名称，只有 `ipae_min` 重复。现在 [LossRegistry](../../astrolabe/losses/utils.py) 拒绝同名注册，错误报告两处实现；缺少接触版依赖时也不会把区块版当作回退。只有旧运行证据确认用了区块定义时才把旧配置显式指定为 `interchain_pae_block_min`；不能只根据裸名称为来源不明的旧结果选择方法。
 
-这次没有迁移计分。后续 `contact_pae` 要保留 [`ipae`、`ipae_min`、`ipae_minimal`](../../astrolabe/losses/interaction.py) 各自的双向归约和接触统计；`interchain_pae` 要保留区块均值 `ipae_mean` 与区块最小值的差别。新版方向 `ipae` 专指 IPSAE2 最佳 frame，不等同于任何旧项，新协议不接受裸 `ipae_min`。
-
 **L0 CPU 回放（f102，既有 a13 SIF、CPU-only）。** `astrolabe run --dry-run` 生成有效 YAML，真实 `LossEngine` 用它计算分项、目标和 gate。合成 ABC 坐标每链两个 CA，依次置于 x = 0、4、−3、−18、6、7 Å；两个不对称 PAE 样本均使用 A1/A2/B1/B2/C1/C2 的轴。默认 SC 的 AB 只有 A1–B1 一个接触（双向 PAE 为 12/2、14/4 Å）；AC 有 A2–C1、A2–C2 两个接触（双向最小值分别为 8/6、10/8 Å）；BC 无接触。AB 的最低 PAE 在非接触 A1–B2，分别为反向 0.5 Å、正向 0.75 Å。
 
 - 同一份 A/B 旧配置在基线正常/反向导入时得到了接触 3.0/区块 0.625 Å；目标 `1 - 0.1*x` 为 0.7/0.9375，`x > 2` 为通过/拒绝。修复后导入顺序不再改变旧配置；显式区块版仍得 0.625 Å。
 - 基线和修复后，默认全接触为 6.333333 Å（每样本合并 3 个接触）；A 对 `others` 为 5.5 Å（AB/AC 各半权重）；改用 CA 8 Å 为 6.25 Å。将 C 移走后，显式 A 对 `others` 仍为 NaN。独立提供的 AB 链对摘要两方向在两样本分别为 7/2、1/14 Å，故别名 `ipae_min` 的有效 `pae_min` 为 4.0 Å，默认 `scaled_pae_min` 为 0.6。上述五项（缺失链对对照除外）按权重 0.10/0.20/0.30/0.40/0.50 组合，第四项先作 `max(0, 1 - pae_min/10)`，目标均为 4.148333，gate 均通过。
 - 并列显式计算接触、区块及 `pae_min`，两样本加摘要时三项为 3.0/0.625/4.0 Å；仅保留第一样本的合成 AF3 sidecar 时为 2.0/0.0/0.5 Å。按权重 0.25/0.50/0.75，目标为 4.0625/0.875，`pae_min > contact > block` 为通过/拒绝。CLI 和 LossEngine 均拒绝区块缺链、对区块传接触 cutoff、或对旧接触版传未定义的 `reduction`。
+
+<a id="selector-pair-pae"></a>
+### 双侧 Selector 的接触 PAE 与全区块 PAE
+
+在 `loss.loss_terms` 显式配置 `contact_pae` 或 `interchain_pae` 后，LossEngine 用[当前请求的逐样本证据](09_selector.md#selector-loss-evidence)解析 `left` 和 `right`。两侧都必填 `source: sample`，各自在同一样本的原始坐标上选择聚合物残基，展开后须落在互不重叠的物理链组。每个请求方向分别对照其原生行轴、列轴，矩阵可为不等长轴。`left_to_right` 取左侧行、右侧列，`right_to_left` 取右侧行、左侧列，`both` 要求两方向都能映射。`reduction` 显式选 `mean` 或 `min`，最后对每个复合物的已发布样本等权平均，返回 Å。
+
+```yaml
+loss:
+  loss_terms:
+    ab_contact:
+      _type: contact_pae
+      _for: AB
+      left: {source: sample, identity: complex, expression: 'positions("1-3", chain="A")'}
+      right: {source: sample, identity: complex, expression: 'positions(1, chain="B")'}
+      direction: both
+      direction_reduction: min
+      reduction: mean
+    ab_block:
+      _type: interchain_pae
+      _for: AB
+      left: {source: sample, identity: complex, expression: 'positions("1-3", chain="A")'}
+      right: {source: sample, identity: complex, expression: 'positions(1, chain="B")'}
+      direction: both
+      reduction: min
+```
+
+- `contact_pae` 在每个样本的蛋白质选区之间逐物理链对找接触。默认 `contact_method: sc`，用旧接触核的标准重原子范围和 `≤ 5 Å`。`contact_method: ca` 用 Cα 距离 `< 8 Å`。`cutoff` 可以指定该方法使用的 Å 门槛。`direction: both` 必须声明 `direction_reduction: mean|min|max`，先合并同一接触的两个方向，再在该链对的接触上做 `reduction`，最后等权平均链对。`mean/mean`、`min/mean`、`min/min`、`max/mean`（依次为方向和接触归约）对应显式链对的旧 `ipae`、`ipae_min`、`ipae_minimal`、`ipae_max`。旧版未指定链时按所有接触汇总，原 YAML 继续使用该口径。
+- `interchain_pae` 对所请求方向的所有单元归约，包括非接触位置。`both + mean` 平均两个区块的全部单元，对应旧 `ipae_mean`。`both + min` 取两个区块的全局最小值，对应旧 `interchain_pae_block_min`。这两个对应关系要求选区与旧链范围相同且样本及轴相符。
+- 缺失原始坐标、物理链、请求方向的轴映射或有效选区都会使分项失败。接触 PAE 还要求每个请求链对在每个样本中有接触。两个新入口只消费已绑定的原生 PAE，错误包含 Loss alias、复合物、请求与样本身份（若已取得）。`sample_pae` 日志记录请求、样本、seed、物理链组、方向、归约、各方向的数值及单元数或接触数。缺失策略和样本坐标来源与旧入口有差别，迁移时需核对实际数据。
+
+这些是 Loss 在样本证据可用时计算的显式分项。预测侧发布默认指标、持久 Raw 覆盖与恢复由 [§1 的交付合同](#default-confidence) 和 `Astrolabe-izo.3` 跟踪。该合同中的方向 `ipae` 使用 IPSAE2 最佳 frame。
 
 ## 3. 迁移：将执行状态和原生观测交还生产者
 

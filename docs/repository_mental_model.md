@@ -69,7 +69,7 @@ CLI / Hydra -> Astrolabe.run -> run_repeats -> _run_pipeline
 
 **需要原始证据的计算不能晚于证据释放。** 仍保存足量证据时，下游可以重新测量；只保留摘要时，生产者须在仍持有计算所需证据时完成有界默认项和额外声明项。保存哪些证据，就决定交付后还能回答哪些问题。PAE 是这一规则的实例：新协议在预测侧计算并发布覆盖清单，后续只消费冻结结果。已发布旧协议不据此改变选样、数值或恢复行为。
 
-何时用 Selector、何时增加方法变体、何时应保留独立指标，见 [Loss 指标设计规则](development/loss.md#metric-design)。PAE、`tmscore`、对接失败和原生评分是该合同的迁移与验收对照，不定义架构的适用范围。
+何时用 Selector、何时增加方法变体、何时应保留独立指标，见 [Loss 指标设计规则](development/loss.md#metric-design)。PAE、`tmscore`、对接失败和原生评分是该合同的迁移与验收对照，不定义架构的适用范围。现有 [双侧 PAE Loss](development/loss.md#selector-pair-pae) 在当前请求的逐样本证据上计算接触或全区块分数。
 
 <a id="cross-module-development-rules"></a>
 ## 跨模块开发规则

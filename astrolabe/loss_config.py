@@ -1,6 +1,8 @@
 """Lightweight loss-configuration fields shared by preflight and consumers."""
 
 from collections.abc import Mapping, Sequence
+from math import isfinite
+from numbers import Real
 
 from omegaconf.errors import OmegaConfBaseException
 
@@ -9,6 +11,8 @@ from astrolabe.selectors.spec import EVALUATION, SAMPLE, resolve_selector_spec
 
 INTRINSIC_PARAMS = frozenset({"oligomer_specific"})
 SAMPLE_CONFIDENCE_LOSSES = frozenset({"plddt", "pae", "pde"})
+PAIR_PAE_LOSSES = frozenset({"contact_pae", "interchain_pae"})
+SAMPLE_SELECTOR_LOSSES = SAMPLE_CONFIDENCE_LOSSES | PAIR_PAE_LOSSES
 TMSCORE_LOSSES = frozenset({"tmscore", "binder_pair_tmscore"})
 
 
@@ -57,6 +61,40 @@ def resolve_confidence_selectors(kind, options):
         raise ValueError("left/right require source: sample on both Selectors")
     return source, specs
 
+
+def resolve_sample_loss_selectors(kind, options):
+    if kind not in PAIR_PAE_LOSSES:
+        return resolve_confidence_selectors(kind, options)
+
+    specs = {}
+    for side in ("left", "right"):
+        spec = options.get(side)
+        try:
+            if spec is None or resolve_selector_spec(spec).source != SAMPLE:
+                raise ValueError("requires source: sample")
+        except ValueError as exc:
+            raise ValueError(f"{side}: {exc}") from exc
+        specs[side] = spec
+
+    direction = options.get("direction")
+    if direction not in ("left_to_right", "right_to_left", "both"):
+        raise ValueError("direction must be left_to_right, right_to_left, or both")
+    if options.get("reduction") not in ("mean", "min"):
+        raise ValueError("reduction must be mean or min")
+    if kind == "contact_pae":
+        direction_reduction = options.get("direction_reduction")
+        if direction == "both" and direction_reduction not in ("mean", "min", "max"):
+            raise ValueError("direction: both requires direction_reduction: mean, min, or max")
+        if direction != "both" and direction_reduction is not None:
+            raise ValueError("direction_reduction requires direction: both")
+        if options.get("contact_method", "sc") not in ("sc", "ca"):
+            raise ValueError("contact_method must be sc or ca")
+        cutoff = options.get("cutoff")
+        if cutoff is not None and (
+            isinstance(cutoff, bool) or not isinstance(cutoff, Real) or not isfinite(cutoff) or cutoff <= 0
+        ):
+            raise ValueError("cutoff must be a finite positive distance in angstroms")
+    return SAMPLE, specs
 
 
 def parse_tmscore_selector(spec, *, fixed_template):
