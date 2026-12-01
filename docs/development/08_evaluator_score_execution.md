@@ -328,3 +328,23 @@ Structset 已入库坐标，但没导入预测分数，因此不报告本轮 GPU
 `$E/reference-source/.reference-{rf3,af2}-review.*/review.log`。
 公开目录与 Structset 入库、实测对照使用不同回执；原生 AF3 个别详细
 置信数组不被 Structset 自动导入，重放用公开 catalog 指向的具体附件。
+
+<a id="exact-provider-gpu-qualification"></a>
+## 常驻 Evaluator 的 `exact` GPU 验收（2026-12-02）
+
+kit 固定在 `f4f62fa6592ae4938d49b1757bea0cfeff9f468e`。本轮沿用
+`Astrolabe-izo` 的运行记录与合成单链输入。Uplift 的 `status --attempt`、
+`catalog`、常驻请求 trace、USalign 表及 Structset 数据库保存在 f102
+`/tmp/astrolabe-evaluator-exact.E64Mum`。原始模型默认值与生产配置照常使用。
+
+| Evaluator | 已核验的真实入口和结果 |
+| --- | --- |
+| ESMFold2 Full | TY3 H800 GPU 4，用同一 65 残基单链、Biohub ESMFold2 和 ESMC-6B 快照、`fused` 无分块、seed 17、3 recycles、50 diffusion steps、1 sample。`off` 和 `exact` 各交付 1 份，attempt 分别是 `62e565137f994e119e2a6cc3952c2b84`、`84550f50e51d49f7b898736435e996d4`。`exact` 报告 `configured`。USalign 对齐 65/65 个 Cα，RMSD 0.14 Å。两组整链 pLDDT（0–1）为 0.460680、0.460635，pTM 为 0.190234、0.190118。同卡 `off` 重跑相差 0.09 Å。GPU 6 双请求对照两对 RMSD 都是 0.01 Å，`off` 两个固定 seed 请求自身相差 0.00 Å（USalign 精度）。两组各复用同一 PID 和 model ID。首个/后续请求往返耗时为 8.78/1.64 s（`off`）、4.43/0.59 s（`exact`），每档各 1 次，均从 worker 就绪后计时。attempt `8a7a44d8b4e74487af1bd2198e94f817`、`b24d7757f14a403e9945c33d986b5fea`。 |
+| Protenix v2 | 在 TY3 同一张 H800 GPU 6 上，修正 CUDA 初始化时序并核验 sampler graph 和 `pred_release` 安装后，`exact` 显示 `applied`。两组使用相同的 65 残基单链、任务 seed 17、3 recycles、50 diffusion steps、每请求 1 sample，各交付 2 份结构。`off`/`exact` 的对应 Cα RMSD 为 1.49/0.31 Å，均对齐 65/65 个 Cα。两步整链 pLDDT（0–1）分别为 0.517603→0.521647、0.554096→0.555185。两组各 1 个 PID、1 次加载和 2 次成功请求。加载耗时 69.71 s（`off`）、35.71 s（`exact`）。`infer.run_seconds` 的首个/后续请求分别为 6.52/3.64 s（`off`）和 15.11/5.05 s（`exact`）。每档耗时各 1 次。attempt `45c644b366f04f76a27f7620706a2f06`、`af27a37ad11b4f8e907918034d3ac89f`。runner 修复保留在候选 `537989d`。 |
+| Chai-1 | f102 RTX 3090 上，固定 stock wheel 的 `off` 用同一个 PID 处理两个 20 残基单链请求，均交付，attempt `e84bd86d6f194ab482359b4365a5c13f`。stock 每次请求加载组件，trace 证明 worker 复用。`exact` 在 Astrolabe 将 kit 调用提前后仍拒绝 `alloc`，因为 kit 的 GPU 检查先调用 `torch.cuda.get_device_properties(0)`，attempt `ab8de14672a14101adb9dcb3cfb3556a`。stock 对照修改保留在候选 `1bfbfa7`。 |
+| 原 AF3、Boltz-1、ESMFold v1、OpenDDE | 本地 `main` 的真实 CLI 均在加载前拒绝。当前 AF3 用已授权的原生 `ModelRunner` 与权重，kit 用 OF3-converted P2。Boltz-1 用 `boltz1_conf.ckpt`，kit 用 Boltz-2。ESMFold v1 和 ESMFold2 属于不同模型家族。OpenDDE 用 vendored `266ce4c` 和分段 forward，kit 固定 OpenDDE 1.1.1 的 served runner。 |
+
+置信度由 Structset 的表映射从交付的 `scores.csv` 按轨迹步读取。两个能输出
+`exact` 结构的 Evaluator 均测得数值差异。现有运行使用原生种子、
+精度及采样设置，取样不足以建立原生随机波动范围。kit 发布的确定性配方另有
+适用条件。当前证据支持保留显式选择，未达到切换默认所需的数值验收。
