@@ -16,7 +16,7 @@ try:
     import torch  # type: ignore
 except Exception:  # pragma: no cover - optional dependency
     torch = None
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
 from omegaconf.errors import OmegaConfBaseException
 
 from astrolabe.core import global_config
@@ -320,6 +320,28 @@ class LossEngine:
             raise ValueError(
                 f"Define loss terms {missing} with their required parameters in loss.loss_terms."
             )
+
+    def objective_configuration(self):
+        """Return the definitions used by the current stage's objective."""
+        expressions = self._ordered_expression_terms_for_expressions([
+            self.weighted_score_expression,
+            self.early_stopping,
+            self.acceptance_threshold,
+            self.acceptance_gate,
+            self.prefix_early_stopping,
+        ])
+        definitions = {}
+        for name in self.parsed_defined_losses:
+            config = self.defined_losses[name]
+            definitions[name] = (
+                OmegaConf.to_container(config, resolve=True)
+                if OmegaConf.is_config(config) else config
+            )
+        return {
+            "losses": sorted(self.loss_names),
+            "definitions": definitions,
+            "expressions": {name: self.expression_terms[name] for name in expressions},
+        }
 
     def _parse_loss_specs(
         self,

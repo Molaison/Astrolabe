@@ -676,13 +676,13 @@ The invalid identity and invalid backend controls both failed config-only prefli
 Explicit Rosetta was discoverable but not executed. No package installation,
 image build or scientific Selector backend execution was tested.
 
-Two limits remain distinct from dependency planning: HOLE is a conditional site
-requirement if scan artifacts must be made, not an unconditional startup probe;
-and native objective projection still resolves all declared Loss settings after
-startup (`design/native_flow.py`), even when a Loss is inactive. An unresolved
-inactive Loss interpolation passes dependency preflight but can fail that later
-projection. No change was made to external runtime version policy or when to
-prepare conditionally reachable tools.
+HOLE remains a conditional site requirement when scan artifacts must be made.
+Native Trial now takes its objective configuration from `LossEngine` after stage
+setup. It includes active Loss definitions and the expression aliases they use.
+On f102, `run -t container_smoke --standalone` completed with the environment
+variable for an inactive Loss absent. Enabling that same Loss exposed the missing
+variable at startup, before evaluator initialization. CPU Dummy receipts are in
+`/tmp/astrolabe-stage-audit-fixes.c6mlYVfe/`.
 
 <a id="loss-development-status"></a>
 ## Loss 开发状态
@@ -698,6 +698,7 @@ L1 逐样本切片以 `86c4f76` 为兼容基线，默认不启用：
 - 与 Selector 后端依赖解析合并后，原样复跑上述旧口径、双样本裁剪、AF3 归档和配体对照；含运行侧缺依赖拒绝的合并验收证据见 f102 `/tmp/astrolabe-sample-loss-integration.RAWjoS/`。
 - L0 的 `ipae_min` 重名已拆开：保留 `aa91b35` 正常发现的接触版，原区块版显式用 `interchain_pae_block_min`。三链、双样本、方向非对称 PAE 的 [CLI + CPU LossEngine 对照](development/loss.md#ipae-l0) 保持旧分项、加权目标和 gate；没有改动 evaluator 默认或启动新推理。
 - 以 `aa91b35` 为基线，Loss 与 Predocker 准入新增[限定标量引用](development/module_handoffs.md#references)。f102 两次跨阶段 Dummy CPU 轨迹的限定/两段式对照均为初始 0.65、重评估 0.82、同分候选拒绝；合并的两份同复合物调用仍分别读取 0.65/0.82，Predocker 继续取最后接受的评估。配置与回执见 [CPU 验收记录](../verification/evaluator_unification/qualified-score-reference.md)。未接通 PAE/Rosetta 扩展指标或新预测。
+- 阶段预检沿评分表达式和分项别名查引用。只会在其他阶段发布的装配与 alias 在模型构造前拒绝，入口条件按前序阶段检查，Predocker 执行时仍核对绑定的评估。f102 的直接、间接、继承及入口配置对照和 Predocker 已接受评估回放见 `/tmp/astrolabe-stage-audit-fixes.c6mlYVfe/`。
 
 以下是仍未关闭的交接项：
 

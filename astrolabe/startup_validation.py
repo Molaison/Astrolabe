@@ -28,6 +28,9 @@ _STAGE_EXPRESSIONS = frozenset({
     "weighted_score_expression", "acceptance_gate", "acceptance_threshold",
     "early_stopping", "prefix_early_stopping", "_entrance",
 })
+_INHERITED_STAGE_EXPRESSIONS = {
+    "weighted_score_expression", "early_stopping", "prefix_early_stopping",
+}
 _STAGE_FIELDS = frozenset({
     "oligo", "weighted_score_expression", "acceptance_gate", "acceptance_threshold",
     "early_stopping", "prefix_early_stopping", "ignored_complexes",
@@ -57,6 +60,85 @@ def _check_expression(expression, path, errors, *, qualified=None):
     if qualified is not None and parsed.references:
         qualified[path] = parsed.references
     return set(parsed.names)
+
+
+def _check_stage_metric_references(stages, expression_dependencies, qualified, errors):
+    default = stages.get("default")
+    if not isinstance(default, dict):
+        return
+
+    def stage_scope(stage):
+        oligomers = stage.get("oligo")
+        if oligomers is None:
+            oligomers = default.get("oligo")
+        if not isinstance(oligomers, (list, tuple)):
+            return None
+        return (stage.get("evaluator") or default.get("evaluator"),
+                {value.removeprefix("-").removeprefix("~")
+                 for value in oligomers if isinstance(value, str)})
+
+    def sources(expression, path):
+        if expression is None:
+            return
+        yield path, qualified.get(path, ())
+        try:
+            parsed = parse_score_expression(str(expression))
+        except SyntaxError:
+            return  # Already diagnosed when reading the expression.
+        pending = sorted(parsed.names | parsed.best_direct_terms, reverse=True)
+        visited = set()
+        while pending:
+            name = pending.pop()
+            if name in visited or name not in expression_dependencies:
+                continue
+            visited.add(name)
+            alias_path = f"loss.expression_terms.{name}"
+            yield alias_path, qualified.get(alias_path, ())
+            pending.extend(sorted(expression_dependencies[name], reverse=True))
+
+    def check(expression, path, origin, scopes, *, previous=False):
+        for source, references in sources(expression, origin):
+            for ref in references:
+                if not scopes or any(
+                    ref.alias == alias and ref.oligomer in oligomers
+                    for alias, oligomers in scopes
+                ):
+                    continue
+                key = path if source == path else f"{path} via {source}"
+                available = ", ".join(
+                    f"{alias!r} on {sorted(oligomers)}" for alias, oligomers in scopes
+                )
+                context = "a preceding stage" if previous else "a stage evaluation"
+                errors.append(
+                    f"{key}: {ref} requires evaluator {ref.alias!r} and oligomer "
+                    f"{ref.oligomer!r} in {context}; available: {available}"
+                )
+
+    previous_scopes = []
+    after_default = False
+    for name, stage in stages.items():
+        if not isinstance(stage, dict):
+            continue
+        after_default = after_default or name == "default"
+        scope = stage_scope(stage)
+        scopes = [scope] if scope is not None else []
+        gate = stage.get("transition_consistency_gate")
+        if scope and isinstance(gate, dict) and gate.get("evaluator"):
+            gate_scope = (gate["evaluator"], scope[1])
+            if gate_scope != scope:
+                scopes.append(gate_scope)
+        for field in sorted(_STAGE_EXPRESSIONS - {"_entrance"}):
+            path = f"stages.{name}.{field}"
+            if field in _INHERITED_STAGE_EXPRESSIONS and field not in stage:
+                check(default.get(field), path, f"stages.default.{field}", scopes)
+            else:
+                check(stage.get(field), path, path, scopes)
+        if after_default and name != "default":
+            path = f"stages.{name}._entrance"
+            # StageManager tests entrance against the accepted source evaluation.
+            check(stage.get("_entrance"), path, path, previous_scopes, previous=True)
+        if after_default and scope:
+            previous_scopes.append(scope)
 
 
 @lru_cache(maxsize=1)
@@ -568,12 +650,12 @@ def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment
 
     loss_section = raw.get("loss") if isinstance(raw.get("loss"), dict) else {}
     expression_terms = loss_section.get("expression_terms") or {}
+    dependencies = {}
     if isinstance(expression_terms, dict):
-        dependencies = {}
         expression_values = {}
         for name in expression_terms:
             try:
-                expression = resolve(cfg.loss.expression_terms[name], f"loss.expression_terms.{name}")
+                expression = resolve(cfg["loss"]["expression_terms"][name], f"loss.expression_terms.{name}")
                 expression_values[name] = expression
                 dependencies[name] = _check_expression(
                     expression, f"loss.expression_terms.{name}", errors, qualified=qualified_references,
@@ -720,6 +802,7 @@ def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment
                 errors.append(
                     f"{path}: {ref}: unsupported scalar metric; available: {', '.join(SCALAR_METRICS)}"
                 )
+    _check_stage_metric_references(stages, dependencies, qualified_references, errors)
 
     from astrolabe.structure_only_startup import validate_structure_only_scores
     errors.extend(validate_structure_only_scores(

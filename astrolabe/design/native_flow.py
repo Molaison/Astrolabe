@@ -91,17 +91,14 @@ def _project(scores, translation, data, resources, decisions, stage_manager, rev
             "measurements cannot mask a non-finite decision score"
         )
     stage = getattr(stage_manager, "current_stage", "default")
-    from omegaconf import OmegaConf
-    losses = getattr(getattr(stage_manager, "loss_computer", None), "defined_losses", {})
-    if OmegaConf.is_config(losses):
-        losses = OmegaConf.to_container(losses, resolve=True)
+    losses = stage_manager.loss_computer.objective_configuration()
     effective = {name: getattr(stage_manager, name, None) for name in (
         "current_weighted_score_expression", "current_acceptance_gate",
         "current_acceptance_threshold", "current_early_stopping",
         "current_prefix_early_stopping", "current_ignored_complexes",
         "current_negative_design_complexes", "current_transition_consistency_gate",
     )}
-    objective = key_for(("native-stage-objective/v2", stage, effective, losses))
+    objective = key_for(("native-stage-objective/v3", stage, effective, losses))
     inputs = manifest((Dependency("evidence", evidence.identity),
                        Dependency("objective", objective), Dependency("history", history.revision)))
     return Scored(candidate, evidence, Assessment(evidence.identity, objective, history.revision,
