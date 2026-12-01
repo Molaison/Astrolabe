@@ -7,7 +7,7 @@ manifest entry to a real in-process hook or to an explicitly unsupported path.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 import importlib
 from pathlib import Path
@@ -80,6 +80,7 @@ class ActivationAPI:
     adapter_scope: AdapterScope
     daemon_model_compatible: bool
     note: str
+    owner: Literal["daemon", "model_loader"] = "daemon"
 
 
 @dataclass(frozen=True)
@@ -102,6 +103,7 @@ class KitSelection:
     revision: str
     env: Mapping[str, str]
     activation_api: ActivationAPI
+    source_root: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -226,10 +228,11 @@ _PROVIDER_RULES: dict[str, _ProviderRule] = {
             "esmfold2_opt",
             "enable",
             "ESMFOLD2_OPT",
-            "outside",
+            "exact",
             True,
-            "The staged worker calls the model directly. It requires a configured "
-            "provider report for the loaded model before the first forward.",
+            "The staged worker arms the kit and binds it to its own loaded "
+            "model and input builder before serving requests.",
+            owner="model_loader",
         ),
     ),
     "opendde": _ProviderRule(
@@ -274,10 +277,11 @@ _PROCESS_FAILURES: dict[str, BaseException] = {}
 
 def load_manifest(path: str | Path | None = None) -> dict[str, Any]:
     """Load and validate the single Anthropic kit manifest."""
-    from omegaconf import OmegaConf
+    import yaml
 
     manifest_path = Path(path or MANIFEST_PATH).expanduser().resolve()
-    value = OmegaConf.to_container(OmegaConf.load(str(manifest_path)), resolve=True)
+    with manifest_path.open(encoding="utf-8") as handle:
+        value = yaml.safe_load(handle)
     if not isinstance(value, dict):
         raise ValueError(f"invalid Anthropic kit manifest: {manifest_path}")
     source = value.get("source")
@@ -459,6 +463,7 @@ def build_kit_selection(
         )
 
     source = data["source"]
+    root = None
     if verify_source:
         try:
             root = verify_source_checkout(
@@ -508,6 +513,7 @@ def build_kit_selection(
         revision=str(source["revision"]),
         env=env,
         activation_api=rule.activation_api,
+        source_root=root,
     )
 
 
@@ -527,7 +533,9 @@ def provider_environment(
     return dict(selection.env)
 
 
-def activate_provider(selection: KitSelection) -> ActivationReport:
+def activate_provider(
+    selection: KitSelection, *, bind_model: Callable[[Any], None] | None = None,
+) -> ActivationReport:
     """Call one validated provider library hook once in the current process."""
     if not isinstance(selection, KitSelection):
         raise TypeError("selection must be a KitSelection")
@@ -556,6 +564,8 @@ def activate_provider(selection: KitSelection) -> ActivationReport:
             )
     if api.kind != "library" or not api.module or not api.function:
         raise UnsupportedActivationError(api.note)
+    if bind_model is not None and api.owner != "model_loader":
+        raise UnsupportedActivationError(f"{api.module} has no model-loader activation contract")
 
     key = _selection_key(selection)
     with _ACTIVATION_LOCK:
@@ -566,6 +576,10 @@ def activate_provider(selection: KitSelection) -> ActivationReport:
             raise ActivationConflictError(f"{api.module} activation is {phase}")
         cached = _ACTIVATION_CACHE.get(key)
         if cached is not None:
+            if bind_model is not None:
+                raise ActivationConflictError(
+                    f"{api.module} is bound to an existing loaded model; use a fresh worker"
+                )
             return cached
         previous = _PROCESS_ACTIVE.get(api.module)
         if previous is not None and previous != key:
@@ -580,6 +594,16 @@ def activate_provider(selection: KitSelection) -> ActivationReport:
                 f"{api.module} is not importable; install the selected kit in this "
                 f"child environment ({exc})"
             ) from exc
+        if bind_model is not None:
+            root = selection.source_root
+            location = getattr(module, "__file__", None)
+            if root is None or not location or not Path(location).resolve().is_relative_to(
+                root / selection.spec.name / "opt"
+            ):
+                raise SourceRevisionMismatchError(
+                    f"{api.module} was imported from {location!r}, outside the selected "
+                    f"kit at {root}; use the verified checkout's editable installation"
+                )
         hook = getattr(module, api.function, None)
         if not callable(hook):
             raise UnsupportedActivationError(
@@ -598,6 +622,13 @@ def activate_provider(selection: KitSelection) -> ActivationReport:
                 raise ActivationNotActiveError(
                     f"{api.module}.{api.function} refused {selection.mode}: {exc}"
                 ) from exc
+            if bind_model is not None:
+                if not isinstance(provider_report, Mapping) or provider_report.get("active") is not True:
+                    raise ActivationNotActiveError(f"{api.module} did not arm {selection.mode}")
+                # Arming is process-wide, but it is not proof that the model
+                # serving this daemon has had the levers applied.
+                bind_model(module)
+                provider_report = module.status()
             _PROCESS_STATES[api.module] = "VERIFYING"
             if not isinstance(provider_report, Mapping):
                 raise ActivationNotActiveError(
@@ -686,7 +717,7 @@ def _qualified_activation_state(
             "lever evidence or an applied state; the activation state is unqualified"
         )
 
-    if selection.spec.backend in {"chai1", "esmfold2"} and report.get("partial"):
+    if report.get("partial") or report.get("levers_unavailable"):
         raise ActivationNotActiveError(
             f"{selection.spec.name} reported a partial activation; the requested "
             "mode does not have all of its levers applied"

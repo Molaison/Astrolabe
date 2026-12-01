@@ -393,6 +393,7 @@ class _ESMFold2Worker:
     builder: Any
     identity: dict[str, Any]
     device: str
+    provider_report: dict | None = field(default=None, repr=False, compare=False)
     _kernel: Any = field(default=None, repr=False, compare=False)
 
     @property
@@ -415,6 +416,8 @@ class _ESMFold2Worker:
             raise RuntimeError("ESMFold2 inference requires the staged runtime")
         result = {"model_name": self.identity["model_name"],
                   "device": self.device, "jobs": []}
+        if self.provider_report is not None:
+            result["execution_provider"] = self.provider_report
         stdout, stderr = [], []
         # Native fold interleaves prep/model/decode per job. Preparing the whole
         # batch first would change the unseeded random stream and peak memory.
@@ -536,22 +539,10 @@ class _ESMFold2Worker:
         return self._pending(result, keepalive=(prepared, decoded))
 
 
-def _load_worker(settings: dict[str, Any]) -> _ESMFold2Worker:
-    if os.environ.get("ASTROLABE_MODEL_PROVIDERS") or os.environ.get("ESMFOLD2_OPT"):
-        from astrolabe.provider_runtime import validate_staged_esmfold2_provider
-
-        validate_staged_esmfold2_provider()
-    identity = dict(settings["identity"])
-    _prepend_path(_path_with_optional_src(identity["transformers_repo_path"]))
-    _prepend_path(_path_with_optional_src(identity["esm_repo_path"]))
-
-    import torch
+def _load_worker(identity, device):
     from esm.models.esmfold2 import ESMFold2InputBuilder
     from transformers.models.esmfold2.modeling_esmfold2 import ESMFold2Model
 
-    device = identity.get("device") or (
-        "cuda" if torch.cuda.is_available() else "cpu"
-    )
     identity["model_kwargs"] = dict(identity["model_kwargs"])
     esmc_snapshot_path = identity.get("esmc_snapshot_path")
 
@@ -584,11 +575,36 @@ def daemon_factory(settings: dict[str, Any]) -> _ESMFold2Worker:
     loaded = []
 
     def loader(raw_settings):
-        worker = _load_worker(raw_settings)
+        import torch
+        from astrolabe.provider_runtime import load_with_model_provider, validate_staged_esmfold2_provider
+
+        identity = dict(raw_settings["identity"])
+        if os.environ.get("ESMFOLD2_OPT", "").strip().lower() not in {"", "off"}:
+            validate_staged_esmfold2_provider(identity["requested_model_name"])
+        _prepend_path(_path_with_optional_src(identity["transformers_repo_path"]))
+        _prepend_path(_path_with_optional_src(identity["esm_repo_path"]))
+        device = identity.get("device") or ("cuda" if torch.cuda.is_available() else "cpu")
+        request = raw_settings.get("_provider_request") or {}
+        uses_kit = request.get("provider") == "anthropic" and request.get("mode") == "exact"
+
+        def configure(kit, worker):
+            kit.stack.apply_to(worker.model, worker.builder, trigger="astrolabe_staged_worker")
+
+        if uses_kit and identity.get("device") == "cpu":
+            raise ValueError("ESMFold2 exact requires a supported CUDA device, not an explicit CPU device")
+        device_scope = torch.cuda.device(device) if uses_kit and str(device).startswith("cuda:") else nullcontext()
+        with device_scope:
+            worker, provider_report = load_with_model_provider(
+                "esmfold2", raw_settings, lambda: _load_worker(identity, device), configure,
+            )
+        object.__setattr__(worker, "provider_report", provider_report)
         loaded.append(worker)
-        return worker.stages(), {"backend": "esmfold2", "device": worker.device,
+        metadata = {"backend": "esmfold2", "device": worker.device,
             "residency": raw_settings.get("residency", "resident_model"),
             "weights_loaded": True}
+        if provider_report is not None:
+            metadata["execution_provider"] = provider_report
+        return worker.stages(), metadata
 
     kernel = DirectKernel(
         settings, loader,
@@ -602,10 +618,18 @@ def daemon_factory(settings: dict[str, Any]) -> _ESMFold2Worker:
 
 
 def _worker_run(payload: dict[str, Any]) -> dict[str, Any]:
+    from astrolabe.model_daemon import DaemonSpec
+    from astrolabe.provider_runtime import activate_child_provider, prepare_provider_spec
+
     identity = _model_identity(payload)
     request = _fold_request(payload, identity)
     settings = {"identity": identity, "residency": "one_shot"}
-    worker = daemon_factory(settings)
+    spec = prepare_provider_spec(DaemonSpec(
+        backend="esmfold2", factory=_DAEMON_FACTORY, settings=settings,
+    ))
+    if spec.provider is not None:
+        activate_child_provider(spec)
+    worker = daemon_factory(spec.settings)
     return worker.infer(request, capture_logs=False)
 
 
@@ -828,6 +852,10 @@ class ESMFold2Runner:
         if not shutil.which(python_bin) and not Path(python_bin).exists():
             raise FileNotFoundError(f"ESMFold2 python_bin not found: {python_bin}")
         env = os.environ.copy()
+        if env.get("ASTROLABE_MODEL_PROVIDERS") or env.get("ESMFOLD2_OPT"):
+            from astrolabe.provider_runtime import validate_staged_esmfold2_provider
+
+            validate_staged_esmfold2_provider(payload["model_name"])
         pythonpath = [str(_repo_root())]
         if env.get("PYTHONPATH"):
             pythonpath.append(env["PYTHONPATH"])

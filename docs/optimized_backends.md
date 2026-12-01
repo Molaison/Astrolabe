@@ -90,7 +90,7 @@ does not establish numerical equivalence, GPU fit, or throughput.
 |---|---|---|
 | `protenix` | `exact`, explicit `fast`, `big` | `protenix_opt.enable(...)` patches Protenix before `ProtenixRunner` constructs its model. The loaded runner can then serve repeated predictions. |
 | `chai1` | `exact`, explicit `fast`, `big` | `chai1_opt.enable(...)` patches `chai_lab.chai1`. Upstream `run_inference` reloads TorchScript components each call, so a daemon needs a new direct runner that caches them. |
-| `esmfold2` | `exact`, explicit `fast`, `big` | `esmfold2_opt.enable(...)` arms the first-fold hook and must run before model construction. This is ESMFold2 only; `esmfold` is rejected as a different model family. |
+| `esmfold2` | `exact` | The model loader arms the kit and configures the loaded model and builder before the first staged forward. This is ESMFold2 only; `esmfold` is a different model family. |
 | `opendde` | `exact`, explicit `fast`, `big` | `opendde_opt.enable(...)` installs the served-runner hook. The existing Astrolabe wrapper starts a new CLI process per request, so retaining the model requires a new in-process owner. |
 | `rf3` | `exact`, explicit `fast`, `big` | `rosettafold3_opt.enable(...)` must run before `rf3.graph_flags` imports, but its immediate report is `applied="deferred"`. The helper refuses that report. Only a later qualified configured report can establish activation. |
 
@@ -115,8 +115,18 @@ the lazy hook is armed. The helper refuses it. After the kit's `apply_to()`
 configures a model, the same report changes to `applied="configured"` with the
 model's applied levers; that qualified form can be published as active. The
 Astrolabe ESMFold2 worker can serve repeated requests as a daemon. Its staged
-forward bypasses the kit's first-fold hook. Both daemon and one-shot execution
-require verified activation before an explicitly requested kit run can proceed.
+forward bypasses the first-fold hook, so the loader calls `stack.apply_to` under
+the model load lease. Both daemon and one-shot execution require a configured
+report before the first forward and publish it as `execution_provider` in the
+native output. Select `esmfold2` through `ASTROLABE_MODEL_PROVIDERS`; raw
+`ESMFOLD2_OPT` activation and the kit's force override are not accepted.
+The existing `biohub/ESMFold2` and `biohub/ESMFold2-Fast` model names select
+the kit variants `full_msa` and `fast` respectively; both request kit **mode**
+`exact` and retain the evaluator's inputs and fold controls. Use an editable
+kit install from the selected checkout in the worker interpreter. Existing
+configurations are not switched automatically. On f102 the developer
+interpreter's Biohub and transformers commits were both refused by the kit,
+including through both the resident worker and one-shot entrypoint.
 The deployment rule is recorded in the [provider identity decision](adr/0001-evaluator-provider-identity.md).
 This comes from the pinned
 [`stack.py` deferred report](https://github.com/anthropics/uplifting-biomolecular-modeling/blob/f4f62fa6592ae4938d49b1757bea0cfeff9f468e/esmfold2/opt/esmfold2_opt/stack.py#L1265)

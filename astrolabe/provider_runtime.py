@@ -43,24 +43,34 @@ class ProviderConfig:
     kit_root: str | None = None
 
 
-def validate_staged_esmfold2_provider() -> None:
+def validate_staged_esmfold2_provider(model_name: str = "biohub/ESMFold2") -> None:
     """Diagnose an explicit provider request before scientific work is issued."""
     from astrolabe.model_daemon import DaemonSpec
 
-    spec = DaemonSpec(backend="esmfold2", factory="", settings={})
+    spec = DaemonSpec(
+        backend="esmfold2", factory="", settings={"identity": {"requested_model_name": model_name}},
+    )
     config = _provider_config(spec)
     if config is not None and config.provider == "anthropic":
+        config = _resolve_model_provider_config(spec, config)
         selection = build_kit_selection(
             spec.backend, config.mode, config.model_variant, kit_root=config.kit_root
         )
         _require_daemon_capability(selection)
     elif config is not None:
         _validate_native_config(config, spec.backend)
-    mode = os.environ.get("ESMFOLD2_OPT", "").strip().lower()
+    _require_esmfold2_owned_mode(os.environ)
+
+
+def _require_esmfold2_owned_mode(environment):
+    mode = environment.get("ESMFOLD2_OPT", "").strip().lower()
     if mode not in {"", "off"}:
         raise UnsupportedActivationError(
-            f"ESMFold2 requested kit mode {mode!r} without verified activation on the staged model"
+            f"ESMFold2 requested kit mode {mode!r} through ESMFOLD2_OPT; "
+            f"select it through {PROVIDER_ENV} so the worker can verify the loaded model"
         )
+    if environment.get("ESMFOLD2_OPT_FORCE", "").strip() not in {"", "0"}:
+        raise ProviderConfigError("ESMFold2 exact cannot bypass stock pins with ESMFOLD2_OPT_FORCE")
 
 
 def prepare_provider_spec(spec: Any) -> Any:
@@ -69,7 +79,10 @@ def prepare_provider_spec(spec: Any) -> Any:
     if config is None:
         return spec
 
+    config = _resolve_model_provider_config(spec, config)
     backend = _backend_name(getattr(spec, "backend", None))
+    if backend == "esmfold2":
+        _require_esmfold2_owned_mode({**os.environ, **(getattr(spec, "env", None) or {})})
     if config.provider == "native":
         _validate_native_config(config, backend)
         request = _native_request(backend)
@@ -83,6 +96,10 @@ def prepare_provider_spec(spec: Any) -> Any:
             verify_source=False,
         )
         startup_env = dict(selection.env)
+        if selection.activation_api.owner == "model_loader":
+            # A .pth autoload may import CUDA ahead of the worker's load
+            # lease. This provider is activated explicitly by the loader.
+            startup_env[selection.activation_api.startup_env] = ""
         request = _selection_request(config, selection)
 
     settings = dict(getattr(spec, "settings", None) or {})
@@ -98,7 +115,7 @@ def prepare_provider_spec(spec: Any) -> Any:
     return replace(spec, **changes)
 
 
-def activate_child_provider(spec: Any) -> dict[str, Any]:
+def activate_child_provider(spec: Any) -> dict[str, Any] | None:
     """Activate one prepared provider before the child imports its model factory."""
     request = _prepared_request(spec)
     config = _provider_config(spec)
@@ -155,7 +172,41 @@ def activate_child_provider(spec: Any) -> dict[str, Any]:
         )
     _require_request_match(request, expected)
     _require_daemon_capability(selection)
-    report = activate_provider(selection)
+    if selection.mode != "off" and selection.activation_api.owner == "model_loader":
+        return None
+    return _activate_selection(config, selection)
+
+
+def load_with_model_provider(backend, settings, load, configure):
+    """Bind a loader-owned provider to this model inside the load lease.
+
+    The child publishes the returned attestation in its normal model metadata.
+    A request for a kit never returns the unbound model after a refusal.
+    """
+    request = settings.get(PROVIDER_REQUEST_KEY)
+    if request is None or request.get("provider") != "anthropic" or request.get("mode") == "off":
+        return load(), None
+    config = _config_from_request(request)
+    selection = build_kit_selection(
+        backend, config.mode, config.model_variant, kit_root=config.kit_root,
+    )
+    _require_request_match(request, _selection_request(config, selection))
+    _require_daemon_capability(selection)
+    if selection.activation_api.owner != "model_loader":
+        raise ProviderConfigError(f"{backend} has no model-loader activation contract")
+    loaded = []
+
+    def bind_model(kit):
+        model = load()
+        configure(kit, model)
+        loaded.append(model)
+
+    report = _activate_selection(config, selection, bind_model=bind_model)
+    return loaded[0], report
+
+
+def _activate_selection(config, selection, *, bind_model=None):
+    report = activate_provider(selection, bind_model=bind_model)
     if selection.mode != "off" and not report.active:
         raise UnsupportedActivationError(
             f"{selection.spec.backend} returned an inactive provider report; "
@@ -174,6 +225,29 @@ def activate_child_provider(spec: Any) -> dict[str, Any]:
         activation_api=report.activation_api,
         kit_root=config.kit_root,
     )
+
+
+def _resolve_model_provider_config(spec, config):
+    if (getattr(spec, "backend", None) != "esmfold2" or config.provider != "anthropic"
+            or config.mode == "off"):
+        return config
+    if config.mode != "exact":
+        raise ProviderConfigError("The staged ESMFold2 evaluator only supports kit mode 'exact'")
+    variant_by_model = {
+        "biohub/ESMFold2": "full_msa",
+        "biohub/ESMFold2-Fast": "fast",
+    }
+    identity = (getattr(spec, "settings", None) or {}).get("identity", {})
+    model_name = identity.get("requested_model_name")
+    variant = variant_by_model.get(model_name)
+    if variant is None:
+        raise ProviderConfigError(f"No exact ESMFold2 variant is known for model {model_name!r}")
+    if config.model_variant not in {None, variant}:
+        raise ProviderConfigError(
+            f"ESMFold2 model {model_name!r} requires exact variant {variant!r}; "
+            "the evaluator cannot change its MSA semantics or select other weights"
+        )
+    return replace(config, model_variant=variant)
 
 
 def _provider_config(spec: Any) -> ProviderConfig | None:
@@ -347,6 +421,9 @@ def _selection_request(
     config: ProviderConfig,
     selection: KitSelection,
 ) -> dict[str, Any]:
+    activation_api = asdict(selection.activation_api)
+    if activation_api["owner"] == "daemon":
+        activation_api.pop("owner")
     return {
         "backend": selection.spec.backend,
         "provider": config.provider,
@@ -356,7 +433,7 @@ def _selection_request(
         "model_identity": selection.model_identity,
         "model_variant": config.model_variant,
         "kit_root": config.kit_root,
-        "activation_api": asdict(selection.activation_api),
+        "activation_api": activation_api,
     }
 
 
