@@ -5499,6 +5499,8 @@ def _classify_env_key_kind(key: str) -> str:
         if key in {
             "weight_path.protenix",
             "weight_path.protenix_constraint",
+            "weight_path.mol1_base",
+            "weight_path.mol1_constraint",
         }:
             return "file"
         return "dir"
