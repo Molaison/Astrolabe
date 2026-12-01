@@ -6826,7 +6826,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "--chdir",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="When using --standalone, chdir into its parent directory before resolving relative paths (default: true).",
+        help=("Resolve relative task paths, including --overlay and --overrides-file, "
+              "from the --standalone directory by default. Use --no-chdir to keep the caller's directory."),
     )
     run_p.add_argument(
         "--overrides",

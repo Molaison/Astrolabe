@@ -3953,6 +3953,13 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Derive software from a standalone configuration, as in run --standalone.")
     p.add_argument("--config-dir", help="Use this task template directory.")
     p.add_argument("--overlay", help="Apply a task config overlay before resolving dependencies.")
+    p.add_argument(
+        "--chdir",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=("Resolve relative task paths, including --overlay and --overrides-file, "
+              "from the --config directory by default. Use --no-chdir to keep the caller's directory."),
+    )
     p.add_argument("--overrides", help="Hydra task overrides, as in astrolabe run.")
     p.add_argument("--overrides-file", help="Hydra override file, as in astrolabe run.")
     p.add_argument("--plan", action="store_true", help="Print the task dependency plan as JSON and exit.")
@@ -4205,17 +4212,22 @@ def main(argv: list[str] | None = None) -> int:
         if from_config:
             from astrolabe.cli import _compose_run_task
             from astrolabe.environment_plan import plan_environment, selected_configuration
-
-            task = _compose_run_task(argparse.Namespace(
-                task=args.task, standalone=args.config, config_dir=args.config_dir,
-                chdir=False, overrides=args.overrides, overrides_file=args.overrides_file,
-                hydra_overrides=[], overlay=args.overlay,
-            ))
             from astrolabe.runtime_requirements import task_requirements
+            from astrolabe.startup_validation import validate_startup_config
 
-            selected_config = selected_configuration(task)
-            args.task_requirements = task_requirements(selected_config, inspect_installation=False)
-            selection = plan_environment(selected_config, requirements=args.task_requirements)
+            caller_directory = Path.cwd()
+            try:
+                task = _compose_run_task(argparse.Namespace(
+                    task=args.task, standalone=args.config, config_dir=args.config_dir,
+                    chdir=args.chdir, overrides=args.overrides, overrides_file=args.overrides_file,
+                    hydra_overrides=[], overlay=args.overlay,
+                ))
+                validate_startup_config(task, check_dependencies=False, resolve_environment=False)
+                selected_config = selected_configuration(task)
+                args.task_requirements = task_requirements(selected_config, inspect_installation=False)
+                selection = plan_environment(selected_config, requirements=args.task_requirements)
+            finally:
+                os.chdir(caller_directory)
             args.task_requirements["required_commands"] = selection["required_commands"]
             selected_software = tuple(selection["software"])
         else:
