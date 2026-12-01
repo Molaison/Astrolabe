@@ -1,0 +1,31 @@
+base c88b32c, f102, a13 SIF CPU
+run=outputs-izo29/typed.OLfKuQ
+INFO:    gocryptfs not found, will not be able to use gocryptfs
+publish 68ad10960d2ca56e28c1ecaabd091073f438ae7b002de36c4e46a050163e684b [('initialize', 'completed'), ('predict/0', 'completed')] [('AB', 2, SampleKey(native_id='dummy-0', seed=17), (ConditionReceipt(state='AB', index=0, feature=<CoreFeature.FOCUS: 'focus'>, status='skipped', detail='not declared by the evaluator'),))]
+cumulative Dummy events ['constructor', 'evaluate']
+INFO:    gocryptfs not found, will not be able to use gocryptfs
+requery 68ad10960d2ca56e28c1ecaabd091073f438ae7b002de36c4e46a050163e684b [('initialize', 'completed'), ('predict/0', 'completed')] [('AB', 2, SampleKey(native_id='dummy-0', seed=17), (ConditionReceipt(state='AB', index=0, feature=<CoreFeature.FOCUS: 'focus'>, status='skipped', detail='not declared by the evaluator'),))]
+original producer paths present False
+restored envelope astrolabe.design.native-scores-envelope/v2 representative AB-first.pdb axis [('A', 1), ('A', 2), ('B', 1)]
+legacy aggregate {"distance": 0.25, "objective": 0.25}
+legacy pLDDT geometry {"objective": 0.5, "region": 0.5}
+legacy pLDDT A2 {"objective": 0.7, "region": 0.7}
+legacy scalar PDE pde selector: array shape () does not match the score axis of 'AB'
+restore alone plddt Loss 'term': plddt sample selector requires Core sample evidence for 'AB'
+restore alone pde Loss 'term': pde sample selector requires Core sample evidence for 'AB'
+sample SampleKey(native_id='dummy-0', seed=17) A1/A2/B1 x [0.0, 15.0, 3.0]
+plddt percent [[CoordinateLabel(chain_id='A', residue_index=2, atom_name=None), CoordinateLabel(chain_id='B', residue_index=1, atom_name=None), CoordinateLabel(chain_id='A', residue_index=1, atom_name=None)]] [40, 60, 80]
+full_pde angstrom [[CoordinateLabel(chain_id='A', residue_index=2, atom_name=None), CoordinateLabel(chain_id='B', residue_index=1, atom_name=None), CoordinateLabel(chain_id='A', residue_index=1, atom_name=None)], [CoordinateLabel(chain_id='B', residue_index=1, atom_name=None), CoordinateLabel(chain_id='A', residue_index=1, atom_name=None), CoordinateLabel(chain_id='A', residue_index=2, atom_name=None)]] [[8, 5, 1], [1, 16, 10], [2, 1, 4]]
+sample SampleKey(native_id='dummy-1', seed=17) A1/A2/B1 x [15.0, 0.0, 3.0]
+plddt percent [[CoordinateLabel(chain_id='B', residue_index=1, atom_name=None), CoordinateLabel(chain_id='A', residue_index=1, atom_name=None), CoordinateLabel(chain_id='A', residue_index=2, atom_name=None)]] [80, 20, 100]
+full_pde angstrom [[CoordinateLabel(chain_id='B', residue_index=1, atom_name=None), CoordinateLabel(chain_id='A', residue_index=1, atom_name=None), CoordinateLabel(chain_id='A', residue_index=2, atom_name=None)], [CoordinateLabel(chain_id='A', residue_index=2, atom_name=None), CoordinateLabel(chain_id='B', residue_index=1, atom_name=None), CoordinateLabel(chain_id='A', residue_index=1, atom_name=None)]] [[12, 1, 9], [13, 14, 1], [1, 6, 17]]
+staged paths after release [False, False] bound paths while filtered clone lives [True, True]
+baseline {"distance": 0.2, "objective": 0.7, "region": 0.9}
+weights only {"distance": 0.2, "objective": 1.6, "region": 0.9}
+changed pLDDT only {"distance": 0.2, "objective": 0.3, "region": 0.5}
+changed PDE only {"distance": 0.4, "objective": 0.5, "region": 0.9}
+PDE reversed {"distance": 0.7, "objective": 0.20000000000000007, "region": 0.9}
+missing sample coordinates Loss 'term': plddt 'AB' SampleKey(native_id='dummy-1', seed=17) (request 68ad10960d2ca56e28c1ecaabd091073f438ae7b002de36c4e46a050163e684b): missing original sample coordinates
+unlabelled PDE column Loss 'term': pde 'AB' SampleKey(native_id='dummy-1', seed=17) (request 68ad10960d2ca56e28c1ecaabd091073f438ae7b002de36c4e46a050163e684b): right: requires a verified residue/token axis, got 'residue'
+bound paths after last view released [False, False]
+cumulative Dummy events ['constructor', 'evaluate']

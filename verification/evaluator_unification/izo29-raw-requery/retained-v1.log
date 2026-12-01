@@ -1,0 +1,12 @@
+base c88b32c, f102, a13 SIF CPU
+source=/tmp/astrolabe-izo22-reverify.gsqxLo/retained-v1
+command: replay22.py legacy resume (local copy)
+INFO:    gocryptfs not found, will not be able to use gocryptfs
+legacy resume: ['A'], sequence AGGC, recovered selected pLDDT [92.0, 92.0, 92.0, 92.0]
+v1 folding protocol and contents: astrolabe.design.folding-input/v1 {'A': Input(name='A', chains=[ProteinChain(id='A', sequence='AGGC', ptms=[], description=None, unpaired_msa='', paired_msa='', templates=[])], rng_seeds=[23], bonded_atom_pairs=None, cyclic_chain_ids=None, cyclic_relative_patches=None, bonded_atom_pair_meta=None, user_ccd=None, constraint_ir=None, conditions=())}
+events before cold read
+constructor
+controlled AF2 forward, typed attachment=False
+events after cold read
+constructor
+controlled AF2 forward, typed attachment=False

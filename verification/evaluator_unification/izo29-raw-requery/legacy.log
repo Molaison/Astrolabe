@@ -1,0 +1,52 @@
+base c88b32c, f102, a13 SIF CPU
+run=outputs-izo29/legacy.Jh9QfV
+
+source
+{"evaluation_id":0,"event":"prediction_received","inference_count":1}
+{"evaluation_id":0,"event":"evaluation_completed","score":0.9}
+issued record=baa1c3f1009720f2cc3fead4bc51efec839fd70003d516f46c8a423fa2ed5ddb.issued.json
+completed Raw=baa1c3f1009720f2cc3fead4bc51efec839fd70003d516f46c8a423fa2ed5ddb.json
+{"request":0,"kind":"evaluate","raw_scores":{"codec":"astrolabe.design.native-scores-envelope/v2","identity":{"digest":"41bc8b0c8342f2f126df3932ff790d9caeb163a88cff5c398620646692283d55"}},"sidecars":["A_dummy.pdb"],"import_count":null,"from":null}
+{"evaluation_id":0,"score":0.9,"loss":{"by_assembly":{"A":{"plddt":0.9}},"mean":{"plddt":0.9}}}
+
+weights
+exit=0
+{"evaluation_id":0,"event":"root_prediction_imported","inference_count":0,"source_receipt":"baa1c3f1009720f2cc3fead4bc51efec839fd70003d516f46c8a423fa2ed5ddb.json"}
+{"evaluation_id":0,"event":"prediction_import_received","inference_count":0}
+{"evaluation_id":0,"event":"evaluation_completed","score":1.8}
+issued records=0
+completed Raw=bc0f26773a700e0110f82703fe34e760a85aa78febc489b570583f3269f47e1d.json
+{"request":0,"kind":"evaluate","raw_scores":{"codec":"astrolabe.design.native-scores-envelope/v2","identity":{"digest":"41bc8b0c8342f2f126df3932ff790d9caeb163a88cff5c398620646692283d55"}},"sidecars":["A_dummy.pdb"],"import_count":0,"from":"baa1c3f1009720f2cc3fead4bc51efec839fd70003d516f46c8a423fa2ed5ddb.json"}
+{"evaluation_id":0,"score":1.8,"loss":{"by_assembly":{"A":{"plddt":0.9}},"mean":{"plddt":0.9}}}
+
+plddt
+exit=2
+issued records=0
+completed Raw records=0
+astrolabe: loss.loss_terms.SamplePLDDT: source: sample requires live sample evidence; durable refinement cannot store it in Raw prediction receipts
+
+pde
+exit=2
+issued records=0
+completed Raw records=0
+astrolabe: loss.loss_terms.SamplePDE: source: sample requires live sample evidence; durable refinement cannot store it in Raw prediction receipts
+
+evaluation
+exit=2
+{"evaluation_id":0,"event":"root_prediction_imported","inference_count":0,"source_receipt":"baa1c3f1009720f2cc3fead4bc51efec839fd70003d516f46c8a423fa2ed5ddb.json"}
+issued records=0
+completed Raw=be2870f1fb574e7ba5947c395005e1ef4d5b57a098b2a8016de8177660bdd641.json
+{"request":0,"kind":"evaluate","raw_scores":{"codec":"astrolabe.design.native-scores-envelope/v2","identity":{"digest":"41bc8b0c8342f2f126df3932ff790d9caeb163a88cff5c398620646692283d55"}},"sidecars":["A_dummy.pdb"],"import_count":0,"from":"baa1c3f1009720f2cc3fead4bc51efec839fd70003d516f46c8a423fa2ed5ddb.json"}
+astrolabe: plddt selector requires a verified residue score axis for 'A'
+
+serial-plddt
+exit=2
+issued records=0
+completed Raw records=0
+astrolabe: loss.loss_terms.SamplePLDDT: source: sample requires live sample evidence; durable refinement cannot store it in Raw prediction receipts
+
+serial-pde
+exit=2
+issued records=0
+completed Raw records=0
+astrolabe: loss.loss_terms.SamplePDE: source: sample requires live sample evidence; durable refinement cannot store it in Raw prediction receipts

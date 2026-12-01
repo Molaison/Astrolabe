@@ -1,0 +1,29 @@
+seed: 17
+seqs:
+  A: AGG
+initializer:
+  mode: random
+execution:
+  mode: legacy
+search:
+  resume: false
+  algorithm: branching
+  owner: native_refinement
+  width: 1
+  proposals_per_parent: 1
+  max_evaluations: 1
+  proposal_cap: 1
+  max_generations: 0
+  prediction_rng: fixed_request
+  measurement: weighted_score
+  summary_format: json
+  execution:
+    mode: isolated
+    workers: 1
+evaluator:
+  evaluator_terms:
+    Dummy:
+      write_structure: true
+stages:
+  default:
+    weighted_score_expression: 'plddt'
