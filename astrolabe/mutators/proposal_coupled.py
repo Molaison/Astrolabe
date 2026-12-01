@@ -95,9 +95,14 @@ def _proton_proposal(request):
                 raise ValueError("Canonical Segment assignments do not reproduce the complete Proton genotype")
         if is_vdm:
             roles = audits[assembly]["input"]["vdm_proton"]["role_contract"]["network_pair_roles"]
+        reference_constraints = ()
+        if mutator.max_total_mutations is not None:
+            reference_constraints = ((feature["binder_protomer"], mutator.reference_sequence,
+                                      int(mutator.max_total_mutations)),)
         samples.append(AtomicSample(
             segment_sequences=_point_assignments(base, edits),
             handoff={"network_pair_roles": roles} if roles else {},
+            reference_constraints=reference_constraints,
         ))
         receipts.append({
             "request_id": native["request_id"], "backend": mutator.name,
