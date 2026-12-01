@@ -582,6 +582,10 @@ class ParallelRefinementOwner(DurableNativeRefinementOwner):
         task = self.trial.task_record(job)
         if task is None or any(raw.get(name) != value for name, value in task.items()):
             raise ContractConflict("Score result differs from its admitted task")
+        # Recovery can load a completed Score directly, without a worker read.
+        from .refinement_worker import _sidecars, validate_root_import_proof
+        worker_root = self.worker_output.resolve()
+        validate_root_import_proof(worker_root, task, raw)
         proposal = self._proposal_record(job)
         scores = _blob(raw["raw_scores"])
         # Decode and validate before a paid prediction is treated as complete.
@@ -601,7 +605,6 @@ class ParallelRefinementOwner(DurableNativeRefinementOwner):
             inference_count=0 if "root_prediction_import" in raw else 1,
         )
         raw_dir = Path(raw["job_raw_dir"]).resolve()
-        worker_root = self.worker_output.resolve()
         if not raw_dir.is_relative_to(worker_root):
             raise ContractConflict("Prediction raw directory escapes its worker output")
         for item in raw["sidecars"]:
@@ -612,7 +615,6 @@ class ParallelRefinementOwner(DurableNativeRefinementOwner):
             if (len(content) != item["size_bytes"]
                     or hashlib.sha256(content).hexdigest() != item["sha256"]):
                 raise ContractConflict("Prediction sidecar changed after completion")
-        from .refinement_worker import _sidecars
         if _sidecars(raw_dir) != raw["sidecars"]:
             raise ContractConflict("Prediction sidecar set changed after completion")
         score_reference = _blob(raw["score_receipt"])

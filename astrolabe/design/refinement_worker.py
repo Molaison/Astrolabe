@@ -138,6 +138,37 @@ def _require_root(task):
         raise ContractConflict("raw prediction import is restricted to evaluate root0")
 
 
+def validate_root_import_proof(root, task, receipt):
+    """Check the copied source receipt before consuming an imported Raw or Score."""
+    if "root_prediction_import" not in receipt:
+        return None
+    try:
+        _require_root(task)
+        bridge = receipt["root_prediction_import"]
+        digest = bridge["source_sha256"]
+        if (bridge["schema"] != "astrolabe.root-prediction-import/v1"
+                or bridge["inference_count"] != 0
+                or not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest)):
+            raise ValueError("invalid import metadata")
+        proof = root / "imports" / (digest + ".json")
+        if bridge["source_proof"] != str(proof):
+            raise ValueError(f"expected copied receipt at {proof}")
+        original = proof.read_bytes()
+        if hashlib.sha256(original).hexdigest() != digest:
+            raise ValueError(f"copied receipt contents changed at {proof}")
+        prior = json.loads(original)
+        _require_root(prior["request"])
+        if any(prior[name] != receipt[name] for name in (
+            "raw_scores", "prediction_after_rng", "worker_pid",
+            "constructor_count", "prediction_wall_s", "timing",
+            "candidate_blob", "candidate_identity", "system_identity", "seed", "sequence",
+        )):
+            raise ValueError(f"copied receipt differs from the imported result at {proof}")
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        raise ContractConflict(f"root prediction import source proof invalid: {error}") from error
+    return prior
+
+
 def read_root_prediction(path):
     """Read original completed raw evidence with the native worker validator.
 
@@ -439,6 +470,7 @@ class _Worker:
                 raise ContractConflict("worker receipt task identity changed")
             if receipt["schema"] != _SCHEMA:
                 raise ValueError("unknown worker receipt schema")
+            validate_root_import_proof(self.root, task, receipt)
             scores = _blob(receipt["raw_scores"])
             if scores.codec != NATIVE_SCORES_ENVELOPE_CODEC.identity:
                 raise ValueError("receipt does not contain native raw scores")
@@ -479,22 +511,6 @@ class _Worker:
                 raise ValueError("invalid job raw directory")
             if _json(receipt["sidecars"]) != _json(_sidecars(raw_dir)):
                 raise ValueError("worker sidecars changed after completion")
-            if "root_prediction_import" in receipt:
-                _require_root(task)
-                bridge = receipt["root_prediction_import"]
-                proof = self.root / "imports" / (bridge["source_sha256"] + ".json")
-                original = proof.read_bytes()
-                prior = json.loads(original)
-                _require_root(prior["request"])
-                if (bridge["schema"] != "astrolabe.root-prediction-import/v1"
-                        or bridge["inference_count"] != 0
-                        or bridge["source_proof"] != str(proof)
-                        or hashlib.sha256(original).hexdigest() != bridge["source_sha256"]
-                        or any(prior[name] != receipt[name] for name in (
-                            "raw_scores", "prediction_after_rng", "worker_pid",
-                            "constructor_count", "prediction_wall_s", "timing",
-                            "candidate_blob", "candidate_identity", "system_identity", "seed", "sequence"))):
-                    raise ContractConflict("root prediction import provenance changed")
             if receipt["prediction_wall_s"] != receipt["timing"]["evaluation_seconds"]:
                 raise ValueError("inconsistent prediction timing")
             _json(receipt)
@@ -519,6 +535,7 @@ class _Worker:
 
         if complete.exists():
             return self._read(complete, task)
+        prior = validate_root_import_proof(self.root, task, raw_receipt)
         candidate = self.data.get(_blob(task["candidate_blob"]), design_codec)
         root = self.root / "measurements" / task["_request_hash"]
         # A retry starts from immutable raw evidence, never a half-written view.
@@ -567,8 +584,7 @@ class _Worker:
                     raise ContractConflict(f"Score native structure content mismatch: {target}")
             scores.complex_paths[structure.assembly] = target
         _private_score_paths(scores, Path(raw_receipt["job_raw_dir"]), raw)
-        if "root_prediction_import" in raw_receipt:
-            prior = json.loads(Path(raw_receipt["root_prediction_import"]["source_proof"]).read_bytes())
+        if prior is not None:
             _private_score_paths(scores, Path(prior["job_raw_dir"]), raw)
         runtime_config = dict(self.runtime_config)
         if task.get("score_context") is not None:
