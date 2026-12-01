@@ -863,6 +863,8 @@ class LossEngine:
             # this method is cached.
             oligomer_specific = params.get("oligomer_specific", None)
             call_params = {k: v for k, v in params.items() if k not in INTRINSIC_PARAMS}
+            sample_loss = (spec in SAMPLE_CONFIDENCE_LOSSES
+                           and resolve_confidence_selectors(spec, call_params)[0] == SAMPLE)
             this_eval_result = (
                 eval_result.filter_by_oligomer(oligomer_specific)
                 if oligomer_specific is not None
@@ -886,14 +888,24 @@ class LossEngine:
                 oligo=oligo,
                 detail=spec,
             ) as span:
+                if sample_loss:
+                    missing = sorted(set(oligomer_specific or ()) - set(oligo_names))
+                    if missing:
+                        raise ValueError(
+                            f"Loss {loss_name!r} requires sample confidence, "
+                            f"but the evaluation is missing oligomers {missing!r}"
+                        )
+                    if not oligo_names:
+                        raise ValueError(
+                            f"Loss {loss_name!r} requires sample confidence, but the evaluation has no oligomers"
+                        )
+                    call_params["selector_protomers"] = self.runtime_context.protomers
                 if oligomer_specific is not None and not oligo_names:
                     scores = {}
                     span.skip(result="no_matching_oligomer", result_count=0)
                 else:
-                    if (spec in SAMPLE_CONFIDENCE_LOSSES
-                            and resolve_confidence_selectors(spec, call_params)[0] == SAMPLE):
-                        call_params["selector_protomers"] = self.runtime_context.protomers
-                    elif call_params.get("selector") is not None and "selector_context" in inspect.signature(loss_func).parameters:
+                    if (not sample_loss and call_params.get("selector") is not None
+                            and "selector_context" in inspect.signature(loss_func).parameters):
                         if selector_context is None:
                             from astrolabe.selectors.selection import SelectionContext
 
@@ -903,7 +915,12 @@ class LossEngine:
                                 preparation=self.runtime_context.selector_preparation,
                             )
                         call_params["selector_context"] = selector_context
-                    scores = loss_func(this_eval_result, **call_params)
+                    try:
+                        scores = loss_func(this_eval_result, **call_params)
+                    except ValueError as exc:
+                        if not sample_loss:
+                            raise
+                        raise ValueError(f"Loss {loss_name!r}: {exc}") from exc
                     if isinstance(scores, dict):
                         values = list(scores.values())
                         span.finish(
