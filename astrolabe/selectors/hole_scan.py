@@ -61,10 +61,11 @@ def bound_selector_scan(
     ref_spheres, spheres, ref_spheres_evidence = _read_input(reference_spheres_path)
     _, radii, radius_evidence = _read_input(_resolve_hole_radius_file(hole_radius_file))
     executable = _resolve_hole_executable(hole_executable)
-    executable_path = shutil.which(executable)
-    if executable_path is None:
-        raise FileNotFoundError(f"HOLE executable is not runnable: {executable}")
-    executable_path, _, executable_evidence = _read_input(executable_path)
+    runnable_path = shutil.which(executable)
+    declared_path = Path(executable)
+    if runnable_path is None and (declared_path.parent == Path(".") or not declared_path.is_file()):
+        raise FileNotFoundError(f"Cannot verify the HOLE executable used by the scan: {executable}")
+    executable_path, _, executable_evidence = _read_input(runnable_path or declared_path)
 
     if isinstance(alignment_chains, str):
         alignment_chains = re.split(r"[,\s]+", alignment_chains)
@@ -94,6 +95,8 @@ def bound_selector_scan(
     scan_dir = root / _digest(receipt.encode("utf-8"))
     manifest = "scan-binding.json"
     if not scan_dir.exists():
+        if runnable_path is None:
+            raise PermissionError(f"New HOLE scan requires a runnable executable: {executable_path}")
         root.mkdir(parents=True, exist_ok=True)
         # Use a fresh directory: the native runner retains existing per-scan
         # input hard links. Never run it in a legacy or previously published scan.
