@@ -52,10 +52,41 @@ taskset -c 0 "$apptainer" exec --bind /xcf26,/tmp \
 `source_path` 指到该目录。无需切换或改写 `main`。
 
 仅验证 Predocker 本地候选池的恢复，不是 Trial 断点续跑。旧版路径键无法证明构象归属，
-新候选池格式不读取旧候选池。另在复核的 `loss-owner-boundary.log` 使用上述两个真实步
-的惩罚结果：注册 Loss 和新建 `StandardScores` 的 `LossEngine.score_context()`
-均读到 100 → 0，但同一个 `StandardScores` 实例跨步重评分读到 100 → 100。
-该缓存位于 LossEngine，不在本次 Predocker 修改范围。
-
+新候选池格式不读取旧候选池。
 未运行 HADDOCK3 对接、RPXDock、AutoDock-GPU、PLACER、
 序列模型或结构预测；无生产提交。
+
+## LossEngine：缓存不能代替当前步的惩罚文件
+
+`546468a` 的 `loss-owner-boundary.log` 已确认：直接调用注册 Loss 或新建
+`StandardScores` 时，步骤 10、11 的惩罚为 100、0；复用同一对象时，LossEngine
+误用已缓存的 100。惩罚 JSON 不是 Evaluator 证据，并且同一步也可能被后续 Predocker
+操作替换。仅在选中的 Loss specs 包含 `_type: autodock_penalty` 时，本次评分跳过
+合并结果缓存并重新读文件。不会清空评分缓存，也不改变惩罚值或缺文件的定义。
+
+[`penalty_replay.py`](penalty_replay.py) 只读复用上述真实 Vina 产物，在 scratch
+原子替换副本。实际调用 `LossEngine.score_context()` 和 `eval_score()`，
+别名 `docking_cost` 映射到 `autodock_penalty`，加上固定的 pLDDT 0.8：
+
+| 对照 | `546468a` | 修复后 |
+|---|---|---|
+| 同一对象，步骤 10 → 11 | 惩罚 100 → 100；总分 100.8 → 100.8。 | 惩罚 100 → 0；总分 100.8 → 0.8。 |
+| 同一对象，步骤 11 的证据从成功替换为失败，再换回成功 | 惩罚 0 → 0 → 0。 | 惩罚 0 → 100 → 0。 |
+| 严格失败归档步骤 15，无惩罚文件 | 沿用旧的 100。 | 按既有定义读到 0。 |
+| 只选 pLDDT、配置已定义但未选择惩罚项 | 两次评分只派发一次 pLDDT。 | 两次评分仍只派发一次 pLDDT。 |
+
+回执：基线 [`replay.log`](/tmp/astrolabe-penalty-baseline.UhP9eI2O/replay.log)、
+修复 [`replay.log`](/tmp/astrolabe-penalty-fixed-final.3PtHocgB/replay.log)、
+只读导出 `main` 的 `cf7a05a` 后在 scratch 应用补丁的
+[`replay.log`](/tmp/astrolabe-penalty-main-replay.wgiJjJZG/replay.log)。
+f102 使用宿主 Python，未启动对接或预测，也未写入原归档或 `main`。
+
+```bash
+out=$(mktemp -d /tmp/astrolabe-penalty-replay.XXXXXXXX)
+archive=/tmp/astrolabe-predocker-state-accept.y75gr8vM/outputs
+startup=/xcf26/zpzeng/.gh_container/envs/astrolabe-startup-deps-20261106
+CUDA_VISIBLE_DEVICES='' PYTHONPATH="$PWD:$startup" \
+  /xcf26/zpzeng/miniconda/envs/alphafold3/bin/python \
+  verification/predocker_state/penalty_replay.py "$archive" "$out/sidecars" \
+  >"$out/replay.log" 2>&1
+```

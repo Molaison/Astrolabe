@@ -750,6 +750,10 @@ class LossEngine:
         if hasattr(eval_result, "sample_loss_evidence"):
             # The native envelope does not encode transient sample coordinates.
             return self._extract_scores_from_specs(eval_result, self.loss_specs)
+        if any(kind == "autodock_penalty" for kind, _, _ in self.loss_specs.values()):
+            # The current step's Predocker sidecar can be replaced even within
+            # that step. It is not part of the evaluator's evidence snapshot.
+            return self._extract_scores_from_specs(eval_result, self.loss_specs)
         from astrolabe.design.native_scores import snapshot_scores
         from astrolabe.design.store import DataStore
 
