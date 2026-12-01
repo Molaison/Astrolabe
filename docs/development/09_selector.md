@@ -89,6 +89,8 @@ loss:
 | CLI 中的 Mutator 或旧 Loss | 消费者按当次评估自动建 context，用户不单独配置。常量选区的旧 Mutator 快路径不建 context；同一评估上的旧 Loss 可以共用一次 context。 |
 | 置信度使用原始样本来源 | Loss 按该请求的每个 `SampleKey` 创建独立 context。即使两个样本的序列相同，也不能借用另一份坐标或把代表 CIF 当成全部样本。 |
 
+上表描述当前行为，不是要求每轮都从零准备。按[跨迭代增量复用规则](module_handoffs.md#incremental-preparation)，后续 context 即使绑定新的输入，也必须支持复用不受改动影响的准备产物；这不等于复用上一轮的选区或预测样本。
+
 `positions`、`sequence` 和 `segment` 不需要 Rosetta，也不需要坐标；CDR 的 ANARCII 路径只读序列。Gemmi/SciPy/Biotite、TMol 与 HOLE 不需要构造 Rosetta Pose。Selector 只有在明确选择 Rosetta 或调用依赖它的旧入口（如 `buried_unsat`、`sse`）时才需要 Pose。f102 在同一 CPU 进程依次实跑序列位置、ANARCII CDR、B-factor、4 Å 界面、Biotite SASA 和 TMol 单项，均未加载 `pyrosetta`；输入与实际位点数见 `/tmp/astrolabe-selector-context.Hk7TXD/public-select.json`。
 
 <a id="selector-loss-evidence"></a>
