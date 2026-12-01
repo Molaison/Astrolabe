@@ -294,6 +294,17 @@ seed 17、1 recycle、3 diffusion steps、1 sample、ESMC bf16，
 Uplift run `858ff221572e446db477502258fb5a79` 交付 1 个 CIF。
 Structset 已入库坐标，但没导入预测分数，因此不报告本轮 GPU 分数。
 
+### 2026-12-02 审查续验
+
+| 工单 | 实际入口与结果 | 回执与覆盖范围 |
+| --- | --- | --- |
+| `Astrolabe-izo.22` | 本地 `main` 的 `c177437`、`1755d30` 接通公开 `Runtime.call` 的显式 typed factory。AF2 单样本 CPU 归档回放读回 v1 无条件输入。v2 恢复读回初猜附件、已应用与已跳过条件、选中 `SampleKey` 和对应坐标。原 Raw 不完整或来自另一有效请求时不能消费，恢复新增前向为零。 | `/tmp/astrolabe-audit-typed-raw-main.4MZbr9Uy`。配置型 refinement 和无矩阵 Raw 仍由 `Astrolabe-izo.3` 跟踪。 |
+| `Astrolabe-izo.24` | 本地 `main@c88b32c` 的 `run` 和 `run --dry-run` 在初始化前报告 BioEmu2 的隔离共享能力，拒绝 `shared` 和独立 Score 队列。显式 `replicated`、队列为 0 的预演通过。 | `daemon backends --json` 提供同一能力声明。BioEmu2 保留每 worker 一个私有 owner。 |
+| `Astrolabe-izo.25` | 本地 `main@81f559e` 接入 RF3 原生逐链 A3M 行复用。33 组 CPU 对照在设备交接前逐值一致。相同输入的 MSA loader 中位数由 20.81 ms 到 1.34 ms，完整准备中位数从 3.753 s 到 3.776 s。 | [原生输入、逐组对照及计时](../../verification/rf3_preparation/README.md)。RF3 权重前向和 Protenix 原生增量准备仍待验收。 |
+| `Astrolabe-izo.26` | f102 原 Uplift 批次各有 3 个任务。单 worker 全部交付。同卡两个初始任务在取得 `evaluation_memory` 租约之前等待约 86 分钟，随后因原生 admission 遥测错误终止。第三个原待处理任务补位，在同一物理 GPU 完成四次评估并交付。它的四个 Structset Beam objective 与单 worker 对应值逐项一致。 | 原队列和尝试位于 `/tmp/astrolabe-af3-same-card.IKfp1xJI`，终态回执和入库在 `/tmp/astrolabe-audit-af3-existing-runs.ugW9tstM`。同卡成功并发、吞吐及实际峰值仍待验收。GPU 锁与内层等候另见 `Astrolabe-izo.32`。 |
+| `Astrolabe-izo.30` | 本地 `main@5080474` 在 AF3 原生 writer 后为每次 Core 调用留存已物化 CIF。同 step/state 两个受控请求分别读回各自样本和置信度。移走并重写旧 native 和投影路径后，两份 Core 回执仍可读取。 | `/tmp/astrolabe-audit-af3-coordinates.yZVdnmj7/replay.log`。CPU 原生写盘回放。 |
+| `Astrolabe-izo.31` | 本地 `main@29dc2ae` 沿用持久 journal 中的原科学身份，从已交付 Score 恢复。公开隔离 Dummy CLI 的自动暂存目录对照与显式目录对照各提交 1 个成员，恢复新增前向为零。改变 seed 的对照在提交前退出。 | `/tmp/astrolabe-audit-raw-scratch.M6gjgBRr`。旧暂存目录保留，源 Raw 可在不同的目标暂存目录导入。 |
+
 ### 分后端支持、拒绝和未验证
 
 表中“支持”指实际适配器接口和证据级别，不表示任意科学条件通过。
