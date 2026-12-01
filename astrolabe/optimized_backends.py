@@ -720,9 +720,18 @@ def _qualified_activation_state(
         )
 
     if report.get("partial") or report.get("levers_unavailable"):
+        reasons = report.get("fallback_reasons")
+        unavailable = report.get("levers_unavailable") or report.get("levers_fallback") or report.get("partial")
+        if isinstance(unavailable, (list, tuple, set, frozenset)):
+            summary = ", ".join(str(name) for name in unavailable)
+            cause = next((str(reasons[name]) for name in unavailable
+                          if isinstance(reasons, Mapping) and name in reasons), "")
+            detail = f": {summary}" + (f"; first reason: {cause}" if cause else "")
+        else:
+            detail = ""
         raise ActivationNotActiveError(
             f"{selection.spec.name} reported a partial activation; the requested "
-            "mode does not have all of its levers applied"
+            f"mode does not have all of its levers applied{detail}"
         )
     if selection.spec.backend == "esmfold2":
         deferred_levers = report.get("levers_deferred")
