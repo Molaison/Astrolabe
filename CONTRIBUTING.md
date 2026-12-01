@@ -61,6 +61,9 @@ python examples/01_cpu_reproduce.py --out-dir "$demo_root/result"
 它验证 CPU 分析与结果流转，不执行模型推理。
 数值参考见[CPU 复现说明](docs/reproducibility.md)。
 
+按用户路径验收 CLI 改动时，使用 [verify-astrolabe](.cursor/skills/verify-astrolabe/SKILL.md)。
+功能地图将配置预检、实际 selector 消费、候选提案与 CPU 分析分开，分别保留命令、退出状态和产物。
+
 ## 按修改目标定位代码
 
 | 要完成的修改 | 首先阅读 | 验证起点 |
