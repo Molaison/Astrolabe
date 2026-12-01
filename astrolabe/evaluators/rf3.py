@@ -7,7 +7,7 @@ import io
 import json
 import logging
 import shutil
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, replace
 from collections import defaultdict
 from functools import lru_cache
 from pathlib import Path
@@ -19,13 +19,12 @@ from Bio.PDB import MMCIFIO, MMCIFParser, PDBIO, PDBParser
 from Bio.PDB.Chain import Chain as BioChain
 from Bio.PDB.MMCIF2Dict import MMCIF2Dict
 from Bio.PDB.Model import Model as BioModel
-from Bio.PDB.Residue import Residue as BioResidue
 from Bio.PDB.Structure import Structure as BioStructure
 from omegaconf import OmegaConf
 
 from astrolabe.core import global_config
-from astrolabe.core.evaluation_conditions import CoreFeature, CovalentBond, RF3GroundTruthConformer
-from astrolabe.core.folding_input import CoreInput, DnaChain, Input, Ligand, ProteinChain, RnaChain
+from astrolabe.core.evaluation_conditions import CoreFeature, CovalentBond
+from astrolabe.core.folding_input import DnaChain, Input, Ligand, ProteinChain, RnaChain
 from astrolabe.evaluators.base import Evaluator
 from astrolabe.evaluators.contract import (
     Axis, CoreExecution, CoreInputField, EvaluatorContract, Metric, SampleKey,
@@ -978,70 +977,6 @@ def _coerce_chain_pair_scores(summary_confidences: dict[str, Any] | None) -> dic
     return chain_pair_scores or None
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
-class _RF3Input(CoreInput):
-    # Only present after projection. These are input coordinates, not templates.
-    conformer_residues: tuple[tuple[str, BioResidue], ...] = ()
-
-
-def _reference_ligand_residue(value: RF3GroundTruthConformer, ligand: Ligand) -> BioResidue:
-    reference = value.reference
-    path = reference.path.expanduser()
-    suffix = path.with_suffix("").suffix if path.suffix.lower() == ".gz" else path.suffix
-    structure_format = reference.format or {
-        ".pdb": "pdb", ".cif": "mmcif", ".mmcif": "mmcif",
-    }.get(suffix.lower())
-    if structure_format not in {"pdb", "mmcif"}:
-        raise UnsupportedCondition("RF3 ground-truth conformer requires PDB or mmCIF coordinates")
-    opener = gzip.open if path.suffix.lower() == ".gz" else open
-    with opener(path, "rt", encoding="utf-8") as handle:
-        if structure_format == "pdb":
-            structure = PDBParser(QUIET=True).get_structure("rf3_groundtruth", handle)
-        else:
-            # Coordinates from native writers need not carry B factors or
-            # occupancies. Fill just these presentation fields for Bio.PDB.
-            cif = MMCIF2Dict(handle)
-            atom_site = {key: values for key, values in cif.items() if key.startswith("_atom_site.")}
-            count = len(atom_site["_atom_site.id"])
-            atom_site.setdefault("_atom_site.B_iso_or_equiv", ["0"] * count)
-            atom_site.setdefault("_atom_site.occupancy", ["1"] * count)
-            buffer = io.StringIO()
-            writer = MMCIFIO()
-            writer.set_dict({"data_": "ligand_reference", **atom_site})
-            writer.save(buffer)
-            buffer.seek(0)
-            structure = MMCIFParser(QUIET=True).get_structure("rf3_groundtruth", buffer)
-    models = list(structure.get_models())
-    if reference.model_index is None:
-        if len(models) != 1:
-            raise ValueError(f"RF3 conformer source requires one model or explicit model_index: {path}")
-        model = models[0]
-    else:
-        index = reference.model_index
-        if type(index) is not int or not 0 <= index < len(models):
-            raise ValueError(f"RF3 conformer model_index is out of range: {index!r} in {path}")
-        model = models[index]
-    ccd_id = _ligand_residue_name(ligand)
-    matches = [
-        residue for chain in model
-        if reference.source_chain is None or chain.id == reference.source_chain
-        for residue in chain
-        if residue.resname == ccd_id
-        and (reference.source_residue is None or residue.id[1] == reference.source_residue)
-    ]
-    if len(matches) != 1:
-        raise ValueError(
-            f"RF3 conformer for {ligand.id!r} requires one {ccd_id!r} residue in "
-            f"{path}; matched {len(matches)} with chain={reference.source_chain!r}, "
-            f"residue={reference.source_residue!r}."
-        )
-    residue = matches[0]
-    if residue.is_disordered() or not _heavy_atom_names_in_residue(residue):
-        raise UnsupportedCondition("RF3 ground-truth conformer needs an unambiguous heavy-atom geometry")
-    residue.detach_parent()
-    return residue
-
-
 def _rf3_sample_metrics(summary, confidences):
     for name, unit in (
         ("ptm", "fraction"), ("iptm", "fraction"), ("ranking_score", "unitless"),
@@ -1133,7 +1068,9 @@ def _rf3_archive_predictions(state, response):
 
 class RoseTTAFold3Evaluator(Evaluator):
     core_contract = EvaluatorContract(
-        frozenset({CoreFeature.BOND, CoreFeature.CYCLIC_BOND, CoreFeature.GROUNDTRUTH_CONFORMER}),
+        # Foundry ADD prepares ref_pos_ground_truth. The RF3 model reads
+        # ref_pos instead. Expose this condition only with a verified consumer.
+        frozenset({CoreFeature.BOND, CoreFeature.CYCLIC_BOND}),
         CoreExecution.MIXED,
         frozenset({
             CoreInputField.PROTEIN, CoreInputField.RNA, CoreInputField.DNA, CoreInputField.CCD,
@@ -1172,23 +1109,6 @@ class RoseTTAFold3Evaluator(Evaluator):
             if not any(tuple(map(tuple, existing)) in (pair, pair[::-1]) for existing in pairs):
                 pairs += (pair,)
             return replace(fold, bonded_atom_pairs=pairs)
-        if isinstance(value, RF3GroundTruthConformer):
-            ligand = next((chain for chain in fold.ligands if chain.id == value.chain_id), None)
-            if ligand is None or not ligand.ccd_ids or len(ligand.ccd_ids) != 1:
-                raise UnsupportedCondition("RF3 typed ground-truth conformer targets one CCD ligand")
-            if ligand.ccd_ids[0] in _RF3_FILTERED_CCD_IDS:
-                raise UnsupportedCondition(f"RF3 JSON assembly filters out CCD {ligand.ccd_ids[0]!r}")
-            if any(character in ligand.id + ligand.ccd_ids[0] for character in "/*"):
-                raise UnsupportedCondition("RF3 conformer targets require literal chain and CCD names")
-            fixed_ligands = _normalize_rf3_conf_container(self.rf3_conf).get("fixed_ligands") or {}
-            residues = getattr(fold, "conformer_residues", ())
-            if ligand.id in fixed_ligands or any(chain == ligand.id for chain, _ in residues):
-                raise UnsupportedCondition(f"RF3 conformer for {ligand.id!r} already has a coordinate source")
-            residues += ((ligand.id, _reference_ligand_residue(value, ligand)),)
-            return _RF3Input(
-                **{field.name: getattr(fold, field.name) for field in fields(CoreInput)},
-                conformer_residues=residues,
-            )
         return super()._project_core_condition(state, fold, value)
 
     def _evaluate_core_projected(self, inputs, runtime_config):
@@ -1259,22 +1179,8 @@ class RoseTTAFold3Evaluator(Evaluator):
             derived_protein_template_selections: list[str] = []
             components: list[dict[str, Any]] = []
             has_path_backed_ligand = False
-            typed_conformers = dict(getattr(input_obj, "conformer_residues", ()))
-            typed_conformer_selections = []
             for chain in input_obj.chains:
                 if isinstance(chain, Ligand):
-                    if chain.id in typed_conformers:
-                        ccd_id = _ligand_residue_name(chain)
-                        conformer_path = output_dir / f"{jobname}__{chain.id}_conformer.cif"
-                        _write_residue_to_cif(
-                            residue=typed_conformers[chain.id], output_chain_id=chain.id,
-                            output_resname=ccd_id, output_resseq=1, output_icode="",
-                            output_path=conformer_path,
-                        )
-                        components.append({"path": str(conformer_path)})
-                        typed_conformer_selections.append(f"{chain.id}/{ccd_id}/1/*")
-                        has_path_backed_ligand = True
-                        continue
                     component, selection = _ligand_component_and_selection(
                         chain,
                         jobname=jobname,
@@ -1309,8 +1215,6 @@ class RoseTTAFold3Evaluator(Evaluator):
                 if conformer_selection_override is not None
                 else _dedupe_selections(derived_conformer_selections)
             )
-            if typed_conformer_selections:
-                conformer_selection = _dedupe_selections(conformer_selection + typed_conformer_selections)
             payload = {
                 "name": jobname,
                 "components": components,
