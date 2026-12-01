@@ -4,6 +4,7 @@
 
 - Overlay a Sequence/MCMC task with an explicit position selector and inspect the effective config.
 - Reject a complex-local selector identity when the consumer needs shared chain or segment positions.
+- Use the public Selector Python API to distinguish projection before set operations from per-complex evaluation.
 
 ## How to get to it (user POV)
 
@@ -45,6 +46,38 @@ done
 printf 'Neither preflight created its run output or raw model path.\n' \
     > "$EVIDENCE/preflight-side-effects.txt"
 ~~~
+
+### Replay Selector identity through the Python API
+
+Run this separately from the preflight cases in the same verification shell after Doctor. The input contains two physical copies of design chain A, one in `AB` and one in `AC`, both with sequence `AC`. No coordinates or model are needed.
+
+~~~bash
+drive selector-identity "$PY" -c '
+from astrolabe.selectors.selection import Chain, SelectionContext
+from astrolabe.selectors.utils import select
+
+context = SelectionContext((Chain("AB", "A", "A", "AC"), Chain("AC", "A", "A", "AC")))
+x = "positions(2, complex=\"AB\")"
+y = "positions(2, complex=\"AC\")"
+for op in ("&", "|"):
+    expression = f"{x} {op} {y}"
+    for identity in ("complex", "chain"):
+        selection = select(expression, context, identity=identity)
+        sites = sorted((site.complex, site.chain, site.position) for site in selection.sites)
+        print(identity, expression, sites)
+'
+~~~
+
+Compare the displayed physical sites with the following output. Keep `selector-identity.command` with the input and `selector-identity.pty` and `selector-identity.exit` with the observed result.
+
+~~~text
+complex positions(2, complex="AB") & positions(2, complex="AC") []
+chain positions(2, complex="AB") & positions(2, complex="AC") [('AB', 'A', 2), ('AC', 'A', 2)]
+complex positions(2, complex="AB") | positions(2, complex="AC") [('AB', 'A', 2), ('AC', 'A', 2)]
+chain positions(2, complex="AB") | positions(2, complex="AC") [('AB', 'A', 2), ('AC', 'A', 2)]
+~~~
+
+`chain` projects both leaves to the same design-chain position before intersecting, then expands the result to both physical copies. `complex` keeps the copies distinct, so their intersection is empty. Union returns both copies either way and is not enough on its own to verify the order.
 
 ## Gotchas
 

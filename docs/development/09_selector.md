@@ -66,10 +66,12 @@ loss:
 
 | 问题 | 当前行为 | 尚未决定 |
 | --- | --- | --- |
-| identity 与集合运算的先后 | 先将叶子选区投影到指定 identity，再做集合运算。若 X 只命中 `AB.A2`、Y 只命中 `AC.A2`，`chain` 级 `X & Y` 命中两份 A2。 | 若先在各结构中求交、再按 identity 汇总，上例为空。用户的单叶子并集例子没有选择一般表达式的先后规则；不能把另一种写法当等价重构。 |
+| identity 与集合运算的先后 | **已确认（交互 03）：先投影，再做集合运算。** 每个叶子先在物理副本上选位置，再投影到指定 identity。`chain` / `segment` 在各自的共享 identity 空间做集合运算，`complex` 保持各物理副本独立；运算结束后才将结果展开到物理副本。 | — |
 | 结构选区与分数样本 | 给定结构定义的选区可裁剪共享已核验轴的多个分数样本；不声称这些分数来自该结构。PAE/PDE 两条轴用同一区域。 | 已定义目标，尚未接入逐样本 resolver 与不同左右选区；legacy 行为保留。 |
 | 配体原子 | 当前只接受显式配对，不按原子顺序或同名推断。 | 对称等价原子、缺原子或不同质子化状态的匹配规则；是否有用户授权的自动配对及歧义时如何拒绝。 |
 | CDR 协议与旧入口 | 当前 `scheme` 选择相应 CDR 定义；旧 `long_*` 和独立膜孔别名仍可读。`membrane()` 管膜，`surface()` 只管溶剂暴露，`pore_bottleneck()` 独立保留。 | 是否把编号 scheme 和 CDR 边界定义拆开配置；是否要迁移旧别名及膜孔对 `complex/segment` 的支持。 |
+
+`complex=` 只限制叶子的取位来源。若 X 只在 `AB` 选中 `A2`，Y 只在 `AC` 选中同一设计链的 `A2`，`X & Y` 在 `chain` 下选中两份 A2，在 `complex` 下为空；`X | Y` 在两种 identity 下都选中两份 A2，并集不能单独区分运算顺序。共享 identity 不是先在各结构中运算再汇总，也不新增这种计算选项。见[公开 `select()` CPU 对照](../../.cursor/skills/verify-astrolabe/features/task-config.md#replay-selector-identity-through-the-python-api)。
 
 后端替代不只换依赖名：比较同一输入上的实际位点、科学定义、首轮和跨轮耗时。候选工具与关闭条件见 [Rosetta 替代比较](../thirdparty_tool_replace_rosetta.md)。安装计划当前未完整识别显式 Selector 后端，见[已复现的交接缺口](../architecture_convergence.md#selector-environment-handoff)。
 
