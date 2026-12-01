@@ -69,6 +69,9 @@ max_pending=128, max_pending_bytes=64MiB bound queued host RAM+output bytes only
 sample_timeout=2s per NVIDIA query, sample_max_age=5s, rpc_timeout=5s,
 max_frame_bytes=64KiB, shutdown_timeout=10s are tunable. socket_dir is optional,
 must be owned by this UID with mode 0700. UUID lock files are host-wide in /tmp.
+The contained CLI uses a separate mount of the same host directory for locks
+and fences. ASTROLABE_GPU_ADMISSION_WAIT=no-wait makes GPU leases try once
+without entering the broker's pending queue.
 telemetry_path optionally appends JSONL; failure closes admission, never cleanup.
 telemetry_recovery=False preserves fail-fast admission. Opting in lets ungranted
 CPU/GPU leases wait for a new valid sample, charged to the same pending count/bytes.
@@ -108,6 +111,13 @@ import uuid as uuid_module
 from .telemetry import EventLog, NvidiaSMISampler, nonnegative, validate_sample
 
 
+HOST_GPU_LOCK_DIRECTORY = Path("/tmp")
+CONTAINER_GPU_LOCK_DIRECTORY = Path("/run/astrolabe-host-gpu-locks")
+GPU_LOCK_MOUNT_ID_ENV = "ASTROLABE_GPU_LOCK_MOUNT_ID"
+GPU_ADMISSION_WAIT_ENV = "ASTROLABE_GPU_ADMISSION_WAIT"
+RESOURCE_SOCKET_ENV = "ASTROLABE_RESOURCE_SOCKET"
+
+
 class AdmissionError(RuntimeError):
     pass
 
@@ -122,6 +132,39 @@ class BrokerClosed(AdmissionError):
 
 class BrokerBusy(AdmissionError):
     """Shutdown did not prove that GPU work/residency ended; locks remain held."""
+
+
+def gpu_lock_mount_identity(directory):
+    info = directory.stat()
+    return f"{info.st_dev}:{info.st_ino}:{Path('/proc/self/ns/pid').stat().st_ino}"
+
+
+def _gpu_lock_directory():
+    if (os.environ.get("ASTROLABE_RUNTIME_ACTIVE") != "1"
+            and not os.environ.get("APPTAINER_CONTAINER")
+            and not os.environ.get("SINGULARITY_CONTAINER")):
+        return HOST_GPU_LOCK_DIRECTORY
+    try:
+        if (os.environ.get(GPU_LOCK_MOUNT_ID_ENV)
+                == gpu_lock_mount_identity(CONTAINER_GPU_LOCK_DIRECTORY)):
+            return CONTAINER_GPU_LOCK_DIRECTORY
+    except OSError:
+        pass
+    raise AdmissionError(
+        "Contained GPU broker needs the host UUID lock directory and PID namespace. "
+        "Use a run runtime profile with host_pid_namespace=true."
+    )
+
+
+def resource_socket_directory(socket_path):
+    directory = os.path.dirname(socket_path)
+    info = os.lstat(directory)
+    endpoint = os.lstat(socket_path)
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != 0o700 or not stat.S_ISSOCK(endpoint.st_mode)
+            or endpoint.st_uid != os.getuid()):
+        raise AdmissionError("unsafe broker socket")
+    return directory
 
 
 def _epoch(pid):
@@ -315,12 +358,14 @@ class ResourceBroker:
             self._device_limits[row["uuid"]] = 1
 
     def _take_locks(self):
-        if self._devices:
-            self._boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-            if not self._boot_id:
-                raise AdmissionError("Linux boot identity unavailable")
+        if not self._devices:
+            return
+        directory = _gpu_lock_directory()
+        self._boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        if not self._boot_id:
+            raise AdmissionError("Linux boot identity unavailable")
         for uuid in sorted(self._devices):
-            name = "/tmp/astrolabe-gpu-" + hashlib.sha256(uuid.encode()).hexdigest() + ".lock"
+            name = str(directory / f"astrolabe-gpu-{hashlib.sha256(uuid.encode()).hexdigest()}.lock")
             fd = os.open(name, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
             try:
                 info = os.fstat(fd)
@@ -897,6 +942,12 @@ class ResourceBroker:
                 raise AdmissionError("invalid timeout")
         deadline = None if timeout is None else time.monotonic() + timeout
         fit = self._fit(request) if ready else None
+        if fit is None and timeout == 0 and request["resource"] == "gpu":
+            reason = ("no capacity available" if ready
+                      else "telemetry unavailable; admission closed")
+            detail = f"{request['resource']} {request['phase']} admission could not start immediately: {reason}"
+            self._event("admission_no_wait", pid=owner[0], key=request["key"], error=detail)
+            raise AdmissionTimeout(detail)
         queued = False
         recovery_deadline = None
         recovery_sample_at = None
@@ -1583,14 +1634,11 @@ class ResourceClient:
 
     @classmethod
     def from_env(cls):
-        path = os.environ.get("ASTROLABE_RESOURCE_SOCKET")
+        path = os.environ.get(RESOURCE_SOCKET_ENV)
         return cls(path) if path else None
 
     def _connect(self):
-        info = os.lstat(os.path.dirname(self.socket_path))
-        endpoint = os.lstat(self.socket_path)
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700 or not stat.S_ISSOCK(endpoint.st_mode) or endpoint.st_uid != os.getuid():
-            raise AdmissionError("unsafe broker socket")
+        resource_socket_directory(self.socket_path)
         conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
             conn.settimeout(5.0)
@@ -1645,6 +1693,12 @@ class ResourceClient:
               concurrency_certified=False, timeout=None, device=None, visible_devices=None,
               prepared_model_id=None, capacity_only=False, reservation_token=None,
               evaluator_inference=False):
+        if resource == "gpu":
+            wait = os.environ.get(GPU_ADMISSION_WAIT_ENV, "wait")
+            if wait not in {"wait", "no-wait"}:
+                raise AdmissionError(f"{GPU_ADMISSION_WAIT_ENV} must be wait or no-wait")
+            if wait == "no-wait":
+                timeout = 0
         request = dict(op="lease", resource=resource, backend=backend,
                                identity=identity, shape=shape, phase=phase,
                                resident_bytes=resident_bytes, scratch_bytes=scratch_bytes,

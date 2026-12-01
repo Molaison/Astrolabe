@@ -88,8 +88,23 @@ its existing interpreter selection for commands without a matching profile.
 For a `run` profile using the local GPU resource broker, set
 `"host_pid_namespace": true`. The container then shares host process IDs while
 retaining filesystem and IPC containment, allowing the broker to verify NVML
-process ownership through `/proc`. Other profiles retain private PID containment
-by default.
+process ownership through `/proc`. The launcher also mounts the host `/tmp` at
+`/run/astrolabe-host-gpu-locks`. The broker uses that mount for the same physical
+GPU UUID locks and crash fences that a native host broker uses. Each container
+still has its own `/tmp` for daemon sockets and scratch files. Other profiles
+retain private PID containment by default.
+
+GPU runs can inherit one already running broker through an absolute
+`ASTROLABE_RESOURCE_SOCKET` in the launch environment. The launcher mounts its
+owner-only socket directory read-only and each run checks its assigned GPU
+against the broker's allocation. Provision the shared broker before launching
+the runs.
+
+Set `ASTROLABE_GPU_ADMISSION_WAIT=no-wait` in the launch environment or the
+runtime profile's `env` to request immediate Astrolabe GPU admission. If a GPU
+phase cannot start on the current telemetry and reservations, the broker
+reports the phase and refusal reason without adding the request to its GPU
+queue. A scheduler's placement policy controls admission to the container.
 
 The interface command preserves an assigned `CUDA_VISIBLE_DEVICES`, including
 an explicitly empty restriction. When no device is assigned, it uses the existing

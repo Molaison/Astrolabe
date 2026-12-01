@@ -147,6 +147,12 @@ def _input_mounts(argv, cwd):
 
 def runtime_command(root, argv, profile, environment=None, cwd=None):
     """Build one direct engine exec with unchanged native CLI arguments."""
+    from astrolabe.runtime.admission import (
+        AdmissionError, CONTAINER_GPU_LOCK_DIRECTORY, GPU_ADMISSION_WAIT_ENV,
+        GPU_LOCK_MOUNT_ID_ENV, HOST_GPU_LOCK_DIRECTORY, RESOURCE_SOCKET_ENV,
+        gpu_lock_mount_identity, resource_socket_directory,
+    )
+
     _validate_runtime_profile(profile)
     env = dict(os.environ if environment is None else environment)
     cwd = Path.cwd() if cwd is None else Path(cwd)
@@ -171,7 +177,8 @@ def runtime_command(root, argv, profile, environment=None, cwd=None):
         for key in ("CUDA_VISIBLE_DEVICES", "SLURM_STEP_GPUS", "SLURM_JOB_GPUS"):
             if key in env:
                 values[key] = env[key]
-    for key in (*profile.get("forward_env", []), "GH_DALPHABALL", "ASTROLABE_PROFILE_SESSION"):
+    for key in (*profile.get("forward_env", []), "GH_DALPHABALL", "ASTROLABE_PROFILE_SESSION",
+                GPU_ADMISSION_WAIT_ENV):
         if key in env:
             values[key] = env[key]
     if cpu_only:
@@ -185,6 +192,24 @@ def runtime_command(root, argv, profile, environment=None, cwd=None):
         if not any(arg in ("--dry-run", "--help", "-h") for arg in argv):
             values[GIT_PROVENANCE_ENV] = encode_host_git_provenance(root, container_root)
     binds = [f"{root}:{container_root}:ro", *profile.get("binds", [])]
+    values.pop(GPU_LOCK_MOUNT_ID_ENV, None)
+    if not cpu_only and profile.get("host_pid_namespace"):
+        # Bind the existing lock and fence authority without replacing /tmp
+        # used for isolated scratch and private daemon sockets.
+        binds.append(f"{HOST_GPU_LOCK_DIRECTORY}:{CONTAINER_GPU_LOCK_DIRECTORY}")
+        values[GPU_LOCK_MOUNT_ID_ENV] = gpu_lock_mount_identity(HOST_GPU_LOCK_DIRECTORY)
+    broker_socket = env.get(RESOURCE_SOCKET_ENV, values.get(RESOURCE_SOCKET_ENV))
+    if not cpu_only and broker_socket:
+        if not profile.get("host_pid_namespace"):
+            raise ValueError("An inherited GPU broker requires host_pid_namespace=true")
+        if not isinstance(broker_socket, str) or not Path(broker_socket).is_absolute():
+            raise ValueError(f"{RESOURCE_SOCKET_ENV} must be an absolute Unix socket path")
+        try:
+            directory = resource_socket_directory(broker_socket)
+        except (OSError, AdmissionError) as error:
+            raise ValueError(f"{RESOURCE_SOCKET_ENV}: {error}") from None
+        binds.append(f"{directory}:{directory}:ro")
+        values[RESOURCE_SOCKET_ENV] = broker_socket
     # --no-home / HOME=/tmp must not turn the default JAX cache into an
     # ephemeral container path. Resolve and mount it on the host instead.
     from astrolabe.af3_compilation import DEFAULT_CACHE_DIR
