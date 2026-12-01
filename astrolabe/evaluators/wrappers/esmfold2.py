@@ -11,6 +11,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from tempfile import mkdtemp
 from typing import Any
 
 
@@ -248,10 +249,11 @@ def _job_result(result: Any, *, name: str, output_dir: str) -> dict[str, Any]:
     }
 
 
-def _core_sample_evidence(decoded: Any, prepared) -> dict[str, Any]:
-    """Retain native decode identities without exporting additional CIFs."""
+def _core_sample_evidence(decoded: Any, prepared, representative_path: Path) -> dict[str, Any]:
+    """Retain the coordinates and confidence from each native decoded sample."""
     samples = decoded if isinstance(decoded, list) else [decoded]
     token_coordinates = None
+    residue_coordinates = None
     chain_coordinates = None
     if all(
         hasattr(chain, "asym_id") and hasattr(chain, "chain_id") and hasattr(chain, "tokens")
@@ -266,6 +268,13 @@ def _core_sample_evidence(decoded: Any, prepared) -> dict[str, Any]:
         }
         if tokens and set(tokens) == set(range(len(tokens))):
             token_coordinates = [tokens[index] for index in range(len(tokens))]
+        # Match the native decoder's chain order and its grouping of tokens
+        # into one coordinate residue and one confidence value per site.
+        residue_coordinates = list(dict.fromkeys(
+            (chain.chain_id, token.residue_index + 1)
+            for chain in prepared.chain_infos
+            for token in chain.tokens
+        ))
         asym_ids = {chain.asym_id: chain.chain_id for chain in prepared.chain_infos}
         chain_coordinates = {
             "native": [asym_ids.get(index) for index in range(max(asym_ids, default=-1) + 1)],
@@ -277,10 +286,17 @@ def _core_sample_evidence(decoded: Any, prepared) -> dict[str, Any]:
         }
 
     rows = []
+    sample_directory = representative_path.parent / "samples" / representative_path.stem
     for index, sample in enumerate(samples):
-        native_id = f"diffusion:{index}"
-        row = {"native_id": native_id}
+        structure_path = representative_path
+        row = {
+            "native_id": f"diffusion:{index}",
+            "residue_plddt": _to_python(sample.complex.plddt),
+        }
         if index != 0:
+            sample_directory.mkdir(parents=True, exist_ok=True)
+            structure_path = sample_directory / f"diffusion-{index}_model.cif"
+            structure_path.write_text(sample.complex.to_mmcif(), encoding="utf-8")
             row.update(
                 plddt=_to_python(sample.plddt),
                 plddt_mean=_mean_float(sample.plddt),
@@ -288,6 +304,7 @@ def _core_sample_evidence(decoded: Any, prepared) -> dict[str, Any]:
                 iptm=_mean_float(sample.iptm),
                 pae=_to_python(getattr(sample, "pae", None)),
             )
+        row["structure_path"] = str(structure_path)
         # Some upstream processors do not copy PDE from the confidence head
         # into the decoded object. The head's leading axis is the same sample
         # axis that decode uses for coordinates, pLDDT, PAE and pTM.
@@ -303,7 +320,9 @@ def _core_sample_evidence(decoded: Any, prepared) -> dict[str, Any]:
         "samples": rows,
         "selected": rows[0]["native_id"],
         "fold_seed": prepared.request["fold_kwargs"].get("seed"),
+        "native_token_device": str(prepared.features["token_attention_mask"].device),
         "token_coordinates": token_coordinates,
+        "residue_coordinates": residue_coordinates,
         "chain_coordinates": chain_coordinates,
     }
 
@@ -534,7 +553,9 @@ class _ESMFold2Worker:
             result["fold_counts"] = {key: request["fold_kwargs"][key] for key in _FOLD_COUNTS}
             result["chain_ptm"] = _chain_ptm_from_logits(prepared.output, prepared.features)
             if job.get("include_sample_evidence"):
-                result["sample_evidence"] = _core_sample_evidence(decoded, prepared)
+                result["sample_evidence"] = _core_sample_evidence(
+                    decoded, prepared, Path(result["structure_path"]),
+                )
         if prepared.capture_logs:
             result = {"result": result, "stdout": prepared.stdout.getvalue(),
                       "stderr": prepared.stderr.getvalue()}
@@ -905,6 +926,8 @@ class ESMFold2Runner:
     def run(self, jobs: list[dict[str, Any]], output_dir: Path) -> dict[str, Any]:
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
+        if any(job.get("include_sample_evidence") for job in jobs):
+            output_dir = Path(mkdtemp(prefix="core-", dir=output_dir))
         payload = self._payload(jobs, output_dir)
         _validate_scientific_knobs(payload)
         identity = _model_identity(payload)

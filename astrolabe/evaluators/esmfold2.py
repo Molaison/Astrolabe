@@ -41,6 +41,23 @@ def _axis(kind, coordinates, size):
     return Axis(kind)
 
 
+def _prepare_cif(source_path, sample_path):
+    # Biohub omits occupancy for its single-conformer predictions, but
+    # downstream structure readers require it. Keep the native file
+    # untouched and preserve every existing CIF value (no float rewrite).
+    from Bio.PDB import MMCIFIO
+    from Bio.PDB.MMCIF2Dict import MMCIF2Dict
+
+    cif = MMCIF2Dict(str(source_path))
+    if "_atom_site.id" in cif and "_atom_site.occupancy" not in cif:
+        cif["_atom_site.occupancy"] = ["1.0"] * len(cif["_atom_site.id"])
+        writer = MMCIFIO()
+        writer.set_dict(cif)
+        writer.save(str(sample_path))
+    else:
+        sample_path.write_text(source_path.read_text(encoding="utf-8"), encoding="utf-8")
+
+
 def _core_prediction(job, path):
     evidence = job.get("sample_evidence")
     if evidence is None:
@@ -51,13 +68,17 @@ def _core_prediction(job, path):
         CoordinateLabel(chain_id, residue_index)
         for chain_id, residue_index in evidence.get("token_coordinates") or ()
     ]
+    residue_coordinates = [
+        CoordinateLabel(chain_id, residue_index)
+        for chain_id, residue_index in evidence.get("residue_coordinates") or ()
+    ]
     chain_coordinates = {
         kind: [CoordinateLabel(chain_id) if chain_id is not None else None for chain_id in ids]
         for kind, ids in (evidence.get("chain_coordinates") or {}).items()
     }
     samples = []
     selected = None
-    for row in evidence["samples"]:
+    for index, row in enumerate(evidence["samples"]):
         is_selected = row["native_id"] == evidence["selected"]
         values = {**job, **row} if is_selected else row
         # A joint diffusion batch uses one RNG scope, not one observed seed
@@ -67,18 +88,26 @@ def _core_prediction(job, path):
         for name in ("plddt_mean", "ptm", "iptm"):
             if values.get(name) is not None:
                 metrics.append(Metric(name, float(values[name]), "fraction"))
-        for name, unit, coordinates, kind in (
-            ("plddt", "fraction", token_coordinates, "token"),
-            ("pae", "angstrom", token_coordinates, "token"),
-            ("pde", "angstrom", token_coordinates, "token"),
-            ("chain_ptm", "fraction", chain_coordinates.get("chain_ptm"), "chain"),
-            ("pair_chains_iptm", "fraction", chain_coordinates.get("native"), "chain"),
+        plddt_name = "token_plddt" if values.get("residue_plddt") is not None else "plddt"
+        for field, name, unit, coordinates, kind in (
+            ("plddt", plddt_name, "fraction", token_coordinates, "token"),
+            ("residue_plddt", "residue_plddt", "fraction", residue_coordinates, "residue"),
+            ("pae", "pae", "angstrom", token_coordinates, "token"),
+            ("pde", "pde", "angstrom", token_coordinates, "token"),
+            ("chain_ptm", "chain_ptm", "fraction", chain_coordinates.get("chain_ptm"), "chain"),
+            ("pair_chains_iptm", "pair_chains_iptm", "fraction", chain_coordinates.get("native"), "chain"),
         ):
-            if values.get(name) is not None:
-                array = _as_array(values[name])
+            if values.get(field) is not None:
+                array = _as_array(values[field])
                 axes = tuple(_axis(kind, coordinates, size) for size in array.shape)
                 metrics.append(Metric(name, array, unit, axes))
-        samples.append(SamplePrediction(key, path if is_selected else None, tuple(metrics)))
+        sample_path = path if is_selected else None
+        if not is_selected and row.get("structure_path") is not None:
+            directory = path.parent / "samples" / path.stem
+            directory.mkdir(parents=True, exist_ok=True)
+            sample_path = directory / f"diffusion-{index}_model.cif"
+            _prepare_cif(Path(row["structure_path"]), sample_path)
+        samples.append(SamplePrediction(key, sample_path, tuple(metrics)))
         if is_selected:
             selected = key
     return StatePrediction(job["name"], tuple(samples), selected)
@@ -243,24 +272,13 @@ class ESMFold2Evaluator(Evaluator):
                     journal.esmfold2_fold_counts.setdefault(alias, {})[oligo_name] = dict(job["fold_counts"])
                 if global_config.step == 0:
                     logging.info("ESMFold2 effective fold counts for %s: %s", oligo_name, job["fold_counts"])
+            if core and (device := (job.get("sample_evidence") or {}).get("native_token_device")) is not None:
+                logging.info("ESMFold2 Core native token features for %s used %s", oligo_name, device)
             jobname = f"step_{global_config.step:03d}_{oligo_name}"
             source_path = Path(job["structure_path"])
             target_path = structure_dir / f"{jobname}_model.cif"
             sample_path = sample_directory / target_path.name if core else target_path
-            # Biohub omits occupancy for its single-conformer predictions, but
-            # downstream structure readers require it. Keep the native file
-            # untouched and preserve every existing CIF value (no float rewrite).
-            from Bio.PDB import MMCIFIO
-            from Bio.PDB.MMCIF2Dict import MMCIF2Dict
-
-            cif = MMCIF2Dict(str(source_path))
-            if "_atom_site.id" in cif and "_atom_site.occupancy" not in cif:
-                cif["_atom_site.occupancy"] = ["1.0"] * len(cif["_atom_site.id"])
-                writer = MMCIFIO()
-                writer.set_dict(cif)
-                writer.save(str(sample_path))
-            else:
-                sample_path.write_text(source_path.read_text(encoding="utf-8"), encoding="utf-8")
+            _prepare_cif(source_path, sample_path)
             if core:
                 copyfile(sample_path, target_path)
             project_structure(target_path, global_config.out_dir, getattr(self, "alias", None))
@@ -311,8 +329,8 @@ class ESMFold2Evaluator(Evaluator):
         )
 
     def _evaluate_core_projected(self, inputs, runtime_config, *, sample_directory=None):
-        # The runner reuses its raw filenames. Finish copying the evidence before
-        # another call can write there, and keep the legacy step paths as projections.
+        # Keep the step paths as legacy projections and copy samples into
+        # the Core request's own directory before returning them.
         with self._evaluation_lock:
             prepared = self.prepare_input(inputs, runtime_config, core=True)
             output = self.run_function(prepared)
