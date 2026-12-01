@@ -683,7 +683,8 @@ def host_result(value):
     return value
 
 
-def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None):
+def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
+                   provider_owns_load=False):
     """Load once; Torch CUDA kernels declare 'auto' or their configured device.
 
     CPU and JAX kernels carry CUDA state opaquely. Default-generator operations
@@ -845,14 +846,26 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None)
         }
         del prepared
     else:
-        with lease("cpu" if cpu_only else "gpu", "load"):
+        def load():
             with _kernel_random_scope(initial_state, torch_device):
                 if isinstance(loader, StagedLoader):
                     # Unknown host-memory needs retain the original conservative
                     # loading lease until a measured prepare envelope exists.
-                    infer, metadata = loader.place(loader.prepare(loader_settings))
-                else:
-                    infer, metadata = loader(loader_settings)
+                    return loader.place(loader.prepare(loader_settings))
+                return loader(loader_settings)
+
+        with lease("cpu" if cpu_only else "gpu", "load"):
+            if provider_owns_load:
+                from astrolabe.provider_runtime import load_with_model_provider
+                # The kit sets its allocator policy before the random scope
+                # initializes CUDA and restores the model's initial RNG state.
+                (infer, metadata), provider_report = load_with_model_provider(
+                    backend, loader_settings, load,
+                )
+                if provider_report is not None:
+                    metadata = {**metadata, "execution_provider": provider_report}
+            else:
+                infer, metadata = load()
             register_loaded(metadata)
     load_seconds = time.perf_counter() - started
     initialized_state = capture_random_state()

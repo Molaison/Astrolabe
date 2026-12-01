@@ -168,11 +168,13 @@ class DirectKernel:
     The caller stays an RPC client; admission and model ownership stay here, in
     the process that actually loads and executes the vendor model.
     """
-    def __init__(self, settings, loader, *, torch_device=None, lifecycle=None):
+    def __init__(self, settings, loader, *, torch_device=None, lifecycle=None,
+                 provider_owns_load=False):
         from astrolabe.model_execution import kernel_handler
 
         self.handle = kernel_handler(
             settings, loader, torch_device=torch_device, lifecycle=lifecycle,
+            provider_owns_load=provider_owns_load,
         )
 
     @property
@@ -207,12 +209,19 @@ class DirectKernel:
         return response["result"]
 
 
-def resident_engine_kernel(engine_cls, config):
+def resident_engine_kernel(engine_cls, config, *, provider_request=None):
     """RF3 keeps its existing initialize/run API and scientific RNG owner."""
+    from astrolabe.provider_runtime import PROVIDER_REQUEST_KEY
+
     loaded = []
+    settings = dict(config)
+    if provider_request is not None:
+        settings[PROVIDER_REQUEST_KEY] = provider_request
 
     def loader(raw_settings):
-        engine = engine_cls(**raw_settings)
+        engine_settings = {key: value for key, value in raw_settings.items()
+                           if key != PROVIDER_REQUEST_KEY}
+        engine = engine_cls(**engine_settings)
         initialize = getattr(engine, "initialize", None)
         if callable(initialize):
             initialize()
@@ -233,7 +242,8 @@ def resident_engine_kernel(engine_cls, config):
                        "device": str(getattr(engine, "device", "unknown"))}
 
     device_hint = configured_device_hint(config)
-    kernel = DirectKernel(config, loader, torch_device=device_hint or "auto", lifecycle={
+    kernel = DirectKernel(settings, loader, torch_device=device_hint or "auto",
+                          provider_owns_load=provider_request is not None, lifecycle={
         "backend": "rf3", "residency": "resident_model",
         "device": device_hint,
         "staging": "native_engine_run",

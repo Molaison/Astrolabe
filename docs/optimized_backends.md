@@ -103,7 +103,8 @@ evaluator registry (20 backends; `mol1` and `mol-1` count as one).
 | Status | Evaluators | Qualification boundary |
 |---|---|---|
 | Exact structures delivered on H800; numerical parity open | ESMFold2, Protenix v2 | ESMFold2 reported a configured provider. The Protenix candidate reported an applied provider after binding the runner hooks. Both showed coordinate differences under the existing seed and precision settings. |
-| Resident exact qualification open | RF3, Chai-1 | The pinned RF3 interpreter reached its native extensions on f102. The pinned Chai wheel completed `off`; its in-process `exact` startup refused the allocator policy. |
+| Same-input GPU parity for the pinned deployment | RF3 | Two corresponding stock and exact samples matched coordinates and confidence on the same RTX 3090. This deployment uses the kit's patched interpreter and Foundry `4010e3e2e`. |
+| Resident exact qualification open | Chai-1 | The pinned Chai wheel completed `off`. Its in-process `exact` startup refused the allocator policy. |
 | Published kit pins a different model or runner | licensed AF3, Boltz-1, ESMFold v1, vendored OpenDDE | The real Astrolabe CLI refused these four exact requests. The corresponding kits pin OF3-converted P2, Boltz-2, ESMFold2, and OpenDDE 1.1.1 respectively. |
 | No corresponding kit for this backend | AF2, Mol-1, RhoFold, DRfold2, NUMonomer, Zfold, RNAbpFlow, BioEmu2 | AF2 initial-guess is not the generic AF2 evaluator. BioEmu2 generates an ensemble; a predicted structure is not a substitute. |
 | No neural prediction | Sequence, Dummy, generated structures, Rosetta crystal scoring | Keep the existing evaluation; there is no learned forward to replace. |
@@ -114,8 +115,8 @@ same weights, request, seed, precision and kit-compatible stock settings.
 Compare coordinates and confidence from the corresponding samples, then check
 two compatible requests for reuse of one owner and record cold and warm
 latencies separately. `ASTROLABE_MODEL_REQUEST_TRACE_PATH` records the provider
-attestation for the common daemon clients when available; RF3 retains
-`rf3_execution_provider.json` beside each successful exact request. Requested
+attestation and lifecycle for the common daemon clients and RF3 when enabled.
+RF3 also retains `rf3_execution_provider.json` beside each successful exact request. Requested
 exact mode cannot use the kit's force or lever-ablation overrides.
 The [December 2 GPU qualification record](development/08_evaluator_score_execution.md#exact-provider-gpu-qualification)
 records inputs, attempt IDs, measured differences and resident timings.

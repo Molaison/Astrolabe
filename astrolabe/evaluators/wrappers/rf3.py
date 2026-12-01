@@ -8,8 +8,10 @@ import random
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -236,6 +238,7 @@ class RF3RunnerService:
         return proc
 
     def _daemon_request(self, payload: dict[str, Any]) -> dict[str, Any]:
+        started = time.perf_counter()
         proc = self._ensure_daemon()
         assert proc.stdin is not None
         assert proc.stdout is not None
@@ -244,7 +247,19 @@ class RF3RunnerService:
         line = proc.stdout.readline()
         if not line:
             raise RuntimeError("RF3 daemon exited unexpectedly.")
-        return json.loads(line)
+        response = json.loads(line)
+        lifecycle = response.get("runtime_lifecycle")
+        if lifecycle is not None:
+            from astrolabe.model_execution import _request_evidence
+
+            _request_evidence(
+                "request_finished",
+                SimpleNamespace(pid=proc.pid, identity=lifecycle["identity"]),
+                {"runtime_lifecycle": lifecycle, "execution_provider": response.get("execution_provider")},
+                request_id=payload["id"], ok=response.get("status") == "success",
+                round_trip_seconds=time.perf_counter() - started, runtime={"lifecycle": lifecycle},
+            )
+        return response
 
     @staticmethod
     def _run_kwargs(engine: Any, request: RF3RunnerRequest) -> dict[str, Any]:

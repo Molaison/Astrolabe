@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
 import random
 import subprocess
 import sys
@@ -33,8 +34,6 @@ def _config_cache_key(config: dict[str, Any]) -> str:
 
 
 def _load_rf3_inference_engine(repo_path: str | Path, *, patched_interpreter=False):
-    script_dir = Path(__file__).resolve().parent
-    sys.path = [entry for entry in sys.path if Path(entry or ".").resolve() != script_dir]
     if not patched_interpreter:
         sys.modules.pop("rf3", None)
 
@@ -121,6 +120,10 @@ def _restore_rng_state(snapshot: dict[str, Any]) -> None:
 
 
 def main() -> int:
+    # The provider probes rf3 before the engine import. The wrapper's rf3.py
+    # would shadow the installed Foundry package in that probe.
+    script_dir = Path(__file__).resolve().parent
+    sys.path[:] = [entry for entry in sys.path if Path(entry or ".").resolve() != script_dir]
     engine_cache: dict[str, dict[str, Any]] = {}
     bound_request, provider_report = None, None
 
@@ -177,27 +180,23 @@ def main() -> int:
                     if provider_request is None:
                         build_engine = _load_rf3_inference_engine(repo_path)
                     else:
-                        from astrolabe.provider_runtime import PROVIDER_REQUEST_KEY, load_with_model_provider
-
                         _require_stock_repo(repo_path, provider_request)
 
                         def build_engine(**settings):
-                            nonlocal provider_report, bound_request
+                            import rosettafold3_opt
 
-                            def load():
-                                engine_cls = _load_rf3_inference_engine(repo_path, patched_interpreter=True)
-                                return engine_cls(**settings)
+                            engine_cls = _load_rf3_inference_engine(repo_path, patched_interpreter=True)
+                            engine = engine_cls(**settings)
+                            _require_patched_engine(rosettafold3_opt, engine)
+                            return engine
 
-                            if provider_report is None:
-                                engine, provider_report = load_with_model_provider(
-                                    "rf3", {PROVIDER_REQUEST_KEY: provider_request}, load,
-                                    _require_patched_engine,
-                                )
-                                bound_request = provider_request
-                                return engine
-                            return load()
-
-                    engine, kernel = resident_engine_kernel(build_engine, config)
+                    activation_request = provider_request if provider_report is None else None
+                    engine, kernel = resident_engine_kernel(
+                        build_engine, config, provider_request=activation_request,
+                    )
+                    if activation_request is not None:
+                        provider_report = kernel.metadata["execution_provider"]
+                        bound_request = provider_request
                 cached = {
                     "engine": engine,
                     "kernel": kernel,
@@ -221,9 +220,13 @@ def main() -> int:
                 )
             with diagnostics:
                 cached["kernel"](run_kwargs)
+            evidence = {}
+            if os.environ.get("ASTROLABE_MODEL_REQUEST_TRACE_PATH"):
+                evidence["runtime_lifecycle"] = cached["kernel"].metadata["runtime_lifecycle"]
             _write({
                 "type": "result", "id": request_id, "status": "success",
                 **({"execution_provider": provider_report} if provider_report is not None else {}),
+                **evidence,
             })
         except Exception as exc:
             _write(
