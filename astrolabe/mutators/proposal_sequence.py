@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from contextlib import ExitStack, nullcontext
+from dataclasses import replace
 
 import numpy as np
 
@@ -10,6 +11,7 @@ from astrolabe.core.protomer_config_parser import ProtomerTypes, get_aa_order
 from astrolabe.design.proposal_rejection import ProposalInfeasible
 from astrolabe.mutators.native_daemons import proposal_daemon_receipt
 from astrolabe.mutators.utils import prepare_exclude_sites
+from astrolabe.structure_processors.base import run_nested_predocker_on_scores
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
 
 
@@ -149,11 +151,13 @@ def _probability_proposal(request, axes, eligible, rng, proposal_type):
         if mutator.name == "CarbonDesign":
             features = mutator.prepare_mutation_input(
                 request.base.protomers, request.scores, request.runtime,
-                proposal_names=axes, proposal_cleanup=cleanup,
+                proposal_names=axes, proposal_cleanup=cleanup, predocked=True,
             )
         elif mutator.name == "ESMIF":
             seeds = {assembly: int(rng.integers(2**63)) for assembly in axes}
-            features, coordinate_axes = mutator.prepare_proposal_features(prompts, axes, request.scores, seeds)
+            features, coordinate_axes = mutator.prepare_proposal_features(
+                prompts, axes, request.scores, seeds, predocked=True,
+            )
         else:
             features = mutator.prepare_proposal_features(prompts)
         if set(features) != set(axes):
@@ -240,6 +244,10 @@ def propose_sequence(request):
     mutator, base = request.mutator, request.base
     if request.budget == 0:
         return AliasProposal(mutator.alias, request.budget)
+    original = request.scores
+    predocker = getattr(mutator, "predocker", None)
+    if predocker is not None:
+        request = replace(request, scores=run_nested_predocker_on_scores(predocker, original))
     excluded = prepare_exclude_sites(
         mutator.position_selector, request.scores, base.mutable_protomers,
         runtime_config=request.runtime, mutator_alias=mutator.alias,
@@ -250,4 +258,15 @@ def propose_sequence(request):
     rng = np.random.default_rng(request.seed)
     if mutator.name == "DPLM":
         return _dplm_proposal(request, axes, eligible, rng, AliasProposal, AtomicSample)
-    return _probability_proposal(request, axes, eligible, rng, AliasProposal)
+    result = _probability_proposal(request, axes, eligible, rng, AliasProposal)
+    if predocker is not None or mutator.capabilities.needs_structure:
+        structures = {
+            name: {
+                "source": str(original.complex_paths[name]),
+                "prepared": str(request.scores.complex_paths[name]),
+            }
+            for name in axes
+            if name in (original.complex_paths or {}) and name in (request.scores.complex_paths or {})
+        }
+        result = replace(result, structures=structures)
+    return result

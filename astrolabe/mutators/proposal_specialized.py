@@ -12,9 +12,7 @@ import numpy as np
 from astrolabe.core.protomer_config_parser import ProtomerTypes, get_aa_order
 from astrolabe.mutators.dynamicmpnn import DynamicMPNNMutator
 from astrolabe.mutators.na_mpnn import NAMPNNMutator
-from astrolabe.mutators.proposal_contract import AliasProposal, AtomicSample
-from astrolabe.mutators.surfdesign import SurfDesignMutator
-from astrolabe.mutators.surfpro import SurfProMutator
+from astrolabe.mutators.proposal_contract import AliasProposal
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
 
 
@@ -236,87 +234,8 @@ def _na(request):
                          structures=structures, native_sampling=sampling)
 
 
-def _surface_sample(request, axis, chosen, output):
-    mutator, base = request.mutator, request.base
-    sequence = output["native_sequence"]
-    alphabet = set(get_aa_order(ProtomerTypes.PROTEIN))
-    if (not isinstance(sequence, str) or len(sequence) != len(axis)
-            or set(sequence) - alphabet):
-        raise ValueError(f"{mutator.alias!r}: native surface output has the wrong protein sequence axis")
-    proposed = {}
-    for (_, proto, position, author_id, parent), residue in zip(axis, sequence, strict=True):
-        site = base.sites[proto][position]
-        if site not in chosen and residue != parent:
-            raise ValueError(f"{mutator.alias!r}: surface decoder changed fixed residue {author_id!r}")
-        if site in proposed and proposed[site] != residue:
-            return None, "native_sequence_disagrees_across_shared_occurrences"
-        proposed[site] = residue
-    replace = {}
-    for (name, position), residue in proposed.items():
-        if (name, position) in chosen and residue != base.before[name, position]:
-            parent = base.segments[name].sequence
-            replace.setdefault(name, list(parent))[position] = residue
-    return AtomicSample(
-        segment_sequences={name: "".join(value) for name, value in replace.items()},
-    ), None
-
-
-def _surface(request):
-    mutator, base = request.mutator, request.base
-    if mutator.enforce_mutation_num:
-        raise ValueError(f"{mutator.alias!r} can bound eligible sites but cannot force every site to change")
-    if mutator.entropy_cutoff is not None:
-        raise ValueError(f"{mutator.alias!r} cannot use a point-entropy filter on an atomic sequence")
-    entries, exclusions = _prepared_protein(request, mutator)
-    atoms, receipts, structures, sampling = [], [], {}, {}
-    for assembly, (native, axis) in sorted(entries.items()):
-        if native.get("transmembrane_interface") or native.get("transmembrane_buried"):
-            raise ValueError(f"{mutator.alias!r} does not consume membrane labels")
-        eligible = defaultdict(list)
-        for _, proto, position, _, _ in axis:
-            eligible[base.sites[proto][position]].append(_eligible(base, proto, position, exclusions))
-        available = sorted(site for site, allowed in eligible.items() if all(allowed))
-        if not available:
-            continue
-        structures[assembly] = _source(request.scores, assembly, native["pdb_path"])
-        records = sampling.setdefault(assembly, [])
-        for draw in range(request.count):
-            seed = _seed(request, assembly, draw)
-            chosen = set(random.Random(seed).sample(available, min(request.budget, len(available))))
-            # SurfPro/SurfDesign lock the renumbered per-chain ordinals, not author IDs.
-            fixed = " ".join(f"{chain}{position + 1}" for chain, proto, position, _, _ in axis
-                             if base.sites[proto][position] not in chosen)
-            output = mutator.runner.design_sequences(
-                pdb_path=native["pdb_path"], fixed_residues=fixed,
-                proposal_seed=seed, proposal_input={
-                    "sequence": "".join(aa for _, _, _, _, aa in axis),
-                    "chain_letters": [chain for chain, _, _, _, _ in axis],
-                },
-            )
-            receipts.append(output["proposal_receipt"])
-            sample, reason = _surface_sample(request, axis, chosen, output)
-            records.append({
-                "request_id": receipts[-1]["request_id"],
-                "value_domain": "native_joint_sequence",
-                "decode_kind": mutator.proposal_decode_kind,
-                "native_probability_rows": "conditional_not_composed",
-                "sample_count": 1,
-                "atomic_index": len(atoms) if sample is not None else None,
-                "native_sequence": output["native_sequence"],
-                "selected_sites": [[name, position] for name, position in sorted(chosen)],
-                "native_residue_ids": [residue for _, _, _, residue, _ in axis],
-                "designed_residue_ids": [residue for _, proto, position, residue, _ in axis
-                                         if base.sites[proto][position] in chosen],
-                "rejected": reason,
-            })
-            if sample is not None:
-                atoms.append(sample)
-    return AliasProposal(mutator.alias, request.budget, requests=tuple(receipts),
-                         structures=structures, native_sampling=sampling, atomic_samples=tuple(atoms))
-
-
 def propose_specialized(request):
-    """Return raw rows or realized native samples, never independent edits from a joint sample."""
+    """Return verified rows from each supported native model."""
     mutator = request.mutator
     if request.budget == 0:
         return AliasProposal(mutator.alias, request.budget)
@@ -324,6 +243,4 @@ def propose_specialized(request):
         return _dynamic(request)
     if isinstance(mutator, NAMPNNMutator):
         return _na(request)
-    if isinstance(mutator, (SurfDesignMutator, SurfProMutator)):
-        return _surface(request)
     raise TypeError(f"Unsupported specialized proposal mutator: {type(mutator).__name__}")

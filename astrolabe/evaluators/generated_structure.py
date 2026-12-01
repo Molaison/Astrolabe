@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Mapping
 
-from astrolabe.core.folding_input import Ligand, ProteinChain
+from astrolabe.core.folding_input import DnaChain, Ligand, ProteinChain, RnaChain
 from astrolabe.evaluators.base import Evaluator
 from astrolabe.evaluators.contract import (
     CoreExecution,
@@ -25,7 +25,7 @@ class GeneratedStructureEvaluator(Evaluator):
     preserves_generated_coordinates = True
     core_contract = EvaluatorContract(
         frozenset(), CoreExecution.CONTROL,
-        frozenset({CoreInputField.PROTEIN, CoreInputField.CCD}),
+        frozenset({CoreInputField.PROTEIN, CoreInputField.RNA, CoreInputField.DNA, CoreInputField.CCD}),
     )
 
     def __init__(self, *, initial_structures: Mapping[str, str | Path]):
@@ -47,14 +47,17 @@ class GeneratedStructureEvaluator(Evaluator):
             for chain in folding_input.chains:
                 if isinstance(chain, ProteinChain) and not chain.ptms:
                     chains.append(ChainSpec(chain.id, chain.id, chain.sequence))
+                elif step == 0 and isinstance(chain, (RnaChain, DnaChain)) and not chain.modifications:
+                    kind = "rna" if isinstance(chain, RnaChain) else "dna"
+                    chains.append(ChainSpec(chain.id, chain.id, chain.sequence, kind))
                 elif (isinstance(chain, Ligand) and not chain.smiles
                       and chain.ccd_ids and len(chain.ccd_ids) == 1):
                     chains.append(ChainSpec(chain.id, chain.id, chain.ccd_ids[0], kind="ligand"))
                 else:
-                    raise ValueError("generated_structure requires canonical proteins or single-CCD ligand chains")
+                    raise ValueError("generated_structure requires canonical polymers or single-CCD ligand chains; RNA/DNA are initial inputs only")
             expected = {chain.chain: chain.sequence for chain in chains}
-            if not chains or len(expected) != len(chains) or not any(c.kind == "protein" for c in chains):
-                raise ValueError("generated_structure requires unique chains and at least one protein")
+            if not chains or len(expected) != len(chains) or not any(c.kind != "ligand" for c in chains):
+                raise ValueError("generated_structure requires unique chains and at least one polymer")
             if step == 0:
                 if assembly not in self.initial_structures:
                     raise ValueError(f"Missing initial generated structure for {assembly}")

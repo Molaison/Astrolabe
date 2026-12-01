@@ -21,6 +21,7 @@ class Draw:
     handoff: dict = field(default_factory=dict)
     handoff_keys: list = field(default_factory=list)
     reference_constraints: list = field(default_factory=list)
+    native_samples: dict = field(default_factory=dict)
 
 
 class AtomicDraws:
@@ -162,3 +163,5 @@ def combine_atomic(draw, selected_samples, point_pools, base, rng):
         if claim.sample.handoff:
             draw.handoff_keys.append((claim.alias, id(claim.sample)))
         draw.reference_constraints.extend(claim.sample.reference_constraints)
+        if claim.sample.native_metadata:
+            draw.native_samples[claim.alias] = claim.sample.native_metadata

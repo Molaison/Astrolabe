@@ -6,6 +6,9 @@ import math
 import os
 
 
+DISABLED_MUTATOR_TYPES = frozenset({"surfdesign", "surfpro"})
+
+
 MUTATOR_DEFAULTS = {
     "rfd4": ("rfd4",),
     "mcmc": ("MCMC",), "pore_blocker_mcmc": ("MCMC",),
@@ -16,8 +19,7 @@ MUTATOR_DEFAULTS = {
     "far_apart_tied_multitarget_ligandmpnn": ("LigandMPNN",),
     "proton_pottsmpnn": ("ProtonPottsMPNN",), "proton-pottsmpnn": ("ProtonPottsMPNN",),
     "vdm_pair": ("VDMPair",), "vdm_proton": ("ProtonPottsMPNN",),
-    "dynamicmpnn": ("DynamicMPNN",), "surfdesign": ("SurfDesign",),
-    "surfpro": ("SurfPro",), "carbondesign": ("CarbonDesign",),
+    "dynamicmpnn": ("DynamicMPNN",), "carbondesign": ("CarbonDesign",),
     "dplm": ("DPLM",), "nampnn": ("NAMPNN",),
 }
 
@@ -29,7 +31,7 @@ MPNN_PROPOSAL_TYPES = frozenset(
 )
 STRUCTURE_PROPOSAL_TYPES = frozenset({"vdm_pair", "rfd4"})
 SEQUENCE_PROPOSAL_TYPES = frozenset({"esmif", "esm2", "esm3", "dplm", "carbondesign"})
-SPECIALIZED_PROPOSAL_TYPES = frozenset({"dynamicmpnn", "surfdesign", "surfpro", "nampnn"})
+SPECIALIZED_PROPOSAL_TYPES = frozenset({"dynamicmpnn", "nampnn"})
 COUPLED_PROPOSAL_TYPES = frozenset({"proton_pottsmpnn", "proton-pottsmpnn", "vdm_proton", "rfd4"})
 PROPOSAL_ADAPTERS = {
     **dict.fromkeys(LOCAL_EDIT_PROPOSAL_TYPES, "local"),
@@ -44,8 +46,6 @@ MPNN_BACKENDS = {
     "ligandmpnn": "mpnn",
     "proteinmpnn": "mpnn",
     "dynamicmpnn": "dynamicmpnn",
-    "surfdesign": "surfdesign",
-    "surfpro": "surfpro",
     "nampnn": "nampnn",
     "proton_pottsmpnn": "proton_pottsmpnn",
 }
@@ -54,9 +54,13 @@ MPNN_BACKENDS = {
 def mutator_implementation(term):
     """Resolve the factory separately from the configured public family name."""
     kind = str(term.get("_type") or "").strip().lower()
+    if kind in DISABLED_MUTATOR_TYPES:
+        raise ValueError(f"Mutator {kind!r} is disabled")
     if kind != "mpnn" or term.get("backend") is None:
         return kind
     backend = str(term["backend"]).strip().lower()
+    if backend in DISABLED_MUTATOR_TYPES:
+        raise ValueError(f"Mutator {backend!r} is disabled")
     if backend not in MPNN_BACKENDS:
         raise ValueError(f"mpnn.backend: expected one of {sorted(MPNN_BACKENDS)}")
     implementation = MPNN_BACKENDS[backend]
@@ -83,7 +87,7 @@ def effective_mutator_fields(term):
     return fields
 
 
-MEMBRANE_SELECTOR_MUTATORS = MPNN_PROPOSAL_TYPES | {"surfdesign", "surfpro", "dynamicmpnn"}
+MEMBRANE_SELECTOR_MUTATORS = MPNN_PROPOSAL_TYPES | {"dynamicmpnn"}
 
 MOTIFBREAKER_SELECTOR_DEFAULTS = {
     "helix_selector": "long_helix_core()",
@@ -214,8 +218,8 @@ def _validate_batch_stage(batch, mutator, stage, terms, evaluator_terms, effecti
         if kind == "dynamicmpnn" and not term.get("backend_factory"):
             raise ValueError(f"mutator.proposal_batch: {alias!r} needs a resident DynamicMPNN backend_factory")
         if kind == "dplm" and term.get("quality_filter_enable", True) and (
-            int(term.get("quality_filter_max_rounds", 1)) > 1
-            or int(term.get("quality_filter_attempt_num_samples", 0)) > int(term.get("num_samples", 10))
+            int(term.get("quality_filter_max_rounds", 1) or 0) > 1
+            or int(term.get("quality_filter_attempt_num_samples", 0) or 0) > int(term.get("num_samples", 10))
         ):
             raise ValueError(f"mutator.proposal_batch: {alias!r} requires one configured DPLM quality-filter bank")
         if kind in MPNN_PROPOSAL_TYPES:

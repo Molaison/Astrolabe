@@ -1,6 +1,6 @@
 # Mutator 开发合同
 
-**统一的是提案请求和回执，不是把所有模型换成同一个采样实现。** `mutator.proposal_batch` 接通了 MCMC/PoreBlocker、XMix、MPNN 和有序的 vdM pair；可单独交付提案，也可让普通 Trial 逐个消费，接受决定仍由原 Trial 提交。未启用该选项时保留旧入口。各后端迁移和验收证据见[实施验收台账](../architecture_convergence.md#mutator-daemon-audit-follow-up)。
+**统一的是提案请求和回执，不是把所有模型换成同一个采样实现。** 当前内置注册类型通过 `mutator.proposal_batch` 使用同一组合器。可单独交付提案，也可让普通 Trial 逐个消费，接受仍由原 Trial 提交。未启用该选项时保留旧入口。逐家族的原生验收和环境限制见[实施验收台账](../architecture_convergence.md#all-mutator-proposal-adapters)。
 
 <a id="mutator-responsibility"></a>
 ## 输入、输出和归属
@@ -13,6 +13,7 @@
 | 序列和位置 | 传入本请求真正使用的工作序列和 [Selector](09_selector.md) 选区；按已声明的 shared Segment identity 对齐。同一可变设计位点的副本不是独立编辑预算，不能越过固定、锁定、PTM 或共价约束。 |
 | 数量 | `stages.*.mutation_num` 约束可修改的独立设计位点，和模型原生样本数、批次抽样次数、最终实际替换数不同。每个候选都核对其预算；联合提案不能先超预算再随意删改。 |
 | 已采样编辑 | 返回能映到设计位置的编辑及来源请求。MCMC 已采出的替换不需要伪造模型置信度。改变结构的操作须把实际序列、坐标与同一个提案绑定。 |
+| 原生联合样本 | 一个 `AtomicSample` 持有不可拆的 Segment 序列、可选坐标和原生来源。具备结构的样本只有在坐标仍对应整份工作序列时才可交接。RFD4 重构须声明可变长度范围，不把插入/删除当成逐位替换。 |
 | 待采样分布 | 明确位置 identity、字母表、数值口径（概率、logit、log probability 或经验频率）和它所依赖的序列/解码条件及样本。先核对可比较性，再合并；不能把任意 model score 当作概率。 |
 | 混合输出 | 可以给部分位点具体编辑，剩余位点给分布。v1 MPNN 可配置 `commit_probability` 物化达到阈值的非原残基编辑，不等于所有模型已有统一“高确定性”。同一 alias 在同一位点不能因同时返回编辑和分布而重复占权。依赖不同已采样前缀的分布不能直接混用。 |
 
@@ -29,23 +30,24 @@
 
 ## 组合与候选批
 
-- **有序 stack**：默认只改变序列，下一步接收已物化的工作序列。现有单候选 stack 可让后续 MPNN 通过 `.Pair.structure` 读取 vdM 本次联合提案的坐标和对应工作序列。坐标与序列不匹配时报错，且不继承父候选的预测分数。若后续纯序列编辑使坐标过期，最终候选不再携带该坐标；中间记录保留。下游编辑若触及 vdM 的原始参考序列预算上限，超限即拒绝整份提案，不送 Evaluator。
+- **有序 stack**：每条分支独立物化序列；下游可用 `.Pair.structure` 消费同分支的 vdM 坐标和工作序列。同一步的分支若工作序列、坐标来源和上游联合样本交接相同，共享一次原生响应；分歧后单独请求。坐标不继承父候选的预测分数。若后续纯序列编辑使坐标过期，最终候选不再携带该坐标；中间记录保留。违反任一已选择样本的参考序列预算时，整条分支不送 Evaluator。
 - **无序组合**：先收齐本批参与者的可用结果，复用现有共享位点对齐和概率归约，再组合概率或已采样编辑，最后抽样。没有该位点提议的 alias 不作为一票。v1 在同一冲突位点对每个参与 alias 等权，而不是按返回条数投票。例如 A 只提议 L，B 对 I 和 V 各给一半，则在该位点未施加其他约束前是 L 50%、I 25%、V 25%。这不是经过候选去重、预算和联合约束后的最终频率。无序模式应核对调整 alias 声明或完成顺序不改变固定 seed 的结果。
-- **候选批**：允许从多个 Mutator 的输出组合多份候选，复用未变化的 Evaluator 结构及已兼容的模型响应。v1 的 `mutator.proposal_batch.count` 是组合抽样次数上限，不保证恰有该数量的唯一候选；返回批次并不评估或接受这些新候选。
+- **联合样本冲突**：独立位点继续按每个 alias 一票合并；涉及不可拆样本时，各 alias 等机会抽取冲突优先次序。输了的联合样本整份不进入候选；输了的独立提案只移除冲突位点。不能交付同时来自不同候选的坐标和序列。
+- **候选批**：`mutator.proposal_batch.count` 是组合抽样次数上限，不保证唯一数量。同一响应中的原生联合样本先不放回地消费，耗尽才重复；结果记录每次抽样实际选中的原生样本，包括不同原生样本生成同一序列的情况。返回批次本身不评估也不接受候选。
 
 **未定**：v1 的每 alias 等权是否作为长期默认；是否允许独立的冲突权重（它不是用于分配突变预算的权重）；候选批按固定抽样预算还是目标唯一数量；有结构的 stack 是否要同时保留多条候选分支。先记录现有口径，不加默认值，不假定穷举组合。
 
-在普通 `run` 中，Trial 每次只按抽取顺序消费一个候选，不选 best-of-N。对纯序列 Selector 的普通 MCMC，同一父修订、阶段及证据没变时可在拒绝后继续用已有批次；接受或换阶段后失效。坐标依赖和 activation 等状态会变化的 Mutator 目前每步重建，不在 Evaluation 同时后台补位，也不把这个内存池当成持久恢复。见[供给与失效规则](module_handoffs.md#proposal-supply)。
+在普通 `run` 中，Trial 每次只按抽取顺序消费一个候选，不选 best-of-N。同一父修订、阶段及证据没变时，无动态条件的普通 MCMC、XMix、DPLM、基础无序 MPNN 和不使用尝试反馈的 RFD4 可继续用已有批次；接受或换阶段后失效。有动态条件或尝试反馈的 Mutator 只准备本次候选，不在 Evaluation 同时补位。此内存池不用于持久恢复。见[供给与失效规则](module_handoffs.md#proposal-supply)。
 
 ## 家族与三档 MPNN multistate
 
-`_type: mcmc` 可显式选择 `mode: pore_blocker`；历史 `pore_blocker_mcmc` 保留原激活和空选区语义。使用 `_type: mpnn` 的 `multistate` 选择切换方式；原 LigandMPNN/ProteinMPNN 配置和专有后端条件仍保留。**multistate 是选择执行语义，不是三个名字互换。**
+`_type: mcmc` 可显式选择 `mode: pore_blocker`；历史 `pore_blocker_mcmc` 保留原激活和空选区语义。MPNN 可写为 `_type: mpnn`，通过 `backend` 选择 `ligandmpnn`、`proteinmpnn`、`dynamicmpnn`、`nampnn` 或 `proton_pottsmpnn`；旧的启用类型名仍生效。下列三档属于 LigandMPNN/ProteinMPNN 实现；其他后端不接收该参数，也不退回普通 MPNN。**multistate 是选择执行语义，不是三个名字互换。**
 
 | 档位 | 输入、计算与验收 |
 | --- | --- |
 | **1 · 分状态概率平均** | `probability` 分别推理各结构；同一状态内先归并共享 Segment 的各出现位置，再在有该位点输出的状态之间等权平均采样概率。原生已解码的多批样本均进入相应状态的归约；这些概率不是 logits。 |
 | **2 · 对齐 logits 后采样** | `logits` 用共同工作序列进行留一设计位点条件评分：遮蔽同一 Segment 位点的全部物理副本，按状态等权平均原始 logits，再应用偏置、屏蔽和温度，最后由组合器抽样。此档没有原生抽样，不是逐步同步自回归生成。LigandMPNN 在此档不接受侧链输入上下文。 |
-| **3 · 原生打包与 tied positions** | `tied` 用 `model_type: protein_mpnn` 将两份兼容结构打包到一个原生输入，由模型绑定 identity；沿用原有带符号 state betas。仅支持后端明确可配对的两状态与共享链，不把其他 MPNN 的概率算法当作 tied。 |
+| **3 · 原生打包与 tied positions** | `tied` 用 `model_type: protein_mpnn` 将两份兼容结构打包到一个原生输入，由模型绑定 identity；沿用原有带符号 state betas。组合器使用联合推理返回的位点概率；原生联合样本计数不等于组合器最终的候选数。仅支持后端明确可配对的两状态与共享链，不把其他 MPNN 的概率算法当作 tied。 |
 
 验收同一组状态时，记录输入/位置对齐、输出值域、权重、样本、原生请求数和所选实现；未提供可比 logits 的后端要明确不支持第 2 档。
 
@@ -62,4 +64,4 @@
 | **M3 · Evaluator 与 Trial 消费** | 用实际评估入口核对同一候选的序列–结构与请求对应；联合候选不得在提交前拆配。普通 `astrolabe run` 在固定条件下对照接受、拒绝与试进阶段失败，检查实际编辑数、已接受父修订和 RNG。启用提前供给或持久恢复时，再由搜索入口核对父状态失效后的停发、晚到结果记账和未知不重抽。 |
 | **M4 · 迁移与退役** | 记录各注册 Mutator 的入口、限制、原生证据及保留的旧路径；以相同配置比较旧、新轨迹的有效输入、候选、预算与决策。只看到 `proposals.json` 不证明默认轨迹已迁移，也不能认证另一档 multistate、GPU 或持久恢复。 |
 
-**迁移边界：** MotifBreaker、ESM 系、DPLM、CarbonDesign、DynamicMPNN、NA-MPNN、表面设计、Proton-PottsMPNN、vdM-Proton 和 RFD4 尚未接入通用提案组合，有些仅有原生 daemon。当前不把它们或旧入口的进程内调用记成统一协议覆盖。没有验证跨 alias 的 MPNN 权重池、GPU、并行预供给或 durable recovery。实测回执见[实施验收台账](../architecture_convergence.md#mutator-daemon-audit-follow-up)。
+**后端边界：** DynamicMPNN 需要配置能返回核验过的状态轴的常驻工厂。SurfDesign 和 SurfPro 已禁用，历史类型和 `mpnn.backend` 写法都在启动前拒绝。RFD4 保留阶段内独占生成，不截断重构，也不把生成坐标当独立预测。原生能力限制和未实测方法见[实施验收台账](../architecture_convergence.md#all-mutator-proposal-adapters)。

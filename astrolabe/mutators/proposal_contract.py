@@ -43,6 +43,7 @@ class AtomicSample:
     budget_kind: str = "point_sites"
     handoff: dict[str, Any] = field(default_factory=dict)
     reference_constraints: tuple[tuple[str, str, int], ...] = ()
+    native_metadata: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

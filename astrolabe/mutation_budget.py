@@ -2,10 +2,25 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from fractions import Fraction
 import math
 from typing import Literal
+
+
+_PROPOSAL_ALLOCATION = ContextVar("astrolabe_proposal_allocation", default=None)
+
+
+@contextmanager
+def proposal_allocation(alias, budget):
+    """Bind legacy native preparation to this request's allocated site quota."""
+    token = _PROPOSAL_ALLOCATION.set((alias, budget))
+    try:
+        yield
+    finally:
+        _PROPOSAL_ALLOCATION.reset(token)
 
 
 @dataclass(frozen=True)
@@ -135,6 +150,9 @@ def exceeded_stack_reference_budget(constraints, sequence_for):
 def current_mutation_count(*, weight=1.0, alias=None, maximum=None, runtime=None,
                            unordered=False) -> int:
     """Read the active stage policy afresh, then apply its mutator allocation."""
+    bound = _PROPOSAL_ALLOCATION.get()
+    if bound is not None and alias == bound[0]:
+        return bound[1] if maximum is None else min(bound[1], maximum)
     if runtime is None:
         from astrolabe.core import global_config
 

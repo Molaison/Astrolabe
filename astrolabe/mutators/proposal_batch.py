@@ -21,7 +21,7 @@ from astrolabe.design.proposal_rejection import ProposalInfeasible
 from astrolabe.evaluators.utils import StandardScores
 from astrolabe.model_execution import NativeModelClient, capture_native_proposal_requests, kernel_handler
 from astrolabe.mutation_budget import (
-    current_mutation_count, exceeded_stack_reference_budget, stack_reference_constraints,
+    current_mutation_count, exceeded_stack_reference_budget, proposal_allocation, stack_reference_constraints,
 )
 from astrolabe.mutator_config import PROPOSAL_ADAPTERS, ProposalBatchConfig, structure_source_alias
 from astrolabe.mutators.ligandmpnn import LigandMPNNMutator
@@ -676,6 +676,7 @@ def _result_payload(result, base):
                 "budget_kind": sample.budget_kind, "segment_sequences": sample.segment_sequences,
                 "structures": {key: value.payload() for key, value in sample.structures.items()},
                 "generated": sample.generated,
+                "native_metadata": sample.native_metadata,
                 "reference_constraints": [
                     {"protomer": binder, "reference": reference, "limit": limit}
                     for binder, reference, limit in sample.reference_constraints
@@ -722,6 +723,7 @@ def _candidate_payload(base, draw, total):
         },
         "structures": _structure_payload(draw.structures),
         "generated": draw.generated,
+        "native_samples": draw.native_samples,
     }
 
 
@@ -892,7 +894,7 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
             mutator, current, input_scores, alias_runtime, budget, count, native_seed, pool,
             settings.commit_probability, step, draw_index, structures,
         )
-        with capture_native_proposal_requests() as receipts, proposal_condition_scores(scores):
+        with capture_native_proposal_requests() as receipts, proposal_condition_scores(scores), proposal_allocation(mutator.alias, budget):
             try:
                 result = _adapter(request)
             except ProposalInfeasible as error:
@@ -944,7 +946,7 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
         draw_order.append(index)
         draw_sources.append(candidate["edits"])
         draw_attempts.append({
-            "candidate_index": index, "edits": candidate["edits"],
+            "candidate_index": index, "edits": candidate["edits"], "native_samples": candidate["native_samples"],
             **({"steps": candidate["steps"]} if "steps" in candidate else {}),
         })
         if selector_contexts is not None:
@@ -974,7 +976,7 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
         steps = []
         last_source = {}
         sequence_constraints = []
-        structures, handoff, generated, reconstructions = {}, {}, {}, set()
+        structures, handoff, generated, native_samples, reconstructions = {}, {}, {}, {}, set()
         handoff_keys = []
         contexts = []
         with _stack_workspace(manager):
@@ -997,6 +999,7 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
                     structures.setdefault(mutator.alias, {})
                 structures.update(selected.structures)
                 generated.update(selected.generated)
+                native_samples.update(selected.native_samples)
                 handoff.update(selected.handoff)
                 handoff_keys.extend(selected.handoff_keys)
                 _queue_draw(manager, current, selected)
@@ -1007,6 +1010,7 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
                        if site[0] not in reconstructions and residue != base.before[site]},
                 sources=last_source,
                 reconstruction={name: final.segment_sequences[name] for name in reconstructions},
+                native_samples=native_samples,
                 structures={
                     alias: {name: item for name, item in items.items() if item.matches(final.sequences)}
                     for alias, items in structures.items()
@@ -1152,6 +1156,7 @@ class TrajectoryProposalSupply:
         candidate = {
             **self.receipt["candidates"][attempt["candidate_index"]],
             "edits": attempt["edits"],
+            "native_samples": attempt["native_samples"],
         }
         if "steps" in attempt:
             candidate["steps"] = attempt["steps"]

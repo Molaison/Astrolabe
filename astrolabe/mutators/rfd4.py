@@ -29,11 +29,22 @@ AMINO_ACIDS = frozenset("ACDEFGHIKLMNPQRSTVWY")
 
 
 def structure_sequences(path: str | Path, chains: tuple[ChainSpec, ...] = (), *, use_author_identifiers: bool = False) -> dict[str, str]:
-    """Read protein sequences and explicitly declared single-CCD ligand chains."""
+    """Read canonical polymers and explicitly declared single-CCD ligands."""
     from Bio.PDB import PDBParser
     from Bio.SeqUtils import seq1
     path = Path(path)
     ligands = {c.chain: c.sequence for c in chains if c.kind == "ligand"}
+    nucleic = {c.chain: c.kind for c in chains if c.kind in {"rna", "dna"}}
+
+    def polymer_token(chain, residue):
+        kind = nucleic.get(chain)
+        if kind == "rna":
+            return residue if residue in {"A", "C", "G", "U"} else "?"
+        if kind == "dna":
+            return residue[1] if residue in {"DA", "DC", "DG", "DT"} else "?"
+        token = seq1(residue, undef_code="?")
+        return token if token in AMINO_ACIDS else "?"
+
     if path.suffix.lower() in {".cif", ".mmcif"}:
         from Bio.PDB.MMCIF2Dict import MMCIF2Dict
         record = MMCIF2Dict(str(path))
@@ -66,9 +77,9 @@ def structure_sequences(path: str | Path, chains: tuple[ChainSpec, ...] = (), *,
                     raise ValueError("RFD4 ligand chain must contain its declared CCD component only")
                 position, token = author_position, name
             else:
-                token = seq1(name, undef_code="?")
-                if group != "ATOM" or token not in AMINO_ACIDS or position in {".", "?"}:
-                    raise ValueError("RFD4 requires canonical unmodified protein residues")
+                token = polymer_token(chain, name)
+                if group != "ATOM" or token == "?" or position in {".", "?"}:
+                    raise ValueError("Structure requires canonical unmodified residues of the declared polymer")
             if alternate not in {".", "?"}:
                 raise ValueError("RFD4 requires unambiguous residue/atom identities")
             models.add(model)
@@ -106,9 +117,9 @@ def structure_sequences(path: str | Path, chains: tuple[ChainSpec, ...] = (), *,
             sequences[str(chain.id)] = residues[0].resname
             continue
         for residue in residues:
-            token = seq1(residue.resname, undef_code="?")
-            if residue.id[0] != " " or token not in AMINO_ACIDS:
-                raise ValueError("RFD4 requires canonical unmodified protein residues")
+            token = polymer_token(chain.id, residue.resname)
+            if residue.id[0] != " " or token == "?":
+                raise ValueError("Structure requires canonical unmodified residues of the declared polymer")
             if residue.is_disordered():
                 raise ValueError("RFD4 requires unambiguous residue/atom identities")
             sequence += token

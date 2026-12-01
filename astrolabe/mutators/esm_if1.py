@@ -173,8 +173,8 @@ class ESMIF1Mutator(Mutator):
 
         return mutation_output
 
-    def prepare_proposal_features(self, prompts, axes, scores, seeds):
-        if self.predocker is not None:
+    def prepare_proposal_features(self, prompts, axes, scores, seeds, *, predocked=False):
+        if self.predocker is not None and not predocked:
             scores = run_nested_predocker_on_scores(self.predocker, scores)
         features, coordinate_axes = {}, {}
         for name, prompt in prompts.items():

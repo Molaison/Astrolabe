@@ -20,7 +20,7 @@ from typing import Any
 _ASTROLABE_ROOT = Path(__file__).resolve().parents[3]
 if str(_ASTROLABE_ROOT) not in sys.path:
     sys.path.insert(0, str(_ASTROLABE_ROOT))
-from astrolabe.model_execution import KernelStages, capture_random_state
+from astrolabe.model_execution import KernelStages
 from astrolabe.mutators.runtime_stages import (
     mutator_kernel_handler, protocol_infer, guarded_device,
 )
@@ -67,7 +67,6 @@ class ProteinInput:
     sequence: str
     chain_order: list[str]
     chain_lengths: dict[str, int]
-    row_chains: list[str]
 
 
 def _parse_args() -> argparse.Namespace:
@@ -189,7 +188,6 @@ class SurfaceBuilder:
         chain_order: list[str] = []
         chain_residues: dict[str, dict[tuple[str, str], int]] = {}
         sequence: list[str] = []
-        row_chains: list[str] = []
         global_ordinal = 0
 
         for raw_line in pdb_path.read_text(
@@ -218,7 +216,6 @@ class SurfaceBuilder:
                 global_ordinal += 1
                 chain_residues[chain][residue_key] = global_ordinal
                 sequence.append(AA3_TO_1[resname])
-                row_chains.append(chain)
             ordinal = chain_residues[chain][residue_key]
             normalized = line[:16] + " " + line[17:22] + f"{ordinal:4d}" + " " + line[27:]
             output.append(normalized)
@@ -235,7 +232,6 @@ class SurfaceBuilder:
             sequence="".join(sequence),
             chain_order=chain_order,
             chain_lengths={chain: len(chain_residues[chain]) for chain in chain_order},
-            row_chains=row_chains,
         )
 
     @staticmethod
@@ -494,18 +490,12 @@ def _prepare(
     pdb_path: Path,
     fixed_residues: str,
     seed: int,
-    proposal_input=None,
-):
+) -> tuple[list[list[float]], str]:
     protein, coordinates, aa_indices = surface_builder.build(pdb_path, seed)
     if len(protein.sequence) > 1024:
         raise ValueError(
             f"SurfPro supports at most 1024 residues, got {len(protein.sequence)}."
         )
-    if proposal_input is not None and (
-        protein.sequence != proposal_input["sequence"]
-        or protein.row_chains != proposal_input["chain_letters"]
-    ):
-        raise ValueError("SurfPro surface input does not encode the working parent and chain order")
     fixed_indices = _fixed_flat_indices(
         fixed_residues, protein.chain_order, protein.chain_lengths
     )
@@ -544,8 +534,7 @@ def create_handler(settings):
         )
         return KernelStages(
             lambda msg: _prepare(runtime, builder, Path(msg["pdb_path"]).resolve(),
-                                 str(msg.get("fixed_residues") or ""), int(msg.get("seed", 0)),
-                                 msg.get("proposal_input")),
+                                 str(msg.get("fixed_residues") or ""), int(msg.get("seed", 0))),
             lambda prepared: _execute(runtime, prepared),
             lambda raw: _finalize_decode(runtime, raw),
         ), {"device": runtime.device, "weights_loaded": True,
@@ -577,17 +566,7 @@ def main() -> int:
         seed = int(message.get("seed", 0))
         _seed_everything(seed)
         with contextlib.redirect_stdout(sys.stderr):
-            if "proposal_input" in message:
-                response = handler({
-                    "operation": "infer", "payload": message,
-                    "random_state": capture_random_state(), "runtime_request_id": message["id"],
-                })
-                if not response["ok"]:
-                    raise RuntimeError(f"{response['error_type']}: {response['error']}")
-                probabilities, sequence = response["result"]
-                handler.last_runtime = response["runtime"]
-            else:
-                probabilities, sequence = protocol_infer(handler, message)
+            probabilities, sequence = protocol_infer(handler, message)
         _write(
             protocol_out,
             {
@@ -599,7 +578,6 @@ def main() -> int:
                 "runtime": handler.last_runtime,
                 "probabilities": probabilities,
                 "sequence": sequence,
-                "proposal_input_verified": "proposal_input" in message,
             },
         )
     return 0

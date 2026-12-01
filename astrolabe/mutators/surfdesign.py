@@ -5,7 +5,6 @@ class SurfDesignMutator(LigandMPNNMutator):
     """Structure-conditioned mutator backed by smiles724/SurfDesign."""
 
     name = "SurfDesign"
-    proposal_decode_kind = "iterative_surface_denoising"
     capabilities = LigandMPNNMutator.capabilities
 
     def shutdown(self) -> None:

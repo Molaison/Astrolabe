@@ -181,9 +181,10 @@ class CarbonDesignMutator(Mutator):
         *,
         proposal_names=None,
         proposal_cleanup=None,
+        predocked=False,
     ):
         pdb_paths = {k: pathlib.Path(v) for k, v in evaluation_scores.complex_paths.items()}
-        if self.predocker is not None:
+        if self.predocker is not None and not predocked:
             predocked_scores = run_nested_predocker_on_scores(
                 self.predocker,
                 evaluation_scores,

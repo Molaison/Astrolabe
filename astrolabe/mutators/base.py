@@ -523,34 +523,6 @@ def _build_dynamicmpnn_mutator(term_conf, *, alias, mutator_conf, raw_model_resu
     )
 
 
-@register_mutator_factory("surfdesign")
-def _build_surfdesign_mutator(term_conf, *, alias, mutator_conf, raw_model_results_dir):
-    from astrolabe.mutators.surfdesign import SurfDesignMutator
-    from astrolabe.mutators.wrappers.surfdesign_runner import SurfDesignRunner
-
-    runner_conf, mutator_kwargs = _merge_runner_conf(
-        mutator_conf.SurfDesign, term_conf
-    )
-    runner_conf["output_dir"] = str(raw_model_results_dir / "SurfDesign")
-    return SurfDesignMutator(
-        sequence_model_runner=SurfDesignRunner(runner_conf),
-        **mutator_kwargs,
-    )
-
-
-@register_mutator_factory("surfpro")
-def _build_surfpro_mutator(term_conf, *, alias, mutator_conf, raw_model_results_dir):
-    from astrolabe.mutators.surfpro import SurfProMutator
-    from astrolabe.mutators.wrappers.surfpro_runner import SurfProRunner
-
-    runner_conf, mutator_kwargs = _merge_runner_conf(mutator_conf.SurfPro, term_conf)
-    runner_conf["output_dir"] = str(raw_model_results_dir / "SurfPro")
-    return SurfProMutator(
-        sequence_model_runner=SurfProRunner(runner_conf),
-        **mutator_kwargs,
-    )
-
-
 @register_mutator_factory("carbondesign")
 def _build_carbondesign_mutator(term_conf, *, alias, mutator_conf, raw_model_results_dir):
     from astrolabe.mutators.carbondesign import CarbonDesignMutator
