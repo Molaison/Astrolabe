@@ -8,6 +8,8 @@ import stat
 
 import numpy as np
 
+from astrolabe.profiling import child_environment, event, flush, profiled, span
+
 
 _MAX_MSA_BYTES = 64 * 1024 * 1024
 _MAX_MSA_ENTRIES = 128
@@ -57,10 +59,20 @@ class _CachedMSARows:
         self.size += size
 
     def __call__(self, data):
+        result = self._load_rows(data)
+        # The resident owner can exit before a small profile fills its buffer.
+        flush()
+        return result
+
+    def _native_forward(self, data, *, reason):
+        with span("rf3.msa_rows.native_loader", reason=reason):
+            return type(self.transform).forward(self.transform, data)
+
+    @profiled("rf3.msa_rows")
+    def _load_rows(self, data):
         transform = self.transform
-        native_forward = type(transform).forward
         if not transform.use_paths_in_chain_info or transform.msa_cache_dir is not None:
-            return native_forward(transform, data)
+            return self._native_forward(data, reason="unsupported_source")
 
         atoms = data["atom_array"]
         chain_info = data["chain_info"]
@@ -98,12 +110,12 @@ class _CachedMSARows:
                 misses[chain_id] = path, version, key
 
         if not hits:
-            loaded = native_forward(transform, data)["polymer_msas_by_chain_id"]
+            loaded = self._native_forward(data, reason="no_hits")["polymer_msas_by_chain_id"]
         elif len(hits) == len(polymer_chains):
             loaded = {}
         else:
             pending_atoms = atoms[~np.isin(atoms.chain_id, tuple(hits))]
-            pending = native_forward(transform, {**data, "atom_array": pending_atoms})
+            pending = self._native_forward({**data, "atom_array": pending_atoms}, reason="partial_hit")
             loaded = pending["polymer_msas_by_chain_id"]
 
         for chain_id, (path, version, key) in misses.items():
@@ -125,6 +137,18 @@ class _CachedMSARows:
             for chain_id in polymer_chains
             if chain_id in hits or chain_id in loaded
         }
+        if child_environment():
+            event(
+                "rf3.msa_rows.delivery",
+                polymer_chains=list(map(str, polymer_chains)),
+                cache_hits=list(map(str, hits)),
+                cache_misses=list(map(str, misses)),
+                native_chains=list(map(str, loaded)),
+                row_shapes={
+                    str(chain): {name: list(array.shape) for name, array in rows.items()}
+                    for chain, rows in data["polymer_msas_by_chain_id"].items()
+                },
+            )
         return data
 
 
