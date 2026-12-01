@@ -140,6 +140,17 @@ map。两条映射一致时，第 7 位 Cα 保留 1.25 Å 位移。显式映射
 历史 RTX 3090 / `protenix-v2.pt` 对照中，基线复跑与候选各有两个
 168 原子输出。基线复跑对齐 RMSD 为 0.0711 / 0.0746 Å，候选为
 0.0781 / 0.0699 Å，两组都超过原逐坐标 0.001 Å 精确阈值，差异
-归因未定。该历史 GPU 对照早于逐链缓存。Protenix 和 RF3 含显式 A3M
-的 GPU 缓存命中和端到端耗时仍待验证。
+归因未定。该历史 GPU 对照早于逐链缓存。
 [历史 GPU 对照](../evaluator_unification/protenix-gpu-repeated-control.txt)
+
+`main@b332bb7` 用同一 a13 SIF 和 `protenix-v2.pt` 在 f102 的 RTX 3090
+GPU 0 上实际推理。原 20 残基合成查询、seed 17、1 recycle 和 2 个
+diffusion steps 保持一致。两次求值共用一个 evaluator 和一个模型进程，
+均使用同一份含查询行的 301 行 A3M，各交付一份结构。首次调用原生 MSA
+编码耗时 9.121 ms，第二次命中并返回输入数组的副本，耗时 0.058 ms。
+候选工作树的独立复验也记录了一次 miss 和一次 hit。主线的原生
+prepare/infer/finalize 阶段分别为 0.023/2.274/4.792 s 和
+0.021/0.612/0.011 s。这两次前向同时经历了模型冷暖态变化，阶段耗时仅用于
+报告该次推理；缓存自身的影响由 MSA span 和以上 CPU 全量配对对照核对。
+证据 `/tmp/astrolabe-audit-protenix-msa-gpu.FkeTZsEX`，
+Uplift 主线 attempt `011a292d4ea54464ac14348f301389ad`。
