@@ -129,6 +129,14 @@ f102 用已有 a13 SIF、原 CCD、CPU、固定 seed 17 做受控对照。输入
 AF3 的显式 query-to-template map 仅用于适配器选择源链，未进入这次原生
 对齐验收。证据 `/tmp/astrolabe-audit-protenix-template-main.AVASweFB/compare.jsonl`。
 
+Core 准备入口现在核对 Protenix 原生 featurizer 实际接受的 query-to-template
+map。两条映射一致时，第 7 位 Cα 保留 1.25 Å 位移。显式映射删掉查询的
+第 7 位但原生对齐仍含该位置时，入口在调用模型前报告装配 `AB`、链 `A`、
+模板 `a001_T` 及零基索引 `6`。第二个显式模板 `a002_T` 被原生过滤时也会
+在模型前报错。同一 owner 随后处理有效请求时，两个链的 MSA 编码均复用，
+坐标与原始有效请求相同。旧准备入口继续使用 Protenix 原生对齐。
+证据 `/tmp/astrolabe-audit-protenix-template-map.Al3rdLzn/with-filter-control.jsonl`。
+
 历史 RTX 3090 / `protenix-v2.pt` 对照中，基线复跑与候选各有两个
 168 原子输出。基线复跑对齐 RMSD 为 0.0711 / 0.0746 Å，候选为
 0.0781 / 0.0699 Å，两组都超过原逐坐标 0.001 Å 精确阈值，差异

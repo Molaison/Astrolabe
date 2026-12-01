@@ -26,6 +26,7 @@ from torch import distributed as dist
 from astrolabe.core import global_config
 from astrolabe.core.folding_input import DnaChain, Ligand, ProteinChain, RnaChain
 from astrolabe.design.types import key_for
+from astrolabe.evaluators.contract import UnsupportedCondition
 from astrolabe.evaluators.x_masking import preserve_unknown_residue_sequence
 
 # Prefer vendored Protenix code under `vendor/protenix` over any globally installed
@@ -520,6 +521,8 @@ def get_clean_full_confidence(full_confidence_dict: dict) -> dict:
 def protenix_from_dict_to_feature(
     single_sample_dict: Mapping[str, Any],
     configs: Any | None = None,
+    *,
+    template_proofs=None,
 ) -> tuple[dict[str, torch.Tensor], AtomArray, dict[str, float]]:
     """
     Processes a single sample from the input JSON to generate features and statistics.
@@ -589,6 +592,10 @@ def protenix_from_dict_to_feature(
         online_template_featurizer = _make_inline_template_featurizer(
             configs, template_paths=template_paths
         )
+        if template_proofs:
+            online_template_featurizer = _CheckedInlineTemplateFeaturizer(
+                online_template_featurizer, tuple(template_proofs[path] for path in template_paths),
+            )
 
     template_features = {}
     if InferenceTemplateFeaturizer is not None:
@@ -598,6 +605,8 @@ def protenix_from_dict_to_feature(
             use_template=use_template,
             online_template_featurizer=online_template_featurizer,
         )
+        if template_proofs and online_template_featurizer is not None:
+            online_template_featurizer.check_complete()
     elif use_template and template_paths:
         raise RuntimeError(
             "Inline Protenix templates require InferenceTemplateFeaturizer, "
@@ -772,7 +781,9 @@ def _normalize_inline_template_cif(mmcif: str) -> str:
     return output.getvalue()
 
 
-def _materialize_inline_templates(*, cplx: str, chains: Mapping[int, ProteinChain]) -> dict[int, str]:
+def _materialize_inline_templates(
+    *, cplx: str, chains: Mapping[int, ProteinChain], template_proofs=None,
+) -> dict[int, str]:
     _lazy_import_protenix()
     if TemplateParser is None:
         raise RuntimeError(
@@ -785,8 +796,10 @@ def _materialize_inline_templates(*, cplx: str, chains: Mapping[int, ProteinChai
     release_dates: dict[str, dict[str, str]] = {}
     chain_sequences: dict[str, Mapping[str, str]] = {}
     entity_hits: dict[int, str] = {}
+    expected_maps: dict[int, dict[str, dict[int, int]]] = {}
     for entity_id, chain in chains.items():
         hits: list[str] = []
+        expected = {}
         for template in chain.templates or ():
             mmcif = getattr(template, "mmcif", None)
             if not isinstance(mmcif, str) or not mmcif.strip():
@@ -812,9 +825,15 @@ def _materialize_inline_templates(*, cplx: str, chains: Mapping[int, ProteinChai
                 release_dates[pdb_id] = {"release_date": release_date}
                 chain_sequences[pdb_id] = parsed.mmcif_object.chain_to_seqres
 
-            # Protenix builds its own alignment. AF3 indices only narrow the
-            # possible source chains here.
             template_map = getattr(template, "query_to_template_map", {}) or {}
+            if template_proofs is not None and any(
+                type(query) is not int or type(target) is not int
+                or not 0 <= query < len(chain.sequence) or target < 0
+                for query, target in template_map.items()
+            ):
+                raise UnsupportedCondition(
+                    f"{cplx}/{chain.id}: invalid query-to-template indices for Protenix template {pdb_id}"
+                )
             last_mapped_index = max((int(index) for index in template_map.values()), default=-1)
             candidates = [
                 (chain_id, sequence)
@@ -827,11 +846,18 @@ def _materialize_inline_templates(*, cplx: str, chains: Mapping[int, ProteinChai
                     f"compatible with templateIndices; found {[chain_id for chain_id, _ in candidates]!r}."
                 )
             chain_id, sequence = candidates[0]
+            hit_id = f"{pdb_id}_{chain_id}"
+            if template_proofs is not None and template_map:
+                if expected.setdefault(hit_id, dict(template_map)) != template_map:
+                    raise UnsupportedCondition(
+                        f"{cplx}/{chain.id}: conflicting query-to-template maps for Protenix template {hit_id}"
+                    )
             hits.append(
-                f">{pdb_id}_{chain_id}/1-{len(sequence)} mol:protein "
+                f">{hit_id}/1-{len(sequence)} mol:protein "
                 f"length:{len(sequence)}\n{sequence}\n"
             )
         entity_hits[entity_id] = "".join(hits)
+        expected_maps[entity_id] = expected
 
     # Protenix caches release dates by filename and reads coordinates by PDB ID.
     # Give both paths the identity of this complete set of template inputs.
@@ -846,7 +872,53 @@ def _materialize_inline_templates(*, cplx: str, chains: Mapping[int, ProteinChai
         hit_path = root / str(entity_id) / "inline_templates.a3m"
         _write_text_atomic(hit_path, hits)
         paths[entity_id] = str(hit_path)
+        if template_proofs is not None:
+            chain = chains[entity_id]
+            query = preserve_unknown_residue_sequence(chain.sequence, evaluator="protenix")
+            template_proofs[str(hit_path)] = (f"{cplx}/{chain.id}", query, expected_maps[entity_id])
     return paths
+
+
+class _CheckedInlineTemplateFeaturizer:
+    """Verify the mappings selected by the native aligner in the current request."""
+
+    def __init__(self, native, projections):
+        self.native = native
+        self.projections = projections
+        self.index = 0
+
+    def get_templates(self, *, sequence_uid, query_sequence, hits, max_template_date):
+        if self.index == len(self.projections):
+            raise UnsupportedCondition("Protenix evaluated more template chains than were supplied")
+        chain, expected_query, expected = self.projections[self.index]
+        if query_sequence != expected_query:
+            raise UnsupportedCondition(f"{chain}: Protenix used a different query for the supplied template")
+        self.index += 1
+        result, timing = self.native.get_templates(
+            sequence_uid=sequence_uid, query_sequence=query_sequence,
+            hits=hits, max_template_date=max_template_date,
+        )
+        accepted = {hit.name: hit.query_to_hit_mapping for hit in result.hits}
+        for hit_id, requested in expected.items():
+            actual = accepted.get(hit_id)
+            if actual is None:
+                raise UnsupportedCondition(
+                    f"{chain}: Protenix did not consume the requested query-to-template map for {hit_id}"
+                )
+            if actual != requested:
+                different = sorted(
+                    index for index in actual.keys() | requested.keys() if actual.get(index) != requested.get(index)
+                )
+                raise UnsupportedCondition(
+                    f"{chain}: Protenix realignment for {hit_id} differs from the requested "
+                    f"query-to-template map at zero-based query indices {different[:10]}"
+                )
+        return result, timing
+
+    def check_complete(self):
+        if self.index != len(self.projections):
+            chain, _, _ = self.projections[self.index]
+            raise UnsupportedCondition(f"{chain}: Protenix did not evaluate the supplied template")
 
 
 def _make_inline_template_featurizer(configs: Any, *, template_paths: list[str]):
@@ -895,6 +967,7 @@ def from_af3_to_protenix(
     core_constraints: Mapping[str, Any] | None = None,
     ligand_references: Mapping[str, tuple[str, str]] | None = None,
     use_native_polymer_modifications: bool = False,
+    template_proofs=None,
 ):
     protenix_inputs = {"name": cplx, "sequences": []}
     chain_id_to_entities: dict[str, list[int]] = defaultdict(list)
@@ -1011,7 +1084,8 @@ def from_af3_to_protenix(
                 raise ValueError("Ligand chain must have either smiles or ccd_ids")
 
     if template_chains:
-        for entity_id, path in _materialize_inline_templates(cplx=cplx, chains=template_chains).items():
+        paths = _materialize_inline_templates(cplx=cplx, chains=template_chains, template_proofs=template_proofs)
+        for entity_id, path in paths.items():
             protenix_inputs["sequences"][entity_id - 1]["proteinChain"]["templatesPath"] = path
 
     bonded = getattr(cplx_input, "bonded_atom_pairs", None) or []

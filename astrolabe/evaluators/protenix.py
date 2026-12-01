@@ -344,6 +344,7 @@ class ProtenixEvaluator(Evaluator):
     def prepare_input(self, inputs, runtime_config, *, core=False):
         result = {}
         for oligo_name, cplx_input in inputs.items():
+            template_proofs = {} if core else None
             projected = getattr(cplx_input, "constraint_ir", None)
             projected = projected if isinstance(projected, _ProtenixCoreConstraints) else {}
             constraints = {field: projected[field] for field in ("pocket", "contact") if field in projected}
@@ -357,9 +358,12 @@ class ProtenixEvaluator(Evaluator):
                 use_templates=bool(
                     getattr(self.model_runner.configs, "use_template", False)
                 ),
+                template_proofs=template_proofs,
             )
             with protenix_msa_encoding_scope(self._msa_encodings):
-                prepared = protenix_from_dict_to_feature(native_input, configs=self.model_runner.configs)
+                prepared = protenix_from_dict_to_feature(
+                    native_input, configs=self.model_runner.configs, template_proofs=template_proofs,
+                )
             data, atom_array, stats = prepared
             cyclic_chain_ids = {
                 str(chain_id)
