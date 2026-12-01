@@ -12,6 +12,7 @@ import time
 import threading
 from collections import defaultdict
 from collections.abc import Mapping
+from tempfile import mkdtemp
 from typing import Sequence
 from types import SimpleNamespace
 from urllib.parse import quote
@@ -555,6 +556,11 @@ class AlphaFold3Evaluator(Evaluator):
         candidate_keys_by_oligo: dict[str, set[tuple[int, int]]] = {}
         scores_by_oligo = {}
         core_input = getattr(self, "_core_evaluation", predictions is not None)
+        core_archive = None
+        if predictions is not None and sample_directory is None:
+            root = Path(self.output_dir) / "core_samples"
+            root.mkdir(parents=True, exist_ok=True)
+            core_archive = Path(mkdtemp(prefix="core-", dir=root))
 
         def write_model_with_ligand_names(source_path, dest_path, lig_name_mapping):
             with open(source_path, "r") as f:
@@ -706,6 +712,13 @@ class AlphaFold3Evaluator(Evaluator):
                 if sample_directory is not None:
                     coordinate_root = sample_directory / f"state-{state_index}"
                     coordinate_root.mkdir()
+                elif core_archive is not None:
+                    archive_state = core_archive / f"state-{state_index}"
+                    archive_state.mkdir()
+                    for (seed, index), source in archive_paths.items():
+                        path = archive_state / f"seed-{seed}_sample-{index}.cif"
+                        shutil.copyfile(source, path)
+                        archive_paths[seed, index] = path
                 predictions.append(af3_state_prediction(
                     oligo_name, outputs[oligo_name], archive.selected, archive_paths,
                     shifted_token_indices=bool(self.query_residue_index_jumps),
