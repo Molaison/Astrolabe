@@ -256,6 +256,13 @@ def parse_arguments(
     with open_dict(args.mutator):
         args.mutator.enabled_aliases = enabled_aliases
 
+    if getattr(args, "predocker", None) is not None:
+        from astrolabe.predocker_config import selected_mutator_predockers
+
+        selected_predockers = selected_mutator_predockers(args, enabled_aliases)
+        with open_dict(args.predocker):
+            args.predocker.enabled_aliases = selected_predockers
+
     # -------------------------------------------------
     # Configure evaluator config
     # -------------------------------------------------

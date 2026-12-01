@@ -105,7 +105,7 @@ def _ast_literal(node: Any) -> Any:
         return None
 
 
-def task_requirements(task_cfg: Any) -> dict:
+def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> dict:
     req_env_keys: set[str] = set()
     req_repo_files: set[str] = set()
     req_env_repo_files: set[tuple[str, str, str]] = set()
@@ -147,7 +147,14 @@ def task_requirements(task_cfg: Any) -> dict:
     evaluator_terms_used = usage.evaluator_terms
     mutator_terms_used = usage.mutator_terms
     predocker_terms_used = usage.predocker_terms
-    loss_types = usage.loss_types
+    tool_loss_types = {
+        "tmscore", "min_dssp_fractions", "ananas_rmsd_raw", "ananas_rmsd_norm",
+        "ph_core_network", "interface_shape_complementarity", "interface_hbond_count",
+        "interface_polar_satisfaction", "short_range_interface_pair_energy",
+    }
+    loss_types = usage.loss_types | (
+        usage.implicit_loss_names & (_pyrosetta_loss_types_from_source() | tool_loss_types)
+    )
     evaluator_types_used = usage.evaluator_types
     mutator_types_used = usage.mutator_types
     predocker_types_used = usage.predocker_types
@@ -173,16 +180,18 @@ def task_requirements(task_cfg: Any) -> dict:
             selector_exprs.append(expr.strip())
 
     # Evaluator requirements
+    af3_defaults = (task_cfg.get("evaluator") or {}).get("alphafold3") or {}
     af3_terms_used = [
-        conf
-        for conf in evaluator_terms_used.values()
+        conf for conf in evaluator_terms_used.values()
         if str(conf.get("_type") or "").strip().lower() == "alphafold3"
+        and conf.get("service_socket", af3_defaults.get("service_socket")) in (None, "", "null", "None")
     ]
     af3_data_pipeline_used = any(
-        _as_bool(conf.get("run_data_pipeline"), default=False) for conf in af3_terms_used
+        _as_bool(conf.get("run_data_pipeline", af3_defaults.get("run_data_pipeline")), default=False)
+        for conf in af3_terms_used
     )
 
-    if any(t.lower() == "alphafold3" for t in evaluator_types_used):
+    if af3_terms_used:
         req_env_keys.add("weight_path.alphafold3")
         if af3_data_pipeline_used:
             req_env_keys |= {
@@ -192,9 +201,12 @@ def task_requirements(task_cfg: Any) -> dict:
                 "hmmer.hmmsearch",
                 "hmmer.hmmbuild",
             }
+    if any(kind.lower() == "alphafold3" for kind in evaluator_types_used):
+        # Attached AF3 still tokenizes input locally. Only model assets and
+        # search executables belong exclusively to the remote service.
         # Validate the package Python will actually import, not a fresh vendor
         # checkout that can hide the container's already-built data files.
-        spec = importlib.util.find_spec("alphafold3")
+        spec = importlib.util.find_spec("alphafold3") if inspect_installation else None
         af3_root = (
             Path(next(iter(spec.submodule_search_locations)))
             if spec is not None and spec.submodule_search_locations
@@ -279,12 +291,14 @@ def task_requirements(task_cfg: Any) -> dict:
             req_env_repo_files.add(
                 ("weight_path.opendde", "checkpoint/opendde.pt", "opendde_checkpoint")
             )
-        if _as_bool(opendde_cfg.get("use_template"), default=False) or any(
-            _as_bool(conf.get("use_template"), default=False) for conf in opendde_terms_used
+        if any(
+            _as_bool(conf.get("use_template", opendde_cfg.get("use_template")), default=False)
+            for conf in opendde_terms_used
         ):
             req_env_keys |= {"hmmer.hmmsearch", "hmmer.hmmbuild"}
-        if _as_bool(opendde_cfg.get("use_rna_msa"), default=False) or any(
-            _as_bool(conf.get("use_rna_msa"), default=False) for conf in opendde_terms_used
+        if any(
+            _as_bool(conf.get("use_rna_msa", opendde_cfg.get("use_rna_msa")), default=False)
+            for conf in opendde_terms_used
         ):
             req_env_keys |= {"hmmer.nhmmer", "hmmer.hmmalign", "hmmer.hmmbuild"}
 
@@ -314,7 +328,7 @@ def task_requirements(task_cfg: Any) -> dict:
             "subprocess_envs.esmfold2.esm_repo_path",
             "subprocess_envs.esmfold2.transformers_repo_path",
         }
-    elif any(t.lower() == "esmfold" for t in evaluator_types_used):
+    if any(t.lower() == "esmfold" for t in evaluator_types_used):
         req_imports |= {"esm2", "torch"}
 
     if any(t.lower() == "rhofold" for t in evaluator_types_used):
@@ -477,6 +491,9 @@ def task_requirements(task_cfg: Any) -> dict:
         }
 
     # Predocker requirements
+    if "dplm" == initializer_mode:
+        req_env_keys |= {"subprocess_envs.dplm.python_bin", "subprocess_envs.dplm.repo_path"}
+
     if "autodock_gpu" in predocker_implementations:
         req_env_keys |= {
             "obabel_path",
@@ -546,8 +563,13 @@ def task_requirements(task_cfg: Any) -> dict:
     if selector_vars & {"sse", "cdr", "bfactor", "interface", "surface", "long_helix_core", "long_loop"}:
         needs_pyrosetta = True
 
-    if needs_pyrosetta:
+    if needs_pyrosetta or enable_pyrosetta or "pyrosetta" in req_imports:
         req_imports.add("pyrosetta")
+        types = task_cfg.get("types") or {}
+        if (isinstance(types, dict) and any(str(kind).lower() in {"s", "smiles", "c", "ccd"}
+                                           for kind in types.values())
+                or task_cfg.get("nonstandard_residues")):
+            req_env_keys.add("molfile_to_params")
 
     env_key_reasons: dict[str, str] = {}
 

@@ -329,7 +329,9 @@ SOFTWARE_IMPORT_SMOKE_MODULES = {
     "esm3": ("esm3", "torch"),
     "rhofold": ("rhofold", "torch"),
     "pyrosetta": ("pyrosetta",),
-    "autodock-vina": ("meeko", "vina"),
+    "autodock-vina": ("vina",),
+    "meeko": ("meeko",),
+    "esm2-runtime": ("esm2",),
 }
 RUNTIME_SUBMODULE_PATHS = (
     "vendor/fakeroot",
@@ -539,12 +541,15 @@ def _prepare_source_archive(*, dry_run: bool) -> None:
         git_dir.rename(REPO_ROOT / ".git")
 
 
-def _validate_submodule_indexes(*, dry_run: bool) -> None:
+def _validate_submodule_indexes(*, dry_run: bool, selected_paths=None) -> None:
     print("+ validate initialized submodule indexes")
     if dry_run:
         return
+    if selected_paths == ():
+        return
+    pathspec = ("--", *selected_paths) if selected_paths is not None else ()
     status = subprocess.run(
-        ["git", "submodule", "status", "--recursive"],
+        ["git", "submodule", "status", "--recursive", *pathspec],
         cwd=REPO_ROOT,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -2297,7 +2302,7 @@ def _download_public_assets(
     dry_run: bool,
 ) -> None:
     del root  # Kept in the function signature for compatibility with earlier callers.
-    selected_set = set(selected or ("alphafold2", "ligandmpnn", "protenix"))
+    selected_set = set(("alphafold2", "ligandmpnn", "protenix") if selected is None else selected)
     protenix_prefetched = False
     if "protenix" in selected_set:
         v2_path = _protenix_download_target(
@@ -3693,6 +3698,14 @@ def _build_sif(
         "--state-root",
         str(root / ".gh_container_setup" / sif.stem),
     ]
+    if args.oci_base_archive:
+        cmd.extend(("--oci-base-archive", str(_expand(args.oci_base_archive))))
+    if args.partial_runtime:
+        cmd.append("--partial-runtime")
+        for name in args.image_software:
+            cmd.extend(("--image-software", name))
+        if args.from_sif:
+            cmd.extend(("--from-sif", args.from_sif))
     if args.container_builder == "apptainer":
         cmd.extend(["--apptainer-bin", apptainer_bin])
     else:
@@ -3717,7 +3730,8 @@ def _build_sif(
     for build_input in args.af3_build_data_inputs:
         cmd.extend(["--build-input", str(build_input)])
     for feature in args.container_build_features:
-        cmd.extend(["--build-feature", feature])
+        if not args.partial_runtime:
+            cmd.extend(["--build-feature", feature])
         feature_license = {
             "pyrosetta": "pyrosetta-license",
             "ananas": "ananas-academic",
@@ -3735,6 +3749,23 @@ def _build_sif(
 
 
 def _run_doctor(args: argparse.Namespace, runner: Path) -> None:
+    if args.task_requirements is not None:
+        code = (
+            "import argparse,json,sys; "
+            "from astrolabe.cli import _cmd_doctor; "
+            "sys.exit(_cmd_doctor(argparse.Namespace("
+            "config_dir=None,env='/opt/Astrolabe/config/env_container.yaml',"
+            "task=None,task_requirements=json.load(sys.stdin),strict=True,format='text',"
+            "show_ok=False,soft_fail=False)))"
+        )
+        cmd = [str(runner), "-c", code]
+        if args.srun:
+            cmd = [*shlex.split(args.srun), *cmd]
+        print("+ check selected task dependencies in the generated runtime")
+        if not args.dry_run:
+            subprocess.run(cmd, cwd=REPO_ROOT, input=json.dumps(args.task_requirements),
+                           text=True, check=True)
+        return
     cmd = [
         str(runner),
         "-c",
@@ -3782,22 +3813,17 @@ def _run_import_smoke(
         "print('container run graph import ok'); "
         "print('container import smoke ok:', ','.join(mods))"
     )
+    if args.partial_runtime:
+        code += (
+            "; import runpy; "
+            "runtime_check=runpy.run_path('/opt/Astrolabe/scripts/installation/container_runtime.py'); "
+            "runtime_check['verify_runtime'](pathlib.Path('/opt/Astrolabe'))"
+        )
     if selected is not None and "esmfold" in set(selected):
         code += (
             "; import astrolabe.evaluators.esmfold as gh_esmfold"
             "; gh_esmfold._load_esmfold_model_class()"
             "; print('ESMFold implementation import ok')"
-        )
-    if (
-        selected is not None
-        and "pyrosetta" not in set(selected)
-        and not getattr(args, "skip_build", False)
-    ):
-        code += (
-            "; import importlib.util"
-            "; assert importlib.util.find_spec('pyrosetta') is None, "
-            "'core/non-PyRosetta SIF unexpectedly contains PyRosetta'"
-            "; print('PyRosetta exclusion ok')"
         )
     cmd = [str(runner), "-c", code]
     if args.srun:
@@ -3920,6 +3946,20 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p.add_argument("--dry-run", action="store_true", help="Print the plan without executing commands.")
+    p.add_argument("--task", help="Derive software from the named Astrolabe run template.")
+    p.add_argument("--config", metavar="PATH",
+                   help="Derive software from a standalone configuration, as in run --standalone.")
+    p.add_argument("--config-dir", help="Use this task template directory.")
+    p.add_argument("--overlay", help="Apply a task config overlay before resolving dependencies.")
+    p.add_argument("--overrides", help="Hydra task overrides, as in astrolabe run.")
+    p.add_argument("--overrides-file", help="Hydra override file, as in astrolabe run.")
+    p.add_argument("--plan", action="store_true", help="Print the task dependency plan as JSON and exit.")
+    p.add_argument("--from-sif", help="Inherit a managed partial SIF and install only missing image software.")
+    p.add_argument("--oci-base-archive", help="Use a local OCI archive of the exact base digest for a fresh build.")
+    p.add_argument("--site-software", action="append", default=[], metavar="NAME",
+                   help="Use a site installation instead of baking this selected tool into the SIF.")
+    p.add_argument("--fpocket-bin", help="Use an existing fpocket executable.")
+    p.add_argument("--hmmer-bin-dir", help="Use the HMMER executables in this existing directory.")
     p.add_argument(
         "--software",
         action="append",
@@ -4037,7 +4077,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--skip-import-smoke", action="store_true", help="Skip container Python import smoke.")
     p.add_argument("--skip-doctor", action="store_true", help="Skip final astrolabe env doctor validation.")
-    p.add_argument("--doctor-task", default="container_smoke", help="Task used for final env doctor.")
+    p.add_argument("--doctor-task", help="Explicit task used for final env doctor in non-task install mode.")
     p.add_argument("--srun", default=None, help="Optional scheduler prefix, e.g. 'srun -p gpu --gres=gpu:h100:1'.")
     p.add_argument("--af3-weights", default=None, help="Required AF3 weights path unless --allow-missing-af3 is set.")
     p.add_argument(
@@ -4147,19 +4187,85 @@ def main(argv: list[str] | None = None) -> int:
     if args.list_software or args.list_software_json:
         print_catalog(as_json=bool(args.list_software_json))
         return 0
-    try:
-        selected_software = resolve_software(args.software)
-    except ValueError as exc:
-        raise SystemExit(str(exc)) from exc
+    from astrolabe.environment_plan import IMAGE_SOFTWARE, LICENSED_IMAGE_SOFTWARE
+
+    args.task_requirements = None
+    selection = None
+    from_config = args.task is not None or args.config is not None
     full_needed = args.needed_softwares == "full"
-    software_selection_requested = bool(args.software)
-    if full_needed and software_selection_requested:
-        raise SystemExit("--needed-softwares full and --software are alternative selection modes; choose one.")
-    if not selected_software:
-        if full_needed:
-            selected_software = resolve_software(LEGACY_FULL_SOFTWARE)
+    if (args.software and (full_needed or from_config)) or (from_config and full_needed):
+        raise SystemExit("--task/--config, --software and --needed-softwares full are alternative selection modes.")
+    if from_config and args.submodule_set is not None:
+        raise SystemExit("Task-driven setup does not allow an unrelated --submodule-set.")
+    if args.plan and not from_config:
+        raise SystemExit("--plan requires --task or --config.")
+    try:
+        if from_config:
+            from astrolabe.cli import _compose_run_task
+            from astrolabe.environment_plan import plan_environment, selected_configuration
+
+            task = _compose_run_task(argparse.Namespace(
+                task=args.task, standalone=args.config, config_dir=args.config_dir,
+                chdir=False, overrides=args.overrides, overrides_file=args.overrides_file,
+                hydra_overrides=[], overlay=args.overlay,
+            ))
+            from astrolabe.runtime_requirements import task_requirements
+
+            selected_config = selected_configuration(task)
+            selection = plan_environment(selected_config)
+            args.task_requirements = task_requirements(selected_config, inspect_installation=False)
+            args.task_requirements["required_commands"] = selection["required_commands"]
+            selected_software = tuple(selection["software"])
         else:
-            selected_software = resolve_software(("core",))
+            selected_software = resolve_software(
+                args.software or (LEGACY_FULL_SOFTWARE if full_needed else ("core",))
+            )
+    except ImportError as exc:
+        raise SystemExit(f"Task composition needs the AstroLabe CPU installation: {exc}") from exc
+    except (ValueError, OSError) as exc:
+        raise SystemExit(str(exc)) from exc
+    args.partial_runtime = from_config or bool(args.software) or bool(args.from_sif)
+    if from_config and args.doctor_task:
+        raise SystemExit("--task/--config already selects the final doctor checks; omit --doctor-task.")
+    if not from_config and not args.doctor_task:
+        if args.partial_runtime:
+            args.skip_doctor = True  # The selected import/tool probes still run.
+        else:
+            args.doctor_task = "container_smoke"
+    site_software = set(args.site_software)
+    if site_software - set(selected_software):
+        raise SystemExit("--site-software must name software selected by this task or --software.")
+    # Recognize an explicit install or a site executable without checking any
+    # unrelated tool on PATH.
+    if "hmmer" in selected_software:
+        hmmer = args.hmmer_bin_dir or os.environ.get("GH_HMMER_DIR")
+        programs = [key.split(".")[-1] for key in (selection or {}).get("required_env_keys", [])
+                    if key.startswith("hmmer.")] or ["jackhmmer", "nhmmer", "hmmalign", "hmmsearch", "hmmbuild"]
+        found = [shutil.which(program) for program in programs] if hmmer is None else []
+        if found and all(found) and len({Path(path).parent for path in found}) == 1:
+            hmmer = str(Path(found[0]).parent)
+        args.hmmer_programs = programs
+        args.hmmer_bin_dir = hmmer
+        if hmmer is not None:
+            site_software.add("hmmer")
+    for name, override in {
+        "dssp": args.dssp_bin or os.environ.get("GH_DSSP"),
+        "usalign": args.usalign_bin or os.environ.get("GH_USALIGN"),
+        "openbabel": args.obabel_bin or os.environ.get("GH_OBABEL"),
+        "autodock-vina": args.vina_bin or os.environ.get("GH_VINA"),
+        "meeko": args.meeko_python or os.environ.get("GH_MEEKO_PYTHON"),
+        "ananas": args.ananas_bin,
+        "rosetta": args.rosetta_root or args.molfile_to_params,
+    }.items():
+        if name in selected_software and override:
+            site_software.add(name)
+    args.image_software = sorted((set(selected_software) & IMAGE_SOFTWARE) - site_software)
+    if args.plan:
+        for name in site_software:
+            selection["components"][name]["install"] = "site"
+        selection["image_software"] = args.image_software
+        print(json.dumps(selection, indent=2))
+        return 0
     # Once defaults/profiles are resolved, every plan has exact selection semantics.
     software_selection_explicit = True
     selected_set = set(selected_software)
@@ -4196,7 +4302,36 @@ def main(argv: list[str] | None = None) -> int:
             )
     root = _expand(args.root)
     default_sif_name = "Astrolabe_af3.sif"
+    if args.partial_runtime:
+        default_sif_name = f"Astrolabe_{args.profile}.sif"
     sif = _expand(args.sif) if args.sif else root / "images" / default_sif_name
+    inherited_software = set()
+    if args.from_sif:
+        parent = _expand(args.from_sif)
+        if args.skip_build or args.remote or args.container_builder != "apptainer":
+            raise SystemExit("--from-sif requires a local Apptainer build; for direct reuse pass --skip-build --sif.")
+        parent_metadata = Path(str(parent) + ".build.json")
+        try:
+            metadata = json.loads(parent_metadata.read_text())
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"Unable to read managed parent metadata {parent_metadata}: {exc}") from exc
+        if not metadata.get("build_contract", {}).get("partial_runtime"):
+            raise SystemExit("--from-sif requires a managed partial SIF")
+        inherited_software = set(metadata["build_features"])
+        if inherited_software.issuperset(args.image_software):
+            print(f"Reusing {parent}: all requested image software is already installed.")
+            sif = parent
+            args.skip_build = True
+            args.from_sif = None
+        elif not args.sif:
+            raise SystemExit("--from-sif needs a distinct --sif output path when adding software.")
+        elif sif == parent or (sif.is_file() and sif.samefile(parent)):
+            raise SystemExit("Choose a new --sif; an incremental build must not overwrite its parent.")
+        missing_acceptance = inherited_software & LICENSED_IMAGE_SOFTWARE
+        for name in sorted(missing_acceptance):
+            if SOFTWARE[name].license_id not in accepted_licenses and not args.skip_build:
+                raise SystemExit(f"Child will inherit {name}; record --accept-license {SOFTWARE[name].license_id}.")
+    added_software = set(args.image_software) - inherited_software
     args.container_build_cache = (
         _expand(args.container_build_cache)
         if args.container_build_cache
@@ -4219,9 +4354,8 @@ def main(argv: list[str] | None = None) -> int:
     args.fakeroot_bin_resolved = None
     args.af3_build_data_inputs = []
     args.container_build_features = tuple(
-        feature
-        for feature in ("pyrosetta", "ananas", "rosetta")
-        if feature in selected_set
+        sorted(inherited_software | set(args.image_software))
+        if args.partial_runtime else sorted(LICENSED_IMAGE_SOFTWARE & selected_set)
     )
 
     container_prefetch_selected = bool(
@@ -4245,7 +4379,14 @@ def main(argv: list[str] | None = None) -> int:
         (not args.skip_build and args.container_builder == "apptainer")
         or (runner_needed and args.runner_backend == "apptainer")
     )
-    af3_weights, af3_from_env = _expand_arg_or_env(args.af3_weights, "GH_WEIGHT_AF3")
+    if (selection is not None and "alphafold3" in selected_set
+            and "weight_path.alphafold3" not in selection["required_env_keys"]):
+        args.allow_missing_af3 = True
+        # In attach-only mode the client still needs AF3 input chemistry, but
+        # must not inspect weights supplied for an unrelated local run.
+        af3_weights, af3_from_env = None, False
+    else:
+        af3_weights, af3_from_env = _expand_arg_or_env(args.af3_weights, "GH_WEIGHT_AF3")
     af3_required = "alphafold3" in selected_set and not args.allow_missing_af3
     if af3_weights is None and af3_required:
         raise SystemExit("--af3-weights is required unless --allow-missing-af3 is set.")
@@ -4257,15 +4398,27 @@ def main(argv: list[str] | None = None) -> int:
             build_features=None,
             require_build_metadata=True,
         )
-    af2_params, af2_from_env = _expand_arg_or_env(args.af2_params, "GH_WEIGHT_AF2")
+        metadata = json.loads(Path(str(sif) + ".build.json").read_text())
+        if args.partial_runtime and metadata["build_contract"].get("partial_runtime"):
+            missing = set(args.image_software) - set(prebuilt_container_identity["build_features"])
+            if missing:
+                raise SystemExit(f"Prebuilt SIF lacks {', '.join(sorted(missing))}; use --from-sif to add it.")
+    def check_selected(names: str) -> bool:
+        return not from_config or bool(selected_set.intersection(names.split()))
+
+    def site_path(names, raw, env_key):
+        return _expand_arg_or_env(raw, env_key) if check_selected(names) else (None, False)
+
+    def site_python(names, raw, env_key):
+        return _expand_python_arg_or_env(raw, env_key) if check_selected(names) else (None, False)
+
+    af2_params, af2_from_env = site_path("alphafold2", args.af2_params, "GH_WEIGHT_AF2")
     af2_data_dir = _normalize_af2_data_dir(str(af2_params)) if af2_params else None
     if af2_data_dir is None and (
         "alphafold2" in selected_set and (software_selection_explicit or args.download_public_assets)
     ):
         af2_data_dir = root / "assets" / "alphafold2"
-    ligandmpnn_dir, ligandmpnn_from_env = _expand_arg_or_env(
-        args.ligandmpnn_params,
-        "GH_WEIGHT_LIGANDMPNN",
+    ligandmpnn_dir, ligandmpnn_from_env = site_path("ligandmpnn", args.ligandmpnn_params, "GH_WEIGHT_LIGANDMPNN",
     )
     if ligandmpnn_dir is None:
         ligandmpnn_dir = root / "assets" / "ligandmpnn"
@@ -4273,13 +4426,14 @@ def main(argv: list[str] | None = None) -> int:
         protenix_dir,
         protenix_from_env,
         protenix_env_paths,
-    ) = _protenix_root_from_arg_or_env(args.protenix_assets)
+    ) = (_protenix_root_from_arg_or_env(args.protenix_assets)
+         if check_selected("protenix") else (None, False, {}))
     if protenix_dir is None:
         protenix_dir = root / "repos" / "Protenix"
-    boltz_cache, boltz_from_env = _expand_arg_or_env(args.boltz_cache, "GH_WEIGHT_BOLTZ")
+    boltz_cache, boltz_from_env = site_path("boltz", args.boltz_cache, "GH_WEIGHT_BOLTZ")
     if boltz_cache is None and "boltz" in selected_set and software_selection_explicit:
         boltz_cache = root / "assets" / "boltz"
-    chai_cache, _chai_from_env = _expand_arg_or_env(args.chai_cache, "CHAI_DOWNLOADS_DIR")
+    chai_cache, _chai_from_env = site_path("chai1", args.chai_cache, "CHAI_DOWNLOADS_DIR")
     if chai_cache is None:
         chai_cache = root / "assets" / "chai1"
     torch_cache, _torch_from_env = _expand_arg_or_env(args.torch_cache, "TORCH_HOME")
@@ -4288,8 +4442,7 @@ def main(argv: list[str] | None = None) -> int:
     hf_cache, _hf_from_env = _expand_arg_or_env(args.hf_cache, "HF_HOME")
     if hf_cache is None:
         hf_cache = root / "cache" / "huggingface"
-    rhofold_asset, _rhofold_from_env = _expand_arg_or_env(
-        args.rhofold_assets, "GH_RHOFOLD_CHECKPOINT"
+    rhofold_asset, _rhofold_from_env = site_path("rhofold", args.rhofold_assets, "GH_RHOFOLD_CHECKPOINT"
     )
     rhofold_checkpoint = (
         rhofold_asset
@@ -4297,99 +4450,91 @@ def main(argv: list[str] | None = None) -> int:
         and (rhofold_asset.is_file() or rhofold_asset.suffix in {".pt", ".pth", ".ckpt"})
         else (rhofold_asset or root / "assets" / "rhofold") / "checkpoint.pt"
     )
-    opendde_assets, _opendde_assets_from_env = _expand_arg_or_env(
-        args.opendde_assets, "OPENDDE_ROOT_DIR"
+    opendde_assets, _opendde_assets_from_env = site_path("opendde", args.opendde_assets, "OPENDDE_ROOT_DIR"
     )
     if opendde_assets is None:
         opendde_assets = root / "repos" / "opendde"
-    rosetta_root = _expand(args.rosetta_root) if args.rosetta_root else None
-    molfile_to_params = _expand(args.molfile_to_params) if args.molfile_to_params else None
-    haddock3_wheel = _expand(args.haddock3_wheel) if args.haddock3_wheel else None
-    haddock3_bin = _expand(args.haddock3_bin) if args.haddock3_bin else None
+    rosetta_root = _expand(args.rosetta_root) if args.rosetta_root and check_selected("rosetta") else None
+    molfile_to_params = _expand(args.molfile_to_params) if args.molfile_to_params and check_selected("rosetta") else None
+    haddock3_wheel = _expand(args.haddock3_wheel) if args.haddock3_wheel and check_selected("haddock3") else None
+    haddock3_bin = None
+    if "haddock3" in selected_set or (args.haddock3_bin and not from_config):
+        candidate = args.haddock3_bin or os.environ.get("GH_HADDOCK3_BIN") or shutil.which("haddock3")
+        haddock3_bin = _expand(candidate) if candidate else None
     if haddock3_bin is None and full_needed:
         candidate = root / "envs" / "haddock3" / "bin" / "haddock3"
         haddock3_bin = candidate if candidate.exists() else None
-    autodock_gpu = _expand(args.autodock_gpu) if args.autodock_gpu else None
-    autogrid4_bin = _expand(args.autogrid4_bin) if args.autogrid4_bin else None
-    dssp_bin = _expand(args.dssp_bin) if args.dssp_bin else None
-    usalign_bin, usalign_from_env = _expand_arg_or_env(args.usalign_bin, "GH_USALIGN")
-    obabel_bin = _expand(args.obabel_bin) if args.obabel_bin else None
-    vina_bin = _expand(args.vina_bin) if args.vina_bin else None
-    ananas_bin = _expand(args.ananas_bin) if args.ananas_bin else None
-    meeko_python, _meeko_from_env = _expand_python_arg_or_env(
-        args.meeko_python, "GH_MEEKO_PYTHON"
+    autodock_value, grid_value = (
+        (args.autodock_gpu, args.autogrid4_bin) if check_selected("autodock-gpu") else (None, None)
     )
-    dplm_python, _dplm_from_env = _expand_python_arg_or_env(
-        args.dplm_python, "GH_DPLM_PYTHON"
+    if "autodock-gpu" in selected_set:
+        autodock_value = (autodock_value or os.environ.get("GH_AUTODOCK_GPU")
+                          or shutil.which("autodock_gpu_128wi") or shutil.which("autodock_gpu"))
+        grid_value = grid_value or os.environ.get("GH_AUTOGRID4") or shutil.which("autogrid4")
+    autodock_gpu = _expand(autodock_value) if autodock_value else None
+    autogrid4_bin = _expand(grid_value) if grid_value else None
+    dssp_value = (args.dssp_bin if check_selected("dssp") else None) or (os.environ.get("GH_DSSP") if "dssp" in selected_set else None)
+    dssp_bin = _expand(dssp_value) if dssp_value else None
+    usalign_bin, usalign_from_env = site_path("usalign", args.usalign_bin, "GH_USALIGN")
+    obabel_value = (args.obabel_bin if check_selected("openbabel") else None) or (os.environ.get("GH_OBABEL") if "openbabel" in selected_set else None)
+    vina_value = (args.vina_bin if check_selected("autodock-vina") else None) or (os.environ.get("GH_VINA") if "autodock-vina" in selected_set else None)
+    obabel_bin = _expand(obabel_value) if obabel_value else None
+    vina_bin = _expand(vina_value) if vina_value else None
+    ananas_bin = _expand(args.ananas_bin) if args.ananas_bin and check_selected("ananas") else None
+    meeko_python, _meeko_from_env = site_python("meeko", args.meeko_python, "GH_MEEKO_PYTHON"
     )
-    nampnn_python, _nampnn_from_env = _expand_python_arg_or_env(
-        args.nampnn_python, "GH_NAMPNN_PYTHON"
+    dplm_python, _dplm_from_env = site_python("dplm", args.dplm_python, "GH_DPLM_PYTHON"
     )
-    rpxdock_python, _rpxdock_from_env = _expand_python_arg_or_env(
-        args.rpxdock_python, "GH_RPXDOCK_PYTHON"
+    nampnn_python, _nampnn_from_env = site_python("nampnn", args.nampnn_python, "GH_NAMPNN_PYTHON"
     )
-    opendde_python, _opendde_from_env = _expand_python_arg_or_env(
-        args.opendde_python, "GH_OPENDDE_PYTHON"
+    rpxdock_python, _rpxdock_from_env = site_python("rpxdock", args.rpxdock_python, "GH_RPXDOCK_PYTHON"
     )
-    esmfold2_python, _esmfold2_from_env = _expand_python_arg_or_env(
-        args.esmfold2_python, "GH_ESMFOLD2_PYTHON"
+    opendde_python, _opendde_from_env = site_python("opendde", args.opendde_python, "GH_OPENDDE_PYTHON"
     )
-    surfdesign_python, _surfdesign_python_from_env = _expand_python_arg_or_env(
-        args.surfdesign_python, "GH_SURFDESIGN_PYTHON"
+    esmfold2_python, _esmfold2_from_env = site_python("esmfold2", args.esmfold2_python, "GH_ESMFOLD2_PYTHON"
     )
-    surfdesign_repo, _surfdesign_repo_from_env = _expand_arg_or_env(
-        args.surfdesign_repo, "GH_SURFDESIGN_REPO"
+    surfdesign_python, _surfdesign_python_from_env = site_python("surfdesign", args.surfdesign_python, "GH_SURFDESIGN_PYTHON"
+    )
+    surfdesign_repo, _surfdesign_repo_from_env = site_path("surfdesign", args.surfdesign_repo, "GH_SURFDESIGN_REPO"
     )
     if surfdesign_repo is None:
         surfdesign_repo = REPO_ROOT / "vendor" / "surfdesign"
-    surfdesign_experiment, _surfdesign_experiment_from_env = _expand_arg_or_env(
-        args.surfdesign_experiment, "GH_WEIGHT_SURFDESIGN"
+    surfdesign_experiment, _surfdesign_experiment_from_env = site_path("surfdesign", args.surfdesign_experiment, "GH_WEIGHT_SURFDESIGN"
     )
     if surfdesign_experiment is None:
         surfdesign_experiment = root / "assets" / "surfdesign"
-    surfpro_python, _surfpro_python_from_env = _expand_python_arg_or_env(
-        args.surfpro_python, "GH_SURFPRO_PYTHON"
+    surfpro_python, _surfpro_python_from_env = site_python("surfpro", args.surfpro_python, "GH_SURFPRO_PYTHON"
     )
-    surfpro_repo, _surfpro_repo_from_env = _expand_arg_or_env(
-        args.surfpro_repo, "GH_SURFPRO_REPO"
+    surfpro_repo, _surfpro_repo_from_env = site_path("surfpro", args.surfpro_repo, "GH_SURFPRO_REPO"
     )
     if surfpro_repo is None:
         surfpro_repo = REPO_ROOT / "vendor" / "surfpro"
-    surfpro_msms, _surfpro_msms_from_env = _expand_arg_or_env(
-        args.surfpro_msms, "GH_SURFPRO_MSMS"
+    surfpro_msms, _surfpro_msms_from_env = site_path("surfpro", args.surfpro_msms, "GH_SURFPRO_MSMS"
     )
-    surfpro_pdb_to_xyzrn, _surfpro_pdb_to_xyzrn_from_env = _expand_arg_or_env(
-        args.surfpro_pdb_to_xyzrn, "GH_SURFPRO_PDB_TO_XYZRN"
+    surfpro_pdb_to_xyzrn, _surfpro_pdb_to_xyzrn_from_env = site_path("surfpro", args.surfpro_pdb_to_xyzrn, "GH_SURFPRO_PDB_TO_XYZRN"
     )
-    rapidock_python, _rapidock_from_env = _expand_python_arg_or_env(
-        args.rapidock_python, "GH_RAPIDOCK_PYTHON"
+    rapidock_python, _rapidock_from_env = site_python("rapidock", args.rapidock_python, "GH_RAPIDOCK_PYTHON"
     )
-    rapidock_repo, _rapidock_repo_from_env = _expand_arg_or_env(
-        args.rapidock_repo, "GH_RAPIDOCK_REPO"
+    rapidock_repo, _rapidock_repo_from_env = site_path("rapidock", args.rapidock_repo, "GH_RAPIDOCK_REPO"
     )
     if rapidock_repo is None:
         rapidock_repo = root / "repos" / "RAPiDock"
-    rapidock_weights, _rapidock_weights_from_env = _expand_arg_or_env(
-        args.rapidock_weights, "GH_WEIGHT_RAPIDOCK"
+    rapidock_weights, _rapidock_weights_from_env = site_path("rapidock", args.rapidock_weights, "GH_WEIGHT_RAPIDOCK"
     )
     if rapidock_weights is None:
         rapidock_weights = rapidock_repo / "train_models" / "CGTensorProductEquivariantModel"
-    rf3_python, _rf3_python_from_env = _expand_python_arg_or_env(
-        args.rf3_python, "GH_RF3_PYTHON"
+    rf3_python, _rf3_python_from_env = site_python("rf3 rfd3", args.rf3_python, "GH_RF3_PYTHON"
     )
-    rf3_repo, _rf3_repo_from_env = _expand_arg_or_env(args.rf3_repo, "GH_RF3_REPO")
-    rf3_checkpoint, _rf3_checkpoint_from_env = _expand_arg_or_env(
-        args.rf3_checkpoint, "GH_WEIGHT_RF3"
+    rf3_repo, _rf3_repo_from_env = site_path("rf3 rfd3", args.rf3_repo, "GH_RF3_REPO")
+    rf3_checkpoint, _rf3_checkpoint_from_env = site_path("rf3", args.rf3_checkpoint, "GH_WEIGHT_RF3"
     )
     if rf3_checkpoint is None:
         rf3_checkpoint = root / "assets" / "foundry" / "rf3_latest.ckpt"
-    rfd3_checkpoint, _rfd3_checkpoint_from_env = _expand_arg_or_env(
-        args.rfd3_checkpoint, "GH_WEIGHT_RFD3"
+    rfd3_checkpoint, _rfd3_checkpoint_from_env = site_path("rfd3", args.rfd3_checkpoint, "GH_WEIGHT_RFD3"
     )
     if rfd3_checkpoint is None:
         rfd3_checkpoint = root / "assets" / "foundry" / "rfd3_latest.ckpt"
-    surfpro_asset_path, _surfpro_asset_from_env = _expand_arg_or_env(
-        args.surfpro_checkpoint, "GH_WEIGHT_SURFPRO"
+    surfpro_asset_path, _surfpro_asset_from_env = site_path("surfpro", args.surfpro_checkpoint, "GH_WEIGHT_SURFPRO"
     )
     if surfpro_asset_path is None:
         surfpro_checkpoint = (
@@ -4399,15 +4544,14 @@ def main(argv: list[str] | None = None) -> int:
         surfpro_checkpoint = surfpro_asset_path / "checkpoint_best.pt"
     else:
         surfpro_checkpoint = surfpro_asset_path
-    if surfpro_checkpoint.name != "checkpoint_best.pt":
+    if "surfpro" in selected_set and surfpro_checkpoint.name != "checkpoint_best.pt":
         raise SystemExit(
             "SurfPro checkpoint must be named checkpoint_best.pt so the generated "
             f"runtime config resolves it exactly: {surfpro_checkpoint}"
         )
-    carbondesign_repo, _carbondesign_from_env = _expand_arg_or_env(
-        args.carbondesign_repo, "GH_CARBONDESIGN_REPO"
+    carbondesign_repo, _carbondesign_from_env = site_path("carbondesign", args.carbondesign_repo, "GH_CARBONDESIGN_REPO"
     )
-    libgfortran3 = _expand(args.libgfortran3) if args.libgfortran3 else None
+    libgfortran3 = _expand(args.libgfortran3) if args.libgfortran3 and check_selected("dalphaball") else None
 
     if args.submodule_jobs < 1:
         raise SystemExit("--submodule-jobs must be >= 1")
@@ -4518,15 +4662,26 @@ def main(argv: list[str] | None = None) -> int:
         submodule_set = args.submodule_set or (
             "needed_softwares" if full_needed and not software_selection_explicit else "runtime"
         )
-        selected_only = bool(
-            software_selection_explicit and args.skip_build and args.submodule_set is None
-        )
-        extra_submodules = (
-            selected_submodules(selected_software) if software_selection_explicit else ()
-        )
+        selected_only = args.partial_runtime and args.submodule_set is None
+        if selected_only:
+            needed_sources = set(selected_software) - (inherited_software | site_software)
+            if args.activate_checkout:
+                needed_sources |= set(selected_software) - site_software
+            elif args.skip_build:
+                needed_sources -= IMAGE_SOFTWARE - {"nampnn"}
+            # Only host runtimes using their vendored default need submodules;
+            # --site-software is an explicit policy to use an existing runtime.
+            extra_submodules = selected_submodules(sorted(needed_sources))
+            if (not args.skip_build and args.fakeroot
+                    and not shutil.which("fakeroot")
+                    and not (root / "tools/fakeroot/bin/fakeroot").is_file()):
+                extra_submodules = (*extra_submodules, "vendor/fakeroot")
+        else:
+            extra_submodules = selected_submodules(selected_software)
         if not selected_only or extra_submodules:
             _run(
-                ["git", "submodule", "sync", "--recursive"],
+                ["git", "submodule", "sync", "--recursive",
+                 *(("--", *extra_submodules) if selected_only else ())],
                 cwd=REPO_ROOT,
                 dry_run=args.dry_run,
             )
@@ -4538,7 +4693,9 @@ def main(argv: list[str] | None = None) -> int:
                 selected_only=selected_only,
             )
             _run(submodule_cmd, cwd=REPO_ROOT, dry_run=args.dry_run)
-            _validate_submodule_indexes(dry_run=args.dry_run)
+            _validate_submodule_indexes(
+                dry_run=args.dry_run, selected_paths=extra_submodules if selected_only else None,
+            )
             _apply_vendor_patches(
                 dry_run=args.dry_run,
                 selected_paths=extra_submodules if selected_only else None,
@@ -4618,10 +4775,19 @@ def main(argv: list[str] | None = None) -> int:
         args.fakeroot_bin_resolved = _ensure_fakeroot(root, dry_run=args.dry_run)
 
     host_env_only = (
-        selected_host_envs(selected_software)
+        selected_host_envs(
+            name for name in selected_software
+            if name not in site_software and not (args.partial_runtime and name in IMAGE_SOFTWARE)
+        )
         if software_selection_explicit
         else None
     )
+    if host_env_only is not None and args.partial_runtime:
+        existing_pythons = {
+            "dplm": dplm_python, "esmfold2": esmfold2_python, "opendde": opendde_python,
+            "rapidock": rapidock_python, "rpxdock": rpxdock_python,
+        }
+        host_env_only = tuple(name for name in host_env_only if not existing_pythons.get(name))
     surface_env = {}
     if "surfdesign" in selected_set:
         surface_env.update(
@@ -4973,7 +5139,7 @@ def main(argv: list[str] | None = None) -> int:
         _append_bind(binds, surfpro_checkpoint.parent, "/models/surfpro")
         env_defaults["GH_WEIGHT_SURFPRO"] = "/models/surfpro"
 
-    if selected_required("rosetta"):
+    if selected_required("rosetta") and "rosetta" not in site_software:
         env_defaults["GH_MOLFILE_TO_PARAMS"] = "/rosetta/molfile_to_params.py"
     else:
         _append_molfile_to_params_bind(
@@ -5048,7 +5214,7 @@ def main(argv: list[str] | None = None) -> int:
         label="Vina executable",
         executable=True,
     )
-    if selected_required("ananas"):
+    if selected_required("ananas") and "ananas" not in site_software:
         env_defaults["GH_ANANAS"] = "/usr/local/bin/AnAnaS"
     else:
         _append_file_bind_and_env(
@@ -5316,6 +5482,44 @@ def main(argv: list[str] | None = None) -> int:
         env_prepends.append(("LD_LIBRARY_PATH", "/host-libs/libgfortran3"))
         env_defaults["APPTAINERENV_LD_LIBRARY_PATH"] = "/host-libs/libgfortran3"
 
+    if "fpocket" in selected_set:
+        configured_commands = set((selection or {}).get("required_commands", {}).values())
+        fpocket = args.fpocket_bin or os.environ.get("GH_FPOCKET") or shutil.which("fpocket")
+        if not configured_commands or "fpocket" in configured_commands:
+            _append_file_bind_and_env(
+                binds=binds, env_defaults=env_defaults,
+                host_path=_expand(fpocket) if fpocket else None,
+                container_path="/tools/fpocket", env_key="GH_FPOCKET",
+                required=True, executable=True, label="fpocket (use --fpocket-bin)",
+            )
+        for command in sorted(configured_commands - {"fpocket"}):
+            binary = _expand(shutil.which(command) or command)
+            _require_path(binary, label="configured fpocket", executable=True)
+            if Path(command).is_absolute():
+                _append_bind(binds, binary, command)
+            else:
+                raise SystemExit("Set fpocket_path to an absolute path or use the fpocket default.")
+    for service in (selection or {}).get("attached_services", []):
+        socket = _expand(service["socket"])
+        if not args.dry_run and not socket.is_socket():
+            raise SystemExit(f"AF3 service {service['alias']} requires a live Unix socket at {socket}.")
+        _append_bind(binds, socket.parent, str(socket.parent))
+    if "hmmer" in selected_set:
+        if args.hmmer_bin_dir:
+            hmdir = _expand(args.hmmer_bin_dir)
+            for program in args.hmmer_programs:
+                _require_path(hmdir / program, label=f"HMMER {program}", executable=True)
+            _append_bind(binds, hmdir, "/tools/hmmer/bin")
+            container_bindir = "/tools/hmmer/bin"
+        else:
+            if "hmmer" in site_software:
+                raise SystemExit("Site HMMER is not on PATH; use --hmmer-bin-dir.")
+            container_bindir = "/usr/bin"
+        for program in args.hmmer_programs:
+            env_defaults[f"GH_{program.upper()}"] = f"{container_bindir}/{program}"
+    if args.partial_runtime and "usalign" in selected_set and usalign_bin is None:
+        env_defaults["GH_USALIGN"] = "/usr/bin/USalign"
+
     binds.extend(args.extra_bind)
     for raw in args.env_default:
         key, value = _parse_assignment(raw, "--env-default")
@@ -5378,15 +5582,16 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     if not args.skip_build:
-        args.af3_build_data_inputs = _stage_af3_build_data_cache(
-            root=root,
-            build_cache=args.container_build_cache,
-            ccd_pickle=args.af3_ccd_pickle,
-            chemical_component_sets_pickle=args.af3_chemical_component_sets_pickle,
-            components_cif=args.af3_components_cif,
-            dry_run=args.dry_run,
-        )
-        if "pyrosetta" in selected_set:
+        if not args.partial_runtime or "alphafold3" in added_software:
+            args.af3_build_data_inputs = _stage_af3_build_data_cache(
+                root=root,
+                build_cache=args.container_build_cache,
+                ccd_pickle=args.af3_ccd_pickle,
+                chemical_component_sets_pickle=args.af3_chemical_component_sets_pickle,
+                components_cif=args.af3_components_cif,
+                dry_run=args.dry_run,
+            )
+        if "pyrosetta" in (added_software if args.partial_runtime else selected_set):
             pyrosetta_input = _stage_pyrosetta_wheel_cache(
                 root=root,
                 build_cache=args.container_build_cache,
@@ -5395,14 +5600,14 @@ def main(argv: list[str] | None = None) -> int:
             )
             if pyrosetta_input is not None:
                 args.af3_build_data_inputs.append(pyrosetta_input)
-        if "ananas" in selected_set:
+        if "ananas" in (added_software if args.partial_runtime else selected_set):
             args.af3_build_data_inputs.append(
                 _stage_ananas_archive_cache(
                     build_cache=args.container_build_cache,
                     dry_run=args.dry_run,
                 )
             )
-        if "rosetta" in selected_set:
+        if "rosetta" in (added_software if args.partial_runtime else selected_set):
             args.af3_build_data_inputs.append(
                 _stage_rosetta_tools_cache(
                     build_cache=args.container_build_cache,

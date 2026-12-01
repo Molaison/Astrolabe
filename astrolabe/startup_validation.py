@@ -384,6 +384,7 @@ def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment
     active_evaluators = []
     active_mutators = []
     active_alignments = {}
+    active_predocker_aliases = set()
     active_loss_names = set()
     default_stage = stages.get("default") or {}
     all_losses = not bool(stages)
@@ -403,8 +404,9 @@ def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment
     for family, terms in terms_by_family.items():
         for alias, term in terms.items():
             if family == "predocker":
-                enabled_predockers = predocker_section.get("enabled_aliases")
-                if enabled_predockers is not None and alias not in enabled_predockers:
+                if stages and alias not in active_predocker_aliases:
+                    continue
+                if isinstance(predocker_enabled, list) and alias not in predocker_enabled:
                     continue
             if term is None:
                 if family == "predocker":
@@ -488,6 +490,7 @@ def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment
                     if not isinstance(chain, list) or not all(isinstance(a, str) for a in chain):
                         errors.append(f"{path}.predocker: expected a list of aliases")
                     else:
+                        active_predocker_aliases.update(chain)
                         for ref in chain:
                             if terms_by_family["predocker"].get(ref) is None:
                                 errors.append(f"{path}.predocker: unknown predocker alias {ref!r}")

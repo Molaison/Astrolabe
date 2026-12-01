@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass
 import json
 from typing import Iterable
 
-from astrolabe.evaluators.rna import RNA_BACKENDS
+from astrolabe.rna_backend_catalog import RNA_BACKENDS
 
 
 @dataclass(frozen=True)
@@ -65,12 +65,33 @@ SOFTWARE: dict[str, SoftwareSpec] = {
         )
         for name, spec in RNA_BACKENDS.items()
     },
+    "hmmer": SoftwareSpec(
+        "hmmer", "Sequence search executables selected by data-pipeline options",
+        "system", "Install the Ubuntu HMMER package in the container or bind an existing compatible bin directory.",
+    ),
+    "openbabel": SoftwareSpec(
+        "openbabel", "Small-molecule format conversion",
+        "container", "Install the pinned Open Babel conda build or bind a compatible installation.",
+    ),
+    "fpocket": SoftwareSpec(
+        "fpocket", "Pocket detection used by small_molecule method fpocket",
+        "manual-binary", "Build fpocket upstream or expose the site executable via --extra-bind and predocker fpocket_path.",
+        asset_urls=("https://github.com/Discngine/fpocket",),
+    ),
+    "chemnet_placer": SoftwareSpec(
+        "chemnet_placer", "PLACER ligand placement",
+        "manual", "Install the PLACER runtime outside the SIF and bind its source, Python and weights using the selected Predocker settings.",
+        asset_urls=("https://github.com/baker-laboratory/PLACER",),
+    ),
     "alphafold3": SoftwareSpec(
         "alphafold3",
         "AlphaFold 3 evaluator",
         "restricted",
         "Google DeepMind AF3 model-parameter access request; supply an existing models directory",
-        submodules=("vendor/alphafold3",),
+        submodules=("vendor/alphafold3", "vendor/abseil-cpp-source",
+                    "vendor/pybind11-source", "vendor/pybind11-abseil-source",
+                    "vendor/libcifpp-source", "vendor/dssp-source", "vendor/libmcfp-source",
+                    "vendor/eigen-source", "vendor/boost-regex-source"),
         license_id="af3-terms",
         asset_urls=("https://github.com/google-deepmind/alphafold3",),
     ),
@@ -94,7 +115,8 @@ SOFTWARE: dict[str, SoftwareSpec] = {
         "Protenix v2 evaluator and constraint model",
         "public-upstream-currently-broken",
         "ByteDance Protenix dependency_url.py; the v2 endpoint currently returns HTTP 403",
-        submodules=("vendor/protenix", "vendor/esm2"),
+        submodules=("vendor/protenix",),
+        requires=("esm2-runtime",),
         asset_urls=(
             "https://protenix.tos-cn-beijing.volces.com/checkpoint/protenix-v2.pt",
             "https://protenix.tos-cn-beijing.volces.com/checkpoint/protenix_base_constraint_v0.5.0.pt",
@@ -119,12 +141,17 @@ SOFTWARE: dict[str, SoftwareSpec] = {
         submodules=("vendor/chai_lab",),
         asset_urls=("https://chaiassets.com/chai1-inference-depencencies/",),
     ),
+    "esm2-runtime": SoftwareSpec(
+        "esm2-runtime", "Shared vendored ESM2 code, without model checkpoints",
+        "bundled-build", "Install the pinned vendor/esm2 package in the shared Python prefix.",
+        submodules=("vendor/esm2",),
+    ),
     "esm2": SoftwareSpec(
         "esm2",
         "ESM2 sequence mutator",
         "public",
         "Meta fair-esm model and regression URLs from vendor/esm2",
-        submodules=("vendor/esm2",),
+        requires=("esm2-runtime",),
         asset_urls=("https://dl.fbaipublicfiles.com/fair-esm/models/esm2_t33_650M_UR50D.pt",),
     ),
     "esmif": SoftwareSpec(
@@ -132,7 +159,7 @@ SOFTWARE: dict[str, SoftwareSpec] = {
         "ESM inverse-folding mutator",
         "public",
         "Meta fair-esm ESM-IF1 checkpoint used by vendor/esm2",
-        submodules=("vendor/esm2",),
+        requires=("esm2-runtime",),
         asset_urls=("https://dl.fbaipublicfiles.com/fair-esm/models/esm_if1_gvp4_t16_142M_UR50.pt",),
     ),
     "esmfold": SoftwareSpec(
@@ -140,7 +167,8 @@ SOFTWARE: dict[str, SoftwareSpec] = {
         "In-process ESMFold evaluator",
         "public-explicit-prefetch",
         "Meta fair-esm ESMFold checkpoint; GH intentionally disables lazy download",
-        submodules=("vendor/esm2", "vendor/openfold_esm2"),
+        submodules=("vendor/openfold_esm2",),
+        requires=("esm2-runtime",),
         asset_urls=("https://dl.fbaipublicfiles.com/fair-esm/models/esmfold_3B_v1.pt",),
     ),
     "esm3": SoftwareSpec(
@@ -230,14 +258,19 @@ SOFTWARE: dict[str, SoftwareSpec] = {
         "autodock-vina",
         "AutoDock Vina, Meeko and OpenBabel predocker",
         "container",
-        "Already installed in the unified container runtime",
+        "Install Vina and Meeko in the container or bind site copies.",
+        requires=("openbabel", "meeko"),
+    ),
+    "meeko": SoftwareSpec(
+        "meeko", "Docking ligand/receptor preparation",
+        "container", "Install pinned Meeko in the shared Python prefix or bind a compatible installation.",
     ),
     "autodock-gpu": SoftwareSpec(
         "autodock-gpu",
         "AutoDock-GPU predocker",
         "manual-binary",
         "Supply licensed/site-compatible AutoDock-GPU and AutoGrid4 executables",
-        requires=("autodock-vina",),
+        requires=("openbabel", "meeko"),
     ),
     "haddock3": SoftwareSpec(
         "haddock3",
@@ -333,8 +366,7 @@ SOFTWARE: dict[str, SoftwareSpec] = {
         "dssp",
         "DSSP-based losses",
         "container",
-        "Built from the vendored DSSP source in the unified SIF",
-        submodules=("vendor/dssp-source",),
+        "Install pinned DSSP in the container or bind a compatible mkdssp executable.",
     ),
     "usalign": SoftwareSpec(
         "usalign",

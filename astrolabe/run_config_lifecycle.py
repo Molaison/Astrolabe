@@ -414,7 +414,8 @@ def build_persisted_run_config(args: Any, *, resolve: bool = False) -> Any:
     )
     predocker_cfg = raw.get("predocker")
     if isinstance(predocker_cfg, dict):
-        predocker_cfg["enabled_aliases"] = _collect_enabled_predocker_aliases(raw)
+        if predocker_cfg.get("enabled_aliases") is None:
+            predocker_cfg["enabled_aliases"] = _collect_enabled_predocker_aliases(raw)
     _prune_component_section(predocker_cfg, terms_key="predocker_terms")
     _prune_loss_section(raw.get("loss"), stages_cfg=raw.get("stages"))
     _prune_env_sections(

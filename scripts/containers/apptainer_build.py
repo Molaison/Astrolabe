@@ -230,7 +230,7 @@ def _hardlink_or_copy(src, dst):
         shutil.copy2(src, dst)
 
 
-def _tracked_build_context_files(repo_root):
+def _tracked_build_context_files(repo_root, selected_submodules=None):
     repo_root = pathlib.Path(repo_root).resolve()
 
     def _git_ls_files(worktree, *, include_untracked):
@@ -260,8 +260,9 @@ def _tracked_build_context_files(repo_root):
     try:
         root_files = _git_ls_files(repo_root, include_untracked=False)
         root_untracked = _git_ls_untracked(repo_root)
-        submodule_proc = subprocess.run(
-            ["git", "submodule", "status", "--recursive"],
+        submodule_paths = () if selected_submodules is None else ("--", *selected_submodules)
+        submodule_proc = None if selected_submodules == () else subprocess.run(
+            ["git", "submodule", "status", "--recursive", *submodule_paths],
             cwd=str(repo_root),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -306,7 +307,10 @@ def _tracked_build_context_files(repo_root):
         if source.is_file() or source.is_symlink():
             rel_paths.add(rel_path)
 
-    for raw_line in submodule_proc.stdout.decode("utf-8", errors="replace").splitlines():
+    status_lines = submodule_proc.stdout.decode("utf-8", errors="replace").splitlines() if submodule_proc else ()
+    for raw_line in status_lines:
+        if raw_line.startswith("-") and selected_submodules is not None:
+            raise SystemExit("Selected container submodule is not initialized: %s" % raw_line)
         line = raw_line.strip()
         if not line or raw_line[0] == "-":
             continue
@@ -519,6 +523,24 @@ def _build_contract_fingerprint(contract):
     return hashlib.sha256(
         json.dumps(contract, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
+
+
+def _validate_oci_base_archive(path, definition):
+    """Accept a cached OCI archive only for the digest pinned by the definition."""
+    pinned = _docker_base_from_def(definition).rsplit("@", 1)[-1]
+    if not pinned.startswith("sha256:"):
+        raise SystemExit("An offline base archive requires a digest-pinned recipe")
+    try:
+        with tarfile.open(path, "r:*") as archive:
+            with archive.extractfile("index.json") as stream:
+                manifests = json.load(stream)["manifests"]
+            if len(manifests) != 1 or manifests[0]["digest"] != pinned:
+                raise ValueError(f"expected one manifest at {pinned}")
+            with archive.extractfile("blobs/sha256/" + pinned.split(":")[1]) as stream:
+                if "sha256:" + hashlib.sha256(stream.read()).hexdigest() != pinned:
+                    raise ValueError(f"manifest content does not match {pinned}")
+    except (OSError, ValueError, KeyError, TypeError, tarfile.TarError) as exc:
+        raise SystemExit(f"Invalid offline OCI base {path}: {exc}") from exc
 
 
 def _valid_sha256(value):
@@ -790,14 +812,17 @@ def _run(cmd, cwd=None, env=None):
         raise SystemExit(f"Command failed with exit code {rc}: {printable}")
 
 
-def _write_build_arg_file(path, build_features):
+def _write_build_arg_file(path, build_features, *, partial_runtime=False, add_software=(), reuse=False):
     path = pathlib.Path(path)
-    selected = set(build_features)
+    selected = set(add_software) if partial_runtime else set(build_features)
     values = {
+        "GH_PARTIAL_RUNTIME": int(partial_runtime),
+        "GH_REUSE_RUNTIME": int(reuse),
+        "GH_ADD_SOFTWARE": ",".join(sorted(add_software)) if add_software else "none",
         "GH_INSTALL_PYROSETTA": int("pyrosetta" in selected),
         "GH_INSTALL_ANANAS": int("ananas" in selected),
         "GH_INSTALL_ROSETTA_TOOLS": int("rosetta" in selected),
-        "GH_BUILD_FEATURES": ",".join(sorted(selected)) if selected else "core",
+        "GH_BUILD_FEATURES": ",".join(sorted(build_features)) if build_features else "core",
     }
     path.write_text(
         "".join("%s=%s\n" % item for item in values.items()),
@@ -1448,6 +1473,8 @@ def _build_with_docker(
     def_file,
     repo_root,
     build_features=(),
+    partial_runtime=False,
+    add_software=(),
 ):
     tmp_path = pathlib.Path(tmp_path).resolve()
     stage_repo = pathlib.Path(stage_repo).resolve()
@@ -1461,7 +1488,8 @@ def _build_with_docker(
     for path in (apptainer_cache, apptainer_tmp, tmp_dir):
         path.mkdir(parents=True, exist_ok=True)
     build_arg_file = _write_build_arg_file(
-        docker_work_dir / "build-args.env", build_features
+        docker_work_dir / "build-args.env", build_features,
+        partial_runtime=partial_runtime, add_software=add_software,
     )
     if build_cache:
         (build_cache / "pip").mkdir(parents=True, exist_ok=True)
@@ -1632,6 +1660,12 @@ def main(argv=None):
             "The AF3 definition uses /cache/pip and /cache/mamba when present."
         ),
     )
+    p.add_argument("--partial-runtime", action="store_true",
+                   help="Install only explicitly selected tools in a shared runtime.")
+    p.add_argument("--image-software", action="append", default=[],
+                   help="Software to add in --partial-runtime mode. May be repeated.")
+    p.add_argument("--from-sif", help="Use a managed partial SIF as the read-only parent.")
+    p.add_argument("--oci-base-archive", help="Local OCI archive for the exact digest in From:.")
     p.add_argument(
         "--build-input",
         action="append",
@@ -1789,8 +1823,56 @@ def main(argv=None):
     docker_builder_execution_image = args.docker_builder_image
 
     build_feature_set = set(args.build_feature)
-    if not args.without_pyrosetta:
+    if not args.without_pyrosetta and not args.partial_runtime:
         build_feature_set.update(DEFAULT_BUILD_FEATURES)
+    def_file = _expand(args.def_file)
+    out_path = _expand(args.output)
+    parent = _expand(args.from_sif) if args.from_sif else None
+    oci_archive = _expand(args.oci_base_archive) if args.oci_base_archive else None
+    if oci_archive is not None:
+        if parent or args.builder != "apptainer" or args.remote or args.skip_build:
+            raise SystemExit("--oci-base-archive requires a fresh local Apptainer build")
+        _validate_oci_base_archive(oci_archive, def_file)
+    inherited = set()
+    selected_submodules = None
+    add_software = set()
+    parent_entry = None
+    if args.partial_runtime:
+        sys.path.insert(0, str(repo_root))
+        from astrolabe.environment_plan import IMAGE_SOFTWARE, LICENSED_IMAGE_SOFTWARE
+        from astrolabe.software_catalog import selected_submodules as software_submodules
+
+        if def_file != (repo_root / "container/Astrolabe.af3.def").resolve():
+            raise SystemExit("--partial-runtime requires the built-in container recipe")
+        if args.image_software and set(args.image_software) - IMAGE_SOFTWARE:
+            raise SystemExit("Unknown image software: " + ", ".join(sorted(set(args.image_software) - IMAGE_SOFTWARE)))
+        if parent is not None:
+            if args.builder != "apptainer" or args.remote or args.skip_build:
+                raise SystemExit("--from-sif currently requires a local Apptainer build")
+            if out_path == parent or (out_path.exists() and out_path.samefile(parent)):
+                raise SystemExit("Choose a new --output; an incremental build must not overwrite its parent.")
+            metadata = _json_load(pathlib.Path(str(parent) + ".build.json"))
+            if not metadata or not metadata.get("build_contract", {}).get("partial_runtime"):
+                raise SystemExit("Parent is not a managed partial SIF with adjacent build metadata")
+            _validate_recorded_build_contract(metadata)
+            parent_entry = {"path": str(parent), "size": parent.stat().st_size,
+                            "sha256": _sha256_file(parent)}
+            if any(parent_entry[key] != metadata.get(key) for key in ("size", "sha256")):
+                raise SystemExit("Parent image does not match its build metadata")
+            inherited = set(metadata["build_features"])
+            if inherited - IMAGE_SOFTWARE:
+                raise SystemExit("Parent metadata names unsupported software")
+        requested = set(args.image_software) | build_feature_set
+        add_software = requested - inherited
+        if parent and not add_software:
+            raise SystemExit("Parent already has the requested image software; reuse it with --skip-build.")
+        build_feature_set = inherited | requested
+        selected_submodules = software_submodules(sorted(add_software))
+        install_licensed = add_software & LICENSED_IMAGE_SOFTWARE
+    else:
+        if args.image_software or parent:
+            raise SystemExit("--image-software and --from-sif require --partial-runtime")
+        install_licensed = build_feature_set
     build_features = tuple(sorted(build_feature_set))
     if "rosetta" in build_features and "pyrosetta" not in build_features:
         raise SystemExit(
@@ -1816,13 +1898,11 @@ def main(argv=None):
                 for license_id in missing_feature_licenses
             )
         )
-    def_file = _expand(args.def_file)
-    out_path = _expand(args.output)
     build_inputs = [_expand(raw) for raw in args.build_input]
     for build_input in build_inputs:
         if not build_input.is_file():
             raise SystemExit("Container build input is missing or not a file: %s" % build_input)
-    if "pyrosetta" in build_features:
+    if "pyrosetta" in install_licensed:
         wheels = [path for path in build_inputs if path.name == PYROSETTA_WHEEL_NAME]
         if len(wheels) != 1:
             raise SystemExit(
@@ -1851,7 +1931,7 @@ def main(argv=None):
         build_inputs = [
             staged_wheel if path == wheels[0] else path for path in build_inputs
         ]
-    if "ananas" in build_features:
+    if "ananas" in install_licensed:
         archives = [path for path in build_inputs if path.name == ANANAS_ARCHIVE_NAME]
         if len(archives) != 1:
             raise SystemExit(
@@ -1872,7 +1952,7 @@ def main(argv=None):
         build_inputs = [
             staged_archive if path == archives[0] else path for path in build_inputs
         ]
-    if "rosetta" in build_features:
+    if "rosetta" in install_licensed:
         archives = [path for path in build_inputs if path.name == ROSETTA_TOOLS_ARCHIVE_NAME]
         if len(archives) != 1:
             raise SystemExit(
@@ -2007,7 +2087,7 @@ def main(argv=None):
             docker_bin, args.docker_builder_image
         )
         docker_builder_execution_image = docker_builder_identity["execution_image"]
-    tracked_files = _tracked_build_context_files(repo_root)
+    tracked_files = _tracked_build_context_files(repo_root, selected_submodules)
     context_fingerprint = _build_context_fingerprint(
         repo_root, tracked_files, file_hash_cache
     )
@@ -2047,6 +2127,16 @@ def main(argv=None):
             _cached_sha256(fakeroot_bin, file_hash_cache) if fakeroot_bin else None
         ),
     }
+    if oci_archive is not None:
+        build_identity["oci_base_archive"] = {
+            "path": str(oci_archive), "size": oci_archive.stat().st_size,
+            "sha256": _cached_sha256(oci_archive, file_hash_cache),
+        }
+    if args.partial_runtime:
+        build_identity["partial_runtime"] = True
+        build_identity["added_software"] = sorted(add_software)
+        if parent_entry:
+            build_identity["parent_image"] = parent_entry
     build_fingerprint = _build_contract_fingerprint(build_identity)
     fingerprint_matches = state.get("build_fingerprint") == build_fingerprint
     state["file_hash_cache"] = file_hash_cache
@@ -2077,6 +2167,8 @@ def main(argv=None):
         write_runner_if_requested()
         return 0
 
+    if args.partial_runtime and out_path.exists() and not args.force:
+        raise SystemExit("Output already exists with a different build contract; choose a new --output.")
     if out_path.exists() and not args.force:
         if state.get("build_fingerprint"):
             print("Build inputs changed; rebuilding stale image: %s" % out_path)
@@ -2098,6 +2190,14 @@ def main(argv=None):
 
     with tempfile.TemporaryDirectory(prefix="gh_apptainer_ctx_", dir=str(state_root)) as stage_dir:
         stage_repo = _stage_build_context(repo_root, stage_dir, tracked_files)
+        if args.partial_runtime:
+            _run([
+                sys.executable, str(repo_root / "scripts/installation/container_runtime.py"),
+                "conda", "--root", str(repo_root),
+                "--features", ",".join(sorted(add_software)),
+                "--output", str(stage_repo / "container/selected-conda.lock"),
+                *([] if parent else ["--bootstrap"]),
+            ])
         if args.builder == "docker":
             _build_with_docker(
                 docker_bin=docker_bin,
@@ -2111,10 +2211,13 @@ def main(argv=None):
                 def_file=def_file,
                 repo_root=repo_root,
                 build_features=build_features,
+                partial_runtime=args.partial_runtime,
+                add_software=add_software,
             )
         else:
             build_arg_file = _write_build_arg_file(
-                pathlib.Path(stage_dir) / "build-args.env", build_features
+                pathlib.Path(stage_dir) / "build-args.env", build_features,
+                partial_runtime=args.partial_runtime, add_software=add_software, reuse=parent is not None,
             )
             cmd = [apptainer, "build"]
             cmd += [
@@ -2131,7 +2234,17 @@ def main(argv=None):
                 (build_cache / "mamba" / "pkgs").mkdir(parents=True, exist_ok=True)
                 (build_cache / "apptainer").mkdir(parents=True, exist_ok=True)
                 cmd += ["--bind", "%s:/cache" % build_cache]
-            cmd += [str(tmp_path), str(def_file)]
+            build_definition = def_file
+            bootstrap_path = parent or oci_archive
+            if bootstrap_path is not None:
+                if any(char.isspace() for char in str(bootstrap_path)):
+                    raise SystemExit("A local container bootstrap path cannot contain whitespace")
+                build_definition = pathlib.Path(stage_dir) / "local-bootstrap.def"
+                lines = def_file.read_text().splitlines()
+                bootstrap = "localimage" if parent else "oci-archive"
+                lines[:2] = [f"Bootstrap: {bootstrap}", f"From: {bootstrap_path}"]
+                build_definition.write_text("\n".join(lines) + "\n")
+            cmd += [str(tmp_path), str(build_definition)]
             build_env = os.environ.copy()
             path_prefixes = [str(pathlib.Path(apptainer).resolve().parent)]
             if fakeroot_bin:

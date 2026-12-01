@@ -47,6 +47,34 @@ def merge_predocker_config(section, term, *, resolve=True):
     return merge_component_config(section, keys, term, resolve=resolve)
 
 
+def referenced_predockers(chains):
+    """Return the stable union of operation aliases from selected mutators."""
+    ordered = {}
+    for chain in chains:
+        if chain is None:
+            continue
+        aliases = [chain] if isinstance(chain, str) else chain
+        for alias in aliases:
+            ordered.setdefault(alias, None)
+    return list(ordered)
+
+
+def selected_mutator_predockers(cfg, aliases):
+    """Resolve only predocker references, not paths/weights in these mutators."""
+    from astrolabe.component_config import merge_component_config
+    from astrolabe.mutator_config import MUTATOR_DEFAULTS
+
+    chains = []
+    for alias in aliases:
+        term = cfg.mutator.mutator_terms[alias]
+        kind = str(term["_type"]).strip().lower()
+        merged = merge_component_config(
+            cfg.mutator, MUTATOR_DEFAULTS.get(kind, ()), term, resolve=False,
+        )
+        chains.append(merged.get("predocker"))
+    return referenced_predockers(chains)
+
+
 def alanine_preprocessing(value):
     """Normalize the AutoDock all_alanine parameter to (enabled, chain selection)."""
     if isinstance(value, bool):

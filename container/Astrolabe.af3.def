@@ -4,6 +4,9 @@ From: nvidia/cuda@sha256:6b3201183858bad08441837f5a5efc2c75290135cc25fcc87d9ff76
 # Pinned linux/amd64 manifest for nvidia/cuda:12.6.3-base-ubuntu24.04.
 
 %arguments
+    GH_PARTIAL_RUNTIME=0
+    GH_REUSE_RUNTIME=0
+    GH_ADD_SOFTWARE=none
     GH_INSTALL_PYROSETTA=1
     GH_INSTALL_ANANAS=0
     GH_INSTALL_ROSETTA_TOOLS=0
@@ -11,7 +14,7 @@ From: nvidia/cuda@sha256:6b3201183858bad08441837f5a5efc2c75290135cc25fcc87d9ff76
 
 %labels
     Name Astrolabe
-    Description Astrolabe + AlphaFold3 base (mount weights/tools at runtime)
+    Description Astrolabe shared runtime with selectable software (mount weights/tools at runtime)
     GH.BuildFeatures {{ GH_BUILD_FEATURES }}
 
 %setup
@@ -23,6 +26,15 @@ From: nvidia/cuda@sha256:6b3201183858bad08441837f5a5efc2c75290135cc25fcc87d9ff76
 
     # Keep downloaded debs outside the rootfs. A failed late build can then
     # relink them without spending several minutes downloading the toolchain.
+    software_selected() {
+        case ",{{ GH_ADD_SOFTWARE }}," in
+            *,"$1",*) return 0 ;;
+            *) return 1 ;;
+        esac
+    }
+    partial='{{ GH_PARTIAL_RUNTIME }}'
+    reuse='{{ GH_REUSE_RUNTIME }}'
+    if [ "$reuse" = 0 ] || software_selected alphafold3 || software_selected usalign || software_selected hmmer; then
     mkdir -p /cache/apt/archives/partial
     apt-get update --quiet
     apt-get \
@@ -32,11 +44,17 @@ From: nvidia/cuda@sha256:6b3201183858bad08441837f5a5efc2c75290135cc25fcc87d9ff76
         ca-certificates \
         curl \
         git \
-        gcc g++ make cmake ninja-build \
         libxrender1 libxext6 libsm6 \
         gzip zstd \
         bzip2 \
         tzdata
+    fi
+    if [ "$partial" = 0 ] || software_selected alphafold3 || software_selected usalign; then
+        apt-get install --yes --quiet --no-install-recommends gcc g++ make cmake ninja-build
+    fi
+    if software_selected hmmer; then
+        apt-get install --yes --quiet --no-install-recommends hmmer
+    fi
     rm -rf /var/lib/apt/lists/*
 
     # Use the same Python minor as the proven ~/.gh_envs/gh environment. Keep
@@ -44,22 +62,38 @@ From: nvidia/cuda@sha256:6b3201183858bad08441837f5a5efc2c75290135cc25fcc87d9ff76
     # and NumPy installation solely for OpenBabel/Vina/DSSP.
     MICROMAMBA_VERSION=2.8.1
     MICROMAMBA_SHA256=a934c3709c997feae403a27fd1e321c106d26ffa4f294800ffb11cbc9a3e8515
-    MICROMAMBA_ARCHIVE="/cache/bootstrap/micromamba-${MICROMAMBA_VERSION}-linux-64.tar.bz2"
+    MICROMAMBA_ARCHIVE="/cache/bootstrap/micromamba-${MICROMAMBA_VERSION}-0-linux-64.tar.bz2"
     mkdir -p /opt/micromamba/bin /cache/bootstrap /cache/mamba/pkgs
-    if [ ! -s "$MICROMAMBA_ARCHIVE" ]; then
-        curl --fail --location --retry 10 --retry-all-errors \
-            --output "$MICROMAMBA_ARCHIVE.part" \
-            "https://micro.mamba.pm/api/micromamba/linux-64/${MICROMAMBA_VERSION}"
-        mv "$MICROMAMBA_ARCHIVE.part" "$MICROMAMBA_ARCHIVE"
+    if [ "$reuse" = 0 ]; then
+        if [ ! -s "$MICROMAMBA_ARCHIVE" ]; then
+            curl --fail --location --retry 10 --retry-all-errors \
+                --output "$MICROMAMBA_ARCHIVE.part" \
+                "https://conda.anaconda.org/conda-forge/linux-64/micromamba-${MICROMAMBA_VERSION}-0.tar.bz2"
+            mv "$MICROMAMBA_ARCHIVE.part" "$MICROMAMBA_ARCHIVE"
+        fi
+        echo "$MICROMAMBA_SHA256  $MICROMAMBA_ARCHIVE" | sha256sum --check -
+        tar -xvjf "$MICROMAMBA_ARCHIVE" -C /opt/micromamba/bin \
+            --strip-components=1 bin/micromamba
     fi
-    echo "$MICROMAMBA_SHA256  $MICROMAMBA_ARCHIVE" | sha256sum --check -
-    tar -xvjf "$MICROMAMBA_ARCHIVE" -C /opt/micromamba/bin \
-        --strip-components=1 bin/micromamba
     export MAMBA_ROOT_PREFIX=/cache/mamba
     export CONDA_PKGS_DIRS=/cache/mamba/pkgs
-    /opt/micromamba/bin/micromamba create --no-rc -y \
-        --root-prefix /cache/mamba -p /alphafold3_venv \
-        --file /opt/Astrolabe/container/conda-linux-64.lock
+    ROOT=/opt/Astrolabe
+    RUNTIME_PREP="$ROOT/scripts/installation/container_runtime.py"
+    if [ "$partial" = 0 ]; then
+        /opt/micromamba/bin/micromamba create --no-rc -y \
+            --root-prefix /cache/mamba -p /alphafold3_venv \
+            --file "$ROOT/container/conda-linux-64.lock"
+    else
+        conda_lock="$ROOT/container/selected-conda.lock"
+        if [ "$reuse" = 0 ]; then
+            /opt/micromamba/bin/micromamba create --no-rc -y \
+                --root-prefix /cache/mamba -p /alphafold3_venv --file "$conda_lock"
+        elif [ -s "$conda_lock" ]; then
+            /opt/micromamba/bin/micromamba install --no-rc -y \
+                --root-prefix /cache/mamba -p /alphafold3_venv --file "$conda_lock"
+        fi
+        rm -f "$conda_lock"
+    fi
     export PATH="/alphafold3_venv/bin:$PATH"
     export PIP_DISABLE_PIP_VERSION_CHECK=1
     export PIP_DEFAULT_TIMEOUT=600
@@ -87,8 +121,16 @@ From: nvidia/cuda@sha256:6b3201183858bad08441837f5a5efc2c75290135cc25fcc87d9ff76
     # AF3's development lock first: it pins NumPy 2.1, Triton 3.1, and older
     # CUDA/NCCL wheels that Torch 2.7.1 would immediately replace.
     export CMAKE_ARGS="-DBUILD_TESTING=OFF -DCMAKE_PREFIX_PATH=/alphafold3_venv;/opt/Astrolabe/vendor -DAF3_THIRD_PARTY_DIR=/opt/Astrolabe/vendor -DCIFPP_DOWNLOAD_CCD=OFF -DFETCHCONTENT_FULLY_DISCONNECTED=ON -DFETCHCONTENT_SOURCE_DIR_LIBMCFP=/opt/Astrolabe/vendor/libmcfp-source -DFETCHCONTENT_SOURCE_DIR_MY-EIGEN3=/opt/Astrolabe/vendor/eigen-source -DFETCHCONTENT_SOURCE_DIR_BOOST-RX=/opt/Astrolabe/vendor/boost-regex-source"
-    retry_large_pip_install --require-hashes \
-        -r /opt/Astrolabe/container/requirements.runtime.lock
+    if [ "$partial" = 0 ]; then
+        retry_large_pip_install --require-hashes \
+            -r /opt/Astrolabe/container/requirements.runtime.lock
+    elif [ "$reuse" = 0 ]; then
+        python "$RUNTIME_PREP" python --root "$ROOT" --bootstrap --features '{{ GH_ADD_SOFTWARE }}'
+    else
+        python "$RUNTIME_PREP" python --root "$ROOT" --features '{{ GH_ADD_SOFTWARE }}'
+    fi
+
+    if [ "$partial" = 0 ] || software_selected alphafold3; then
 
     # Build AF3 without isolation against the final unified NumPy/toolchain.
     # Cache the compiled wheel by source/toolchain fingerprint so a later SIF
@@ -179,6 +221,8 @@ PY
             "$AF3_CONVERTERS_DIR/chemical_component_sets.pickle"
     else
         build_data
+    fi
+
     fi
 
     if [ '{{ GH_INSTALL_PYROSETTA }}' = '1' ]; then
@@ -311,7 +355,8 @@ PY
         touch /opt/gh-build-features/rosetta
     fi
 
-    # Provide a stable DSSP path expected by this repo's defaults.
+    # Create binary aliases only for tools that were selected.
+    if [ "$partial" = 0 ] || software_selected dssp; then
     if [ -x /alphafold3_venv/bin/mkdssp ]; then \
         ln -sf /alphafold3_venv/bin/mkdssp /usr/bin/dssp ; \
     elif [ -x /alphafold3_venv/bin/dssp ]; then \
@@ -320,10 +365,14 @@ PY
         echo \"WARN: DSSP executable not found in dock env\" ; \
     fi
 
-    # Provide stable paths for subprocess tools.
-    if [ -x /alphafold3_venv/bin/obabel ]; then ln -sf /alphafold3_venv/bin/obabel /usr/bin/obabel; fi
-    if [ -x /alphafold3_venv/bin/vina ]; then ln -sf /alphafold3_venv/bin/vina /usr/bin/vina; fi
+    fi
 
+    if [ "$partial" = 0 ] || software_selected autodock-vina; then
+        ln -sf /alphafold3_venv/bin/vina /usr/bin/vina
+    fi
+
+    if [ "$partial" = 0 ] || software_selected openbabel; then
+    ln -sf /alphafold3_venv/bin/obabel /usr/bin/obabel
     # OpenBabel needs its plugin directory when not running inside an activated conda env.
     # Wrap obabel so it can locate plugins (BABEL_LIBDIR).
     mkdir -p /usr/local/bin
@@ -352,10 +401,15 @@ exec /alphafold3_venv/bin/obabel "$@"
 EOF
     chmod +x /usr/local/bin/obabel
 
+    fi
+
+    if [ "$partial" = 0 ] || software_selected usalign; then
     # Provide USalign from vendored source (supports mmCIF + multimer; used by tmscore loss).
     make -C /opt/Astrolabe/vendor/usalign USalign
     cp /opt/Astrolabe/vendor/usalign/USalign /usr/bin/USalign
+    fi
 
+    if [ "$partial" = 0 ]; then
     # Install vendored in-process packages from this checkout. Dependencies are
     # installed explicitly above so upstream dependency metadata cannot silently
     # upgrade Torch/JAX and break AF3 compatibility.
@@ -366,6 +420,8 @@ EOF
     pip3 install --no-deps -e /opt/Astrolabe/vendor/boltz
     pip3 install --no-deps -e /opt/Astrolabe/vendor/esm2
     pip3 install --no-deps -e /opt/Astrolabe/vendor/esm3
+
+    fi
 
     # The host-local env overlay is intentionally untracked. Inside the SIF,
     # make the default Hydra env group resolve to the portable container paths.
@@ -380,13 +436,22 @@ EOF
     mkdir -p /ext/dplm
 
     # Install this repo into the same venv (CLI entrypoint is `astrolabe`).
-    pip3 install --no-deps -e /opt/Astrolabe
+    if [ "$partial" = 0 ]; then
+        pip3 install --no-deps -e /opt/Astrolabe
+    fi
 
     # Build-only packages and internal caches do not belong in the runtime SIF.
     rm -f /alphafold3_venv/share/libcifpp/components.cif.gz
-    apt-get purge --yes --auto-remove gcc g++ make cmake ninja-build
+    if [ "$partial" = 0 ] || software_selected alphafold3 || software_selected usalign; then
+        apt-get purge --yes --auto-remove gcc g++ make cmake ninja-build
+    fi
     rm -rf /var/lib/apt/lists/* /opt/micromamba/pkgs
     test ! -d /opt/micromamba/pkgs
+    if [ "$partial" = 1 ]; then
+        for feature in $(printf '%s' '{{ GH_ADD_SOFTWARE }}' | tr ',' ' '); do
+            [ "$feature" = none ] || touch "/opt/gh-build-features/$feature"
+        done
+    fi
 
 %files
     ./ /opt/Astrolabe
@@ -409,15 +474,20 @@ EOF
     # Import the complete run graph, not just the lightweight CLI parser. This
     # catches tracked modules that depend on a source file omitted from the
     # staged build context before a SIF can be published.
+    if [ '{{ GH_PARTIAL_RUNTIME }}' = 1 ]; then
+        python /opt/Astrolabe/scripts/installation/container_runtime.py check --root /opt/Astrolabe
+    fi
     python -c 'from astrolabe.app import _load_run_module; _load_run_module()'
     python /opt/Astrolabe/scripts/validation/sif_native_cpu_smoketest.py
-    if [ -f /opt/gh-build-features/pyrosetta ]; then
+    added=',{{ GH_ADD_SOFTWARE }},'
+    if [ '{{ GH_PARTIAL_RUNTIME }}' = 0 ]; then added=',pyrosetta,ananas,rosetta,'; fi
+    if [ -f /opt/gh-build-features/pyrosetta ] && [ "${added#*,pyrosetta,}" != "$added" ]; then
         python -c "import pyrosetta; pyrosetta.init('-mute all'); assert pyrosetta.pose_from_sequence('AAAA').total_residue() == 4"
     fi
-    if [ -f /opt/gh-build-features/ananas ]; then
+    if [ -f /opt/gh-build-features/ananas ] && [ "${added#*,ananas,}" != "$added" ]; then
         /usr/local/bin/AnAnaS --version
     fi
-    if [ -f /opt/gh-build-features/rosetta ]; then
+    if [ -f /opt/gh-build-features/rosetta ] && [ "${added#*,rosetta,}" != "$added" ]; then
         python /rosetta/molfile_to_params.py --help >/dev/null
         python /rosetta/molfile_to_params_polymer.py --help >/dev/null
     fi

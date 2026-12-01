@@ -1,0 +1,208 @@
+"""Map selected trajectory components to installation owners without loading models."""
+from __future__ import annotations
+
+from astrolabe.backend_catalog import BACKENDS
+from astrolabe.predocker_config import predocker_implementation
+from astrolabe.runtime_requirements import task_requirements
+from astrolabe.runtime_usage import (
+    _used_evaluator_aliases, _used_mutator_aliases, analyze_runtime_usage,
+)
+from astrolabe.software_catalog import SOFTWARE, resolve_software, selected_submodules
+from astrolabe.startup_dependencies import dalphaball_required_by
+
+# Build features with concrete recipes. Names absent here either use a host
+# environment, explicit site resources, or source/checkpoints already in-tree.
+IMAGE_SOFTWARE = frozenset({
+    "alphafold3", "alphafold2", "protenix", "rhofold", "chai1", "boltz",
+    "esm2-runtime", "esm2", "esmif", "esmfold", "esm3", "ligandmpnn", "nampnn",
+    "dssp", "openbabel", "autodock-vina", "meeko", "hmmer", "usalign",
+    "pyrosetta", "ananas", "rosetta",
+})
+LICENSED_IMAGE_SOFTWARE = frozenset({"pyrosetta", "ananas", "rosetta"})
+# Software aliases are case-insensitive just as the owning model factories are.
+_MODEL_SOFTWARE = {
+    (backend.component, alias.lower()): backend.software
+    for backend in BACKENDS
+    if backend.component in {"evaluator", "mutator"}
+    for alias in (backend.name, *backend.aliases)
+}
+_MODEL_SOFTWARE.update({
+    ("mutator", "vdm_pair"): (),
+    ("mutator", "vdm_proton"): ("proton_pottsmpnn",),
+})
+_PROCESSOR_SOFTWARE = {
+    "autodock_vina": ("autodock-vina",),
+    "autodock_gpu": ("autodock-gpu",),
+    "haddock3": ("haddock3",),
+    "ligand_centroid_alignment": ("openbabel",),
+    "ligand_fpocket_alignment": ("openbabel", "fpocket"),
+    "chemnet_placer": ("chemnet_placer",),
+    "dimer_interface_placer": (),
+    "all_alanine": (),
+    "align": (),
+    "hotspot_reference_align": (),
+}
+
+
+def selected_configuration(cfg):
+    """Resolve only selectors/options that decide which software is required."""
+    from omegaconf import OmegaConf
+
+    from astrolabe.component_config import merge_component_config
+    from astrolabe.mutator_config import MUTATOR_DEFAULTS
+    from astrolabe.predocker_config import merge_predocker_config
+
+    raw = OmegaConf.to_container(cfg, resolve=False)
+    initializer = raw.get("initializer")
+    if isinstance(initializer, dict):
+        for field in ("mode", "sequence_designer", "dplm_alias"):
+            if field in initializer:
+                initializer[field] = cfg.initializer[field]
+    if "enable_pyrosetta" in raw:
+        raw["enable_pyrosetta"] = cfg.enable_pyrosetta
+    for stage, options in (raw.get("stages") or {}).items():
+        if not isinstance(options, dict):
+            continue
+        node = cfg.stages[stage]
+        for field in (
+            "evaluator", "mutators", "active_loss_terms", "transition_consistency_gate",
+            "weighted_score_expression", "acceptance_threshold", "acceptance_gate",
+            "early_stopping", "prefix_early_stopping", "_entrance",
+        ):
+            if field in options:
+                value = node[field]
+                if field == "transition_consistency_gate" and isinstance(options[field], dict):
+                    options[field]["evaluator"] = value.get("evaluator")
+                else:
+                    options[field] = OmegaConf.to_container(value, resolve=True) if OmegaConf.is_config(value) else value
+    for family in ("evaluator", "mutator", "predocker", "loss"):
+        section = raw.get(family) or {}
+        terms_key = f"{family}_terms"
+        field_selection = {
+            "mutator": ("_type", "predocker", "position_selector"),
+            "evaluator": ("_type",),
+            "predocker": ("_type", "method", "backend"),
+            "loss": ("_type",),
+        }[family]
+        # Resolve aliases/dispatch only for relevant terms. Inactive term
+        # definitions can refer to site data that is not installed.
+        if family == "evaluator":
+            aliases = _used_evaluator_aliases(raw)
+        elif family == "mutator":
+            aliases = _used_mutator_aliases(raw)
+        elif family == "predocker":
+            aliases = analyze_runtime_usage(raw).used_predocker_aliases
+        else:
+            aliases = list(analyze_runtime_usage(raw).loss_terms)
+        terms = section.get(terms_key) or {}
+        if not raw.get("stages") and family in {"evaluator", "mutator"}:
+            aliases = section.get("enabled_aliases", list(terms))
+        for alias in aliases:
+            if alias not in terms or terms[alias] is None:
+                raise ValueError(f"{family}.{terms_key}.{alias}: selected alias has no definition")
+            term = cfg[family][terms_key][alias]
+            for field in field_selection:
+                if field in term:
+                    value = term[field]
+                    terms[alias][field] = (
+                        OmegaConf.to_container(value, resolve=True) if OmegaConf.is_config(value) else value
+                    )
+            kind = str(terms[alias].get("_type") or "")
+            if family == "evaluator":
+                key = "mol1" if kind.lower() == "mol-1" else kind.lower()
+                merged = merge_component_config(cfg[family], (key,), term, resolve=False)
+                for field in ("run_data_pipeline", "use_template", "use_rna_msa", "service_socket"):
+                    if field in merged:
+                        terms[alias][field] = merged[field]
+            elif family == "mutator":
+                merged = merge_component_config(cfg[family], MUTATOR_DEFAULTS.get(kind.lower(), ()), term, resolve=False)
+                for field in ("predocker", "position_selector", "runtime_key"):
+                    if field in merged:
+                        value = merged[field]
+                        terms[alias][field] = (
+                            OmegaConf.to_container(value, resolve=True) if OmegaConf.is_config(value) else value
+                        )
+            elif family == "predocker":
+                merged = merge_predocker_config(cfg[family], term, resolve=False)
+                if "backend" in merged:
+                    terms[alias]["backend"] = merged.backend
+                if "fpocket_path" in term:
+                    terms[alias]["fpocket_path"] = term.fpocket_path
+    return raw
+
+
+def plan_environment(raw):
+    usage = analyze_runtime_usage(raw)
+    requirements = task_requirements(raw, inspect_installation=False)
+    required = {}
+    services = []
+    commands = {}
+
+    def add(name, reason):
+        reasons = required.setdefault(name, [])
+        if reason not in reasons:
+            reasons.append(reason)
+
+    for family, terms in (("evaluator", usage.evaluator_terms), ("mutator", usage.mutator_terms)):
+        for alias, definition in terms.items():
+            kind = str(definition.get("_type") or "").lower()
+            if (family, kind) not in _MODEL_SOFTWARE:
+                raise ValueError(f"{family}.{family}_terms.{alias}: no software recipe for {kind!r}")
+            if kind == "alphafold3" and definition.get("service_socket"):
+                services.append({"alias": alias, "socket": str(definition["service_socket"])})
+            for name in _MODEL_SOFTWARE[family, kind]:
+                add(name, f"{family}.{family}_terms.{alias}")
+
+    for alias, definition in usage.predocker_terms.items():
+        kind = predocker_implementation(str(definition.get("_type") or ""), definition)
+        if kind == "symmetry_canonicalizer":
+            names = ("rpxdock",) if str(definition.get("backend") or "").lower() == "rpxdock" else ()
+        elif kind not in _PROCESSOR_SOFTWARE:
+            raise ValueError(f"predocker.predocker_terms.{alias}: no software recipe for {kind!r}")
+        else:
+            names = _PROCESSOR_SOFTWARE[kind]
+        for name in names:
+            add(name, f"predocker.predocker_terms.{alias} ({kind})")
+        if "fpocket" in names:
+            commands[f"predocker.predocker_terms.{alias}.fpocket_path"] = definition.get("fpocket_path", "fpocket")
+
+    initializer = raw.get("initializer") or {}
+    mode = str(initializer.get("mode") or "").lower()
+    if mode in {"dplm", "rfd3", "rfd-3"}:
+        add("rfd3" if mode == "rfd-3" else mode, "initializer.mode")
+    tool_paths = {
+        "rosetta": {"molfile_to_params"},
+        "ananas": {"ananas_path"},
+        "dssp": {"dssp_path"},
+        "usalign": {"usalign_path"},
+        "proton_pottsmpnn": {"subprocess_envs.proton_pottsmpnn.hbplus_bin"},
+        "hmmer": {key for key in requirements["required_env_keys"] if key.startswith("hmmer.")},
+    }
+    for name, keys in tool_paths.items():
+        for key in sorted(keys.intersection(requirements["required_env_keys"])):
+            add(name, requirements["env_key_reasons"].get(key, key))
+    if "pyrosetta" in requirements["required_imports"]:
+        add("pyrosetta", "selected losses, selectors, mutator options, hooks or enable_pyrosetta")
+    for reason in dalphaball_required_by(raw):
+        add("dalphaball", reason)
+    selected = resolve_software(required)
+    for name in selected:
+        for dependency in SOFTWARE[name].requires:
+            add(dependency, f"software.{name}")
+    return {
+        "software": list(selected),
+        "components": {
+            name: {
+                "required_by": required[name],
+                "install": "container" if name in IMAGE_SOFTWARE else "site",
+                "recipe": SOFTWARE[name].asset_source,
+                "host_envs": list(SOFTWARE[name].host_envs),
+                "sources": list(SOFTWARE[name].asset_urls),
+            }
+            for name in selected
+        },
+        "submodules": list(selected_submodules(selected)),
+        "attached_services": services,
+        "required_commands": commands,
+        "required_env_keys": requirements["required_env_keys"],
+    }

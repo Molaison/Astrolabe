@@ -664,45 +664,8 @@ def _probe_rapidock_daemon(
             pass
 
 
-def _cmd_run(ns: argparse.Namespace) -> int:
-    if getattr(ns, "finalize_run", None) or getattr(ns, "finalize_output", None):
-        if not getattr(ns, "finalize_run", None) or not getattr(ns, "finalize_output", None):
-            raise ValueError("--finalize-run and --finalize-output must be supplied together")
-        run_options = any(getattr(ns, field, None) for field in (
-            "task", "standalone", "overlay", "overrides", "overrides_file",
-            "hydra_overrides", "config_dir", "print_config", "autoselect_gpu", "proposal_only",
-        ))
-        repeat_options = any(getattr(ns, field, None) is not None for field in ("gpus", "repeats", "seed"))
-        if run_options or repeat_options or not getattr(ns, "chdir", True):
-            raise ValueError("Finalization cannot be mixed with run configuration or resource options")
-        from astrolabe.design.refinement_finalization import finalize_run
-        summary = finalize_run(ns.finalize_run, ns.finalize_output, dry_run=ns.dry_run)
-        print(json.dumps({
-            "dry_run": bool(ns.dry_run), "out_dir": summary["out_dir"],
-            "finalization": summary["finalization"],
-            "evaluations": len(summary["evaluations"]),
-            "selected_evaluation_ids": [member["evaluation_id"] for member in summary["beam"]],
-        }, indent=2, allow_nan=False))
-        return 0
-    if not any(
-        [
-            getattr(ns, "task", None),
-            getattr(ns, "standalone", None),
-            getattr(ns, "overlay", None),
-            getattr(ns, "overrides", None),
-            getattr(ns, "overrides_file", None),
-            bool(getattr(ns, "print_config", False)),
-            bool(getattr(ns, "dry_run", False)),
-            list(getattr(ns, "hydra_overrides", []) or []),
-        ]
-    ):
-        parser = getattr(ns, "_parser", None)
-        if parser is not None:
-            parser.print_help()
-        else:
-            print("astrolabe run requires a template/standalone config or overrides.", file=sys.stderr)
-        return 2
-
+def _compose_run_task(ns: argparse.Namespace) -> Any:
+    """Apply the run template, standalone layer, overlay and Hydra overrides."""
     config_dir = pathlib.Path(ns.config_dir).resolve() if ns.config_dir else _default_config_dir()
 
     config_file_path = pathlib.Path(ns.standalone).expanduser().resolve() if ns.standalone else None
@@ -766,6 +729,50 @@ def _cmd_run(ns: argparse.Namespace) -> int:
             with open_dict(cfg):
                 cfg = merge_configs(cfg, dot_cfg)
     cfg = _apply_override_config_file(cfg, ns.overlay)
+
+    return cfg
+
+
+def _cmd_run(ns: argparse.Namespace) -> int:
+    if getattr(ns, "finalize_run", None) or getattr(ns, "finalize_output", None):
+        if not getattr(ns, "finalize_run", None) or not getattr(ns, "finalize_output", None):
+            raise ValueError("--finalize-run and --finalize-output must be supplied together")
+        run_options = any(getattr(ns, field, None) for field in (
+            "task", "standalone", "overlay", "overrides", "overrides_file",
+            "hydra_overrides", "config_dir", "print_config", "autoselect_gpu", "proposal_only",
+        ))
+        repeat_options = any(getattr(ns, field, None) is not None for field in ("gpus", "repeats", "seed"))
+        if run_options or repeat_options or not getattr(ns, "chdir", True):
+            raise ValueError("Finalization cannot be mixed with run configuration or resource options")
+        from astrolabe.design.refinement_finalization import finalize_run
+        summary = finalize_run(ns.finalize_run, ns.finalize_output, dry_run=ns.dry_run)
+        print(json.dumps({
+            "dry_run": bool(ns.dry_run), "out_dir": summary["out_dir"],
+            "finalization": summary["finalization"],
+            "evaluations": len(summary["evaluations"]),
+            "selected_evaluation_ids": [member["evaluation_id"] for member in summary["beam"]],
+        }, indent=2, allow_nan=False))
+        return 0
+    if not any(
+        [
+            getattr(ns, "task", None),
+            getattr(ns, "standalone", None),
+            getattr(ns, "overlay", None),
+            getattr(ns, "overrides", None),
+            getattr(ns, "overrides_file", None),
+            bool(getattr(ns, "print_config", False)),
+            bool(getattr(ns, "dry_run", False)),
+            list(getattr(ns, "hydra_overrides", []) or []),
+        ]
+    ):
+        parser = getattr(ns, "_parser", None)
+        if parser is not None:
+            parser.print_help()
+        else:
+            print("astrolabe run requires a template/standalone config or overrides.", file=sys.stderr)
+        return 2
+
+    cfg = _compose_run_task(ns)
 
     if getattr(ns, "profile", False):
         with open_dict(cfg):
@@ -5759,7 +5766,7 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
     task_name = getattr(ns, "task", None)
     python_deps = bool(getattr(ns, "python_deps", False) or getattr(ns, "strict", False))
 
-    req = None
+    req = getattr(ns, "task_requirements", None)
     task_cfg = None
     rapidock_ckpt = "rapidock_global.pt"
     if task_name:
@@ -5768,13 +5775,14 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
             tasks = _list_available_tasks(config_dir)
             hint = f" Available tasks: {', '.join(tasks)}" if tasks else ""
             raise FileNotFoundError(f"Task template not found: {task_path}.{hint}")
-        task_cfg = OmegaConf.load(str(task_path))
-        task_cfg = _strip_defaults_key(task_cfg)
-        req = _task_requirements(OmegaConf.to_container(task_cfg, resolve=False))
+        from astrolabe.environment_plan import selected_configuration
+
+        task_cfg = _compose_hydra_config(config_dir=config_dir, config_name=task_name, overrides=[])
+        task_cfg = selected_configuration(task_cfg)
+        req = _task_requirements(task_cfg)
         rapidock_cfg = ((task_cfg.get("predocker") or {}).get("RAPiDock") or {})
         if isinstance(rapidock_cfg, dict):
             rapidock_ckpt = str(rapidock_cfg.get("ckpt") or rapidock_ckpt)
-
     env_cfg = OmegaConf.load(str(env_path))
     env_obj = OmegaConf.to_container(env_cfg, resolve=resolve)
 
@@ -5839,9 +5847,22 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
                         )
                     )
 
+        for key, command in req.get("required_commands", {}).items():
+            if command == "fpocket":
+                command = os.environ.get("GH_FPOCKET", command)
+            executable = which(command)
+            items.append(DoctorItem(key=key, value=command, exists=executable is not None,
+                                    kind="executable" if executable else "not executable"))
+
         # Repo-local artifacts (e.g. AF3 pickles)
         for p_str in req.get("required_repo_files", []) or []:
             p = pathlib.Path(p_str)
+            if getattr(ns, "task_requirements", None) and p.name in {
+                "ccd.pickle", "chemical_component_sets.pickle",
+            }:
+                spec = importlib.util.find_spec("alphafold3")
+                if spec and spec.submodule_search_locations:
+                    p = pathlib.Path(next(iter(spec.submodule_search_locations))) / "constants/converters" / p.name
             items.append(
                 DoctorItem(
                     key=f"repo_file::{p.name}",

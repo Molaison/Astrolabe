@@ -513,3 +513,20 @@ dry-run with example input sequences. These observations do not verify chain
 pTM against a live model, optimized exact activation, GPU inference, or the
 full mutation/acceptance workflow. Existing Full outputs do not contain PAE
 logits or binder pTM; do not rank them by a fabricated substitute.
+
+# Configuration-driven environment preparation
+
+The installer composes the same task, standalone file, overlay and Hydra
+overrides as the run CLI. It uses stage evaluator/mutator aliases, transition
+gates, initializer choices, selected mutator Predocker chains, losses and
+backend options to choose software and vendor source. The run initializes only
+Predockers referenced by its selected mutators. Environment planning does not
+load models or require unselected environment interpolations.
+
+The shared image owns a single locked Python/CUDA runtime. A partial image
+installs selected roots and their locked dependency closure. An incremental
+image adds missing software to an explicit read-only parent SIF; an image
+already covering a task is reused. Source and checkpoints for site-owned
+runtimes stay external, and incompatible external interpreters are not
+silently converted to the shared stack. See the
+[container guide](../container/README.md#task-driven-partial-images).

@@ -19,6 +19,74 @@ dependencies; large model weights stay on the host and are mounted at runtime.
 Do not use an HPC login node for model inference. Build/run within the site's
 approved allocation; the exact scheduler/account/partition is site-specific.
 
+## Task-driven partial images
+
+Use the CPU installation to compose a task before preparing its runtime. A
+plan does not load models, initialize Git submodules, download weights or
+create an image. It shows each tool, the configuration that requires it,
+its source/build recipe and whether the installer will use it in the image
+or at the site.
+
+```bash
+python scripts/install.py --task release_protein --plan
+python scripts/install.py --config /path/to/run.yaml --overlay /path/to/site.yaml --plan
+```
+
+`--config` uses the same layering as `astrolabe run --standalone`.
+`--task` and `--config` may be combined to layer a standalone file over a
+task template. `--overrides` and `--overrides-file` use run CLI syntax. The
+installer checks stage selections, transition gates, initializer choices,
+selected mutator Predockers and needed losses, not every component definition.
+An AF3 service attachment retains the local AF3 input/chemistry package, but
+does not install or check model weights or HMMER for the service.
+
+Build a foundation and add a task to a separate image:
+
+```bash
+python scripts/install.py --task profiling_cpu_example --profile shared \
+  --fakeroot --no-nv --sif "$HOME/.astrolabe/images/shared.sif"
+
+python scripts/install.py --task release_protein --profile af3 \
+  --fakeroot --from-sif "$HOME/.astrolabe/images/shared.sif" \
+  --sif "$HOME/.astrolabe/images/af3.sif" --af3-weights /authorized/af3/parameters
+```
+
+Use the same `--root` (or the same `--container-build-cache`) on both commands.
+The first image has the common Python runtime but no optional evaluator or
+docking tool. The second installs only the missing image software. Apptainer
+writes a separate SIF; the parent is not changed. If the parent already
+contains everything needed, the installer points the new site profile at the
+parent and does not build. Copy each managed SIF with its adjacent
+`.build.json` metadata. A legacy SIF is not an incremental parent. Local
+Apptainer is required for `--from-sif`; Docker/remote builds can only build
+a fresh image through this installer.
+
+All managed images use **Torch 2.7.1, JAX/JAXLIB 0.4.34** and the same
+locked CUDA plugins, Triton and Conda prefix. The child inherits those
+packages and rejects a parent with another lock or versions. Child packages
+are resolved against the same lock. Larger weights, databases and unrelated
+isolated Python environments are not copied into the SIF. External
+interpreters with incompatible upstream requirements stay external; their
+versions are not claimed to match the managed image.
+
+| Selected tool | Installation routes |
+|---|---|
+| AF2, AF3, Boltz, Chai-1, Protenix, RhoFold, ESM and MPNN families | Install the selected shared-prefix code; supply authorized assets or use the catalog's supported prefetch. |
+| HMMER, USalign, DSSP, Open Babel, AutoDock Vina, Meeko | Install the selected image tool or supply the matching installer path. HMMER also recognizes all required commands on PATH when they share a bin directory. |
+| AutoDock-GPU/AutoGrid4, HADDOCK3, fpocket | Use an existing executable or install upstream and bind it. The installer recognizes these selected tools on PATH; HADDOCK3 also accepts an explicit wheel. |
+| DPLM, Biohub ESMFold2, OpenDDE, RPXDock, RAPiDock, SurfDesign/SurfPro and Mol-1 | Use the applicable `--setup-host-envs` recipe or provide an existing compatible interpreter, source and assets. RAPiDock remains disabled as a Predocker. |
+| RF3/RFD3, RFD4, BioEmu2, RNA evaluators, Proton-PottsMPNN, DynamicMPNN, CarbonDesign and PLACER | Supply the pinned or configured site runtime. Mount its Python, source and assets via the corresponding options or `--extra-bind`; keep paths in the task/environment pointed at the mounted locations. |
+| PyRosetta, Rosetta CLI tools, AnAnaS, DAlphaBall | Keep the existing license gates for licensed build features. DAlphaBall is bundled; provide its compatible `libgfortran.so.3` directory if the loader needs it. |
+
+Use `--site-software NAME` when supplying a selected image-backed tool through
+a site installation instead. This does not install the upstream tool or invent
+its paths: supply the appropriate path options or `--extra-bind` and
+`--env-default`. See `--list-software-json` and
+[third-party environments](../docs/third_party_envs.md) for per-tool owners.
+A task-aware install validates the selected requirements in the generated
+runtime before optional checkout activation. A plan is not an inference or
+GPU-compatibility check.
+
 ## Install AF3
 
 Extract the supplied `astrolabe-source.tar.gz` and enter `Astrolabe/`. Unlike the
@@ -36,10 +104,7 @@ python3 scripts/install.py \
 ```
 
 Replace the parameter path with your authorized local directory. This example
-does not select PyRosetta or download unrelated model weights. The image recipe
-still carries the common in-process runtime needed by the framework; selecting
-one model limits selected assets and optional licensed features, not every base
-Python package.
+does not select PyRosetta or download unrelated model weights. The image keeps the shared Torch/JAX foundations but does not install the other evaluator packages.
 
 For a source archive, the installer verifies `SOURCE_EXPORT.json`, creates a
 local Git index, and initializes exact `SUBMODULE_PINS.json` commits using
@@ -76,6 +141,7 @@ python3 scripts/install.py --help
 |---|---|
 | Select a backend | `--software <name>`; inspect the catalog for exact names |
 | Reuse an image | `--skip-build --sif /absolute/path/image.sif` |
+| Use a cached OCI base when Docker Hub is unreachable | `--oci-base-archive /absolute/path/base.oci.tar` (fresh local build; the archive must contain the exact pinned base manifest) |
 | Use a site container engine | `--apptainer-bin /absolute/path/apptainer` |
 | Require an existing engine | `--bootstrap-apptainer never` |
 | Reuse build downloads | `--container-build-cache /absolute/path/cache` |

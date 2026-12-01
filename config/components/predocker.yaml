@@ -27,6 +27,7 @@ predocker:
     exhaustiveness: 8
     num_samples: 20
   ligand_fpocket_alignment:
+    fpocket_path: ${oc.env:GH_FPOCKET,fpocket}
     obabel_path: ${obabel_path}
   ligand_centroid_alignment:
     obabel_path: ${obabel_path}

@@ -26,6 +26,7 @@ CLI / Hydra -> Astrolabe.run -> run_repeats -> _run_pipeline
 
 | Change | Owner | Main invariant / validation |
 |---|---|---|
+| Environment preparation | `runtime_usage.py`, `environment_plan.py`, `scripts/install.py` | Compose the run selection, then prepare only its dependencies. The shared Torch/JAX lock and explicit SIF parent govern image additions; site assets stay external. |
 | Runtime data | `core/global_config.py` | One store, facade forwarding, contexts remain bound across reset. Legacy callers still require process isolation. |
 | Shared design / edits | `core/protomer_config_parser.py` | Object identity, pending vs accepted, pre-update rollback and locked/fixed/PTM/covalent constraints. |
 | Prediction / evidence | `core/folding_input.py`, `evaluators/{utils,evidence}.py` | Isolated outgoing transport graph; numerical and evidence fields merge separately; unknown sample alignment stays unknown. |

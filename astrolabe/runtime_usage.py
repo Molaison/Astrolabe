@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import ast
 from dataclasses import dataclass, field
 from typing import Any, Mapping
+
+from astrolabe.predocker_config import referenced_predockers
 
 
 @dataclass(frozen=True)
@@ -10,6 +13,8 @@ class RuntimeUsage:
     mutator_terms: dict[str, dict[str, Any]] = field(default_factory=dict)
     predocker_terms: dict[str, dict[str, Any]] = field(default_factory=dict)
     loss_terms: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    implicit_loss_names: frozenset[str] = frozenset()
 
     @property
     def evaluator_types(self) -> set[str]:
@@ -29,16 +34,7 @@ class RuntimeUsage:
 
     @property
     def used_predocker_aliases(self) -> list[str]:
-        ordered: list[str] = []
-        seen: set[str] = set()
-        for conf in self.mutator_terms.values():
-            for alias in _as_list(conf.get("predocker")):
-                alias_str = str(alias)
-                if alias_str in seen or alias_str not in self.predocker_terms:
-                    continue
-                seen.add(alias_str)
-                ordered.append(alias_str)
-        return ordered
+        return list(self.predocker_terms)
 
 
 def analyze_runtime_usage(task_cfg: Any) -> RuntimeUsage:
@@ -58,29 +54,76 @@ def analyze_runtime_usage(task_cfg: Any) -> RuntimeUsage:
     used_evaluator_aliases = _used_evaluator_aliases(task_cfg)
     used_mutator_aliases = _used_mutator_aliases(task_cfg)
 
-    if used_evaluator_aliases:
+    for family, aliases in (("evaluator", used_evaluator_aliases), ("mutator", used_mutator_aliases)):
+        section = task_cfg.get(family) or {}
+        enabled = section.get("enabled_aliases") if isinstance(section, Mapping) else None
+        if not aliases and isinstance(enabled, (list, tuple)):
+            aliases.extend(enabled)
+    if used_evaluator_aliases or task_cfg.get("stages"):
         evaluator_terms = _select_terms(evaluator_terms, used_evaluator_aliases)
-    if used_mutator_aliases:
+    if used_mutator_aliases or task_cfg.get("stages"):
         mutator_terms = _select_terms(mutator_terms, used_mutator_aliases)
+    for family, terms in (("evaluator", evaluator_terms), ("mutator", mutator_terms)):
+        section = task_cfg.get(family) or {}
+        enabled = section.get("enabled_aliases") if isinstance(section, Mapping) else None
+        if isinstance(enabled, (list, tuple)):
+            for alias in terms.keys() - set(enabled):
+                raise ValueError(f"{family}.enabled_aliases disables selected alias {alias!r}")
 
-    used_predocker_aliases: list[str] = []
-    seen_predockers: set[str] = set()
-    for conf in mutator_terms.values():
-        for alias in _as_list(conf.get("predocker")):
-            alias_str = str(alias)
-            if alias_str in seen_predockers or alias_str not in predocker_terms:
-                continue
-            seen_predockers.add(alias_str)
-            used_predocker_aliases.append(alias_str)
-    if used_predocker_aliases:
-        predocker_terms = _select_terms(predocker_terms, used_predocker_aliases)
+    used_predocker_aliases = referenced_predockers(conf.get("predocker") for conf in mutator_terms.values())
+    for alias in used_predocker_aliases:
+        if alias not in predocker_terms:
+            raise ValueError(f"Selected mutator requires missing or disabled predocker {alias!r}")
+    predocker_terms = _select_terms(predocker_terms, used_predocker_aliases)
+    loss_terms, implicit_losses = _selected_losses(task_cfg, loss_terms)
 
     return RuntimeUsage(
         evaluator_terms=evaluator_terms,
         mutator_terms=mutator_terms,
         predocker_terms=predocker_terms,
         loss_terms=loss_terms,
+        implicit_loss_names=implicit_losses,
     )
+
+
+def _selected_losses(task_cfg, terms):
+    loss = task_cfg.get("loss") or {}
+    expressions = loss.get("expression_terms") or {}
+    stages = task_cfg.get("stages") or {}
+    if not isinstance(stages, Mapping):
+        return terms, frozenset()
+    default = stages.get("default") or {}
+    selected = set()
+    implicit = set()
+    for stage in (stage for stage in (stages or {"default": {}}).values()
+                  if isinstance(stage, Mapping)):
+        active = stage.get("active_loss_terms")
+        selected.update(terms if active is None else set(active) & terms.keys())
+        pending = [
+            stage.get(field) if stage.get(field) is not None else default.get(field)
+            for field in ("weighted_score_expression", "acceptance_threshold",
+                          "acceptance_gate", "early_stopping", "prefix_early_stopping")
+        ]
+        visited = set()
+        while pending:
+            expression = pending.pop()
+            if not isinstance(expression, str) or not expression or "${" in expression:
+                continue
+            tree = ast.parse(expression, mode="eval")
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Name):
+                    name = node.id
+                elif (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                      and node.value.id == "best"):
+                    name = node.attr
+                else:
+                    continue
+                if name in expressions and name not in visited:
+                    visited.add(name)
+                    pending.append(expressions[name])
+                elif name not in terms and name not in expressions and (active is None or name in active):
+                    implicit.add(name)
+    return {name: term for name, term in terms.items() if name in selected}, frozenset(implicit)
 
 
 def _terms(task_cfg: Mapping[str, Any], section: str, terms_key: str) -> dict[str, dict[str, Any]]:
@@ -187,6 +230,8 @@ def _used_mutator_aliases(task_cfg: Mapping[str, Any]) -> list[str]:
     initializer = task_cfg.get("initializer") or {}
     if isinstance(initializer, Mapping):
         mode = str(initializer.get("mode") or "").strip().lower()
+        if mode == "dplm" and initializer.get("dplm_alias"):
+            note_many([str(initializer["dplm_alias"])])
         if mode in {
             "structure",
             "start_from_structure",
