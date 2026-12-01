@@ -134,13 +134,21 @@ class FoldingInputCodec:
                 raise UnsupportedNativePrediction(
                     f"unsupported folding-input dataclass {tag!r}"
                 )
+            if isinstance(value, Input) and value.conditions:
+                raise UnsupportedNativePrediction(
+                    "Unified conditions are not part of the v1 durable prediction protocol; "
+                    "use Evaluator.evaluate_core for explicit conditions"
+                )
             return {
                 "$dataclass": tag,
                 "fields": {
                     field.name: self._encode_value(getattr(value, field.name))
                     for field in fields(value)
-                    if not (isinstance(value, Input) and field.name == "constraint_ir"
-                            and value.constraint_ir is None)
+                    if not (
+                        isinstance(value, Input)
+                        and (field.name == "conditions"
+                             or (field.name == "constraint_ir" and value.constraint_ir is None))
+                    )
                 },
             }
         raise UnsupportedNativePrediction(
@@ -181,6 +189,8 @@ class FoldingInputCodec:
                     f"unknown folding-input dataclass tag {tag!r}"
                 )
             expected = {field.name for field in fields(value_type)}
+            if value_type is Input:
+                expected.remove("conditions")
             encoded_fields = value["fields"]
             legacy_input_fields = expected - {"constraint_ir"} if value_type is Input else expected
             if set(encoded_fields) not in (expected, legacy_input_fields):

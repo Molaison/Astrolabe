@@ -1,0 +1,3 @@
+native selector {'ligand': {'count': 1, 'ligand': 'FILE_/work/sequences/protenix_msa/A/1/core_ligand.sdf'}} native atom labels ['C1', 'C2', 'O1']
+native coordinates and ref_pos max diffs 1.4305114648394124e-08 1.4305114648394124e-08
+rejected mismatch Protenix ligand reference does not match the declared SMILES graph and stereochemistry

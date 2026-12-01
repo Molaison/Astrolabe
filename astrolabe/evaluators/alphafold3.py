@@ -14,20 +14,35 @@ from collections import defaultdict
 from collections.abc import Mapping
 from typing import Sequence
 from types import SimpleNamespace
+from urllib.parse import quote
 
 import jax
 import numpy as np
 
 # from alphafold.model import features
 from alphafold3.common.folding_input import ProteinChain
-from alphafold3.constants import chemical_components
 from alphafold3.data import featurisation
 from astrolabe.core.cyclization import serialize_cyclic_relative_patches
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
 from astrolabe.af3_featurisation_settings import featurisation_environment
 from astrolabe.core import global_config
+from astrolabe.core.evaluation_conditions import CoreFeature, CyclicEncoding
 from astrolabe.core.protomer_config_parser import ProtomerTypes
+from astrolabe.evaluators.af3_inputs import (
+    apply_feature_masks,
+    cyclic_settings,
+    native_chain_order,
+    project_condition,
+    validate_legacy_input,
+    validate_native_projection,
+)
 from astrolabe.evaluators.base import Evaluator
+from astrolabe.evaluators.contract import (
+    CoreExecution,
+    CoreInputField,
+    EvaluatorContract,
+    UnsupportedCondition,
+)
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
 from astrolabe.evaluators.utils import StandardScores, shutdown_model_handles
 from astrolabe.evaluators.wrappers.alphafold3 import (
@@ -51,6 +66,19 @@ from astrolabe.pre_eval_hooks.af3_antibody_msa_cache import (
 
 class AlphaFold3Evaluator(Evaluator):
     _staged_evaluation = True
+    core_contract = EvaluatorContract(
+        conditions=frozenset({
+            CoreFeature.BOND, CoreFeature.CYCLIC_BOND, CoreFeature.CYCLIC_ENCODING,
+            CoreFeature.FEATURE_MASK,
+        }),
+        execution=CoreExecution.MIXED,  # Native daemon default; socket and local runners also exist.
+        inputs=frozenset({
+            CoreInputField.PROTEIN, CoreInputField.RNA, CoreInputField.DNA,
+            CoreInputField.SMILES, CoreInputField.CCD, CoreInputField.MODIFICATION,
+            CoreInputField.UNPAIRED_MSA, CoreInputField.PAIRED_MSA, CoreInputField.TEMPLATES,
+            CoreInputField.USER_CCD, CoreInputField.LEGACY_BONDS, CoreInputField.LEGACY_CYCLIC_ENCODING,
+        }),
+    )
 
     def __init__(self, model_runner, output_dir, af3_conf=None):
         self._evaluation_lock = threading.RLock()
@@ -110,6 +138,53 @@ class AlphaFold3Evaluator(Evaluator):
         shutdown_model_handles(self.model_runner)
 
     def evaluate(self, inputs=None, runtime_config=None):
+        scores, _ = self._evaluate_af3(inputs, runtime_config, include_predictions=False)
+        return scores
+
+    def _evaluate_core_projected(self, inputs, runtime_config):
+        with self._evaluation_lock:
+            settings = set()
+            validated = {}
+            for state, fold in inputs.items():
+                if not fold.rng_seeds or len(set(fold.rng_seeds)) != len(fold.rng_seeds):
+                    raise ValueError(f"AF3 {state}: Core output requires one or more distinct native seeds")
+                validated_fold = validate_legacy_input(state, fold)
+                validated[state] = validated_fold
+                cyclic = cyclic_settings(validated_fold)
+                if self.query_residue_index_jumps and any(cyclic):
+                    raise UnsupportedCondition("AF3 cyclic encoding cannot share query residue index jumps")
+                settings.add(cyclic)
+            if len(settings) > 1:
+                raise UnsupportedCondition("AF3 cannot mix cyclic encodings on one resident model owner")
+            bound = self._bound_cyclic_settings()
+            if settings and bound is not None and settings != {bound}:
+                raise UnsupportedCondition("AF3 input cyclic encoding differs from the immutable model owner")
+            return self._evaluate_af3(validated, runtime_config, include_predictions=True)
+
+    def _bound_cyclic_settings(self):
+        runner = self.model_runner
+        if getattr(runner, "_client", None) is not None or getattr(runner, "_socket", None) is not None:
+            return runner._cyclic_asym_ids, runner._cyclic_relative_patches
+        return getattr(runner, "_inference_owner_settings", None)
+
+    def _project_core_condition(self, state, fold, value):
+        projected = project_condition(fold, value)
+        if isinstance(value, CyclicEncoding):
+            if self.query_residue_index_jumps:
+                raise UnsupportedCondition("AF3 cyclic encoding cannot share query residue index jumps")
+            if not all(callable(getattr(self.model_runner, setter, None)) for setter in (
+                "set_cyclic_asym_ids", "set_cyclic_relative_patches",
+            )):
+                raise UnsupportedCondition("selected AF3 runner does not expose cyclic encoding")
+            bound = self._bound_cyclic_settings()
+            if bound is not None and any(
+                not set(requested).issubset(available)
+                for requested, available in zip(cyclic_settings(projected), bound, strict=True)
+            ):
+                raise UnsupportedCondition("requested AF3 cyclic encoding is not configured on this resident owner")
+        return projected
+
+    def _evaluate_af3(self, inputs, runtime_config, *, include_predictions):
         # Legacy scientific configuration is not qualified for concurrent use.
         # Serialize this facade, but do not acquire a whole-evaluation GPU lease.
         with self._evaluation_lock:
@@ -122,7 +197,8 @@ class AlphaFold3Evaluator(Evaluator):
             request.af3_conf = copy.deepcopy(self.af3_conf)
             request.query_residue_index_jumps = copy.deepcopy(self.query_residue_index_jumps)
             request._pre_eval_hook_reports = {}
-            request._af3_antibody_msa_cache = copy.deepcopy(self._af3_antibody_msa_cache)
+            cache = self._af3_antibody_msa_cache
+            request._af3_antibody_msa_cache = cache.fork() if cache is not None else None
             if hasattr(self, "pre_eval_hooks_config"):
                 request.pre_eval_hooks_config = copy.deepcopy(self.pre_eval_hooks_config)
             context = {}
@@ -136,7 +212,18 @@ class AlphaFold3Evaluator(Evaluator):
                     context[name] = copy.deepcopy(context[name])
             if "protomers" in context:
                 context["protomers"] = {key: copy.copy(value) for key, value in context["protomers"].items()}
+            predictions = None
+            if include_predictions:
+                predictions = []
+                if context.get("step") is None:
+                    context["step"] = 0
+                context.setdefault("num_tokens", {})
+                context.setdefault("protomers", {})
+                # Standalone Core calls without a legacy trajectory can use
+                # the evaluator's configured output directory.
+                context.setdefault("out_dir", self.output_dir)
             request._request_context = SimpleNamespace(**context)
+            request._core_evaluation = include_predictions
             frozen_runtime_config = copy.deepcopy(runtime_config)
             from astrolabe.profiling import span
 
@@ -145,11 +232,16 @@ class AlphaFold3Evaluator(Evaluator):
             with span("evaluator.run_host", backend=type(self).__name__):
                 output = request.run_function(prepared_inputs)
             with span("evaluator.prepare_output", backend=type(self).__name__):
-                scores = request.prepare_output(output, prepared_inputs, frozen_runtime_config)
+                if include_predictions:
+                    scores = request.prepare_output(
+                        output, prepared_inputs, frozen_runtime_config, predictions=predictions
+                    )
+                else:
+                    scores = request.prepare_output(output, prepared_inputs, frozen_runtime_config)
             # Reuse the hook cache only after this request has finished. All
             # per-request kwargs, buckets, reports and inputs stay on its copy.
             self._af3_antibody_msa_cache = request._af3_antibody_msa_cache
-            return scores
+            return scores, tuple(predictions or ())
 
     @property
     def _context(self):
@@ -359,28 +451,20 @@ class AlphaFold3Evaluator(Evaluator):
             num_tokens_by_oligo[oligo] = token_count
 
         for k, v in list(inputs.items()):
-            cyclic_chain_ids = {
-                str(chain_id)
-                for chain_id in (getattr(v, "cyclic_chain_ids", None) or ())
-            }
-            if cyclic_chain_ids:
-                self.kwargs[k]["cyclic_asym_ids"] = tuple(
-                    chain_idx
-                    for chain_idx, chain in enumerate(
-                        getattr(v, "chains", ()) or (), start=1
-                    )
-                    if str(getattr(chain, "id", "")) in cyclic_chain_ids
-                )
-            cyclic_relative_patches = tuple(
-                serialize_cyclic_relative_patches(
-                    getattr(v, "cyclic_relative_patches", None),
-                    chain_ids=[str(getattr(chain, "id", "")) for chain in getattr(v, "chains", ()) or ()],
-                )
-            )
-            if cyclic_relative_patches:
-                self.kwargs[k]["cyclic_relative_patches"] = cyclic_relative_patches
+            if getattr(self, "_core_evaluation", False):
+                cyclic_asym_ids, cyclic_relative_patches = cyclic_settings(v)
+                if cyclic_asym_ids or cyclic_relative_patches:
+                    self.kwargs[k]["cyclic_asym_ids"] = cyclic_asym_ids
+                    self.kwargs[k]["cyclic_relative_patches"] = cyclic_relative_patches
+                    self.kwargs[k]["cyclic_chain_order"] = native_chain_order(v)
+            else:
+                self._prepare_legacy_cyclic_input(k, v)
             if self.query_residue_index_jumps:
                 self.kwargs[k]["query_residue_index_jumps"] = self.query_residue_index_jumps
+            if getattr(v, "projected_bonds", ()):
+                self.kwargs[k]["projected_bonds"] = v.projected_bonds
+            if getattr(v, "feature_masks", ()):
+                self.kwargs[k]["feature_masks"] = v.feature_masks
             inputs[k] = to_af3_input(v)
         buckets_by_oligo = {}
         for oligo in inputs.keys():
@@ -406,7 +490,21 @@ class AlphaFold3Evaluator(Evaluator):
         self.buckets = buckets_by_oligo
         return inputs
 
-    def prepare_output(self, outputs, inputs, runtime_config):
+    def _prepare_legacy_cyclic_input(self, state, fold):
+        chain_ids = [str(getattr(chain, "id", "")) for chain in getattr(fold, "chains", ()) or ()]
+        cyclic_chain_ids = {str(chain_id) for chain_id in getattr(fold, "cyclic_chain_ids", None) or ()}
+        if cyclic_chain_ids:
+            self.kwargs[state]["cyclic_asym_ids"] = tuple(
+                index for index, chain_id in enumerate(chain_ids, start=1)
+                if chain_id in cyclic_chain_ids
+            )
+        patches = serialize_cyclic_relative_patches(
+            getattr(fold, "cyclic_relative_patches", None), chain_ids=chain_ids
+        )
+        if patches:
+            self.kwargs[state]["cyclic_relative_patches"] = patches
+
+    def prepare_output(self, outputs, inputs, runtime_config, *, predictions=None):
 
         per_proto_plddt = defaultdict(list)
         step = self._context.step
@@ -438,8 +536,8 @@ class AlphaFold3Evaluator(Evaluator):
                 f.write(lines)
                 f.write('_dummy.title ""\n')
 
-        def append_protomer_plddt(dest, oligo_name, chains, sample_plddts):
-            for protomer, chain in zip(oligo_name, chains):
+        def append_protomer_plddt(dest, oligo_name, chains, sample_plddts, protomer_keys):
+            for protomer, chain in zip(protomer_keys, chains):
                 if not isinstance(chain, ProteinChain):
                     continue
                 values = [sample.get(chain.id, ()) for sample in sample_plddts]
@@ -450,9 +548,9 @@ class AlphaFold3Evaluator(Evaluator):
                     )
                 dest[protomer].append(np.mean(values, axis=0) / 100.0)
 
-        def ligand_resname_mapping_for_oligo(oligo_name):
+        def ligand_resname_mapping_for_oligo(protomer_keys):
             mapping = {}
-            for i, proto in enumerate(oligo_name):
+            for i, proto in enumerate(protomer_keys):
                 protomer = self._context.protomers[proto]
                 if protomer.type not in {ProtomerTypes.SMILES, ProtomerTypes.CCD}:
                     continue
@@ -481,15 +579,25 @@ class AlphaFold3Evaluator(Evaluator):
 
         for oligo_name, input in inputs.items():
             # raw model output
-            jobname = f"step_{step:03d}_{oligo_name}"
-            lig_name_mapping = ligand_resname_mapping_for_oligo(oligo_name)
+            state_label = quote(oligo_name, safe="") if predictions is not None else oligo_name
+            jobname = f"step_{step:03d}_{state_label}"
+            protomer_keys = oligo_name
+            if predictions is not None and (
+                oligo_name not in self._context.num_tokens
+                or len(oligo_name) != len(input.chains)
+                or not all(key in self._context.protomers for key in oligo_name)
+            ):
+                # An explicit Core state name is not a sequence of protomer IDs.
+                protomer_keys = ()
+            lig_name_mapping = ligand_resname_mapping_for_oligo(protomer_keys)
 
-            write_outputs(
+            archive = write_outputs(
                 all_inference_results=outputs[oligo_name],
                 output_dir=self.output_dir / jobname,
                 job_name=jobname,
                 save_all_samples=self.save_all_samples,
             )
+            archive_paths = dict(archive.samples) if predictions is not None else None
             write_model_with_ligand_names(
                 self.output_dir / jobname / f"{jobname}_model.cif",
                 structure_path / f"{jobname}_model.cif",
@@ -502,14 +610,13 @@ class AlphaFold3Evaluator(Evaluator):
             scores_by_oligo[oligo_name] = scores
             append_protomer_plddt(
                 per_proto_plddt, oligo_name, input.chains,
-                scores["per_res_scores"]["per_chain_plddt"],
+                scores["per_res_scores"]["per_chain_plddt"], protomer_keys,
             )
 
-            if not soft_select_candidates:
-                continue
-            candidate_keys_by_oligo[oligo_name] = set()
+            if soft_select_candidates:
+                candidate_keys_by_oligo[oligo_name] = set()
             candidate_dir = self.output_dir / jobname / "structure_start_candidates"
-            for results_for_seed in outputs[oligo_name]:
+            for results_for_seed in outputs[oligo_name] if soft_select_candidates else ():
                 seed = int(results_for_seed.seed)
                 for sample_idx, inference_result in enumerate(results_for_seed.inference_results):
                     key = (seed, int(sample_idx))
@@ -531,6 +638,8 @@ class AlphaFold3Evaluator(Evaluator):
                     candidate_model = candidate_output_dir / f"{candidate_jobname}_model.cif"
                     if not candidate_model.exists():
                         continue
+                    if archive_paths is not None:
+                        archive_paths.setdefault(key, candidate_model)
                     candidate_path = structure_path / f"{candidate_jobname}_model.cif"
                     write_model_with_ligand_names(
                         candidate_model,
@@ -558,9 +667,16 @@ class AlphaFold3Evaluator(Evaluator):
                     ]
                     append_protomer_plddt(
                         payload["per_proto_scores"], oligo_name, input.chains,
-                        candidate_scores["per_res_scores"]["per_chain_plddt"],
+                        candidate_scores["per_res_scores"]["per_chain_plddt"], protomer_keys,
                     )
                     candidate_keys_by_oligo[oligo_name].add(key)
+            if predictions is not None:
+                from astrolabe.evaluators.af3_predictions import af3_state_prediction
+
+                predictions.append(af3_state_prediction(
+                    oligo_name, outputs[oligo_name], archive.selected, archive_paths,
+                    shifted_token_indices=bool(self.query_residue_index_jumps),
+                ))
         plddt = {}
         ptm = {}
         pae = {}
@@ -683,7 +799,9 @@ class AlphaFold3Evaluator(Evaluator):
             model_runner.set_cyclic_relative_patches(cyclic_relative_patches)
         logging.debug(f"Featurising data for seeds {fold_input.rng_seeds}...")
         featurisation_start_time = time.time()
-        ccd = chemical_components.Ccd(user_ccd=fold_input.user_ccd)
+        from astrolabe.utils.af3_compat import request_ccd
+
+        ccd = request_ccd(fold_input.user_ccd)
         if "init_guess_path" in kwargs:
             if "init_guess_chain" not in kwargs:
                 raise ValueError("init_guess_chain not found in kwargs")
@@ -692,6 +810,9 @@ class AlphaFold3Evaluator(Evaluator):
             )
             kwargs["init_guess_positions"] = init_guess_positions
         query_residue_index_jumps = tuple(kwargs.pop("query_residue_index_jumps", ()) or ())
+        projected_bonds = kwargs.pop("projected_bonds", ())
+        cyclic_chain_order = kwargs.pop("cyclic_chain_order", ())
+        feature_masks = kwargs.pop("feature_masks", ())
         from astrolabe.af3_buckets import TokenBuckets, install_bucket_dispatch
 
         if isinstance(buckets, TokenBuckets):
@@ -700,6 +821,10 @@ class AlphaFold3Evaluator(Evaluator):
             featurised_examples = featurisation.featurise_input(
                 fold_input=fold_input, buckets=buckets, ccd=ccd, verbose=True, **kwargs
             )
+        for example in featurised_examples if projected_bonds or cyclic_chain_order else ():
+            validate_native_projection(example, projected_bonds, cyclic_chain_order)
+        if feature_masks:
+            featurised_examples = [apply_feature_masks(example, feature_masks) for example in featurised_examples]
         featurised_examples = AlphaFold3Evaluator._apply_query_residue_index_jumps(
             featurised_examples,
             fold_input,

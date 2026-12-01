@@ -8,6 +8,14 @@ from typing import Mapping
 
 from astrolabe.core.folding_input import Ligand, ProteinChain
 from astrolabe.evaluators.base import Evaluator
+from astrolabe.evaluators.contract import (
+    CoreExecution,
+    CoreInputField,
+    EvaluatorContract,
+    SampleKey,
+    SamplePrediction,
+    StatePrediction,
+)
 from astrolabe.evaluators.utils import StandardScores
 from astrolabe.mutators.rfd4 import structure_sequences
 from astrolabe.mutators.rfd4_types import ChainSpec
@@ -15,6 +23,10 @@ from astrolabe.mutators.rfd4_types import ChainSpec
 
 class GeneratedStructureEvaluator(Evaluator):
     preserves_generated_coordinates = True
+    core_contract = EvaluatorContract(
+        frozenset(), CoreExecution.CONTROL,
+        frozenset({CoreInputField.PROTEIN, CoreInputField.CCD}),
+    )
 
     def __init__(self, *, initial_structures: Mapping[str, str | Path]):
         self.initial_structures = {
@@ -84,3 +96,16 @@ class GeneratedStructureEvaluator(Evaluator):
                 raise ValueError(f"Generated structure sequence differs from evaluation input for {assembly}")
             paths[assembly] = path
         return StandardScores(names=list(inputs), plddt={}, complex_paths=paths)
+
+    def _evaluate_core_projected(self, inputs, runtime_config):
+        scores = self.evaluate(inputs, runtime_config)
+        step = int(runtime_config.get("step", 0))
+        predictions = []
+        for assembly, path in scores.complex_paths.items():
+            native_id = (
+                str(runtime_config["generated_structure_records"][assembly]["attempt"])
+                if step else "initial"
+            )
+            key = SampleKey(native_id)
+            predictions.append(StatePrediction(assembly, (SamplePrediction(key, path),), key))
+        return scores, tuple(predictions)

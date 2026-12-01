@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import copy
+import csv
 import gzip
 import io
 import json
 import logging
 import shutil
+from dataclasses import dataclass, fields, replace
 from collections import defaultdict
+from functools import lru_cache
 from pathlib import Path
+from tempfile import mkdtemp
 from typing import Any
 
 import numpy as np
@@ -15,15 +19,22 @@ from Bio.PDB import MMCIFIO, MMCIFParser, PDBIO, PDBParser
 from Bio.PDB.Chain import Chain as BioChain
 from Bio.PDB.MMCIF2Dict import MMCIF2Dict
 from Bio.PDB.Model import Model as BioModel
+from Bio.PDB.Residue import Residue as BioResidue
 from Bio.PDB.Structure import Structure as BioStructure
 from omegaconf import OmegaConf
 
 from astrolabe.core import global_config
-from astrolabe.core.folding_input import DnaChain, Input, Ligand, ProteinChain, RnaChain
+from astrolabe.core.evaluation_conditions import CoreFeature, CovalentBond, RF3GroundTruthConformer
+from astrolabe.core.folding_input import CoreInput, DnaChain, Input, Ligand, ProteinChain, RnaChain
 from astrolabe.evaluators.base import Evaluator
+from astrolabe.evaluators.contract import (
+    Axis, CoreExecution, CoreInputField, EvaluatorContract, Metric, SampleKey,
+    SamplePrediction, StatePrediction, UnsupportedCondition,
+)
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
 from astrolabe.evaluators.utils import StandardScores, shutdown_model_handles
 from astrolabe.evaluators.wrappers.rf3 import RF3RunnerRequest, RF3RunnerResponse
+from astrolabe.profiling import span
 
 
 AMINO_ACID_1_TO_3 = {
@@ -50,6 +61,12 @@ AMINO_ACID_1_TO_3 = {
 }
 RF3_SMILES_RESNAME = "UNL"
 PROTEIN_BACKBONE_ATOMS = frozenset({"N", "CA", "C", "O", "OXT"})
+# AtomWorks' RF3 JSON assembly removes these crystallization aids/waters.
+# Keep the adapter-side check independent of the daemon's vendor imports.
+_RF3_FILTERED_CCD_IDS = frozenset({
+    "ACT", "CD", "DMS", "DOD", "EDO", "EPE", "FMT", "GOL", "HOH",
+    "IOD", "MES", "MPD", "PEG", "PG4", "PGE", "PO4", "SO4", "TRS",
+})
 
 
 def _get_current_step(runtime_config: dict[str, Any] | None = None) -> int:
@@ -80,12 +97,13 @@ def _materialize_msa(
     jobname: str,
     unpaired_msa: str | None,
     paired_msa: str | None,
+    archive: Path | None = None,
 ) -> str | None:
     msa_text = str(unpaired_msa or "").strip() or str(paired_msa or "").strip()
     if not msa_text:
         return None
 
-    msa_dir = Path(global_config.out_dir) / "sequences" / "rf3" / jobname
+    msa_dir = Path(global_config.out_dir) / "sequences" / "rf3" / jobname if archive is None else archive
     msa_dir.mkdir(parents=True, exist_ok=True)
     msa_path = msa_dir / f"{chain_id}.a3m"
     msa_path.write_text(msa_text + ("\n" if not msa_text.endswith("\n") else ""), encoding="utf-8")
@@ -173,7 +191,19 @@ def _format_pdb_atom_line(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _TemplateAtom:
+    name: str
+    element: str
+    altloc: str
+    coordinates: tuple[float, float, float]
+    occupancy: float
+    bfactor: float
+
+
+@lru_cache(maxsize=8)
 def _protein_residues_from_template_mmcif(mmcif_text: str):
+    """Cache immutable source atoms by full template text, never by candidate length."""
     parser = MMCIFParser(QUIET=True)
     structure = parser.get_structure("rf3_protein_template", io.StringIO(mmcif_text))
     model = next(structure.get_models(), None)
@@ -187,10 +217,22 @@ def _protein_residues_from_template_mmcif(mmcif_text: str):
         hetflag, _resseq, _icode = residue.get_id()
         if str(hetflag).strip():
             continue
-        residues.append(residue)
+        atoms = []
+        for atom in residue.get_atoms():
+            name = str(atom.get_name()).strip()
+            element = str(getattr(atom, "element", "") or "").strip().upper()
+            if element == "H" or name.upper().startswith("H"):
+                continue
+            x, y, z = atom.get_coord()
+            atoms.append(_TemplateAtom(
+                name, element or name[:1], str(atom.get_altloc() or " ").replace(".", " "),
+                (float(x), float(y), float(z)),
+                float(atom.get_occupancy() or 1.0), float(atom.get_bfactor() or 0.0),
+            ))
+        residues.append((str(residue.get_resname()).strip().upper(), tuple(atoms)))
     if not residues:
         raise ValueError("Protein template mmCIF does not contain protein residues.")
-    return residues
+    return tuple(residues)
 
 
 def _select_protein_template(chain: ProteinChain):
@@ -228,43 +270,40 @@ def _materialize_protein_template_component(
     template_path.parent.mkdir(parents=True, exist_ok=True)
     lines: list[str] = []
     serial = 1
-    for resseq, (residue, target_aa) in enumerate(zip(residues, sequence, strict=True), start=1):
+    for resseq, ((source_resname, atoms), target_aa) in enumerate(
+        zip(residues, sequence, strict=True), start=1
+    ):
         target_resname = AMINO_ACID_1_TO_3.get(target_aa)
         if target_resname is None:
             raise ValueError(
                 f"Cannot materialize RF3 protein template for chain {chain.id!r}: "
                 f"unsupported residue {target_aa!r} at position {resseq}."
             )
-        source_resname = str(residue.get_resname()).strip().upper()
         keep_atoms = None
         if source_resname != target_resname:
             keep_atoms = set(PROTEIN_BACKBONE_ATOMS)
             if target_resname != "GLY":
                 keep_atoms.add("CB")
-        for atom in residue.get_atoms():
-            atom_name = str(atom.get_name()).strip()
-            element = str(getattr(atom, "element", "") or "").strip().upper()
-            if element == "H" or atom_name.upper().startswith("H"):
+        for atom in atoms:
+            if keep_atoms is not None and atom.name not in keep_atoms:
                 continue
-            if keep_atoms is not None and atom_name not in keep_atoms:
-                continue
-            coord = atom.get_coord()
+            x, y, z = atom.coordinates
             lines.append(
                 _format_pdb_atom_line(
                     serial=serial,
                     record_name="ATOM",
-                    atom_name=atom_name,
-                    altloc=str(atom.get_altloc() or " ").replace(".", " "),
+                    atom_name=atom.name,
+                    altloc=atom.altloc,
                     resname=target_resname,
                     chain_id=str(chain.id),
                     resseq=resseq,
                     icode="",
-                    x=float(coord[0]),
-                    y=float(coord[1]),
-                    z=float(coord[2]),
-                    occupancy=float(atom.get_occupancy() or 1.0),
-                    bfactor=float(atom.get_bfactor() or 0.0),
-                    element=element or atom_name[:1],
+                    x=x,
+                    y=y,
+                    z=z,
+                    occupancy=atom.occupancy,
+                    bfactor=atom.bfactor,
+                    element=atom.element,
                 )
             )
             serial += 1
@@ -797,7 +836,7 @@ def _ligand_component_and_selection(
     return {"ccd_code": ligand_name, "chain_id": str(chain.id)}, selection
 
 
-def _component_from_chain(chain: Any, *, jobname: str, output_dir: Path) -> dict[str, Any]:
+def _component_from_chain(chain: Any, *, jobname: str, output_dir: Path, core: bool = False) -> dict[str, Any]:
     if isinstance(chain, ProteinChain):
         if getattr(chain, "ptms", None):
             raise ValueError("RF3 evaluator does not yet support protein PTMs in prepared inputs.")
@@ -806,6 +845,7 @@ def _component_from_chain(chain: Any, *, jobname: str, output_dir: Path) -> dict
             jobname=jobname,
             unpaired_msa=getattr(chain, "unpaired_msa", None),
             paired_msa=getattr(chain, "paired_msa", None),
+            archive=output_dir if core else None,
         )
         template_component = _materialize_protein_template_component(
             chain=chain,
@@ -821,11 +861,16 @@ def _component_from_chain(chain: Any, *, jobname: str, output_dir: Path) -> dict
         }
         if msa_path:
             component["msa_path"] = msa_path
+        if core:
+            # Foundry's autodetection treats e.g. protein CGGC as RNA.
+            component["chain_type"] = "polypeptide(L)"
         return component
-    if isinstance(chain, RnaChain):
-        return {"seq": str(chain.sequence), "chain_id": str(chain.id), "chain_type": "rna"}
-    if isinstance(chain, DnaChain):
-        return {"seq": str(chain.sequence), "chain_id": str(chain.id), "chain_type": "dna"}
+    if isinstance(chain, (RnaChain, DnaChain)):
+        if isinstance(chain, RnaChain):
+            chain_type = "polyribonucleotide" if core else "rna"
+        else:
+            chain_type = "polydeoxyribonucleotide" if core else "dna"
+        return {"seq": str(chain.sequence), "chain_id": str(chain.id), "chain_type": chain_type}
     if isinstance(chain, Ligand):
         component, _selection = _ligand_component_and_selection(
             chain,
@@ -841,6 +886,7 @@ def _resolve_bond_residue_name(
     residue_index: int,
     *,
     fixed_ligands: dict[str, Any] | None = None,
+    core: bool = False,
 ) -> str:
     if isinstance(chain, ProteinChain):
         sequence = str(chain.sequence)
@@ -857,7 +903,8 @@ def _resolve_bond_residue_name(
     if isinstance(chain, Ligand):
         return _rf3_ligand_residue_name(chain, fixed_ligands=fixed_ligands)
     if isinstance(chain, RnaChain | DnaChain):
-        return str(chain.sequence[residue_index - 1]).upper()
+        base = str(chain.sequence[residue_index - 1]).upper()
+        return f"D{base}" if core and isinstance(chain, DnaChain) else base
     raise TypeError(f"Unsupported RF3 bond chain type: {type(chain).__name__}")
 
 
@@ -865,6 +912,7 @@ def _build_bonds(
     input_obj: Input,
     *,
     fixed_ligands: dict[str, Any] | None = None,
+    core: bool = False,
 ) -> list[list[str]]:
     bonds: list[list[str]] = []
     chain_by_id = {str(getattr(chain, "id")): chain for chain in input_obj.chains}
@@ -875,8 +923,8 @@ def _build_bonds(
         chain2 = chain_by_id[str(chain_id2)]
         bonds.append(
             [
-                f"{chain_id1}/{_resolve_bond_residue_name(chain1, int(res_id1), fixed_ligands=fixed_ligands)}/{int(res_id1)}/{atom_name1}",
-                f"{chain_id2}/{_resolve_bond_residue_name(chain2, int(res_id2), fixed_ligands=fixed_ligands)}/{int(res_id2)}/{atom_name2}",
+                f"{chain_id1}/{_resolve_bond_residue_name(chain1, int(res_id1), fixed_ligands=fixed_ligands, core=core)}/{int(res_id1)}/{atom_name1}",
+                f"{chain_id2}/{_resolve_bond_residue_name(chain2, int(res_id2), fixed_ligands=fixed_ligands, core=core)}/{int(res_id2)}/{atom_name2}",
             ]
         )
     return bonds
@@ -930,16 +978,262 @@ def _coerce_chain_pair_scores(summary_confidences: dict[str, Any] | None) -> dic
     return chain_pair_scores or None
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _RF3Input(CoreInput):
+    # Only present after projection. These are input coordinates, not templates.
+    conformer_residues: tuple[tuple[str, BioResidue], ...] = ()
+
+
+def _reference_ligand_residue(value: RF3GroundTruthConformer, ligand: Ligand) -> BioResidue:
+    reference = value.reference
+    path = reference.path.expanduser()
+    suffix = path.with_suffix("").suffix if path.suffix.lower() == ".gz" else path.suffix
+    structure_format = reference.format or {
+        ".pdb": "pdb", ".cif": "mmcif", ".mmcif": "mmcif",
+    }.get(suffix.lower())
+    if structure_format not in {"pdb", "mmcif"}:
+        raise UnsupportedCondition("RF3 ground-truth conformer requires PDB or mmCIF coordinates")
+    opener = gzip.open if path.suffix.lower() == ".gz" else open
+    with opener(path, "rt", encoding="utf-8") as handle:
+        if structure_format == "pdb":
+            structure = PDBParser(QUIET=True).get_structure("rf3_groundtruth", handle)
+        else:
+            # Coordinates from native writers need not carry B factors or
+            # occupancies. Fill just these presentation fields for Bio.PDB.
+            cif = MMCIF2Dict(handle)
+            atom_site = {key: values for key, values in cif.items() if key.startswith("_atom_site.")}
+            count = len(atom_site["_atom_site.id"])
+            atom_site.setdefault("_atom_site.B_iso_or_equiv", ["0"] * count)
+            atom_site.setdefault("_atom_site.occupancy", ["1"] * count)
+            buffer = io.StringIO()
+            writer = MMCIFIO()
+            writer.set_dict({"data_": "ligand_reference", **atom_site})
+            writer.save(buffer)
+            buffer.seek(0)
+            structure = MMCIFParser(QUIET=True).get_structure("rf3_groundtruth", buffer)
+    models = list(structure.get_models())
+    if reference.model_index is None:
+        if len(models) != 1:
+            raise ValueError(f"RF3 conformer source requires one model or explicit model_index: {path}")
+        model = models[0]
+    else:
+        index = reference.model_index
+        if type(index) is not int or not 0 <= index < len(models):
+            raise ValueError(f"RF3 conformer model_index is out of range: {index!r} in {path}")
+        model = models[index]
+    ccd_id = _ligand_residue_name(ligand)
+    matches = [
+        residue for chain in model
+        if reference.source_chain is None or chain.id == reference.source_chain
+        for residue in chain
+        if residue.resname == ccd_id
+        and (reference.source_residue is None or residue.id[1] == reference.source_residue)
+    ]
+    if len(matches) != 1:
+        raise ValueError(
+            f"RF3 conformer for {ligand.id!r} requires one {ccd_id!r} residue in "
+            f"{path}; matched {len(matches)} with chain={reference.source_chain!r}, "
+            f"residue={reference.source_residue!r}."
+        )
+    residue = matches[0]
+    if residue.is_disordered() or not _heavy_atom_names_in_residue(residue):
+        raise UnsupportedCondition("RF3 ground-truth conformer needs an unambiguous heavy-atom geometry")
+    residue.detach_parent()
+    return residue
+
+
+def _rf3_sample_metrics(summary, confidences):
+    for name, unit in (
+        ("ptm", "fraction"), ("iptm", "fraction"), ("ranking_score", "unitless"),
+        ("overall_plddt", "percent"), ("overall_pae", "angstrom"), ("overall_pde", "angstrom"),
+    ):
+        if summary.get(name) is not None:
+            yield Metric(name, float(summary[name]), unit)
+    chain = Axis("chain")
+    for name in ("chain_pair_pae", "chain_pair_pae_min", "chain_pair_pde", "chain_pair_pde_min"):
+        if summary.get(name) is not None:
+            yield Metric(name, np.asarray(summary[name], dtype=float), "angstrom", (chain, chain))
+    # Foundry's full sidecar uses simplified token indexes, not residue numbers.
+    token = Axis("token")
+    if confidences.get("pae") is not None:
+        yield Metric("pae", np.asarray(confidences["pae"], dtype=float), "angstrom", (token, token))
+    if confidences.get("atom_plddts") is not None:
+        yield Metric(
+            "atom_plddt", np.asarray(confidences["atom_plddts"], dtype=float),
+            "percent", (Axis("atom"),),
+        )
+
+
+def _rf3_archive_predictions(state, response):
+    selected_structure = Path(response.predicted_structure_path)
+    if response.ranking_scores_path is None:
+        # Older transports only exposed a single, already-selected artifact.
+        # Its identity is the native model filename, not a guessed seed/index.
+        key = SampleKey(Path(response.predicted_structure_path).name)
+        summary = response.summary_confidences
+        if summary is None and response.summary_confidence_path is not None:
+            summary = json.loads(response.summary_confidence_path.read_text(encoding="utf-8"))
+        confidences = (
+            json.loads(response.confidences_path.read_text(encoding="utf-8"))
+            if response.confidences_path is not None else {}
+        )
+        sample = SamplePrediction(
+            key, selected_structure if selected_structure.is_file() else None,
+            tuple(_rf3_sample_metrics(summary or {}, confidences)),
+        )
+        return StatePrediction(state, (sample,), key)
+
+    ranking_path = response.ranking_scores_path
+    with ranking_path.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    if not rows:
+        raise ValueError(f"RF3 ranking receipt has no sample rows: {ranking_path}")
+    samples = []
+    ranks = []
+    for row in rows:
+        seed, index = int(row["seed"]), int(row["sample"])
+        key = SampleKey(f"seed-{seed}_sample-{index}", seed)
+        sample_dir = ranking_path.parent / key.native_id
+        prefix = sample_dir / f"{response.request_id}_{key.native_id}"
+        structure = next(
+            (path for suffix in (".cif", ".cif.gz", ".pdb")
+             if (path := prefix.with_name(f"{prefix.name}_model{suffix}")).is_file()),
+            None,
+        )
+        rank = float(row["ranking_score"]) if row.get("ranking_score") else None
+        ranks.append(rank)
+        summary_path = prefix.with_name(f"{prefix.name}_summary_confidences.json")
+        summary = (
+            json.loads(summary_path.read_text(encoding="utf-8"))
+            if summary_path.is_file() else {}
+        )
+        if rank is not None:
+            summary.setdefault("ranking_score", rank)
+        confidence_path = prefix.with_name(f"{prefix.name}_confidences.json")
+        confidences = (
+            json.loads(confidence_path.read_text(encoding="utf-8"))
+            if confidence_path.is_file() else {}
+        )
+        samples.append(SamplePrediction(key, structure, tuple(_rf3_sample_metrics(summary, confidences))))
+
+    # The vendor dumps row order before max(...), which uses the first tied row.
+    # Mixed missing/explicit ranks aren't enough to reconstruct this selection.
+    if all(rank is None for rank in ranks):
+        selected = 0
+    elif all(rank is not None and np.isfinite(rank) for rank in ranks):
+        selected = max(range(len(ranks)), key=ranks.__getitem__)
+    else:
+        selected = None
+    if selected is not None and samples[selected].structure is None and selected_structure.is_file():
+        samples[selected] = replace(samples[selected], structure=selected_structure)
+    return StatePrediction(
+        state, tuple(samples), samples[selected].key if selected is not None else None,
+    )
+
+
 class RoseTTAFold3Evaluator(Evaluator):
+    core_contract = EvaluatorContract(
+        frozenset({CoreFeature.BOND, CoreFeature.CYCLIC_BOND, CoreFeature.GROUNDTRUTH_CONFORMER}),
+        CoreExecution.MIXED,
+        frozenset({
+            CoreInputField.PROTEIN, CoreInputField.RNA, CoreInputField.DNA, CoreInputField.CCD,
+            CoreInputField.UNPAIRED_MSA, CoreInputField.TEMPLATES,
+            CoreInputField.LEGACY_BONDS,
+        }),
+    )
+
     def __init__(self, model_runner, output_dir, rf3_conf=None):
         self.model_runner = model_runner
         self.output_dir = Path(output_dir)
         self.rf3_conf = rf3_conf or OmegaConf.create({})
+        execution = CoreExecution.DAEMON if getattr(model_runner, "python_bin", None) else CoreExecution.LOCAL
+        self.core_contract = replace(type(self).core_contract, execution=execution)
+
+    def _project_core_condition(self, state, fold, value):
+        if isinstance(value, CovalentBond):
+            if value.order not in (None, "single"):
+                raise UnsupportedCondition("RF3 explicit endpoint topology only supports single bonds")
+            fixed_ligands = dict(_normalize_rf3_conf_container(self.rf3_conf).get("fixed_ligands") or {})
+            chains = {chain.id: chain for chain in fold.chains}
+            for ref in (value.first, value.second):
+                chain = chains.get(ref.chain_id)
+                if chain is None:
+                    raise UnsupportedCondition(f"Unknown RF3 bond chain {ref.chain_id!r}")
+                if isinstance(chain, Ligand) and ref.residue_index != 1:
+                    raise UnsupportedCondition("RF3 ligand bonds must address its sole residue (1)")
+                try:
+                    _resolve_bond_residue_name(chain, ref.residue_index, fixed_ligands=fixed_ligands, core=True)
+                except (TypeError, ValueError, IndexError) as exc:
+                    raise UnsupportedCondition(str(exc)) from exc
+                if any(character in ref.atom_name + ref.chain_id for character in "/*"):
+                    raise UnsupportedCondition("RF3 bond endpoints require literal chain and atom names")
+            pair = value.first.as_triple(), value.second.as_triple()
+            pairs = tuple(fold.bonded_atom_pairs or ())
+            if not any(tuple(map(tuple, existing)) in (pair, pair[::-1]) for existing in pairs):
+                pairs += (pair,)
+            return replace(fold, bonded_atom_pairs=pairs)
+        if isinstance(value, RF3GroundTruthConformer):
+            ligand = next((chain for chain in fold.ligands if chain.id == value.chain_id), None)
+            if ligand is None or not ligand.ccd_ids or len(ligand.ccd_ids) != 1:
+                raise UnsupportedCondition("RF3 typed ground-truth conformer targets one CCD ligand")
+            if ligand.ccd_ids[0] in _RF3_FILTERED_CCD_IDS:
+                raise UnsupportedCondition(f"RF3 JSON assembly filters out CCD {ligand.ccd_ids[0]!r}")
+            if any(character in ligand.id + ligand.ccd_ids[0] for character in "/*"):
+                raise UnsupportedCondition("RF3 conformer targets require literal chain and CCD names")
+            fixed_ligands = _normalize_rf3_conf_container(self.rf3_conf).get("fixed_ligands") or {}
+            residues = getattr(fold, "conformer_residues", ())
+            if ligand.id in fixed_ligands or any(chain == ligand.id for chain, _ in residues):
+                raise UnsupportedCondition(f"RF3 conformer for {ligand.id!r} already has a coordinate source")
+            residues += ((ligand.id, _reference_ligand_residue(value, ligand)),)
+            return _RF3Input(
+                **{field.name: getattr(fold, field.name) for field in fields(CoreInput)},
+                conformer_residues=residues,
+            )
+        return super()._project_core_condition(state, fold, value)
+
+    def _evaluate_core_projected(self, inputs, runtime_config):
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        archive = Path(mkdtemp(prefix="core-", dir=self.output_dir))
+        backend = type(self).__name__
+        with span("evaluator.prepare_input", backend=backend):
+            requests = self._prepare_input(inputs, runtime_config, archive=archive)
+        with span("evaluator.run_host", backend=backend):
+            outputs = self.run_function(requests)
+        with span("evaluator.prepare_output", backend=backend):
+            scores = self._prepare_output(outputs, inputs, archive=archive)
+            predictions = tuple(
+                _rf3_archive_predictions(state, response)
+                for state, response in outputs.items()
+            )
+        return scores, predictions
 
     def shutdown(self) -> None:
         shutdown_model_handles(self.model_runner)
 
     def prepare_input(self, inputs, runtime_config=None):
+        return self._prepare_input(inputs, runtime_config)
+
+    @staticmethod
+    def _validate_core_input(input_obj):
+        if len({chain.id for chain in input_obj.chains}) != len(input_obj.chains):
+            raise ValueError("RF3 needs distinct chain IDs")
+        if input_obj.bonded_atom_pair_meta:
+            raise UnsupportedCondition("RF3 legacy bond metadata is not consumed; use a typed bond")
+        for chain in input_obj.chains:
+            if not chain.id or Path(chain.id).name != chain.id or chain.id in (".", ".."):
+                raise ValueError(f"RF3 needs a safe non-empty chain ID: {chain.id!r}")
+            if isinstance(chain, Ligand) and _ligand_residue_name(chain) in _RF3_FILTERED_CCD_IDS:
+                raise UnsupportedCondition(f"RF3 JSON assembly filters out CCD {chain.ccd_ids[0]!r}")
+            if isinstance(chain, (DnaChain, RnaChain)) and chain.unpaired_msa:
+                raise UnsupportedCondition("RF3 component preparation only consumes protein MSAs")
+            if isinstance(chain, ProteinChain) and chain.templates:
+                if len(chain.templates) != 1 or _select_protein_template(chain) is None:
+                    raise UnsupportedCondition("RF3 uses exactly one full-chain protein template")
+                mapping = chain.templates[0].query_to_template_map
+                if mapping and mapping != {i: i for i in range(len(chain.sequence))}:
+                    raise UnsupportedCondition("RF3 cannot apply a non-identity query/template mapping")
+
+    def _prepare_input(self, inputs, runtime_config=None, *, archive=None):
         runtime_config = runtime_config or {}
         step = _get_current_step(runtime_config)
         requests: dict[str, RF3RunnerRequest] = {}
@@ -954,15 +1248,33 @@ class RoseTTAFold3Evaluator(Evaluator):
         )
         for oligo_name, input_obj in inputs.items():
             jobname = f"step_{step:03d}_{oligo_name}"
-            output_dir = self.output_dir / jobname
+            if archive is not None:
+                if Path(jobname).name != jobname:
+                    raise ValueError(f"RF3 state requires a safe native job name: {oligo_name!r}")
+                self._validate_core_input(input_obj)
+            output_dir = (archive if archive is not None else self.output_dir) / jobname
             output_dir.mkdir(parents=True, exist_ok=True)
             derived_template_selections: list[str] = []
             derived_conformer_selections: list[str] = []
             derived_protein_template_selections: list[str] = []
             components: list[dict[str, Any]] = []
             has_path_backed_ligand = False
+            typed_conformers = dict(getattr(input_obj, "conformer_residues", ()))
+            typed_conformer_selections = []
             for chain in input_obj.chains:
                 if isinstance(chain, Ligand):
+                    if chain.id in typed_conformers:
+                        ccd_id = _ligand_residue_name(chain)
+                        conformer_path = output_dir / f"{jobname}__{chain.id}_conformer.cif"
+                        _write_residue_to_cif(
+                            residue=typed_conformers[chain.id], output_chain_id=chain.id,
+                            output_resname=ccd_id, output_resseq=1, output_icode="",
+                            output_path=conformer_path,
+                        )
+                        components.append({"path": str(conformer_path)})
+                        typed_conformer_selections.append(f"{chain.id}/{ccd_id}/1/*")
+                        has_path_backed_ligand = True
+                        continue
                     component, selection = _ligand_component_and_selection(
                         chain,
                         jobname=jobname,
@@ -978,6 +1290,7 @@ class RoseTTAFold3Evaluator(Evaluator):
                         chain,
                         jobname=jobname,
                         output_dir=output_dir,
+                        core=archive is not None,
                     )
                     components.append(component)
                     if isinstance(chain, ProteinChain) and "path" in component:
@@ -996,10 +1309,12 @@ class RoseTTAFold3Evaluator(Evaluator):
                 if conformer_selection_override is not None
                 else _dedupe_selections(derived_conformer_selections)
             )
+            if typed_conformer_selections:
+                conformer_selection = _dedupe_selections(conformer_selection + typed_conformer_selections)
             payload = {
                 "name": jobname,
                 "components": components,
-                "bonds": _build_bonds(input_obj, fixed_ligands=fixed_ligands),
+                "bonds": _build_bonds(input_obj, fixed_ligands=fixed_ligands, core=archive is not None),
                 "template_selection": template_selection,
                 "ground_truth_conformer_selection": conformer_selection,
             }
@@ -1039,6 +1354,9 @@ class RoseTTAFold3Evaluator(Evaluator):
         return outputs
 
     def prepare_output(self, outputs, inputs, runtime_config):
+        return self._prepare_output(outputs, inputs)
+
+    def _prepare_output(self, outputs, inputs, *, archive=None):
         names = list(inputs.keys())
         plddt: dict[str, list[np.ndarray]] = {}
         ptm: dict[str, list[float]] = {}
@@ -1046,12 +1364,20 @@ class RoseTTAFold3Evaluator(Evaluator):
         complex_paths: dict[str, Path] = {}
         per_proto_scores: dict[str, list[np.ndarray]] = defaultdict(list)
         chain_pair_scores: dict[str, dict[str, list[np.ndarray]]] = {}
-        structures_dir = structure_directory(global_config.out_dir, getattr(self, "alias", None))
+        alias = getattr(self, "alias", None)
+        structures_dir = structure_directory(global_config.out_dir if archive is None else archive, alias)
         fixed_ligands = dict(_normalize_rf3_conf_container(self.rf3_conf).get("fixed_ligands", {}) or {})
 
         for oligo_name, response in outputs.items():
             if response.predicted_structure_path is None:
                 raise FileNotFoundError(f"RF3 output for {oligo_name!r} does not include a predicted structure path.")
+
+            native_structure = Path(response.predicted_structure_path)
+            canonical_path = structures_dir / f"{response.request_id}_model{native_structure.suffix}"
+            scored_structure = native_structure
+            if archive is not None:
+                shutil.copy(native_structure, canonical_path)
+                scored_structure = canonical_path
 
             for chain in inputs[oligo_name].chains:
                 if not isinstance(chain, Ligand):
@@ -1067,13 +1393,13 @@ class RoseTTAFold3Evaluator(Evaluator):
                     fixed_ligands=fixed_ligands,
                 )
                 _trim_structure_residue_to_atom_names(
-                    structure_path=Path(response.predicted_structure_path),
+                    structure_path=scored_structure,
                     chain_id=str(chain.id),
                     resname=rf3_resname,
                     allowed_atom_names=allowed_atom_names,
                 )
                 _rename_structure_residue(
-                    structure_path=Path(response.predicted_structure_path),
+                    structure_path=scored_structure,
                     chain_id=str(chain.id),
                     source_resname=rf3_resname,
                     target_resname=_rf3_output_ligand_residue_name(
@@ -1091,7 +1417,7 @@ class RoseTTAFold3Evaluator(Evaluator):
                 )
 
             residue_scores = _extract_per_residue_plddt_from_structure(
-                response.predicted_structure_path
+                scored_structure
             )
             plddt[oligo_name] = [np.asarray(residue_scores["overall"], dtype=float)]
             ptm_value = summary.get("ptm")
@@ -1101,9 +1427,9 @@ class RoseTTAFold3Evaluator(Evaluator):
             if iptm_value is not None:
                 iptm[oligo_name] = [float(iptm_value)]
 
-            canonical_path = structures_dir / f"{response.request_id}_model{Path(response.predicted_structure_path).suffix}"
-            shutil.copy(str(response.predicted_structure_path), str(canonical_path))
-            project_structure(canonical_path, global_config.out_dir, getattr(self, "alias", None))
+            if archive is None:
+                shutil.copy(native_structure, canonical_path)
+                project_structure(canonical_path, global_config.out_dir, alias)
             complex_paths[oligo_name] = canonical_path
             chain_pair_score_payload = _coerce_chain_pair_scores(summary)
             if chain_pair_score_payload is not None:

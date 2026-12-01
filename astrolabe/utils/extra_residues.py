@@ -2261,13 +2261,13 @@ def setup_extra_residues(
     def _ensure_ccd():
         nonlocal ccd_obj
         if ccd_obj is None:
-            from alphafold3.constants import chemical_components
+            from astrolabe.utils.af3_compat import request_ccd
 
             try:
                 user_ccd = getattr(global_config, "user_ccd")
             except Exception:
                 user_ccd = None
-            ccd_obj = chemical_components.Ccd(user_ccd=user_ccd)
+            ccd_obj = request_ccd(user_ccd)
         return ccd_obj
 
     # resname -> owner/source info to enforce cross-scope uniqueness.

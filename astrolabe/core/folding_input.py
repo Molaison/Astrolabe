@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
 from astrolabe.core.cyclization import CyclicRelativePatch
+from astrolabe.core.evaluation_conditions import Condition
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -71,6 +72,7 @@ class Input:
     # Backend-neutral transport, interpreted strictly by the selected adapter.
     # Mol-1 accepts the official site/contact/exclusion mapping, not topology.
     constraint_ir: Mapping[str, Any] | None = None
+    conditions: tuple[Condition, ...] = ()
 
     @property
     def protein_chains(self) -> list[ProteinChain]:
@@ -87,6 +89,10 @@ class Input:
     @property
     def ligands(self) -> list[Ligand]:
         return [c for c in self.chains if isinstance(c, Ligand)]
+
+
+# Preserve class identity for existing imports, native payloads and recovery.
+CoreInput = Input
 
 
 def snapshot_folding_inputs(inputs: Mapping[str, Input]) -> dict[str, Input]:

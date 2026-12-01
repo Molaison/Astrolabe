@@ -8,6 +8,7 @@ import os
 import shlex
 import subprocess
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Mapping
 
 from astrolabe.core.folding_input import (
@@ -259,6 +260,16 @@ class MsaCacheEntry:
     templates: tuple[Template, ...]
     path: Path | None = None
 
+    def __post_init__(self):
+        # A request only replaces index entries. Make their nested template
+        # maps immutable so request forks can safely share cached payloads.
+        object.__setattr__(self, "templates", tuple(
+            dataclasses.replace(template, query_to_template_map=MappingProxyType(
+                dict(template.query_to_template_map)
+            ))
+            for template in self.templates
+        ))
+
     @property
     def id(self) -> str:
         return _entry_id(chain_id=self.chain_id, sequence=self.sequence)
@@ -269,6 +280,12 @@ class AntibodyMsaCache:
         self.cache_dir = cache_dir
         self._loaded = False
         self._entries: dict[tuple[str, str], MsaCacheEntry] = {}
+
+    def fork(self) -> AntibodyMsaCache:
+        request = AntibodyMsaCache(cache_dir=self.cache_dir)
+        request._loaded = self._loaded
+        request._entries = self._entries.copy()
+        return request
 
     def load(self) -> None:
         if self._loaded:
@@ -370,6 +387,11 @@ def _replace_chain_payload(
     sequence = str(getattr(chain, "sequence", "") or "")
     template_source = chain.templates if preserve_existing_templates else entry.templates
     templates = list(_coerce_templates(template_source, sequence=sequence))
+    if not preserve_existing_templates:
+        templates = [
+            dataclasses.replace(template, query_to_template_map=dict(template.query_to_template_map))
+            for template in templates
+        ]
     if expected_template_count is not None and len(templates) != expected_template_count:
         raise ValueError(
             "AF3 antibody framework template count must be "

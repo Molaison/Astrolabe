@@ -9,6 +9,7 @@ import numpy as np
 from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.evaluators.base import Evaluator
+from astrolabe.evaluators.contract import CoreExecution, CoreInputField, EvaluatorContract
 from astrolabe.evaluators.utils import StandardScores
 
 
@@ -18,6 +19,10 @@ class DummyEvaluator(Evaluator):
     This does not run any structure prediction. It produces deterministic,
     minimal `StandardScores` so the pipeline can exercise mutator/stage logic.
     """
+
+    core_contract = EvaluatorContract(
+        frozenset(), CoreExecution.CONTROL, frozenset({CoreInputField.PROTEIN}),
+    )
 
     def __init__(
         self,

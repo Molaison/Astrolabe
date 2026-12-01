@@ -1,0 +1,14 @@
+importing AST/AF2
+WARNING: All log messages before absl::InitializeLog() is called are written to STDERR
+I0000 00:00:1796113935.751016 2966441 port.cc:153] oneDNN custom operations are on. You may see slightly different numerical results due to floating-point round-off errors from different computation orders. To turn them off, set the environment variable `TF_ENABLE_ONEDNN_OPTS=0`.
+WARNING: All log messages before absl::InitializeLog() is called are written to STDERR
+I0000 00:00:1796114001.404961 2966441 port.cc:153] oneDNN custom operations are on. You may see slightly different numerical results due to floating-point round-off errors from different computation orders. To turn them off, set the environment variable `TF_ENABLE_ONEDNN_OPTS=0`.
+native source /xcf26/zpzeng/gitrepo/Astrolabe/vendor/alphafold2/alphafold/model/model.py
+multimer native order ('A', 'C', 'B') asym_id [1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0, 3.0, 3.0] CA x [11.0, 12.0, 13.0, 14.0, 31.0, 32.0, 33.0, 34.0, 21.0, 22.0] cyclic C end-to-start -1 seeds [23, 23]
+multimer condition consumers recognized
+monomer raw template mask [1.0, 1.0, 1.0, 1.0] processed templates (2, 4, 4, 37, 3) prev_pos False cyclic shape (2, 4, 4)
+rejected RF3 reference on AF2 AlphaFold2Evaluator A condition 0 (rf3_groundtruth_conformer): not declared by the evaluator
+rejected unknown initial guess target chain AlphaFold2Evaluator A condition 0 (af2_initial_guess): Invalid AF2 initial guess chain mapping 'Q': 'X'
+rejected template-disabled model AlphaFold2Evaluator A condition 0 (af2_initial_guess): Selected AF2 model does not consume 'template_all_atom_positions'
+rejected unknown cyclic chain AlphaFold2Evaluator A condition 0 (cyclic_encoding): AF2 cyclic encoding needs a protein chain of >2 residues: 'Q'
+archive SampleKey(native_id='prediction-1', seed=23) [('prediction-0', 23, False), ('prediction-1', 23, True)] legacy pTM {'A': [0.91, 0.3]} core pTM {'A': [0.91, 0.3]} files 1

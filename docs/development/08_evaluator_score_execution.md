@@ -152,3 +152,151 @@ CPU 执行测试使用 Unix socket、进程锁、SQLite 和真实文件同步。
 当前 AF3 prepare 在 CPU 上建立 seed，GPU 验收环境须同时提供 CUDA 和 CPU
 JAX backend。容器、JAX、JAX-Triton、Triton 及只读覆盖依赖共同定义运行环境；
 使用兼容覆盖层取得通过时，不能将其记作原始镜像也已通过。
+
+## Evaluator 统一迁移台账
+
+仍需实现或验收的条目见[未完成事项](10_evaluator_unification_remaining.md)。
+
+基线：`34f498b0b1e784ab82cb34f55edc0dc0acdcab25`，本工作树开始时与本地
+`origin/main` 无差异。范围以 `EvaluatorRegistry` 的运行时条目为准，包括
+共享 RNA factory、Mol-1 别名、生成结构、Rosetta、无模型对照。已知基线证据：
+`/tmp/astrolabe-evaluator-docs.2fJTFE/main-34f498b.log` 的 Dummy CLI 完成；
+`/tmp/astrolabe-evaluator-merge.IWGFv2rd` 的 Uplift 公开回执记录了 ESMFold2
+daemon 和 AF3 恢复。历史验收不算本修改后的 GPU 验收。
+
+| 阶段 | 假设与可观察的通过条件 |
+| --- | --- |
+| A. 固定基线 | 用 registry 的运行时名称确定范围；读取源回执、配置和可用环境；复跑同条件 CPU CLI 作为选样/接受对照。 |
+| B. 定纵向合同 | 对照路径从 `CoreInput` 经现有注册 factory、条件投影到既有 `evaluate`，返回旧分数与新的样本证据。必需条件拒绝时未进入模型，返回的可选跳过列表可审计；不更改候选序列。 |
+| C. 迁移原生路径 | 用 AF3 全 seed/sample 的原始证据与 legacy 首 seed 的数值对照，核实选中结构归属；随后检查每个注册 factory 的实际投影、证据轴、执行模式和特殊能力。不把适配器声明视为模型运行。 |
+| D. 准备与执行 | 一次常驻初始化后连续兼容请求；保留请求/响应身份和已发出请求的失败围栏。报告全量与复用准备的实际耗时、候选值变化后的失效，以及执行段租约；设备没有即时准入时不排队。记录不能因长度相同而复用的特征；编译由后端按真实 tensor 和静态签名验证，而不是复用预测结果。 |
+| E. 复核 | 对照相同输入、后端、权重、精度和 seed；核对输出、分数和接受行为。逐项和逐后端区分通过、拒绝与未验证；未验证不能计为通过。 |
+
+两种边界：将所有归约改由一个新输出类型驱动，或在现有 factory/adapter 旁增加
+类型化观测，不让观测主导旧归约。选择后者。保留 `StandardScores` 和旧公开入口，
+避免给首 seed 的置信分数和跨 seed 的胜出坐标制造错误对应，也避免变更原 RNG
+顺序和持久回执。新接口复用现有输入对象和模型所有者，不加模型 registry。
+准备缓存是内容和准备依赖问题；编译复用是执行签名问题。两者分别验收。
+
+### 实施验收
+
+本轮输出与回执根目录为 `/tmp/astrolabe-eval-unification.1R42jS0z`（下文
+`$E`），f102 节点本地，原有归档只读。独立的 ESMFold2 GPU 回执在 f101
+的 `/tmp/astrolabe-esmfold2-unification.9cPbS7xt`。开发决策见
+[决策记录](09_evaluator_unification_decisions.tsv)，主要实测数值保存在
+[`verification/evaluator_unification`](../../verification/evaluator_unification/)。
+各级证据不可互换：
+CPU 原生准备不等于模型推理，已归档预测重放不等于新后端实跑。
+
+| 项 | 通过的边界及对应证据 | 尚未验收或明确拒绝 |
+| --- | --- | --- |
+| 1. 输入 | 统一输入、条件与必需/可选检查；AF3 CPU 原生特征中保留 SG–CCD 键和 CCD 环闭合，对特定链屏蔽 MSA/template 特征，候选序列及相同序列的另一链不变。Chai-1、Boltz-1、Protenix、Mol-1、OpenDDE、RF3 的投影见矩阵。 | 不把 learned CONTACT 冒充数值距离，不把循环相对位置编码冒充成键。AF3 原生管线丢弃多肽首尾共价键，所以 Core 拒绝；原生组合为何拒绝写在适配器和回执。 |
+| 2. 输出 | AF3 原生双 seed × 双样本交付及适配器重放：胜出 CIF 是 18/0；旧数值只归约 seed 17 的两个样本。Core 保存 4 个身份，路径按原生实际物化为 1 或 4。每样本有 168 原子 pLDDT、20 残基 pLDDT 与 20×20 token PAE；该归档没有全量 PDE。 | 不为未落盘样本填坐标路径；不把只按 token 排列的矩阵标成残基矩阵。部分模型没有可复查的多样本原生归档。 |
+| 3. 接入 | 复用一个 `EvaluatorRegistry`。新注册必须声明输入/条件、模型执行方式和编译或融合；构造检查真实常驻进程和阶段元数据。CPU 通过当前 Sequence factory 的 Core 正常路径、必需拒绝和可选回执；Dummy 旧 CLI 同镜像分数表无差异。 | 现有 factory 的兼容模式不做全局强制切换。Core 显式条件不属于旧 v1 耐久预测回执，v1 拒绝写入。主线旧轨迹构造单 seed 的行为未改。 |
+| 4. 准备 | AF3 只复用不可变的 MSA/template 缓存条目，固定输入 59 个数值特征数组逐值相同；同长度变更仍改动 15 个数组。RF3 按完整 mmCIF 文本复用不可变源模板原子，按当前候选重写原生 PDB；更改候选或模板坐标均改写正确结果。Protenix 可在相同内容时复用物化文件，变更 A3M 后重写；原生特征和参考坐标仍重新生成。 | 尚未把 RF3/Protenix 的 native featurizer 变成公共缓存；参考坐标生成、native feature cache 以及其余全原子路径未完成全量/复用性能验收。 |
+| 5. 常驻 | AF3 同一个进程依次完成四次预测；BioEmu2 从每请求子进程改为默认常驻，两个请求在同一进程成功。相同结构模式的旧子进程与驻留路径四个代表的 153 原子坐标一致。RNA/其他已有 daemon 仍由原来的 owner 执行。 | 未逐后端验证多 worker、崩溃关闭及重复领取。现有显式 subprocess、in-process 和外接路由保留。 |
+| 6. GPU | AF3 用一张 RTX 3090 的真实 broker 分开授予容量、prepare、infer 与 finalize，infer 截至实际设备完成。17 次租约均释放，1 个 model owner 已回收；峰值采样 2346 MiB，固定推理上限 1。BioEmu2 文件准备和物理检查位于独立 CPU 阶段，execute 等待 CUDA 完成。 | NVML 进程采样不是单请求峰值校准。未认证同卡多 worker、按已验证显存曲线准入或真实动态 refill；单轨迹不猜后续提案。RF3/Chai-1 等仍有整段原生调用。 |
+| 7. 特有能力 | RF3 GroundTruthConformer CPU 原生 conformer selection 为 ADD，不添加模板原子；AF2 初猜坐标按原生重排，与 template-only 特征分别核对。新增 BioEmu2 传播起点与 RNA 二级结构的独立类型，不混为初猜或距离。 | 初猜/groundtruth 在本轮未跑带权重对照；RF3 原生支持范围之外的 CCD/源位点拒绝。显式 RNA 条件和 BioEmu2 新类型仍缺模型推理证据。 |
+| 8. 编译/融合 | AF3 GPU 同一 JAX 可执行缓存 0→1，然后三次 1→1，四条 20 残基序列的值均不同；CPU 原生上传签名在同 bucket 变化序列不变，40→80 token bucket 才改变。BioEmu2 原生可选编译完成冷/热各一次，物理检查相同但坐标非精确，默认仍关闭。 | 未实测所有后端；未认证跨精度、不同 MSA/template 维度的 GPU 缓存行为。冷/热或融合不能外推为并发吞吐。 |
+
+AF3 的对照固定同一 RTX 3090、SIF、`/models/alphafold3/af3.bin`、模型默认精度、
+cuDNN attention、recycle 1、每次原生调用两个 diffusion 样本、seed 17 的
+四次旧轨迹评估。基线位于 `$E/af3-trace-fixed-pinned`，候选为
+`af3-final`。该轨迹的 input 构造每次只发一个 seed；不同于显式双 seed 的
+`af3-native-2x2`。Structset 入库比较的四个 objective 值、父索引和选择
+均相同；4 对胜出 CIF 的坐标最大绝对差均为 0 Å，允许误差分别为
+`1e-6`（objective）和 `0.001 Å`（坐标）。参见
+`final-gpu-numerical-comparison.txt`、`trace-final/model-requests.jsonl`
+与两边的 `*.catalog.json` / `*.structset-scores.json`。空磁盘编译缓存下，
+单设备固定 one-slot 的完成推理耗时基线首个 32.82 s、三个热请求
+1.897–1.905 s；候选首个 33.57 s、三个热请求 1.893–1.898 s。
+这些是各一次冷启动，不构成性能回归或提升结论。
+
+另外用同样科学参数、磁盘编译缓存已有的 `execution.mode=resident_serial`
+运行 `af3-broker`。同一设备完成 4 次容量、prepare、infer、finalize 加
+1 次 load 租约。没有经验证的显存 profile，broker 保守地保留设备余额，
+没有据 2346 MiB 采样峰值自动放行同卡并发。日志
+`trace-broker/device-leases.jsonl`；公开 run `124a87551a124c0497b7884962b85d7e`。
+
+BioEmu2 同一 RTX 3090，使用预览权重快照
+`dd4b0c1b69984b68edcb6200a544213be4d75242`、`bf16-mixed`、TF32
+`high`、EDM、seed 17、相同 20-aa 蛋白 `NLYIQWLKDGGPSSGRPPPS`，
+每 arm 两个请求，每请求 1 帧。Uplift 公开目录未列出该 legacy evaluator
+的坐标，所以由 attempt 公开回执定位显式 raw 输出，比较实际 CIF 和
+physicality/representative 回执。关闭编译的常驻路径完成两次 RPC
+用时 15.08、13.42 s（不含模型加载，包含 CPU 与 IPC）。开启
+`compile_denoiser` 后为 53.64、5.12 s；两帧仍通过物理检查并选
+frame 0。与 eager 的 153 原子坐标比较，最大差 0.0481 Å，按坐标分量
+计算 RMS 0.00432 Å，不满足本轮采用的逐坐标 0.001 Å 精确对照。
+不将一次热请求或配套编译器环境差异外推为加速比例。回执
+`bio-uplift-{pinned,head,compile}.catalog.json`，请求计时位于
+`bio-{head,compile}/model-requests.jsonl`。
+
+RF3 CPU 模板验证对基线与候选各执行 7 轮，每轮写原候选、同长度
+替换、改变源坐标三份模板。第二至第七轮中位数 22.01 ms → 2.37 ms
+（每轮三次），候选总计 19 次命中、2 次缺失。三个对应 PDB 均与基线
+逐字节相同；两种输入改变也各自产生预期差异。该短模板测量只包括
+RF3 适配器的解析和 PDB 物化，不包括 Foundry。AF3 固定 homology
+暖态整段 CPU 准备，中位数 85.18 ms → 49.49 ms，各三次，来源与配置
+见 AF3 交接说明；不与 GPU 时间相加。Protenix 单链适配器在节点本地
+保留同一内容的两个 A3M（每个 301 行序列、8618 字节），基线迭代
+间替换 inode 8/8，候选 0/8，落盘内容相同。各 1 次冷调用、
+8 次暖调用的转换中位数为 0.176 ms 与 0.068 ms。不包括 native
+featurizer、RDKit 参考坐标或模型阶段，也不外推到 Lustre。
+
+Protenix GPU 用同一张 RTX 3090、同一 a13 SIF 和
+`protenix-v2.pt`，固定 `ACDEFGHIKLMNPQRSTVWY`、seed 17、bf16、
+recycle 1、2 diffusion steps、每次 1 个样本。基线
+`52145750e69d4ddc8917952670d9aee7`、同一未改代码的复跑
+`7cbc5835f18a47ff9c997abf195e3b03` 和候选
+`9d16c88bfbcb4193b149b28ca1ae9b4a` 各交付两个 168 原子 CIF。
+候选/基线刚体对齐后的全原子 RMSD 为 0.0781/0.0699 Å，基线复跑
+自身为 0.0711/0.0746 Å。两组都没有通过 0.001 Å 的未对齐逐坐标
+精确对照，现有样本不足以将差异归因于本改动。候选同一模型 PID 两个
+完成推理耗时 3.70/0.668 s，基线为 2.21/0.649 s，各只有一次冷/热；
+不作为加速结论。Structset 没有导入这些预测分数，不比较置信度。
+三次此前的启动/准备失败保留原回执（CCD 挂载不全或路径未展开），
+没有推理请求；完整重跑只修正同一 CCD 和同一 checkpoint 的挂载。
+
+ESMFold2 f101 legacy 验证用原归档的固定 20-aa 链、相同 unpaired A3M、
+seed 17、1 recycle、3 diffusion steps、1 sample、ESMC bf16，
+既有 Biohub ESMFold2/ESMC-6B 快照
+`1ebf0e3481a5184eb6171d40615c79e384b48796` /
+`45b0fa5d7fb06faefbd5e3b89bdcef35d564e79a`，一张 RTX 3090、并发 1。
+Uplift run `858ff221572e446db477502258fb5a79` 交付 1 个 CIF。
+Structset 已入库坐标，但没导入预测分数，因此不报告本轮 GPU 分数。
+
+### 分后端支持、拒绝和未验证
+
+表中“支持”指实际适配器接口和证据级别，不表示任意科学条件通过。
+未列为可投影的 Core 条件由能力检查拒绝。所有未复跑的模型不因
+沿用已有 daemon 或归档而计为本轮 GPU 已验收。
+
+| 注册类型 | 支持及核验入口 | 明确拒绝的示例 | 尚未验证 |
+| --- | --- | --- | --- |
+| `alphafold3` | 原生多聚合物/配体/CCD，AF3 MSA/template、条件屏蔽、可保留的 CCD 键及独立的环编码；原生 prep、四样本归档重放、同条件新 GPU 轨迹和 JIT。CCD request overlay 的原生字典经两个同名定义和空请求核对，无泄漏。 | 被原生删除的聚合物间键、SMILES 的无可靠原子端点键、不消费的核酸 MSA、与 resident owner 不匹配的循环配置。 | GPU 轨迹未启用显式 typed 条件；双 seed 的 unified 输出用真实归档重放，不是整条 Core API 的新 GPU 复跑。 |
+| `alphafold2` | 蛋白、可用 MSA/template、初猜坐标或 template 和独立的循环位置编码；原生 CPU feature 准备、重排及 writer 重放。常驻 JAX owner 兼容。 | 不消费初猜/template 的型号、未证实的共价条件和核酸。 | GPU 初猜/环编和实际签名复用。 |
+| `rf3` | 蛋白/RNA/DNA 与可投影配体，蛋白 MSA/完整模板、单键与 CCD conformer；实际 Foundry 输入和模板 cache；已知样本 ID 的档案。 | 非单键、被过滤的 CCD、无法映射的模板或 ligand。 | 权重前向、复杂 MSA/模板条件的 GPU 对照、resident 原生整段拆分。 |
+| `chai1` | 原生 FASTA、unpaired MSA、CCD/SMILES 与原生 pocket、距离上限、键；真实 CPU context、子进程 ready 与单样本 NPZ/CIF。 | 正下界、不能证明配对语义的 MSA、未声明循环支持的实际 owner。 | 当代权重预测、dense 样本轴、原生模板 hits 的通用投影与 GPU 拆段。 |
+| `boltz` | Boltz-1 的 native pocket、键和独立计算的周期/offset；CPU 原生 YAML/dataloader 两个对照和 daemon ready，没有代用 Boltz-2。 | 核酸修改/MSA 和实际 owner 未证实的显式 offsets。 | Boltz-1 新 GPU 数值、多样本归档、首请求外的模型分段时延。 |
+| `protenix` | 原生 CPU 读到 pocket/残基距离/原子距离/共价条件、RNA 5MC、循环 offsets；同内容 A3M 复用。SDF 输入经真实原生 atom builder，乙醇三个重原子坐标与参考最大差 `1.43e-8 Å`。同条件 GPU 运行交付两结构。 | 非 Constraint 权重的 pocket/contact，丢弃的 MSA/template；多 conformer 或无可核对原子名的 SDF 键；输入 SMILES 与文件图不一致。 | 数值精确等价未通过，基线也不可精确复现；多样本排名、native feature cache/融合未验收。 |
+| `mol1`、`mol-1` | 一套 resident owner，蛋白、可消费的 MSA、SITE/CONTACT/EXCLUSION；归档 base→Constraint→base 上三个具体样本的 1204 原子、152 残基标签核对。 | 数值距离、键/拓扑及 adapter 未能消费的模型输入。 | 此修改后的 GPU 固定条件复跑和融合/并发。 |
+| `opendde` | 当前蛋白/核酸、可用 MSA 条件和 native 单键；原生 atom builder 证实 N1–C8；现成 CIF 与原生 335 原子 pLDDT、40×40 PAE/PDE 回读。 | 未消费的约束、关闭时的 MSA、未声明的模板 hits/外部 FILE conformer。 | 修改后常驻 GPU 和融合复用。 |
+| `esmfold` | 实际 runner 声明 daemon 或 local；蛋白查询、单样本置信度，保留旧归约。 | 不消费的 MSA/template/化学条件。 | 本轮真实权重、序列链接场景及 GPU 复跑。 |
+| `esmfold2` | 蛋白 unpaired MSA、原生 sample/token evidence；真实 CPU 构建器和解码器用受控 forward 数组核对两个同序列异链的标签和两个扩散样本。原生 CPU 输入将第 16 位 SEP 转到零起点 15，20 token 变 29。f101 固定链 A3M 新 GPU legacy CLI 交付 1 CIF。 | 独立 paired MSA；未消费的 distogram conditioning；不存在的 CCD 不回退到主链。 | 新 Core 多样本、PTM 和其余结构输入缺 GPU 验证。 |
+| `rhofold` | 单链 RNA 查询、原生置信度；Amber 前置信度与原预测而非松弛坐标绑定。 | RNA 多链、paired MSA/化学条件。 | 本轮完整后端及松弛轨迹没有重跑。 |
+| `drfold2` | 原生 daemon 单链，最终精修结构无模型置信度；双链 CPU 入口前拒绝。 | 多链、RNA 修改、未消费的 MSA。 | 本轮权重与 CPU 精修无重跑。 |
+| `numonomer` | 单链与显式实验性多链，保留所选 recycle 和置信度；单链 Core 循环编码投影到原生 topology，不增加键。 | 多链 circular、未消费的配对 MSA、显式 offset。 | 这次新增 topology 的真实模型运行、原生置信度前缀的 GPU 重验。 |
+| `zfold` | 单链，CPU adapter 将 typed 二级结构写入 native `ss_path/ss_fmt`，保留配置 sidecar 和 refinement 路由。 | 多链、paired MSA、重复配置和请求的二级结构来源。 | 完整后端和预测坐标。 |
+| `rnabpflow` | 单链或显式实验性多链，CPU 双链归档重放保留多个 native seed 与样本；typed dot bracket 经真实 CPU 解析得到 1–8 和 2–7 两对。NPY maps 走原接口。 | 链次序/长度不相符、重复条件来源、paired MSA。 | 新 typed 条件的模型前向、GPU 资源和冷暖。 |
+| `bioemu2` | 默认 resident、显式旧 subprocess；查询 MSA、传播起点或结构/平衡采样；真实 f102 两请求、逐帧物理检查，不填置信度。typed 传播输入的 153 原子经真实 CPU 映射。 | 非蛋白、修改、不可映射的传播起点、未消费的 MSA/template/bond。 | 显式 typed 传播起点的 GPU 请求、两 worker 同卡和精确编译等价。 |
+| `generated_structure` | 既有生成坐标，保留未复折叠语义；已交付 CIF CPU 重放及条件拒绝。 | 不使用的预测条件、置信度。 | 不适用 GPU 模型；不同生成器的资产认证不在本轮。 |
+| `rosetta_crystal` | 保留参考态、重复号和原生评分；只给写出的重复附坐标，不把跨重复归约归给单一样本。 | 不消费的推理条件和 AF-style confidence。 | 本轮未重跑原生 Rosetta 数值。 |
+| `sequence` | 同一 registry 的受控 factory；显式 Core 正常、可选跳过、必需拒绝已复验。 | 预测条件、置信度。 | 无 GPU 模型。 |
+| `dummy` | 同配置、同 SIF 的旧 CLI 分数和选用路径与基线一致；无结构占位未改。 | Core 不为烟测数值生成真实置信度或样本。 | 无 GPU 模型。 |
+
+适配器证据入口位于 `$E/af3-source/.af3-cpu-evidence/HANDOFF.md`、
+`$E/conditioning-source/.conditioning-evidence/handoff.md` 和
+`$E/reference-source/.reference-{rf3,af2}-review.*/review.log`。
+公开目录与 Structset 入库、实测对照使用不同回执；原生 AF3 个别详细
+置信数组不被 Structset 自动导入，重放用公开 catalog 指向的具体附件。

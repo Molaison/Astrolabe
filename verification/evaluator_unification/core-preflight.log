@@ -1,0 +1,5 @@
+registry 21 request control-final states ['A'] receipts (ConditionReceipt(state='A', index=0, feature=<CoreFeature.FOCUS: 'focus'>, status='skipped', detail='not declared by the evaluator'),)
+incomplete new registration rejected incomplete-evaluator: new evaluator factories must declare input and condition support and use daemon execution or a model-free control
+RNAbpFlow projected ((....)) native contacts [(1, 8), (2, 7)]
+Zfold projected dot_bracket ((....))
+NUMonomer topology circular sequence ACGUACGU

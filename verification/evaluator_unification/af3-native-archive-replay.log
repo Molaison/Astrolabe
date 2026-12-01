@@ -1,0 +1,9 @@
+INFO:    gocryptfs not found, will not be able to use gocryptfs
+Uplift run 5ee33893d2d746d69fa620ef92eeba12 catalog keys [(17, 0), (17, 1), (18, 0), (18, 1)] root CIF exact coordinate matches [(18, 0)] CSV maximum key (18, 0)
+legacy score sample count 2 first-seed residue pLDDT preserved True both legacy samples differ from selected CIF residue pLDDT True
+native writer save_all False selected (18, 0) replayed root CIF exact coordinates True path count 1
+native writer save_all True selected (18, 0) replayed root CIF exact coordinates True path count 4
+SampleKey(native_id='sample-0', seed=17) atoms/residues/PAE shape 168 20 (20, 20) CIF/sidecar atom pLDDT agrees True residue means agree with legacy True PAE axis ends [('A', 1, 20), ('A', 1, 20)] full_pde archived False
+SampleKey(native_id='sample-1', seed=17) atoms/residues/PAE shape 168 20 (20, 20) CIF/sidecar atom pLDDT agrees True residue means agree with legacy True PAE axis ends [('A', 1, 20), ('A', 1, 20)] full_pde archived False
+SampleKey(native_id='sample-0', seed=18) atoms/residues/PAE shape 168 20 (20, 20) CIF/sidecar atom pLDDT agrees True residue means agree with legacy True PAE axis ends [('A', 1, 20), ('A', 1, 20)] full_pde archived False
+SampleKey(native_id='sample-1', seed=18) atoms/residues/PAE shape 168 20 (20, 20) CIF/sidecar atom pLDDT agrees True residue means agree with legacy True PAE axis ends [('A', 1, 20), ('A', 1, 20)] full_pde archived False

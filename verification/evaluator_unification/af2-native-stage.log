@@ -1,0 +1,6 @@
+WARNING: All log messages before absl::InitializeLog() is called are written to STDERR
+I0000 00:00:1796114168.559400 3451602 port.cc:153] oneDNN custom operations are on. You may see slightly different numerical results due to floating-point round-off errors from different computation orders. To turn them off, set the environment variable `TF_ENABLE_ONEDNN_OPTS=0`.
+WARNING: All log messages before absl::InitializeLog() is called are written to STDERR
+I0000 00:00:1796114175.925455 3451602 port.cc:153] oneDNN custom operations are on. You may see slightly different numerical results due to floating-point round-off errors from different computation orders. To turn them off, set the environment variable `TF_ENABLE_ONEDNN_OPTS=0`.
+model_1_ptm {'unsupported': None} execution CoreExecution.LOCAL compilation CompilationStrategy.COMPILE apply PjitFunction
+model_3_ptm {'unsupported': "Selected AF2 model does not consume 'template_all_atom_positions'"} execution CoreExecution.LOCAL compilation CompilationStrategy.COMPILE apply PjitFunction

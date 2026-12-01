@@ -8,6 +8,17 @@ import numpy as np
 
 from astrolabe.core import global_config
 from astrolabe.evaluators.base import Evaluator
+from astrolabe.evaluators.contract import (
+    Axis,
+    CoordinateLabel,
+    CoreExecution,
+    CoreInputField,
+    EvaluatorContract,
+    Metric,
+    SampleKey,
+    SamplePrediction,
+    StatePrediction,
+)
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
 from astrolabe.evaluators.utils import StandardScores
 
@@ -49,6 +60,10 @@ def _plain_mapping(value: Any) -> dict[str, Any]:
 
 class RosettaCrystalEvaluator(Evaluator):
     """Evaluate candidate sequences on immutable crystal Fab-ligand references."""
+
+    core_contract = EvaluatorContract(
+        frozenset(), CoreExecution.LOCAL, frozenset({CoreInputField.PROTEIN})
+    )
 
     def __init__(
         self,
@@ -708,3 +723,65 @@ class RosettaCrystalEvaluator(Evaluator):
         )
         scores.rosetta_metrics = metrics_by_oligo
         return scores
+
+    def _evaluate_core_projected(self, inputs, runtime_config):
+        if any(Path(state).name != state or "\\" in state or "\x00" in state for state in inputs):
+            raise ValueError("RosettaCrystal Core state must be usable as a single file name")
+        prepared = self.prepare_input(inputs, runtime_config)
+        output = self.run_function(prepared)
+        scores = self.prepare_output(output, inputs, runtime_config)
+        predictions = []
+        for assembly, states in output.items():
+            samples = []
+            selected = None
+            for reference_state, result in states.items():
+                chosen_index = int(result["metrics"]["chosen_replicate"])
+                for row in result["replicates"]:
+                    replicate = int(row["replicate"])
+                    key = SampleKey(f"{reference_state}/replicate:{replicate}", int(row["seed"]))
+                    metrics = [
+                        Metric(name, row[name], unit)
+                        for name, unit in (
+                            ("protein_ca_rmsd", "angstrom"),
+                            ("ligand_heavy_rmsd", "angstrom"),
+                            ("ligand_heavy_atoms", "count"),
+                            ("total_score", "REU"),
+                            ("interaction_energy", "REU"),
+                        )
+                    ]
+                    path = None
+                    if replicate == chosen_index:
+                        # The interface scan belongs to the chosen pose.
+                        # Median/std and paired deltas summarize replicates
+                        # and references; they remain in legacy scores only.
+                        metrics.extend(
+                            Metric(name, result["metrics"][name], unit)
+                            for name, unit in (
+                                ("interface_dg", "REU"),
+                                ("interface_dsasa", "angstrom^2"),
+                                ("shape_complementarity", "dimensionless"),
+                                ("contact_molecular_surface", "angstrom^2"),
+                                ("interface_hbonds", "count"),
+                                ("buried_unsat_hbonds", "count"),
+                                ("packstat", "dimensionless"),
+                            )
+                        )
+                        per_chain = result["per_chain_interface_dg"]
+                        if per_chain:
+                            labels = tuple(
+                                CoordinateLabel(chain_id, i)
+                                for chain_id, values in per_chain.items()
+                                for i in range(1, len(values) + 1)
+                            )
+                            metrics.append(Metric(
+                                "per_residue_interface_dg",
+                                np.concatenate(tuple(per_chain.values())),
+                                "REU",
+                                (Axis("residue", labels),),
+                            ))
+                        if reference_state == self.primary_state:
+                            selected = key
+                            path = scores.complex_paths[assembly]
+                    samples.append(SamplePrediction(key, path, tuple(metrics)))
+            predictions.append(StatePrediction(assembly, tuple(samples), selected))
+        return scores, tuple(predictions)
