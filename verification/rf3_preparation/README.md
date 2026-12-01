@@ -68,17 +68,35 @@ env -u ASTROLABE_RESOURCE_SOCKET -u LOCAL_MSA_DIRS \
   > output-rf3-preparation/final.jsonl 2> output-rf3-preparation/final.log
 ```
 
-RF3 的 checkpoint 加载、权重前向、GPU 设备与性能尚未验收。此前
-[RF3 模板对照](../evaluator_unification/rf3-template-fixed-parity.log)
-覆盖适配器 PDB 物化，[原生输入记录](../evaluator_unification/rf3-native-prepare.log)
+并行 Evaluator 任务已在含本实现的本地 `main@28718d4` 用固定 Foundry
+权重在一张 RTX 3090 上交付两份结构。配置为单条合成 20 残基蛋白，
+`homologies` 为空。该验收证明同一 worker 中实际的权重前向。
+有显式 A3M 时的缓存命中和 GPU 端到端性能仍待验证。
+[Uplift 和 Structset 证据](../../docs/development/08_evaluator_score_execution.md#实施验收)。
+
+此前 [RF3 模板对照](../evaluator_unification/rf3-template-fixed-parity.log)
+覆盖适配器 PDB 物化。[原生输入记录](../evaluator_unification/rf3-native-prepare.log)
 覆盖 Foundry 输入解析和部分条件投影。
 
-## Protenix 现存证据
+## Protenix v2.0.0 原生准备
 
-Protenix 的 `protenix_from_dict_to_feature()` 每次调用
+从 `main@28718d4` 开始，Protenix Evaluator 对原生解析后、按顺序交付给
+`MSACore.sequences_to_array()` 的同内容链对齐做有界复用。条目同时绑定
+链类型和原生编码器。同一条链的 query、对齐行或顺序随请求变化时，
+该链重新编码。Protenix 的 `protenix_from_dict_to_feature()` 仍每次调用
 `SampleDictToFeatures.get_feature_dict()` 和适用的
 `InferenceMSAFeaturizer.make_msa_feature()`，使用当前 atom/token 及
-entity 映射，再将 `input_feature_dict` 交给模型。既有
+entity 映射，再将 `input_feature_dict` 交给模型。
+
+f102 用已有 a13 SIF、原 CCD、CPU、固定 seed 17 做受控对照。输入为
+20 和 10 残基两条合成蛋白链，A3M 各 301 行。主线复演的 13 组
+逐组比对各含 90 个原生张量、数组和坐标注解，所有值一致。输入不变时
+两条链复用。只改 A 的 query、行内容或长度时只重新编码 A。交换链顺序后
+原生管线按当前角色重新配对、映射和输出坐标特征。三次同输入暖态整段中位数
+为 55.45→43.37 ms，其中 featurizer 为 23.28→8.99 ms。
+主线证据 `/tmp/astrolabe-audit-protenix-msarows.RHFecf1O/comparison-main.log`。
+
+既有
 [A3M 物化计时](../evaluator_unification/protenix-staging-final-head.log)
 覆盖固定两份 A3M 文件的转换，暖态中位数 0.068 ms。
 [CPU 原生记录](../evaluator_unification/protenix-native-encoding.log)
@@ -88,6 +106,6 @@ entity 映射，再将 `input_feature_dict` 交给模型。既有
 历史 RTX 3090 / `protenix-v2.pt` 对照中，基线复跑与候选各有两个
 168 原子输出。基线复跑对齐 RMSD 为 0.0711 / 0.0746 Å，候选为
 0.0781 / 0.0699 Å，两组都超过原逐坐标 0.001 Å 精确阈值，差异
-归因未定。尚缺原生 preparer 的全量、原输入复用、候选变化增量及
-变化后全量对照，含逐链 MSA、模板、化学和 atom/token 映射失效及
-阶段计时。[历史 GPU 对照](../evaluator_unification/protenix-gpu-repeated-control.txt)
+归因未定。上述主线 CPU 对照未使用模型权重，模板、化学和拓扑变化下的
+Protenix 增量准备仍需补齐针对性证据。
+[历史 GPU 对照](../evaluator_unification/protenix-gpu-repeated-control.txt)
