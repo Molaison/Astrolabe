@@ -212,8 +212,8 @@ def _dplm_proposal(request, axes, eligible, rng, proposal_type, atomic_type):
                     sequence[position] = after
             packets.append(atomic_type(
                 segment_sequences={segment: "".join(residues) for segment, residues in replacements.items()},
-                generated={"assembly": assembly, "native_sample_index": native_index,
-                           "request_id": receipts[0]["request_id"], "step": request.step},
+                native_metadata={"assembly": assembly, "native_sample_index": native_index,
+                                 "request_id": receipts[0]["request_id"], "step": request.step},
             ))
 
     if not packets:
