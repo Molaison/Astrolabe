@@ -10,6 +10,31 @@ The mainline registry is lazy. Adding a predocker type requires updating
 `astrolabe/structure_processors/base.py` so the type can be imported on demand without
 slowing CLI startup.
 
+<a id="predocker-responsibility"></a>
+## 职责与接口扩展
+
+**Predocker 回答“指定哪些输入结构，怎样得到供下一步使用的派生坐标”**。它按声明的顺序执行变换、对齐或放置，保留源结构及其 Evaluator 证据。不评估新候选、不改工作序列或接受状态。`_condition` 只决定要不要执行；目前取最后接受评估的分数上下文。普通方法只需结构和操作参数；依赖分数选择参考的历史路径见 [`hotspot_reference_align`](#hotspot_reference_align-legacy-score-based-selection)。有状态的候选池可消费 RNG，不能把“读取缓存路径”当作无副作用查询。
+
+| 需求改变了什么 | 应扩展哪里 |
+| --- | --- |
+| **只换结构、参考、位置或操作顺序** | 用现有 alias、`named_files`、结构表达式或方法参数，不新注册处理器。需要新位置表达时复用 Selector/结构选择合同，不能仅因名称相同就把当前 `align` 的作者编号改成序列位置。 |
+| **同一任务的另一种变换方法或后端** | 先判断输入结构/角色、结果形态和失败语义是否相同。同属小分子放置时优先扩展 `small_molecule.method`，后端处理原生参数和依赖；物理定义不同要显式标识，不把各方法当无差别回退。 |
+| **新增结构角色、配对、产物形态或可用状态** | 扩展 [`transform()` / 结构引用](development/module_handoffs.md#references) 的对应边界。例如方法若消费第二份参考或发布多个可选构象，声明如何绑定输入、哪些产物可被消费及谁选择。Predocker 报告实际产物和状态，工作流声明是否允许回退，不借文件名、路径非空或全局分数隐式表达。新的状态回执是交接合同，不是现有路径映射已提供的字段。 |
+| **要评估结构、联合改变序列，或改变何时接受** | 交给 Evaluator、Mutator 或搜索策略；不要借 Predocker 改原始预测证据或用执行状态给候选加分。 |
+
+<a id="predocker-downstream-acceptance"></a>
+## 逐步开发与下游验收
+
+| 步骤 | 从哪个消费者检查，什么才算通过 |
+| --- | --- |
+| **P0 · 配置解析** | 由 `astrolabe run --dry-run` 核对 Mutator 实际选中的 alias 序列、默认与覆盖后的参数。分别用不存在的参考和不支持的参数作拒绝对照；配置可解析不证明后端产出坐标。 |
+| **P1 · 结构变换** | 从 [`run_nested_predocker_on_structures()`](../astrolabe/structure_processors/base.py) 读取产物，用坐标和标签核对固定/移动角色、配对及非选中原子。两步顺序变换要检查第二步消费第一步返回的版本；固定参考、未改装配和原始预测证据不得被覆盖。对于本来会改变原子或残基的操作，核对该方法声明应保留的对象，而不是要求整份坐标不变。 |
+| **P2 · 实际 Mutator 输入** | 走 [`prepare_structure_input_scores()`](../astrolabe/mutators/structure_inputs.py) 接入具体 Mutator，如 LigandMPNN 的 `prepare_mutation_input()`。查实际送给后端的坐标和链映射，不只看返回路径；另查原 Evaluator 分数仍引用原样本。用另一条链或角色构成对照，证明消费端不是总拿第一份结构。 |
+| **P3 · 失败、回退与缓存** | 从同一消费者分别检查条件为假、原生成功、显式回退、失败仍有可读路径。新合同要求只有可消费状态才送进后续步骤，原生成功与回退分别计。固定配置给同名不同内容的两个输入，再只改参考或动态条件，核对路径隔离、失效和输出；多构象缓存再核对消费计数与 RNG。若改外部调用恢复，另查未知状态未被当作缓存命中或自动重投。 |
+| **P4 · 兼容迁移** | 通过实际旧 alias 和新方法分别驱动下游；只有派生结果、准入、回退与调用次序均按原合同，才迁移等价配置。不能用 `align` 的几何检查、一次配置预演或某个回退产物认证另一个真实放置后端。 |
+
+这些是开发验收要求，历史通过和未验证后端见[实施台账](architecture_convergence.md#predocker-unification-acceptance)。新失败交接与 Loss 的关系见[迁移合同](development/loss.md#3-迁移将执行状态和原生观测交还生产者)。
+
 ## Configuration Shape
 
 ```yaml

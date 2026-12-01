@@ -1,6 +1,29 @@
 # 09｜Selector：按位置配对，不把结构或分数合并
 
-选区的输入是**提交序列、结构坐标或显式位置**；输出是选中的**复合物、物理链副本、聚合物位置或配体原子**。Mutator 把选区投影到设计链；Loss 用显式分数轴取子数组。两者都使用 [`select()`](../../astrolabe/selectors/utils.py)，不再各自解释集合表达式。本轮在本地 `main` 的 `68c4122` 基线上接入；没有运行或重配生产批次。
+**Selector 回答“在指定输入上，哪些位置符合条件”**。输入是该请求的序列、明确来源的坐标或显式位置，结果是复合物中的物理链、聚合物位置或配体原子集合。Mutator 把集合投影到可编辑的设计位置，Loss 投影到样本的分数轴；两者复用 [`select()`](../../astrolabe/selectors/utils.py)，不各自解释集合表达式。初版在本地 `main@68c4122` 基线上接入；后续实现和复核见[下文](#selector-loss-evidence)。
+
+<a id="selector-responsibility"></a>
+## 职责与接口扩展
+
+消费者选择读已接受状态、工作分支、原始样本还是派生坐标，并交给 Selector。Selector 核验本次请求的位置和映射，在物理副本上执行叶子，按声明的 `complex/chain/segment` identity 运算再展开。它不决定编辑预算、配对距离的评分归约、结构变换或候选接受；选空与无法选区也不是一回事。
+
+| 需求改变了什么 | 应扩展哪里 |
+| --- | --- |
+| **只换来源、对象、阈值或集合组合** | 复用已有叶子、参数和表达式。消费端解析所引用的结构/样本；不要按项目、新指标或 Mutator 名另写选区解析。 |
+| **新增叶子判据或原生计算后端** | 从 [SelectorRegistry](../../astrolabe/selectors/registry.py) 接入。叶子声明需要序列、坐标或其他证据、返回的位置类型和有效参数；实际后端与依赖同样由注册项解析。若同名后端的方法定义不同，须显式区分并保留旧默认。 |
+| **新增位置种类、映射来源或结构作用域** | 扩展 `SelectionContext`、位置/identity 或消费端投影，只修改真正变化的层。先确定本地标签、跨副本 identity、缺失与歧义处理，并保持现有投影与集合运算顺序。新的预测轴由 Evaluator 交付，不由 Selector 从长度或同名链猜测。 |
+| **只改变位置之外的动作** | 如何修改/抽样归 Mutator，如何对位置求分归 Score，如何平移或重写坐标归 Predocker；不向 Selector 增加这些动作。 |
+
+<a id="selector-downstream-acceptance"></a>
+## 逐步开发与下游验收
+
+| 步骤 | 从哪个消费者检查，什么才算通过 |
+| --- | --- |
+| **S0 · 有效配置和依赖** | 同一任务用 `astrolabe run --dry-run` 核对配置，用 `astrolabe env doctor --strict` 和 `python scripts/install.py --plan` 核对已启用调用的后端依赖。对照覆盖默认、alias 覆盖和未启用分支；不在预检求选区。实际运行再核对所选后端和位点，不把依赖规划当成工具已运行。 |
+| **S1 · 叶子和 identity** | 从公开 `select()` 比较完整位置集合，不仅比较数量。用两份复合物在同一共享位置分别命中 X/Y 的 `X & Y`，区分先投影和先求交；再对照物理副本、共享 Segment 和无映射的同名对象。原生算法替换时固定结构及参数，另报后端差异和缓存冷暖。 |
+| **S2 · 供 Mutator 编辑** | 用[公开 CPU 轨迹](../../.cursor/skills/verify-astrolabe/features/cpu-trajectory.md)或选定原生 Mutator 的准备入口，核对实际编辑位置、固定/锁定位点和选区约束。对照显式空选区与不支持的 `complex`，二者不能回到全可变区域；一次抽样不证明整张可变掩码都正确。 |
+| **S3 · 供评分/结构调用方取对象** | 对当前置信度路径用 `LossEngine.compute_loss()` 核对逐样本分项：改变一个样本的坐标或轴顺序，手算实际所取元素；另给同尺寸缺标签、歧义原子或空集，不能猜配或补零。新几何消费者（如统一选区后的 `tmscore`）另从该消费者核对左右结构及实际原子，不以置信度验证代替。 |
+| **S4 · 状态变更和迁移** | 同一消费路径只改它声明的坐标、序列、动态快照或 provider 参数，检查选区或中间结果是否应失效；无关改变仍可复用。旧配置与新配置各跑一次，对照位置、默认与空选区行为；实时样本路径通过不等于已支持持久恢复。 |
 
 ## 语法与 identity
 
@@ -37,7 +60,7 @@ loss:
   | `segment` | 将 2、5 换算到声明的 segment 内位置，再投影到引用该 segment 的所有链和副本。 |
 
   例如 chain identity 下的 `not interface()` 是各副本界面并集的补集，不是先在各副本取补集再合并。`complex=` 约束叶子的来源；若选了共享 identity，位置仍可传播给其他复合物。
-- 小分子不占用序列位置。`ligand_atoms(names=...)` 选坐标本地原子（残基编号、插入码、组件名、原子名）。跨复合物只按 `SelectionContext.ligand_atom_ids` 中显式、在各副本内一对一的参考原子 ID 配对；不按文件顺序、原子名相同或同元素猜配对。当前内置置信度 Loss 只消费聚合物轴，未提供小分子 token/原子 Loss 轴。
+- 小分子不占用序列位置。`ligand_atoms(names=...)` 选坐标本地原子（残基编号、插入码、组件名、原子名）。跨复合物只按 `SelectionContext.ligand_atom_ids` 中显式、在各副本内一对一的参考原子 ID 配对；不按文件顺序、原子名相同或同元素猜配对。旧置信度 Loss 只消费聚合物轴；`selector_mode: sample` 可用[显式配体原子映射](loss.md#sample-ligand-atom-ids)消费可验证的原子/带原子标签的 token，不补配未标注轴。
 
 ## 消费方与后端边界
 
@@ -52,6 +75,19 @@ loss:
 | `buried_unsat` 和旧别名 | `buried_unsat(backend="rosetta", target="polymer" / "ligand_neighbors")` 集中现有入口；旧配体算法选的是周边残基，不冒充配体原子埋藏。独立后端须核对逐原子 SASA、donor/acceptor 与链内和跨链氢键；尚未接入。`long_helix_core` / `long_loop` 保留给旧配置，不作为新语法推广；`sse`、SAP、cavity 的旧实现不在本轮换算。 |
 
 结构输入初版要求一个坐标模型；结构所含聚合物残基须与声明序列对齐。未声明同一物理链的不同文件不共享身份。聚合物与配体共用同一个作者链 ID 的结构，需要先提供分开的坐标链。常驻 ANARCII 和请求内结构缓存与模型调度无关。
+
+### 何时创建 Selector context
+
+`SelectionContext` 规定这次计算能看哪些复合物、物理链、共享 segment、坐标和显式配体原子映射。补集以它给出的全集为准，身份合并以它声明的对应关系为准。它不是 Rosetta Pose，也不拥有 Evaluator 或 Mutator 的运行状态。
+
+| 输入从哪里来 | 谁创建 context、何时可复用 |
+| --- | --- |
+| 直接提交序列，或只写序列位置 | 调用 `from_sequences`；不读坐标。跨复合物要共享设计链或 segment 时，调用方显式提供相应 `Chain` 和 `SegmentSpan`，不能靠等长、同名或同序列推断。 |
+| 直接提交一批结构路径 | 调用 `from_structures`；Gemmi 读取坐标并建立物理链表。同一批坐标与映射未变时，同一 context 可以复用坐标、原子表、距离、SASA 和 TMol pose；切换结构证据或链映射时重建。文件路径不变不等于文件内容不变。 |
+| CLI 中的 Mutator 或旧 Loss | 消费者按当次评估自动建 context，用户不单独配置。常量选区的旧 Mutator 快路径不建 context；同一评估上的旧 Loss 可以共用一次 context。 |
+| 置信度使用原始样本来源 | Loss 按该请求的每个 `SampleKey` 创建独立 context。即使两个样本的序列相同，也不能借用另一份坐标或把代表 CIF 当成全部样本。 |
+
+`positions`、`sequence` 和 `segment` 不需要 Rosetta，也不需要坐标；CDR 的 ANARCII 路径只读序列。Gemmi/SciPy/Biotite、TMol 与 HOLE 不需要构造 Rosetta Pose。Selector 只有在明确选择 Rosetta 或调用依赖它的旧入口（如 `buried_unsat`、`sse`）时才需要 Pose。f102 在同一 CPU 进程依次实跑序列位置、ANARCII CDR、B-factor、4 Å 界面、Biotite SASA 和 TMol 单项，均未加载 `pyrosetta`；输入与实际位点数见 `/tmp/astrolabe-selector-context.Hk7TXD/public-select.json`。
 
 <a id="selector-loss-evidence"></a>
 ## Selector 与 Evaluator、Loss 的交接
