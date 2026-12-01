@@ -6,7 +6,11 @@ from math import isfinite
 import re
 import warnings
 
-import numpy as np
+from astrolabe.selectors.backends import (
+    BIOTITE, ROSETTA, bfactor_backend, buried_unsat_backend, cdr_backend,
+    interface_backend, interface_energy_backend, membrane_provider, surface_backend,
+)
+from astrolabe.selectors.coordinate_modes import interface_mode
 
 
 def _tokens(value):
@@ -90,6 +94,8 @@ def sequence(evaluator, motif, *, protomer=None, chain=None, complex=None):
 
 
 def hotspot(evaluator, alias):
+    import numpy as np
+
     sites = set()
     masks = {}
     for chain in evaluator.context.chains:
@@ -131,10 +137,9 @@ def interface(
     sasa_cutoff=0.1, sasa_sidechain_only=True, *, source=None, partner=None,
     side="both", distance_min=0.0, backend=None,
 ):
-    from astrolabe.selectors.coordinate_modes import interface_mode
-
     mode = interface_mode(mode)
-    if backend == "rosetta" or (backend is None and mode == "rosetta"):
+    provider = interface_backend(mode, backend)
+    if provider == ROSETTA:
         if source is not None or partner is not None or side != "both" or distance_min != 0:
             raise ValueError("Legacy Rosetta interface does not support group or distance_min overrides")
         return evaluator.local_sites(
@@ -154,16 +159,12 @@ def interface(
     ]
     left, right = _group(adjustable_chains, source), _group(adjustable_chains, partner)
     analysis = evaluator.context.coordinates
-    if mode == "buried_sasa":
-        if backend not in {None, "biotite"}:
-            raise ValueError("buried_sasa interface supports backend='biotite' or 'rosetta'")
+    if provider == BIOTITE:
         if distance_min != 0 or not isfinite(buried_sasa_cutoff) or buried_sasa_cutoff < 0:
             raise ValueError("buried_sasa interface requires a nonnegative area cutoff, not a distance shell")
         if backend is None:
             warnings.warn("interface(mode='buried_sasa') now uses Biotite; set backend='rosetta' for the historical definition", stacklevel=2)
         return analysis.buried_interface(left, right, side=side, cutoff=buried_sasa_cutoff)
-    if backend not in {None, "native"} or mode not in {"heavy_atom", "ca", "sidechain_heavy"}:
-        raise ValueError(f"Unsupported interface backend/mode combination: {backend!r}/{mode!r}")
     return analysis.interface(left, right, mode=mode, side=side, lower=distance_min, upper=interface_distance)
 
 
@@ -193,8 +194,7 @@ def ligand_contact(
 
 
 def interface_energy(evaluator, *, term, source, partner, min_energy, side="source", backend="tmol"):
-    if backend != "tmol":
-        raise ValueError(f"Unsupported interface_energy backend {backend!r}")
+    interface_energy_backend(backend)
     if side not in {"source", "partner", "both"} or not isfinite(min_energy):
         raise ValueError("interface_energy requires a valid side and a finite min_energy")
     context = evaluator.context
@@ -208,10 +208,8 @@ def interface_energy(evaluator, *, term, source, partner, min_energy, side="sour
 
 
 def bfactor(evaluator, lower_bound=0.0, upper_bound=100.0, *, backend="native"):
-    if backend == "rosetta":
+    if bfactor_backend(backend) == ROSETTA:
         return evaluator.local_sites("legacy_bfactor", lower_bound, upper_bound)
-    if backend != "native":
-        raise ValueError(f"Unknown bfactor backend {backend!r}")
     lower_bound = 0.0 if lower_bound is None else lower_bound
     upper_bound = 100.0 if upper_bound is None else upper_bound
     if not isfinite(lower_bound) or not isfinite(upper_bound) or lower_bound > upper_bound:
@@ -228,18 +226,6 @@ def bfactor(evaluator, lower_bound=0.0, upper_bound=100.0, *, backend="native"):
             if name == representative and lower_bound <= value <= upper_bound:
                 sites.add(site)
     return sites
-
-
-def membrane_provider(region, backend):
-    if region == "outer":
-        name, expected_backend = "membrane_outer_surface", "native"
-    elif region == "pore":
-        name, expected_backend = "hole_surface", "hole"
-    else:
-        raise ValueError("membrane region must be 'outer' or 'pore'")
-    if backend is not None and backend != expected_backend:
-        raise ValueError(f"membrane(region={region!r}) uses backend={expected_backend!r}")
-    return name
 
 
 def membrane(evaluator, *, region="outer", backend=None, **options):
@@ -259,12 +245,10 @@ def surface(
     validate_surface_region(region)
     if options:
         raise ValueError(f"Unsupported solvent surface options: {sorted(options)}")
-    if backend == "rosetta":
+    if surface_backend(backend) == ROSETTA:
         if any(value is not None for value in (min_sasa, protomer, chain, complex)):
             raise ValueError("Legacy Rosetta surface does not support native area/region options")
         return evaluator.local_sites("legacy_surface")
-    if backend not in {None, "biotite"}:
-        raise ValueError(f"Unknown surface backend {backend!r}")
     if min_sasa is None:
         warnings.warn("surface() now uses Biotite isolated-chain SASA >= 20 Å²; set backend='rosetta' for the historical definition", stacklevel=2)
     min_sasa = 20.0 if min_sasa is None else min_sasa
@@ -283,8 +267,7 @@ def surface(
 
 
 def buried_unsat(evaluator, *, backend=None, target="polymer", **kwargs):
-    if backend != "rosetta":
-        raise ValueError("No qualified native buried_unsat provider yet; historical replay requires backend='rosetta'")
+    buried_unsat_backend(backend)
     if target == "polymer":
         return evaluator.local_sites("legacy_buried_unsat", **kwargs)
     if target == "ligand_neighbors":
@@ -296,12 +279,10 @@ def buried_unsat(evaluator, *, backend=None, target="polymer", **kwargs):
 def cdr(evaluator, cdr_proto_name, *, scheme=None, loops=(1, 2, 3), backend="anarcii"):
     from astrolabe.selectors.antibody import cdr_positions
 
-    if backend == "rosetta":
+    if cdr_backend(backend) == ROSETTA:
         if scheme is not None or tuple(loops) != (1, 2, 3):
             raise ValueError("Legacy Rosetta CDR does not support scheme or loop overrides")
         return evaluator.local_sites("legacy_cdr", cdr_proto_name)
-    if backend not in {"anarcii", "abnumber"}:
-        raise ValueError(f"Unknown cdr backend {backend!r}")
     loops = (loops,) if type(loops) is int else tuple(loops)
     if not loops or not set(loops) <= {1, 2, 3}:
         raise ValueError("cdr loops must be a subset of (1, 2, 3)")

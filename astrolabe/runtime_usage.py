@@ -42,7 +42,7 @@ def analyze_runtime_usage(task_cfg: Any) -> RuntimeUsage:
         return RuntimeUsage()
 
     evaluator_terms = _terms(task_cfg, "evaluator", "evaluator_terms")
-    mutator_terms = _terms(task_cfg, "mutator", "mutator_terms")
+    mutator_terms = selected_mutator_terms(task_cfg)
     predocker_terms = _terms(task_cfg, "predocker", "predocker_terms")
     loss_terms = _terms(task_cfg, "loss", "loss_terms")
     predocker_config = task_cfg.get("predocker")
@@ -51,24 +51,14 @@ def analyze_runtime_usage(task_cfg: Any) -> RuntimeUsage:
         if isinstance(enabled, (list, tuple)):
             predocker_terms = _select_terms(predocker_terms, enabled)
 
-    used_evaluator_aliases = _used_evaluator_aliases(task_cfg)
-    used_mutator_aliases = _used_mutator_aliases(task_cfg)
-
-    for family, aliases in (("evaluator", used_evaluator_aliases), ("mutator", used_mutator_aliases)):
-        section = task_cfg.get(family) or {}
-        enabled = section.get("enabled_aliases") if isinstance(section, Mapping) else None
-        if not aliases and isinstance(enabled, (list, tuple)):
-            aliases.extend(enabled)
-    if used_evaluator_aliases or task_cfg.get("stages"):
-        evaluator_terms = _select_terms(evaluator_terms, used_evaluator_aliases)
-    if used_mutator_aliases or task_cfg.get("stages"):
-        mutator_terms = _select_terms(mutator_terms, used_mutator_aliases)
-    for family, terms in (("evaluator", evaluator_terms), ("mutator", mutator_terms)):
-        section = task_cfg.get(family) or {}
-        enabled = section.get("enabled_aliases") if isinstance(section, Mapping) else None
-        if isinstance(enabled, (list, tuple)):
-            for alias in terms.keys() - set(enabled):
-                raise ValueError(f"{family}.enabled_aliases disables selected alias {alias!r}")
+    evaluator_aliases = _used_evaluator_aliases(task_cfg)
+    section = task_cfg.get("evaluator") or {}
+    enabled = section.get("enabled_aliases") if isinstance(section, Mapping) else None
+    if not evaluator_aliases and isinstance(enabled, (list, tuple)):
+        evaluator_aliases = enabled
+    if evaluator_aliases or task_cfg.get("stages"):
+        evaluator_terms = _select_terms(evaluator_terms, evaluator_aliases)
+    _check_enabled_aliases("evaluator", evaluator_terms, enabled)
 
     used_predocker_aliases = referenced_predockers(conf.get("predocker") for conf in mutator_terms.values())
     for alias in used_predocker_aliases:
@@ -86,6 +76,46 @@ def analyze_runtime_usage(task_cfg: Any) -> RuntimeUsage:
     )
 
 
+def _check_enabled_aliases(family, terms, enabled):
+    if isinstance(enabled, (list, tuple)):
+        for alias in terms.keys() - set(enabled):
+            raise ValueError(f"{family}.enabled_aliases disables selected alias {alias!r}")
+
+
+def selected_mutator_aliases(task_cfg):
+    aliases = _used_mutator_aliases(task_cfg)
+    section = task_cfg.get("mutator") or {}
+    enabled = section.get("enabled_aliases") if isinstance(section, Mapping) else None
+    if not aliases and isinstance(enabled, (list, tuple)):
+        return list(enabled)
+    if aliases or task_cfg.get("stages"):
+        return aliases
+    return list(_terms(task_cfg, "mutator", "mutator_terms"))
+
+
+def selected_mutator_terms(task_cfg):
+    terms = _select_terms(_terms(task_cfg, "mutator", "mutator_terms"), selected_mutator_aliases(task_cfg))
+    section = task_cfg.get("mutator") or {}
+    enabled = section.get("enabled_aliases") if isinstance(section, Mapping) else None
+    _check_enabled_aliases("mutator", terms, enabled)
+    return terms
+
+
+def _active_loss_terms(stages, terms):
+    selected = set()
+    for stage in (stages or {"default": {}}).values():
+        if isinstance(stage, Mapping):
+            active = stage.get("active_loss_terms")
+            selected.update(terms if active is None else set(active) & terms.keys())
+    return {name: term for name, term in terms.items() if name in selected}
+
+
+def selected_explicit_losses(task_cfg):
+    terms = _terms(task_cfg, "loss", "loss_terms")
+    stages = task_cfg.get("stages") or {}
+    return _active_loss_terms(stages, terms) if isinstance(stages, Mapping) else terms
+
+
 def _selected_losses(task_cfg, terms):
     loss = task_cfg.get("loss") or {}
     expressions = loss.get("expression_terms") or {}
@@ -93,12 +123,10 @@ def _selected_losses(task_cfg, terms):
     if not isinstance(stages, Mapping):
         return terms, frozenset()
     default = stages.get("default") or {}
-    selected = set()
     implicit = set()
     for stage in (stage for stage in (stages or {"default": {}}).values()
                   if isinstance(stage, Mapping)):
         active = stage.get("active_loss_terms")
-        selected.update(terms if active is None else set(active) & terms.keys())
         pending = [
             stage.get(field) if stage.get(field) is not None else default.get(field)
             for field in ("weighted_score_expression", "acceptance_threshold",
@@ -123,7 +151,7 @@ def _selected_losses(task_cfg, terms):
                     pending.append(expressions[name])
                 elif name not in terms and name not in expressions and (active is None or name in active):
                     implicit.add(name)
-    return {name: term for name, term in terms.items() if name in selected}, frozenset(implicit)
+    return _active_loss_terms(stages, terms), frozenset(implicit)
 
 
 def _terms(task_cfg: Mapping[str, Any], section: str, terms_key: str) -> dict[str, dict[str, Any]]:

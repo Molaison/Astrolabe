@@ -28,6 +28,36 @@ MPNN_PROPOSAL_TYPES = frozenset(
 )
 
 
+MEMBRANE_SELECTOR_MUTATORS = MPNN_PROPOSAL_TYPES | {"surfdesign", "surfpro", "dynamicmpnn"}
+
+MOTIFBREAKER_SELECTOR_DEFAULTS = {
+    "helix_selector": "long_helix_core()",
+    "loop_selector": "long_loop_terminal()",
+}
+
+
+def normalize_membrane_label_selectors(raw) -> dict[str, str]:
+    if raw is None:
+        return {}
+    if isinstance(raw, str) and raw in ("", "None"):
+        return {}
+    if not hasattr(raw, "items"):
+        raise ValueError(
+            "membrane_label_selectors must be a mapping of label to selector."
+        )
+    result: dict[str, str] = {}
+    for label, expression in raw.items():
+        label_name = str(label).strip().lower()
+        if label_name not in {"interface", "buried"}:
+            raise ValueError(
+                "membrane_label_selectors labels must be 'interface' or 'buried'."
+            )
+        if expression in (None, "", "None"):
+            continue
+        result[label_name] = str(expression)
+    return result
+
+
 def structure_source_alias(reference):
     if not isinstance(reference, str) or not reference.startswith(".") or not reference.endswith(".structure"):
         raise ValueError("expected .<module_alias>.structure")
@@ -111,6 +141,23 @@ def validate_proposal_batch(cfg, stages, terms, evaluator_terms):
             raise ValueError(f"mutator.proposal_batch.structure_refs: unknown Evaluator alias {source!r}")
         if source != stage.get("evaluator"):
             raise ValueError(f"mutator.proposal_batch.structure_refs: {source!r} is not the Evaluator for the initial proposal")
+
+
+def legacy_mutator_selectors(expression, enabled_aliases):
+    # This derived map is rebuilt at run startup; it is not a second public
+    # configuration value. Do not parse individual expressions until selected.
+    if expression is None:
+        return dict.fromkeys(enabled_aliases, "None")
+    if not isinstance(expression, str):
+        raise ValueError("mutator.selector_expression: expected a selector expression string or null")
+    from tokenize import TokenError
+    from astrolabe.selectors.utils import split_legacy_selector_aliases
+
+    try:
+        aliases = split_legacy_selector_aliases(expression)
+    except (ValueError, SyntaxError, TokenError) as exc:
+        raise ValueError(f"mutator.selector_expression: {exc}") from exc
+    return aliases if aliases is not None else dict.fromkeys(enabled_aliases, expression)
 
 
 def mutator_position_selector(alias, kind, options, selectors):

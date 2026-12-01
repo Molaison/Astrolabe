@@ -25,6 +25,34 @@ class SoftwareSpec:
 
 
 SOFTWARE: dict[str, SoftwareSpec] = {
+    "gemmi": SoftwareSpec(
+        "gemmi", "Coordinate reader for native selectors", "bundled-build",
+        "Use the shared container wheel lock or the selectors extra in the site Python runtime.",
+    ),
+    "biotite": SoftwareSpec(
+        "biotite", "SASA and atom arrays for coordinate selectors", "bundled-build",
+        "Use the shared container wheel lock or the selectors extra in the site Python runtime.",
+    ),
+    "anarcii": SoftwareSpec(
+        "anarcii", "ANARCII CDR numbering", "manual",
+        "No locked image recipe. Supply the existing Astrolabe antibody-selectors extra "
+        "in the Python runtime executing the Selector.",
+    ),
+    "abnumber": SoftwareSpec(
+        "abnumber", "AbNumber CDR numbering", "manual",
+        "No locked image recipe. Supply AbNumber and its numbering engine in the "
+        "Python runtime executing the Selector.",
+    ),
+    "tmol": SoftwareSpec(
+        "tmol", "TMol interface-energy scoring", "manual",
+        "No locked image recipe. Supply TMol compatible with the Python and PyTorch "
+        "runtime executing the Selector.",
+    ),
+    "hole": SoftwareSpec(
+        "hole", "HOLE pore scan when reusable scan artifacts are absent", "manual-binary",
+        "Supply the site HOLE executable and radius file through the Selector options "
+        "hole_executable and hole_radius_file or the existing HOLE runtime settings.",
+    ),
     "mol1": SoftwareSpec(
         "mol1", "Molence Mol-1 automatic base/Constraint native evaluator", "manual",
         "Supply pinned external source, separate base/Constraint checkpoints, local common assets and isolated interpreter; see docs/mol1_constraint.md",

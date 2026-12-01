@@ -95,11 +95,26 @@ def selector_spec(spec, *, default_identity=None):
     return _expression(expression), identity
 
 
-def validate_selector(spec, *, default_identity=None, mutation=False):
+def _validated_expression(spec, *, default_identity=None, mutation=False):
     expression, identity = selector_spec(spec, default_identity=default_identity)
     if mutation and identity == "complex":
         raise ValueError("Mutator selectors require chain or segment identity")
-    _parse(expression)
+    return _parse(expression)
+
+
+def validate_selector(spec, *, default_identity=None, mutation=False):
+    _validated_expression(spec, default_identity=default_identity, mutation=mutation)
+
+
+def selector_backends(spec, *, default_identity=None, mutation=False):
+    tree = _validated_expression(spec, default_identity=default_identity, mutation=mutation)
+    # Both operands of every Selector set operator are evaluated, including
+    # boolean spellings. String literals are never dependency references.
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            args, kwargs = _arguments(node)
+            name = node.func.id
+            yield name, SelectorRegistry.backend_for(name, args, kwargs)
 
 
 def split_legacy_selector_aliases(expression):

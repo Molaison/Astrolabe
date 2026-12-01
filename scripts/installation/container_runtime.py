@@ -16,6 +16,8 @@ FOUNDATION = (
     "rdkit", "scipy", "torch", "tqdm",
 )
 FEATURE_PACKAGES = {
+    "gemmi": ("gemmi",),
+    "biotite": ("biotite",),
     "alphafold3": (
         "dm-haiku", "dm-tree", "einops", "gemmi", "jax-triton", "jaxtyping",
         "rdkit", "scikit-build-core", "typeguard", "zstandard",

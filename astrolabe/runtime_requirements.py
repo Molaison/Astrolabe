@@ -4,7 +4,7 @@ import ast
 import importlib.util
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable
 
 from astrolabe.runtime_usage import analyze_runtime_usage
 from astrolabe.predocker_config import predocker_implementation
@@ -12,16 +12,6 @@ from astrolabe.predocker_config import predocker_implementation
 
 def _repo_root() -> Path:
     return Path(__file__).resolve().parents[1]
-
-
-def _extract_selector_vars(expr: Optional[str]) -> set[str]:
-    if not expr or expr == "None":
-        return set()
-    try:
-        tree = ast.parse(expr, mode="eval")
-    except SyntaxError as exc:
-        raise ValueError(f"Invalid position_selector expression: {expr!r}") from exc
-    return {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
 
 
 def _source_segment(lines: list[bytes], node: ast.FunctionDef) -> str:
@@ -173,14 +163,6 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
             "rfd3.ckpt_path",
             "subprocess_envs.rf3.python_bin",
         }
-
-    selector_exprs: list[str] = []
-    for conf in mutator_terms_used.values():
-        if not isinstance(conf, dict):
-            continue
-        expr = conf.get("position_selector")
-        if isinstance(expr, str) and expr.strip():
-            selector_exprs.append(expr.strip())
 
     # Evaluator requirements
     af3_defaults = (task_cfg.get("evaluator") or {}).get("alphafold3") or {}
@@ -542,8 +524,7 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
         req_env_keys.add("ananas_path")
 
     # PyRosetta requirement inference
-    pyro_losses = _pyrosetta_loss_types_from_source()
-    pyro_losses |= {
+    pyro_losses = _pyrosetta_loss_types_from_source() | {
         "interface_shape_complementarity", "interface_hbond_count",
         "interface_polar_satisfaction", "short_range_interface_pair_energy",
     }
@@ -560,13 +541,15 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
         rosetta_hook = post_eval_hooks.get("rosetta_minimize") or post_eval_hooks.get("rosetta_repack")
         if isinstance(rosetta_hook, dict) and bool(rosetta_hook.get("enabled", False)):
             needs_pyrosetta = True
-    selector_vars: set[str] = set()
-    for expr in selector_exprs:
-        selector_vars |= _extract_selector_vars(expr)
-    if selector_vars & {"sse", "cdr", "bfactor", "interface", "surface", "long_helix_core", "long_loop"}:
-        needs_pyrosetta = True
+    from astrolabe.selectors.requirements import selected_selector_backends, selector_import_reasons
 
-    if needs_pyrosetta or dalphaball_reasons or enable_pyrosetta or "pyrosetta" in req_imports:
+    pyrosetta_required_without_selectors = bool(
+        needs_pyrosetta or dalphaball_reasons or enable_pyrosetta or "pyrosetta" in req_imports
+    )
+    selector_backends = selected_selector_backends(task_cfg, task_cfg)
+    req_imports.update(selector_import_reasons(selector_backends))
+
+    if pyrosetta_required_without_selectors or "pyrosetta" in req_imports:
         req_imports.add("pyrosetta")
         types = task_cfg.get("types") or {}
         if (isinstance(types, dict) and any(str(kind).lower() in {"s", "smiles", "c", "ccd"}
@@ -753,6 +736,7 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
 
     return {
         "enable_pyrosetta": enable_pyrosetta,
+        "pyrosetta_required_without_selectors": pyrosetta_required_without_selectors,
         "evaluator_types": sorted([t for t in evaluator_types_used if t]),
         "mutator_types": sorted([t for t in mutator_types_used if t]),
         "predocker_types": sorted([t for t in predocker_types_used if t]),
@@ -769,5 +753,6 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
         ],
         "required_repo_files": sorted(req_repo_files),
         "required_imports": sorted(req_imports),
+        "selector_backends": selector_backends,
         "required_dalphaball": list(dalphaball_reasons),
     }

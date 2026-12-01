@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ast
 import importlib
+import importlib.util
 import math
 import os
 from pathlib import Path
@@ -78,6 +79,35 @@ def check_core_runtime_dependencies() -> None:
                 f"{exc}. Install the pinned dependencies from "
                 "container/requirements.runtime.lock in this runtime."
             ) from exc
+
+
+def selector_module_error(module, required_by):
+    """Check discovery without importing a provider (which could load native code)."""
+    try:
+        if importlib.util.find_spec(module) is not None:
+            return None
+        detail = "module is not discoverable"
+    except (ImportError, ValueError, OSError) as exc:
+        detail = str(exc)
+    from astrolabe.software_catalog import SOFTWARE
+
+    recipe = SOFTWARE[module].asset_source if module in SOFTWARE else "Supply the Astrolabe CPU package dependencies."
+    return (
+        f"Selector dependency {module!r} in {sys.executable}: {detail}. "
+        f"Required by {'; '.join(required_by)}. {recipe}"
+    )
+
+
+def check_selector_dependencies(records):
+    from astrolabe.selectors.requirements import selector_import_reasons
+
+    errors = []
+    for module, reasons in selector_import_reasons(records).items():
+        error = selector_module_error(module, reasons)
+        if error:
+            errors.append(error)
+    if errors:
+        raise StartupDependencyError("Selector startup dependencies:\n- " + "\n- ".join(errors))
 
 
 def _failure(path: Path, required_by: Sequence[str], reason: str) -> StartupDependencyError:

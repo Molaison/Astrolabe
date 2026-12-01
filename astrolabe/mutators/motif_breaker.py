@@ -7,6 +7,7 @@ import numpy as np
 from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import MutableTypes
 from astrolabe.evaluators.utils import StandardScores
+from astrolabe.mutator_config import MOTIFBREAKER_SELECTOR_DEFAULTS
 from astrolabe.mutators.base import Mutator
 from astrolabe.mutators.capabilities import PROTEIN_ONLY, MutatorCapabilities
 from astrolabe.selectors.utils import construct_position_selector
@@ -37,8 +38,8 @@ class MotifBreakerMutator(Mutator):
 
     def __init__(
         self,
-        helix_selector: str = "long_helix_core()",
-        loop_selector: str = "long_loop_terminal()",
+        helix_selector: str = MOTIFBREAKER_SELECTOR_DEFAULTS["helix_selector"],
+        loop_selector: str = MOTIFBREAKER_SELECTOR_DEFAULTS["loop_selector"],
         helix_min_run: int = 17,
         loop_min_run: int = 10,
         proline_loop_fraction: float = 0.45,

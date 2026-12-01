@@ -5912,7 +5912,19 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
         dep_mods = ["absl", "pyrosetta", "prody", "meeko"]
         if req is not None:
             dep_mods = [m for m in req.get("required_imports", []) or []]
+        from astrolabe.selectors.requirements import selector_import_reasons
+        from astrolabe.startup_dependencies import selector_module_error
+
+        selector_reasons = selector_import_reasons((req or {}).get("selector_backends") or ())
         for mod in dep_mods:
+            if mod in selector_reasons:
+                error = selector_module_error(mod, selector_reasons[mod])
+                if error:
+                    py_missing.append({"type": "module", "name": mod, "error": error})
+                    continue
+                if mod != "pyrosetta" or not req.get("pyrosetta_required_without_selectors"):
+                    py_ok.append({"type": "module", "name": mod})
+                    continue
             if mod.startswith("__"):
                 py_missing.append({"type": "config", "name": mod})
                 continue
@@ -6036,12 +6048,14 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
         if python_deps:
             for it in py_ok:
                 if ns.show_ok:
-                    print(f"PY OK    import {it['name']}")
+                    kind = "module found" if it["type"] == "module" else "import"
+                    print(f"PY OK    {kind} {it['name']}")
             for it in py_missing:
                 if it["type"] == "config":
                     print("PY MISS  config: enable_pyrosetta=false but task requires PyRosetta-based terms")
                 else:
-                    print(f"PY MISS  import {it['name']}  ({it.get('error')})")
+                    kind = "module" if it["type"] == "module" else "import"
+                    print(f"PY MISS  {kind} {it['name']}  ({it.get('error')})")
 
     strict = bool(getattr(ns, "strict", False))
     if (missing or (strict and interpolated) or py_missing) and not ns.soft_fail:
@@ -7962,7 +7976,7 @@ def _build_parser() -> argparse.ArgumentParser:
     doc_p.add_argument(
         "--python-deps",
         action="store_true",
-        help="Also check importability of key Python deps (task-aware when --task is set).",
+        help="Check key Python dependencies; discover Selector-only modules without importing them.",
     )
     doc_p.add_argument(
         "--strict",

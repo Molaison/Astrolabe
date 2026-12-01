@@ -327,14 +327,9 @@ def parse_arguments(
     # Configure the mutator config
     # selector_expression, separated by ";" for multiple selectors. Each selector is a list of strings separated by ":", e.g. "MCMC: expression"
     # -------------------------------------------------
-    from astrolabe.selectors.utils import split_legacy_selector_aliases
+    from astrolabe.mutator_config import legacy_mutator_selectors
 
-    name2expression = {name: "None" for name in enabled_aliases}
-    expression = args.mutator.selector_expression
-    if expression is not None:
-        aliases = split_legacy_selector_aliases(expression)
-        name2expression = aliases if aliases is not None else dict.fromkeys(enabled_aliases, expression)
-
+    name2expression = legacy_mutator_selectors(args.mutator.selector_expression, enabled_aliases)
     with open_dict(args.mutator):
         args.mutator.selectors = name2expression
 

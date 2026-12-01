@@ -17,7 +17,7 @@ from astrolabe.backend_startup import validate_backend_settings
 from astrolabe.scoring_startup import validate_scoring_settings
 from astrolabe.component_config import merge_component_config
 from astrolabe.loss_config import loss_parameter_errors
-from astrolabe.mutator_config import MUTATOR_DEFAULTS, mutator_position_selector
+from astrolabe.mutator_config import MUTATOR_DEFAULTS
 from astrolabe.predocker_config import merge_predocker_config, predocker_implementation, validate_predocker_options
 from astrolabe.stage_config import resolve_mutation_num
 from astrolabe.task_startup import validate_task_config
@@ -82,16 +82,6 @@ def _source_loss_optional():
                     values["optional_params"] = tuple(defaulted - {"eval_result", "runtime_config", "oligo2complex"})
                 optional[str(values.get("name", node.name))] = set(values.get("optional_params", ()))
     return optional
-
-
-def _check_selector(expression, path, errors, *, mutation=True):
-    if expression is None:
-        return
-    from astrolabe.selectors.utils import validate_selector
-    try:
-        validate_selector(expression, default_identity="chain" if mutation else None, mutation=mutation)
-    except (ValueError, SyntaxError) as exc:
-        errors.append(f"{path}: {exc}")
 
 
 class StartupValidationError(ValueError):
@@ -344,7 +334,8 @@ def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment
             else:
                 for alias in aliases - set(enabled):
                     errors.append(f"{family}.enabled_aliases: stage-selected alias {alias!r} is disabled")
-                aliases.update(enabled)
+                if family != "mutator" or not aliases:
+                    aliases.update(enabled)
         for alias in sorted(aliases):
             if terms_by_family[family].get(alias) is None:
                 errors.append(f"{family}.{family}_terms.{alias}: selected alias is undefined or disabled")
@@ -497,13 +488,6 @@ def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment
                                 errors.append(f"{path}.predocker: unknown predocker alias {ref!r}")
                             elif predocker_enabled is not None and isinstance(predocker_enabled, list) and ref not in predocker_enabled:
                                 errors.append(f"{path}.predocker: disabled predocker alias {ref!r}")
-                try:
-                    selectors = (section_cfg if resolve_environment else raw[family]).get("selectors")
-                    selector, selector_path = mutator_position_selector(alias, kind, resolved, selectors)
-                    if selector is not None:
-                        _check_selector(selector, selector_path, errors)
-                except (ValueError, TypeError) as exc:
-                    errors.append(str(exc))
             if family == "predocker":
                 from astrolabe.structure_expressions import parse_structure_expression
                 try:
@@ -528,8 +512,6 @@ def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment
                 ))
             if family == "loss":
                 active_losses[alias] = resolved
-                if kind in {"plddt", "pae", "pde"} and resolved.get("selector") is not None:
-                    _check_selector(resolved["selector"], f"{path}.selector", errors, mutation=False)
                 if kind not in loss_names:
                     errors.append(f"{path}._type: unknown loss {kind!r}")
                 metadata = None
@@ -623,28 +605,6 @@ def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment
                 errors.append(f"stages.{stage_name}.active_loss_terms: expression dependencies omitted {sorted(omitted)}")
     else:
         errors.append("loss.expression_terms: expected a mapping")
-
-    mutator_section = raw.get("mutator") if isinstance(raw.get("mutator"), dict) else {}
-    selector_expression = mutator_section.get("selector_expression")
-    if selector_expression is not None:
-        selector_expression = resolve(cfg.mutator.selector_expression, "mutator.selector_expression")
-        if isinstance(selector_expression, str):
-            from tokenize import TokenError
-            from astrolabe.selectors.utils import split_legacy_selector_aliases
-
-            try:
-                aliases = split_legacy_selector_aliases(selector_expression)
-            except (ValueError, TokenError, SyntaxError) as exc:
-                errors.append(f"mutator.selector_expression: {exc}")
-            else:
-                if aliases is None:
-                    _check_selector(selector_expression, "mutator.selector_expression", errors)
-                else:
-                    for alias, expression in aliases.items():
-                        if alias in selected["mutator"]:
-                            _check_selector(expression, f"mutator.selector_expression.{alias}", errors)
-        else:
-            errors.append("mutator.selector_expression: expected a string")
 
     initializer = raw.get("initializer")
     if initializer is not None:
@@ -785,10 +745,19 @@ def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment
         errors.append(str(exc))
     if errors:
         raise StartupValidationError("Startup configuration errors:\n- " + "\n- ".join(errors))
+    from astrolabe.selectors.requirements import selected_selector_backends
+
+    selector_usage = {**raw, "stages": stages, "initializer": initializer}
+    try:
+        selector_backends = selected_selector_backends(cfg, selector_usage)
+    except ValueError as exc:
+        raise StartupValidationError(f"Startup configuration errors:\n- {exc}") from exc
     if check_dependencies:
         from astrolabe.startup_dependencies import (
-            check_core_runtime_dependencies, check_startup_dependencies,
+            check_core_runtime_dependencies, check_selector_dependencies,
+            check_startup_dependencies,
         )
+        check_selector_dependencies(selector_backends)
         check_startup_dependencies({
             **raw, "loss": {**(raw.get("loss") or {}), "loss_terms": active_losses},
         })

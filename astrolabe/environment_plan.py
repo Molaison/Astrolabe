@@ -5,7 +5,7 @@ from astrolabe.backend_catalog import BACKENDS
 from astrolabe.predocker_config import predocker_implementation
 from astrolabe.runtime_requirements import task_requirements
 from astrolabe.runtime_usage import (
-    _used_evaluator_aliases, _used_mutator_aliases, analyze_runtime_usage,
+    _used_evaluator_aliases, analyze_runtime_usage, selected_mutator_aliases,
 )
 from astrolabe.software_catalog import SOFTWARE, resolve_software, selected_submodules
 
@@ -15,7 +15,7 @@ IMAGE_SOFTWARE = frozenset({
     "alphafold3", "alphafold2", "protenix", "rhofold", "chai1", "boltz",
     "esm2-runtime", "esm2", "esmif", "esmfold", "esm3", "ligandmpnn", "nampnn",
     "dssp", "openbabel", "autodock-vina", "meeko", "hmmer", "usalign",
-    "pyrosetta", "ananas", "rosetta",
+    "pyrosetta", "ananas", "rosetta", "gemmi", "biotite",
 })
 LICENSED_IMAGE_SOFTWARE = frozenset({"pyrosetta", "ananas", "rosetta"})
 # Software aliases are case-insensitive just as the owning model factories are.
@@ -78,7 +78,7 @@ def selected_configuration(cfg):
         section = raw.get(family) or {}
         terms_key = f"{family}_terms"
         field_selection = {
-            "mutator": ("_type", "predocker", "position_selector"),
+            "mutator": ("_type", "predocker"),
             "evaluator": ("_type",),
             "predocker": ("_type", "method", "backend"),
             "loss": ("_type",),
@@ -88,13 +88,13 @@ def selected_configuration(cfg):
         if family == "evaluator":
             aliases = _used_evaluator_aliases(raw)
         elif family == "mutator":
-            aliases = _used_mutator_aliases(raw)
+            aliases = selected_mutator_aliases(raw)
         elif family == "predocker":
             aliases = analyze_runtime_usage(raw).used_predocker_aliases
         else:
             aliases = list(analyze_runtime_usage(raw).loss_terms)
         terms = section.get(terms_key) or {}
-        if not raw.get("stages") and family in {"evaluator", "mutator"}:
+        if not raw.get("stages") and family == "evaluator":
             aliases = section.get("enabled_aliases", list(terms))
         for alias in aliases:
             if alias not in terms or terms[alias] is None:
@@ -115,7 +115,7 @@ def selected_configuration(cfg):
                         terms[alias][field] = merged[field]
             elif family == "mutator":
                 merged = merge_component_config(cfg[family], MUTATOR_DEFAULTS.get(kind.lower(), ()), term, resolve=False)
-                for field in ("predocker", "position_selector", "runtime_key"):
+                for field in ("predocker", "runtime_key"):
                     if field in merged:
                         value = merged[field]
                         terms[alias][field] = (
@@ -130,9 +130,12 @@ def selected_configuration(cfg):
     return raw
 
 
-def plan_environment(raw):
+def plan_environment(raw, *, requirements=None):
+    from astrolabe.selectors.requirements import selector_backend_reason, selector_import_reasons
+
     usage = analyze_runtime_usage(raw)
-    requirements = task_requirements(raw, inspect_installation=False)
+    if requirements is None:
+        requirements = task_requirements(raw, inspect_installation=False)
     required = {}
     services = []
     commands = {}
@@ -180,8 +183,17 @@ def plan_environment(raw):
     for name, keys in tool_paths.items():
         for key in sorted(keys.intersection(requirements["required_env_keys"])):
             add(name, requirements["env_key_reasons"].get(key, key))
-    if "pyrosetta" in requirements["required_imports"]:
-        add("pyrosetta", "selected losses, selectors, mutator options, hooks or enable_pyrosetta")
+    selector_backends = requirements["selector_backends"]
+    selector_imports = selector_import_reasons(selector_backends)
+    for module, reasons in selector_imports.items():
+        if module in SOFTWARE:  # Other imports (e.g. SciPy) belong to the locked foundation.
+            for reason in reasons:
+                add(module, reason)
+    for record in selector_backends:
+        for name in record["conditional_software"]:
+            add(name, f"{selector_backend_reason(record)}; needed if scan artifacts are unavailable")
+    if requirements["pyrosetta_required_without_selectors"]:
+        add("pyrosetta", "selected losses, mutator options, hooks or enable_pyrosetta")
     for reason in requirements["required_dalphaball"]:
         add("dalphaball", reason)
     selected = resolve_software(required)
@@ -204,4 +216,5 @@ def plan_environment(raw):
         "attached_services": services,
         "required_commands": commands,
         "required_env_keys": requirements["required_env_keys"],
+        "selector_backends": selector_backends,
     }

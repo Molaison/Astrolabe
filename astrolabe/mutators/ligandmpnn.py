@@ -21,6 +21,7 @@ from astrolabe.mutators.utils import (
     sample_mutations_by_aa_probs,
 )
 from astrolabe.structure_processors.base import run_nested_predocker_on_scores
+from astrolabe.mutator_config import normalize_membrane_label_selectors
 from astrolabe.selectors.utils import construct_position_selector
 from astrolabe.utils.constant import aa_order
 
@@ -62,7 +63,7 @@ class LigandMPNNMutator(Mutator):
         self.membrane_label = str(membrane_label or "interface").strip().lower()
         if self.membrane_label not in {"interface", "buried"}:
             raise ValueError("membrane_label must be 'interface' or 'buried'.")
-        self.membrane_label_selectors = self._normalize_membrane_label_selectors(
+        self.membrane_label_selectors = normalize_membrane_label_selectors(
             membrane_label_selectors
         )
         self.predocker = predocker
@@ -79,28 +80,6 @@ class LigandMPNNMutator(Mutator):
             map_sequence_positions_to_pdb_residues
         )
         self.aa_order = aa_order[:20]  #
-
-    @staticmethod
-    def _normalize_membrane_label_selectors(raw) -> dict[str, str]:
-        if raw is None:
-            return {}
-        if isinstance(raw, str) and raw in ("", "None"):
-            return {}
-        if not hasattr(raw, "items"):
-            raise ValueError(
-                "membrane_label_selectors must be a mapping of label to selector."
-            )
-        result: dict[str, str] = {}
-        for label, expression in raw.items():
-            label_name = str(label).strip().lower()
-            if label_name not in {"interface", "buried"}:
-                raise ValueError(
-                    "membrane_label_selectors labels must be 'interface' or 'buried'."
-                )
-            if expression in (None, "", "None"):
-                continue
-            result[label_name] = str(expression)
-        return result
 
     def compute_mutation(self, mutation_input_features):
         from astrolabe.design.continuation import complete

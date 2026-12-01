@@ -5,9 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import partial
 import importlib
-from typing import Any
+from inspect import signature
+from typing import Any, Callable
 
 from astrolabe.design.operations import OperationOwner
+from astrolabe.selectors import backends
+from astrolabe.selectors.backends import SelectorBackend
 
 
 @dataclass(frozen=True)
@@ -18,6 +21,7 @@ class SelectorRegistration:
     context: str
     pose_required: bool
     path_only: bool = False
+    backend: SelectorBackend | Callable[..., SelectorBackend] = backends.SEQUENCE
 
 
 class SelectorRegistry(OperationOwner):
@@ -41,6 +45,7 @@ class SelectorRegistry(OperationOwner):
         context: str,
         pose_required: bool,
         path_only: bool = False,
+        backend: SelectorBackend | Callable[..., SelectorBackend] | None = None,
     ) -> SelectorRegistration:
         if not name or not module or not class_name:
             raise ValueError("selector name, module, and class_name are required")
@@ -53,6 +58,9 @@ class SelectorRegistry(OperationOwner):
             context=context,
             pose_required=bool(pose_required),
             path_only=bool(path_only),
+            backend=backend if backend is not None else (
+                backends.ROSETTA if pose_required and not path_only else backends.SEQUENCE
+            ),
         )
         cls._registrations[name] = registration
         return registration
@@ -63,6 +71,20 @@ class SelectorRegistry(OperationOwner):
             return cls._registrations[name]
         except KeyError as exc:
             raise ValueError(f"Invalid variable: {name}") from exc
+
+    @classmethod
+    def backend_for(cls, name: str, args: list, kwargs: dict) -> SelectorBackend:
+        registration = cls.get(name)
+        resolver = registration.backend
+        if not callable(resolver):
+            return resolver
+        # Option-dependent registrations point to lightweight leaves. Bind the
+        # actual call signature for positional values and defaults, without
+        # calling the leaf, loading its backend, or constructing a context.
+        leaf = getattr(importlib.import_module(registration.module), registration.class_name)
+        values = signature(leaf).bind(None, *args, **kwargs)
+        values.apply_defaults()
+        return resolver(**{key: values.arguments[key] for key in signature(resolver).parameters})
 
     @classmethod
     def list_available(cls) -> tuple[str, ...]:
@@ -134,6 +156,12 @@ def _register_defaults() -> None:
         ("long_loop", "astrolabe.selectors.sse", "LongLoopPositionSelector", "complex_poses", True, False),
         ("rosetta_interface_energy", "astrolabe.selectors.rosetta_interface_energy", "RosettaInterfaceEnergyPositionSelector", "evaluation_result,protomers", False, False),
     )
+    legacy_backends = {
+        "membrane_outer_surface": backends.MEMBRANE_OUTER,
+        "hole_surface": backends.HOLE,
+        "pore_bottleneck": backends.HOLE,
+        "rosetta_interface_energy": backends.EVALUATION_SCORES,
+    }
     for name, module, class_name, context, pose_required, path_only in defaults:
         SelectorRegistry.register(
             name,
@@ -142,17 +170,28 @@ def _register_defaults() -> None:
             context=context,
             pose_required=pose_required,
             path_only=path_only,
+            backend=legacy_backends.get(name),
         )
-    for name in (
-        "positions", "segment", "sequence", "hotspot", "ligand_atoms", "interface",
-        "ligand_contact", "interface_energy", "bfactor", "surface", "membrane", "cdr", "buried_unsat",
-    ):
+    leaves = {
+        **dict.fromkeys(("positions", "segment", "sequence", "hotspot"), backends.SEQUENCE),
+        "ligand_atoms": backends.NATIVE_COORDINATES,
+        "ligand_contact": backends.NATIVE_DISTANCES,
+        "interface": backends.interface_backend,
+        "interface_energy": backends.interface_energy_backend,
+        "bfactor": backends.bfactor_backend,
+        "surface": backends.surface_backend,
+        "membrane": backends.membrane_backend,
+        "cdr": backends.cdr_backend,
+        "buried_unsat": backends.buried_unsat_backend,
+    }
+    for name, backend in leaves.items():
         SelectorRegistry.register(
             name,
             module="astrolabe.selectors.leaves",
             class_name=name,
             context="selection_context",
             pose_required=False,
+            backend=backend,
         )
 
 

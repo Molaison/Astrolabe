@@ -4,6 +4,7 @@ from collections.abc import Sequence
 
 
 INTRINSIC_PARAMS = frozenset({"oligomer_specific"})
+CONFIDENCE_SELECTOR_LOSSES = frozenset({"plddt", "pae", "pde"})
 
 
 def loss_oligomers(options):

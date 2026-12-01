@@ -1,0 +1,134 @@
+"""Resolve declared Selector calls only for the components that consume them."""
+
+from omegaconf import OmegaConf
+from omegaconf.errors import OmegaConfBaseException
+
+from astrolabe.component_config import merge_component_config
+from astrolabe.loss_config import CONFIDENCE_SELECTOR_LOSSES
+from astrolabe.mutator_config import (
+    MEMBRANE_SELECTOR_MUTATORS, MOTIFBREAKER_SELECTOR_DEFAULTS, MUTATOR_DEFAULTS,
+    legacy_mutator_selectors, mutator_position_selector, normalize_membrane_label_selectors,
+)
+from astrolabe.runtime_usage import selected_explicit_losses, selected_mutator_terms
+from astrolabe.selectors.backends import ROSETTA
+from astrolabe.selectors.utils import selector_backends
+
+
+def selected_selector_backends(cfg, raw):
+    """Use resolved stage choices, with the original config for selected values.
+
+    Do not resolve whole components or interpolate settings for inactive
+    aliases. An explicit/merged position_selector shadows the legacy alias.
+    """
+    mutators = selected_mutator_terms(raw)
+    losses = selected_explicit_losses(raw)
+    if not mutators and not losses:
+        return []
+    if not OmegaConf.is_config(cfg):
+        cfg = OmegaConf.create(cfg)
+    records = []
+
+    def note(call, backend, consumer, source):
+        record = {
+            "consumer": consumer,
+            "source": source,
+            "selector": call,
+            "backend": backend.name,
+            "required_imports": list(backend.imports),
+            "conditional_software": list(backend.conditional_software),
+        }
+        if record not in records:
+            records.append(record)
+
+    def add(spec, consumer, source, *, mutation):
+        if spec is None:
+            return
+        try:
+            if OmegaConf.is_config(spec):
+                spec = OmegaConf.to_container(spec, resolve=True, throw_on_missing=True)
+            for call, backend in selector_backends(
+                spec, default_identity="chain" if mutation else None, mutation=mutation,
+            ):
+                note(call, backend, consumer, source)
+        except (ValueError, TypeError, SyntaxError, OmegaConfBaseException) as exc:
+            raise ValueError(f"{source}: {exc}") from exc
+
+    legacy_aliases = None
+    for alias in mutators:
+        path = f"mutator.mutator_terms.{alias}"
+        try:
+            term = cfg.mutator.mutator_terms[alias]
+            kind = str(term["_type"])
+            kind_key = kind.strip().lower()
+            defaults = MUTATOR_DEFAULTS.get(kind_key, ())
+            merged = merge_component_config(cfg.mutator, defaults, term, resolve=False)
+            if kind_key == "motifbreaker":
+                # This mutator reads secondary structure even if both masks
+                # are disabled, and does not consume position_selector.
+                source = f"{path}._type"
+                note("_proto_secstruct_map", ROSETTA, source, source)
+                for field, default in MOTIFBREAKER_SELECTOR_DEFAULTS.items():
+                    spec = merged.get(field, default)
+                    source = f"{path}.{field}"
+                    add(spec, source, source, mutation=True)
+                continue
+            override = merged.get("position_selector")
+            if override is None and legacy_aliases is None:
+                legacy_aliases = legacy_mutator_selectors(
+                    cfg.mutator.get("selector_expression"), mutators,
+                )
+            spec, source = mutator_position_selector(
+                alias, kind, {"position_selector": override}, legacy_aliases,
+            )
+        except OmegaConfBaseException as exc:
+            raise ValueError(f"{path}: {exc}") from exc
+        consumer = f"{path}.position_selector"
+        if source and source.startswith("mutator.selectors."):
+            source = "mutator.selector_expression"
+        elif source and "position_selector" not in term and defaults:
+            source = f"mutator.{defaults[-1]}.position_selector"
+        add(spec, consumer, source, mutation=True)
+
+        # MPNN's label map overrides the single membrane selector; match that
+        # precedence without touching a shadowed expression.
+        if kind_key in MEMBRANE_SELECTOR_MUTATORS:
+            try:
+                labels = normalize_membrane_label_selectors(merged.get("membrane_label_selectors"))
+                if labels:
+                    for label, spec in labels.items():
+                        source = f"{path}.membrane_label_selectors.{label}"
+                        add(spec, source, source, mutation=True)
+                else:
+                    spec = merged.get("membrane_selector")
+                    if spec not in (None, "", "None"):
+                        source = f"{path}.membrane_selector"
+                        add(spec, source, source, mutation=True)
+            except OmegaConfBaseException as exc:
+                raise ValueError(f"{path}: {exc}") from exc
+
+    for alias in losses:
+        term = cfg.loss.loss_terms[alias]
+        if term.get("_type") in CONFIDENCE_SELECTOR_LOSSES:
+            path = f"loss.loss_terms.{alias}.selector"
+            try:
+                spec = term.get("selector")
+            except OmegaConfBaseException as exc:
+                raise ValueError(f"{path}: {exc}") from exc
+            add(spec, path, path, mutation=False)
+    return records
+
+
+def selector_backend_reason(record):
+    reason = f"{record['consumer']}: {record['selector']}() uses backend {record['backend']!r}"
+    if record["source"] != record["consumer"]:
+        reason += f" (from {record['source']})"
+    return reason
+
+
+def selector_import_reasons(records):
+    reasons = {}
+    for record in records:
+        reason = selector_backend_reason(record)
+        for module in record["required_imports"]:
+            reasons.setdefault(module, []).append(reason)
+    return reasons

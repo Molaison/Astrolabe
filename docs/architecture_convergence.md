@@ -595,40 +595,52 @@ silently converted to the shared stack. See the
 <a id="selector-environment-handoff"></a>
 ## Selector backend and installation handoff
 
-**Open integration gap, reproduced on local `main@311e7b5`.** In the
-Sequence/MCMC CPU configuration with `enable_pyrosetta: false`, changing only
-the MCMC `position_selector` produced the following read-only
-`scripts/install.py --plan` results:
+**The three entry points now resolve Selector backends from effective calls.**
+The Selector registry and leaves own backend dispatch and package requirements;
+the dependency resolver binds literal call arguments and defaults without invoking
+the Selector. The resolver considers the Mutators and explicit confidence Losses
+(`plddt`, `pae`, `pde`) selected across configured stages. For Mutators it uses
+the same merged term/type defaults and legacy `mutator.selector_expression` alias
+lookup as construction. A position selector supplied by the merged term takes
+precedence. The derived `mutator.selectors` map is not a second public selector
+namespace. The unused `selector.selector_terms` section does not define callable
+aliases.
 
-| Selector setting | Observed installation plan |
-| --- | --- |
-| String: `cdr("A", scheme="imgt")` | Listed PyRosetta, not ANARCII. |
-| Same expression in `{identity: chain, expression: ...}` | Listed no software. |
-| String: `surface(backend="biotite", min_sasa=20)` | Listed PyRosetta. |
+| Sequence/MCMC control (PyRosetta global flag off) | `86c4f76` plan | New plan |
+| --- | --- | --- |
+| `cdr("A", scheme="imgt")`, string | PyRosetta | ANARCII (site) |
+| Same CDR, explicit chain-identity mapping | None | ANARCII (site) |
+| `surface(backend="biotite", min_sasa=20)` | PyRosetta | Gemmi and Biotite (managed lock) |
+| `surface(backend="rosetta")` | — | PyRosetta (existing licensed route) |
+| Active `plddt` with an AbNumber CDR selector | — | AbNumber (site) |
+| Inactive Mutator and Loss selectors requesting AbNumber | — | No Selector package requirements |
 
-`astrolabe/runtime_requirements.py` in this baseline only extracts string
-selectors from selected Mutator terms and uses old selector names to infer
-PyRosetta without reading the backend option. The install catalog did not
-list ANARCII, AbNumber or TMol. The plan logs and catalog output are on f102
-under `/tmp/astrolabe-requirement-audit.E8XrOT`; no package or image was installed.
+TMol also needs a site-supplied runtime; the Gemmi and Biotite modules it uses
+have managed recipes from the unchanged shared lock. The plan does not attest
+software availability. `env doctor --strict` and run startup check whether
+Selector modules are discoverable in the running Python before model setup.
+This is not an import, version, or native-readiness check. `run --dry-run`
+continues to validate configuration without probing dependencies. No geometry,
+identity projection, or scientific backend defaults changed.
 
-**Close the gap at the existing owners.** Resolve the effective selector
-(including alias resolution and both string and mapping forms), and use the
-same selected provider in run startup, doctor, and the install plan. Check
-active Mutator and Loss selectors. Repeat the three controls above, plus a
-selector explicitly requesting Rosetta and an unselected selector with a
-missing dependency. The plans must identify the selected provider and why
-its resources are required. Optional providers must have an installation or
-site-runtime route in the catalog before claiming that planning covers them.
+**CPU CLI evidence (f102):** baseline plans in
+`/tmp/astrolabe-gap-review.T9Jqg1/`; new plans, input overlays, effective config,
+Doctor JSON and run startup transcripts in
+`/tmp/astrolabe-selector-deps.6YArkw/final/`. Plan and Doctor reported identical
+Selector backend records, including the Mutator type default and named alias
+control. Startup rejected missing selected modules before creating run outputs;
+the inactive control completed with Sequence/MCMC and proposed only position A2.
+The invalid identity and invalid backend controls both failed config-only preflight.
+Explicit Rosetta was discoverable but not executed. No package installation,
+image build or scientific Selector backend execution was tested.
 
-**Decisions still open.** The shared Torch/JAX lock in the current guide covers
-managed images; it does not harmonize incompatible site interpreters.
-Whether a single lock must also govern external runtimes is not decided.
-Likewise, static selection identifies configured routes before runtime
-conditions are evaluated; when a conditionally reachable backend should be
-prepared or deferred needs an explicit policy. Neither ambiguity authorizes
-changing an external runtime, installing unrelated packages, or claiming a
-read-only plan proves a base-to-child image build.
+Two limits remain distinct from dependency planning: HOLE is a conditional site
+requirement if scan artifacts must be made, not an unconditional startup probe;
+and native objective projection still resolves all declared Loss settings after
+startup (`design/native_flow.py`), even when a Loss is inactive. An unresolved
+inactive Loss interpolation passes dependency preflight but can fail that later
+projection. No change was made to external runtime version policy or when to
+prepare conditionally reachable tools.
 
 <a id="loss-development-status"></a>
 ## Loss 开发状态

@@ -4214,8 +4214,8 @@ def main(argv: list[str] | None = None) -> int:
             from astrolabe.runtime_requirements import task_requirements
 
             selected_config = selected_configuration(task)
-            selection = plan_environment(selected_config)
             args.task_requirements = task_requirements(selected_config, inspect_installation=False)
+            selection = plan_environment(selected_config, requirements=args.task_requirements)
             args.task_requirements["required_commands"] = selection["required_commands"]
             selected_software = tuple(selection["software"])
         else:
