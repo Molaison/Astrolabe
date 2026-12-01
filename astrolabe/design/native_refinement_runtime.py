@@ -48,7 +48,7 @@ from .native_scores import (
 from .native_support import LazyNativeOwner
 from .operations import INVOKE, operation
 from .runtime import ContractConflict, OutcomeUnknown, Runtime, outcome_is_unknown
-from .proposal_rejection import ProposalInfeasible, VDM_INFEASIBILITY_REASONS
+from .proposal_rejection import PROPOSAL_INFEASIBILITY_REASONS, ProposalInfeasible
 from .store import DataclassCodec, JSONCodec, design_codec
 from .types import (
     Assignment,
@@ -616,7 +616,7 @@ class DurableNativeRefinementOwner:
 
     def _reject_proposal(self, request: DurableProposalRequest, reason: str) -> BranchProposal:
         """Commit a rejected outcome, with no invented child or model result."""
-        if reason not in VDM_INFEASIBILITY_REASONS:
+        if reason not in PROPOSAL_INFEASIBILITY_REASONS:
             raise ValueError("Unsupported proposal rejection reason")
         job = request.job
         parent = self._member_record(job)
@@ -668,7 +668,7 @@ class DurableNativeRefinementOwner:
         if (request.protocol != self.protocol or proposal.valid
                 or proposal.id != request.job.id
                 or proposal.parent_id != request.job.parent.id
-                or receipt["reason"] not in VDM_INFEASIBILITY_REASONS
+                or receipt["reason"] not in PROPOSAL_INFEASIBILITY_REASONS
                 or proposal.reasons != (receipt["reason"],)):
             raise ContractConflict("Rejection terminal does not match the issued job")
         proof = data.put({
