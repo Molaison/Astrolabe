@@ -30,6 +30,10 @@ def nonnegative(value, name):
     return value
 
 
+class _ReportedTaskExited(ValueError):
+    """The driver reported a task that exited before Linux could attest it."""
+
+
 def _validate_identity(proof, pid, reported_id):
     """Check retained proof shape and relationships, including namespace IDs."""
     if proof["reported_id"] != reported_id or proof["reread_verified"] is not True:
@@ -69,8 +73,10 @@ def _read_proc_identity(path, expected_id):
     def stat_epoch():
         text = (path / "stat").read_text()
         fields = text.rsplit(")", 1)[1].split()
-        if int(text.split("(", 1)[0]) != expected_id or fields[0] in ("Z", "X", "x"):
-            raise ValueError("task unavailable")
+        if int(text.split("(", 1)[0]) != expected_id:
+            raise ValueError("task ID differs from its proc entry")
+        if fields[0] in ("Z", "X", "x"):
+            raise _ReportedTaskExited(f"reported GPU task {expected_id} has exited")
         return fields[19]
 
     before = stat_epoch()
@@ -155,22 +161,39 @@ def validate_sample(raw):
 
 
 class NvidiaSMISampler:
-    """Two subprocess queries, each bounded by timeout (seconds)."""
+    """Sample the device and process tables under a two-query time budget."""
 
     def __init__(self, timeout=2.0, *, proc_root="/proc"):
         self.timeout = timeout
         self._proc_root = Path(proc_root)
 
-    def _query(self, query):
+    def _query(self, query, *, timeout=None):
         result = subprocess.run(
             ["nvidia-smi", query, "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=self.timeout, check=True,
+            capture_output=True, text=True, timeout=self.timeout if timeout is None else timeout, check=True,
         )
         return list(csv.reader(result.stdout.splitlines(), skipinitialspace=True))
 
     def __call__(self):
-        devices = self._query("--query-gpu=index,uuid,memory.total,memory.free,utilization.gpu")
-        processes = self._query("--query-compute-apps=gpu_uuid,pid,used_gpu_memory")
+        deadline = time.monotonic() + 2 * self.timeout
+        try:
+            return self._sample(deadline)
+        except _ReportedTaskExited:
+            if time.monotonic() >= deadline:
+                raise
+            # The driver can return its previous process row while a task is
+            # exiting. Replace the entire snapshot before making any decision.
+            return self._sample(deadline)
+
+    def _sample(self, deadline):
+        def query(statement):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("NVIDIA sampling time budget expired")
+            return self._query(statement, timeout=min(self.timeout, remaining))
+
+        devices = query("--query-gpu=index,uuid,memory.total,memory.free,utilization.gpu")
+        processes = query("--query-compute-apps=gpu_uuid,pid,used_gpu_memory")
         rows = []
         for index, uuid, total, free, util in devices:
             rows.append(dict(index=int(index), uuid=uuid.strip(),
@@ -184,7 +207,10 @@ class NvidiaSMISampler:
             reported_id = int(pid)
             if reported_id <= 0:
                 raise ValueError("invalid reported task ID")
-            normalized, proof = _prove_task_identity(reported_id, self._proc_root)
+            try:
+                normalized, proof = _prove_task_identity(reported_id, self._proc_root)
+            except (FileNotFoundError, ProcessLookupError) as error:
+                raise _ReportedTaskExited(f"reported GPU task {reported_id} disappeared") from error
             key = (uuid.strip(), normalized)
             if key in seen:
                 # Neither max nor sum is qualified for multiple task records.
