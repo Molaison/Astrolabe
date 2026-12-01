@@ -1,5 +1,6 @@
 """Shared Predocker dispatch and default precedence for startup and runtime."""
 from collections.abc import Mapping
+import os
 
 SMALL_MOLECULE_METHODS = {
     "autodock_vina": "autodock_vina",
@@ -47,6 +48,15 @@ def merge_predocker_config(section, term, *, resolve=True):
     return merge_component_config(section, keys, term, resolve=resolve)
 
 
+def fpocket_command(options):
+    command = options.get("fpocket_path", "fpocket")
+    if not isinstance(command, str) or not command.strip():
+        raise ValueError("fpocket_path must name an executable")
+    if "${" not in command and (os.sep in command or command.startswith("~")):
+        return os.path.abspath(os.path.expandvars(os.path.expanduser(command)))
+    return command
+
+
 def referenced_predockers(chains):
     """Return the stable union of operation aliases from selected mutators."""
     ordered = {}
@@ -91,6 +101,8 @@ def alanine_preprocessing(value):
 
 
 def validate_predocker_options(implementation, options):
+    if implementation == "ligand_fpocket_alignment":
+        fpocket_command(options)
     if "all_alanine" in options:
         if implementation not in AUTODOCK_METHODS:
             raise ValueError("all_alanine is only supported for autodock_vina and autodock_gpu")

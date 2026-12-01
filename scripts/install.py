@@ -4228,7 +4228,6 @@ def main(argv: list[str] | None = None) -> int:
                 selection = plan_environment(selected_config, requirements=args.task_requirements)
             finally:
                 os.chdir(caller_directory)
-            args.task_requirements["required_commands"] = selection["required_commands"]
             selected_software = tuple(selection["software"])
         else:
             selected_software = resolve_software(
@@ -5510,7 +5509,10 @@ def main(argv: list[str] | None = None) -> int:
         env_defaults["APPTAINERENV_LD_LIBRARY_PATH"] = "/host-libs/libgfortran3"
 
     if "fpocket" in selected_set:
-        configured_commands = set((selection or {}).get("required_commands", {}).values())
+        configured_commands = {
+            command for key, command in (selection or {}).get("required_commands", {}).items()
+            if key.endswith(".fpocket_path")
+        }
         fpocket = args.fpocket_bin or os.environ.get("GH_FPOCKET") or shutil.which("fpocket")
         if not configured_commands or "fpocket" in configured_commands:
             _append_file_bind_and_env(
@@ -5525,11 +5527,18 @@ def main(argv: list[str] | None = None) -> int:
             if Path(command).is_absolute():
                 _append_bind(binds, binary, command)
             else:
-                raise SystemExit("Set fpocket_path to an absolute path or use the fpocket default.")
+                _append_bind(binds, binary, f"/tools/{command}")
+                if ("PATH", "/tools") not in env_prepends:
+                    env_prepends.append(("PATH", "/tools"))
     for service in (selection or {}).get("attached_services", []):
-        socket = _expand(service["socket"])
-        if not args.dry_run and not socket.is_socket():
-            raise SystemExit(f"AF3 service {service['alias']} requires a live Unix socket at {socket}.")
+        from astrolabe.evaluators.inference_service import probe_socket
+
+        socket = Path(service["socket"]).absolute()
+        if not args.dry_run:
+            try:
+                probe_socket(socket)
+            except OSError as exc:
+                raise SystemExit(f"AF3 service {service['alias']} at {socket}: {exc}") from exc
         _append_bind(binds, socket.parent, str(socket.parent))
     if "hmmer" in selected_set:
         if args.hmmer_bin_dir:

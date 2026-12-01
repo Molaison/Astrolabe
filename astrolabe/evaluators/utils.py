@@ -258,6 +258,7 @@ def _build_alphafold3_evaluator(
     oligo_names,
     evaluator_conf,
 ):
+    from astrolabe.component_contracts import af3_service_socket
     from astrolabe.evaluators.alphafold3 import AlphaFold3Evaluator
     from astrolabe.evaluators.wrappers.alphafold3 import alphafold3_setup
     from astrolabe.af3_featurisation_settings import featurisation_environment
@@ -268,7 +269,7 @@ def _build_alphafold3_evaluator(
     if af3_conf is None:
         raise ValueError("AlphaFold3 configuration is missing.")
     mode, execution_options = _execution_controls(af3_conf)
-    if getattr(af3_conf, "service_socket", None):
+    if af3_service_socket(getattr(af3_conf, "service_socket", None)):
         with featurisation_environment(af3_conf):
             model_runner = alphafold3_setup(af3_conf)
     elif mode.value == "daemon":

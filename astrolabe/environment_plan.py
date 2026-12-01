@@ -46,10 +46,17 @@ _PROCESSOR_SOFTWARE = {
 def selected_configuration(cfg):
     """Resolve only selectors/options that decide which software is required."""
     from omegaconf import OmegaConf
+    from omegaconf.errors import OmegaConfBaseException
 
     from astrolabe.component_config import merge_component_config
     from astrolabe.mutator_config import MUTATOR_DEFAULTS
     from astrolabe.predocker_config import merge_predocker_config
+
+    def planning_value(options, field):
+        try:
+            return options[field]
+        except OmegaConfBaseException:
+            return OmegaConf.to_container(options, resolve=False)[field]
 
     raw = OmegaConf.to_container(cfg, resolve=False)
     initializer = raw.get("initializer")
@@ -110,9 +117,12 @@ def selected_configuration(cfg):
             if family == "evaluator":
                 key = "mol1" if kind.lower() == "mol-1" else kind.lower()
                 merged = merge_component_config(cfg[family], (key,), term, resolve=False)
-                for field in ("run_data_pipeline", "use_template", "use_rna_msa", "service_socket"):
+                fields = ["run_data_pipeline", "use_template", "use_rna_msa", "service_socket"]
+                if key == "opendde":
+                    fields.append("python_bin")
+                for field in fields:
                     if field in merged:
-                        terms[alias][field] = merged[field]
+                        terms[alias][field] = planning_value(merged, field)
             elif family == "mutator":
                 merged = merge_component_config(cfg[family], MUTATOR_DEFAULTS.get(kind.lower(), ()), term, resolve=False)
                 for field in ("predocker", "runtime_key"):
@@ -125,8 +135,8 @@ def selected_configuration(cfg):
                 merged = merge_predocker_config(cfg[family], term, resolve=False)
                 if "backend" in merged:
                     terms[alias]["backend"] = merged.backend
-                if "fpocket_path" in term:
-                    terms[alias]["fpocket_path"] = term.fpocket_path
+                if "fpocket_path" in merged:
+                    terms[alias]["fpocket_path"] = planning_value(merged, "fpocket_path")
     return raw
 
 
@@ -137,8 +147,6 @@ def plan_environment(raw, *, requirements=None):
     if requirements is None:
         requirements = task_requirements(raw, inspect_installation=False)
     required = {}
-    services = []
-    commands = {}
 
     def add(name, reason):
         reasons = required.setdefault(name, [])
@@ -150,8 +158,6 @@ def plan_environment(raw, *, requirements=None):
             kind = str(definition.get("_type") or "").lower()
             if (family, kind) not in _MODEL_SOFTWARE:
                 raise ValueError(f"{family}.{family}_terms.{alias}: no software recipe for {kind!r}")
-            if kind == "alphafold3" and definition.get("service_socket"):
-                services.append({"alias": alias, "socket": str(definition["service_socket"])})
             for name in _MODEL_SOFTWARE[family, kind]:
                 add(name, f"{family}.{family}_terms.{alias}")
 
@@ -165,8 +171,6 @@ def plan_environment(raw, *, requirements=None):
             names = _PROCESSOR_SOFTWARE[kind]
         for name in names:
             add(name, f"predocker.predocker_terms.{alias} ({kind})")
-        if "fpocket" in names:
-            commands[f"predocker.predocker_terms.{alias}.fpocket_path"] = definition.get("fpocket_path", "fpocket")
 
     initializer = raw.get("initializer") or {}
     mode = str(initializer.get("mode") or "").lower()
@@ -213,8 +217,8 @@ def plan_environment(raw, *, requirements=None):
             for name in selected
         },
         "submodules": list(selected_submodules(selected)),
-        "attached_services": services,
-        "required_commands": commands,
+        "attached_services": requirements["attached_services"],
+        "required_commands": requirements["required_commands"],
         "required_env_keys": requirements["required_env_keys"],
         "selector_backends": selector_backends,
     }

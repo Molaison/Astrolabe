@@ -85,6 +85,17 @@ def _checked_path(socket_path):
     return path
 
 
+def probe_socket(socket_path):
+    """Check attachment transport without issuing any model request."""
+    path = _checked_path(socket_path)
+    if not path.is_socket():
+        raise OSError(f"Inference RPC path is not a Unix socket: {path}")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(1.0)
+        connection.connect(str(path))
+        _same_uid(connection)
+
+
 @profiled("ipc.inference_opaque_exchange")
 def _opaque_exchange(socket_path, frame):
     _check_opaque_request(frame)

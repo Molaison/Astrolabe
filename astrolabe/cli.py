@@ -5877,11 +5877,38 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
                 items.append(DoctorItem("dalphaball", str(exc), False, "protocol probe failed"))
 
         for key, command in req.get("required_commands", {}).items():
-            if command == "fpocket":
+            if key.endswith(".fpocket_path") and command == "fpocket":
                 command = os.environ.get("GH_FPOCKET", command)
+            if resolve and "${" in command:
+                try:
+                    command = OmegaConf.merge(env_cfg, {"_doctor_command": command})._doctor_command
+                except OmegaConfBaseException:
+                    pass
+            if key.endswith(".python_bin"):
+                from astrolabe.component_contracts import opendde_python_path
+
+                command = opendde_python_path(command) or sys.executable
+            if not isinstance(command, str) or "${" in command:
+                items.append(DoctorItem(key, str(command), None, "unresolved executable"))
+                continue
             executable = which(command)
             items.append(DoctorItem(key=key, value=command, exists=executable is not None,
                                     kind="executable" if executable else "not executable"))
+
+        for service in req.get("attached_services", ()):
+            from astrolabe.evaluators.inference_service import probe_socket
+
+            key = f"evaluator.evaluator_terms.{service['alias']}.service_socket"
+            endpoint = service["socket"]
+            if "${" in endpoint:
+                items.append(DoctorItem(key, endpoint, None, "unresolved endpoint"))
+                continue
+            try:
+                probe_socket(endpoint)
+            except OSError as exc:
+                items.append(DoctorItem(key, endpoint, False, str(exc)))
+            else:
+                items.append(DoctorItem(key, endpoint, True, "reachable Unix socket"))
 
         # Repo-local artifacts (e.g. AF3 pickles)
         for p_str in req.get("required_repo_files", []) or []:

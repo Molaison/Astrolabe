@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from copy import deepcopy
+import os
 
 
 INFERENCE_FIELDS = {
@@ -73,10 +74,34 @@ def _get(options, path):
     return value
 
 
+def af3_service_socket(value):
+    if isinstance(value, (str, os.PathLike)):
+        text = os.fspath(value)
+        if text.strip().lower() in {"", "none", "null"}:
+            return None
+        if "${" not in text:
+            return os.path.abspath(os.path.expandvars(os.path.expanduser(text)))
+    return value
+
+
+def opendde_python_path(value):
+    if isinstance(value, (str, os.PathLike)):
+        text = os.fspath(value).strip()
+        if text.lower() in {"", "none", "null"}:
+            return None
+        if "${" not in text:
+            return os.path.abspath(os.path.expandvars(os.path.expanduser(text)))
+    return value
+
+
 def normalize_evaluator_options(kind, options, *, path="evaluator"):
     """Return native options without mutating the caller's public layer."""
     result = deepcopy(dict(options))
     kind = {"mol-1": "mol1"}.get(str(kind).lower(), str(kind).lower())
+    if kind == "alphafold3" and "service_socket" in result:
+        result["service_socket"] = af3_service_socket(result["service_socket"])
+    if kind == "opendde" and "python_bin" in result:
+        result["python_bin"] = opendde_python_path(result["python_bin"])
     names = INFERENCE_FIELDS.get(kind, {})
     for public in _INFERENCE_NAMES & result.keys():
         if public not in names:

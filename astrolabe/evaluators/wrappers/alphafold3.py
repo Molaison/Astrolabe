@@ -333,7 +333,9 @@ class RemoteModelRunner:
     extract_embeddings = ModelRunner.extract_embeddings
 
     def __init__(self, config):
-        self._socket = str(config.service_socket)
+        from astrolabe.component_contracts import af3_service_socket
+
+        self._socket = af3_service_socket(config.service_socket)
         self._opaque_rpc = bool(getattr(config, "service_opaque_rpc", False))
         self._transport = str(getattr(config, "service_transport", "pickle"))
         if self._transport not in {"pickle", "buffers"}:
@@ -735,11 +737,12 @@ from astrolabe.af3_featurisation_settings import (
 
 
 def alphafold3_setup(config):
+    from astrolabe.component_contracts import af3_service_socket
     from astrolabe.evaluators.runtime_stages import configured_device_hint
 
     _configure_refstructure_env(config)
     _configure_msa_env(config)
-    if getattr(config, "service_socket", None):
+    if af3_service_socket(getattr(config, "service_socket", None)):
         return RemoteModelRunner(config)
     from astrolabe.af3_compilation import configure_compilation_cache
 

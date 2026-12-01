@@ -6,8 +6,9 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
 
+from astrolabe.component_contracts import af3_service_socket, opendde_python_path
 from astrolabe.loss_config import TMSCORE_LOSSES
-from astrolabe.predocker_config import predocker_implementation
+from astrolabe.predocker_config import fpocket_command, predocker_implementation
 from astrolabe.runtime_usage import analyze_runtime_usage
 
 
@@ -101,6 +102,8 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
     req_repo_files: set[str] = set()
     req_env_repo_files: set[tuple[str, str, str]] = set()
     req_imports: set[str] = set()
+    required_commands: dict[str, str] = {}
+    attached_services: list[dict[str, str]] = []
 
     def _as_bool(value: Any, *, default: bool = False) -> bool:
         if value is None:
@@ -152,10 +155,12 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
     evaluator_types_used = usage.evaluator_types
     mutator_types_used = usage.mutator_types
     predocker_types_used = usage.predocker_types
-    predocker_implementations = {
-        predocker_implementation(str(conf.get("_type") or "").strip(), conf)
-        for conf in predocker_terms_used.values()
-    }
+    predocker_implementations = set()
+    for alias, conf in predocker_terms_used.items():
+        implementation = predocker_implementation(str(conf.get("_type") or "").strip(), conf)
+        predocker_implementations.add(implementation)
+        if implementation == "ligand_fpocket_alignment":
+            required_commands[f"predocker.predocker_terms.{alias}.fpocket_path"] = fpocket_command(conf)
 
     if initializer_mode in {"rfd3", "rfd-3"}:
         req_env_keys |= {
@@ -167,11 +172,15 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
 
     # Evaluator requirements
     af3_defaults = (task_cfg.get("evaluator") or {}).get("alphafold3") or {}
-    af3_terms_used = [
-        conf for conf in evaluator_terms_used.values()
-        if str(conf.get("_type") or "").strip().lower() == "alphafold3"
-        and conf.get("service_socket", af3_defaults.get("service_socket")) in (None, "", "null", "None")
-    ]
+    af3_terms_used = []
+    for alias, conf in evaluator_terms_used.items():
+        if str(conf.get("_type") or "").strip().lower() != "alphafold3":
+            continue
+        socket = af3_service_socket(conf.get("service_socket", af3_defaults.get("service_socket")))
+        if socket is None:
+            af3_terms_used.append(conf)
+        else:
+            attached_services.append({"alias": alias, "socket": str(socket)})
     af3_data_pipeline_used = any(
         _as_bool(conf.get("run_data_pipeline", af3_defaults.get("run_data_pipeline")), default=False)
         for conf in af3_terms_used
@@ -266,6 +275,12 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
         req_imports |= {"boltz", "pytorch_lightning"}
 
     if any(t.lower() == "opendde" for t in evaluator_types_used):
+        for alias, conf in evaluator_terms_used.items():
+            if str(conf.get("_type") or "").strip().lower() != "opendde":
+                continue
+            path = opendde_python_path(conf.get("python_bin", opendde_cfg.get("python_bin")))
+            if path is not None:
+                required_commands[f"evaluator.evaluator_terms.{alias}.python_bin"] = str(path)
         req_env_keys |= {
             "weight_path.opendde",
             "subprocess_envs.opendde.repo_path",
@@ -745,6 +760,8 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
         "loss_types": sorted([t for t in loss_types if t]),
         "env_key_reasons": env_key_reasons,
         "required_env_keys": sorted(req_env_keys),
+        "required_commands": required_commands,
+        "attached_services": attached_services,
         "required_env_repo_files": [
             {
                 "base_env_key": base_env_key,

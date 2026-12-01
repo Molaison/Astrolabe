@@ -317,6 +317,8 @@ class OpenDDERunner:
 
     @classmethod
     def from_config(cls, conf: Any) -> "OpenDDERunner":
+        from astrolabe.component_contracts import opendde_python_path
+
         def get(name: str, default: Any = None) -> Any:
             if conf is None:
                 return default
@@ -324,7 +326,7 @@ class OpenDDERunner:
                 return conf.get(name, default)
             return getattr(conf, name, default)
 
-        python_bin = _resolve_path(get("python_bin")) or sys.executable
+        python_bin = opendde_python_path(get("python_bin")) or sys.executable
         repo_path = Path(_resolve_path(get("repo_path", _DEFAULT_OPENDDE_REPO)) or _DEFAULT_OPENDDE_REPO)
         opendde_root = _resolve_path(get("opendde_root_dir"))
         return cls(

@@ -175,7 +175,7 @@ def validate_execution_selection(cfg: Any) -> tuple[str, str] | None:
     beam_search = _mapping_field(cfg, "beam_search")
     if key is not None:
         if key not in SEARCH_FACTORY_CATALOG:
-            raise ValueError(f"Unknown selected search factory {key!r}")
+            raise ValueError(f"search.algorithm / search.owner: unknown selected search factory {key!r}")
         if beam_search:
             raise ValueError(
                 "Legacy beam_search cannot be combined with explicit "
@@ -249,7 +249,7 @@ def dispatch_selected_search(cfg: Any, repeat: Any) -> bool:
             )
     target = SEARCH_FACTORY_CATALOG.get(key)
     if target is None:
-        raise ValueError(f"Unknown selected search factory {key!r}")
+        raise ValueError(f"search.algorithm / search.owner: unknown selected search factory {key!r}")
     factory = _target_callable(target) if isinstance(target, str) else target
     result = factory(cfg, repeat)
     if summary_format == "json":

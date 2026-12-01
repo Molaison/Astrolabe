@@ -49,12 +49,13 @@ def initialization_options(evaluator_conf):
 def validate_independent_plan(plan, seed):
     if seed is None:
         return
+    from astrolabe.component_contracts import af3_service_socket
     from astrolabe.model_execution import execution_mode
     for alias, name, _factory, conf in plan:
         if name not in _INDEPENDENT_IMPORTS:
             raise ValueError(f"evaluator {alias!r} ({name}): independent initialization is unsupported")
         mode = conf.get("execution_mode", conf.get("execution"))
-        if execution_mode(mode).value != "daemon" or conf.get("service_socket"):
+        if execution_mode(mode).value != "daemon" or af3_service_socket(conf.get("service_socket")):
             raise ValueError(f"evaluator {alias!r}: independent initialization requires a private native daemon")
 
 

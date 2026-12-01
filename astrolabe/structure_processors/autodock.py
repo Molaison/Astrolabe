@@ -2803,8 +2803,10 @@ class LigandPocketAlignmentProcessor(AutoDockProcessorBase):
     """Align ligand centroid to an fpocket pocket center."""
 
     def __init__(self, **kwargs):
+        from astrolabe.predocker_config import fpocket_command
+
         super().__init__(**kwargs)
-        self.fpocket_executable = kwargs.get("fpocket_path", "fpocket")
+        self.fpocket_executable = fpocket_command(kwargs)
         self.pocket_rank = int(kwargs.get("pocket_rank", 1))
 
     def _run_impl(self, input_file_path: str) -> str:

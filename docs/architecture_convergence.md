@@ -676,6 +676,19 @@ The invalid identity and invalid backend controls both failed config-only prefli
 Explicit Rosetta was discoverable but not executed. No package installation,
 image build or scientific Selector backend execution was tested.
 
+**Installation, attachment and Doctor.** Standalone `run` and `install`
+compose relative overlay and override files from the same directory, with
+`--no-chdir` selecting the caller directory. The installer rejects unknown
+search routes and missing selected backend fields before performing setup.
+Plan and Doctor read the effective fpocket or OpenDDE command after applying
+type defaults and alias overrides. AF3 null and empty socket spellings require
+local weights. An explicit socket is resolved relative to the standalone
+directory and its same-user transport is checked by Doctor. The f102 controls
+used `install --plan`, `run --dry-run` and `env doctor --strict`, an executable
+path/command and a listening Unix socket. Receipts are in
+`/tmp/astrolabe-install-cli-fixes.kGYpNaKj/`,
+`/tmp/astrolabe-onboarding-effective.C3hnCdiz/` and `/tmp/afsock.2BVyyIpm/`.
+
 HOLE remains a conditional site requirement when scan artifacts must be made.
 Native Trial now takes its objective configuration from `LossEngine` after stage
 setup. It includes active Loss definitions and the expression aliases they use.
