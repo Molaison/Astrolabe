@@ -39,6 +39,29 @@
 
 在普通 `run` 中，Trial 每次只按抽取顺序消费一个候选，不选 best-of-N。同一父修订、阶段及证据没变时，无动态条件的普通 MCMC、XMix、DPLM、基础无序 MPNN 和不使用尝试反馈的 RFD4 可继续用已有批次；接受或换阶段后失效。有动态条件或尝试反馈的 Mutator 只准备本次候选，不在 Evaluation 同时补位。此内存池不用于持久恢复。见[供给与失效规则](module_handoffs.md#proposal-supply)。
 
+<a id="trial-proposal-prefetch"></a>
+### 普通 Trial 的异步补货
+
+```yaml
+mutator:
+  proposal_batch:
+    mode: unordered
+    count: 3
+    prefetch: true
+```
+
+`prefetch` 默认为 `false`。启用后，普通 Trial 将本批最后一次有效抽样派给
+Evaluator 时，可以同时把下一步的同父候选请求交给已常驻的 Mutator daemon。后台只发送
+在主线程准备好的请求；它不读取可变的工作序列、推进全局 RNG、应用突变或发布候选分数。
+前台仍按原 step seed 和抽样顺序消费，**每步最多评估一个候选**。
+
+当前支持无序组合的 `mcmc` 和 `xmix` 以及只读序列的 Selector；不接受坐标、轮转选区、
+`structure_refs`、有序 stack 或 `--proposal-only`。在途最多一个批次、本批上限
+仍为 `count`。拒绝当前候选后，只有父修订、具体评估证据、阶段和实际请求仍匹配，下一步
+才消费预备结果；接受、换阶段或结束运行会停发旧候选，也停止该批次内尚未发送的 alias 请求。
+已经发送的结果归原 owner 记账，不能把未知请求重发。运行结尾不为不存在的下一步发送请求。
+运行回放见[普通 Trial CPU 预取](../../verification/trial/proposal-prefetch.md)。
+
 ## 家族与三档 MPNN multistate
 
 `_type: mcmc` 可显式选择 `mode: pore_blocker`；历史 `pore_blocker_mcmc` 保留原激活和空选区语义。MPNN 可写为 `_type: mpnn`，通过 `backend` 选择 `ligandmpnn`、`proteinmpnn`、`dynamicmpnn`、`nampnn` 或 `proton_pottsmpnn`；旧的启用类型名仍生效。下列三档属于 LigandMPNN/ProteinMPNN 实现；其他后端不接收该参数，也不退回普通 MPNN。**multistate 是选择执行语义，不是三个名字互换。**

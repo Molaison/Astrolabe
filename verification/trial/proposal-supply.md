@@ -1,5 +1,7 @@
 # 普通 Trial：继续消费同父候选，切换父证据才停发旧批次
 
+本回放记录默认同步供给。后续显式开启的后台补货及仪器化时序对照见[普通 Trial CPU 预取](proposal-prefetch.md)。
+
 **修复对象是阶段试进失败后的分数交接，不是抽样或接受规则。** 普通 Mutation Decision 拒绝时，由 `Decisions` 清除待提交编辑，并返回最后接受修订的评价。直接试进阶段时，事务会复制来源 `StandardScores`，以便独立准备试进；`aa91b35` 即使目标评价未通过 gate，也把这份防御性副本返回给下一步。`TrajectoryProposalSupply` 以评价对象身份区分父证据，因而把同一份已接受评价视为已变，每步清池、从新的 step seed 另抽。现在直接试进回退后仍返回原来源证据；试进成功仍由原 owner 更新最后接受修订的评价。接受突变、提交阶段或实际证据变化时，下一步不会从旧批次派发。
 
 `proposal_steps/supply-*.json` 记录准备好的批次；`step-*.json` 记录实际交给 Trial 的一个 draw，不代表 Evaluator 成功或 Decision 已提交。两种回执现在都记录 `parent_evaluation_invocation_ids`，可与 `execution_audit.json` 中的接受、阶段重评估和实际输入对账。没有已观测的来源调用时，列表为空；不把回执当作续跑授权。另将 ProteinMPNN 检查用的 ProDy 间接导入移到 MPNN 分支，纯 MCMC 不再因未选后端的包缺失，在创建供给器时中止。

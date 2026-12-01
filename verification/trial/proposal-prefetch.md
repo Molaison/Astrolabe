@@ -60,6 +60,6 @@ python3 "$VERIFY/report.py" "$E" > "$E/report.json"
 
 原始证据在 f102 的 `/tmp/apf.WjM2ei1G/`：`report.json` 汇总 4 个 `c490dfc` 基线与 `2629ec7` 的 8 组开关对照。各组的生效配置、原生候选 seed、实际派发、接受、阶段和评分回执均已对账。具体原始命令保存在各组 `command.txt`。
 
-### 集成分支可另跑双 alias 清理
+### 父状态提交后，只保留已发出的 alias 请求
 
-`prefetch/mixed-accept.yaml` 是集成分支的单独对照，不计入上述 `2629ec7` 矩阵。复用任意预取 `command.txt` 的 SIF、bind 和环境参数，将源码与输出换到集成候选和新 scratch。向 `inject.py` 传 `--request-ms 1200 --evaluate-ms 250`，不传 `--withhold-reply`；向正常 CLI 添加 `--overlay "$VERIFY/mixed-accept.yaml"`。此配置令 MCMC 与 XMix 依次发出、各改一个不同共享位点，第一步接受后第二步为最后一步。检查首个旧父 MCMC 请求在接受前开始、接受后正常返回；预期 `prefetch-000002.json` 为 `discarded / accepted`，MCMC `completed`、XMix `not_sent`。总共 5 次请求（两批正式请求各 2 次、旧父预取 1 次），无步 3 预取。这个判据需要在加入停止派发 Event 的集成候选上核验。
+`prefetch/mixed-accept.yaml` 是集成分支的单独对照，不计入上述 `2629ec7` 矩阵。复用任意预取 `command.txt` 的 SIF、bind 和环境参数，将源码与输出换到集成候选和新 scratch。向 `inject.py` 传 `--request-ms 1200 --evaluate-ms 250`，不传 `--withhold-reply`；向正常 CLI 添加 `--overlay "$VERIFY/mixed-accept.yaml"`。此配置令 MCMC 与 XMix 依次发出、各改一个不同共享位点，第一步接受后第二步为最后一步。检查首个旧父 MCMC 请求在接受前开始、接受后正常返回；预期 `prefetch-000002.json` 为 `discarded / accepted`，MCMC `completed`、XMix `not_sent`。总共 5 次请求（两批正式请求各 2 次、旧父预取 1 次），无步 3 预取。f102 实测：两个版本都先读到旧父 MCMC 回复，随后第 1 步接受，之后客户端才交付该回复。修复前仍发旧父 XMix，执行 6 次请求；修复后 XMix 明确记录为 `not_sent`，执行 5 次请求。两版的接受记录相同：步 1 接受为修订 1，步 2 从新父派发并拒绝；均无步 3 预取。有效配置、日志、原生请求及两个 `prefetch-000002.json` 在 `/tmp/astrolabe-prefetch-discard.8gychPTW/`。
