@@ -48,8 +48,8 @@ SOFTWARE: dict[str, SoftwareSpec] = {
         revision="09682abfa7d20e0abcdeea0490b7a4b1c190aee3",
     ),
     "bioemu2": SoftwareSpec(
-        "bioemu2", "BioEmu2 per-request subprocess evaluator", "manual",
-        "Supply an independently installed BioEmu2 interpreter and populated bioemu2-preview cache; not resident staged inference",
+        "bioemu2", "BioEmu2 native daemon / explicit subprocess evaluator", "manual",
+        "Supply an independently installed BioEmu2 interpreter and populated bioemu2-preview cache; see docs/bioemu2.md",
     ),
     **{
         name: SoftwareSpec(

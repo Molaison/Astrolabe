@@ -5783,13 +5783,27 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
         rapidock_cfg = ((task_cfg.get("predocker") or {}).get("RAPiDock") or {})
         if isinstance(rapidock_cfg, dict):
             rapidock_ckpt = str(rapidock_cfg.get("ckpt") or rapidock_ckpt)
-    env_cfg = OmegaConf.load(str(env_path))
-    env_obj = OmegaConf.to_container(env_cfg, resolve=resolve)
 
     items: List[DoctorItem] = []
     if req is None:
         items = _doctor_scan_env(env_path, resolve=resolve)
     else:
+        env_cfg = OmegaConf.load(str(env_path))
+        env_obj = OmegaConf.to_container(env_cfg, resolve=False)
+        if resolve:
+            keys = set(req.get("required_env_keys") or ())
+            keys.update(spec["base_env_key"] for spec in req.get("required_env_repo_files") or ())
+            if "subprocess_envs.meeko.python_bin" in keys:
+                keys.add("subprocess_envs.meeko.pythonpath")
+            for key in sorted(keys):
+                try:
+                    value = OmegaConf.select(env_cfg, key)
+                except OmegaConfBaseException:
+                    # Preserve the unresolved expression so --strict names the
+                    # missing dependency, rather than resolving unrelated keys.
+                    continue
+                if value is not None:
+                    _set_by_dotted_key(env_obj, key, value)
         for key in req.get("required_env_keys", []) or []:
             value = _get_doctor_env_value(env_obj, key)
             if value is None:
