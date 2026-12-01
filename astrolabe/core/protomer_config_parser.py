@@ -367,7 +367,7 @@ class Segment:
 
         self.scores.append(scores)
 
-    def sample_mutations(self) -> Tuple[int, str, str, float, float]:
+    def sample_mutations(self, *, rng=None) -> Tuple[int, str, str, float, float]:
         if (
             self.probs is None
             or len(self.probs) == 0
@@ -415,7 +415,7 @@ class Segment:
             if np.isclose(entropy[idx], 0):
                 to_base = self.aa_order[int(np.argmax(position_probs))]
             else:
-                to_base = np.random.choice(self.aa_order, p=position_probs)
+                to_base = (np.random if rng is None else rng).choice(self.aa_order, p=position_probs)
             entropy_value = entropy[idx]
             score = average_scores[idx]
             if to_base == from_base:

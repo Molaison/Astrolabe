@@ -2,6 +2,7 @@
 
 # Adapter defaults. Task files configure named aliases; machine paths come from env.
 mutator:
+  proposal_batch: null
   selector_expression: null
   state_conflict_diagnostics:
     enabled: false

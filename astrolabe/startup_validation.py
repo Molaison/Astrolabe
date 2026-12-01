@@ -772,8 +772,10 @@ def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment
 
     from astrolabe.configuration import validate_execution_selection
     from astrolabe.evaluator_startup import initialization_options, validate_independent_plan
+    from astrolabe.mutator_config import validate_proposal_batch
     try:
         validate_execution_selection(cfg)
+        validate_proposal_batch(raw, stages, terms_by_family["mutator"], terms_by_family["evaluator"])
         _workers, initialization_seed = initialization_options(cfg.get("evaluator", {}))
         validate_independent_plan(active_evaluators, initialization_seed)
     except (ValueError, TypeError) as exc:

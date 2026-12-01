@@ -259,6 +259,13 @@ class LigandMPNNMutator(Mutator):
                 self.fallback_to_all_mutable_if_selector_empty
             ),
         )
+        if runtime_config is not None and "proposal_site_exclusions" in runtime_config:
+            protected = runtime_config.get("proposal_protected_positions", {})
+            excluded_positions = {
+                name: sorted(set(positions) | set(protected.get(name, ())))
+                for name, positions in excluded_positions.items()
+            }
+            runtime_config["proposal_site_exclusions"].update(excluded_positions)
 
         chain_protos_by_oligo = {}
         complex_fixed_residues = {}
