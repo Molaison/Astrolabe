@@ -636,7 +636,7 @@ class ProtonPottsMPNNMutator(Mutator):
             raise ValueError("Proton-PottsMPNN cannot consume a pending_sequence proposal.")
         return manager
 
-    def _validate_input_contract(self, protomers, prepared=None):
+    def _validate_input_contract(self, protomers, prepared=None, *, allocation=None):
         manager = self._validate_segment_manager(protomers)
         if any(segment.mutations for segment in manager.unique_segments.values()):
             raise ValueError("Proton-PottsMPNN requires an empty physical mutation queue.")
@@ -649,7 +649,8 @@ class ProtonPottsMPNNMutator(Mutator):
                 expected = features.get("chain_sequences", {}).get(chain)
                 if expected is not None and str(protomers[proto].sequence) != expected:
                     raise ValueError("Proton-PottsMPNN context changed after preparation.")
-            if "max_mutations" in features and features["max_mutations"] != self._mutation_budget():
+            budget = self._mutation_budget() if allocation is None else allocation
+            if "max_mutations" in features and features["max_mutations"] != budget:
                 raise ValueError("Proton-PottsMPNN mutation budget changed after preparation.")
 
     def _validate_output_contract(self, protomers, mutation_output):
@@ -670,6 +671,9 @@ class ProtonPottsMPNNMutator(Mutator):
         protomers,
         evaluation_scores: StandardScores,
         runtime_config: Dict[str, Any],
+        *,
+        allocation: int | None = None,
+        protected_positions: Mapping[str, set[int]] | None = None,
     ):
         # This reservation belongs to one proposal step, never a permanent His lock.
         if runtime_config is not None:
@@ -689,7 +693,7 @@ class ProtonPottsMPNNMutator(Mutator):
                 "the full GH budget and are not a supported joint model."
             )
         self._validate_input_contract(protomers)
-        budget = self._mutation_budget()
+        budget = self._mutation_budget() if allocation is None else allocation
         if budget == 0:
             return {}
         excluded_positions = prepare_exclude_sites(
@@ -729,7 +733,10 @@ class ProtonPottsMPNNMutator(Mutator):
 
             mutable_by_proto = {
                 proto: _mutable_positions(
-                    protomers[proto], excluded_positions.get(proto, [])
+                    protomers[proto], [
+                        *excluded_positions.get(proto, ()),
+                        *(protected_positions or {}).get(proto, ()),
+                    ],
                 )
                 for _, proto in chain_protos
             }
@@ -879,6 +886,9 @@ class ProtonPottsMPNNMutator(Mutator):
 
     def compute_mutation(self, mutation_input_features: Dict[str, Any]):
         self._validate_input_contract(global_config.protomers, mutation_input_features)
+        return self._compute_joint(mutation_input_features)
+
+    def _compute_joint(self, mutation_input_features):
         mutation_output: dict[str, dict[str, Any]] = {}
         for oligo_name, input_feat in mutation_input_features.items():
             output = self.runner.design_sequences(**input_feat)
@@ -886,10 +896,8 @@ class ProtonPottsMPNNMutator(Mutator):
             mutation_output[oligo_name] = output
         return mutation_output
 
-    def prepare_mutation_output(
-        self, mutation_output, protomers, evaluation_scores, runtime_config
-    ):
-        budget = self._mutation_budget()
+    def _decode_joint_output(self, mutation_output, protomers, *, budget):
+        """Validate the complete native selection without writing the mutation queue."""
         pending_mutations: list[
             tuple[str, tuple[int, str, str, float, float]]
         ] = []
@@ -900,7 +908,7 @@ class ProtonPottsMPNNMutator(Mutator):
             features = output["feature_dict"]
             selected = output["selected"]
             binder_proto_name = features["binder_protomer"]
-            protomer = global_config.protomers[binder_proto_name]
+            protomer = protomers[binder_proto_name]
             current = str(features["binder_sequence"])
             _assert_no_forbidden_tokens(selected, features)
             designed = str(selected["canonical_sequence"])
@@ -997,6 +1005,14 @@ class ProtonPottsMPNNMutator(Mutator):
                 "pair_identity_source": "deterministic supported canonical match; not an engine pair-id claim",
             }
 
+        return pending_mutations, pending_telemetry, network_pair_roles
+
+    def prepare_mutation_output(
+        self, mutation_output, protomers, evaluation_scores, runtime_config
+    ):
+        pending_mutations, pending_telemetry, network_pair_roles = self._decode_joint_output(
+            mutation_output, protomers, budget=self._mutation_budget(),
+        )
         self._validate_input_contract(protomers, {
             name: output["feature_dict"] for name, output in (mutation_output or {}).items()
         })

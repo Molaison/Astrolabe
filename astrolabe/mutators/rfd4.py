@@ -246,7 +246,8 @@ class RFD4Mutator(Mutator):
             if global_config.build_runtime_context().get_const(key, None):
                 raise ValueError(f"RFD4 does not support {key}")
 
-    def prepare_generation(self, protomers, evaluation_scores, runtime_config=None):
+    def prepare_generation(self, protomers, evaluation_scores, runtime_config=None, *,
+                           allocation=None, proposal_seed=None, protected_positions=None):
         from astrolabe.mutators.rfd4_feedback import analyze_interface, plan_conditions
         self._validate_boundary(runtime_config)
         self.declare_variable_topology()
@@ -301,8 +302,14 @@ class RFD4Mutator(Mutator):
                          for chain in chains if chain.chain in self.binder_chains and chain.protomer in selected
                          for position in range(len(chain.sequence))
                          if selected[chain.protomer].mutable_mask[position]
-                         and position not in excluded.get(chain.protomer, ()))
-        budget = self.n_mutations() if reconstruction is None else len(eligible)
+                         and position not in excluded.get(chain.protomer, ())
+                         and position not in (protected_positions or {}).get(chain.protomer, ()))
+        if reconstruction is None:
+            budget = self.n_mutations() if allocation is None else allocation
+        else:
+            # Explicit topology replacement is a bounded native operation;
+            # source residue release count is not a point substitution budget.
+            budget = 0 if allocation == 0 else len(eligible)
         if not eligible or budget == 0:
             return None
         combined = (combine_per_proto_mutator_scores(evaluation_scores, runtime_config)
@@ -335,7 +342,8 @@ class RFD4Mutator(Mutator):
                 base_seed = None
             if base_seed is None:
                 base_seed = 0
-        seed = (self.seed + int(base_seed) + int(config.get("step", 0))) % 2**32
+        seed = ((self.seed + int(base_seed) + int(config.get("step", 0))) % 2**32
+                if proposal_seed is None else proposal_seed)
         excluded_aa = tuple(sorted(set(global_config.build_runtime_context().get_const("exclude_AA", ()) or ())))
         if set(excluded_aa) - AMINO_ACIDS:
             raise ValueError("RFD4 exclude_AA must contain canonical amino acids")
@@ -558,6 +566,26 @@ class RFD4Mutator(Mutator):
                 if global_config.protomers[chain.protomer].sequence != chain.sequence:
                     raise ValueError("RFD4 prepared source sequence no longer matches working state")
             generated = self.backend.generate(request)
+        result, staged = self._decode_generated(request, generated)
+        try:
+            for segment, sequence, mutations in staged.values():
+                segment.clean_up()
+                if request.plan.reconstruction is not None:
+                    segment.stage_sequence(sequence)
+                else:
+                    segment.mutations = mutations
+            for chain in result.chains:
+                if global_config.protomers[chain.protomer].mutated_sequence != dict(generated.sequences)[chain.chain]:
+                    raise ValueError("RFD4 pending mutations do not exactly reproduce generated sequences")
+            self._observe_hbond_attempt(request, generated)
+        except Exception:
+            for segment, _, _ in staged.values():
+                segment.clear_mutations()
+            raise
+        return result
+
+    def _decode_generated(self, request, generated):
+        """Validate the native artifact and map full assignments without staging."""
         generated_sequences = dict(generated.sequences)
         if len(generated_sequences) != len(generated.sequences) or set(generated_sequences) != {chain.chain for chain in request.chains}:
             raise ValueError("RFD4 generated chain mapping is incomplete or duplicated")
@@ -568,7 +596,7 @@ class RFD4Mutator(Mutator):
         if request.plan.reconstruction is not None:
             from .rfd4_reconstruction import read_motif_lineage
             plan = request.plan.reconstruction
-            staged = []
+            staged = {}
             for chain in request.chains:
                 sequence = generated_sequences[chain.chain]
                 if chain.chain == plan["chain"]:
@@ -578,22 +606,14 @@ class RFD4Mutator(Mutator):
                     proto = global_config.protomers[chain.protomer]
                     if len(proto.components) != 1:
                         raise ValueError("Variable binder topology changed after preparation")
-                    staged.append((global_config.segments[proto.components[0]], sequence))
+                    segment = global_config.segments[proto.components[0]]
+                    staged[id(segment)] = (segment, sequence, [])
                 elif sequence != chain.sequence:
                     raise ValueError("Variable reconstruction changed a fixed ligand")
             lineage = read_motif_lineage(generated.structure_path)
             if set(lineage.values()) != {m["id"] for m in plan["motifs"]}:
                 raise ValueError("Generated motif lineage differs from requested protection")
-            try:
-                for segment, sequence in staged:
-                    segment.clean_up()
-                    segment.stage_sequence(sequence)
-                self._observe_hbond_attempt(request, generated)
-            except Exception:
-                for segment, _ in staged:
-                    segment.clear_mutations()
-                raise
-            return GenerationResult(request.assembly, request.chains, generated)
+            return GenerationResult(request.assembly, request.chains, generated), staged
         staged = {}
         released = set(request.plan.released)
         for chain in request.chains:
@@ -617,22 +637,10 @@ class RFD4Mutator(Mutator):
                     if after in request.plan.excluded_amino_acids:
                         raise ValueError("RFD4 generated an excluded amino acid")
                     mutations.append((position - region.start, before, after, 0.0, 0.0))
-                if id(segment) in staged and staged[id(segment)][1] != mutations:
+                if id(segment) in staged and staged[id(segment)][2] != mutations:
                     raise ValueError("RFD4 output couples shared sequence variables inconsistently")
-                staged[id(segment)] = (segment, mutations)
-        for segment, mutations in staged.values():
-            segment.clean_up()
-            segment.mutations = mutations
-        try:
-            for chain in request.chains:
-                if global_config.protomers[chain.protomer].mutated_sequence != generated_sequences[chain.chain]:
-                    raise ValueError("RFD4 pending mutations do not exactly reproduce generated sequences")
-            self._observe_hbond_attempt(request, generated)
-        except Exception:
-            for segment, _ in staged.values():
-                segment.clear_mutations()
-            raise
-        return GenerationResult(request.assembly, request.chains, generated)
+                staged[id(segment)] = (segment, sequence[region], mutations)
+        return GenerationResult(request.assembly, request.chains, generated), staged
 
     def mutate(self, protomer, evaluation_scores=None, runtime_config=None):
         prepared = self.prepare_native_mutation(protomer, evaluation_scores, runtime_config)
