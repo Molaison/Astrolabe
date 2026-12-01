@@ -1,0 +1,184 @@
+"""Explicit AF3 Core evaluation and sample delivery for a standalone step 0."""
+
+from dataclasses import asdict, dataclass, replace
+from functools import partial
+import json
+from pathlib import Path
+
+import numpy as np
+from omegaconf import OmegaConf
+
+from astrolabe.core.evaluation_conditions import Condition, FeatureMask, ResidueRef
+from astrolabe.evaluators.contract import EvaluationRequest, SampleKey, validate_condition_scope
+from astrolabe.runtime_support import atomic_text_writer
+
+
+_CONFIG_SCHEMA = "astrolabe.af3-explicit-core/v1"
+_RECEIPT_SCHEMA = "astrolabe.af3-explicit-core-result/v1"
+_RECEIPT = "core_evaluation.json"
+
+
+def _feature_mask(spec):
+    if not isinstance(spec, dict) or set(spec) - {"feature", "required", "sites", "msa", "templates"}:
+        raise ValueError("Invalid explicit_core condition fields")
+    if spec.get("feature") != "feature_mask":
+        raise ValueError("explicit_core v1 supports only feature_mask conditions")
+    sites = spec.get("sites")
+    if not isinstance(sites, list) or any(
+        not isinstance(site, dict)
+        or set(site) != {"chain_id", "residue_index"}
+        or not isinstance(site["chain_id"], str)
+        for site in sites
+    ):
+        raise ValueError("explicit_core feature_mask sites require chain_id and 1-based residue_index")
+    msa, templates = spec.get("msa"), spec.get("templates")
+    if type(msa) is not bool or type(templates) is not bool:
+        raise ValueError("explicit_core feature_mask requires boolean msa and templates fields")
+    return Condition(
+        FeatureMask(tuple(ResidueRef(**site) for site in sites), msa=msa, templates=templates),
+        required=spec.get("required", True),
+    )
+
+
+def parse_explicit_core(cfg):
+    raw = cfg.get("explicit_core")
+    if raw is None:
+        return None
+    if OmegaConf.is_config(raw):
+        raw = OmegaConf.to_container(raw, resolve=True, throw_on_missing=True)
+    if (not isinstance(raw, dict) or raw.get("schema") != _CONFIG_SCHEMA
+            or set(raw) - {"schema", "rng_seeds", "conditions"}):
+        raise ValueError(f"explicit_core requires schema {_CONFIG_SCHEMA} with rng_seeds and optional conditions")
+    seeds = raw.get("rng_seeds")
+    if (not isinstance(seeds, list) or not seeds
+            or any(type(seed) is not int or not 0 <= seed < 2**32 for seed in seeds)
+            or len(seeds) != len(set(seeds))):
+        raise ValueError("explicit_core.rng_seeds must be a nonempty ordered list of distinct uint32 seeds")
+    conditions = raw.get("conditions", [])
+    if not isinstance(conditions, list):
+        raise ValueError("explicit_core.conditions must be a list")
+    if (cfg.get("steps") != 1 or cfg.get("proposal_only")
+            or any(cfg.get(key) is not None for key in ("search", "recovery", "structure_start"))):
+        raise ValueError("explicit_core requires steps: 1 and excludes search, recovery, structure_start and proposal_only")
+    return ExplicitCoreEvaluation(tuple(seeds), tuple(_feature_mask(spec) for spec in conditions))
+
+
+@dataclass(frozen=True)
+class ExplicitCoreEvaluation:
+    rng_seeds: tuple[int, ...]
+    conditions: tuple[Condition, ...]
+
+    def bind_inputs(self, inputs):
+        if len(inputs) != 1:
+            raise ValueError("explicit_core v1 requires exactly one folding state")
+        (state, folding_input), = inputs.items()
+        for index, condition in enumerate(self.conditions):
+            try:
+                validate_condition_scope(folding_input, condition.value)
+            except ValueError as error:
+                raise ValueError(f"explicit_core {state} condition {index}: {error}") from error
+        return {
+            state: replace(folding_input, rng_seeds=self.rng_seeds, conditions=self.conditions),
+        }
+
+    def capture(self, evaluator, output):
+        from astrolabe.evaluators.alphafold3 import AlphaFold3Evaluator
+
+        if not isinstance(evaluator, AlphaFold3Evaluator):
+            raise ValueError("explicit_core v1 requires an AF3 evaluator")
+        num_samples = getattr(evaluator.af3_conf, "num_samples", None)
+        if (not evaluator.save_all_samples or type(num_samples) is not int or num_samples < 1
+                or not evaluator.af3_conf.run_inference):
+            raise ValueError("explicit_core requires positive num_samples, run_inference and save_all_samples")
+        return partial(self._evaluate, num_samples=num_samples, output=Path(output))
+
+    def _evaluate(self, evaluator, inputs, runtime_config, *, num_samples, output):
+        state, = inputs
+        request = EvaluationRequest(inputs, runtime_config)
+        core = evaluator.evaluate_core(request)
+        expected = tuple(
+            SampleKey(f"sample-{index}", seed)
+            for seed in self.rng_seeds for index in range(num_samples)
+        )
+        if core.request_id != request.request_id or len(core.predictions) != 1:
+            raise ValueError("AF3 Core response does not identify the issued request and its one state")
+        prediction, = core.predictions
+        if (prediction.state != state or tuple(sample.key for sample in prediction.samples) != expected
+                or prediction.selected not in expected):
+            raise ValueError("AF3 Core response does not cover the ordered seed/sample request")
+        _publish(core, prediction, self.rng_seeds, num_samples, output)
+        return core.scores
+
+
+def _numeric_json(values):
+    array = np.asarray(values)
+    if array.dtype.kind == "f":
+        array = np.where(np.isfinite(array), array, None)
+    return array.tolist()
+
+
+def _copy_sample(source, destination):
+    # CIF is text. Use the run's atomic writer so an interrupted copy is never a coordinate.
+    with atomic_text_writer(destination) as stream:
+        stream.write(source.read_text(encoding="utf-8"))
+
+
+def _publish(core, prediction, seeds, num_samples, output):
+    state = prediction.state
+    structures = output / "structures"
+    legacy_coordinate = Path(core.scores.complex_paths[state])
+    representative = structures / legacy_coordinate.name
+    if not representative.is_file() or any(
+        sample.structure is None or not sample.structure.is_file() for sample in prediction.samples
+    ):
+        raise ValueError("AF3 Core did not materialize every sample and the standard representative")
+
+    provenance_path = output / "provenance.json"
+    provenance = json.loads(provenance_path.read_text(encoding="utf-8"))
+    prefix = representative.name.removesuffix("_model.cif")
+    rows = []
+    for sample in prediction.samples:
+        coordinate = representative
+        if sample.key != prediction.selected:
+            coordinate = structures / f"{prefix}_seed-{sample.key.seed}_{sample.key.native_id}_model.cif"
+            _copy_sample(sample.structure, coordinate)
+        rows.append({
+            "key": asdict(sample.key),
+            "coordinate": coordinate.relative_to(output).as_posix(),
+            "metrics": {
+                metric.name: {
+                    "unit": metric.unit,
+                    "axes": [asdict(axis) for axis in metric.axes],
+                    "values": _numeric_json(metric.values),
+                }
+                for metric in sample.metrics
+            },
+        })
+    receipt = {
+        "schema": _RECEIPT_SCHEMA,
+        "request_id": core.request_id,
+        "state": state,
+        "rng_seeds": seeds,
+        "samples_per_seed": num_samples,
+        "conditions": [asdict(condition) for condition in core.condition_receipts],
+        "selected": asdict(prediction.selected),
+        "samples": rows,
+        "legacy_first_seed": {
+            "seed": seeds[0],
+            "sample_keys": [row["key"] for row in rows if row["key"]["seed"] == seeds[0]],
+            "plddt_fraction": _numeric_json(core.scores.plddt[state]),
+            "ptm": _numeric_json(core.scores.ptm[state]),
+            "iptm": _numeric_json(core.scores.iptm[state]),
+        },
+    }
+    with atomic_text_writer(output / _RECEIPT) as stream:
+        json.dump(receipt, stream, indent=2, allow_nan=False)
+        stream.write("\n")
+    provenance["core_evaluation"] = {
+        "path": _RECEIPT,
+        "schema": _RECEIPT_SCHEMA,
+        "request_id": core.request_id,
+    }
+    with atomic_text_writer(provenance_path) as stream:
+        json.dump(provenance, stream, indent=2, sort_keys=True)
+        stream.write("\n")

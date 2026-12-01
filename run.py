@@ -2500,12 +2500,16 @@ def perform_evaluation(
 
 
 def load_or_evaluate_initial(
-    args, evaluator, inputs: Dict, runtime_config: Dict, task_name: str, loss_computer: LossEngine | None = None
+    args, evaluator, inputs: Dict, runtime_config: Dict, task_name: str,
+    loss_computer: LossEngine | None = None, *, capture=None,
 ):
     """Reuse only proven stateless raw results; hooks/finalization run normally."""
     cache = None
     sample_loss = _needs_sample_loss_evidence(loss_computer, inputs)
-    if os.getenv("DEBUG") == "1" and not sample_loss and not runtime_config.get("publish_hipae_pae"):
+    if capture is not None and sample_loss:
+        raise ValueError("explicit_core does not support live sample-level Loss")
+    if (capture is None and os.getenv("DEBUG") == "1"
+            and not sample_loss and not runtime_config.get("publish_hipae_pae")):
         from astrolabe.evaluators.debug_cache import InitialDebugCache
         cache = InitialDebugCache.prepare(task_name, evaluator, args, inputs, runtime_config)
     evaluation_result = cache.load() if cache is not None else None
@@ -2552,6 +2556,7 @@ def load_or_evaluate_initial(
             oligo_names=list(inputs.keys()) if isinstance(inputs, dict) else None,
             detail="initial",
             sample_loss=sample_loss,
+            capture=capture,
         )
         if cache is not None:
             cache.publish(evaluation_result)
@@ -3444,7 +3449,7 @@ def _selects_hipae(args) -> bool:
     )
 
 
-def _run_pipeline(cfg) -> None:
+def _run_pipeline(cfg, *, explicit_core=None) -> None:
     """Execute a single astrolabe run."""
     args = None
     recipe = None
@@ -3516,10 +3521,16 @@ def _run_pipeline(cfg) -> None:
             if max_entropy not in (None, "null", "None"):
                 runtime_config["mutator_stack_pre_update_max_entropy"] = float(max_entropy)
 
+            if explicit_core is not None:
+                inputs = explicit_core.bind_inputs(inputs)
+
             def initial_loader():
+                evaluator = stage_manager.current_evaluator
+                capture = None if explicit_core is None else explicit_core.capture(evaluator, args.out_dir)
                 return load_or_evaluate_initial(
-                    args, stage_manager.current_evaluator, inputs, runtime_config,
+                    args, evaluator, inputs, runtime_config,
                     args.task_name, loss_computer=loss_computer,
+                    capture=capture,
                 )
 
             if cfg.get("proposal_only", False):
@@ -3671,6 +3682,13 @@ def _run_repeats_owned(
                 raise ValueError("search.resume=true requires exactly one repeat")
     validate_execution_selection(base_cfg)
     repeats = plan_repeat_runs(base_cfg) if planned_repeats is None else planned_repeats
+    explicit_core = None
+    if base_cfg.get("explicit_core") is not None:
+        from astrolabe.explicit_core import parse_explicit_core
+
+        explicit_core = parse_explicit_core(base_cfg)
+        if len(repeats) != 1:
+            raise ValueError("explicit_core requires exactly one repeat")
 
     install_handlers()
 
@@ -3688,7 +3706,7 @@ def _run_repeats_owned(
         from astrolabe.profiling import span
         with span("run.repeat", repeat=repeat.number, seed=repeat.seed), model_run_scope():
             if not dispatch_selected_search(run_cfg, repeat):
-                _run_pipeline(run_cfg)
+                _run_pipeline(run_cfg, explicit_core=explicit_core)
         if stop_requested():
             if on_stop_requested is None:
                 logging.warning(
