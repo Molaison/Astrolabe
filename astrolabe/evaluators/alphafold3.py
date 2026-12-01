@@ -87,6 +87,7 @@ class AlphaFold3Evaluator(Evaluator):
 
     def __init__(self, model_runner, output_dir, af3_conf=None):
         self._evaluation_lock = threading.RLock()
+        self._reported_seed_count_mismatch = False
         self.model_runner = model_runner
         self.af3_conf = af3_conf
         self._pre_eval_hook_reports = {}
@@ -271,6 +272,7 @@ class AlphaFold3Evaluator(Evaluator):
 
             with span("evaluator.prepare_input", backend=type(self).__name__):
                 prepared_inputs = request.prepare_input(copy.deepcopy(inputs), frozen_runtime_config)
+            self._report_seed_count_mismatch(prepared_inputs)
             with span("evaluator.run_host", backend=type(self).__name__):
                 output = request.run_function(prepared_inputs)
             with span("evaluator.prepare_output", backend=type(self).__name__):
@@ -288,6 +290,23 @@ class AlphaFold3Evaluator(Evaluator):
             # per-request kwargs, buckets, reports and inputs stay on its copy.
             self._af3_antibody_msa_cache = request._af3_antibody_msa_cache
             return scores, tuple(predictions or ())
+
+    def _report_seed_count_mismatch(self, inputs):
+        # The default evaluator option is legacy metadata. Explicit Core
+        # callers may supply any number of seeds on each folding input.
+        requested = getattr(self.af3_conf, "num_seeds", 1)
+        if self._reported_seed_count_mismatch or type(requested) is not int or requested <= 1:
+            return
+        mismatches = tuple(sorted(
+            (state, tuple(fold.rng_seeds)) for state, fold in inputs.items()
+            if len(fold.rng_seeds) != requested
+        ))
+        if mismatches:
+            self._reported_seed_count_mismatch = True
+            logging.warning(
+                "AF3 num_seeds=%d does not generate seeds; inference uses the folding input rng_seeds: %s",
+                requested, ", ".join(f"{state}={list(seeds)}" for state, seeds in mismatches),
+            )
 
     def _confidence_samples(self, output, inputs, sample_directory):
         from astrolabe.evaluators.af3_predictions import af3_state_prediction

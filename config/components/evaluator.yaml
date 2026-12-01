@@ -43,6 +43,8 @@ evaluator:
     relax_steps: 200
   alphafold3:
     service_socket: null
+    # AF3 runs the folding input's rng_seeds. The trajectory builds one
+    # such seed from the run seed, regardless of this legacy setting.
     num_seeds: 1
     save_embeddings: false
     model_dir: ${weight_path.alphafold3}
