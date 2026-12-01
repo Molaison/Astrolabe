@@ -776,9 +776,12 @@ the selected backend defaults.
 | NA-MPNN CPU CLI and native replay | Canonical `mpnn.backend: nampnn` read 1BNA and returned 12×4 DNA rows and four native samples; a stale configured base was rejected by the retained-coordinate evaluator. The mixed RNA/protein replay returned 40×4 RNA rows, four native samples and no fixed-protein rows. |
 | Proton CPU native replay and CLI | Original v6 checkpoint and registered EV6 assets produced two whole 2-edit genotypes on one loaded worker; matching legacy seed yielded the same result. The public vdM→Proton stack read the pair preview and produced `AAAA → HAAH → HHAH` at budgets 2 and 1. A lower total budget or stale geometry was rejected before a Proton request. |
 | RFD4 GPU ordinary Trial | Two local no-wait Uplift tasks completed on the registered native checkpoint. The fixed-topology task released A3 and A5 and returned unrefolded coordinates with zero substitutions. The separate bounded caffeine fixture changed the mutable `A_1` from 100 aa to 99 aa within [98,102], kept CFF, and recorded a reconstruction rather than point mutations. Both retained the generated CIF, annotated input and backend record. |
-| DynamicMPNN | The initial upstream replay with the installed checkpoint stopped before inference because the existing runtime lacked `graphein` and `torch_scatter`. The unified path requires a resident factory with trustworthy physical state and residue axes. |
+| DynamicMPNN CPU | An isolated dependency layer on a13 enabled the exact upstream `1f3e326` and `multi_chain_reload.ckpt`. The public CLI and the independent native replay used the original 1K2H-4/1ZFS-13 structures; the daemon returned 91×20 probability rows from 3 native draws over a 93-residue shared target. Both locked sites were verified in the decoded samples and excluded from the published rows. Same-seed replay with reversed states was bit-identical; stale coordinates and a singleton state were rejected before another native request. The public CLI initially exposed the parent's PyG ahead of the venv; the built-in daemon now isolates that import path. |
 
 Integrated CLI receipts: `/tmp/astrolabe-unify-all.d0uWboEQ/`.
 Independent native replays: `/tmp/astrolabe-mutator-seq.6ZSXBUEM/`,
 `/tmp/astrolabe-mutator-specialized.APllHbSa/`, and
 `/tmp/astrolabe-coupled-adapter.tHhTOmeV/`.
+DynamicMPNN native receipts: `/tmp/astrolabe-dynamic-multichain.SctWdveU/`;
+runtime and dependency lock:
+`/xcf26/zpzeng/scientific-tool-runtimes/dynamicmpnn-1f3e326-a13-cpu-20261201/README.md`.

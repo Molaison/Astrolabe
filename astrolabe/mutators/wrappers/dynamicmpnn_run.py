@@ -70,6 +70,12 @@ class DynamicMPNNRunner:
         self.probabilities_key = str(cfg.get("probabilities_key", "probabilities"))
         self.timeout = cfg.get("timeout", None)
         self.extra_env = dict(cfg.get("env") or {})
+        if self.builtin_multichain:
+            # The selected interpreter owns its graph packages. Inheriting
+            # the coordinator's PYTHONPATH can put the SIF's newer PyG ahead
+            # of a compatible venv. OwnedModelDaemon supplies Astrolabe's
+            # source path; the factory adds the pinned DynamicMPNN checkout.
+            self.extra_env.setdefault("PYTHONPATH", "")
         self._run_index = 0
         self._resident_client = None
         self._in_process_handler = None

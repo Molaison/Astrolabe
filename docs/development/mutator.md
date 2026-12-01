@@ -51,6 +51,13 @@
 
 验收同一组状态时，记录输入/位置对齐、输出值域、权重、样本、原生请求数和所选实现；未提供可比 logits 的后端要明确不支持第 2 档。
 
+DynamicMPNN 的内置双状态工厂使用
+`backend_factory: astrolabe.mutators.wrappers.dynamicmpnn_multichain:create_backend`，
+并显式配置上游 `repo_path`、`multi_chain_reload.ckpt`、带图计算依赖的
+`python_bin` 和 `torch_device`。两份结构须对齐同一条完整设计链；
+额外链只提供固定上下文。原生联合解码保留两状态身份和固定残基，
+随后以概率行接入组合器；不接受 LigandMPNN 的 `multistate` 切档。
+
 <a id="mutator-downstream-acceptance"></a>
 ## Daemon 与逐步验收
 
