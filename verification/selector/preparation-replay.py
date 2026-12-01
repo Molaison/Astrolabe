@@ -1,12 +1,13 @@
 """Replay archived coordinates through Mutator masks and standard confidence Loss."""
 
 import argparse
+import gzip
 import json
 import platform
 from collections import Counter
 from functools import wraps
 from pathlib import Path
-from shutil import copyfile
+from shutil import copyfile, copyfileobj
 from statistics import median
 from time import perf_counter
 
@@ -298,6 +299,102 @@ class Replay:
                         "unrelated producer entered the original preparation")
         return report
 
+    def context_overwrite(self, expect_stale):
+        """Use the public Selector to score held and reset contexts with native TMol."""
+        from astrolabe.losses.sample_confidence import _sample_context
+
+        calls = trace()
+        report = {}
+
+        def energy(context):
+            spec = {"identity": "complex", "source": context.source, "expression": ENERGY}
+            selection = select(spec, context, ligand_atoms=False)
+            chains = context.by_chain
+            values = context.coordinates.interface_energy(
+                (chains[STATE, "A"],), (chains[STATE, "D"],), term="fa_ljrep", side="source",
+            )
+            return {"positions": sorted(site.position for site in selection.sites),
+                    "fa_ljrep": py_floats(values)}
+
+        for extension in ("cif", "pdb"):
+            self.published = self.output / f"published.{extension}"
+            original, changed = self.baseline, self.changed
+            if extension == "pdb":
+                original, changed = self.output / "original.pdb", self.output / "changed.pdb"
+                for cif, pdb in ((self.baseline, original), (self.changed, changed)):
+                    gemmi.read_structure(str(cif)).write_pdb(str(pdb))
+            self.start()
+            copyfile(original, self.published)
+            direct = SelectionContext.from_structures
+            constructors = {
+                "direct": lambda: direct({STATE: self.published}),
+                "sample": lambda: _sample_context(
+                    STATE, self.published, self.dispatch[0], self.protomers, {},
+                ),
+                "unrecorded": lambda: self.context(self.result(recorded=False)),
+                "canonical": lambda: self.context(self.result()),
+            }
+            calls.clear()
+            lazy = constructors["unrecorded"]()
+            select("positions(1, chain='A')", lazy, identity="complex", ligand_atoms=False)
+            require(not calls, f"{extension}: sequence-only select read coordinates: {calls}")
+            held = {}
+            unshared_reads = {}
+            for name, construct in constructors.items():
+                for turn in range(2 if name != "canonical" else 1):
+                    calls.clear()
+                    context = construct()
+                    # First bind through model (direct/sample) or A atoms
+                    # (evaluation), without accessing D or preparing TMol.
+                    if turn == 0 and name in {"direct", "sample"}:
+                        context.model(STATE)
+                    else:
+                        context.coordinates.atoms(context.by_chain[STATE, "A"])
+                    require(not calls["tmol_pose"], f"{name} prepared TMol too early")
+                    if turn == 0:
+                        held[name] = context
+                    else:
+                        parsed = calls["read_structure"] + calls["read_structure_string"]
+                        require(parsed == calls["_read_atoms:A"] == 1,
+                                f"{extension} {name}: unproven contexts shared preparation: {calls}")
+                        unshared_reads[name] = dict(calls)
+            reference = energy(direct({STATE: original}))
+            if extension == "cif":
+                # Compressed suffixes still use the old native path reader,
+                # rather than being treated as plain CIF bytes.
+                compressed = self.output / "original.cif.gz"
+                with original.open("rb") as raw, gzip.open(compressed, "wb") as packed:
+                    copyfileobj(raw, packed)
+                calls.clear()
+                legacy = energy(direct({STATE: compressed}))
+                require(legacy == reference and calls["read_structure"] == 1
+                        and not calls["read_structure_string"], f"compressed CIF path changed: {calls}")
+                report["legacy_cif_gz"] = dict(calls)
+
+            replacement = self.output / f"replacement.{extension}"
+            copyfile(changed, replacement)
+            replacement.replace(self.published)
+            self.start()
+            reset = energy(direct({STATE: changed}))
+            require(reference != reset and len(reference["positions"]) > 1 and reset["positions"] == [1],
+                    f"{extension}: 1BRS D-shift control did not change selection")
+            require(energy(constructors["canonical"]()) == reset,
+                    f"{extension}: full runtime reset did not read changed publication")
+            require(energy(lazy) == reset, f"{extension}: unread context did not bind changed coordinates")
+            outcomes = {}
+            for name, context in held.items():
+                result = energy(context)
+                expected = reset if expect_stale and name != "canonical" else reference
+                require(result == expected, f"{extension} {name}: unexpected selection or per-residue energy")
+                outcomes[name] = {"positions": result["positions"],
+                                  "matches_original": result == reference, "matches_reset": result == reset}
+            report[extension] = {
+                "original": reference, "reset_changed": reset, "held": outcomes,
+                "unproven_same_byte_new_context_work": unshared_reads,
+                "unread_context_matches_changed": True,
+            }
+        return report
+
     def measure(self, repetitions):
         self.start()
         self.consume(self.result(self.baseline, recorded=False))
@@ -330,16 +427,24 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--backend", choices=("geometry", "tmol"), default="geometry")
     parser.add_argument("--measure", type=int, metavar="REPETITIONS")
+    parser.add_argument("--context-overwrite", choices=("baseline", "fixed"),
+                        help="replay a same-path replacement through public Selector and native TMol")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    expressions = [CONTACT, SASA] if args.backend == "geometry" else [ENERGY]
+    expressions = [ENERGY] if args.context_overwrite or args.backend == "tmol" else [CONTACT, SASA]
     replay = Replay(args.baseline, args.shifted, args.output, expressions)
+    if args.context_overwrite:
+        results = replay.context_overwrite(expect_stale=args.context_overwrite == "baseline")
+        effective_config = {"identity": "complex", "expression": ENERGY, "ligand_atoms": False}
+    else:
+        results = replay.measure(args.measure) if args.measure else replay.observe(args.backend)
+        effective_config = replay.effective_config()
     report = {
         "versions": {"python": platform.python_version(), "gemmi": gemmi.__version__,
                      "scipy": scipy.__version__, "biotite": biotite.__version__},
         "inputs": {"baseline": str(args.baseline), "shifted": str(args.shifted), "sequences": replay.sequences},
-        "effective_config": replay.effective_config(),
-        "results": replay.measure(args.measure) if args.measure else replay.observe(args.backend),
+        "effective_config": effective_config,
+        "results": results,
     }
     print(json.dumps(report, indent=2))
 

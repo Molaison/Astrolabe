@@ -14,10 +14,15 @@ import numpy as np
 from astrolabe.selectors.selection import AtomName, Chain, Site
 
 
-def read_model(path):
+def read_model(path, *, contents=None, format_name=None):
     import gemmi
 
-    structure = gemmi.read_structure(str(path), merge_chain_parts=True)
+    if contents is None:
+        structure = gemmi.read_structure(str(path), merge_chain_parts=True)
+    else:
+        structure = gemmi.read_structure_string(
+            contents, merge_chain_parts=True, format=getattr(gemmi.CoorFormat, format_name),
+        )
     if len(structure) != 1:
         raise ValueError(f"Selector needs one coordinate model: {path} has {len(structure)}")
     return structure[0]
@@ -37,13 +42,15 @@ def _residue_kind(residue):
 
 
 def infer_structure_chains(paths):
-    models = {}
+    from astrolabe.selectors.preparation import read_coordinate_snapshot
+
+    snapshots = {}
     chains = []
     for complex_name, path in paths.items():
         key = Path(path)
-        if key not in models:
-            models[key] = read_model(path)
-        for chain in models[key]:
+        if key not in snapshots:
+            snapshots[key] = read_coordinate_snapshot(key)
+        for chain in snapshots[key].model:
             residues = [_residue_kind(residue) for residue in chain]
             polymer = [(kind, code) for kind, code in residues if code is not None]
             if residues and all(kind == "water" for kind, _ in residues):
@@ -57,7 +64,7 @@ def infer_structure_chains(paths):
             sequence = "".join(code for _, code in polymer) if polymer else None
             # Equal author IDs across independent files do not establish chain identity.
             chains.append(Chain(complex_name, chain.name, f"{complex_name}:{chain.name}", sequence, polymer_type=kind))
-    return tuple(chains), models
+    return tuple(chains), snapshots
 
 
 def _immutable_array(values):
@@ -97,7 +104,7 @@ class CoordinateAnalysis:
             def prepare():
                 return self._read_atoms(chain, coordinate_chain)
 
-            snapshot = self.context._coordinate_snapshot(chain.complex)
+            snapshot = self.context._shared_coordinate_snapshot(chain.complex)
             if snapshot is None:
                 atoms = prepare()
             else:
@@ -120,7 +127,7 @@ class CoordinateAnalysis:
         complex_names = {chain.complex for chain in chains}
         if len(complex_names) == 1:
             name = next(iter(complex_names))
-            if self.context._coordinate_snapshot(name) is not None:
+            if self.context._shared_coordinate_snapshot(name) is not None:
                 scope = self.context._coordinate_slots[name]
                 slot = scope, tuple(chain.name for chain in chains), settings
                 cache = getattr(self.context._preparation, cache_name)
@@ -296,7 +303,7 @@ class CoordinateAnalysis:
 
         path = self.context.structures[name]
         snapshot = self.context._coordinate_snapshot(name)
-        if snapshot is None:
+        if snapshot.contents is None:
             return tmol_pose(path, chain_ids, labels)
         # TMol's native reader needs the complete file (including chemical
         # annotations). Never reopen a publish path that may have been replaced

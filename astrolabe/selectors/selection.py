@@ -71,7 +71,7 @@ class SelectionContext:
     unobserved_chains: frozenset[tuple[str, str]] = field(default_factory=frozenset, repr=False)
     require_ligand_atom_ids: bool = field(default=False, repr=False, kw_only=True)
     source: str = field(default=EVALUATION, kw_only=True)
-    _models: dict = field(default_factory=dict, init=False, repr=False)
+    _local_snapshots: dict = field(default_factory=dict, init=False, repr=False)
     _preparation: CoordinatePreparation | None = field(default=None, init=False, repr=False, compare=False)
     _coordinate_slots: dict = field(default_factory=dict, init=False, repr=False, compare=False)
     _snapshots: dict = field(default_factory=dict, init=False, repr=False, compare=False)
@@ -107,9 +107,9 @@ class SelectionContext:
     def from_structures(cls, paths: Mapping[str, str | Path]) -> SelectionContext:
         from astrolabe.selectors.structure import infer_structure_chains
 
-        chains, models = infer_structure_chains(paths)
+        chains, snapshots = infer_structure_chains(paths)
         context = cls(chains, paths)
-        context._models.update(models)
+        context._local_snapshots.update(snapshots)
         return context
 
     @classmethod
@@ -168,12 +168,12 @@ class SelectionContext:
 
     def model(self, name):
         """Return this context's model, without exposing a shared native model."""
-        snapshot = self._coordinate_snapshot(name)
+        snapshot = self._shared_coordinate_snapshot(name)
         if snapshot is not None:
             return snapshot.model.clone()
         return self._coordinate_model(name)
 
-    def _coordinate_snapshot(self, name):
+    def _shared_coordinate_snapshot(self, name):
         if name not in self._coordinate_slots:
             return None
         if name not in self._snapshots:
@@ -182,20 +182,22 @@ class SelectionContext:
             )
         return self._snapshots[name]
 
-    def _coordinate_model(self, name):
-        from astrolabe.selectors.structure import read_model
+    def _coordinate_snapshot(self, name):
+        from astrolabe.selectors.preparation import read_coordinate_snapshot
 
-        snapshot = self._coordinate_snapshot(name)
+        snapshot = self._shared_coordinate_snapshot(name)
         if snapshot is not None:
-            return snapshot.model
+            return snapshot
         if name not in self.structures:
             raise ValueError(f"Selector requires coordinates for complex {name!r}")
-        path = self.structures[name]
-        # Reuse a coordinate file if it is referenced by more than one complex.
-        key = Path(path)
-        if key not in self._models:
-            self._models[key] = read_model(path)
-        return self._models[key]
+        path = Path(self.structures[name])
+        # A path can identify one first read inside this context, not across contexts.
+        if path not in self._local_snapshots:
+            self._local_snapshots[path] = read_coordinate_snapshot(path)
+        return self._local_snapshots[path]
+
+    def _coordinate_model(self, name):
+        return self._coordinate_snapshot(name).model
 
     @cached_property
     def coordinates(self):

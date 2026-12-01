@@ -17,7 +17,7 @@
 | D 坐标残基名与派发序列不一致 | 严格序列校验在缓存和全量路径都拒绝 | 不输出选区或 Loss。 |
 | 未核对的候选组 / 不同 producer | 不复用原 producer 的准备 | 同字节时几何输出仍一致。 |
 
-TMol 原生对照固定 CPU、`no_optH=True`、`packer_seed=0`、无重打包，使用 A→D 的未加权 `fa_ljrep > 0.1`。为让 D 移走时 Loss 仍有明确非空位置，表达式同时保留 A1。原结构在 A 链有 12 个能量过阈位点（加 A1 为 13 位），移动后能量全为 0（仅保留 A1）；连续分项与全量对照逐值一致。两消费者仍各完整读并建立一次 TMol pose、算一次 term，包括完全相同输入。反例：让第一候选 context 仅读 A 的原子表，随后覆盖发布地址，再请该 context 第一次计算能量；固定基线错误读到第二候选的几何，新实现保留了旧 context 当初绑定的坐标，得到与第一候选完整读取相同的每位能量。
+TMol 原生对照固定 CPU、`no_optH=True`、`packer_seed=0`、无重打包，使用 A→D 的未加权 `fa_ljrep > 0.1`。为让 D 移走时 Loss 仍有明确非空位置，表达式同时保留 A1。原结构在 A 链有 12 个能量过阈位点（加 A1 为 13 位），移动后能量全为 0（仅保留 A1）；连续分项与全量对照逐值一致。两消费者仍各完整读并建立一次 TMol pose、算一次 term，包括完全相同输入。代表坐标反例：让第一候选 context 仅读 A 的原子表，随后覆盖发布地址，再请该 context 第一次计算能量；`aa91b35` 错误读到第二候选的几何，代表坐标准备保留了旧 context 当初绑定的坐标。
 
 ## 计时范围
 
@@ -30,7 +30,7 @@ TMol 原生对照固定 CPU、`no_optH=True`、`packer_seed=0`、无重打包，
 | 仅移动 D | 154 | 305 |
 | 移动 D、仍全量 | 296 | 305 |
 
-比较同版本改动后的 154 和 296 ms，避免以跨版本固定差异估计收益。重新读入/解析修改过的整份 mmCIF 仍必要，节省的是 Selector 没有为 A/B 重建的表、索引和下游量；没有验证整条设计轨迹、并发吞吐或 GPU。没有来源记录的结构、派生结构、未核实候选和原始样本用原入口，不推测跨样本 identity。代表结构须由生产者在首次读取前保持可读；首次读取之后，已绑定的 context 不受同路径覆盖影响。
+比较同版本改动后的 154 和 296 ms，避免以跨版本固定差异估计收益。重新读入/解析修改过的整份 mmCIF 仍必要，节省的是 Selector 没有为 A/B 重建的表、索引和下游量；没有验证整条设计轨迹、并发吞吐或 GPU。没有来源记录的结构、派生结构、未核实候选和原始样本不复用其他 context 的准备产物，不推测跨样本 identity。
 
 ## 复核
 
@@ -69,3 +69,26 @@ done
 ```
 
 几何环境：已有 a13 SIF 中的 Python 3.11.14 / Gemmi 0.7.4 / SciPy 1.17.0 / Biotite 1.5.0。TMol 用历史基准同一已登记的 `rfd4-proteina` 环境（TMol 0.2.0），未安装依赖、提交新预测或排队。
+
+## 同路径替换：直接结构、原始样本和没有来源记录的评估
+
+固定基线 `77c68fe` 中，三个入口都已读取原 1BRS 的模型或 A 链原子表，但第一次运行公开 `select` 的 TMol 项时，读到了同路径替换后的 D 链。在原 mmCIF 和由原/移动后 mmCIF 各自转出的 PDB 中，这三个旧 context 都只返回 A1；修复后均返回原结构的 13 位，且 A 链每位 `fa_ljrep` 与同格式原结构全量计算逐值一致。有来源记录的代表坐标对照修复前后均返回 13 位。重置 RuntimeState 后重新读取发布地址，或者在替换前仅做位置选择、未读坐标，均返回移动后全量对照的 A1 和零跨链能量。
+
+每个非代表入口用完全相同的输入新建 context，仍各解析一次 Gemmi 模型、各建立一次 A 链原子表。压缩 `.cif.gz` 对照仍用原生路径读取，未修改文件时与原 mmCIF 的 TMol 结果一致；不为该后缀扩展字节绑定。
+
+实测目录：`/tmp/astrolabe-selector-context-tmol.TXxJhHNp/`。`baseline-final.json` / `candidate.json` 记录选区、每位能量对照和准备调用计数；对应 `.log` 是原生 stderr。`existing-{geometry,tmol}.{json,log}` 记录原有回放。
+
+沿用上面的 `archive`、`deps`、`tmol_python`、`replay` 和 CPU 环境变量，从修复分支工作树运行：
+
+```bash
+e=$(mktemp -d /tmp/astrolabe-selector-context-tmol.XXXXXXXX)
+mkdir "$e/baseline"
+git archive 77c68fe astrolabe | tar -x -C "$e/baseline"
+for label in baseline-final candidate; do
+  if [ "$label" = baseline-final ]; then src="$e/baseline"; mode=baseline
+  else src="$PWD"; mode=fixed; fi
+  taskset -c 6 env PYTHONPATH="$src:$deps" "$tmol_python" -B "$replay" \
+    "$archive/1BRS.cif" "$archive/1BRS-D-shift.cif" "$e/$label-inputs" --context-overwrite "$mode" \
+    > "$e/$label.json" 2> "$e/$label.log"
+done
+```

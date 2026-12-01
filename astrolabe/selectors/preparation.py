@@ -1,9 +1,12 @@
-"""Bounded, run-local preparation for proven canonical evaluation occurrences."""
+"""Coordinate snapshots and bounded preparation for proven canonical occurrences."""
 
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Lock
+
+
+_FORMATS = {".pdb": "Pdb", ".ent": "Pdb", ".cif": "Mmcif", ".mmcif": "Mmcif"}
 
 
 class _RecentPreparation:
@@ -74,7 +77,7 @@ def canonical_coordinate_slots(evaluation, paths, chains):
 
 @dataclass(frozen=True, eq=False)
 class _CoordinateSnapshot:
-    contents: bytes
+    contents: bytes | None
     model: object
     _chain_states: dict = field(default_factory=dict, repr=False)
 
@@ -89,10 +92,28 @@ class _CoordinateSnapshot:
         return self._chain_states[chain.name]
 
 
+def _read_snapshot(path, format_name, *, cache=None, slot=None):
+    from astrolabe.selectors.structure import read_model
+
+    # Keep Gemmi's path-based reader for formats outside the snapshot contract.
+    contents = path.read_bytes() if format_name is not None else None
+
+    def parse():
+        return _CoordinateSnapshot(contents, read_model(path, contents=contents, format_name=format_name))
+
+    if cache is None:
+        return parse()
+    return cache.get((slot, format_name), contents, parse)
+
+
+def read_coordinate_snapshot(path):
+    """Read a context-local model and keep its exact standard-format input."""
+    path = Path(path)
+    return _read_snapshot(path, _FORMATS.get(path.suffix.lower()))
+
+
 class CoordinatePreparation:
     """One owner per runtime; no sample or derived coordinate correspondence."""
-
-    _FORMATS = {"pdb": "Pdb", "ent": "Pdb", "cif": "Mmcif", "mmcif": "Mmcif"}
 
     def __init__(self):
         self._files = _RecentPreparation(8)
@@ -103,19 +124,7 @@ class CoordinatePreparation:
 
     def snapshot(self, slot, path):
         path = Path(path)
-        format_name = self._FORMATS.get(path.suffix.lower().removeprefix("."))
+        format_name = _FORMATS.get(path.suffix.lower())
         if slot is None or format_name is None:
             return None
-        import gemmi
-
-        contents = path.read_bytes()
-
-        def parse():
-            structure = gemmi.read_structure_string(
-                contents, merge_chain_parts=True, format=getattr(gemmi.CoorFormat, format_name),
-            )
-            if len(structure) != 1:
-                raise ValueError(f"Selector needs one coordinate model: {path} has {len(structure)}")
-            return _CoordinateSnapshot(contents, structure[0])
-
-        return self._files.get((slot, format_name), contents, parse)
+        return _read_snapshot(path, format_name, cache=self._files, slot=slot)
