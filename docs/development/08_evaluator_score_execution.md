@@ -364,3 +364,10 @@ Protenix v2 均测得数值差异，现有样本不足以建立原生随机波�
 attempt `4a945534b04b4158977c462a26535f45` 在同一张 RTX 3090 交付两份
 CIF，与带 trace 的 `off` 对照仅写入时间不同，pLDDT 和 pTM 同值。
 两个 `configured` 请求共用一个 PID 和一次模型加载。
+
+从本地 `main` 的 `61eb48d` 复核 16 个其余注册入口。无 GPU 的真实 CLI 对
+4 个模型或 runner 不匹配的后端、8 个无同模型 kit 的后端及 4 个无神经推理的
+入口分别返回对应的启动拒绝。OpenDDE 的既有安装实际加载 `1.0.0`
+（`266ce4c`），固定 kit 的版本检查要求 `1.1.1`。f102 的常规 Foundry 工作树为
+`e760139`，RF3 GPU 验收使用独立固定的 `4010e3e2e` 环境。拒绝记录与 kit
+版本检查在 `/tmp/astrolabe-evaluator-exact.E64Mum/main-compatibility.C4NkiO`。
