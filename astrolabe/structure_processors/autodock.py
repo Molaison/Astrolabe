@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Tuple, Optional
 from io import StringIO
@@ -37,8 +38,11 @@ except Exception:  # pragma: no cover - optional dependency
 from astrolabe.core import global_config
 from astrolabe.core.chain_resolution import chain_ids_for_oligo, chain_to_protomer
 from astrolabe.core.protomer_config_parser import ProtomerTypes
+from astrolabe.design.io import atomic_json
+from astrolabe.design.proposal_rejection import ProposalInfeasible
 from astrolabe.structure_processors import StructureProcessor, register_structure_processor
-from astrolabe.predocker_config import alanine_preprocessing
+from astrolabe.structure_processors.base import _current_step
+from astrolabe.predocker_config import alanine_preprocessing, docking_failure_policy
 from astrolabe.utils.extra_residues import resolve_ligand_resname_for_protomer
 
 # Constants for atom types used in AutoDock
@@ -94,7 +98,7 @@ DEFAULT_PADDING = 1.0  # Default padding for binding site calculation
 
 
 class DockingPenaltyError(RuntimeError):
-    """Soft docking failure that should become a score penalty instead of aborting the run."""
+    """Soft docking failure handled by the configured delivery policy."""
 
     def __init__(
         self,
@@ -2161,6 +2165,102 @@ class AutoDockGPUProcessor(AutoDockProcessorBase):
 class AutoDockVinaLigandPoseRescue(AutoDockProcessorBase):
     """AutoDock Vina implementation for molecular docking."""
 
+    docking_failure_policy = None
+
+    def __init__(self, **kwargs):
+        self.docking_failure_policy = docking_failure_policy("autodock_vina", kwargs)
+        super().__init__(**kwargs)
+
+    def transform(self, structures: Mapping[str, str | Path]) -> dict[str, Path]:
+        if self.docking_failure_policy is None:
+            return super().transform(structures)
+        return {
+            assembly: Path(self.run(path, assembly=assembly))
+            for assembly, path in structures.items()
+        }
+
+    def run(self, input_file, *, assembly=None):
+        if self.docking_failure_policy is None:
+            return super().run(input_file)
+        if assembly is None:
+            raise ValueError("Vina docking receipts require an assembly-keyed structure input")
+
+        source = Path(input_file).absolute()
+        artifact = Path(super().run(str(source))).absolute()
+        directory = Path(tempfile.mkdtemp(prefix="docking-", dir=self.debug_dir))
+        receipt = directory / "receipt.json"
+        alias = self._event_alias()
+
+        def invalid(detail):
+            return ProposalInfeasible(
+                "predocker_receipt_invalid", f"{alias}/{assembly}: {receipt}: {detail}",
+            )
+
+        # The cache chooses a pose before publication. Bind this delivery to
+        # that pose and this input, including when the bank supplied the pose.
+        outcome = self._last_operation
+        if outcome.get("input") != str(source):
+            raise invalid("docking outcome belongs to a different input")
+        failure = outcome.get("failure")
+        status = outcome.get("status")
+        if status == "known_scientific_failure" and isinstance(failure, dict):
+            if not all(isinstance(failure.get(key), str) for key in ("reason", "message")):
+                raise invalid("docking failure lacks a reason or message")
+            fallback = self.docking_failure_policy == "fallback_to_input"
+            status = "fallback" if fallback else "soft_failure"
+            coordinate = {"source": "input_fallback", "path": str(source)} if fallback else None
+        elif status == "skipped" and failure is None and artifact == source:
+            coordinate = {"source": "condition_input", "path": str(source)}
+        elif status == "bank" and failure is None and artifact != source:
+            status = "success"
+            coordinate = {"source": "docking_pose", "path": str(artifact)}
+        else:
+            raise invalid(f"unexpected docking outcome {status!r}")
+        payload = {
+            "protocol": "astrolabe.autodock_vina.delivery.v1",
+            "invocation": directory.name,
+            "alias": alias,
+            "assembly": str(assembly),
+            "step": _current_step(),
+            "policy": self.docking_failure_policy,
+            "input": str(source),
+            "status": status,
+            "coordinate": coordinate,
+            "failure": None if failure is None else {
+                "reason": failure["reason"], "message": failure["message"],
+            },
+        }
+        try:
+            self._publish_docking_receipt(receipt, payload)
+            delivered = json.loads(receipt.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise invalid(f"unreadable docking receipt: {error}") from error
+        if json.dumps(delivered, sort_keys=True) != json.dumps(payload, sort_keys=True):
+            raise invalid("docking receipt does not match the selected outcome and input")
+        if delivered["status"] == "soft_failure":
+            failure = delivered["failure"]
+            raise ProposalInfeasible(
+                "predocker_docking_failed",
+                f"{alias}/{assembly}: {receipt}: {failure['reason']}: {failure['message']}",
+            )
+        path = Path(delivered["coordinate"]["path"])
+        try:
+            if not path.is_file():
+                raise invalid(f"delivered coordinate is not a file: {path}")
+            with path.open("rb") as handle:
+                if not handle.read(1):
+                    raise invalid(f"delivered coordinate is empty: {path}")
+        except OSError as error:
+            raise invalid(f"delivered coordinate is unreadable: {path}") from error
+        return str(path)
+
+    def _publish_docking_receipt(self, path, payload):
+        atomic_json(path, payload)
+
+    def _write_penalty_metadata(self, **kwargs):
+        if self.docking_failure_policy is None:
+            super()._write_penalty_metadata(**kwargs)
+
     def _cache_dependencies(self, input_file):
         uses_reference = self.binding_site_strategy in {
             "aligned_reference_pocket", "reference_pocket_aligned",
@@ -2265,9 +2365,11 @@ class AutoDockVinaLigandPoseRescue(AutoDockProcessorBase):
                 raise
             if self.fail_on_error:
                 raise
-            logging.warning("Treating docking issue as score penalty: %s", str(e))
             self._known_scientific_failure = {"reason": e.reason, "message": str(e),
                                               "details": e.details}
+            if self.docking_failure_policy is not None:
+                return input_file_path
+            logging.warning("Treating docking issue as score penalty: %s", str(e))
             self._write_penalty_metadata(
                 input_file_path=input_file_path,
                 penalty_active=True,

@@ -100,7 +100,21 @@ def alanine_preprocessing(value):
     raise ValueError("all_alanine must be a Boolean or a mapping with included_chains (a nonempty list)")
 
 
+def docking_failure_policy(implementation, options):
+    policy = options.get("docking_failure_policy")
+    if policy is None:
+        return None
+    if implementation != "autodock_vina":
+        raise ValueError("docking_failure_policy is only supported for autodock_vina")
+    if policy not in ("reject", "fallback_to_input"):
+        raise ValueError("docking_failure_policy must be 'reject' or 'fallback_to_input'")
+    if options.get("fail_on_error"):
+        raise ValueError("docking_failure_policy conflicts with fail_on_error=true")
+    return policy
+
+
 def validate_predocker_options(implementation, options):
+    docking_failure_policy(implementation, options)
     if implementation == "ligand_fpocket_alignment":
         fpocket_command(options)
     if "all_alanine" in options:

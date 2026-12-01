@@ -245,3 +245,5 @@ f102 CPU 合成回放使用两份 alias，每份两种状态，每个状态各�
 | **L4 · Evaluator/Predocker + LossEngine：切职责** | 接通通用数值引用和命名空间，写迁移表和预检诊断，再将 docking 失败与 Rosetta 包装移出新表。将确认等价的旧 YAML 分项映射到新入口，保持已观察科学行为。 | 相同分数名但不同 Eval alias/state 不串线；Rosetta 原生分量及状态摘要可读。用实际 Mutator 输入核对成功、声明回退、无回退的软失败和坏回执；可读的失败副本不进入提案，不生成惩罚分。对照正常接受、拒绝和 stage 重评估，保留 last-accepted、样本归约与 RNG。 |
 
 **切换条件：** L0 是兼容对照，L1/L2 是撤掉 PAE 文件的前置，L3 按指标族分批验收，L4 只在对应生产者与消费者都具备目标行为后启用。后端缺轴、审计只找到旧聚合、原生临时文件尚未替换等都逐项记在[实施台账](../architecture_convergence.md#loss-development-status)，不把文档合同或通过预演记作后端已迁移。
+
+常规 Mutator 可在 AutoDock Vina alias 下显式设置 `docking_failure_policy: reject`。每次交付在 `OUT/predocker/docking-*/receipt.json` 记录 alias、装配、步号、输入、所选坐标及其来源。`success` 交付选中的对接坐标。只有 `docking_failure_policy: fallback_to_input` 授权 `fallback` 交付进入该 alias 的原始坐标。已有 `_condition` 判为假时，`skipped` 记录条件跳过并传递输入。无回退软失败或回执无效时，普通提案流程在 Mutator 使用坐标前拒绝提案，沿用上次接受的状态。启用该设置的 alias 不产出数值惩罚。省略设置时继续使用旧回执和 `autodock_penalty`，`benchmark_ligand_v1_pocket_redesign.yaml` 仍沿用旧路径。

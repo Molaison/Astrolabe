@@ -1,4 +1,4 @@
-"""Typed, local proposal infeasibility; never certifies external failures."""
+"""Typed, local proposal infeasibility."""
 
 VDM_INFEASIBILITY_REASONS = frozenset({
     "vdm_pair_no_match",
@@ -12,12 +12,17 @@ VDM_INFEASIBILITY_REASONS = frozenset({
     "joint_proposal_conflict",
 })
 
+PREDOCKER_INFEASIBILITY_REASONS = frozenset({
+    "predocker_docking_failed",
+    "predocker_receipt_invalid",
+})
+
 
 class ProposalInfeasible(ValueError):
-    """A scientific constraint makes this proposal inadmissible."""
+    """A known local condition makes this proposal inadmissible."""
 
     def __init__(self, reason: str, message: str):
-        if reason not in VDM_INFEASIBILITY_REASONS:
+        if reason not in (VDM_INFEASIBILITY_REASONS | PREDOCKER_INFEASIBILITY_REASONS):
             raise ValueError("Unregistered proposal infeasibility reason")
         self.reason = reason
         super().__init__(message)
