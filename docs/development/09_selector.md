@@ -60,7 +60,7 @@ loss:
 
 这份证据只在当前评估结果及其筛选、复制视图存活时可用，独立于后处理结构；合并时同复合物的新结果不继承旧请求的证据。不写入旧 native score envelope、debug initial cache 或跨进程恢复回执。只有可核对的原生归档可用 `bind_sample_loss_evidence` 接入同一 LossEngine；没有足够证据的旧归档不能补配。AF3 结构起点 soft-select 的单候选视图不从主结果借用样本证据。
 
-跨结构的冻结参考、新几何指标的两侧选区和配体/多 token 映射仍按 [Loss 目标合同](loss.md#selector-metrics) 分开接入。Evaluator 证据侧见[未完成事项](10_evaluator_unification_remaining.md)。
+配体原子可经 [显式原子 identity 入口](loss.md#sample-ligand-atom-ids) 接入同一个 Loss：先把该样本坐标中的局部原子交给 `SelectionContext.ligand_atom_ids`，再核验实际分数轴。跨结构的冻结参考、新几何指标的两侧选区和未标注原子的 token 仍按 [Loss 目标合同](loss.md#selector-metrics) 分开处理。Evaluator 证据侧见[未完成事项](10_evaluator_unification_remaining.md)。
 
 ### 已有行为与待定语义
 

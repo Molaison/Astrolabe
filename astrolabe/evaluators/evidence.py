@@ -7,13 +7,15 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from shutil import copyfile
-from typing import TYPE_CHECKING, Mapping
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Iterable, Mapping
 
 if TYPE_CHECKING:
     from tempfile import TemporaryDirectory
     from astrolabe.core.folding_input import Input
-    from astrolabe.evaluators.contract import CoreEvaluation, StatePrediction
+    from astrolabe.evaluators.contract import CoreEvaluation, SampleKey, StatePrediction
     from astrolabe.evaluators.utils import StandardScores
+    from astrolabe.selectors.selection import Site
 
 
 @dataclass(frozen=True)
@@ -40,6 +42,60 @@ class SampleLossEvidence:
     prediction: StatePrediction
     # Clones and filtered results keep the same owner alive through scoring.
     _coordinates: TemporaryDirectory | None = field(default=None, repr=False, compare=False)
+    ligand_atom_ids: Mapping[SampleKey, Mapping[Site, str]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class SampleLigandAtomIds:
+    """User-supplied local Site → canonical atom ID map for exactly one sample."""
+
+    request_id: str
+    state: str
+    sample: SampleKey
+    structure: Path
+    atom_ids: Mapping[Site, str]
+
+
+def attach_sample_ligand_atom_ids(
+    scores: StandardScores, mappings: Iterable[SampleLigandAtomIds],
+) -> StandardScores:
+    """Attach explicit atom identity to a live or replayed sample Loss input.
+
+    This does not establish any metric-axis association. The Loss verifies
+    the supplied sites in the same original coordinates and requires a native
+    atom label on each axis that will score those sites.
+    """
+    from astrolabe.selectors.selection import AtomName, Site
+
+    updated = dict(getattr(scores, "sample_loss_evidence", {}))
+    for mapping in mappings:
+        prefix = f"Ligand atom IDs for {mapping.state!r} {mapping.sample} (request {mapping.request_id})"
+        evidence = updated.get(mapping.state)
+        if evidence is None or evidence.request_id != mapping.request_id:
+            raise ValueError(f"{prefix}: wrong request or state")
+        sample = next((sample for sample in evidence.prediction.samples if sample.key == mapping.sample), None)
+        if sample is None:
+            raise ValueError(f"{prefix}: unknown sample")
+        if sample.structure is None or Path(sample.structure).resolve() != Path(mapping.structure).resolve():
+            raise ValueError(f"{prefix}: coordinates do not belong to this sample")
+        if sample.key in evidence.ligand_atom_ids:
+            raise ValueError(f"{prefix}: duplicate mapping")
+        atom_ids = dict(mapping.atom_ids)
+        if not atom_ids:
+            raise ValueError(f"{prefix}: empty mapping")
+        ligand_chains = {chain for chain, kind, _ in evidence.input.chains if kind == "Ligand"}
+        for site, atom_id in atom_ids.items():
+            if (not isinstance(site, Site) or site.complex != mapping.state or site.chain not in ligand_chains
+                    or not isinstance(site.position, AtomName) or not isinstance(atom_id, str) or not atom_id.strip()):
+                raise ValueError(f"{prefix}: invalid ligand atom mapping {site!r} -> {atom_id!r}")
+        updated[mapping.state] = replace(
+            evidence, ligand_atom_ids=MappingProxyType({
+                **evidence.ligand_atom_ids, sample.key: MappingProxyType(atom_ids),
+            }),
+        )
+    if updated:
+        scores.sample_loss_evidence = updated
+    return scores
 
 
 def bind_sample_loss_evidence(

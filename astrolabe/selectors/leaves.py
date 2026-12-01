@@ -59,14 +59,39 @@ def ligand_atoms(evaluator, *, ids=None, names=None, protomer=None, chain=None, 
     context = evaluator.context
     if ids is not None and names is not None:
         raise ValueError("Use either canonical ligand ids or coordinate-local atom names")
-    return {
-        site
-        for entry in _chains(evaluator, protomer=protomer, chain=chain, complex=complex)
+    chains = [
+        entry for entry in _chains(evaluator, protomer=protomer, chain=chain, complex=complex)
         if entry.sequence is None
+    ]
+    sites = {
+        site
+        for entry in chains
         for site in context.coordinates.atoms(entry).sites
         if (ids is None or context.ligand_atom_ids.get(site) in _tokens(ids))
         and (names is None or site.position.name in _tokens(names))
     }
+    if ids is not None and context.require_ligand_atom_ids:
+        canonical = _tokens(ids)
+        if not canonical or not all(isinstance(atom_id, str) and atom_id for atom_id in canonical):
+            raise ValueError("ligand_atoms(ids=...) requires nonempty canonical atom IDs")
+        missing = set(canonical) - {context.ligand_atom_ids[site] for site in sites}
+        if missing:
+            raise ValueError(f"Unknown explicitly mapped ligand atom IDs in this sample: {sorted(missing)}")
+        ids_by_protomer = {}
+        for site in sites:
+            entry = context.by_chain[site.complex, site.chain]
+            ids_by_protomer.setdefault(entry.protomer, set()).add(context.ligand_atom_ids[site])
+        # Shared identity expands to all copies of the same ligand protomer;
+        # an unmapped copy must not silently vanish from the selection.
+        copies = chains if evaluator.identity == "complex" else context.chains
+        mapped = {}
+        for site, atom_id in context.ligand_atom_ids.items():
+            mapped.setdefault((site.complex, site.chain), set()).add(atom_id)
+        for entry in copies:
+            missing = ids_by_protomer.get(entry.protomer, set()) - mapped.get(entry.key, set())
+            if missing:
+                raise ValueError(f"Missing explicit ligand atom IDs on {entry.key}: {sorted(missing)}")
+    return sites
 
 
 def segment(evaluator, name, indices=None, *, complex=None, chain=None, protomer=None):

@@ -88,9 +88,31 @@ loss:
 
 PAE/PDE 的 `left` 取原生矩阵第 0 轴（行），`right` 取第 1 轴（列）；不转置、不补反方向、不排除对角线。两侧都必须提供；也可以改用一个 `selector` 分别投影到两条轴，不能混用两种写法。每样本在选中元素上均值，再对该复合物的全部已发布样本等权平均；不同样本选区大小不改变样本权重。pLDDT 按声明单位转成比例，PAE/PDE 在跨样本均值后仍除以原有 `normalize_factor`（默认 20）。
 
-每个 Selector 只看到当前 `SampleKey` 的原始坐标、该次发出的序列和所属复合物；不会用另一个复合物、最优结构或后处理结构。要求选中聚合物位置与坐标标签及每条轴一一对应；空选区、缺样本坐标、缺轴、无法唯一映射或选中非有限值均拒绝，不跳过坏样本。此切片不解释多 token 残基的权重，也不匹配配体原子。后端只发布代表结构或未发布原生矩阵时，不能用摘要补齐。
+每个 Selector 只看到当前 `SampleKey` 的原始坐标、该次发出的序列和所属复合物；不会用另一个复合物、最优结构或后处理结构。要求选中聚合物位置与坐标标签及每条轴一一对应；空选区、缺样本坐标、缺轴、无法唯一映射或选中非有限值均拒绝，不跳过坏样本。不解释多 token 残基的权重。后端只发布代表结构或未发布原生矩阵时，不能用摘要补齐。
 
 旧 YAML 不加 `selector_mode`：无选区仍读取旧聚合；有 `selector` 仍从旧结果视图（`complex_paths`）解析一次，再用已验证的旧 `residue_order` 裁剪，成对指标两轴共用该选区。它是旧冻结选区口径，不保证那份坐标属于每个分数样本。AF3 的逐样本 PAE/PDE 读 `full_pae/full_pde`，不是旧 `pae_xchain` 或 PDE 标量；不混用分数或旧阈值。详见 [Evaluator 交接](09_selector.md#selector-loss-evidence)。
+
+<a id="sample-ligand-atom-ids"></a>
+#### 显式配体原子 identity
+
+使用 `ligand_atoms(ids="anchor", chain="B")` 之类的普通 Selector spec。每个参与评分的样本都须提供从坐标局部原子 `Site` 到用户声明的 canonical ID 的映射；例如 `anchor` 在两样本中可以分别是 `O1` 和 `OX`。通过公开 Python 入口将映射附加到 `evaluator.evaluate_for_sample_loss(request)` 的结果，或附加到用 `bind_sample_loss_evidence` 绑定的原生归档：
+
+```python
+from astrolabe.evaluators.evidence import SampleLigandAtomIds, attach_sample_ligand_atom_ids
+from astrolabe.selectors.selection import AtomName, Site
+
+# sample 是 scores.sample_loss_evidence["AB"].prediction 中已核对的样本。
+mapping = SampleLigandAtomIds(
+    request_id=request_id, state="AB", sample=sample.key, structure=sample.structure,
+    atom_ids={Site("AB", "B", AtomName(7, "", "LIG", "OX")): "anchor"},
+)
+attach_sample_ligand_atom_ids(scores, [mapping, *other_sample_mappings])
+weighted, terms = loss_engine.compute_loss(scores, runtime_config)
+```
+
+映射只对该请求、复合物、`SampleKey` 和原始坐标文件有效。当前不从轨迹 YAML、路径名字或 seed 自动加载、复制映射。缺少所请求的 canonical ID（即使同个表达式还选中聚合物）、选中的局部原子没有显式映射、原子缺失或多义、同一配体链上同一 ID 对应多个原子，都报错。旧 Selector 不启用此强制约束。
+
+配体 pLDDT 用已标注的原生原子 pLDDT（或已标注原子的 native pLDDT token），不与聚合物残基 pLDDT 混成一个选区均值。PAE/PDE 的每个配体侧要求 `atom` 轴或有具体原子名的 `token` 轴；`(chain_id, residue_index, atom_name)` 必须唯一指向当前样本局部坐标中的原子。canonical ID 不是 token 索引；仅有链和残基号的 AF3 配体 token 仍不能用于该裁剪。不推断对称等价、化学对应或聚合物原子权重。
 
 **`tmscore` 只留一个新入口。** 两侧都使用全局 Selector，可指向预测→具名参考文件，也可指向两份评估或两份派生结构。方法声明 USalign 单链/多链、自由求对应或显式约束，以及 query/reference 长度归一化；对齐和测量不同区域时单独指定集合。旧 [`tmscore` 与 `binder_pair_tmscore`](../../astrolabe/losses/structure.py)即使选后只有单链也固定 `-mm 1`；不要据裁剪结果改成 `-mm 0`。迁移旧模板入口时，原链参数转为物理链选区，保留每个模板按 reference 长度归一化、再对模板等权平均，按各 query 复合物出值。迁移旧 binder-pair 入口时，用两份指定复合物的结构和各自选区，在**同一次对齐、同一输入顺序**下对按 query 和 reference 长度归一化的两值取均值（不是交换结构重跑），保留旧入口把这一个数映射到所有输出复合物的行为。不能仅因 [ODesign 实现](../../astrolabe/losses/design_screening.py)也叫 TM-score 就换成 USalign；先对照归一化、对应和数值，再决定同方法或显式后端变体。pTM 不并入。
 

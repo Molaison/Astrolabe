@@ -652,6 +652,7 @@ L1 逐样本切片以 `86c4f76` 为兼容基线，默认不启用：
 - f102 用真实 AF3 归档 `5ee33893d2d746d69fa620ef92eeba12` 的 2 seed × 2 sample，通过 `load_or_evaluate_initial` 重放无条件和显式 FeatureMask 两种交接；`perform_evaluation` 另消费 seed 17 的两条归档样本。无新推理，FeatureMask 只验证传到原生调用边界，不验证对模型输出的影响。四样本 pLDDT 为 0.671642（比例）；A1–2→A4–6 和反向 PAE 分别为 5.295833 Å 和 3.804167 Å。原生归档没有 full PDE；没有补成逐样本 PDE。AF3 的 `save_all_samples=false` 路径保持归档文件清单，每请求临时样本 CIF 随活跃结果释放。
 - 公开 LossEngine 用 AB 的两份 CPU 坐标，分别选 A1 与 A2/A3；独立打乱两条矩阵轴。pLDDT 0.475；PAE 正向/反向和 PDE（均除以 20）为 2.0/4.125/4.0。正向取样本等权 2.0，合并全部 3 个选中单元则会得到 2.333333。缺/多义轴、空选区、重复使用另一 `SampleKey` 的坐标路径和同状态替换时的旧证据全部被拒绝。相同旧 YAML/输入在 `86c4f76` 和候选均给出 0.25/0.6875/0.8125，目标值 −1.25。
 - 回执：f102 `/tmp/astrolabe-sample-loss.KJPljd/{af3-replay.log,loss-live.log,loss-baseline.log}`。未重跑 AF3 权重、未扩展其他原生布局或跨进程恢复覆盖。
+- 配体原子独立切片：f102 公开 LossEngine 接收 AB 两组 CPU 结构及标签，配体坐标顺序从 `O1,C1` 改为 `CY,OX`，原生轴另行打乱。将 O1/OX 显式绑定为同一 canonical ID，得到配体 pLDDT 0.65、配体→聚合物和反向 PAE 0.4/1.15、配体原子 PDE 0.4（PAE/PDE 均以 20 归一化）。错请求、错样本/坐标、缺和多义映射、无原子名的 token 与重复轴标签均拒绝。旧 Selector 的宽松 ID 过滤不变。回执同目录 `ligand-loss-live.log`；这是人工分数和坐标的 CPU 验收，不是带配体的模型推理或 AF3 token 归因。
 
 以下是仍未关闭的交接项：
 
