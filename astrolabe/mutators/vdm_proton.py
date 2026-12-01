@@ -283,24 +283,26 @@ class VdmProtonMutator(ProtonPottsMPNNMutator):
             raise ValueError("vdm_proton global mutation_num must be a nonnegative integer.")
         return budget
 
-    def _local_allocation(self, *, live, producer_allocated=None):
+    def _local_allocation(self, *, live, producer_allocated=None, total=None, consumer=None):
+        total = self._mutation_budget() if total is None else total
         if live:
-            allocated = self.n_mutations()
+            allocated = self.n_mutations() if consumer is None else consumer
         else:
             if type(producer_allocated) is not int or producer_allocated < 1:
                 raise ValueError("vdm_proton cached source allocated mutation budget must be a positive integer.")
-            allocated = self._mutation_budget() - producer_allocated
+            allocated = total - producer_allocated
         if allocated < 1:
             raise ProposalInfeasible(
                 "vdm_proton_budget_insufficient",
                 f"vdm_proton local allocation {allocated} must leave at least 1 local edit "
-                f"(global={self._mutation_budget()}, source={producer_allocated}, live={live})."
+                f"(global={total}, source={producer_allocated}, live={live})."
             )
         return allocated
 
-    def _local_designable_cap(self, pair_edits, *, live=False, producer_allocated=None):
+    def _local_designable_cap(self, pair_edits, *, live=False, producer_allocated=None,
+                              total=None, consumer=None):
         actual = len(pair_edits)
-        total = self._mutation_budget()
+        total = self._mutation_budget() if total is None else total
         remaining = total - actual
         if remaining < 1:
             raise ProposalInfeasible(
@@ -309,7 +311,8 @@ class VdmProtonMutator(ProtonPottsMPNNMutator):
                 f"total mutation budget {total} leaves {remaining} "
                 "local edits, but at least 1 is required; refusing partial pair set."
             )
-        allocated = self._local_allocation(live=live, producer_allocated=producer_allocated)
+        allocated = self._local_allocation(live=live, producer_allocated=producer_allocated,
+                                           total=total, consumer=consumer)
         return min(self.microenvironment_mutations, remaining, allocated)
 
     @staticmethod
@@ -465,13 +468,15 @@ class VdmProtonMutator(ProtonPottsMPNNMutator):
                                         raw_proposal_preserved=True))
         return roles, str(checked["joint_preview"]), trace
 
-    def _validate_input_contract(self, protomers, prepared=None):
+    def _validate_input_contract(self, protomers, prepared=None, *, total_allocation=None,
+                                 consumer_allocation=None):
         self._validate_segment_manager(protomers)
         for name, features in (prepared or {}).items():
             evidence = features["vdm_proton"]
             budget = evidence["budget"]
-            if (self._mutation_budget() != budget["total"]
-                    or self.n_mutations() != budget["native_consumer_n_mutations"]):
+            total = self._mutation_budget() if total_allocation is None else total_allocation
+            consumer = self.n_mutations() if consumer_allocation is None else consumer_allocation
+            if total != budget["total"] or consumer != budget["native_consumer_n_mutations"]:
                 raise ValueError("vdm_proton global/consumer mutation budget changed after preparation.")
             binder = features["binder_protomer"]
             before, pair = evidence["before_sequence"], evidence["pair_sequence"]
@@ -485,12 +490,15 @@ class VdmProtonMutator(ProtonPottsMPNNMutator):
                 if str(protomers[proto].sequence) != expected:
                     raise ValueError("vdm_proton context changed after proposal preparation.")
 
-    def prepare_mutation_input(self, protomers, evaluation_scores, runtime_config):
+    def prepare_mutation_input(self, protomers, evaluation_scores, runtime_config, *,
+                               total_allocation=None, consumer_allocation=None,
+                               protected_positions=None):
         # A rejected/malformed handoff must not expose the last sibling's roles.
         # Clear before any validation, including the pre-super preview checks.
         if runtime_config is not None:
             runtime_config.pop("network_pair_roles", None)
-        if self._mutation_budget() == 0:
+        total = self._mutation_budget() if total_allocation is None else total_allocation
+        if total == 0:
             raise ProposalInfeasible(
                 "vdm_proton_budget_insufficient",
                 "vdm_proton requires one or more local edits; the global budget is zero.",
@@ -524,7 +532,8 @@ class VdmProtonMutator(ProtonPottsMPNNMutator):
         preflight = copy.copy(self)
         preflight.criteria = {**self.criteria, "max_mutations": None}
         prepared = super(VdmProtonMutator, preflight).prepare_mutation_input(
-            protomers, evaluation_scores, runtime_config)
+            protomers, evaluation_scores, runtime_config,
+            allocation=total, protected_positions=protected_positions)
         for name, features in prepared.items():
             current = _sequence(features["binder_sequence"])
             chain = features["binder_chain"]
@@ -571,13 +580,24 @@ class VdmProtonMutator(ProtonPottsMPNNMutator):
             pair_edits = canonical_edits(current, pair_sequence, fixed_positions=features["fixed_positions"])
             if any(pos not in roles for pos, _, _ in pair_edits):
                 raise ValueError("vdm_proton vdM network edits outside the complete protected role set.")
+            # In a unified stack the producer may already be materialized.
+            # Its substitutions still used the whole-step budget even when
+            # the consumer's local diff starts at the complete pair genotype.
+            producer_edits = (canonical_edits(parent_sequence, pair_sequence)
+                              if live and total_allocation is not None else pair_edits)
             producer_allocated = producer_budget.get("selected_mutation_budget")
-            if producer_allocated is not None and len(pair_edits) > producer_allocated:
+            if producer_allocated is not None and len(producer_edits) > producer_allocated:
                 raise ValueError("vdm_proton pair edits exceed the captured producer allocation.")
-            local_allocation = self._local_allocation(live=live, producer_allocated=producer_allocated)
-            if live and producer_allocated is not None and producer_allocated + local_allocation > self._mutation_budget():
+            local_allocation = self._local_allocation(
+                live=live, producer_allocated=producer_allocated, total=total,
+                consumer=consumer_allocation,
+            )
+            if live and producer_allocated is not None and producer_allocated + local_allocation > total:
                 raise ValueError("vdm_proton source and consumer allocations exceed the global mutation budget.")
-            local_cap = self._local_designable_cap(pair_edits, live=live, producer_allocated=producer_allocated)
+            local_cap = self._local_designable_cap(
+                producer_edits, live=live, producer_allocated=producer_allocated,
+                total=total, consumer=consumer_allocation,
+            )
             source = role_contract["source"]
             source_path = str(_checked(source["structure_path"], source["structure_sha256"]))
             if not live and not pairset and source["structure_sha256"] != parent["source_structure_sha256"]:
@@ -627,9 +647,11 @@ class VdmProtonMutator(ProtonPottsMPNNMutator):
                 before_sequence=current, pair_sequence=pair_sequence,
                 queued_pair_mutations=_pair_queue(protomers[features["binder_protomer"]], current, pair_sequence),
                 original_fixed_positions=features["fixed_positions"], pair_edits=pair_edits,
-                budget=dict(total=self._mutation_budget(), vdm_actual_edits=len(pair_edits),
+                budget=dict(total=total, vdm_actual_edits=len(producer_edits),
                             configured_local_max=self.microenvironment_mutations,
-                            consumer_allocated=local_allocation, native_consumer_n_mutations=self.n_mutations(),
+                            consumer_allocated=local_allocation,
+                            native_consumer_n_mutations=(self.n_mutations() if consumer_allocation is None
+                                                         else consumer_allocation),
                             producer=producer_budget,
                             native_local_designable=local_cap),
                 pair_count=producer_budget["requested_pair_count"],
@@ -658,12 +680,10 @@ class VdmProtonMutator(ProtonPottsMPNNMutator):
         # the complete feature_dict, including the budget and packet evidence.
         return super().compute_mutation(mutation_input_features)
 
-    def prepare_mutation_output(self, mutation_output, protomers, evaluation_scores, runtime_config):
+    def _decode_vdm_output(self, mutation_output, *, budget):
+        """Normalize the validated complete selection to the current working parent."""
         if len(mutation_output or {}) != 1:
             raise ValueError("vdm_proton requires one complete joint output.")
-        self._validate_input_contract(protomers, {
-            name: output["feature_dict"] for name, output in mutation_output.items()
-        })
         normalized = copy.deepcopy(mutation_output)
         audits = {}
         for name, output in normalized.items():
@@ -683,7 +703,7 @@ class VdmProtonMutator(ProtonPottsMPNNMutator):
                 raise ValueError("vdm_proton selected tokens must retain HIS-S at every His endpoint.")
             micro = canonical_edits(pair, after, fixed_positions=features["fixed_positions"])
             if (len(micro) > evidence["budget"]["native_local_designable"]
-                    or len(total) > min(evidence["budget"]["total"], self._mutation_budget())):
+                    or len(total) > min(evidence["budget"]["total"], budget)):
                 raise ValueError("vdm_proton selected joint genotype exceeds local/total budget; refusing truncation.")
             audits[name] = dict(input=copy.deepcopy(features), before_sequence=before,
                                 pair_sequence=pair, after_sequence=after,
@@ -698,6 +718,13 @@ class VdmProtonMutator(ProtonPottsMPNNMutator):
             features["binder_sequence"] = pair if pending else before
             features["fixed_positions"] = (features["fixed_positions"] if pending
                                            else evidence["original_fixed_positions"])
+        return normalized, audits
+
+    def prepare_mutation_output(self, mutation_output, protomers, evaluation_scores, runtime_config):
+        self._validate_input_contract(protomers, {
+            name: output["feature_dict"] for name, output in (mutation_output or {}).items()
+        })
+        normalized, audits = self._decode_vdm_output(mutation_output, budget=self._mutation_budget())
         super().prepare_mutation_output(normalized, protomers, evaluation_scores, runtime_config)
         role_runtime = {}
         for name, audit in audits.items():

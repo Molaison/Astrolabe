@@ -6,6 +6,9 @@ import math
 import os
 
 
+DISABLED_MUTATOR_TYPES = frozenset({"surfdesign", "surfpro"})
+
+
 MUTATOR_DEFAULTS = {
     "rfd4": ("rfd4",),
     "mcmc": ("MCMC",), "pore_blocker_mcmc": ("MCMC",),
@@ -16,8 +19,7 @@ MUTATOR_DEFAULTS = {
     "far_apart_tied_multitarget_ligandmpnn": ("LigandMPNN",),
     "proton_pottsmpnn": ("ProtonPottsMPNN",), "proton-pottsmpnn": ("ProtonPottsMPNN",),
     "vdm_pair": ("VDMPair",), "vdm_proton": ("ProtonPottsMPNN",),
-    "dynamicmpnn": ("DynamicMPNN",), "surfdesign": ("SurfDesign",),
-    "surfpro": ("SurfPro",), "carbondesign": ("CarbonDesign",),
+    "dynamicmpnn": ("DynamicMPNN",), "carbondesign": ("CarbonDesign",),
     "dplm": ("DPLM",), "nampnn": ("NAMPNN",),
 }
 
@@ -27,10 +29,65 @@ LOCAL_EDIT_PROPOSAL_TYPES = MCMC_PROPOSAL_TYPES | {"xmix"}
 MPNN_PROPOSAL_TYPES = frozenset(
     kind for kind, defaults in MUTATOR_DEFAULTS.items() if defaults == ("LigandMPNN",)
 )
-STRUCTURE_PROPOSAL_TYPES = frozenset({"vdm_pair"})
+STRUCTURE_PROPOSAL_TYPES = frozenset({"vdm_pair", "rfd4"})
+SEQUENCE_PROPOSAL_TYPES = frozenset({"esmif", "esm2", "esm3", "dplm", "carbondesign"})
+SPECIALIZED_PROPOSAL_TYPES = frozenset({"dynamicmpnn", "nampnn"})
+COUPLED_PROPOSAL_TYPES = frozenset({"proton_pottsmpnn", "proton-pottsmpnn", "vdm_proton", "rfd4"})
+PROPOSAL_ADAPTERS = {
+    **dict.fromkeys(LOCAL_EDIT_PROPOSAL_TYPES, "local"),
+    **dict.fromkeys(MPNN_PROPOSAL_TYPES, "mpnn"),
+    **dict.fromkeys(SEQUENCE_PROPOSAL_TYPES, "sequence"),
+    **dict.fromkeys(SPECIALIZED_PROPOSAL_TYPES, "specialized"),
+    **dict.fromkeys(COUPLED_PROPOSAL_TYPES, "coupled"),
+    "motifbreaker": "motifbreaker",
+    "vdm_pair": "vdm_pair",
+}
+MPNN_BACKENDS = {
+    "ligandmpnn": "mpnn",
+    "proteinmpnn": "mpnn",
+    "dynamicmpnn": "dynamicmpnn",
+    "nampnn": "nampnn",
+    "proton_pottsmpnn": "proton_pottsmpnn",
+}
 
 
-MEMBRANE_SELECTOR_MUTATORS = MPNN_PROPOSAL_TYPES | {"surfdesign", "surfpro", "dynamicmpnn"}
+def mutator_implementation(term):
+    """Resolve the factory separately from the configured public family name."""
+    kind = str(term.get("_type") or "").strip().lower()
+    if kind in DISABLED_MUTATOR_TYPES:
+        raise ValueError(f"Mutator {kind!r} is disabled")
+    if kind != "mpnn" or term.get("backend") is None:
+        return kind
+    backend = str(term["backend"]).strip().lower()
+    if backend in DISABLED_MUTATOR_TYPES:
+        raise ValueError(f"Mutator {backend!r} is disabled")
+    if backend not in MPNN_BACKENDS:
+        raise ValueError(f"mpnn.backend: expected one of {sorted(MPNN_BACKENDS)}")
+    implementation = MPNN_BACKENDS[backend]
+    if implementation != "mpnn" and term.get("multistate") is not None:
+        raise ValueError(f"mpnn.backend={backend} does not implement the LigandMPNN multistate switch")
+    if backend == "proteinmpnn" and term.get("model_type") not in (None, "protein_mpnn"):
+        raise ValueError("mpnn.backend=proteinmpnn requires model_type: protein_mpnn")
+    if backend == "ligandmpnn" and term.get("model_type") == "protein_mpnn":
+        raise ValueError("mpnn.backend=ligandmpnn conflicts with model_type: protein_mpnn")
+    if backend == "ligandmpnn" and term.get("multistate") == "tied":
+        raise ValueError("mpnn.backend=ligandmpnn does not implement the native ProteinMPNN tied mode")
+    return implementation
+
+
+def effective_mutator_fields(term):
+    """Canonical overrides applied before resolving interpolations."""
+    kind = mutator_implementation(term)
+    public = str(term.get("_type") or "").strip()
+    fields = {"_type": kind} if kind != public.lower() else {}
+    if kind == "mpnn" and term.get("model_type") is None and (
+        str(term.get("backend")).strip().lower() == "proteinmpnn" or term.get("multistate") == "tied"
+    ):
+        fields["model_type"] = "protein_mpnn"
+    return fields
+
+
+MEMBRANE_SELECTOR_MUTATORS = MPNN_PROPOSAL_TYPES | {"dynamicmpnn"}
 
 MOTIFBREAKER_SELECTOR_DEFAULTS = {
     "helix_selector": "long_helix_core()",
@@ -88,8 +145,6 @@ class ProposalBatchConfig:
         mode = raw.get("mode", "unordered")
         if mode not in ("unordered", "stack"):
             raise ValueError("mutator.proposal_batch.mode: expected unordered or stack")
-        if mode == "stack" and count != 1:
-            raise ValueError("mutator.proposal_batch: the first stack version requires count=1")
         references = raw.get("structure_refs", {})
         if not isinstance(references, Mapping):
             raise ValueError("mutator.proposal_batch.structure_refs: expected a mutator-to-structure mapping")
@@ -136,10 +191,12 @@ def validate_proposal_batch(cfg, stages, terms, evaluator_terms, *, effective_mu
 def _validate_batch_stage(batch, mutator, stage, terms, evaluator_terms, effective_mutators, *, trajectory):
     if stage.get("transition_consistency_gate"):
         raise ValueError("mutator.proposal_batch: stack pre-update, state diagnostics and transition gates are not supported")
-    if trajectory and str((evaluator_terms.get(stage.get("evaluator")) or {}).get("_type", "")).lower() == "generated_structure":
-        raise ValueError("mutator.proposal_batch: point-edit trajectories cannot use generated_structure as evaluator")
     aliases = stage.get("mutators") or []
     aliases = [aliases] if isinstance(aliases, str) else aliases
+    kinds = [mutator_implementation(terms.get(alias) or {}) for alias in aliases if isinstance(alias, str)]
+    evaluator_kind = str((evaluator_terms.get(stage.get("evaluator")) or {}).get("_type", "")).lower()
+    if trajectory and evaluator_kind == "generated_structure" and kinds != ["rfd4"]:
+        raise ValueError("generated_structure Trial needs an exclusive RFD4 producer for every candidate")
     references_in_use = set()
     structure_producers = set()
     for index, alias in enumerate(aliases):
@@ -147,11 +204,24 @@ def _validate_batch_stage(batch, mutator, stage, terms, evaluator_terms, effecti
             continue
         raw_term = terms.get(alias) or {}
         term = effective_mutators.get(alias) or raw_term
-        kind = str(raw_term.get("_type", "")).strip().lower()
-        if kind not in LOCAL_EDIT_PROPOSAL_TYPES | MPNN_PROPOSAL_TYPES | STRUCTURE_PROPOSAL_TYPES:
+        kind = mutator_implementation(raw_term)
+        if kind not in PROPOSAL_ADAPTERS:
             raise ValueError(f"mutator.proposal_batch: {alias!r} ({kind}) has no unified proposal adapter")
-        if kind in STRUCTURE_PROPOSAL_TYPES and batch.mode != "stack":
-            raise ValueError(f"mutator.proposal_batch: {alias!r} requires an ordered stack")
+        if kind == "rfd4" and len(aliases) != 1:
+            raise ValueError("RFD4 is an exclusive native generator; it cannot mix with other Mutators in a stage")
+        if batch.mode == "unordered" and kind == "vdm_proton" and "vdm_pair" in kinds:
+            raise ValueError("live vdM-Proton consumes the chosen vdM pair; use an ordered stack")
+        if kind in SEQUENCE_PROPOSAL_TYPES | SPECIALIZED_PROPOSAL_TYPES | (COUPLED_PROPOSAL_TYPES - {"rfd4"}):
+            execution = term.get("execution_mode") or os.environ.get("ASTROLABE_MODEL_EXECUTION", "daemon")
+            if execution != "daemon" or term.get("daemon") is False:
+                raise ValueError(f"mutator.proposal_batch: {alias!r} requires daemon execution")
+        if kind == "dynamicmpnn" and not term.get("backend_factory"):
+            raise ValueError(f"mutator.proposal_batch: {alias!r} needs a resident DynamicMPNN backend_factory")
+        if kind == "dplm" and term.get("quality_filter_enable", True) and (
+            int(term.get("quality_filter_max_rounds", 1) or 0) > 1
+            or int(term.get("quality_filter_attempt_num_samples", 0) or 0) > int(term.get("num_samples", 10))
+        ):
+            raise ValueError(f"mutator.proposal_batch: {alias!r} requires one configured DPLM quality-filter bank")
         if kind in MPNN_PROPOSAL_TYPES:
             if (batch.mode == "stack" and index and not structure_producers
                     and not (kind == "mpnn" and term.get("multistate") == "logits")):
@@ -164,8 +234,6 @@ def _validate_batch_stage(batch, mutator, stage, terms, evaluator_terms, effecti
                 raise ValueError(f"mutator.proposal_batch: {alias!r} requests unsupported exact-count MPNN sampling")
         if alias in batch.structure_refs:
             references_in_use.add(alias)
-            if kind not in MPNN_PROPOSAL_TYPES | STRUCTURE_PROPOSAL_TYPES:
-                raise ValueError(f"mutator.proposal_batch.structure_refs: {alias!r} does not take a structure")
             source = structure_source_alias(batch.structure_refs[alias])
             if source in structure_producers and source == stage.get("evaluator"):
                 raise ValueError(f"mutator.proposal_batch.structure_refs: ambiguous producer {source!r}")
@@ -174,7 +242,7 @@ def _validate_batch_stage(batch, mutator, stage, terms, evaluator_terms, effecti
                     raise ValueError(f"mutator.proposal_batch.structure_refs: unknown structure producer {source!r}")
                 if source != stage.get("evaluator"):
                     raise ValueError(f"mutator.proposal_batch.structure_refs: {source!r} did not evaluate this stage's base")
-        if kind in STRUCTURE_PROPOSAL_TYPES:
+        if kind in STRUCTURE_PROPOSAL_TYPES and batch.mode == "stack":
             structure_producers.add(alias)
     return references_in_use
 

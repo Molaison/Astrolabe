@@ -8,6 +8,8 @@ VDM_INFEASIBILITY_REASONS = frozenset({
     "vdm_pair_set_insufficient_pairs",
     "vdm_proton_budget_insufficient",
     "vdm_stack_reference_budget_exceeded",
+    "native_sample_outside_budget",
+    "joint_proposal_conflict",
 })
 
 

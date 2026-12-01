@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import threading
+import uuid
 from typing import Dict, List, Sequence
 
 from astrolabe.mutators.runtime_stages import guarded_device
@@ -50,9 +51,48 @@ class NAMPNNRunner:
         self.max_pending = int(self._get("max_pending", 4))
         self.lifecycle = {"backend": "na_mpnn", "residency": "resident_model" if self.execution_mode == "daemon" else "one_shot", "device": "unknown"}
         self._owned_daemon = None
+        self._proposal_client = None
         self._daemon_lock = threading.Lock()
         self.output_root = pathlib.Path(output_root).expanduser().resolve()
         self.output_root.mkdir(parents=True, exist_ok=True)
+
+    def proposal_options(self):
+        from astrolabe.mutators.wrappers.na_mpnn_daemon import build_upstream_args
+
+        if self.execution_mode != "daemon":
+            raise ValueError("NA-MPNN unified proposals require resident daemon mode")
+        if not self.job_name:
+            raise ValueError("NA-MPNN unified proposals require an externally configured job_name")
+        settings = self._daemon_settings()
+        options = build_upstream_args(settings, {"job_dir": str(self.output_root)})
+        if any((options.redesigned_residues, options.fixed_pos_by_pdb,
+                options.symmetry_residues, options.symmetry_weights)):
+            raise ValueError("NA-MPNN unified proposals bind fixed/design positions from the working parent")
+        if not options.output_sequences or not options.output_specificity:
+            raise ValueError("NA-MPNN unified proposals require FASTA and specificity output")
+        if options.batch_size <= 0 or options.number_of_batches <= 0:
+            raise ValueError("NA-MPNN requires positive native batch size and batch count")
+        return options
+
+    def _request_proposal(self, payload):
+        from astrolabe.model_execution import NativeModelClient
+
+        with self._daemon_lock:
+            if getattr(self, "_cleanup_pending", False):
+                raise RuntimeError("NA-MPNN daemon cleanup is unresolved")
+            if self._proposal_client is None:
+                self._proposal_client = NativeModelClient(
+                    "na_mpnn", "astrolabe.mutators.wrappers.na_mpnn_daemon:create_handler",
+                    self._daemon_settings(), python_bin=self.python, cwd=str(self.repo_path),
+                    env=self._patched_env(), startup_timeout=self.startup_timeout,
+                    request_timeout=self.request_timeout, shutdown_timeout=self.shutdown_timeout,
+                    max_pending=self.max_pending, poolable=False, explicit_seed_only=True,
+                )
+            client = self._proposal_client
+        client.request(payload)
+        self.model_metadata = client.metadata
+        self.last_runtime = client.last_runtime_receipt
+        self.lifecycle = self.last_runtime["lifecycle"]
 
     def design_sequences(
         self,
@@ -62,12 +102,15 @@ class NAMPNNRunner:
         chains_to_design: str | Sequence[str] | None = None,
         fixed_residues: Sequence[str] | None = None,
         parse_these_chains_only: str | Sequence[str] | None = None,
+        proposal_seed: int | None = None,
     ) -> Dict[str, object]:
         structure_path = pathlib.Path(structure_path).expanduser().resolve()
         if not structure_path.exists():
             raise FileNotFoundError(f"NA-MPNN input structure not found: {structure_path}")
 
         job_dir = self.output_root / self._safe_name(job_name)
+        if proposal_seed is not None:
+            job_dir = job_dir / "proposal" / uuid.uuid4().hex
         job_dir.mkdir(parents=True, exist_ok=True)
 
         payload = {
@@ -77,11 +120,13 @@ class NAMPNNRunner:
             "chains_to_design": chains_to_design,
             "fixed_residues": fixed_residues,
             "parse_these_chains_only": parse_these_chains_only,
-            "seed": int(self.extra_args.get("seed", self.seed)),
+            "seed": int(self.extra_args.get("seed", self.seed) if proposal_seed is None else proposal_seed),
             "extra_args": dict(self.extra_args),
         }
         logger.info("Running NA-MPNN design for %s", structure_path.name)
-        if self.execution_mode == "subprocess":
+        if proposal_seed is not None:
+            self._request_proposal(payload)
+        elif self.execution_mode == "subprocess":
             self._run_subprocess(payload)
         else:
             self._request_daemon(payload)
@@ -90,6 +135,19 @@ class NAMPNNRunner:
         fasta_files = [expected_fasta]
         if not expected_fasta.exists():
             raise RuntimeError(f"NA-MPNN did not produce expected FASTA output: {expected_fasta}.")
+
+        if proposal_seed is not None:
+            entries = [entry for entry in self._parse_fasta(expected_fasta)
+                       if "id" in entry["metadata"] and "overall_confidence" in entry["metadata"]]
+            expected = self.proposal_options()
+            ids = [int(entry["metadata"]["id"]) for entry in entries]
+            if len(ids) != expected.batch_size * expected.number_of_batches or len(set(ids)) != len(ids):
+                raise RuntimeError("NA-MPNN did not publish every requested native FASTA sample")
+            return {
+                "fasta_path": expected_fasta,
+                "native_fasta_ids": ids,
+                "probabilities": self._load_specificity_matrix(job_dir, structure_path),
+            }
 
         best_entry, best_fasta_path = self._select_best_entry(fasta_files)
         best_entry["job_dir"] = job_dir
@@ -206,13 +264,19 @@ class NAMPNNRunner:
     def shutdown(self) -> None:
         with self._daemon_lock:
             daemon = self._owned_daemon
-            if daemon is None:
+            proposal_client = self._proposal_client
+            if daemon is None and proposal_client is None:
                 return
             if getattr(self, "_cleanup_running", False):
                 raise RuntimeError("NA-MPNN daemon cleanup is already in progress")
             self._cleanup_pending = self._cleanup_running = True
         try:
-            daemon.shutdown()
+            if proposal_client is not None:
+                proposal_client.shutdown()
+                with self._daemon_lock:
+                    self._proposal_client = None
+            if daemon is not None:
+                daemon.shutdown()
         except BaseException:
             with self._daemon_lock:
                 self._cleanup_running = False

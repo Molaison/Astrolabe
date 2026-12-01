@@ -6,7 +6,8 @@ import uuid
 from typing import Any, Dict, List
 
 import torch
-from Bio.PDB import PDBIO, PDBParser, Select
+from Bio.PDB import MMCIFParser, PDBIO, PDBParser, Select
+from Bio.PDB.Polypeptide import is_aa
 
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
 from astrolabe.core.protomer_config_parser import ProtomerTypes
@@ -42,16 +43,21 @@ CARBON_AA_ORDER = [
 
 
 class _ChainSelect(Select):
-    def __init__(self, allowed_chain: str):
+    def __init__(self, allowed_chain: str, protein_only=False):
         super().__init__()
         self.allowed_chain = allowed_chain
+        self.protein_only = protein_only
 
     def accept_chain(self, chain):
         return chain.id == self.allowed_chain
 
+    def accept_residue(self, residue):
+        return not self.protein_only or residue.id[0] == " "
+
 
 class CarbonDesignMutator(Mutator):
     name = "CarbonDesign"
+    backend_aa_order = CARBON_AA_ORDER
     capabilities = MutatorCapabilities(
         supported_types=PROTEIN_ONLY,
         needs_structure=True,
@@ -68,7 +74,7 @@ class CarbonDesignMutator(Mutator):
         self.aa_order = aa_order[:20]
         self._aa_to_column = {aa: idx for idx, aa in enumerate(self.aa_order)}
         self._torch_reorder_index = torch.tensor(
-            [CARBON_AA_ORDER.index(aa) for aa in self.aa_order], dtype=torch.long
+            [self.backend_aa_order.index(aa) for aa in self.aa_order], dtype=torch.long
         )
         self._pdb_parser = PDBParser(QUIET=True)
         self._inputs_root = pathlib.Path(self.runner.output_dir) / "inputs"
@@ -80,7 +86,7 @@ class CarbonDesignMutator(Mutator):
         sanitized = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(label))
         return sanitized.strip("_") or "oligo"
 
-    def _renumber_chain(self, chain):
+    def _renumber_chain(self, chain, *, clear_insertions=False):
         """Use native CarbonDesign's contiguous 1-based protein residue IDs."""
         residues = [residue for residue in chain if residue.id[0] == " "]
         # Vacate original IDs first, including for a chain originally starting at
@@ -89,15 +95,22 @@ class CarbonDesignMutator(Mutator):
         for index, residue in enumerate(residues):
             residue.id = (" ", temporary_start + index, residue.id[2])
         for index, residue in enumerate(residues, start=1):
-            residue.id = (" ", index, residue.id[2])
+            residue.id = (" ", index, " " if clear_insertions else residue.id[2])
 
-    def _write_single_chain(self, structure, chain_id: str, out_path: pathlib.Path):
+    def _write_single_chain(self, structure, chain_id: str, out_path: pathlib.Path, *, proposal=False):
         chain = structure[chain_id]
-        self._renumber_chain(chain)
+        self._renumber_chain(chain, clear_insertions=proposal)
         io = PDBIO()
-        io.set_structure(structure)
+        if proposal:
+            # PDB allows only one-character chain IDs; each job is a monomer.
+            chain = chain.copy()
+            chain.id = "A"
+            io.set_structure(chain)
+            chain_id = "A"
+        else:
+            io.set_structure(structure)
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        io.save(str(out_path), _ChainSelect(chain_id))
+        io.save(str(out_path), _ChainSelect(chain_id, protein_only=proposal))
 
     def _cleanup(self, feature_dict: Dict[str, Any]) -> None:
         cleanup_path = feature_dict.get("cleanup_path")
@@ -109,11 +122,14 @@ class CarbonDesignMutator(Mutator):
     def compute_mutation(self, mutation_input_features: Dict[str, Dict[str, Any]]):
         mutation_output = {}
         for oligo_name, input_feat in mutation_input_features.items():
+            proposal = input_feat.get("return_row_identity", False)
             chain_outputs = self.runner.design_sequences(
                 data_dir=input_feat["data_dir"],
                 name_idx=input_feat["name_idx"],
+                **({"return_row_identity": True} if proposal else {}),
             )
             chain_probs: List[torch.Tensor] = []
+            chain_masks, residue_ids = [], []
             for chain_meta in input_feat["chain_metadata"]:
                 chain_result = chain_outputs.get(chain_meta["name"])
                 if chain_result is None:
@@ -131,6 +147,12 @@ class CarbonDesignMutator(Mutator):
                         "CarbonDesign output shorter than protomer length for "
                         f"{chain_meta['proto']}: {probs.shape[1]} < {chain_meta['length']}"
                     )
+                if proposal:
+                    mask = chain_result["native_row_mask"]
+                    if probs.shape[1] != chain_meta["length"] or mask.tolist() != chain_meta["expected_row_mask"]:
+                        raise ValueError(f"CarbonDesign native residue axis differs for {chain_meta['name']}")
+                    chain_masks.append(mask)
+                    residue_ids.extend(chain_meta["native_residue_ids"])
                 trimmed = probs[:, : chain_meta["length"], :]
                 reordered = trimmed.index_select(-1, self._torch_reorder_index)
                 chain_probs.append(reordered)
@@ -143,6 +165,11 @@ class CarbonDesignMutator(Mutator):
                 "name": oligo_name,
                 "feature_dict": input_feat,
             }
+            if proposal:
+                mutation_output[oligo_name].update(
+                    native_row_mask=torch.cat(chain_masks), native_residue_ids=residue_ids,
+                    structure_source=input_feat["structure_source"],
+                )
             self._cleanup(input_feat)
         return mutation_output
 
@@ -151,9 +178,13 @@ class CarbonDesignMutator(Mutator):
         protomers,
         evaluation_scores: StandardScores,
         runtime_config: Dict[str, Any],
+        *,
+        proposal_names=None,
+        proposal_cleanup=None,
+        predocked=False,
     ):
         pdb_paths = {k: pathlib.Path(v) for k, v in evaluation_scores.complex_paths.items()}
-        if self.predocker is not None:
+        if self.predocker is not None and not predocked:
             predocked_scores = run_nested_predocker_on_scores(
                 self.predocker,
                 evaluation_scores,
@@ -165,14 +196,22 @@ class CarbonDesignMutator(Mutator):
 
         mutation_input_features: Dict[str, Dict[str, Any]] = {}
 
-        for oligo_name in evaluation_scores.names:
+        proposal = proposal_names is not None
+        for oligo_name in (proposal_names if proposal else evaluation_scores.names):
             sanitized = self._sanitize(oligo_name)
             job_dir = self._inputs_root / f"{sanitized}_{uuid.uuid4().hex}"
+            if proposal_cleanup is not None:
+                proposal_cleanup.callback(shutil.rmtree, job_dir, ignore_errors=True)
             structure_path = pdb_paths.get(oligo_name)
             if structure_path is None or not structure_path.exists():
+                if proposal:
+                    raise ValueError(f"CarbonDesign has no input structure for {oligo_name!r}")
                 logging.warning("Skipping %s due to missing structure", oligo_name)
                 continue
-            structure = self._pdb_parser.get_structure(
+            parser = self._pdb_parser
+            if proposal and structure_path.suffix.lower() in {".cif", ".mmcif"}:
+                parser = MMCIFParser(QUIET=True)
+            structure = parser.get_structure(
                 sanitized, str(structure_path)
             )
             try:
@@ -191,15 +230,24 @@ class CarbonDesignMutator(Mutator):
                 chain_id = int_id_to_str_id(chain_index + 1)
                 chain_name = f"{sanitized}_{proto}_{chain_id}"
                 out_path = job_dir / f"{chain_name}.pdb"
-                self._write_single_chain(model, chain_id, out_path)
-                chain_metadata.append(
-                    {
-                        "name": chain_name,
-                        "path": out_path,
-                        "length": proto_obj.length,
-                        "proto": proto,
-                    }
-                )
+                metadata = {
+                    "name": chain_name,
+                    "path": out_path,
+                    "length": proto_obj.length,
+                    "proto": proto,
+                }
+                if proposal:
+                    residues = [residue for residue in model[chain_id] if residue.id[0] == " "]
+                    if len(residues) != proto_obj.length:
+                        raise ValueError(f"CarbonDesign coordinate rows do not match {oligo_name!r}/{chain_id} ({proto!r})")
+                    metadata["native_residue_ids"] = [
+                        f"{chain_id}:{residue.id[1]}{residue.id[2].strip()}" for residue in residues
+                    ]
+                    metadata["expected_row_mask"] = [
+                        is_aa(residue, standard=True) and "CA" in residue for residue in residues
+                    ]
+                self._write_single_chain(model, chain_id, out_path, proposal=proposal)
+                chain_metadata.append(metadata)
 
             if not chain_metadata:
                 shutil.rmtree(job_dir, ignore_errors=True)
@@ -211,6 +259,9 @@ class CarbonDesignMutator(Mutator):
                 "chain_metadata": chain_metadata,
                 "cleanup_path": job_dir,
             }
+            if proposal:
+                mutation_input_features[oligo_name]["return_row_identity"] = True
+                mutation_input_features[oligo_name]["structure_source"] = str(structure_path)
 
         return mutation_input_features
 

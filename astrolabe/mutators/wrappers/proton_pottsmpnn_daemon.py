@@ -947,6 +947,7 @@ def main() -> int:
     _write(
         protocol_out,
         {"type": "ready", "pid": os.getpid(), "model_load_count": 1,
+         "device": str(runtime[0].device),
          **({"admission": admission.proof} if admission else {})},
     )
 

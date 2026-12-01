@@ -3233,7 +3233,7 @@ def _advance_optimization_state(
                 step=step, accepted=False, early_stop=early_stop,
                 stage_name=stage_manager.current_stage,
             ))
-            if supply is not None:
+            if supply is not None and preceding_stage != stage_manager.current_stage:
                 supply.invalidate()
             return evaluation_result, False, early_stop
 

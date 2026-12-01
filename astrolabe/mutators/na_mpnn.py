@@ -8,7 +8,7 @@ import numpy as np
 import torch
 
 from astrolabe.core import global_config
-from astrolabe.core.protomer_config_parser import ProtomerTypes
+from astrolabe.core.protomer_config_parser import ProtomerTypes, get_aa_order
 from astrolabe.evaluators.utils import StandardScores
 from astrolabe.mutators.base import Mutator
 from astrolabe.mutators.capabilities import PROTEIN_RNA_DNA, MutatorCapabilities
@@ -123,6 +123,9 @@ class NAMPNNMutator(Mutator):
         self.max_mutations_per_proto = max_mutations_per_proto
         self.predocker = predocker
 
+    def shutdown(self) -> None:
+        self.runner.shutdown()
+
     def prepare_mutation_input(
         self,
         protomers,
@@ -208,6 +211,97 @@ class NAMPNNMutator(Mutator):
             }
 
         return mutation_input_features
+
+    def prepare_proposal_jobs(self, request, bind_coordinates):
+        """Bind designed polymers, native author numbering and the working parent."""
+        scores, base = request.scores, request.base
+        options = self.runner.proposal_options()
+        if self.max_mutations_per_proto is not None:
+            raise ValueError(
+                "NA-MPNN unified row proposals do not support per-protomer count caps; "
+                "use the stage budget and position selector."
+            )
+        if self.predocker is not None:
+            scores = run_nested_predocker_on_scores(self.predocker, scores)
+        ignored = set(request.runtime.get("ignored_complexes") or ())
+        ignored.update(request.runtime.get("negative_design_complexes") or ())
+        active = scores.filter_by_oligomer([name for name in scores.names if name not in ignored])
+        protomers = base.mutable_protomers
+        selected_exclusions = prepare_exclude_sites(
+            self.position_selector, active, protomers, runtime_config=request.runtime,
+            mutator_alias=self.alias,
+        )
+        parse_types = set(self.supported_types)
+        if options.parse_na_only:
+            parse_types.discard(ProtomerTypes.PROTEIN)
+        jobs = {}
+        for assembly in active.names:
+            if any(base.protomers[name].type not in self.supported_types for name in assembly):
+                raise ValueError(f"{self.alias!r}: NA-MPNN only parses protein, RNA and DNA")
+            path = active.complex_paths.get(assembly)
+            if path is None:
+                raise ValueError(f"{self.alias!r}: no structure available for {assembly!r}")
+            axis = bind_coordinates(assembly, path, parse_types)
+            exclusions = {name: set(selected_exclusions.get(name, ())) for name in assembly}
+            design_chains, design_types, fixed = set(), set(), []
+            for chain, name, position, author_id, _ in axis:
+                kind = base.protomers[name].type
+                site = base.sites[name][position]
+                if ((options.design_na_only and kind == ProtomerTypes.PROTEIN)
+                        or site not in base.before or site in base.protected
+                        or position in exclusions[name]):
+                    fixed.append(author_id)
+                    exclusions[name].add(position)
+                else:
+                    design_chains.add(chain)
+                    design_types.add(kind)
+            if not design_chains:
+                continue
+            if (options.na_shared_tokens
+                    and {ProtomerTypes.RNA, ProtomerTypes.DNA} <= design_types):
+                raise ValueError("NA-MPNN cannot jointly design RNA and DNA with na_shared_tokens=1")
+            jobs[assembly] = {
+                "structure_path": path, "axis": axis, "excluded": exclusions,
+                "chains_to_design": ",".join(sorted(design_chains)),
+                "fixed_residues": fixed,
+                "parse_these_chains_only": "".join(dict.fromkeys(row[0] for row in axis)),
+            }
+        return jobs
+
+    def proposal_probability_rows(self, bundle, axis, base):
+        """Verify NA-MPNN's specificity archive before projecting its typed axes."""
+        ids = list(bundle["encoded_residues"])
+        expected = {row[3] for row in axis}
+        if len(ids) != len(expected) or set(ids) != expected:
+            raise ValueError(f"{self.alias!r}: NA-MPNN returned different native residue IDs")
+        native_index = {name: index for index, name in enumerate(ids)}
+        row_order = [native_index[row[3]] for row in axis]
+        ppm = np.asarray(bundle["predicted_ppm"])
+        if (ppm.ndim != 2 or ppm.shape[0] != len(ids)
+                or not np.isfinite(ppm).all() or (ppm < 0).any()):
+            raise ValueError(f"{self.alias!r}: invalid NA-MPNN specificity matrix")
+        vocabulary = bundle["restype_to_int"]
+        native_sequence = np.asarray(bundle["true_sequence"])
+        mask = np.asarray(bundle["mask"])
+        if native_sequence.shape != (len(ids),) or mask.shape != (len(ids),) or not np.all(mask == 1):
+            raise ValueError(f"{self.alias!r}: NA-MPNN did not encode all working-parent residues")
+        matrices = []
+        for kind, mask_key in zip(self.supported_types, ("protein_mask", "rna_mask", "dna_mask"), strict=True):
+            indices = [i for i, row in enumerate(axis) if base.protomers[row[1]].type == kind]
+            if not indices:
+                continue
+            columns = dict(zip(self._alphabet_for_type(kind), self._probability_columns_for_type(kind), strict=True))
+            native_rows = [row_order[i] for i in indices]
+            # The native shared-token setting can encode fixed RNA rows through
+            # DNA tokens, but maintains RNA/DNA structural masks separately.
+            native_kind = np.asarray(bundle[mask_key])
+            if native_kind.shape != (len(ids),) or not np.all(native_kind[native_rows] == 1):
+                raise ValueError(f"{self.alias!r}: NA-MPNN returned the wrong polymer mask")
+            column_indices = [vocabulary[columns[aa]] for aa in get_aa_order(kind)]
+            if not all(native_sequence[row_order[i]] == vocabulary[columns[axis[i][4]]] for i in indices):
+                raise ValueError(f"{self.alias!r}: NA-MPNN native tokens do not encode the working parent")
+            matrices.append((kind, indices, ppm[np.ix_(native_rows, column_indices)]))
+        return matrices, ids
 
     def compute_mutation(
         self, mutation_input_features: Dict[str, Dict[str, object]]

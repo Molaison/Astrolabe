@@ -402,6 +402,12 @@ def build_persisted_run_config(args: Any, *, resolve: bool = False) -> Any:
     mutator_cfg = raw.get("mutator")
     # Proposal composition is run intent, not a replaceable backend default.
     mutator_preserve_keys = {"proposal_batch"}
+    if isinstance(mutator_cfg, dict):
+        from astrolabe.mutator_config import MUTATOR_DEFAULTS, mutator_implementation
+        aliases = set(mutator_cfg.get("enabled_aliases") or ())
+        for alias, term in (mutator_cfg.get("mutator_terms") or {}).items():
+            if alias in aliases and isinstance(term, dict):
+                mutator_preserve_keys.update(MUTATOR_DEFAULTS.get(mutator_implementation(term), ()))
     diagnostics = (
         mutator_cfg.get("state_conflict_diagnostics")
         if isinstance(mutator_cfg, dict)

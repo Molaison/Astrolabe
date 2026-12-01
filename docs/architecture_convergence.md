@@ -761,3 +761,61 @@ Native numerical replays: `/tmp/astrolabe-mpnn-logits.pjbuwbbR/{native,shared-se
 The coverage is intentionally partial: other scientific adapters, cross-alias
 MPNN weight sharing, background supply, transition gates, durable recovery, GPU
 performance and multi-candidate structure stacks were not qualified.
+
+### All Mutator proposal adapters
+
+This extends the `aa91b35` proposal-only and ordinary Trial paths without
+changing legacy execution for a run that omits `mutator.proposal_batch`.
+All 24 enabled built-in registered names resolve to a proposal adapter.
+SurfDesign and SurfPro are disabled at startup and not advertised by the
+registry; neither a historical type name nor `mpnn.backend` can activate them.
+The `mpnn.backend` discriminator resolves the same active implementation in
+preflight, environment planning and construction; saved configurations retain
+the selected backend defaults.
+
+- **One request, two composition rules.** Independent rows combine one vote
+  per alias per site. A native correlated sample supplies complete Segment
+  replacements, its native sample identity and optional sequence-bound
+  coordinates; it is accepted into the combination as a whole or not at all.
+  Ordered branches apply each alias on a temporary working copy. Identical
+  branches share a native response only while sequence, coordinate identity,
+  allocation and previous joint handoffs match. Siblings from one native bank
+  are consumed without replacement before reusing a sample. Trial evaluates
+  one candidate and accepts it under its original Decision, not by batch rank.
+- **Generated geometry.** A bounded RFD4 reconstruction does not consume an
+  arbitrary number of point edits. The configured variable Segment bounds own
+  its length. RFD4 stays exclusive within a stage and generated coordinates
+  are published with their native request and exact proposed sequence. Trial
+  can evaluate an unchanged parent's previously prepared geometry without
+  relabeling the originating request. Attempt-driven RFD4 feedback remains
+  one actual Trial proposal at a time.
+
+**Executed acceptance** (f102; no production or queued test):
+
+| Family / entry | Observation |
+| --- | --- |
+| Sequence/MCMC and MPNN/vdM CPU CLI | Ordinary Trial reused supplies `1,1,1,4` in unordered and stack modes after four rejections. Four equal vdM→ProteinMPNN branches shared one producer and one downstream proposal call. A separate six-branch MCMC→ProteinMPNN logits run made one MCMC request and two downstream proposal calls, one for each distinct working sequence. |
+| MotifBreaker CPU CLI | Native Rosetta DSSP on the retained AAA fixture supplied the same motif targets at budgets 1 and 2. The daemon returned zero edits at budget 1, the complete two-edit motif at 2. |
+| DPLM and ESM2 CPU CLI | DPLM masked two independent sites and returned all three native sample identities once, producing three unique candidates with no coordinate record. ESM2 reported one CPU request and one selected probability row. Native replay also checked ESM-IF1, ESM3 and CarbonDesign, including resident process reuse and a missing-Cα alignment control. |
+| ESM-IF1 with Predocker | A public CPU run used the derived coordinates both for its Selector and for the native request and logged the original and prepared paths separately. The exact selected range had two design rows. |
+| NA-MPNN CPU CLI and native replay | Canonical `mpnn.backend: nampnn` read 1BNA and returned 12×4 DNA rows and four native samples; a stale configured base was rejected by the retained-coordinate evaluator. The mixed RNA/protein replay returned 40×4 RNA rows, four native samples and no fixed-protein rows. |
+| Proton CPU native replay and CLI | Original v6 checkpoint and registered EV6 assets produced two whole 2-edit genotypes on one loaded worker; matching legacy seed yielded the same result. The public vdM→Proton stack read the pair preview and produced `AAAA → HAAH → HHAH` at budgets 2 and 1. A lower total budget or stale geometry was rejected before a Proton request. |
+| RFD4 GPU ordinary Trial | Two local no-wait Uplift tasks completed on the registered native checkpoint. The fixed-topology task released A3 and A5 and returned unrefolded coordinates with zero substitutions. The separate bounded caffeine fixture changed the mutable `A_1` from 100 aa to 99 aa within [98,102], kept CFF, and recorded a reconstruction rather than point mutations. Both retained the generated CIF, annotated input and backend record. |
+| DynamicMPNN CPU | An isolated dependency layer on a13 enabled the exact upstream `1f3e326` and `multi_chain_reload.ckpt`. The public CLI and the independent native replay used the original 1K2H-4/1ZFS-13 structures; the daemon returned 91×20 probability rows from 3 native draws over a 93-residue shared target. Both locked sites were verified in the decoded samples and excluded from the published rows. Same-seed replay with reversed states was bit-identical; stale coordinates and a singleton state were rejected before another native request. The public CLI initially exposed the parent's PyG ahead of the venv; the built-in daemon now isolates that import path. |
+
+Integrated CLI receipts: `/tmp/astrolabe-unify-all.d0uWboEQ/`.
+Independent native replays: `/tmp/astrolabe-mutator-seq.6ZSXBUEM/`,
+`/tmp/astrolabe-mutator-specialized.APllHbSa/`, and
+`/tmp/astrolabe-coupled-adapter.tHhTOmeV/`.
+DynamicMPNN native receipts: `/tmp/astrolabe-dynamic-multichain.SctWdveU/`;
+runtime and dependency lock:
+`/xcf26/zpzeng/scientific-tool-runtimes/dynamicmpnn-1f3e326-a13-cpu-20261201/README.md`.
+
+The integrated local `main` tree replayed `mpnn.backend: dynamicmpnn`
+with the same 91 editable rows, 3 native draws and 2 verified locks.
+Its separate Trial rollback replay kept the original parent invocation
+and supply order `(1,0), (1,1), (1,2), (4,0)` across five rejected
+stage-entry attempts; evaluator inputs and acceptance matched the
+previous rollback control. The ESM-IF1 Predocker replay also retained
+the source and prepared path binding on this tree. Release receipts:
+`/tmp/astrolabe-all-mutators-main.CAm230FY/`.

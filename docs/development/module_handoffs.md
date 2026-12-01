@@ -43,8 +43,8 @@
 | 目标写法 | 查找的对象 | 当前边界 |
 | --- | --- | --- |
 | `<oligomer>.<evaluator_alias>.<metric>`，例 `AB.Af3.plddt` | 从交给消费者的评估中，按复合物和 Evaluator **配置 alias** 定位唯一调用，再读取随该结果发布的标量。 | [LossEngine](../../astrolabe/losses/base.py) 和 [Predocker `_condition`](../../astrolabe/structure_processors/base.py) 已接通 `plddt`、`ptm`、`iptm`。Predocker 仍读取最后接受的评估（提案显式绑定基础评估时，读取该评估）。该语法不开放带轴观测、PAE 聚合或 `best` 历史值。 |
-| `<evaluator_alias>.structure`，例 `Af3.structure` | 该 Evaluator alias 发布的结构。当前操作在复合物作用域内时取该复合物；接受结构映射的入口可取多个复合物的明确映射。 | 现有提案批接受 `Af3.structure` 和 `.Af3.structure`：从当次评估记录按 alias 和复合物取唯一原始结构，不支持引用任意候选。见[原有解析](../../astrolabe/mutator_config.py)及[消费者](../../astrolabe/mutators/proposal_batch.py)。 |
-| `<mutator_alias>.structure`，例 `VdmStep.structure` | 绑定到指定 Mutator 提案的派生坐标；用于 stack 下一步时，交付该提案的工作序列和结构。 | [统一提案入口](mutator.md) 已接通单候选 `vdm_pair → MPNN`；可用 `.VdmStep.structure` 或 `VdmStep.structure`。不应用到别的候选或落后于当前工作序列的坐标。 |
+| `<evaluator_alias>.structure`，例 `Af3.structure` | 该 Evaluator alias 发布的结构。当前操作在复合物作用域内时取该复合物；接受结构映射的入口可取多个复合物的明确映射。 | 提案批支持前导点或无前导点：从本阶段父评估记录按 alias 和复合物取唯一原始结构，不允许引用任意候选。见[解析](../../astrolabe/mutator_config.py)与[消费者](../../astrolabe/mutators/proposal_batch.py)。 |
+| `<mutator_alias>.structure`，例 `VdmStep.structure` | 绑定到指定 Mutator 提案的派生坐标；用于 stack 下一步时，交付该提案的工作序列和结构。 | [统一提案入口](mutator.md) 支持多条候选分支分别读取 `.VdmStep.structure` 或 `VdmStep.structure`。不应用到别的候选或落后于当前工作序列的坐标。 |
 
 - **同一个引用解析 owner，按消费入口限定类型。** 配置校验检查作用域、alias、可引用产物和依赖环；运行时核对结果属于哪次调用、哪份父状态、哪个复合物及哪个样本或已声明的归约。装配标识、alias、指标名是引用的路径，不是可以随意访问的 Python 属性。结构引用返回结构或明确的结构映射，条件不直接把结构或未归约数组当布尔量。接入时复用既有结构/分数所有者，不给每个模块复制一套字符串解释。
 - **引用作用域不得漂移。** 为消费请求绑定接受的父状态或显式工作分支；后续的同名 alias、晚到结果和其他轨迹不改写该绑定。若一个引用有多个可能样本或结构，要求显式选择或由模块合同声明归约；没有匹配对象、轴不对或出现歧义就按必需/可选合同失败或记录跳过，不自动取最新、第一项或其他后端。
@@ -77,6 +77,6 @@
 3. **新状态提交后，才清理失效候选。** 单父示例：A 已接受，Mutator 准备同父的 B/C/D。B 的 Evaluator 返回不代表 B 已接受。B 被拒绝时，A 仍是父状态，C/D 只有在后续 step/预算/条件仍匹配时才可用；B 通过 Loss 与接受判定并提交后，A 池中待派发的 C/D 立即退出，Mutator 开始为 B 供给。若仅阶段或证据变化却使提案条件失效，同样重建对应池。多父策略只停发已被策略淘汰或上下文过期的池，不清仍在 frontier 的父节点。
 4. **清的是派发资格，不是执行记录或所有缓存。** 未发出的过期候选不启动；已经发出的、运行中或结果未知的仍由原 owner 对账，保留预算用量、回执及产物；晚到结果不能自动提交为新父状态。不能为了腾位置重发未知请求。模型实例、结构索引、可复用特征和编译产物按各自依赖继续用；旧候选的已抽样序列不能跨父状态改记为新样本。
 
-现有 `run --proposal-only` 证明了同源提案可批量返回，既有 `async_mutator` 证明了某些路径能在远端等待时推进其他工作；前者没有消费/接受闭环，后者的提案 continuation 为单 live proposal。**二者都不是上述可连续补位和按父状态清池的通用实现。**
+现有 `run --proposal-only` 批量返回同源提案，普通 Trial 在显式启用 `mutator.proposal_batch` 时按顺序消费并对新父状态失效；既有 `async_mutator` 路径仍是单 live proposal。**这些机制不等同于支持异步连续补位或持久恢复。**
 
 验收用同一后端、输入、seed、预算和接受策略，对照不开与开启提前供给：核对拒绝继续使用同父、接受后不再派发旧候选、晚到响应仍被记账、恢复后不重发或改变抽样及接受结果。另计 Mutator 生产耗时、Evaluator 等候候选的空闲时间、就绪队列峰值与因过期未派发的候选数；若只是多生成并丢弃候选，没有缩短等候，不算消除了 Mutator 瓶颈。队列深度、预生成上限及策略允许额外生产多少尚无通用默认。

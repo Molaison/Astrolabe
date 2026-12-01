@@ -407,6 +407,22 @@ class RFD4Backend:
                                           tuple(tuple(x) for x in validation["sequences"]), digest,
                                           checksums["generated.cif"], False)
 
+    def generate_proposal(self, request):
+        """Return the accepted native transport receipt, or an explicit cache replay."""
+        from astrolabe.mutators.native_daemons import proposal_daemon_receipt
+
+        with self._mutex:
+            generated = self.generate(request)
+            if generated.cache_hit:
+                receipt = {"request_id": generated.request_digest}
+            else:
+                receipt = proposal_daemon_receipt(self._client)
+            return generated, {
+                **receipt, "backend": "rfd4", "seed": request.seed,
+                "generation_digest": generated.request_digest,
+                "cache_hit": generated.cache_hit,
+            }
+
     def shutdown(self):
         with self._mutex:
             if self._client is not None:

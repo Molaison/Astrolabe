@@ -1,10 +1,13 @@
+from argparse import Namespace
+from pathlib import Path
 from typing import Tuple, Any, Dict
 
 import esm2
+import numpy as np
 import torch
 import torch.nn.functional as F
 from biotite.structure import filter_peptide_backbone
-from biotite.structure import get_chains
+from biotite.structure import get_chains, get_residues, get_residue_starts
 from biotite.structure.io import pdbx, pdb
 from esm2.inverse_folding.util import get_atom_coords_residuewise, CoordBatchConverter
 
@@ -35,14 +38,17 @@ def load_structure(fpath, chain=None):
     Returns:
         biotite.structure.AtomArray
     """
-    if fpath.endswith("cif"):
+    suffix = Path(fpath).suffix.lower()
+    if suffix in {".cif", ".mmcif"}:
         with open(fpath) as fin:
             pdbxf = pdbx.CIFFile.read(fin)
         structure = pdbx.get_structure(pdbxf, model=1)
-    elif fpath.endswith("pdb"):
+    elif suffix == ".pdb":
         with open(fpath) as fin:
             pdbf = pdb.PDBFile.read(fin)
         structure = pdb.get_structure(pdbf, model=1)
+    else:
+        raise ValueError(f"ESM-IF1 needs a PDB or CIF structure, got {fpath!r}")
     bbmask = filter_peptide_backbone(structure)
     structure = structure[bbmask]
     all_chains = get_chains(structure)
@@ -70,13 +76,15 @@ def prepare_if1_coords(model, coords, confidence=None):
     return batch_coords, confidence, padding_mask
 
 
-def esm_extract_probs(
-    model, coords, partial_seq=None, temperature=1.0, confidence=None, prepared=None
-):
+def esm_extract_probs(model, coords, partial_seq=None, temperature=1.0, confidence=None,
+                      prepared=None, proposal_seed=None):
     with torch.no_grad():
         L = len(coords)
         # Convert to batch format
         device = next(model.parameters()).device
+        generator = None
+        if proposal_seed is not None:
+            generator = torch.Generator(device=device).manual_seed(proposal_seed)
         if prepared is None:
             prepared = prepare_if1_coords(model, coords, confidence)
         batch_coords, confidence, padding_mask = (
@@ -110,7 +118,7 @@ def esm_extract_probs(
             logits /= temperature
             probs = F.softmax(logits, dim=-1)
             complex_probs[i - 1] = probs[:, 4:24]
-            sampled_tokens[:, i] = torch.multinomial(probs, 1).squeeze(-1)
+            sampled_tokens[:, i] = torch.multinomial(probs, 1, generator=generator).squeeze(-1)
         sampled_seq = sampled_tokens[0, 1:]
     return {"sampling_probs": complex_probs.unsqueeze(0).cpu()}
 
@@ -140,11 +148,12 @@ class ESMIF1Mutator(Mutator):
             )
             self.alphabet = self.runner.alphabet
         else:
-            with device_guard("esm_if1", phase="load"):
+            self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+            with device_guard("esm_if1", device=self.device, phase="load"), torch.serialization.safe_globals([Namespace]):
                 model, self.alphabet = esm2.pretrained.esm_if1_gvp4_t16_142M_UR50()
                 # use eval mode for deterministic mutation_output e.g. without random dropout
                 model.eval()
-                self.runner = model.cuda()
+                self.runner = model.to(self.device)
         self.predocker = predocker
         self.position_selector = position_selector
         self.aa_order = self.alphabet.all_toks[4:24]
@@ -163,6 +172,33 @@ class ESMIF1Mutator(Mutator):
             mutation_output[oligo_name] = oligo_output
 
         return mutation_output
+
+    def prepare_proposal_features(self, prompts, axes, scores, seeds, *, predocked=False):
+        if self.predocker is not None and not predocked:
+            scores = run_nested_predocker_on_scores(self.predocker, scores)
+        features, coordinate_axes = {}, {}
+        for name, prompt in prompts.items():
+            path = scores.complex_paths.get(name)
+            if not path:
+                raise ValueError(f"ESM-IF1 has no input structure for {name!r}")
+            spans = axes[name]
+            structure = load_structure(str(path), [chain for _, chain, _, _ in spans])
+            chain_coords, chain_rows = [], []
+            for proto, chain, start, end in spans:
+                atoms = structure[structure.chain_id == chain]
+                if len(get_residues(atoms)[0]) != end - start:
+                    raise ValueError(f"ESM-IF1 coordinate rows do not match {name!r}/{chain} ({proto!r})")
+                rows = atoms[get_residue_starts(atoms)]
+                ids = [f"{chain}:{number}{code.strip()}" for number, code in zip(rows.res_id, rows.ins_code)]
+                if len(set(ids)) != len(ids):
+                    raise ValueError(f"ESM-IF1 has duplicate residue identifiers in {name!r}/{chain}")
+                chain_rows.extend(ids)
+                chain_coords.append(get_atom_coords_residuewise(["N", "CA", "C"], atoms))
+            features[name] = {
+                "coords": np.concatenate(chain_coords), "partial_seq": prompt, "proposal_seed": seeds[name],
+            }
+            coordinate_axes[name] = {"native_residue_ids": chain_rows, "structure_source": str(path)}
+        return features, coordinate_axes
 
     def shutdown(self) -> None:
         shutdown = getattr(self.runner, "shutdown", None)

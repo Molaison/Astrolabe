@@ -400,6 +400,7 @@ class ProtonPottsMPNNRunner:
         self._broker_client = None
         self._broker_identity = "proton_pottsmpnn-" + uuid.uuid4().hex
         self._state = _RunnerState.NEW
+        self._daemon_device: str | None = None
         self._unknown: RequestOutcomeUnknown | None = None
         self._unknown_request: dict[str, Any] | None = None
         self._request_index = 0
@@ -556,6 +557,7 @@ class ProtonPottsMPNNRunner:
             with self._state_lock:
                 if self._state is not _RunnerState.STARTING:
                     raise RuntimeError("Proton-PottsMPNNRunner closed during startup.")
+                self._daemon_device = ready.get("device")
                 self._state = _RunnerState.READY
         except BaseException as error:
             with self._state_lock:
@@ -803,6 +805,7 @@ class ProtonPottsMPNNRunner:
                     "seed_provenance": seed_provenance,
                     "request_id": request_id,
                     "daemon_pid": response.get("pid"),
+                    "daemon_device": self._daemon_device,
                     "model_load_count": response.get("model_load_count"),
                     "request_count": response.get("request_count"),
                 }

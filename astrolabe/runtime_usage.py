@@ -94,11 +94,13 @@ def selected_mutator_aliases(task_cfg):
 
 
 def selected_mutator_terms(task_cfg):
+    from astrolabe.mutator_config import effective_mutator_fields
+
     terms = _select_terms(_terms(task_cfg, "mutator", "mutator_terms"), selected_mutator_aliases(task_cfg))
     section = task_cfg.get("mutator") or {}
     enabled = section.get("enabled_aliases") if isinstance(section, Mapping) else None
     _check_enabled_aliases("mutator", terms, enabled)
-    return terms
+    return {alias: {**term, **effective_mutator_fields(term)} for alias, term in terms.items()}
 
 
 def _active_loss_terms(stages, terms):

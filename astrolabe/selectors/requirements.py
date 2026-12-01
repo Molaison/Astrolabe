@@ -62,20 +62,20 @@ def selected_selector_backends(cfg, raw):
         path = f"mutator.mutator_terms.{alias}"
         try:
             term = cfg.mutator.mutator_terms[alias]
-            kind = str(term["_type"])
+            kind = str(mutators[alias]["_type"])
             kind_key = kind.strip().lower()
             defaults = MUTATOR_DEFAULTS.get(kind_key, ())
             merged = merge_component_config(cfg.mutator, defaults, term, resolve=False)
             if kind_key == "motifbreaker":
-                # This mutator reads secondary structure even if both masks
-                # are disabled, and does not consume position_selector.
+                # DSSP is required even when both motif-specific masks are disabled.
                 source = f"{path}._type"
                 note("_proto_secstruct_map", ROSETTA, source, source)
                 for field, default in MOTIFBREAKER_SELECTOR_DEFAULTS.items():
                     spec = merged.get(field, default)
                     source = f"{path}.{field}"
                     add(spec, source, source, mutation=True)
-                continue
+                if not (raw.get("mutator") or {}).get("proposal_batch"):
+                    continue
             override = merged.get("position_selector")
             if override is None and legacy_aliases is None:
                 legacy_aliases = legacy_mutator_selectors(

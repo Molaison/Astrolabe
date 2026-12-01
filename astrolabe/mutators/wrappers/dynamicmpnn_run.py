@@ -22,6 +22,7 @@ from astrolabe.model_execution import (
     execution_mode,
     restore_random_state,
 )
+from astrolabe.mutators.wrappers.dynamicmpnn_multichain import FACTORY as MULTICHAIN_FACTORY
 from astrolabe.mutators.wrappers.native_dynamicmpnn import (
     DYNAMICMPNN_DAEMON_FACTORY,
     create_handler as create_dynamicmpnn_handler,
@@ -38,6 +39,16 @@ class DynamicMPNNRunner:
     available only through explicit in_process compatibility. torch_device
     defaults to None. A custom factory that uses CUDA must declare and support
     torch_device explicitly.
+
+    For unified proposals a resident factory receives `manifest["proposal"]`
+    with the explicit seed and expected state paths/axes. It returns normalized
+    `sampling_probs`, `native_alphabet`, and actual `native_axes` keyed by
+    assembly, each with the `residue_ids` and `input_sequence` in the common
+    row order. The optional `native_sample_count` counts backend draws, not
+    probability planes. A legacy array-only factory remains valid outside the
+    unified path; it cannot certify the identity of those rows. The built-in
+    `dynamicmpnn_multichain:create_backend` restricts its native axis to one
+    shared target chain per state; all other coordinate chains are fixed.
     """
 
     def __init__(self, config: Mapping[str, Any] | Any):
@@ -45,6 +56,9 @@ class DynamicMPNNRunner:
         self.output_dir = Path(str(cfg.get("output_dir") or cfg.get("out_folder") or "dynamicmpnn_outputs"))
         self.mode = execution_mode(cfg.get("execution_mode"))
         self.backend_factory = cfg.get("backend_factory")
+        self.builtin_multichain = self.backend_factory in {
+            MULTICHAIN_FACTORY, MULTICHAIN_FACTORY.replace(":", "."),
+        } if isinstance(self.backend_factory, str) else False
         self.torch_device = cfg.get("torch_device")
         self.backend_callable = cfg.get("backend_callable")
         self.command_template = cfg.get("command_template")
@@ -56,6 +70,12 @@ class DynamicMPNNRunner:
         self.probabilities_key = str(cfg.get("probabilities_key", "probabilities"))
         self.timeout = cfg.get("timeout", None)
         self.extra_env = dict(cfg.get("env") or {})
+        if self.builtin_multichain:
+            # The selected interpreter owns its graph packages. Inheriting
+            # the coordinator's PYTHONPATH can put the SIF's newer PyG ahead
+            # of a compatible venv. OwnedModelDaemon supplies Astrolabe's
+            # source path; the factory adds the pinned DynamicMPNN checkout.
+            self.extra_env.setdefault("PYTHONPATH", "")
         self._run_index = 0
         self._resident_client = None
         self._in_process_handler = None
@@ -96,6 +116,8 @@ class DynamicMPNNRunner:
             }
         )
 
+        if self.builtin_multichain and self.mode is not ExecutionMode.DAEMON:
+            raise ValueError("The built-in DynamicMPNN multi-chain factory requires daemon execution")
         if self.mode is ExecutionMode.DAEMON:
             if not self.backend_factory:
                 if self.backend_callable:
@@ -125,6 +147,8 @@ class DynamicMPNNRunner:
                 python_bin=cfg.get("python_bin") or sys.executable,
                 cwd=str(self.repo_path) if self.repo_path else None,
                 env=self.extra_env,
+                poolable=not self.builtin_multichain,
+                explicit_seed_only=self.builtin_multichain,
                 request_timeout=(
                     float(request_timeout) if request_timeout is not None else None
                 ),
@@ -139,6 +163,11 @@ class DynamicMPNNRunner:
             restore_random_state(description["random_state"])
 
     def design_sequences(self, **features):
+        proposal = features.get("proposal")
+        if self.builtin_multichain and proposal is None:
+            raise ValueError("The built-in DynamicMPNN multi-chain factory requires a unified proposal")
+        if proposal is not None and (self.mode is not ExecutionMode.DAEMON or not self.backend_factory):
+            raise ValueError("DynamicMPNN unified proposals require a resident backend_factory")
         pdb_paths = self._load_pdb_paths(features)
         if len(pdb_paths) < 2:
             raise ValueError(
@@ -153,9 +182,38 @@ class DynamicMPNNRunner:
         manifest = self._build_manifest(features, pdb_paths, run_dir, probabilities_file)
 
         if self.backend_factory:
+            result = self._request_resident(manifest, features)
+            if proposal is not None:
+                required = {"sampling_probs", "native_axes", "native_alphabet"}
+                if not isinstance(result, Mapping) or not required.issubset(result):
+                    raise ValueError(
+                        "DynamicMPNN proposal factory must return sampling_probs, "
+                        "native_axes and native_alphabet; bare tensors do not certify row identity"
+                    )
+                sampling_probs = self._validate_probabilities(
+                    result["sampling_probs"], Path("<resident DynamicMPNN probabilities>")
+                )
+                native_sample_count = result.get("native_sample_count")
+                if (native_sample_count is not None and
+                        (type(native_sample_count) is not int or native_sample_count < 0)):
+                    raise ValueError("Invalid DynamicMPNN native sample count")
+                output = {
+                    "sampling_probs": sampling_probs,
+                    "native_axes": result["native_axes"],
+                    "native_alphabet": result["native_alphabet"],
+                    "native_sample_count": native_sample_count,
+                }
+                if self.builtin_multichain:
+                    from astrolabe.mutators.native_daemons import proposal_daemon_receipt
+
+                    if result.get("native_scope") != "shared_target_chain":
+                        raise ValueError("The native DynamicMPNN shared-target scope is missing")
+                    output["native_scope"] = result["native_scope"]
+                    output["native_fixed_sites_verified"] = result["native_fixed_sites_verified"]
+                    output["proposal_receipt"] = proposal_daemon_receipt(self._resident_client)
+                return output
             sampling_probs = self._validate_probabilities(
-                self._request_resident(manifest, features),
-                Path("<resident DynamicMPNN probabilities>"),
+                result, Path("<resident DynamicMPNN probabilities>")
             )
             return {
                 "sampling_probs": sampling_probs,
@@ -283,7 +341,7 @@ class DynamicMPNNRunner:
         run_dir: Path,
         probabilities_file: Path,
     ) -> dict[str, Any]:
-        return {
+        manifest = {
             "backend": "Alex-Abrudan/DynamicMPNN",
             "pdb_paths": pdb_paths,
             "fixed_residues_multi": self._load_mapping(features.get("fixed_residues_multi")),
@@ -296,11 +354,17 @@ class DynamicMPNNRunner:
             "probabilities_path": str(probabilities_file),
             "probabilities_key": self.probabilities_key,
         }
+        if features.get("proposal") is not None:
+            manifest["proposal"] = features["proposal"]
+        return manifest
 
     @staticmethod
     def _load_pdb_paths(features: Mapping[str, Any]) -> list[str]:
         if features.get("pdb_path_multi"):
-            with open(features["pdb_path_multi"], "r", encoding="utf-8") as fh:
+            values = features["pdb_path_multi"]
+            if isinstance(values, (list, tuple)):
+                return [str(path) for path in values]
+            with open(values, "r", encoding="utf-8") as fh:
                 return [str(x) for x in json.load(fh)]
         if features.get("pdb_path"):
             return [str(features["pdb_path"])]
