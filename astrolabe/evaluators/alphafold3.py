@@ -167,7 +167,18 @@ class AlphaFold3Evaluator(Evaluator):
             inputs, runtime_config, include_predictions=True, sample_directory=sample_directory, core_input=False,
         )
 
-    def _evaluate_core_projected(self, inputs, runtime_config, *, sample_directory=None):
+    def evaluate_core_for_frozen_confidence(self, request, *, sample_directory: Path):
+        """Collect native sample observations and temporary CIFs for a frozen Raw producer."""
+        def evaluate_projected(inputs, runtime_config):
+            return self._evaluate_core_projected(
+                inputs, runtime_config, sample_directory=sample_directory, archive_native_outputs=False,
+            )
+
+        return self._evaluate_core(request, evaluate_projected=evaluate_projected)
+
+    def _evaluate_core_projected(
+        self, inputs, runtime_config, *, sample_directory=None, archive_native_outputs=True,
+    ):
         with self._evaluation_lock:
             self._require_distinct_sample_seeds(inputs)
             settings = set()
@@ -186,6 +197,7 @@ class AlphaFold3Evaluator(Evaluator):
                 raise UnsupportedCondition("AF3 input cyclic encoding differs from the immutable model owner")
             return self._evaluate_af3(
                 validated, runtime_config, include_predictions=True, sample_directory=sample_directory, core_input=True,
+                archive_native_outputs=archive_native_outputs,
             )
 
     def _bound_cyclic_settings(self):
@@ -211,7 +223,10 @@ class AlphaFold3Evaluator(Evaluator):
                 raise UnsupportedCondition("requested AF3 cyclic encoding is not configured on this resident owner")
         return projected
 
-    def _evaluate_af3(self, inputs, runtime_config, *, include_predictions, sample_directory=None, core_input=False):
+    def _evaluate_af3(
+        self, inputs, runtime_config, *, include_predictions, sample_directory=None, core_input=False,
+        archive_native_outputs=True,
+    ):
         # Legacy scientific configuration is not qualified for concurrent use.
         # Serialize this facade, but do not acquire a whole-evaluation GPU lease.
         with self._evaluation_lock:
@@ -259,7 +274,10 @@ class AlphaFold3Evaluator(Evaluator):
             with span("evaluator.run_host", backend=type(self).__name__):
                 output = request.run_function(prepared_inputs)
             with span("evaluator.prepare_output", backend=type(self).__name__):
-                if include_predictions:
+                if not archive_native_outputs:
+                    scores = StandardScores(names=list(prepared_inputs), plddt={}, complex_paths={})
+                    predictions = request._confidence_samples(output, prepared_inputs, sample_directory)
+                elif include_predictions:
                     scores = request.prepare_output(
                         output, prepared_inputs, frozen_runtime_config, predictions=predictions,
                         sample_directory=sample_directory,
@@ -270,6 +288,26 @@ class AlphaFold3Evaluator(Evaluator):
             # per-request kwargs, buckets, reports and inputs stay on its copy.
             self._af3_antibody_msa_cache = request._af3_antibody_msa_cache
             return scores, tuple(predictions or ())
+
+    def _confidence_samples(self, output, inputs, sample_directory):
+        from astrolabe.evaluators.af3_predictions import af3_state_prediction
+
+        predictions = []
+        for state_index, state in enumerate(inputs):
+            results = output[state]
+            ranking = (
+                (float(sample.metadata["ranking_score"]), (int(seed_result.seed), sample_index))
+                for seed_result in results
+                for sample_index, sample in enumerate(seed_result.inference_results)
+            )
+            _, selected = max(ranking, key=lambda row: row[0], default=(None, None))
+            coordinate_root = sample_directory / f"state-{state_index}"
+            coordinate_root.mkdir()
+            predictions.append(af3_state_prediction(
+                state, results, selected, {}, coordinate_root=coordinate_root,
+                shifted_token_indices=bool(self.query_residue_index_jumps),
+            ))
+        return predictions
 
     @property
     def _context(self):

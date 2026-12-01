@@ -43,7 +43,10 @@ class Evaluator:
             coordinates.cleanup()
             raise
 
-    def _evaluate_core(self, request: EvaluationRequest, *, sample_directory: Path | None = None) -> CoreEvaluation:
+    def _evaluate_core(
+        self, request: EvaluationRequest, *, sample_directory: Path | None = None,
+        evaluate_projected=None,
+    ) -> CoreEvaluation:
         if (not isinstance(request, EvaluationRequest)
                 or not isinstance(request.request_id, str) or not request.request_id):
             raise ValueError("Expected an EvaluationRequest with a request ID")
@@ -87,7 +90,9 @@ class Evaluator:
             inputs[state] = projected
         with span("evaluator.core_request", backend=type(self).__name__, request_id=request.request_id):
             runtime_config = deepcopy(dict(request.runtime_config))
-            if sample_directory is None:
+            if evaluate_projected is not None:
+                scores, predictions = evaluate_projected(inputs, runtime_config)
+            elif sample_directory is None:
                 scores, predictions = self._evaluate_core_projected(inputs, runtime_config)
             else:
                 scores, predictions = self._evaluate_core_projected_for_sample_loss(
