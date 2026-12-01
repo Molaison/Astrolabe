@@ -235,8 +235,14 @@ envs:
     channels: ["conda-forge"]
     conda:
       - "pip"
+    pip_env:
+      # Do not satisfy dependencies with packages the container cannot see.
+      PYTHONNOUSERSITE: "1"
+      PYTHONPATH: ""
     pip:
       - "-e {{REPO_ROOT}}/vendor/opendde[gpu]"
+    commands:
+      - "python -I -m runner.batch_inference --help"
     export:
       subprocess_envs.opendde.python_bin:
         value: "{{PREFIX}}/bin/python"

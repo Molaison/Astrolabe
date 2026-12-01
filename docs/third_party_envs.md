@@ -181,6 +181,12 @@ optional isolated env as well:
 python3 scripts/installation/env_setup.py --only opendde,opendde_assets -y
 ```
 
+The OpenDDE recipe installs Python dependencies without the host user site or
+`PYTHONPATH`, then starts the actual OpenDDE CLI with Python isolation. For an
+existing managed environment that was installed before this check, rerun
+`env_setup.py --only opendde --rerun pip_editable,commands -y` with the same
+root prefix to install any missing dependencies without recreating the environment.
+
 OpenDDE runtime data is rooted at `weight_path.opendde` / `OPENDDE_ROOT_DIR` and
 should contain `checkpoint/opendde.pt`, `common/`, and optionally
 `search_database/` for template or RNA-MSA preprocessing. The Astrolabe wrapper defaults
