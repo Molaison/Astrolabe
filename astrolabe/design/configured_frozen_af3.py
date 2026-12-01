@@ -184,6 +184,7 @@ def _check_protein_ipsae2(raw: FrozenProteinIPSAE2, reference: Blob, base: Matri
 
 def read_configured_frozen_af3_evidence(
     scores: StandardScores, data: DataStore, *,
+    request_id: str | None = None,
     required_contact_plan: tuple[NamedContactPAE, ...] = (),
     require_protein_ipsae2: bool = False,
 ) -> ConfiguredFrozenAF3Evidence:
@@ -192,7 +193,7 @@ def read_configured_frozen_af3_evidence(
     Older configured scores have only a base. Requirements let callers reject
     absent addenda or a changed name, Selector, cutoff, direction or reduction.
     """
-    base = read_configured_frozen_af3(scores, data)
+    base = read_configured_frozen_af3(scores, data, request_id=request_id)
     states = {state.state for state in base.states}
     required = _normalize_contact_plan(required_contact_plan, states)
     reference = scores.frozen_af3_raw
@@ -220,6 +221,14 @@ def read_configured_frozen_af3_evidence(
     if require_protein_ipsae2 and protein is None:
         raise ValueError("Configured frozen AF3 evidence lacks protein IPSAE2 coverage")
     return ConfiguredFrozenAF3Evidence(base, named, protein)
+
+
+def read_configured_frozen_af3_queries(
+    scores: StandardScores, data: DataStore, *, request_id: str | None = None,
+) -> tuple[MatrixFreePredictionRaw, NamedContactPAERaw | None, FrozenProteinIPSAE2 | None]:
+    """Return the base, named contacts, and protein IPSAE2 for one dispatch."""
+    evidence = read_configured_frozen_af3_evidence(scores, data, request_id=request_id)
+    return evidence.base, evidence.named_contact_pae, evidence.protein_ipsae2
 
 
 def _freeze_addendum(data, reference, raw, folds, core, contact_plan, protein_ipsae2):
