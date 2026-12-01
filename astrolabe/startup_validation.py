@@ -18,7 +18,7 @@ from astrolabe.backend_startup import validate_backend_settings
 from astrolabe.scoring_startup import validate_scoring_settings
 from astrolabe.component_config import merge_component_config
 from astrolabe.evaluation_metric_reference import SCALAR_METRICS, parse_score_expression
-from astrolabe.loss_config import loss_parameter_errors
+from astrolabe.loss_config import loss_needs_sample_evidence, loss_parameter_errors
 from astrolabe.mutator_config import MUTATOR_DEFAULTS, effective_mutator_fields, mutator_implementation
 from astrolabe.predocker_config import merge_predocker_config, predocker_implementation, validate_predocker_options
 from astrolabe.stage_config import resolve_mutation_num
@@ -517,6 +517,16 @@ def validate_startup_config(
         oligo = default_stage.get("oligo") if isinstance(default_stage, dict) else None
         if not isinstance(oligo, (list, tuple)) or len(oligo) != 1:
             errors.append("stages.default.oligo: explicit_core requires exactly one folding state")
+        elif isinstance(oligo[0], str):
+            states = {oligo[0].lstrip("-~")}
+            for alias in terms_by_family["loss"]:
+                try:
+                    needs_sample = loss_needs_sample_evidence(cfg["loss"]["loss_terms"][alias], states)
+                except (ValueError, OmegaConfBaseException):
+                    # The selected Loss configuration gets its own validation below.
+                    continue
+                if needs_sample:
+                    errors.append(f"loss.loss_terms.{alias}: explicit_core does not support live sample-level Loss")
     all_losses = not bool(stages)
     for stage in stages.values():
         if not isinstance(stage, dict):

@@ -194,6 +194,17 @@ def loss_oligomers(options):
     return [name.strip() for name in value]
 
 
+def loss_needs_sample_evidence(options, states):
+    kind = options.get("_type") if isinstance(options, Mapping) else None
+    if not isinstance(kind, str) or kind not in SAMPLE_SELECTOR_LOSSES:
+        return False
+    source, _ = resolve_sample_loss_selectors(kind, options)
+    if source != SAMPLE:
+        return False
+    scoped = loss_oligomers(options)
+    return scoped is None or bool(states.intersection(scoped))
+
+
 def loss_parameter_errors(options, *, path, kind, required, optional):
     required = set(required or ())
     optional = set(optional or ())

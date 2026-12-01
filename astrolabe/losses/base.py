@@ -25,8 +25,9 @@ from astrolabe.evaluation_metric_reference import (
 )
 from astrolabe.evaluators.evidence import resolve_evaluation_scalar
 from astrolabe.loss_config import (
-    INTRINSIC_PARAMS, PAIR_PAE_LOSSES, SAMPLE_SELECTOR_LOSSES, TMSCORE_LOSSES, loss_oligomers,
-    loss_parameter_errors, resolve_sample_loss_selectors, resolve_tmscore_selectors,
+    INTRINSIC_PARAMS, PAIR_PAE_LOSSES, SAMPLE_SELECTOR_LOSSES, TMSCORE_LOSSES,
+    loss_needs_sample_evidence, loss_oligomers, loss_parameter_errors,
+    resolve_sample_loss_selectors, resolve_tmscore_selectors,
 )
 from astrolabe.losses.utils import LossRegistry
 from astrolabe.score_contributions import (
@@ -196,22 +197,14 @@ class LossEngine:
         states = set(oligomers)
         for alias in self.defined_losses:
             try:
-                spec = self.defined_losses[alias]
-                kind = spec.get("_type") if isinstance(spec, Mapping) else None
-                if not isinstance(kind, str) or kind not in SAMPLE_SELECTOR_LOSSES:
-                    continue
-                source, _ = resolve_sample_loss_selectors(kind, spec)
-                if source != SAMPLE:
-                    continue
-                selected = loss_oligomers(spec)
+                if loss_needs_sample_evidence(self.defined_losses[alias], states):
+                    return True
             except (ValueError, OmegaConfBaseException):
                 # An unused alias can contain unresolved site settings. Its
                 # owning stage validates it before use, not this dispatch.
                 if self.active_loss_terms is not None and alias not in self.active_loss_terms:
                     continue
                 raise
-            if selected is None or states.intersection(selected):
-                return True
         return False
 
     def setup(
