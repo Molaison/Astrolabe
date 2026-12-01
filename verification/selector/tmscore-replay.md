@@ -16,6 +16,10 @@
 
 本次 f102 回执：`/tmp/astrolabe-tmscore-replay.lazzvVrf/{baseline,candidate}.log`。
 
+## 启动和安装计划
+
+同一合并树上，独立任务同时启用双侧 `tmscore` 和 `binder_pair_tmscore`，另定义未启用的 CDR Loss。`astrolabe run --dry-run --print-config` 保留四个 Selector；固定模板侧显式声明 `source: evaluation` 时退出 2。安装计划列出 USalign、四处 Gemmi 裁剪依赖以及只在模板侧用到的 Biotite，不列未启用的 ANARCII。只启用旧 `binder_chain` 的计划列出 USalign，不增加 Selector/Gemmi。任务、有效配置和回执：f102 的 `/tmp/astrolabe-goal-acceptance.NKZl7c/tm-*`。
+
 ## 重跑
 
 在 f102 的候选工作树根目录运行。仅使用现有容器、Python 和 USalign；在 `/tmp` 留存夹具与 stdout 日志。日志中的 query/reference 来自评分回放绑定，不是重新预测或生产轨迹。

@@ -4,7 +4,10 @@ from omegaconf import OmegaConf
 from omegaconf.errors import OmegaConfBaseException
 
 from astrolabe.component_config import merge_component_config
-from astrolabe.loss_config import SAMPLE_CONFIDENCE_LOSSES, resolve_confidence_selectors
+from astrolabe.loss_config import (
+    SAMPLE_CONFIDENCE_LOSSES, TMSCORE_LOSSES,
+    resolve_confidence_selectors, resolve_tmscore_selectors,
+)
 from astrolabe.mutator_config import (
     MEMBRANE_SELECTOR_MUTATORS, MOTIFBREAKER_SELECTOR_DEFAULTS, MUTATOR_DEFAULTS,
     legacy_mutator_selectors, mutator_position_selector, normalize_membrane_label_selectors,
@@ -110,16 +113,22 @@ def selected_selector_backends(cfg, raw):
     for alias in losses:
         term = cfg.loss.loss_terms[alias]
         kind = term.get("_type")
-        if kind not in SAMPLE_CONFIDENCE_LOSSES:
+        if kind not in SAMPLE_CONFIDENCE_LOSSES and kind not in TMSCORE_LOSSES:
             continue
         path = f"loss.loss_terms.{alias}"
         try:
-            coordinate_source, specs = resolve_confidence_selectors(kind, term)
+            if kind in TMSCORE_LOSSES:
+                coordinate_source, specs = None, resolve_tmscore_selectors(kind, term)
+            else:
+                coordinate_source, specs = resolve_confidence_selectors(kind, term)
         except (ValueError, OmegaConfBaseException) as exc:
             raise ValueError(f"{path}: {exc}") from exc
         for field, spec in specs.items():
             field_path = f"{path}.{field}"
-            if coordinate_source == SAMPLE:
+            if kind in TMSCORE_LOSSES:
+                # USalign input must be cropped even for a position-only Selector.
+                note("tmscore_coordinate_crop", NATIVE_COORDINATES, field_path, field_path)
+            elif coordinate_source == SAMPLE:
                 source_path = f"{field_path}.source"
                 note("sample_coordinate_axis", NATIVE_COORDINATES, field_path, source_path)
             add(spec, field_path, field_path, mutation=False)
@@ -129,6 +138,8 @@ def selected_selector_backends(cfg, raw):
 def selector_backend_reason(record):
     if record["selector"] == "sample_coordinate_axis":
         return f"{record['source']}: source: sample verifies native coordinate labels"
+    if record["selector"] == "tmscore_coordinate_crop":
+        return f"{record['source']}: USalign inputs are cropped by native coordinate labels"
     reason = f"{record['consumer']}: {record['selector']}() uses backend {record['backend']!r}"
     if record["source"] != record["consumer"]:
         reason += f" (from {record['source']})"

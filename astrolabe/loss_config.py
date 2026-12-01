@@ -9,6 +9,7 @@ from astrolabe.selectors.spec import EVALUATION, SAMPLE, resolve_selector_spec
 
 INTRINSIC_PARAMS = frozenset({"oligomer_specific"})
 SAMPLE_CONFIDENCE_LOSSES = frozenset({"plddt", "pae", "pde"})
+TMSCORE_LOSSES = frozenset({"tmscore", "binder_pair_tmscore"})
 
 
 def legacy_loss_params(kind):
@@ -55,6 +56,41 @@ def resolve_confidence_selectors(kind, options):
     if directed and source != SAMPLE:
         raise ValueError("left/right require source: sample on both Selectors")
     return source, specs
+
+
+
+def parse_tmscore_selector(spec, *, fixed_template):
+    """TM-score always selects from the coordinates bound to one side."""
+    parsed = resolve_selector_spec(spec)
+    if parsed.source is not None and (fixed_template or parsed.source != EVALUATION):
+        raise ValueError(
+            f"source {parsed.source!r} is not supported here; "
+            "use the structure bound to this side of the loss"
+        )
+    return parsed
+
+
+def resolve_tmscore_selectors(kind, options):
+    specs = {
+        field: options[field]
+        for field in ("query_selector", "reference_selector")
+        if options.get(field) is not None
+    }
+    if kind == "binder_pair_tmscore":
+        if options.get("binder_chain") is not None:
+            if specs:
+                raise ValueError("cannot combine binder_chain with query_selector or reference_selector")
+        elif len(specs) != 2:
+            raise ValueError("requires binder_chain or both query_selector and reference_selector")
+    for field, spec in specs.items():
+        side = field.removesuffix("_selector")
+        if kind == "tmscore" and options.get(f"{side}_chain") is not None:
+            raise ValueError(f"use either {side}_chain or {field}")
+        try:
+            parse_tmscore_selector(spec, fixed_template=kind == "tmscore" and side == "reference")
+        except ValueError as exc:
+            raise ValueError(f"{field}: {exc}") from exc
+    return specs
 
 
 def _may_reference_legacy_selector_mode(value):

@@ -17,6 +17,7 @@ from Bio.PDB import PDBIO, PDBParser, MMCIFParser, Select
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
 
 from astrolabe.core import global_config
+from astrolabe.loss_config import parse_tmscore_selector
 from astrolabe.losses.base import loss_registry
 
 
@@ -594,15 +595,9 @@ def _write_tm_selection(source, output, name, spec, *, fixed_template):
     import gemmi
 
     from astrolabe.selectors.selection import SelectionContext
-    from astrolabe.selectors.spec import EVALUATION, resolve_selector_spec
     from astrolabe.selectors.utils import select, validate_selector_occurrences
 
-    parsed = resolve_selector_spec(spec)
-    if parsed.source is not None and (fixed_template or parsed.source != EVALUATION):
-        raise ValueError(
-            f"source {parsed.source!r} is not supported here; "
-            "use the structure bound to this side of the loss"
-        )
+    parse_tmscore_selector(spec, fixed_template=fixed_template)
     context = SelectionContext.from_structures({name: source})
     validate_selector_occurrences(spec, context)
     sites = select(spec, context).sites

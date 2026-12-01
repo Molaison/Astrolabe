@@ -6,8 +6,9 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
 
-from astrolabe.runtime_usage import analyze_runtime_usage
+from astrolabe.loss_config import TMSCORE_LOSSES
 from astrolabe.predocker_config import predocker_implementation
+from astrolabe.runtime_usage import analyze_runtime_usage
 
 
 def _repo_root() -> Path:
@@ -140,8 +141,8 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
     evaluator_terms_used = usage.evaluator_terms
     mutator_terms_used = usage.mutator_terms
     predocker_terms_used = usage.predocker_terms
-    tool_loss_types = {
-        "tmscore", "min_dssp_fractions", "ananas_rmsd_raw", "ananas_rmsd_norm",
+    tool_loss_types = TMSCORE_LOSSES | {
+        "min_dssp_fractions", "ananas_rmsd_raw", "ananas_rmsd_norm",
         "ph_core_network", "interface_shape_complementarity", "interface_hbond_count",
         "interface_polar_satisfaction", "short_range_interface_pair_energy",
     }
@@ -517,7 +518,7 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
             }
 
     # Loss requirements (external tools)
-    if "tmscore" in loss_types:
+    if loss_types & TMSCORE_LOSSES:
         req_env_keys.add("usalign_path")
     if "min_dssp_fractions" in loss_types:
         req_env_keys.add("dssp_path")
@@ -728,7 +729,7 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
             ],
             "required by symmetry_canonicalizer rpxdock backend",
         )
-    if "tmscore" in loss_types:
+    if loss_types & TMSCORE_LOSSES:
         _note_env(["usalign_path"], "required by TM-score style loss terms")
     if "min_dssp_fractions" in loss_types:
         _note_env(["dssp_path"], "required by DSSP-based loss terms")
