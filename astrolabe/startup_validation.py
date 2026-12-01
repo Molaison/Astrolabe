@@ -17,7 +17,7 @@ from astrolabe.backend_startup import validate_backend_settings
 from astrolabe.scoring_startup import validate_scoring_settings
 from astrolabe.component_config import merge_component_config
 from astrolabe.loss_config import loss_parameter_errors
-from astrolabe.mutator_config import MUTATOR_DEFAULTS
+from astrolabe.mutator_config import MUTATOR_DEFAULTS, effective_mutator_fields, mutator_implementation
 from astrolabe.predocker_config import merge_predocker_config, predocker_implementation, validate_predocker_options
 from astrolabe.stage_config import resolve_mutation_num
 from astrolabe.task_startup import validate_task_config
@@ -425,7 +425,10 @@ def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment
                     merged_cfg = merge_component_config(section_cfg, (base_kind,), selected_term_cfg, resolve=resolve_environment, family="evaluator")
                     resolved = OmegaConf.to_container(merged_cfg, resolve=resolve_environment)
                 elif family == "mutator":
-                    raw_kind = selected_kind.lower()
+                    raw_kind = mutator_implementation(selected_term_cfg)
+                    canonical = effective_mutator_fields(selected_term_cfg)
+                    if canonical:
+                        selected_term_cfg = OmegaConf.merge(selected_term_cfg, canonical)
                     merged_cfg = merge_component_config(section_cfg, MUTATOR_DEFAULTS.get(raw_kind, ()), selected_term_cfg, resolve=resolve_environment)
                     resolved = OmegaConf.to_container(merged_cfg, resolve=resolve_environment)
                 elif family == "predocker":

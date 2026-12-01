@@ -10,7 +10,9 @@ from typing import Any, Dict
 from astrolabe.runtime_support import ResourceOwner
 from astrolabe.core import global_config
 from astrolabe.mutation_budget import current_mutation_count
-from astrolabe.mutator_config import MUTATOR_DEFAULTS, mutator_position_selector
+from astrolabe.mutator_config import (
+    MUTATOR_DEFAULTS, effective_mutator_fields, mutator_implementation, mutator_position_selector,
+)
 from astrolabe.model_execution import ExecutionMode, execution_mode
 from astrolabe.mutators.capabilities import (
     MutatorCapabilities,
@@ -206,18 +208,17 @@ def build_mutators(mutator_conf, raw_model_results_dir: "pathlib.Path", *,
             # argparser, or defaulting to all mutator_terms keys).
             if str(alias) not in enabled_set:
                 continue
-            raw_kind = str(conf.get("_type", "")).strip().lower()
+            is_mpnn_family = str(conf.get("_type", "")).strip().lower() == "mpnn"
+            raw_kind = mutator_implementation(conf)
             default_keys = MUTATOR_DEFAULTS.get(raw_kind, ())
-            if (
-                raw_kind == "mpnn"
-                and conf.get("multistate") == "tied"
-                and conf.get("model_type") is None
-            ):
-                # The default shared runner is ligand_mpnn, but the tied
-                # adapter has always required the ProteinMPNN checkpoint.
-                conf = OmegaConf.merge(conf, {"model_type": "protein_mpnn"})
+            canonical = effective_mutator_fields(conf)
+            if canonical:
+                conf = OmegaConf.merge(conf, canonical)
             conf = OmegaConf.to_container(merge_component_config(mutator_conf, default_keys, conf), resolve=True)
             name = conf.pop("_type", None)
+            if is_mpnn_family:
+                # The family discriminator is not a native inference argument.
+                conf.pop("backend", None)
             if not name:
                 raise ValueError(f"Mutator name must be specified for {alias} in `_type`")
 
@@ -236,9 +237,9 @@ def build_mutators(mutator_conf, raw_model_results_dir: "pathlib.Path", *,
                     f"Unknown mutator name {name!r}. Available mutator types: {available}"
                 ) from exc
 
-            planned.append((alias, conf, factory))
+            planned.append((alias, raw_kind, conf, factory))
 
-        for alias, conf, factory in planned:
+        for alias, raw_kind, conf, factory in planned:
             mutator = factory(
                 conf,
                 alias=alias,
@@ -247,6 +248,7 @@ def build_mutators(mutator_conf, raw_model_results_dir: "pathlib.Path", *,
             )
             owner.add(mutator, f"mutators.{alias}")
             mutator.alias = str(alias)
+            mutator.proposal_kind = raw_kind
             try:
                 protomers = global_config.protomers
             except RuntimeError:

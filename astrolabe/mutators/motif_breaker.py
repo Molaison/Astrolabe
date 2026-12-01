@@ -47,7 +47,9 @@ class MotifBreakerMutator(Mutator):
         loop_break_motif: str = "GS",
         max_targets_per_proto: int = 2,
         max_mutations: int | None = None,
+        position_selector=None,
     ) -> None:
+        self.position_selector = position_selector
         self.helix_selector = helix_selector
         self.loop_selector = loop_selector
         self.helix_min_run = max(1, int(helix_min_run))

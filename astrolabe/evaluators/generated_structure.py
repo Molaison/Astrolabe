@@ -65,11 +65,14 @@ class GeneratedStructureEvaluator(Evaluator):
                     raise ValueError(f"Missing current-step generated structure for {assembly} at step {step}")
                 if record["step"] != step:
                     raise ValueError(f"Stale generated structure for {assembly} at step {step}")
+                origin_step = record.get("origin_step", step)
+                if type(origin_step) is not int or not 1 <= origin_step <= step:
+                    raise ValueError(f"Invalid generated structure supply origin for {assembly}")
                 index_path = Path(record["index_path"])
                 index = json.loads(index_path.read_text())
                 if (index["assembly"] != assembly
                         or index["attempt"] != record["attempt"]
-                        or index["attempt"].partition(":")[0] != str(step)
+                        or index["attempt"].partition(":")[0] != str(origin_step)
                         or index["validation"] != "generated_unrefolded"):
                     raise ValueError("Generated structure step/assembly ownership mismatch")
                 for key in ("request_digest", "structure_digest"):

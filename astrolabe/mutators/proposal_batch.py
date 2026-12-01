@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import copy
 from collections import defaultdict
-from dataclasses import dataclass, field
+from contextlib import contextmanager
+from dataclasses import replace
 import json
 from pathlib import Path
 import random
@@ -18,16 +19,18 @@ from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import MutableTypes, ProtomerTypes, Segment, get_aa_order
 from astrolabe.design.proposal_rejection import ProposalInfeasible
 from astrolabe.evaluators.utils import StandardScores
-from astrolabe.model_execution import NativeModelClient, kernel_handler
+from astrolabe.model_execution import NativeModelClient, capture_native_proposal_requests, kernel_handler
 from astrolabe.mutation_budget import (
     current_mutation_count, exceeded_stack_reference_budget, stack_reference_constraints,
 )
-from astrolabe.mutator_config import ProposalBatchConfig, structure_source_alias
+from astrolabe.mutator_config import PROPOSAL_ADAPTERS, ProposalBatchConfig, structure_source_alias
 from astrolabe.mutators.ligandmpnn import LigandMPNNMutator
 from astrolabe.mutators.native_daemons import NativeSequenceRunner, proposal_daemon_receipt
+from astrolabe.mutators.proposal_composition import AtomicDraws, Draw, combine_atomic
+from astrolabe.mutators.proposal_contract import AliasProposal, AtomicSample, ProposalRequest, StructureProposal
 from astrolabe.mutators.proteinmpnn import MultistateProteinMPNNMutator
 from astrolabe.mutators.random_substitution import RandomSubstitutionMutator, generate_aa_freqs
-from astrolabe.mutators.vdm import VDM_PAIR_DAEMON_FACTORY, VdmPairMutator, _structure_sequences
+from astrolabe.mutators.vdm import VDM_PAIR_DAEMON_FACTORY, _structure_sequences
 from astrolabe.mutators.x_mix import XMixMutator
 from astrolabe.mutators.utils import (
     aggregate_per_proto_scores,
@@ -44,41 +47,6 @@ from astrolabe.structure_processors.base import proposal_condition_scores
 
 _CPU_FACTORY = "astrolabe.mutators.proposal_batch:mcmc_daemon_factory"
 _PROTOCOL = "astrolabe-mutator-proposal/1"
-Site = tuple[str, int]
-
-
-@dataclass(frozen=True)
-class AliasProposal:
-    alias: str
-    budget: int
-    # The dictionaries in samples contain independently editable point changes.
-    # Do not translate a coupled proposal into this type.
-    samples: tuple[dict[Site, str], ...]
-    distributions: dict[Site, np.ndarray]
-    requests: tuple[dict, ...]
-    structures: dict
-    entropy_cutoff: float | None = None
-    committed: dict[Site, str] = field(default_factory=dict)
-    native_sampling: dict = field(default_factory=dict)
-
-
-@dataclass(frozen=True)
-class StructureProposal:
-    producer: str
-    assembly: str
-    path: Path
-    sequences: dict[str, str]
-    request_id: str
-
-    def matches(self, sequences):
-        return all(sequences[name] == sequence for name, sequence in self.sequences.items())
-
-    def payload(self):
-        return {
-            "producer": self.producer, "assembly": self.assembly,
-            "path": str(self.path), "sequences": self.sequences,
-            "request_id": self.request_id, "kind": "proposal_geometry",
-        }
 
 
 def mcmc_daemon_factory(settings):
@@ -90,6 +58,9 @@ def mcmc_daemon_factory(settings):
             if request.get("policy") == "xmix":
                 samples = _sample_xmix(request)
                 return {"request_id": request["request_id"], "alias": request["alias"], "samples": samples}
+            if request.get("policy") == "motifbreaker":
+                return {"request_id": request["request_id"], "alias": request["alias"],
+                        "samples": (_place_motifs(request),)}
             segments = {}
             for name, kind, sequence, probabilities, scores in request["segments"]:
                 segment = Segment(sequence, {}, False, kind)
@@ -138,6 +109,17 @@ def _sample_xmix(request):
     return samples
 
 
+def _place_motifs(request):
+    edits = {}
+    for motif in request["targets"]:
+        planned = {site: new for site, old, new in motif if old != new}
+        if any(site in edits and edits[site] != new for site, new in planned.items()):
+            continue
+        if len(edits.keys() | planned.keys()) <= request["budget"]:
+            edits.update(planned)
+    return edits
+
+
 class _Base:
     """Map an occurrence to a shared Segment, without staging any mutation."""
 
@@ -145,19 +127,23 @@ class _Base:
         self.protomers = protomers
         self.mutable_protomers = {name: proto for name, proto in protomers.items() if proto.type in MutableTypes}
         self.segments = {manager.primary_names[key]: value for key, value in manager.unique_segments.items()}
+        self.segment_sequences = {name: str(segment.sequence) for name, segment in self.segments.items()}
         self.sequences = {name: str(proto.sequence) for name, proto in protomers.items()}
+        self.components = {}
         self.sites = {}
         self.site_kind = {}
         self.before = {}
         self.protected = set()
         for name, proto in protomers.items():
             sites = []
+            components = []
             mutable = name in self.mutable_protomers
             mask = proto.mutable_mask if mutable else None
             modified = proto.ptm_dict if mutable else {}
             for component, span in zip(proto.components, proto.components_slices, strict=True):
                 segment = manager.segments[component]
                 canonical = manager.primary_names[id(segment)]
+                components.append(canonical)
                 if segment.mutations or segment.pending_sequence is not None:
                     raise ValueError("proposal batch requires a base without pending edits")
                 for position in range(span.start, span.stop):
@@ -170,6 +156,7 @@ class _Base:
                     if not mask[position] or position in modified:
                         self.protected.add(site)
             self.sites[name] = tuple(sites)
+            self.components[name] = tuple(components)
 
     def map_rows(self, probabilities, exclusions):
         rows = defaultdict(list)
@@ -191,11 +178,28 @@ class _Base:
                     rows[site].append(row / row.sum())
         return {site: np.mean(values, axis=0) for site, values in rows.items()}
 
-    def apply(self, edits):
+    def apply(self, edits, reconstructed=None):
         if self.protected.intersection(edits) or any(site not in self.before for site in edits):
             raise ValueError("proposal edited an unknown or protected Segment site")
+        return self.project_segments(reconstructed or {}, edits)
+
+    def project_segments(self, replacements, edits=None):
+        if replacements.keys() - self.segments.keys():
+            raise ValueError("proposal contains an unknown Segment")
+        changes = defaultdict(dict)
+        for (name, position), residue in (edits or {}).items():
+            if name in replacements:
+                raise ValueError("proposal mixed reconstruction and point changes within a Segment")
+            changes[name][position] = residue
+        working = {
+            name: "".join(per_position.get(index, residue)
+                          for index, residue in enumerate(self.segment_sequences[name]))
+            for name, per_position in changes.items()
+        }
+        working.update(replacements)
         return {
-            name: ("".join(edits.get(site, residue) for site, residue in zip(self.sites[name], sequence, strict=True))
+            name: ("".join(working.get(component, self.segment_sequences[component])
+                           for component in self.components[name])
                    if name in self.mutable_protomers else sequence)
             for name, sequence in self.sequences.items()
         }
@@ -278,6 +282,54 @@ def _xmix_proposal(mutator, base, scores, runtime, budget, count, seed, client):
     })
 
 
+def _motif_proposal(request):
+    from astrolabe.evaluators.utils import ComplexPoses
+
+    mutator, base, scores = request.mutator, request.base, request.scores
+    if not getattr(scores.complex_poses, "poses", None):
+        scores = copy.copy(scores)
+        if not scores.complex_paths:
+            raise ValueError("MotifBreaker requires evaluated complex coordinates for DSSP")
+        scores.complex_poses = ComplexPoses.construct_complex_poses(scores)
+    features = mutator.prepare_mutation_input(base.mutable_protomers, scores, request.runtime)
+    exclusions = prepare_exclude_sites(
+        mutator.position_selector, scores, base.mutable_protomers,
+        runtime_config=request.runtime, mutator_alias=mutator.alias,
+        fallback_to_all_mutable_if_selector_empty=False,
+    )
+    targets = []
+    for name, found in features["motif_targets"].items():
+        blocked = set(exclusions.get(name, ()))
+        for target in found[:mutator.max_targets_per_proto]:
+            current = []
+            for index, new in enumerate(target.motif, target.start):
+                site = base.sites[name][index]
+                old = base.before[site]
+                if old != new and (site in base.protected or index in blocked):
+                    break
+                current.append((site, old, new))
+            else:
+                targets.append(current)
+    client = request.pool.client("mcmc_proposal", _CPU_FACTORY)
+    request_id = uuid.uuid4().hex
+    result = client.request({
+        "protocol": _PROTOCOL, "request_id": request_id, "alias": mutator.alias,
+        "policy": "motifbreaker", "budget": request.budget, "targets": targets,
+    })
+    if result["request_id"] != request_id or result["alias"] != mutator.alias:
+        raise RuntimeError("MotifBreaker daemon response does not match the proposal request")
+    sample, = result["samples"]
+    touched = {name for name, _ in sample}
+    replacements = {
+        name: "".join(sample.get((name, index), old) for index, old in enumerate(base.segment_sequences[name]))
+        for name in touched
+    }
+    return AliasProposal(
+        mutator.alias, request.budget, requests=(proposal_daemon_receipt(client),),
+        atomic_samples=(AtomicSample(replacements),) if replacements else (),
+    )
+
+
 def _cpu_samples(mutator, client, budget, count, seed, payload):
     request_id = uuid.uuid4().hex
     response = client.request({
@@ -316,17 +368,24 @@ def _structure_scores(scores, reference):
 
 def _project_structure(scores, state, reference, structures):
     alias = structure_source_alias(reference) if reference is not None else None
-    bound = structures.get(alias) if alias is not None else (
-        next(reversed(structures.values())) if structures else None
-    )
-    if bound is None:
-        return _structure_scores(scores, reference)
-    if not bound.matches(state.sequences):
-        raise ValueError(f"{bound.producer}.structure is stale for its downstream working sequence")
-    if tuple(scores.names) != (bound.assembly,):
-        raise ValueError(f"{bound.producer}.structure does not cover the requested assemblies")
+    if alias is not None:
+        bound = structures.get(alias)
+        if bound is None:
+            return _structure_scores(scores, reference)
+        if set(scores.names) != bound.keys():
+            raise ValueError(f"{alias}.structure does not cover the requested assemblies")
+        if any(not item.matches(state.sequences) for item in bound.values()):
+            raise ValueError(f"{alias}.structure is stale for its downstream working sequence")
+    else:
+        bound = {}
+        for previous in structures.values():
+            bound.update({name: item for name, item in previous.items() if item.matches(state.sequences)})
+        if not bound:
+            return scores
     # This is a geometry view, not new Evaluator confidence or observations.
-    return StandardScores(names=[bound.assembly], plddt={}, complex_paths={bound.assembly: bound.path})
+    paths = dict(scores.complex_paths or {})
+    paths.update({assembly: item.path for assembly, item in bound.items()})
+    return StandardScores(names=list(scores.names), plddt={}, complex_paths=paths)
 
 
 def _vdm_proposal(mutator, base, scores, runtime, budget, pool):
@@ -368,8 +427,19 @@ def _vdm_proposal(mutator, base, scores, runtime, budget, pool):
         receipt["request_id"],
     )
     manager.clear_mutations()
-    result = AliasProposal(mutator.alias, budget, (edits,), {}, (receipt,), {assembly: bound.payload()})
-    return result, bound
+    replacements = {
+        name: "".join(edits.get((name, index), residue) for index, residue in enumerate(base.segment_sequences[name]))
+        for name in {name for name, _ in edits}
+    }
+    handoff = {
+        "vdm_pair_roles": prepared.runtime.get("vdm_pair_roles"),
+        "vdm_pair_preview": {**preview, "structure_path": str(published)},
+    }
+    return AliasProposal(
+        mutator.alias, budget, requests=(receipt,), structures={assembly: bound.payload()},
+        atomic_samples=(AtomicSample(replacements, {assembly: bound}, handoff=handoff,
+                                     reference_constraints=tuple(stack_reference_constraints(mutator))),),
+    )
 
 
 def _bind_mpnn_features(mutator, base, prepared, exclusions):
@@ -424,13 +494,12 @@ def _state_probability_rows(base, outputs, scores, exclusions, mutator):
     return {site: np.mean(values, axis=0) for site, values in rows_by_site.items()}
 
 
-def _mpnn_proposal(mutator, base, scores, runtime, budget, reference, commit_probability):
+def _mpnn_proposal(mutator, base, scores, runtime, budget):
     runner = mutator.runner
     if not isinstance(runner, NativeSequenceRunner) or not getattr(runner.client.owner, "socket_path", None):
         raise ValueError(f"{mutator.alias!r} does not use a daemon MPNN runner")
     if mutator.enforce_mutation_num:
         raise ValueError(f"{mutator.alias!r} requests unsupported exact-count MPNN sampling")
-    scores = _structure_scores(scores, reference)
     if not scores.complex_paths or any(
         not Path(scores.complex_paths.get(assembly, "")).is_file()
         for assembly in scores.names
@@ -489,20 +558,6 @@ def _mpnn_proposal(mutator, base, scores, runtime, budget, reference, commit_pro
             name: sort_probabilities_by_aaorder(values, mutator.aa_order)
             for name, values in probabilities.items()
         }, exclusions)
-    # Commit high-confidence non-WT identities deterministically, leaving all
-    # other eligible sites as probabilities. Committed sites still compete with
-    # other aliases in unordered mode; this is not a global hard constraint.
-    high_confidence = []
-    for site, row in rows.items():
-        index = int(np.argmax(row))
-        residue = str(get_aa_order(base.site_kind[site])[index])
-        if (commit_probability is not None and row[index] >= commit_probability
-                and residue != base.before[site]
-                and (mutator.entropy_cutoff is None or _entropy(row) <= mutator.entropy_cutoff)):
-            high_confidence.append((-float(row[index]), site, residue))
-    committed = {
-        site: residue for _, site, residue in sorted(high_confidence)[:budget]
-    }
     native_sampling = {
         assembly: {
             "sample_count": int(output.get("native_sample_count", len(output["sampling_probs"]))),
@@ -517,9 +572,29 @@ def _mpnn_proposal(mutator, base, scores, runtime, budget, reference, commit_pro
         for assembly, output in outputs.items()
     }
     return AliasProposal(
-        mutator.alias, budget, (), {site: row for site, row in rows.items() if site not in committed},
-        tuple(requests), structures, mutator.entropy_cutoff, committed, native_sampling,
+        mutator.alias, budget, (), rows,
+        tuple(requests), structures, mutator.entropy_cutoff, native_sampling=native_sampling,
     )
+
+
+def _commit_confident_rows(result, base, threshold):
+    if threshold is None or not result.distributions:
+        return result
+    if result.atomic_samples:
+        return result  # Native correlated samples are not decomposed into edits.
+    confident = []
+    for site, row in result.distributions.items():
+        if site in result.committed:
+            continue
+        index = int(np.argmax(row))
+        residue = str(get_aa_order(base.site_kind[site])[index])
+        if (row[index] >= threshold and residue != base.before[site]
+                and (result.entropy_cutoff is None or _entropy(row) <= result.entropy_cutoff)):
+            confident.append((-float(row[index]), site, residue))
+    available = max(0, result.budget - len(result.committed))
+    committed = {**result.committed, **{site: residue for _, site, residue in sorted(confident)[:available]}}
+    return replace(result, committed=committed,
+                   distributions={site: row for site, row in result.distributions.items() if site not in committed})
 
 
 def _entropy(row):
@@ -527,10 +602,14 @@ def _entropy(row):
     return float(-np.sum(supported * np.log2(supported)))
 
 
-def _draw(results, base, rng):
+def _draw(results, base, rng, atomic_draws):
     # Give each alias one row per site, regardless of its native sample count.
     pools = defaultdict(dict)
+    selected_samples = []
     for result in results:
+        if result.atomic_samples:
+            selected_samples.append((result.alias, result.budget, atomic_draws.next(result)))
+            continue
         sampled = dict(result.committed)
         if result.samples:
             sampled.update(result.samples[int(rng.integers(len(result.samples)))])
@@ -550,9 +629,11 @@ def _draw(results, base, rng):
         for _, _, site, row in available[:max(0, result.budget - len(sampled))]:
             pools[site][result.alias] = row
 
-    edits = {}
-    sources = {}
+    draw = Draw()
+    combine_atomic(draw, selected_samples, pools, base, rng)
     for site, by_alias in sorted(pools.items()):
+        if not by_alias:
+            continue
         alphabet = list(get_aa_order(base.site_kind[site]))
         values = tuple(by_alias.values())
         if "X" in [value for value in values if isinstance(value, str)] and "X" not in alphabet:
@@ -570,9 +651,11 @@ def _draw(results, base, rng):
         index = int(rng.choice(len(probabilities), p=probabilities))
         residue = str(alphabet[index])
         if residue != base.before[site]:
-            edits[site] = residue
-            sources[site] = [alias for alias, row in zip(by_alias, rows, strict=True) if row[index] > 0]
-    return edits, sources
+            draw.edits[site] = residue
+            sources = draw.sources.setdefault(site, [])
+            sources.extend(alias for alias, row in zip(by_alias, rows, strict=True)
+                           if row[index] > 0 and alias not in sources)
+    return draw
 
 
 def _edits_payload(edits, base, sources):
@@ -587,7 +670,19 @@ def _result_payload(result, base):
     return {
         "requests": result.requests, "structures": result.structures,
         "native_sampling": result.native_sampling,
-        "concrete_samples": len(result.samples),
+        "concrete_samples": len(result.samples) + len(result.atomic_samples),
+        "atomic_samples": [
+            {
+                "budget_kind": sample.budget_kind, "segment_sequences": sample.segment_sequences,
+                "structures": {key: value.payload() for key, value in sample.structures.items()},
+                "generated": sample.generated,
+                "reference_constraints": [
+                    {"protomer": binder, "reference": reference, "limit": limit}
+                    for binder, reference, limit in sample.reference_constraints
+                ],
+            }
+            for sample in result.atomic_samples
+        ],
         "sampled_edits": [
             _edits_payload(sample, base, {site: [result.alias] for site in sample})
             for sample in result.samples
@@ -607,10 +702,123 @@ def _result_payload(result, base):
     }
 
 
-def _candidate_payload(base, edits, sources, total):
-    if len(edits) > total:
+def _structure_payload(structures):
+    return {
+        alias: next(iter(items.values())).payload() if len(items) == 1
+        else {assembly: item.payload() for assembly, item in items.items()}
+        for alias, items in structures.items() if items
+    }
+
+
+def _candidate_payload(base, draw, total):
+    if len(draw.edits) > total:
         raise RuntimeError("composed proposal exceeds the stage mutation budget")
-    return {"sequences": base.apply(edits), "edits": _edits_payload(edits, base, sources)}
+    return {
+        "sequences": base.apply(draw.edits, draw.reconstruction),
+        "edits": _edits_payload(draw.edits, base, draw.sources),
+        "reconstruction": {
+            name: {"from": base.segment_sequences[name], "to": sequence}
+            for name, sequence in draw.reconstruction.items()
+        },
+        "structures": _structure_payload(draw.structures),
+        "generated": draw.generated,
+    }
+
+
+def _publish_native_generation(result, *, step, draw_index):
+    from astrolabe.design.generated_structure import publish_generated_structure
+
+    samples = []
+    for index, sample in enumerate(result.atomic_samples):
+        if not sample.generated:
+            samples.append(sample)
+            continue
+        structures = dict(sample.structures)
+        records = {}
+        for assembly, native in sample.generated.items():
+            if native.assembly != assembly:
+                raise ValueError("native generation assembly differs from its atomic sample")
+            attempt = f"{step}:{result.alias}:{draw_index}:{index}"
+            index_path = publish_generated_structure(
+                native, Path(global_config.out_dir) / "generated_structures", attempt=attempt,
+            )
+            if index_path is None:
+                raise ValueError("native generation did not publish its sequence-bound coordinates")
+            generated = native.generated
+            sequences = {}
+            by_chain = dict(generated.sequences)
+            for chain in native.chains:
+                previous = sequences.setdefault(chain.protomer, by_chain[chain.chain])
+                if previous != by_chain[chain.chain]:
+                    raise ValueError("generated chains disagree at a shared protomer")
+            structures[assembly] = StructureProposal(
+                result.alias, assembly, index_path.parent / "rfd4.generated.cif", sequences,
+                generated.request_digest,
+            )
+            records[assembly] = {
+                "step": step, "attempt": attempt, "index_path": str(index_path.resolve()),
+                "request_digest": generated.request_digest, "structure_digest": generated.structure_digest,
+            }
+        samples.append(replace(sample, structures=structures, generated=records))
+    return replace(result, atomic_samples=tuple(samples))
+
+
+@contextmanager
+def _stack_workspace(manager):
+    """Expose only one branch at a time through the legacy sequence facade."""
+    snapshot = [
+        (segment, segment.sequence, copy.copy(segment.mutations), segment.pending_sequence,
+         copy.copy(segment.probs), copy.copy(segment.scores))
+        for segment in manager.unique_segments.values()
+    ]
+    mutation_num = global_config.mutation_num
+    try:
+        yield
+    finally:
+        for segment, sequence, mutations, pending, probs, scores in snapshot:
+            segment.sequence, segment.mutations, segment.pending_sequence = sequence, mutations, pending
+            segment.probs, segment.scores = probs, scores
+        manager.refresh_protomers()
+        global_config.set_variable("mutation_num", mutation_num)
+
+
+def _queue_draw(manager, base, draw):
+    manager.add_mutations(
+        [(name, (position, base.before[name, position], residue, 0., 0.))
+         for (name, position), residue in draw.edits.items()],
+        len(draw.edits),
+    )
+    for name, sequence in draw.reconstruction.items():
+        manager.segments[name].stage_sequence(sequence)
+
+
+def _adapter(request):
+    mutator = request.mutator
+    family = PROPOSAL_ADAPTERS[mutator.proposal_kind]
+    if family == "local":
+        propose = _xmix_proposal if isinstance(mutator, XMixMutator) else _mcmc_proposal
+        return propose(
+            mutator, request.base, request.scores, request.runtime, request.budget, request.count,
+            request.seed, request.pool.client("mcmc_proposal", _CPU_FACTORY),
+        )
+    if family == "mpnn":
+        return _mpnn_proposal(
+            mutator, request.base, request.scores, request.runtime, request.budget,
+        )
+    if family == "vdm_pair":
+        return _vdm_proposal(mutator, request.base, request.scores, request.runtime, request.budget, request.pool)
+    if family == "motifbreaker":
+        return _motif_proposal(request)
+    if family == "sequence":
+        from astrolabe.mutators.proposal_sequence import propose_sequence
+        return propose_sequence(request)
+    if family == "specialized":
+        from astrolabe.mutators.proposal_specialized import propose_specialized
+        return propose_specialized(request)
+    if family == "coupled":
+        from astrolabe.mutators.proposal_coupled import propose_coupled
+        return propose_coupled(request)
+    raise ValueError(f"{mutator.alias!r}: no unified proposal adapter")
 
 
 class ProposalDaemonPool:
@@ -629,140 +837,232 @@ class ProposalDaemonPool:
         return self.clients[backend, factory]
 
 
-def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, pool=None):
+def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, pool=None,
+                       draw_limit=None, selector_contexts=None):
     """Return bounded proposals; do not evaluate or accept them."""
     settings = ProposalBatchConfig.parse(args.mutator.proposal_batch)
     manager = global_config.segment_manager
+    mutators = stage_manager.current_mutators
+    for mutator in mutators:
+        declare = getattr(mutator, "declare_variable_topology", None)
+        if callable(declare):
+            declare()
     base = _Base(global_config.protomers, manager)
     global_config.set_variable("step", step)
     runtime = build_mutator_runtime_config(step=step, former_config=dict(runtime_config))
-    runtime["proposal_selector_protomers"] = base.protomers
     total = current_mutation_count()
+    runtime["proposal_total_budget"] = total
     pool = pool if pool is not None else ProposalDaemonPool()
+    count = settings.count if draw_limit is None else min(settings.count, draw_limit)
+
     def seeded(purpose):
         # Keep the published proposal-only step-1 seed mapping.
         return _rng_seed(args.seed, purpose if step == 1 else f"{step}:{purpose}")
-    results = {}
-    budgets = {}
-    structures = {}
 
-    def obtain(mutator, current):
+    first_results = {}
+    proposal_calls = []
+    budgets = {}
+    frames = {}
+    failures = []
+
+    def obtain(mutator, current, structures, handoff, handoff_keys, draw_index):
         budget = current_mutation_count(
             alias=mutator.alias, maximum=getattr(mutator, "max_mutations", None),
             unordered=(settings.mode == "unordered"),
         )
-        reference = settings.structure_refs.get(mutator.alias)
-        if isinstance(mutator, (RandomSubstitutionMutator, XMixMutator)):
-            input_scores = _project_structure(scores, current, None, structures) if structures else scores
-            propose_cpu = _xmix_proposal if isinstance(mutator, XMixMutator) else _mcmc_proposal
-            result = propose_cpu(
-                mutator, current, input_scores, runtime, budget, settings.count,
-                seeded(mutator.alias), pool.client("mcmc_proposal", _CPU_FACTORY),
-            )
-        elif isinstance(mutator, LigandMPNNMutator):
-            input_scores = _project_structure(scores, current, reference, structures)
-            with proposal_condition_scores(scores):
-                result = _mpnn_proposal(
-                    mutator, current, input_scores, runtime, budget, None, settings.commit_probability,
-                )
-        elif isinstance(mutator, VdmPairMutator) and settings.mode == "stack":
-            input_scores = _project_structure(scores, current, reference, structures)
-            result, bound = _vdm_proposal(mutator, current, input_scores, runtime, budget, pool)
-            structures[result.alias] = bound
-        else:
-            raise ValueError(f"{mutator.alias!r}: no unified proposal adapter")
+        key = (
+            mutator.alias, budget, tuple(current.segment_sequences.items()),
+            tuple((alias, name, str(bound.path), bound.request_id)
+                  for alias, items in structures.items() for name, bound in items.items()),
+            tuple(handoff_keys),
+        )
+        if key in frames:
+            cached = frames[key]
+            if isinstance(cached, ProposalInfeasible):
+                raise cached
+            return cached
+        contexts = []
+        alias_runtime = {
+            **runtime, **handoff, "proposal_selector_protomers": current.protomers,
+            "current_mutator_alias": mutator.alias, "mutator_selector_score_contexts": contexts,
+        }
+        input_scores = _project_structure(scores, current, settings.structure_refs.get(mutator.alias), structures)
+        native_seed = seeded(mutator.alias if not draw_index else f"{mutator.alias}:branch:{draw_index}")
+        request = ProposalRequest(
+            mutator, current, input_scores, alias_runtime, budget, count, native_seed, pool,
+            settings.commit_probability, step, draw_index, structures,
+        )
+        with capture_native_proposal_requests() as receipts, proposal_condition_scores(scores):
+            try:
+                result = _adapter(request)
+            except ProposalInfeasible as error:
+                if receipts and not getattr(error, "proposal_request", None):
+                    error.proposal_request = receipts[-1]
+                frames[key] = error
+                raise
+        if result.alias != mutator.alias or result.budget != budget:
+            raise ValueError("native proposal changed the assigned alias or point budget")
+        if not result.requests and receipts:
+            result = replace(result, requests=tuple(receipts))
+        result = _commit_confident_rows(result, current, request.commit_probability)
+        result = _publish_native_generation(result, step=step, draw_index=draw_index)
         budgets[result.alias] = result.budget
-        results[result.alias] = _result_payload(result, current)
-        return result
+        payload = _result_payload(result, current)
+        first_results.setdefault(result.alias, payload)
+        ordinal = len(proposal_calls)
+        proposal_calls.append({
+            "alias": result.alias, "before_sequences": current.sequences,
+            "draw_index": draw_index, **payload,
+        })
+        frame = (result, tuple(contexts), ordinal)
+        frames[key] = frame
+        return frame
 
     rng = np.random.default_rng(seeded(f"{settings.mode}-composition"))
-    mutators = stage_manager.current_mutators
+    atomic_draws = AtomicDraws(rng)
     duplicates = 0
     draw_order = []
     draw_sources = []
-    rejection = None
-    if settings.mode == "stack":
+    draw_attempts = []
+    candidates = []
+    seen = {}
+
+    def retain(candidate, contexts):
+        nonlocal duplicates
+        identity = (
+            tuple(sorted(candidate["sequences"].items())),
+            tuple((alias, json.dumps(value, sort_keys=True)) for alias, value in sorted(candidate["structures"].items())),
+            tuple(sorted(candidate["generated"])),
+        )
+        if identity in seen:
+            index = seen[identity]
+            candidates[index]["draws"] += 1
+            duplicates += 1
+        else:
+            index = seen[identity] = len(candidates)
+            candidates.append({**candidate, "draws": 1})
+        draw_order.append(index)
+        draw_sources.append(candidate["edits"])
+        draw_attempts.append({
+            "candidate_index": index, "edits": candidate["edits"],
+            **({"steps": candidate["steps"]} if "steps" in candidate else {}),
+        })
+        if selector_contexts is not None:
+            selector_contexts.append(tuple(contexts))
+
+    def reject(error):
+        failures.append(error)
+        draw_attempts.append({
+            "candidate_index": None, "reason": error.reason,
+            "request": getattr(error, "proposal_request", None),
+        })
+        if selector_contexts is not None:
+            selector_contexts.append(())
+
+    def check_reference_budget(constraints, candidate, *, request=None):
+        exceeded = exceeded_stack_reference_budget(constraints, candidate["sequences"].__getitem__)
+        if exceeded is not None:
+            binder, limit = exceeded
+            error = ProposalInfeasible(
+                "vdm_stack_reference_budget_exceeded",
+                f"composed proposal exceeds the original-parent reference budget of {limit} for {binder}",
+            )
+            error.proposal_request = request
+            raise error
+
+    def stack_candidate(draw_index):
         steps = []
         last_source = {}
         sequence_constraints = []
-        manager.begin_pre_update_step()
-        try:
+        structures, handoff, generated, reconstructions = {}, {}, {}, set()
+        handoff_keys = []
+        contexts = []
+        with _stack_workspace(manager):
             for mutator in mutators:
                 current = _Base(global_config.protomers, manager)
-                result = obtain(mutator, current)
-                edits, sources = _draw((result,), current, rng)
-                step_payload = _candidate_payload(current, edits, sources, result.budget)
-                sequence_constraints.extend(stack_reference_constraints(mutator))
-                exceeded = exceeded_stack_reference_budget(sequence_constraints, step_payload["sequences"].__getitem__)
-                if exceeded is not None:
-                    binder, limit = exceeded
-                    error = ProposalInfeasible(
-                        "vdm_stack_reference_budget_exceeded",
-                        f"{result.alias} exceeds the original-parent reference budget of {limit} for {binder}",
-                    )
-                    if result.requests:
-                        error.proposal_request = result.requests[-1]
-                    raise error
+                result, selected_contexts, call = obtain(mutator, current, structures, handoff, handoff_keys, draw_index)
+                contexts.extend(selected_contexts)
+                selected = _draw((result,), current, rng, atomic_draws)
+                step_payload = _candidate_payload(current, selected, result.budget)
+                sequence_constraints.extend(selected.reference_constraints)
+                check_reference_budget(sequence_constraints, step_payload,
+                                       request=result.requests[-1] if result.requests else None)
                 steps.append({
                     "alias": result.alias, "before_sequences": current.sequences,
-                    "structures": result.structures, **step_payload,
+                    **step_payload, "structures": result.structures, "proposal_call": call,
                 })
-                last_source.update(sources)
-                manager.add_mutations(
-                    [(name, (position, current.before[name, position], residue, 0., 0.))
-                     for (name, position), residue in edits.items()],
-                    len(edits),
-                )
-                manager.preapply_pending_mutations()
+                last_source.update(selected.sources)
+                reconstructions.update(selected.reconstruction)
+                if mutator.proposal_kind in {"vdm_pair", "rfd4"}:
+                    structures.setdefault(mutator.alias, {})
+                structures.update(selected.structures)
+                generated.update(selected.generated)
+                handoff.update(selected.handoff)
+                handoff_keys.extend(selected.handoff_keys)
+                _queue_draw(manager, current, selected)
+                manager.apply_mutations()
             final = _Base(global_config.protomers, manager)
-            net_edits = {site: residue for site, residue in final.before.items() if residue != base.before[site]}
-            candidates = [{
-                **_candidate_payload(base, net_edits, last_source, total),
-                "steps": steps, "draws": 1,
-                "structures": {
-                    alias: bound.payload() for alias, bound in structures.items() if bound.matches(final.sequences)
+            net = Draw(
+                edits={site: residue for site, residue in final.before.items()
+                       if site[0] not in reconstructions and residue != base.before[site]},
+                sources=last_source,
+                reconstruction={name: final.segment_sequences[name] for name in reconstructions},
+                structures={
+                    alias: {name: item for name, item in items.items() if item.matches(final.sequences)}
+                    for alias, items in structures.items()
                 },
-            }]
-            draw_order.append(0)
-            draw_sources.append(_edits_payload(net_edits, base, last_source))
-        except ProposalInfeasible as exc:
-            rejection = exc
-            candidates = []
-        finally:
-            manager.finish_pre_update_step(accepted=False)
-            manager.refresh_protomers()
+            )
+            net.generated = {
+                assembly: record for assembly, record in generated.items()
+                if any(assembly in items and items[assembly].request_id == record["request_digest"]
+                       for items in net.structures.values())
+            }
+            return {**_candidate_payload(base, net, total), "steps": steps}, contexts
+
+    if settings.mode == "stack":
+        for index in range(count):
+            try:
+                candidate, contexts = stack_candidate(index)
+                retain(candidate, contexts)
+            except ProposalInfeasible as error:
+                reject(error)
     else:
-        proposals = [obtain(mutator, base) for mutator in sorted(mutators, key=lambda item: item.alias)]
-        candidates = []
-        seen = {}
-        for _ in range(settings.count):
-            edits, sources = _draw(proposals, base, rng)
-            draw_sources.append(_edits_payload(edits, base, sources))
-            identity = tuple(sorted(edits.items()))
-            if identity in seen:
-                duplicates += 1
-                index = seen[identity]
-                candidates[index]["draws"] += 1
-                draw_order.append(index)
-                continue
-            candidate = {**_candidate_payload(base, edits, sources, total), "draws": 1}
-            seen[identity] = len(candidates)
-            draw_order.append(len(candidates))
-            candidates.append(candidate)
+        with _stack_workspace(manager):
+            try:
+                frames_for_draw = [
+                    obtain(mutator, base, {}, {}, (), 0) for mutator in sorted(mutators, key=lambda item: item.alias)
+                ]
+                proposals = [frame[0] for frame in frames_for_draw]
+                contexts = [item for frame in frames_for_draw for item in frame[1]]
+                for _ in range(count):
+                    selected = _draw(proposals, base, rng, atomic_draws)
+                    candidate = _candidate_payload(base, selected, total)
+                    try:
+                        check_reference_budget(selected.reference_constraints, candidate)
+                    except ProposalInfeasible as error:
+                        reject(error)
+                    else:
+                        retain(candidate, contexts)
+            except ProposalInfeasible as error:
+                reject(error)
+    rejection = failures[0] if failures and not candidates else None
     return {
         "protocol": _PROTOCOL, "status": "proposed" if rejection is None else "infeasible",
         "reason": rejection.reason if rejection is not None else None, "mode": settings.mode,
         "rejection_request": getattr(rejection, "proposal_request", None),
         "outcome": "infeasible" if rejection is not None else "zero_budget" if total == 0 else (
-            "edits" if any(candidate["edits"] for candidate in candidates) else "no_edit"
+            "edits" if any(candidate["edits"] or candidate["reconstruction"] for candidate in candidates)
+            else "structure" if any(candidate["structures"] for candidate in candidates) else "no_edit"
         ),
         "seed": args.seed, "step": step, "before_sequences": base.sequences,
         "requested_candidates": settings.count, "returned_candidates": len(candidates),
         "duplicate_draws": duplicates, "global_mutation_budget": total,
         "stage_budgets": budgets,
-        "mutators": results,
+        "mutators": first_results,
+        "proposal_calls": proposal_calls,
         "draw_order": draw_order,
         "draw_sources": draw_sources,
+        "draw_attempts": draw_attempts,
         "candidates": candidates,
     }
 
@@ -775,6 +1075,19 @@ def _stable_sequence_selector(spec):
         name in {"positions", "segment", "sequence"}
         for name, _ in selector_backends(spec, default_identity="chain", mutation=True)
     )
+
+
+def _reusable_on_same_parent(mutator, settings):
+    if not _stable_sequence_selector(mutator.position_selector):
+        return False
+    if type(mutator) is RandomSubstitutionMutator:
+        return True
+    if mutator.proposal_kind == "rfd4":
+        return not mutator.feedback.get("repair_unsatisfied_attempts", False)
+    if mutator.proposal_kind in {"dplm", "xmix"}:
+        return True
+    return (settings.mode == "unordered" and type(mutator) is LigandMPNNMutator
+            and mutator.predocker is None and not mutator.membrane_label_selectors)
 
 
 class TrajectoryProposalSupply:
@@ -806,11 +1119,7 @@ class TrajectoryProposalSupply:
         mutators = stage_manager.current_mutators
         # Stateful selectors and coordinate-dependent models are evaluated on
         # every attempted step until their full invalidation contract is known.
-        reusable = settings.mode == "unordered" and all(
-            type(mutator) is RandomSubstitutionMutator
-            and _stable_sequence_selector(mutator.position_selector)
-            for mutator in mutators
-        )
+        reusable = all(_reusable_on_same_parent(mutator, settings) for mutator in mutators)
         parent = (
             accepted_revision, stage_manager.current_stage, stage_manager.execution_setting.evaluator,
             tuple(stage_manager.current_oligo), tuple(stage_manager.current_mutator_weights.items()),
@@ -819,13 +1128,14 @@ class TrajectoryProposalSupply:
         out = Path(args.out_dir) / "proposal_steps"
         out.mkdir(exist_ok=True)
         if (not reusable or self.parent != parent or self.scores is not scores or self.receipt is None
-                or self.next_draw >= len(self.receipt["draw_order"])):
+                or self.next_draw >= len(self.receipt["draw_attempts"])):
             self.invalidate()
             contexts = []
             self.receipt = run_proposal_batch(
                 args, stage_manager, scores,
-                {**runtime, "record_mutator_selector_scores": True, "mutator_selector_score_contexts": contexts},
-                step=step, pool=self.daemons,
+                {**runtime, "record_mutator_selector_scores": True, "proposal_trial": True},
+                step=step, pool=self.daemons, selector_contexts=contexts,
+                draw_limit=None if reusable else 1,
             )
             self.selector_contexts = tuple(contexts)
             self.parent = parent
@@ -833,30 +1143,39 @@ class TrajectoryProposalSupply:
             self._publish(out / f"supply-{step:06d}.json", {
                 "parent_revision": accepted_revision, "stage": stage_manager.current_stage, **self.receipt,
             })
-        if self.receipt["status"] == "infeasible":
-            return ProposalInfeasible(self.receipt["reason"], "unified mutator produced no viable joint proposal")
-        runtime["mutator_selector_score_contexts"] = list(self.selector_contexts)
         draw = self.next_draw
+        self.next_draw += 1
+        attempt = self.receipt["draw_attempts"][draw]
+        if attempt["candidate_index"] is None:
+            return ProposalInfeasible(attempt["reason"], "unified mutator produced no viable joint proposal")
+        runtime["mutator_selector_score_contexts"] = list(self.selector_contexts[draw])
         candidate = {
-            **self.receipt["candidates"][self.receipt["draw_order"][draw]],
-            "edits": self.receipt["draw_sources"][draw],
+            **self.receipt["candidates"][attempt["candidate_index"]],
+            "edits": attempt["edits"],
         }
+        if "steps" in attempt:
+            candidate["steps"] = attempt["steps"]
+        if (getattr(stage_manager.current_evaluator, "preserves_generated_coordinates", False)
+                and set(stage_manager.current_oligo) - candidate["generated"].keys()):
+            return ProposalInfeasible("joint_proposal_conflict", "no generated geometry for this candidate")
         edits = {
             (edit["segment"], edit["position"] - 1): edit["to"] for edit in candidate["edits"]
         }
-        if current.apply(edits) != candidate["sequences"] or any(
+        reconstruction = {name: item["to"] for name, item in candidate["reconstruction"].items()}
+        if (current.apply(edits, reconstruction) != candidate["sequences"] or any(
             current.before[edit["segment"], edit["position"] - 1] != edit["from"]
             for edit in candidate["edits"]
-        ):
+        ) or any(current.segment_sequences[name] != item["from"]
+                 for name, item in candidate["reconstruction"].items())):
             raise RuntimeError("proposal no longer matches its working sequence")
         self._publish(out / f"step-{step:06d}.json", {
             "parent_revision": accepted_revision, "stage": stage_manager.current_stage,
             "supply_step": self.receipt["step"], "draw": draw, "candidate": candidate,
         })
-        manager.add_mutations(
-            [(name, (position, current.before[name, position], residue, 0., 0.))
-             for (name, position), residue in edits.items()],
-            len(edits),
-        )
-        self.next_draw += 1
+        if candidate["generated"]:
+            runtime["generated_structure_records"] = {
+                assembly: {**record, "step": step, "origin_step": record["step"]}
+                for assembly, record in candidate["generated"].items()
+            }
+        _queue_draw(manager, current, Draw(edits=edits, reconstruction=reconstruction))
         return None

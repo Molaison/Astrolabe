@@ -33,9 +33,33 @@ _STARTUP_SCOPE = ContextVar("astrolabe_startup_scope", default=None)
 _CALLER_RANDOM_LOCK = threading.RLock()
 _KERNEL_CONTEXT = ContextVar("astrolabe_kernel_context", default=None)
 _ACTIVE_DEVICE_LEASE = ContextVar("astrolabe_active_device_lease", default=None)
+_PROPOSAL_REQUESTS = ContextVar("astrolabe_proposal_requests", default=None)
 # Python, NumPy and Torch default generators are process global. A transport
 # worker is not an independent RNG owner.
 _KERNEL_RANDOM_LOCK = threading.RLock()
+
+
+@contextmanager
+def capture_native_proposal_requests():
+    """Observe the native requests actually issued by one proposal adapter."""
+    receipts = []
+    token = _PROPOSAL_REQUESTS.set(receipts)
+    try:
+        yield receipts
+    finally:
+        _PROPOSAL_REQUESTS.reset(token)
+
+
+def _record_native_proposal_request(client, request_id, runtime=None):
+    receipts = _PROPOSAL_REQUESTS.get()
+    if receipts is None:
+        return
+    runtime = runtime or {}
+    lifecycle = client.metadata.get("runtime_lifecycle") or {}
+    receipts.append({
+        "request_id": request_id, "model_id": runtime.get("model_id") or lifecycle.get("model_id"),
+        "pid": client.pid, "device": client.metadata.get("device"), "stages": runtime.get("stages", ()),
+    })
 
 
 class StartupScope:
@@ -1496,6 +1520,8 @@ class NativeModelClient:
 
     def _request(self, payload):
         with self._request_lock:
+            if _PROPOSAL_REQUESTS.get() is not None and not getattr(self.owner, "socket_path", None):
+                raise ValueError("Unified mutator proposals require a native daemon owner")
             request_id = uuid.uuid4().hex
             payload = host_result(payload)
             try:
@@ -1506,6 +1532,7 @@ class NativeModelClient:
                     # Do not wrap the call or replace the owner's RNG stream.
                     with span("ipc.model_request_wait", request_id=request_id):
                         result = self.owner.request(payload)
+                    _record_native_proposal_request(self, request_id)
                     _request_evidence("request_finished", self.owner, self.metadata,
                                       request_id=request_id, ok=True, runtime=None)
                     return result
@@ -1532,6 +1559,7 @@ class NativeModelClient:
                                   runtime=runtime)
                 if not response["ok"]:
                     raise RuntimeError(f"{response['error_type']}: {response['error']}")
+                _record_native_proposal_request(self, request_id, runtime)
                 return response["result"]
             except BaseException as error:
                 try:
