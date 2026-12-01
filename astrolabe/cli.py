@@ -6352,6 +6352,18 @@ def _cmd_prune_outputs(ns: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_posthoc_hipae(ns: argparse.Namespace) -> int:
+    from astrolabe.posthoc import hipae
+
+    return {
+        "hipae-screen": hipae.screen,
+        "propose-proteinmpnn": hipae.propose,
+        "proteinmpnn-refold-inputs": hipae.requests,
+        "compare-hipae": hipae.compare,
+        "summarize-hipae-rounds": hipae.summarize_rounds,
+    }[ns.posthoc_cmd](ns)
+
+
 def _cmd_posthoc_report(ns: argparse.Namespace) -> int:
     from astrolabe.posthoc.report import generate_posthoc_report
 
@@ -7470,6 +7482,58 @@ def _build_parser() -> argparse.ArgumentParser:
                             help="Override the target for HTML re-export only; use manifest normalization for runs.")
     ph_batch_p.add_argument("--dry-run", action="store_true", help="Validate and print the manifest without running models.")
     cli_defs.set_handler(ph_batch_p, _cmd_posthoc_ph_batch)
+
+    for name, help_text in (
+        ("hipae-screen", "Screen scored complexes for high-PAE interface contacts."),
+        ("propose-proteinmpnn", "Generate matched ProteinMPNN proposals from scored complexes."),
+        ("proteinmpnn-refold-inputs", "Prepare native refold requests from ProteinMPNN proposals."),
+        ("compare-hipae", "Compare refolds at each start's original HiPAE contact pairs."),
+        ("summarize-hipae-rounds", "Verify and summarize paired HiPAE optimization trajectories."),
+    ):
+        command = posthoc_sub.add_parser(name, help=help_text)
+        command.add_argument("--manifest", required=True)
+        command.add_argument("--out-dir", required=True)
+        if name == "hipae-screen":
+            command.add_argument("--per-target", type=int, default=5)
+        if name == "propose-proteinmpnn":
+            command.add_argument("--config-yaml", required=True)
+            command.add_argument("--only-id", action="append", default=[])
+            command.add_argument("--max-draws", type=int,
+                                 help="Maximum draws per filled-budget arm, including replacements")
+        if name in {"proteinmpnn-refold-inputs", "compare-hipae"}:
+            command.add_argument("--proposals", required=True)
+        if name in {"propose-proteinmpnn", "compare-hipae"}:
+            command.add_argument("--round", type=int, default=1)
+            command.add_argument("--parents", help="The previous completed round's paired.jsonl")
+            command.add_argument("--max-mutations", type=int,
+                                 help="Cap substitutions per proposal by the number of selected sites")
+            command.add_argument("--lopae-top-k", type=int,
+                                 help="Rank mutable interface sites by lowest worst-contact mean PAE")
+            command.add_argument("--lopae-only", action="store_true",
+                                 help="Process only the LoPAE trajectory")
+            command.add_argument("--fill-refold-budget", action="store_true",
+                                 help="Draw replacements to obtain six distinct sequences per arm and start")
+            command.add_argument("--ligand-side-chain-context", choices=("on", "off"),
+                                 help="Use LigandMPNN and enable or disable fixed-residue side-chain context")
+            command.add_argument("--temperature", type=float,
+                                 help="Fixed proposal temperature, including replacement draws")
+        if name in {"propose-proteinmpnn", "compare-hipae", "summarize-hipae-rounds"}:
+            command.add_argument("--with-lopae", action="store_true",
+                                 help="Include an arm targeting exclusively low-PAE contact sites")
+        if name == "proteinmpnn-refold-inputs":
+            command.add_argument("--batch-size", type=int)
+            command.add_argument("--reuse-requests", action="append", default=[],
+                                 help="Prior native request manifests eligible for exact refold reuse")
+        if name == "compare-hipae":
+            command.add_argument("--fold-run", required=True, action="append")
+            command.add_argument("--requests", help="Native request manifest including reused refolds")
+            command.add_argument("--lopae-proposals",
+                                 help="Use a separate LoPAE batch, replacing any LoPAE proposal rows")
+            command.add_argument("--required-host", help="Only score results delivered by this host")
+        if name == "summarize-hipae-rounds":
+            command.add_argument("--rounds-dir", required=True)
+            command.add_argument("--rounds", type=int, required=True)
+        cli_defs.set_handler(command, _cmd_posthoc_hipae)
 
     proton_parity_p = posthoc_sub.add_parser("proton-parity", help="Compare pinned native Proton baselines on explicit CPU inputs.")
     for arg in ("repo-root", "checkpoint", "hbplus", "inputs", "output"):

@@ -34,6 +34,31 @@ parent's predicted complex. The inherited
 fallback-to-all-mutable behavior remains disabled, so an empty selection cannot
 broaden the mutation domain.
 
+To restrict proposals to direct contacts with high predicted aligned error, set
+the position selector to
+`hipae_interface(binder_chain='A', partner_chain='B', contact_cutoff=5.0, pae_cutoff=10.0)`.
+A binder residue is selected if at least one partner residue lies within the
+heavy-atom contact cutoff and the mean of the two directional PAE values for
+that pair exceeds the PAE cutoff. Keep the empty-selection fallback disabled
+to prevent a proposal when the selector finds no eligible sites. The selector
+uses PAE from the same prediction as the coordinates. Non-polymer partners
+require explicit AF3 confidence token IDs to map PAE to the structure.
+
+For paired ProteinMPNN experiments, `posthoc propose-proteinmpnn` and
+`posthoc compare-hipae` accept `--round` and `--parents` with the preceding
+round's `paired.jsonl`. Each arm proposes from its own accepted structure.
+The HiPAE arm recomputes its mask on that structure. Scores retain the
+starting complex's HiPAE pairs and record both PAE directions and whether
+each original pair remains in contact. A child must improve mean PAE on
+those fixed pairs, retain hotspot contacts, and have no interchain clashes
+to replace its parent. Each arm has six proposal slots per round. A mask
+with fewer than two sites produces empty slots under the two-substitution
+contract. `posthoc summarize-hipae-rounds` checks round completeness and
+accepted lineage before exporting per-round metrics.
+For ESMFold2 refolds, `posthoc compare-hipae --fold-run OUT` locates delivered
+coordinates and their PAE through `uplift catalog`. It checks the cataloged
+attempt's published provenance against the exact refold command.
+
 Add `--budget 100` to allow at most 100 AF3 calls **per input complex**, including
 its unmutated root. A directory of three complexes therefore has a maximum of
 300 calls. This single option sets both the beam evaluation limit and its AF3
