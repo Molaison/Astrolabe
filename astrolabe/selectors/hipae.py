@@ -3,6 +3,7 @@
 from collections import defaultdict
 from dataclasses import dataclass
 import gzip
+from io import StringIO
 import json
 from pathlib import Path
 
@@ -13,6 +14,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from astrolabe.core.chain_resolution import chain_to_protomer
+from astrolabe.evaluators.evidence import PublishedAF3PAE, PublishedResiduePAE
 from astrolabe.selectors.base import PositionSelector
 
 
@@ -31,12 +33,18 @@ class AtomicResidues:
         return "".join(seq1(self.names[key]) for key in self.keys(chain))
 
 
-def read_atomic_residues(path):
+def read_atomic_residues(path, *, contents=None):
     """Use label chain/residue IDs, including non-polymer partner atoms."""
     path = Path(path)
+    if contents is not None:
+        if path.suffix == ".gz":
+            contents = gzip.decompress(contents)
+        handle = StringIO(contents.decode("utf-8"))
     names, atoms = {}, defaultdict(list)
     if path.suffix == ".pdb":
-        models = list(PDBParser(QUIET=True).get_structure("complex", path))
+        models = list(PDBParser(QUIET=True).get_structure(
+            "complex", path if contents is None else handle,
+        ))
         if len(models) != 1:
             raise ValueError(f"Expected one model in {path}")
         for chain in models[0]:
@@ -50,8 +58,11 @@ def read_atomic_residues(path):
                 atoms[key].extend((a.name, a.element, a.coord) for a in residue
                                   if a.element.upper() not in {"H", "D"})
     else:
-        opener = gzip.open if path.suffix == ".gz" else open
-        with opener(path, "rt") as handle:
+        if contents is None:
+            opener = gzip.open if path.suffix == ".gz" else open
+            with opener(path, "rt") as source:
+                data = MMCIF2Dict(source)
+        else:
             data = MMCIF2Dict(handle)
         columns = data["_atom_site.label_asym_id"]
         n = len(columns)
@@ -112,59 +123,98 @@ def reciprocal_pae(matrix, positions, binder_keys, partner_keys, pairs):
 
 def validate_matrix(matrix, keys):
     matrix = np.asarray(matrix, dtype=float)
-    if matrix.shape != (len(keys), len(keys)) or len(keys) != len(set(keys)):
-        raise ValueError("PAE shape or residue mapping does not match the complex")
+    if len(keys) != len(set(keys)):
+        raise ValueError("PAE residue axis has duplicate labels")
+    if matrix.shape != (len(keys), len(keys)):
+        raise ValueError(f"PAE matrix shape {matrix.shape} does not match {len(keys)} residue labels")
     if not np.isfinite(matrix).all() or np.any(matrix < 0):
         raise ValueError("PAE must contain finite, nonnegative values")
     return matrix, {key: i for i, key in enumerate(keys)}
 
 
-def _scores_matrix(scores, oligo, path, structure, protomers):
-    from astrolabe.evaluators.confidence_sidecar import resolve_af3_confidence_path
+def _af3_residue_pae(publication, structure):
     from astrolabe.losses.utils import pae_residue_aggregation
 
+    native_path = publication.native_coordinates.path
+    if publication.coordinates != publication.native_coordinates:
+        native = read_atomic_residues(native_path, contents=publication.native_coordinates.verified_bytes())
+        # AF3 projects the selected coordinates with local ligand names.
+        # The residue identities and heavy-atom geometry still have to agree.
+        def geometry(residues):
+            return {key: [(element, tuple(point)) for _, element, point in residues.atoms[key]]
+                    for key in residues.names}
+
+        if geometry(native) != geometry(structure):
+            raise ValueError(f"Coordinates do not match the AF3 native model at {native_path}")
+    raw = publication.confidence.path
+    confidence = json.loads(publication.confidence.verified_bytes())
+    if not isinstance(confidence, dict):
+        raise ValueError(f"Invalid AF3 confidence document in {raw}")
+    residues = confidence.get("token_res_ids")
+    chains = confidence.get("token_chain_ids")
+    if (not isinstance(residues, list) or not isinstance(chains, list) or not chains
+            or len(residues) != len(chains)
+            or any(type(number) is not int for number in residues)
+            or any(not isinstance(chain, str) or not chain for chain in chains)):
+        raise ValueError(f"Missing or invalid native PAE token axes in {raw}")
+    token_pae = np.asarray(confidence.get("pae"), dtype=float)
+    if (token_pae.shape != (len(chains), len(chains))
+            or not np.isfinite(token_pae).all() or np.any(token_pae < 0)):
+        raise ValueError(f"Invalid native PAE matrix in {raw}")
+    matrix, keys = pae_residue_aggregation(residues, chains, token_pae)
+    return matrix, [(chain, int(number)) for chain, number in keys]
+
+
+def _prediction_pae(scores, oligo, path):
+    where = f"HiPAE complex {oligo!r} at {path}"
     records = [r for r in scores.evaluation_records or () if r.input.oligomer == oligo]
-    if len(records) > 1:
-        raise ValueError(f"Multiple predictions for HiPAE complex {oligo!r}")
-    path = Path(path)
-    if records:
-        original = records[0].original_complex_path
-        if original is None or Path(original).resolve() != path.resolve():
-            raise ValueError("HiPAE requires the original prediction structure for its PAE")
-    matrices = (scores.pae or {}).get(oligo, [])
-    explicit_order = (getattr(scores, "residue_order", None) or {}).get(oligo)
-    if explicit_order is not None:
-        if len(matrices) != 1:
-            raise ValueError(f"Expected one PAE matrix for HiPAE complex {oligo!r}")
-        return validate_matrix(matrices[0], explicit_order)
-    raw = resolve_af3_confidence_path(path, oligo_name=oligo) if path.name.endswith("_model.cif") else None
-    if raw is not None:
-        with raw.open() as handle:
-            confidence = json.load(handle)
-        residues = confidence["token_res_ids"]
-        chains = confidence["token_chain_ids"]
-        token_pae = np.asarray(confidence["pae"], dtype=float)
-        if (len(residues) != len(chains) or token_pae.shape != (len(chains), len(chains))
-                or not np.isfinite(token_pae).all() or np.any(token_pae < 0)):
-            raise ValueError(f"Invalid token axes or PAE in {raw}")
-        matrix, keys = pae_residue_aggregation(residues, chains, token_pae)
-        return validate_matrix(matrix, [(chain, int(number)) for chain, number in keys])
-    expected_chains = chain_to_protomer(oligo)
-    if list(dict.fromkeys(chain for chain, _ in structure.names)) != list(expected_chains):
-        raise ValueError("HiPAE requires a verified structure and PAE chain order")
-    keys = []
-    evaluated_sequences = {c: seq for c, _, seq in records[0].input.chains} if records else {}
-    for chain, proto in expected_chains.items():
-        sequence = structure.sequence(chain)
-        expected = evaluated_sequences.get(chain)
-        if expected is None and proto in protomers:
-            expected = protomers[proto].sequence
-        if sequence != expected or "X" in sequence:
-            raise ValueError(f"HiPAE requires a matching polymer sequence or explicit PAE map for {chain}")
-        keys.extend(structure.keys(chain))
-    if len(matrices) != 1:
-        raise ValueError(f"Expected one PAE matrix for HiPAE complex {oligo!r}")
-    return validate_matrix(matrices[0], keys)
+    if not records:
+        raise ValueError(f"{where}: missing prediction publication for coordinates and PAE axis")
+    if len(records) != 1:
+        invocations = ", ".join(str(record.invocation_id) for record in records)
+        raise ValueError(f"{where}: ambiguous prediction invocations ({invocations})")
+    record = records[0]
+    where += f" (invocation {record.invocation_id})"
+    order = (getattr(scores, "residue_order", None) or {}).get(oligo)
+    matrices = (scores.pae or {}).get(oligo, ())
+    publication = getattr(record, "pae_publication", None)
+    try:
+        if order is not None and len(matrices) != 1:
+            raise ValueError(f"Expected one PAE matrix for the explicit axis, found {len(matrices)}")
+        if not isinstance(publication, (PublishedResiduePAE, PublishedAF3PAE)):
+            raise ValueError("Missing verifiable PAE axis bound to the original prediction coordinates")
+        if publication.scope != (record.invocation_id, oligo):
+            raise ValueError(f"PAE axis belongs to another prediction {publication.scope!r}")
+        path = Path(path)
+        if (record.original_complex_path is None
+                or Path(record.original_complex_path).resolve() != path.resolve()
+                or path.resolve() != publication.coordinates.path):
+            raise ValueError("Coordinates differ from those published by this prediction")
+        structure = read_atomic_residues(path, contents=publication.coordinates.verified_bytes())
+        if isinstance(publication, PublishedResiduePAE):
+            if order is None:
+                raise ValueError("Missing published residue order for PAE")
+            keys = tuple(tuple(key) for key in order)
+            if any(len(key) != 2 or not isinstance(key[0], str)
+                   or not isinstance(key[1], (int, np.integer)) or isinstance(key[1], bool)
+                   for key in keys):
+                raise ValueError("Invalid PAE residue labels, expected (chain, residue number)")
+            if (keys != publication.residue_order or matrices[0] is not publication.source_matrix
+                    or not np.array_equal(matrices[0], publication.values, equal_nan=True)):
+                raise ValueError("Residue axis or matrix differs from this prediction's PAE publication")
+            matrix = publication.values
+        else:
+            if order is not None:
+                raise ValueError("Explicit residue order conflicts with the published AF3 token axes")
+            matrix, keys = _af3_residue_pae(publication, structure)
+        matrix, positions = validate_matrix(matrix, keys)
+        if positions.keys() != structure.names.keys():
+            missing = sorted(structure.names.keys() - positions.keys())
+            unknown = sorted(positions.keys() - structure.names.keys())
+            raise ValueError(f"PAE axis does not cover the coordinates, missing {missing[:5]}, unknown {unknown[:5]}")
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        raise ValueError(f"{where}: {error}") from error
+    return structure, matrix, positions
 
 
 def _selected_positions(evaluation_result, protomers, *, binder_chain, partner_chain,
@@ -188,7 +238,7 @@ def _selected_positions(evaluation_result, protomers, *, binder_chain, partner_c
     path = evaluation_result.complex_paths.get(oligo)
     if path is None:
         raise ValueError(f"HiPAE requires evaluated coordinates for {oligo!r}")
-    structure = read_atomic_residues(path)
+    structure, matrix, positions = _prediction_pae(evaluation_result, oligo, path)
     binder_keys = structure.keys(binder_chain)
     binder_proto = chains[binder_chain]
     binder = protomers.get(binder_proto)
@@ -196,7 +246,6 @@ def _selected_positions(evaluation_result, protomers, *, binder_chain, partner_c
     if (binder is None or len(binder_keys) != binder.length
             or [number for _, number in binder_keys] != list(range(start, start + binder.length))):
         raise ValueError("HiPAE binder positions do not match the mutable protomer")
-    matrix, positions = _scores_matrix(evaluation_result, oligo, path, structure, protomers)
     pairs, _ = contact_pairs(structure, binder_chain, partner_chain, contact_cutoff)
     values = reciprocal_pae(matrix, positions, binder_keys, structure.keys(partner_chain), pairs)
 

@@ -2,7 +2,7 @@
 
 from collections import Counter, defaultdict
 import csv
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 from math import isfinite
 from pathlib import Path
@@ -12,6 +12,7 @@ import subprocess
 
 import numpy as np
 
+from astrolabe.evaluators.evidence import PublishedPAEFile
 from astrolabe.selectors.hipae import (
     contact_pairs, read_atomic_residues, reciprocal_pae, validate_matrix,
 )
@@ -47,10 +48,15 @@ class Prediction:
     positions: dict
     binder: str
     partner: str
+    coordinate_source: PublishedPAEFile | None = field(default=None, repr=False, compare=False, kw_only=True)
 
     @classmethod
     def read(cls, row, *, cif=None, pae=None, chains=None):
-        structure = read_atomic_residues(cif or row["cif"])
+        path = Path(cif or row["cif"])
+        resolved_path = path.resolve(strict=True)
+        contents = resolved_path.read_bytes()
+        coordinate_source = PublishedPAEFile.from_bytes(resolved_path, contents)
+        structure = read_atomic_residues(path, contents=contents)
         chains = chains or row["chains"]
         ids = [chain["id"] for chain in chains]
         if list(dict.fromkeys(key[0] for key in structure.names)) != ids:
@@ -76,7 +82,8 @@ class Prediction:
                     or not np.array_equal(boundaries, np.cumsum(lengths)[:-1])):
                 raise ValueError("PAE token chain boundaries differ from the input")
             matrix, positions = validate_matrix(scores["pae"], keys)
-        return cls(structure, matrix, positions, row["binder"], row["partner"])
+        return cls(structure, matrix, positions, row["binder"], row["partner"],
+                   coordinate_source=coordinate_source)
 
     def contacts(self):
         return contact_pairs(self.structure, self.binder, self.partner)
@@ -267,6 +274,24 @@ def _proposal_task(row, *, legacy=False):
     return f'{prefix}{row["id"]}_{arm}_{row["slot"]:02d}'
 
 
+def _selection_scores(prediction, row, oligo, *, round_number, arm, parent_task):
+    from astrolabe.evaluators.evidence import InputObservation, attach_evaluation_records
+    from astrolabe.evaluators.utils import StandardScores
+
+    scores = StandardScores([oligo], {}, {oligo: Path(row["cif"])}, pae={oligo: prediction.matrix})
+    scores.residue_order = {oligo: tuple(prediction.positions)}
+    chains = tuple((chain["id"], "ProteinChain", chain["sequence"]) for chain in row["chains"])
+    attach_evaluation_records(
+        scores, (InputObservation(oligo, chains, ()),),
+        invocation_id=f"posthoc:{row['id']}:round-{round_number}:{arm}:{parent_task or 'root'}",
+        step=round_number, committed_stage=None, execution_stage=None, backend_alias="posthoc-refold",
+    )
+    record, = scores.evaluation_records
+    if record.pae_publication is None or record.pae_publication.coordinates != prediction.coordinate_source:
+        raise ValueError(f"Could not bind the refold PAE axis to coordinates for {record.invocation_id} at {row['cif']}")
+    return scores
+
+
 def propose(args):
     import torch
 
@@ -343,11 +368,12 @@ def propose(args):
                 parent = previous.get(row["id"], {}).get(arm, {})
                 parent_input = _parent_input(row, parent)
                 prediction = Prediction.read(parent_input)
+                selection_scores = _selection_scores(
+                    prediction, parent_input, oligo, round_number=args.round,
+                    arm=arm, parent_task=parent.get("task"),
+                )
                 pdb_path = case_dir / f"{arm}.pdb"
                 _write_mpnn_pdb(prediction, parent_input["chains"], pdb_path)
-                selection_scores = StandardScores([oligo], {}, {oligo: Path(parent_input["cif"])},
-                                                  pae={oligo: prediction.matrix})
-                selection_scores.residue_order = {oligo: tuple(prediction.positions)}
                 scores = StandardScores([oligo], {}, {oligo: pdb_path}, pae={oligo: prediction.matrix})
                 before = prediction.structure.sequence(binder)
                 seen = set()

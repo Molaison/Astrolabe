@@ -5,6 +5,7 @@ These records do not own candidate state or assert an unknown sample identity.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from hashlib import file_digest, sha256
 import math
 from pathlib import Path
 from shutil import copyfile
@@ -19,6 +20,9 @@ from astrolabe.evaluation_metric_reference import (
 
 if TYPE_CHECKING:
     from tempfile import TemporaryDirectory
+
+    import numpy as np
+
     from astrolabe.core.folding_input import Input
     from astrolabe.evaluators.contract import CoreEvaluation, SampleKey, StatePrediction
     from astrolabe.evaluators.utils import StandardScores
@@ -150,6 +154,47 @@ def bind_sample_loss_evidence(
 
 
 @dataclass(frozen=True)
+class PublishedPAEFile:
+    """One version of a local file named by a PAE publication."""
+
+    path: Path
+    content_digest: str
+
+    @classmethod
+    def read(cls, path: Path) -> PublishedPAEFile:
+        path = path.resolve(strict=True)
+        with path.open("rb") as stream:
+            return cls(path, file_digest(stream, "sha256").hexdigest())
+
+    @classmethod
+    def from_bytes(cls, path: Path, contents: bytes) -> PublishedPAEFile:
+        return cls(path.resolve(strict=True), sha256(contents).hexdigest())
+
+    def verified_bytes(self) -> bytes:
+        contents = self.path.read_bytes()
+        if sha256(contents).hexdigest() != self.content_digest:
+            raise ValueError(f"Published file changed at {self.path}")
+        return contents
+
+
+@dataclass(frozen=True)
+class PublishedResiduePAE:
+    scope: tuple[int | str, str]
+    coordinates: PublishedPAEFile
+    residue_order: tuple[tuple[str, int], ...]
+    source_matrix: object = field(repr=False, compare=False)
+    values: np.ndarray = field(repr=False, compare=False)
+
+
+@dataclass(frozen=True)
+class PublishedAF3PAE:
+    scope: tuple[int | str, str]
+    coordinates: PublishedPAEFile
+    native_coordinates: PublishedPAEFile
+    confidence: PublishedPAEFile
+
+
+@dataclass(frozen=True)
 class EvaluationRecord:
     invocation_id: int | str
     step: int
@@ -166,6 +211,8 @@ class EvaluationRecord:
     evaluator_alias: str | None = None
     # Legacy report scalars from this result before merging or post-eval processing.
     scalar_scores: tuple[tuple[str, float], ...] = ()
+    # Optional live PAE published alongside the original coordinates.
+    pae_publication: PublishedResiduePAE | PublishedAF3PAE | None = field(default=None, kw_only=True)
 
 
 def _published_scalars(result: StandardScores, oligomer: str) -> tuple[tuple[str, float], ...]:
@@ -182,6 +229,46 @@ def _published_scalars(result: StandardScores, oligomer: str) -> tuple[tuple[str
         if value is not None and math.isfinite(value):
             scores.append((metric, value))
     return tuple(scores)
+
+
+def _published_pae(
+    result: StandardScores, invocation_id: int | str, oligomer: str, path: Path | None,
+) -> PublishedResiduePAE | PublishedAF3PAE | None:
+    """Capture the result's own axis before any merge or coordinate change."""
+    if path is None:
+        return None
+    scope = (invocation_id, oligomer)
+    try:
+        order = (getattr(result, "residue_order", None) or {}).get(oligomer)
+        if order is not None:
+            matrices = (result.pae or {}).get(oligomer, ())
+            if len(matrices) != 1 or len((result.plddt or {}).get(oligomer, ())) > 1:
+                return None
+            import numpy as np
+
+            values = np.array(matrices[0], dtype=float, copy=True)
+            values.setflags(write=False)
+            return PublishedResiduePAE(
+                scope, PublishedPAEFile.read(path), tuple(tuple(key) for key in order), matrices[0], values,
+            )
+        if path.name.endswith("_model.cif"):
+            from astrolabe.evaluators.confidence_sidecar import resolve_af3_confidence_path
+
+            confidence = resolve_af3_confidence_path(path, oligo_name=oligomer)
+            if confidence is not None:
+                native = confidence.with_name(
+                    confidence.name.removesuffix("_confidences.json") + "_model.cif",
+                )
+                coordinates = PublishedPAEFile.read(path)
+                return PublishedAF3PAE(
+                    scope, coordinates,
+                    coordinates if native.resolve() == coordinates.path else PublishedPAEFile.read(native),
+                    PublishedPAEFile.read(confidence),
+                )
+    except (AttributeError, OSError, TypeError, ValueError):
+        # Optional evidence must not prevent attaching the invocation itself.
+        return None
+    return None
 
 
 def resolve_evaluation_scalar(
@@ -256,18 +343,21 @@ def attach_evaluation_records(
     not claim that path identifies the candidate or any particular sample.
     """
     paths = result.complex_paths or {}
-    records = tuple(
-        EvaluationRecord(
+    records = []
+    for observation in observations:
+        oligo = observation.oligomer
+        source_path = paths.get(oligo)
+        path = Path(source_path) if source_path is not None else None
+        records.append(EvaluationRecord(
             invocation_id=invocation_id, step=step,
             committed_stage=committed_stage, execution_stage=execution_stage,
             backend_alias=backend_alias, input=observation,
-            original_complex_path=(Path(paths[observation.oligomer])
-                                   if paths.get(observation.oligomer) is not None else None),
+            original_complex_path=path,
             evaluator_alias=evaluator_alias,
-            scalar_scores=_published_scalars(result, observation.oligomer) if evaluator_alias else (),
-        )
-        for observation in observations
-    )
+            scalar_scores=_published_scalars(result, oligo) if evaluator_alias else (),
+            pae_publication=_published_pae(result, invocation_id, oligo, path),
+        ))
+    records = tuple(records)
     candidates = tuple(result.candidate_scores or ())
     group = None
     if candidates:
@@ -293,8 +383,11 @@ def attach_evaluation_records(
         seen.add(id(candidate))
         allowed = set(candidate.names)
         context = tuple(
-            replace(record, scalar_scores=_published_scalars(candidate, record.input.oligomer))
-            if evaluator_alias else record
+            replace(
+                record, pae_publication=None,
+                scalar_scores=_published_scalars(candidate, record.input.oligomer) if evaluator_alias else (),
+            )
+            if evaluator_alias or record.pae_publication is not None else record
             for record in records if record.input.oligomer in allowed
         )
         candidate_groups = _merge_candidate_groups((*(candidate.candidate_groups or ()), group))
