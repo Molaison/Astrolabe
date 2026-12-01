@@ -21,7 +21,7 @@ from typing import Any
 _ASTROLABE_ROOT = Path(__file__).resolve().parents[3]
 if str(_ASTROLABE_ROOT) not in sys.path:
     sys.path.insert(0, str(_ASTROLABE_ROOT))
-from astrolabe.model_execution import KernelStages
+from astrolabe.model_execution import KernelStages, capture_random_state
 from astrolabe.mutators.runtime_stages import (
     mutator_kernel_handler, protocol_infer, device_resource, guarded_device,
 )
@@ -276,8 +276,8 @@ def _prepare(
     surface_builder: SurfaceBuilder,
     pdb_path: Path,
     fixed_residues: str,
-) -> tuple[list[list[float]], str]:
-    torch = runtime.torch
+    proposal_input=None,
+):
     backbone_path, chain_order, chain_lengths, surface = surface_builder.build(pdb_path)
     structure = runtime.data_processor.parse_PDB(
         str(backbone_path), input_chain_list=chain_order
@@ -294,6 +294,12 @@ def _prepare(
     featurizer.get_surface = get_surface
     batch = runtime.alphabet.featurize(raw_batch=[structure])
     fixed_indices = _fixed_flat_indices(fixed_residues, chain_order, chain_lengths)
+    if proposal_input is not None:
+        residue_tokens = batch["tokens"][0, batch["coord_mask"][0]]
+        encoded = runtime.alphabet.decode(residue_tokens.unsqueeze(0), remove_special=True)[0]
+        chain_letters = [chain for chain in chain_order for _ in range(chain_lengths[chain])]
+        if encoded != proposal_input["sequence"] or chain_letters != proposal_input["chain_letters"]:
+            raise ValueError("SurfDesign featurizer does not encode the working parent and chain order")
     return batch, sum(chain_lengths.values()), fixed_indices
 
 
@@ -368,7 +374,7 @@ def create_handler(settings):
         builder = SurfaceBuilder(Path(args.work_dir).resolve(), args.surface_mode)
         return KernelStages(
             lambda msg: _prepare(runtime, builder, Path(msg["pdb_path"]).resolve(),
-                                 str(msg.get("fixed_residues") or "")),
+                                 str(msg.get("fixed_residues") or ""), msg.get("proposal_input")),
             lambda prepared: _execute(runtime, prepared),
             lambda result: _finalize(runtime, result),
             resource=device_resource(runtime.device),
@@ -407,7 +413,17 @@ def main() -> int:
             request_count += 1
             _seed_everything(int(message.get("seed", 0)))
             with contextlib.redirect_stdout(sys.stderr):
-                probabilities, sequence = protocol_infer(handler, message)
+                if "proposal_input" in message:
+                    response = handler({
+                        "operation": "infer", "payload": message,
+                        "random_state": capture_random_state(), "runtime_request_id": message["id"],
+                    })
+                    if not response["ok"]:
+                        raise RuntimeError(f"{response['error_type']}: {response['error']}")
+                    probabilities, sequence = response["result"]
+                    handler.last_runtime = response["runtime"]
+                else:
+                    probabilities, sequence = protocol_infer(handler, message)
             _write(
                 protocol_out,
                 {
@@ -419,6 +435,7 @@ def main() -> int:
                     "runtime": handler.last_runtime,
                     "probabilities": probabilities,
                     "sequence": sequence,
+                    "proposal_input_verified": "proposal_input" in message,
                 },
             )
         return 0

@@ -38,6 +38,14 @@ class DynamicMPNNRunner:
     available only through explicit in_process compatibility. torch_device
     defaults to None. A custom factory that uses CUDA must declare and support
     torch_device explicitly.
+
+    For unified proposals a resident factory receives `manifest["proposal"]`
+    with the explicit seed and expected state paths/axes. It returns normalized
+    `sampling_probs`, `native_alphabet`, and actual `native_axes` keyed by
+    assembly, each with the `residue_ids` and `input_sequence` in the common
+    row order. The optional `native_sample_count` counts backend draws, not
+    probability planes. A legacy array-only factory remains valid outside the
+    unified path; it cannot certify the identity of those rows.
     """
 
     def __init__(self, config: Mapping[str, Any] | Any):
@@ -139,6 +147,9 @@ class DynamicMPNNRunner:
             restore_random_state(description["random_state"])
 
     def design_sequences(self, **features):
+        proposal = features.get("proposal")
+        if proposal is not None and (self.mode is not ExecutionMode.DAEMON or not self.backend_factory):
+            raise ValueError("DynamicMPNN unified proposals require a resident backend_factory")
         pdb_paths = self._load_pdb_paths(features)
         if len(pdb_paths) < 2:
             raise ValueError(
@@ -153,9 +164,29 @@ class DynamicMPNNRunner:
         manifest = self._build_manifest(features, pdb_paths, run_dir, probabilities_file)
 
         if self.backend_factory:
+            result = self._request_resident(manifest, features)
+            if proposal is not None:
+                required = {"sampling_probs", "native_axes", "native_alphabet"}
+                if not isinstance(result, Mapping) or not required.issubset(result):
+                    raise ValueError(
+                        "DynamicMPNN proposal factory must return sampling_probs, "
+                        "native_axes and native_alphabet; bare tensors do not certify row identity"
+                    )
+                sampling_probs = self._validate_probabilities(
+                    result["sampling_probs"], Path("<resident DynamicMPNN probabilities>")
+                )
+                native_sample_count = result.get("native_sample_count")
+                if (native_sample_count is not None and
+                        (type(native_sample_count) is not int or native_sample_count < 0)):
+                    raise ValueError("Invalid DynamicMPNN native sample count")
+                return {
+                    "sampling_probs": sampling_probs,
+                    "native_axes": result["native_axes"],
+                    "native_alphabet": result["native_alphabet"],
+                    "native_sample_count": native_sample_count,
+                }
             sampling_probs = self._validate_probabilities(
-                self._request_resident(manifest, features),
-                Path("<resident DynamicMPNN probabilities>"),
+                result, Path("<resident DynamicMPNN probabilities>")
             )
             return {
                 "sampling_probs": sampling_probs,
@@ -283,7 +314,7 @@ class DynamicMPNNRunner:
         run_dir: Path,
         probabilities_file: Path,
     ) -> dict[str, Any]:
-        return {
+        manifest = {
             "backend": "Alex-Abrudan/DynamicMPNN",
             "pdb_paths": pdb_paths,
             "fixed_residues_multi": self._load_mapping(features.get("fixed_residues_multi")),
@@ -296,6 +327,9 @@ class DynamicMPNNRunner:
             "probabilities_path": str(probabilities_file),
             "probabilities_key": self.probabilities_key,
         }
+        if features.get("proposal") is not None:
+            manifest["proposal"] = features["proposal"]
+        return manifest
 
     @staticmethod
     def _load_pdb_paths(features: Mapping[str, Any]) -> list[str]:

@@ -354,6 +354,7 @@ def _load_handler(settings):
     return KernelStages(runner.prepare_design, runner.execute_design, runner.finalize_design,
                         resource=device_resource(runner.device)), {
         "backend": "na_mpnn", "device": runner.device,
+        "explicit_seed_only": True,
         "checkpoint": str(settings.get("checkpoint", "")),
     }
 

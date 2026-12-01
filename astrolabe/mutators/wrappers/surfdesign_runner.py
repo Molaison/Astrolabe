@@ -243,6 +243,7 @@ class SurfDesignRunner:
                 "SurfDesign mutator requires evaluator structures in PDB or mmCIF format."
             )
         request_id = uuid.uuid4().hex
+        proposal_input = features.get("proposal_input")
         with self._lock:
             payload = {
                 "type": "infer",
@@ -251,7 +252,11 @@ class SurfDesignRunner:
                 "fixed_residues": str(features.get("fixed_residues") or ""),
                 "seed": self.seed + self._request_index,
             }
-            self._request_index += 1
+            if proposal_input is not None:
+                payload["proposal_input"] = proposal_input
+                payload["seed"] = int(features["proposal_seed"])
+            else:
+                self._request_index += 1
             proc = self._ensure_daemon()
             self._write_request(proc, payload)
             response = self._read_response(proc, self.request_timeout)
@@ -260,6 +265,21 @@ class SurfDesignRunner:
         self.last_runtime = response.get("runtime")
         if self.last_runtime is not None:
             self.model_metadata["runtime_lifecycle"] = self.last_runtime["lifecycle"]
+        if proposal_input is not None:
+            runtime = response.get("runtime")
+            if (not response.get("proposal_input_verified") or not runtime
+                    or runtime.get("request_id") != request_id):
+                raise RuntimeError("Surface daemon did not verify the proposal parent and axes")
+            return {
+                "native_sequence": response["sequence"],
+                "proposal_receipt": {
+                    "request_id": request_id,
+                    "model_id": runtime.get("model_id"),
+                    "pid": response["pid"],
+                    "device": self.model_metadata.get("device"),
+                    "stages": runtime.get("stages", ()),
+                },
+            }
         return {
             "sampling_probs": self._validate_probabilities(response.get("probabilities")),
             "surfdesign_sequence": response.get("sequence"),

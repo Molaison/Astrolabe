@@ -38,6 +38,9 @@ class DynamicMPNNMutator(Mutator):
         self.aa_order = self._feature_helper.aa_order
         self.entropy_cutoff = getattr(self._feature_helper, "entropy_cutoff", None)
 
+    def shutdown(self) -> None:
+        self.runner.shutdown()
+
     def prepare_mutation_input(
         self,
         protomer,
@@ -79,9 +82,29 @@ class DynamicMPNNMutator(Mutator):
             )
         return outputs
 
+    def compute_grouped_proposals(self, prepared, axes, *, seed_for):
+        """Ask one resident factory invocation per synchronized conformer group."""
+        for group in self._group_helper._group_shared_protomer_features(prepared):
+            names = tuple(name for name, _ in group)
+            if len(group) < 2:
+                raise ValueError(f"DynamicMPNN state {names[0]!r} has no synchronized conformer")
+            proposal = {
+                "seed": seed_for(names),
+                "states": {
+                    name: {
+                        "pdb_path": features["pdb_path"],
+                        "residue_ids": [row[3] for row in axes[name]],
+                        "input_sequence": "".join(row[4] for row in axes[name]),
+                    }
+                    for name, features in group
+                },
+            }
+            yield names, self._run_multi_state_group(group, proposal=proposal)
+
     def _run_multi_state_group(
         self,
         group: list[tuple[str, dict[str, object]]],
+        *, proposal=None,
     ) -> dict[str, dict[str, object]]:
         payload_dir = self._group_helper._multi_state_payload_dir()
         group_name = self._group_helper._safe_group_name(
@@ -137,9 +160,13 @@ class DynamicMPNNMutator(Mutator):
                 )
             )
 
+        if proposal is not None:
+            multi_features["proposal"] = proposal
         output = self.runner.design_sequences(**multi_features)
         if not isinstance(output, dict) or "sampling_probs" not in output:
             raise RuntimeError(
                 "DynamicMPNN backend must return a dict containing unified sampling_probs."
             )
+        if proposal is not None:
+            return output
         return {oligo_name: dict(output) for oligo_name, _features in group}
