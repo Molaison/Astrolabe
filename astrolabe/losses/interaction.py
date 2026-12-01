@@ -2122,6 +2122,7 @@ def ipae_min(
     chain_a: str | Sequence[str] | None = None,
     chain_b: str | Sequence[str] | None = None,
 ):
+    """Legacy loss type: average directional minima over cross-chain contacts."""
     return compute_interface_pae(
         eval_result,
         symmetric="min",

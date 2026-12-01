@@ -3,6 +3,8 @@ import pkgutil
 from pathlib import Path
 import logging
 
+from .utils import DuplicateLossRegistrationError
+
 
 current_dir = Path(__file__).parent
 for module_info in pkgutil.iter_modules([str(current_dir)]):
@@ -10,6 +12,9 @@ for module_info in pkgutil.iter_modules([str(current_dir)]):
         try:
             logging.debug("Importing loss module: %s", module_info.name)
             importlib.import_module(f".{module_info.name}", package=__name__)
+        except DuplicateLossRegistrationError:
+            # A conflicting name is not an unavailable optional dependency.
+            raise
         except Exception as e:
             # Many loss modules depend on optional heavy deps (pyrosetta, biopython, rdkit, ...).
             # Keep import best-effort so lightweight runs (e.g., container smoke tests) can proceed.

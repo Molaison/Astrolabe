@@ -127,10 +127,23 @@ weighted, terms = loss_engine.compute_loss(scores, runtime_config)
 | [外部方法和筛选入口](../../astrolabe/losses/design_screening.py)、[RFD4 feedback](../../astrolabe/losses/rfd4_feedback.py) | `plddt_mean` / `plddt_mean_norm`、重复的 RMSD/接触/界面项优先核对后合并。没有通用项但确有不同测量的指标，按物理量登记（如原子平均 B-factor、二级结构占比），去掉 BindCraft、HalluDesign、PXDesign、ODesign、RFD4 等方法品牌作为公共指标名；可保留可核对的后端和版本来源。原子平均 B-factor、残基平均 pLDDT、百分数和比例不可直接互换。只在算法、参数、对象、单位和归约都等价时去重。 |
 | [序列](../../astrolabe/losses/sequence.py)、[RNA 二级结构](../../astrolabe/losses/rna_secondary.py)、[pH 端点](../../astrolabe/losses/ph_binding_endpoint.py)与其他原生观测 | 序列/二级结构有各自证据，不塞进坐标 metric。原生分数、对照状态差等优先由发布该数据的 Evaluator 或对应 provider 声明与交付，Loss 绑定状态和变换；不能把 pH 差值、一般界面能、外部反馈当同一个量。 |
 
-**iPAE 迁移按有效 `_type`、参数和基线实际注册项，不按分项别名。** 例如[此配置](../../config/benchmark_binder_v1_3_refine.yaml)的 `ipae_min` 分项实际取 `pae_min`，不属于两个同名注册。新版方向 `ipae` 专指 IPSAE2 的最佳 frame 定义；新协议不接受裸 `ipae_min`。当前 [LossRegistry](../../astrolabe/losses/utils.py) 会覆盖同名注册；新表拒绝重复，无法确定历史有效定义的调用给迁移错误。
+<a id="ipae-l0"></a>
+**iPAE 迁移按有效 `_type`、参数和基线实际注册项，不按分项别名。** [v1.3 refine](../../config/benchmark_binder_v1_3_refine.yaml)、[surface-only refine](../../config/benchmark_binder_v1_3_refine_surface_only.yaml) 和 [omni refine](../../config/benchmark_binder_omni_optimize_refine.yaml) 的 `ipae_min` 分项实际用 `_type: pae_min`（`chain_a: A`、`chain_b: B`），YAML 不变。`pae_min` 优先等权平均 evaluator 的 `chain_pair_pae_min` 矩阵，再取两方向中较小值；若无适用摘要，则使用残基级 PAE。不能因为分项同名就改成接触或全区块算法。
 
-- [接触版 `ipae` / `ipae_min`](../../astrolabe/losses/interaction.py)迁为通用 `contact_pae`：保留接触选择与 cutoff、接触对的双向归约及接触统计。未指定链时，每样本汇总全部接触再跨有效样本平均；显式选多对链时，每对独立跨有效样本平均，最后对链对等权平均，任一要求的链对无有效样本时旧结果为 NaN。两种权重不互换：假设两对链分别只有 1 个 2 Å 接触和 9 个 8 Å 接触，等权链对均值是 5 Å，合并接触则是 7.4 Å。
-- [区块版 `ipae_mean` / `ipae_min`](../../astrolabe/losses/design_screening.py)迁为 `interchain_pae`：对整块两个方向分别求均值或最小值，再取两方向的均值或最小值，最后等权平均原有样本。迁移清单明确方向、接触/区块、链对和样本归约次序及缺失处理，不能用通用新默认覆盖历史行为。
+| 当前 Loss `_type` | 计算与配置 |
+| --- | --- |
+| [`ipae_min`](../../astrolabe/losses/interaction.py) | 保留正常导入时的旧接触版。只取跨链坐标接触，对每个接触取 `min(PAE[i,j], PAE[j,i])`，再平均。默认 `contact_method: sc`、`sc_cutoff: 5.0` Å、`ca_cutoff: 8.0` Å，两个链选择可省略。无链选择时，每个样本汇总全部接触再跨样本平均；显式选多对链时，每对先独立跨样本平均，再对链对等权平均，任一要求的链对无有效样本则返回 NaN。残基级 PAE 缺失时仍可读旧 AF3 confidence sidecar。 |
+| [`interchain_pae_block_min`](../../astrolabe/losses/design_screening.py) | 原来被覆盖的全区块版。要求两个物理链 ID `chain_a`、`chain_b`，不使用接触选择或 cutoff。每个样本取 AB、BA 两个 PAE 子矩阵的全局最小值（含非接触），再等权平均样本。仍只读已交付的全量 PAE；没有可用矩阵或任一链为空时保留旧值 0，不回退到 AF3 sidecar。 |
+
+在 `aa91b35` 的完整环境里，`design_screening` 先注册、`interaction` 后覆盖；只反转 Loss 模块发现顺序即得到区块版。实际发现 194 次注册、193 个名称，只有 `ipae_min` 重复。现在 [LossRegistry](../../astrolabe/losses/utils.py) 拒绝同名注册，错误报告两处实现；缺少接触版依赖时也不会把区块版当作回退。只有旧运行证据确认用了区块定义时才把旧配置显式指定为 `interchain_pae_block_min`；不能只根据裸名称为来源不明的旧结果选择方法。
+
+这次没有迁移计分。后续 `contact_pae` 要保留 [`ipae`、`ipae_min`、`ipae_minimal`](../../astrolabe/losses/interaction.py) 各自的双向归约和接触统计；`interchain_pae` 要保留区块均值 `ipae_mean` 与区块最小值的差别。新版方向 `ipae` 专指 IPSAE2 最佳 frame，不等同于任何旧项，新协议不接受裸 `ipae_min`。
+
+**L0 CPU 回放（f102，既有 a13 SIF、CPU-only）。** `astrolabe run --dry-run` 生成有效 YAML，真实 `LossEngine` 用它计算分项、目标和 gate。合成 ABC 坐标每链两个 CA，依次置于 x = 0、4、−3、−18、6、7 Å；两个不对称 PAE 样本均使用 A1/A2/B1/B2/C1/C2 的轴。默认 SC 的 AB 只有 A1–B1 一个接触（双向 PAE 为 12/2、14/4 Å）；AC 有 A2–C1、A2–C2 两个接触（双向最小值分别为 8/6、10/8 Å）；BC 无接触。AB 的最低 PAE 在非接触 A1–B2，分别为反向 0.5 Å、正向 0.75 Å。
+
+- 同一份 A/B 旧配置在基线正常/反向导入时得到了接触 3.0/区块 0.625 Å；目标 `1 - 0.1*x` 为 0.7/0.9375，`x > 2` 为通过/拒绝。修复后导入顺序不再改变旧配置；显式区块版仍得 0.625 Å。
+- 基线和修复后，默认全接触为 6.333333 Å（每样本合并 3 个接触）；A 对 `others` 为 5.5 Å（AB/AC 各半权重）；改用 CA 8 Å 为 6.25 Å。将 C 移走后，显式 A 对 `others` 仍为 NaN。独立提供的 AB 链对摘要两方向在两样本分别为 7/2、1/14 Å，故别名 `ipae_min` 的有效 `pae_min` 为 4.0 Å，默认 `scaled_pae_min` 为 0.6。上述五项（缺失链对对照除外）按权重 0.10/0.20/0.30/0.40/0.50 组合，第四项先作 `max(0, 1 - pae_min/10)`，目标均为 4.148333，gate 均通过。
+- 并列显式计算接触、区块及 `pae_min`，两样本加摘要时三项为 3.0/0.625/4.0 Å；仅保留第一样本的合成 AF3 sidecar 时为 2.0/0.0/0.5 Å。按权重 0.25/0.50/0.75，目标为 4.0625/0.875，`pae_min > contact > block` 为通过/拒绝。CLI 和 LossEngine 均拒绝区块缺链、对区块传接触 cutoff、或对旧接触版传未定义的 `reduction`。
 
 ## 3. 迁移：将执行状态和原生观测交还生产者
 

@@ -45,6 +45,10 @@ class LossMetadata:
     supports_oligomer_specific: bool = False
 
 
+class DuplicateLossRegistrationError(ValueError):
+    """Two registrations declare the same loss name."""
+
+
 class LossRegistry(OperationOwner):
     """Registry for loss functions with decorator-based registration."""
 
@@ -76,6 +80,13 @@ class LossRegistry(OperationOwner):
 
         def decorator(func: Callable) -> Callable:
             loss_name = name or func.__name__
+            existing = self._loss_functions.get(loss_name)
+            if existing is not None:
+                raise DuplicateLossRegistrationError(
+                    f"Loss {loss_name!r} is already registered by "
+                    f"{existing.__module__}.{existing.__qualname__}; "
+                    f"cannot register {func.__module__}.{func.__qualname__}"
+                )
 
             # Auto-detect parameters from function signature if not provided
             if params is None and required_params is None and optional_params is None:

@@ -673,13 +673,14 @@ L1 逐样本切片以 `86c4f76` 为兼容基线，默认不启用：
 - 回执：f102 `/tmp/astrolabe-sample-loss.KJPljd/{af3-replay.log,loss-live.log,loss-baseline.log}`。未重跑 AF3 权重、未扩展其他原生布局或跨进程恢复覆盖。
 - 配体原子独立切片：f102 公开 LossEngine 接收 AB 两组 CPU 结构及标签，配体坐标顺序从 `O1,C1` 改为 `CY,OX`，原生轴另行打乱。将 O1/OX 显式绑定为同一 canonical ID，得到配体 pLDDT 0.65、配体→聚合物和反向 PAE 0.4/1.15、配体原子 PDE 0.4（PAE/PDE 均以 20 归一化）。错请求、错样本/坐标、缺和多义映射、无原子名的 token 与重复轴标签均拒绝。旧 Selector 的宽松 ID 过滤不变。回执同目录 `ligand-loss-live.log`；这是人工分数和坐标的 CPU 验收，不是带配体的模型推理或 AF3 token 归因。
 - 与 Selector 后端依赖解析合并后，原样复跑上述旧口径、双样本裁剪、AF3 归档和配体对照；含运行侧缺依赖拒绝的合并验收证据见 f102 `/tmp/astrolabe-sample-loss-integration.RAWjoS/`。
+- L0 的 `ipae_min` 重名已拆开：保留 `aa91b35` 正常发现的接触版，原区块版显式用 `interchain_pae_block_min`。三链、双样本、方向非对称 PAE 的 [CLI + CPU LossEngine 对照](development/loss.md#ipae-l0) 保持旧分项、加权目标和 gate；没有改动 evaluator 默认或启动新推理。
 
 以下是仍未关闭的交接项：
 
 | 交接 | 基线中的事实 | 关闭条件 |
 | --- | --- | --- |
 | Evaluator → Selector / Score | AF3 已有逐样本 `full_pae`，旧 Loss 仍有残基 PAE/sidecar 入口；两条路径的轴和样本范围不等价。隔离 CPU Score 在 Raw 后运行；旧 root 导入允许更换 Loss。 | 预测侧在 Raw 前配对样本与选区并出分；无矩阵 Raw 可恢复，root 导入会拒绝不覆盖的计划；旧 AF3 聚合和 gate 不换值。 |
-| 结构指标 → 通用 Selector | `tmscore` 用独立的单链裁剪入口；`ipae_min` 存在同名注册。 | 双侧均走 Selector，保留旧 USalign 模式及归一化；旧重名指标有经有效 `_type` 和实际入口核对的映射，链对/接触权重不混用。 |
+| 结构指标 → 通用 Selector | `tmscore` 用独立的单链裁剪入口；旧接触 iPAE 与全区块 iPAE 已有不同 Loss 名称，仍使用旧链选择与归约。 | 双侧均走 Selector，保留旧 USalign 模式及归一化；迁移 iPAE 时按有效 `_type` 和实际入口匹配，链对/接触权重不混用。 |
 | 原生结果及运行状态 → 各自 owner | Rosetta 原生逐样本分量已存在，部分聚合仍在 legacy 附加字段；AutoDock 失败仍有 Loss 包装，软失败也可能返回可读路径。 | 通用结果引用能访问对应状态统计；失败副本不是可交付结构，失败不成为数值分项。 |
 
 ### Mutator daemon audit follow-up

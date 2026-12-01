@@ -1652,8 +1652,8 @@ def ipae_mean(eval_result, chain_a: str, chain_b: str):
 
 
 @loss_registry.register(
-    name="ipae_min",
-    description="Minimum cross-chain PAE across AB/BA submatrices from full PAE matrix",
+    name="interchain_pae_block_min",
+    description="Mean of per-sample AB/BA block minima for two physical chain IDs, without a contact cutoff",
     required_params=["chain_a", "chain_b"],
     supports_oligomer_specific=True,
 )
