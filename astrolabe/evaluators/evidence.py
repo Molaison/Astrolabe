@@ -195,6 +195,35 @@ class PublishedAF3PAE:
 
 
 @dataclass(frozen=True)
+class ScopedScalar:
+    """One producer-defined scalar with its native scope and numeric basis."""
+
+    name: str
+    value: float
+    unit: str
+    statistic: str
+    reference_state: str | None = None
+    replicate: int | None = None
+    reduction: str | None = None
+    seed: int | None = None
+    denominators: tuple[tuple[str, int], ...] = ()
+    reference_states: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        if type(self.value) is not float or not math.isfinite(self.value):
+            raise ValueError(f"{self.name}: a scoped scalar must be one finite float")
+
+    def matches(self, reference: EvaluatorMetricReference) -> bool:
+        if self.name != reference.metric or self.reference_state != reference.reference_state:
+            return False
+        if reference.replicate is not None:
+            return reference.reduction is None and self.replicate == reference.replicate
+        if reference.reduction is not None:
+            return self.reduction == reference.reduction
+        return self.replicate is None and self.reduction is None
+
+
+@dataclass(frozen=True)
 class EvaluationRecord:
     invocation_id: int | str
     step: int
@@ -213,6 +242,7 @@ class EvaluationRecord:
     scalar_scores: tuple[tuple[str, float], ...] = ()
     # Optional live PAE published alongside the original coordinates.
     pae_publication: PublishedResiduePAE | PublishedAF3PAE | None = field(default=None, kw_only=True)
+    scoped_scalars: tuple[ScopedScalar, ...] = field(default=(), kw_only=True)
 
 
 def _published_scalars(result: StandardScores, oligomer: str) -> tuple[tuple[str, float], ...]:
@@ -229,6 +259,12 @@ def _published_scalars(result: StandardScores, oligomer: str) -> tuple[tuple[str
         if value is not None and math.isfinite(value):
             scores.append((metric, value))
     return tuple(scores)
+
+
+def _published_scoped_scalars(result: StandardScores, oligomer: str) -> tuple[ScopedScalar, ...]:
+    if oligomer not in result.names:
+        return ()
+    return getattr(result, "scoped_scalar_publications", {}).get(oligomer, ())
 
 
 def _published_pae(
@@ -278,12 +314,13 @@ def _published_pae(
 
 def resolve_evaluation_scalar(
     records: tuple[EvaluationRecord, ...], oligomer: str, alias: str, metric: str,
+    reference_state: str | None = None, replicate: int | None = None, reduction: str | None = None,
 ) -> float:
     """Read one publication in the supplied evaluation, never ambient state."""
-    reference = EvaluatorMetricReference(oligomer, alias, metric)
-    if metric not in SCALAR_METRICS:
+    reference = EvaluatorMetricReference(oligomer, alias, metric, reference_state, replicate, reduction)
+    if metric in SCALAR_METRICS and reference.scope != (None, None, None):
         raise EvaluatorMetricReferenceError(
-            f"{reference}: unsupported scalar metric; available: {', '.join(SCALAR_METRICS)}"
+            f"{reference}: {metric} is a legacy report scalar and takes no qualifiers"
         )
     matches = [
         record for record in records
@@ -300,12 +337,24 @@ def resolve_evaluation_scalar(
             f"{reference}: ambiguous dispatches ({ids}) in the bound evaluation"
         )
     record = matches[0]
-    for name, value in record.scalar_scores:
-        if name == metric and type(value) is float and math.isfinite(value):
-            return value
-    raise EvaluatorMetricReferenceError(
-        f"{reference}: invocation {record.invocation_id} did not publish a finite {metric} score"
-    )
+    if metric in SCALAR_METRICS:
+        for name, value in record.scalar_scores:
+            if name == metric and type(value) is float and math.isfinite(value):
+                return value
+        raise EvaluatorMetricReferenceError(
+            f"{reference}: invocation {record.invocation_id} did not publish a finite {metric} score"
+        )
+    published = [row for row in record.scoped_scalars if row.name == metric]
+    scoped = [row for row in published if row.matches(reference)]
+    if len(scoped) == 1:
+        return scoped[0].value
+    if scoped:
+        reason = "ambiguous scalar publications at this scope"
+    elif published:
+        reason = "no scalar at this scope; specify a published reference_state, replicate or reduction"
+    else:
+        reason = "unsupported scalar metric or unavailable observation; a finite published scalar is required"
+    raise EvaluatorMetricReferenceError(f"{reference}: invocation {record.invocation_id}: {reason}")
 
 
 @dataclass(frozen=True)
@@ -363,6 +412,7 @@ def attach_evaluation_records(
             original_complex_path=path,
             evaluator_alias=evaluator_alias,
             scalar_scores=_published_scalars(result, oligo) if evaluator_alias else (),
+            scoped_scalars=_published_scoped_scalars(result, oligo) if evaluator_alias else (),
             pae_publication=(
                 _published_pae(result, invocation_id, oligo, path, af3_output_dir=af3_output_dir)
                 if publish_hipae_pae else None
@@ -397,6 +447,7 @@ def attach_evaluation_records(
             replace(
                 record, pae_publication=None,
                 scalar_scores=_published_scalars(candidate, record.input.oligomer) if evaluator_alias else (),
+                scoped_scalars=_published_scoped_scalars(candidate, record.input.oligomer) if evaluator_alias else (),
             )
             if evaluator_alias or record.pae_publication is not None else record
             for record in records if record.input.oligomer in allowed

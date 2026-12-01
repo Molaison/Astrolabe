@@ -798,6 +798,7 @@ def validate_startup_config(
     evaluator_terms = terms_by_family["evaluator"]
     evaluator_settings = raw.get("evaluator") or {}
     enabled = evaluator_settings.get("enabled_aliases") if isinstance(evaluator_settings, dict) else None
+    evaluator_options = {alias: (kind, options) for alias, kind, _, options in active_evaluators}
     for path, references in qualified_references.items():
         for ref in references:
             if oligos and ref.oligomer not in oligos:
@@ -806,7 +807,17 @@ def validate_startup_config(
                 errors.append(f"{path}: {ref}: undefined evaluator alias {ref.alias!r}")
             elif isinstance(enabled, list) and ref.alias not in enabled:
                 errors.append(f"{path}: {ref}: disabled evaluator alias {ref.alias!r}")
-            if ref.metric not in SCALAR_METRICS:
+            if ref.metric in SCALAR_METRICS:
+                if ref.scope != (None, None, None):
+                    errors.append(f"{path}: {ref}: legacy report scalar takes no qualifiers")
+                continue
+            kind, options = evaluator_options.get(ref.alias, (None, {}))
+            if kind == "rosetta_crystal":
+                from astrolabe.evaluators.rosetta_crystal_metrics import reference_error
+
+                if reason := reference_error(ref, options):
+                    errors.append(f"{path}: {ref}: {reason}")
+            else:
                 errors.append(
                     f"{path}: {ref}: unsupported scalar metric; available: {', '.join(SCALAR_METRICS)}"
                 )

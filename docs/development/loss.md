@@ -215,7 +215,21 @@ loss:
 ## 3. 迁移：将执行状态和原生观测交还生产者
 
 - **删除新协议的 `autodock_penalty` 指标。** [现在](../../astrolabe/losses/predocker.py)它读取 step/oligomer JSON，甚至会把 JSON 读取错误当惩罚分。[AutoDock 软失败](../../astrolabe/structure_processors/autodock.py)可返回输入的副本或硬链接；能读路径不等于有对接成果。Predocker/运行器的交付回执必须在下游接收坐标前核对状态和来源：只有成功派生或明确配置的回退可以作为可消费结构。失败副本只作诊断；无有效回退、回执损坏或状态未知不交付为成功。是否终止这一提案或跳过可选步骤，由工作流声明；不在 Loss 填一个分数。仓库[现有配置](../../config/benchmark_ligand_v1_pocket_redesign.yaml)确实引用该项；须先验证相应失败分支的准入，再迁移表达式，不能只删一项。
-- **删除新协议的 `rosetta_crystal_metric` Loss 包装。** [RosettaCrystalEvaluator](../../astrolabe/evaluators/rosetta_crystal.py) 已能按 reference state/replicate 发布一组原生 `Metric`，但 legacy 的多状态统计仍在 `rosetta_metrics`。由 Evaluator 发布原生分量和有定义的状态聚合，保留 scope、replicate 和归约来源；Loss 用[通用限定引用](module_handoffs.md#references)取值，不需要一个 Rosetta 专用的读取函数，也不把统计量冒充单样本值。单独验收旧包装能读到的统计项，否则不能移除旧入口。几何 Loss 可以评估同种物理量，但不能重跑这个 Evaluator 来取它的结果。
+
+<a id="rosetta-scalar-reference"></a>
+**Rosetta 观测通过通用限定引用进入 Loss。** 原有 `rosetta_crystal_metric` 继续读 `rosetta_metrics`。新表达式使用一个具体复合物、配置中的 Evaluator alias 和下表中的取值范围。每个值在附加 dispatch 记录时绑定本次评估。Loss 读取发布单位下的数值，单位与分母保留在 dispatch 记录中。[引用合同](module_handoffs.md#references)
+
+| 要读取的 Rosetta 观测 | Loss 表达式和口径 |
+| --- | --- |
+| 一次候选 replicate | `AB.Rx.interaction_energy(reference_state="minus2", replicate=0)`。replicate 从 0 起，发布记录带实际 seed。`total_score`、`interaction_energy` 使用 REU 且不按原子数归一化。RMSD 用 Å，记录实际参与计算的 Cα 对或配体重原子对数量。`ligand_heavy_atoms` 是计数。 |
+| 一个 reference state 的代表构象 | `AB.Rx.interface_dg(reference_state="minus2", reduction="selected")`。按候选 interaction energy 升序取索引 `n // 2`，偶数样本取中间两项中的后一项。选中的 replicate 也可按其编号读取。界面指标只对该构象发布，带各自的 REU、Å²、计数或无量纲单位。 |
+| 一个 reference state 的候选统计 | `AB.Rx.interaction_energy(reference_state="minus2", reduction="median")` 或 `reduction="std"`。分别取该状态全部候选 replicate 的中位数、总体标准差（分母为候选 replicate 数）。 |
+| 一个 reference state 的配对统计 | `AB.Rx.paired_interaction_dde(reference_state="minus2")` 或 `AB.Rx.paired_total_de(reference_state="minus2")`。分别用候选和原参考的中位数相减，单位 REU，分别记录两组 replicate 数。 |
+| 全复合物跨状态统计 | `AB.Rx.robust_interaction_dde` 等原包装支持的 12 个数值键均可直接限定引用。保留原定义的状态最差值方向（各键对应的 min 或 max）和参与的 reference states。可把旧 `loss.loss_terms` 分项改为同名 `loss.expression_terms` 分项，值写为 `AB.Rx.<metric>`，`<metric>` 沿用旧分项的 `metric`。外层权重和目标式可原样保留。 |
+
+限定符必须是字面量。Rosetta 预检核对指标、reference state、replicate 范围和可用归约。未发布的归约、缺失观测和带残基轴的 `per_residue_interface_dg` 均无法作为标量输入。旧回执中兼容包装和旧限定标量仍按原字段读取，新增 Rosetta 引用需要该次调用实际发布的观测。旧包装带 `_for` 时，基线和当前实现均报 `rosetta_crystal_metric requires RosettaCrystalEvaluator output`。
+
+f102 CPU 合成回放使用两份 alias，每份两种状态，每个状态各有四次候选和四次参考 replicate。`First` 的 `neutral` 中位数为 −8 REU，代表构象的同一指标为 −6 REU。两个 alias 的全部 12 项跨状态统计与 `8abe4dd` 对照一致。回放还覆盖缺失及歧义拒绝和 score envelope 回读，PyRosetta 数值由合成观测替代。
 
 <a id="loss-implementation"></a>
 ## 4. 按可交接结果逐步开发

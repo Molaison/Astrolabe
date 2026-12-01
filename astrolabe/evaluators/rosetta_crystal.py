@@ -19,6 +19,9 @@ from astrolabe.evaluators.contract import (
     SamplePrediction,
     StatePrediction,
 )
+from astrolabe.evaluators.rosetta_crystal_metrics import (
+    DEFAULT_REPLICATES, REPLICATE_UNITS, SELECTED_UNITS, aggregate_states, publish_scalars,
+)
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
 from astrolabe.evaluators.utils import StandardScores
 
@@ -75,7 +78,7 @@ class RosettaCrystalEvaluator(Evaluator):
         ligand_chain: str = "X",
         design_positions: Mapping[str, list[int]] | None = None,
         neighbor_distance: float = 8.0,
-        replicates: int = 3,
+        replicates: int = DEFAULT_REPLICATES,
         random_seed: int = 701,
         coordinate_constraint_weight: float = 1.0,
         protein_ca_sd: float = 0.3,
@@ -539,6 +542,7 @@ class RosettaCrystalEvaluator(Evaluator):
                     np.median([row["interaction_energy"] for row in reference_rows])
                 ),
                 "total_score": float(np.median([row["total_score"] for row in reference_rows])),
+                "replicate_count": len(reference_rows),
             }
             self._reference_metrics[reference_key] = reference_summary
 
@@ -575,6 +579,10 @@ class RosettaCrystalEvaluator(Evaluator):
             "pose": chosen_pose,
             "metrics": chosen_metrics,
             "replicates": replicate_rows,
+            "reference_replicates": reference_summary["replicate_count"],
+            "protein_ca_pairs": sum(
+                len(self._chain_protein_indices(chosen_pose, chain)) for chain in self.protein_chains
+            ),
             "per_chain_interface_dg": interface_dg,
         }
 
@@ -602,39 +610,7 @@ class RosettaCrystalEvaluator(Evaluator):
     def _aggregate_state_metrics(
         state_metrics: Mapping[str, Mapping[str, float]],
     ) -> dict[str, float]:
-        rows = list(state_metrics.values())
-        return {
-            "robust_interaction_dde": float(
-                max(row["paired_interaction_dde"] for row in rows)
-            ),
-            "robust_total_de": float(max(row["paired_total_de"] for row in rows)),
-            "robust_interface_dg": float(max(row["interface_dg"] for row in rows)),
-            "min_shape_complementarity": float(
-                min(row["shape_complementarity"] for row in rows)
-            ),
-            "min_contact_molecular_surface": float(
-                min(row["contact_molecular_surface"] for row in rows)
-            ),
-            "min_interface_hbonds": float(
-                min(row["interface_hbonds"] for row in rows)
-            ),
-            "max_buried_unsat_hbonds": float(
-                max(row["buried_unsat_hbonds"] for row in rows)
-            ),
-            "min_packstat": float(min(row["packstat"] for row in rows)),
-            "min_interface_dsasa": float(
-                min(row["interface_dsasa"] for row in rows)
-            ),
-            "max_ligand_heavy_rmsd": float(
-                max(row["ligand_heavy_rmsd"] for row in rows)
-            ),
-            "max_protein_ca_rmsd": float(
-                max(row["protein_ca_rmsd"] for row in rows)
-            ),
-            "max_interaction_energy_std": float(
-                max(row["interaction_energy_std"] for row in rows)
-            ),
-        }
+        return aggregate_states(state_metrics)
 
     @staticmethod
     def _aggregate_interface_dg_terms(
@@ -686,6 +662,7 @@ class RosettaCrystalEvaluator(Evaluator):
         structure_dir = structure_directory(global_config.out_dir, getattr(self, "alias", None))
         complex_paths: dict[str, Path] = {}
         metrics_by_oligo: dict[str, dict[str, Any]] = {}
+        scalar_publications = {}
         per_proto_score_terms: dict[str, dict[str, list[np.ndarray]]] = {}
         for oligo_name, states in output.items():
             primary = states[self.primary_state]
@@ -699,6 +676,7 @@ class RosettaCrystalEvaluator(Evaluator):
                 state: dict(result["metrics"]) for state, result in states.items()
             }
             metrics_by_oligo[oligo_name] = self._aggregate_state_metrics(state_metrics)
+            scalar_publications[oligo_name] = publish_scalars(states, metrics_by_oligo[oligo_name])
             metrics_by_oligo[oligo_name]["states"] = state_metrics
             per_chain_interface_dg = self._aggregate_interface_dg_terms(
                 {
@@ -722,6 +700,7 @@ class RosettaCrystalEvaluator(Evaluator):
             iptm={name: 0.0 for name in output},
         )
         scores.rosetta_metrics = metrics_by_oligo
+        scores.scoped_scalar_publications = scalar_publications
         return scores
 
     def _evaluate_core_projected(self, inputs, runtime_config):
@@ -740,31 +719,15 @@ class RosettaCrystalEvaluator(Evaluator):
                     replicate = int(row["replicate"])
                     key = SampleKey(f"{reference_state}/replicate:{replicate}", int(row["seed"]))
                     metrics = [
-                        Metric(name, row[name], unit)
-                        for name, unit in (
-                            ("protein_ca_rmsd", "angstrom"),
-                            ("ligand_heavy_rmsd", "angstrom"),
-                            ("ligand_heavy_atoms", "count"),
-                            ("total_score", "REU"),
-                            ("interaction_energy", "REU"),
-                        )
+                        Metric(name, row[name], unit) for name, unit in REPLICATE_UNITS.items()
                     ]
                     path = None
                     if replicate == chosen_index:
-                        # The interface scan belongs to the chosen pose.
-                        # Median/std and paired deltas summarize replicates
-                        # and references; they remain in legacy scores only.
+                        # Only the chosen pose owns the interface scan.
+                        # State statistics are carried in scoped_scalar_publications.
                         metrics.extend(
                             Metric(name, result["metrics"][name], unit)
-                            for name, unit in (
-                                ("interface_dg", "REU"),
-                                ("interface_dsasa", "angstrom^2"),
-                                ("shape_complementarity", "dimensionless"),
-                                ("contact_molecular_surface", "angstrom^2"),
-                                ("interface_hbonds", "count"),
-                                ("buried_unsat_hbonds", "count"),
-                                ("packstat", "dimensionless"),
-                            )
+                            for name, unit in SELECTED_UNITS.items()
                         )
                         per_chain = result["per_chain_interface_dg"]
                         if per_chain:

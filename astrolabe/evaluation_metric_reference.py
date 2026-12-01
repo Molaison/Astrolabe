@@ -23,9 +23,21 @@ class EvaluatorMetricReference:
     oligomer: str
     alias: str
     metric: str
+    reference_state: str | None = None
+    replicate: int | None = None
+    reduction: str | None = None
 
     def __str__(self):
-        return f"{self.oligomer}.{self.alias}.{self.metric}"
+        path = f"{self.oligomer}.{self.alias}.{self.metric}"
+        arguments = ", ".join(
+            f"{name}={getattr(self, name)!r}" for name in ("reference_state", "replicate", "reduction")
+            if getattr(self, name) is not None
+        )
+        return f"{path}({arguments})" if arguments else path
+
+    @property
+    def scope(self):
+        return self.reference_state, self.replicate, self.reduction
 
 
 class EvaluatorMetricReferenceError(ValueError):
@@ -44,22 +56,54 @@ class _ExpressionParser(ast.NodeTransformer):
         self.names.add(node.id)
         return node
 
-    def visit_Attribute(self, node):
+    @staticmethod
+    def _reference_path(node):
         if (
-            isinstance(node.value, ast.Attribute)
-            and isinstance(node.value.value, ast.Name)
-            and _is_oligomer_identifier(node.value.value.id)
+            isinstance(node, ast.Attribute) and isinstance(node.value, ast.Attribute)
+            and isinstance(node.value.value, ast.Name) and _is_oligomer_identifier(node.value.value.id)
         ):
-            reference = EvaluatorMetricReference(
-                node.value.value.id, node.value.attr, node.attr,
-            )
-            self.references.append(reference)
-            replacement = ast.Call(
-                func=ast.Name(id=_RESOLVER, ctx=ast.Load()),
-                args=[ast.Constant(part) for part in (reference.oligomer, reference.alias, reference.metric)],
-                keywords=[],
-            )
-            return ast.copy_location(replacement, node)
+            return node.value.value.id, node.value.attr, node.attr
+        return None
+
+    def _resolve(self, node, reference):
+        self.references.append(reference)
+        arguments = (reference.oligomer, reference.alias, reference.metric)
+        if reference.scope != (None, None, None):
+            arguments += reference.scope
+        replacement = ast.Call(
+            func=ast.Name(id=_RESOLVER, ctx=ast.Load()),
+            args=[ast.Constant(part) for part in arguments],
+            keywords=[],
+        )
+        return ast.copy_location(replacement, node)
+
+    def visit_Call(self, node):
+        path = self._reference_path(node.func)
+        if path is None:
+            return self.generic_visit(node)
+        name = ".".join(path)
+        if node.args or not node.keywords:
+            raise SyntaxError(f"{name}: use literal reference_state, replicate or reduction keyword arguments")
+        scope = {}
+        for keyword in node.keywords:
+            key = keyword.arg
+            if key not in {"reference_state", "replicate", "reduction"} or key in scope:
+                raise SyntaxError(f"{name}: unexpected or repeated qualifier {key!r}")
+            value = keyword.value.value if isinstance(keyword.value, ast.Constant) else None
+            if key == "replicate":
+                if type(value) is not int or value < 0:
+                    raise SyntaxError(f"{name}: replicate must be a nonnegative integer literal")
+            elif not isinstance(value, str) or not value.strip():
+                raise SyntaxError(f"{name}: {key} must be a nonempty string literal")
+            scope[key] = value
+        if "replicate" in scope and "reduction" in scope:
+            raise SyntaxError(f"{name}: replicate and reduction are mutually exclusive")
+        return self._resolve(node, EvaluatorMetricReference(*path, **scope))
+
+    def visit_Attribute(self, node):
+        path = self._reference_path(node)
+        if path is not None:
+            return self._resolve(node, EvaluatorMetricReference(*path))
         self.attributes.add(node.attr)
         if isinstance(node.value, ast.Name) and node.value.id == "best":
             self.best_direct_terms.add(node.attr)

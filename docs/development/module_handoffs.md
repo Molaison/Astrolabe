@@ -42,7 +42,7 @@
 
 | 目标写法 | 查找的对象 | 当前边界 |
 | --- | --- | --- |
-| `<oligomer>.<evaluator_alias>.<metric>`，例 `AB.Af3.plddt` | 从交给消费者的评估中，按复合物和 Evaluator **配置 alias** 定位唯一调用，再读取随该结果发布的标量。 | [LossEngine](../../astrolabe/losses/base.py) 和 [Predocker `_condition`](../../astrolabe/structure_processors/base.py) 已接通 `plddt`、`ptm`、`iptm`。Predocker 仍读取最后接受的评估（提案显式绑定基础评估时，读取该评估）。该语法不开放带轴观测、PAE 聚合或 `best` 历史值。 |
+| `<oligomer>.<evaluator_alias>.<metric>`，例 `AB.Af3.plddt` | 从交给消费者的评估中，按复合物和 Evaluator **配置 alias** 定位唯一调用，再读取随该结果发布的标量。 | [LossEngine](../../astrolabe/losses/base.py) 和 [Predocker `_condition`](../../astrolabe/structure_processors/base.py) 共用标量解析器。原生标量可带字面量限定符，例如 `AB.Rx.interaction_energy(reference_state="minus2", replicate=0)`，可用取值由 [Rosetta 发布合同](loss.md#rosetta-scalar-reference) 定义。Predocker 仍使用最后接受或显式绑定的基础评估。带轴观测、未声明的归约和 `best` 历史值不属于此引用。 |
 | `<evaluator_alias>.structure`，例 `Af3.structure` | 该 Evaluator alias 发布的结构。当前操作在复合物作用域内时取该复合物；接受结构映射的入口可取多个复合物的明确映射。 | 提案批支持前导点或无前导点：从本阶段父评估记录按 alias 和复合物取唯一原始结构，不允许引用任意候选。见[解析](../../astrolabe/mutator_config.py)与[消费者](../../astrolabe/mutators/proposal_batch.py)。 |
 | `<mutator_alias>.structure`，例 `VdmStep.structure` | 绑定到指定 Mutator 提案的派生坐标；用于 stack 下一步时，交付该提案的工作序列和结构。 | [统一提案入口](mutator.md) 支持多条候选分支分别读取 `.VdmStep.structure` 或 `VdmStep.structure`。不应用到别的候选或落后于当前工作序列的坐标。 |
 
@@ -50,7 +50,9 @@
 - **引用作用域不得漂移。** 为消费请求绑定接受的父状态或显式工作分支；后续的同名 alias、晚到结果和其他轨迹不改写该绑定。若一个引用有多个可能样本或结构，要求显式选择或由模块合同声明归约；没有匹配对象、轴不对或出现歧义就按必需/可选合同失败或记录跳过，不自动取最新、第一项或其他后端。
 - **保留原语义。** 例如 Predocker 准入若当前针对最后接受的评分，不因采用限定引用自动改用当前未接受候选的评分。需要改变来源的调用方应显式选择。AF3 的最佳结构、某个样本的原子/残基观测和 legacy 聚合分数是不同对象；派生坐标保留源引用，不继承一个新的预测分数。
 
-**已发布的三段式标量沿用 [StandardScores 报表归约](../../astrolabe/evaluators/score_snapshot.py)。** 每个复合物先对该发布列表中的每项取均值，再等权平均这些项；pLDDT 使用已归一化的比例，pTM/ipTM 使用发布的无量纲分数。它们不一定对应最佳结构、单个样本或所有原生样本；例如 AF3 的旧摘要由该适配器确定样本范围。本语法既不改变归约，也不回填旧归档。三段必须能写成表达式中的标识符，`best`、`math`、`np` 保留其原命名空间。缺指定调用、调用未发布有限分数、同一 alias/复合物有多条调用，分别报错；不会读取同名 Loss，也不会自动取最新。两段式 `AB.plddt` 仍按 Loss 原有方式求值。
+**`plddt`、`ptm`、`iptm` 的限定引用沿用 [StandardScores 报表归约](../../astrolabe/evaluators/score_snapshot.py)。** 每个复合物先对该发布列表中的每项取均值，再等权平均这些项；pLDDT 使用已归一化的比例，pTM/ipTM 使用发布的无量纲分数。它们不一定对应最佳结构、单个样本或所有原生样本；例如 AF3 的旧摘要由该适配器确定样本范围。本语法既不改变归约，也不回填旧归档。两段式 `AB.plddt` 仍按 Loss 原有方式求值。
+
+三段必须能写成表达式中的标识符，`best`、`math`、`np` 保留其原命名空间。缺指定调用、调用未发布有限分数、同一 alias/复合物有多条调用，分别报错；不会读取同名 Loss，也不会自动取最新。
 
 新增引用的验收对照：同一 `AB` 下两个 Evaluator alias 给出同名指标却得分不同，在 Loss 和 Predocker 的冻结上下文中读取指定 alias；同一 Mutator 给多个候选后只用被指定的序列—坐标对；未定义、尚未产出及多义引用有不同的可观察结果。
 

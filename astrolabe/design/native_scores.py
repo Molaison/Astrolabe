@@ -328,6 +328,7 @@ def _encode_value(
                         "fields": {
                             field.name: _encode_value(getattr(value, field.name), data, active)
                             for field in fields(value)
+                            if field.name != "scoped_scalars" or value.scoped_scalars
                         },
                     }
                 }
@@ -343,11 +344,11 @@ def _encode_value(
 
 def _evaluator_evidence_types():
     from astrolabe.evaluators.evidence import (
-        CandidateGroup, DerivedStructure, EvaluationRecord, InputObservation,
+        CandidateGroup, DerivedStructure, EvaluationRecord, InputObservation, ScopedScalar,
     )
 
     return {cls.__name__: cls for cls in (
-        CandidateGroup, DerivedStructure, EvaluationRecord, InputObservation,
+        CandidateGroup, DerivedStructure, EvaluationRecord, InputObservation, ScopedScalar,
     )}
 
 
@@ -520,7 +521,8 @@ def _decode_value(
         # cannot supply qualified metrics that were not captured at dispatch.
         allowed = [expected]
         if kind == "EvaluationRecord":
-            allowed.append(expected - {"evaluator_alias", "scalar_scores"})
+            prior = expected - {"scoped_scalars"}
+            allowed.extend((prior, prior - {"evaluator_alias", "scalar_scores"}))
         if not isinstance(members, dict) or set(members) not in allowed:
             raise ValueError("evaluator evidence fields changed")
         return factory(**{

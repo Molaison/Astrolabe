@@ -16,7 +16,7 @@ from astrolabe.runtime_support import ResourceOwner
 from astrolabe.evaluators.registry import EvaluatorRegistry, register_evaluator_factory
 from astrolabe.evaluators.sequence import SequenceEvaluator
 from astrolabe.evaluators.evidence import (
-    CandidateGroup, DerivedStructure, EvaluationRecord, SampleLossEvidence, filter_candidate_groups,
+    CandidateGroup, DerivedStructure, EvaluationRecord, SampleLossEvidence, ScopedScalar, filter_candidate_groups,
 )
 from astrolabe.score_contributions import (
     filter_score_contributions,
@@ -755,6 +755,8 @@ class StandardScores:
     residue_order: typing.ClassVar[dict[str, tuple[tuple[str, int], ...]]]
     # Process-local evidence; intentionally not a numerical or serialized field.
     sample_loss_evidence: typing.ClassVar[dict[str, SampleLossEvidence]]
+    # Producer publications acquire a configured alias when attached to a dispatch.
+    scoped_scalar_publications: typing.ClassVar[dict[str, tuple[ScopedScalar, ...]]]
     names: list[str]
     # Oligomer-keyed metrics. Values are always lists after __post_init__ normalization.
     plddt: dict[str, list[np.ndarray] | list[float]]
@@ -1023,7 +1025,10 @@ class StandardScores:
                 candidate.filter_by_oligomer(filtered_names)
                 for candidate in self.candidate_scores
             ]
-        for key in ("post_eval_hook_reports", "derived_structures", "residue_order", "sample_loss_evidence"):
+        for key in (
+            "post_eval_hook_reports", "derived_structures", "residue_order",
+            "sample_loss_evidence", "scoped_scalar_publications",
+        ):
             value = getattr(self, key, None)
             if value is not None:
                 setattr(result, key, {k: v for k, v in value.items() if k in allowed_oligos})
@@ -1045,6 +1050,8 @@ class StandardScores:
             clone.residue_order = self.residue_order
         if hasattr(self, "sample_loss_evidence"):
             clone.sample_loss_evidence = self.sample_loss_evidence
+        if hasattr(self, "scoped_scalar_publications"):
+            clone.scoped_scalar_publications = self.scoped_scalar_publications
         return clone
 
 
