@@ -157,6 +157,9 @@ def _mean_float(value: Any) -> float | None:
 
 
 def _model_identity(payload: dict[str, Any]) -> dict[str, Any]:
+    kernel_backend = payload.get("kernel_backend")
+    if kernel_backend not in (None, "fused"):
+        raise ValueError("ESMFold2 kernel_backend must be null or 'fused'")
     model_name, pinned_snapshot = _resolve_model_source(payload["model_name"])
     esmc_snapshot_path = _resolve_esmc_snapshot_path()
     model_kwargs = _model_load_kwargs(payload, pinned_snapshot=pinned_snapshot)
@@ -176,6 +179,7 @@ def _model_identity(payload: dict[str, Any]) -> dict[str, Any]:
         ),
         "ccd_cache_dir": str(ccd_cache_dir) if ccd_cache_dir is not None else None,
         "chunk_size": payload.get("chunk_size"),
+        **({"kernel_backend": kernel_backend} if kernel_backend is not None else {}),
         "esm_repo_path": payload.get("esm_repo_path"),
         "transformers_repo_path": payload.get("transformers_repo_path"),
     }
@@ -556,7 +560,10 @@ def _load_worker(identity, device):
     )
     if device != "cpu":
         model = model.to(device)
-    if identity.get("chunk_size") is not None and hasattr(model, "set_chunk_size"):
+    if identity.get("kernel_backend") == "fused":
+        model.set_kernel_backend("fused")
+        model.set_chunk_size(identity["chunk_size"])
+    elif identity.get("chunk_size") is not None and hasattr(model, "set_chunk_size"):
         model.set_chunk_size(identity["chunk_size"])
 
     ccd_cache_dir = identity.get("ccd_cache_dir")
@@ -580,7 +587,7 @@ def daemon_factory(settings: dict[str, Any]) -> _ESMFold2Worker:
 
         identity = dict(raw_settings["identity"])
         if os.environ.get("ESMFOLD2_OPT", "").strip().lower() not in {"", "off"}:
-            validate_staged_esmfold2_provider(identity["requested_model_name"])
+            validate_staged_esmfold2_provider(identity["requested_model_name"], identity)
         _prepend_path(_path_with_optional_src(identity["transformers_repo_path"]))
         _prepend_path(_path_with_optional_src(identity["esm_repo_path"]))
         device = identity.get("device") or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -670,6 +677,7 @@ class ESMFold2Runner:
         max_inference_sigma: int | None = None,
         early_exit: bool | None = None,
         chunk_size: int | None = 64,
+        kernel_backend: str | None = None,
         local_files_only: bool = False,
         timeout_seconds: float | None = None,
         execution_mode: str = "daemon",
@@ -697,6 +705,9 @@ class ESMFold2Runner:
         self.max_inference_sigma = max_inference_sigma
         self.early_exit = early_exit
         self.chunk_size = chunk_size
+        if kernel_backend not in (None, "fused"):
+            raise ValueError("ESMFold2 kernel_backend must be null or 'fused'")
+        self.kernel_backend = kernel_backend
         self.local_files_only = local_files_only
         self.timeout_seconds = timeout_seconds
         self.execution_mode = execution_mode
@@ -741,6 +752,7 @@ class ESMFold2Runner:
             "max_inference_sigma": self.max_inference_sigma,
             "early_exit": self.early_exit,
             "chunk_size": self.chunk_size,
+            "kernel_backend": self.kernel_backend,
             "output_dir": str(output_dir / "structures"),
             "jobs": jobs,
         }
@@ -855,7 +867,7 @@ class ESMFold2Runner:
         if env.get("ASTROLABE_MODEL_PROVIDERS") or env.get("ESMFOLD2_OPT"):
             from astrolabe.provider_runtime import validate_staged_esmfold2_provider
 
-            validate_staged_esmfold2_provider(payload["model_name"])
+            validate_staged_esmfold2_provider(payload["model_name"], payload)
         pythonpath = [str(_repo_root())]
         if env.get("PYTHONPATH"):
             pythonpath.append(env["PYTHONPATH"])

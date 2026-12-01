@@ -43,12 +43,13 @@ class ProviderConfig:
     kit_root: str | None = None
 
 
-def validate_staged_esmfold2_provider(model_name: str = "biohub/ESMFold2") -> None:
+def validate_staged_esmfold2_provider(model_name: str, options) -> None:
     """Diagnose an explicit provider request before scientific work is issued."""
     from astrolabe.model_daemon import DaemonSpec
 
     spec = DaemonSpec(
-        backend="esmfold2", factory="", settings={"identity": {"requested_model_name": model_name}},
+        backend="esmfold2", factory="",
+        settings={"identity": {**options, "requested_model_name": model_name}},
     )
     config = _provider_config(spec)
     if config is not None and config.provider == "anthropic":
@@ -238,6 +239,11 @@ def _resolve_model_provider_config(spec, config):
         "biohub/ESMFold2-Fast": "fast",
     }
     identity = (getattr(spec, "settings", None) or {}).get("identity", {})
+    if identity.get("kernel_backend") != "fused" or identity.get("chunk_size") is not None:
+        raise ProviderConfigError(
+            "ESMFold2 kit exact is relative to the upstream fused, unchunked baseline; "
+            "requires explicit kernel_backend='fused' and chunk_size=null"
+        )
     model_name = identity.get("requested_model_name")
     variant = variant_by_model.get(model_name)
     if variant is None:

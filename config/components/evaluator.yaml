@@ -176,6 +176,7 @@ evaluator:
     msa_max_depth: null
     msa_column_mask_rate: null
     chunk_size: 64
+    kernel_backend: null
     local_files_only: false
     timeout_seconds: null
     # Null inherits the installed Biohub fold defaults.

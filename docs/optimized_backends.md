@@ -123,8 +123,12 @@ native output. Select `esmfold2` through `ASTROLABE_MODEL_PROVIDERS`; raw
 The existing `biohub/ESMFold2` and `biohub/ESMFold2-Fast` model names select
 the kit variants `full_msa` and `fast` respectively; both request kit **mode**
 `exact` and retain the evaluator's inputs and fold controls. Use an editable
-kit install from the selected checkout in the worker interpreter. Existing
-configurations are not switched automatically. On f102 the developer
+kit install from the selected checkout in the worker interpreter. The kit
+compares against Biohub's **fused, unchunked** backend, not the prior evaluator
+default. The evaluator refuses exact unless its alias explicitly selects
+`kernel_backend: fused` and `chunk_size: null`. The same settings select this
+baseline when the kit is off. Existing configurations are not switched
+automatically. On f102 the developer
 interpreter's Biohub and transformers commits were both refused by the kit,
 including through both the resident worker and one-shot entrypoint.
 The deployment rule is recorded in the [provider identity decision](adr/0001-evaluator-provider-identity.md).

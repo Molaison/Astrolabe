@@ -661,6 +661,8 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
             if value('python_bin') not in _MISSING:
                 asset('python_bin', executable=True)
             choice('execution_mode', {'daemon', 'subprocess'}, 'daemon')
+            if value('kernel_backend') not in _MISSING:
+                choice('kernel_backend', {'fused'})
             for field in ('esm_repo_path', 'transformers_repo_path'):
                 if value(field) not in _MISSING:
                     asset(field, kind='dir')
@@ -669,7 +671,7 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
                 from astrolabe.provider_runtime import validate_staged_esmfold2_provider
 
                 try:
-                    validate_staged_esmfold2_provider(value('model_name') or 'biohub/ESMFold2')
+                    validate_staged_esmfold2_provider(value('model_name') or 'biohub/ESMFold2', cfg)
                 except OptimizedBackendError as error:
                     fail('provider', str(error))
         elif kind in {'mol1', 'mol-1'}:

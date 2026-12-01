@@ -32,7 +32,7 @@ _ESMFOLD2_UNUSED = frozenset({
 })
 _ESMFOLD2_ARGUMENTS = frozenset({
     "python_bin", "esm_repo_path", "transformers_repo_path", "model_name",
-    "cache_dir", "device", "esmc_precision", "seed", "chunk_size",
+    "cache_dir", "device", "esmc_precision", "seed", "chunk_size", "kernel_backend",
     "local_files_only", "timeout_seconds", "execution_mode", "early_exit",
     *INFERENCE_FIELDS["esmfold2"].values(),
 })
