@@ -60,7 +60,15 @@
 3. **新协议不留 PAE 文件。** 用户输出、sidecar、预测到 Score 的交接、持久 Raw/Score 和 checkpoint 不保留整张 PAE 或等价稠密数据。仅在**预测内部**允许模型 RPC 走作用域内的内存缓冲（包括私有 tmpfs，退出该请求后清理），不将这些缓冲当作可恢复产物；已存在 [AF3 buffers](../../astrolabe/evaluators/af3_buffers.py) 不等于所有适配器都通过验收。依赖磁盘原生临时文件的旧 adapter 保持兼容，只把临时文件当该次输入而不纳入新协议。既有文件和旧回执不删除。
 4. **校验计划覆盖，再恢复或导入。** Raw 绑定协议版本、请求和样本、算法/参数（包括 PAE 轴、对象、方向和 cutoff）、selector 定义及解析后的对象/依赖证据；覆盖清单逐项记录值或明确不可用的状态，不能只有分数名。恢复核对原计划和已提交、已校验的 Raw，只用冻结值，不再扫描 `full_data.json`、找最佳 CIF 或重推。预测已发出但没有完整 Raw 仍是 `unknown`，按现有围栏处理。旧 [root prediction 导入](../../astrolabe/design/configured_refinement.py)允许改变 Loss 配置和阶段表达式；新协议仍允许只改权重或复用已覆盖的评分请求，但必须在导入预检及实际发布前核对新计划：所有所需 PAE 请求有同语义、同对象和来源的覆盖，必需值可用，可选缺项有明确状态。跨协议导入到无 PAE 路径，或新增未覆盖的选区/阈值/算法，则明确拒绝，不复制旧矩阵 sidecar、不补零、不自动重推。默认项不可用不阻塞无关 Loss；必需项不可用时报告配置或结果缺失。
 
-现有主线：[AF3 的逐样本证据](../../astrolabe/evaluators/af3_predictions.py)能输出 `full_pae` 和原生轴标签，但标签有不完整情形；[legacy 聚合](../../astrolabe/evaluators/alphafold3.py)的 pLDDT/PAE 不是同一类对象，常规最佳 CIF 与首 seed 的分数不保证来自同一样本。[当前 Score](../../astrolabe/losses/base.py)主要按配置抽取和归约；[旧 ipSAE 还能读取 AF3 sidecar](../../astrolabe/losses/confidence.py)。上述数据生命周期仍待接通。
+现有主线：[AF3 的逐样本证据](../../astrolabe/evaluators/af3_predictions.py)能输出 `full_pae` 和原生轴标签，但标签有不完整情形；[legacy 聚合](../../astrolabe/evaluators/alphafold3.py)的 pLDDT/PAE 不是同一类对象，常规最佳 CIF 与首 seed 的分数不保证来自同一样本。[当前 Score](../../astrolabe/losses/base.py)主要按配置抽取和归约；[旧 ipSAE 还能读取 AF3 sidecar](../../astrolabe/losses/confidence.py)。
+
+#### AF3 typed Runtime 候选（Astrolabe-izo.3）
+
+调用方通过 [`make_matrix_free_af3_operation`](../../astrolabe/design/native_confidence_prediction.py) 显式注册候选，仍用 `TypedPredictRequest`。Raw v1 限于未修饰蛋白链。在发出预测前绑定默认计划，收到 AF3 Core 的原生样本后逐份冻结整体与链级置信度、原生链对 ipTM、整体 PAE 均值及两方向的全链区块 PAE 均值和最小值。整体 PAE 使用声明轴域的全部条目，有非有限条目时记录缺失。链间 PAE 复用 `interchain_pae` 的区块归约，要求对应轴能唯一映射整条链。AF3 Core 缺少经验证的 frame mask 时，方向 iPSAE/iPAE、对级 iPSAE 和 `ipsae_min` 各自记录缺项。
+
+Runtime 交付逐样本的轴域、方向、单位、分母、值或缺失原因，以及 AF3 Core 实际提供的样本坐标。新回执只发布这一份 Raw，不写入稠密数组或 legacy `StandardScores` 快照。`read_matrix_free_prediction` 核对 Raw、请求和计划，`required` 要求请求的每一项在该状态的所有样本上有精确覆盖和可用值。Runtime 重新进入已完成的调用时可直接读取这些冻结值，预测已发出但 Raw 未完成仍按 `unknown` 处理。
+
+本候选启用后 AF3 仍按原配置写自己的原生归档，归档中的 `*_confidences.json` 仍含完整 PAE。Astrolabe-izo.3 继续跟踪原生归档移除矩阵、具名区域/链组和可配置阈值、通过 frame 验证后计算 iPSAE/iPAE、隔离 worker、持久 Score/成员提交和 root 导入。旧 typed Raw 与普通任务仍走原有 Score 和 gate。
 
 <a id="selector-metrics"></a>
 ## 2. 迁移：共享 Selector 与指标方法
