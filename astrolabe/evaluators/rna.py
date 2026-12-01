@@ -1,7 +1,7 @@
 """RNA adapters with explicit per-backend topology capabilities."""
 from __future__ import annotations
 
-from dataclasses import fields, is_dataclass
+from dataclasses import dataclass, fields, is_dataclass, replace
 import importlib
 import json
 import os
@@ -10,11 +10,36 @@ import string
 import tempfile
 from typing import Any
 
-from astrolabe.core.folding_input import RnaChain
+from astrolabe.core.evaluation_conditions import CoreFeature, CyclicEncoding, RNASecondaryStructure
+from astrolabe.core.folding_input import CoreInput, RnaChain
 from astrolabe.evaluators.base import Evaluator
+from astrolabe.evaluators.contract import (
+    Axis,
+    CoordinateLabel,
+    CoreExecution,
+    CoreInputField,
+    EvaluatorContract,
+    Metric,
+    SampleKey,
+    SamplePrediction,
+    StatePrediction,
+    UnsupportedCondition,
+)
 
 
 from astrolabe.rna_backend_catalog import RNA_BACKENDS, RnaBackend
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _ProjectedRNAInput(CoreInput):
+    topology: str | None = None
+    secondary_structure: RNASecondaryStructure | None = None
+
+
+def _projected_rna_input(fold):
+    if isinstance(fold, _ProjectedRNAInput):
+        return fold
+    return _ProjectedRNAInput(**{field.name: getattr(fold, field.name) for field in fields(CoreInput)})
 
 
 def _host_only(value: Any) -> None:
@@ -103,6 +128,9 @@ class RnaEvaluator(Evaluator):
     """Validate requests before starting an isolated, lazily loaded backend."""
 
     _staged_evaluation = True
+    core_contract = EvaluatorContract(
+        frozenset(), CoreExecution.DAEMON, frozenset({CoreInputField.RNA})
+    )
 
     def __init__(self, backend: str, output_dir, settings: dict):
         if backend not in RNA_BACKENDS:
@@ -110,6 +138,18 @@ class RnaEvaluator(Evaluator):
         self.backend = backend
         self.settings = dict(settings)
         self.settings["backend"] = backend
+        if backend in {"rnabpflow", "zfold"}:
+            inputs = self.core_contract.inputs
+            if backend == "zfold":
+                inputs = inputs | {CoreInputField.UNPAIRED_MSA}
+            self.core_contract = replace(
+                self.core_contract, inputs=inputs,
+                conditions=frozenset({CoreFeature.RNA_SECONDARY_STRUCTURE}),
+            )
+        elif backend == "numonomer":
+            self.core_contract = replace(
+                self.core_contract, conditions=frozenset({CoreFeature.CYCLIC_ENCODING}),
+            )
         self.multichain_mode = self.settings.setdefault("multichain_mode", "reject")
         if self.multichain_mode not in {"reject", "experimental"}:
             raise ValueError("RNA multichain_mode must be 'reject' or 'experimental'")
@@ -152,6 +192,41 @@ class RnaEvaluator(Evaluator):
                 **self._client_options,
             )
         return self.model_runner
+
+    def _project_core_condition(self, state, fold, value):
+        if isinstance(value, CyclicEncoding) and self.backend == "numonomer":
+            if (len(fold.chains) != 1 or tuple(value.chain_ids) != (fold.chains[0].id,)
+                    or value.relative_patches):
+                raise UnsupportedCondition("NUMonomer circular topology requires one full chain and no offset patches")
+            return replace(_projected_rna_input(fold), topology="circular")
+        if not isinstance(value, RNASecondaryStructure) or self.backend not in {"rnabpflow", "zfold"}:
+            raise UnsupportedCondition("no RNA secondary structure projection is implemented by this backend")
+        if getattr(fold, "secondary_structure", None) is not None:
+            raise ValueError(f"{state}: supply one RNA secondary structure condition")
+        if (tuple(chain.id for chain in fold.chains) != value.chain_ids
+                or any(not isinstance(chain, RnaChain) for chain in fold.chains)):
+            raise UnsupportedCondition("secondary structure chain order must match the complete RNA input")
+        if value.dot_bracket is not None:
+            if [len(strand) for strand in value.dot_bracket.split("+")] != [
+                len(chain.sequence) for chain in fold.chains
+            ]:
+                raise ValueError(f"{state}: dot bracket strand lengths differ from RNA sequence lengths")
+        for path in value.paths:
+            if not path.is_file():
+                raise FileNotFoundError(f"{state}: RNA secondary structure file not found: {path}")
+        if self.backend == "zfold":
+            if len(fold.chains) != 1 or len(value.paths) > 1:
+                raise UnsupportedCondition("Zfold requires one RNA chain and one secondary structure source")
+            if self.settings.get("ss_path") or self.settings.get("ss_file"):
+                raise ValueError(f"{state}: Core secondary structure conflicts with configured Zfold ss_path/ss_file")
+        else:
+            if any(self.settings.get(key) is not None for key in (
+                "conditioning_dot_bracket", "map_paths", "conditioning_path"
+            )) or self.settings.get("use_target_dot_bracket"):
+                raise ValueError(f"{state}: Core secondary structure conflicts with configured RNAbpFlow conditioning")
+            if value.paths and (value.format != "npy" or len(value.paths) > 3):
+                raise UnsupportedCondition("RNAbpFlow accepts one to three NPY conditioning maps or inline dot bracket")
+        return replace(_projected_rna_input(fold), secondary_structure=value)
 
     def prepare_input(self, inputs, runtime_config=None):
         if not inputs:
@@ -272,6 +347,94 @@ class RnaEvaluator(Evaluator):
             names=list(output), plddt=confidence, complex_paths=structures,
             per_proto_scores=per_proto or None,
         )
+
+    def _prepare_core_inputs(self, inputs, runtime_config):
+        prepared = self.prepare_input(inputs, runtime_config)
+        for state, request in prepared.items():
+            fold = inputs[state]
+            directory = Path(request["output_dir"])
+            if getattr(fold, "topology", None) == "circular":
+                request["topology"] = "circular"
+            if self.backend == "zfold" and fold.chains[0].unpaired_msa:
+                if self.settings.get("msa_path"):
+                    raise ValueError(f"{state}: Core RNA MSA conflicts with configured Zfold msa_path")
+                msa_path = directory / "core.a3m"
+                msa_path.write_text(fold.chains[0].unpaired_msa)
+                request.update(msa_path=str(msa_path), msa_mode="file")
+            secondary = getattr(fold, "secondary_structure", None)
+            if secondary is None:
+                continue
+            if self.backend == "zfold":
+                if secondary.dot_bracket is not None:
+                    ss_path = directory / "core.dbn"
+                    ss_path.write_text(secondary.dot_bracket + "\n")
+                    request.update(ss_path=str(ss_path), ss_fmt="dot_bracket")
+                else:
+                    request.update(
+                        ss_path=str(secondary.paths[0].resolve()), ss_fmt=secondary.format
+                    )
+            elif secondary.dot_bracket is not None:
+                request["conditioning_dot_bracket"] = secondary.dot_bracket
+            else:
+                request["map_paths"] = [str(path.resolve()) for path in secondary.paths]
+        return prepared
+
+    def _evaluate_core_projected(self, inputs, runtime_config):
+        prepared = self._prepare_core_inputs(inputs, runtime_config)
+        output = self.run_function(prepared)
+        scores = self.prepare_output(output, inputs, runtime_config)
+        predictions = tuple(
+            self._core_prediction(name, item, scores) for name, item in output.items()
+        )
+        return scores, predictions
+
+    def _core_prediction(self, name, item, scores):
+        request, prediction = item["request"], item["prediction"]
+        path = scores.complex_paths[name]
+        metadata = prediction.get("metadata", {})
+        if self.backend == "rnabpflow":
+            root = Path(request["output_dir"]).resolve()
+            sample_paths = prediction["artifacts"]["sample_paths"]
+            seeds = metadata["sample_seeds"]
+            selected_index = metadata["selected_sample"]
+            if (len(sample_paths) != len(seeds)
+                    or metadata["samples_per_sequence"] != len(sample_paths)
+                    or not 0 <= selected_index < len(sample_paths)
+                    or Path(sample_paths[selected_index]).resolve() != path):
+                raise ValueError("RNAbpFlow sample and selection receipts disagree")
+            samples = []
+            for index, (sample_path, seed) in enumerate(zip(sample_paths, seeds)):
+                structure = Path(sample_path).resolve()
+                if not structure.is_relative_to(root):
+                    raise ValueError("RNAbpFlow sample path is not request-local")
+                if not structure.is_file() or structure.stat().st_size == 0:
+                    structure = None
+                samples.append(SamplePrediction(SampleKey(f"Sample_{index}", seed), structure))
+            return StatePrediction(name, tuple(samples), samples[selected_index].key)
+
+        metrics = ()
+        if self.backend == "numonomer":
+            key = SampleKey(f"recycle:{metadata['selected_recycle']}", metadata["seed"])
+            if name in scores.plddt:
+                labels = tuple(
+                    CoordinateLabel(chain["chain_id"], residue_index)
+                    for chain in request.get("chains", [request])
+                    for residue_index in range(1, len(chain["sequence"]) + 1)
+                )
+                metrics = (Metric(
+                    "plddt", prediction["plddt"], "percent", (Axis("residue", labels),)
+                ),)
+            elif metadata.get("confidence_prefix"):
+                # The adapter explicitly declines to publish this as full
+                # length pLDDT. Keep the native, incomplete metric separate.
+                metrics = (Metric(
+                    "plddt_prefix", metadata["confidence_prefix"], "percent", (Axis("residue"),)
+                ),)
+        else:
+            # DRfold2 and Zfold export one refined/folded result. Their model
+            # seeds do not identify the final CPU refinement's random stream.
+            key = SampleKey(path.stem)
+        return StatePrediction(name, (SamplePrediction(key, path, metrics),), key)
 
     def shutdown(self):
         if self.model_runner is not None:

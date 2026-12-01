@@ -571,15 +571,37 @@ Evaluator 输入标准 folding inputs，输出 `StandardScores`：
 公共 normalized score 在这里统一尺度与 shape。例如 pLDDT 的 `[0,100]` backend
 输出会归一到下游假设的 `[0,1]`。不要让每个 loss 猜 backend 单位。
 
-增加 evaluator：
+新增 evaluator 使用同一个 `EvaluatorRegistry`。旧 `evaluate` 继续服务现有消费方。
+新调用使用 `Evaluator.evaluate_core(EvaluationRequest(inputs, runtime_config))`。
+`CoreInput` 与旧 `Input` 是同一个类型。`CoreEvaluation` 分开返回旧
+`StandardScores`、原生按样本证据和条件投影回执。
 
-1. 注册轻量 factory；registry 模块不能 import 重 backend。
-2. wrapper 负责 subprocess、模型调用、raw parse 和 backend-specific output。
-3. 返回 normalized `StandardScores`；定义每个 metric 的 scope、shape、单位和方向。
-4. raw artifacts 留在 owned raw output；稳定结构路径进入 `complex_paths`。
-5. 缺 env/weights/tool 在该 evaluator 被实际选择时清楚失败。
-6. 验证 registry/alias、score parse、结构映射、seed determinism（若承诺）和真实
-   backend smoke（若行为依赖 backend）。
+1. 在适配器声明 `EvaluatorContract`。列出真实支持的 `CoreInputField` 与
+   `CoreFeature`。新增真实模型选择 `CoreExecution.DAEMON`，无模型对照选择
+   `CoreExecution.CONTROL`。用 `register_evaluator_factory(name, contract=...)`
+   注册轻量 factory。不要复制现有老后端的迁移例外 `_existing=True`。
+2. 用 `_project_core_condition` 翻译链 ID、坐标端点和后端输入格式。保留
+   focus、距离、共价连接和循环位置编码的区别。不能等价表达的条件抛出
+   `UnsupportedCondition`。必需条件在运行前失败，可选条件跳过并记录。
+   修改 MSA 或 template 特征的屏蔽意图不得改写候选序列。
+3. 用 `_evaluate_core_projected` 执行原生请求并返回旧分数和
+   `StatePrediction`。用 `SampleKey` 标明后端证实的样本和 seed；每项
+   `Metric` 标注单位、轴和已证实的坐标标签。未知复用关系不配对，
+   不存在的指标不填零。新样本证据不参与旧的分数归约和接受决策。
+4. 通过 `core_daemon` 暴露现有 `NativeModelClient`。factory 检查 daemon
+   进程和 `EvaluatorStages` 声明。等待真正的设备完成后再释放推理槽。
+   固定模型/设备的资源准入由运行器负责，不从 worker 数推断实际并发。
+5. 说明输入准备可复用的中间值、依赖和失效条件。另行声明
+   `CompilationStrategy`，并在 daemon 就绪元数据中返回同一个
+   `compilation_strategy`。形状、dtype、模型静态选项和设备决定执行兼容性，
+   序列内容不进入编译键。声明匹配不是冷、热执行或吞吐的证明。
+6. 用真实请求核验支持条件与拒绝路径、样本和坐标归属、失败和关闭。
+   把未运行的后端、数值对照和冷/热性能与已通过检查分开记录。
+
+输入附件和 native 特有条件使用 `core/evaluation_conditions.py`。
+RF3 ground-truth conformer 与 AF2 initial guess 可使用同一引用类型，
+但不是同一种条件。旧 v1 耐久预测回执不含这些新附件，拒绝接收新
+`Condition`，不会把它们静默丢掉。现有配置的旧格式和恢复协议保持不变。
 
 逐项声明 backend 实际提供的指标。没有输出的 confidence、PAE 或 chain-pair
 metric 按缺失合同处理，不能填零伪装成功。输入体系、支持的 chain 组合、

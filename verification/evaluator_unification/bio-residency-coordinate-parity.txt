@@ -1,0 +1,1 @@
+2 legacy and 2 resident representatives, same seed and sequence; atoms 153 max abs coordinate delta angstrom 0.0

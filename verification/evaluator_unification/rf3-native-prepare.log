@@ -1,0 +1,24 @@
+WARNING:atomworks.constants:Environment variable CCD_MIRROR_PATH not set. Will not be able to use function requiring this variable. To set it you may:
+  (1) add the line 'export VAR_NAME=path/to/variable' to your .bashrc or .zshrc file
+  (2) set it in your current shell with 'export VAR_NAME=path/to/variable'
+  (3) write it to a .env file in the root of the atomworks.io repository
+WARNING:atomworks.constants:Environment variable PDB_MIRROR_PATH not set. Will not be able to use function requiring this variable. To set it you may:
+  (1) add the line 'export VAR_NAME=path/to/variable' to your .bashrc or .zshrc file
+  (2) set it in your current shell with 'export VAR_NAME=path/to/variable'
+  (3) write it to a .env file in the root of the atomworks.io repository
+DEBUG:transforms:Debug mode is on
+WARNING:atomworks.io:We can't fix formal charges without building from templates, as we need to know the true number of hydrogens bonded to a given atom, not the inferred number. This may lead to occasional inaccuracies after adding inter-residue bonds. To avoid this and fix formal charges, set `add_missing_atoms = True`.
+WARNING:atomworks.io:Field charge not found in file, ignoring.
+/xcf26/zpzeng/gitrepo/foundry/models/rf3/src/rf3/utils/inference.py:170: DeprecationWarning: build_assembly='_spoof' is deprecated. Use build_assembly='all' or None instead.
+  parsed = parse_atom_array(
+legacy ['B/NAG/1/*'] ['B/NAG/1/*'] {'seed': 22}
+prepare [['A/CYS/1/SG', 'A/CYS/4/SG']] [] ['B/NAG/1/*'] {'seed': 22, 'add_missing_atoms': False} native_ligand_atoms 30 conformer_policies [2] template_atoms 0
+native bond [(5, 31, 1)]
+/xcf26/zpzeng/gitrepo/foundry/models/rf3/src/rf3/utils/inference.py:170: DeprecationWarning: build_assembly='_spoof' is deprecated. Use build_assembly='all' or None instead.
+  parsed = parse_atom_array(
+native cyclic bond [(0, 27, 1)] RNA ['A', 'C'] DNA ['DC', 'DG']
+rejected AF2 reference on RF3 UnsupportedCondition RoseTTAFold3Evaluator AB condition 0 (af2_initial_guess): not declared by the evaluator
+rejected unsupported double bond UnsupportedCondition RoseTTAFold3Evaluator AB condition 0 (covalent_bond): RF3 explicit endpoint topology only supports single bonds
+rejected wrong source residue ValueError RF3 conformer for 'B' requires one 'NAG' residue in /tmp/astrolabe-eval-unification.1R42jS0z/reference-source/.reference-rf3-review.KVNKAh/reference.cif; matched 0 with chain='X', residue=8.
+rejected filtered EDO UnsupportedCondition RoseTTAFold3Evaluator AB condition 0 (rf3_groundtruth_conformer): RF3 JSON assembly filters out CCD 'EDO'
+archived [('seed-22_sample-0', False, ['ranking_score']), ('seed-22_sample-1', True, ['ptm', 'ranking_score'])] selected SampleKey(native_id='seed-22_sample-1', seed=22) legacy_reduction {'AB': [0.81]}

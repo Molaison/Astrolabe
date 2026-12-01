@@ -14,6 +14,7 @@ from omegaconf import OmegaConf
 from astrolabe.core import global_config
 from astrolabe.runtime_support import ResourceOwner
 from astrolabe.evaluators.registry import EvaluatorRegistry, register_evaluator_factory
+from astrolabe.evaluators.sequence import SequenceEvaluator
 from astrolabe.evaluators.evidence import (
     CandidateGroup, DerivedStructure, EvaluationRecord, filter_candidate_groups,
 )
@@ -194,7 +195,7 @@ def construct_evaluators(
                 )
                 if errors:
                     raise ValueError("; ".join(errors))
-                if name != "esmfold2":
+                if name not in {"esmfold2", "bioemu2"}:
                     _execution_controls(OmegaConf.create(OmegaConf.to_container(term_conf)))
             except Exception as exc:
                 raise ValueError(f"Invalid evaluator config for alias {alias!r} ({name}): {exc}") from exc
@@ -232,19 +233,23 @@ def construct_evaluators(
         raise
 
 
-@register_evaluator_factory("bioemu2")
+@register_evaluator_factory("bioemu2", _existing=True)
 def _build_bioemu2_evaluator(term_conf, *, alias, raw_model_results_dir, oligo_names, evaluator_conf):
     from astrolabe.evaluators.bioemu2 import BioEmu2Evaluator
 
     conf = _merge_conf_with_defaults(evaluator_conf, "bioemu2", term_conf, alias=alias)
     options = OmegaConf.to_container(conf, resolve=True) if conf is not None else {}
-    for field in ("execution_mode", "execution"):
-        if options.pop(field, "subprocess") != "subprocess":
-            raise ValueError("BioEmu2 supports only per-request subprocess execution")
-    return BioEmu2Evaluator(output_dir=raw_model_results_dir / "bioemu2" / str(alias), **options)
+    mode = options.pop("execution_mode", None)
+    legacy = options.pop("execution", None)
+    if mode is not None and legacy is not None and mode != legacy:
+        raise ValueError("BioEmu2 execution_mode and execution disagree")
+    return BioEmu2Evaluator(
+        output_dir=raw_model_results_dir / "bioemu2" / str(alias),
+        execution_mode=mode or legacy or "daemon", **options,
+    )
 
 
-@register_evaluator_factory("alphafold3")
+@register_evaluator_factory("alphafold3", _existing=True)
 def _build_alphafold3_evaluator(
     term_conf,
     *,
@@ -278,7 +283,7 @@ def _build_alphafold3_evaluator(
     return evaluator
 
 
-@register_evaluator_factory("rf3")
+@register_evaluator_factory("rf3", _existing=True)
 def _build_rf3_evaluator(
     term_conf,
     *,
@@ -300,7 +305,7 @@ def _build_rf3_evaluator(
     return RoseTTAFold3Evaluator(model_runner, raw_model_results_dir / "rf3", rf3_conf)
 
 
-@register_evaluator_factory("alphafold2")
+@register_evaluator_factory("alphafold2", _existing=True)
 def _build_alphafold2_evaluator(
     term_conf,
     *,
@@ -367,7 +372,7 @@ def _esmfold2_kwargs_from_config(config) -> dict[str, typing.Any]:
     return esmfold2_arguments(dict(config))
 
 
-@register_evaluator_factory("esmfold")
+@register_evaluator_factory("esmfold", _existing=True)
 def _build_esmfold_evaluator(
     term_conf,
     *,
@@ -390,7 +395,7 @@ def _build_esmfold_evaluator(
     return ESMFoldEvaluator(**kwargs)
 
 
-@register_evaluator_factory("esmfold2")
+@register_evaluator_factory("esmfold2", _existing=True)
 def _build_esmfold2_evaluator(
     term_conf,
     *,
@@ -410,7 +415,7 @@ def _build_esmfold2_evaluator(
     )
 
 
-@register_evaluator_factory("chai1")
+@register_evaluator_factory("chai1", _existing=True)
 def _build_chai1_evaluator(
     term_conf,
     *,
@@ -437,7 +442,7 @@ def _build_chai1_evaluator(
     )
 
 
-@register_evaluator_factory("boltz")
+@register_evaluator_factory("boltz", _existing=True)
 def _build_boltz_evaluator(
     term_conf,
     *,
@@ -462,8 +467,8 @@ def _build_boltz_evaluator(
     return BoltzEvaluator(model_runner, raw_model_results_dir / "boltz")
 
 
-@register_evaluator_factory("mol1")
-@register_evaluator_factory("mol-1")
+@register_evaluator_factory("mol1", _existing=True)
+@register_evaluator_factory("mol-1", _existing=True)
 def _build_mol1_evaluator(
     term_conf, *, alias, raw_model_results_dir, oligo_names, evaluator_conf,
 ):
@@ -485,7 +490,7 @@ def _build_mol1_evaluator(
     return Mol1Evaluator(runner, raw_model_results_dir / "mol1")
 
 
-@register_evaluator_factory("opendde")
+@register_evaluator_factory("opendde", _existing=True)
 def _build_opendde_evaluator(
     term_conf,
     *,
@@ -506,7 +511,7 @@ def _build_opendde_evaluator(
     return OpenDDEEvaluator(model_runner, raw_model_results_dir / "opendde")
 
 
-@register_evaluator_factory("protenix")
+@register_evaluator_factory("protenix", _existing=True)
 def _build_protenix_evaluator(
     term_conf,
     *,
@@ -602,7 +607,7 @@ def _build_protenix_evaluator(
     return ProtenixEvaluator(model_runner, use_constraints=use_constraints)
 
 
-@register_evaluator_factory("rhofold")
+@register_evaluator_factory("rhofold", _existing=True)
 def _build_rhofold_evaluator(
     term_conf,
     *,
@@ -645,7 +650,7 @@ def _build_rhofold_evaluator(
     )
 
 
-@register_evaluator_factory("dummy")
+@register_evaluator_factory("dummy", _existing=True)
 def _build_dummy_evaluator(
     term_conf,
     *,
@@ -671,12 +676,10 @@ def _build_dummy_evaluator(
     return DummyEvaluator(**kwargs)
 
 
-@register_evaluator_factory("sequence")
+@register_evaluator_factory("sequence", contract=SequenceEvaluator.core_contract)
 def _build_sequence_evaluator(
     term_conf, *, alias, raw_model_results_dir, oligo_names, evaluator_conf,
 ):
-    from astrolabe.evaluators.sequence import SequenceEvaluator
-
     return SequenceEvaluator()
 
 
@@ -698,10 +701,10 @@ def _rna_evaluator_factory(backend):
 from astrolabe.evaluators.rna import RNA_BACKENDS
 
 for _rna_backend in RNA_BACKENDS:
-    EvaluatorRegistry.register(_rna_backend, _rna_evaluator_factory(_rna_backend))
+    EvaluatorRegistry.register(_rna_backend, _rna_evaluator_factory(_rna_backend), _existing=True)
 
 
-@register_evaluator_factory("generated_structure")
+@register_evaluator_factory("generated_structure", _existing=True)
 def _build_generated_structure_evaluator(
     term_conf,
     *,
@@ -720,7 +723,7 @@ def _build_generated_structure_evaluator(
     return GeneratedStructureEvaluator(**OmegaConf.to_container(conf, resolve=True))
 
 
-@register_evaluator_factory("rosetta_crystal")
+@register_evaluator_factory("rosetta_crystal", _existing=True)
 def _build_rosetta_crystal_evaluator(
     term_conf,
     *,

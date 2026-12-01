@@ -1,13 +1,93 @@
 from __future__ import annotations
 
 from abc import abstractmethod
+from copy import deepcopy
+from dataclasses import replace
 
+from astrolabe.core.folding_input import CoreInput, snapshot_folding_inputs
+from astrolabe.evaluators.contract import (
+    ConditionReceipt,
+    CoreEvaluation,
+    EvaluationRequest,
+    EvaluatorContract,
+    StatePrediction,
+    UnsupportedCondition,
+    populated_input_fields,
+    validate_condition_scope,
+)
 from astrolabe.profiling import span
 
 
 class Evaluator:
+    core_contract: EvaluatorContract | None = None
+
     def __init__(self, *args, **kwargs):
         pass
+
+    def evaluate_core(self, request: EvaluationRequest) -> CoreEvaluation:
+        """Project all states before dispatch. Never silently discard a condition."""
+        if (not isinstance(request, EvaluationRequest)
+                or not isinstance(request.request_id, str) or not request.request_id):
+            raise ValueError("Expected an EvaluationRequest with a request ID")
+        contract = self.core_contract
+        if contract is None:
+            raise NotImplementedError(f"{type(self).__name__} has no unified evaluator contract")
+        source = snapshot_folding_inputs(request.inputs)
+        inputs = {}
+        receipts = []
+        for state, fold in source.items():
+            if not isinstance(state, str) or not isinstance(fold, CoreInput):
+                raise TypeError("Evaluation inputs must map state names to CoreInput")
+            if not state or state in {".", ".."} or any(char in state for char in ("/", "\\", "\x00")):
+                raise ValueError(f"Evaluation state name is not one path component: {state!r}")
+            if contract.inputs is not None:
+                unsupported = populated_input_fields(fold) - contract.inputs
+                if unsupported:
+                    names = ", ".join(sorted(field.value for field in unsupported))
+                    raise UnsupportedCondition(f"{type(self).__name__} {state}: unsupported input fields: {names}")
+            projected = replace(fold, conditions=())
+            for index, condition in enumerate(fold.conditions):
+                try:
+                    if condition.feature not in contract.conditions:
+                        raise UnsupportedCondition("not declared by the evaluator")
+                    try:
+                        validate_condition_scope(fold, condition.value)
+                    except ValueError as error:
+                        raise ValueError(
+                            f"{type(self).__name__} {state} condition {index} ({condition.feature.value}): {error}"
+                        ) from error
+                    projected = self._project_core_condition(state, projected, condition.value)
+                    if not isinstance(projected, CoreInput):
+                        raise TypeError("A projected condition must return CoreInput")
+                except UnsupportedCondition as error:
+                    message = f"{type(self).__name__} {state} condition {index} ({condition.feature.value}): {error}"
+                    if condition.required:
+                        raise UnsupportedCondition(message) from error
+                    receipts.append(ConditionReceipt(state, index, condition.feature, "skipped", str(error)))
+                else:
+                    receipts.append(ConditionReceipt(state, index, condition.feature, "projected"))
+            inputs[state] = projected
+        with span("evaluator.core_request", backend=type(self).__name__, request_id=request.request_id):
+            scores, predictions = self._evaluate_core_projected(inputs, deepcopy(dict(request.runtime_config)))
+        from astrolabe.evaluators.utils import StandardScores
+
+        if not isinstance(scores, StandardScores) or set(scores.names) != set(inputs):
+            raise ValueError("Evaluator did not return StandardScores for the requested states")
+        predictions = tuple(predictions)
+        if (
+            not all(isinstance(prediction, StatePrediction) for prediction in predictions)
+            or len({prediction.state for prediction in predictions}) != len(predictions)
+            or any(prediction.state not in inputs for prediction in predictions)
+        ):
+            raise ValueError("Evaluator returned unexpected or duplicate prediction states")
+        return CoreEvaluation(request.request_id, scores, predictions, tuple(receipts))
+
+    def _project_core_condition(self, state, fold, value):
+        raise UnsupportedCondition("no projection is implemented")
+
+    def _evaluate_core_projected(self, inputs, runtime_config):
+        """Adapters provide sample evidence only when native identity is known."""
+        return self.evaluate(inputs, runtime_config), ()
 
     def evaluate(self, inputs=None, runtime_config=None):
         # Facade work can include RPC, features and output conversion. Keep it

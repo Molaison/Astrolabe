@@ -3,18 +3,28 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import tempfile
 import time
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
+import re
 from typing import Any
 
 import numpy as np
 
 from astrolabe.core import global_config
-from astrolabe.core.folding_input import Ligand, ProteinChain
+from astrolabe.core.evaluation_conditions import (
+    AtomRef, CoreFeature, CovalentBond, CyclicEncoding, DistanceConstraint, FocusSites,
+)
+from astrolabe.core.folding_input import CoreInput, Ligand, ProteinChain
 from astrolabe.evaluators.runtime_stages import local_evaluator_guard
 from astrolabe.evaluators.base import Evaluator
+from astrolabe.evaluators.contract import (
+    Axis, CoreExecution, CoreInputField, EvaluatorContract, Metric, SampleKey,
+    SamplePrediction, StatePrediction, UnsupportedCondition,
+)
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
 from astrolabe.evaluators.utils import StandardScores, shutdown_model_handles
 from astrolabe.evaluators.x_masking import (
@@ -377,11 +387,217 @@ def _normalize_explicit_chai_restraints(
     return rows
 
 
+class _ChaiCoreRestraints(dict):
+    """Projected native rows, distinct from any caller's legacy constraint_ir."""
+
+
+def _chai_core_samples(prepared, candidates, *, seed):
+    """StructureCandidates owns the joint ordering of paths, ranking and confidence."""
+    paths = candidates.cif_paths
+    if not (len(paths) == len(candidates.ranking_data) == len(candidates.plddt)
+            == len(candidates.pae) == len(candidates.pde)):
+        raise ValueError("Chai1 native candidate paths and confidence axes differ in size")
+    samples = []
+    root = Path(prepared["output_dir"]).absolute()
+    token_axis, chain_axis = Axis("token"), Axis("chain")
+    for index, (raw_path, ranking) in enumerate(zip(paths, candidates.ranking_data, strict=True)):
+        path = Path(raw_path)
+        native_id = path.absolute().relative_to(root).as_posix()
+        match = re.fullmatch(r"(?:trunk_(\d+)/)?pred\.model_idx_\d+\.cif", native_id)
+        sample_seed = (int(seed) + int(match[1] or 0)) if match and seed is not None else None
+        chain_ptm = np.asarray(ranking.ptm_scores.per_chain_ptm, dtype=float)
+        pair_iptm = np.asarray(ranking.ptm_scores.per_chain_pair_iptm, dtype=float)
+        metrics = (
+            Metric("ranking_score", np.asarray(ranking.aggregate_score).item(), "native"),
+            Metric("ptm", np.asarray(ranking.ptm_scores.complex_ptm).item(), "fraction"),
+            Metric("iptm", np.asarray(ranking.ptm_scores.interface_ptm).item(), "fraction"),
+            Metric("token_plddt", np.asarray(candidates.plddt[index]), "fraction", (token_axis,)),
+            Metric("pae", np.asarray(candidates.pae[index]), "angstrom", (token_axis, token_axis)),
+            Metric("pde", np.asarray(candidates.pde[index]), "angstrom", (token_axis, token_axis)),
+            Metric("chain_ptm", chain_ptm.reshape(chain_ptm.shape[-1:]), "fraction", (chain_axis,)),
+            Metric("chain_pair_iptm", pair_iptm.reshape(pair_iptm.shape[-2:]), "fraction", (chain_axis, chain_axis)),
+        )
+        samples.append(SamplePrediction(SampleKey(native_id, sample_seed), path if path.is_file() else None, metrics))
+    return tuple(samples)
+
+
 class Chai1Evaluator(Evaluator):
+    core_contract = EvaluatorContract(
+        conditions=frozenset({CoreFeature.BOND, CoreFeature.CYCLIC_BOND, CoreFeature.CYCLIC_ENCODING,
+                              CoreFeature.FOCUS, CoreFeature.DISTANCE}),
+        execution=CoreExecution.MIXED,
+        inputs=frozenset({CoreInputField.PROTEIN, CoreInputField.SMILES, CoreInputField.CCD,
+                          CoreInputField.UNPAIRED_MSA, CoreInputField.LEGACY_BONDS}),
+    )
+
+    def _project_core_condition(self, state: str, fold: CoreInput, value) -> CoreInput:
+        if not isinstance(value, (CovalentBond, CyclicEncoding, DistanceConstraint, FocusSites)):
+            return super()._project_core_condition(state, fold, value)
+        if len(fold.name) != len(fold.chains):
+            raise UnsupportedCondition("Chai1 legacy FASTA writer requires one state-name entry per input chain")
+        proteins = {chain.id: chain.sequence for chain in fold.protein_chains}
+        if len({chain.id for chain in fold.chains}) != len(fold.chains):
+            raise UnsupportedCondition("Chai1 conditions require unique physical chain IDs")
+        native_chains = self._core_native_chains(fold)
+
+        def residue(ref):
+            sequence = proteins.get(ref.chain_id)
+            if not sequence or ref.residue_index > len(sequence):
+                raise UnsupportedCondition(f"Chai1 endpoint {ref!r} is not a present protein residue")
+            return f"{sequence[ref.residue_index - 1]}{ref.residue_index}"
+
+        if isinstance(value, CyclicEncoding):
+            import inspect
+
+            names = ("cyclic_subchains", "cyclic_relative_patches")
+            if self.model_runner is None:
+                available = inspect.signature(_load_chai1_module().run_inference).parameters
+                capable = all(name in available for name in names)
+            else:
+                capable = getattr(self.model_runner, "supports_cyclic_encoding", False)
+            if capable is not True:
+                raise UnsupportedCondition("Chai1 owner does not attest support for cyclic encoding")
+            if (fold.cyclic_chain_ids or fold.cyclic_relative_patches
+                    or (fold.constraint_ir or {}).get("cyclic_encoding")):
+                raise UnsupportedCondition("Chai1 cyclic encoding must be supplied once per input")
+            for chain in value.chain_ids:
+                if len(proteins.get(chain, "")) <= 2:
+                    raise UnsupportedCondition("Chai1 cyclic wrapping needs a present protein chain of length >2")
+            for patch in value.relative_patches:
+                size = len(proteins.get(patch.chain_id, ""))
+                if not patch.offsets or any(not (1 <= rel.residue_i <= size and 1 <= rel.residue_j <= size)
+                                            for rel in patch.offsets):
+                    raise UnsupportedCondition(f"Chai1 invalid protein cyclic offsets for {patch.chain_id!r}")
+            outgoing = _ChaiCoreRestraints(fold.constraint_ir or {})
+            outgoing["cyclic_encoding"] = (
+                [native_chains[chain] for chain in value.chain_ids] or None,
+                [{"chain_id": native_chains[patch.chain_id],
+                  "offsets": [(rel.residue_i, rel.residue_j, rel.offset) for rel in patch.offsets]}
+                 for patch in value.relative_patches] or None,
+            )
+            return replace(fold, constraint_ir=outgoing)
+
+        if self.model_runner is None:
+            _load_chai1_module()
+            supports_restraints = _CHAI1_SUPPORTS_CONSTRAINTS
+        else:
+            supports_restraints = getattr(self.model_runner, "supports_constraints", None)
+        if supports_restraints is not True:
+            raise UnsupportedCondition("Chai1 owner has no native constraint_path support")
+
+        if isinstance(value, CovalentBond):
+            if value.order is not None:
+                raise UnsupportedCondition("Chai1 covalent restraints have no explicit bond-order channel")
+            for endpoint in (value.first, value.second):
+                residue(endpoint)
+                if native_chains[endpoint.chain_id] != endpoint.chain_id:
+                    raise UnsupportedCondition("Chai1 legacy bond writer needs FASTA names to match native subchains")
+            pair = (value.first.as_triple(), value.second.as_triple())
+            existing = tuple(fold.bonded_atom_pairs or ())
+            if any({tuple(a), tuple(b)} == set(pair) for a, b in existing):
+                return fold
+            return replace(fold, bonded_atom_pairs=(*existing, pair))
+
+        outgoing = _ChaiCoreRestraints(fold.constraint_ir or {})
+        rows = list(outgoing.get("rows", ()))
+
+        def add_row(chain_a, residue_a, chain_b, residue_b, kind, upper):
+            rows.append({
+                "chainA": native_chains[chain_a], "res_idxA": residue_a,
+                "chainB": native_chains[chain_b], "res_idxB": residue_b,
+                "connection_type": kind, "confidence": 1.0,
+                "min_distance_angstrom": 0.0, "max_distance_angstrom": upper,
+                "comment": "astrolabe_core", "restraint_id": f"core_restraint_{len(rows)}",
+            })
+
+        if isinstance(value, FocusSites):
+            if not value.partner_chains or any(isinstance(site, AtomRef) for site in value.sites):
+                raise UnsupportedCondition("Chai1 pocket needs residue sites and explicit partner chains")
+            for site in value.sites:
+                label = residue(site)
+                for partner in value.partner_chains:
+                    if partner == site.chain_id or partner not in native_chains:
+                        raise UnsupportedCondition("Chai1 pocket requires a different present partner chain")
+                    # The typed focus hint uses Astrolabe's existing pocket default.
+                    add_row(partner, "", site.chain_id, label, "pocket", 6.0)
+        else:
+            if (isinstance(value.first, AtomRef) or isinstance(value.second, AtomRef)
+                    or value.lower_angstrom not in (None, 0)):
+                raise UnsupportedCondition("Chai1 contact features consume residue endpoints and only the upper bound")
+            if value.first.chain_id == value.second.chain_id:
+                raise UnsupportedCondition("Chai1 contact restraints require different chains")
+            first, second = residue(value.first), residue(value.second)
+            endpoints = {(native_chains[value.first.chain_id], first), (native_chains[value.second.chain_id], second)}
+            if any(row["connection_type"] == "contact"
+                   and {(row["chainA"], row["res_idxA"]), (row["chainB"], row["res_idxB"])} == endpoints
+                   for row in rows):
+                raise UnsupportedCondition("Chai1 would overwrite a distance condition for the same endpoints")
+            add_row(value.first.chain_id, first, value.second.chain_id, second,
+                    "contact", value.upper_angstrom)
+        outgoing["rows"] = tuple(rows)
+        return replace(fold, constraint_ir=outgoing)
+
+    def _core_native_chains(self, fold):
+        from astrolabe.utils.mmcif_ids import int_id_to_str_id
+
+        named = self.model_config.get("fasta_names_as_cif_chains", False)
+        return {chain.id: chain.id if named else int_id_to_str_id(index)
+                for index, chain in enumerate(fold.chains, 1)}
+
+    def _evaluate_core_projected(self, inputs, runtime_config):
+        for fold in inputs.values():
+            msa_by_sequence = {}
+            for chain in fold.protein_chains:
+                msa = str(chain.unpaired_msa or "").strip()
+                sequence = chain.sequence.upper()
+                if sequence in msa_by_sequence and msa_by_sequence[sequence] != msa:
+                    raise UnsupportedCondition("Chai1 cannot assign different MSAs to identical query sequences")
+                msa_by_sequence[sequence] = msa
+            if len(fold.name) != len(fold.chains):
+                raise UnsupportedCondition("Chai1 legacy FASTA writer requires one state-name entry per input chain")
+            if any(ligand.smiles is None and len(ligand.ccd_ids or ()) != 1 for ligand in fold.ligands):
+                raise UnsupportedCondition("Chai1 only converts one CCD component per ligand chain")
+            if fold.bonded_atom_pair_meta:
+                raise UnsupportedCondition("Chai1 does not consume legacy bond metadata")
+            if fold.bonded_atom_pairs:
+                lengths = {chain.id: len(chain.sequence) for chain in fold.protein_chains}
+                native = self._core_native_chains(fold)
+                for pair in fold.bonded_atom_pairs:
+                    for chain, position, _ in pair:
+                        if native.get(chain) != chain or not 1 <= position <= lengths.get(chain, 0):
+                            raise UnsupportedCondition("Chai1 legacy bonds require native-matching protein endpoints")
+        if self.model_config.get("use_msa_server", False) and any(
+            chain.unpaired_msa for fold in inputs.values() for chain in fold.protein_chains
+        ):
+            raise UnsupportedCondition("Chai1 server mode would disregard a supplied unpaired MSA")
+        prepared = self.prepare_input(inputs, runtime_config, core=True)
+        # Upstream Chai has neither cyclic keyword; do not send absent options
+        # on the Core route.
+        for values in prepared.values():
+            for key in ("cyclic_subchains", "cyclic_relative_patches"):
+                if values.get(key) is None:
+                    values.pop(key, None)
+        output = self.run_function(prepared)
+        scores = self.prepare_output(output, inputs, runtime_config)
+        predictions = []
+        for state, candidates in output.items():
+            samples = _chai_core_samples(prepared[state], candidates, seed=self.model_config.get("seed"))
+            selected = np.argmax([rank.aggregate_score for rank in candidates.ranking_data])
+            predictions.append(StatePrediction(state, samples, samples[selected].key))
+        return scores, tuple(predictions)
     def __init__(self, model_config, output_dir, model_runner=None):
         self.output_dir = output_dir
         self.model_config = model_config
         self.model_runner = model_runner
+        from astrolabe.evaluators.native_daemons import NativeChai1Runner
+
+        if model_runner is None:
+            execution = CoreExecution.LOCAL
+        elif isinstance(model_runner, NativeChai1Runner):
+            execution = CoreExecution.DAEMON
+        else:
+            execution = CoreExecution.MIXED
+        self.core_contract = replace(self.core_contract, execution=execution)
 
     def shutdown(self) -> None:
         shutdown_model_handles(self.model_runner)
@@ -428,7 +644,7 @@ class Chai1Evaluator(Evaluator):
         logging.info(f"Chai1 inference took {end - start:.2f} seconds")
         return output
 
-    def prepare_input(self, inputs, runtime_config):
+    def prepare_input(self, inputs, runtime_config, *, core=False):
         step = global_config.step
         result = {}
         from astrolabe.core.binding_site import parse_binding_site
@@ -533,6 +749,9 @@ class Chai1Evaluator(Evaluator):
                 )
             )
 
+            core_restraints = inp.constraint_ir if isinstance(getattr(inp, "constraint_ir", None), _ChaiCoreRestraints) else {}
+            rows.extend(core_restraints.get("rows", ()))
+
             bonded = getattr(inp, "bonded_atom_pairs", None) or []
             if bonded:
                 offset = len(rows)
@@ -603,6 +822,12 @@ class Chai1Evaluator(Evaluator):
 
             msa_directory: Path | None = None
             if not use_msa_server:
+                if core and chains_with_msa:
+                    # Chai indexes by query sequence and treats every file in
+                    # the supplied directory as eligible. Don't reuse stale
+                    # rows from a preceding request with the same sequence.
+                    msas_dir.mkdir(parents=True, exist_ok=True)
+                    msas_dir = Path(tempfile.mkdtemp(prefix=f"core_step_{step:03d}_", dir=msas_dir))
                 wrote_any = False
                 for chain_id, chain in zip(inp.name, inp.chains):
                     if not isinstance(chain, ProteinChain):
@@ -653,6 +878,8 @@ class Chai1Evaluator(Evaluator):
                 ]
                 or None,
             }
+            if cyclic_encoding := core_restraints.get("cyclic_encoding"):
+                result[oligo_name]["cyclic_subchains"], result[oligo_name]["cyclic_relative_patches"] = cyclic_encoding
 
         return result
 

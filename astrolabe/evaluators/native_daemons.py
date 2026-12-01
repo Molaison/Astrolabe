@@ -180,15 +180,29 @@ def _af3_factory(settings: dict[str, Any]) -> Callable[[dict[str, Any]], Any]:
     })
 
     def handle(request):
-        if request.get("operation") == "infer":
+        if request.get("operation") != "infer":
+            return handler(request)
+        runner, model_settings = loaded[0]
+        try:
+            validate_request(runner, request["payload"], model_settings)
+        except (ValueError, KeyError, TypeError) as error:
+            # Bad protocol/configuration is not a failed device operation
+            # and must not quarantine a healthy resident model.
+            return {"ok": False, "error": str(error),
+                    "error_type": type(error).__name__, "random_state": request["random_state"]}
+
+        def entries():
             try:
-                validate_request(loaded[0][0], request["payload"], loaded[0][1])
-            except (ValueError, KeyError, TypeError) as error:
-                # Bad protocol/configuration is not a failed device operation
-                # and must not quarantine a healthy resident model.
-                return {"ok": False, "error": str(error),
-                        "error_type": type(error).__name__, "random_state": request["random_state"]}
-        return handler(request)
+                return runner.compilation_cache_entries()
+            except (AttributeError, TypeError, RuntimeError, ValueError):
+                return None
+
+        observe = bool(os.environ.get("ASTROLABE_MODEL_REQUEST_TRACE_PATH"))
+        before = entries() if observe else None
+        response = handler(request)
+        if observe and response.get("runtime") is not None:
+            response["runtime"]["jit_cache_entries"] = {"before": before, "after": entries()}
+        return response
 
     handle.close = handler.close
     handle.max_concurrency = handler.max_concurrency
@@ -329,6 +343,7 @@ def _boltz_factory(settings: dict[str, Any]) -> Callable[[dict[str, Any]], Any]:
         return KernelStages(identity, featurize, resource="cpu"), {
             "backend": "boltz1", "residency": "cpu_wrapper", "device": "cpu",
             "precision": 32, "placement": "lightning_managed", "model_state": model_state,
+            "supports_cyclic_relative_patches": owner["runner"].supports_cyclic_relative_patches,
         }
 
     # Constructing the wrapper and featurizing do not load model weights. They
@@ -437,6 +452,9 @@ class NativeBoltz1Runner:
             env=env,
             request_timeout=request_timeout,
             max_frame_bytes=max_frame_bytes,
+        )
+        self.supports_cyclic_relative_patches = (
+            self._client.metadata.get("supports_cyclic_relative_patches") is True
         )
 
     def featurize_data(self, data, out_dir):
@@ -767,6 +785,13 @@ def _install_chai_component_cache(module: Any, *, provider_identity: str | None)
         )
     try:
         source = inspect.getsource(run_inference)
+        # Current Chai builds inputs in run_inference, then loads components
+        # through the folding helper. Attest the executed helper, not just the
+        # public entrypoint's body.
+        if "_component_moved_to(" not in source and "run_folding_on_context(" in source:
+            folding = getattr(module, "run_folding_on_context", None)
+            if callable(folding):
+                source += inspect.getsource(folding)
     except (OSError, TypeError) as error:
         raise RuntimeError(
             "Chai1 run_inference source is unavailable; refusing an unverified "
@@ -774,7 +799,7 @@ def _install_chai_component_cache(module: Any, *, provider_identity: str | None)
         ) from error
     if "_component_moved_to(" not in source:
         raise RuntimeError(
-            "Chai1 run_inference does not use _component_moved_to; refusing to "
+            "Chai1 inference path does not use _component_moved_to; refusing to "
             "claim persistent exported-component weights."
         )
 
@@ -809,6 +834,8 @@ def _install_chai_component_cache(module: Any, *, provider_identity: str | None)
 
 
 def _chai1_factory(settings: dict[str, Any]) -> Callable[[dict[str, Any]], Any]:
+    from inspect import signature
+
     from astrolabe.model_execution import kernel_handler
 
     def loader(raw_settings: dict[str, Any]):
@@ -844,6 +871,9 @@ def _chai1_factory(settings: dict[str, Any]) -> Callable[[dict[str, Any]], Any]:
             "device": torch_device,
             "backend": "chai1",
             "supports_constraints": chai_evaluator._CHAI1_SUPPORTS_CONSTRAINTS is True,
+            "supports_cyclic_encoding": {"cyclic_subchains", "cyclic_relative_patches"}.issubset(
+                signature(module.run_inference).parameters
+            ),
             "module_path": chai_evaluator._CHAI1_MODULE_PATH,
             "component_state": component_state,
         }
@@ -886,6 +916,7 @@ class NativeChai1Runner:
         self.supports_constraints = bool(
             self._client.metadata["supports_constraints"]
         )
+        self.supports_cyclic_encoding = self._client.metadata.get("supports_cyclic_encoding") is True
 
     def run_inference(self, **kwargs):
         return self._client.request({"operation": "chai1", "kwargs": kwargs})

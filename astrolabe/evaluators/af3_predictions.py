@@ -1,0 +1,123 @@
+"""Project native AF3 sample observations without reducing across seeds."""
+
+from pathlib import Path
+
+import numpy as np
+
+from astrolabe.evaluators.contract import (
+    Axis,
+    CoordinateLabel,
+    Metric,
+    SampleKey,
+    SamplePrediction,
+    StatePrediction,
+)
+
+
+def _sample_metrics(result, *, shifted_token_indices):
+    metadata = result.metadata
+    structure = result.predicted_structure
+    atom_labels = tuple(
+        CoordinateLabel(str(chain), int(residue), str(atom))
+        for chain, residue, atom in zip(
+            structure.chain_id, structure.res_id, structure.atom_name, strict=True
+        )
+    )
+    atom_plddt = structure.atom_b_factor
+    metrics = [Metric("atom_plddt", atom_plddt, "percent", (Axis("atom", atom_labels),))]
+    # Mean of atoms explicitly mapped to the same native structure residue.
+    # Keep the structure order; never use token IDs for this reduction.
+    per_residue = {}
+    for atom, confidence in zip(atom_labels, atom_plddt, strict=True):
+        label = (atom.chain_id, atom.residue_index)
+        per_residue.setdefault(label, []).append(confidence)
+    if per_residue:
+        metrics.append(Metric(
+            "residue_plddt",
+            np.asarray([np.mean(values) for values in per_residue.values()]),
+            "percent",
+            (Axis("residue", tuple(CoordinateLabel(*label) for label in per_residue)),),
+        ))
+    token_chains = metadata.get("token_chain_ids")
+    token_residues = metadata.get("token_res_ids")
+    token_labels = None
+    if token_chains is not None:
+        if shifted_token_indices:
+            # Query index jumps change native token residue_index, not the CIF
+            # residue IDs. The chain identities still come from native metadata.
+            token_labels = tuple(CoordinateLabel(str(chain)) for chain in token_chains)
+        elif token_residues is not None and len(token_chains) == len(token_residues):
+            token_labels = tuple(
+                CoordinateLabel(str(chain), int(residue))
+                for chain, residue in zip(token_chains, token_residues, strict=True)
+            )
+    # Native chain metrics iterate sorted numeric asym IDs. Extraction maps
+    # asym ID n to structure.chains[n-1], not to sorted chain ID strings.
+    chain_labels = None
+    if token_chains is not None and set(token_chains) == set(structure.chains):
+        chain_labels = tuple(CoordinateLabel(str(chain)) for chain in structure.chains)
+
+    for name, unit in (
+        ("ptm", "fraction"),
+        ("iptm", "fraction"),
+        ("ranking_score", "score"),
+        ("fraction_disordered", "fraction"),
+        ("has_clash", "boolean"),
+        ("predicted_distance_error", "angstrom"),
+        ("ptm_iptm_average", "fraction"),
+        ("ranking_confidence", "score"),
+        ("ranking_confidence_pae", "score"),
+    ):
+        if name in metadata:
+            metrics.append(Metric(name, metadata[name], unit))
+    for name, unit in (
+        ("full_pae", "angstrom"),
+        ("full_pde", "angstrom"),
+        ("contact_probs", "fraction"),
+    ):
+        if name in result.numerical_data:
+            values = result.numerical_data[name]
+            metrics.append(_axis_metric(name, values, unit, "token", token_labels, rank=2))
+    for name, unit, rank in (
+        ("chain_pair_iptm", "fraction", 2),
+        ("chain_pair_pae_min", "angstrom", 2),
+        ("chain_pair_pde_mean", "angstrom", 2),
+        ("chain_pair_pde_min", "angstrom", 2),
+        ("iptm_ichain", "fraction", 1),
+        ("iptm_xchain", "fraction", 1),
+        ("pae_ichain", "angstrom", 1),
+        ("pae_xchain", "angstrom", 1),
+        ("intra_chain_single_pde", "angstrom", 1),
+        ("cross_chain_single_pde", "angstrom", 1),
+    ):
+        if name in metadata:
+            metrics.append(_axis_metric(name, metadata[name], unit, "chain", chain_labels, rank))
+    return tuple(metrics)
+
+
+def _axis_metric(name, values, unit, kind, labels, rank):
+    axes = tuple(
+        Axis(kind, labels if labels is not None and len(labels) == size else None)
+        for size in np.shape(values)
+    )
+    if len(axes) != rank:
+        raise ValueError(f"AF3 {name}: expected rank {rank}, got {len(axes)}")
+    return Metric(name, values, unit, axes)
+
+
+def af3_state_prediction(state, results, selected, paths, *, shifted_token_indices=False):
+    samples = []
+    selected_key = None
+    for seed_result in results:
+        seed = int(seed_result.seed)
+        for sample_index, result in enumerate(seed_result.inference_results):
+            key = SampleKey(f"sample-{sample_index}", seed=seed)
+            if (seed, sample_index) == selected:
+                selected_key = key
+            path: Path | None = paths.get((seed, sample_index))
+            samples.append(SamplePrediction(
+                key,
+                structure=path if path is not None and path.is_file() else None,
+                metrics=_sample_metrics(result, shifted_token_indices=shifted_token_indices),
+            ))
+    return StatePrediction(state, tuple(samples), selected=selected_key)

@@ -1,0 +1,4 @@
+{"repeat_index":0,"seed":17,"role":"A","coordinate_count":1,"evaluation_id":0,"parent_id":null,"selected":false,"score":0.7266391515731812}
+{"repeat_index":0,"seed":17,"role":"A","coordinate_count":1,"evaluation_id":1,"parent_id":0,"selected":false,"score":0.7208729982376099}
+{"repeat_index":0,"seed":17,"role":"A","coordinate_count":1,"evaluation_id":2,"parent_id":0,"selected":true,"score":0.7799198627471924}
+{"repeat_index":0,"seed":17,"role":"A","coordinate_count":1,"evaluation_id":3,"parent_id":2,"selected":true,"score":0.7371953129768372}

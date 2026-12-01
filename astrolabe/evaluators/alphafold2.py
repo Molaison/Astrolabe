@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import gzip
 import logging
 import threading
 from collections import defaultdict
 from copy import deepcopy
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
+from tempfile import mkdtemp
 from typing import Any, Dict, Iterable, List, Mapping, Sequence
 from types import SimpleNamespace
 
@@ -16,23 +19,68 @@ from alphafold.common import protein
 
 from astrolabe.core import global_config
 from astrolabe.core.cyclization import build_cyclic_offset_matrix
+from astrolabe.core.evaluation_conditions import AF2InitialGuess, CoreFeature, CyclicEncoding
+from astrolabe.core.folding_input import CoreInput
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.evaluators.runtime_stages import local_evaluator_guard
 from astrolabe.evaluators.base import Evaluator
+from astrolabe.evaluators.contract import (
+    Axis, CompilationStrategy, CoordinateLabel, CoreExecution, CoreInputField,
+    EvaluatorContract, Metric, SampleKey, SamplePrediction, StatePrediction, UnsupportedCondition,
+)
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
 from astrolabe.evaluators.utils import StandardScores, shutdown_model_handles
 from astrolabe.evaluators.wrappers.alphafold import (
     make_AF2_features,
     make_AFM_features,
 )
+from astrolabe.profiling import span
 from astrolabe.utils.constant import DEFAULT_SEEDS
 
 logger = logging.getLogger(__name__)
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _AF2Input(CoreInput):
+    initial_guess: AF2InitialGuess | None = None
+
+
+def _af2_sample(index: int, result, structure, residue, chain):
+    key = SampleKey(f"prediction-{index}", int(result["seed"]))
+    prediction = result["prediction"]
+    metrics = []
+    for native_name, name, unit, axes in (
+        ("plddt", "plddt", "percent", (residue,)),
+        ("ptm", "ptm", "fraction", ()),
+        ("iptm", "iptm", "fraction", ()),
+        ("predicted_aligned_error", "pae", "angstrom", (residue, residue)),
+        ("chain_ptm", "chain_ptm", "fraction", (chain,)),
+        ("chain_pair_iptm", "chain_pair_iptm", "fraction", (chain, chain)),
+        ("ranking_confidence", "ranking_confidence", "unitless", ()),
+    ):
+        value = prediction.get(native_name)
+        if value is not None:
+            shape = np.shape(value)
+            axes = tuple(
+                axis if axis.labels is None or len(axis.labels) == size else Axis(axis.kind)
+                for axis, size in zip(axes, shape, strict=True)
+            )
+            metrics.append(Metric(name, np.asarray(value) if axes else float(value), unit, axes))
+    return SamplePrediction(key, structure, tuple(metrics))
+
 
 class AlphaFold2Evaluator(Evaluator):
     """AlphaFold2 evaluator using the same prepare/run/output interface as AF3."""
 
     _staged_evaluation = True
+    core_contract = EvaluatorContract(
+        frozenset({CoreFeature.INITIAL_GUESS, CoreFeature.CYCLIC_ENCODING}),
+        CoreExecution.MIXED,
+        frozenset({
+            CoreInputField.PROTEIN, CoreInputField.UNPAIRED_MSA, CoreInputField.TEMPLATES,
+            CoreInputField.LEGACY_CYCLIC_ENCODING,
+        }),
+        compilation=CompilationStrategy.COMPILE,
+    )
 
     def __init__(
         self,
@@ -40,6 +88,13 @@ class AlphaFold2Evaluator(Evaluator):
         output_dir: str | Path | None = None,
     ) -> None:
         self.model_runners = model_runners
+        modes = {
+            CoreExecution.DAEMON if getattr(runner, "_client", None) is not None else CoreExecution.LOCAL
+            for runner in model_runners.values()
+        }
+        self.core_contract = replace(
+            type(self).core_contract, execution=next(iter(modes)) if len(modes) == 1 else CoreExecution.MIXED,
+        )
         self._evaluation_lock = threading.RLock()
         self.output_dir = Path(output_dir) if output_dir is not None else None
         if self.output_dir is not None:
@@ -49,6 +104,78 @@ class AlphaFold2Evaluator(Evaluator):
         self._seeds: Dict[str, List[int]] = {}
         self._is_multimer: Dict[str, bool] = {}
         self._inputs: Dict[str, Any] = {}
+        self._core_positions: dict[str, np.ndarray] = {}
+        self._core_chain_order: dict[str, tuple[str, ...]] = {}
+
+    @staticmethod
+    def _as_projected_input(fold):
+        if isinstance(fold, _AF2Input):
+            return fold
+        return _AF2Input(**{field.name: getattr(fold, field.name) for field in fields(CoreInput)})
+
+    def _project_core_condition(self, state, fold, value):
+        from astrolabe.evaluators.af2_stages import validate_condition_features
+
+        runner = self.model_runners[state]
+        if isinstance(value, AF2InitialGuess):
+            if getattr(fold, "initial_guess", None) is not None or self._initial_guess_enabled(
+                self._resolve_initial_guess_cfg(runner, state)
+            ):
+                raise UnsupportedCondition(f"AF2 {state!r} initial guess already has a coordinate source")
+            reference = value.reference
+            if reference.format not in (None, "pdb", "mmcif"):
+                raise UnsupportedCondition("AF2 initial guess requires PDB or mmCIF coordinates")
+            if reference.source_chain is not None or reference.source_residue is not None:
+                raise UnsupportedCondition("AF2 initial guess selects full chains through chain_map")
+            target_ids = {chain.id for chain in fold.protein_chains}
+            if not target_ids:
+                raise UnsupportedCondition("AF2 initial guess needs at least one protein chain")
+            chain_map = dict(value.chain_map)
+            for target, source in value.chain_map:
+                if target not in target_ids or (source is not None and (not source or source == "-")):
+                    raise UnsupportedCondition(f"Invalid AF2 initial guess chain mapping {target!r}: {source!r}")
+            if all(chain_id in chain_map and chain_map[chain_id] is None for chain_id in target_ids):
+                raise UnsupportedCondition("AF2 initial guess cannot omit every chain")
+            if value.template_features and any(chain.templates for chain in fold.protein_chains):
+                raise UnsupportedCondition("AF2 initial guess template features conflict with input templates")
+            validate_condition_features(runner, self._initial_guess_feature_names(value))
+            return replace(self._as_projected_input(fold), initial_guess=value)
+        if isinstance(value, CyclicEncoding):
+            lengths = {chain.id: len(chain.sequence) for chain in fold.protein_chains}
+            for chain in value.chain_ids:
+                if lengths.get(chain, 0) <= 2:
+                    raise UnsupportedCondition(f"AF2 cyclic encoding needs a protein chain of >2 residues: {chain!r}")
+            for patch in value.relative_patches:
+                if patch.chain_id not in lengths or not patch.offsets:
+                    raise UnsupportedCondition(f"AF2 cyclic patch needs offsets on a known protein chain: {patch.chain_id!r}")
+            validate_condition_features(runner, ("cyclic_offset",))
+            chains = tuple(dict.fromkeys((*(fold.cyclic_chain_ids or ()), *value.chain_ids)))
+            patches = (*(fold.cyclic_relative_patches or ()), *value.relative_patches)
+            return replace(fold, cyclic_chain_ids=chains, cyclic_relative_patches=patches)
+        return super()._project_core_condition(state, fold, value)
+
+    @staticmethod
+    def _initial_guess_feature_names(value):
+        names = []
+        if value.initial_positions:
+            names.append("initial_prev_pos")
+        if value.template_features:
+            names.append("template_all_atom_positions")
+        return tuple(names)
+
+    def _evaluate_core_projected(self, inputs, runtime_config):
+        with self._evaluation_lock:
+            backend = type(self).__name__
+            with span("evaluator.prepare_input", backend=backend):
+                self._prepare_input(inputs, runtime_config, core=True)
+            with span("evaluator.run_host", backend=backend):
+                outputs = self.run_function(inputs)
+            with span("evaluator.prepare_output", backend=backend):
+                root = self.output_dir or (Path(global_config.out_dir) / "alphafold2")
+                root.mkdir(parents=True, exist_ok=True)
+                archive = Path(mkdtemp(prefix="core-", dir=root))
+                step = (runtime_config or {}).get("step")
+                return self._prepare_output(outputs, inputs, archive=archive, step=step)
 
     def shutdown(self) -> None:
         for runner in self.model_runners.values():
@@ -129,7 +256,12 @@ class AlphaFold2Evaluator(Evaluator):
         return bool(cfg.get("use_template_features", True))
 
     @staticmethod
-    def _load_initial_guess_structure(path: Path):
+    def _load_initial_guess_structure(path: Path, structure_format=None):
+        if structure_format is not None:
+            parser = PDBParser(QUIET=True) if structure_format == "pdb" else MMCIFParser(QUIET=True)
+            opener = gzip.open if path.suffix.lower() == ".gz" else open
+            with opener(path, "rt", encoding="utf-8") as handle:
+                return parser.get_structure("af2_initial_guess", handle)
         suffixes = {suffix.lower() for suffix in path.suffixes}
         if ".cif" in suffixes or ".mmcif" in suffixes:
             parser = MMCIFParser(QUIET=True)
@@ -153,18 +285,27 @@ class AlphaFold2Evaluator(Evaluator):
         if not path.exists():
             raise FileNotFoundError(f"AF2 initial_guess path not found: {path}")
 
-        structure = cls._load_initial_guess_structure(path)
+        structure_format = cfg.get("_core_format")
+        structure = (
+            cls._load_initial_guess_structure(path, structure_format)
+            if structure_format is not None else cls._load_initial_guess_structure(path)
+        )
         models = list(structure.get_models())
-        if len(models) != 1:
-            raise ValueError(
-                f"AF2 initial_guess requires a single-model structure, got {len(models)}: {path}"
-            )
+        model_index = cfg.get("_core_model_index")
+        if model_index is None:
+            if len(models) != 1:
+                raise ValueError(
+                    f"AF2 initial_guess requires a single-model structure, got {len(models)}: {path}"
+                )
+            model_index = 0
+        elif type(model_index) is not int or not 0 <= model_index < len(models):
+            raise ValueError(f"AF2 initial guess model_index is out of range: {model_index!r} in {path}")
         chain_map = cfg.get("chain_map") or {}
         if not isinstance(chain_map, Mapping):
             raise TypeError("evaluator.alphafold2.initial_guess.chain_map must be a mapping")
         return (
             path,
-            models[0],
+            models[model_index],
             chain_map,
             bool(cfg.get("allow_missing_chains", False)),
             bool(cfg.get("allow_missing_residues", False)),
@@ -689,13 +830,16 @@ class AlphaFold2Evaluator(Evaluator):
         runner,
         initial_guess_cfg: Dict[str, Any] | None = None,
         oligo_name: str | None = None,
+        initial_guess_templates: dict[str, dict[str, np.ndarray]] | None = None,
+        native_chain_ids: dict[int, str] | None = None,
     ):
         """Construct AlphaFold2 features using the official helpers."""
         protein_chains = [chain for chain in input_obj.protein_chains]
         if not protein_chains:
             raise ValueError("AlphaFold evaluator requires at least one protein chain.")
         is_multimer = getattr(runner, "multimer_mode", False)
-        initial_guess_templates = {}
+        if initial_guess_templates is None:
+            initial_guess_templates = {}
         if (
             AlphaFold2Evaluator._initial_guess_enabled(initial_guess_cfg)
             and AlphaFold2Evaluator._initial_guess_use_template_features(initial_guess_cfg)
@@ -732,6 +876,16 @@ class AlphaFold2Evaluator(Evaluator):
                 from astrolabe.evaluators.af2_stages import staged_pair_and_merge
 
                 pair_and_merge_fn = partial(staged_pair_and_merge, runner)
+            if native_chain_ids is not None:
+                merge = pair_and_merge_fn
+
+                def pair_and_merge_fn(*, all_chain_features):
+                    for chain_features in all_chain_features.values():
+                        native_chain_ids[int(chain_features["asym_id"][0])] = str(
+                            chain_features["auth_chain_id"].item()
+                        )
+                    return merge(all_chain_features=all_chain_features)
+
             feature_dict = make_AFM_features(
                 chain_id_map=chain_id_map,
                 is_homomer_or_monomer=len(unique_sequences) == 1,
@@ -816,17 +970,25 @@ class AlphaFold2Evaluator(Evaluator):
 
     def prepare_input(self, inputs, runtime_config=None):
         """Prepare AlphaFold2 features while keeping the AF3-style interface."""
+        return self._prepare_input(inputs, runtime_config)
+
+    def _prepare_input(self, inputs, runtime_config=None, *, core=False):
         runtime_config = runtime_config or {}
 
         self._raw_features.clear()
         self._seeds.clear()
         self._is_multimer.clear()
+        self._core_positions.clear()
+        self._core_chain_order.clear()
         self._inputs = inputs
 
         global_seed = runtime_config.get("random_seed") if hasattr(runtime_config, "get") else None
 
         for oligo_name, input_obj in inputs.items():
-            if any(
+            if core:
+                if Path(oligo_name).name != oligo_name or oligo_name in (".", ".."):
+                    raise ValueError(f"AF2 state requires a safe native job name: {oligo_name!r}")
+            elif any(
                 global_config.protomers[proto].type != ProtomerTypes.PROTEIN
                 for proto in oligo_name
             ):
@@ -836,12 +998,77 @@ class AlphaFold2Evaluator(Evaluator):
 
             runner = self.model_runners[oligo_name]
             initial_guess_cfg = self._resolve_initial_guess_cfg(runner, oligo_name)
+            typed_guess = getattr(input_obj, "initial_guess", None)
+            templates = None
+            ordered_chains = input_obj.protein_chains
+            if core:
+                if any(not chain.sequence for chain in ordered_chains) or (
+                    len({chain.id for chain in ordered_chains}) != len(ordered_chains)
+                ):
+                    raise ValueError("AF2 needs non-empty chains with distinct chain IDs")
+                if not runner.multimer_mode and any(chain.unpaired_msa or chain.templates for chain in ordered_chains):
+                    raise UnsupportedCondition("AF2 monomer feature preparation ignores input MSA and templates")
+                # The multimer wrapper reuses MSA features from the first copy
+                # of each sequence, even when subsequent copies have a different MSA.
+                msas_by_sequence = {}
+                for chain in ordered_chains:
+                    msa = chain.unpaired_msa or None
+                    if msas_by_sequence.setdefault(chain.sequence, msa) != msa:
+                        raise UnsupportedCondition("AF2 multimer cannot use different MSAs for identical chains")
+            if typed_guess is not None:
+                reference = typed_guess.reference
+                suffix = reference.path.with_suffix("").suffix if reference.path.suffix.lower() == ".gz" else reference.path.suffix
+                structure_format = reference.format or {
+                    ".pdb": "pdb", ".cif": "mmcif", ".mmcif": "mmcif",
+                }.get(suffix.lower())
+                if structure_format is None:
+                    raise ValueError(f"Cannot determine AF2 initial guess structure format: {reference.path}")
+                cfg = {
+                    "path": reference.path,
+                    "chain_map": dict(typed_guess.chain_map),
+                    "allow_missing_chains": any(source is None for _, source in typed_guess.chain_map),
+                    "_core_format": structure_format,
+                    "_core_model_index": reference.model_index,
+                }
+                prepared_guess = self._initial_guess_template_features_by_chain(
+                    cfg=cfg, oligo_name=oligo_name, input_obj=input_obj,
+                )
+                for chain in ordered_chains:
+                    guess_features = prepared_guess[chain.id]
+                    if guess_features["template_sum_probs"][0] and not np.any(
+                        guess_features["template_all_atom_masks"]
+                    ):
+                        raise ValueError(f"AF2 initial guess has no mapped atoms for chain {chain.id!r}")
+                if typed_guess.template_features:
+                    templates = prepared_guess
+            native_chain_ids = {} if core and runner.multimer_mode else None
             feature_dict, is_multimer = self._build_feature_dict(
                 input_obj,
                 runner,
-                initial_guess_cfg=initial_guess_cfg,
+                initial_guess_cfg=initial_guess_cfg if typed_guess is None else None,
                 oligo_name=oligo_name,
+                initial_guess_templates=templates,
+                native_chain_ids=native_chain_ids,
             )
+            if native_chain_ids is not None:
+                chains_by_id = {chain.id: chain for chain in ordered_chains}
+                native_ids = np.asarray(feature_dict["asym_id"]).reshape(-1)
+                native_order = tuple(dict.fromkeys(map(int, native_ids)))
+                if set(native_order) != native_chain_ids.keys():
+                    raise ValueError("AF2 merged asym_id does not match native assembly chain IDs")
+                ordered_chains = [chains_by_id[native_chain_ids[index]] for index in native_order]
+                if not np.array_equal(
+                    native_ids,
+                    np.repeat(native_order, [len(chain.sequence) for chain in ordered_chains]),
+                ):
+                    raise ValueError("AF2 merged residue order cannot be mapped to input chains")
+            if core:
+                self._core_chain_order[oligo_name] = tuple(chain.id for chain in ordered_chains)
+            if typed_guess is not None and typed_guess.initial_positions:
+                self._core_positions[oligo_name] = np.concatenate([
+                    prepared_guess[chain.id]["template_all_atom_positions"][0]
+                    for chain in ordered_chains
+                ], axis=0)
             self._raw_features[oligo_name] = feature_dict
             self._is_multimer[oligo_name] = is_multimer
 
@@ -856,12 +1083,14 @@ class AlphaFold2Evaluator(Evaluator):
                     seed_value = global_seed.get(oligo_name)
                 else:
                     seed_value = global_seed
+            if core and seed_value is None and input_obj.rng_seeds:
+                seed_value = input_obj.rng_seeds
             self._seeds[oligo_name] = self._normalise_seed_input(seed_value)
 
         return inputs
 
     @staticmethod
-    def _maybe_add_cyclic_offset(processed_features, input_obj) -> None:
+    def _maybe_add_cyclic_offset(processed_features, input_obj, *, chain_order=None) -> None:
         cyclic_chain_ids = tuple(
             str(chain_id)
             for chain_id in (getattr(input_obj, "cyclic_chain_ids", None) or ())
@@ -880,15 +1109,30 @@ class AlphaFold2Evaluator(Evaluator):
         if residue_index.size == 0:
             return
 
-        processed_features["cyclic_offset"] = build_cyclic_offset_matrix(
-            residue_index.reshape(-1),
-            chain_lengths=[len(chain.sequence) for chain in protein_chains],
-            cyclic_chain_ids=cyclic_chain_ids,
-            chain_ids=[str(chain.id) for chain in protein_chains],
-            cyclic_relative_patches=getattr(
-                input_obj, "cyclic_relative_patches", None
-            ),
-        ).astype(np.int32, copy=False)
+        if chain_order is not None:
+            chains_by_id = {chain.id: chain for chain in protein_chains}
+            protein_chains = [chains_by_id[chain_id] for chain_id in chain_order]
+        chain_lengths = [len(chain.sequence) for chain in protein_chains]
+
+        def offsets(indices):
+            return build_cyclic_offset_matrix(
+                indices, chain_lengths=chain_lengths, cyclic_chain_ids=cyclic_chain_ids,
+                chain_ids=[str(chain.id) for chain in protein_chains],
+                cyclic_relative_patches=cyclic_relative_patches,
+            )
+
+        if chain_order is not None:
+            # AF2 monomer slices its leading ensemble/recycle dimension before
+            # relative encoding. Each slice must supply a full pair matrix.
+            length = sum(chain_lengths)
+            if residue_index.shape[-1:] != (length,):
+                raise ValueError(f"AF2 cyclic encoding cannot align residue_index shape {residue_index.shape}")
+            matrices = [offsets(row) for row in residue_index.reshape(-1, length)]
+            processed_features["cyclic_offset"] = np.stack(matrices).reshape(
+                *residue_index.shape[:-1], length, length,
+            )
+        else:
+            processed_features["cyclic_offset"] = offsets(residue_index.reshape(-1))
 
     @local_evaluator_guard("alphafold2", "model_runners")
     def run_function(self, input_feat):
@@ -920,18 +1164,34 @@ class AlphaFold2Evaluator(Evaluator):
                     oligo_name=oligo_name,
                     input_obj=self._inputs[oligo_name],
                 )
-                self._maybe_add_cyclic_offset(
-                    processed_features, self._inputs[oligo_name]
-                )
-                self._maybe_add_initial_guess(
-                    processed_features,
-                    cfg=initial_guess_cfg,
-                    oligo_name=oligo_name,
-                    input_obj=self._inputs[oligo_name],
-                )
+                chain_order = self._core_chain_order.get(oligo_name)
+                if chain_order is not None and is_multimer and not np.array_equal(
+                    processed_features["asym_id"], raw_features["asym_id"],
+                ):
+                    raise ValueError("AF2 feature processing changed merged asym_id")
+                input_obj = self._inputs[oligo_name]
+                self._maybe_add_cyclic_offset(processed_features, input_obj, chain_order=chain_order)
+                typed_guess = getattr(input_obj, "initial_guess", None)
+                required_features = ()
+                if typed_guess is None:
+                    self._maybe_add_initial_guess(
+                        processed_features, cfg=initial_guess_cfg,
+                        oligo_name=oligo_name, input_obj=input_obj,
+                    )
+                else:
+                    if typed_guess.initial_positions:
+                        processed_features["initial_prev_pos"] = self._core_positions[oligo_name].copy()
+                    required_features += self._initial_guess_feature_names(typed_guess)
+                if chain_order is not None:
+                    if "cyclic_offset" in processed_features:
+                        required_features += ("cyclic_offset",)
+                    if any(chain.templates for chain in input_obj.protein_chains):
+                        required_features += ("template_all_atom_positions",)
                 from astrolabe.evaluators.af2_stages import staged_predict
 
-                prediction = staged_predict(runner, processed_features, random_seed=seed)
+                prediction = staged_predict(
+                    runner, processed_features, random_seed=seed, required_features=required_features,
+                )
                 b_factors = np.tile(
                     prediction["plddt"][:, None],
                     (1, protein.residue_constants.atom_type_num),
@@ -1010,8 +1270,14 @@ class AlphaFold2Evaluator(Evaluator):
 
     def prepare_output(self, outputs, inputs, runtime_config):
         """Aggregate AlphaFold2 outputs into StandardScores."""
+        scores, _ = self._prepare_output(outputs, inputs)
+        return scores
+
+    def _prepare_output(self, outputs, inputs, *, archive=None, step=None):
         names = list(inputs.keys())
-        structure_dir = structure_directory(global_config.out_dir, getattr(self, "alias", None))
+        alias = getattr(self, "alias", None)
+        structure_dir = structure_directory(global_config.out_dir if archive is None else archive, alias)
+        states = []
 
         per_proto_plddt: defaultdict[str, List[np.ndarray]] = defaultdict(list)
         plddt: Dict[str, List[np.ndarray]] = {}
@@ -1029,21 +1295,41 @@ class AlphaFold2Evaluator(Evaluator):
             if not per_seed_results:
                 raise ValueError(f"No predictions produced for '{oligo_name}'.")
 
-            sorted_results = sorted(
-                per_seed_results,
-                key=lambda r: r["prediction"].get("ranking_confidence", 0.0),
+            ranked_results = sorted(
+                enumerate(per_seed_results),
+                key=lambda item: item[1]["prediction"].get("ranking_confidence", 0.0),
                 reverse=True,
             )
+            sorted_results = [result for _, result in ranked_results]
 
             best_result = sorted_results[0]
             best_result["protein"] = self._apply_plddt_to_b_factors(
                 best_result["protein"], best_result["prediction"]
             )
-            jobname = f"step_{global_config.step:03d}_{oligo_name}"
+            output_step = global_config.step if archive is None or step is None else int(step)
+            if archive is not None and output_step is None:
+                output_step = 0
+            jobname = f"step_{output_step:03d}_{oligo_name}"
             pdb_path = structure_dir / f"{jobname}_model.pdb"
             with open(pdb_path, "w") as handle:
                 handle.write(protein.to_pdb(best_result["protein"]))
-            project_structure(pdb_path, global_config.out_dir, getattr(self, "alias", None))
+            if archive is None:
+                project_structure(pdb_path, global_config.out_dir, alias)
+            else:
+                selected_index = ranked_results[0][0]
+                chain_order = self._core_chain_order[oligo_name]
+                lengths = {chain.id: len(chain.sequence) for chain in inputs[oligo_name].protein_chains}
+                residue_axis = Axis("residue", tuple(
+                    CoordinateLabel(chain_id, position)
+                    for chain_id in chain_order for position in range(1, lengths[chain_id] + 1)
+                ))
+                chain_axis = Axis("chain", tuple(CoordinateLabel(chain_id) for chain_id in chain_order))
+                samples = tuple(
+                    _af2_sample(index, result, pdb_path if index == selected_index else None,
+                                residue_axis, chain_axis)
+                    for index, result in enumerate(per_seed_results)
+                )
+                states.append(StatePrediction(oligo_name, samples, samples[selected_index].key))
             complex_paths[oligo_name] = pdb_path
 
             plddt[oligo_name] = [
@@ -1102,12 +1388,17 @@ class AlphaFold2Evaluator(Evaluator):
                     np.asarray(result["prediction"]["plddt"], dtype=np.float32) / 100.0
                 )
                 res_idx = 0
-                for proto_name, chain in zip(
-                    inputs[oligo_name].name, inputs[oligo_name].chains
-                ):
-                    protomer = global_config.protomers.get(proto_name)
-                    if protomer is None or protomer.type != ProtomerTypes.PROTEIN:
-                        continue
+                input_obj = inputs[oligo_name]
+                if archive is None:
+                    chain_rows = zip(input_obj.name, input_obj.chains)
+                else:
+                    by_id = {chain.id: chain for chain in input_obj.protein_chains}
+                    chain_rows = ((chain_id, by_id[chain_id]) for chain_id in self._core_chain_order[oligo_name])
+                for proto_name, chain in chain_rows:
+                    if archive is None:
+                        protomer = global_config.protomers.get(proto_name)
+                        if protomer is None or protomer.type != ProtomerTypes.PROTEIN:
+                            continue
                     chain_length = len(chain.sequence)
                     per_proto_plddt[proto_name].append(
                         chain_plddt[res_idx : res_idx + chain_length]
@@ -1125,4 +1416,4 @@ class AlphaFold2Evaluator(Evaluator):
             chain_pair_scores=chain_pair_scores or None,
             complex_paths=complex_paths,
         )
-        return scores
+        return scores, tuple(states)

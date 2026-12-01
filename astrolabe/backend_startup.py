@@ -118,6 +118,7 @@ def _validate_common_options(family, kind, cfg, root, *, allow_unresolved=False)
             enum('matmul_precision', {'highest', 'high', 'medium'})
             for field in ('device', 'precision'):
                 text(field)
+            boolean('compile_denoiser')
         elif kind == 'alphafold2':
             numeric('model_id', 1, high=5)
             enum('suffix', {'ptm', 'multimer', 'multimer_v2', 'multimer_v3'})
@@ -499,14 +500,19 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
             asset('cache_dir', required=True, kind='dir')
             choice('mode', {'equilibrium', 'structure', 'propagation'}, 'equilibrium')
             if value('mode') == 'propagation':
-                asset('initial_cif', required=True)
+                asset('initial_cif')
             elif value('initial_cif') not in _MISSING and not (
                 allow_unresolved and isinstance(value('mode'), str) and '${' in value('mode')
             ):
                 fail('initial_cif', 'is supported only in propagation mode')
             for field in ('execution_mode', 'execution'):
-                if value(field) not in _MISSING and value(field) != 'subprocess':
-                    fail(field, 'BioEmu2 loads in a subprocess for every request, not a staged daemon')
+                if value(field) not in _MISSING:
+                    choice(field, {'daemon', 'subprocess'}, 'daemon')
+            if (value('execution_mode') not in _MISSING and value('execution') not in _MISSING
+                    and value('execution_mode') != value('execution')):
+                fail('execution', 'conflicts with execution_mode')
+            if value('compile_denoiser') is True and value('device') == 'cpu':
+                fail('compile_denoiser', 'requires a CUDA device')
         elif kind == 'generated_structure':
             structures = value('initial_structures')
             if not (allow_unresolved and isinstance(structures, str) and '${' in structures):

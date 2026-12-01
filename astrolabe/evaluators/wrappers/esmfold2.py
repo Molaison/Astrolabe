@@ -244,6 +244,66 @@ def _job_result(result: Any, *, name: str, output_dir: str) -> dict[str, Any]:
     }
 
 
+def _core_sample_evidence(decoded: Any, prepared) -> dict[str, Any]:
+    """Retain native decode identities without exporting additional CIFs."""
+    samples = decoded if isinstance(decoded, list) else [decoded]
+    token_coordinates = None
+    chain_coordinates = None
+    if all(
+        hasattr(chain, "asym_id") and hasattr(chain, "chain_id") and hasattr(chain, "tokens")
+        for chain in prepared.chain_infos
+    ):
+        # ChainInfo and TokenInfo come from the same native builder as the
+        # confidence tensors. Do not infer token order from CIF rows or sequences.
+        tokens = {
+            token.token_index: [chain.chain_id, token.residue_index + 1]
+            for chain in prepared.chain_infos
+            for token in chain.tokens
+        }
+        if tokens and set(tokens) == set(range(len(tokens))):
+            token_coordinates = [tokens[index] for index in range(len(tokens))]
+        asym_ids = {chain.asym_id: chain.chain_id for chain in prepared.chain_infos}
+        chain_coordinates = {
+            "native": [asym_ids.get(index) for index in range(max(asym_ids, default=-1) + 1)],
+            "chain_ptm": [
+                asym_ids.get(index) for index in prepared.features["asym_id"][0][
+                    prepared.features["token_attention_mask"][0].bool()
+                ].unique(sorted=True).tolist()
+            ],
+        }
+
+    rows = []
+    for index, sample in enumerate(samples):
+        native_id = f"diffusion:{index}"
+        row = {"native_id": native_id}
+        if index != 0:
+            row.update(
+                plddt=_to_python(sample.plddt),
+                plddt_mean=_mean_float(sample.plddt),
+                ptm=_mean_float(sample.ptm),
+                iptm=_mean_float(sample.iptm),
+                pae=_to_python(getattr(sample, "pae", None)),
+            )
+        # Some upstream processors do not copy PDE from the confidence head
+        # into the decoded object. The head's leading axis is the same sample
+        # axis that decode uses for coordinates, pLDDT, PAE and pTM.
+        pde = getattr(sample, "pde", None)
+        pde_batch = prepared.output.get("pde")
+        if pde is None and pde_batch is not None and pde_batch.shape[0] == len(samples):
+            pde = pde_batch[index]
+        row["pde"] = _to_python(pde)
+        row["pair_chains_iptm"] = _to_python(getattr(sample, "pair_chains_iptm", None))
+        rows.append(row)
+
+    return {
+        "samples": rows,
+        "selected": rows[0]["native_id"],
+        "fold_seed": prepared.request["fold_kwargs"].get("seed"),
+        "token_coordinates": token_coordinates,
+        "chain_coordinates": chain_coordinates,
+    }
+
+
 def _chain_ptm_from_logits(output: dict[str, Any], features: dict[str, Any]) -> list[float]:
     """Calculate single-chain pTM from native ESMFold2 PAE distributions.
 
@@ -293,7 +353,18 @@ def _protein_inputs(chains: list[dict[str, Any]]) -> list[Any]:
             if not records or str(records[0].seq) != str(chain["sequence"]):
                 raise ValueError("ESMFold2 MSA query does not match its chain sequence")
             msa = MSA([FastaEntry(r.description, str(r.seq)) for r in records])
-        inputs.append(ProteinInput(id=str(chain["id"]), sequence=str(chain["sequence"]), msa=msa))
+        mods = {}
+        if chain.get("ccd_modifications"):
+            from esm.models.esmfold2.prepare_input import get_ligand_ccd_atoms_with_charges
+            from esm.utils.structure.input_builder import Modification
+
+            modifications = []
+            for ccd, position in chain["ccd_modifications"]:
+                if not get_ligand_ccd_atoms_with_charges(ccd):
+                    raise ValueError(f"ESMFold2 CCD {ccd!r} not found; refusing backbone-only substitution")
+                modifications.append(Modification(position=position, ccd=ccd))
+            mods["modifications"] = modifications
+        inputs.append(ProteinInput(id=str(chain["id"]), sequence=str(chain["sequence"]), msa=msa, **mods))
     return inputs
 
 
@@ -455,6 +526,8 @@ class _ESMFold2Worker:
             result = _job_result(decoded, name=str(job["name"]), output_dir=request["output_dir"])
             result["fold_counts"] = {key: request["fold_kwargs"][key] for key in _FOLD_COUNTS}
             result["chain_ptm"] = _chain_ptm_from_logits(prepared.output, prepared.features)
+            if job.get("include_sample_evidence"):
+                result["sample_evidence"] = _core_sample_evidence(decoded, prepared)
         if prepared.capture_logs:
             result = {"result": result, "stdout": prepared.stdout.getvalue(),
                       "stderr": prepared.stderr.getvalue()}

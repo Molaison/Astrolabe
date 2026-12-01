@@ -704,9 +704,17 @@ def _msa_dir_for_protenix(*, cplx: str, entity_id: int) -> Path:
 
 
 def _write_text_atomic(path: Path, text: str) -> None:
+    # Reuse only identical materialized inputs, never a native feature graph
+    # (reference augmentation and pocket token choice can advance RNG).
+    content = text.encode("utf-8")
+    try:
+        if not path.is_symlink() and path.read_bytes() == content:
+            return
+    except FileNotFoundError:
+        pass
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + f".{os.getpid()}.tmp")
-    tmp.write_text(text, encoding="utf-8")
+    tmp.write_bytes(content)
     os.replace(str(tmp), str(path))
 
 
@@ -855,6 +863,9 @@ def from_af3_to_protenix(
     *,
     use_constraints: bool = True,
     use_templates: bool = False,
+    core_constraints: Mapping[str, Any] | None = None,
+    ligand_references: Mapping[str, tuple[str, str]] | None = None,
+    use_native_polymer_modifications: bool = False,
 ):
     protenix_inputs = {"name": cplx, "sequences": []}
     chain_id_to_entities: dict[str, list[int]] = defaultdict(list)
@@ -868,6 +879,9 @@ def from_af3_to_protenix(
             )
         return int(entities[0])
 
+    nucleic_type, nucleic_position = (
+        ("modificationType", "basePosition") if use_native_polymer_modifications else ("ptmType", "ptmPosition")
+    )
     for chain in cplx_input.chains:
         chain_input = {
             "count": 1,
@@ -919,7 +933,7 @@ def from_af3_to_protenix(
             if callable(mods):
                 mods = mods()
             chain_input["modifications"] = [
-                {"ptmType": f"CCD_{mod}", "ptmPosition": site}
+                {nucleic_type: f"CCD_{mod}", nucleic_position: site}
                 for mod, site in mods
             ]
             chain_input["id"] = [str(getattr(chain, "id"))]
@@ -933,7 +947,7 @@ def from_af3_to_protenix(
             if callable(mods):
                 mods = mods()
             chain_input["modifications"] = [
-                {"ptmType": f"CCD_{mod}", "ptmPosition": site}
+                {nucleic_type: f"CCD_{mod}", nucleic_position: site}
                 for mod, site in mods
             ]
             chain_input["id"] = [str(getattr(chain, "id"))]
@@ -948,7 +962,14 @@ def from_af3_to_protenix(
             if chain.smiles is not None:
                 entity_id = len(protenix_inputs["sequences"]) + 1
                 chain_id_to_entities[str(getattr(chain, "id"))].append(entity_id)
-                chain_input["ligand"] = chain.smiles
+                reference = (ligand_references or {}).get(chain.id)
+                if reference is None:
+                    chain_input["ligand"] = chain.smiles
+                else:
+                    format, content = reference
+                    path = _msa_dir_for_protenix(cplx=cplx, entity_id=entity_id) / f"core_ligand.{format}"
+                    _write_text_atomic(path, content)
+                    chain_input["ligand"] = f"FILE_{path}"
                 chain_type = "ligand"
                 protenix_inputs["sequences"].append({chain_type: chain_input})
             elif chain.ccd_ids is not None:
@@ -984,6 +1005,12 @@ def from_af3_to_protenix(
                 }
             )
         protenix_inputs["covalent_bonds"] = covalent_bonds
+
+    if core_constraints is not None:
+        if not use_constraints:
+            raise ValueError("Protenix native constraints are disabled")
+        protenix_inputs["constraint"] = core_constraints
+        return protenix_inputs
 
     if not use_constraints:
         return protenix_inputs
@@ -1248,8 +1275,12 @@ class DataDumper:
             )
 
     def _get_ranker_indices(self, data: dict):
+        return self.ranker_indices(data, sorted_by_ranking_score=self.sorted_by_ranking_score)
+
+    @staticmethod
+    def ranker_indices(data: dict, *, sorted_by_ranking_score: bool):
         N_sample = len(data["summary_confidence"])
-        if self.sorted_by_ranking_score:
+        if sorted_by_ranking_score:
             value = torch.tensor(
                 [
                     data["summary_confidence"][i]["ranking_score"]

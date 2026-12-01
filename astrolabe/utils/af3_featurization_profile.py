@@ -403,7 +403,8 @@ def profile_featurization_steps(
     _ensure_af3_on_sys_path()
 
     from alphafold3.common.folding_input import Input, ProteinChain
-    from alphafold3.constants import chemical_components, mmcif_names
+    from alphafold3.constants import mmcif_names
+    from astrolabe.utils.af3_compat import request_ccd
     from alphafold3.data import msa as msa_module
 
     # Minimal query-only MSAs, so the benchmark is self-contained (no DB search).
@@ -432,7 +433,7 @@ def profile_featurization_steps(
         bonded_atom_pairs=None,
         user_ccd=None,
     )
-    ccd = chemical_components.Ccd(user_ccd=fold_input.user_ccd)
+    ccd = request_ccd(fold_input.user_ccd)
 
     # Warm-up runs (populate caches, filesystem reads, etc).
     for _ in range(warmup):

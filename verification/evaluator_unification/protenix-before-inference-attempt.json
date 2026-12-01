@@ -1,0 +1,123 @@
+{
+  "schema": "uplift.receipt.v1",
+  "operation": "status",
+  "event": "attempt",
+  "run_id": "51dd1e2aba424b538cd1107517d42532",
+  "attempt_id": "c79280d3bdf549b3b1d0ba184c79b5dc",
+  "state": "terminal",
+  "host": "local",
+  "worker_node": "f102.hn.org",
+  "method": "astrolabe",
+  "attempt_tasks": [
+    {
+      "id": "b8596b366f8cabd9c88f3d32f2118e47c92751f9880aa9dfaa8ca46002f0979b",
+      "name": "protenix-v2-pinned",
+      "current_state": "failed",
+      "active_attempt": "c79280d3bdf549b3b1d0ba184c79b5dc",
+      "attempt_error": "Native command exited 1; successful native completion is required for astrolabe"
+    }
+  ],
+  "native_commands": [
+    {
+      "id": "native",
+      "task_ids": [
+        "b8596b366f8cabd9c88f3d32f2118e47c92751f9880aa9dfaa8ca46002f0979b"
+      ],
+      "argv": [
+        "/xcf26/zpzeng/.codex/worktrees/7bc5/uplift-default-20261201/scripts/astrolabe",
+        "run",
+        "--standalone",
+        "/tmp/astrolabe-eval-unification.1R42jS0z/candidate-worker/attempts/c79280d3bdf549b3b1d0ba184c79b5dc/inputs/inputs/b8596b366f8cabd9c88f3d32f2118e47c92751f9880aa9dfaa8ca46002f0979b/protenix-v2-pinned.yaml",
+        "--",
+        "out_dir=\"/tmp/astrolabe-eval-unification.1R42jS0z/candidate-worker/attempts/c79280d3bdf549b3b1d0ba184c79b5dc/output\""
+      ]
+    }
+  ],
+  "admission": {
+    "backend": "queue",
+    "devices": "1",
+    "jobs": 1,
+    "gpu_admission": "shared",
+    "task_memory_mib": 0,
+    "gpu_admission_wait": "no-wait",
+    "slots": 1,
+    "queue_slot": 0
+  },
+  "returncode": 1,
+  "native_started": true,
+  "reason": null,
+  "disposition": null,
+  "execution_slurm": null,
+  "slurm_assignment": null,
+  "gpu_uuid": "GPU-30d927cc-acb0-e77b-3b40-57758b615824",
+  "queue_gpu_at_claim": {
+    "device_id": "1",
+    "memory_free_mib": 24125,
+    "memory_total_mib": 24576,
+    "memory_used_mib": 1,
+    "mig_mode": "[N/A]",
+    "model_name": "NVIDIA GeForce RTX 3090",
+    "observed_at": 1796115029.2414246,
+    "power_draw_w": 30.94,
+    "power_limit_w": 350.0,
+    "power_status": "valid",
+    "reserved_mib": 0,
+    "sm_utilization": 0.0,
+    "uuid": "GPU-30d927cc-acb0-e77b-3b40-57758b615824"
+  },
+  "controller_assigned_at": 1796115028.0769615,
+  "controller_terminal_at": 1796115070.0352802,
+  "native_process": {
+    "host": "f102.hn.org",
+    "pid": 4137716,
+    "pgid": 4137716,
+    "starttime": "23969403",
+    "boot": "95fe5856-6620-4fa0-a5ce-81b648a67cb3"
+  },
+  "native_diagnostic": {
+    "available": true,
+    "lines": [
+      "    run_optimization_loop(",
+      "  File \"/opt/Astrolabe/run.py\", line 3262, in run_optimization_loop",
+      "    return run_native_optimization(",
+      "           ^^^^^^^^^^^^^^^^^^^^^^^^",
+      "  File \"/opt/Astrolabe/astrolabe/design/native_flow.py\", line 259, in run_native_optimization",
+      "    coordinator.run(flow.system, flow.initial, flow,",
+      "  File \"/opt/Astrolabe/astrolabe/design/coordinator.py\", line 123, in run",
+      "    return _run(system, initial, trial, policy, runtime, capacity=capacity)",
+      "           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^",
+      "  File \"/opt/Astrolabe/astrolabe/design/coordinator.py\", line 155, in _run",
+      "    root = trial.root(initial, runtime)",
+      "           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^",
+      "  File \"/opt/Astrolabe/astrolabe/design/native_flow.py\", line 220, in root",
+      "    self.initial_result = native_call(\"initial\", self.initial_loader)",
+      "                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^",
+      "  File \"/opt/Astrolabe/astrolabe/design/native_flow.py\", line 48, in native_call",
+      "    return owner.call(phase, function, args, kwargs)",
+      "           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^",
+      "  File \"/opt/Astrolabe/astrolabe/design/native_flow.py\", line 191, in call",
+      "    receipt = self.runtime.call(f\"{phase}/{ordinal}\", self.operations[phase],",
+      "              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^",
+      "  File \"/opt/Astrolabe/astrolabe/design/runtime.py\", line 312, in call",
+      "    return complete(self.call_continuation(named_round, operation, request, work_id=work_id))",
+      "           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^",
+      "  File \"/opt/Astrolabe/astrolabe/design/continuation.py\", line 22, in complete",
+      "    pending = iterator.throw(error) if error is not None else iterator.send(value)",
+      "                                                              ^^^^^^^^^^^^^^^^^^^^",
+      "  File \"/opt/Astrolabe/astrolabe/design/runtime.py\", line 432, in call_continuation",
+      "    raise OutcomeUnknown(slot) from error",
+      "astrolabe.design.runtime.OutcomeUnknown: Attempt 81bf6ea51f65f8cd3b4253e91e454cf9ae5eff156cdb231686e5462a874871c8 has no verified terminal outcome; automatic replay is blocked"
+    ],
+    "truncated": true,
+    "source": "terminal_receipt"
+  },
+  "next_argv": [
+    "uplift",
+    "status",
+    "/tmp/astrolabe-eval-unification.1R42jS0z/protenix-head-explicit",
+    "--tasks"
+  ],
+  "run_output": "/tmp/astrolabe-eval-unification.1R42jS0z/protenix-head-explicit",
+  "outcome": "attempt",
+  "exit_code": 0
+}

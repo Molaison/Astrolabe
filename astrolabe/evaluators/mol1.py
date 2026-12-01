@@ -13,8 +13,15 @@ import numpy as np
 
 from astrolabe.core import global_config
 from astrolabe.core.chain_resolution import chain_to_protomer, resolve_selector_chain_ids
-from astrolabe.core.folding_input import ProteinChain
+from astrolabe.core.evaluation_conditions import (
+    AtomRef, ContactConstraint, CoreFeature, ExclusionSites, FocusSites,
+)
+from astrolabe.core.folding_input import CoreInput, ProteinChain
 from astrolabe.evaluators.base import Evaluator
+from astrolabe.evaluators.contract import (
+    Axis, CoordinateLabel, CoreExecution, CoreInputField, EvaluatorContract,
+    Metric, SampleKey, SamplePrediction, StatePrediction, UnsupportedCondition,
+)
 from astrolabe.evaluators.mol1_contract import active_constraints, constraints_for_chains, explicit_seeds, output_samples
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
 from astrolabe.evaluators.utils import StandardScores
@@ -83,7 +90,7 @@ def _merge_constraints(*sources):
     return result
 
 
-def collect_sample(job, summary_path, full_path, cif_path):
+def collect_sample(job, summary_path, full_path, cif_path, *, core=False):
     """Map confidence through native atom/token IDs, and verify output CIF identities."""
     from Bio.PDB.MMCIF2Dict import MMCIF2Dict
     from Bio.Data.PDBData import protein_letters_3to1
@@ -154,13 +161,93 @@ def collect_sample(job, summary_path, full_path, cif_path):
             if matrix.shape != (len(sequences), len(sequences)) or not np.isfinite(matrix).all():
                 raise ValueError(f"Mol-1 {field} has invalid native chain axes")
             pairs[field] = matrix[np.ix_(order, order)]
-    return {"plddt": scalar("plddt", 0, 100) / 100,
-            "ptm": scalar("ptm", 0, 1), "iptm": scalar("iptm", 0, 1),
-            "pde": scalar("gpde", 0), "per_chain": per_chain, "chain_pairs": pairs}
+    values = {"plddt": scalar("plddt", 0, 100) / 100,
+              "ptm": scalar("ptm", 0, 1), "iptm": scalar("iptm", 0, 1),
+              "pde": scalar("gpde", 0), "per_chain": per_chain, "chain_pairs": pairs}
+    if core:
+        chain_axis = Axis("chain", tuple(CoordinateLabel(chain) for chain in sequences))
+        atom_axis = Axis("atom", tuple(CoordinateLabel(*atom) for atom in native_atoms))
+        residue_axis = Axis("residue", tuple(CoordinateLabel(chain, pos)
+                            for chain, seq in sequences.items() for pos in range(1, len(seq) + 1)))
+        values["metrics"] = (
+            *(Metric(field, values[field], "fraction") for field in ("plddt", "ptm", "iptm")),
+            Metric("gpde", values["pde"], "angstrom"),
+            Metric("atom_plddt", atom_scores, "fraction", (atom_axis,)),
+            Metric("residue_plddt", np.concatenate(tuple(per_chain.values())), "fraction", (residue_axis,)),
+            *(Metric(field, value, "angstrom" if field == "chain_pair_gpde" else "fraction",
+                     (chain_axis, chain_axis)) for field, value in pairs.items()),
+        )
+    return values
+
+
+class _Mol1CoreConstraints(dict):
+    """Distinguish typed projections from a caller's legacy constraint mapping."""
+
+    def __init__(self, typed, legacy):
+        super().__init__({**legacy, **typed})
+        self.typed = typed
+        self.legacy = legacy
 
 
 class Mol1Evaluator(Evaluator):
     _staged_evaluation = True
+    core_contract = EvaluatorContract(
+        conditions=frozenset({CoreFeature.FOCUS, CoreFeature.CONTACT, CoreFeature.EXCLUSION}),
+        execution=CoreExecution.DAEMON,
+        inputs=frozenset({CoreInputField.PROTEIN, CoreInputField.UNPAIRED_MSA,
+                          CoreInputField.PAIRED_MSA, CoreInputField.LEGACY_CONSTRAINTS}),
+    )
+
+    def _project_core_condition(self, state: str, fold: CoreInput, value) -> CoreInput:
+        lengths = {chain.id: len(chain.sequence) for chain in fold.protein_chains}
+        try:
+            if isinstance(fold.constraint_ir, _Mol1CoreConstraints):
+                outgoing = dict(fold.constraint_ir.typed)
+                legacy = fold.constraint_ir.legacy
+            else:
+                outgoing = {}
+                legacy = active_constraints(fold.constraint_ir)
+            external = _merge_constraints(
+                self.model_runner.settings.get("constraints"), legacy, _binding_constraints(state, lengths),
+            )
+            if isinstance(value, ContactConstraint):
+                kind = "contact"
+                if isinstance(value.first, AtomRef) or isinstance(value.second, AtomRef):
+                    raise UnsupportedCondition("Mol-1 CONTACT takes residue endpoints, not atom endpoints")
+                pair = [[ref.chain_id, ref.residue_index] for ref in (value.first, value.second)]
+                pairs = outgoing.get(kind, {}).get("pairs", [])
+                if pair not in pairs and pair[::-1] not in pairs:
+                    outgoing[kind] = {"pairs": [*pairs, pair]}
+            elif isinstance(value, (FocusSites, ExclusionSites)):
+                kind = "site" if isinstance(value, FocusSites) else "exclusion"
+                if not value.partner_chains or any(isinstance(site, AtomRef) for site in value.sites):
+                    raise UnsupportedCondition("Mol-1 SITE/EXCLUSION needs residue sites and explicit partner chains")
+                sources = tuple(dict.fromkeys(site.chain_id for site in value.sites))
+                sites = [[site.chain_id, site.residue_index] for site in value.sites]
+                if kind in outgoing:
+                    previous = outgoing[kind]
+                    if (set(previous["source_chains"]) != set(sources)
+                            or set(previous["partner_chains"]) != set(value.partner_chains)):
+                        raise UnsupportedCondition(f"Only one Mol-1 {kind} chain grouping is supported per state")
+                    sites = previous["residue_ids"] + [site for site in sites if site not in previous["residue_ids"]]
+                outgoing[kind] = {"source_chains": sources, "partner_chains": value.partner_chains,
+                                  "residue_ids": sites}
+            else:
+                return super()._project_core_condition(state, fold, value)
+            if kind in external:
+                raise UnsupportedCondition(f"{kind} was already supplied by legacy Mol-1 input")
+            # Preserve the raw legacy fields, but do not treat them as typed when a
+            # later condition targets an existing primitive.
+            validated = constraints_for_chains(outgoing, lengths)
+            return replace(fold, constraint_ir=_Mol1CoreConstraints(validated, legacy))
+        except UnsupportedCondition:
+            raise
+        except ValueError as error:
+            raise UnsupportedCondition(str(error)) from error
+
+    def _evaluate_core_projected(self, inputs, runtime_config):
+        output = self.run_function(self.prepare_input(inputs, runtime_config))
+        return self.prepare_output(output, inputs, runtime_config, core=True)
 
     def __init__(self, model_runner, output_dir):
         self.model_runner = model_runner
@@ -221,16 +308,20 @@ class Mol1Evaluator(Evaluator):
         return {name: replace(value, output_dir=self.model_runner.run_inference(
             input_json=value.json_path, out_dir=value.output_dir)) for name, value in prepared.items()}
 
-    def prepare_output(self, output, inputs, runtime_config):
+    def prepare_output(self, output, inputs, runtime_config, *, core=False):
         structures = structure_directory(global_config.out_dir, getattr(self, "alias", None))
         structures.mkdir(parents=True, exist_ok=True)
         fields = {field: {} for field in ("plddt", "ptm", "iptm", "pde")}
         per_proto, pairs, paths = defaultdict(list), {}, {}
+        predictions = []
         for name, prepared in output.items():
+            observations = []
             samples = output_samples(prepared.output_dir, prepared.job, self.model_runner.settings["num_samples"])
             pair_values = defaultdict(list)
-            for _, _, summary, full, cif in samples:
-                values = collect_sample(prepared.job, summary, full, cif)
+            for seed, sample, summary, full, cif in samples:
+                values = collect_sample(prepared.job, summary, full, cif, core=core)
+                if core:
+                    observations.append(SamplePrediction(SampleKey(f"sample_{sample}", seed), cif, values["metrics"]))
                 for field in fields:
                     fields[field].setdefault(name, []).append(values[field])
                 for cid, scores in values["per_chain"].items():
@@ -243,5 +334,8 @@ class Mol1Evaluator(Evaluator):
             project_structure(paths[name], global_config.out_dir, getattr(self, "alias", None))
             if pair_values:
                 pairs[name] = dict(pair_values)
-        return StandardScores(names=list(output), **fields, pae=None, complex_paths=paths,
-                              per_proto_scores=dict(per_proto), chain_pair_scores=pairs or None)
+            if core:
+                predictions.append(StatePrediction(name, tuple(observations), observations[0].key))
+        scores = StandardScores(names=list(output), **fields, pae=None, complex_paths=paths,
+                                per_proto_scores=dict(per_proto), chain_pair_scores=pairs or None)
+        return (scores, tuple(predictions)) if core else scores

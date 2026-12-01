@@ -50,6 +50,7 @@ if TYPE_CHECKING:  # pragma: no cover
 # Local imports
 from astrolabe import run_config_lifecycle
 from astrolabe.core.folding_input import snapshot_folding_inputs
+from astrolabe.evaluators.contract import EvaluationRequest
 from astrolabe.evaluators.evidence import (
     attach_evaluation_records, merge_evidence_metadata, observe_evaluation_inputs,
 )
@@ -2403,7 +2404,12 @@ def _evaluate_with_observability(
         oligo=_format_oligo_names(oligo_names), detail=detail,
     ) as span:
         try:
-            evaluation_result = evaluator.evaluate(outgoing, runtime_config)
+            if any(getattr(item, "conditions", ()) for item in outgoing.values()):
+                evaluation_result = evaluator.evaluate_core(
+                    EvaluationRequest(outgoing, runtime_config)
+                ).scores
+            else:
+                evaluation_result = evaluator.evaluate(outgoing, runtime_config)
         except BaseException as exc:
             if invocation is not None:
                 journal.finish(invocation, error=exc)
