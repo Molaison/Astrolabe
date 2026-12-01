@@ -321,6 +321,7 @@ Structset 已入库坐标，但没导入预测分数，因此不报告本轮 GPU
 | `Astrolabe-izo.31` | 本地 `main@29dc2ae` 沿用持久 journal 中的原科学身份，从已交付 Score 恢复。公开隔离 Dummy CLI 的自动暂存目录对照与显式目录对照各提交 1 个成员，恢复新增前向为零。改变 seed 的对照在提交前退出。 | `/tmp/astrolabe-audit-raw-scratch.M6gjgBRr`。旧暂存目录保留，源 Raw 可在不同的目标暂存目录导入。 |
 | `Astrolabe-izo.38`、`Astrolabe-izo.39` | 分段 infer 和旧式设备运算经同一物理 GPU 准入门。`5538f3d` 的公开 Unix RPC 回放覆盖 43 个场景，26 次即时拒绝都保持原状态。`4d3c629` 在已退出 PID 被 NVIDIA 返回时整次重采，僵尸和回收的 PID 均恢复准入。重复陈旧行或损坏记录继续拒绝。 | 共享门使用受控遥测，见 `audit-device-inference-admission-20261202/outputs-izo38/main-replay.NwlbTh`。退出检测使用真实 `/proc`，见 `/tmp/astrolabe-audit-gpu-telemetry-exit.Ctt0cbN5`。 |
 | `Astrolabe-izo.40` | `main@38d62d7` 在 AF3 前向前报告配置数与输入实际 seed 的差异。CPU 原生适配器回放配置 `num_seeds: 3`，实际收到原有的 `[17, 29]` 并交付回放坐标。 | `/tmp/astrolabe-audit-af3-seed-diagnostic.xQsOh7py/main`。旧轨迹从运行 seed 只构造一个值，显式 Core 输入可携带多 seed。 |
+| `Astrolabe-izo.42` | `main@32503f4` 经 `uplift run astrolabe` 读取 [`af3_explicit_core.yaml`](../../config/af3_explicit_core.yaml)，每组在 step 0 发出一次 Core 请求。f102 RTX 3090 用原 a13 SIF、`af3.bin`、Triton、1 recycle 和同一合成 20 残基单链。seed 17、18 各交付两份可用 CIF，同组的两次前向由同一 AF3 进程完成。无条件组代表为 17/1，A:2 必需 MSA 遮罩组和 `main` 遮罩复跑均为 18/0。两组旧分数均只归约 seed 17 的两个样本。`main` 原生请求交接的 A:2 有效非查询 MSA 行两 seed 均为 0，无条件 CPU 同输入均为 1。重复 seed 和越界 A:21 在模型交接前拒绝。 | 无条件和遮罩 Uplift 批次 `42c9b0a0662245949a5a979f28d4086e`、`5aa0e589736f4bf59b3072c809c5f921`，证据 `/tmp/astrolabe-izo42-explicit-core.K6ihlgbj`。同一 AstroLabe wrapper 的逐 seed 旧入口对照中，每 seed 的代表坐标逐原子一致，pLDDT 归约一致。与官方 CLI 的旧无条件归档相比，胜出样本不同，四对 Cα RMSD 为 2.19、0.06、2.28、0.86 Å，对齐 18–20/20 个位置。两条 runner 的 GLU 设置不同，偏差来源未单独验证。`main` 遮罩复跑 `3fe372eef260418094e2e96b3ff14ec0`，证据 `/tmp/astrolabe-audit-af3-core-gpu.iYvipcjB`。逐样本指标和轴可从 `native_provenance` 定位，Structset 当前只入库四份坐标，分数索引由 `Astrolabe-izo.44` 跟踪。 |
 
 ### 分后端支持、拒绝和未验证
 
@@ -330,7 +331,7 @@ Structset 已入库坐标，但没导入预测分数，因此不报告本轮 GPU
 
 | 注册类型 | 支持及核验入口 | 明确拒绝的示例 | 尚未验证 |
 | --- | --- | --- | --- |
-| `alphafold3` | 原生多聚合物/配体/CCD，AF3 MSA/template、条件屏蔽、可保留的 CCD 键及独立的环编码；原生 prep、四样本归档重放、同条件新 GPU 轨迹和 JIT。CCD request overlay 的原生字典经两个同名定义和空请求核对，无泄漏。 | 被原生删除的聚合物间键、SMILES 的无可靠原子端点键、不消费的核酸 MSA、与 resident owner 不匹配的循环配置。 | GPU 轨迹未启用显式 typed 条件；双 seed 的 unified 输出用真实归档重放，不是整条 Core API 的新 GPU 复跑。 |
+| `alphafold3` | 原生多聚合物/配体/CCD，AF3 MSA/template、条件屏蔽、可保留的 CCD 键及独立的环编码；原生 prep、四样本归档重放和 GPU 前向、同条件新 GPU 轨迹和 JIT。显式 Core GPU 验证覆盖一个 20 残基蛋白链、两个 seed 各两样本，以及 A:2 MSA 遮罩。CCD request overlay 的原生字典经两个同名定义和空请求核对，无泄漏。 | 被原生删除的聚合物间键、SMILES 的无可靠原子端点键、不消费的核酸 MSA、与 resident owner 不匹配的循环配置。 | 新权重前向仅验证这一项 typed 遮罩。逐样本指标的 Structset 入库待 `Astrolabe-izo.44`。 |
 | `alphafold2` | 蛋白、可用 MSA/template、初猜坐标或 template 和独立的循环位置编码；原生 CPU feature 准备、重排及 writer 重放。常驻 JAX owner 兼容。 | 不消费初猜/template 的型号、未证实的共价条件和核酸。 | GPU 初猜/环编和实际签名复用。 |
 | `rf3` | 蛋白/RNA/DNA 与可投影配体，蛋白 MSA/完整模板、单键与 CCD conformer；实际 Foundry 输入和模板 cache；已知样本 ID 的档案。 | 非单键、被过滤的 CCD、无法映射的模板或 ligand。 | 权重前向、复杂 MSA/模板条件的 GPU 对照、resident 原生整段拆分。 |
 | `chai1` | 原生 FASTA、unpaired MSA、CCD/SMILES 与原生 pocket、距离上限、键；真实 CPU context、子进程 ready 与单样本 NPZ/CIF。 | 正下界、不能证明配对语义的 MSA、未声明循环支持的实际 owner。 | 当代权重预测、dense 样本轴、原生模板 hits 的通用投影与 GPU 拆段。 |
