@@ -1,4 +1,8 @@
 # Standalone AF3 Core canary. Uplift owns out_dir and resource admission.
+defaults:
+  - base
+  - _self_
+
 task_name: af3_explicit_core
 steps: 1
 repeats: 1
