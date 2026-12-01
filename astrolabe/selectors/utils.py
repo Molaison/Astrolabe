@@ -235,7 +235,12 @@ def construct_position_selector(expression, evaluation_result, protomers):
             name: np.full(protomer.length, spec.expression != "False", dtype=bool)
             for name, protomer in protomers.items()
         }
-    context = SelectionContext.from_evaluation(evaluation_result, protomers, include_unobserved=True)
+    from astrolabe.core.global_config import build_runtime_context
+
+    context = SelectionContext.from_evaluation(
+        evaluation_result, protomers, include_unobserved=True,
+        preparation=build_runtime_context().selector_preparation,
+    )
     masks = select(spec.expression, context, identity=spec.identity, ligand_atoms=False).by_protomer(context)
     for name, protomer in protomers.items():
         masks.setdefault(name, np.zeros(protomer.length, dtype=bool))

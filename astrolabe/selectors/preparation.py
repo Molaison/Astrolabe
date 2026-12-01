@@ -1,0 +1,121 @@
+"""Bounded, run-local preparation for proven canonical evaluation occurrences."""
+
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from pathlib import Path
+from threading import Lock
+
+
+class _RecentPreparation:
+    """Keep the most recent dependency revision of each slot."""
+
+    def __init__(self, capacity):
+        self._capacity = capacity
+        self._entries = OrderedDict()
+        self._lock = Lock()
+
+    def get(self, slot, dependencies, prepare):
+        with self._lock:
+            if (entry := self._entries.get(slot)) is not None and entry[0] == dependencies:
+                self._entries.move_to_end(slot)
+                return entry[1]
+
+        # Prepare outside the lock. A racing miss can do duplicate work, but
+        # it cannot change an already-returned revision or bypass comparison.
+        value = prepare()
+        with self._lock:
+            self._entries[slot] = dependencies, value
+            self._entries.move_to_end(slot)
+            if len(self._entries) > self._capacity:
+                self._entries.popitem(last=False)
+        return value
+
+
+def canonical_coordinate_slots(evaluation, paths, chains):
+    """Use the producer's canonical slots, not paths as cross-request identity."""
+    input_types = {"p": "ProteinChain", "r": "RnaChain", "d": "DnaChain", "c": "Ligand", "s": "Ligand"}
+    expected = {}
+    for chain in chains:
+        expected.setdefault(chain.complex, {})[chain.name] = (
+            input_types.get(chain.polymer_type), chain.sequence,
+        )
+    records = getattr(evaluation, "evaluation_records", None) or ()
+    candidate_paths = {
+        (name, Path(path))
+        for group in (getattr(evaluation, "candidate_groups", None) or ())
+        for candidate in group.candidate_paths
+        for name, path in candidate
+    }
+    derived_paths = {
+        (name, Path(artifact.output_path))
+        for name, artifacts in (getattr(evaluation, "derived_structures", None) or {}).items()
+        for artifact in artifacts
+    }
+    slots = {}
+    for name, path in paths.items():
+        if path is None:
+            continue
+        path = Path(path)
+        if (name, path) in candidate_paths or (name, path) in derived_paths:
+            continue
+        matching = [
+            record for record in records
+            if record.input.oligomer == name and record.original_complex_path == path
+        ]
+        if len(matching) != 1:
+            continue
+        record = matching[0]
+        declared = {chain_id: (kind, sequence) for chain_id, kind, sequence in record.input.chains}
+        if (record.backend_alias and len(declared) == len(record.input.chains)
+                and declared == expected.get(name)):
+            slots[name] = (record.backend_alias, record.execution_stage, name)
+    return slots
+
+
+@dataclass(frozen=True, eq=False)
+class _CoordinateSnapshot:
+    contents: bytes
+    model: object
+    _chain_states: dict = field(default_factory=dict, repr=False)
+
+    def chain_state(self, chain):
+        if chain.name not in self._chain_states:
+            get_state = getattr(chain, "__getstate__", None)
+            try:
+                state = get_state() if get_state is not None else None
+            except (TypeError, NotImplementedError):
+                state = None
+            self._chain_states.setdefault(chain.name, state)
+        return self._chain_states[chain.name]
+
+
+class CoordinatePreparation:
+    """One owner per runtime; no sample or derived coordinate correspondence."""
+
+    _FORMATS = {"pdb": "Pdb", "ent": "Pdb", "cif": "Mmcif", "mmcif": "Mmcif"}
+
+    def __init__(self):
+        self._files = _RecentPreparation(8)
+        self.atoms = _RecentPreparation(48)
+        self.trees = _RecentPreparation(96)
+        self.distances = _RecentPreparation(128)
+        self.sasa = _RecentPreparation(48)
+
+    def snapshot(self, slot, path):
+        path = Path(path)
+        format_name = self._FORMATS.get(path.suffix.lower().removeprefix("."))
+        if slot is None or format_name is None:
+            return None
+        import gemmi
+
+        contents = path.read_bytes()
+
+        def parse():
+            structure = gemmi.read_structure_string(
+                contents, merge_chain_parts=True, format=getattr(gemmi.CoorFormat, format_name),
+            )
+            if len(structure) != 1:
+                raise ValueError(f"Selector needs one coordinate model: {path} has {len(structure)}")
+            return _CoordinateSnapshot(contents, structure[0])
+
+        return self._files.get((slot, format_name), contents, parse)

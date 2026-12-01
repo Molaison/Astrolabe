@@ -7,11 +7,14 @@ from collections.abc import Hashable, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 
 from astrolabe.selectors.spec import EVALUATION, IDENTITIES
+
+if TYPE_CHECKING:
+    from astrolabe.selectors.preparation import CoordinatePreparation
 
 Identity = Literal["complex", "chain", "segment"]
 
@@ -69,6 +72,9 @@ class SelectionContext:
     require_ligand_atom_ids: bool = field(default=False, repr=False, kw_only=True)
     source: str = field(default=EVALUATION, kw_only=True)
     _models: dict = field(default_factory=dict, init=False, repr=False)
+    _preparation: CoordinatePreparation | None = field(default=None, init=False, repr=False, compare=False)
+    _coordinate_slots: dict = field(default_factory=dict, init=False, repr=False, compare=False)
+    _snapshots: dict = field(default_factory=dict, init=False, repr=False, compare=False)
 
     def __post_init__(self):
         self.chains = tuple(self.chains)
@@ -107,7 +113,7 @@ class SelectionContext:
         return context
 
     @classmethod
-    def from_evaluation(cls, evaluation_result, protomers, *, include_unobserved=False):
+    def from_evaluation(cls, evaluation_result, protomers, *, include_unobserved=False, preparation=None):
         from astrolabe.core.chain_resolution import chain_to_protomer
 
         paths = getattr(evaluation_result, "complex_paths", None) or {}
@@ -145,18 +151,43 @@ class SelectionContext:
             for proto in sorted(protomers.keys() - seen):
                 add(proto, proto, proto)
                 unobserved.add((proto, proto))
-        return cls(
+        context = cls(
             tuple(chains), paths, protomers=protomers, evaluation_result=evaluation_result,
             unobserved_chains=frozenset(unobserved),
         )
+        if preparation is not None:
+            from astrolabe.selectors.preparation import canonical_coordinate_slots
+
+            context._preparation = preparation
+            context._coordinate_slots = canonical_coordinate_slots(evaluation_result, paths, context.observed_chains())
+        return context
 
     @cached_property
     def by_chain(self) -> dict[tuple[str, str], Chain]:
         return {chain.key: chain for chain in self.chains}
 
     def model(self, name):
+        """Return this context's model, without exposing a shared native model."""
+        snapshot = self._coordinate_snapshot(name)
+        if snapshot is not None:
+            return snapshot.model.clone()
+        return self._coordinate_model(name)
+
+    def _coordinate_snapshot(self, name):
+        if name not in self._coordinate_slots:
+            return None
+        if name not in self._snapshots:
+            self._snapshots[name] = self._preparation.snapshot(
+                self._coordinate_slots[name], self.structures[name],
+            )
+        return self._snapshots[name]
+
+    def _coordinate_model(self, name):
         from astrolabe.selectors.structure import read_model
 
+        snapshot = self._coordinate_snapshot(name)
+        if snapshot is not None:
+            return snapshot.model
         if name not in self.structures:
             raise ValueError(f"Selector requires coordinates for complex {name!r}")
         path = self.structures[name]

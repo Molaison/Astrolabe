@@ -4,6 +4,8 @@ import sys
 from types import ModuleType
 from uuid import uuid4
 
+from astrolabe.selectors.preparation import CoordinatePreparation
+
 DEFAULT_MUTATION_FRACTION = 0.1
 
 
@@ -76,6 +78,7 @@ class RuntimeState:
         self.constants = {name: None for name in constants_names}
         self.initialized_constants = {name: False for name in constants_names}
         self.variables = {name: None for name in variable_names}
+        self.selector_preparation = CoordinatePreparation()
 
     @property
     def run_id(self):
@@ -131,6 +134,10 @@ class RuntimeContext:
     @property
     def run_id(self) -> str:
         return self.state.run_id
+
+    @property
+    def selector_preparation(self):
+        return self.state.selector_preparation
 
     def require_current(self) -> None:
         """Guard operations which also consume process-scoped legacy globals.

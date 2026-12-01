@@ -824,7 +824,10 @@ class LossEngine:
                             from astrolabe.selectors.selection import SelectionContext
 
                             # _for restricts output, not the complexes supplying a shared identity mask.
-                            selector_context = SelectionContext.from_evaluation(eval_result, self.runtime_context.protomers)
+                            selector_context = SelectionContext.from_evaluation(
+                                eval_result, self.runtime_context.protomers,
+                                preparation=self.runtime_context.selector_preparation,
+                            )
                         call_params["selector_context"] = selector_context
                     scores = loss_func(this_eval_result, **call_params)
                     if isinstance(scores, dict):

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from itertools import combinations
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from types import MappingProxyType
 
 import numpy as np
 
@@ -57,7 +60,12 @@ def infer_structure_chains(paths):
     return tuple(chains), models
 
 
-@dataclass(frozen=True)
+def _immutable_array(values):
+    array = np.asarray(values)
+    return np.frombuffer(array.tobytes(), dtype=array.dtype).reshape(array.shape)
+
+
+@dataclass(frozen=True, eq=False)
 class Atoms:
     sites: tuple[Site, ...]
     xyz: np.ndarray
@@ -65,7 +73,7 @@ class Atoms:
     residue_names: np.ndarray
     elements: np.ndarray
     b_factors: np.ndarray
-    residue_labels: dict[Site, tuple[str, int, str, str]]
+    residue_labels: Mapping[Site, tuple[str, int, str, str]]
 
 
 class CoordinateAnalysis:
@@ -80,19 +88,50 @@ class CoordinateAnalysis:
 
     def atoms(self, chain: Chain) -> Atoms:
         if chain.key not in self._atoms:
-            self._atoms[chain.key] = self._read_atoms(chain)
+            model = self.context._coordinate_model(chain.complex)
+            candidates = [entry for entry in model if entry.name == chain.name]
+            if len(candidates) != 1:
+                raise ValueError(f"Expected one coordinate chain for {chain.key}, found {len(candidates)}")
+            coordinate_chain = candidates[0]
+
+            def prepare():
+                return self._read_atoms(chain, coordinate_chain)
+
+            snapshot = self.context._coordinate_snapshot(chain.complex)
+            if snapshot is None:
+                atoms = prepare()
+            else:
+                # Gemmi's native chain state includes the ordered residue and
+                # atom labels, altlocs, elements, occupancy, B and xyz. Compare
+                # bytes, not rounded PDB text or sequence/shape equality.
+                state = snapshot.chain_state(coordinate_chain)
+                if not isinstance(state, bytes):
+                    atoms = prepare()
+                else:
+                    atom_ids = frozenset(
+                        (site, canonical) for site, canonical in self.context.ligand_atom_ids.items()
+                        if (site.complex, site.chain) == chain.key
+                    )
+                    atoms = self._share("atoms", (chain,), (), (chain, atom_ids, state), prepare)
+            self._atoms[chain.key] = atoms
         return self._atoms[chain.key]
 
-    def _read_atoms(self, chain):
-        model = self.context.model(chain.complex)
-        candidates = [entry for entry in model if entry.name == chain.name]
-        if len(candidates) != 1:
-            raise ValueError(f"Expected one coordinate chain for {chain.key}, found {len(candidates)}")
+    def _share(self, cache_name, chains, settings, dependencies, prepare):
+        complex_names = {chain.complex for chain in chains}
+        if len(complex_names) == 1:
+            name = next(iter(complex_names))
+            if self.context._coordinate_snapshot(name) is not None:
+                scope = self.context._coordinate_slots[name]
+                slot = scope, tuple(chain.name for chain in chains), settings
+                cache = getattr(self.context._preparation, cache_name)
+                return cache.get(slot, dependencies, prepare)
+        return prepare()
 
+    def _read_atoms(self, chain, coordinate_chain):
         sites, xyz, names, residue_names, elements, b_factors = [], [], [], [], [], []
         polymer_codes = []
         residue_labels = {}
-        for residue in candidates[0]:
+        for residue in coordinate_chain:
             kind, code = _residue_kind(residue)
             if kind == "water":
                 continue
@@ -135,38 +174,50 @@ class CoordinateAnalysis:
         if chain.sequence is None and len(sites) != len(set(sites)):
             raise ValueError(f"Ambiguous local ligand atom IDs on {chain.key}")
         return Atoms(
-            tuple(sites), np.asarray(xyz), np.asarray(names), np.asarray(residue_names),
-            np.asarray(elements), np.asarray(b_factors), residue_labels,
+            tuple(sites), _immutable_array(xyz), _immutable_array(names), _immutable_array(residue_names),
+            _immutable_array(elements), _immutable_array(b_factors), MappingProxyType(residue_labels),
         )
 
     def _tree_input(self, chain, mode, elements):
-        from scipy.spatial import cKDTree
-
         key = chain.key, mode, elements
         if key not in self._trees:
             atoms = self.atoms(chain)
-            if chain.sequence is None or mode == "heavy_atom":
-                indices = np.arange(len(atoms.sites))
-            elif mode == "ca":
-                indices = np.flatnonzero(atoms.names == "CA")
-            else:
-                indices = np.flatnonzero(~np.isin(atoms.names, ("N", "CA", "C", "O", "OXT")))
-            if elements is not None:
-                indices = indices[np.isin(atoms.elements[indices], elements)]
-            points = atoms.xyz[indices]
-            self._trees[key] = points, tuple(atoms.sites[i] for i in indices), cKDTree(points)
+            self._trees[key] = self._share(
+                "trees", (chain,), (mode, elements), (atoms,),
+                lambda: self._build_tree(chain, atoms, mode, elements),
+            )
         return self._trees[key]
+
+    def _build_tree(self, chain, atoms, mode, elements):
+        from scipy.spatial import cKDTree
+
+        if chain.sequence is None or mode == "heavy_atom":
+            indices = np.arange(len(atoms.sites))
+        elif mode == "ca":
+            indices = np.flatnonzero(atoms.names == "CA")
+        else:
+            indices = np.flatnonzero(~np.isin(atoms.names, ("N", "CA", "C", "O", "OXT")))
+        if elements is not None:
+            indices = indices[np.isin(atoms.elements[indices], elements)]
+        points = _immutable_array(atoms.xyz[indices])
+        return points, tuple(atoms.sites[i] for i in indices), cKDTree(points)
 
     def _nearest_sites(self, chain, partner, mode, elements):
         key = chain.key, partner.key, mode, elements
         if key not in self._pair_distances:
-            points, sites, _ = self._tree_input(chain, mode, elements[0])
-            _, _, tree = self._tree_input(partner, mode, elements[1])
-            minimum = {}
-            for site, distance in zip(sites, tree.query(points)[0]):
-                minimum[site] = min(minimum.get(site, float("inf")), distance)
-            self._pair_distances[key] = minimum
+            self._pair_distances[key] = self._share(
+                "distances", (chain, partner), (mode, elements), (self.atoms(chain), self.atoms(partner)),
+                lambda: self._query_distances(chain, partner, mode, elements),
+            )
         return self._pair_distances[key]
+
+    def _query_distances(self, chain, partner, mode, elements):
+        points, sites, _ = self._tree_input(chain, mode, elements[0])
+        _, _, tree = self._tree_input(partner, mode, elements[1])
+        minimum = {}
+        for site, distance in zip(sites, tree.query(points)[0]):
+            minimum[site] = min(minimum.get(site, float("inf")), distance)
+        return MappingProxyType(minimum)
 
     def _interface_pairs(self, left, right, side):
         left, right = {chain.key for chain in left}, {chain.key for chain in right}
@@ -207,23 +258,30 @@ class CoordinateAnalysis:
 
     def sasa(self, chains):
         """Heavy-atom SASA with explicit Gemmi radii and 1.4 Å probe."""
+        key = tuple(sorted(chain.key for chain in chains))
+        if key not in self._sasa:
+            ordered = tuple(self.context.by_chain[chain_key] for chain_key in key)
+            self._sasa[key] = self._share(
+                "sasa", ordered, (), tuple(self.atoms(chain) for chain in ordered),
+                lambda: self._calculate_sasa(key),
+            )
+        return self._sasa[key]
+
+    def _calculate_sasa(self, key):
         import gemmi
         from biotite.structure import sasa
 
-        key = tuple(sorted(chain.key for chain in chains))
-        if key not in self._sasa:
-            array, sites = self.atom_array(key)
-            radii = np.asarray([gemmi.Element(element).vdw_r for element in array.element], dtype=np.float32)
-            if not np.all(np.isfinite(radii) & (radii > 0)):
-                raise ValueError(f"Invalid SASA element radii on chains {key}")
-            areas = sasa(array, probe_radius=1.4, ignore_ions=False, point_number=512, vdw_radii=radii)
-            values = {}
-            for site, area in zip(sites, areas):
-                if not np.isfinite(area):
-                    raise ValueError(f"Biotite did not return SASA for {site}")
-                values[site] = values.get(site, 0.0) + float(area)
-            self._sasa[key] = values
-        return self._sasa[key]
+        array, sites = self.atom_array(key)
+        radii = np.asarray([gemmi.Element(element).vdw_r for element in array.element], dtype=np.float32)
+        if not np.all(np.isfinite(radii) & (radii > 0)):
+            raise ValueError(f"Invalid SASA element radii on chains {key}")
+        areas = sasa(array, probe_radius=1.4, ignore_ions=False, point_number=512, vdw_radii=radii)
+        values = {}
+        for site, area in zip(sites, areas):
+            if not np.isfinite(area):
+                raise ValueError(f"Biotite did not return SASA for {site}")
+            values[site] = values.get(site, 0.0) + float(area)
+        return MappingProxyType(values)
 
     def buried_interface(self, left, right, *, side, cutoff):
         sites = set()
@@ -233,9 +291,25 @@ class CoordinateAnalysis:
             sites.update(site for site, area in unbound.items() if area - bound[site] > cutoff)
         return sites
 
+    def _prepare_energy_pose(self, name, chain_ids, labels):
+        from astrolabe.selectors.interface_energy import tmol_pose
+
+        path = self.context.structures[name]
+        snapshot = self.context._coordinate_snapshot(name)
+        if snapshot is None:
+            return tmol_pose(path, chain_ids, labels)
+        # TMol's native reader needs the complete file (including chemical
+        # annotations). Never reopen a publish path that may have been replaced
+        # after this context bound its coordinate labels. Pose preparation and
+        # score matrices remain context-local.
+        with NamedTemporaryFile(suffix=Path(path).suffix) as source:
+            source.write(snapshot.contents)
+            source.flush()
+            return tmol_pose(Path(source.name), chain_ids, labels)
+
     def interface_energy(self, left, right, *, term, side="both"):
         """TMol term values by residue, summed over the specified partner chains."""
-        from astrolabe.selectors.interface_energy import tmol_pose, tmol_term
+        from astrolabe.selectors.interface_energy import tmol_term
 
         pairs_by_complex = {}
         for source, partner in self._interface_pairs(left, right, side):
@@ -254,8 +328,8 @@ class CoordinateAnalysis:
                 }
                 if len(labels) != sum(len(chain.sequence) for chain in chains):
                     raise ValueError("Coordinate author labels do not uniquely identify TMol residues")
-                self._energy_poses[key] = tmol_pose(
-                    self.context.structures[key[0][0]], {chain.name for chain in chains}, labels,
+                self._energy_poses[key] = self._prepare_energy_pose(
+                    key[0][0], {chain.name for chain in chains}, labels,
                 )
             pose, indexed_sites = self._energy_poses[key]
             if (key, term) not in self._energies:

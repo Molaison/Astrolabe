@@ -86,10 +86,16 @@ loss:
 | --- | --- |
 | 直接提交序列，或只写序列位置 | 调用 `from_sequences`；不读坐标。跨复合物要共享设计链或 segment 时，调用方显式提供相应 `Chain` 和 `SegmentSpan`，不能靠等长、同名或同序列推断。 |
 | 直接提交一批结构路径 | 调用 `from_structures`；Gemmi 读取坐标并建立物理链表。同一批坐标与映射未变时，同一 context 可以复用坐标、原子表、距离、SASA 和 TMol pose；切换结构证据或链映射时重建。文件路径不变不等于文件内容不变。 |
-| CLI 中的 Mutator 或旧 Loss | 消费者按当次评估自动建 context，用户不单独配置。常量选区的旧 Mutator 快路径不建 context；同一评估上的旧 Loss 可以共用一次 context。 |
+| CLI 中的 Mutator 或 `source: evaluation` 置信度 Loss | 消费者按当次评估自动建 context，用户不单独配置。常量选区仍不建 context；可核对的 Evaluator 代表结构使用当前运行的准备缓存，同一评估的 Loss 分项仍可共用一次 context。 |
 | 置信度使用原始样本来源 | Loss 按该请求的每个 `SampleKey` 创建独立 context。即使两个样本的序列相同，也不能借用另一份坐标或把代表 CIF 当成全部样本。 |
 
-上表描述当前行为，不是要求每轮都从零准备。按[跨迭代增量复用规则](module_handoffs.md#incremental-preparation)，后续 context 即使绑定新的输入，也必须支持复用不受改动影响的准备产物；这不等于复用上一轮的选区或预测样本。
+#### 代表坐标跨迭代复用
+
+普通 Mutator 和 `LossEngine` 从同一 `RuntimeState` 取得准备缓存。Selector 先查当前路径是否对应唯一的 Evaluator 代表结构记录，且派发的物理链、类型和序列与本次 context 一致。只有同一次运行、同一执行阶段及 Evaluator alias 下的同一复合物才会共享准备产物。不把候选组的未核对坐标、原始样本、派生结构或没有生产者记录的旧坐标纳入缓存。
+
+每个使用坐标的 context 在首次读取时绑定文件字节。内容相同跳过 Gemmi 解析；文件内容改动时仍需读和解析整份 PDB/mmCIF 来确认各链的状态。Selector 只为原子内容、声明的链/序列或映射有变化的链重建原子表和几何索引。跨连接触和 SASA 按参与链重新核对依赖，任何参与链改变都会重算；最终选区、投影和 Loss 仍属于本轮。TMol 的 pose 和能量矩阵保留在单个 context 内：TMol 原生读取整份坐标的化学注解，不能靠未变的几何链证明 pose 拓扑不变。它读取此 context 已绑定的文件字节，不二次读取可能已被下一候选覆盖的发布地址。
+
+在 1BRS 单独移动 D 链的 f102 CPU 回放中，A/B 原子表和索引、A↔B 距离及不含 D 的 SASA 均未重建；有关 D 的项目重算，Mutator 掩码与 Loss 分数和本轮全量重建逐位一致。计时、失败对照和复核入口见[代表坐标准备回放](../../verification/selector/preparation-replay.md)。这不是原生模型吞吐量。
 
 `positions`、`sequence` 和 `segment` 不需要 Rosetta，也不需要坐标；CDR 的 ANARCII 路径只读序列。Gemmi/SciPy/Biotite、TMol 与 HOLE 不需要构造 Rosetta Pose。Selector 只有在明确选择 Rosetta 或调用依赖它的旧入口（如 `buried_unsat`、`sse`）时才需要 Pose。f102 在同一 CPU 进程依次实跑序列位置、ANARCII CDR、B-factor、4 Å 界面、Biotite SASA 和 TMol 单项，均未加载 `pyrosetta`；输入与实际位点数见 `/tmp/astrolabe-selector-context.Hk7TXD/public-select.json`。
 
