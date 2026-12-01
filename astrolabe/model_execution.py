@@ -299,6 +299,7 @@ def _validate_production_profile(profile, backend, settings, factory, cwd=None):
             or not isinstance(environment, dict)):
         raise ValueError("Verified resource profile needs source, weight, shape and hardware evidence")
     configured_weights = set()
+    weight_loader_source = None
 
     def collect(value, key=""):
         if isinstance(value, Mapping):
@@ -314,7 +315,21 @@ def _validate_production_profile(profile, backend, settings, factory, cwd=None):
                 path = Path(cwd or os.getcwd()) / path
             if path.is_file():
                 configured_weights.add(str(path.resolve()))
-    collect(settings)
+    config = settings.get("config")
+    model_directory = config.get("model_dir") if isinstance(config, Mapping) else None
+    if backend == "alphafold3" and model_directory is not None:
+        from alphafold3.model import params
+
+        # AF3's model setting is a directory. Use the exact selection rule
+        # used by get_model_haiku_params, including compressed and sharded files.
+        directory = Path(model_directory).expanduser()
+        if not directory.is_absolute():
+            directory = Path(cwd or os.getcwd()) / directory
+        selected, _ = params.select_model_files(directory)
+        configured_weights = {str(path.resolve()) for path in selected}
+        weight_loader_source = Path(params.__file__).resolve()
+    else:
+        collect(settings)
     certified_weights = {str(Path(path).expanduser().resolve()) for path in weights}
     if not configured_weights or not configured_weights <= certified_weights:
         raise ValueError("Verified resource profile does not identify the selected weight contents")
@@ -327,6 +342,8 @@ def _validate_production_profile(profile, backend, settings, factory, cwd=None):
     if module_spec is None or not module_spec.origin:
         raise ValueError("Cannot resolve selected model factory implementation")
     required_source.add(Path(module_spec.origin).resolve())
+    if weight_loader_source is not None:
+        required_source.add(weight_loader_source)
     if not required_source <= {Path(path).resolve() for path in assets}:
         raise ValueError("Resource profile lacks the actual selected source evidence")
     _verify_asset_hashes(assets)

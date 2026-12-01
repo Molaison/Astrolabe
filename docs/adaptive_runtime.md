@@ -515,6 +515,16 @@ Profiles must be scoped to the tested model, input shapes, runtime and hardware.
 Conflicting explicit `device`/`gpu_device` declarations, including declarations
 in different constructor/configuration scopes, are refused for certification.
 
+For the AF3 daemon, the automatic check resolves `config.model_dir` using the
+native parameter loader. Include every file selected by that loader in
+`weights_sha256`, and include its `alphafold3/model/params.py` in `asset_sha256`.
+On f102 the original AF3 directory selected one `af3.bin`. The real daemon
+constructor advanced past the weight and source checks and refused the CPU-only
+environment before starting a model. A two-shard directory likewise passed
+those checks with both selected files. Omitting either a selected shard or the
+parameter loader's source caused the corresponding preflight refusal. See
+Astrolabe-izo.34 and `/tmp/astrolabe-audit-af3-certificate.lSrj0z74`.
+
 The session resolves a finite VRAM envelope from current allocated-device free
 memory, or accepts explicit per-device `vram_bytes`. Live samples still constrain
 each admission. CPU slots must fit process affinity. The default host RAM envelope
