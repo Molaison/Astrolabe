@@ -41,7 +41,6 @@ predocker:
       rpxdock_timeout_s: 900
 
 mutator:
-  names: ["dplm", "mpnn_dn"]
   selector_expression: null
   mutator_terms:
     dplm:

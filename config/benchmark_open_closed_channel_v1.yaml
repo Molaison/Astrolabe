@@ -27,7 +27,6 @@ steps: 40
 initial_temperature: 0.01
 
 mutator:
-  names: ["membrane_ligand_mpnn"]
   selector_expression: null
   mutator_terms:
     membrane_ligand_mpnn:

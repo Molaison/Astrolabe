@@ -22,9 +22,6 @@ predocker:
     allala:
       _type: all_alanine
 mutator:
-  names:
-  - dplm
-  - mpnn_dn
   selector_expression: null
   mutator_terms:
     dplm:

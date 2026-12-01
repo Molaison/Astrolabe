@@ -21,7 +21,6 @@ steps: 20
 initial_temperature: 0.01
 
 mutator:
-  names: ["ligand_mpnn", "dplm"]
   selector_expression: null
   mutator_terms:
     ligand_mpnn:

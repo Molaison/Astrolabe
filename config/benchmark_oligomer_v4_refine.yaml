@@ -32,7 +32,6 @@ predocker:
       backend: rfdiffusion
 
 mutator:
-  names: ["mcmc_symmetry", "ligand_mpnn_refine"]
   selector_expression: null
   mutator_terms:
     mcmc_symmetry:

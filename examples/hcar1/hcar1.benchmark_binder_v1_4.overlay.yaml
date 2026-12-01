@@ -16,9 +16,8 @@ loss:
     hotspot_dsasa:
       _type: hotspot_dsasa
       select_expression: A_1:1-10
-mutator:
+mutator: {}
   # Avoid loading ESM3 (GPU OOM on this node); keep DPLM + LigandMPNN for this 5-step smoke.
-  names: ["dplm", "LigandMPNN_itf", "LigandMPNN_noitf"]
 stages:
   ligand:
     mutators: ["LigandMPNN_itf", "LigandMPNN_noitf"]

@@ -65,7 +65,6 @@ paper_protocol:
   - homologies.A.source
   - homologies.B
   - pre_eval_hooks.af3_antibody_msa_cache.af3_turboab_db_dir
-reinitialize_random_segments_with_dplm: false
 pre_eval_hooks:
   af3_antibody_msa_cache:
     enabled: true

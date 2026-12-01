@@ -17,8 +17,6 @@ initializer:
 predocker:
   predocker_terms: {}
 mutator:
-  names:
-  - ligand_mpnn_refine
   selector_expression: null
   mutator_terms:
     ligand_mpnn_refine:

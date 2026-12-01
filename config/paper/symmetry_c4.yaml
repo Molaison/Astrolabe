@@ -21,10 +21,6 @@ predocker:
       rpxdock_failure_fallback: raise
       order: 4
 mutator:
-  names:
-  - dplm
-  - mpnn_interface
-  - mpnn_surface
   selector_expression: null
   mutator_terms:
     dplm:

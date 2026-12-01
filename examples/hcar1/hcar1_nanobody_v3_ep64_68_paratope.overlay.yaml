@@ -25,9 +25,8 @@ binding_site:
   mode: pocket
   max_distance: 12.0
 
-mutator:
+mutator: {}
   # keep it light; avoid esm3 OOM
-  names: ["dplm", "LigandMPNN_itf", "LigandMPNN_noitf"]
 
 stages:
   # Run AB from the start (so binding_site + paratope losses are active in the 5-step smoke).

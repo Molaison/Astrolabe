@@ -63,5 +63,4 @@ paper_protocol:
     LigandMPNN/SolubleMPNN mixture is retained in cyclic-peptide-bound-archived.
   recipe_kind: manuscript
 initial_temperature: 0.03
-reinitialize_random_segments_with_dplm: false
 skip_complex_poses: true

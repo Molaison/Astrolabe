@@ -14,10 +14,6 @@ initializer:
 predocker:
   predocker_terms: {}
 mutator:
-  names:
-  - dplm
-  - mpnn_interface
-  - mpnn_surface
   selector_expression: null
   mutator_terms:
     dplm:

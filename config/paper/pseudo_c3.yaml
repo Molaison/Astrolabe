@@ -31,10 +31,6 @@ mutator:
       select_positions: random
       position_selector: ${paper_protocol.patch_selector}
       max_mutations: 10
-  names:
-  - ligand_mpnn_sync
-  - ligand_mpnn_patch
-  - mcmc_patch
 evaluator:
   alphafold2:
     recycles: 1

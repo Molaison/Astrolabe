@@ -32,9 +32,6 @@ predocker:
       _condition_missing_defaults:
         d2_ananas: 0.0
 mutator:
-  names:
-  - dplm
-  - mpnn_dn
   selector_expression: null
   mutator_terms:
     dplm:

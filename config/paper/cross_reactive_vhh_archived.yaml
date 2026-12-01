@@ -39,7 +39,6 @@ initializer:
   mode: x_mix
   x_fraction: 1.0
   aa_set: null
-reinitialize_random_segments_with_dplm: false
 mutator:
   selector_expression: null
   mutator_terms:

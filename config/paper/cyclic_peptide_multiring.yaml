@@ -61,7 +61,6 @@ paper_protocol:
   - This recipe follows the latest manuscript LigandMPNN method. The archived run
     script used MCMC; use cyclic-peptide-multiring-archived for that execution protocol.
 initial_temperature: 0.03
-reinitialize_random_segments_with_dplm: false
 skip_complex_poses: true
 alphafold3:
   num_seeds: 1

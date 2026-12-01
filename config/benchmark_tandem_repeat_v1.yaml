@@ -18,7 +18,6 @@ initializer:
 initial_temperature: 0.03
 
 mutator:
-  names: ["ligand_mpnn", "dplm"]
   selector_expression: null
   mutator_terms:
     ligand_mpnn:

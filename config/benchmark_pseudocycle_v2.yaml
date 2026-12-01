@@ -28,7 +28,6 @@ predocker:
       repeat_canonicalizer_mode: helical
 
 mutator:
-  names: ["mcmc_symmetry", "ligand_mpnn_refine"]
   selector_expression: null
   mutator_terms:
     mcmc_symmetry:

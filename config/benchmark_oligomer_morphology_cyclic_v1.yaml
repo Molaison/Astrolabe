@@ -34,7 +34,6 @@ predocker:
       _condition: cyclic_symmetry_composite > 0.25
 
 mutator:
-  names: ["dplm", "mpnn_interface", "mpnn_surface"]
   selector_expression: null
   mutator_terms:
     dplm:

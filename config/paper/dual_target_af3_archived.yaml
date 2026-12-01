@@ -14,7 +14,6 @@ seqs:
 homologies:
   B: ???
   C: ???
-reinitialize_random_segments_with_dplm: false
 enable_pyrosetta: true
 initializer:
   mode: dplm
