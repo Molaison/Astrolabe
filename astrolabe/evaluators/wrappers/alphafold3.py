@@ -21,6 +21,7 @@ import numpy as np
 from jax import numpy as jnp
 
 from alphafold3.common import folding_input
+from alphafold3.constants import mmcif_names
 from alphafold3.jax.attention import attention
 from alphafold3.model import model, params, features, post_processing
 from alphafold3.model.components import utils
@@ -40,6 +41,24 @@ BUCKETS = (
     4608,
     5120,
 )
+
+
+def _single_atom_tokens(batch, length):
+    """Read physical labels from native token rows with one atom."""
+    layout = features.ConvertModelOutput.from_data_dict(batch).token_atoms_layout
+    if layout is None or len(layout.shape) != 2 or not 0 < length <= layout.shape[0]:
+        return ()
+    occupied = np.asarray(layout.atom_name[:length], dtype=bool)
+    rows = np.flatnonzero(np.count_nonzero(occupied, axis=1) == 1)
+    if not rows.size:
+        return ()
+    columns = np.argmax(occupied[rows], axis=1)
+    return tuple(
+        (int(row), str(layout.chain_id[row, column]), int(layout.res_id[row, column]),
+         str(layout.atom_name[row, column]),
+         layout.chain_type is not None and layout.chain_type[row, column] in mmcif_names.NON_POLYMER_CHAIN_TYPES)
+        for row, column in zip(rows, columns, strict=True)
+    )
 
 
 @dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
@@ -303,13 +322,19 @@ class ModelRunner:
         )
         # AF3 broadcasts this native feature along each PAE reference row.
         # Keep it with the same extraction, using AF3's unpadded token domain.
-        if "frames_mask" in batch:
-            frames = np.asarray(features.Frames.from_data_dict(batch).mask)
+        if "frames_mask" in batch or "token_atoms_layout" in batch:
             length = int(features.TokenFeatures.from_data_dict(batch).seq_length.item())
-            if frames.ndim == 1 and frames.dtype == np.bool_ and 0 < length <= len(frames):
-                reference_frames = frames[:length].copy()
-                for sample in samples:
+            reference_frames = None
+            if "frames_mask" in batch:
+                frames = np.asarray(features.Frames.from_data_dict(batch).mask)
+                if frames.ndim == 1 and frames.dtype == np.bool_ and 0 < length <= len(frames):
+                    reference_frames = frames[:length].copy()
+            atom_tokens = _single_atom_tokens(batch, length) if "token_atoms_layout" in batch else ()
+            for sample in samples:
+                if reference_frames is not None:
                     sample.metadata["astrolabe_reference_frame_mask"] = reference_frames
+                if atom_tokens:
+                    sample.metadata["astrolabe_single_atom_tokens"] = atom_tokens
         return samples
 
     def extract_embeddings(
