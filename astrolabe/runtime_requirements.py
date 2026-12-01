@@ -143,6 +143,9 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
         else ""
     )
 
+    from astrolabe.startup_dependencies import dalphaball_required_by
+
+    dalphaball_reasons = dalphaball_required_by(task_cfg)
     usage = analyze_runtime_usage(task_cfg)
     evaluator_terms_used = usage.evaluator_terms
     mutator_terms_used = usage.mutator_terms
@@ -563,7 +566,7 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
     if selector_vars & {"sse", "cdr", "bfactor", "interface", "surface", "long_helix_core", "long_loop"}:
         needs_pyrosetta = True
 
-    if needs_pyrosetta or enable_pyrosetta or "pyrosetta" in req_imports:
+    if needs_pyrosetta or dalphaball_reasons or enable_pyrosetta or "pyrosetta" in req_imports:
         req_imports.add("pyrosetta")
         types = task_cfg.get("types") or {}
         if (isinstance(types, dict) and any(str(kind).lower() in {"s", "smiles", "c", "ccd"}
@@ -766,4 +769,5 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
         ],
         "required_repo_files": sorted(req_repo_files),
         "required_imports": sorted(req_imports),
+        "required_dalphaball": list(dalphaball_reasons),
     }

@@ -200,8 +200,11 @@ def check_startup_dependencies(cfg: dict, *, timeout: float = 5.0) -> Path | Non
     or an executable mode bit. Nothing is chmod'ed or installed here.
     """
     required = dalphaball_required_by(cfg)
-    if not required:
-        return None
+    return probe_dalphaball(required, timeout=timeout) if required else None
+
+
+def probe_dalphaball(required: Sequence[str], *, timeout: float = 5.0) -> Path:
+    """Execute the DAlphaBall protocol after a caller has selected the dependency."""
     path = resolve_dalphaball_path(required_by=required)
     if not math.isfinite(timeout) or timeout <= 0:
         raise _failure(path, required, "probe timeout must be finite and positive")

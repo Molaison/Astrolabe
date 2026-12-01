@@ -8,7 +8,6 @@ from astrolabe.runtime_usage import (
     _used_evaluator_aliases, _used_mutator_aliases, analyze_runtime_usage,
 )
 from astrolabe.software_catalog import SOFTWARE, resolve_software, selected_submodules
-from astrolabe.startup_dependencies import dalphaball_required_by
 
 # Build features with concrete recipes. Names absent here either use a host
 # environment, explicit site resources, or source/checkpoints already in-tree.
@@ -183,7 +182,7 @@ def plan_environment(raw):
             add(name, requirements["env_key_reasons"].get(key, key))
     if "pyrosetta" in requirements["required_imports"]:
         add("pyrosetta", "selected losses, selectors, mutator options, hooks or enable_pyrosetta")
-    for reason in dalphaball_required_by(raw):
+    for reason in requirements["required_dalphaball"]:
         add("dalphaball", reason)
     selected = resolve_software(required)
     for name in selected:

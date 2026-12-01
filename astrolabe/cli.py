@@ -5847,6 +5847,15 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
                         )
                     )
 
+        if resolve and req.get("required_dalphaball"):
+            from astrolabe.startup_dependencies import StartupDependencyError, probe_dalphaball
+
+            try:
+                binary = probe_dalphaball(req["required_dalphaball"])
+                items.append(DoctorItem("dalphaball", str(binary), True, "protocol probe passed"))
+            except StartupDependencyError as exc:
+                items.append(DoctorItem("dalphaball", str(exc), False, "protocol probe failed"))
+
         for key, command in req.get("required_commands", {}).items():
             if command == "fpocket":
                 command = os.environ.get("GH_FPOCKET", command)
