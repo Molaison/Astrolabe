@@ -25,7 +25,12 @@ from .types import Blob, Key
 _SCHEMA = "astrolabe.design.native-scores-envelope/v2"
 _FIELDS_SCHEMA = "astrolabe.design.native-scores-fields/v2"
 _FROZEN_AF3_FIELD = "frozen_af3_raw"
-_FROZEN_AF3_TAG = "$frozen_af3_raw"
+_FROZEN_AF3_ADDENDUM_FIELD = "frozen_af3_addendum"
+_FROZEN_AF3_TAGS = {
+    _FROZEN_AF3_FIELD: "$frozen_af3_raw",
+    _FROZEN_AF3_ADDENDUM_FIELD: "$frozen_af3_addendum",
+}
+_FROZEN_AF3_FIELDS_BY_TAG = {tag: name for name, tag in _FROZEN_AF3_TAGS.items()}
 
 
 class UnsupportedNativeScoresState(ValueError):
@@ -94,8 +99,10 @@ class NativeScoresFieldCodec:
         )
 
     def references(self, value: Any) -> tuple[Blob, ...]:
-        if isinstance(value, dict) and set(value) == {_FROZEN_AF3_TAG}:
-            return (_decode_frozen_af3_reference(value),)
+        if isinstance(value, dict) and len(value) == 1:
+            name = _FROZEN_AF3_FIELDS_BY_TAG.get(next(iter(value)))
+            if name is not None:
+                return (_decode_frozen_af3_reference(value, name),)
         result: list[Blob] = []
 
         def visit(item: Any) -> None:
@@ -211,24 +218,30 @@ def _blob_record(blob: Blob) -> dict[str, str]:
     return {"codec": blob.codec, "digest": blob.identity.digest}
 
 
-def _decode_frozen_af3_reference(value: Any, data: DataStore | None = None) -> Blob:
-    # The prediction codecs import the native score envelope. Resolve the
-    # specific Raw codec only when this extension is present.
-    from .native_confidence_prediction import MATRIX_FREE_PREDICTION_RAW_CODEC
+def _decode_frozen_af3_reference(value: Any, name: str, data: DataStore | None = None) -> Blob:
+    # The prediction codecs also import this envelope.
+    if name == _FROZEN_AF3_FIELD:
+        from .native_confidence_prediction import MATRIX_FREE_PREDICTION_RAW_CODEC
 
-    if not isinstance(value, dict) or set(value) != {_FROZEN_AF3_TAG}:
-        raise UnsupportedNativeScoresState("frozen_af3_raw requires a frozen AF3 Raw reference")
-    record = value[_FROZEN_AF3_TAG]
+        expected_codec = MATRIX_FREE_PREDICTION_RAW_CODEC
+    else:
+        from .configured_frozen_af3 import CONFIGURED_FROZEN_AF3_ADDENDUM_CODEC
+
+        expected_codec = CONFIGURED_FROZEN_AF3_ADDENDUM_CODEC
+    tag = _FROZEN_AF3_TAGS[name]
+    if not isinstance(value, dict) or set(value) != {tag}:
+        raise UnsupportedNativeScoresState(f"{name} requires its registered frozen AF3 reference")
+    record = value[tag]
     if not isinstance(record, dict) or set(record) != {"codec", "digest"}:
-        raise UnsupportedNativeScoresState("invalid frozen AF3 Raw reference")
+        raise UnsupportedNativeScoresState(f"invalid {name} reference")
     codec, digest = record["codec"], record["digest"]
-    if codec != MATRIX_FREE_PREDICTION_RAW_CODEC.identity:
-        raise UnsupportedNativeScoresState(f"unexpected frozen AF3 Raw codec {codec!r}")
+    if codec != expected_codec.identity:
+        raise UnsupportedNativeScoresState(f"unexpected {name} codec {codec!r}")
     if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
-        raise UnsupportedNativeScoresState("invalid frozen AF3 Raw digest")
+        raise UnsupportedNativeScoresState(f"invalid {name} digest")
     reference = Blob(Key(digest), codec)
     if data is not None:
-        data.get(reference, MATRIX_FREE_PREDICTION_RAW_CODEC)
+        data.get(reference, expected_codec)
     return reference
 
 
@@ -684,12 +697,12 @@ def snapshot_scores(
                 )
             )
         for name, value in extensions:
-            if name == _FROZEN_AF3_FIELD:
+            if name in _FROZEN_AF3_TAGS:
                 if type(value) is not Blob or type(value.identity) is not Key:
-                    raise UnsupportedNativeScoresState("frozen_af3_raw requires a frozen AF3 Raw Blob")
-                # The field codec validates the reference at put. Resolving
-                # the Raw closure belongs to persistence and readback.
-                encoded = {_FROZEN_AF3_TAG: _blob_record(value)}
+                    raise UnsupportedNativeScoresState(f"{name} requires a frozen AF3 Blob")
+                # The field codec validates references at put. Persistence
+                # and readback resolve the contents.
+                encoded = {_FROZEN_AF3_TAGS[name]: _blob_record(value)}
             else:
                 encoded = _encode_value(value, data, active)
             rows.append(
@@ -845,8 +858,8 @@ def _restore_scores(
                 envelope.structures,
                 targets,
             )
-        elif row.name == _FROZEN_AF3_FIELD:
-            value = _decode_frozen_af3_reference(encoded, data)
+        elif row.name in _FROZEN_AF3_TAGS:
+            value = _decode_frozen_af3_reference(encoded, row.name, data)
         else:
             value = _decode_value(
                 encoded,
