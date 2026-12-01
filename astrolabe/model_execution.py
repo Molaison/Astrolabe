@@ -176,6 +176,7 @@ def _request_evidence(event, owner, metadata, **fields):
     if not target:
         return
     lifecycle = metadata.get("runtime_lifecycle", {})
+    provider = metadata.get("execution_provider")
     record = {
         "schema": "astrolabe.model-request-evidence/v1", "event": event,
         "time": time.time(), "client_pid": os.getpid(),
@@ -184,6 +185,7 @@ def _request_evidence(event, owner, metadata, **fields):
         "identity": owner.identity, "model_id": lifecycle.get("model_id"),
         "attached": bool(getattr(owner, "attached", False)),
         "broker_socket": os.environ.get("ASTROLABE_RESOURCE_SOCKET"),
+        **({"execution_provider": provider["provenance"]} if provider else {}),
         **fields,
     }
     data = (json.dumps(record, sort_keys=True, allow_nan=False) + "\n").encode()

@@ -152,8 +152,9 @@ _PROVIDER_RULES: dict[str, _ProviderRule] = {
             "PROTENIX_OPT",
             "exact",
             True,
-            "Enable before ProtenixRunner constructs Protenix; ProtenixRunner.predict "
-            "then reuses the loaded model.",
+            "Bind the kit inside the load lease before ProtenixRunner constructs "
+            "the configured v2 model, without changing its LayerNorm backend.",
+            owner="model_loader",
         ),
     ),
     "boltz": _ProviderRule(

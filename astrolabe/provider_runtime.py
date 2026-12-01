@@ -74,6 +74,41 @@ def _require_esmfold2_owned_mode(environment):
         raise ProviderConfigError("ESMFold2 exact cannot bypass stock pins with ESMFOLD2_OPT_FORCE")
 
 
+def validate_evaluator_provider(backend, options):
+    """Reject selected providers that the actual evaluator route cannot consume."""
+    from astrolabe.model_daemon import DaemonSpec
+
+    if backend == "esmfold2":
+        validate_staged_esmfold2_provider(options.get("model_name") or "biohub/ESMFold2", options)
+        return
+    configured_env = options.get("execution_env") or {}
+    if not isinstance(configured_env, Mapping):
+        raise ProviderConfigError("Evaluator execution_env must be a mapping")
+    if backend == "rf3" and PROVIDER_ENV in configured_env:
+        raise ProviderConfigError(f"Set RF3 provider policy through the process {PROVIDER_ENV}")
+    spec = DaemonSpec(backend=backend, factory="", settings={"config": options}, env=configured_env)
+    config = _provider_config(spec)
+    if config is None:
+        return
+    if config.provider == "native":
+        _validate_native_config(config, backend)
+        return
+    if config.mode == "off":
+        return
+    selection = build_kit_selection(
+        backend, config.mode, config.model_variant, kit_root=config.kit_root, verify_source=False,
+    )
+    _require_daemon_capability(selection)
+    execution = (options.get("execution_mode") or options.get("execution")
+                 or os.environ.get("ASTROLABE_MODEL_EXECUTION", "daemon"))
+    if backend == "rf3" and not options.get("python_bin") and execution == "in_process":
+        raise ProviderConfigError("RF3 exact requires the kit's patched worker interpreter")
+    if backend in {"protenix", "chai1"} and execution != "daemon":
+        raise ProviderConfigError(f"{backend} exact requires daemon execution")
+    if backend == "protenix":
+        _require_protenix_v2(options)
+
+
 def prepare_provider_spec(spec: Any) -> Any:
     """Validate provider selection and prepare child startup without activating it."""
     config = _provider_config(spec)
@@ -84,8 +119,11 @@ def prepare_provider_spec(spec: Any) -> Any:
     backend = _backend_name(getattr(spec, "backend", None))
     if backend == "esmfold2":
         _require_esmfold2_owned_mode({**os.environ, **(getattr(spec, "env", None) or {})})
-    if backend in {"rf3", "chai1"} and config.provider == "anthropic" and config.mode not in {"off", "exact"}:
-        raise ProviderConfigError(f"The resident {backend} evaluator only supports kit mode 'exact'")
+    if config.provider == "anthropic":
+        if backend in {"rf3", "chai1"} and config.mode not in {"off", "exact"}:
+            raise ProviderConfigError(f"The resident {backend} evaluator only supports kit mode 'exact'")
+        if backend == "protenix" and config.mode != "off":
+            _require_protenix_v2(spec.settings.get("config") or {})
     if config.provider == "native":
         _validate_native_config(config, backend)
         request = _native_request(backend)
@@ -102,7 +140,12 @@ def prepare_provider_spec(spec: Any) -> Any:
         if selection.activation_api.owner == "model_loader":
             # A .pth autoload may import CUDA ahead of the worker's load
             # lease. This provider is activated explicitly by the loader.
-            startup_env[selection.activation_api.startup_env] = ""
+            variable = selection.activation_api.startup_env
+            configured = (getattr(spec, "env", None) or {}).get(variable, os.environ.get(variable, ""))
+            if str(configured).strip().lower() not in {"", "off"}:
+                raise ProviderConfigError(f"Select {backend} through {PROVIDER_ENV}, not {variable}")
+            _require_exact_without_overrides(selection, {**os.environ, **(getattr(spec, "env", None) or {})})
+            startup_env[variable] = ""
         request = _selection_request(config, selection)
 
     settings = dict(getattr(spec, "settings", None) or {})
@@ -180,7 +223,7 @@ def activate_child_provider(spec: Any) -> dict[str, Any] | None:
     return _activate_selection(config, selection)
 
 
-def load_with_model_provider(backend, settings, load, configure):
+def load_with_model_provider(backend, settings, load, configure=None):
     """Bind a loader-owned provider to this model inside the load lease.
 
     The child publishes the returned attestation in its normal model metadata.
@@ -195,13 +238,15 @@ def load_with_model_provider(backend, settings, load, configure):
     )
     _require_request_match(request, _selection_request(config, selection))
     _require_daemon_capability(selection)
+    _require_exact_without_overrides(selection, os.environ)
     if selection.activation_api.owner != "model_loader":
         raise ProviderConfigError(f"{backend} has no model-loader activation contract")
     loaded = []
 
     def bind_model(kit):
         model = load()
-        configure(kit, model)
+        if configure is not None:
+            configure(kit, model)
         loaded.append(model)
 
     report = _activate_selection(config, selection, bind_model=bind_model)
@@ -216,6 +261,16 @@ def assert_provider_attestation(request, result):
             or any(provenance.get(key) != request[key]
                    for key in ("backend", "provider", "kit", "mode", "revision", "model_identity"))):
         raise ProviderRuntimeError("Evaluator response does not attest its requested exact provider")
+
+
+def _require_exact_without_overrides(selection, environment):
+    if selection.mode != "exact":
+        return
+    force = f"{selection.activation_api.startup_env}_FORCE"
+    if str(environment.get(force, "")).strip() not in {"", "0"}:
+        raise ProviderConfigError(f"{selection.spec.backend} exact cannot bypass its kit pins with {force}")
+    if str(environment.get("MODEL_OPT_LEVERS_OFF", "")).strip():
+        raise ProviderConfigError(f"{selection.spec.backend} exact cannot disable kit levers")
 
 
 def _activate_selection(config, selection, *, bind_model=None):
@@ -266,6 +321,14 @@ def _resolve_model_provider_config(spec, config):
             "the evaluator cannot change its MSA semantics or select other weights"
         )
     return replace(config, model_variant=variant)
+
+
+def _require_protenix_v2(options):
+    if options.get("model_name") != "protenix-v2":
+        raise ProviderConfigError(
+            "The Protenix v2 kit cannot replace checkpoint preset "
+            f"{options.get('model_name')!r}; use the matching native evaluator"
+        )
 
 
 def _provider_config(spec: Any) -> ProviderConfig | None:

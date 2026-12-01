@@ -479,12 +479,23 @@ def _protenix_factory(settings: dict[str, Any]) -> Callable[[dict[str, Any]], An
         from omegaconf import OmegaConf
         from astrolabe.evaluators.wrappers.protenix import ProtenixRunner
         from astrolabe.evaluators.protenix_stages import evaluator_stages
+        from astrolabe.provider_runtime import load_with_model_provider
         import tempfile
 
         model_config = dict(clean["config"])
         temporary = tempfile.TemporaryDirectory(prefix="astrolabe-protenix-")
         model_config["dump_dir"] = temporary.name
-        runner = ProtenixRunner(OmegaConf.create(model_config))
+        layernorm = os.getenv("LAYERNORM_TYPE", "torch")
+        os.environ.setdefault("LAYERNORM_TYPE", layernorm)
+
+        def load_runner():
+            if os.getenv("LAYERNORM_TYPE") != layernorm:
+                raise ValueError("The Protenix kit changed the configured LayerNorm backend")
+            return ProtenixRunner(OmegaConf.create(model_config))
+
+        runner, provider_report = load_with_model_provider(
+            "protenix", raw_settings, load_runner,
+        )
         runner._astrolabe_output_temp = temporary
 
         return evaluator_stages(runner), {
@@ -493,6 +504,7 @@ def _protenix_factory(settings: dict[str, Any]) -> Callable[[dict[str, Any]], An
             "backend": "protenix",
             "device": str(runner.device),
             "dump_dir": str(runner.dump_dir),
+            **({"execution_provider": provider_report} if provider_report else {}),
         }
 
     return kernel_handler(settings, loader, torch_device="auto", lifecycle={
