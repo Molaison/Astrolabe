@@ -44,12 +44,19 @@ def runtime_profile(root, argv, env):
     if not isinstance(profiles, list):
         raise ValueError(f"{path}: profiles must be a list")
     words = command_words(argv)
+    run_profile = None
     for index, profile in enumerate(profiles):
         field = f"{path}: profiles[{index}]"
         _validate_runtime_profile(profile, field)
         prefix = profile["command"]
         if prefix and words[:len(prefix)] == prefix:
             return profile
+        if prefix == ["run"] and run_profile is None:
+            run_profile = profile
+    # Existing container installations already configure the CPU dependencies
+    # through "run". An explicit posthoc profile still takes precedence.
+    if words[:2] == ["posthoc", "ph-batch"]:
+        return run_profile
     return None
 
 
@@ -112,7 +119,7 @@ def _input_mounts(argv, cwd):
         "--input", "--structure", "--target-homology", "--out-dir", "--out",
         "--service-socket", "--config-dir", "--standalone", "--overlay",
         "-o", "--overrides-file", "--mutable-positions", "--spheres", "--msa",
-        "--ligand-conformer", "--manifest", "--config-yaml",
+        "--ligand-conformer", "--manifest", "--config-yaml", "--from-results", "--out-html",
     }
     for i, argument in enumerate(argv):
         key, equal, value = argument.partition("=")
@@ -152,7 +159,8 @@ def runtime_command(root, argv, profile, environment=None, cwd=None):
     # attest those same IDs through /proc; a private PID namespace cannot.
     containment = ["--contain", "--ipc"] if profile.get("host_pid_namespace") else ["--containall"]
     command = [engine, "exec", *containment, "--cleanenv", "--no-home", "--no-mount", "cwd", "--pwd", str(cwd)]
-    cpu_only = any(a in ("--prepare-only", "--dry-run", "--help", "-h", "--service-socket") or a.startswith("--service-socket=") for a in argv)
+    ph_batch = command_words(argv)[:2] == ["posthoc", "ph-batch"]
+    cpu_only = ph_batch or any(a in ("--prepare-only", "--dry-run", "--help", "-h", "--service-socket") or a.startswith("--service-socket=") for a in argv)
     values = dict(profile.get("env", {}))
     if cpu_only:
         values.update(CUDA_VISIBLE_DEVICES="", JAX_PLATFORMS="cpu")

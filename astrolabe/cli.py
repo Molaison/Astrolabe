@@ -6423,6 +6423,27 @@ def _cmd_posthoc_proton_states(ns: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_posthoc_ph_batch(ns: argparse.Namespace) -> int:
+    try:
+        if ns.from_results is not None:
+            from astrolabe.posthoc.ph_batch_report import export_html
+
+            if not ns.out_html or ns.out_dir or ns.dry_run:
+                raise ValueError("--from-results requires --out-html, without --out-dir or --dry-run")
+            result = export_html(ns.from_results, ns.out_html, target=ns.target)
+        else:
+            from astrolabe.posthoc.ph_batch import run
+
+            if not ns.out_dir or ns.out_html or ns.target:
+                raise ValueError("--input requires --out-dir; --out-html and --target are for re-export only")
+            result = run(ns.input, ns.out_dir, dry_run=ns.dry_run)
+    except (OSError, ValueError, YAMLError) as error:
+        print(f"ph-batch: {error}", file=sys.stderr)
+        return 2
+    print(json.dumps(result, indent=2))
+    return 0
+
+
 def _cmd_posthoc_channel_screen(ns: argparse.Namespace) -> int:
     from astrolabe.cli_channel import parse_ligand_residue_selector
     from astrolabe.posthoc.rosetta_direct_channel import run_pocket_fixed_screen
@@ -7437,6 +7458,18 @@ def _build_parser() -> argparse.ArgumentParser:
     posthoc_p = sub.add_parser("posthoc", help="Post-hoc tools (collect/filter/refold).")
     posthoc_p.set_defaults(_cuda_preinitialize=False)
     posthoc_sub = posthoc_p.add_subparsers(dest="posthoc_cmd", required=True)
+
+    ph_batch_p = posthoc_sub.add_parser(
+        "ph-batch", help="Score or design protein complexes and report three independent pH descriptors.")
+    ph_batch_input = ph_batch_p.add_mutually_exclusive_group(required=True)
+    ph_batch_input.add_argument("--input", help="Native JSON/YAML batch manifest.")
+    ph_batch_input.add_argument("--from-results", help="Completed ph_batch directory to re-export without models.")
+    ph_batch_p.add_argument("--out-dir", help="Parent of a new ph_batch result directory.")
+    ph_batch_p.add_argument("--out-html", help="New HTML path when re-exporting --from-results.")
+    ph_batch_p.add_argument("--target", choices=("acid-on", "acid-off"),
+                            help="Override the target for HTML re-export only; use manifest normalization for runs.")
+    ph_batch_p.add_argument("--dry-run", action="store_true", help="Validate and print the manifest without running models.")
+    cli_defs.set_handler(ph_batch_p, _cmd_posthoc_ph_batch)
 
     proton_parity_p = posthoc_sub.add_parser("proton-parity", help="Compare pinned native Proton baselines on explicit CPU inputs.")
     for arg in ("repo-root", "checkpoint", "hbplus", "inputs", "output"):

@@ -1,7 +1,8 @@
 """Raw local-His binding endpoint descriptors (benchmark revisions 49/50).
 
-All metrics are (complex - partner_a - partner_b)_P minus the same quantity
-in S. No normalization, sign fitting, pH integration, or ensemble is applied.
+His endpoint metrics are (complex - partner_a - partner_b)_P minus the same
+quantity in S. The standalone Wyman producer instead integrates the matched
+PROPKA proton-uptake difference over an explicit pH window. No composite is applied.
 ``local_residues`` is an explicit frozen list of PDB keys (e.g. ``A:35`` or
 ``A:35B`` with insertion code). It defines BOTH the local packing region and,
 by intersection with the current sequence, the His S->P centres. All other His
@@ -40,6 +41,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import traceback
 
 import numpy as np
 
@@ -178,24 +180,35 @@ def rosetta_endpoint_from_poses(poses, scorefxn, local_residues):
             "system_scores": {"rosetta": total, "fa_elec": electrostatic}}
 
 
-def _run_worker(request, python_bin):
-    with tempfile.TemporaryDirectory(prefix="astrolabe-ph-endpoint-") as directory:
-        root = Path(directory)
+def _run_worker(request, python_bin, evidence_dir=None):
+    from contextlib import nullcontext
+
+    workspace = (tempfile.TemporaryDirectory(prefix="astrolabe-ph-endpoint-")
+                 if evidence_dir is None else nullcontext(evidence_dir))
+    with workspace as directory:
+        root = Path(directory).absolute()
         source = root / "request.json"
-        source.write_text(json.dumps(request, allow_nan=False))
+        with source.open("x") as stream:
+            json.dump(request, stream, allow_nan=False, indent=2)
         env = os.environ.copy()
         env.update(CUDA_VISIBLE_DEVICES="", PYTHONDONTWRITEBYTECODE="1", PYTHONHASHSEED="0",
                    OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1",
                    NUMEXPR_NUM_THREADS="1", BLIS_NUM_THREADS="1", VECLIB_MAXIMUM_THREADS="1")
         # Match the isolated Proton runner, never inherit the host's package path.
-        if request["kind"] == "proton":
+        if request["kind"] in {"proton", "design", "wyman"}:
             env.pop("PYTHONPATH", None)
             env.pop("APPTAINERENV_PYTHONPATH", None)
         proc = subprocess.run([str(python_bin), "-B", str(Path(__file__).resolve()),
                                str(source), str(root / "result.json")],
                               cwd=root, env=env, capture_output=True, text=True)
+        if evidence_dir is not None:
+            (root / "stdout.log").write_text(proc.stdout)
+            (root / "stderr.log").write_text(proc.stderr)
         if proc.returncode:
-            raise RuntimeError(f"pH endpoint {request['kind']} worker failed:\n{proc.stderr[-12000:]}\n{proc.stdout[-2000:]}")
+            path = root / "worker_failure.json"
+            diagnostic = json.loads(path.read_text()) if path.is_file() else {}
+            detail = diagnostic.get("error") or proc.stderr[-12000:] or proc.stdout[-2000:]
+            raise RuntimeError(f"{request['kind']} worker exited {proc.returncode}: {detail}")
         return json.loads((root / "result.json").read_text())
 
 
@@ -206,14 +219,17 @@ def read_saved_rosetta_endpoints(paths, local_residues):
     return _run_worker(request, sys.executable)
 
 
-def _prepare_original(path, binder_chains, target_chains, local_residues, root):
+def _prepare_original(path, binder_chains, target_chains, local_residues, root, *, strict_partition=False):
     from Bio.PDB import MMCIFParser, PDBParser, PDBIO, Select
 
     parser = MMCIFParser(QUIET=True) if Path(path).suffix.lower() in {".cif", ".mmcif"} else PDBParser(QUIET=True, PERMISSIVE=False)
     structure = parser.get_structure("original", str(path))
     _require(len(structure) == 1, "Endpoint requires exactly one structural model")
     selected = set(binder_chains) | set(target_chains)
-    _require(selected <= {c.id for c in structure[0]}, "Selected chain missing from structure")
+    actual = {c.id for c in structure[0]}
+    _require(selected <= actual, f"Selected chain missing from structure: {sorted(selected - actual)}")
+    if strict_partition:
+        _require(actual == selected, f"Chains absent from binder/target partition: {sorted(actual - selected)}")
     rows = []
     for chain in structure[0]:
         if chain.id not in selected:
@@ -304,7 +320,7 @@ def _local_rearrange(pose, sf, local, ros):
         minimum.apply(pose)
 
 
-def _rosetta_worker(request):
+def _init_endpoint_rosetta(*, ph_mode):
     import pyrosetta
     ros = pyrosetta.rosetta
     _require(not ros.basic.was_init_called(), "Endpoint worker requires a fresh Rosetta process")
@@ -313,7 +329,7 @@ def _rosetta_worker(request):
                 "in:missing_density_to_jump": True, "in:detect_disulf": True, "in:obey_ssbond": False,
                 "packing:no_optH": True, "packing:flip_HNQ": False, "packing:pack_missing_sidechains": False,
                 "run:constant_seed": True, "run:interactive": True,
-                "pH:pH_mode": True, "pH:keep_input_protonation_state": True}
+                "pH:pH_mode": ph_mode, "pH:keep_input_protonation_state": ph_mode}
     for name in ("beta", "beta_cart", "beta_jan25", "beta_jan25_cart", "beta_nov16", "beta_nov16_cart",
                  "beta_july15", "beta_july15_cart", "gen_potential"):
         booleans[f"corrections:{name}"] = False
@@ -321,6 +337,12 @@ def _rosetta_worker(request):
                    "-multithreading:interaction_graph_threads 1 -mute all "
                    + " ".join(f"-{k} {str(v).lower()}" for k, v in booleans.items()))
     _require(all(ros.basic.options.get_boolean_option(k) == v for k, v in booleans.items()), "Rosetta flag mismatch")
+    return pyrosetta
+
+
+def _rosetta_worker(request):
+    pyrosetta = _init_endpoint_rosetta(ph_mode=True)
+    ros = pyrosetta.rosetta
     sf = pyrosetta.create_score_function("ref2015")
     sf.set_weight(ros.core.scoring.e_pH, 0.0)
     if "paths" in request:
@@ -376,20 +398,18 @@ def _rosetta_worker(request):
                 _require(all(math.dist(xyz, tuple(pose.residue(i).xyz(a))) <= 1e-6 for (i, a), xyz in frozen.items()), "Relaxation moved fixed atoms")
     result = rosetta_endpoint_from_poses(poses, sf, request["local_residues"])
     result["centres"] = [keys[i - 1] for i in centres]
+    result["pyrosetta_version"] = pyrosetta.version()
     return result
 
 
-def _proton_worker(request):
-    cfg = request["proton_config"]
+def _init_endpoint_proton(cfg):
     repo = Path(cfg["repo_path"])
     sys.path[:0] = [str(repo / "foundry/src"), str(repo / "foundry/models/mpnn/src")]
     os.environ["HBPLUS_PATH"] = str(cfg["hbplus_bin"])
     os.environ["EV6_HIS_PROB_THR"] = "0.30"
     os.environ["EV6_ACID_PROB_THR"] = "0.06"
-    import random
     import torch
-    from atomworks.ml.utils.token import get_token_starts
-    from mpnn.potts_inference import load_model, prepare_potts_input, _resolve_device
+    from mpnn.potts_inference import load_model, _resolve_device
     from mpnn.transforms.feature_aggregation.token_encodings import POTTS_MPNN_V6_TOKEN_ENCODING
 
     torch.set_num_threads(1)
@@ -398,27 +418,47 @@ def _proton_worker(request):
     _require(str(_resolve_device()) == "cpu", "Endpoint Proton must run on CPU")
     checkpoint = Path(cfg["checkpoint_path"])
     _require(hashlib.sha256(checkpoint.read_bytes()).hexdigest() == CHECKPOINT_SHA256, "Not the frozen benchmark checkpoint")
-    paths, rows = _prepare_original(request["path"], request["binder_chains"], request["target_chains"], request["local_residues"], Path.cwd())
-    model = load_model(checkpoint, extended_vocab="v6")
     encoding = POTTS_MPNN_V6_TOKEN_ENCODING.token_to_idx
     _require(encoding == {t: i for i, t in enumerate(TOKENS)}, "Unexpected Proton V30 encoding")
+    return load_model(checkpoint, extended_vocab="v6"), encoding
+
+
+def _proton_features(path, rows, encoding, seed):
+    import random
+    import torch
+    from atomworks.ml.utils.token import get_token_starts
+    from mpnn.potts_inference import prepare_potts_input
+
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    batch = prepare_potts_input(path, extended_vocab="v6", structure_noise=0.0,
+                                deterministic=True, protonation_seed=seed)
+    features = batch["network_input"]["input_features"]
+    starts = get_token_starts(batch["atom_array"])
+    processed = [{"key": f"{a.chain_id}:{a.res_id}{str(a.ins_code).strip()}", "resname": str(a.res_name)}
+                 for a in batch["atom_array"][starts]]
+    expected = [{k: r[k] for k in ("key", "resname")} for r in rows]
+    _require(processed == expected and features["S"].shape == (1, len(expected))
+             and bool(features["residue_mask"].all()), "Proton preparation changed residue identity/order/mask")
+    native = features["S"][0].detach().cpu().numpy()
+    _require([TOKENS[int(t)].split("-")[0] for t in native] == [r["resname"] for r in expected],
+             "Native Proton canonical sequence changed")
+    sequence = torch.tensor([encoding[REFERENCE.get(r["resname"], r["resname"])] for r in processed],
+                            dtype=torch.long)
+    features["S"] = sequence[None].clone()
+    return features, sequence, processed
+
+
+def _proton_worker(request):
+    import torch
+
+    paths, rows = _prepare_original(request["path"], request["binder_chains"], request["target_chains"],
+                                    request["local_residues"], Path.cwd())
+    model, encoding = _init_endpoint_proton(request["proton_config"])
     gaps = {}
     for system in SYSTEMS:
-        random.seed(0)
-        np.random.seed(0)
-        torch.manual_seed(0)
-        batch = prepare_potts_input(paths[system], extended_vocab="v6", structure_noise=0.0,
-                                    deterministic=True, protonation_seed=0)
-        features = batch["network_input"]["input_features"]
-        tokens = batch["atom_array"][get_token_starts(batch["atom_array"])]
-        processed = [{"key": f"{a.chain_id}:{a.res_id}{str(a.ins_code).strip()}", "resname": str(a.res_name)} for a in tokens]
-        expected = [{k: r[k] for k in ("key", "resname")} for r in rows[system]]
-        _require(processed == expected and features["S"].shape == (1, len(expected))
-                 and bool(features["residue_mask"].all()), "Proton preparation changed residue identity/order/mask")
-        native = features["S"][0].detach().cpu().numpy()
-        _require([TOKENS[int(t)].split("-")[0] for t in native] == [r['resname'] for r in expected], "Native Proton canonical sequence changed")
-        sequence = torch.tensor([encoding[REFERENCE.get(r["resname"], r["resname"])] for r in processed], dtype=torch.long)
-        features["S"] = sequence[None].clone()  # canonical background BEFORE encoder
+        features, sequence, processed = _proton_features(paths[system], rows[system], encoding, seed=0)
         with torch.inference_mode():
             table, eidx = model.run_potts_encoder(features)
         _require(torch.equal(features['S'], sequence[None]), "Encoder changed reference tokens")
@@ -427,6 +467,263 @@ def _proton_worker(request):
     centres = _context_identity(rows, request["local_residues"])
     return {"proton": _finite(math.fsum((gaps['complex'], -gaps['partner_a'], -gaps['partner_b']))),
             "system_gaps": gaps, "centres": centres}
+
+
+def _proton_design_worker(request):
+    import torch
+
+    design = request["design"]
+    paths, rows = _prepare_original(request["path"], request["binder_chains"], request["target_chains"],
+                                    request["local_residues"], Path.cwd())
+    model, encoding = _init_endpoint_proton(request["proton_config"])
+    rows = rows["complex"]
+    features, reference, _ = _proton_features(paths["complex"], rows, encoding, design["seed"])
+    mutable = torch.tensor([r["key"] in design["mutable_residues"] for r in rows], dtype=torch.bool)
+    allowed_aas = set(design["allowed_aas"])
+    valid = torch.tensor([AA3.get(t.split("-")[0]) in allowed_aas for t in TOKENS])
+    # Apply the installed model's native unknown-token exclusions on top of the
+    # requested canonical alphabet; keep the model's permitted H/D/E states.
+    valid[list(model.unknown_token_indices)] = False
+    choices = valid.nonzero(as_tuple=True)[0]
+    _require(choices.numel() > 0 and int(mutable.sum()) == len(design["mutable_residues"]),
+             "Empty token set or incomplete native design-mask projection")
+    torch.manual_seed(design["seed"])
+    start = reference.repeat(design["num_samples"], 1)
+    start[:, mutable] = choices[torch.randint(choices.numel(), (len(start), int(mutable.sum())))]
+    with torch.inference_mode():
+        features["designed_residue_mask"] = mutable[None].clone()
+        table, edges = model.run_potts_encoder(features)
+        _require(torch.equal(features["designed_residue_mask"], mutable[None]),
+                 "Proton encoder changed the declared design mask")
+        sampled, energies = model.potts_gibbs_optimize(
+            table, edges, start, mutable, temperature=design["temperature"],
+            max_iters=design["sweeps"], convergence_mode=False, valid_aa_mask=valid)
+    _require(sampled.shape == start.shape and torch.equal(sampled[:, ~mutable], start[:, ~mutable])
+             and bool(valid[sampled[:, mutable]].all()), "Proton sampler changed fixed positions or produced invalid tokens")
+    samples = []
+    for initial, sample, energy in zip(start.tolist(), sampled.tolist(), energies.tolist(), strict=True):
+        seqs = {chain: "".join(AA3[TOKENS[token].split("-")[0]]
+                               for r, token in zip(rows, sample) if r["chain_id"] == chain)
+                for chain in request["binder_chains"] + request["target_chains"]}
+        samples.append(dict(sequences=seqs, token_initial=[TOKENS[t] for t in initial],
+                            token_sampled=[TOKENS[t] for t in sample], native_design_energy=_finite(energy)))
+    return dict(samples=samples, native_sampler="PottsMPNN.potts_gibbs_optimize",
+                token_order=[r["key"] for r in rows], allowed_tokens=[TOKENS[i] for i in choices.tolist()],
+                conditioning="canonical input reference before encoding; random mutable init; fixed Gibbs sweeps")
+
+
+def _thread_worker(request):
+    """Thread on the Rosetta pose, then export only changed/rebuilt sidechains."""
+    from Bio.PDB import PDBIO, PDBParser
+
+    pyrosetta = _init_endpoint_rosetta(ph_mode=False)
+    ros = pyrosetta.rosetta
+    paths, rows = _prepare_original(request["path"], request["binder_chains"], request["target_chains"],
+                                    request["local_residues"], Path.cwd())
+    source_rows = rows["complex"]
+    expected = request["thread_residues"]
+    _require(list(expected) == [r["key"] for r in source_rows], "Threading request changed residue order")
+    path = paths["complex"]
+    parser = PDBParser(QUIET=True, PERMISSIVE=False)
+    source = parser.get_structure("source", path)
+    source_residues = list(source.get_residues())
+    pose = pyrosetta.pose_from_pdb(path)
+    _require(_pose_rows(pose) == [{k: r[k] for k in ("key", "resname")} for r in source_rows],
+             "Rosetta threading import changed residue inventory/identity")
+    inverse = {aa: name for name, aa in AA3.items()}
+    ros.numeric.random.rg().set_seed(request["seed"])
+    changed = {}
+    cysteines = [i for i, r in enumerate(source_rows, 1) if r["aa"] == "C"]
+    for i, row in enumerate(source_rows, 1):
+        key = row["key"]
+        aa = expected[key]
+        if aa == row["aa"]:
+            continue
+        if row["aa"] == "C":
+            _require(not any(j != i and ros.core.conformation.is_disulfide_bond(pose.conformation(), i, j)
+                             for j in cysteines), f"Threading cannot replace a disulfide-linked residue: {key}")
+        mover = ros.protocols.simple_moves.SimpleThreadingMover(aa, i)
+        mover.set_pack_neighbors(False)
+        mover.set_pack_rounds(0)
+        mover.apply(pose)
+        changed[key] = {"before": row["aa"], "after": aa}
+    final_rows = [dict(key=key, resname=inverse[aa]) for key, aa in expected.items()]
+    _require(_pose_rows(pose) == final_rows, "Threading changed a fixed residue or failed to install the requested sequence")
+    # Rosetta import can complete atoms. Preserve the original atom records outside
+    # the edited sites; at edited sites preserve input N/CA/C/O/OXT exactly.
+    # A design may explicitly rebuild missing heavy sidechain atoms at mutable sites.
+    with tempfile.TemporaryDirectory() as directory:
+        pdb = str(Path(directory) / "threaded.pdb")
+        pose.dump_pdb(pdb)
+        threaded = parser.get_structure("rosetta", pdb)
+    backbone = {"N", "CA", "C", "O", "OXT"}
+    rebuild = set(request["rebuild_missing_at"])
+    rebuilt = []
+    for row, old, new in zip(source_rows, source_residues, threaded.get_residues(), strict=True):
+        key = row["key"]
+        _require(old.id == new.id and old.parent.id == new.parent.id, f"Threading serialization changed PDB key {key}")
+        sidechain = [a for a in new if a.name not in backbone and a.element not in {"H", "D"}]
+        if key in changed:
+            old.resname = new.resname
+            for atom in list(old):
+                if atom.name not in backbone:
+                    old.detach_child(atom.id)
+            for atom in sidechain:
+                old.add(atom.copy())
+        elif key in rebuild:
+            missing = [atom for atom in sidechain if atom.id not in old]
+            for atom in missing:
+                old.add(atom.copy())
+            if missing:
+                rebuilt.append({"residue": key, "atoms": [a.name for a in missing]})
+    writer = PDBIO()
+    writer.set_structure(source)
+    writer.save("threaded.pdb")
+    return dict(changes=changed, rebuilt_missing_sidechains=rebuilt,
+                protocol="Rosetta SimpleThreadingMover, no packing, original backbone and unedited atom records",
+                pyrosetta_version=pyrosetta.version())
+
+
+# Ported from the frozen R70 endpoint producer. The optimization cache and
+# proposal scheduler are not part of this standalone posthoc calculation.
+def _wyman_group_identity(group):
+    """Immutable chemical identity, also valid for AVR's generic Group copies.
+
+    Atom serials change on partner extraction; pKas, labels and iteration order
+    are not identities. In particular, terminal GLU CD and OXT are distinct COO.
+    """
+    atom = group.atom
+    return (str(atom.chain_id), int(atom.res_num), str(atom.icode).strip(),
+            str(group.type), str(atom.res_name).strip(), str(atom.name).strip(),
+            str(atom.element).strip(), str(atom.terminal or "sidechain"))
+
+
+def _wyman_group_index(groups, context):
+    indexed, duplicates = {}, {}
+    for group in groups:
+        identity = tuple(group["group_identity"])
+        if identity in indexed:
+            duplicates.setdefault(identity, [indexed[identity]]).append(group)
+        else:
+            indexed[identity] = group
+    if duplicates:
+        diagnostics = dict(context=context, collisions=[
+            dict(group_identity=identity, groups=values) for identity, values in sorted(duplicates.items())])
+        error = ValueError("Duplicate exact PROPKA chemical-group identity: "
+                           + json.dumps(diagnostics, sort_keys=True, allow_nan=False))
+        error.endpoint_diagnostics = diagnostics
+        raise error
+    return indexed
+
+
+def _wyman_result(systems, residues, ph_window):
+    c = _wyman_group_index(systems["complex"]["groups"], "complex")
+    free_groups = systems["partner_a"]["groups"] + systems["partner_b"]["groups"]
+    f = _wyman_group_index(free_groups, "free")
+    matched = c.keys() & f.keys()
+    low, high = ph_window
+    ln10 = math.log(10.0)
+    def integral(pka):
+        return float((np.logaddexp(0., ln10*(pka-low)) - np.logaddexp(0., ln10*(pka-high)))/ln10)
+    sites = [dict(key=c[key]["key"], group_type=c[key]["group_type"], group_identity=key,
+                  pka_complex=c[key]["pka"], pka_free=f[key]["pka"],
+                  contribution=integral(f[key]["pka"])-integral(c[key]["pka"]),
+                  coupled_complex=c[key]["coupled_non_covalent_labels"],
+                  coupled_free=f[key]["coupled_non_covalent_labels"]) for key in sorted(matched)]
+    expected_type = {"D": "COO", "E": "COO", "H": "HIS", "K": "LYS", "R": "ARG", "C": "CYS", "Y": "TYR"}
+    wanted = {(r["key"], expected_type[r["aa"]]) for r in residues["complex"]
+              if r["aa"] in expected_type and r["key"] not in systems["complex"]["disulfides"]}
+    # A matched terminal carboxyl cannot stand in for a missing D/E sidechain.
+    sidechains = {(c[key]["key"], c[key]["group_type"]) for key in matched if key[-1] == "sidechain"}
+    missing = sorted(wanted - sidechains)
+    chains = {}
+    for row in residues["complex"]:
+        chains.setdefault(row["chain_id"], []).append(row["key"])
+    expected_termini = {(keys[0], "N+", "N+") for keys in chains.values()}
+    expected_termini |= {(keys[-1], "COO", "C-") for keys in chains.values()}
+    termini = {(c[key]["key"], c[key]["group_type"], key[-1]) for key in matched}
+    missing_termini = sorted(expected_termini - termini)
+    warnings = {s: value["warnings"] for s, value in systems.items() if value["warnings"]}
+    incomplete = bool(missing or missing_termini or c.keys() != f.keys())
+    return dict(wyman=None if incomplete else _finite(math.fsum(site["contribution"] for site in sites)),
+                status="failed" if incomplete else "partial" if warnings else "passed",
+                missing_expected_sidechains=missing, missing_expected_termini=missing_termini,
+                only_complex=sorted({(c[k]["key"], c[k]["group_type"]) for k in c.keys()-f.keys()}),
+                only_free=sorted({(f[k]["key"], f[k]["group_type"]) for k in f.keys()-c.keys()}),
+                only_complex_identities=sorted(c.keys()-f.keys()), only_free_identities=sorted(f.keys()-c.keys()),
+                warnings=warnings, sites=sites, systems=systems, ph_window=[low, high],
+                protocol="unrelaxed_heavy_atoms_independent_partners_PROPKA3.5.1_HH",
+                formula="-integral_low^high(nH_complex-nH_free)dpH")
+
+
+def _wyman_worker(request):
+    """rev49 PROPKA/HH interface on explicitly UNRELAXED AF3 geometry."""
+    import contextlib
+    import logging
+    import propka.run
+    from importlib.metadata import version
+    _require(version("propka") == "3.5.1", "Expected qualified PROPKA 3.5.1")
+    root = Path.cwd()
+    paths, residues = _prepare_original(request["path"], request["binder_chains"],
+                                        request["target_chains"], request["local_residues"], root)
+    systems = {}
+    system = None
+    try:
+        for system in SYSTEMS:
+            path = Path(paths[system])
+            # Same heavy-atom preparation as rev49; preserve all geometry, residue
+            # identities and termini. No Rosetta, packing or minimization.
+            lines = []
+            for line in path.read_text().splitlines():
+                if line.startswith(("ATOM  ", "HETATM")):
+                    if line[76:78].strip() in ("H", "D") or line[12:16].strip().lstrip("0123456789").startswith("H"):
+                        continue
+                    lines.append(line[:54] + "  1.00" + line[60:])
+                elif line.startswith(("TER", "END")):
+                    lines.append(line)
+            path.write_text("\n".join(lines) + "\n")
+            output = root / system
+            output.mkdir()
+            logfile = output / "propka.log"
+            with logfile.open("w") as handle, contextlib.redirect_stdout(handle), contextlib.redirect_stderr(handle):
+                handler = logging.StreamHandler(handle)
+                logging.getLogger().addHandler(handler)
+                try:
+                    os.chdir(output)
+                    mol = propka.run.single(str(path), write_pka=True)
+                finally:
+                    os.chdir(root)
+                    logging.getLogger().removeHandler(handler)
+            groups, disulfides = [], []
+            for g in mol.conformations["AVR"].groups:
+                key = f"{g.atom.chain_id}:{g.atom.res_num}{str(getattr(g.atom, 'icode', '')).strip()}"
+                if g.atom.cysteine_bridge:
+                    disulfides.append(key)
+                if g.titratable:
+                    groups.append(dict(key=key, group_type=g.type, group_identity=_wyman_group_identity(g),
+                                       anchor_atom=dict(name=g.atom.name, resname=g.atom.res_name,
+                                                        terminal=g.atom.terminal, serial=g.atom.numb,
+                                                        element=g.atom.element), pka=_finite(g.pka_value),
+                                       model_pka=_finite(g.model_pka), buried=float(g.buried), label=g.label,
+                                       coupled_non_covalent_labels=[a.label for a in g.non_covalently_coupled_groups]))
+            log = logfile.read_text()
+            systems[system] = dict(groups=groups, disulfides=sorted(set(disulfides)), log=log,
+                                   warnings=[line for line in log.splitlines() if any(
+                                       word in line for word in ("Missing atoms", "failed protonation", "has only"))])
+        return _wyman_result(systems, residues, request["ph_window"])
+    except Exception as error:
+        diagnostics = dict(detail=getattr(error, "endpoint_diagnostics", {}), systems={
+            name: dict(groups=value["groups"], disulfides=value["disulfides"],
+                       log=value["log"][-12000:], log_chars=len(value["log"]),
+                       warnings=value["warnings"])
+            for name, value in systems.items()})
+        logfile = root / system / "propka.log" if system else None
+        if logfile is not None and logfile.exists():
+            with logfile.open("rb") as handle:
+                handle.seek(max(0, logfile.stat().st_size - 12000))
+                diagnostics["last_log"] = dict(system=system, tail=handle.read().decode("utf-8", errors="replace"))
+        error.endpoint_diagnostics = diagnostics
+        raise
 
 
 @lru_cache(maxsize=8)
@@ -442,8 +739,17 @@ def _live_cached(request_json, source_sha256):
 
 if __name__ == "__main__":
     request = json.loads(Path(sys.argv[1]).read_text())
-    result = _proton_worker(request) if request["kind"] == "proton" else _rosetta_worker(request)
-    Path(sys.argv[2]).write_text(json.dumps(result, allow_nan=False))
+    workers = {"proton": _proton_worker, "rosetta": _rosetta_worker, "wyman": _wyman_worker,
+               "design": _proton_design_worker, "thread": _thread_worker}
+    output = Path(sys.argv[2])
+    try:
+        result = workers[request["kind"]](request)
+        output.write_text(json.dumps(result, allow_nan=False, indent=2) + "\n")
+    except Exception as error:
+        output.with_name("worker_failure.json").write_text(json.dumps(dict(
+            error_type=type(error).__name__, error=str(error), traceback=traceback.format_exc(),
+            diagnostics=getattr(error, "endpoint_diagnostics", {})), allow_nan=False, indent=2) + "\n")
+        raise
     raise SystemExit(0)
 
 from astrolabe.losses.base import loss_registry

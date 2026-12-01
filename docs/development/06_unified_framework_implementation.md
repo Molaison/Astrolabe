@@ -192,3 +192,15 @@ history 和 domain 校验由对应领域回归覆盖；本控制面测试不重�
 这些结果只证明 CPU 控制结构、typed 交接和既有测试中的科学行为，不是 GPU
 数值等价、吞吐、provider 部署、真实 checkpoint 或完整历史恢复的资格证明。
 GPU/provider 验收仍待完成。
+
+## Standalone pH batch boundary
+
+`posthoc ph-batch` is a finite batch of independent construct operations, not
+a search or a trial policy: it delegates physical scoring to the native endpoint
+producers and sequence sampling to the pinned Proton Gibbs implementation.
+Sequence threading publishes a derived PDB, never a prediction replacement.
+The uplift adapter checks coverage and metric-failure receipts at collection.
+The CLI checks the declared cases, samples, metric rows, failure records,
+and completion counts before re-export. For local container operation the
+launcher uses a matching `posthoc ph-batch` profile when supplied, otherwise
+the existing `run` profile with GPU visibility disabled.

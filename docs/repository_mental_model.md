@@ -57,6 +57,7 @@ CLI / Hydra -> Astrolabe.run -> run_repeats -> _run_pipeline
 | Structure transformation | `structure_expressions.py`, `structure_processors/`, `post_eval_hooks/` | Predocker takes assembly-keyed structures and per-operation settings and returns structures. Changed geometry is not a new prediction; keep original confidence and derived paths distinct. |
 | Resources / overlap | `runtime_support.py`, backend lifecycle methods, `run.py` | Explicit deduplicated cleanup; serial prediction, bounded ordered CPU finalization. |
 | Persistence | `decision_maker.py`, `run_config_lifecycle.py`, `execution_audit.py`, `posthoc/` | Same CSV row/column semantics. Single-file atomic replacement is not exact resume. |
+| pH batch reporting | `posthoc/ph_batch.py`, `posthoc/ph_batch_report.py` | Native and uplift runs share one scorer. Optional target normalization is report-only; the raw ledger stays unchanged in meaning. Re-export reads the completed ledger without models. |
 | Run Git provenance | `launcher.py`, `git_provenance.py`, `run_config_lifecycle.py` | For container runs, the launcher observes the host checkout at dispatch. Each run uses that record when it matches the imported source root. |
 | AF3 compilation reuse | `af3_buckets.py`, `af3_compilation.py`, `launcher.py` | Native chemical token counts select the 40-token grid with inclusive 256/512/1024 windows. JAX owns executable compatibility; the launcher mounts its default disk cache outside ephemeral container HOME. Predictions and RNG remain fresh. See [cache controls](adaptive_runtime.md#af3-compilation-buckets-and-persistent-cache). |
 | Profiling | `profiling/`, public application/repeat scopes and module spans | Optional observations, separate per-process files and bounded resource sampling; no RNG, synchronization, scheduling or recovery authority. See [profiling](profiling.md). |
@@ -363,3 +364,15 @@ and bounded credits were observed; Score's active peak remained one. Two
 unprofiled repeats per version showed 2.29% lower mean CLI time, below the
 predeclared 3% benefit threshold. Numerical equivalence and measured scheduling
 behavior therefore have stronger evidence than a general throughput claim.
+
+### Standalone pH batch
+
+`astrolabe posthoc ph-batch` reads explicit physical partner, scoring mask,
+pH window and sequence/design intent; it does not enter the trajectory
+scheduler or build a composite loss. It reuses the fixed-geometry Proton and
+two-round Rosetta endpoint producers. The standalone PROPKA/Wyman producer
+ports the R70 chemical-group identity repair and fails closed for missing or
+unmatched groups. Optional native v6 Gibbs sequence design uses a separate
+explicit mutable mask and retains samples before validated Rosetta threading.
+Its terminal ledger distinguishes blocked preparation, failed individual
+metrics and finite scores with warnings. Uplift owns staging and collection.

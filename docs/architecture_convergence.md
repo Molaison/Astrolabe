@@ -97,6 +97,17 @@ unit/control-flow checks are in scope; model/GPU/parity/release qualification is
 owned separately. Historical pH branch reports do not establish current-main
 acceptance. See [Proton/pH guide](ph_sensitive_design.md) for the consumer contract.
 
+The separate `posthoc ph-batch` command owns batched reporting, not loss or
+mutator policy. Its opt-in acid-on/acid-off view preserves raw values and
+records the fixed or user-supplied scale source. The f102 CPU qualification used
+the direct CLI on a real score case and a local design/thread case (6/6 raw scores
+matched the retained results), uplift collection on the same blocked manifest as
+the direct CLI, and byte comparisons on HTML re-exports from persisted ledgers.
+This is not calibration or whole-chain design qualification.
+The f102 launcher used the existing `run` container profile for this CPU
+command. Complete and all-blocked ledgers both rendered all three metric rows;
+re-export rejected a missing row and a stale summary without writing HTML.
+
 ### Candidate identity extraction
 
 The current `design.collection.CompletionPool` owns whole-generation validation,
