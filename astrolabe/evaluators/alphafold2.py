@@ -1269,6 +1269,63 @@ class AlphaFold2Evaluator(Evaluator):
 
         return outputs
 
+    def _core_multimer_pdb_protein(self, state, fold, prot):
+        """Project verified native asym IDs to physical PDB labels, without moving rows."""
+        prefix = f"AF2 {state!r} Core PDB"
+        chain_order = self._core_chain_order[state]
+        chains = {chain.id: chain for chain in fold.protein_chains}
+        pdb_indices = {label: index for index, label in enumerate(protein.PDB_CHAIN_IDS)}
+        unsupported = set(chains) - pdb_indices.keys()
+        if unsupported:
+            raise ValueError(f"{prefix} cannot represent physical chain IDs {sorted(unsupported)}")
+        if len(chain_order) != len(chains) or set(chain_order) != chains.keys():
+            raise ValueError(f"{prefix} native chain order does not cover the input chains exactly once")
+
+        lengths = [len(chains[label].sequence) for label in chain_order]
+        residue_count = sum(lengths)
+        features = self._raw_features[state]
+        native_asym = np.asarray(features["asym_id"])
+        if not residue_count or native_asym.shape != (residue_count,):
+            raise ValueError(f"{prefix} native asym_id does not match the input residue rows")
+        # Preparation already verified this correspondence using the native
+        # auth_chain_id, before any sample was generated. Equal sequences are
+        # not evidence that two physical chains are interchangeable.
+        native_order = tuple(dict.fromkeys(native_asym.tolist()))
+        if (len(native_order) != len(chain_order)
+                or any(not np.isfinite(asym_id) or asym_id <= 0 or asym_id != int(asym_id)
+                       for asym_id in native_order)
+                or not np.array_equal(native_asym, np.repeat(native_order, lengths))
+                or not np.array_equal(prot.chain_index, native_asym - min(native_order))):
+            raise ValueError(f"{prefix} prediction rows do not match the native asym_id chain boundaries")
+
+        residue_types = protein.residue_constants.restype_order_with_x
+        try:
+            expected_types = [residue_types[residue] for label in chain_order for residue in chains[label].sequence]
+        except KeyError as exc:
+            raise ValueError(f"{prefix} has no exact native residue type for {exc.args[0]!r}") from exc
+        if (not np.array_equal(features["aatype"], expected_types)
+                or not np.array_equal(prot.aatype, expected_types)):
+            raise ValueError(f"{prefix} prediction residue types do not match the dispatched input")
+        positions = np.concatenate([np.arange(1, length + 1) for length in lengths])
+        if (max(lengths) > 9999 or not np.array_equal(features["residue_index"], positions - 1)
+                or not np.array_equal(prot.residue_index, positions)):
+            # Do not replace scientific/model residue offsets with guessed
+            # coordinate labels, even when the arrays have the same length.
+            raise ValueError(f"{prefix} requires exact 1-based input residue labels")
+
+        atom_shape = (residue_count, protein.residue_constants.atom_type_num)
+        if (prot.atom_positions.shape != (*atom_shape, 3) or prot.atom_mask.shape != atom_shape
+                or prot.b_factors.shape != atom_shape):
+            raise ValueError(f"{prefix} atom tensors do not match the native residue rows")
+        if not np.all(np.any(prot.atom_mask >= 0.5, axis=1)):
+            raise ValueError(f"{prefix} would omit input residue labels without atoms")
+
+        pdb_by_asym = {
+            asym_id: pdb_indices[label] for asym_id, label in zip(native_order, chain_order, strict=True)
+        }
+        pdb_chain_index = np.asarray([pdb_by_asym[asym_id] for asym_id in native_asym], dtype=np.int32)
+        return replace(prot, chain_index=pdb_chain_index)
+
     def prepare_output(self, outputs, inputs, runtime_config):
         """Aggregate AlphaFold2 outputs into StandardScores."""
         scores, _ = self._prepare_output(outputs, inputs)
@@ -1313,8 +1370,11 @@ class AlphaFold2Evaluator(Evaluator):
                 output_step = 0
             jobname = f"step_{output_step:03d}_{oligo_name}"
             pdb_path = structure_dir / f"{jobname}_model.pdb"
+            writer_protein = best_result["protein"]
+            if archive is not None and self._is_multimer.get(oligo_name):
+                writer_protein = self._core_multimer_pdb_protein(oligo_name, inputs[oligo_name], writer_protein)
             with open(pdb_path, "w") as handle:
-                handle.write(protein.to_pdb(best_result["protein"]))
+                handle.write(protein.to_pdb(writer_protein))
             if archive is None:
                 project_structure(pdb_path, global_config.out_dir, alias)
             else:

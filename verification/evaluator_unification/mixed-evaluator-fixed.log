@@ -1,0 +1,78 @@
+INFO:    gocryptfs not found, will not be able to use gocryptfs
+Replay mode fixed Astrolabe source /xcf26/zpzeng/gitrepo/Astrolabe__worktrees/selector-mixed-evaluator-20261201/astrolabe/__init__.py
+Native libraries /xcf26/zpzeng/gitrepo/Astrolabe/vendor/alphafold2/alphafold/__init__.py /alphafold3_venv/lib/python3.11/site-packages/alphafold3/__init__.py
+request af2-writer-archive state A seeds (23,) selected SampleKey(native_id='prediction-0', seed=23) selected file /tmp/astrolabe-mixed-evaluator-fixed.Nk76jij6/af2/core-uojkjurs/structures/step_002_A_model.pdb
+sample SampleKey(native_id='prediction-0', seed=23) coordinate /tmp/astrolabe-sample-loss-w1caoc46/state-0-sample-0.pdb
+axis plddt 0 residue A:1 A:2 A:3 A:4
+AF2 PDB B-factor A:1-2 Loss [0.92] reference [0.92]
+AF2 legacy labelled residue score Loss [0.9200000166893005] reference [0.92]
+AF3 public catalog run 5ee33893d2d746d69fa620ef92eeba12
+af3-2x2-archive keyed coordinate and B-factor roundtrip exact
+request af3-2x2-archive state A seeds (17, 18) selected SampleKey(native_id='sample-0', seed=18) selected file /tmp/astrolabe-mixed-evaluator-fixed.Nk76jij6/structures/evaluators/alias-af3-2x2-archive/step_002_A_model.cif
+sample SampleKey(native_id='sample-0', seed=17) coordinate /tmp/astrolabe-sample-loss-5h96w6kg/state-0/seed-17_sample-0.cif
+axis residue_plddt 0 residue A:1 A:2 A:3 A:4 A:5 A:6 A:7 A:8 A:9 A:10 A:11 A:12 A:13 A:14 A:15 A:16 A:17 A:18 A:19 A:20
+axis full_pae 0 token A:1 A:2 A:3 A:4 A:5 A:6 A:7 A:8 A:9 A:10 A:11 A:12 A:13 A:14 A:15 A:16 A:17 A:18 A:19 A:20
+axis full_pae 1 token A:1 A:2 A:3 A:4 A:5 A:6 A:7 A:8 A:9 A:10 A:11 A:12 A:13 A:14 A:15 A:16 A:17 A:18 A:19 A:20
+sample SampleKey(native_id='sample-1', seed=17) coordinate /tmp/astrolabe-sample-loss-5h96w6kg/state-0/seed-17_sample-1.cif
+sample SampleKey(native_id='sample-0', seed=18) coordinate /tmp/astrolabe-sample-loss-5h96w6kg/state-0/seed-18_sample-0.cif
+sample SampleKey(native_id='sample-1', seed=18) coordinate /tmp/astrolabe-sample-loss-5h96w6kg/state-0/seed-18_sample-1.cif
+af3-reversed-native-seed-groups keyed coordinate and B-factor roundtrip exact
+request af3-reversed-native-seed-groups state A seeds (17, 18) selected SampleKey(native_id='sample-0', seed=18) selected file /tmp/astrolabe-mixed-evaluator-fixed.Nk76jij6/structures/evaluators/alias-af3-reversed-native-seed-groups/step_002_A_model.cif
+sample SampleKey(native_id='sample-0', seed=18) coordinate /tmp/astrolabe-sample-loss-3hlvc4uv/state-0/seed-18_sample-0.cif
+axis residue_plddt 0 residue A:1 A:2 A:3 A:4 A:5 A:6 A:7 A:8 A:9 A:10 A:11 A:12 A:13 A:14 A:15 A:16 A:17 A:18 A:19 A:20
+axis full_pae 0 token A:1 A:2 A:3 A:4 A:5 A:6 A:7 A:8 A:9 A:10 A:11 A:12 A:13 A:14 A:15 A:16 A:17 A:18 A:19 A:20
+axis full_pae 1 token A:1 A:2 A:3 A:4 A:5 A:6 A:7 A:8 A:9 A:10 A:11 A:12 A:13 A:14 A:15 A:16 A:17 A:18 A:19 A:20
+sample SampleKey(native_id='sample-1', seed=18) coordinate /tmp/astrolabe-sample-loss-3hlvc4uv/state-0/seed-18_sample-1.cif
+sample SampleKey(native_id='sample-0', seed=17) coordinate /tmp/astrolabe-sample-loss-3hlvc4uv/state-0/seed-17_sample-0.cif
+sample SampleKey(native_id='sample-1', seed=17) coordinate /tmp/astrolabe-sample-loss-3hlvc4uv/state-0/seed-17_sample-1.cif
+AF3 reversed native groups SampleKey(native_id='sample-0', seed=18) Loss [0.664010009765625, 5.000000000000001, 2.9666666666666663] reference [0.664010009765625, 5.000000000000001, 2.9666666666666663]
+AF3 reversed native groups SampleKey(native_id='sample-1', seed=18) Loss [0.6057866668701172, 6.05, 5.166666666666667] reference [0.6057866668701172, 6.05, 5.166666666666667]
+AF3 reversed native groups SampleKey(native_id='sample-0', seed=17) Loss [0.6913616943359375, 6.166666666666667, 4.3500000000000005] reference [0.6913616943359375, 6.166666666666667, 4.3500000000000005]
+AF3 reversed native groups SampleKey(native_id='sample-1', seed=17) Loss [0.7254083251953125, 3.9666666666666663, 2.733333333333334] reference [0.7254083251953125, 3.9666666666666663, 2.733333333333334]
+AF3 reversed native groups all samples Loss [0.671641674041748, 5.295833333333333, 3.804166666666667] reference [0.67164167 5.29583333 3.80416667]
+ARTIFICIAL handoff: reversed keyed samples, reversed vector/row labels, rotated column labels
+request af3-2x2-archive state A seeds (17, 18) selected SampleKey(native_id='sample-0', seed=18) selected file /tmp/astrolabe-mixed-evaluator-fixed.Nk76jij6/structures/evaluators/alias-af3-2x2-archive/step_002_A_model.cif
+sample SampleKey(native_id='sample-1', seed=18) coordinate /tmp/astrolabe-sample-loss-5h96w6kg/state-0/seed-18_sample-1.cif
+axis residue_plddt 0 residue A:20 A:19 A:18 A:17 A:16 A:15 A:14 A:13 A:12 A:11 A:10 A:9 A:8 A:7 A:6 A:5 A:4 A:3 A:2 A:1
+axis full_pae 0 token A:20 A:19 A:18 A:17 A:16 A:15 A:14 A:13 A:12 A:11 A:10 A:9 A:8 A:7 A:6 A:5 A:4 A:3 A:2 A:1
+axis full_pae 1 token A:4 A:5 A:6 A:7 A:8 A:9 A:10 A:11 A:12 A:13 A:14 A:15 A:16 A:17 A:18 A:19 A:20 A:1 A:2 A:3
+sample SampleKey(native_id='sample-0', seed=18) coordinate /tmp/astrolabe-sample-loss-5h96w6kg/state-0/seed-18_sample-0.cif
+sample SampleKey(native_id='sample-1', seed=17) coordinate /tmp/astrolabe-sample-loss-5h96w6kg/state-0/seed-17_sample-1.cif
+sample SampleKey(native_id='sample-0', seed=17) coordinate /tmp/astrolabe-sample-loss-5h96w6kg/state-0/seed-17_sample-0.cif
+AF3 permuted SampleKey(native_id='sample-1', seed=18) Loss [0.6057866668701172, 6.050000000000001, 5.166666666666666] reference [0.6057866668701172, 6.05, 5.166666666666667]
+AF3 permuted SampleKey(native_id='sample-0', seed=18) Loss [0.664010009765625, 5.0, 2.9666666666666663] reference [0.664010009765625, 5.000000000000001, 2.9666666666666663]
+AF3 permuted SampleKey(native_id='sample-1', seed=17) Loss [0.7254083251953125, 3.966666666666667, 2.733333333333334] reference [0.7254083251953125, 3.9666666666666663, 2.733333333333334]
+AF3 permuted SampleKey(native_id='sample-0', seed=17) Loss [0.6913616943359375, 6.166666666666667, 4.3500000000000005] reference [0.6913616943359375, 6.166666666666667, 4.3500000000000005]
+AF3 native all four samples Loss [0.671641674041748, 5.295833333333333, 3.804166666666667] reference [0.67164167 5.29583333 3.80416667]
+AF3 perturbed all four samples Loss [0.671641674041748, 5.295833333333333, 3.804166666666667] reference [0.67164167 5.29583333 3.80416667]
+missing same-seed sample coordinate rejected: plddt 'A' SampleKey(native_id='sample-1', seed=18) (request af3-2x2-archive): missing original sample coordinates
+missing PAE right-axis labels rejected: pae 'A' SampleKey(native_id='sample-1', seed=18) (request af3-2x2-archive): right: requires a verified residue/token axis, got 'token'
+wrong PAE right-axis chain rejected: pae 'A' SampleKey(native_id='sample-1', seed=18) (request af3-2x2-archive): right: unmapped token axis label CoordinateLabel(chain_id='Z', residue_index=4, atom_name=None)
+same-state owner af3-2x2-archive Loss [0.671641674041748] reference [0.671641674041748]
+same-state owner af2-writer-archive Loss [0.92] reference [0.92]
+replacement numeric pLDDT [0.37] no residue_order or sample evidence
+unlabelled replacement / sample rejected: plddt sample selector requires Core sample evidence for 'A'
+unlabelled replacement / legacy rejected: plddt selector requires a verified residue score axis for 'A'
+replacement numeric pLDDT [0.37] no residue_order or sample evidence
+unlabelled replacement / sample rejected: plddt sample selector requires Core sample evidence for 'A'
+unlabelled replacement / legacy rejected: plddt selector requires a verified residue score axis for 'A'
+request af2-multimer-native-order-ABC state ABC seeds (23,) selected SampleKey(native_id='prediction-0', seed=23) selected file /tmp/astrolabe-mixed-evaluator-fixed.Nk76jij6/af2-multimer/core-dtw7vctq/structures/step_002_ABC_model.pdb
+sample SampleKey(native_id='prediction-0', seed=23) coordinate /tmp/astrolabe-sample-loss-_5foh3o2/state-0-sample-0.pdb
+axis plddt 0 residue A:1 A:2 A:3 A:4 B:1 B:2 C:1 C:2 C:3 C:4
+ABC untouched native confidence rows Loss [40.0, 40.0, 40.0, 40.0, 50.0, 50.0, 60.0, 60.0, 60.0, 60.0] reference [40.0, 40.0, 40.0, 40.0, 50.0, 50.0, 60.0, 60.0, 60.0, 60.0]
+ABC Core PDB (ID, sequence, residue labels, CA x = asym_id, B-factor): [('A', 'AGGC', [1, 2, 3, 4], 1.0, 40.0), ('B', 'AC', [1, 2], 2.0, 50.0), ('C', 'CGGG', [1, 2, 3, 4], 3.0, 60.0)]
+AF2 ABC physical A/B/C:1-2 Loss [0.4, 0.5, 0.6] reference [0.4, 0.5, 0.6]
+ABC legacy PDB (same columns): [('A', 'AGGC', [1, 2, 3, 4], 1.0, 40.0), ('B', 'AC', [1, 2], 2.0, 50.0), ('C', 'CGGG', [1, 2, 3, 4], 3.0, 60.0)]
+ABC legacy confidence rows Loss [0.4 0.4 0.4 0.4 0.5 0.5 0.6 0.6 0.6 0.6] reference [0.4 0.4 0.4 0.4 0.5 0.5 0.6 0.6 0.6 0.6]
+request af2-multimer-native-order-ABA state ABA seeds (23,) selected SampleKey(native_id='prediction-0', seed=23) selected file /tmp/astrolabe-mixed-evaluator-fixed.Nk76jij6/af2-multimer/core-4hkh_ai9/structures/step_002_ABA_model.pdb
+sample SampleKey(native_id='prediction-0', seed=23) coordinate /tmp/astrolabe-sample-loss-r2f0xz9x/state-0-sample-0.pdb
+axis plddt 0 residue A:1 A:2 A:3 A:4 C:1 C:2 C:3 C:4 B:1 B:2
+ABA untouched native confidence rows Loss [40.0, 40.0, 40.0, 40.0, 50.0, 50.0, 50.0, 50.0, 60.0, 60.0] reference [40.0, 40.0, 40.0, 40.0, 50.0, 50.0, 50.0, 50.0, 60.0, 60.0]
+ABA Core PDB (ID, sequence, residue labels, CA x = asym_id, B-factor): [('A', 'AGGC', [1, 2, 3, 4], 1.0, 40.0), ('C', 'AGGC', [1, 2, 3, 4], 2.0, 50.0), ('B', 'AC', [1, 2], 3.0, 60.0)]
+AF2 ABA physical A/B/C:1-2 Loss [0.4, 0.6, 0.5] reference [0.4, 0.6, 0.5]
+ABA legacy PDB (same columns): [('A', 'AGGC', [1, 2, 3, 4], 1.0, 40.0), ('B', 'AGGC', [1, 2, 3, 4], 2.0, 50.0), ('C', 'AC', [1, 2], 3.0, 60.0)]
+ABA legacy confidence rows Loss [0.4 0.4 0.4 0.4 0.5 0.5 0.5 0.5 0.6 0.6] reference [0.4 0.4 0.4 0.4 0.5 0.5 0.5 0.5 0.6 0.6]
+shifted indices not rewritten by Core publication rejected: AF2 'ABC' Core PDB requires exact 1-based input residue labels
+offset residue_index reaching native inference seam: [0, 10, 11, 12, 0, 10, 0, 10, 11, 12]
+multi-character Core chain label rejected: AF2 'ABC' Core PDB cannot represent physical chain IDs ['AA']
+truncated native atom-position tensor rejected: AF2 'ABC' Core PDB atom tensors do not match the native residue rows
