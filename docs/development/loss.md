@@ -102,7 +102,7 @@ loss:
 Score 沿用各样本等权、原单位 Å 的归约。根导入在改变选区、方向、归约或
 cutoff 后，只接受原 Raw 中已有的精确计划项。
 
-当原生 token 能唯一映射到 PAE 行时，AF3 Core 在同一样本中发布 `reference_frame_mask`，其 token 轴与 PAE 的参考方向一致。重复残基标签或启用 query 位置跳号时，适配器暂不发布此掩码。f102 即时 CPU 回放使用原生 AF3 featurisation 和样本提取、两个合成蛋白链、一个单原子镁离子及两份受控前向响应。32 个补齐位置裁为 9 个实际 token，8 个蛋白位置具有参考帧，离子所在行缺少参考帧。两份样本各有 24 个已有指标与原生提取后直接投影的对照逐值一致。证据 `/tmp/astrolabe-audit-af3-frame.TA0FJm1S/replay.log`。
+当原生 token 能唯一映射到 PAE 行时，AF3 Core 在同一样本中发布 `reference_frame_mask`，其 token 轴与 PAE 的参考方向一致。对于原子化残基和非聚合物，Core 仅在原生 token 布局与该样本的坐标能共同确认标签时写入原子名。仍无法消解的重复标签或 query 位置跳号会使掩码缺失。`Astrolabe-izo.53` 的 GPU 样本含 36 个唯一 token 标签与 35 个有效参考帧，镁离子所在行标为无效。标准蛋白加镁的早期两样本 CPU 回放证据在 `/tmp/astrolabe-audit-af3-frame.TA0FJm1S/replay.log`。
 
 具名计划在默认 Core 入口使用 `save_all_samples` 取得原始样本坐标，该入口生成的 `*_confidences.json` 含完整 PAE。显式调用 [`make_archive_free_named_pae_af3_operation`](../../astrolabe/design/native_archive_free_prediction.py) 时，每份样本的原始坐标作为 Runtime 产物交付，临时坐标目录在预测结束后清理。f102 CPU 回放在 `save_all_samples=False` 交付两份 CIF 及具名冻结值，原生调用累计一次。冷进程读取原回执，改 cutoff、Selector、名称或双向归约均拒绝。回放证据 `/tmp/astrolabe-audit-af3-named-archive-main.i9e4gy0R`。
 
