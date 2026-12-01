@@ -81,10 +81,13 @@ astrolabe daemon status --directory /tmp/astrolabe-model-daemon-example
 ```
 
 The command tries the verified Unix socket and sends an identity-bound status
-request with a 10-second timeout. A daemon reports `ready: true` only after the
-live worker returns `state: "running"`. If the socket is missing or the request
-fails, the command reports `state: "stopped"` or `state: "unknown"` from the
-retained evidence. Neither state is ready.
+request with a 10-second timeout. An explicit path can be queried from another
+session with a different `TMPDIR`. A daemon reports `ready: true` after the live
+worker returns `state: "running"` and its owner generation matches the record.
+If the socket is missing or the request fails, the command reports
+`state: "stopped"` or `state: "unknown"` from the retained evidence. Older
+workers that do not have an owner generation in their status reply report
+`state: "unknown"`.
 
 Status never stops a daemon. It does not use a recorded PID as proof that the
 worker is alive, and it keeps stale lifecycle evidence for diagnosis.
@@ -99,7 +102,7 @@ The JSON form has this top-level shape:
 ```
 
 Every record includes the private `directory`, `backend`, `identity`,
-`generation_recorded`, `socket`, `max_pending`, `max_frame_bytes`,
+`generation_recorded`, `generation_live`, `socket`, `max_pending`, `max_frame_bytes`,
 `actual_rpc`, `generation_verified`, `state`, `ready`, and `last_evidence`.
 Live records also include the worker PID and parent PID, queue depth, active
 request, request, completed, and failed counts, model load count, and worker
@@ -118,9 +121,9 @@ astrolabe daemon stop --directory /tmp/astrolabe-model-daemon-example
 astrolabe daemon stop --directory /tmp/astrolabe-model-daemon-example --json
 ```
 
-The command validates the directory, reads its identity, validates the socket
-and peer UID, and sends an identity-bound drain request. The worker completes
-queued work before it exits. A successful result reports
+The command validates the directory and socket, verifies the peer UID, and
+binds the drain request to the recorded identity and owner generation. The
+worker completes queued work before it exits. A successful result reports
 `state: "drained"` and `actual_rpc: true`.
 
 The command never signals a PID from `lifecycle.json`, deletes a stale record,

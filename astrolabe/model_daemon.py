@@ -381,6 +381,8 @@ def control_request(
     command: str = "status",
     timeout: float = 10,
     max_frame_bytes: int = MAX_FRAME_BYTES,
+    *,
+    expected_owner_generation: str | None = None,
 ) -> dict[str, Any]:
     """Send one management request without loading or owning a model child."""
     if command not in {"status", "stop"}:
@@ -398,6 +400,10 @@ def control_request(
         "generation": "",
         "type": command,
     }
+    if command == "stop" and expected_owner_generation is not None:
+        # Older workers must reject the command before performing a drain.
+        message["type"] = "stop_generation"
+        message["expected_owner_generation"] = expected_owner_generation
     frame = _frame(message, max_frame_bytes)
     connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sent = False
@@ -434,6 +440,9 @@ def control_request(
             str(response.get("message") or response.get("code") or "control request failed"),
             remote_type=str(response.get("error_type") or response.get("code") or "") or None,
         )
+    if (expected_owner_generation is not None
+            and response.get("owner_generation") != expected_owner_generation):
+        raise IdentityMismatch("live daemon owner generation does not match the record")
     return response
 
 
@@ -496,6 +505,7 @@ class _Server:
         max_frame_bytes: int,
         parent_pid: int | None,
         io_timeout: float = 5.0,
+        owner_generation: str | None = None,
     ) -> None:
         if max_pending < 1 or max_frame_bytes < 1 or not 0 < io_timeout < float("inf"):
             raise ValueError("transport limits must be positive and finite")
@@ -503,6 +513,7 @@ class _Server:
         self.socket_path = socket_path
         self.identity = identity
         self.backend = backend
+        self.owner_generation = owner_generation
         self.max_pending = max_pending
         self.max_frame_bytes = max_frame_bytes
         self.parent_pid = parent_pid
@@ -558,6 +569,7 @@ class _Server:
             "type": "status",
             "backend": self.backend,
             "identity": self.identity,
+            "owner_generation": self.owner_generation,
             "pid": os.getpid(),
             "parent_pid": self.parent_pid,
             "state": "draining" if self.stopping else "running",
@@ -755,7 +767,12 @@ class _Server:
                     self.max_frame_bytes,
                 )
                 return
-            if request_type in {"stop", "shutdown"}:
+            if request_type in {"stop", "shutdown", "stop_generation"}:
+                if request_type == "stop_generation" and (
+                    not self.owner_generation
+                    or request.get("expected_owner_generation") != self.owner_generation
+                ):
+                    raise IdentityMismatch("live daemon owner generation does not match the record")
                 self._drain(connection, request_id, generation)
                 return
             if request_type != "infer":
@@ -866,6 +883,7 @@ class _Server:
                         "type": "result",
                         "request_id": request_id,
                         "generation": generation,
+                        "owner_generation": self.owner_generation,
                         "identity": self.identity,
                         "backend": self.backend,
                         "pid": os.getpid(),
@@ -983,6 +1001,7 @@ def serve(
     max_pending: int = 4,
     max_frame_bytes: int = MAX_FRAME_BYTES,
     parent_pid: int | None = None,
+    owner_generation: str | None = None,
 ) -> None:
     if max_pending < 1:
         raise ValueError("max_pending must be positive")
@@ -1003,6 +1022,7 @@ def serve(
         max_pending=max_pending,
         max_frame_bytes=max_frame_bytes,
         parent_pid=parent_pid,
+        owner_generation=owner_generation,
     ).run()
 
 
@@ -1629,6 +1649,7 @@ def _child_main(spec_path: Path, socket_path: Path) -> int:
             max_pending=int(payload.get("max_pending", 4)),
             max_frame_bytes=int(payload.get("max_frame_bytes", MAX_FRAME_BYTES)),
             parent_pid=parent_pid,
+            owner_generation=payload.get("generation"),
         )
         _atomic_json(
             lifecycle_path,

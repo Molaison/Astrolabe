@@ -99,11 +99,6 @@ def _validate_daemon_directory(directory: str | Path) -> Path:
     if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISDIR(metadata.st_mode):
         raise DaemonCliError(f"Daemon path must be a real directory: {candidate}")
     resolved = candidate.resolve()
-    temp_root = Path(tempfile.gettempdir()).resolve()
-    if resolved.parent != temp_root:
-        raise DaemonCliError(
-            f"Daemon directory must be directly under the current temp root {temp_root}: {resolved}"
-        )
     if not resolved.name.startswith(DAEMON_DIRECTORY_PREFIX):
         raise DaemonCliError(
             f"Daemon directory must start with {DAEMON_DIRECTORY_PREFIX!r}: {resolved}"
@@ -179,7 +174,11 @@ def _record_from_directory(directory: str | Path) -> DaemonRecord:
     if max_frame_bytes is None or max_frame_bytes < 1:
         raise DaemonCliError("Daemon max_frame_bytes must be positive")
 
-    generation_value = spec.get("generation") or lifecycle.get("generation")
+    spec_generation = spec.get("generation")
+    lifecycle_generation = lifecycle.get("generation")
+    if spec_generation and lifecycle_generation and spec_generation != lifecycle_generation:
+        raise DaemonCliError(f"Spec and lifecycle owner generations differ in {root}")
+    generation_value = spec_generation or lifecycle_generation
     lifecycle_error_type = lifecycle.get("error_type")
     lifecycle_message = lifecycle.get("message")
     return DaemonRecord(
@@ -288,6 +287,7 @@ def _status_record(record: DaemonRecord) -> dict[str, Any]:
         "backend": record.backend,
         "identity": record.identity,
         "generation_recorded": record.generation,
+        "generation_live": None,
         "socket": str(record.socket_path),
         "max_pending": record.max_pending,
         "max_frame_bytes": record.max_frame_bytes,
@@ -323,16 +323,21 @@ def _status_record(record: DaemonRecord) -> dict[str, Any]:
         state = str(response.get("state") or "")
         if state not in _LIVE_STATES:
             raise DaemonCliError(f"Unexpected live daemon state: {state!r}")
-        actual_generation = response.get("generation")
-        generation_verified = bool(
-            record.generation
-            and actual_generation
-            and str(actual_generation) == record.generation
-        )
+        actual_generation = response.get("owner_generation")
+        if not record.generation or actual_generation != record.generation:
+            return {
+                **base,
+                "actual_rpc": True,
+                "generation_live": actual_generation,
+                "state": "unknown",
+                "ready": False,
+                "error": "Live daemon owner generation could not be verified",
+            }
         return {
             **base,
             "actual_rpc": True,
-            "generation_verified": generation_verified,
+            "generation_live": actual_generation,
+            "generation_verified": True,
             "state": state,
             "ready": state == "running",
             "pid": response.get("pid"),
@@ -390,6 +395,8 @@ def stop_daemon(*, directory: str | Path) -> dict[str, Any]:
             f"Daemon socket is not available: {record.socket_path}; "
             "the stale lifecycle record was not used to signal a PID."
         )
+    if record.generation is None:
+        raise DaemonCliError(f"Daemon record has no owner generation: {record.directory}")
     try:
         response = control_request(
             record.socket_path,
@@ -397,6 +404,7 @@ def stop_daemon(*, directory: str | Path) -> dict[str, Any]:
             command="stop",
             timeout=CONTROL_TIMEOUT_SECONDS,
             max_frame_bytes=record.max_frame_bytes,
+            expected_owner_generation=record.generation,
         )
     except RequestOutcomeUnknown as error:
         raise DaemonCliError(
