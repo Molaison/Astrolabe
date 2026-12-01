@@ -1,4 +1,5 @@
 import logging
+import math
 import pathlib
 from abc import abstractmethod
 from contextlib import nullcontext
@@ -207,6 +208,14 @@ def build_mutators(mutator_conf, raw_model_results_dir: "pathlib.Path", *,
                 continue
             raw_kind = str(conf.get("_type", "")).strip().lower()
             default_keys = MUTATOR_DEFAULTS.get(raw_kind, ())
+            if (
+                raw_kind == "mpnn"
+                and conf.get("multistate") == "tied"
+                and conf.get("model_type") is None
+            ):
+                # The default shared runner is ligand_mpnn, but the tied
+                # adapter has always required the ProteinMPNN checkpoint.
+                conf = OmegaConf.merge(conf, {"model_type": "protein_mpnn"})
             conf = OmegaConf.to_container(merge_component_config(mutator_conf, default_keys, conf), resolve=True)
             name = conf.pop("_type", None)
             if not name:
@@ -273,10 +282,7 @@ _build_rfd4_mutator.requires_native_preparation = True
 
 @register_mutator_factory("mcmc")
 def _build_mcmc_mutator(term_conf, *, alias, mutator_conf, raw_model_results_dir):
-    from astrolabe.mutators.random_substitution import RandomSubstitutionMutator
-
-    kwargs = OmegaConf.to_container(merge_component_config(mutator_conf, ("MCMC",), term_conf), resolve=True)
-    return RandomSubstitutionMutator(**kwargs)
+    return _mcmc_from_config(term_conf, mutator_conf)
 
 
 @register_mutator_factory("pore_blocker_mcmc")
@@ -287,9 +293,20 @@ def _build_pore_blocker_mcmc_mutator(
     mutator_conf,
     raw_model_results_dir,
 ):
-    from astrolabe.mutators.random_substitution import PoreBlockingSubstitutionMutator
+    return _mcmc_from_config(term_conf, mutator_conf, legacy_pore=True)
 
+
+def _mcmc_from_config(term_conf, mutator_conf, *, legacy_pore=False):
+    from astrolabe.mutators.random_substitution import (
+        PoreBlockingSubstitutionMutator,
+        RandomSubstitutionMutator,
+    )
     kwargs = OmegaConf.to_container(merge_component_config(mutator_conf, ("MCMC",), term_conf), resolve=True)
+    mode = kwargs.pop("mode", "pore_blocker" if legacy_pore else "substitution")
+    if mode == "substitution" and not legacy_pore:
+        return RandomSubstitutionMutator(**kwargs)
+    if mode != "pore_blocker":
+        raise ValueError("MCMC mode must be substitution or pore_blocker; the legacy pore alias requires pore_blocker")
     kwargs.setdefault("mutation_method", "frequency_adjusted")
     kwargs.setdefault("select_positions", "plddt")
     return PoreBlockingSubstitutionMutator(**kwargs)
@@ -308,6 +325,18 @@ def _build_mpnn_mutator(
     term_conf = dict(term_conf)
     mode_value = term_conf.pop("execution_mode", None)
     runner_conf, mutator_kwargs = _merge_runner_conf(mutator_conf.LigandMPNN, term_conf)
+    if mutator_cls.multistate == "logits":
+        if mutator_kwargs.get("enforce_mutation_num"):
+            raise ValueError("MPNN logits does not support exact-count sampling.")
+        if runner_conf.model_type == "ligand_mpnn" and runner_conf.ligand_mpnn_use_side_chain_context:
+            raise ValueError("MPNN logits requires ligand_mpnn_use_side_chain_context: 0 for ligand_mpnn.")
+        if not math.isfinite(float(runner_conf.temperature)) or float(runner_conf.temperature) <= 0:
+            raise ValueError("MPNN logits requires a finite positive temperature.")
+        if runner_conf.design_pattern or runner_conf.design_pattern_range:
+            raise ValueError("MPNN logits does not support native sequence design patterns.")
+        weight = float(mutator_kwargs.get("supplemental_structure_weight", 1.0))
+        if not math.isfinite(weight) or weight < 0:
+            raise ValueError("MPNN logits requires a finite nonnegative supplemental_structure_weight.")
     configured_mode = runner_conf.pop("execution_mode", None)
     if mode_value is None:
         mode_value = configured_mode
@@ -330,6 +359,34 @@ def _build_mpnn_mutator(
         sequence_model_runner=sequence_model_runner,
         **mutator_kwargs,
     )
+
+
+@register_mutator_factory("mpnn")
+def _build_canonical_mpnn_mutator(term_conf, *, alias, mutator_conf, raw_model_results_dir):
+    from astrolabe.mutators.ligandmpnn import LigandMPNNMutator
+    from astrolabe.mutators.mpnn_logits import LogitMPNNMutator
+    from astrolabe.mutators.proteinmpnn import MultistateProteinMPNNMutator
+
+    term_conf = dict(term_conf)
+    mode = term_conf.pop("multistate", "probability")
+    if mode not in ("probability", "logits", "tied"):
+        raise ValueError("MPNN multistate must be probability, logits or tied.")
+    if mode == "tied":
+        mutator_cls = MultistateProteinMPNNMutator
+        term_conf = _as_proteinmpnn_term_conf(term_conf)
+    else:
+        if "state_betas" in term_conf or "translation_x" in term_conf:
+            raise ValueError("MPNN state_betas and translation_x require multistate: tied.")
+        mutator_cls = LogitMPNNMutator if mode == "logits" else LigandMPNNMutator
+    mutator = _build_mpnn_mutator(
+        mutator_cls,
+        term_conf,
+        mutator_conf=mutator_conf,
+        raw_model_results_dir=raw_model_results_dir,
+        output_name=f"MPNN_{alias}",
+    )
+    mutator.proposal_multistate = mode
+    return mutator
 
 
 @register_mutator_factory("ligandmpnn")

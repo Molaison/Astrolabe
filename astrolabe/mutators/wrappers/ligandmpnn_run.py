@@ -38,6 +38,7 @@ class LigandMPNN:
         self.ligand_mpnn_cutoff_for_score = args.ligand_mpnn_cutoff_for_score
         self.parse_atoms_with_zero_occupancy = args.parse_atoms_with_zero_occupancy
         self.number_of_batches = args.number_of_batches
+        self.proposal_batch_size = getattr(args, "batch_size", 1)
         self.zero_indexed = args.zero_indexed
         self.fasta_seq_separation = args.fasta_seq_separation
         self.save_stats = args.save_stats
@@ -186,6 +187,58 @@ class LigandMPNN:
     def design_sequences(self, *args, **features):
         return self.finalize_design(self.execute_design(self.prepare_design(*args, **features)))
 
+    def _conditional_output(
+        self, feature_dict, context, chain_letters, residue_numbers, insertion_codes,
+        bias, omit,
+    ):
+        """Align parent identities onto the backbone rows before native scoring."""
+        expected_letters = tuple(
+            chain for chain, values in context.items() for _ in values["sequence"]
+        )
+        if tuple(chain_letters) != expected_letters:
+            raise ValueError(
+                "MPNN logits structure chain order/count does not match its working sequences."
+            )
+        row_keys = list(zip(chain_letters, residue_numbers, insertion_codes, strict=True))
+        if len(set(row_keys)) != len(row_keys) or any(
+            left[0] == right[0] and left[1:] >= right[1:]
+            for left, right in zip(row_keys, row_keys[1:])
+        ):
+            raise ValueError("MPNN logits requires unique, ordered polymer residues within each chain.")
+
+        sequence = "".join(values["sequence"] for values in context.values())
+        site_ids = [site for values in context.values() for site in values["site_ids"]]
+        target_mask = [target for values in context.values() for target in values["target_mask"]]
+        if len(site_ids) != len(sequence) or len(target_mask) != len(sequence):
+            raise ValueError("MPNN logits requires design identity and eligibility for each working residue.")
+        if set(sequence).difference(alphabet):
+            raise ValueError("MPNN logits working sequences contain non-MPNN residue letters.")
+
+        feature_dict["S"] = torch.tensor(
+            [[restype_str_to_int[residue] for residue in sequence]], device=self.device,
+        )
+        sites = torch.tensor(site_ids, dtype=torch.long, device=self.device)
+        eligible = torch.tensor(target_mask, dtype=torch.bool, device=self.device)
+        eligible = eligible & feature_dict["mask"][0].bool()
+        logits = self.model.conditional_site_logits(feature_dict, sites, eligible)
+        return {
+            # X is never an allowed output identity. No softmax, temperature,
+            # numeric biases or omission penalties have been applied to logits.
+            "conditional_logits": logits[:, :20].cpu(),
+            "conditional_bias": bias[:, :20].cpu(),
+            "conditional_omit": omit[:, :20].cpu(),
+            "conditional_eligible": eligible.cpu(),
+            "temperature": float(self.temperature),
+            "native_sample_count": 0,
+            "native_input_sequence": sequence,
+            "native_residue_ids": tuple(
+                f"{chain}{number}{code}" for chain, number, code in row_keys
+            ),
+            "chain_mask": torch.tensor(target_mask, dtype=torch.bool),
+            "mask": feature_dict["mask"][0].cpu(),
+            "_runtime_chain_letters": chain_letters,
+        }
+
     def _design_device(
         self,
         pdb_path=None,
@@ -209,12 +262,26 @@ class LigandMPNN:
         chains_to_design=None,
         homo_oligomer="",
         batch_size=1,
+        conditional_context=None,
+        proposal_all_samples=False,
         _parsed=None,
     ):
         """
         Inference function
         """
         device = self.device
+        if proposal_all_samples:
+            batch_size = self.proposal_batch_size
+            if (type(batch_size) is not int or batch_size < 1
+                    or type(self.number_of_batches) is not int or self.number_of_batches < 1):
+                raise ValueError("MPNN native batch_size and number_of_batches must be positive integers.")
+        if conditional_context is not None:
+            if pdb_path_multi or symmetry_residues or symmetry_weights or homo_oligomer:
+                raise ValueError("MPNN conditional logits requires one untied structure per request.")
+            if self.ligand_mpnn_use_side_chain_context:
+                raise ValueError("MPNN conditional logits does not support coordinate side-chain context.")
+            if not math.isfinite(float(self.temperature)) or float(self.temperature) <= 0:
+                raise ValueError("MPNN conditional logits requires a finite positive temperature.")
         if bias_AA_per_residue_multi in ("", None):
             bias_AA_per_residue_multi = self.bias_AA_per_residue_multi
         if bias_AA_per_residue in ("", None):
@@ -527,6 +594,13 @@ class LigandMPNN:
                     number_of_ligand_atoms=self.atom_context_num,
                     model_type=self.model_type,
                 )
+                if conditional_context is not None:
+                    output_dict = self._conditional_output(
+                        feature_dict, conditional_context, chain_letters_list,
+                        R_idx_list, icodes, bias_AA + bias_AA_per_residue,
+                        (omit_AA + omit_AA_per_residue).bool(),
+                    )
+                    continue
                 feature_dict["batch_size"] = batch_size
                 B, L, _, _ = feature_dict["X"].shape  # batch size should be 1 for now.
                 # add additional keys to the feature dictionary
@@ -541,6 +615,7 @@ class LigandMPNN:
 
                 sampling_probs_list = []
                 log_probs_list = []
+                logits_list = []
                 decoding_order_list = []
                 S_list = []
                 loss_list = []
@@ -574,6 +649,8 @@ class LigandMPNN:
                     # -----
                     S_list.append(output_dict["S"])
                     log_probs_list.append(output_dict["log_probs"])
+                    if proposal_all_samples:
+                        logits_list.append(output_dict["logits"])
                     sampling_probs_list.append(output_dict["sampling_probs"])
                     decoding_order_list.append(output_dict["decoding_order"])
                     loss_list.append(loss)
@@ -612,6 +689,14 @@ class LigandMPNN:
                 out_dict["chain_mask"] = feature_dict["chain_mask"][0].cpu()
                 out_dict["seed"] = self.seed
                 out_dict["temperature"] = self.temperature
+                if proposal_all_samples:
+                    output_dict = {
+                        **out_dict, "S": out_dict["generated_sequences"],
+                        "logits": torch.cat(logits_list, dim=0).cpu(),
+                        "native_sample_count": int(sampling_probs_stack.shape[0]),
+                        "native_input_sequence": native_seq,
+                        "native_residue_ids": tuple(encoded_residues),
+                    }
                 output_dict["_runtime_chain_letters"] = chain_letters_list
                 outputs_by_path[str(pdb)] = output_dict
 

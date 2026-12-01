@@ -111,6 +111,27 @@ def _allocated_count(total, weights, alias):
     return counts[alias] + int(alias in ranked[:remaining])
 
 
+def stack_reference_constraints(mutator):
+    """Read the reference budget bound to each binder by a completed mutator."""
+    limit = getattr(mutator, "max_total_mutations", None)
+    if limit is None:
+        return
+    from astrolabe.utils.mmcif_ids import int_id_to_str_id
+
+    for name, record in mutator.last_mutation_telemetry["oligos"].items():
+        chains = {int_id_to_str_id(index + 1): proto for index, proto in enumerate(name)}
+        binder = record.get("binder_protomer") or chains[record["binder_chain"]]
+        yield binder, mutator.reference_sequence, int(limit)
+
+
+def exceeded_stack_reference_budget(constraints, sequence_for):
+    for binder, reference, limit in constraints:
+        sequence = sequence_for(binder)
+        if len(sequence) != len(reference) or sum(a != b for a, b in zip(sequence, reference)) > limit:
+            return binder, limit
+    return None
+
+
 def current_mutation_count(*, weight=1.0, alias=None, maximum=None, runtime=None,
                            unordered=False) -> int:
     """Read the active stage policy afresh, then apply its mutator allocation."""

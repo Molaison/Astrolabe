@@ -400,7 +400,8 @@ def build_persisted_run_config(args: Any, *, resolve: bool = False) -> Any:
     if isinstance(raw.get("evaluator"), dict):
         raw["evaluator"].update(preserved_replay_cfg)
     mutator_cfg = raw.get("mutator")
-    mutator_preserve_keys: set[str] = set()
+    # Proposal composition is run intent, not a replaceable backend default.
+    mutator_preserve_keys = {"proposal_batch"}
     diagnostics = (
         mutator_cfg.get("state_conflict_diagnostics")
         if isinstance(mutator_cfg, dict)

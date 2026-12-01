@@ -44,7 +44,7 @@
 | --- | --- | --- |
 | `<oligomer>.<evaluator_alias>.<metric>`，例 `AB.Af3.pae_mean` | 指定复合物、Evaluator **配置 alias** 和已公开指标。Loss 可取数值或带轴观测，Predocker 的 `_condition` 使用同一引用语义读取可用的分数。完整 PAE 仅在 [PAE 评分窗口](loss.md#default-confidence)内可用，不是可从已提交状态读取的产物。 | 现有 [LossEngine](../../astrolabe/losses/base.py) 支持复合物下的 Loss 取值；[Predocker 准入](../../astrolabe/structure_processors/base.py) 复用 Loss 分数上下文，通常取最后接受的评估。不能据此认为三段式引用已在两处全量可用。 |
 | `<evaluator_alias>.structure`，例 `Af3.structure` | 该 Evaluator alias 发布的结构。当前操作在复合物作用域内时取该复合物；接受结构映射的入口可取多个复合物的明确映射。 | 现有提案批支持前导点的 `.<module_alias>.structure`：从当次评估记录按 alias 和复合物取唯一原始结构。保留兼容写法，不把省略前导点或引用任意候选宣传为已支持。见[原有解析](../../astrolabe/mutator_config.py)及[消费者](../../astrolabe/mutators/proposal_batch.py)。 |
-| `<mutator_alias>.structure`，例 `VdmStep.structure` | 绑定到指定 Mutator 提案的派生坐标；用于 stack 下一步时，必须交付该提案的工作序列和结构。 | [Mutator v1](mutator.md) 的 stack 只传序列；Mutator 结构产物的跨模块引用待接入。序列型 Mutator 没有结构产物时不能退回另一个生产者。 |
+| `<mutator_alias>.structure`，例 `VdmStep.structure` | 绑定到指定 Mutator 提案的派生坐标；用于 stack 下一步时，交付该提案的工作序列和结构。 | [统一提案入口](mutator.md) 已接通单候选 `vdm_pair → MPNN`；可用 `.VdmStep.structure` 或 `VdmStep.structure`。不应用到别的候选或落后于当前工作序列的坐标。 |
 
 - **同一个引用解析 owner，按消费入口限定类型。** 配置校验检查作用域、alias、可引用产物和依赖环；运行时核对结果属于哪次调用、哪份父状态、哪个复合物及哪个样本或已声明的归约。装配标识、alias、指标名是引用的路径，不是可以随意访问的 Python 属性。结构引用返回结构或明确的结构映射，条件不直接把结构或未归约数组当布尔量。接入时复用既有结构/分数所有者，不给每个模块复制一套字符串解释。
 - **引用作用域不得漂移。** 为消费请求绑定接受的父状态或显式工作分支；后续的同名 alias、晚到结果和其他轨迹不改写该绑定。若一个引用有多个可能样本或结构，要求显式选择或由模块合同声明归约；没有匹配对象、轴不对或出现歧义就按必需/可选合同失败或记录跳过，不自动取最新、第一项或其他后端。

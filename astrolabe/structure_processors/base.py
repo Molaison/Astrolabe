@@ -8,6 +8,8 @@ import tempfile
 import random
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, Optional
 from omegaconf import OmegaConf
@@ -22,6 +24,18 @@ from astrolabe.predocker_config import (
 from astrolabe.mutators.state_protocol import (
     ScientificState, fields, natural, file_reference, validate_reference,
 )
+
+_PROPOSAL_SCORE_CONTEXT = ContextVar("predocker_proposal_score_context", default=None)
+
+
+@contextmanager
+def proposal_condition_scores(scores):
+    """Bind the accepted/base observation without fabricating a Decision."""
+    token = _PROPOSAL_SCORE_CONTEXT.set(scores)
+    try:
+        yield
+    finally:
+        _PROPOSAL_SCORE_CONTEXT.reset(token)
 
 
 logger = logging.getLogger(__name__)
@@ -295,8 +309,10 @@ class StructureProcessor(ABC):
         return hashlib.md5(serialized).hexdigest()
 
     def eval_condition(self) -> bool:
-        decisions = global_config.decisions
-        eval_result = decisions.evaluation_results[decisions.last_accepted]
+        eval_result = _PROPOSAL_SCORE_CONTEXT.get()
+        if eval_result is None:
+            decisions = global_config.decisions
+            eval_result = decisions.evaluation_results[decisions.last_accepted]
         loss_computer = global_config.loss_computer
         score_context = getattr(loss_computer, "score_context", None)
         if callable(score_context):

@@ -681,3 +681,58 @@ L1 逐样本切片以 `86c4f76` 为兼容基线，默认不启用：
 | Evaluator → Selector / Score | AF3 已有逐样本 `full_pae`，旧 Loss 仍有残基 PAE/sidecar 入口；两条路径的轴和样本范围不等价。隔离 CPU Score 在 Raw 后运行；旧 root 导入允许更换 Loss。 | 预测侧在 Raw 前配对样本与选区并出分；无矩阵 Raw 可恢复，root 导入会拒绝不覆盖的计划；旧 AF3 聚合和 gate 不换值。 |
 | 结构指标 → 通用 Selector | `tmscore` 用独立的单链裁剪入口；`ipae_min` 存在同名注册。 | 双侧均走 Selector，保留旧 USalign 模式及归一化；旧重名指标有经有效 `_type` 和实际入口核对的映射，链对/接触权重不混用。 |
 | 原生结果及运行状态 → 各自 owner | Rosetta 原生逐样本分量已存在，部分聚合仍在 legacy 附加字段；AutoDock 失败仍有 Loss 包装，软失败也可能返回可读路径。 | 通用结果引用能访问对应状态统计；失败副本不是可交付结构，失败不成为数值分项。 |
+
+### Mutator daemon audit follow-up
+
+Two independent source reviews at `78ed7cd` found that the first proposal
+batch was disconnected from Trial, excluded non-editable chains from Selector
+context, and had no accepted-score binding for conditional Predockers. They
+also found that native MPNN returned only the last batch on the old runner
+path and that ordinal residue labels could mask the wrong residues.
+
+- **Trajectory.** The opt-in batch path stages exactly one draw for the existing
+  decision. A rejected ordinary MCMC proposal can consume the next draw from
+  the same parent supply when its Selector is known to read sequence only.
+  Acceptance or a new stage invalidates that supply. A per-run owner retains the
+  CPU worker across independent requests. It takes explicit request seeds
+  instead of transferring the coordinator RNG for MCMC/XMix; native MPNN retains
+  its compatible RNG transport. Per-step receipts link each evaluated draw to
+  its supply and accepted parent revision. On a Decision or stage-entry error,
+  invalidate the supply and discard queued edits without undoing an acceptance
+  the Decision already committed. The saved config retains `proposal_batch`.
+- **Structure and Selection.** Selectors see the full assembly, including
+  ligand context, before projection onto editable Segments. A proposal-only
+  Predocker condition reads the evaluated base explicitly, not a fabricated
+  acceptance. MPNN uses actual author residue IDs for fixed positions and ties
+  and checks native sequence and chain rows. A vdM stack exports a validated
+  coupled preview to the run directory and supplies that geometry and working
+  sequence to a downstream alias. An infeasible vdM is not an empty successful
+  proposal, and a prior step's preview is not reused. Subsequent aliases must
+  also stay within the original-reference budget of every preceding vdM step.
+- **Families.** `_type: mcmc` may use `mode: pore_blocker`. The CPU proposal
+  worker also serves XMix. `_type: mpnn` exposes named
+  `probability`, `logits`, and `tied` modes. Only the unified probability/tied
+  request consumes the full configured sample axis; old calls retain their
+  historical return. Logits use identical-parent conditional scoring, not
+  autoregressive synchronized decoding.
+
+**Executed CPU acceptance** (f102, existing Astrolabe SIF and genuine
+ProteinMPNN assets, no production task):
+
+| Entry | Observation and evidence |
+| --- | --- |
+| Ordinary `run`, Sequence/MCMC | Four rejected proposals kept parent revision 0 and drew from supplies 1, 1, 1, 4; four accepted proposals changed parent revisions 0→1→2→3→4 and used supplies 1, 2, 3, 4. The tests select their corresponding existing accept/reject policy explicitly; both used the same worker across requests within a run. |
+| `--proposal-only`, same AB/AC starting structures | Requested 2 native batches × 3 samples: `probability` returned six samples per state in two calls; `tied` returned six coupled samples from one call; `logits` made two scoring calls and zero native draws. The independent real runner replay also checked identical fused rows for shared sites, equal state weight with unequal copy counts, and different outputs when conditioning residues differ. |
+| Coupled structure stack | A synthetic `AAAA` fixture produces one vdM proposal `HAAH` and a matching CIF; the following real ProteinMPNN daemon reports `HAAH` from that exact prepared path. The empty library control reports `vdm_site_map_no_match`, an issued CPU request, zero candidates, and no downstream ProteinMPNN request. |
+| Conditional Predocker and offset positions | Explicit alias references of the same retained AAA structure with `align` condition true/false selected a derived/original path respectively. In both runs the model mask contained exactly A104–105, B104–105, C104–105, not ordinal residue IDs. |
+| Ligand Selector and CPU alias composition | On a synthetic protein–ATP structure, an explicit sequence position and a ligand-contact Selector both ran without editing ATP. XMix and MCMC returned competing X and W edits at one shared site through the same CPU owner. |
+| Unordered MPNN/MCMC with a mixed result | ProteinMPNN returned one high-confidence edit and 11 probability rows. Two runs with the stage alias order reversed and the same seed produced identical 32 draws and two unique candidates. The shared site received 19 M and 13 W draws in both runs; the finite draw frequencies are not the configured weights. |
+| Ordered reference budget and request seeds | From `AAAA`, a vdM `HAAH` proposal followed by MCMC at position 2 returned no candidate with reference budget 2; budget 3 returned `HWAH`. On a separate two-MCMC stack, two same-seed Trial runs matched per-draw edits and request seeds; the four steps had integer supply steps and distinct downstream seeds. |
+| Replay and Decision boundaries | Reading a saved run config restored `proposal_batch.count=3` and `mode=unordered` without restating them. A controlled failure of the Decision gate left accepted revision 0; a controlled failure on the first post-accept stage entrance reported accepted revision 1. The opt-out initial/rejected evaluation inputs and acceptance rows matched the earlier baseline. |
+
+Public receipts: `/tmp/astrolabe-mutator-audit.1ededr/` and the integrated
+main worktree replay under `/tmp/astrolabe-main-mutator-audit.DbChRp/final/`.
+Native numerical replays: `/tmp/astrolabe-mpnn-logits.pjbuwbbR/{native,shared-segment}.json`.
+The coverage is intentionally partial: other scientific adapters, cross-alias
+MPNN weight sharing, background supply, transition gates, durable recovery, GPU
+performance and multi-candidate structure stacks were not qualified.

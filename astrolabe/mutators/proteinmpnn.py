@@ -83,6 +83,7 @@ class MultistateProteinMPNNMutator(ProteinMPNNMutator):
     """Run one far-apart MPNN job with signed shared-binder state logits."""
 
     name = MultistateProteinMPNN
+    multistate = "tied"
     capabilities = replace(
         ProteinMPNNMutator.capabilities,
         supports_initialization_from_structure=False,
@@ -694,6 +695,20 @@ class MultistateProteinMPNNMutator(ProteinMPNNMutator):
             indices = indices_by_oligo[layout.oligo]
             output = dict(runner_output)
             output["sampling_probs"] = probs[:, indices, :]
+            if "native_sample_count" in runner_output:
+                # These arrays in the unified receipt are aligned with the
+                # split state's rows, not with the combined PDB.
+                for key in ("log_probs", "logits", "generated_sequences", "S"):
+                    output[key] = runner_output[key][:, indices, ...]
+                for key in ("native_sequence", "mask", "chain_mask"):
+                    output[key] = runner_output[key][indices]
+                output["native_input_sequence"] = "".join(
+                    runner_output["native_input_sequence"][i] for i in indices
+                )
+                output["native_residue_ids"] = tuple(
+                    runner_output["native_residue_ids"][i] for i in indices
+                )
+                output["combined_decoding_order"] = output.pop("decoding_order")
             output["chain_letters"] = tuple(
                 chain
                 for chain, length in zip(layout.output_chains, layout.output_lengths, strict=True)
