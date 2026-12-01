@@ -18,6 +18,7 @@ from astrolabe.runtime_support import atomic_text_writer
 
 _AF3_SCHEMA = "astrolabe.af3-explicit-core/v1"
 _BIOEMU2_SCHEMA = "astrolabe.bioemu2-explicit-core/v1"
+_ESMFOLD2_SCHEMA = "astrolabe.esmfold2-explicit-core/v1"
 _RNABPFLOW_SCHEMA = "astrolabe.rnabpflow-explicit-core/v1"
 _RECEIPT = "core_evaluation.json"
 
@@ -70,6 +71,7 @@ def _rna_secondary_structure(spec):
 _PROTOCOLS = {
     _AF3_SCHEMA: ("alphafold3", _feature_mask),
     _BIOEMU2_SCHEMA: ("bioemu2", _bioemu2_start),
+    _ESMFOLD2_SCHEMA: ("esmfold2", None),
     _RNABPFLOW_SCHEMA: ("rnabpflow", _rna_secondary_structure),
 }
 
@@ -106,6 +108,8 @@ def parse_explicit_core(cfg):
             raise ValueError("BioEmu2 explicit_core requires exactly one propagation start")
     if schema == _RNABPFLOW_SCHEMA and (len(seeds) != 1 or len(conditions) != 1):
         raise ValueError("RNAbpFlow explicit_core requires one RNG seed and one secondary structure")
+    if schema == _ESMFOLD2_SCHEMA and (len(seeds) != 1 or conditions):
+        raise ValueError("ESMFold2 explicit_core requires one RNG seed; declare protein modifications in the sequences")
     _, parse_condition = _PROTOCOLS[schema]
     return ExplicitCoreEvaluation(schema, tuple(seeds), tuple(parse_condition(spec) for spec in conditions))
 
@@ -168,7 +172,7 @@ class ExplicitCoreEvaluation:
                 raise ValueError("BioEmu2 evaluator seed conflicts with explicit_core.rng_seeds")
             num_samples = evaluator.options["num_samples"]
             expected = tuple(SampleKey(f"frame:{index}") for index in range(num_samples))
-        else:
+        elif self.schema == _RNABPFLOW_SCHEMA:
             from astrolabe.evaluators.rna import RnaEvaluator
             from astrolabe.evaluators.wrappers.rnabpflow import sample_seeds
 
@@ -177,6 +181,19 @@ class ExplicitCoreEvaluation:
             num_samples = evaluator.settings["samples_per_sequence"]
             seeds = sample_seeds(self.rng_seeds[0], num_samples)
             expected = tuple(SampleKey(f"Sample_{index}", seed) for index, seed in enumerate(seeds))
+        else:
+            from astrolabe.evaluators.esmfold2 import ESMFold2Evaluator
+
+            if not isinstance(evaluator, ESMFold2Evaluator):
+                raise ValueError("explicit_core requires an ESMFold2 evaluator")
+            num_samples = evaluator.runner.num_diffusion_samples
+            if type(num_samples) is not int or num_samples < 1:
+                raise ValueError("ESMFold2 explicit_core requires a positive diffusion sample count")
+            configured_seed = evaluator.runner.seed
+            if configured_seed is not None and configured_seed != self.rng_seeds[0]:
+                raise ValueError("ESMFold2 evaluator seed conflicts with explicit_core.rng_seeds")
+            sample_seed = self.rng_seeds[0] if num_samples == 1 else None
+            expected = tuple(SampleKey(f"diffusion:{index}", sample_seed) for index in range(num_samples))
         return partial(self._evaluate, expected=expected, num_samples=num_samples, output=Path(output))
 
     def _evaluate(self, evaluator, inputs, runtime_config, *, expected, num_samples, output):
@@ -230,7 +247,8 @@ def _publish(core, prediction, plan, num_samples, output):
     if not af3:
         structures.mkdir(parents=True, exist_ok=True)
         representative = structures / f"step_000_{state}_model.cif"
-        _copy_sample(legacy_coordinate, representative)
+        if legacy_coordinate.resolve() != representative.resolve():
+            _copy_sample(legacy_coordinate, representative)
     elif not representative.is_file():
         raise ValueError("AF3 Core did not publish the standard representative")
 

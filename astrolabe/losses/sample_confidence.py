@@ -135,6 +135,10 @@ def _native_confidence(sample, metric, rank, *, atom_plddt=False):
     observations = [
         value for value in sample.metrics if value.name in native_names and len(value.axes) == rank
     ]
+    if metric == "plddt" and not atom_plddt and rank == 1 and len(observations) == 2:
+        by_scope = {(value.name, value.axes[0].kind): value for value in observations}
+        if set(by_scope) == {("plddt", "token"), ("residue_plddt", "residue")}:
+            observations = [by_scope["residue_plddt", "residue"]]
     if len(observations) != 1:
         raise ValueError(f"expected one rank-{rank} native {metric}, found {len(observations)}")
     observation = observations[0]

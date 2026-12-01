@@ -585,6 +585,13 @@ def validate_startup_config(
                                 "conditioning_dot_bracket", "conditioning_path", "map_paths",
                             )) or merged_cfg.get("use_target_dot_bracket")):
                             errors.append(f"{path}: configure secondary structure only in explicit_core.conditions")
+                    if explicit_core_evaluator == raw_kind == "esmfold2" and alias == default_evaluator_alias:
+                        samples = merged_cfg.get("num_diffusion_samples")
+                        if type(samples) is not int or samples < 1:
+                            errors.append(f"{path}.samples: explicit_core requires a positive diffusion sample count")
+                        seed = merged_cfg.get("seed")
+                        if seed is not None and seed != explicit_core_plan.rng_seeds[0]:
+                            errors.append(f"{path}.seed: conflicts with explicit_core.rng_seeds")
                 elif family == "mutator":
                     raw_kind = mutator_implementation(selected_term_cfg)
                     canonical = effective_mutator_fields(selected_term_cfg)

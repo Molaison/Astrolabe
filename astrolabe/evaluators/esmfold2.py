@@ -88,9 +88,8 @@ def _core_prediction(job, path):
         for name in ("plddt_mean", "ptm", "iptm"):
             if values.get(name) is not None:
                 metrics.append(Metric(name, float(values[name]), "fraction"))
-        plddt_name = "token_plddt" if values.get("residue_plddt") is not None else "plddt"
         for field, name, unit, coordinates, kind in (
-            ("plddt", plddt_name, "fraction", token_coordinates, "token"),
+            ("plddt", "plddt", "fraction", token_coordinates, "token"),
             ("residue_plddt", "residue_plddt", "fraction", residue_coordinates, "residue"),
             ("pae", "pae", "angstrom", token_coordinates, "token"),
             ("pde", "pde", "angstrom", token_coordinates, "token"),
