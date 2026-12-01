@@ -895,23 +895,26 @@ class Chai1Evaluator(Evaluator):
         for oligo_name, input in inputs.items():
             res_idx = 0
             this_score = output[oligo_name]
+            sample_plddt = np.asarray(this_score.plddt)
             for chain_id, chain in zip(input.name, input.chains):
                 if isinstance(chain, ProteinChain):
                     per_chain_plddt[chain_id] = [
                         plddt
-                        for plddt in this_score.plddt[
+                        for plddt in sample_plddt[
                             :, res_idx : res_idx + len(chain.sequence)
                         ]
                         * 100
                     ]
                     res_idx += len(chain.sequence)
 
-            plddt_per_complex[oligo_name] = np.mean(np.array(this_score.plddt))
+            plddt_per_complex[oligo_name] = np.mean(sample_plddt)
             ptm[oligo_name] = [
-                score.ptm_scores.complex_ptm for score in this_score.ranking_data
+                np.asarray(score.ptm_scores.complex_ptm).item()
+                for score in this_score.ranking_data
             ]
             iptm[oligo_name] = [
-                score.ptm_scores.interface_ptm for score in this_score.ranking_data
+                np.asarray(score.ptm_scores.interface_ptm).item()
+                for score in this_score.ranking_data
             ]
             chain_pair_scores[oligo_name] = {
                 "chain_ptm": [
@@ -927,8 +930,8 @@ class Chai1Evaluator(Evaluator):
                     for score in this_score.ranking_data
                 ],
             }
-            pde[oligo_name] = this_score.pde
-            pae[oligo_name] = this_score.pae
+            pde[oligo_name] = np.asarray(this_score.pde)
+            pae[oligo_name] = np.asarray(this_score.pae)
             ranking = [score.aggregate_score for score in this_score.ranking_data]
             which_best = np.argmax(ranking)
             complex_paths[oligo_name] = (

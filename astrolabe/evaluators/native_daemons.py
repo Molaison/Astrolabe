@@ -887,74 +887,79 @@ def _chai1_factory(settings: dict[str, Any]) -> Callable[[dict[str, Any]], Any]:
     from inspect import signature
 
     from astrolabe.model_execution import kernel_handler
+    from astrolabe.provider_runtime import PROVIDER_REQUEST_KEY
+
+    provider_request = settings.get(PROVIDER_REQUEST_KEY) or {}
+    stock = provider_request.get("provider") == "anthropic"
+    exact = stock and provider_request.get("mode") == "exact"
+    if stock:
+        vendor = Path(__file__).resolve().parents[2] / "vendor" / "chai_lab"
+        if (vendor / "chai_lab" / "chai1.py").is_file():
+            raise ValueError(
+                f"Chai-1 kit {provider_request.get('mode')} requires the pinned stock wheel; "
+                f"this evaluator selects the vendored Chai source at {vendor}"
+            )
+
+    placement = "component_cpu_offload"
+    if stock:
+        placement = "kit_resident_components" if exact else "stock_component_lifecycle"
+    residency = "resident_process" if stock and not exact else "resident_model"
 
     def loader(raw_settings: dict[str, Any]):
         clean = _factory_settings(raw_settings)
-        from astrolabe.evaluators.chai1 import _load_chai1_module
         import astrolabe.evaluators.chai1 as chai_evaluator
         from astrolabe.evaluators.x_masking import patch_chai1_get_esm_embedding_context
-        from astrolabe.provider_runtime import PROVIDER_REQUEST_KEY, load_with_model_provider
 
-        provider_request = raw_settings.get(PROVIDER_REQUEST_KEY) or {}
-        exact = provider_request.get("provider") == "anthropic" and provider_request.get("mode") == "exact"
-        if exact:
-            vendor = Path(chai_evaluator.__file__).resolve().parents[2] / "vendor" / "chai_lab"
-            if (vendor / "chai_lab" / "chai1.py").is_file():
-                raise ValueError(
-                    "Chai-1 exact requires the pinned stock wheel; this evaluator selects "
-                    f"the vendored Chai source at {vendor}"
-                )
+        module = chai_evaluator._load_chai1_module(preserve_provider_module=stock)
+        if stock and not callable(getattr(module, "load_exported", None)):
+            raise ValueError("Chai-1 stock inference requires the wheel's component-load path")
+        if stock and not exact:
+            from chai1_opt.stack import pins_check
 
-        def use_kit_loader(kit, module):
-            if not callable(getattr(module, "load_exported", None)):
-                raise ValueError("Chai-1 exact did not retain the kit's component-load path")
-
-        module, provider_report = load_with_model_provider(
-            "chai1", raw_settings, lambda: _load_chai1_module(preserve_provider_module=exact),
-            use_kit_loader,
-        )
-        provider_identity = (
-            provider_request.get("model_identity")
-            if isinstance(provider_request, Mapping)
-            else None
-        )
-        component_cache = None if exact else _install_chai_component_cache(
+            mismatches, _ = pins_check()
+            if mismatches:
+                raise ValueError("Chai-1 off requires the pinned wheel: " + ", ".join(mismatches))
+        parameters = signature(module.run_inference).parameters
+        provider_identity = provider_request.get("model_identity")
+        component_cache = None if stock else _install_chai_component_cache(
             module,
             provider_identity=str(provider_identity) if provider_identity else None,
         )
         component_state = {"cached_components": 0, "weights_loaded": False}
 
         def infer(request: Mapping[str, Any]) -> Any:
-            model_options = dict(clean["model_config"])
-            request_options = dict(request["kwargs"])
-            if exact and request_options.get("seed", model_options.get("seed")) is None:
+            options = {**clean["model_config"], **request["kwargs"]}
+            if exact and options.get("seed") is None:
                 raise ValueError("Chai-1 exact requires an explicit inference seed")
+            for key in ("cyclic_subchains", "cyclic_relative_patches"):
+                if key not in parameters and options.get(key) is None:
+                    options.pop(key, None)
             try:
                 with patch_chai1_get_esm_embedding_context(module):
-                    return module.run_inference(**model_options, **request_options)
+                    return module.run_inference(**options)
             finally:
                 if component_cache is not None:
                     component_state.update(cached_components=len(component_cache),
                                            weights_loaded=bool(component_cache))
 
         return infer, {
-            "residency": "resident_model",
-            "placement": "kit_resident_components" if exact else "component_cpu_offload",
+            "residency": residency,
+            "placement": placement,
             "device": torch_device,
             "backend": "chai1",
             "supports_constraints": chai_evaluator._CHAI1_SUPPORTS_CONSTRAINTS is True,
             "supports_cyclic_encoding": {"cyclic_subchains", "cyclic_relative_patches"}.issubset(
-                signature(module.run_inference).parameters
+                parameters
             ),
             "module_path": chai_evaluator._CHAI1_MODULE_PATH,
-            **({"execution_provider": provider_report} if exact else {"component_state": component_state}),
+            **({"component_state": component_state} if component_cache is not None else {}),
         }
 
     torch_device = str(dict(settings["model_config"]).get("device") or "auto")
-    return kernel_handler(settings, loader, torch_device=torch_device, lifecycle={
-        "backend": "chai1", "residency": "resident_model",
+    return kernel_handler(settings, loader, torch_device=torch_device, provider_owns_load=exact, lifecycle={
+        "backend": "chai1", "residency": residency,
         "device": configured_device_hint(dict(settings["model_config"])),
-        "placement": "component_cpu_offload",
+        "placement": placement,
         "staging": "native_run_inference",
     })
 
