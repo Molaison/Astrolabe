@@ -68,7 +68,13 @@
 
 Runtime 交付逐样本的轴域、方向、单位、分母、值或缺失原因，以及 AF3 Core 实际提供的样本坐标。新回执只发布这一份 Raw，不写入稠密数组或 legacy `StandardScores` 快照。`read_matrix_free_prediction` 核对 Raw、请求和计划，`required` 要求请求的每一项在该状态的所有样本上有精确覆盖和可用值。Runtime 重新进入已完成的调用时可直接读取这些冻结值，预测已发出但 Raw 未完成仍按 `unknown` 处理。
 
-本候选启用后 AF3 仍按原配置写自己的原生归档，归档中的 `*_confidences.json` 仍含完整 PAE。Astrolabe-izo.3 继续跟踪原生归档移除矩阵、具名区域/链组和可配置阈值、通过 frame 验证后计算 iPSAE/iPAE、隔离 worker、持久 Score/成员提交和 root 导入。旧 typed Raw 与普通任务仍走原有 Score 和 gate。
+#### 具名 Cα 接触 PAE
+
+调用方通过 [`make_named_pae_af3_operation`](../../astrolabe/design/native_confidence_prediction.py) 和 `NamedPAEPredictRequest.contact_pae` 显式附加计划。每个 `NamedContactPAE` 指定预测状态、名称、左右 Selector、方向、归约和以 Å 为单位的 cutoff。v1 使用 `source: sample`、`identity: complex` 的 `positions()` 表达式。预测发出前冻结计划，在每个样本的原始坐标上解析选区，复用 `contact_pae` 的 Cα 距离 `< cutoff` 和有向 PAE 归约。缺原始坐标、无法验证轴映射或有链对无接触时，具名计划无法完成。
+
+同一次 Runtime 调用发布默认 Raw 和版本化附加回执。附加回执保存计划、每个 `SampleKey` 实际选中的残基，以及各物理链对的接触数、方向摘要和归约结果。`read_named_contact_pae(required=...)` 只接受精确覆盖的计划项。恢复读取同一回执，改动已发出请求的 Selector、方向、归约或 cutoff 会触发 Runtime 的输入冲突。原有默认 Raw v1 仍由原入口恢复。
+
+AF3 Core 当前只发布 PAE 轴的链和残基标签，模型内部的 `batch.frames.mask` 没有随样本发布，因此默认 iPSAE/iPAE 仍记录缺项。具名计划需要 AF3 Core 提供各样本原始坐标，本次回放显式启用 `save_all_samples`。AF3 原生归档的 `*_confidences.json` 仍含完整 PAE。Astrolabe-izo.3 继续跟踪原生归档去矩阵、更多 Selector 与 PAE 方法、经验证的 frame 证据、隔离 worker、持久 Score/成员提交和 root 导入。
 
 <a id="selector-metrics"></a>
 ## 2. 迁移：共享 Selector 与指标方法

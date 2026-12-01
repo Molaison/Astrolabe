@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from itertools import combinations
 from math import isfinite
 from pathlib import Path
@@ -16,6 +16,7 @@ from astrolabe.evaluators.contract import (
     Axis, ConditionReceipt, CoordinateLabel, CoreEvaluation, EvaluationRequest,
     SampleKey, SamplePrediction, StatePrediction,
 )
+from astrolabe.selectors.spec import SelectorSpec, resolve_selector_spec
 
 from .native_core_prediction import (
     TYPED_FOLDING_INPUT_CODEC, TYPED_PREDICT_REQUEST_CODEC, CoreAttachment,
@@ -389,6 +390,317 @@ def make_matrix_free_af3_operation(alias, factory, bindings, *, version, model_i
         request_codec=TYPED_PREDICT_REQUEST_CODEC, paid_boundary="predict", reference_codecs=codecs,
     )
     operation = NativeMatrixFreePredictionOperation(
+        descriptor, factory=factory, bindings=bindings, options={},
+        configure=None, configure_identity=None, native_invoke=None, native_invoke_identity=None,
+        supplemental_artifacts=None, supplemental_identity=None, model_identity=base.model_identity,
+        owner=base.owner,
+    )
+    operation.reference_codecs = codecs
+    return operation
+
+
+_CONTACT_PLAN_VERSION = "astrolabe.design.af3-named-ca-contact-pae/v1"
+_CONTACT_PLAN_ROLE = "named-contact-pae-plan"
+
+
+@dataclass(frozen=True)
+class NamedContactPAE:
+    state: str
+    name: str
+    left: SelectorSpec
+    right: SelectorSpec
+    direction: str
+    reduction: str
+    cutoff: float
+    direction_reduction: str | None = None
+
+
+@dataclass(frozen=True)
+class NamedPAEPredictRequest(TypedPredictRequest):
+    contact_pae: tuple[NamedContactPAE, ...]
+
+
+@dataclass(frozen=True)
+class ContactPairReduction:
+    left_chain: str
+    right_chain: str
+    contact_count: int
+    value: float
+    left_to_right: float | None = None
+    right_to_left: float | None = None
+
+
+@dataclass(frozen=True)
+class FrozenContactPAE:
+    state: str
+    sample: SampleKey
+    name: str
+    left: tuple[CoordinateLabel, ...]
+    right: tuple[CoordinateLabel, ...]
+    pairs: tuple[ContactPairReduction, ...]
+    value: float
+
+
+@dataclass(frozen=True)
+class NamedContactPAERaw:
+    default_raw: Blob
+    plan_version: str
+    plan: tuple[NamedContactPAE, ...]
+    rows: tuple[FrozenContactPAE, ...]  # PAE values in angstroms.
+
+
+NAMED_PAE_PREDICT_REQUEST_CODEC = DataclassCodec(
+    NamedPAEPredictRequest, "astrolabe.design.named-pae-predict-request/v1",
+    nested_types=(NamedContactPAE, SelectorSpec),
+)
+NAMED_CONTACT_PAE_RAW_CODEC = DataclassCodec(
+    NamedContactPAERaw, "astrolabe.design.named-contact-pae-raw/v1",
+    nested_types=(NamedContactPAE, SelectorSpec, FrozenContactPAE, SampleKey,
+                  CoordinateLabel, ContactPairReduction),
+)
+
+
+def _normalize_contact_plan(entries, states):
+    from astrolabe.loss_config import resolve_sample_loss_selectors
+    from astrolabe.selectors.utils import extract_variables
+
+    if not isinstance(entries, tuple):
+        raise TypeError("Named contact PAE requires a tuple of plan entries")
+    plan = {}
+    for entry in entries:
+        if (type(entry) is not NamedContactPAE or entry.state not in states
+                or not isinstance(entry.name, str) or not entry.name.strip()):
+            raise ValueError("Named contact PAE requires a name and an issued folding state")
+        address = (entry.state, entry.name)
+        if address in plan:
+            raise ValueError(f"Duplicate named contact PAE entry {address!r}")
+        if not isinstance(entry.left, SelectorSpec) or not isinstance(entry.right, SelectorSpec):
+            raise TypeError(f"{address!r}: left and right must be SelectorSpec values")
+        options = dict(left=asdict(entry.left), right=asdict(entry.right),
+                       direction=entry.direction, reduction=entry.reduction, cutoff=entry.cutoff,
+                       contact_method="ca", direction_reduction=entry.direction_reduction)
+        if entry.cutoff is None:
+            raise ValueError(f"{address!r}: named Cα contact PAE requires an explicit cutoff")
+        _, specs = resolve_sample_loss_selectors("contact_pae", options)
+        left, right = (resolve_selector_spec(specs[side]) for side in ("left", "right"))
+        for selector in (left, right):
+            if selector.identity != "complex" or extract_variables(selector.expression) != {"positions"}:
+                raise ValueError(f"{address!r}: named Cα contact PAE v1 requires complex positions() Selectors")
+        plan[address] = replace(entry, left=left, right=right, cutoff=float(entry.cutoff))
+    return tuple(plan[address] for address in sorted(plan))
+
+
+def _freeze_named_contact(entry, sample, context):
+    from astrolabe.losses.pair_pae import _contact_groups, _contact_score, _direction_indices
+    from astrolabe.losses.sample_confidence import (
+        _native_confidence, _polymer_sites_by_label, _select_sample_sites,
+    )
+    from astrolabe.selectors.utils import validate_selector_occurrences
+
+    left_spec, right_spec = asdict(entry.left), asdict(entry.right)
+    for spec in (left_spec, right_spec):
+        validate_selector_occurrences(spec, context)
+    left = _select_sample_sites(left_spec, context, "left")
+    right = _select_sample_sites(right_spec, context, "right")
+    if {site.chain for site in left} & {site.chain for site in right}:
+        raise ValueError("contact_pae requires disjoint physical chain groups")
+    axes, values, _ = _native_confidence(sample, "pae", 2)
+    indices = _direction_indices(values, axes, context, _polymer_sites_by_label(context),
+                                 left, right, entry.direction)
+    groups = _contact_groups(context, left, right, "ca", entry.cutoff)
+    pairs = []
+
+    def report(result, **fields):
+        if result == "chain_pair":
+            pairs.append(ContactPairReduction(**fields))
+
+    value = _contact_score(values, indices, groups, entry.reduction, entry.direction_reduction, report)
+    resolved = tuple(
+        tuple(CoordinateLabel(site.chain, site.position) for site in sorted(
+            sites, key=lambda site: (site.chain, site.position),
+        ))
+        for sites in (left, right)
+    )
+    return FrozenContactPAE(entry.state, sample.key, entry.name, *resolved, tuple(pairs), value)
+
+
+def _freeze_named_contacts(plan, folds, core, protomers):
+    from astrolabe.evaluators.evidence import observe_evaluation_inputs
+    from astrolabe.losses.sample_confidence import _sample_context
+
+    observations = {row.oligomer: row for row in observe_evaluation_inputs(folds)}
+    rows = []
+    for prediction in core.predictions:
+        entries = tuple(entry for entry in plan if entry.state == prediction.state)
+        if not entries:
+            continue
+        for sample in prediction.samples:
+            try:
+                if sample.structure is None or not sample.structure.is_file():
+                    raise ValueError("missing original sample coordinates")
+                context = _sample_context(prediction.state, sample.structure,
+                                          observations[prediction.state], protomers, {})
+            except (OSError, RuntimeError, ValueError) as exc:
+                raise ValueError(f"{prediction.state} {sample.key}: {exc}") from exc
+            for entry in entries:
+                try:
+                    rows.append(_freeze_named_contact(entry, sample, context))
+                except (OSError, RuntimeError, ValueError) as exc:
+                    raise ValueError(f"{entry.state}/{entry.name} {sample.key}: {exc}") from exc
+    return tuple(rows)
+
+
+def _named_contact_artifact(base, content):
+    return replace(base, content=content, identity=key_for((NAMED_CONTACT_PAE_RAW_CODEC.identity,
+                                                           base.identity, content)))
+
+
+def _validate_named_contact_rows(rows, plan, default_raw):
+    samples = {(state.state, sample.key): sample for state in default_raw.states for sample in state.samples}
+    expected = {(entry.state, entry.name, key): entry for entry in plan
+                for state, key in samples if state == entry.state}
+    seen = set()
+    for row in rows:
+        address = (row.state, row.name, row.sample)
+        entry = expected.get(address)
+        if entry is None or address in seen:
+            raise ValueError(f"Unexpected or duplicate named contact PAE row {address!r}")
+        seen.add(address)
+        sample = samples[row.state, row.sample]
+        domain = sample.domains.get("full_pae")
+        if (sample.coordinates is None or domain is None or domain.unit != "angstrom"
+                or len(domain.axes) != 2 or any(axis.kind != "token" or axis.labels is None
+                                              for axis in domain.axes)):
+            raise ValueError(f"{address!r}: incomplete sample coordinate or PAE axis proof")
+        forward = entry.direction != "right_to_left"
+        reverse = entry.direction != "left_to_right"
+        row_axis, column_axis = (set(axis.labels) for axis in domain.axes)
+        left, right = set(row.left), set(row.right)
+        if (not left or not right or len(left) != len(row.left) or len(right) != len(row.right)
+                or (forward and (not left <= row_axis or not right <= column_axis))
+                or (reverse and (not right <= row_axis or not left <= column_axis))):
+            raise ValueError(f"{address!r}: resolved Selector does not match the PAE axes")
+        left_chains = {label.chain_id for label in row.left}
+        right_chains = {label.chain_id for label in row.right}
+        pair_chains = {(pair.left_chain, pair.right_chain) for pair in row.pairs}
+        if (left_chains & right_chains or pair_chains != {(a, b) for a in left_chains for b in right_chains}
+                or len(pair_chains) != len(row.pairs) or not isfinite(row.value) or row.value < 0
+                or any(type(pair.contact_count) is not int or pair.contact_count < 1
+                       or (pair.left_to_right is not None) != forward
+                       or (pair.right_to_left is not None) != reverse
+                       or any(not isfinite(value) or value < 0 for value in
+                              (pair.value, pair.left_to_right, pair.right_to_left) if value is not None)
+                       for pair in row.pairs)):
+            raise ValueError(f"{address!r}: invalid named contact PAE reduction")
+    if seen != expected.keys():
+        raise ValueError("Named contact PAE coverage is incomplete")
+
+
+def read_named_contact_pae(
+    evidence: Evidence, data: DataStore, *,
+    issued_inputs: InputManifest | None = None,
+    required: tuple[NamedContactPAE, ...] = (),
+) -> NamedContactPAERaw:
+    """Read the addendum and require exact plan entries without rerunning Selectors."""
+    default_raw = read_matrix_free_prediction(evidence, data, issued_inputs=issued_inputs)
+    base, = (row for row in evidence.artifacts if row.content.codec == MATRIX_FREE_PREDICTION_RAW_CODEC.identity)
+    addons = [row for row in evidence.artifacts if row.content.codec == NAMED_CONTACT_PAE_RAW_CODEC.identity]
+    if len(addons) != 1:
+        raise ValueError("Evidence requires exactly one named contact PAE Raw addendum")
+    artifact, = addons
+    raw = data.get(artifact.content, NAMED_CONTACT_PAE_RAW_CODEC)
+    states = {state.state for state in default_raw.states}
+    plan = _normalize_contact_plan(raw.plan, states)
+    proofs = tuple(row.identity for row in base.inputs.dependencies if row.role == _CONTACT_PLAN_ROLE)
+    if (artifact != _named_contact_artifact(base, artifact.content) or raw.default_raw != base.content
+            or raw.plan_version != _CONTACT_PLAN_VERSION or not plan or raw.plan != plan
+            or proofs != (key_for((_CONTACT_PLAN_VERSION, plan)),)):
+        raise ValueError("Named contact PAE Raw does not match the issued plan")
+    for entry in _normalize_contact_plan(required, states):
+        if entry not in plan:
+            raise ValueError(f"{entry.state}/{entry.name}: named contact PAE coverage mismatch for {entry}")
+    _validate_named_contact_rows(raw.rows, plan, default_raw)
+    return raw
+
+
+class NativeNamedPAEPredictionOperation(NativeMatrixFreePredictionOperation):
+    def _prepare(self, request):
+        base = TypedPredictRequest(request.system, request.candidate, request.assemblies,
+                                   request.conditioning, request.sources, request.samples, request.core_conditions)
+        prepared = super()._prepare(base)
+        plan = _normalize_contact_plan(request.contact_pae, request.assemblies)
+        if not plan:
+            raise ValueError("Named contact PAE requires at least one plan entry")
+        inputs = manifest((*prepared.inputs.dependencies,
+                           Dependency(_CONTACT_PLAN_ROLE, key_for((_CONTACT_PLAN_VERSION, plan)))))
+        return _make_prepared(replace(request, contact_pae=plan), inputs, prepared.references, self.paid_boundary)
+
+    def invoke(self, prepared) -> Evidence:
+        from astrolabe.core import global_config
+        from astrolabe.evaluators.alphafold3 import AlphaFold3Evaluator
+
+        request = prepared.request
+        data = self.bindings.data
+        folding = self._blob_for_role(prepared, "typed-folding-input", TYPED_FOLDING_INPUT_CODEC)
+        runtime = self._blob_for_role(prepared, "runtime-config", _JSON)
+        request_id = prepared.inputs.identity.digest
+        with (self.bindings.activate(request.candidate), self._execution_lock, SCIENTIFIC_OWNER,
+              TemporaryDirectory(prefix="astrolabe-core-attachments-") as directory):
+            folds = _load_folding_inputs(data, folding, Path(directory))
+            default_plan = _default_plan(folds)
+            evaluator = self.owner.get()
+            if not isinstance(evaluator, AlphaFold3Evaluator):
+                raise TypeError("Named contact PAE Raw v1 requires the AF3 Core evaluator")
+            core = evaluator.evaluate_core(EvaluationRequest(folds, data.get(runtime, _JSON), request_id))
+            if (not isinstance(core, CoreEvaluation) or core.request_id != request_id
+                    or len(core.scores.names) != len(folds) or set(core.scores.names) != set(folds)):
+                raise ValueError("AF3 Core reply does not match the issued request")
+            states = _freeze_states(data, folds, default_plan, core)
+            rows = _freeze_named_contacts(request.contact_pae, folds, core, global_config.protomers)
+        default = data.put(MatrixFreePredictionRaw(request_id, folding, runtime, _PLAN_VERSION,
+                                                  key_for((_PLAN_VERSION, default_plan)), states),
+                           MATRIX_FREE_PREDICTION_RAW_CODEC)
+        named = data.put(NamedContactPAERaw(default, _CONTACT_PLAN_VERSION, request.contact_pae, rows),
+                         NAMED_CONTACT_PAE_RAW_CODEC)
+        occurrences = tuple(row for row in request.system.occurrences if row.assembly in request.assemblies)
+        base = Artifact(key_for(()), request.candidate.identity, occurrences, request.samples[0], default,
+                        tuple(row.identity for row in request.sources), prepared.inputs)
+        base = replace(base, identity=_raw_artifact_identity(base))
+        return Evidence(key_for(()), base.candidate, (base, _named_contact_artifact(base, named)), (),
+                        prepared.inputs).with_measurements(())
+
+    def validate_result(self, prepared, evidence):
+        base, _ = evidence.artifacts
+        read_named_contact_pae(evidence, self.bindings.data, issued_inputs=prepared.inputs,
+                               required=prepared.request.contact_pae)
+        request = prepared.request
+        occurrences = tuple(row for row in request.system.occurrences if row.assembly in request.assemblies)
+        if (base.occurrences != occurrences or base.sample != request.samples[0]
+                or base.derived_from != tuple(row.identity for row in request.sources)):
+            raise ValueError("Named contact PAE Raw does not match the issued occurrences, sample or sources")
+
+
+def make_named_pae_af3_operation(alias, factory, bindings, *, version, model_identity):
+    """Build the explicit AF3 Core operation adding a versioned Cα contact PAE plan."""
+    from astrolabe.losses.interaction import _ca_contact_pairs
+    from astrolabe.losses.pair_pae import _contact_coordinates, _contact_groups, _contact_score, _direction_indices
+    from astrolabe.losses.sample_confidence import _sample_context, _select_sample_sites
+    from astrolabe.selectors.leaves import positions
+    from astrolabe.selectors.utils import select, validate_selector_occurrences
+
+    base = make_matrix_free_af3_operation(alias, factory, bindings, version=version, model_identity=model_identity)
+    codecs = (*base.reference_codecs, NAMED_CONTACT_PAE_RAW_CODEC)
+    descriptor = _describe_operation(
+        alias, NamedPAEPredictRequest, Evidence, version=version,
+        implementation=(NativeNamedPAEPredictionOperation, _normalize_contact_plan, _freeze_named_contacts,
+                        _freeze_named_contact, _sample_context, _select_sample_sites, positions, select,
+                        validate_selector_occurrences, _contact_coordinates, _contact_groups, _contact_score,
+                        _direction_indices, _ca_contact_pairs, _named_contact_artifact,
+                        _validate_named_contact_rows, read_named_contact_pae),
+        model_identity=key_for((base.descriptor.identity, _CONTACT_PLAN_VERSION, _CONTACT_PLAN_ROLE)),
+        request_codec=NAMED_PAE_PREDICT_REQUEST_CODEC, paid_boundary="predict", reference_codecs=codecs,
+    )
+    operation = NativeNamedPAEPredictionOperation(
         descriptor, factory=factory, bindings=bindings, options={},
         configure=None, configure_identity=None, native_invoke=None, native_invoke_identity=None,
         supplemental_artifacts=None, supplemental_identity=None, model_identity=base.model_identity,
