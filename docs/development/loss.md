@@ -78,6 +78,8 @@ Runtime 交付逐样本的轴域、方向、单位、分母、值或缺失原因
 
 具名计划在默认 Core 入口使用 `save_all_samples` 取得原始样本坐标，该入口生成的 `*_confidences.json` 含完整 PAE。显式调用 [`make_archive_free_named_pae_af3_operation`](../../astrolabe/design/native_archive_free_prediction.py) 时，每份样本的原始坐标作为 Runtime 产物交付，临时坐标目录在预测结束后清理。f102 CPU 回放在 `save_all_samples=False` 交付两份 CIF 及具名冻结值，原生调用累计一次。冷进程读取原回执，改 cutoff、Selector、名称或双向归约均拒绝。回放证据 `/tmp/astrolabe-audit-af3-named-archive-main.i9e4gy0R`。
 
+[`make_frozen_named_af3_score_operation`](../../astrolabe/design/native_confidence_score.py) 读取具名计划及同批默认置信度的精确覆盖。每项先对指定状态的样本取等权均值，再按原单位加权。两份样本的接触 PAE 为 4.0 和 4.5 Å，均值 4.25 Å。对同一份 Raw，整体 pLDDT 为 0.75714286，pLDDT 和接触 PAE 分别按权重 `(1, −0.1)` 和 `(2, −0.05)` 组合，得到两个目标值 0.33214286、1.30178571。冷启动读取均值和两个组合 Score，预测调用仍累计一次。改动计划的 cutoff、Selector、方向、归约或名称时，Score 拒绝消费。证据 `/tmp/astrolabe-audit-af3-named-score-main.FphqTjU5/cold.log`。
+
 #### 全蛋白链的 IPSAE2
 
 [`make_archive_free_protein_ipsae2_af3_operation`](../../astrolabe/design/native_ipsae2_prediction.py) 是显式版本。它在无归档预测中为每份样本附加所有未修饰蛋白链对的双向冻结结果，使用原生参考帧掩码和 10 Å cutoff，不按空间接触过滤已纳入的链对。附加回执记录最佳帧、iPAE、计分残基数、`d0` 和链对最大、最小摘要。有效参考帧但无合格残基时，方向分数为零、iPAE 缺失。任一方向无参考帧时，对级最小值缺失。证据经 `read_protein_ipsae2` 回读，原 Raw v1 的 iPSAE/iPAE 覆盖仍记录缺项。
