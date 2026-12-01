@@ -25,15 +25,17 @@ from astrolabe.evaluation_metric_reference import (
 )
 from astrolabe.evaluators.evidence import resolve_evaluation_scalar
 from astrolabe.loss_config import (
-    INTRINSIC_PARAMS, SAMPLE_CONFIDENCE_LOSSES, loss_oligomers, loss_parameter_errors,
-    resolve_confidence_selectors,
+    INTRINSIC_PARAMS, SAMPLE_CONFIDENCE_LOSSES, TMSCORE_LOSSES, loss_oligomers,
+    loss_parameter_errors, resolve_confidence_selectors, resolve_tmscore_selectors,
 )
 from astrolabe.losses.utils import LossRegistry
 from astrolabe.score_contributions import (
     score_contributions_from_runtime_config,
     score_contributions_to_snapshot,
 )
+from astrolabe.selectors.backends import HOLE
 from astrolabe.selectors.spec import SAMPLE
+from astrolabe.selectors.utils import selector_backends
 from astrolabe.utils.log_events import event_span, summarize_event_items
 
 # Global registry instance
@@ -743,6 +745,23 @@ class LossEngine:
             return True
         return self.eval_condition(score_context, self.acceptance_gate)
 
+    def _uses_hole_selector(self, eval_result) -> bool:
+        names = set(getattr(eval_result, "names", ()) or ())
+        for kind, _, options in self.loss_specs.values():
+            oligomers = options.get("oligomer_specific")
+            if oligomers is not None and names.isdisjoint(oligomers):
+                continue
+            if kind in SAMPLE_CONFIDENCE_LOSSES:
+                _, selectors = resolve_confidence_selectors(kind, options)
+            elif kind in TMSCORE_LOSSES:
+                selectors = resolve_tmscore_selectors(kind, options)
+            else:
+                continue
+            if any(backend == HOLE for selector in selectors.values()
+                   for _, backend in selector_backends(selector)):
+                return True
+        return False
+
     def _extract_scores_with_registry(self, eval_result) -> tuple:
         """Extract scores using registered loss functions."""
         # Native loss functions still include process-global consumers.
@@ -753,6 +772,10 @@ class LossEngine:
         if any(kind == "autodock_penalty" for kind, _, _ in self.loss_specs.values()):
             # The current step's Predocker sidecar can be replaced even within
             # that step. It is not part of the evaluator's evidence snapshot.
+            return self._extract_scores_from_specs(eval_result, self.loss_specs)
+        if self._uses_hole_selector(eval_result):
+            # HOLE references and pore activation are outside the score snapshot.
+            # Re-enter the Selector; its bound scan can still be reused.
             return self._extract_scores_from_specs(eval_result, self.loss_specs)
         from astrolabe.design.native_scores import snapshot_scores
         from astrolabe.design.store import DataStore
