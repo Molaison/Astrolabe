@@ -28,6 +28,7 @@ CLI / Hydra -> Astrolabe.run -> run_repeats -> _run_pipeline
 |---|---|---|
 | Runtime data | `core/global_config.py` | One store, facade forwarding, contexts remain bound across reset. Legacy callers still require process isolation. |
 | Shared design / edits | `core/protomer_config_parser.py` | Object identity, pending vs accepted, pre-update rollback and locked/fixed/PTM/covalent constraints. |
+| Selector identity | `selectors/{selection,utils,structure}.py` | Compose occurrence-local sites at declared complex/chain/segment identity. Mutation projects to design chains; confidence loss needs the evaluator's verified residue axis. See [Selector contract and CPU evidence](development/09_selector.md). |
 | Prediction / evidence | `core/folding_input.py`, `evaluators/{utils,evidence}.py` | Isolated outgoing transport graph; numerical and evidence fields merge separately; unknown sample alignment stays unknown. |
 | Assessment / acceptance | `losses/base.py`, `decision_context.py`, `decision_maker.py` | Higher is better; last accepted baseline; hard gates; rejected evidence can affect prefix stopping. |
 | Stage entry | `stage_manager.py`, `stage_transaction.py`, `stage_transition.py` | Committed source may differ from execution target. A rejected direct stage entry does not undo an already accepted mutation. |

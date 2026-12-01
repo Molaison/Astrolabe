@@ -85,7 +85,9 @@ class HoleSurfacePositionSelector(PositionSelector):
 
     def _compute_hole_surface_masks(self) -> Mapping[str, np.ndarray]:
         proto2masks: dict[str, list[np.ndarray]] = defaultdict(list)
-        for oligo_name, pose in self.complex_poses.poses.items():
+        paths = getattr(self.complex_poses, "complex_paths", {})
+        for oligo_name in self.complex_poses.poses.keys() | paths.keys():
+            pose = self.complex_poses.poses.get(oligo_name)
             step_dir, selected_scan_id = self._ensure_scan_artifacts(oligo_name, pose)
             aligned_structure_path = self._resolve_aligned_structure_path(step_dir)
             spheres_path = step_dir / selected_scan_id / f"{selected_scan_id}_spheres.pdb"
@@ -117,8 +119,10 @@ class HoleSurfacePositionSelector(PositionSelector):
         scan_summary_path = step_dir / "scan_summary.tsv"
         if not scan_summary_path.exists():
             step_dir.mkdir(parents=True, exist_ok=True)
-            export_path = step_dir / f"selector_step_{int(getattr(global_config, 'step', 0) or 0):03d}_{oligo_name}.pdb"
-            pose.dump_pdb(str(export_path))
+            export_path = getattr(self.complex_poses, "complex_paths", {}).get(oligo_name)
+            if export_path is None:
+                export_path = step_dir / f"selector_step_{int(getattr(global_config, 'step', 0) or 0):03d}_{oligo_name}.pdb"
+                pose.dump_pdb(str(export_path))
             compute_channel_hole_metrics_for_structure(
                 structure_path=export_path,
                 reference_structure_path=self.reference_structure_path,
@@ -184,7 +188,7 @@ class HoleSurfacePositionSelector(PositionSelector):
                 )
                 if self.surface_gap_min <= min_surface_gap <= self.surface_gap_max:
                     mask[idx] = True
-            per_proto[proto] = mask
+            per_proto.setdefault(proto, np.zeros_like(mask))[:] |= mask
         return per_proto
 
     @staticmethod
@@ -289,7 +293,9 @@ class PoreBottleneckPositionSelector(PositionSelector):
 
     def _compute_bottleneck_masks(self) -> Mapping[str, np.ndarray]:
         proto2masks: dict[str, list[np.ndarray]] = defaultdict(list)
-        for oligo_name, pose in self.complex_poses.poses.items():
+        paths = getattr(self.complex_poses, "complex_paths", {})
+        for oligo_name in self.complex_poses.poses.keys() | paths.keys():
+            pose = self.complex_poses.poses.get(oligo_name)
             step_dir, selected_scan_id, min_radius = self._ensure_scan_artifacts(
                 oligo_name, pose
             )
@@ -326,8 +332,10 @@ class PoreBottleneckPositionSelector(PositionSelector):
         scan_summary_path = step_dir / "scan_summary.tsv"
         if not scan_summary_path.exists():
             step_dir.mkdir(parents=True, exist_ok=True)
-            export_path = step_dir / f"selector_step_{int(getattr(global_config, 'step', 0) or 0):03d}_{oligo_name}.pdb"
-            pose.dump_pdb(str(export_path))
+            export_path = getattr(self.complex_poses, "complex_paths", {}).get(oligo_name)
+            if export_path is None:
+                export_path = step_dir / f"selector_step_{int(getattr(global_config, 'step', 0) or 0):03d}_{oligo_name}.pdb"
+                pose.dump_pdb(str(export_path))
             compute_channel_hole_metrics_for_structure(
                 structure_path=export_path,
                 reference_structure_path=self.reference_structure_path,
@@ -397,7 +405,7 @@ class PoreBottleneckPositionSelector(PositionSelector):
             )
             for idx in selected_indices:
                 mask[idx] = True
-            per_proto[proto] = mask
+            per_proto.setdefault(proto, np.zeros_like(mask))[:] |= mask
         return per_proto
 
     def _bottleneck_regions(

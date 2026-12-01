@@ -401,8 +401,8 @@ def validate_task_config(cfg, *, raw, resolve_environment=True, require_inputs=F
             term = read("mutator", "mutator_terms", alias)
             if isinstance(term, Mapping):
                 selector = read("mutator", "mutator_terms", alias, "position_selector")
-                if selector is not _MISSING and selector is not None and not isinstance(selector, str):
-                    fail(f"mutator.mutator_terms.{alias}.position_selector", "expected a selector expression string or null")
+                if selector is not _MISSING and selector is not None and not isinstance(selector, (str, Mapping)):
+                    fail(f"mutator.mutator_terms.{alias}.position_selector", "expected a selector expression string, mapping, or null")
     expressions = mapping("loss", "expression_terms", nullable=True)
     for alias in expressions:
         value = read("loss", "expression_terms", alias)

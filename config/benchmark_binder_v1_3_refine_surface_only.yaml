@@ -5,7 +5,7 @@ defaults:
 # Binder refine template (v1.3) - surface-only mutation.
 #
 # Goal: do NOT mutate interface residues; allow mutation only on surface residues
-# away from interface (surface() and not interface()).
+# away from interface (surface(backend='rosetta') and not interface()).
 
 task_name: ???
 repeats: 10
@@ -32,7 +32,7 @@ mutator:
       _type: LigandMPNN
       model_type: soluble_mpnn
       temperature: 0.3
-      position_selector: "surface() and not interface(interface_distance=10.0)"
+      position_selector: "surface(backend='rosetta') and not interface(interface_distance=10.0)"
     dplm:
       _type: DPLM
       temperature: 1

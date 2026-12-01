@@ -42,6 +42,8 @@ setup(
         "scipy>=1.11,<2",
     ],
     extras_require={
+        "selectors": ["gemmi>=0.7,<1", "biotite>=1.5,<2"],
+        "antibody-selectors": ["anarcii>=2.0.8,<3"],
         "dev": [
             "pytest>=7.0",
             "build>=1",

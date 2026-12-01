@@ -23,13 +23,13 @@ mutator:
     LigandMPNN_itf:
       _type: LigandMPNN
       temperature: 0.3
-      position_selector: interface(mode='buried_sasa', buried_sasa_cutoff=10.0)
+      position_selector: interface(mode='buried_sasa', backend='rosetta', buried_sasa_cutoff=10.0)
       ligand_mpnn_use_side_chain_context: 1
     LigandMPNN_noitf:
       _type: LigandMPNN
       model_type: soluble_mpnn
       temperature: 0.3
-      position_selector: not interface(mode='buried_sasa', buried_sasa_cutoff=10.0)
+      position_selector: not interface(mode='buried_sasa', backend='rosetta', buried_sasa_cutoff=10.0)
 evaluator:
   evaluator_terms:
     Alphafold3:

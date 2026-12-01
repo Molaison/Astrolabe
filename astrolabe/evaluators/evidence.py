@@ -189,11 +189,18 @@ def merge_evidence_metadata(
     derived = {}
     records = []
     groups = []
+    residue_axes = {}
     for result in results:
         reports.update(result.post_eval_hook_reports or {})
         for oligo, artifacts in (result.derived_structures or {}).items():
             derived.setdefault(oligo, []).extend(artifacts)
         records.extend(result.evaluation_records or ())
+        order = getattr(result, "residue_order", {})
+        for metric in ("plddt", "pae", "pde"):
+            for assembly in getattr(result, metric, None) or {}:
+                # Legacy numerical fields use the last supplied value per metric
+                # and assembly. Never carry a previous producer's axis over it.
+                residue_axes.setdefault(assembly, {})[metric] = order.get(assembly)
         if result.candidate_groups:
             groups.extend(result.candidate_groups)
         elif result.candidate_scores:
@@ -212,4 +219,11 @@ def merge_evidence_metadata(
     merged.derived_structures = derived or None
     merged.evaluation_records = tuple(records) or None
     merged.candidate_groups = groups or None
+    verified_order = {}
+    for assembly, axes in residue_axes.items():
+        first = next(iter(axes.values()))
+        if first is not None and all(axis == first for axis in axes.values()):
+            verified_order[assembly] = first
+    if verified_order:
+        merged.residue_order = verified_order
     return merged

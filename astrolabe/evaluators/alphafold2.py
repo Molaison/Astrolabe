@@ -15,6 +15,7 @@ from Bio.PDB import MMCIFParser, PDBParser
 from alphafold.common import protein
 
 from astrolabe.core import global_config
+from astrolabe.core.chain_resolution import chain_ids_for_oligo
 from astrolabe.core.cyclization import build_cyclic_offset_matrix
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.evaluators.runtime_stages import local_evaluator_guard
@@ -1020,6 +1021,7 @@ class AlphaFold2Evaluator(Evaluator):
         pae: Dict[str, List[np.ndarray]] = {}
         chain_pair_scores: Dict[str, Dict[str, List[np.ndarray]]] = {}
         complex_paths: Dict[str, Path] = {}
+        residue_order = {}
 
         for oligo_name in names:
             if oligo_name not in outputs:
@@ -1050,6 +1052,31 @@ class AlphaFold2Evaluator(Evaluator):
                 np.asarray(result["prediction"]["plddt"], dtype=np.float32) / 100.0
                 for result in sorted_results
             ]
+            input_chains = inputs[oligo_name].chains
+            chain_ids = chain_ids_for_oligo(oligo_name)
+            if len(chain_ids) == len(input_chains) and all(
+                str(chain.id) == chain_id and hasattr(chain, "sequence")
+                and index < len(protein.PDB_CHAIN_IDS) and chain_id == protein.PDB_CHAIN_IDS[index]
+                for index, (chain, chain_id) in enumerate(zip(input_chains, chain_ids))
+            ):
+                lengths = [len(chain.sequence) for chain in input_chains]
+                expected_indices = np.repeat(np.arange(len(lengths)), lengths)
+                residue_types = protein.residue_constants.restype_order_with_x
+                expected_aatype = np.asarray([
+                    residue_types.get(letter, residue_types["X"])
+                    for chain in input_chains for letter in chain.sequence
+                ])
+                if all(
+                    np.array_equal(result["protein"].chain_index, expected_indices)
+                    and np.array_equal(result["protein"].aatype, expected_aatype)
+                    and np.shape(result["prediction"]["plddt"]) == expected_indices.shape
+                    for result in sorted_results
+                ):
+                    residue_order[oligo_name] = tuple(
+                        (chain_id, pos)
+                        for chain_id, length in zip(chain_ids, lengths)
+                        for pos in range(1, length + 1)
+                    )
 
             ptm_scores = [
                 float(result["prediction"]["ptm"])
@@ -1125,4 +1152,6 @@ class AlphaFold2Evaluator(Evaluator):
             chain_pair_scores=chain_pair_scores or None,
             complex_paths=complex_paths,
         )
+        if residue_order:
+            scores.residue_order = residue_order
         return scores

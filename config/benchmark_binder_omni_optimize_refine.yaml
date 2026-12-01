@@ -54,7 +54,7 @@ mutator:
       position_selector: >-
         interface(interface_distance=8.0)
         and not surface_high_sap(threshold=2.5)
-        and not buried_unsat(threshold=1.0, ignore_surface_res=True)
+        and not buried_unsat(backend='rosetta', threshold=1.0, ignore_surface_res=True)
         and not cavity_neighbor(holes_threshold=40.0, neighbor_distance=5.0)
     LigandMPNN_surface_cleanup:
       _type: LigandMPNN
@@ -62,13 +62,13 @@ mutator:
       temperature: 0.30
       position_selector: >-
         surface_high_sap(threshold=2.5)
-        or (surface() and not interface(interface_distance=8.0))
+        or (surface(backend='rosetta') and not interface(interface_distance=8.0))
     LigandMPNN_quality_repair:
       _type: LigandMPNN
       model_type: soluble_mpnn
       temperature: 0.25
       position_selector: >-
-        buried_unsat(threshold=1.0, ignore_surface_res=True)
+        buried_unsat(backend='rosetta', threshold=1.0, ignore_surface_res=True)
         or cavity_neighbor(holes_threshold=40.0, neighbor_distance=5.0)
 
 evaluator:

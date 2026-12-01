@@ -22,4 +22,4 @@ protein_beam:
 mutator:
   mutator_terms:
     LigandMPNN_itf:
-      position_selector: "interface(mode='buried_sasa', buried_sasa_cutoff=10.0)"
+      position_selector: "interface(mode='buried_sasa', backend='rosetta', buried_sasa_cutoff=10.0)"

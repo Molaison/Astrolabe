@@ -1,0 +1,249 @@
+"""Occurrence-aware selector inputs and projection onto declared identities."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Hashable, Mapping
+from dataclasses import dataclass, field
+from functools import cached_property
+from pathlib import Path
+from typing import Literal
+
+import numpy as np
+
+
+Identity = Literal["complex", "chain", "segment"]
+IDENTITIES = frozenset(("complex", "chain", "segment"))
+
+
+@dataclass(frozen=True)
+class AtomName:
+    """Coordinate-local ligand atom, independent of atom order."""
+
+    residue_number: int
+    insertion_code: str
+    component: str
+    name: str
+
+
+@dataclass(frozen=True)
+class Site:
+    complex: str
+    chain: str
+    position: int | AtomName  # 1-based polymer position or local ligand atom
+
+
+@dataclass(frozen=True)
+class SegmentSpan:
+    identity: Hashable
+    start: int  # 1-based inclusive
+    stop: int  # 1-based inclusive
+
+
+@dataclass(frozen=True)
+class Chain:
+    complex: str
+    name: str
+    protomer: str
+    sequence: str | None  # None for a non-polymer component
+    segments: tuple[SegmentSpan, ...] = ()
+    polymer_type: str = "p"
+
+    @property
+    def key(self) -> tuple[str, str]:
+        return self.complex, self.name
+
+    def site(self, position: int | AtomName) -> Site:
+        return Site(self.complex, self.name, position)
+
+
+@dataclass
+class SelectionContext:
+    chains: tuple[Chain, ...]
+    structures: Mapping[str, str | Path] = field(default_factory=dict)
+    # Values are canonical atom IDs in each declared protomer's reference ligand.
+    ligand_atom_ids: Mapping[Site, str] = field(default_factory=dict)
+    protomers: Mapping = field(default_factory=dict, repr=False)
+    evaluation_result: object = field(default=None, repr=False)
+    unobserved_chains: frozenset[tuple[str, str]] = field(default_factory=frozenset, repr=False)
+    _models: dict = field(default_factory=dict, init=False, repr=False)
+
+    def __post_init__(self):
+        self.chains = tuple(self.chains)
+        self.structures = dict(self.structures)
+        self.ligand_atom_ids = dict(self.ligand_atom_ids)
+        if len({chain.key for chain in self.chains}) != len(self.chains):
+            raise ValueError("Selector input contains duplicate chain occurrences")
+        segment_sequences = {}
+        protomer_sequences = {}
+        for chain in self.chains:
+            signature = chain.sequence, chain.polymer_type, chain.segments
+            if protomer_sequences.setdefault(chain.protomer, signature) != signature:
+                raise ValueError(f"Conflicting selector inputs for protomer {chain.protomer!r}")
+            expected_start = 1
+            for span in chain.segments:
+                if chain.sequence is None or not expected_start == span.start <= span.stop <= len(chain.sequence):
+                    raise ValueError(f"Invalid segment span {span} on {chain.key}")
+                sequence = chain.sequence[span.start - 1 : span.stop]
+                if segment_sequences.setdefault(span.identity, (chain.polymer_type, sequence)) != (chain.polymer_type, sequence):
+                    raise ValueError(f"Conflicting sequences for shared segment {span.identity!r}")
+                expected_start = span.stop + 1
+            if chain.segments and expected_start != len(chain.sequence) + 1:
+                raise ValueError(f"Segment spans do not cover {chain.key}")
+
+    @classmethod
+    def from_sequences(cls, sequences: Mapping[str, str]) -> SelectionContext:
+        return cls(tuple(Chain(name, name, name, seq) for name, seq in sequences.items()))
+
+    @classmethod
+    def from_structures(cls, paths: Mapping[str, str | Path]) -> SelectionContext:
+        from astrolabe.selectors.structure import infer_structure_chains
+
+        chains, models = infer_structure_chains(paths)
+        context = cls(chains, paths)
+        context._models.update(models)
+        return context
+
+    @classmethod
+    def from_evaluation(cls, evaluation_result, protomers, *, include_unobserved=False):
+        from astrolabe.core.chain_resolution import chain_to_protomer
+
+        paths = getattr(evaluation_result, "complex_paths", None) or {}
+        names = tuple(getattr(evaluation_result, "names", None) or paths)
+        poses = getattr(evaluation_result, "complex_poses", None)
+        if not names:
+            names = tuple(getattr(poses, "poses", None) or ())
+        chains = []
+        seen = set()
+
+        def add(complex_name, chain_name, proto):
+            if proto not in protomers:
+                raise ValueError(f"Unknown selector protomer {proto!r} in {complex_name!r}")
+            protomer = protomers[proto]
+            kind = getattr(getattr(protomer, "type", None), "value", "p")
+            sequence = None if kind in {"s", "c"} else getattr(protomer, "sequence", None)
+            if sequence is None and kind not in {"s", "c"}:
+                sequence = "X" * int(protomer.length)
+            spans = tuple(
+                SegmentSpan(segment, span.start + 1, span.stop)
+                for segment, span in zip(
+                    getattr(protomer, "component_ids", ()),
+                    getattr(protomer, "components_slices", ()),
+                    strict=True,
+                )
+            ) if sequence is not None else ()
+            chains.append(Chain(complex_name, chain_name, proto, sequence, spans, kind))
+            seen.add(proto)
+
+        for name in dict.fromkeys(names):
+            for chain_name, proto in chain_to_protomer(name).items():
+                add(name, chain_name, proto)
+        unobserved = set()
+        if not names or include_unobserved:
+            for proto in sorted(protomers.keys() - seen):
+                add(proto, proto, proto)
+                unobserved.add((proto, proto))
+        return cls(
+            tuple(chains), paths, protomers=protomers, evaluation_result=evaluation_result,
+            unobserved_chains=frozenset(unobserved),
+        )
+
+    @cached_property
+    def by_chain(self) -> dict[tuple[str, str], Chain]:
+        return {chain.key: chain for chain in self.chains}
+
+    def model(self, name):
+        from astrolabe.selectors.structure import read_model
+
+        if name not in self.structures:
+            raise ValueError(f"Selector requires coordinates for complex {name!r}")
+        path = self.structures[name]
+        # Reuse a coordinate file if it is referenced by more than one complex.
+        key = Path(path)
+        if key not in self._models:
+            self._models[key] = read_model(path)
+        return self._models[key]
+
+    @cached_property
+    def coordinates(self):
+        from astrolabe.selectors.structure import CoordinateAnalysis
+
+        return CoordinateAnalysis(self)
+
+    def observed_chains(self) -> list[Chain]:
+        return [chain for chain in self.chains if chain.key not in self.unobserved_chains]
+
+    def universe(self, *, atoms=False) -> set[Site]:
+        sites = {
+            chain.site(pos)
+            for chain in self.chains if chain.sequence is not None
+            for pos in range(1, len(chain.sequence) + 1)
+        }
+        if atoms:
+            for chain in self.chains:
+                if chain.sequence is None and chain.complex in self.structures:
+                    sites.update(self.coordinates.atoms(chain).sites)
+        return sites
+
+    def project(self, identity: Identity, universe: set[Site]) -> dict[Site, tuple | Site]:
+        if identity not in IDENTITIES:
+            raise ValueError("selector identity must be 'complex', 'chain', or 'segment'")
+        projected = {}
+        if self.ligand_atom_ids and any(isinstance(site.position, AtomName) for site in universe):
+            canonical_ids = set()
+            for site, atom_id in self.ligand_atom_ids.items():
+                key = (site.complex, site.chain, atom_id)
+                if site not in universe or not isinstance(site.position, AtomName) or not atom_id:
+                    raise ValueError(f"Invalid ligand atom mapping: {site!r} -> {atom_id!r}")
+                if key in canonical_ids:
+                    raise ValueError(f"Ligand atom mapping must be one-to-one within {key[:2]}")
+                canonical_ids.add(key)
+        if identity == "complex":
+            return {site: site for site in universe}
+        segment_positions = {}
+        if identity == "segment":
+            for chain in self.chains:
+                if not chain.segments and chain.sequence is not None:
+                    raise ValueError(f"Segment identity needs declared spans for {chain.key}")
+                if chain.protomer not in segment_positions:
+                    segment_positions[chain.protomer] = {
+                        pos: ("segment", span.identity, pos - span.start + 1)
+                        for span in chain.segments
+                        for pos in range(span.start, span.stop + 1)
+                    }
+        for site in universe:
+            chain = self.by_chain[site.complex, site.chain]
+            if isinstance(site.position, AtomName):
+                atom_id = self.ligand_atom_ids.get(site)
+                projected[site] = site if atom_id is None else ("atom", chain.protomer, atom_id)
+            elif identity == "chain":
+                projected[site] = ("chain", chain.protomer, site.position)
+            else:
+                projected[site] = segment_positions[chain.protomer][site.position]
+        return projected
+
+
+@dataclass(frozen=True)
+class Selection:
+    identity: Identity
+    sites: frozenset[Site]
+
+    def by_chain(self, context: SelectionContext) -> dict[tuple[str, str], np.ndarray]:
+        masks = {
+            chain.key: np.zeros(len(chain.sequence), dtype=bool)
+            for chain in context.chains if chain.sequence is not None
+        }
+        for site in self.sites:
+            if isinstance(site.position, int):
+                masks[site.complex, site.chain][site.position - 1] = True
+        return masks
+
+    def by_protomer(self, context: SelectionContext) -> dict[str, np.ndarray]:
+        if self.identity == "complex":
+            raise ValueError("Mutator protomer masks cannot represent complex-local identity")
+        masks = {}
+        for key, mask in self.by_chain(context).items():
+            proto = context.by_chain[key].protomer
+            masks.setdefault(proto, np.zeros_like(mask))
+            masks[proto] |= mask
+        return masks

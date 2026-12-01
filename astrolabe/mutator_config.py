@@ -21,8 +21,14 @@ MUTATOR_DEFAULTS = {
 
 def mutator_position_selector(alias, kind, options, selectors):
     def selected(value, path):
-        if not isinstance(value, str) or not value.strip():
-            raise ValueError(f"{path}: expected a non-empty selector expression string or null")
+        from astrolabe.selectors.utils import selector_spec
+
+        try:
+            _, identity = selector_spec(value, default_identity="chain")
+            if identity == "complex":
+                raise ValueError("Mutator selectors require chain or segment identity")
+        except ValueError as exc:
+            raise ValueError(f"{path}: {exc}") from exc
         return value, path
 
     override = options.get("position_selector")

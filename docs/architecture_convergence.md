@@ -513,3 +513,10 @@ dry-run with example input sequences. These observations do not verify chain
 pTM against a live model, optimized exact activation, GPU inference, or the
 full mutation/acceptance workflow. Existing Full outputs do not contain PAE
 logits or binder pTM; do not rank them by a fabricated substitute.
+
+## Selector acceptance
+
+The Selector change is scoped and verified in [09 Selector](development/09_selector.md):
+the public Astrolabe CLI exercises the explicit mutation mask, and the LossEngine
+uses explicit residue axes for position filtering. Those observations do not
+establish real AF2/AF3 inference or membrane-pore acceptance.

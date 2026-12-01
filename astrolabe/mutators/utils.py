@@ -1061,6 +1061,7 @@ def prepare_exclude_sites(
         if (
             sum(mutable_mask_wt_selector[name]) == 0
             and fallback_to_all_mutable_if_selector_empty
+            and not isinstance(position_selector, Mapping)
         ):
             logging.warning(
                 "Position selector for protomer %s selected no mutable positions; "

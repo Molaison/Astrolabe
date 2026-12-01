@@ -24,7 +24,8 @@ class SelectorRegistry(OperationOwner):
     """The owning registry for position selectors.
 
     Context is one of:
-    - ``complex_poses``: construct with ``(complex_poses, merge="any")``
+    - ``selection_context``: produce occurrence-local sites
+    - ``complex_poses``: legacy, construct with ``(complex_poses, merge="any")``
     - ``evaluation_result,protomers``: construct with those two positional values
     """
 
@@ -43,7 +44,7 @@ class SelectorRegistry(OperationOwner):
     ) -> SelectorRegistration:
         if not name or not module or not class_name:
             raise ValueError("selector name, module, and class_name are required")
-        if context not in {"complex_poses", "evaluation_result,protomers"}:
+        if context not in {"selection_context", "complex_poses", "evaluation_result,protomers"}:
             raise ValueError(f"unsupported selector context {context!r}")
         registration = SelectorRegistration(
             name=name,
@@ -97,6 +98,8 @@ class SelectorRegistry(OperationOwner):
             registration = cls.get(variable)
             module = importlib.import_module(registration.module)
             selector_cls = getattr(module, registration.class_name)
+            if registration.context == "selection_context":
+                raise ValueError(f"{variable} requires the occurrence-aware select() API")
             if registration.context == "complex_poses":
                 environment[variable] = partial(
                     selector_cls,
@@ -115,19 +118,18 @@ class SelectorRegistry(OperationOwner):
 def _register_defaults() -> None:
     defaults = (
         ("sse", "astrolabe.selectors.sse", "SecondaryStructurePositionSelector", "complex_poses", True, False),
-        ("cdr", "astrolabe.selectors.cdr", "CDRPositionSelector", "complex_poses", True, False),
-        ("bfactor", "astrolabe.selectors.bfactor", "BFactorPositionSelector", "complex_poses", True, False),
-        ("interface", "astrolabe.selectors.interface", "InterfacePositionSelector", "complex_poses", True, False),
-        ("surface", "astrolabe.selectors.surface", "SurfacePositionSelector", "complex_poses", True, False),
+        ("legacy_cdr", "astrolabe.selectors.cdr", "CDRPositionSelector", "complex_poses", True, False),
+        ("legacy_bfactor", "astrolabe.selectors.bfactor", "BFactorPositionSelector", "complex_poses", True, False),
+        ("legacy_interface", "astrolabe.selectors.interface", "InterfacePositionSelector", "complex_poses", True, False),
+        ("legacy_surface", "astrolabe.selectors.surface", "SurfacePositionSelector", "complex_poses", True, False),
         ("surface_high_sap", "astrolabe.selectors.protein_quality", "SurfaceHighSAPPositionSelector", "complex_poses", True, False),
-        ("buried_unsat", "astrolabe.selectors.protein_quality", "BuriedUnsatPositionSelector", "complex_poses", True, False),
+        ("legacy_buried_unsat", "astrolabe.selectors.protein_quality", "BuriedUnsatPositionSelector", "complex_poses", True, False),
         ("cavity_neighbor", "astrolabe.selectors.protein_quality", "CavityNeighborPositionSelector", "complex_poses", True, False),
         ("ligand_unsat", "astrolabe.selectors.ligand", "LigandUnsatisfiedPolarPositionSelector", "complex_poses", True, False),
-        ("ligand_contact", "astrolabe.selectors.ligand", "LigandContactPositionSelector", "complex_poses", True, False),
+        ("legacy_ligand_contact", "astrolabe.selectors.ligand", "LigandContactPositionSelector", "complex_poses", True, False),
         ("membrane_outer_surface", "astrolabe.selectors.ligand", "MembraneOuterSurfacePositionSelector", "complex_poses", True, True),
-        ("hotspot", "astrolabe.selectors.hotspot", "HotspotAliasPositionSelector", "complex_poses", False, False),
-        ("hole_surface", "astrolabe.selectors.hole", "HoleSurfacePositionSelector", "complex_poses", False, False),
-        ("pore_bottleneck", "astrolabe.selectors.hole", "PoreBottleneckPositionSelector", "complex_poses", False, False),
+        ("hole_surface", "astrolabe.selectors.hole", "HoleSurfacePositionSelector", "complex_poses", True, True),
+        ("pore_bottleneck", "astrolabe.selectors.hole", "PoreBottleneckPositionSelector", "complex_poses", True, True),
         ("long_helix_core", "astrolabe.selectors.sse", "LongHelixCorePositionSelector", "complex_poses", True, False),
         ("long_loop", "astrolabe.selectors.sse", "LongLoopPositionSelector", "complex_poses", True, False),
         ("rosetta_interface_energy", "astrolabe.selectors.rosetta_interface_energy", "RosettaInterfaceEnergyPositionSelector", "evaluation_result,protomers", False, False),
@@ -140,6 +142,17 @@ def _register_defaults() -> None:
             context=context,
             pose_required=pose_required,
             path_only=path_only,
+        )
+    for name in (
+        "positions", "segment", "sequence", "hotspot", "ligand_atoms", "interface",
+        "ligand_contact", "interface_energy", "bfactor", "surface", "cdr", "buried_unsat",
+    ):
+        SelectorRegistry.register(
+            name,
+            module="astrolabe.selectors.leaves",
+            class_name=name,
+            context="selection_context",
+            pose_required=False,
         )
 
 
