@@ -98,6 +98,8 @@ loss:
 
 配体原子可经 [显式原子 identity 入口](loss.md#sample-ligand-atom-ids) 接入同一个 Loss：先把该样本坐标中的局部原子交给 `SelectionContext.ligand_atom_ids`，再核验实际分数轴。跨结构的冻结参考、新几何指标的两侧选区和未标注原子的 token 仍按 [Loss 目标合同](loss.md#selector-metrics) 分开处理。Evaluator 证据侧见[未完成事项](10_evaluator_unification_remaining.md)。
 
+**混用 Evaluator 不要求原生数组同序。** 每份样本单独把物理链和位点标签映射到自己的行或列；断言映射唯一后，用物理链和 1-based 序列位置（配体用显式 canonical atom ID）的顺序取值。不会重排发布的原生数组，也不按同 seed 或样本序号跨 Evaluator 配对。各样本保持等权。缺少标签、重复标签或换生产者后没有同次样本证据会拒绝，不拿旧轴补新数组。f102 的公共 LossEngine 对照同时打乱两条轴并反转样本返回顺序，各分项与目标值一致；另用能显示浮点累加顺序差异的数据核对了规范顺序，见 `/tmp/astrolabe-selector-canonical-order.R2PcP8/loss-order.log`。调度次序单独见[跨阶段真实 CLI 对照](../../verification/evaluator_unification/stage-order.md)：每个 stage 一个 alias，按各自声明的复合物顺序派发，而不是让不同 stage 强制采用同一个顺序。
+
 ### 已有行为与待定语义
 
 | 问题 | 当前行为 | 尚未决定 |
@@ -107,7 +109,7 @@ loss:
 | 配体原子 | 当前只接受显式配对，不按原子顺序或同名推断。 | 对称等价原子、缺原子或不同质子化状态的匹配规则；是否有用户授权的自动配对及歧义时如何拒绝。 |
 | CDR 协议与旧入口 | 当前 `scheme` 选择相应 CDR 定义；旧 `long_*` 和独立膜孔别名仍可读。`membrane()` 管膜，`surface()` 只管溶剂暴露，`pore_bottleneck()` 独立保留。 | 是否把编号 scheme 和 CDR 边界定义拆开配置；是否要迁移旧别名及膜孔对 `complex/segment` 的支持。 |
 
-`complex=` 只限制叶子的取位来源。若 X 只在 `AB` 选中 `A2`，Y 只在 `AC` 选中同一设计链的 `A2`，`X & Y` 在 `chain` 下选中两份 A2，在 `complex` 下为空；`X | Y` 在两种 identity 下都选中两份 A2，并集不能单独区分运算顺序。共享 identity 不是先在各结构中运算再汇总，也不新增这种计算选项。见[公开 `select()` CPU 对照](../../.cursor/skills/verify-astrolabe/features/task-config.md#replay-selector-identity-through-the-python-api)。
+`complex=` 只限制叶子的取位来源。若 X 只在 `AB` 选中 `A2`，Y 只在 `AC` 选中同一设计链的 `A2`，`X & Y` 在 `chain` 下选中两份 A2，在 `complex` 下为空；`X | Y` 在两种 identity 下都选中两份 A2，并集不能单独区分运算顺序。共享 identity 不是先在各结构中运算再汇总，也不新增这种计算选项。见 [TLA+ 有限模型、错误顺序反例和公开 `select()` 对照](../../verification/selector/README.md)。
 
 后端替代不只换依赖名：比较同一输入上的实际位点、科学定义、首轮和跨轮耗时。候选工具和 f102 基准见 [Rosetta 替代比较](../thirdparty_tool_replace_rosetta.md)。安装计划、环境诊断和运行启动复用实际启用的 Selector 后端解析；依赖来源和预检边界见[后端安装交接](../architecture_convergence.md#selector-environment-handoff)。
 

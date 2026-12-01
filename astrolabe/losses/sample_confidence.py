@@ -1,6 +1,7 @@
 """Crop native confidence observations before taking the equal-sample mean."""
 
 from dataclasses import replace
+from math import fsum
 from numbers import Integral
 from pathlib import Path
 from types import SimpleNamespace
@@ -120,7 +121,16 @@ def _axis_indices(axis, size, context, polymer_labels, selected):
     if missing:
         example = min(missing, key=lambda site: (site.chain, str(site.position)))
         raise ValueError(f"{len(missing)} selected site(s) missing from {axis.kind} axis, including {example}")
-    return np.asarray(sorted(indices[site] for site in selected), dtype=int)
+
+    def physical_order(site):
+        if isinstance(site.position, AtomName):
+            return site.chain, 1, context.ligand_atom_ids[site]
+        return site.chain, 0, site.position
+
+    # Keep the native array unchanged. Gather each axis in physical label
+    # order so different native layouts (or a renamed ligand atom) don't
+    # change the order in which the same selected objects are reduced.
+    return np.asarray([indices[site] for site in sorted(selected, key=physical_order)], dtype=int)
 
 
 def _sample_mean(sample, metric, selectors, context):
@@ -196,5 +206,5 @@ def selected_sample_confidence(eval_result, metric, selectors, *, protomers):
                 means.append(_sample_mean(sample, metric, selectors, context))
             except (OSError, RuntimeError, ValueError) as exc:
                 raise ValueError(f"{metric} {state!r} {sample.key} (request {evidence.request_id}): {exc}") from exc
-        result[state] = float(np.mean(means))
+        result[state] = fsum(means) / len(means)
     return result
