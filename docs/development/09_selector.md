@@ -48,7 +48,7 @@ loss:
 | `interface`、`bfactor`、`surface` | Gemmi 按请求读取坐标；SciPy cKDTree 计算最近重原子距离；同一请求复用原子表和距离。Biotite 以 Gemmi 元素半径和 1.4 Å probe 算 SASA，`interface(mode="buried_sasa")` 取解离单链和成对结合的面积差，`surface` 默认取单链 SASA ≥20 Å²。不是原 Rosetta 数值定义；仓库原有相关模板显式固定 `backend='rosetta'` 保留原算法。 |
 | `interface_energy` | 可选 TMol CPU 从原文件构建化学拓扑，核对链及残基标签后，仅提取用户指定的 residue-pair term，例如 `fa_ljrep`、`fa_elec`、`hbond`。数值是指定一侧残基与另一组链的未加权跨链项之和，不是复合体解离或重打包 ΔG。初版限标准蛋白。FoldX 尚未接入；其 [AnalyseComplex](https://foldxsuite.crg.es/command/AnalyseComplex) 的链组分项与 [SequenceDetail](https://foldxsuite.crg.eu/command/SequenceDetail) 的逐残基总量不能直接当成同一个量。 |
 | `cdr` | 默认可选依赖 ANARCII，显式指定 `scheme="imgt" / "chothia" / "kabat"`；按 [IMGT 边界](https://www.imgt.org/IMGTScientificChart/Nomenclature/IMGT-FRCDRdefinition.html)及 [AbNumber 的 Chothia/Kabat 区间](https://raw.githubusercontent.com/prihoda/AbNumber/master/abnumber/common.py)将编号映回输入位置。CPU 单线程、speed 模式、进程常驻与按序列/协议缓存。单次只接受能映回输入的一段可变结构域；不要用它猜 scFv 两个结构域的切分。另有 AbNumber adapter（可用 North，未实跑）；[SAbR](https://github.com/delalamo/SAbR) / IMGT DomainGapAlign 未接入。 |
-| 配体与膜孔 | 常规小分子接触走 `interface(source="polymer", partner="ligand")`，旧 `ligand_contact` 走相同的距离内核。`membrane()` 默认选膜外表面（`region="outer"`），`membrane(region="pore")` 选孔壁；`surface()` 只管溶剂暴露。`pore_bottleneck()` 保留瓶颈排名。旧的 `membrane_outer_surface()` 和 `hole_surface()` 继续可读；HOLE 可直接用结构路径，不必先构造 Rosetta Pose。膜外、孔壁和瓶颈仍返回 legacy chain mask；未验收真实膜孔、逐副本或 segment 输出。 |
+| 配体与膜孔 | 常规小分子接触走 `interface(source="polymer", partner="ligand")`，旧 `ligand_contact` 走相同的距离内核。`membrane()` 默认选膜外表面（`region="outer"`），`membrane(region="pore")` 选孔壁；`surface()` 只管溶剂暴露。`pore_bottleneck()` 保留瓶颈排名。旧的 `membrane_outer_surface()` 和 `hole_surface()` 继续可读；HOLE 可直接用结构路径，不必先构造 Rosetta Pose。真实孔道预测坐标上的孔壁与瓶颈已回放；膜外、孔壁和瓶颈仍只返回 legacy chain mask。 |
 | `buried_unsat` 和旧别名 | `buried_unsat(backend="rosetta", target="polymer" / "ligand_neighbors")` 集中现有入口；旧配体算法选的是周边残基，不冒充配体原子埋藏。独立后端须核对逐原子 SASA、donor/acceptor 与链内和跨链氢键；尚未接入。`long_helix_core` / `long_loop` 保留给旧配置，不作为新语法推广；`sse`、SAP、cavity 的旧实现不在本轮换算。 |
 
 结构输入初版要求一个坐标模型；结构所含聚合物残基须与声明序列对齐。未声明同一物理链的不同文件不共享身份。聚合物与配体共用同一个作者链 ID 的结构，需要先提供分开的坐标链。常驻 ANARCII 和请求内结构缓存与模型调度无关。
@@ -73,7 +73,7 @@ loss:
 
 `complex=` 只限制叶子的取位来源。若 X 只在 `AB` 选中 `A2`，Y 只在 `AC` 选中同一设计链的 `A2`，`X & Y` 在 `chain` 下选中两份 A2，在 `complex` 下为空；`X | Y` 在两种 identity 下都选中两份 A2，并集不能单独区分运算顺序。共享 identity 不是先在各结构中运算再汇总，也不新增这种计算选项。见[公开 `select()` CPU 对照](../../.cursor/skills/verify-astrolabe/features/task-config.md#replay-selector-identity-through-the-python-api)。
 
-后端替代不只换依赖名：比较同一输入上的实际位点、科学定义、首轮和跨轮耗时。候选工具与关闭条件见 [Rosetta 替代比较](../thirdparty_tool_replace_rosetta.md)。安装计划当前未完整识别显式 Selector 后端，见[已复现的交接缺口](../architecture_convergence.md#selector-environment-handoff)。
+后端替代不只换依赖名：比较同一输入上的实际位点、科学定义、首轮和跨轮耗时。候选工具和 f102 基准见 [Rosetta 替代比较](../thirdparty_tool_replace_rosetta.md)。安装计划、环境诊断和运行启动复用实际启用的 Selector 后端解析；依赖来源和预检边界见[后端安装交接](../architecture_convergence.md#selector-environment-handoff)。
 
 ## f102 CPU 验收
 
