@@ -7,14 +7,14 @@ mutator:
     interface_mpnn:
       _type: LigandMPNN
       temperature: 0.3
-      position_selector: interface(mode='buried_sasa', buried_sasa_cutoff=10.0)
+      position_selector: interface(mode='buried_sasa', backend='rosetta', buried_sasa_cutoff=10.0)
       ligand_mpnn_use_side_chain_context: 1
       fallback_to_all_mutable_if_selector_empty: false
     surface_mpnn:
       _type: LigandMPNN
       model_type: soluble_mpnn
       temperature: 0.3
-      position_selector: not interface(mode='buried_sasa', buried_sasa_cutoff=10.0)
+      position_selector: not interface(mode='buried_sasa', backend='rosetta', buried_sasa_cutoff=10.0)
       fallback_to_all_mutable_if_selector_empty: false
 loss:
   loss_terms:

@@ -84,13 +84,14 @@ def _source_loss_optional():
     return optional
 
 
-def _check_selector(expression, path, errors):
-    if expression in (None, "None"):
+def _check_selector(expression, path, errors, *, mutation=True):
+    if expression is None:
         return
-    names = _check_expression(expression, path, errors)
-    from astrolabe.selectors.registry import SelectorRegistry
-    for name in names - set(SelectorRegistry.list_available()):
-        errors.append(f"{path}: unknown selector {name!r}")
+    from astrolabe.selectors.utils import validate_selector
+    try:
+        validate_selector(expression, default_identity="chain" if mutation else None, mutation=mutation)
+    except (ValueError, SyntaxError) as exc:
+        errors.append(f"{path}: {exc}")
 
 
 class StartupValidationError(ValueError):
@@ -527,6 +528,8 @@ def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment
                 ))
             if family == "loss":
                 active_losses[alias] = resolved
+                if kind in {"plddt", "pae", "pde"} and resolved.get("selector") is not None:
+                    _check_selector(resolved["selector"], f"{path}.selector", errors, mutation=False)
                 if kind not in loss_names:
                     errors.append(f"{path}._type: unknown loss {kind!r}")
                 metadata = None
@@ -626,14 +629,20 @@ def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment
     if selector_expression is not None:
         selector_expression = resolve(cfg.mutator.selector_expression, "mutator.selector_expression")
         if isinstance(selector_expression, str):
-            pieces = selector_expression.split(";") if ":" in selector_expression else [selector_expression]
-            for piece in pieces:
-                if ":" in selector_expression:
-                    alias, _, expression = piece.partition(":")
-                    if alias.strip() in selected["mutator"]:
-                        _check_selector(expression.strip(), f"mutator.selector_expression.{alias.strip()}", errors)
+            from tokenize import TokenError
+            from astrolabe.selectors.utils import split_legacy_selector_aliases
+
+            try:
+                aliases = split_legacy_selector_aliases(selector_expression)
+            except (ValueError, TokenError, SyntaxError) as exc:
+                errors.append(f"mutator.selector_expression: {exc}")
+            else:
+                if aliases is None:
+                    _check_selector(selector_expression, "mutator.selector_expression", errors)
                 else:
-                    _check_selector(piece, "mutator.selector_expression", errors)
+                    for alias, expression in aliases.items():
+                        if alias in selected["mutator"]:
+                            _check_selector(expression, f"mutator.selector_expression.{alias}", errors)
         else:
             errors.append("mutator.selector_expression: expected a string")
 
@@ -766,8 +775,10 @@ def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment
 
     from astrolabe.configuration import validate_execution_selection
     from astrolabe.evaluator_startup import initialization_options, validate_independent_plan
+    from astrolabe.mutator_config import validate_proposal_batch
     try:
         validate_execution_selection(cfg)
+        validate_proposal_batch(raw, stages, terms_by_family["mutator"], terms_by_family["evaluator"])
         _workers, initialization_seed = initialization_options(cfg.get("evaluator", {}))
         validate_independent_plan(active_evaluators, initialization_seed)
     except (ValueError, TypeError) as exc:

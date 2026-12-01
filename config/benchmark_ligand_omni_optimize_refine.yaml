@@ -47,7 +47,7 @@ mutator:
       temperature: 0.22
       predocker: null
       position_selector: >-
-        (buried_unsat(threshold=1.0, ignore_surface_res=True, method='buried_polar_proxy')
+        (buried_unsat(backend='rosetta', threshold=1.0, ignore_surface_res=True, method='buried_polar_proxy')
         or cavity_neighbor(holes_threshold=40.0, neighbor_distance=5.0, method='packstat'))
         and not ligand_contact(ligand_targets=['B'], distance_max=4.5)
     LigandMPNN_surface_cleanup:
@@ -57,7 +57,7 @@ mutator:
       predocker: null
       position_selector: >-
         (surface_high_sap(threshold=2.5)
-        or (surface() and not ligand_contact(ligand_targets=['B'], distance_max=6.0)))
+        or (surface(backend='rosetta') and not ligand_contact(ligand_targets=['B'], distance_max=6.0)))
         and not ligand_contact(ligand_targets=['B'], distance_max=4.5)
 
 evaluator:

@@ -1,0 +1,63 @@
+# 09｜Selector：按位置配对，不把结构或分数合并
+
+选区的输入是**提交序列、结构坐标或显式位置**；输出是选中的**复合物、物理链副本、聚合物位置或配体原子**。Mutator 把选区投影到设计链；Loss 用显式分数轴取子数组。两者都使用 [`select()`](../../astrolabe/selectors/utils.py)，不再各自解释集合表达式。本轮在本地 `main` 的 `68c4122` 基线上接入；没有运行或重配生产批次。
+
+## 语法与 identity
+
+新配置一律用 `expression` 和 `identity`：
+
+```yaml
+mutator:
+  mutator_terms:
+    MCMC:
+      _type: mcmc
+      position_selector:
+        identity: segment
+        expression: positions("2-5", protomer="A") & ~hotspot("fixed_motif:1-2")
+loss:
+  loss_terms:
+    selected_plddt:
+      _type: plddt
+      _for: [AB]
+      selector:
+        identity: chain
+        expression: >-
+          positions("2-12", protomer="A") &
+          interface(5.0, source="protomer:A", side="source")
+```
+
+- `|` / `or` 取并集，`&` / `and` 取交集，`-` 取差集，`^` 取对称差，`~` / `not` 取相对输入位置全集的补集。混用运算符时写括号。只允许已登记的 selector 调用与字面量参数；历史 `+` 仍是交集，不将它重新解释为并集。
+- `positions()` 用 **1-based 序列位置**，不是 PDB 作者编号；`sequence()` 匹配字面序列片段；`segment()` 使用声明的共享 segment ID，Astrolabe 配置中的 segment 别名可继续用 `hotspot()`。链可以用 `chain=`（物理链 ID）、`protomer=`（设计链）或 `complex=` 限定。直接 Python 输入用 [`SelectionContext`](../../astrolabe/selectors/selection.py)：序列可用 `from_sequences`，结构文件可用 `from_structures`，需要为不同文件声明同一条链或同一 segment 时显式传入 `Chain`、`SegmentSpan`。
+- 每个叶子先在物理副本上取位置，再把位置提升到所选 identity 并执行表达式，最后展开到物理副本。假设叶子选中 `AB.A:2` 和 `AC.A:5`：
+
+  | identity | 展开后的选区 |
+  | --- | --- |
+  | `complex` | `AB.A` 只取 2，`AC.A` 只取 5；同一复合物内的同源链副本也独立。 |
+  | `chain` | 两份 A 都取 {2, 5}；不同设计链不会因序列相同而合并。 |
+  | `segment` | 将 2、5 换算到声明的 segment 内位置，再投影到引用该 segment 的所有链和副本。 |
+
+  例如 chain identity 下的 `not interface()` 是各副本界面并集的补集，不是先在各副本取补集再合并。`complex=` 约束叶子的来源；若选了共享 identity，位置仍可传播给其他复合物。
+- 小分子不占用序列位置。`ligand_atoms(names=...)` 选坐标本地原子（残基编号、插入码、组件名、原子名）。跨复合物只按 `SelectionContext.ligand_atom_ids` 中显式、在各副本内一对一的参考原子 ID 配对；不按文件顺序、原子名相同或同元素猜配对。当前内置置信度 Loss 只消费聚合物轴，未提供小分子 token/原子 Loss 轴。
+
+## 消费方与后端边界
+
+| 入口 | 本轮行为 |
+| --- | --- |
+| Mutator `position_selector` | 新映射接受 `chain` / `segment`；不把 complex-local 掩码压成单一突变名单。显式映射选空时不回到全可变区域；历史字符串仍用 chain identity 和它原有的空选区回退配置。 |
+| Loss `plddt` / `pae` / `pde` | 按已验证的 `residue_order` 取位置。PAE/PDE 对两条轴都用同一选区；每个样本独立裁剪再求均值，`_for` 只限制出分复合物，不提前丢弃用于并集的复合物。无轴、形状不符、选区为空不补零。AF2 在输出链索引和残基序列都能核对时提供轴；不按 AF3 数组长度或最佳 CIF 猜轴。结构 selector 使用指定坐标定义区域，不声称该坐标与每个分数样本是同一个预测。 |
+| `interface`、`bfactor`、`surface` | Gemmi 按请求读取坐标；SciPy cKDTree 计算最近重原子距离；同一请求复用原子表和距离。Biotite 以 Gemmi 元素半径和 1.4 Å probe 算 SASA，`interface(mode="buried_sasa")` 取解离单链和成对结合的面积差，`surface` 默认取单链 SASA ≥20 Å²。不是原 Rosetta 数值定义；仓库原有相关模板显式固定 `backend='rosetta'` 保留原算法。 |
+| `interface_energy` | 可选 TMol CPU 从原文件构建化学拓扑，核对链及残基标签后，仅提取用户指定的 residue-pair term，例如 `fa_ljrep`、`fa_elec`、`hbond`。数值是指定一侧残基与另一组链的未加权跨链项之和，不是复合体解离或重打包 ΔG。初版限标准蛋白。FoldX 尚未接入；其 [AnalyseComplex](https://foldxsuite.crg.es/command/AnalyseComplex) 的链组分项与 [SequenceDetail](https://foldxsuite.crg.eu/command/SequenceDetail) 的逐残基总量不能直接当成同一个量。 |
+| `cdr` | 默认可选依赖 ANARCII，显式指定 `scheme="imgt" / "chothia" / "kabat"`；按 [IMGT 边界](https://www.imgt.org/IMGTScientificChart/Nomenclature/IMGT-FRCDRdefinition.html)及 [AbNumber 的 Chothia/Kabat 区间](https://raw.githubusercontent.com/prihoda/AbNumber/master/abnumber/common.py)将编号映回输入位置。CPU 单线程、speed 模式、进程常驻与按序列/协议缓存。单次只接受能映回输入的一段可变结构域；不要用它猜 scFv 两个结构域的切分。另有 AbNumber adapter（可用 North，未实跑）；[SAbR](https://github.com/delalamo/SAbR) / IMGT DomainGapAlign 未接入。 |
+| 配体与膜孔 | 常规小分子接触走 `interface(source="polymer", partner="ligand")`，旧 `ligand_contact` 走相同的距离内核。`surface(region="membrane_outer")`、`surface(region="pore")` 复用现有表面实现；`pore_bottleneck()` 保留瓶颈排名，HOLE 可直接用结构路径，不必先构造 Rosetta Pose。这三条仍返回 legacy chain mask；未验收真实膜孔、逐副本或 segment 输出。 |
+| `buried_unsat` 和旧别名 | `buried_unsat(backend="rosetta", target="polymer" / "ligand_neighbors")` 集中现有入口；旧配体算法选的是周边残基，不冒充配体原子埋藏。独立后端须核对逐原子 SASA、donor/acceptor 与链内和跨链氢键；尚未接入。`long_helix_core` / `long_loop` 保留给旧配置，不作为新语法推广；`sse`、SAP、cavity 的旧实现不在本轮换算。 |
+
+结构输入初版要求一个坐标模型；结构所含聚合物残基须与声明序列对齐。未声明同一物理链的不同文件不共享身份。聚合物与配体共用同一个作者链 ID 的结构，需要先提供分开的坐标链。常驻 ANARCII 和请求内结构缓存与模型调度无关。
+
+## f102 CPU 验收
+
+- 公共 `astrolabe run`：用仓库现有 Sequence/MCMC CPU YAML、seed 17、每步 1 次编辑预算；有效表达式为 `positions("2-3", protomer="A") and not positions(3)`。实际 MCMC 只提案 A2:C→G；随后按原权重拒绝，流程成功。相同配置将 identity 改成 `complex`，在启动校验被拒绝。
+- 公共 LossEngine：AB、AC 分别给定一列人工 pLDDT，故意颠倒 AB 的 A1/A2 轴顺序。complex、chain、segment 下 AB/AC 的平均值依次为 `0.1/0.7`、`0.5/0.5`、`0.6/0.5`；第三种多出的值来自 AB 的 B 链对共享 segment 的引用。核对了 `_for=AB` 仍纳入 AC 的选区以组成链并集、轴能随原生回执恢复、缺轴结果不能继承上一生产者的轴。该检查不是模型准确性验证。
+- [1BRS](https://www.rcsb.org/structure/1BRS) A/D：4 Å 重原子接触选中 16 / 14 个残基，和同坐标的穷举距离结果一致。ΔSASA >10 Å² 也选中 30 个，但两套选区仅重合 27 个，不能视为同一指标。单次 f102 CPU 进程中首次接触调用含依赖加载约 367 ms；同一坐标请求复用缓存的 12 次中位数 1.14 ms（不含首次文件读取）。没有和 Rosetta 做速度比较。
+- 同一对 1BRS 链，TMol 0.2.0 对 A 链取未加权跨链贡献 >0.1：`fa_ljrep` 选 12 个，`fa_elec` 选 4 个。每个项从 A、D 两侧分别求和的差均低于 2×10⁻⁶。首次读取并准备 TMol pose 约 18 s，复用同 pose 换分项约 24 ms，重复同已缓存项约 1.5 ms；每种只计一次，不是批量吞吐。
+- 真实 ANARCII 2.0.8 对仓库 `vhh__boltzgen_7eow` 一条序列：IMGT 37 个选中位点、Chothia 32 个；两个协议不应混用。合成配体对照调换原子顺序和名字：无显式映射只选 `AB.O1`，提供映射后同时选中 `AC.OX`。
+- 证据目录：`/tmp/astrolabe-selector-acceptance.5yTG02`。未进行 AF2/AF3 原生推理、真实膜孔回放或生产部署。

@@ -16,19 +16,64 @@ from astrolabe.losses.base import loss_registry
 from astrolabe.losses.utils import pae_residue_aggregation
 
 
-# todo enable selector for those residue-wise scores, plddt, pae, hotspot_dsasa
+def _selected_confidence(eval_result, metric, selector, *, rank, selector_context):
+    from astrolabe.selectors.selection import SelectionContext, Site
+    from astrolabe.selectors.utils import select
+
+    context = selector_context
+    if context is None:
+        context = SelectionContext.from_evaluation(eval_result, global_config.protomers)
+    selected = select(selector, context, ligand_atoms=False).sites
+    orders = getattr(eval_result, "residue_order", None) or {}
+    scores = {}
+    for name in eval_result.names:
+        if not orders.get(name):
+            raise ValueError(f"{metric} selector requires a verified residue score axis for {name!r}")
+        axis = tuple(Site(name, chain, pos) for chain, pos in orders[name])
+        expected = {
+            entry.site(pos) for entry in context.chains
+            if entry.complex == name and entry.sequence is not None
+            for pos in range(1, len(entry.sequence) + 1)
+        }
+        if len(axis) != len(expected) or set(axis) != expected:
+            raise ValueError(f"{metric} selector: score axis does not match polymer positions of {name!r}")
+        indices = np.flatnonzero([site in selected for site in axis])
+        if not len(indices):
+            raise ValueError(f"{metric} selector selected no polymer positions in {name!r}")
+        values = (eval_result[metric] or {}).get(name)
+        if values is None or len(values) == 0:
+            raise ValueError(f"No {metric} observations for {name!r}")
+        means = []
+        for sample in values:
+            array = np.asarray(sample)
+            if array.shape != (len(axis),) * rank:
+                raise ValueError(f"{metric} selector: array shape {array.shape} does not match the score axis of {name!r}")
+            subset = array[indices] if rank == 1 else array[np.ix_(indices, indices)]
+            means.append(np.mean(subset))
+        scores[name] = float(np.mean(means))
+    return scores
 
 
-@loss_registry.register(description="Mean predicted aligned error (PAE) score")
-def pae(eval_result, normalize_factor=20):
+@loss_registry.register(description="Mean predicted aligned error (PAE) score", optional_params=["normalize_factor", "selector"])
+def pae(eval_result, normalize_factor=20, selector=None, *, selector_context=None):
+    if selector is not None:
+        scores = _selected_confidence(
+            eval_result, "pae", selector, rank=2, selector_context=selector_context,
+        )
+        return {name: score / normalize_factor for name, score in scores.items()}
     return {
         name: np.mean(eval_result["pae"][name]) / normalize_factor
         for name in eval_result.names
     }
 
 
-@loss_registry.register(description="Mean predicted distance error (PDE) score")
-def pde(eval_result, normalize_factor=20):
+@loss_registry.register(description="Mean predicted distance error (PDE) score", optional_params=["normalize_factor", "selector"])
+def pde(eval_result, normalize_factor=20, selector=None, *, selector_context=None):
+    if selector is not None:
+        scores = _selected_confidence(
+            eval_result, "pde", selector, rank=2, selector_context=selector_context,
+        )
+        return {name: score / normalize_factor for name, score in scores.items()}
     return {
         name: np.mean(eval_result["pde"][name]) / normalize_factor
         for name in eval_result.names
@@ -41,9 +86,13 @@ def ptm(eval_result):
     return {name: np.mean(eval_result["ptm"][name]) for name in eval_result.names}
 
 
-@loss_registry.register(description="Mean predicted LDDT score normalized to [0,1]")
-def plddt(eval_result):
+@loss_registry.register(description="Mean predicted LDDT score normalized to [0,1]", optional_params=["selector"])
+def plddt(eval_result, selector=None, *, selector_context=None):
     """Calculate mean predicted LDDT score."""
+    if selector is not None:
+        return _selected_confidence(
+            eval_result, "plddt", selector, rank=1, selector_context=selector_context,
+        )
     return {name: np.mean(eval_result["plddt"][name]) for name in eval_result.names}
 
 

@@ -2,6 +2,7 @@ import ast
 import copy
 import functools
 import hashlib
+import inspect
 import logging
 import math
 from collections import defaultdict
@@ -740,6 +741,7 @@ class LossEngine:
     def _extract_scores_from_specs(self, eval_result, loss_specs) -> tuple:
         """Extract scores using an explicit set of loss specs."""
         loss_per_term_per_oligo = {}
+        selector_context = None
         stage, step = self._event_context()
 
         for loss_name, (spec, loss_func, params) in loss_specs.items():
@@ -774,6 +776,13 @@ class LossEngine:
                     scores = {}
                     span.skip(result="no_matching_oligomer", result_count=0)
                 else:
+                    if call_params.get("selector") is not None and "selector_context" in inspect.signature(loss_func).parameters:
+                        if selector_context is None:
+                            from astrolabe.selectors.selection import SelectionContext
+
+                            # _for restricts output, not the complexes supplying a shared identity mask.
+                            selector_context = SelectionContext.from_evaluation(eval_result, self.runtime_context.protomers)
+                        call_params["selector_context"] = selector_context
                     scores = loss_func(this_eval_result, **call_params)
                     if isinstance(scores, dict):
                         values = list(scores.values())

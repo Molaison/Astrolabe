@@ -111,7 +111,8 @@ def _allocated_count(total, weights, alias):
     return counts[alias] + int(alias in ranked[:remaining])
 
 
-def current_mutation_count(*, weight=1.0, alias=None, maximum=None, runtime=None) -> int:
+def current_mutation_count(*, weight=1.0, alias=None, maximum=None, runtime=None,
+                           unordered=False) -> int:
     """Read the active stage policy afresh, then apply its mutator allocation."""
     if runtime is None:
         from astrolabe.core import global_config
@@ -140,6 +141,8 @@ def current_mutation_count(*, weight=1.0, alias=None, maximum=None, runtime=None
         runtime.set_variable("mutation_num", base_count)
     weights = getattr(stage_manager, "current_mutator_weights", {}) if alias is not None else {}
     if alias in weights:
+        if unordered:
+            weights = dict(sorted(weights.items()))
         count = _allocated_count(base_count, weights, alias)
     else:
         if isinstance(weight, bool) or not math.isfinite(float(weight)) or float(weight) < 0:

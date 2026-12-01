@@ -6791,7 +6791,7 @@ def _build_parser() -> argparse.ArgumentParser:
     run_p.add_argument(
         "--proposal-only",
         action="store_true",
-        help="Run one native mutation step from a retained generated_structure and write proposal.json.",
+        help="Write proposals.json for mutator.proposal_batch, or one native proposal.json from retained generated_structure.",
     )
     run_p.add_argument(
         "hydra_overrides",

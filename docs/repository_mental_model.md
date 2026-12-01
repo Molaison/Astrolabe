@@ -29,6 +29,8 @@ CLI / Hydra -> Astrolabe.run -> run_repeats -> _run_pipeline
 | Environment preparation | `runtime_usage.py`, `environment_plan.py`, `scripts/install.py` | Compose the run selection, then prepare only its dependencies. The shared Torch/JAX lock and explicit SIF parent govern image additions; site assets stay external. |
 | Runtime data | `core/global_config.py` | One store, facade forwarding, contexts remain bound across reset. Legacy callers still require process isolation. |
 | Shared design / edits | `core/protomer_config_parser.py` | Object identity, pending vs accepted, pre-update rollback and locked/fixed/PTM/covalent constraints. |
+| Selector identity | `selectors/{selection,utils,structure}.py` | Compose occurrence-local sites at declared complex/chain/segment identity. Mutation projects to design chains; confidence loss needs the evaluator's verified residue axis. See [Selector contract and CPU evidence](development/09_selector.md). |
+| Opt-in proposal batches | `mutators/proposal_batch.py` | `run --proposal-only` can collect MCMC edits and MPNN probabilities through resident daemons, compose a bounded batch, and write `proposals.json`. It does not evaluate or accept these candidates. |
 | Prediction / evidence | `core/folding_input.py`, `evaluators/{utils,evidence}.py` | Isolated outgoing transport graph; numerical and evidence fields merge separately; unknown sample alignment stays unknown. |
 | Assessment / acceptance | `losses/base.py`, `decision_context.py`, `decision_maker.py` | Higher is better; last accepted baseline; hard gates; rejected evidence can affect prefix stopping. |
 | Stage entry | `stage_manager.py`, `stage_transaction.py`, `stage_transition.py` | Committed source may differ from execution target. A rejected direct stage entry does not undo an already accepted mutation. |
@@ -82,6 +84,15 @@ Backend-native joint or reconstruction operations need an explicit contract for
 how they consume that policy. A joint sample cannot be made budget-compliant by
 silently replacing some of its residues afterwards. Sample multiplicity,
 trajectory acceptance and mutation-budget resolution remain separate owners.
+
+`mutator.proposal_batch.count` limits composition draws, not mutation count or
+native MPNN sample count. The default `unordered` batch mode uses canonical alias
+order to settle equal budget remainders, then samples overlapping sites from
+one equally weighted contribution per participating alias. The ordinary
+trajectory retains stage order and its existing RNG path. `mode: stack` draws
+one candidate; each subsequent MCMC alias sees the materialized sequence from
+the previous step. Neither mode changes evaluator structures or acceptance.
+See [CLI and acceptance](architecture_convergence.md#mutator-daemon-proposal-batch-v1).
 
 User profiles may intentionally contain `???`. Preserve those missing values
 until the actual case supplies them; validation must not invent inputs, scores

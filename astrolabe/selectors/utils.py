@@ -1,109 +1,243 @@
+"""Shared selector expressions for mutation, score reduction, and direct use."""
+
+from __future__ import annotations
+
 import ast
+from collections.abc import Mapping
+from functools import lru_cache
+import importlib
+import io
+import operator
+import re
+import tokenize
+from types import SimpleNamespace
 
 import numpy as np
 
 from astrolabe.selectors.registry import SelectorRegistry
+from astrolabe.selectors.selection import IDENTITIES, Selection, SelectionContext
 
 
-class _SelectorExpressionTransformer(ast.NodeTransformer):
-    def visit_BoolOp(self, node):
-        values = [self.visit(v) for v in node.values]
-        if isinstance(node.op, ast.And):
-            op_cls = ast.BitAnd
-        elif isinstance(node.op, ast.Or):
-            op_cls = ast.BitOr
-        else:
-            return node
-
-        expr = values[0]
-        for value in values[1:]:
-            expr = ast.copy_location(
-                ast.BinOp(left=expr, op=op_cls(), right=value), node
-            )
-        return expr
-
-    def visit_UnaryOp(self, node):
-        operand = self.visit(node.operand)
-        if isinstance(node.op, ast.Not):
-            return ast.copy_location(ast.UnaryOp(op=ast.Invert(), operand=operand), node)
-        return ast.copy_location(ast.UnaryOp(op=node.op, operand=operand), node)
+_OPERATORS = {
+    ast.BitAnd: operator.and_, ast.BitOr: operator.or_, ast.BitXor: operator.xor,
+    ast.Sub: operator.sub, ast.Add: operator.and_,  # legacy '+' was intersection
+    ast.And: operator.and_, ast.Or: operator.or_,
+}
 
 
-def construct_position_selector(
-    expression, evaluation_result, protomers
-):
-    default_sites = {name: np.ones(protomer.length, dtype=bool) for name, protomer in protomers.items()}
-    if expression == "None" or expression is None:
-        return default_sites
+def _arguments(node):
+    try:
+        args = [ast.literal_eval(arg) for arg in node.args]
+        kwargs = {}
+        for kw in node.keywords:
+            if kw.arg is None or kw.arg in kwargs:
+                raise ValueError
+            kwargs[kw.arg] = ast.literal_eval(kw.value)
+    except (ValueError, TypeError) as exc:
+        raise ValueError("Selector arguments must be literals with unique keyword names") from exc
+    return args, kwargs
 
-    position_vars = extract_variables(expression)
-    complex_poses = getattr(evaluation_result, "complex_poses", None)
-    if complex_poses is None:
-        pose_vars = position_vars & SelectorRegistry.pose_required_variables()
-        if pose_vars:
-            complex_paths = getattr(evaluation_result, "complex_paths", None)
-            if not complex_paths:
-                raise ValueError(
-                    "Position selector expression requires evaluated complex paths "
-                    "to construct ComplexPoses."
-                )
-            from astrolabe.evaluators.utils import ComplexPoses
 
-            path_only_vars = SelectorRegistry.path_only_variables()
-            if pose_vars <= path_only_vars:
-                complex_poses = ComplexPoses({})
-                complex_poses.complex_paths = dict(complex_paths)
-            else:
-                complex_poses = ComplexPoses.construct_complex_poses(evaluation_result)
-                complex_poses.complex_paths = dict(complex_paths)
-            try:
-                evaluation_result.complex_poses = complex_poses
-            except Exception:
-                pass
-        else:
-            from astrolabe.evaluators.utils import ComplexPoses
+@lru_cache(maxsize=64)
+def _parse(expression):
+    def validate(node):
+        if isinstance(node, ast.Constant) and (node.value is None or type(node.value) is bool):
+            return
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            SelectorRegistry.get(node.func.id)
+            _arguments(node)
+            return
+        if isinstance(node, ast.BinOp) and type(node.op) in _OPERATORS:
+            validate(node.left)
+            validate(node.right)
+            return
+        if isinstance(node, ast.BoolOp):
+            for value in node.values:
+                validate(value)
+            return
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.Not, ast.Invert)):
+            validate(node.operand)
+            return
+        raise ValueError(f"Unsupported selector expression: {ast.unparse(node)!r}")
 
-            complex_poses = ComplexPoses({})
+    tree = ast.parse(expression, mode="eval").body
+    validate(tree)
+    return tree
+
+
+def _expression(expression):
+    if expression is None or type(expression) is bool:
+        return str(expression)
+    if not isinstance(expression, str) or not expression.strip():
+        raise ValueError("Selector expression must be a non-empty string")
+    return expression.strip()
+
+
+def selector_spec(spec, *, default_identity=None):
+    if isinstance(spec, Mapping):
+        if set(spec) != {"expression", "identity"}:
+            raise ValueError("Selector mappings require exactly 'expression' and 'identity'")
+        expression, identity = spec["expression"], spec["identity"]
     else:
-        complex_paths = getattr(evaluation_result, "complex_paths", None)
-        if complex_paths and not hasattr(complex_poses, "complex_paths"):
-            complex_poses.complex_paths = dict(complex_paths)
-
-    env = SelectorRegistry.construct_environment(
-        position_vars,
-        complex_poses=complex_poses,
-        evaluation_result=evaluation_result,
-        protomers=protomers,
-    )
-
-    tree = ast.parse(expression, mode="eval")
-    tree = _SelectorExpressionTransformer().visit(tree)
-    ast.fix_missing_locations(tree)
-    eval_globals = {"__builtins__": {}}
-    eval_globals.update(env)
-    final_selector = eval(compile(tree, "<position_selector>", "eval"), eval_globals)
+        expression, identity = spec, default_identity
+    if not isinstance(identity, str) or identity not in IDENTITIES:
+        raise ValueError("Selector requires explicit identity: complex, chain, or segment")
+    return _expression(expression), identity
 
 
-    if final_selector is None:
-        return default_sites
+def validate_selector(spec, *, default_identity=None, mutation=False):
+    expression, identity = selector_spec(spec, default_identity=default_identity)
+    if mutation and identity == "complex":
+        raise ValueError("Mutator selectors require chain or segment identity")
+    _parse(expression)
 
-    if isinstance(final_selector, bool):
-        if final_selector:
-            return default_sites
-        return {
-            proto: np.zeros_like(mask, dtype=bool)
-            for proto, mask in default_sites.items()
-        }
 
-    result = {}
-    for proto, base_mask in default_sites.items():
-        selector_mask = final_selector.sites.get(proto)
-        if selector_mask is None:
-            result[proto] = base_mask.copy()
+def split_legacy_selector_aliases(expression):
+    """Read `alias: expr; alias: expr` without splitting literals in a call."""
+    if not re.match(r"^\s*[\w.-]+\s*:", expression):
+        return None
+    lines = expression.splitlines(keepends=True)
+    start = 0
+    pieces = []
+    depth = 0
+    for token in tokenize.generate_tokens(io.StringIO(expression).readline):
+        if token.type != tokenize.OP:
+            continue
+        if token.string in ("(", "[", "{"):
+            depth += 1
+        elif token.string in (")", "]", "}"):
+            depth -= 1
+        elif token.string == ";" and depth == 0:
+            row, col = token.start
+            stop = sum(map(len, lines[:row - 1])) + col
+            pieces.append(expression[start:stop])
+            start = stop + 1
+    pieces.append(expression[start:])
+    aliases = {}
+    for piece in pieces:
+        if not piece.strip():
+            continue
+        alias, delimiter, value = piece.partition(":")
+        alias = alias.strip()
+        if not delimiter or not alias or alias in aliases or not value.strip():
+            raise ValueError(f"Invalid alias-qualified position selector: {piece!r}")
+        aliases[alias] = value.strip()
+    return aliases
+
+
+class _SelectionEvaluation:
+    def __init__(self, context, identity, *, atoms):
+        self.context = context
+        self.identity = identity
+        self.projection = context.project(identity, context.universe(atoms=atoms))
+        self.universe = set(self.projection.values())
+        self.results = {}
+        self.legacy_poses = None
+
+    def _legacy(self, name, registration, provider, args, kwargs):
+        if self.identity != "chain":
+            raise ValueError(f"{name} returns protomer masks; it only supports chain identity")
+        evaluation = self.context.evaluation_result
+        if registration.context == "evaluation_result,protomers":
+            if evaluation is None:
+                raise ValueError(f"{name} requires an evaluation result")
+            result = provider(evaluation, self.context.protomers, *args, **kwargs)
         else:
-            result[proto] = np.logical_and(base_mask, selector_mask)
-    return result
+            from astrolabe.evaluators.utils import ComplexPoses
+
+            poses = getattr(evaluation, "complex_poses", None)
+            if registration.path_only and not getattr(poses, "poses", None) and not self.context.structures:
+                raise ValueError(f"{name} requires evaluated complex coordinates")
+            if registration.pose_required and not registration.path_only and not getattr(poses, "poses", None):
+                if self.legacy_poses is None:
+                    if not self.context.structures:
+                        raise ValueError(f"{name} requires evaluated complex coordinates")
+                    self.legacy_poses = ComplexPoses.construct_complex_poses(
+                        SimpleNamespace(complex_paths=self.context.structures)
+                    )
+                poses = self.legacy_poses
+            if poses is None:
+                poses = ComplexPoses({})
+            poses.complex_paths = dict(self.context.structures)
+            result = provider(poses, *args, **kwargs)
+        sites = set()
+        for chain in self.context.chains:
+            if chain.sequence is None or chain.protomer not in result.sites:
+                continue
+            mask = np.asarray(result.sites[chain.protomer], dtype=bool)
+            if mask.shape != (len(chain.sequence),):
+                raise ValueError(f"{name}: mask length does not match {chain.key}")
+            sites.update(chain.site(int(index) + 1) for index in np.flatnonzero(mask))
+        return sites
+
+    def call(self, node):
+        key = ast.dump(node)
+        if key not in self.results:
+            name = node.func.id
+            args, kwargs = _arguments(node)
+            self.results[key] = self.call_provider(name, *args, **kwargs)
+        return self.results[key]
+
+    def call_provider(self, name, *args, **kwargs):
+        registration = SelectorRegistry.get(name)
+        provider = getattr(importlib.import_module(registration.module), registration.class_name)
+        if registration.context == "selection_context":
+            sites = provider(self, *args, **kwargs)
+        else:
+            sites = self._legacy(name, registration, provider, args, kwargs)
+        return {self.projection[site] for site in sites if site in self.projection}
+
+    def local_sites(self, name, *args, **kwargs):
+        """Adapt an explicitly chosen legacy provider before applying set algebra."""
+        registration = SelectorRegistry.get(name)
+        provider = getattr(importlib.import_module(registration.module), registration.class_name)
+        return self._legacy(name, registration, provider, args, kwargs)
+
+    def resolve(self, node):
+        if isinstance(node, ast.Constant):
+            return set() if node.value is False else self.universe
+        if isinstance(node, ast.Call):
+            return self.call(node)
+        if isinstance(node, ast.UnaryOp):
+            return self.universe - self.resolve(node.operand)
+        if isinstance(node, ast.BinOp):
+            return _OPERATORS[type(node.op)](self.resolve(node.left), self.resolve(node.right))
+        values = iter(node.values)
+        result = self.resolve(next(values))
+        for value in values:
+            result = _OPERATORS[type(node.op)](result, self.resolve(value))
+        return result
+
+
+def select(spec, context: SelectionContext, *, identity=None, ligand_atoms=True) -> Selection:
+    """Evaluate in the requested identity space, then expand onto occurrences."""
+    if identity is not None and isinstance(spec, Mapping) and spec.get("identity") != identity:
+        raise ValueError("Selector mapping and explicit identity disagree")
+    expression, identity = selector_spec(spec, default_identity=identity)
+    evaluator = _SelectionEvaluation(context, identity, atoms=ligand_atoms)
+    selected = evaluator.resolve(_parse(expression))
+    return Selection(identity, frozenset(
+        site for site, target in evaluator.projection.items() if target in selected
+    ))
+
+
+def construct_position_selector(expression, evaluation_result, protomers):
+    """Compatibility entry point returning protomer masks for existing Mutators."""
+    default_identity = None if isinstance(expression, Mapping) else "chain"
+    expr, identity = selector_spec(expression, default_identity=default_identity)
+    if identity == "complex":
+        raise ValueError("Mutator selectors require chain or segment identity")
+    if expr in {"None", "True", "False"}:
+        return {
+            name: np.full(protomer.length, expr != "False", dtype=bool)
+            for name, protomer in protomers.items()
+        }
+    context = SelectionContext.from_evaluation(evaluation_result, protomers, include_unobserved=True)
+    masks = select(expr, context, identity=identity, ligand_atoms=False).by_protomer(context)
+    for name, protomer in protomers.items():
+        masks.setdefault(name, np.zeros(protomer.length, dtype=bool))
+    return masks
 
 
 def extract_variables(expr):
-    return {node.id for node in ast.walk(ast.parse(expr)) if isinstance(node, ast.Name)}
+    return {node.func.id for node in ast.walk(_parse(_expression(expr))) if isinstance(node, ast.Call)}

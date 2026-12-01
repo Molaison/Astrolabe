@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import contextmanager
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -112,7 +113,21 @@ class NativeSequenceRunner:
             raise
 
     def design_sequences(self, **features: Any) -> dict[str, Any]:
-        return self.client.request({"features": features})
+        result = self.client.request({"features": features})
+        capture = getattr(self, "_proposal_requests", None)
+        if capture is not None:
+            capture.append(proposal_daemon_receipt(self.client))
+        return result
+
+    @contextmanager
+    def capture_proposal_requests(self):
+        if getattr(self, "_proposal_requests", None) is not None:
+            raise RuntimeError("nested proposal requests on the same sequence runner")
+        self._proposal_requests = []
+        try:
+            yield self._proposal_requests
+        finally:
+            self._proposal_requests = None
 
     @property
     def supports_cooperative_transport(self):
@@ -194,6 +209,19 @@ class NativeSequenceRunner:
     @property
     def pid(self) -> int | None:
         return self.client.pid
+
+
+def proposal_daemon_receipt(client):
+    receipt = client.last_runtime_receipt
+    if not receipt:
+        raise RuntimeError("Mutator daemon returned no runtime receipt")
+    return {
+        "request_id": receipt["request_id"],
+        "model_id": receipt.get("model_id"),
+        "pid": client.pid,
+        "device": client.metadata.get("device"),
+        "stages": receipt.get("stages", ()),
+    }
 
 
 class NativeESMRunner:

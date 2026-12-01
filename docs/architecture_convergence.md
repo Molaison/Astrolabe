@@ -174,6 +174,52 @@ identities are recorded separately in release evidence.
 
 ## Configuration and mutation boundaries
 
+### Mutator daemon proposal batch v1
+
+This opt-in route starts from the default stage's evaluated base. It uses the
+existing daemon owner: one CPU worker for MCMC/PoreBlocker point sampling, and the
+selected family runner for existing LigandMPNN/ProteinMPNN variants. MPNN inputs
+come from evaluation or an explicit `.<module_alias>.structure` reference
+to the evaluated alias. A configured nested Predocker can supply a derived
+structure; the receipt separates that path from the original. The probability
+adapter uses the existing chain/protomer reduction and aligns rows to shared
+Segment identities. A configured `commit_probability` converts the top qualifying
+non-current residues into concrete edits within that alias's budget; other rows
+retain probabilities. Neither field is an evaluator confidence score.
+
+```bash
+./scripts/astrolabe run --task container_smoke --proposal-only -- \
+  'mutator.proposal_batch={count:8}' 'stages.default.mutation_num=2' \
+  +evaluator.evaluator_terms.Sequence._type=sequence stages.default.evaluator=Sequence
+```
+
+The CLI writes `proposals.json` with separate request receipts, concrete edits,
+probability rows and candidate draws. It can return fewer unique candidates than
+requested. `mode: stack` requires `count: 1`: it passes along the temporary
+sequence and restores the base before returning. An MPNN operation may be first
+in this stack; v1 does not automatically condition an MPNN model on a sequence
+that disagrees with its structure input. The independent-structure probability
+path and existing native tied-state path are distinct; separate-state synchronized
+logit fusion and structure-changing Mutators are not migrated. Regular trajectory
+and the prior single generated-structure proposal entry retain their behavior.
+
+**Behavior acceptance (f102, baseline `68c4122`, resident CPU owners).**
+Receipts and logs: `/tmp/astrolabe-mutator-v1-final.1sQquu/`.
+
+| Case | Observed |
+| --- | --- |
+| Unordered MCMC conflict | Two alias requests used the same CPU owner and distinct request IDs. A shared site produced W in 14 and Y in 10 of 24 draws (two distinct candidates); reversing the alias list preserved the candidate receipt, and fixed fragments did not change. This is one replay, not an estimate of convergence or performance. |
+| Ordered MCMC and zero budget | The second alias read the first alias's edited sequence (F → W → Y on the same shared site). Zero budget produced only the original sequence. The ordinary two-step MCMC CLI matched the previous baseline's A/B sequences and acceptance decisions. |
+| PoreBlocker activation | With a constant selector, activation at step 1 produced one edit and activation configured only for step 2 produced no edit at step 1. Both used the CPU owner; pore geometry selection was not tested. |
+| Real ProteinMPNN on two synthetic structures | Independent probability reduction used two requests on the same model owner; the tied-state input used one. Both returned 2 concrete MPNN edits and 10 probability rows at the validation threshold of 0.25. Fixed target sequences remained unchanged and each final candidate respected the four-edit stage budget. |
+| Nested alignment | The retained example `AAA` CIF passed through `LineUp` (`align`) to a separate prepared CIF; the ProteinMPNN daemon used it and returned probabilities for the two mutable identities. |
+| Rejected config | `--dry-run` rejected stack count 2 and an unknown structure alias before loading the proposal backends. |
+
+No candidate was evaluated or accepted by the new route. None of these runs
+qualify GPU scheduling, GPU numerics, throughput, or recovery.
+
+### Prior configuration migration
+
 The run CLI composes a shared YAML or TOML once. The repeat planner freezes
 each repeat index and seed, and the runtime assigns each requested GPU its
 share of the plan in an isolated process. On f102, the existing
@@ -513,6 +559,13 @@ dry-run with example input sequences. These observations do not verify chain
 pTM against a live model, optimized exact activation, GPU inference, or the
 full mutation/acceptance workflow. Existing Full outputs do not contain PAE
 logits or binder pTM; do not rank them by a fabricated substitute.
+
+## Selector acceptance
+
+The Selector change is scoped and verified in [09 Selector](development/09_selector.md):
+the public Astrolabe CLI exercises the explicit mutation mask, and the LossEngine
+uses explicit residue axes for position filtering. Those observations do not
+establish real AF2/AF3 inference or membrane-pore acceptance.
 
 # Configuration-driven environment preparation
 

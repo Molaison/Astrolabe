@@ -3305,6 +3305,16 @@ def _finish_run_provenance(
 
 def _propose_from_initial(args, stage_manager, runtime_config, initial_loader):
     """Materialize the proposed genotype without evaluating or accepting it."""
+    from astrolabe.runtime_support import atomic_text_writer
+
+    if getattr(args.mutator, "proposal_batch", None) is not None:
+        from astrolabe.mutators.proposal_batch import run_proposal_batch
+
+        receipt = run_proposal_batch(args, stage_manager, initial_loader(), runtime_config)
+        with atomic_text_writer(pathlib.Path(args.out_dir) / "proposals.json") as stream:
+            json.dump(receipt, stream, indent=2, allow_nan=False)
+            stream.write("\n")
+        return
     term = args.evaluator.evaluator_terms[stage_manager.execution_setting.evaluator]
     if str(term["_type"]).lower() != "generated_structure":
         raise ValueError("--proposal-only requires the generated_structure evaluator.")
@@ -3332,8 +3342,6 @@ def _propose_from_initial(args, stage_manager, runtime_config, initial_loader):
         )
     finally:
         _finalize_mutator_stack_pre_update(runtime_config, accepted=False)
-    from astrolabe.runtime_support import atomic_text_writer
-
     with atomic_text_writer(pathlib.Path(args.out_dir) / "proposal.json") as stream:
         json.dump(receipt, stream, indent=2, default=str, allow_nan=False)
         stream.write("\n")
