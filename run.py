@@ -2888,6 +2888,7 @@ def _handle_direct_stage_entry(
     runtime_config: Dict,
     stage_manager,
     stage_entry,
+    source_evaluation_result,
 ):
     transition_plan = stage_entry.plan
     previous_stage_result = stage_entry.previous_stage_result
@@ -2919,6 +2920,10 @@ def _handle_direct_stage_entry(
             loss_computer=loss_computer,
         ),
     )
+    if not direct_decision.is_accepted:
+        # The transaction cloned the source before trying the target. On
+        # rollback that clone is not a new evaluation of the accepted parent.
+        return source_evaluation_result
     return resolve_already_accepted_direct_stage_entry_decision(
         direct_decision,
         recompute_last_score=lambda result: decisions.recompute_last_score(
@@ -2973,6 +2978,7 @@ def _handle_stage_entry(
             runtime_config=runtime_config,
             stage_manager=stage_manager,
             stage_entry=transaction,
+            source_evaluation_result=evaluation_result,
         )
     except BaseException as exc:
         error_type = type(exc).__name__

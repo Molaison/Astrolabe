@@ -25,7 +25,6 @@ from astrolabe.mutation_budget import (
 from astrolabe.mutator_config import ProposalBatchConfig, structure_source_alias
 from astrolabe.mutators.ligandmpnn import LigandMPNNMutator
 from astrolabe.mutators.native_daemons import NativeSequenceRunner, proposal_daemon_receipt
-from astrolabe.mutators.proteinmpnn import MultistateProteinMPNNMutator
 from astrolabe.mutators.random_substitution import RandomSubstitutionMutator, generate_aa_freqs
 from astrolabe.mutators.vdm import VDM_PAIR_DAEMON_FACTORY, VdmPairMutator, _structure_sequences
 from astrolabe.mutators.x_mix import XMixMutator
@@ -425,6 +424,8 @@ def _state_probability_rows(base, outputs, scores, exclusions, mutator):
 
 
 def _mpnn_proposal(mutator, base, scores, runtime, budget, reference, commit_probability):
+    from astrolabe.mutators.proteinmpnn import MultistateProteinMPNNMutator
+
     runner = mutator.runner
     if not isinstance(runner, NativeSequenceRunner) or not getattr(runner.client.owner, "socket_path", None):
         raise ValueError(f"{mutator.alias!r} does not use a daemon MPNN runner")
@@ -816,6 +817,14 @@ class TrajectoryProposalSupply:
             tuple(stage_manager.current_oligo), tuple(stage_manager.current_mutator_weights.items()),
             current_mutation_count(), tuple(current.sequences.items()), frozenset(current.protected),
         )
+        parent_receipt = {
+            "parent_revision": accepted_revision,
+            "stage": stage_manager.current_stage,
+            "parent_evaluation_invocation_ids": list(dict.fromkeys(
+                record.invocation_id
+                for record in (getattr(scores, "evaluation_records", None) or ())
+            )),
+        }
         out = Path(args.out_dir) / "proposal_steps"
         out.mkdir(exist_ok=True)
         if (not reusable or self.parent != parent or self.scores is not scores or self.receipt is None
@@ -831,7 +840,7 @@ class TrajectoryProposalSupply:
             self.parent = parent
             self.scores = scores
             self._publish(out / f"supply-{step:06d}.json", {
-                "parent_revision": accepted_revision, "stage": stage_manager.current_stage, **self.receipt,
+                **parent_receipt, **self.receipt,
             })
         if self.receipt["status"] == "infeasible":
             return ProposalInfeasible(self.receipt["reason"], "unified mutator produced no viable joint proposal")
@@ -850,7 +859,7 @@ class TrajectoryProposalSupply:
         ):
             raise RuntimeError("proposal no longer matches its working sequence")
         self._publish(out / f"step-{step:06d}.json", {
-            "parent_revision": accepted_revision, "stage": stage_manager.current_stage,
+            **parent_receipt,
             "supply_step": self.receipt["step"], "draw": draw, "candidate": candidate,
         })
         manager.add_mutations(
