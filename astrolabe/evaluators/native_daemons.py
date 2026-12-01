@@ -843,31 +843,53 @@ def _chai1_factory(settings: dict[str, Any]) -> Callable[[dict[str, Any]], Any]:
         from astrolabe.evaluators.chai1 import _load_chai1_module
         import astrolabe.evaluators.chai1 as chai_evaluator
         from astrolabe.evaluators.x_masking import patch_chai1_get_esm_embedding_context
+        from astrolabe.provider_runtime import PROVIDER_REQUEST_KEY, load_with_model_provider
 
-        module = _load_chai1_module()
-        provider_request = raw_settings.get("_provider_request") or {}
+        provider_request = raw_settings.get(PROVIDER_REQUEST_KEY) or {}
+        exact = provider_request.get("provider") == "anthropic" and provider_request.get("mode") == "exact"
+        if exact:
+            vendor = Path(chai_evaluator.__file__).resolve().parents[2] / "vendor" / "chai_lab"
+            if (vendor / "chai_lab" / "chai1.py").is_file():
+                raise ValueError(
+                    "Chai-1 exact requires the pinned stock wheel; this evaluator selects "
+                    f"the vendored Chai source at {vendor}"
+                )
+
+        def use_kit_loader(kit, module):
+            if not callable(getattr(module, "load_exported", None)):
+                raise ValueError("Chai-1 exact did not retain the kit's component-load path")
+
+        module, provider_report = load_with_model_provider(
+            "chai1", raw_settings, lambda: _load_chai1_module(preserve_provider_module=exact),
+            use_kit_loader,
+        )
         provider_identity = (
             provider_request.get("model_identity")
             if isinstance(provider_request, Mapping)
             else None
         )
-        component_cache = _install_chai_component_cache(
+        component_cache = None if exact else _install_chai_component_cache(
             module,
             provider_identity=str(provider_identity) if provider_identity else None,
         )
         component_state = {"cached_components": 0, "weights_loaded": False}
 
         def infer(request: Mapping[str, Any]) -> Any:
+            model_options = dict(clean["model_config"])
+            request_options = dict(request["kwargs"])
+            if exact and request_options.get("seed", model_options.get("seed")) is None:
+                raise ValueError("Chai-1 exact requires an explicit inference seed")
             try:
                 with patch_chai1_get_esm_embedding_context(module):
-                    return module.run_inference(**dict(clean["model_config"]), **dict(request["kwargs"]))
+                    return module.run_inference(**model_options, **request_options)
             finally:
-                component_state.update(cached_components=len(component_cache),
-                                       weights_loaded=bool(component_cache))
+                if component_cache is not None:
+                    component_state.update(cached_components=len(component_cache),
+                                           weights_loaded=bool(component_cache))
 
         return infer, {
             "residency": "resident_model",
-            "placement": "component_cpu_offload",
+            "placement": "kit_resident_components" if exact else "component_cpu_offload",
             "device": torch_device,
             "backend": "chai1",
             "supports_constraints": chai_evaluator._CHAI1_SUPPORTS_CONSTRAINTS is True,
@@ -875,7 +897,7 @@ def _chai1_factory(settings: dict[str, Any]) -> Callable[[dict[str, Any]], Any]:
                 signature(module.run_inference).parameters
             ),
             "module_path": chai_evaluator._CHAI1_MODULE_PATH,
-            "component_state": component_state,
+            **({"execution_provider": provider_report} if exact else {"component_state": component_state}),
         }
 
     torch_device = str(dict(settings["model_config"]).get("device") or "auto")

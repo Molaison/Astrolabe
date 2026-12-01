@@ -183,9 +183,10 @@ _PROVIDER_RULES: dict[str, _ProviderRule] = {
             "enable",
             "CHAI1_OPT",
             "exact",
-            False,
-            "The hook patches chai_lab.chai1, which the evaluator calls, but upstream "
-            "run_inference reloads its TorchScript components on every invocation.",
+            True,
+            "Use the stock chai_lab wheel with the kit's resident loader, not "
+            "the vendored constraints fork or a second component cache.",
+            owner="model_loader",
         ),
     ),
     "esmif": _ProviderRule(

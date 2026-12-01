@@ -89,7 +89,7 @@ does not establish numerical equivalence, GPU fit, or throughput.
 | Backend | Mode | Boundary and result |
 |---|---|---|
 | `protenix` | `exact`, explicit `fast`, `big` | `protenix_opt.enable(...)` patches Protenix before `ProtenixRunner` constructs its model. The loaded runner can then serve repeated predictions. |
-| `chai1` | `exact`, explicit `fast`, `big` | `chai1_opt.enable(...)` patches `chai_lab.chai1`. Upstream `run_inference` reloads TorchScript components each call, so a daemon needs a new direct runner that caches them. |
+| `chai1` | `exact` | The daemon preserves the module patched by `chai1_opt.enable(...)` and uses the kit's resident component loader. Requires the unmodified stock wheel and an explicit inference seed. |
 | `esmfold2` | `exact` | The model loader arms the kit and configures the loaded model and builder before the first staged forward. This is ESMFold2 only; `esmfold` is a different model family. |
 | `opendde` | `exact`, explicit `fast`, `big` | `opendde_opt.enable(...)` installs the served-runner hook. The existing Astrolabe wrapper starts a new CLI process per request, so retaining the model requires a new in-process owner. |
 | `rf3` | `exact` | The isolated RF3 worker arms the kit before importing the engine and requires the configured graph and FPF reports before the first fold. Use the patched interpreter and an unmodified checkout at the kit's Foundry pin; the worker refuses to replace another Foundry version. |
@@ -140,9 +140,12 @@ and its
 Chai's activation gate requires the installed `chai_lab` distribution version
 and Python-file bytes to match its pinned wheel. `activate_provider` therefore
 requires `pins.chai_lab.pinned=True` before publishing an active Chai report.
-A vendored or otherwise patched `chai_lab` tree is unqualified and refused. The
-current Astrolabe evaluator also reloads inference components per call, so its
-loaded-daemon capability remains unsupported.
+A vendored or otherwise patched `chai_lab` tree is unqualified and refused.
+The exact path does not purge the already patched module or wrap the kit
+component loader with the native Astrolabe CPU-offload cache. The f102
+Astrolabe SIF has Chai 0.6.1 but the kit refused it because the installed files
+do not match the wheel. Using a stock wheel also cannot stand in for a task
+that requires capabilities exclusive to the constraints fork.
 The gate is visible in the pinned
 [`check_pins.py` byte comparison](https://github.com/anthropics/uplifting-biomolecular-modeling/blob/f4f62fa6592ae4938d49b1757bea0cfeff9f468e/chai1/stock/check_pins.py#L174)
 and

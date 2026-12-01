@@ -122,7 +122,7 @@ def _chai_ligand_sequence(chain: Ligand) -> str:
     raise ValueError(f"Chai1 ligand chain {chain.id!r} must have smiles or ccd_ids.")
 
 
-def _load_chai1_module():
+def _load_chai1_module(*, preserve_provider_module=False):
     """Prefer vendored chai_lab (supports constraints) over site-packages chai_lab."""
     global _CHAI1_MODULE, _CHAI1_SUPPORTS_CONSTRAINTS, _CHAI1_MODULE_PATH
     if _CHAI1_MODULE is not None and _CHAI1_SUPPORTS_CONSTRAINTS is not None:
@@ -150,7 +150,7 @@ def _load_chai1_module():
     vendor_root = repo_root / "vendor" / "chai_lab"
 
     # Try vendored first.
-    if vendor_root.exists():
+    if not preserve_provider_module and vendor_root.exists():
         sys.path.insert(0, str(vendor_root))
         _purge_chai_lab()
         try:
