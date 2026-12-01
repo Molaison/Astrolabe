@@ -676,6 +676,7 @@ L1 逐样本切片以 `86c4f76` 为兼容基线，默认不启用：
 - 配体原子独立切片：f102 公开 LossEngine 接收 AB 两组 CPU 结构及标签，配体坐标顺序从 `O1,C1` 改为 `CY,OX`，原生轴另行打乱。将 O1/OX 显式绑定为同一 canonical ID，得到配体 pLDDT 0.65、配体→聚合物和反向 PAE 0.4/1.15、配体原子 PDE 0.4（PAE/PDE 均以 20 归一化）。错请求、错样本/坐标、缺和多义映射、无原子名的 token 与重复轴标签均拒绝。旧 Selector 的宽松 ID 过滤不变。回执同目录 `ligand-loss-live.log`；这是人工分数和坐标的 CPU 验收，不是带配体的模型推理或 AF3 token 归因。
 - 与 Selector 后端依赖解析合并后，原样复跑上述旧口径、双样本裁剪、AF3 归档和配体对照；含运行侧缺依赖拒绝的合并验收证据见 f102 `/tmp/astrolabe-sample-loss-integration.RAWjoS/`。
 - L0 的 `ipae_min` 重名已拆开：保留 `aa91b35` 正常发现的接触版，原区块版显式用 `interchain_pae_block_min`。三链、双样本、方向非对称 PAE 的 [CLI + CPU LossEngine 对照](development/loss.md#ipae-l0) 保持旧分项、加权目标和 gate；没有改动 evaluator 默认或启动新推理。
+- 以 `aa91b35` 为基线，Loss 与 Predocker 准入新增[限定标量引用](development/module_handoffs.md#references)。f102 两次跨阶段 Dummy CPU 轨迹的限定/两段式对照均为初始 0.65、重评估 0.82、同分候选拒绝；合并的两份同复合物调用仍分别读取 0.65/0.82，Predocker 继续取最后接受的评估。配置与回执见 [CPU 验收记录](../verification/evaluator_unification/qualified-score-reference.md)。未接通 PAE/Rosetta 扩展指标或新预测。
 
 以下是仍未关闭的交接项：
 

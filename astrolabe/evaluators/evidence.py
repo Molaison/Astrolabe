@@ -5,10 +5,17 @@ These records do not own candidate state or assert an unknown sample identity.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+import math
 from pathlib import Path
 from shutil import copyfile
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Iterable, Mapping
+
+from astrolabe.evaluation_metric_reference import (
+    EvaluatorMetricReference,
+    EvaluatorMetricReferenceError,
+    SCALAR_METRICS,
+)
 
 if TYPE_CHECKING:
     from tempfile import TemporaryDirectory
@@ -155,6 +162,58 @@ class EvaluationRecord:
     # rng_seeds are the dispatched Input values, not verified backend usage.
     seed_semantics: str = "dispatched_input_rng_seeds"
     sample_identity: None = None
+    # Only set from the configured dispatch alias, never its event/display fallback.
+    evaluator_alias: str | None = None
+    # Legacy report scalars from this result before merging or post-eval processing.
+    scalar_scores: tuple[tuple[str, float], ...] = ()
+
+
+def _published_scalars(result: StandardScores, oligomer: str) -> tuple[tuple[str, float], ...]:
+    from astrolabe.evaluators.score_snapshot import safe_metric_mean
+
+    if oligomer not in result.names:
+        return ()
+    scores = []
+    for metric in SCALAR_METRICS:
+        values = getattr(result, metric, None)
+        if not isinstance(values, Mapping):
+            continue
+        value = safe_metric_mean(values.get(oligomer))
+        if value is not None and math.isfinite(value):
+            scores.append((metric, value))
+    return tuple(scores)
+
+
+def resolve_evaluation_scalar(
+    records: tuple[EvaluationRecord, ...], oligomer: str, alias: str, metric: str,
+) -> float:
+    """Read one publication in the supplied evaluation, never ambient state."""
+    reference = EvaluatorMetricReference(oligomer, alias, metric)
+    if metric not in SCALAR_METRICS:
+        raise EvaluatorMetricReferenceError(
+            f"{reference}: unsupported scalar metric; available: {', '.join(SCALAR_METRICS)}"
+        )
+    matches = [
+        record for record in records
+        if getattr(record, "evaluator_alias", None) == alias and record.input.oligomer == oligomer
+    ]
+    if not matches:
+        raise EvaluatorMetricReferenceError(
+            f"{reference}: no dispatch for evaluator alias {alias!r} and oligomer "
+            f"{oligomer!r} in the bound evaluation"
+        )
+    if len(matches) != 1:
+        ids = ", ".join(str(record.invocation_id) for record in matches)
+        raise EvaluatorMetricReferenceError(
+            f"{reference}: ambiguous dispatches ({ids}) in the bound evaluation"
+        )
+    record = matches[0]
+    for name, value in record.scalar_scores:
+        if name == metric and type(value) is float and math.isfinite(value):
+            return value
+    raise EvaluatorMetricReferenceError(
+        f"{reference}: invocation {record.invocation_id} did not publish a finite {metric} score"
+    )
 
 
 @dataclass(frozen=True)
@@ -189,6 +248,7 @@ def attach_evaluation_records(
     committed_stage: str | None,
     execution_stage: str | None,
     backend_alias: str,
+    evaluator_alias: str | None = None,
 ) -> StandardScores:
     """Attach invocation context, including to candidates, before post-eval work.
 
@@ -203,6 +263,8 @@ def attach_evaluation_records(
             backend_alias=backend_alias, input=observation,
             original_complex_path=(Path(paths[observation.oligomer])
                                    if paths.get(observation.oligomer) is not None else None),
+            evaluator_alias=evaluator_alias,
+            scalar_scores=_published_scalars(result, observation.oligomer) if evaluator_alias else (),
         )
         for observation in observations
     )
@@ -230,7 +292,11 @@ def attach_evaluation_records(
             continue
         seen.add(id(candidate))
         allowed = set(candidate.names)
-        context = tuple(record for record in records if record.input.oligomer in allowed)
+        context = tuple(
+            replace(record, scalar_scores=_published_scalars(candidate, record.input.oligomer))
+            if evaluator_alias else record
+            for record in records if record.input.oligomer in allowed
+        )
         candidate_groups = _merge_candidate_groups((*(candidate.candidate_groups or ()), group))
         updates.append((candidate, (candidate.evaluation_records or ()) + context, candidate_groups))
 

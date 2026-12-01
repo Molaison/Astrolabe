@@ -78,7 +78,7 @@ CLI / Hydra -> Astrolabe.run -> run_repeats -> _run_pipeline
 
 1. **统一语义，保留后端能力差异。** 公共输入表达实际能力的并集；适配器只投影本后端能消费的部分。必需条件不支持时提前失败，可选条件跳过要有回执；结果没有的字段不填零。名称相似不等于等价，例如共价键、数值距离和关注位点不互换。用实际后端和消费端确认新发现，不把第一批示例当白名单。
 2. **一份有效配置，一处解释。** `run`、启动预检、环境计划、保存配置和重放复用配置 owner 的解析与依赖判断；不按字符串另猜后端。区分任务意图、环境、后端不变量和实时状态。配置声明了条件可达的工具不表示该工具已执行；计划与实装分别记录。
-3. **可跨模块消费的结果用层级引用寻址。** 例如 `<oligomer>.<evaluator_alias>.<metric>` 可供 Loss 与 Predocker 准入条件读取，`<evaluator_alias>.structure`、`<mutator_alias>.structure` 指向对应生产者的结构；它们是[目标引用合同](development/module_handoffs.md#references)，不是对现有入口可用范围的声明。统一解析器必须在明确的版本和作用域中找结果，不从文件名或当前位置猜来源。结果还带请求/样本、对象 identity、轴、单位和必要的归约说明。
+3. **可跨模块消费的结果用层级引用寻址。** Loss 与 Predocker 准入条件可用 `<oligomer>.<evaluator_alias>.<metric>` 读取指定调用已发布的标量；`<evaluator_alias>.structure`、`<mutator_alias>.structure` 指向对应生产者的结构，支持范围见[引用合同](development/module_handoffs.md#references)。统一解析器必须在明确的版本和作用域中找结果，不从文件名或当前位置猜来源。结果还带请求/样本、对象 identity、轴、单位和必要的归约说明。
 4. **定义组合规则，也核对隐藏状态机。** 进入组合前明确对象范围、identity 投影顺序、概率值域和预算。对看似只读的查询、缓存、预处理和采样，检查是否消耗 RNG、推进候选池游标、写入动态位点或修改工作序列。写清哪个 owner 在何时改变哪份状态，接受、拒绝、回退、故障和恢复分别留下什么；以上行为不能被缓存、并发或重排隐式改变。见[源码例证和验收情形](development/module_handoffs.md#hidden-state)。
 5. **交付结果与提交状态分开。** 生产者负责产出类型、作用域和终态；消费者核对结果后才能使用；提交 owner 决定候选或阶段何时成为当前状态。派生坐标不是新预测，收到回执也不是候选已接受或未知请求可重发。见[产物合同](development/module_handoffs.md#artifact-contract)。
 6. **按实际依赖复用，按搜索许可提前做。** Selector context、AF3 feature preparation 等有冷启动成本的准备阶段必须支持[迭代中的增量复用](development/module_handoffs.md#incremental-preparation)：首轮全量准备，后续输入小幅改动时复用未受影响的部分，只重建依赖已变的部分；只缓存完全相同的输入不算满足。常驻模型、中间特征、评分结果和待评估候选各按自己的依赖判定。可提前准备无须知道下一次接受结果的工作，并按预算限量补位。候选的父状态失效只撤销派发资格，不删除已执行记录或无关缓存。见[供给边界](development/module_handoffs.md#proposal-supply)。

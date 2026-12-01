@@ -322,7 +322,12 @@ class StructureProcessor(ABC):
                 eval_result
             )
             total_env = {**per_oligo_scores, **per_terms_score}
-        total_env = {**self._condition_missing_defaults, **total_env}
+        if self._condition_missing_defaults:
+            # Preserve LossEngine's bound evaluator evidence when adding
+            # defaults for missing legacy score symbols.
+            total_env = total_env.copy()
+            for key, value in self._condition_missing_defaults.items():
+                total_env.setdefault(key, value)
         return loss_computer.eval_condition(total_env, self._condition)
 
     def _get_output_path(self, filename: str) -> str:

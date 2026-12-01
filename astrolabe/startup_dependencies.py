@@ -9,7 +9,6 @@ No PyRosetta, model, configuration framework, or GPU imports are needed here.
 
 from __future__ import annotations
 
-import ast
 import importlib
 import importlib.util
 import math
@@ -21,6 +20,7 @@ import subprocess
 import sys
 from collections.abc import Sequence
 
+from astrolabe.evaluation_metric_reference import parse_score_expression
 
 # Verified against losses/interaction.py, interface_holes.py and
 # design_screening.py. The listed BindCraft fields all call the shared
@@ -159,12 +159,8 @@ def dalphaball_init_options(init_opts: str) -> str:
 
 
 def _expression_names(expression: str) -> set[str]:
-    tree = ast.parse(expression, mode="eval")
-    return {
-        node.id if isinstance(node, ast.Name) else node.attr
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.Name, ast.Attribute))
-    }
+    parsed = parse_score_expression(expression)
+    return parsed.names | parsed.attributes
 
 
 def dalphaball_required_by(cfg: dict) -> tuple[str, ...]:

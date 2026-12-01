@@ -20,6 +20,10 @@ from omegaconf import DictConfig
 from omegaconf.errors import OmegaConfBaseException
 
 from astrolabe.core import global_config
+from astrolabe.evaluation_metric_reference import (
+    EvaluatorMetricReferenceError, parse_score_expression,
+)
+from astrolabe.evaluators.evidence import resolve_evaluation_scalar
 from astrolabe.loss_config import (
     INTRINSIC_PARAMS, SAMPLE_CONFIDENCE_LOSSES, loss_oligomers, loss_parameter_errors,
     resolve_confidence_selectors,
@@ -37,6 +41,7 @@ loss_registry = LossRegistry()
 logger = logging.getLogger(__name__)
 DYNAMIC_BINDING_SITE_LOSS = "dynamic_binding_site_allowed_min_dist"
 
+
 @dataclass(frozen=True)
 class ScoreBinding:
     """Process-local extraction identity; never a durable Score receipt."""
@@ -48,6 +53,27 @@ class ScoreBinding:
     raw_identity: Any = None
 
 
+class _ScoreContext(dict):
+    """Keep dispatch evidence separate from legacy score/report keys."""
+
+    def __init__(self, values=(), *, evaluation_records=()):
+        super().__init__(values)
+        self.evaluation_records = getattr(values, "evaluation_records", evaluation_records)
+
+    def copy(self):
+        return type(self)(self)
+
+    @classmethod
+    def from_evaluation(cls, values, evaluation):
+        records = tuple(getattr(evaluation, "evaluation_records", None) or ())
+        return cls(values, evaluation_records=records)
+
+
+def _evaluate_score_expression(expression, env, context, globals_):
+    resolver = functools.partial(resolve_evaluation_scalar, getattr(env, "evaluation_records", ()))
+    return parse_score_expression(expression).evaluate(globals_, context, resolver)
+
+
 def extract_loss_terms(
     expressions: List[str], excluded_terms: None | List[str] = None
 ) -> List[str]:
@@ -55,21 +81,9 @@ def extract_loss_terms(
     included_terms = set()
     for expr in expressions:
         if expr:
-            tree = ast.parse(expr, mode="eval")
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Name) and node.id == "best":
-                    continue
-                if isinstance(node, ast.Attribute):
-                    current = node
-                    while isinstance(current, ast.Attribute):
-                        current = current.value
-                    if isinstance(current, ast.Name) and current.id == "best":
-                        continue
-                # Handle both simple names and attribute accesses (e.g., ABC.cross_contact_lis)
-                if isinstance(node, ast.Name):
-                    included_terms.add(node.id)
-                elif isinstance(node, ast.Attribute):
-                    included_terms.add(node.attr)
+            parsed = parse_score_expression(expr)
+            included_terms.update(parsed.names - {"best"})
+            included_terms.update(parsed.loss_attributes)
     if excluded_terms:
         included_terms -= set(excluded_terms)
     return list(included_terms)
@@ -384,11 +398,11 @@ class LossEngine:
         default_symbols = self._default_expression_symbols()
         reference_symbols = self._reference_gate_symbols(runtime_config)
         contribution_symbols = self._runtime_score_contribution_symbols(runtime_config)
-        total_env = {
+        total_env = _ScoreContext.from_evaluation({
             **default_symbols,
             **per_oligo_scores,
             **per_terms_score,
-        }
+        }, eval_result)
         self._merge_reference_symbols(total_env, reference_symbols)
         self._merge_score_contribution_symbols(total_env, contribution_symbols)
         required_expression_terms = self._ordered_expression_terms_for_expressions(
@@ -413,7 +427,9 @@ class LossEngine:
             eval_result
         )
         default_symbols = self._default_expression_symbols()
-        total_env = {**default_symbols, **per_oligo_scores, **per_terms_score}
+        total_env = _ScoreContext.from_evaluation(
+            {**default_symbols, **per_oligo_scores, **per_terms_score}, eval_result,
+        )
         return self.weighted_score(total_env, score_expression)
 
     def eval_condition(self, total_env, condition_expression) -> bool:
@@ -439,7 +455,9 @@ class LossEngine:
         entrance conditions). It intentionally does not expose registry internals.
         """
         per_oligo_scores, per_terms_score = self._extract_scores_with_registry(eval_result)
-        total_env = {**per_oligo_scores, **per_terms_score}
+        total_env = _ScoreContext.from_evaluation(
+            {**per_oligo_scores, **per_terms_score}, eval_result,
+        )
         self._merge_score_contribution_symbols(
             total_env,
             self._runtime_score_contribution_symbols(runtime_config),
@@ -457,7 +475,9 @@ class LossEngine:
             eval_result,
             loss_specs,
         )
-        return {**per_oligo_scores, **per_terms_score}
+        return _ScoreContext.from_evaluation(
+            {**per_oligo_scores, **per_terms_score}, eval_result,
+        )
 
     def weighted_score(self, total_env, expression):
         """Calculate weighted score based on the configured expression."""
@@ -467,7 +487,8 @@ class LossEngine:
         basic_operations = self._basic_operations()
 
         default_symbols = self._default_expression_symbols()
-        augmented_env = {**total_env, **default_symbols}
+        augmented_env = _ScoreContext(total_env)
+        augmented_env.update(default_symbols)
 
         expr_symbols = self._evaluate_expression_terms(
             augmented_env,
@@ -494,7 +515,9 @@ class LossEngine:
         }
 
         try:
-            return eval(expression, {}, context)
+            return _evaluate_score_expression(expression, augmented_env, context, {})
+        except EvaluatorMetricReferenceError:
+            raise
         except Exception as exc:
             raise RuntimeError(
                 f"Error evaluating weighted score expression: {exc}"
@@ -660,9 +683,11 @@ class LossEngine:
         for name in term_names:
             expr = self.expression_terms[name]
             try:
-                value = eval(expr, {"__builtins__": {}}, context)
+                value = _evaluate_score_expression(expr, env, context, {"__builtins__": {}})
                 results[name] = value
                 context[name] = value
+            except EvaluatorMetricReferenceError:
+                raise
             except Exception as exc:
                 raise RuntimeError(
                     f"Error evaluating expression term '{name}': {exc}"
@@ -702,7 +727,7 @@ class LossEngine:
         """Check if prefix-history early stopping condition is met."""
         if not self.prefix_early_stopping:
             return False
-        context = dict(score_context or {})
+        context = _ScoreContext(score_context if score_context is not None else {})
         context["best"] = self._as_context_value(best_score_context or {})
         return self.eval_condition(context, self.prefix_early_stopping)
 
@@ -922,8 +947,7 @@ class LossEngine:
 def extract_variables(expr):
     if not expr:
         return set()
-    tree = ast.parse(expr, mode="eval")
-    return {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+    return set(parse_score_expression(expr).names)
 
 
 specific_keys = ["plddt", "ptm", "iptm", "pde"]

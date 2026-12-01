@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-import ast
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
+from astrolabe.evaluation_metric_reference import parse_score_expression
 from astrolabe.predocker_config import referenced_predockers
 
 
@@ -137,15 +137,8 @@ def _selected_losses(task_cfg, terms):
             expression = pending.pop()
             if not isinstance(expression, str) or not expression or "${" in expression:
                 continue
-            tree = ast.parse(expression, mode="eval")
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Name):
-                    name = node.id
-                elif (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
-                      and node.value.id == "best"):
-                    name = node.attr
-                else:
-                    continue
+            parsed = parse_score_expression(expression)
+            for name in parsed.names | parsed.best_direct_terms:
                 if name in expressions and name not in visited:
                     visited.add(name)
                     pending.append(expressions[name])

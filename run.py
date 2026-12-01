@@ -34,6 +34,7 @@ from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Dict, Tuple
+from uuid import uuid4
 
 # Third-party imports
 import hydra
@@ -2395,22 +2396,32 @@ def _evaluate_with_observability(
     sample_loss: bool = False,
 ) -> Any:
     outgoing = snapshot_folding_inputs(inputs)
+    # The factory assigns the configured alias. Take it from this dispatch,
+    # not from the active stage or the fallback event label.
+    evaluator_alias = getattr(evaluator, "alias", None)
+    committed_stage = _current_stage_name()
+    execution_stage = _execution_stage_name()
+    backend_alias = _evaluator_event_alias(evaluator)
     journal = _evaluation_journal()
+    observations = None
     invocation = None
-    if journal is not None:
+    if journal is not None or evaluator_alias:
         try:
-            invocation = journal.begin(
-                step=step, committed_stage=_current_stage_name(),
-                execution_stage=_execution_stage_name(),
-                backend_alias=_evaluator_event_alias(evaluator),
-                inputs=observe_evaluation_inputs(outgoing),
-            )
+            observations = observe_evaluation_inputs(outgoing)
+            if journal is not None:
+                invocation = journal.begin(
+                    step=step, committed_stage=committed_stage,
+                    execution_stage=execution_stage,
+                    backend_alias=backend_alias,
+                    inputs=observations,
+                )
         except Exception as exc:
-            journal.record_error("begin_evaluation_observation", exc)
+            if journal is not None:
+                journal.record_error("begin_evaluation_observation", exc)
             logger.exception("Could not observe evaluator input; evaluation continues")
     with event_span(
-        logger=logger, component="evaluator", alias=_evaluator_event_alias(evaluator),
-        stage=_current_stage_name(), step=step,
+        logger=logger, component="evaluator", alias=backend_alias,
+        stage=committed_stage, step=step,
         oligo=_format_oligo_names(oligo_names), detail=detail,
     ) as span:
         try:
@@ -2428,19 +2439,19 @@ def _evaluate_with_observability(
             if invocation is not None:
                 journal.finish(invocation, error=exc)
             raise
-        if invocation is not None:
-            if isinstance(evaluation_result, StandardScores):
-                try:
-                    attach_evaluation_records(
-                        evaluation_result, invocation.inputs,
-                        invocation_id=invocation.invocation_id, step=step,
-                        committed_stage=invocation.committed_stage,
-                        execution_stage=invocation.execution_stage,
-                        backend_alias=invocation.backend_alias,
-                    )
-                except Exception as exc:
+        if isinstance(evaluation_result, StandardScores) and observations is not None:
+            try:
+                attach_evaluation_records(
+                    evaluation_result, observations,
+                    invocation_id=invocation.invocation_id if invocation is not None else uuid4().hex,
+                    step=step, committed_stage=committed_stage, execution_stage=execution_stage,
+                    backend_alias=backend_alias, evaluator_alias=evaluator_alias,
+                )
+            except Exception as exc:
+                if journal is not None:
                     journal.record_error("attach_evaluation_records", exc, invocation)
-                    logger.exception("Could not attach evaluator evidence; returning scientific result")
+                logger.exception("Could not attach evaluator evidence; returning scientific result")
+        if invocation is not None:
             journal.finish(invocation, result=evaluation_result)
         span.finish(
             artifact=_evaluation_artifact_summary(evaluation_result),

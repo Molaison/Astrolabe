@@ -1,0 +1,41 @@
+task_name: qualified_reference
+seqs: {A: ACDE, B: FGHI}
+types: {A: p, B: p}
+seed: 17
+steps: 2
+repeats: 1
+enable_pyrosetta: false
+skip_complex_poses: true
+ananas_path: null
+initializer:
+  mode: random
+evaluator:
+  evaluator_terms:
+    First:
+      _type: dummy
+      plddt: 0.65
+    Second:
+      _type: dummy
+      plddt: 0.82
+mutator:
+  mutator_terms:
+    MCMC:
+      _type: mcmc
+loss:
+  expression_terms:
+    First: '19'
+    first_bound: AB.First.plddt
+stages:
+  default:
+    oligo: [AB]
+    evaluator: First
+    mutators: [MCMC]
+    mutation_num: 1
+    active_loss_terms: []
+    weighted_score_expression: first_bound
+    acceptance_gate: AB.First.plddt < 0.7
+  next:
+    _entrance: AB.First.plddt > 0.6
+    evaluator: Second
+    weighted_score_expression: AB.Second.plddt
+    acceptance_gate: AB.Second.plddt > 0.8

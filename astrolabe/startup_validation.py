@@ -16,6 +16,7 @@ from omegaconf import OmegaConf
 from astrolabe.backend_startup import validate_backend_settings
 from astrolabe.scoring_startup import validate_scoring_settings
 from astrolabe.component_config import merge_component_config
+from astrolabe.evaluation_metric_reference import SCALAR_METRICS, parse_score_expression
 from astrolabe.loss_config import loss_parameter_errors
 from astrolabe.mutator_config import MUTATOR_DEFAULTS
 from astrolabe.predocker_config import merge_predocker_config, predocker_implementation, validate_predocker_options
@@ -45,18 +46,17 @@ def _literal_names(path, decorator):
     return names
 
 
-def _expression_names(expression):
-    return {node.id for node in ast.walk(ast.parse(expression, mode="eval")) if isinstance(node, ast.Name)}
-
-
-def _check_expression(expression, path, errors):
+def _check_expression(expression, path, errors, *, qualified=None):
     if expression is None:
         return set()
     try:
-        return _expression_names(str(expression))
+        parsed = parse_score_expression(str(expression))
     except SyntaxError as exc:
         errors.append(f"{path}: {exc.msg}")
         return set()
+    if qualified is not None and parsed.references:
+        qualified[path] = parsed.references
+    return set(parsed.names)
 
 
 @lru_cache(maxsize=1)
@@ -286,6 +286,7 @@ def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment
     if stages and "default" not in stages:
         errors.append("stages.default: required default stage")
     selected = {"evaluator": set(), "mutator": set()}
+    qualified_references = {}
     for name, stage in stages.items():
         if stage is None:
             continue
@@ -321,7 +322,9 @@ def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment
         if isinstance(gate, dict) and gate.get("evaluator"):
             selected["evaluator"].add(str(gate["evaluator"]))
         for key in _STAGE_EXPRESSIONS & stage.keys():
-            _check_expression(stage[key], f"stages.{name}.{key}", errors)
+            _check_expression(
+                stage[key], f"stages.{name}.{key}", errors, qualified=qualified_references,
+            )
 
     from astrolabe.runtime_usage import _used_mutator_aliases
     selected["mutator"].update(_used_mutator_aliases({**raw, "stages": stages}))
@@ -493,6 +496,11 @@ def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment
                 try:
                     kind = predocker_implementation(kind, resolved)
                     validate_predocker_options(kind, resolved)
+                    condition = resolved.get("_condition")
+                    if isinstance(condition, str) and (resolve_environment or "${" not in condition):
+                        _check_expression(
+                            condition, path + "._condition", errors, qualified=qualified_references,
+                        )
                     if kind == "align":
                         expression = resolved.get("expression")
                         if resolve_environment or not isinstance(expression, str) or "${" not in expression:
@@ -529,6 +537,12 @@ def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment
     seqs = resolve(cfg.get("seqs", {}), "seqs") or {}
     types = resolve(cfg.get("types", {}), "types") or {}
     files = resolve(cfg.get("named_files", {}), "named_files") or {}
+    oligos = {
+        oligo.lstrip("-~")
+        for stage in stages.values() if isinstance(stage, dict)
+        if isinstance(stage.get("oligo"), (list, tuple))
+        for oligo in stage["oligo"] if isinstance(oligo, str)
+    }
     if all(isinstance(v, dict) for v in (seqs, types, files)):
         def reference_error(path, message):
             errors.append(f"{path}: {message}")
@@ -536,11 +550,6 @@ def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment
         if segments is None:
             _, segments, _ = sequence_inventory(seqs, types, files, check_paths=False,
                                                 fail=reference_error)
-        oligos = {
-            oligo.lstrip("-~")
-            for stage in stages.values() if isinstance(stage, dict)
-            for oligo in stage.get("oligo") or [] if isinstance(oligo, str)
-        }
         for path, expression in active_alignments.items():
             try:
                 if oligos:
@@ -563,7 +572,9 @@ def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment
             try:
                 expression = resolve(cfg.loss.expression_terms[name], f"loss.expression_terms.{name}")
                 expression_values[name] = expression
-                dependencies[name] = _check_expression(expression, f"loss.expression_terms.{name}", errors) & expression_terms.keys()
+                dependencies[name] = _check_expression(
+                    expression, f"loss.expression_terms.{name}", errors, qualified=qualified_references,
+                ) & expression_terms.keys()
             except (AttributeError, KeyError) as exc:
                 errors.append(f"loss.expression_terms.{name}: {exc}")
         visiting, visited = set(), set()
@@ -684,9 +695,28 @@ def validate_startup_config(cfg, *, check_dependencies=True, resolve_environment
         try:
             structure_start = StructureStartConfig.from_raw(resolve(cfg.structure_start, "structure_start"))
             if structure_start is not None and structure_start.hotspot_gate.enabled:
-                _check_expression(structure_start.hotspot_gate.expression, "structure_start.hotspot_gate.expression", errors)
+                _check_expression(
+                    structure_start.hotspot_gate.expression, "structure_start.hotspot_gate.expression",
+                    errors, qualified=qualified_references,
+                )
         except ValueError as exc:
             errors.append(str(exc))
+
+    evaluator_terms = terms_by_family["evaluator"]
+    evaluator_settings = raw.get("evaluator") or {}
+    enabled = evaluator_settings.get("enabled_aliases") if isinstance(evaluator_settings, dict) else None
+    for path, references in qualified_references.items():
+        for ref in references:
+            if oligos and ref.oligomer not in oligos:
+                errors.append(f"{path}: {ref}: unknown stage oligomer {ref.oligomer!r}")
+            if evaluator_terms.get(ref.alias) is None:
+                errors.append(f"{path}: {ref}: undefined evaluator alias {ref.alias!r}")
+            elif isinstance(enabled, list) and ref.alias not in enabled:
+                errors.append(f"{path}: {ref}: disabled evaluator alias {ref.alias!r}")
+            if ref.metric not in SCALAR_METRICS:
+                errors.append(
+                    f"{path}: {ref}: unsupported scalar metric; available: {', '.join(SCALAR_METRICS)}"
+                )
 
     from astrolabe.structure_only_startup import validate_structure_only_scores
     errors.extend(validate_structure_only_scores(

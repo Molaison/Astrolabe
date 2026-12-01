@@ -515,7 +515,13 @@ def _decode_value(
         if factory is None:
             raise ValueError("unknown evaluator evidence type")
         members = record["fields"]
-        if not isinstance(members, dict) or set(members) != {field.name for field in fields(factory)}:
+        expected = {field.name for field in fields(factory)}
+        # Old envelopes can still restore their dispatch observations; they
+        # cannot supply qualified metrics that were not captured at dispatch.
+        allowed = [expected]
+        if kind == "EvaluationRecord":
+            allowed.append(expected - {"evaluator_alias", "scalar_scores"})
+        if not isinstance(members, dict) or set(members) not in allowed:
             raise ValueError("evaluator evidence fields changed")
         return factory(**{
             name: _decode_value(item, data, destination, active_blobs)

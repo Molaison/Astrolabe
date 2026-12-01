@@ -42,13 +42,15 @@
 
 | 目标写法 | 查找的对象 | 当前边界 |
 | --- | --- | --- |
-| `<oligomer>.<evaluator_alias>.<metric>`，例 `AB.Af3.pae_mean` | 指定复合物、Evaluator **配置 alias** 和已公开指标。Loss 可取数值或带轴观测，Predocker 的 `_condition` 使用同一引用语义读取可用的分数。完整 PAE 仅在 [PAE 评分窗口](loss.md#default-confidence)内可用，不是可从已提交状态读取的产物。 | 现有 [LossEngine](../../astrolabe/losses/base.py) 支持复合物下的 Loss 取值；[Predocker 准入](../../astrolabe/structure_processors/base.py) 复用 Loss 分数上下文，通常取最后接受的评估。不能据此认为三段式引用已在两处全量可用。 |
-| `<evaluator_alias>.structure`，例 `Af3.structure` | 该 Evaluator alias 发布的结构。当前操作在复合物作用域内时取该复合物；接受结构映射的入口可取多个复合物的明确映射。 | 现有提案批支持前导点的 `.<module_alias>.structure`：从当次评估记录按 alias 和复合物取唯一原始结构。保留兼容写法，不把省略前导点或引用任意候选宣传为已支持。见[原有解析](../../astrolabe/mutator_config.py)及[消费者](../../astrolabe/mutators/proposal_batch.py)。 |
+| `<oligomer>.<evaluator_alias>.<metric>`，例 `AB.Af3.plddt` | 从交给消费者的评估中，按复合物和 Evaluator **配置 alias** 定位唯一调用，再读取随该结果发布的标量。 | [LossEngine](../../astrolabe/losses/base.py) 和 [Predocker `_condition`](../../astrolabe/structure_processors/base.py) 已接通 `plddt`、`ptm`、`iptm`。Predocker 仍读取最后接受的评估（提案显式绑定基础评估时，读取该评估）。该语法不开放带轴观测、PAE 聚合或 `best` 历史值。 |
+| `<evaluator_alias>.structure`，例 `Af3.structure` | 该 Evaluator alias 发布的结构。当前操作在复合物作用域内时取该复合物；接受结构映射的入口可取多个复合物的明确映射。 | 现有提案批接受 `Af3.structure` 和 `.Af3.structure`：从当次评估记录按 alias 和复合物取唯一原始结构，不支持引用任意候选。见[原有解析](../../astrolabe/mutator_config.py)及[消费者](../../astrolabe/mutators/proposal_batch.py)。 |
 | `<mutator_alias>.structure`，例 `VdmStep.structure` | 绑定到指定 Mutator 提案的派生坐标；用于 stack 下一步时，交付该提案的工作序列和结构。 | [统一提案入口](mutator.md) 已接通单候选 `vdm_pair → MPNN`；可用 `.VdmStep.structure` 或 `VdmStep.structure`。不应用到别的候选或落后于当前工作序列的坐标。 |
 
 - **同一个引用解析 owner，按消费入口限定类型。** 配置校验检查作用域、alias、可引用产物和依赖环；运行时核对结果属于哪次调用、哪份父状态、哪个复合物及哪个样本或已声明的归约。装配标识、alias、指标名是引用的路径，不是可以随意访问的 Python 属性。结构引用返回结构或明确的结构映射，条件不直接把结构或未归约数组当布尔量。接入时复用既有结构/分数所有者，不给每个模块复制一套字符串解释。
 - **引用作用域不得漂移。** 为消费请求绑定接受的父状态或显式工作分支；后续的同名 alias、晚到结果和其他轨迹不改写该绑定。若一个引用有多个可能样本或结构，要求显式选择或由模块合同声明归约；没有匹配对象、轴不对或出现歧义就按必需/可选合同失败或记录跳过，不自动取最新、第一项或其他后端。
 - **保留原语义。** 例如 Predocker 准入若当前针对最后接受的评分，不因采用限定引用自动改用当前未接受候选的评分。需要改变来源的调用方应显式选择。AF3 的最佳结构、某个样本的原子/残基观测和 legacy 聚合分数是不同对象；派生坐标保留源引用，不继承一个新的预测分数。
+
+**已发布的三段式标量沿用 [StandardScores 报表归约](../../astrolabe/evaluators/score_snapshot.py)。** 每个复合物先对该发布列表中的每项取均值，再等权平均这些项；pLDDT 使用已归一化的比例，pTM/ipTM 使用发布的无量纲分数。它们不一定对应最佳结构、单个样本或所有原生样本；例如 AF3 的旧摘要由该适配器确定样本范围。本语法既不改变归约，也不回填旧归档。三段必须能写成表达式中的标识符，`best`、`math`、`np` 保留其原命名空间。缺指定调用、调用未发布有限分数、同一 alias/复合物有多条调用，分别报错；不会读取同名 Loss，也不会自动取最新。两段式 `AB.plddt` 仍按 Loss 原有方式求值。
 
 新增引用的验收对照：同一 `AB` 下两个 Evaluator alias 给出同名指标却得分不同，在 Loss 和 Predocker 的冻结上下文中读取指定 alias；同一 Mutator 给多个候选后只用被指定的序列—坐标对；未定义、尚未产出及多义引用有不同的可观察结果。
 
