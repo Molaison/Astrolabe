@@ -32,7 +32,7 @@ from .types import Blob, key_for
 
 
 _JSON = JSONCodec()
-FROZEN_AF3_REFERENCE_CODECS = (
+CONFIGURED_FROZEN_AF3_CODECS = (
     MATRIX_FREE_PREDICTION_RAW_CODEC,
     TYPED_FOLDING_INPUT_CODEC,
     FOLDING_INPUT_CODEC,
@@ -40,6 +40,7 @@ FROZEN_AF3_REFERENCE_CODECS = (
     _JSON,
     NATIVE_STRUCTURE_BYTES_CODEC,
 )
+FROZEN_AF3_REFERENCE_CODECS = CONFIGURED_FROZEN_AF3_CODECS
 
 
 def _store_folds(data: DataStore, inputs: Mapping[str, Input]) -> Blob:
@@ -88,6 +89,35 @@ def read_frozen_af3_raw(
     if not folds or not isinstance(data.get(raw.runtime_config, _JSON), dict):
         raise ValueError("Frozen AF3 Raw requires folding states and a runtime config mapping")
     return _validate_raw(data, raw, folds, _default_plan(folds))
+
+
+def read_configured_frozen_af3(scores: StandardScores, data: DataStore) -> MatrixFreePredictionRaw:
+    """Read the frozen Raw bound to the original or restored representative scores.
+
+    The score states and representative CIF bytes must match the selected
+    sample of each Raw state. For an independent dispatch ID or issued input
+    comparison, use ``read_frozen_af3_raw`` with the expected values.
+    """
+    if not isinstance(scores, StandardScores):
+        raise TypeError("Configured frozen AF3 evidence requires StandardScores")
+    reference = getattr(scores, "frozen_af3_raw", None)
+    if not isinstance(reference, Blob):
+        raise ValueError("StandardScores requires a frozen_af3_raw Blob")
+    raw = read_frozen_af3_raw(reference, data)
+    states = tuple(state.state for state in raw.states)
+    paths = scores.complex_paths
+    if tuple(scores.names) != states or not isinstance(paths, Mapping) or set(paths) != set(states):
+        raise ValueError("StandardScores states do not match the frozen AF3 Raw states")
+    for state in raw.states:
+        selected = next(sample for sample in state.samples if sample.key == state.selected)
+        expected = data.get(selected.coordinates.content, NATIVE_STRUCTURE_BYTES_CODEC)
+        try:
+            observed = Path(paths[state.state]).read_bytes()
+        except (OSError, TypeError) as error:
+            raise ValueError(f"{state.state}: representative CIF is unavailable for frozen AF3 Raw") from error
+        if observed != expected:
+            raise ValueError(f"{state.state}: representative CIF differs from the selected frozen AF3 sample")
+    return raw
 
 
 def _legacy_projection(core, raw, folds, directory, data) -> StandardScores:
