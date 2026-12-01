@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import hashlib
 import pickle
 from pathlib import Path
+from threading import Event
 from typing import Any
 import uuid
 
@@ -44,10 +45,13 @@ class FrozenCpuProposal:
                         pickle.loads(self.body), proposal_request_id=proposal_request_id)
 
 
-def _execute(client, dispatch, requests, request_ids):
-    """Worker gets only native transport, immutable inputs, and request IDs."""
+def _execute(client, dispatch, requests, request_ids, stop_sending):
+    """Dispatch frozen inputs until the coordinator revokes further sends."""
     results, outcomes = {}, []
     for request, proposal_id in zip(requests, request_ids, strict=True):
+        if stop_sending.is_set():
+            outcomes.extend({"outcome": "not_sent"} for _ in requests[len(outcomes):])
+            break
         previous_receipt = client.last_runtime_receipt
         try:
             result = request.dispatch(client, dispatch, proposal_id)
@@ -84,6 +88,7 @@ class _Pending:
     parent: tuple
     scores: Any
     requests: tuple[FrozenCpuProposal, ...]
+    stop_sending: Event
     future: Future[tuple[dict[str, AliasProposal], list[dict], BaseException | None]]
     discard_reason: str | None = None
 
@@ -110,12 +115,16 @@ class ProposalPrefetch:
         self.publish(path, receipt)
         # Request profiling is process-local. Do not inherit scientific
         # allocation, mutation telemetry, or model startup contexts.
-        future = self.executor.submit(Context().run, _execute, client, dispatch, requests, request_ids)
-        self.pending = _Pending(path, receipt, parent, scores, requests, future)
+        stop_sending = Event()
+        future = self.executor.submit(
+            Context().run, _execute, client, dispatch, requests, request_ids, stop_sending,
+        )
+        self.pending = _Pending(path, receipt, parent, scores, requests, stop_sending, future)
 
     def discard(self, reason):
         if self.pending is not None and self.pending.discard_reason is None:
             self.pending.discard_reason = reason
+            self.pending.stop_sending.set()
 
     def claim(self, *, step, parent, scores, requests):
         pending = self.pending
