@@ -215,6 +215,7 @@ loss:
 ## 3. 迁移：将执行状态和原生观测交还生产者
 
 - **删除新协议的 `autodock_penalty` 指标。** [现在](../../astrolabe/losses/predocker.py)它读取 step/oligomer JSON，甚至会把 JSON 读取错误当惩罚分。[AutoDock 软失败](../../astrolabe/structure_processors/autodock.py)可返回输入的副本或硬链接；能读路径不等于有对接成果。Predocker/运行器的交付回执必须在下游接收坐标前核对状态和来源：只有成功派生或明确配置的回退可以作为可消费结构。失败副本只作诊断；无有效回退、回执损坏或状态未知不交付为成功。是否终止这一提案或跳过可选步骤，由工作流声明；不在 Loss 填一个分数。仓库[现有配置](../../config/benchmark_ligand_v1_pocket_redesign.yaml)确实引用该项；须先验证相应失败分支的准入，再迁移表达式，不能只删一项。
+- Vina 显式交付协议 v2 在发布回执时绑定所选坐标的内容，并在交回 Mutator 前核对。同一路径的成功坐标被非空原输入覆盖时，受控 CPU 回放拒绝提案，序列 runner 调用为零，最后接受者仍为 step 0。证据 `/tmp/astrolabe-audit-predocker-coordinate.ERdwhucU`。
 
 <a id="rosetta-scalar-reference"></a>
 **Rosetta 观测通过通用限定引用进入 Loss。** 原有 `rosetta_crystal_metric` 继续读 `rosetta_metrics`。新表达式使用一个具体复合物、配置中的 Evaluator alias 和下表中的取值范围。每个值在附加 dispatch 记录时绑定本次评估。Loss 读取发布单位下的数值，单位与分母保留在 dispatch 记录中。[引用合同](module_handoffs.md#references)

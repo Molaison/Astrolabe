@@ -14,7 +14,7 @@ from io import StringIO
 import numpy as np
 import prody as pr
 from astrolabe.model_execution import device_operation
-from astrolabe.mutators.state_protocol import file_reference
+from astrolabe.mutators.state_protocol import file_reference, validate_reference
 from Bio import Align
 from Bio.PDB import MMCIFParser, PDBParser, PDBIO, Structure
 from Bio.SeqUtils import seq1
@@ -2216,8 +2216,13 @@ class AutoDockVinaLigandPoseRescue(AutoDockProcessorBase):
             coordinate = {"source": "docking_pose", "path": str(artifact)}
         else:
             raise invalid(f"unexpected docking outcome {status!r}")
+        if coordinate is not None:
+            try:
+                coordinate.update(file_reference(coordinate["path"]))
+            except OSError as error:
+                raise invalid(f"cannot bind delivered coordinate: {coordinate['path']}") from error
         payload = {
-            "protocol": "astrolabe.autodock_vina.delivery.v1",
+            "protocol": "astrolabe.autodock_vina.delivery.v2",
             "invocation": directory.name,
             "alias": alias,
             "assembly": str(assembly),
@@ -2252,6 +2257,10 @@ class AutoDockVinaLigandPoseRescue(AutoDockProcessorBase):
                     raise invalid(f"delivered coordinate is empty: {path}")
         except OSError as error:
             raise invalid(f"delivered coordinate is unreadable: {path}") from error
+        try:
+            validate_reference({key: delivered["coordinate"][key] for key in ("path", "sha256")})
+        except (OSError, ValueError) as error:
+            raise invalid(f"delivered coordinate content changed: {path}") from error
         return str(path)
 
     def _publish_docking_receipt(self, path, payload):
