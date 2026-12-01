@@ -44,7 +44,7 @@ astrolabe paper prepare-inputs --out-dir data/paper
 | 查看配置、调用命令、组织设计任务 | [用户手册](user_guide.md) |
 | 定位代码、验证修改和提交 PR | [贡献流程](../CONTRIBUTING.md) |
 | Python API 与组件扩展 | [开发者手册](developer_guide.md) |
-| 架构职责、逐模块开发和交接验收 | [仓库架构](repository_mental_model.md) · [开发路线](development/module_roadmap.md) |
+| 架构职责、模块交接和逐步开发 | [仓库架构](repository_mental_model.md#design-model) · [交接合同](development/module_handoffs.md#artifact-contract) · [开发路线](development/module_roadmap.md#development-sequence) |
 | GPU、模型资产与 AF3 安装轨迹 | [容器指南](../container/README.md#install-af3) |
 | 示例选择与适用范围 | [examples](../examples/README.md) |
 | 输入、环境、预期结果与论文复现范围 | [复现说明](reproducibility.md) |

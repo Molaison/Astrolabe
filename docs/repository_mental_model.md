@@ -1,18 +1,32 @@
 # Repository Mental Model
 
-The architecture-convergence work was based on
-`b537b8a81ff0738922e80a997ffeb9700cdafe09` and merged in `2a8b72a`.
-The runtime integration combines those owners with the locally qualified
-`25a2b3a` source snapshot, using their original `261b240` release tree for the
-three-way comparison. Both histories are retained. Check the current commit
-and [runtime qualification](adaptive_runtime.md#qualified-release-boundary)
-before reusing evidence. The older [implementation ledger](architecture_convergence.md)
-records the scope of the convergence work.
+**Astrolabe 统一的是一次设计中各步骤交换的对象、允许的操作和提交规则，不是把不同方法改成同一种算法。** 同一个任务可以选不同的模型、结构方法和搜索策略；换执行位置不应改变这项实验，换科学方法则必须显式改变有效配置和结果来源。架构页定义职责与不变量；[逐模块路线](development/module_roadmap.md)定义交接顺序；模块文档定义方法和兼容条件；[实施台账](architecture_convergence.md)记录运行证据与未完成事项。
 
-The [module roadmap](development/module_roadmap.md) names the development
-contracts and handoff checks for Evaluator, Selector, Loss, Predocker, Mutator,
-and environment preparation. Open decisions are recorded there and in the owning
-module pages, not treated as implementation defaults.
+<a id="design-model"></a>
+## 设计对象、证据和提交
+
+以下是模块长期遵守的边界，不要求新增同名类、进程或调度层。现有入口和例外见下方源码导航及模块文档。
+
+| 对象或操作 | 谁负责、下游能依赖什么 |
+|---|---|
+| **设计对象**：共享 Segment、设计链、复合物中的物理链/残基/原子 | Core 定义各级身份及其映射。一段共享序列可投影到多条物理链；共享序列不表示共享坐标、样本或测量。Selector 负责按明确的层级和结构来源选出对象，不决定模型如何评分或序列如何修改。 |
+| **工作候选**：初始输入，或基于某份父状态的编辑、概率或联合序列–结构提案 | Initializer/Mutator 提供起点或提案，Predocker 产生有来源的派生结构。本次工作序列、派生结构和父状态分别可寻址；产生候选、修改工作副本、提交新父状态是三件事。 |
+| **观测与测量**：某次模型调用的结构、置信度、原生统计，以及从声明输入计算的指标 | Evaluator 和其他证据生产者发布自己的观测；Score 计算可从明确证据得出的指标。发布时区分作用域、对象/轴、单位、方法与样本归约；文件路径是交付地址，不是证据身份。Loss 将测量绑定到阶段目标，不负责补造缺失观测。 |
+| **搜索与提交**：何时产生/评估候选、比较谁、何时提交 | Trial/Stage/Search policy 拥有预算、随机和接受语义；提交 owner 持久化接受的修订、拒绝尝试和阶段重评估。相同序列可对应多次独立评估；同一次评估返回也不等于接受。 |
+| **执行与恢复**：模型常驻、GPU/CPU 放置、等待、缓存、回执 | 执行 owner 交付请求的实际结果或执行状态，并按原请求对账；调度器不选择科学结果。访问缓存、切换执行方式或恢复时，须能区分可用结果、尚未提交和执行下落不明。已验证的证据可重新消费；是否重发执行请求是另一个决定。 |
+
+### 设计新接口时先定位变化
+
+1. **只换了对象或用途**：新增输入选择、结果引用或配置组合，复用已有方法；一个名称不应同时编码测量、靶点角色和目标函数。
+2. **换了求值方法、模型能力或输入限制**：在对应能力/方法 owner 增加可声明的变体。共同接口保留可比较部分，不把只有某后端支持的条件变成无条件通用，也不把两个不同物理量压进同一个含糊的名字。
+3. **换了采样、跨候选归约、目标或接受条件**：由拥有该语义的 policy 处理，换版本或显式选择。执行并发、缓存命中、格式转换和观测代码不得代为修改这些决定。
+4. **只换了运行方式**：在执行 owner 实现；只有实际入口证明请求、选样、浮点口径及提交行为保持约定，才可称执行替换。若后端、权重、精度或并行归约会改变定义或数值合同，则不是单纯搬设备。
+
+**判断模块是否能交接，沿消费端回查。** 它必须能说明依赖哪份候选、哪个生产者、已知什么、何时可读及何时失效；还要能区分调用成功、候选得分可用、搜索接受三种结果。详见[跨模块交接合同](development/module_handoffs.md#artifact-contract)。
+
+## 当前调用链与源码入口
+
+架构收敛以 `b537b8a` 为基线，合入 `2a8b72a`；后续运行时整合保留了本地验收的 `25a2b3a` 和共同发布树 `261b240` 的来源。引用旧验收前核对当前提交、[运行时验收范围](adaptive_runtime.md#qualified-release-boundary)和[实施台账](architecture_convergence.md)，不从目标合同推断当前代码已支持。
 
 `configuration.py` also routes explicit typed search to `design/`, whose durable
 raw/Score receipts and scientific identity checks own recovery. The observational
@@ -50,11 +64,11 @@ CLI / Hydra -> Astrolabe.run -> run_repeats -> _run_pipeline
 <a id="scoring-architecture"></a>
 ## 评分架构：观测、指标与接受分开
 
-**目标合同。** Evaluator 发布原结构、逐样本原始 PAE/pLDDT 和原生打分；Selector 为指定结构或样本解析物理链、区域和原子；Score 用一个方法入口为每个对象算指标；Loss 表达式绑定指标、归约、权重和门槛；Trial/Stage/Search 判定并提交，不让打分过程修改候选状态。共用 metric 方法不按 binder、hotspot 或外部流程复制算法。
+**指标回答“对哪个对象测到了什么”，目标回答“如何使用这些测量”，接受规则回答“哪个候选成为父状态”。** 先由发布者给证据，再由 Selector 定对象/投影、Score 定计算方法，最后由 Loss/Policy 定跨观测聚合、变换、权重与门槛；同样的数据可给不同阶段或报告消费，无须复制指标。方法自身需要的数学归约仍是指标定义的一部分；不因两个公式都含平均值就把它们移到目标函数。运行失败、证据缺失和定义内的数值零不得互换。
 
-PAE 矩阵是一次预测内的工作数据。无论目标是否引用，Score 都要在丢弃 PAE 前产出该样本的默认置信度摘要，以及声明的链组、区域和方法变体。新协议以派生结果交接和恢复，不交付 PAE 文件；已发布旧协议不据此改变选样、数值或恢复行为。依赖坐标的置信度选择绑定同一样本，或显式声明跨样本参考与对应关系；Predocker 的派生坐标不是新的原始证据。
+**需要原始证据的计算不能晚于证据释放。** 仍保存足量证据时，下游可以重新测量；只保留摘要时，生产者须在仍持有计算所需证据时完成有界默认项和额外声明项。保存哪些证据，就决定交付后还能回答哪些问题。PAE 是这一规则的实例：新协议在预测侧计算并发布覆盖清单，后续只消费冻结结果。已发布旧协议不据此改变选样、数值或恢复行为。
 
-结构指标（包括 `tmscore`）使用全局 Selector；pTM 仍是预测置信度。对接失败交给 Predocker 的执行回执，不进入 Loss；RosettaCrystal 的原生分量及状态统计由 Evaluator 发布，Loss 通过通用结果引用读取。默认清单、兼容迁移与分阶段验收见 [Loss 开发合同](development/loss.md)。
+何时用 Selector、何时增加方法变体、何时应保留独立指标，见 [Loss 指标设计规则](development/loss.md#metric-design)。PAE、`tmscore`、对接失败和原生评分是该合同的迁移与验收对照，不定义架构的适用范围。
 
 <a id="cross-module-development-rules"></a>
 ## 跨模块开发规则
@@ -66,8 +80,8 @@ PAE 矩阵是一次预测内的工作数据。无论目标是否引用，Score �
 2. **一份有效配置，一处解释。** `run`、启动预检、环境计划、保存配置和重放复用配置 owner 的解析与依赖判断；不按字符串另猜后端。区分任务意图、环境、后端不变量和实时状态。配置声明了条件可达的工具不表示该工具已执行；计划与实装分别记录。
 3. **可跨模块消费的结果用层级引用寻址。** 例如 `<oligomer>.<evaluator_alias>.<metric>` 可供 Loss 与 Predocker 准入条件读取，`<evaluator_alias>.structure`、`<mutator_alias>.structure` 指向对应生产者的结构；它们是[目标引用合同](development/module_handoffs.md#references)，不是对现有入口可用范围的声明。统一解析器必须在明确的版本和作用域中找结果，不从文件名或当前位置猜来源。结果还带请求/样本、对象 identity、轴、单位和必要的归约说明。
 4. **定义组合规则，也核对隐藏状态机。** 进入组合前明确对象范围、identity 投影顺序、概率值域和预算。对看似只读的查询、缓存、预处理和采样，检查是否消耗 RNG、推进候选池游标、写入动态位点或修改工作序列。写清哪个 owner 在何时改变哪份状态，接受、拒绝、回退、故障和恢复分别留下什么；以上行为不能被缓存、并发或重排隐式改变。见[源码例证和验收情形](development/module_handoffs.md#hidden-state)。
-5. **生产、观测、归约和提交分开。** Mutator 提案 → Evaluator 评估 → Loss 归约 → Trial/Stage/Search policy 判定并提交。Predocker 发布派生坐标，不能替代预测证据。线程、daemon、资源调度器和回执只处理执行，不获得选样、接受或重发不明请求的权限。
-6. **默认找可复用的工作，让生产者提前补位。** 在依赖可证明不变时优先复用常驻模型、稳定输入、中间特征及兼容的编译产物；分别定义失效条件和完成点。对 Evaluator 消耗的候选，Mutator 应能按搜索策略在同一有效父状态下多生产、限量缓冲和及时补位，不能因串行准备持续饿住 Evaluator。**新的评估结果被接受并提交为有效父状态后，旧父状态不再可用的候选退出派发队列**；不以评估完成、拒绝或试进阶段失败触发全局清空，也不把执行记录和仍可复用的准备结果一起丢弃。见[生产者—消费者合同](development/module_handoffs.md#proposal-supply)。
+5. **交付结果与提交状态分开。** 生产者负责产出类型、作用域和终态；消费者核对结果后才能使用；提交 owner 决定候选或阶段何时成为当前状态。派生坐标不是新预测，收到回执也不是候选已接受或未知请求可重发。见[产物合同](development/module_handoffs.md#artifact-contract)。
+6. **按实际依赖复用，按搜索许可提前做。** 常驻模型、中间特征、评分结果和待评估候选的依赖不同；变化只让引用该变化的产物失效。可提前准备无须知道下一次接受结果的工作，并按预算限量补位。候选的父状态失效只撤销派发资格，不删除已执行记录或无关缓存。见[供给边界](development/module_handoffs.md#proposal-supply)。
 7. **从实际消费者验收，科学变化另记。** 至少用正常样例和能区分错误实现的对照，从公开入口核对下游读到的配置、对象和结果。分别标记配置预演、原生 CPU/GPU、端到端、性能和部署，不能相互替代。改变归约、采样／RNG、接受规则或后端科学定义时单独记录，不能以“接口统一”静默改变旧实验。
 
 ## Configuration and mutation ownership
