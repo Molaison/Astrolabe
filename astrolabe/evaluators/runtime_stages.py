@@ -219,6 +219,11 @@ def resident_engine_kernel(engine_cls, config):
         loaded.append(engine)
 
         def infer(kwargs):
+            from astrolabe.evaluators.rf3_msa_cache import reuse_rf3_msa_rows
+
+            # Both RF3 runner routes converge here after initializing the native
+            # pipeline. Attach reuse before the model's first preparation.
+            reuse_rf3_msa_rows(getattr(engine, "pipeline", None))
             engine.run(**kwargs)
             # The public RF3 contract is its existing output files. Do not
             # materialize an unused vendor return value for the RPC response.
