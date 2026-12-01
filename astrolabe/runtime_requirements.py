@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import sys
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
@@ -95,6 +96,24 @@ def _ast_literal(node: Any) -> Any:
         return ast.literal_eval(node)
     except (TypeError, ValueError, SyntaxError):
         return None
+
+
+def resolve_required_command(key: str, command: str, config: Any, *, resolve: bool):
+    """Resolve a deferred command in the environment where it will be checked."""
+    from omegaconf import OmegaConf
+    from omegaconf.errors import OmegaConfBaseException
+
+    if not resolve or "${" not in command:
+        return command
+    try:
+        command = OmegaConf.merge(config, {"_required_command": command})._required_command
+    except OmegaConfBaseException:
+        return command
+    if key.endswith(".python_bin"):
+        return opendde_python_path(command) or sys.executable
+    if key.endswith(".fpocket_path") and isinstance(command, str) and command.strip():
+        return fpocket_command({"fpocket_path": command})
+    return command
 
 
 def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> dict:

@@ -1,6 +1,8 @@
 """Map selected trajectory components to installation owners without loading models."""
 from __future__ import annotations
 
+import re
+
 from astrolabe.backend_catalog import BACKENDS
 from astrolabe.predocker_config import predocker_implementation
 from astrolabe.runtime_requirements import task_requirements
@@ -43,8 +45,14 @@ _PROCESSOR_SOFTWARE = {
 }
 
 
-def selected_configuration(cfg):
-    """Resolve only selectors/options that decide which software is required."""
+def _uses_runner_env(expression, variable):
+    return isinstance(expression, str) and re.fullmatch(
+        rf"\$\{{oc\.env:{variable}(?:,[^{{}}]*)?\}}", expression,
+    ) is not None
+
+
+def selected_configuration(cfg, *, runner_commands: dict[str, str] | None = None):
+    """Select software and optionally retain command references rebound by the installer."""
     from omegaconf import OmegaConf
     from omegaconf.errors import OmegaConfBaseException
 
@@ -59,6 +67,26 @@ def selected_configuration(cfg):
             return OmegaConf.to_container(options, resolve=False)[field]
 
     raw = OmegaConf.to_container(cfg, resolve=False)
+    site_envs = raw.get("subprocess_envs")
+    site_opendde = site_envs.get("opendde") if isinstance(site_envs, dict) else None
+
+    def command_value(options, family, alias, field):
+        if runner_commands is not None:
+            expression = OmegaConf.to_container(options, resolve=False)[field]
+            # These site controls are rebound by the generated runner. Keep
+            # literal and task-local commands at their effective values.
+            if family == "predocker":
+                rebound = expression == "${oc.env:GH_FPOCKET,fpocket}"
+            else:
+                rebound = _uses_runner_env(expression, "GH_OPENDDE_PYTHON") or (
+                    expression == "${subprocess_envs.opendde.python_bin}"
+                    and isinstance(site_opendde, dict)
+                    and _uses_runner_env(site_opendde.get("python_bin"), "GH_OPENDDE_PYTHON")
+                )
+            if rebound:
+                runner_commands[f"{family}.{family}_terms.{alias}.{field}"] = expression
+        return planning_value(options, field)
+
     initializer = raw.get("initializer")
     if isinstance(initializer, dict):
         for field in ("mode", "sequence_designer", "dplm_alias"):
@@ -118,8 +146,8 @@ def selected_configuration(cfg):
                 key = "mol1" if kind.lower() == "mol-1" else kind.lower()
                 merged = merge_component_config(cfg[family], (key,), term, resolve=False)
                 fields = ["run_data_pipeline", "use_template", "use_rna_msa", "service_socket"]
-                if key == "opendde":
-                    fields.append("python_bin")
+                if key == "opendde" and "python_bin" in merged:
+                    terms[alias]["python_bin"] = command_value(merged, family, alias, "python_bin")
                 for field in fields:
                     if field in merged:
                         terms[alias][field] = planning_value(merged, field)
@@ -135,8 +163,8 @@ def selected_configuration(cfg):
                 merged = merge_predocker_config(cfg[family], term, resolve=False)
                 if "backend" in merged:
                     terms[alias]["backend"] = merged.backend
-                if "fpocket_path" in merged:
-                    terms[alias]["fpocket_path"] = planning_value(merged, "fpocket_path")
+                if "fpocket_path" in merged and predocker_implementation(kind, terms[alias]) == "ligand_fpocket_alignment":
+                    terms[alias]["fpocket_path"] = command_value(merged, family, alias, "fpocket_path")
     return raw
 
 

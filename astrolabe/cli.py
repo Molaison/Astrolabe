@@ -5779,17 +5779,16 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
     python_deps = bool(getattr(ns, "python_deps", False) or getattr(ns, "strict", False))
 
     req = getattr(ns, "task_requirements", None)
-    task_cfg = None
     rapidock_ckpt = "rapidock_global.pt"
     if task_name:
-        task_path = config_dir / f"{task_name}.yaml"
-        if not task_path.exists():
-            tasks = _list_available_tasks(config_dir)
-            hint = f" Available tasks: {', '.join(tasks)}" if tasks else ""
-            raise FileNotFoundError(f"Task template not found: {task_path}.{hint}")
         from astrolabe.environment_plan import selected_configuration
 
-        task_cfg = _compose_hydra_config(config_dir=config_dir, config_name=task_name, overrides=[])
+        task_cfg = _compose_hydra_config(
+            config_dir=config_dir, config_name=_resolve_template_config(config_dir, task_name), overrides=[],
+        )
+        # Doctor also accepts task templates that omit the base environment group.
+        with open_dict(task_cfg):
+            task_cfg = _apply_override_config_file(task_cfg, env_path)
         task_cfg = selected_configuration(task_cfg)
         req = _task_requirements(task_cfg)
         rapidock_cfg = ((task_cfg.get("predocker") or {}).get("RAPiDock") or {})
@@ -5883,17 +5882,7 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
                 items.append(DoctorItem("dalphaball", str(exc), False, "protocol probe failed"))
 
         for key, command in req.get("required_commands", {}).items():
-            if key.endswith(".fpocket_path") and command == "fpocket":
-                command = os.environ.get("GH_FPOCKET", command)
-            if resolve and "${" in command:
-                try:
-                    command = OmegaConf.merge(env_cfg, {"_doctor_command": command})._doctor_command
-                except OmegaConfBaseException:
-                    pass
-            if key.endswith(".python_bin"):
-                from astrolabe.component_contracts import opendde_python_path
-
-                command = opendde_python_path(command) or sys.executable
+            command = runtime_requirements.resolve_required_command(key, command, env_cfg, resolve=resolve)
             if not isinstance(command, str) or "${" in command:
                 items.append(DoctorItem(key, str(command), None, "unresolved executable"))
                 continue

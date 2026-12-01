@@ -703,6 +703,16 @@ path/command and a listening Unix socket. Receipts are in
 `/tmp/astrolabe-install-cli-fixes.kGYpNaKj/`,
 `/tmp/astrolabe-onboarding-effective.C3hnCdiz/` and `/tmp/afsock.2BVyyIpm/`.
 
+The Astrolabe-izo.8 and Astrolabe-izo.10 follow-up used `81f559e` as the
+baseline. Doctor applies the site YAML before collecting selected commands.
+An explicit `fpocket` alias searches `PATH`. The packaged fpocket default
+uses `GH_FPOCKET`, and installer preview errors name the affected alias.
+The final Doctor receives the selected aliases and resolves the installer-managed
+fpocket and OpenDDE references inside the generated runner. The f102 records in
+`/tmp/astrolabe-doctor-resolution.buQjTSXk/verified/` cover public CLI controls
+and final Doctor runs using temporary profiles and an existing CPU SIF. The
+OpenDDE run controls stopped at startup before inference.
+
 HOLE remains a conditional site requirement when scan artifacts must be made.
 Native Trial now takes its objective configuration from `LossEngine` after stage
 setup. It includes active Loss definitions and the expression aliases they use.

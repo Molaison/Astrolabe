@@ -1943,9 +1943,19 @@ def _require_path(
         raise SystemExit(f"Missing required resource path: {label}")
     if not host_path.exists():
         raise SystemExit(f"Required resource path does not exist for {label}: {host_path}")
-    if executable and not os.access(host_path, os.X_OK):
+    if executable and (not host_path.is_file() or not os.access(host_path, os.X_OK)):
         raise SystemExit(f"Required executable is not executable for {label}: {host_path}")
     return host_path
+
+
+def _fpocket_host_binary(command: str, *, label: str) -> Path:
+    from astrolabe.predocker_config import fpocket_command
+
+    command = fpocket_command({"fpocket_path": command})
+    resolved = shutil.which(command)
+    if resolved is None and not Path(command).is_absolute():
+        raise SystemExit(f"Required executable is not on PATH for {label}: {command}")
+    return _require_path(_expand(resolved or command), label=label, executable=True)
 
 
 def _append_bind_and_env(
@@ -4200,6 +4210,7 @@ def main(argv: list[str] | None = None) -> int:
 
     args.task_requirements = None
     selection = None
+    runner_commands: dict[str, str] = {}
     from_config = args.task is not None or args.config is not None
     full_needed = args.needed_softwares == "full"
     if (args.software and (full_needed or from_config)) or (from_config and full_needed):
@@ -4223,9 +4234,12 @@ def main(argv: list[str] | None = None) -> int:
                     hydra_overrides=[], overlay=args.overlay,
                 ))
                 validate_startup_config(task, check_dependencies=False, resolve_environment=False)
-                selected_config = selected_configuration(task)
+                selected_config = selected_configuration(task, runner_commands=runner_commands)
                 args.task_requirements = task_requirements(selected_config, inspect_installation=False)
                 selection = plan_environment(selected_config, requirements=args.task_requirements)
+                # The public plan keeps host values. Final Doctor resolves these
+                # environment references after the runner has applied its binds.
+                args.task_requirements["required_commands"] = selection["required_commands"] | runner_commands
             finally:
                 os.chdir(caller_directory)
             selected_software = tuple(selection["software"])
@@ -5510,20 +5524,24 @@ def main(argv: list[str] | None = None) -> int:
 
     if "fpocket" in selected_set:
         configured_commands = {
-            command for key, command in (selection or {}).get("required_commands", {}).items()
-            if key.endswith(".fpocket_path")
+            key: command for key, command in (selection or {}).get("required_commands", {}).items()
+            if key.endswith(".fpocket_path") and key not in runner_commands
         }
-        fpocket = args.fpocket_bin or os.environ.get("GH_FPOCKET") or shutil.which("fpocket")
-        if not configured_commands or "fpocket" in configured_commands:
-            _append_file_bind_and_env(
-                binds=binds, env_defaults=env_defaults,
-                host_path=_expand(fpocket) if fpocket else None,
-                container_path="/tools/fpocket", env_key="GH_FPOCKET",
-                required=True, executable=True, label="fpocket (use --fpocket-bin)",
-            )
-        for command in sorted(configured_commands - {"fpocket"}):
-            binary = _expand(shutil.which(command) or command)
-            _require_path(binary, label="configured fpocket", executable=True)
+        site_aliases = sorted(key for key in runner_commands if key.endswith(".fpocket_path"))
+        if site_aliases or not from_config:
+            label = ", ".join(site_aliases) or "fpocket (use --fpocket-bin)"
+            if args.fpocket_bin:
+                binary = _require_path(_expand(args.fpocket_bin), label=label, executable=True)
+            else:
+                command = selection["required_commands"][site_aliases[0]] if site_aliases else (
+                    os.environ.get("GH_FPOCKET") or "fpocket"
+                )
+                binary = _fpocket_host_binary(command, label=label)
+            container_path = "/tools/site/fpocket" if "fpocket" in configured_commands.values() else "/tools/fpocket"
+            _append_bind(binds, binary, container_path)
+            env_defaults["GH_FPOCKET"] = container_path
+        for key, command in sorted(configured_commands.items()):
+            binary = _fpocket_host_binary(command, label=key)
             if Path(command).is_absolute():
                 _append_bind(binds, binary, command)
             else:
