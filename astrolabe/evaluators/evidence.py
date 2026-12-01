@@ -233,6 +233,7 @@ def _published_scalars(result: StandardScores, oligomer: str) -> tuple[tuple[str
 
 def _published_pae(
     result: StandardScores, invocation_id: int | str, oligomer: str, path: Path | None,
+    *, af3_output_dir: Path | None,
 ) -> PublishedResiduePAE | PublishedAF3PAE | None:
     """Capture the result's own axis before any merge or coordinate change."""
     if path is None:
@@ -254,7 +255,11 @@ def _published_pae(
         if path.name.endswith("_model.cif"):
             from astrolabe.evaluators.confidence_sidecar import resolve_af3_confidence_path
 
-            confidence = resolve_af3_confidence_path(path, oligo_name=oligomer)
+            origin = path
+            if af3_output_dir is not None:
+                job = path.name.removesuffix("_model.cif")
+                origin = af3_output_dir / job / path.name
+            confidence = resolve_af3_confidence_path(origin, oligo_name=oligomer)
             if confidence is not None:
                 native = confidence.with_name(
                     confidence.name.removesuffix("_confidences.json") + "_model.cif",
@@ -336,11 +341,14 @@ def attach_evaluation_records(
     execution_stage: str | None,
     backend_alias: str,
     evaluator_alias: str | None = None,
+    publish_hipae_pae: bool = False,
+    af3_output_dir: Path | None = None,
 ) -> StandardScores:
     """Attach invocation context, including to candidates, before post-eval work.
 
     Candidate context refers to the invocation's canonical output path; it does
     not claim that path identifies the candidate or any particular sample.
+    HiPAE consumers opt in to capturing the native PAE axis and its provenance.
     """
     paths = result.complex_paths or {}
     records = []
@@ -355,7 +363,10 @@ def attach_evaluation_records(
             original_complex_path=path,
             evaluator_alias=evaluator_alias,
             scalar_scores=_published_scalars(result, oligo) if evaluator_alias else (),
-            pae_publication=_published_pae(result, invocation_id, oligo, path),
+            pae_publication=(
+                _published_pae(result, invocation_id, oligo, path, af3_output_dir=af3_output_dir)
+                if publish_hipae_pae else None
+            ),
         ))
     records = tuple(records)
     candidates = tuple(result.candidate_scores or ())

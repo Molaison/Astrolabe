@@ -285,6 +285,7 @@ def _selection_scores(prediction, row, oligo, *, round_number, arm, parent_task)
         scores, (InputObservation(oligo, chains, ()),),
         invocation_id=f"posthoc:{row['id']}:round-{round_number}:{arm}:{parent_task or 'root'}",
         step=round_number, committed_stage=None, execution_stage=None, backend_alias="posthoc-refold",
+        publish_hipae_pae=True,
     )
     record, = scores.evaluation_records
     if record.pae_publication is None or record.pae_publication.coordinates != prediction.coordinate_source:

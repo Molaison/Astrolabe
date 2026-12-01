@@ -2405,7 +2405,8 @@ def _evaluate_with_observability(
     journal = _evaluation_journal()
     observations = None
     invocation = None
-    if journal is not None or evaluator_alias:
+    publish_hipae_pae = bool(runtime_config.get("publish_hipae_pae"))
+    if journal is not None or evaluator_alias or publish_hipae_pae:
         try:
             observations = observe_evaluation_inputs(outgoing)
             if journal is not None:
@@ -2441,11 +2442,15 @@ def _evaluate_with_observability(
             raise
         if isinstance(evaluation_result, StandardScores) and observations is not None:
             try:
+                af3_module = sys.modules.get("astrolabe.evaluators.alphafold3") if publish_hipae_pae else None
+                af3_evaluator = getattr(af3_module, "AlphaFold3Evaluator", ())
+                af3_output_dir = pathlib.Path(evaluator.output_dir) if isinstance(evaluator, af3_evaluator) else None
                 attach_evaluation_records(
                     evaluation_result, observations,
                     invocation_id=invocation.invocation_id if invocation is not None else uuid4().hex,
                     step=step, committed_stage=committed_stage, execution_stage=execution_stage,
                     backend_alias=backend_alias, evaluator_alias=evaluator_alias,
+                    publish_hipae_pae=publish_hipae_pae, af3_output_dir=af3_output_dir,
                 )
             except Exception as exc:
                 if journal is not None:
@@ -2488,7 +2493,7 @@ def load_or_evaluate_initial(
     """Reuse only proven stateless raw results; hooks/finalization run normally."""
     cache = None
     sample_loss = _needs_sample_loss_evidence(loss_computer, inputs)
-    if os.getenv("DEBUG") == "1" and not sample_loss:
+    if os.getenv("DEBUG") == "1" and not sample_loss and not runtime_config.get("publish_hipae_pae"):
         from astrolabe.evaluators.debug_cache import InitialDebugCache
         cache = InitialDebugCache.prepare(task_name, evaluator, args, inputs, runtime_config)
     evaluation_result = cache.load() if cache is not None else None
@@ -3410,6 +3415,23 @@ def _propose_from_initial(args, stage_manager, runtime_config, initial_loader):
         stream.write("\n")
 
 
+def _selects_hipae(args) -> bool:
+    from astrolabe.selectors.requirements import selected_selector_backends
+
+    usage = OmegaConf.to_container(args, resolve=False)
+    if args.get("stages") is not None:
+        usage["stages"] = OmegaConf.to_container(args.stages, resolve=True)
+    if args.get("initializer") is not None:
+        usage["initializer"] = {
+            key: args.initializer.get(key)
+            for key in ("mode", "sequence_designer", "dplm_alias")
+        }
+    return any(
+        record["selector"] == "hipae_interface"
+        for record in selected_selector_backends(args, usage)
+    )
+
+
 def _run_pipeline(cfg) -> None:
     """Execute a single astrolabe run."""
     args = None
@@ -3464,7 +3486,8 @@ def _run_pipeline(cfg) -> None:
                     # ResourceOwner closes in registration order. The supply
                     # must join its dispatcher before its lazy CPU client.
                     global_config.get_const("resource_owner").add(supply, "mutator.proposal_prefetch")
-            runtime_config = {}
+            # Retain an eligible parent evaluation for selectors in later stages.
+            runtime_config = {"publish_hipae_pae": _selects_hipae(args)}
             runtime_config["mutator_stack_pre_update"] = bool(
                 getattr(getattr(args, "mutator", None), "stack_pre_update", False)
             )
