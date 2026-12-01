@@ -62,20 +62,25 @@ def fold(state, sequences, seeds):
     )
 
 
-def selector(positions, chain="A"):
-    return {"identity": "complex", "expression": f"positions('{positions}', chain='{chain}')"}
+def selector(positions, chain="A", *, sample=False):
+    spec = {"identity": "complex", "expression": f"positions('{positions}', chain='{chain}')"}
+    if sample and not BASELINE:
+        spec["source"] = "sample"
+    return spec
 
 
 def score(result, *, pair=False, sample_mode=True, chain="A"):
-    region = {"_type": "plddt", "selector": selector("1-2", chain)}
-    if sample_mode:
+    region = {"_type": "plddt", "selector": selector("1-2", chain, sample=sample_mode)}
+    if sample_mode and BASELINE:
         region["selector_mode"] = "sample"
     terms = {"region": region}
     if pair:
-        left, right = selector("1-2"), selector("4-6")
+        left, right = selector("1-2", sample=True), selector("4-6", sample=True)
         for name, row, col in (("forward", left, right), ("backward", right, left)):
-            terms[name] = {"_type": "pae", "selector_mode": "sample", "normalize_factor": 1,
+            terms[name] = {"_type": "pae", "normalize_factor": 1,
                            "left": row, "right": col}
+            if BASELINE:
+                terms[name]["selector_mode"] = "sample"
     loss = LossEngine(OmegaConf.create({"loss_terms": terms}))
     loss.setup("region - forward - backward" if pair else "region", None, None)
     _, env = loss.compute_loss(result, {})

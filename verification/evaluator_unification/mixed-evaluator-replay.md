@@ -4,7 +4,7 @@
 
 ## 同一选区分别读自己的样本
 
-所有正向 pLDDT 选区均为 `identity: complex`、`positions('1-2', chain='A')`，读取物理链 A 第 1–2 位。AF3 PAE 另对 A:1–2 → A:4–6 及反方向分别出分，`normalize_factor: 1`，单位 Å；下表两个区间是**同一条物理链**上的不同选区。pLDDT 用 0–1，样本内对选区取均值，再等权平均样本。逐样本回执以 **request / state / SampleKey** 标识，不拼接两个模型的样本。AF2 的 4 残基输入与 AF3 的 20 残基输入不是同一个候选；这里只验证同一物理位置表达式，不比较模型分数。
+所有正向 pLDDT 选区均为 `identity: complex`、`positions('1-2', chain='A')`，读取物理链 A 第 1–2 位。当前重跑使用 `source: sample`；`--baseline` 只对旧源码使用兼容的 Loss 级写法。AF3 PAE 另对 A:1–2 → A:4–6 及反方向分别出分，`normalize_factor: 1`，单位 Å；下表两个区间是**同一条物理链**上的不同选区。pLDDT 用 0–1，样本内对选区取均值，再等权平均样本。逐样本回执以 **request / state / SampleKey** 标识，不拼接两个模型的样本。AF2 的 4 残基输入与 AF3 的 20 残基输入不是同一个候选；这里只验证同一物理位置表达式，不比较模型分数。
 
 | 来源 | 输入与样本 | pLDDT | PAE 正向 / 反向 |
 | --- | --- | ---: | ---: |
@@ -48,9 +48,10 @@ set -o pipefail
 E=$(mktemp -d /tmp/astrolabe-mixed-evaluator.XXXXXXXX)
 HOMEBASE=/xcf26/zpzeng
 VENDOR="$HOMEBASE/gitrepo/Astrolabe/vendor/alphafold2"
-"$HOMEBASE/.gh_container/envs/_gh_apptainer/bin/apptainer" exec --cleanenv \
-  --bind /xcf26:/xcf26 --bind /tmp:/tmp --pwd "$PWD" \
-  --env "PYTHONPATH=$PWD:$VENDOR:$HOMEBASE/.gh_container/envs/astrolabe-startup-deps-20261106,CUDA_VISIBLE_DEVICES=-1,JAX_PLATFORMS=cpu,OMP_NUM_THREADS=1,PYTHONDONTWRITEBYTECODE=1" \
+EXT="$HOMEBASE/.gh_container/envs/astrolabe-startup-deps-20261106"
+"$HOMEBASE/.gh_container/envs/_gh_apptainer/bin/apptainer" exec --cleanenv --no-home \
+  --bind "$PWD:$PWD:ro,$VENDOR:$VENDOR:ro,$EXT:$EXT:ro" --pwd "$PWD" \
+  --env "PYTHONPATH=$PWD:$VENDOR:$EXT,CUDA_VISIBLE_DEVICES=-1,JAX_PLATFORMS=cpu,OMP_NUM_THREADS=1,OPENBLAS_NUM_THREADS=1,PYTHONDONTWRITEBYTECODE=1" \
   "$HOMEBASE/.gh_container/images/GuidedHallucination_af3_licensed_a13_20260722.sif" \
   /alphafold3_venv/bin/python -u verification/evaluator_unification/mixed-evaluator-replay.py "$E" 2>&1 | tee "$E/replay.log"
 ```

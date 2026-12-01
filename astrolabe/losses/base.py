@@ -17,16 +17,19 @@ try:
 except Exception:  # pragma: no cover - optional dependency
     torch = None
 from omegaconf import DictConfig
+from omegaconf.errors import OmegaConfBaseException
 
 from astrolabe.core import global_config
 from astrolabe.loss_config import (
     INTRINSIC_PARAMS, SAMPLE_CONFIDENCE_LOSSES, loss_oligomers, loss_parameter_errors,
+    resolve_confidence_selectors,
 )
 from astrolabe.losses.utils import LossRegistry
 from astrolabe.score_contributions import (
     score_contributions_from_runtime_config,
     score_contributions_to_snapshot,
 )
+from astrolabe.selectors.spec import SAMPLE
 from astrolabe.utils.log_events import event_span, summarize_event_items
 
 # Global registry instance
@@ -174,12 +177,24 @@ class LossEngine:
         # A later stage's entrance expression can read the current evaluation
         # using a term outside the current stage's active loss specs.
         states = set(oligomers)
-        for spec in self.defined_losses.values():
-            if (isinstance(spec, Mapping) and spec.get("_type") in SAMPLE_CONFIDENCE_LOSSES
-                    and spec.get("selector_mode") == "sample"):
+        for alias in self.defined_losses:
+            try:
+                spec = self.defined_losses[alias]
+                kind = spec.get("_type") if isinstance(spec, Mapping) else None
+                if not isinstance(kind, str) or kind not in SAMPLE_CONFIDENCE_LOSSES:
+                    continue
+                source, _ = resolve_confidence_selectors(kind, spec)
+                if source != SAMPLE:
+                    continue
                 selected = loss_oligomers(spec)
-                if selected is None or states.intersection(selected):
-                    return True
+            except (ValueError, OmegaConfBaseException):
+                # An unused alias can contain unresolved site settings. Its
+                # owning stage validates it before use, not this dispatch.
+                if self.active_loss_terms is not None and alias not in self.active_loss_terms:
+                    continue
+                raise
+            if selected is None or states.intersection(selected):
+                return True
         return False
 
     def setup(
@@ -321,6 +336,13 @@ class LossEngine:
                 oligomers = loss_oligomers(params)
             except ValueError as exc:
                 raise ValueError(f"{path}.{field}: {exc}") from exc
+            if spec_string in SAMPLE_CONFIDENCE_LOSSES:
+                try:
+                    _, selectors = resolve_confidence_selectors(spec_string, loss_names[loss_name])
+                except (ValueError, OmegaConfBaseException) as exc:
+                    raise ValueError(f"{path}: {exc}") from exc
+                params.pop("selector_mode", None)
+                params.update(selectors)
             params.pop("_for", None)
             if oligomers is not None:
                 params["oligomer_specific"] = oligomers
@@ -794,7 +816,8 @@ class LossEngine:
                     scores = {}
                     span.skip(result="no_matching_oligomer", result_count=0)
                 else:
-                    if spec in SAMPLE_CONFIDENCE_LOSSES and call_params.get("selector_mode") == "sample":
+                    if (spec in SAMPLE_CONFIDENCE_LOSSES
+                            and resolve_confidence_selectors(spec, call_params)[0] == SAMPLE):
                         call_params["selector_protomers"] = self.runtime_context.protomers
                     elif call_params.get("selector") is not None and "selector_context" in inspect.signature(loss_func).parameters:
                         if selector_context is None:

@@ -623,13 +623,24 @@ This is not an import, version, or native-readiness check. `run --dry-run`
 continues to validate configuration without probing dependencies. No geometry,
 identity projection, or scientific backend defaults changed.
 
-Confidence Loss in `selector_mode: sample` also declares Gemmi for verifying
+Confidence Loss with Selector `source: sample` also declares Gemmi for verifying
 native coordinate labels, even when both selections are explicit positions.
 The same resolver inspects either the single `selector` or each of `left` and
-`right`. An integration control used ANARCII on the left and Biotite on the
+`right`. The prior integration control used ANARCII on the left and Biotite on the
 right: the plan and Doctor agreed on both routes and the Gemmi dependency;
 run rejected missing modules before creating either configured output path.
 Receipts: f102 `/tmp/astrolabe-sample-loss-integration.RAWjoS/`.
+
+**Selector source 迁移（基线 `61a3f23`）**：`run --dry-run` 与
+`install --plan` 接受新旧语法，拒绝混配来源、缺右侧、冲突的旧别名及
+Mutator 来源声明。Doctor 与安装计划在两侧报告相同的依赖；运行预检在创建
+输出前拒绝缺失的 ANARCII、Biotite 和 Gemmi。`config.yaml` 的真实保存入口
+将旧别名写成各选区的 `source: sample`，CLI 再读通过。
+用既有 AF3 归档在 CPU 重放普通初评、带条件初评和轨迹步：各发一次归档请求，
+分别消费 4、4、2 个样本（轨迹步复用同一归档的首 seed）。旧别名、新字段及
+保存后重读的 pLDDT、正反向 PAE 值一致。原生归档无 PDE；PDE 与逐样本
+坐标选区变化另在双样本 CPU 证据重放中核对，未启动新预测。
+回执：f102 `/tmp/astrolabe-selector-source.gEk33n86/`。
 
 **CPU CLI evidence (f102):** baseline plans in
 `/tmp/astrolabe-gap-review.T9Jqg1/`; new plans, input overlays, effective config,

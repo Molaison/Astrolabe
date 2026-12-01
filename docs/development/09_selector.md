@@ -25,9 +25,9 @@
 | **S3 · 供评分/结构调用方取对象** | 对当前置信度路径用 `LossEngine.compute_loss()` 核对逐样本分项：改变一个样本的坐标或轴顺序，手算实际所取元素；另给同尺寸缺标签、歧义原子或空集，不能猜配或补零。新几何消费者（如统一选区后的 `tmscore`）另从该消费者核对左右结构及实际原子，不以置信度验证代替。 |
 | **S4 · 状态变更和迁移** | 同一消费路径只改它声明的坐标、序列、动态快照或 provider 参数，检查选区或中间结果是否应失效；无关改变仍可复用。旧配置与新配置各跑一次，对照位置、默认与空选区行为；实时样本路径通过不等于已支持持久恢复。 |
 
-## 语法与 identity
+## 语法、identity 与来源
 
-新配置一律用 `expression` 和 `identity`：
+新 spec 用 `expression` 和 `identity`。支持来源选择的置信度 Loss 可另加 `source`：
 
 ```yaml
 mutator:
@@ -43,6 +43,7 @@ loss:
       _type: plddt
       _for: [AB]
       selector:
+        source: sample
         identity: chain
         expression: >-
           positions("2-12", protomer="A") &
@@ -50,6 +51,7 @@ loss:
 ```
 
 - `|` / `or` 取并集，`&` / `and` 取交集，`-` 取差集，`^` 取对称差，`~` / `not` 取相对输入位置全集的补集。混用运算符时写括号。只允许已登记的 selector 调用与字面量参数；历史 `+` 仍是交集，不将它重新解释为并集。
+- spec 的 `source: sample` 绑定同一样本的原始坐标与分数轴；`source: evaluation` 表示用当前评估解析一次选区。未声明来源的旧配置维持原行为。这个键不改变 `identity`，也不同于 `interface(..., source=...)` 的叶子参数，后者选的是界面的一侧。
 - `positions()` 用 **1-based 序列位置**，不是 PDB 作者编号；`sequence()` 匹配字面序列片段；`segment()` 使用声明的共享 segment ID，Astrolabe 配置中的 segment 别名可继续用 `hotspot()`。链可以用 `chain=`（物理链 ID）、`protomer=`（设计链）或 `complex=` 限定。直接 Python 输入用 [`SelectionContext`](../../astrolabe/selectors/selection.py)：序列可用 `from_sequences`，结构文件可用 `from_structures`，需要为不同文件声明同一条链或同一 segment 时显式传入 `Chain`、`SegmentSpan`。
 - 每个叶子先在物理副本上取位置，再把位置提升到所选 identity 并执行表达式，最后展开到物理副本。假设叶子选中 `AB.A:2` 和 `AC.A:5`：
 
@@ -60,13 +62,13 @@ loss:
   | `segment` | 将 2、5 换算到声明的 segment 内位置，再投影到引用该 segment 的所有链和副本。 |
 
   例如 chain identity 下的 `not interface()` 是各副本界面并集的补集，不是先在各副本取补集再合并。`complex=` 约束叶子的来源；若选了共享 identity，位置仍可传播给其他复合物。
-- 小分子不占用序列位置。`ligand_atoms(names=...)` 选坐标本地原子（残基编号、插入码、组件名、原子名）。跨复合物只按 `SelectionContext.ligand_atom_ids` 中显式、在各副本内一对一的参考原子 ID 配对；不按文件顺序、原子名相同或同元素猜配对。旧置信度 Loss 只消费聚合物轴；`selector_mode: sample` 可用[显式配体原子映射](loss.md#sample-ligand-atom-ids)消费可验证的原子/带原子标签的 token，不补配未标注轴。
+- 小分子不占用序列位置。`ligand_atoms(names=...)` 选坐标本地原子（残基编号、插入码、组件名、原子名）。跨复合物只按 `SelectionContext.ligand_atom_ids` 中显式、在各副本内一对一的参考原子 ID 配对；不按文件顺序、原子名相同或同元素猜配对。旧置信度 Loss 只消费聚合物轴；`source: sample` 可用[显式配体原子映射](loss.md#sample-ligand-atom-ids)消费可验证的原子轴或带原子标签的 token 轴，不补配未标注轴。
 
 ## 消费方与后端边界
 
 | 入口 | 本轮行为 |
 | --- | --- |
-| Mutator `position_selector` | 新映射接受 `chain` / `segment`；不把 complex-local 掩码压成单一突变名单。显式映射选空时不回到全可变区域；历史字符串仍用 chain identity 和它原有的空选区回退配置。 |
+| Mutator `position_selector` | 映射接受 `chain` / `segment`，不接受 `source`；不把 complex-local 掩码压成单一突变名单。显式映射选空时不回到全可变区域；历史字符串仍用 chain identity 和它原有的空选区回退配置。 |
 | Loss `plddt` / `pae` / `pde` | 旧配置按已验证的 `residue_order` 取位置。PAE/PDE 对两条轴都用同一选区；每个样本独立裁剪再求均值，`_for` 只限制出分复合物，不提前丢弃用于并集的复合物。无轴、形状不符、选区为空不补零。AF2 在输出链索引和残基序列都能核对时提供轴；不按 AF3 数组长度或最佳 CIF 猜轴。旧结构 selector 使用指定坐标定义区域，不声称该坐标与每个分数样本是同一个预测。新的 opt-in 逐样本和两侧选区见[交接](#selector-loss-evidence)。 |
 | `interface`、`bfactor`、`surface` | Gemmi 按请求读取坐标；SciPy cKDTree 计算最近重原子距离；同一请求复用原子表和距离。Biotite 以 Gemmi 元素半径和 1.4 Å probe 算 SASA，`interface(mode="buried_sasa")` 取解离单链和成对结合的面积差，`surface` 默认取单链 SASA ≥20 Å²。不是原 Rosetta 数值定义；仓库原有相关模板显式固定 `backend='rosetta'` 保留原算法。 |
 | `interface_energy` | 可选 TMol CPU 从原文件构建化学拓扑，核对链及残基标签后，仅提取用户指定的 residue-pair term，例如 `fa_ljrep`、`fa_elec`、`hbond`。数值是指定一侧残基与另一组链的未加权跨链项之和，不是复合体解离或重打包 ΔG。初版限标准蛋白。FoldX 尚未接入；其 [AnalyseComplex](https://foldxsuite.crg.es/command/AnalyseComplex) 的链组分项与 [SequenceDetail](https://foldxsuite.crg.eu/command/SequenceDetail) 的逐残基总量不能直接当成同一个量。 |
@@ -92,13 +94,13 @@ loss:
 <a id="selector-loss-evidence"></a>
 ## Selector 与 Evaluator、Loss 的交接
 
-**已接通聚合物逐样本裁剪**：用 [`selector_mode: sample`](loss.md#sample-confidence-loss) 让 pLDDT/PAE/PDE 读取 `CoreEvaluation` 中的 `SampleKey`、原始坐标与 `Metric` 轴；不把 legacy 分数数组与 CIF 对号入座。每次普通或带显式条件的轨迹评估只派发一次。AF3 普通评估沿用原生输入准备；带条件时沿用 Core 条件投影。AF3 即使 `save_all_samples=false`，也临时提供每个原生样本的独立坐标；不多写任何 PAE 文件。其他适配器只使用其原本已发布的 Core 样本证据。
+**逐样本裁剪**：用 Selector 的 [`source: sample`](loss.md#sample-confidence-loss) 让 pLDDT/PAE/PDE 读取 `CoreEvaluation` 中的 `SampleKey`、原始坐标与 `Metric` 轴；不把 legacy 分数数组与 CIF 对号入座。每次普通或带显式条件的轨迹评估只派发一次。AF3 普通评估沿用原生输入准备；带条件时沿用 Core 条件投影。AF3 即使 `save_all_samples=false`，也临时提供每个原生样本的独立坐标；不多写任何 PAE 文件。其他适配器只使用其原本已发布的 Core 样本证据。
 
 这份证据只在当前评估结果及其筛选、复制视图存活时可用，独立于后处理结构；合并时同复合物的新结果不继承旧请求的证据。不写入旧 native score envelope、debug initial cache 或跨进程恢复回执。只有可核对的原生归档可用 `bind_sample_loss_evidence` 接入同一 LossEngine；没有足够证据的旧归档不能补配。AF3 结构起点 soft-select 的单候选视图不从主结果借用样本证据。
 
 配体原子可经 [显式原子 identity 入口](loss.md#sample-ligand-atom-ids) 接入同一个 Loss：先把该样本坐标中的局部原子交给 `SelectionContext.ligand_atom_ids`，再核验实际分数轴。跨结构的冻结参考、新几何指标的两侧选区和未标注原子的 token 仍按 [Loss 目标合同](loss.md#selector-metrics) 分开处理。Evaluator 证据侧见[未完成事项](10_evaluator_unification_remaining.md)。
 
-**混用 Evaluator 不要求原生数组同序。** 每份样本单独把物理链和位点标签映射到自己的行或列；断言映射唯一后，用物理链和 1-based 序列位置（配体用显式 canonical atom ID）的顺序取值。不会重排发布的原生数组，也不按同 seed 或样本序号跨 Evaluator 配对。各样本保持等权。缺少标签、重复标签或换生产者后没有同次样本证据会拒绝，不拿旧轴补新数组。f102 的公共 LossEngine 对照同时打乱两条轴并反转样本返回顺序，各分项与目标值一致；另用能显示浮点累加顺序差异的数据核对了规范顺序，见 `/tmp/astrolabe-selector-canonical-order.R2PcP8/loss-order.log`。调度次序单独见[跨阶段真实 CLI 对照](../../verification/evaluator_unification/stage-order.md)：每个 stage 一个 alias，按各自声明的复合物顺序派发，而不是让不同 stage 强制采用同一个顺序。
+**混用 Evaluator 不要求原生数组同序。** 每份样本单独把物理链和位点标签映射到自己的行或列；断言映射唯一后，用物理链和 1-based 序列位置（配体用显式 canonical atom ID）的顺序取值。不会重排发布的原生数组，也不按同 seed 或样本序号跨 Evaluator 配对。各样本保持等权。缺少标签、重复标签或换生产者后没有同次样本证据会拒绝，不拿旧轴补新数组。f102 的公共 LossEngine 对照同时打乱两条轴并反转样本返回顺序，各分项与目标值一致；另用能显示浮点累加顺序差异的数据核对了规范顺序，见 `/tmp/astrolabe-selector-canonical-order.R2PcP8/loss-order.log`。在 [AF2/AF3 回放](../../verification/evaluator_unification/mixed-evaluator-replay.md) 中发现并修复 AF2 Core 多链写出错标：先由原生 `asym_id` 定位物理链，再写 PDB 链名，不改变原生数组。调度次序单独见[跨阶段真实 CLI 对照](../../verification/evaluator_unification/stage-order.md)：每个 stage 一个 alias，按各自声明的复合物顺序派发，而不是让不同 stage 强制采用同一个顺序。
 
 ### 已有行为与待定语义
 
@@ -119,7 +121,7 @@ loss:
 - 公共 LossEngine：AB、AC 分别给定一列人工 pLDDT，故意颠倒 AB 的 A1/A2 轴顺序。complex、chain、segment 下 AB/AC 的平均值依次为 `0.1/0.7`、`0.5/0.5`、`0.6/0.5`；第三种多出的值来自 AB 的 B 链对共享 segment 的引用。核对了 `_for=AB` 仍纳入 AC 的选区以组成链并集、轴能随原生回执恢复、缺轴结果不能继承上一生产者的轴。该检查不是模型准确性验证。
 - [1BRS](https://www.rcsb.org/structure/1BRS) A/D：4 Å 重原子接触选中 16 / 14 个残基，和同坐标的穷举距离结果一致。ΔSASA >10 Å² 也选中 30 个，但两套选区仅重合 27 个，不能视为同一指标。单次 f102 CPU 进程中首次接触调用含依赖加载约 367 ms；同一坐标请求复用缓存的 12 次中位数 1.14 ms（不含首次文件读取）。没有和 Rosetta 做速度比较。
 - 同一对 1BRS 链，TMol 0.2.0 对 A 链取未加权跨链贡献 >0.1：`fa_ljrep` 选 12 个，`fa_elec` 选 4 个。每个项从 A、D 两侧分别求和的差均低于 2×10⁻⁶。首次读取并准备 TMol pose 约 18 s，复用同 pose 换分项约 24 ms，重复同已缓存项约 1.5 ms；每种只计一次，不是批量吞吐。
-- 真实 ANARCII 2.0.8 对仓库 `vhh__boltzgen_7eow` 一条序列：IMGT 37 个选中位点、Chothia 32 个；两个协议不应混用。合成配体对照调换原子顺序和名字：无显式映射只选 `AB.O1`，提供映射后同时选中 `AC.OX`。
+- 真实 ANARCII 2.0.8 对仓库 `vhh__boltzgen_7eow` 一条序列：IMGT 37 个选中位点、Chothia 32 个、Kabat 41 个（`/tmp/astrolabe-selector-context.Hk7TXD/cdr-schemes.log`）。协议结果不能混用。合成配体对照调换原子顺序和名字：无显式映射只选 `AB.O1`，提供映射后同时选中 `AC.OX`。
 - 证据目录：`/tmp/astrolabe-selector-acceptance.5yTG02`。未进行 AF2/AF3 原生推理、真实膜孔回放或生产部署。
 - `membrane()` 改名验收（基线 `c33d543`）：从 1BRS A 链生成两条各 108 残基的 C2 几何对照，`membrane()`、显式 `membrane(region="outer")` 和旧 `membrane_outer_surface()` 选中同样的 58 个物理位置。CLI 预演接受新语法并拒绝 `surface(region="membrane_outer")`；孔壁选项通过预检，未执行 HOLE 扫描。证据：`/tmp/astrolabe-membrane-entry.Z8xunZ`。
 

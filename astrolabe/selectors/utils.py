@@ -15,7 +15,8 @@ from types import SimpleNamespace
 import numpy as np
 
 from astrolabe.selectors.registry import SelectorRegistry
-from astrolabe.selectors.selection import IDENTITIES, Selection, SelectionContext
+from astrolabe.selectors.selection import Selection, SelectionContext
+from astrolabe.selectors.spec import resolve_selector_spec, selector_expression
 
 
 _OPERATORS = {
@@ -75,31 +76,9 @@ def _parse(expression):
     return tree
 
 
-def _expression(expression):
-    if expression is None or type(expression) is bool:
-        return str(expression)
-    if not isinstance(expression, str) or not expression.strip():
-        raise ValueError("Selector expression must be a non-empty string")
-    return expression.strip()
-
-
-def selector_spec(spec, *, default_identity=None):
-    if isinstance(spec, Mapping):
-        if set(spec) != {"expression", "identity"}:
-            raise ValueError("Selector mappings require exactly 'expression' and 'identity'")
-        expression, identity = spec["expression"], spec["identity"]
-    else:
-        expression, identity = spec, default_identity
-    if not isinstance(identity, str) or identity not in IDENTITIES:
-        raise ValueError("Selector requires explicit identity: complex, chain, or segment")
-    return _expression(expression), identity
-
-
 def _validated_expression(spec, *, default_identity=None, mutation=False):
-    expression, identity = selector_spec(spec, default_identity=default_identity)
-    if mutation and identity == "complex":
-        raise ValueError("Mutator selectors require chain or segment identity")
-    return _parse(expression)
+    parsed = resolve_selector_spec(spec, default_identity=default_identity, mutation=mutation)
+    return _parse(parsed.expression)
 
 
 def validate_selector(spec, *, default_identity=None, mutation=False):
@@ -238,31 +217,30 @@ def select(spec, context: SelectionContext, *, identity=None, ligand_atoms=True)
     """Evaluate in the requested identity space, then expand onto occurrences."""
     if identity is not None and isinstance(spec, Mapping) and spec.get("identity") != identity:
         raise ValueError("Selector mapping and explicit identity disagree")
-    expression, identity = selector_spec(spec, default_identity=identity)
-    evaluator = _SelectionEvaluation(context, identity, atoms=ligand_atoms)
-    selected = evaluator.resolve(_parse(expression))
-    return Selection(identity, frozenset(
+    parsed = resolve_selector_spec(spec, default_identity=identity)
+    if parsed.source is not None and parsed.source != context.source:
+        raise ValueError(f"Selector source {parsed.source!r} cannot use {context.source!r} input")
+    evaluator = _SelectionEvaluation(context, parsed.identity, atoms=ligand_atoms)
+    selected = evaluator.resolve(_parse(parsed.expression))
+    return Selection(parsed.identity, frozenset(
         site for site, target in evaluator.projection.items() if target in selected
     ))
 
 
 def construct_position_selector(expression, evaluation_result, protomers):
     """Compatibility entry point returning protomer masks for existing Mutators."""
-    default_identity = None if isinstance(expression, Mapping) else "chain"
-    expr, identity = selector_spec(expression, default_identity=default_identity)
-    if identity == "complex":
-        raise ValueError("Mutator selectors require chain or segment identity")
-    if expr in {"None", "True", "False"}:
+    spec = resolve_selector_spec(expression, default_identity="chain", mutation=True)
+    if spec.expression in {"None", "True", "False"}:
         return {
-            name: np.full(protomer.length, expr != "False", dtype=bool)
+            name: np.full(protomer.length, spec.expression != "False", dtype=bool)
             for name, protomer in protomers.items()
         }
     context = SelectionContext.from_evaluation(evaluation_result, protomers, include_unobserved=True)
-    masks = select(expr, context, identity=identity, ligand_atoms=False).by_protomer(context)
+    masks = select(spec.expression, context, identity=spec.identity, ligand_atoms=False).by_protomer(context)
     for name, protomer in protomers.items():
         masks.setdefault(name, np.zeros(protomer.length, dtype=bool))
     return masks
 
 
 def extract_variables(expr):
-    return {node.func.id for node in ast.walk(_parse(_expression(expr))) if isinstance(node, ast.Call)}
+    return {node.func.id for node in ast.walk(_parse(selector_expression(expr))) if isinstance(node, ast.Call)}

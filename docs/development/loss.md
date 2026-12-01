@@ -70,32 +70,32 @@
 <a id="sample-confidence-loss"></a>
 ### L1 已接通：逐样本置信度裁剪
 
-在 `loss.loss_terms` 的指定项内加 `selector_mode: sample`。例如：
+在 `loss.loss_terms` 的选区里声明 `source: sample`。它只绑定坐标与分数轴的来源，不改变 Selector 几何或 `identity`。例如：
 
 ```yaml
 loss:
   loss_terms:
     region_plddt:
       _type: plddt
-      selector_mode: sample
-      selector: {identity: complex, expression: 'positions("1-10", chain="A")'}
+      selector: {source: sample, identity: complex, expression: 'positions("1-10", chain="A")'}
     directed_pae:
       _type: pae
-      selector_mode: sample
-      left: {identity: complex, expression: 'positions("1-10", chain="A")'}
-      right: {identity: complex, expression: 'positions("3-6", chain="B")'}
+      left: {source: sample, identity: complex, expression: 'positions("1-10", chain="A")'}
+      right: {source: sample, identity: complex, expression: 'positions("3-6", chain="B")'}
 ```
 
-PAE/PDE 的 `left` 取原生矩阵第 0 轴（行），`right` 取第 1 轴（列）；不转置、不补反方向、不排除对角线。两侧都必须提供；也可以改用一个 `selector` 分别投影到两条轴，不能混用两种写法。每样本在选中元素上均值，再对该复合物的全部已发布样本等权平均；不同样本选区大小不改变样本权重。pLDDT 按声明单位转成比例，PAE/PDE 在跨样本均值后仍除以原有 `normalize_factor`（默认 20）。
+PAE/PDE 的 `left` 取原生矩阵第 0 轴（行），`right` 取第 1 轴（列）；两侧必须都声明 `source: sample`，且在**同一请求的同一个样本**内选区和裁剪。不转置、不补反方向、不排除对角线。也可以改用一个 `selector` 分别投影到两条轴，不能混用两种写法。每样本在选中元素上均值，再对该复合物的全部已发布样本等权平均；不同样本选区大小不改变样本权重。pLDDT 按声明单位转成比例，PAE/PDE 在跨样本均值后仍除以原有 `normalize_factor`（默认 20）。
 
 每个 Selector 只看到当前 `SampleKey` 的原始坐标、该次发出的序列和所属复合物；不会用另一个复合物、最优结构或后处理结构。要求选中聚合物位置与坐标标签及每条轴一一对应；空选区、缺样本坐标、缺轴、无法唯一映射或选中非有限值均拒绝，不跳过坏样本。不解释多 token 残基的权重。后端只发布代表结构或未发布原生矩阵时，不能用摘要补齐。
 
-旧 YAML 不加 `selector_mode`：无选区仍读取旧聚合；有 `selector` 仍从旧结果视图（`complex_paths`）解析一次，再用已验证的旧 `residue_order` 裁剪，成对指标两轴共用该选区。它是旧冻结选区口径，不保证那份坐标属于每个分数样本。AF3 的逐样本 PAE/PDE 读 `full_pae/full_pde`，不是旧 `pae_xchain` 或 PDE 标量；不混用分数或旧阈值。详见 [Evaluator 交接](09_selector.md#selector-loss-evidence)。
+无选区仍读取旧聚合。单个 `selector` 可写 `source: evaluation`，效果与不声明来源的旧 spec 一致：从当前评估的 `complex_paths` 解析一次，再按已验证的旧 `residue_order` 裁剪，成对指标两轴共用该选区。这不保证该坐标属于每个分数样本，也不指定外部固定参考。AF3 的逐样本 PAE/PDE 读 `full_pae/full_pde`，不是旧 `pae_xchain` 或 PDE 标量；不混用分数或旧阈值。
+
+旧 Loss 项的 `selector_mode: sample` 仍可读：只为未声明来源的 Selector 补上 `source: sample`，与显式 `source: evaluation` 冲突时报错。预演输出和保存配置把可解析的旧项改写成 Selector 来源；如果其他保留字段仍可能插值引用旧键，就保留旧键以免重放改变值。旧文件不改写。重放仍需可核对的原生样本证据，配置不能代替坐标或分数。详见 [Evaluator 交接](09_selector.md#selector-loss-evidence)。
 
 <a id="sample-ligand-atom-ids"></a>
 #### 显式配体原子 identity
 
-使用 `ligand_atoms(ids="anchor", chain="B")` 之类的普通 Selector spec。每个参与评分的样本都须提供从坐标局部原子 `Site` 到用户声明的 canonical ID 的映射；例如 `anchor` 在两样本中可以分别是 `O1` 和 `OX`。通过公开 Python 入口将映射附加到 `evaluator.evaluate_for_sample_loss(request)` 的结果，或附加到用 `bind_sample_loss_evidence` 绑定的原生归档：
+在 `source: sample` 的普通 Selector spec 中使用 `ligand_atoms(ids="anchor", chain="B")`。每个参与评分的样本都须提供从坐标局部原子 `Site` 到用户声明的 canonical ID 的映射；例如 `anchor` 在两样本中可以分别是 `O1` 和 `OX`。通过公开 Python 入口将映射附加到 `evaluator.evaluate_for_sample_loss(request)` 的结果，或附加到用 `bind_sample_loss_evidence` 绑定的原生归档：
 
 ```python
 from astrolabe.evaluators.evidence import SampleLigandAtomIds, attach_sample_ligand_atom_ids

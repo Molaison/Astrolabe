@@ -8,6 +8,7 @@ from typing import Callable, Dict, List, Optional
 import numpy as np
 
 from astrolabe.design.operations import OperationOwner
+from astrolabe.loss_config import legacy_loss_params
 
 
 def pae_residue_aggregation(token_res_ids, token_chain_ids, pae_matrix):
@@ -158,9 +159,7 @@ class LossRegistry(OperationOwner):
                 )
 
         # Check for unknown parameters
-        all_valid_params = (metadata.required_params or []) + (
-            metadata.optional_params or []
-        )
+        all_valid_params = set(metadata.required_params or ()) | set(metadata.optional_params or ()) | legacy_loss_params(name)
         for param in provided_params:
             if param not in all_valid_params:
                 issues.append(f"Unknown parameter '{param}' for loss '{name}'")

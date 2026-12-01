@@ -12,9 +12,11 @@ from astrolabe.core.chain_resolution import (
     resolve_selector_chain_ids,
 )
 from astrolabe.evaluators.confidence_sidecar import resolve_af3_confidence_path
+from astrolabe.loss_config import resolve_confidence_selectors
 from astrolabe.losses.base import loss_registry
-from astrolabe.losses.sample_confidence import confidence_selectors, selected_sample_confidence
+from astrolabe.losses.sample_confidence import selected_sample_confidence
 from astrolabe.losses.utils import pae_residue_aggregation
+from astrolabe.selectors.spec import SAMPLE
 
 
 def _selected_confidence(eval_result, metric, selector, *, rank, selector_context):
@@ -59,16 +61,19 @@ def _pair_confidence(
     eval_result, metric, normalize_factor, selector, selector_mode, left, right,
     selector_context, selector_protomers,
 ):
-    selectors = confidence_selectors(metric, selector_mode=selector_mode, selector=selector, left=left, right=right)
-    if selector_mode == "sample":
+    source, specs = resolve_confidence_selectors(
+        metric, {"selector_mode": selector_mode, "selector": selector, "left": left, "right": right},
+    )
+    if source == SAMPLE:
+        selectors = (specs["selector"],) * 2 if "selector" in specs else (specs["left"], specs["right"])
         scores = selected_sample_confidence(
             eval_result, metric, selectors,
             protomers=selector_protomers if selector_protomers is not None else global_config.protomers,
         )
         return {name: score / normalize_factor for name, score in scores.items()}
-    if selector is not None:
+    if specs:
         scores = _selected_confidence(
-            eval_result, metric, selector, rank=2, selector_context=selector_context,
+            eval_result, metric, specs["selector"], rank=2, selector_context=selector_context,
         )
         return {name: score / normalize_factor for name, score in scores.items()}
     return {
@@ -78,7 +83,7 @@ def _pair_confidence(
 
 
 @loss_registry.register(description="Mean predicted aligned error (PAE) score",
-                        optional_params=["normalize_factor", "selector", "selector_mode", "left", "right"])
+                        optional_params=["normalize_factor", "selector", "left", "right"])
 def pae(eval_result, normalize_factor=20, selector=None, *, selector_mode=None, left=None, right=None,
         selector_context=None, selector_protomers=None):
     return _pair_confidence(
@@ -88,7 +93,7 @@ def pae(eval_result, normalize_factor=20, selector=None, *, selector_mode=None, 
 
 
 @loss_registry.register(description="Mean predicted distance error (PDE) score",
-                        optional_params=["normalize_factor", "selector", "selector_mode", "left", "right"])
+                        optional_params=["normalize_factor", "selector", "left", "right"])
 def pde(eval_result, normalize_factor=20, selector=None, *, selector_mode=None, left=None, right=None,
         selector_context=None, selector_protomers=None):
     return _pair_confidence(
@@ -104,18 +109,18 @@ def ptm(eval_result):
 
 
 @loss_registry.register(description="Mean predicted LDDT score normalized to [0,1]",
-                        optional_params=["selector", "selector_mode"])
+                        optional_params=["selector"])
 def plddt(eval_result, selector=None, *, selector_mode=None, selector_context=None, selector_protomers=None):
     """Calculate mean predicted LDDT score."""
-    selectors = confidence_selectors("plddt", selector_mode=selector_mode, selector=selector)
-    if selector_mode == "sample":
+    source, specs = resolve_confidence_selectors("plddt", {"selector_mode": selector_mode, "selector": selector})
+    if source == SAMPLE:
         return selected_sample_confidence(
-            eval_result, "plddt", selectors,
+            eval_result, "plddt", (specs["selector"],),
             protomers=selector_protomers if selector_protomers is not None else global_config.protomers,
         )
-    if selector is not None:
+    if specs:
         return _selected_confidence(
-            eval_result, "plddt", selector, rank=1, selector_context=selector_context,
+            eval_result, "plddt", specs["selector"], rank=1, selector_context=selector_context,
         )
     return {name: np.mean(eval_result["plddt"][name]) for name in eval_result.names}
 

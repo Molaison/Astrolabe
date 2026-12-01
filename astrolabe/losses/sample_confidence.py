@@ -8,8 +8,8 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from astrolabe.loss_config import confidence_selector_options
 from astrolabe.selectors.selection import AtomName, SelectionContext
+from astrolabe.selectors.spec import SAMPLE
 from astrolabe.selectors.utils import select
 
 
@@ -19,14 +19,6 @@ _NATIVE_METRICS = {
     "pde": {"pde", "full_pde"},
 }
 _POLYMER_TYPES = {"ProteinChain": "p", "RnaChain": "r", "DnaChain": "d"}
-
-
-def confidence_selectors(metric, *, selector_mode, selector, left=None, right=None):
-    config = {"selector_mode": selector_mode, "selector": selector, "left": left, "right": right}
-    fields = confidence_selector_options(metric, config)
-    if selector_mode == "sample" and fields == ("selector",) and metric != "plddt":
-        return selector, selector
-    return tuple(config[field] for field in fields)
 
 
 def _sample_context(state, path, observation, protomers, ligand_atom_ids):
@@ -49,6 +41,7 @@ def _sample_context(state, path, observation, protomers, ligand_atom_ids):
         chains.append(replace(chain, sequence=sequence))
     context = replace(
         context, chains=tuple(chains), ligand_atom_ids=ligand_atom_ids, require_ligand_atom_ids=True,
+        source=SAMPLE,
     )
     if {chain.name for chain in context.model(state)} != set(dispatched):
         raise ValueError("sample coordinate chains do not match the dispatched physical chain IDs")

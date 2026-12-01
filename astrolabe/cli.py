@@ -811,7 +811,11 @@ def _cmd_run(ns: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
     if ns.print_config or ns.dry_run:
-        print(OmegaConf.to_yaml(cfg, resolve=False))
+        from astrolabe.loss_config import canonicalize_legacy_loss_selectors
+
+        effective = OmegaConf.to_container(cfg, resolve=False)
+        canonicalize_legacy_loss_selectors(effective, cfg)
+        print(OmegaConf.to_yaml(effective, resolve=False))
         if ns.dry_run:
             return 0
 

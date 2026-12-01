@@ -11,9 +11,9 @@ from typing import Literal
 
 import numpy as np
 
+from astrolabe.selectors.spec import EVALUATION, IDENTITIES
 
 Identity = Literal["complex", "chain", "segment"]
-IDENTITIES = frozenset(("complex", "chain", "segment"))
 
 
 @dataclass(frozen=True)
@@ -67,6 +67,7 @@ class SelectionContext:
     evaluation_result: object = field(default=None, repr=False)
     unobserved_chains: frozenset[tuple[str, str]] = field(default_factory=frozenset, repr=False)
     require_ligand_atom_ids: bool = field(default=False, repr=False, kw_only=True)
+    source: str = field(default=EVALUATION, kw_only=True)
     _models: dict = field(default_factory=dict, init=False, repr=False)
 
     def __post_init__(self):

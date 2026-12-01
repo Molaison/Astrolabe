@@ -18,6 +18,7 @@ from typing import Any
 from omegaconf import OmegaConf
 
 from astrolabe.git_provenance import collect_checkout_git, read_host_git_provenance
+from astrolabe.loss_config import canonicalize_legacy_loss_selectors
 from astrolabe.runtime_requirements import task_requirements
 from astrolabe.runtime_usage import analyze_runtime_usage
 
@@ -425,6 +426,7 @@ def build_persisted_run_config(args: Any, *, resolve: bool = False) -> Any:
     if resolve:
         context = OmegaConf.merge(args, raw)
         raw = _resolve_retained_config(raw, context)
+    canonicalize_legacy_loss_selectors(raw, args)
     return OmegaConf.create(raw)
 
 

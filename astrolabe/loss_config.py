@@ -1,29 +1,107 @@
 """Lightweight loss-configuration fields shared by preflight and consumers."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+
+from omegaconf.errors import OmegaConfBaseException
+
+from astrolabe.selectors.spec import EVALUATION, SAMPLE, resolve_selector_spec
 
 
 INTRINSIC_PARAMS = frozenset({"oligomer_specific"})
 SAMPLE_CONFIDENCE_LOSSES = frozenset({"plddt", "pae", "pde"})
 
 
-def confidence_selector_options(kind, options):
-    """Return configured selector fields after checking confidence-loss intent."""
+def legacy_loss_params(kind):
+    return {"selector_mode"} if kind in SAMPLE_CONFIDENCE_LOSSES else set()
+
+
+def resolve_confidence_selectors(kind, options):
+    """Bind confidence selectors to one coordinate and score source.
+
+    The old loss-level alias supplies a source only where the spec omits it.
+    In a directed crop both axes are selected from the same bound sample.
+    """
     mode = options.get("selector_mode")
-    selector = options.get("selector")
-    left, right = options.get("left"), options.get("right")
-    if mode is None:
-        if left is not None or right is not None:
-            raise ValueError("left/right require selector_mode: sample")
-        return ("selector",) if selector is not None else ()
-    if mode != "sample":
-        raise ValueError("selector_mode must be 'sample' when specified")
-    if kind != "plddt" and left is not None and right is not None and selector is None:
-        return ("left", "right")
-    if selector is not None and left is None and right is None:
-        return ("selector",)
-    choices = "selector" if kind == "plddt" else "selector or both left and right (not both forms)"
-    raise ValueError(f"selector_mode: sample requires {choices}")
+    if mode is not None and mode != SAMPLE:
+        raise ValueError("legacy selector_mode must be 'sample' when specified")
+    specs = {}
+    for field in ("selector", "left", "right"):
+        spec = options.get(field)
+        if spec is not None:
+            specs[field] = spec
+    if not specs:
+        if mode is not None:
+            raise ValueError("legacy selector_mode: sample requires a Selector")
+        return EVALUATION, specs
+    directed = specs.keys() == {"left", "right"} and kind in {"pae", "pde"}
+    if not directed and specs.keys() != {"selector"}:
+        choices = "selector" if kind == "plddt" else "selector or both left and right (not both forms)"
+        raise ValueError(f"{kind} requires {choices}")
+
+    sources = {}
+    for field, spec in specs.items():
+        try:
+            parsed = resolve_selector_spec(spec)
+        except ValueError as exc:
+            raise ValueError(f"{field}: {exc}") from exc
+        if mode == SAMPLE:
+            if parsed.source == EVALUATION:
+                raise ValueError(f"{field}.source: explicit 'evaluation' conflicts with legacy selector_mode: sample")
+            specs[field] = {**spec, "source": SAMPLE}
+        sources[field] = parsed.source or mode or EVALUATION
+    if directed and sources["left"] != sources["right"]:
+        raise ValueError("left/right Selector sources must match; set source: sample on both for a directed crop")
+    source = next(iter(sources.values()))
+    if directed and source != SAMPLE:
+        raise ValueError("left/right require source: sample on both Selectors")
+    return source, specs
+
+
+def _may_reference_legacy_selector_mode(value):
+    if isinstance(value, Mapping):
+        return any(_may_reference_legacy_selector_mode(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_may_reference_legacy_selector_mode(item) for item in value)
+    return isinstance(value, str) and "${" in value and "selector_mode" in value
+
+
+def canonicalize_legacy_loss_selectors(raw, cfg):
+    """Upgrade readable legacy aliases in a YAML view, not in the input config.
+
+    Resolve only the migrated Selector specs in the original interpolation
+    context. Leave unreadable/invalid inactive terms for their owning stage
+    to validate if selected later.
+    """
+    loss = raw.get("loss")
+    if not isinstance(loss, Mapping):
+        return
+    terms = loss.get("loss_terms")
+    if not isinstance(terms, Mapping):
+        return
+    updates = {}
+    for alias, saved in terms.items():
+        if not isinstance(saved, dict) or "selector_mode" not in saved:
+            continue
+        canonical = dict(saved)
+        try:
+            term = cfg["loss"]["loss_terms"][alias]
+            kind = term.get("_type")
+            if not isinstance(kind, str) or kind not in SAMPLE_CONFIDENCE_LOSSES:
+                continue
+            mode = term.get("selector_mode")
+            if mode is not None:
+                _, specs = resolve_confidence_selectors(kind, term)
+                canonical.update(specs)
+        except (ValueError, OmegaConfBaseException):
+            continue
+        canonical.pop("selector_mode")
+        updates[alias] = canonical
+    if updates:
+        preview = {**raw, "loss": {**loss, "loss_terms": {**terms, **updates}}}
+        # Keep the read alias if another retained interpolation may depend
+        # on it; removing it could silently select that interpolation's fallback.
+        if not _may_reference_legacy_selector_mode(preview):
+            terms.update(updates)
 
 
 def loss_oligomers(options):
@@ -48,11 +126,6 @@ def loss_parameter_errors(options, *, path, kind, required, optional):
     for key in sorted(required):
         if options.get(key) is None:
             yield f"{path}.{key}: required by loss {kind!r}"
-    unexpected = set(options) - {"_type", "_for"} - INTRINSIC_PARAMS - required - optional
+    unexpected = set(options) - {"_type", "_for"} - INTRINSIC_PARAMS - required - optional - legacy_loss_params(kind)
     for key in sorted(unexpected):
         yield f"{path}.{key}: invalid parameter for loss {kind!r}"
-    if kind in SAMPLE_CONFIDENCE_LOSSES and not unexpected:
-        try:
-            confidence_selector_options(kind, options)
-        except ValueError as exc:
-            yield f"{path}: {exc}"

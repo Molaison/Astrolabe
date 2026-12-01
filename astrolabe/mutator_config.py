@@ -54,6 +54,8 @@ def normalize_membrane_label_selectors(raw) -> dict[str, str]:
             )
         if expression in (None, "", "None"):
             continue
+        if isinstance(expression, Mapping) and "source" in expression:
+            raise ValueError(f"membrane_label_selectors.{label_name}: Mutator selectors do not support 'source'")
         result[label_name] = str(expression)
     return result
 
@@ -162,12 +164,10 @@ def legacy_mutator_selectors(expression, enabled_aliases):
 
 def mutator_position_selector(alias, kind, options, selectors):
     def selected(value, path):
-        from astrolabe.selectors.utils import selector_spec
+        from astrolabe.selectors.spec import resolve_selector_spec
 
         try:
-            _, identity = selector_spec(value, default_identity="chain")
-            if identity == "complex":
-                raise ValueError("Mutator selectors require chain or segment identity")
+            resolve_selector_spec(value, default_identity="chain", mutation=True)
         except ValueError as exc:
             raise ValueError(f"{path}: {exc}") from exc
         return value, path
