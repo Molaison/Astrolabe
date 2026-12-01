@@ -33,6 +33,10 @@ from .native_ipsae2_prediction import (
     _protein_sample_pairs, _valid_direction,
 )
 from .native_prediction import FOLDING_INPUT_CODEC
+from .native_region_ipsae2 import (
+    REGION_IPSAE2_CODEC, FrozenRegionIPSAE2, NamedProteinRegionIPSAE2,
+    freeze_region_ipsae2, normalize_region_plan, validate_region_folds, validate_region_ipsae2,
+)
 from .native_scores import NATIVE_STRUCTURE_BYTES_CODEC, _write_exact
 from .portable_native_state import _plain_config
 from .store import DataStore, DataclassCodec, JSONCodec
@@ -46,6 +50,7 @@ class ConfiguredFrozenAF3Evidence:
     base: MatrixFreePredictionRaw
     named_contact_pae: NamedContactPAERaw | None = None
     protein_ipsae2: FrozenProteinIPSAE2 | None = None
+    region_ipsae2: FrozenRegionIPSAE2 | None = None
 
 
 @dataclass(frozen=True)
@@ -72,6 +77,7 @@ CONFIGURED_FROZEN_AF3_CODECS = (
     NATIVE_STRUCTURE_BYTES_CODEC,
     NAMED_CONTACT_PAE_RAW_CODEC,
     PROTEIN_IPSAE2_CODEC,
+    REGION_IPSAE2_CODEC,
     CONFIGURED_FROZEN_AF3_ADDENDUM_CODEC,
 )
 FROZEN_AF3_REFERENCE_CODECS = CONFIGURED_FROZEN_AF3_CODECS
@@ -187,11 +193,12 @@ def read_configured_frozen_af3_evidence(
     request_id: str | None = None,
     required_contact_plan: tuple[NamedContactPAE, ...] = (),
     require_protein_ipsae2: bool = False,
+    required_region_plan: tuple[NamedProteinRegionIPSAE2, ...] = (),
 ) -> ConfiguredFrozenAF3Evidence:
-    """Read and validate the base and addenda, including exact requested contact coverage.
+    """Read and validate the base and addenda, including requested plan coverage.
 
     Older configured scores have only a base. Requirements let callers reject
-    absent addenda or a changed name, Selector, cutoff, direction or reduction.
+    absent addenda or a changed name, selection, cutoff, direction or reduction.
     """
     base = read_configured_frozen_af3(scores, data, request_id=request_id)
     states = {state.state for state in base.states}
@@ -220,7 +227,14 @@ def read_configured_frozen_af3_evidence(
             raise ValueError(f"{entry.state}/{entry.name}: named contact PAE coverage mismatch for {entry}")
     if require_protein_ipsae2 and protein is None:
         raise ValueError("Configured frozen AF3 evidence lacks protein IPSAE2 coverage")
-    return ConfiguredFrozenAF3Evidence(base, named, protein)
+    regions = None
+    if hasattr(scores, "frozen_af3_region_ipsae2"):
+        regions = data.get(scores.frozen_af3_region_ipsae2, REGION_IPSAE2_CODEC)
+        validate_region_ipsae2(regions, reference, base, _load_folding_inputs(data, base.folding))
+    for entry in normalize_region_plan(required_region_plan, states):
+        if regions is None or entry not in regions.plan:
+            raise ValueError(f"{entry.state}/{entry.name}: frozen AF3 Raw does not cover this region IPSAE2 request")
+    return ConfiguredFrozenAF3Evidence(base, named, protein, regions)
 
 
 def read_configured_frozen_af3_queries(
@@ -304,10 +318,11 @@ def capture_frozen_af3(
     evaluator, inputs: Mapping[str, Input], runtime_config: Mapping[str, Any], *,
     request_id: str, directory: Path, data: DataStore,
     contact_plan: tuple[NamedContactPAE, ...] = (), protein_ipsae2: bool = False,
+    region_plan: tuple[NamedProteinRegionIPSAE2, ...] = (),
 ) -> StandardScores:
     """Capture AF3 Raw and project legacy scalar/residue scores from one call.
 
-    Optional Cα contact PAE and whole-protein IPSAE2 plans share that Core reply.
+    Optional Cα contact PAE and protein IPSAE2 plans share that Core reply.
     The dispatch owns ``request_id`` and ``directory``. Selected CIFs remain
     there for native consumers. The caller commits the returned score envelope
     and its referenced Raw closure through the normal durability boundary.
@@ -322,12 +337,14 @@ def capture_frozen_af3(
         raise TypeError("protein_ipsae2 must be a boolean")
     folding = _store_folds(data, inputs)
     contacts = _normalize_contact_plan(contact_plan, inputs)
+    regions = normalize_region_plan(region_plan, inputs)
     runtime = data.put(_plain_config(runtime_config), _JSON)
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="frozen-af3-", dir=directory) as scratch:
         folds = _load_folding_inputs(data, folding, Path(scratch) / "conditions")
         plan = _default_plan(folds)
+        validate_region_folds(regions, folds)
         coordinates = Path(scratch) / "coordinates"
         coordinates.mkdir()
         request = EvaluationRequest(folds, data.get(runtime, _JSON), request_id)
@@ -342,8 +359,15 @@ def capture_frozen_af3(
         addon = None
         if contacts or protein_ipsae2:
             addon = _freeze_addendum(data, reference, raw, folds, core, contacts, protein_ipsae2)
+        region_reference = None
+        if regions:
+            frozen_regions = freeze_region_ipsae2(reference, regions, core)
+            validate_region_ipsae2(frozen_regions, reference, raw, folds)
+            region_reference = data.put(frozen_regions, REGION_IPSAE2_CODEC)
         scores = _legacy_projection(core, raw, folds, directory / "frozen-af3-structures", data)
     scores.frozen_af3_raw = reference
     if addon is not None:
         scores.frozen_af3_addendum = addon
+    if region_reference is not None:
+        scores.frozen_af3_region_ipsae2 = region_reference
     return scores

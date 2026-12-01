@@ -119,7 +119,27 @@ IPSAE2 冻结值。`direction: reference_to_scored` 按 `chains` 顺序选择方
 同一方向也可用 `quantity: ipae`。`quantity: ipsae_min` 配合 `reduction: min`
 要求两个方向均有定义。需要的值缺失时由 Score 报出样本身份。
 
-f102 的两样本 CPU 回放直接对照固定 IPSAE2 0.1.13 的方向归约。样本 0 同分取 A1，10 Å 的单个残基计分，反向保留有效零。样本 1 计入 60 个 B 链残基，`d0` 约 2.61 Å，反向无参考帧，`ipsae_min` 缺失。两份样本附件分别交付原始 CIF，冷启动读取原回执时没有新增预测。证据 `/tmp/astrolabe-audit-af3-ipsae2.GBa8RBr4`。基于残基子区间及 PTM、核酸、配体的 IPSAE2 需要单独定义方向、参考帧和计分范围。
+f102 的两样本 CPU 回放直接对照固定 IPSAE2 0.1.13 的方向归约。样本 0 同分取 A1，10 Å 的单个残基计分，反向保留有效零。样本 1 计入 60 个 B 链残基，`d0` 约 2.61 Å，反向无参考帧，`ipsae_min` 缺失。两份样本附件分别交付原始 CIF，冷启动读取原回执时没有新增预测。证据 `/tmp/astrolabe-audit-af3-ipsae2.GBa8RBr4`。
+
+#### 标准蛋白具名区间的 IPSAE2
+
+在 `search.prediction_artifact: af3_frozen_confidence` 下，为所需复合物显式配置区域 Loss。区间按该次 folding input 的物理链和 1-based 闭区间选择完整标准蛋白残基。两个区间可位于同一条链上，允许相邻，要求互斥。同一复合物内的区间名对应唯一的区间。
+
+```yaml
+loss:
+  loss_terms:
+    PatchIPSAE:
+      _type: frozen_af3_region_ipsae2
+      quantity: ipsae
+      left: {name: Patch1, chain: A, start: 1, end: 10}
+      right: {name: Patch2, chain: A, start: 11, end: 20}
+      direction: left_to_right
+      cutoff: 10
+```
+
+`cutoff` 默认 10 Å，含边界。`ipsae` 可选 `left_to_right` 或 `right_to_left`，省略方向时取每份样本定义方向的最大值。`ipsae_min` 取每份样本两方向的最小值，要求两方向均有定义。`ipae` 要求指定方向，读取胜出帧在阈值内的平均 PAE，单位为 Å。Score 对所求值做样本等权平均。胜出帧有零个计分残基时方向 IPSAE 为 0，iPAE 缺失。参考侧没有有效帧时该方向缺失。
+
+Raw 按 Loss 名和 `SampleKey` 保存两方向、参考帧、计分残基数和 `d0`，区间分别在原生 PAE 的行、列轴上核对。冻结时使用同一样本的原生参考帧掩码，Raw 只交付区间内的有效帧标签和归约证据。旧 Raw 或修改 Loss 名、区间、cutoff、方向或请求量的冷读要求精确覆盖。该入口限于未修饰的标准蛋白残基。
 
 <a id="selector-metrics"></a>
 ## 2. 迁移：共享 Selector 与指标方法

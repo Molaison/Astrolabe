@@ -26,9 +26,11 @@ _SCHEMA = "astrolabe.design.native-scores-envelope/v2"
 _FIELDS_SCHEMA = "astrolabe.design.native-scores-fields/v2"
 _FROZEN_AF3_FIELD = "frozen_af3_raw"
 _FROZEN_AF3_ADDENDUM_FIELD = "frozen_af3_addendum"
+_FROZEN_AF3_REGION_FIELD = "frozen_af3_region_ipsae2"
 _FROZEN_AF3_TAGS = {
     _FROZEN_AF3_FIELD: "$frozen_af3_raw",
     _FROZEN_AF3_ADDENDUM_FIELD: "$frozen_af3_addendum",
+    _FROZEN_AF3_REGION_FIELD: "$frozen_af3_region_ipsae2",
 }
 _FROZEN_AF3_FIELDS_BY_TAG = {tag: name for name, tag in _FROZEN_AF3_TAGS.items()}
 
@@ -224,10 +226,14 @@ def _decode_frozen_af3_reference(value: Any, name: str, data: DataStore | None =
         from .native_confidence_prediction import MATRIX_FREE_PREDICTION_RAW_CODEC
 
         expected_codec = MATRIX_FREE_PREDICTION_RAW_CODEC
-    else:
+    elif name == _FROZEN_AF3_ADDENDUM_FIELD:
         from .configured_frozen_af3 import CONFIGURED_FROZEN_AF3_ADDENDUM_CODEC
 
         expected_codec = CONFIGURED_FROZEN_AF3_ADDENDUM_CODEC
+    else:
+        from .native_region_ipsae2 import REGION_IPSAE2_CODEC
+
+        expected_codec = REGION_IPSAE2_CODEC
     tag = _FROZEN_AF3_TAGS[name]
     if not isinstance(value, dict) or set(value) != {tag}:
         raise UnsupportedNativeScoresState(f"{name} requires its registered frozen AF3 reference")

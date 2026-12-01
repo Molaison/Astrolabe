@@ -922,6 +922,8 @@ class LossEngine:
                     call_params["selector_protomers"] = self.runtime_context.protomers
                     if spec in PAIR_PAE_LOSSES:
                         call_params["loss_alias"] = loss_name
+                if spec == "frozen_af3_region_ipsae2":
+                    call_params["loss_alias"] = loss_name
                 if oligomer_specific is not None and not oligo_names:
                     scores = {}
                     span.skip(result="no_matching_oligomer", result_count=0)

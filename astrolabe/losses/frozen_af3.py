@@ -16,8 +16,8 @@ _RAW = ContextVar("astrolabe_frozen_af3_score_request", default=None)
 
 
 @contextmanager
-def frozen_af3_score_context(raw, contacts, ipsae2):
-    token = _RAW.set(({state.state: state for state in raw.states}, contacts, ipsae2))
+def frozen_af3_score_context(raw, contacts, ipsae2, regions=None):
+    token = _RAW.set(({state.state: state for state in raw.states}, contacts, ipsae2, regions))
     try:
         yield
     finally:
@@ -110,6 +110,50 @@ def frozen_af3_confidence(eval_result, quantity, chains=(), direction=None, redu
     current = _RAW.get()
     if current is None:
         raise ValueError("frozen_af3_confidence requires scored, configured AF3 frozen Raw")
-    states, _, ipsae2 = current
+    states, _, ipsae2, _ = current
     query = confidence_query(quantity, chains, direction, reduction, cutoff)
     return {name: covered_confidence(states[name], query, ipsae2) for name in eval_result.names}
+
+
+def covered_region_ipsae2(regions, entry):
+    from astrolabe.design.native_ipsae2_prediction import _pair_summary
+
+    if regions is None or entry not in regions.plan:
+        raise ValueError(f"{entry.state}/{entry.name}: frozen AF3 Raw does not cover this region IPSAE2 request")
+    values = []
+    for row in regions.rows:
+        if (row.state, row.name) != (entry.state, entry.name):
+            continue
+        if entry.direction is None:
+            best, minimum = _pair_summary(row.left_to_right, row.right_to_left)
+            value = minimum if entry.quantity == "ipsae_min" else best
+            reason = ", ".join(
+                f"{name}: {direction.missing_reason}"
+                for name, direction in (("left_to_right", row.left_to_right),
+                                        ("right_to_left", row.right_to_left))
+                if direction.score is None
+            )
+        else:
+            direction = getattr(row, entry.direction)
+            value = direction.ipae if entry.quantity == "ipae" else direction.score
+            reason = direction.missing_reason or "the winning frame has zero eligible PAE entries"
+        if value is None:
+            raise ValueError(f"{entry.state}/{entry.name} {row.sample}: {entry.quantity} is unavailable: {reason}")
+        values.append(value)
+    return fsum(values) / len(values)
+
+
+@loss_registry.register(
+    description="Equal-sample mean of a frozen AF3 standard-protein region IPSAE2 query",
+    required_params=["quantity", "left", "right"], optional_params=["direction", "cutoff"],
+    supports_oligomer_specific=True,
+)
+def frozen_af3_region_ipsae2(eval_result, quantity, left, right, direction=None, cutoff=10.0, *, loss_alias):
+    from astrolabe.design.native_region_ipsae2 import region_requests
+
+    current = _RAW.get()
+    if current is None:
+        raise ValueError("frozen_af3_region_ipsae2 requires scored, configured AF3 frozen Raw")
+    entries = region_requests(tuple(eval_result.names), loss_alias, left=left, right=right,
+                              quantity=quantity, direction=direction, cutoff=cutoff)
+    return {entry.state: covered_region_ipsae2(current[3], entry) for entry in entries}
