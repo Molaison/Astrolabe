@@ -360,3 +360,7 @@ kit 固定在 `f4f62fa6592ae4938d49b1757bea0cfeff9f468e`。本轮沿用
 置信度由 Structset 的表映射从交付的 `scores.csv` 按轨迹步读取。ESMFold2 和
 Protenix v2 均测得数值差异，现有样本不足以建立原生随机波动范围。kit 发布的
 确定性配方另有适用条件。RF3 的结果适用于固定 Foundry 环境和已测单链。
+合入 `3ad822e` 后，从本地 `main` 的 `28718d4` 复跑 RF3 `exact`。
+attempt `4a945534b04b4158977c462a26535f45` 在同一张 RTX 3090 交付两份
+CIF，与带 trace 的 `off` 对照仅写入时间不同，pLDDT 和 pTM 同值。
+两个 `configured` 请求共用一个 PID 和一次模型加载。
