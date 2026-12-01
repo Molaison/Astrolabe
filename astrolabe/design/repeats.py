@@ -199,7 +199,13 @@ def _selected_starts(
     return [_as_start(item) for item in starts], cursor
 
 
-def _repeat_count(cfg: Mapping[str, Any], repeat_plan: Mapping[str, Any]) -> int:
+def configured_repeat_count(cfg: Mapping[str, Any]) -> int:
+    """Resolve repeat cardinality without planning starts, seeds or outputs."""
+    repeat_plan = cfg.get("repeat_plan")
+    if repeat_plan is None:
+        repeat_plan = {}
+    elif not isinstance(repeat_plan, Mapping):
+        raise TypeError("repeat_plan must be a mapping")
     raw = repeat_plan.get("count", cfg.get("repeats", 1))
     count = _integer(raw, name="repeats")
     if count <= 0:
@@ -220,7 +226,7 @@ def plan_repeat_runs(base_cfg: Any, *, seed: str | None = None) -> tuple[RepeatR
     cfg = _container(base_cfg)
     repeat_plan = _mapping(cfg.get("repeat_plan"), name="repeat_plan")
     search = _mapping(cfg.get("search"), name="search")
-    count = _repeat_count(cfg, repeat_plan)
+    count = configured_repeat_count(cfg)
     sampled_seeds = None
     if seed == "auto":
         if count > _MAX_U32:

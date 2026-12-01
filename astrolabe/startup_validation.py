@@ -13,6 +13,7 @@ import sys
 from copy import deepcopy
 
 from omegaconf import OmegaConf
+from omegaconf.errors import InterpolationResolutionError, OmegaConfBaseException
 from astrolabe.backend_startup import validate_backend_settings
 from astrolabe.scoring_startup import validate_scoring_settings
 from astrolabe.component_config import merge_component_config
@@ -248,6 +249,27 @@ def _source_specs():
     return specs
 
 
+def _check_explicit_core_af3_options(options, resolved, path, errors, *, resolve_environment):
+    if "num_samples" not in resolved:
+        errors.append(f"{path}.num_samples: explicit_core requires a positive integer")
+    for field, requirement in (
+        ("num_samples", None),
+        ("run_inference", "enabled inference"),
+        ("save_all_samples", "all samples to be saved"),
+    ):
+        try:
+            value = options.get(field)
+        except InterpolationResolutionError:
+            if resolve_environment:
+                raise
+            continue
+        if field == "num_samples" and field in resolved:
+            # The backend validator checks the positive sample count.
+            resolved[field] = value
+        elif requirement is not None and not value:
+            errors.append(f"{path}.{field}: explicit_core requires {requirement}")
+
+
 def validate_startup_config(
     cfg, *, check_dependencies=True, resolve_environment=True, require_inputs=False,
     preview_messages: list[str] | None = None,
@@ -270,6 +292,20 @@ def validate_startup_config(
     if not isinstance(raw, dict):
         raise StartupValidationError("config: expected a mapping")
 
+    explicit_core_schema = None
+    if raw.get("explicit_core") is not None:
+        from astrolabe.design.repeats import configured_repeat_count
+        from astrolabe.explicit_core import parse_explicit_core
+
+        try:
+            if parse_explicit_core(cfg) is not None:
+                explicit_core_schema = cfg["explicit_core"]["schema"]
+                if configured_repeat_count(cfg) != 1:
+                    errors.append("explicit_core requires exactly one repeat")
+        except (TypeError, ValueError, OmegaConfBaseException) as exc:
+            errors.append(str(exc))
+    explicit_core_af3 = explicit_core_schema == "astrolabe.af3-explicit-core/v1"
+
     for path, value in (("mutation_num", raw.get("mutation_num")),
                         ("mutator.mutation_num", (raw.get("mutator") or {}).get("mutation_num")
                          if isinstance(raw.get("mutator"), Mapping) else None)):
@@ -283,7 +319,7 @@ def validate_startup_config(
             if resolve_environment:
                 profiling = OmegaConf.to_container(profiling, resolve=True)
             else:
-                from omegaconf.errors import InterpolationResolutionError, MissingMandatoryValue
+                from omegaconf.errors import MissingMandatoryValue
 
                 # Resolve references that are available without requiring unused
                 # machine environment values during a config-only preview.
@@ -365,7 +401,18 @@ def validate_startup_config(
         for name in stages:
             if stages[name] is None:
                 continue
-            value = resolve(cfg.stages[name], f"stages.{name}")
+            stage = cfg.stages[name]
+            value = resolve(stage, f"stages.{name}")
+            if (explicit_core_schema is not None and name == "default"
+                    and not resolve_environment and isinstance(value, dict)):
+                # The initial evaluator and states are task intent. Resolve them
+                # for route checks without resolving site assets or other fields.
+                try:
+                    value["evaluator"] = stage.get("evaluator")
+                    oligo = stage.get("oligo")
+                    value["oligo"] = OmegaConf.to_container(oligo, resolve=True) if OmegaConf.is_config(oligo) else oligo
+                except OmegaConfBaseException as exc:
+                    errors.append(f"stages.default: {exc}")
             if value is not None:
                 resolved_stages[name] = value
         stages = resolved_stages
@@ -470,6 +517,10 @@ def validate_startup_config(
     default_stage = stages.get("default") or {}
     default_evaluator_alias = default_stage.get("evaluator") if isinstance(default_stage, dict) else None
     default_evaluator_kind = None
+    if explicit_core_schema is not None:
+        oligo = default_stage.get("oligo") if isinstance(default_stage, dict) else None
+        if not isinstance(oligo, (list, tuple)) or len(oligo) != 1:
+            errors.append("stages.default.oligo: explicit_core requires exactly one folding state")
     all_losses = not bool(stages)
     for stage in stages.values():
         if not isinstance(stage, dict):
@@ -517,6 +568,10 @@ def validate_startup_config(
                     base_kind = {"mol-1": "mol1"}.get(raw_kind, raw_kind)
                     merged_cfg = merge_component_config(section_cfg, (base_kind,), selected_term_cfg, resolve=resolve_environment, family="evaluator")
                     resolved = OmegaConf.to_container(merged_cfg, resolve=resolve_environment)
+                    if explicit_core_af3 and alias == default_evaluator_alias and raw_kind == "alphafold3":
+                        _check_explicit_core_af3_options(
+                            merged_cfg, resolved, path, errors, resolve_environment=resolve_environment,
+                        )
                 elif family == "mutator":
                     raw_kind = mutator_implementation(selected_term_cfg)
                     canonical = effective_mutator_fields(selected_term_cfg)
@@ -624,6 +679,9 @@ def validate_startup_config(
                     errors.extend(loss_parameter_errors(
                         resolved, path=path, kind=kind, required=required, optional=optional,
                     ))
+
+    if explicit_core_af3 and default_evaluator_kind != "alphafold3":
+        errors.append("stages.default.evaluator: explicit_core v1 requires an AF3 evaluator")
 
     from astrolabe.task_references import sequence_inventory, validate_loss_references
     # Alias/complex membership needs no model or structure-coordinate runtime.

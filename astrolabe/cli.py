@@ -5789,6 +5789,10 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
         # Doctor also accepts task templates that omit the base environment group.
         with open_dict(task_cfg):
             task_cfg = _apply_override_config_file(task_cfg, env_path)
+        if task_cfg.get("explicit_core") is not None:
+            from astrolabe.startup_validation import validate_startup_config
+
+            validate_startup_config(task_cfg, check_dependencies=False, resolve_environment=False)
         task_cfg = selected_configuration(task_cfg)
         req = _task_requirements(task_cfg)
         rapidock_cfg = ((task_cfg.get("predocker") or {}).get("RAPiDock") or {})
