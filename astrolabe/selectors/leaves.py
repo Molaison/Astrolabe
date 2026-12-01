@@ -260,7 +260,13 @@ def membrane(evaluator, *, region="outer", backend=None, **options):
         from astrolabe.selectors.hole import hole_surface
 
         return hole_surface(evaluator, **options)
-    return evaluator.local_sites(provider, **options)
+    if "merge" in options:
+        # Keep explicitly requested legacy protomer aggregation chain-only.
+        return evaluator.local_sites(provider, **options)
+
+    from astrolabe.selectors.ligand import MembraneOuterSurfacePositionSelector
+
+    return MembraneOuterSurfacePositionSelector(None, **options).occurrence_sites(evaluator.context)
 
 
 def validate_surface_region(region):

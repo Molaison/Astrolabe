@@ -73,7 +73,7 @@ loss:
 | `interface`、`bfactor`、`surface` | Gemmi 按请求读取坐标；SciPy cKDTree 计算最近重原子距离；同一请求复用原子表和距离。Biotite 以 Gemmi 元素半径和 1.4 Å probe 算 SASA，`interface(mode="buried_sasa")` 取解离单链和成对结合的面积差，`surface` 默认取单链 SASA ≥20 Å²。不是原 Rosetta 数值定义；仓库原有相关模板显式固定 `backend='rosetta'` 保留原算法。 |
 | `interface_energy` | 可选 TMol CPU 从原文件构建化学拓扑，核对链及残基标签后，仅提取用户指定的 residue-pair term，例如 `fa_ljrep`、`fa_elec`、`hbond`。数值是指定一侧残基与另一组链的未加权跨链项之和，不是复合体解离或重打包 ΔG。初版限标准蛋白。FoldX 尚未接入；其 [AnalyseComplex](https://foldxsuite.crg.es/command/AnalyseComplex) 的链组分项与 [SequenceDetail](https://foldxsuite.crg.eu/command/SequenceDetail) 的逐残基总量不能直接当成同一个量。 |
 | `cdr` | 默认可选依赖 ANARCII，显式指定 `scheme="imgt" / "chothia" / "kabat"`；按 [IMGT 边界](https://www.imgt.org/IMGTScientificChart/Nomenclature/IMGT-FRCDRdefinition.html)及 [AbNumber 的 Chothia/Kabat 区间](https://raw.githubusercontent.com/prihoda/AbNumber/master/abnumber/common.py)将编号映回输入位置。CPU 单线程、speed 模式、进程常驻与按序列/协议缓存。单次只接受能映回输入的一段可变结构域；不要用它猜 scFv 两个结构域的切分。另有 AbNumber adapter（可用 North，未实跑）；[SAbR](https://github.com/delalamo/SAbR) / IMGT DomainGapAlign 未接入。 |
-| 配体与膜孔 | 常规小分子接触走 `interface(source="polymer", partner="ligand")`，旧 `ligand_contact` 走相同的距离内核。`membrane()` 默认选膜外表面（`region="outer"`），仍只支持 legacy chain mask。`membrane(region="pore")` 与旧 `hole_surface()` 等价；两者与保留原排名的 `pore_bottleneck()` 都按物理链取位，再按指定 identity 投影。HOLE 不需要先构造 Rosetta Pose；孔壁和瓶颈只复用[绑定到本次坐标和扫描设置的产物](#hole-selector-scan-binding)。`surface()` 只管溶剂暴露。 |
+| 配体与膜孔 | 常规小分子接触走 `interface(source="polymer", partner="ligand")`，旧 `ligand_contact` 走相同的距离内核。`membrane()` 默认按[环状蛋白复合物的物理链](#membrane-outer-occurrences)选膜外表面。`membrane(region="pore")` 与旧 `hole_surface()` 等价；两者与保留原排名的 `pore_bottleneck()` 都按物理链取位，再按指定 identity 投影。膜外和膜孔都可直接读结构文件，不必先构造 Rosetta Pose；孔壁和瓶颈只复用[绑定到本次坐标和扫描设置的产物](#hole-selector-scan-binding)。`surface()` 只管溶剂暴露。 |
 | `buried_unsat` 和旧别名 | `buried_unsat(backend="rosetta", target="polymer" / "ligand_neighbors")` 集中现有入口；旧配体算法选的是周边残基，不冒充配体原子埋藏。独立后端须核对逐原子 SASA、donor/acceptor 与链内和跨链氢键；尚未接入。`long_helix_core` / `long_loop` 保留给旧配置，不作为新语法推广；`sse`、SAP、cavity 的旧实现不在本轮换算。 |
 
 结构输入初版要求一个坐标模型；结构所含聚合物残基须与声明序列对齐。未声明同一物理链的不同文件不共享身份。聚合物与配体共用同一个作者链 ID 的结构，需要先提供分开的坐标链。常驻 ANARCII 和请求内结构缓存与模型调度无关。
@@ -117,7 +117,7 @@ loss:
 | identity 与集合运算的先后 | **已确认（交互 03）：先投影，再做集合运算。** 每个叶子先在物理副本上选位置，再投影到指定 identity。`chain` / `segment` 在各自的共享 identity 空间做集合运算，`complex` 保持各物理副本独立；运算结束后才将结果展开到物理副本。 | — |
 | 结构选区与分数样本 | 未启用 sample 时，旧结构选区裁剪共享已核验轴的多个分数样本；PAE/PDE 两轴同区域。启用 sample 时，每样本重新选区、按各自轴裁剪，PAE/PDE 可选不同左右区域。 | 新合同下跨请求显式冻结参考与原子对应。 |
 | 配体原子 | 当前只接受显式配对，不按原子顺序或同名推断。 | 对称等价原子、缺原子或不同质子化状态的匹配规则；是否有用户授权的自动配对及歧义时如何拒绝。 |
-| CDR 协议与旧入口 | 当前 `scheme` 选择相应 CDR 定义；旧 `long_*` 和独立膜孔别名仍可读。`membrane()` 管膜，`surface()` 只管溶剂暴露，`pore_bottleneck()` 独立保留。 | 是否把编号 scheme 和 CDR 边界定义拆开配置；是否迁移旧别名或让膜外表面也支持 `complex/segment`。 |
+| CDR 协议与旧入口 | 当前 `scheme` 选择相应 CDR 定义；旧 `long_*` 和独立膜孔别名仍可读。`membrane()` 管膜，`surface()` 只管溶剂暴露，`pore_bottleneck()` 独立保留。 | 是否把编号 scheme 和 CDR 边界定义拆开配置；是否迁移旧别名。 |
 
 `complex=` 只限制叶子的取位来源。若 X 只在 `AB` 选中 `A2`，Y 只在 `AC` 选中同一设计链的 `A2`，`X & Y` 在 `chain` 下选中两份 A2，在 `complex` 下为空；`X | Y` 在两种 identity 下都选中两份 A2，并集不能单独区分运算顺序。共享 identity 不是先在各结构中运算再汇总，也不新增这种计算选项。见 [TLA+ 有限模型、错误顺序反例和公开 `select()` 对照](../../verification/selector/README.md)。
 
@@ -169,3 +169,26 @@ bash "$evidence/replay.sh" "$replay/native" > "$replay/selection.json"
 - 将同序列 C 链移到距原位置 150 Å，PDB 链按 B/C/A 写出。在同一份三链 scan 上，`complex` 的孔壁和瓶颈只选 A 链 57/234 和 9/234 位，C 链均为空；声明 A、C 为同一 protomer 后，`chain` 将对应位置扩到 C；改为不同 protomer 但声明共享 Segment 后，只有 `segment` 扩到 C。这个对照可以区分真实物理链掩码与预先合并的 protomer 掩码。
 
 完整位点、`scan-binding.json`、原生日志及公开入口回放见 `/tmp/astrolabe-hole-scan-provenance.8PtzWzbw/` 的 `baseline.log`、`candidate-final.log`、`replay.sh` 和相应产物目录。它们验证的是坐标绑定和 identity，不把独立 HOLE 扫描的掩码逐位比较，不验证新结构预测或膜孔实验。
+
+<a id="membrane-outer-occurrences"></a>
+### 膜外表面：先按物理链测径向位置，再投影 identity
+
+`membrane()` 与 `membrane(region="outer")` 默认对物理链分别记录入选位置，再按 `complex`、`chain` 或 `segment` 做集合运算。新旧入口共用同一套几何：用已有的 Cₙ Cα 拟合轴，在膜厚范围内分轴向区间，取每区最大径向距离减去表面深度作下限。默认仍为膜厚 30 Å、表面深度 5 Å、区间宽 4 Å，径向原子为 Cα。旧 `membrane_outer_surface()` 和显式 `membrane(merge="any" / "all")` 保持原来的 chain-only 聚合。
+
+默认语义入口要求已声明的 Astrolabe 环状蛋白复合物（例如 `AA` 表示物理链 A、B 都属于设计链 A），以及一套与声明相符的坐标。可以由 evaluation 构建 context，也可以显式声明相同的物理链到 protomer 的映射。算法按坐标链出现顺序拟合过渡，因此要求实际物理标签与声明顺序一致；不按文件名推断成员，不重排坐标。每条链必须包含可对应到声明序列的标准氨基酸和 Cα，复合物至少两条蛋白链；同长度但序列不同、遗漏 Cα、成员或顺序不符都拒绝。仅用 `from_structures()` 推断链不声明环状成员。evaluation 可导出已有的 Pose；sample 不从 evaluation Pose 补坐标。
+
+**f102 CPU 回放（基线 `5aefae7`）：** 固定原登记的 1BRS A 链 C2 PDB，两条链各 108 位。旧链模式在默认几何下选 58 个物理位置、在膜厚 20 Å / 深度 3 Å / 区间宽 5 Å / 径向原子 N 下选 34 个；新入口在两种设置上都逐位置相同。把同一 PDB 的 B 链四个位点沿径向移动，保持成员和序列不变。在这份非对称 C2 对照上：
+
+- `complex` 在 A、B 各选 34 位，但 A 独有 29、35、52，B 独有 27、44、61。两份链声明为同一 protomer 时，`chain` 各选并集 37 位；声明为不同 protomer 时，`chain` 保持不合并，只在声明共享 Segment 后由 `segment` 各选 37 位。用 `membrane() & positions(29, chain='B')` 复核：`complex` 为空，重复 protomer 的 `chain` 同时选两条链的第 29 位。
+- 两个复合物上的旧 `merge="any"` 和 `merge="all"` 分别产生不同结果，新旧调用各自逐位置一致。也验证了同长度错序列、缺 Cα、交换链顺序或缺样本坐标会报错。回放未导入 PyRosetta，未运行预测或生产。
+
+完整证据、原位点、派生对照和回放脚本在 `/tmp/astrolabe-membrane-outer-occurrences.NNTcPgT1/`。f102 从修改后的 checkout 根目录复跑：
+
+```bash
+evidence=/tmp/astrolabe-membrane-outer-occurrences.NNTcPgT1
+replay=$(mktemp -d /tmp/astrolabe-membrane-outer-replay.XXXXXX)
+mkdir "$replay/baseline-source"
+git archive 5aefae7 astrolabe | tar -x -C "$replay/baseline-source"
+(cd "$replay/baseline-source" && bash "$evidence/replay.sh" baseline "$replay") > "$replay/baseline.log"
+bash "$evidence/replay.sh" candidate "$replay" > "$replay/candidate.log"
+```

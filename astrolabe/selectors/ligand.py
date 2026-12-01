@@ -1,14 +1,15 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import TYPE_CHECKING
 from pathlib import Path
-from typing import Dict, Iterable, Mapping, Optional, Sequence, Set, Union
+from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING, Dict, Iterable, Mapping, Optional, Sequence, Set, Union
 
 import numpy as np
 from astrolabe.utils.mmcif_ids import int_id_to_str_id, str_id_to_int_id
 
 from astrolabe.core import global_config
+from astrolabe.core.chain_resolution import chain_to_protomer
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.core.repeat_symmetry import (
     canonicalize_exact_cyclic_cn,
@@ -18,6 +19,7 @@ from astrolabe.core.repeat_symmetry import (
 )
 from astrolabe.evaluators.utils import ComplexPoses
 from astrolabe.selectors.base import PositionSelector
+from astrolabe.selectors.spec import SAMPLE
 if TYPE_CHECKING:
     from resources.ligand_hbond_filter import LigandHBondFilter
 
@@ -394,7 +396,7 @@ class MembraneOuterSurfacePositionSelector(PositionSelector):
 
     def __init__(
         self,
-        complex_poses: ComplexPoses,
+        complex_poses: ComplexPoses | None,
         membrane_thickness: float = 30.0,
         outer_surface_depth: float = 5.0,
         axial_bin_size: float = 4.0,
@@ -411,7 +413,89 @@ class MembraneOuterSurfacePositionSelector(PositionSelector):
             raise ValueError("outer_surface_depth must be non-negative.")
         if self.axial_bin_size <= 0.0:
             raise ValueError("axial_bin_size must be positive.")
-        super().__init__(complex_poses, merge=merge)
+        super().__init__(complex_poses, sites={} if complex_poses is None else None, merge=merge)
+
+    def occurrence_sites(self, context):
+        """Select physical sites, leaving identity projection to the caller."""
+        chains_by_complex = defaultdict(dict)
+        for chain in context.observed_chains():
+            chains_by_complex[chain.complex][chain.name] = chain
+        if not chains_by_complex:
+            raise ValueError("membrane(region='outer') requires an evaluated cyclic protein oligomer")
+        undeclared = context.structures.keys() - chains_by_complex.keys()
+        if undeclared:
+            raise ValueError(f"membrane(region='outer') has no declared chains for {sorted(undeclared)}")
+
+        sites = set()
+        for name, chains in chains_by_complex.items():
+            declared_order = chain_to_protomer(name)
+            if (
+                len(declared_order) < 2
+                or {label: chain.protomer for label, chain in chains.items()} != declared_order
+                or any(chain.polymer_type != "p" or not chain.sequence for chain in chains.values())
+            ):
+                raise ValueError(
+                    f"membrane(region='outer') needs a declared cyclic protein oligomer for {name!r} "
+                    f"with physical chain-to-protomer mapping {declared_order!r}"
+                )
+            structure = self._occurrence_structure(context, name)
+            self._verify_occurrence_structure(structure, name, chains, tuple(declared_order))
+            _, positions_by_chain = self._select_occurrence_positions(structure, name)
+            if positions_by_chain is not None:
+                sites.update(
+                    chains[label].site(index + 1)
+                    for label, positions in positions_by_chain.items()
+                    for index in positions
+                )
+        return sites
+
+    @staticmethod
+    def _occurrence_structure(context, name):
+        path = context.structures.get(name)
+        if path is not None:
+            return load_structure(path)
+        if context.source != SAMPLE:
+            complex_poses = getattr(context.evaluation_result, "complex_poses", None)
+            pose = (getattr(complex_poses, "poses", None) or {}).get(name)
+            if pose is not None:
+                with TemporaryDirectory(prefix="astrolabe-membrane-pose-") as scratch:
+                    path = Path(scratch) / "pose.pdb"
+                    pose.dump_pdb(str(path))
+                    return load_structure(path)
+        raise ValueError(f"membrane(region='outer') requires evaluated coordinates for {name!r}")
+
+    @staticmethod
+    def _verify_occurrence_structure(structure, name, chains, declared_order):
+        from Bio.PDB.Polypeptide import is_aa
+        from Bio.SeqUtils import seq1
+
+        models = list(structure.get_models())
+        if len(models) != 1:
+            raise ValueError(f"membrane(region='outer') requires one coordinate model for {name!r}")
+        model = models[0]
+        actual_order = tuple(str(chain.id) for chain in model)
+        # The native axis fit walks the coordinate-file order. Do not guess a
+        # cyclic order or silently change that order for the semantic route.
+        if actual_order != declared_order:
+            raise ValueError(
+                f"membrane(region='outer') for {name!r} requires physical chains {declared_order!r} "
+                f"in declared cyclic order; coordinates contain {actual_order!r}"
+            )
+        for label in declared_order:
+            residues = protein_residues(structure, label)
+            polymer_residues = [
+                residue for residue in model[label] if residue.id[0] == " " or is_aa(residue)
+            ]
+            if len(residues) != len(polymer_residues):
+                raise ValueError(
+                    f"membrane(region='outer') requires standard amino acids with CA on {(name, label)!r}"
+                )
+            actual_sequence = seq1("".join(residue.resname for residue in residues))
+            if actual_sequence != chains[label].sequence.upper():
+                raise ValueError(
+                    f"membrane(region='outer') coordinate sequence does not match "
+                    f"the declared sequence on {(name, label)!r}"
+                )
 
     def select_positions(self, **_) -> Mapping[str, np.ndarray]:
         self.sites = self._compute_membrane_outer_surface_masks()
@@ -469,6 +553,29 @@ class MembraneOuterSurfacePositionSelector(PositionSelector):
         structure_path: Path,
     ) -> Mapping[str, np.ndarray]:
         structure = load_structure(structure_path)
+        occurrences, positions_by_chain = self._select_occurrence_positions(structure, oligo_name)
+        if positions_by_chain is None:
+            # Preserve the historical zero mask for every protein when the
+            # slab is empty, including its effect on merge='all'.
+            return {
+                proto: np.zeros(protomer.length, dtype=bool)
+                for proto, protomer in global_config.protomers.items()
+                if protomer.type == ProtomerTypes.PROTEIN
+            }
+
+        per_proto: dict[str, np.ndarray] = {}
+        for occurrence in occurrences:
+            protomer = global_config.protomers.get(occurrence.protomer)
+            if protomer is None or protomer.type != ProtomerTypes.PROTEIN:
+                continue
+            mask = per_proto.setdefault(occurrence.protomer, np.zeros(protomer.length, dtype=bool))
+            for index in positions_by_chain.get(occurrence.chain_id, ()):
+                if index < mask.shape[0]:
+                    mask[index] = True
+        return per_proto
+
+    def _select_occurrence_positions(self, structure, oligo_name):
+        """Return zero-based positions by physical chain, or None for an empty slab."""
         occurrences, coord_sets, _fit_bundles, _movable_bundles = (
             cyclic_oligomer_atom_bundles(structure, oligo_name)
         )
@@ -497,39 +604,25 @@ class MembraneOuterSurfacePositionSelector(PositionSelector):
                     continue
                 radial_vec = coord - (canonicalization.axis_point + axial_s * axis)
                 radial = float(np.linalg.norm(radial_vec))
-                residue_records.append((occurrence.protomer, idx, rel_s, radial))
+                residue_records.append((occurrence.chain_id, idx, rel_s, radial))
 
         if not residue_records:
-            return {
-                proto: np.zeros(protomer.length, dtype=bool)
-                for proto, protomer in global_config.protomers.items()
-                if protomer.type == ProtomerTypes.PROTEIN
-            }
+            return occurrences, None
 
         bin_to_max_radius: dict[int, float] = {}
-        for _proto, _idx, rel_s, radial in residue_records:
+        for _chain_id, _idx, rel_s, radial in residue_records:
             bin_id = int(np.floor((rel_s + half_thickness) / self.axial_bin_size))
             current = bin_to_max_radius.get(bin_id)
             if current is None or radial > current:
                 bin_to_max_radius[bin_id] = radial
 
-        per_proto: dict[str, np.ndarray] = {}
-        for occurrence in occurrences:
-            protomer = global_config.protomers.get(occurrence.protomer)
-            if protomer is not None and protomer.type == ProtomerTypes.PROTEIN:
-                per_proto.setdefault(
-                    occurrence.protomer,
-                    np.zeros(protomer.length, dtype=bool),
-                )
-
-        for proto, idx, rel_s, radial in residue_records:
-            if proto not in per_proto or idx >= per_proto[proto].shape[0]:
-                continue
+        positions_by_chain = defaultdict(list)
+        for chain_id, idx, rel_s, radial in residue_records:
             bin_id = int(np.floor((rel_s + half_thickness) / self.axial_bin_size))
             outer_radius = float(bin_to_max_radius[bin_id])
             if radial >= outer_radius - self.outer_surface_depth:
-                per_proto[proto][idx] = True
-        return per_proto
+                positions_by_chain[chain_id].append(idx)
+        return occurrences, positions_by_chain
 
     def _residue_radial_coord(self, residue) -> np.ndarray:
         if self.radial_atom in residue:
