@@ -632,7 +632,9 @@ def _as_array(value: Any) -> np.ndarray:
     return np.asarray(value, dtype=float)
 
 
-def collect_opendde_outputs(prepared: OpenDDEPreparedInput, *, structures_dir: Path) -> dict[str, Any]:
+def collect_opendde_outputs(
+    prepared: OpenDDEPreparedInput, *, structures_dir: Path, core: bool = False,
+) -> dict[str, Any]:
     summary_paths = sorted(
         prepared.output_dir.glob(f"{prepared.job_name}/seed_*/predictions/{prepared.job_name}_summary_confidence_sample_*.json"),
         key=lambda p: (p.parent.parent.name, p.name),
@@ -651,7 +653,7 @@ def collect_opendde_outputs(prepared: OpenDDEPreparedInput, *, structures_dir: P
         for path in summary_paths
     ]
     missing_structures = [str(path) for path in structure_paths if not path.exists()]
-    if missing_structures:
+    if missing_structures and (not core or not structure_paths[0].is_file()):
         raise FileNotFoundError(
             f"OpenDDE summary exists but structure CIF is missing for {prepared.job_name}: {missing_structures}"
         )
@@ -695,7 +697,7 @@ def collect_opendde_outputs(prepared: OpenDDEPreparedInput, *, structures_dir: P
             length = int(prepared.protein_lengths[cid])
             per_proto_scores[cid].append(np.full(length, chain_values[idx], dtype=float))
 
-    return {
+    result = {
         "plddt": plddt,
         "ptm": ptm or None,
         "iptm": iptm or None,
@@ -704,3 +706,46 @@ def collect_opendde_outputs(prepared: OpenDDEPreparedInput, *, structures_dir: P
         "chain_pair_scores": chain_pair_scores or None,
         "complex_path": best_structure,
     }
+
+    if core:
+        from astrolabe.evaluators.contract import Axis, Metric
+
+        # Native filenames, not independently filtered score arrays, associate
+        # a summary with its particular seed/sample CIF.
+        native_samples = []
+        chain_axis = Axis("chain")
+        for summary, path in zip(summaries, structure_paths, strict=True):
+            seed_label = path.parent.parent.name.removeprefix("seed_")
+            sample_label = path.stem.removeprefix(f"{prepared.job_name}_sample_")
+            if not seed_label.isdecimal() or not sample_label.isdecimal():
+                raise ValueError(f"Invalid OpenDDE native seed/sample identity: {path}")
+            metrics = [
+                Metric(field, _as_float(summary[field], field=field), unit)
+                for field, unit in (("plddt", "percent"), ("ptm", "fraction"),
+                                    ("iptm", "fraction"), ("gpde", "angstrom"),
+                                    ("ranking_score", "native"))
+                if summary.get(field) is not None
+            ]
+            for field in matrix_fields:
+                if summary.get(field) is not None:
+                    unit = "angstrom" if field == "chain_pair_gpde" else "fraction"
+                    metrics.append(Metric(field, _as_array(summary[field]), unit, (chain_axis, chain_axis)))
+            for field in ("chain_plddt", "chain_ptm", "chain_iptm", "chain_gpde"):
+                if summary.get(field) is not None:
+                    metrics.append(Metric(field, _as_array(summary[field]).reshape(-1),
+                                          "angstrom" if field == "chain_gpde" else "fraction", (chain_axis,)))
+            full_path = path.with_name(f"{prepared.job_name}_full_data_sample_{sample_label}.json")
+            if full_path.is_file():
+                full = _read_json(full_path)
+                atom_axis, token_axis = Axis("atom"), Axis("token")
+                for field, unit, axes in (
+                    ("atom_plddt", "fraction", (atom_axis,)),
+                    ("token_pair_pae", "angstrom", (token_axis, token_axis)),
+                    ("token_pair_pde", "angstrom", (token_axis, token_axis)),
+                ):
+                    if full.get(field) is not None:
+                        metrics.append(Metric(field, _as_array(full[field]), unit, axes))
+            native_samples.append((int(seed_label), f"sample_{sample_label}",
+                                   path if path.is_file() else None, tuple(metrics)))
+        result["native_samples"] = tuple(native_samples)
+    return result

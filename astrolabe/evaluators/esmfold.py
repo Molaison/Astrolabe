@@ -1,5 +1,6 @@
 from collections import defaultdict
 from contextlib import contextmanager
+from dataclasses import replace
 import importlib
 import json
 import os
@@ -12,9 +13,21 @@ from typing import Any
 import torch
 
 from astrolabe.core import global_config
+from astrolabe.core.folding_input import ProteinChain
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.evaluators.runtime_stages import local_evaluator_guard
 from astrolabe.evaluators.base import Evaluator
+from astrolabe.evaluators.contract import (
+    Axis,
+    CoordinateLabel,
+    CoreExecution,
+    CoreInputField,
+    EvaluatorContract,
+    Metric,
+    SampleKey,
+    SamplePrediction,
+    StatePrediction,
+)
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
 from astrolabe.evaluators.utils import StandardScores, shutdown_model_handles
 
@@ -179,6 +192,9 @@ def renumber_each_chain(pdb_str):
 
 class ESMFoldEvaluator(Evaluator):
     _staged_evaluation = True
+    core_contract = EvaluatorContract(
+        frozenset(), CoreExecution.MIXED, frozenset({CoreInputField.PROTEIN})
+    )
 
     def __init__(
         self,
@@ -197,6 +213,16 @@ class ESMFoldEvaluator(Evaluator):
         self._load_identity = f"esmfold:{os.getpid()}:{id(self)}"
         self._evaluation_lock = threading.RLock()
         self._inference_kernel = None
+        execution = (
+            CoreExecution.DAEMON if self._uses_daemon(model) else CoreExecution.LOCAL
+        )
+        self.core_contract = replace(self.core_contract, execution=execution)
+
+    @staticmethod
+    def _uses_daemon(model):
+        return getattr(model, "_client", None) is not None and callable(
+            getattr(model, "infer_with_outputs", None)
+        )
 
     def evaluate(self, inputs=None, runtime_config=None):
         with self._evaluation_lock:
@@ -349,10 +375,17 @@ class ESMFoldEvaluator(Evaluator):
         self._emit_load_evidence("device_placement_completed")
         return self._model
 
-    def prepare_input(self, inputs, runtime_config):
+    def prepare_input(self, inputs, runtime_config, *, core=False):
         input_feat = {}
         for k, v in inputs.items():
-            if not all(
+            if core:
+                if Path(k).name != k or "\\" in k or "\x00" in k:
+                    raise ValueError("ESMFold Core state must be usable as a single file name")
+                if not v.chains or any(not isinstance(chain, ProteinChain) for chain in v.chains):
+                    raise ValueError("ESMFold can only handle protein sequences")
+                if any(not chain.sequence or ":" in chain.sequence for chain in v.chains):
+                    raise ValueError("ESMFold Core input requires nonempty sequences without chain delimiters")
+            elif not all(
                 global_config.protomers[c].type == ProtomerTypes.PROTEIN for c in k
             ):
                 raise ValueError("ESMFold can only handle protein sequences")
@@ -362,14 +395,38 @@ class ESMFoldEvaluator(Evaluator):
     def prepare_output(self, output, inputs, runtime_config):
         return output
 
+    def _evaluate_core_projected(self, inputs, runtime_config):
+        with self._evaluation_lock:
+            prepared = self.prepare_input(inputs, runtime_config, core=True)
+            return self.run_function(prepared, core_inputs=inputs)
+
+    @staticmethod
+    def _residue_axis(chain_index, chains):
+        # Native chain_index identifies chains by zero-based request order.
+        # Some implementations expose linker positions; do not label these as
+        # input residues even when the surrounding chains have equal sequences.
+        identifiers = [chain.id for chain in chains]
+        if not all(identifiers) or len(set(identifiers)) != len(identifiers):
+            return Axis("residue")
+        counts = [0] * len(chains)
+        labels = []
+        for index in chain_index.tolist():
+            if not 0 <= index < len(chains):
+                return Axis("residue")
+            counts[index] += 1
+            labels.append(CoordinateLabel(chains[index].id, counts[index]))
+        if counts != [len(chain.sequence) for chain in chains]:
+            return Axis("residue")
+        return Axis("residue", tuple(labels))
+
     @local_evaluator_guard("esmfold", "_model")
-    def run_function(self, input_feat):
+    def run_function(self, input_feat, *, core_inputs=None):
         with torch.no_grad():
             names = list(input_feat.keys())
             model = self._model
             sequences = [input_feat[n] for n in names]
             infer_with_outputs = getattr(model, "infer_with_outputs", None)
-            if getattr(model, "_client", None) is not None and callable(infer_with_outputs):
+            if self._uses_daemon(model):
                 result = infer_with_outputs(sequences)
             else:
                 result = self._local_inference({
@@ -380,6 +437,7 @@ class ESMFoldEvaluator(Evaluator):
             pdbs = result["pdbs"]
         structure_path = structure_directory(global_config.out_dir, getattr(self, "alias", None))
         results = defaultdict(dict)
+        predictions = []
         for i, oligo_name in enumerate(names):
             jobname = f"step_{global_config.step:03d}_{oligo_name}"
             with open(structure_path / f"{jobname}_model.pdb", "w") as f:
@@ -396,8 +454,18 @@ class ESMFoldEvaluator(Evaluator):
             results["per_proto_scores"][oligo_name] = per_residue
             res_idx = 0
             results["per_proto_scores"] = defaultdict(list)
-            for chain_id in oligo_name:
-                chain_len = global_config.protomers[chain_id].length
+            if core_inputs is None:
+                chain_spans = [(chain_id, global_config.protomers[chain_id].length) for chain_id in oligo_name]
+            else:
+                fold = core_inputs[oligo_name]
+                protomers = global_config.build_runtime_context().protomers
+                chain_spans = (
+                    [(proto, len(chain.sequence)) for proto, chain in zip(oligo_name, fold.chains)]
+                    if fold.name == oligo_name and len(oligo_name) == len(fold.chains)
+                    and all(proto in protomers for proto in oligo_name)
+                    else ()
+                )
+            for chain_id, chain_len in chain_spans:
                 results["per_proto_scores"][chain_id].append(
                     per_residue[res_idx : res_idx + chain_len]
                 )
@@ -407,5 +475,17 @@ class ESMFoldEvaluator(Evaluator):
             results["pae"][oligo_name] = (
                 output["predicted_aligned_error"][i][mask][:, mask].cpu().numpy()
             )
+            if core_inputs is not None:
+                axis = self._residue_axis(output["chain_index"][i, mask], fold.chains)
+                key = SampleKey("prediction")
+                metrics = (
+                    Metric("plddt_mean", results["plddt"][oligo_name], "fraction"),
+                    Metric("plddt", per_residue, "fraction", (axis,)),
+                    Metric("ptm", results["ptm"][oligo_name], "fraction"),
+                    Metric("pae", results["pae"][oligo_name], "angstrom", (axis, axis)),
+                )
+                sample = SamplePrediction(key, results["complex_paths"][oligo_name], metrics)
+                predictions.append(StatePrediction(oligo_name, (sample,), key))
 
-        return StandardScores(names=names, **results)
+        scores = StandardScores(names=names, **results)
+        return scores if core_inputs is None else (scores, tuple(predictions))

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import ChainMap
 from contextlib import contextmanager
 from typing import Any
 
@@ -23,6 +24,26 @@ def _require_af3():
             "package (and its deps) is not available in this environment."
         ) from exc
     return af3_folding_input
+
+
+def request_ccd(user_ccd: str | None):
+    """Keep AF3's cached built-ins, but never publish a request's CCD override to them."""
+    from alphafold3.constants import chemical_components
+    from alphafold3.cpp import cif_dict
+
+    ccd = chemical_components.Ccd()
+    if user_ccd is None:
+        return ccd
+    if not user_ccd:
+        raise ValueError("User CCD cannot be an empty string.")
+    overrides = {
+        key: {field: tuple(values) for field, values in block.items()}
+        for key, block in cif_dict.parse_multi_data_cif(user_ccd).items()
+    }
+    # The pinned Ccd constructor updates its cached dictionary in place when
+    # given user_ccd. Only the request-private Ccd object gets this overlay.
+    ccd._dict = ChainMap(overrides, ccd._dict)
+    return ccd
 
 
 def to_af3_template(t: Any):

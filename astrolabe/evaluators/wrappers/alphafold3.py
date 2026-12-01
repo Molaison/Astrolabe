@@ -189,6 +189,16 @@ class ModelRunner:
             self._device,
         )
 
+    def compilation_cache_entries(self):
+        """Observe the native executable cache when the pinned JAX exposes it."""
+        if self._resident_executables is not None:
+            with self._compile_lock:
+                return len(self._resident_executables)
+        cache_size = getattr(self._model.func, "_cache_size", None)
+        if callable(cache_size):
+            return int(cache_size())
+        return None
+
     def run_model(self, device_features, rng_key):
         """Dispatch the cached JIT model; returned arrays may still be in flight."""
         if self._resident_executables is not None:
@@ -774,16 +784,24 @@ def sanitised_name(name) -> str:
     return "".join(l for l in lower_spaceless_name if l in allowed_chars)
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class AF3OutputArchive:
+    selected: tuple[int, int] | None
+    samples: dict[tuple[int, int], pathlib.Path]
+
+
 def write_outputs(
     all_inference_results: Sequence[ResultsForSeed],
     output_dir: os.PathLike[str] | str,
     job_name: str,
     save_all_samples: bool = False,
-) -> None:
-    """Writes outputs to the specified output directory."""
+) -> AF3OutputArchive:
+    """Write the legacy files and report the samples actually archived."""
     ranking_scores = []
+    sample_paths = {}
     max_ranking_score = None
     max_ranking_result = None
+    selected = None
 
     output_terms = ""
 
@@ -791,21 +809,25 @@ def write_outputs(
     for results_for_seed in all_inference_results:
         seed = results_for_seed.seed
         for sample_idx, result in enumerate(results_for_seed.inference_results):
+            key = (int(seed), sample_idx)
             if save_all_samples:
                 sample_dir = os.path.join(
                     output_dir, "all_samples", f"seed-{seed}_sample-{sample_idx}"
                 )
                 os.makedirs(sample_dir, exist_ok=True)
+                sample_name = f"{job_name}_seed-{seed}_sample-{sample_idx}"
                 post_processing.write_output(
                     inference_result=result,
                     output_dir=sample_dir,
-                    name=f"{job_name}_seed-{seed}_sample-{sample_idx}",
+                    name=sample_name,
                 )
+                sample_paths[key] = pathlib.Path(sample_dir) / f"{sample_name}_model.cif"
             ranking_score = float(result.metadata["ranking_score"])
             ranking_scores.append((seed, sample_idx, ranking_score))
             if max_ranking_score is None or ranking_score > max_ranking_score:
                 max_ranking_score = ranking_score
                 max_ranking_result = result
+                selected = key
 
     if max_ranking_result is not None:  # True iff ranking_scores non-empty.
         post_processing.write_output(
@@ -815,9 +837,11 @@ def write_outputs(
             terms_of_use=output_terms,
             name=job_name,
         )
+        sample_paths.setdefault(selected, pathlib.Path(output_dir) / f"{job_name}_model.cif")
         # Save csv of ranking scores with seeds and sample indices, to allow easier
         # comparison of ranking scores across different runs.
         with open(os.path.join(output_dir, "ranking_scores.csv"), "wt") as f:
             writer = csv.writer(f)
             writer.writerow(["seed", "sample", "ranking_score"])
             writer.writerows(ranking_scores)
+    return AF3OutputArchive(selected, sample_paths)

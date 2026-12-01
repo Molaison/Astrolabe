@@ -33,6 +33,51 @@ def _body(source):
     return ast.dump(ast.Module(body=body, type_ignores=[]), include_attributes=False)
 
 
+_REQUIRED_FEATURES = "_astrolabe_core_required_features"
+
+
+def require_condition_features(runner, names):
+    """Recognize only the pinned AF2 condition consumers, not stray tensor keys."""
+    from alphafold.model import modules, modules_multimer
+    from astrolabe.evaluators.contract import UnsupportedCondition
+
+    native = modules_multimer if runner.multimer_mode else modules
+    embeddings = runner.config.model.embeddings_and_evoformer
+    for name in names:
+        if name == "initial_prev_pos":
+            supported = embeddings.recycle_pos and name in inspect.getsource(native.AlphaFold.__call__)
+        elif name == "cyclic_offset":
+            if runner.multimer_mode:
+                relative_position = native.EmbeddingsAndEvoformer._relative_encoding
+                enabled = embeddings.max_relative_idx
+            else:
+                relative_position = native.EmbeddingsAndEvoformer.__call__
+                enabled = embeddings.max_relative_feature
+            supported = enabled and name in inspect.getsource(relative_position)
+        elif name == "template_all_atom_positions":
+            supported = embeddings.template.enabled and (
+                runner.multimer_mode or runner.config.data.common.use_templates
+            )
+        else:
+            supported = False
+        if not supported:
+            raise UnsupportedCondition(f"Selected AF2 model does not consume {name!r}")
+
+
+def validate_condition_features(runner, names):
+    """Check the same native model in local and resident-worker execution."""
+    if getattr(runner, "_client", None) is None:
+        require_condition_features(runner, names)
+        return
+
+    from astrolabe.evaluators.contract import UnsupportedCondition
+
+    # The probe is consumed by the AF2 prepare stage, not by TensorFlow/JAX.
+    receipt = runner.process_features({_REQUIRED_FEATURES: names}, random_seed=0)
+    if receipt.get("unsupported") is not None:
+        raise UnsupportedCondition(receipt["unsupported"])
+
+
 def evaluator_stages(runner, *, device_hint=None):
     from astrolabe.evaluators.runtime_stages import jax_device_scope, operation_resource
     from astrolabe.inference_pipeline import Pending
@@ -60,8 +105,17 @@ def evaluator_stages(runner, *, device_hint=None):
     def prepare(request):
         operation = request.get("operation")
         if operation == "process_features":
+            features = request["features"]
+            if features.keys() == {_REQUIRED_FEATURES}:
+                from astrolabe.evaluators.contract import UnsupportedCondition
+
+                try:
+                    require_condition_features(runner, features[_REQUIRED_FEATURES])
+                except UnsupportedCondition as error:
+                    return request, {"unsupported": str(error)}
+                return request, {"unsupported": None}
             return request, runner.process_features(
-                copy.deepcopy(request["features"]), random_seed=request["random_seed"],
+                copy.deepcopy(features), random_seed=request["random_seed"],
             )
         if operation == "pair_and_merge":
             from alphafold.data import feature_processing
@@ -73,6 +127,13 @@ def evaluator_stages(runner, *, device_hint=None):
         if operation != "predict":
             raise ValueError(f"Unknown AlphaFold2 operation {operation!r}")
         features = request["features"]
+        if _REQUIRED_FEATURES in features:
+            features = dict(features)
+            required = features.pop(_REQUIRED_FEATURES)
+            require_condition_features(runner, required)
+            missing = set(required) - features.keys()
+            if missing:
+                raise ValueError(f"AF2 processing dropped required condition features: {sorted(missing)}")
         with jax_device_scope(device_hint):
             initialized = bool(runner.params)
             runner.init_params(features)
@@ -132,7 +193,11 @@ def _staged_kernel(runner):
     return kernel
 
 
-def staged_predict(runner, features, *, random_seed):
+def staged_predict(runner, features, *, random_seed, required_features=()):
+    if required_features:
+        # The existing daemon predict API transports a feature mapping. The
+        # stage checks the actual child's model and removes this before JAX.
+        features = {**features, _REQUIRED_FEATURES: required_features}
     if getattr(runner, "_client", None) is not None:
         return runner.predict(features, random_seed=random_seed)
     return _staged_kernel(runner)(

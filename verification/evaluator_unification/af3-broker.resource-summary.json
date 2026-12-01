@@ -1,0 +1,15 @@
+{
+  "loader_count": 1,
+  "pid": "3927418",
+  "acquired_by_phase": {
+    "evaluation_memory": 4,
+    "finalize": 4,
+    "infer": 4,
+    "load": 1,
+    "prepare": 4
+  },
+  "releases": 17,
+  "reaped": 1,
+  "sampled_process_peak_mib": 2346,
+  "observed_inference_ceiling": 1
+}

@@ -1,0 +1,7 @@
+protenix-baseline 52145750e69d4ddc8917952670d9aee7 ['GPU-30d927cc-acb0-e77b-3b40-57758b615824'] coordinates 2
+protenix-baseline-repeat 7cbc5835f18a47ff9c997abf195e3b03 ['GPU-30d927cc-acb0-e77b-3b40-57758b615824'] coordinates 2
+protenix-head-complete 9d16c88bfbcb4193b149b28ca1ae9b4a ['GPU-30d927cc-acb0-e77b-3b40-57758b615824'] coordinates 2
+baseline_repeat step_000_A_model.cif atoms 168 coordinate max abs 0.30597000 Å, aligned atom RMSD 0.07110309 Å
+baseline_repeat step_001_A_model.cif atoms 168 coordinate max abs 0.18311000 Å, aligned atom RMSD 0.07460647 Å
+candidate step_000_A_model.cif atoms 168 coordinate max abs 0.24719000 Å, aligned atom RMSD 0.07805011 Å
+candidate step_001_A_model.cif atoms 168 coordinate max abs 0.20826000 Å, aligned atom RMSD 0.06990208 Å

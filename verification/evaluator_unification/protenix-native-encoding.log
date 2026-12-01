@@ -1,0 +1,6 @@
+INFO:    gocryptfs not found, will not be able to use gocryptfs
+2026-12-01 16:33:49,541 [/xcf26/zpzeng/gitrepo/Astrolabe/vendor/protenix/protenix/data/constraint/constraint_featurizer.py:392] INFO protenix.data.constraint.constraint_featurizer: Loaded constraint feature: #atom contact:0 #contact:0 #pocket:0
+2026-12-01 16:33:49,596 [/xcf26/zpzeng/gitrepo/Astrolabe/vendor/protenix/protenix/data/template/template_featurizer.py:684] INFO protenix.data.template.template_featurizer: Calling InferenceTemplateFeaturizer.make_template_feature
+Native actual RNA modification residues: [('B', 1, 'A'), ('B', 2, '5MC'), ('B', 3, 'G'), ('B', 4, 'U'), ('B', 5, 'A')]
+Native actual cyclic A1 A8 residue relative bin: 25 -> 33 r_max 32
+Actual Protenix evaluate_core non-constraint preset rejected pocket: ProtenixEvaluator AB condition 0 (focus): Protenix pocket/contact requires the constraint-capable native model preset

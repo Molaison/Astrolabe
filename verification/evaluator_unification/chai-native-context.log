@@ -1,0 +1,11 @@
+INFO:    gocryptfs not found, will not be able to use gocryptfs
+/alphafold3_venv/lib/python3.11/site-packages/pandera/engines/pandas_engine.py:59: UserWarning: Using typeguard < 3. Generic types like List[TYPE], Dict[TYPE, TYPE] will only validate the first element in the collection.
+  warnings.warn(
+Chai CPU native restraints: RestraintContext(
+	docking_constraints None)
+	contact_constraints [RestraintGroup(left_residue_subchain_id='A', right_residue_subchain_id='B', left_residue_index=1, right_residue_index=2, right_residue_name='MET', left_residue_name='CYS', distance_threshold=7.5)]
+	pocket_constraints [RestraintGroup(pocket_chain_subchain_id='A', pocket_token_subchain_id='B', pocket_token_residue_index=1, pocket_token_residue_name='LEU', pocket_distance_threshold=6.0)]
+)
+Chai chain IDs: ['A', 'B']
+Chai atom covalent link: [[0], [55]]
+Chai actual evaluate_core rejects nonconsumed lower bound before output: Chai1Evaluator AB condition 0 (distance): Chai1 contact features consume residue endpoints and only the upper bound

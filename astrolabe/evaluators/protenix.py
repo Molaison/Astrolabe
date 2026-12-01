@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import io
 import os
 import shutil
 from collections import defaultdict
+from dataclasses import replace
 from pathlib import Path
 from threading import RLock
 
@@ -11,19 +13,221 @@ import torch
 
 from astrolabe.core import global_config
 from astrolabe.core.cyclization import flatten_cyclic_relative_patches
-from astrolabe.core.folding_input import ProteinChain
+from astrolabe.core.evaluation_conditions import (
+    AtomRef, CoreFeature, CovalentBond, CyclicEncoding, DistanceConstraint, FocusSites,
+    LigandConformers,
+)
+from astrolabe.core.folding_input import CoreInput, DnaChain, Ligand, ProteinChain, RnaChain
 from astrolabe.evaluators.base import Evaluator
+from astrolabe.evaluators.contract import (
+    Axis, CoreExecution, CoreInputField, EvaluatorContract, Metric, SampleKey,
+    SamplePrediction, StatePrediction, UnsupportedCondition,
+)
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
 from astrolabe.evaluators.utils import StandardScores, shutdown_model_handles
 from astrolabe.evaluators.wrappers.protenix import (
-    protenix_from_dict_to_feature,
+    DataDumper, ProtenixRunner, protenix_from_dict_to_feature,
     from_af3_to_protenix,
     update_inference_configs,
 )
 
 
+class _ProtenixCoreConstraints(dict):
+    """Native constraint rows, plus optional Core-only residue-offset transport."""
+
+
+def _protenix_ligand_reference(ligand, references):
+    from rdkit import Chem
+
+    if not isinstance(ligand, Ligand) or not ligand.smiles or ligand.ccd_ids or len(references) != 1:
+        raise UnsupportedCondition("Protenix needs one conformer and one explicit SMILES for its ligand")
+    reference = references[0]
+    format = reference.format or reference.path.suffix.lower().removeprefix(".")
+    if (format not in {"sdf", "mol"} or reference.source_chain is not None
+            or reference.source_residue is not None or reference.model_index is not None):
+        raise UnsupportedCondition("Protenix accepts one complete SDF or MOL conformer without coordinate selection")
+    content = reference.path.read_bytes()
+    if format == "sdf":
+        with Chem.ForwardSDMolSupplier(io.BytesIO(content)) as supplier:
+            molecules = list(supplier)
+        if len(molecules) != 1:
+            raise ValueError("Protenix SDF reference must contain exactly one molecule")
+        observed = molecules[0]
+    else:
+        observed = Chem.MolFromMolBlock(content.decode("utf-8"))
+    expected = Chem.MolFromSmiles(ligand.smiles)
+    if (observed is None or expected is None or observed.GetNumConformers() != 1
+            or not observed.GetConformer().Is3D()
+            or not np.isfinite(observed.GetConformer().GetPositions()).all()):
+        raise ValueError("Protenix ligand reference must contain finite 3-D coordinates")
+    for molecule in (observed, expected):
+        for atom in molecule.GetAtoms():
+            atom.SetAtomMapNum(0)
+    if Chem.MolToSmiles(expected) != Chem.MolToSmiles(observed):
+        raise ValueError("Protenix ligand reference does not match the declared SMILES graph and stereochemistry")
+    return format, content.decode("utf-8")
+
+
+def _protenix_setting(name, default=None):
+    try:
+        return getattr(global_config, name, default)
+    except RuntimeError:
+        return default
+
+
 class ProtenixEvaluator(Evaluator):
     _staged_evaluation = True
+    core_contract = EvaluatorContract(
+        conditions=frozenset({CoreFeature.BOND, CoreFeature.CYCLIC_BOND, CoreFeature.CYCLIC_ENCODING,
+                              CoreFeature.FOCUS, CoreFeature.DISTANCE, CoreFeature.LIGAND_CONFORMERS}),
+        execution=CoreExecution.MIXED,
+        inputs=frozenset({
+            CoreInputField.PROTEIN, CoreInputField.RNA, CoreInputField.DNA,
+            CoreInputField.SMILES, CoreInputField.CCD, CoreInputField.MODIFICATION,
+            CoreInputField.UNPAIRED_MSA, CoreInputField.PAIRED_MSA, CoreInputField.TEMPLATES,
+            CoreInputField.LEGACY_BONDS,
+        }),
+    )
+
+    def _project_core_condition(self, state: str, fold: CoreInput, value) -> CoreInput:
+        entity_map = {}
+        chains = {}
+        index = 1
+        for chain in fold.chains:
+            if chain.id in chains:
+                raise UnsupportedCondition("Protenix conditions require unique physical chain IDs")
+            chains[chain.id] = chain
+            size = len(chain.ccd_ids or ()) if isinstance(chain, Ligand) and chain.smiles is None else 1
+            if size == 1:
+                entity_map[chain.id] = index
+            index += size
+
+        def endpoint(ref):
+            chain = chains.get(ref.chain_id)
+            entity = entity_map.get(ref.chain_id)
+            size = 1 if isinstance(chain, Ligand) else len(getattr(chain, "sequence", ""))
+            if entity is None or ref.residue_index > size:
+                raise UnsupportedCondition(f"Protenix cannot map endpoint {ref!r} to one native entity/residue")
+            return entity
+
+        outgoing = _ProtenixCoreConstraints(fold.constraint_ir or {})
+        references = dict(outgoing.get("ligand_references", {}))
+        if isinstance(value, LigandConformers):
+            chain_id = value.chain_id
+            if (chain_id in references
+                    or any(chain_id in (first[0], second[0]) for first, second in fold.bonded_atom_pairs or ())
+                    or any(row.get(f"atom{i}") is not None and row.get(f"entity{i}") == entity_map.get(chain_id)
+                           for row in outgoing.get("contact", ()) for i in (1, 2))):
+                raise UnsupportedCondition("A Protenix FILE ligand needs a single reference and no named atom restraints")
+            references[chain_id] = _protenix_ligand_reference(chains.get(chain_id), value.references)
+            outgoing["ligand_references"] = references
+            return replace(fold, constraint_ir=outgoing)
+
+        if isinstance(value, CovalentBond):
+            if value.order not in (None, "single"):
+                raise UnsupportedCondition("Protenix covalent_bonds does not encode an explicit non-single bond order")
+            if value.first.chain_id in references or value.second.chain_id in references:
+                raise UnsupportedCondition("Protenix FILE ligands do not attest named bond endpoints")
+            endpoint(value.first)
+            endpoint(value.second)
+            pair = (value.first.as_triple(), value.second.as_triple())
+            existing = tuple(fold.bonded_atom_pairs or ())
+            if any({tuple(a), tuple(b)} == set(pair) for a, b in existing):
+                return fold
+            return replace(fold, bonded_atom_pairs=(*existing, pair))
+
+        if isinstance(value, CyclicEncoding):
+            if value.chain_ids:
+                raise UnsupportedCondition("Protenix consumes explicit cyclic offsets, not whole-chain cyclic IDs")
+            if fold.cyclic_relative_patches or fold.cyclic_chain_ids or "cyclic" in outgoing:
+                raise UnsupportedCondition("Protenix cyclic encoding must be supplied once per input")
+            patches = []
+            for patch in value.relative_patches:
+                chain = chains.get(patch.chain_id)
+                if not isinstance(chain, ProteinChain) or not patch.offsets:
+                    raise UnsupportedCondition("Protenix cyclic offsets require a present protein chain")
+                if any(not (1 <= rel.residue_i <= len(chain.sequence) and 1 <= rel.residue_j <= len(chain.sequence))
+                       for rel in patch.offsets):
+                    raise UnsupportedCondition(f"Protenix cyclic offset is outside chain {patch.chain_id!r}")
+                patches.append((entity_map[patch.chain_id], patch.offsets))
+            outgoing["cyclic"] = tuple(patches)
+            return replace(fold, constraint_ir=outgoing)
+
+        if (not self.use_constraints
+                or getattr(self.model_runner.configs, "model_name", None) != "protenix_base_constraint_v0.5.0"):
+            raise UnsupportedCondition("Protenix pocket/contact requires the constraint-capable native model preset")
+        from astrolabe.core.binding_site import parse_binding_site
+        if (_protenix_setting("protenix_constraint")
+                or parse_binding_site(_protenix_setting("binding_site"), oligo_name=state)
+                or parse_binding_site(_protenix_setting("dynamic_binding_site"), oligo_name=state)):
+            raise UnsupportedCondition("Protenix typed pocket/contact cannot be combined with a legacy constraint source")
+
+        if isinstance(value, FocusSites):
+            if len(value.partner_chains) != 1 or "pocket" in outgoing:
+                raise UnsupportedCondition("Protenix supports one pocket with one explicit partner chain")
+            partner = value.partner_chains[0]
+            if partner not in entity_map:
+                raise UnsupportedCondition(f"Protenix pocket partner {partner!r} does not map to one chain")
+            sites = []
+            for site in value.sites:
+                if isinstance(site, AtomRef) or site.chain_id == partner:
+                    raise UnsupportedCondition("Protenix pocket expects residue sites outside the partner chain")
+                sites.append({"entity": endpoint(site), "copy": 1, "position": site.residue_index})
+            outgoing["pocket"] = {"binder_chain": {"entity": entity_map[partner], "copy": 1},
+                                  "contact_residues": sites, "max_distance": 6.0}
+        elif isinstance(value, DistanceConstraint):
+            first, second = value.first, value.second
+            if first.chain_id == second.chain_id:
+                raise UnsupportedCondition("Protenix contact endpoints must belong to different chains")
+            atoms = isinstance(first, AtomRef) and isinstance(second, AtomRef)
+            if atoms and (first.chain_id in references or second.chain_id in references):
+                raise UnsupportedCondition("Protenix FILE ligands do not attest named distance endpoints")
+            if not atoms and (isinstance(first, AtomRef) or isinstance(second, AtomRef)):
+                raise UnsupportedCondition("Protenix requires two atom endpoints or two residue endpoints")
+            if not atoms and value.lower_angstrom not in (None, 0):
+                raise UnsupportedCondition("Protenix residue-level contact drops nonzero lower bounds")
+            row = {"entity1": endpoint(first), "copy1": 1, "position1": first.residue_index,
+                   "entity2": endpoint(second), "copy2": 1, "position2": second.residue_index,
+                   "max_distance": value.upper_angstrom, "min_distance": value.lower_angstrom or 0.0}
+            if atoms:
+                row.update(atom1=first.atom_name, atom2=second.atom_name)
+            contacts = list(outgoing.get("contact", ()))
+
+            def endpoints(contact):
+                return frozenset((contact[f"entity{i}"], contact[f"position{i}"], contact.get(f"atom{i}"))
+                                 for i in (1, 2))
+
+            if any(endpoints(contact) == endpoints(row) for contact in contacts):
+                raise UnsupportedCondition("Protenix would overwrite a distance condition for the same endpoints")
+            outgoing["contact"] = [*contacts, row]
+        else:
+            return super()._project_core_condition(state, fold, value)
+        return replace(fold, constraint_ir=outgoing)
+
+    def _evaluate_core_projected(self, inputs, runtime_config):
+        configs = self.model_runner.configs
+        for fold in inputs.values():
+            if fold.bonded_atom_pair_meta:
+                raise UnsupportedCondition("Protenix does not consume legacy bond metadata")
+            for chain in fold.chains:
+                if isinstance(chain, ProteinChain):
+                    if (chain.unpaired_msa or chain.paired_msa) and (
+                        not getattr(configs, "use_msa", True) or len(chain.sequence) <= 4
+                    ):
+                        raise UnsupportedCondition("Protenix skips protein MSA when disabled or for length <=4")
+                    if chain.templates and not getattr(configs, "use_template", False):
+                        raise UnsupportedCondition("Protenix use_template=false would discard supplied templates")
+                if isinstance(chain, (RnaChain, DnaChain)):
+                    if chain.paired_msa or (chain.unpaired_msa and (
+                        isinstance(chain, DnaChain) or not getattr(configs, "use_msa", True)
+                        or not getattr(configs, "use_rna_msa", False) or len(chain.sequence) <= 4
+                    )):
+                        raise UnsupportedCondition("Protenix cannot consume this RNA/DNA MSA with selected settings")
+        with self._evaluation_lock:
+            output = self.run_function(self.prepare_input(inputs, runtime_config, core=True))
+            scores = self.prepare_output(output, inputs, runtime_config)
+            return scores, self._core_predictions(output)
+
 
     _SUMMARY_VECTOR_FIELDS = (
         "chain_ptm",
@@ -46,6 +250,15 @@ class ProtenixEvaluator(Evaluator):
         self._prediction_kernel = None
         dump_dir = getattr(model_runner.configs, "dump_dir", None)
         self.output_dir = Path(dump_dir) if dump_dir is not None else None
+        from astrolabe.evaluators.native_daemons import NativeProtenixRunner
+
+        if isinstance(model_runner, ProtenixRunner):
+            execution = CoreExecution.LOCAL
+        elif isinstance(model_runner, NativeProtenixRunner):
+            execution = CoreExecution.DAEMON
+        else:
+            execution = CoreExecution.MIXED
+        self.core_contract = replace(self.core_contract, execution=execution)
 
     def shutdown(self) -> None:
         with self._evaluation_lock:
@@ -125,14 +338,20 @@ class ProtenixEvaluator(Evaluator):
         config = getattr(state, "config", None)
         return bool(config is not None and getattr(config, "mode", None) == "soft_select")
 
-    def prepare_input(self, inputs, runtime_config):
+    def prepare_input(self, inputs, runtime_config, *, core=False):
         result = {}
         for oligo_name, cplx_input in inputs.items():
+            projected = getattr(cplx_input, "constraint_ir", None)
+            projected = projected if isinstance(projected, _ProtenixCoreConstraints) else {}
+            constraints = {field: projected[field] for field in ("pocket", "contact") if field in projected}
             prepared = protenix_from_dict_to_feature(
                 from_af3_to_protenix(
                     cplx_input,
                     oligo_name,
                     use_constraints=self.use_constraints,
+                    core_constraints=constraints or None,
+                    ligand_references=projected.get("ligand_references"),
+                    use_native_polymer_modifications=core,
                     use_templates=bool(
                         getattr(self.model_runner.configs, "use_template", False)
                     ),
@@ -173,8 +392,99 @@ class ProtenixEvaluator(Evaluator):
                 data["input_feature_dict"]["cyclic_relative_patches"] = torch.tensor(
                     cyclic_relative_patches, dtype=torch.long
                 )
+            if offsets := projected.get("cyclic"):
+                native_patches = []
+                for entity, entries in offsets:
+                    asym_ids = np.unique(atom_array.asym_id_int[atom_array.label_entity_id == str(entity)])
+                    if len(asym_ids) != 1:
+                        raise ValueError(f"Protenix entity {entity} has no unique native cyclic chain")
+                    native_patches.extend((int(asym_ids[0]), rel.residue_i, rel.residue_j, rel.offset)
+                                          for rel in entries)
+                data["input_feature_dict"]["cyclic_relative_patches"] = torch.tensor(native_patches, dtype=torch.long)
+            if constraints:
+                self._validate_native_constraints(constraints, data, atom_array)
             result[oligo_name] = (data, atom_array, stats)
         return result
+
+    @staticmethod
+    def _validate_native_constraints(constraints, data, atom_array):
+        """Native Protenix logs and skips certain missing contact endpoints."""
+        feat = data["input_feature_dict"]
+        native = feat["constraint_feature"]
+        atom_to_token = np.asarray(feat["atom_to_token_idx"])
+
+        def tokens(entity, position=None, atom=None):
+            mask = atom_array.label_entity_id == str(entity)
+            if position is not None:
+                mask &= atom_array.res_id == position
+            if atom is not None:
+                mask &= atom_array.atom_name == atom
+            return np.unique(atom_to_token[mask])
+
+        for row in constraints.get("contact", ()):
+            atoms = "atom1" in row
+            left, right = (
+                tokens(row[f"entity{i}"], row[f"position{i}"], row.get(f"atom{i}")) for i in (1, 2)
+            )
+            matrix = np.asarray(native["contact_atom" if atoms else "contact"])
+            if not len(left) or not len(right):
+                raise ValueError(f"Protenix dropped Core contact with absent endpoints: {row}")
+            observed = matrix[np.ix_(left, right)]
+            expected = (row["min_distance"], row["max_distance"])
+            if not np.any(np.all(np.isclose(observed, expected, atol=1e-6), axis=-1)):
+                raise ValueError(f"Protenix did not materialize Core contact bounds: {row}")
+        if pocket := constraints.get("pocket"):
+            binder = tokens(pocket["binder_chain"]["entity"])
+            matrix = np.asarray(native["pocket"])[..., 0]
+            for site in pocket["contact_residues"]:
+                locations = tokens(site["entity"], site["position"])
+                if not np.any(np.isclose(matrix[np.ix_(binder, locations)], pocket["max_distance"])):
+                    raise ValueError(f"Protenix did not materialize Core pocket site: {site}")
+
+    def _core_predictions(self, output):
+        config = self.model_runner.configs
+        dump_dir = self.output_dir or Path(config.dump_dir)
+        dataset = f"step_{int(getattr(global_config, 'step', 0) or 0):03d}"
+        seed = config.seed
+        sorted_by_score = getattr(
+            getattr(self.model_runner, "dumper", None), "sorted_by_ranking_score",
+            getattr(config, "sorted_by_ranking_score", True),
+        )
+        predictions = []
+        for state, native in output.items():
+            full = native.get("full_data") or ()
+            summaries = native.get("summary_confidence") or ()
+            ranks = DataDumper.ranker_indices(native, sorted_by_ranking_score=sorted_by_score)
+            samples = []
+            atom_axis, token_axis, chain_axis = Axis("atom"), Axis("token"), Axis("chain")
+            for index, (rank, summary) in enumerate(zip(ranks, summaries, strict=True)):
+                key = SampleKey(f"sample_{int(rank)}", int(seed))
+                path = self._find_raw_prediction_cif(
+                    dump_dir=dump_dir, dataset_name=dataset, oligo_name=state, seed=seed, sample_idx=int(rank),
+                )
+                metrics = []
+                for field, unit in (("ptm", "fraction"), ("iptm", "fraction"), ("plddt", "percent"),
+                                    ("gpde", "angstrom"), ("ranking_score", "native")):
+                    if summary.get(field) is not None:
+                        metrics.append(Metric(field, self._normalize_summary_scalar(summary[field], field_name=field), unit))
+                for field in self._SUMMARY_VECTOR_FIELDS + self._SUMMARY_MATRIX_FIELDS:
+                    if summary.get(field) is not None:
+                        axes = (chain_axis,) if field in self._SUMMARY_VECTOR_FIELDS else (chain_axis, chain_axis)
+                        unit = ("angstrom" if field.endswith(("gpde", "pae_min")) else
+                                "fraction")
+                        metrics.append(Metric(field, self._normalize_summary_value(summary[field], field_name=field), unit, axes))
+                if index < len(full):
+                    for field, unit, axes in (("atom_plddt", "fraction", (atom_axis,)),
+                                              ("token_pair_pae", "angstrom", (token_axis, token_axis)),
+                                              ("token_pair_pde", "angstrom", (token_axis, token_axis))):
+                        if full[index].get(field) is not None:
+                            metrics.append(Metric(field, self._normalize_summary_value(full[index][field], field_name=field),
+                                                  unit, axes))
+                samples.append(SamplePrediction(key, path, tuple(metrics)))
+            selected = next((sample.key for sample in samples if sample.key.native_id == "sample_0"), None)
+            if samples:
+                predictions.append(StatePrediction(state, tuple(samples), selected))
+        return tuple(predictions)
 
     def run_function(self, input_feat):
         with self._evaluation_lock:

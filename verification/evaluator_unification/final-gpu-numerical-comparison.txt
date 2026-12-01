@@ -1,0 +1,9 @@
+AF3 evaluation 0 atoms 168 parent None selected False coordinate_max_abs_A 0.0 objective_abs 0.0
+AF3 evaluation 1 atoms 171 parent 0 selected False coordinate_max_abs_A 0.0 objective_abs 0.0
+AF3 evaluation 2 atoms 171 parent 0 selected True coordinate_max_abs_A 0.0 objective_abs 0.0
+AF3 evaluation 3 atoms 167 parent 2 selected True coordinate_max_abs_A 0.0 objective_abs 0.0
+AF3 distinct sequence values from native coordinates: 4
+BioEmu2 eager 1 compiled 1 atoms 153 coord_max_abs_A 0.04809999999999981 coord_rms_A 0.004317171974361123
+BioEmu2 eager 1 compiled 2 atoms 153 coord_max_abs_A 0.04809999999999981 coord_rms_A 0.004317171974361123
+BioEmu2 eager 2 compiled 1 atoms 153 coord_max_abs_A 0.04809999999999981 coord_rms_A 0.004317171974361123
+BioEmu2 eager 2 compiled 2 atoms 153 coord_max_abs_A 0.04809999999999981 coord_rms_A 0.004317171974361123

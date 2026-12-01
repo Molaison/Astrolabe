@@ -1,0 +1,2 @@
+adapter /tmp/astrolabe-eval-unification.1R42jS0z/baseline-source/astrolabe/evaluators/rf3.py
+3 preparations per round, 7 rounds; ms [22.418, 21.948, 23.348, 21.993, 21.823, 22.035, 23.433] warm median 22.013660505763255

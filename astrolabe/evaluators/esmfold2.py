@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import replace
 import logging
 from pathlib import Path
 from typing import Any
@@ -8,8 +9,20 @@ from typing import Any
 import numpy as np
 
 from astrolabe.core import global_config
+from astrolabe.core.folding_input import ProteinChain
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.evaluators.base import Evaluator
+from astrolabe.evaluators.contract import (
+    Axis,
+    CoordinateLabel,
+    CoreExecution,
+    CoreInputField,
+    EvaluatorContract,
+    Metric,
+    SampleKey,
+    SamplePrediction,
+    StatePrediction,
+)
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
 from astrolabe.evaluators.utils import StandardScores
 from astrolabe.evaluators.wrappers.esmfold2 import ESMFold2Runner
@@ -19,10 +32,63 @@ def _as_array(value: Any) -> np.ndarray:
     return np.asarray(value, dtype=float)
 
 
+def _axis(kind, coordinates, size):
+    if coordinates is not None and len(coordinates) == size and all(coordinates):
+        return Axis(kind, tuple(coordinates))
+    return Axis(kind)
+
+
+def _core_prediction(job, path):
+    evidence = job.get("sample_evidence")
+    if evidence is None:
+        # An injected or older runner exposed only a representative, not its
+        # decoded sample index, seed or token order.
+        evidence = {"samples": [{"native_id": "representative"}], "selected": "representative"}
+    token_coordinates = [
+        CoordinateLabel(chain_id, residue_index)
+        for chain_id, residue_index in evidence.get("token_coordinates") or ()
+    ]
+    chain_coordinates = {
+        kind: [CoordinateLabel(chain_id) if chain_id is not None else None for chain_id in ids]
+        for kind, ids in (evidence.get("chain_coordinates") or {}).items()
+    }
+    samples = []
+    selected = None
+    for row in evidence["samples"]:
+        is_selected = row["native_id"] == evidence["selected"]
+        values = {**job, **row} if is_selected else row
+        # A joint diffusion batch uses one RNG scope, not one observed seed
+        # per sample. Its shared fold seed is retained in the raw receipt.
+        key = SampleKey(row["native_id"], evidence.get("fold_seed") if len(evidence["samples"]) == 1 else None)
+        metrics = []
+        for name in ("plddt_mean", "ptm", "iptm"):
+            if values.get(name) is not None:
+                metrics.append(Metric(name, float(values[name]), "fraction"))
+        for name, unit, coordinates, kind in (
+            ("plddt", "fraction", token_coordinates, "token"),
+            ("pae", "angstrom", token_coordinates, "token"),
+            ("pde", "angstrom", token_coordinates, "token"),
+            ("chain_ptm", "fraction", chain_coordinates.get("chain_ptm"), "chain"),
+            ("pair_chains_iptm", "fraction", chain_coordinates.get("native"), "chain"),
+        ):
+            if values.get(name) is not None:
+                array = _as_array(values[name])
+                axes = tuple(_axis(kind, coordinates, size) for size in array.shape)
+                metrics.append(Metric(name, array, unit, axes))
+        samples.append(SamplePrediction(key, path if is_selected else None, tuple(metrics)))
+        if is_selected:
+            selected = key
+    return StatePrediction(job["name"], tuple(samples), selected)
+
+
 class ESMFold2Evaluator(Evaluator):
     """Evaluator for the independent, natively staged Biohub ESMFold2 model."""
 
     _staged_evaluation = True
+    core_contract = EvaluatorContract(
+        frozenset(), CoreExecution.MIXED,
+        frozenset({CoreInputField.PROTEIN, CoreInputField.UNPAIRED_MSA, CoreInputField.MODIFICATION}),
+    )
 
     def __init__(
         self,
@@ -79,22 +145,54 @@ class ESMFold2Evaluator(Evaluator):
             timeout_seconds=timeout_seconds,
             execution_mode=execution_mode,
         )
+        mode = getattr(self.runner, "execution_mode", None)
+        execution = {
+            "daemon": CoreExecution.DAEMON,
+            "subprocess": CoreExecution.EXTERNAL,
+        }.get(mode, CoreExecution.MIXED)
+        self.core_contract = replace(self.core_contract, execution=execution)
 
-    def prepare_input(self, inputs, runtime_config):
+    def prepare_input(self, inputs, runtime_config, *, core=False):
         jobs = []
         for oligo_name, folding_input in inputs.items():
-            if not all(
-                global_config.protomers[chain_id].type == ProtomerTypes.PROTEIN
-                for chain_id in oligo_name
-            ):
-                raise ValueError("ESMFold2 currently supports protein chains only")
+            if core:
+                if (Path(oligo_name).name != oligo_name or oligo_name in {".", ".."}
+                        or "\\" in oligo_name or "\x00" in oligo_name):
+                    raise ValueError("ESMFold2 Core state must be usable as a single file name")
+                chains_in = folding_input.chains
+                if not chains_in or any(not isinstance(chain, ProteinChain) for chain in chains_in):
+                    raise ValueError("ESMFold2 currently supports protein chains only")
+                chain_ids = [chain.id for chain in chains_in]
+                if not all(chain_ids) or len(set(chain_ids)) != len(chain_ids):
+                    raise ValueError("ESMFold2 Core input requires unique physical chain IDs")
+            else:
+                if not all(
+                    global_config.protomers[chain_id].type == ProtomerTypes.PROTEIN
+                    for chain_id in oligo_name
+                ):
+                    raise ValueError("ESMFold2 currently supports protein chains only")
+                chains_in = folding_input.protein_chains
+                chain_ids = oligo_name
             chains = []
-            for chain_id, chain in zip(oligo_name, folding_input.protein_chains):
+            for chain_id, chain in zip(chain_ids, chains_in):
                 if chain.paired_msa:
                     raise ValueError("ESMFold2 does not accept a separate paired MSA")
                 chains.append({"id": chain_id, "sequence": chain.sequence,
                                "unpaired_msa": chain.unpaired_msa})
+                if core and chain.ptms:
+                    modifications = []
+                    positions = set()
+                    for ccd, position in chain.ptms:
+                        if (not isinstance(ccd, str) or not ccd.strip()
+                                or type(position) is not int or not 1 <= position <= len(chain.sequence)
+                                or position in positions):
+                            raise ValueError(f"ESMFold2 {oligo_name}/{chain_id}: invalid CCD modification {ccd!r}:{position}")
+                        modifications.append((ccd.strip(), position - 1))
+                        positions.add(position)
+                    chains[-1]["ccd_modifications"] = modifications
             job = {"name": oligo_name, "chains": chains}
+            if core:
+                job["include_sample_evidence"] = True
             seeds = tuple(folding_input.rng_seeds)
             if len(seeds) > 1:
                 raise ValueError("ESMFold2 supports one input RNG seed per assembly")
@@ -112,7 +210,7 @@ class ESMFold2Evaluator(Evaluator):
         raw_dir.mkdir(parents=True, exist_ok=True)
         return self.runner.run(input_feat, raw_dir)
 
-    def prepare_output(self, output, inputs, runtime_config):
+    def prepare_output(self, output, inputs, runtime_config, *, core=False):
         names = [job["name"] for job in output["jobs"]]
         structure_dir = structure_directory(global_config.out_dir, getattr(self, "alias", None))
 
@@ -168,8 +266,21 @@ class ESMFold2Evaluator(Evaluator):
                 chain_pair_scores[oligo_name] = {"chain_ptm": [_as_array(job["chain_ptm"])]}
 
             offset = 0
-            for chain_id in oligo_name:
-                chain_len = global_config.protomers[chain_id].length
+            if core:
+                fold = inputs[oligo_name]
+                # Do not infer a legacy protomer mapping from an arbitrary
+                # Core state label. Match the legacy name and runtime entries.
+                protomers = global_config.build_runtime_context().protomers
+                chain_spans = (
+                    [(proto, len(chain.sequence)) for proto, chain in zip(oligo_name, fold.chains)]
+                    if fold.name == oligo_name and len(oligo_name) == len(fold.chains)
+                    and all(proto in protomers for proto in oligo_name)
+                    and all(not chain.ptms for chain in fold.chains)
+                    else ()
+                )
+            else:
+                chain_spans = [(chain_id, global_config.protomers[chain_id].length) for chain_id in oligo_name]
+            for chain_id, chain_len in chain_spans:
                 per_proto_scores[chain_id].append(residue_plddt[offset : offset + chain_len])
                 offset += chain_len
 
@@ -183,4 +294,12 @@ class ESMFold2Evaluator(Evaluator):
             pae=pae or None,
             pde=pde or None,
             chain_pair_scores=chain_pair_scores or None,
+        )
+
+    def _evaluate_core_projected(self, inputs, runtime_config):
+        prepared = self.prepare_input(inputs, runtime_config, core=True)
+        output = self.run_function(prepared)
+        scores = self.prepare_output(output, inputs, runtime_config, core=True)
+        return scores, tuple(
+            _core_prediction(job, scores.complex_paths[job["name"]]) for job in output["jobs"]
         )

@@ -509,7 +509,7 @@ def _collect_head_to_tail_cyclic_chains_for_boltz(*, input_obj, protein_lengths:
     return out
 
 
-def from_af3_to_boltz(input_obj):
+def from_af3_to_boltz(input_obj, *, core_pocket=None, remap_cyclic_chain_ids=False):
     sequences = []
     # fixme: boltz cannot handle multiple ccd codes for a single ligand, try to specify the chain name
     chain_idx = 1
@@ -643,6 +643,18 @@ def from_af3_to_boltz(input_obj):
             )
         )
 
+    if core_pocket is not None:
+        from astrolabe.evaluators.binding_site_constraints import invert_chain2input_chain_unique
+
+        if any("pocket" in constraint for constraint in result["constraints"]):
+            raise ValueError("Boltz-1 native input supports only one pocket")
+        native = invert_chain2input_chain_unique(chain2input_chain, context=cplx_name)
+        result["constraints"].append({"pocket": {
+            "binder": native[core_pocket["binder"]],
+            "contacts": [[native[chain], position] for chain, position in core_pocket["contacts"]],
+            "max_distance": 6.0, "force": True,
+        }})
+
     bonded = getattr(input_obj, "bonded_atom_pairs", None) or []
     if bonded:
         from astrolabe.evaluators.binding_site_constraints import (
@@ -672,10 +684,15 @@ def from_af3_to_boltz(input_obj):
             )
     cyclic_relative_patches = getattr(input_obj, "cyclic_relative_patches", None) or ()
     if cyclic_relative_patches:
+        native_ids = {}
+        if remap_cyclic_chain_ids:
+            from astrolabe.evaluators.binding_site_constraints import invert_chain2input_chain_unique
+
+            native_ids = invert_chain2input_chain_unique(chain2input_chain, context=cplx_name)
         result["inference_options"] = {
             "cyclic_relative_entries": [
                 {
-                    "chain": str(patch.chain_id),
+                    "chain": native_ids[str(patch.chain_id)] if remap_cyclic_chain_ids else str(patch.chain_id),
                     "residue_index_1": int(rel.residue_i),
                     "residue_index_2": int(rel.residue_j),
                     "offset": int(rel.offset),
@@ -688,6 +705,14 @@ def from_af3_to_boltz(input_obj):
 
 
 class Boltz1Runner:
+    @property
+    def supports_cyclic_relative_patches(self):
+        from boltz.data.module import inference
+        from boltz.data.types import InferenceOptions
+
+        return ("cyclic_relative_patches" in getattr(InferenceOptions, "__dataclass_fields__", {})
+                and callable(getattr(inference, "_build_cyclic_relative_patches_feature", None)))
+
     def __init__(self, config):
         self.config = config
         self.accelerator = config["accelerator"]
