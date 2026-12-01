@@ -230,18 +230,33 @@ def bfactor(evaluator, lower_bound=0.0, upper_bound=100.0, *, backend="native"):
     return sites
 
 
+def membrane_provider(region, backend):
+    if region == "outer":
+        name, expected_backend = "membrane_outer_surface", "native"
+    elif region == "pore":
+        name, expected_backend = "hole_surface", "hole"
+    else:
+        raise ValueError("membrane region must be 'outer' or 'pore'")
+    if backend is not None and backend != expected_backend:
+        raise ValueError(f"membrane(region={region!r}) uses backend={expected_backend!r}")
+    return name
+
+
+def membrane(evaluator, *, region="outer", backend=None, **options):
+    """Select the exterior membrane-facing surface or the pore wall."""
+    return evaluator.local_sites(membrane_provider(region, backend), **options)
+
+
+def validate_surface_region(region):
+    if region != "solvent":
+        raise ValueError("surface() only selects solvent exposure; use membrane() or membrane(region='pore')")
+
+
 def surface(
     evaluator, *, region="solvent", backend=None, min_sasa=None,
     protomer=None, chain=None, complex=None, **options,
 ):
-    if region != "solvent":
-        regions = {"membrane_outer": ("membrane_outer_surface", "native"), "pore": ("hole_surface", "hole")}
-        if region not in regions:
-            raise ValueError("surface region must be solvent, membrane_outer, or pore")
-        legacy, provider = regions[region]
-        if backend not in {provider, None} or any(value is not None for value in (min_sasa, protomer, chain, complex)):
-            raise ValueError(f"surface(region={region!r}) uses backend={provider!r} and only its region-specific options")
-        return evaluator.local_sites(legacy, **options)
+    validate_surface_region(region)
     if options:
         raise ValueError(f"Unsupported solvent surface options: {sorted(options)}")
     if backend == "rosetta":

@@ -44,8 +44,18 @@ def _parse(expression):
         if isinstance(node, ast.Constant) and (node.value is None or type(node.value) is bool):
             return
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            SelectorRegistry.get(node.func.id)
-            _arguments(node)
+            name = node.func.id
+            SelectorRegistry.get(name)
+            args, kwargs = _arguments(node)
+            if name in {"membrane", "surface"}:
+                from astrolabe.selectors.leaves import membrane_provider, validate_surface_region
+
+                if args:
+                    raise ValueError(f"{name}() only accepts keyword arguments")
+                if name == "membrane":
+                    membrane_provider(kwargs.get("region", "outer"), kwargs.get("backend"))
+                else:
+                    validate_surface_region(kwargs.get("region", "solvent"))
             return
         if isinstance(node, ast.BinOp) and type(node.op) in _OPERATORS:
             validate(node.left)

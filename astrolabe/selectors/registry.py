@@ -145,7 +145,7 @@ def _register_defaults() -> None:
         )
     for name in (
         "positions", "segment", "sequence", "hotspot", "ligand_atoms", "interface",
-        "ligand_contact", "interface_energy", "bfactor", "surface", "cdr", "buried_unsat",
+        "ligand_contact", "interface_energy", "bfactor", "surface", "membrane", "cdr", "buried_unsat",
     ):
         SelectorRegistry.register(
             name,

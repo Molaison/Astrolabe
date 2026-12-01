@@ -48,7 +48,7 @@ loss:
 | `interface`、`bfactor`、`surface` | Gemmi 按请求读取坐标；SciPy cKDTree 计算最近重原子距离；同一请求复用原子表和距离。Biotite 以 Gemmi 元素半径和 1.4 Å probe 算 SASA，`interface(mode="buried_sasa")` 取解离单链和成对结合的面积差，`surface` 默认取单链 SASA ≥20 Å²。不是原 Rosetta 数值定义；仓库原有相关模板显式固定 `backend='rosetta'` 保留原算法。 |
 | `interface_energy` | 可选 TMol CPU 从原文件构建化学拓扑，核对链及残基标签后，仅提取用户指定的 residue-pair term，例如 `fa_ljrep`、`fa_elec`、`hbond`。数值是指定一侧残基与另一组链的未加权跨链项之和，不是复合体解离或重打包 ΔG。初版限标准蛋白。FoldX 尚未接入；其 [AnalyseComplex](https://foldxsuite.crg.es/command/AnalyseComplex) 的链组分项与 [SequenceDetail](https://foldxsuite.crg.eu/command/SequenceDetail) 的逐残基总量不能直接当成同一个量。 |
 | `cdr` | 默认可选依赖 ANARCII，显式指定 `scheme="imgt" / "chothia" / "kabat"`；按 [IMGT 边界](https://www.imgt.org/IMGTScientificChart/Nomenclature/IMGT-FRCDRdefinition.html)及 [AbNumber 的 Chothia/Kabat 区间](https://raw.githubusercontent.com/prihoda/AbNumber/master/abnumber/common.py)将编号映回输入位置。CPU 单线程、speed 模式、进程常驻与按序列/协议缓存。单次只接受能映回输入的一段可变结构域；不要用它猜 scFv 两个结构域的切分。另有 AbNumber adapter（可用 North，未实跑）；[SAbR](https://github.com/delalamo/SAbR) / IMGT DomainGapAlign 未接入。 |
-| 配体与膜孔 | 常规小分子接触走 `interface(source="polymer", partner="ligand")`，旧 `ligand_contact` 走相同的距离内核。`surface(region="membrane_outer")`、`surface(region="pore")` 复用现有表面实现；`pore_bottleneck()` 保留瓶颈排名，HOLE 可直接用结构路径，不必先构造 Rosetta Pose。这三条仍返回 legacy chain mask；未验收真实膜孔、逐副本或 segment 输出。 |
+| 配体与膜孔 | 常规小分子接触走 `interface(source="polymer", partner="ligand")`，旧 `ligand_contact` 走相同的距离内核。`membrane()` 默认选膜外表面（`region="outer"`），`membrane(region="pore")` 选孔壁；`surface()` 只管溶剂暴露。`pore_bottleneck()` 保留瓶颈排名。旧的 `membrane_outer_surface()` 和 `hole_surface()` 继续可读；HOLE 可直接用结构路径，不必先构造 Rosetta Pose。膜外、孔壁和瓶颈仍返回 legacy chain mask；未验收真实膜孔、逐副本或 segment 输出。 |
 | `buried_unsat` 和旧别名 | `buried_unsat(backend="rosetta", target="polymer" / "ligand_neighbors")` 集中现有入口；旧配体算法选的是周边残基，不冒充配体原子埋藏。独立后端须核对逐原子 SASA、donor/acceptor 与链内和跨链氢键；尚未接入。`long_helix_core` / `long_loop` 保留给旧配置，不作为新语法推广；`sse`、SAP、cavity 的旧实现不在本轮换算。 |
 
 结构输入初版要求一个坐标模型；结构所含聚合物残基须与声明序列对齐。未声明同一物理链的不同文件不共享身份。聚合物与配体共用同一个作者链 ID 的结构，需要先提供分开的坐标链。常驻 ANARCII 和请求内结构缓存与模型调度无关。
@@ -61,3 +61,4 @@ loss:
 - 同一对 1BRS 链，TMol 0.2.0 对 A 链取未加权跨链贡献 >0.1：`fa_ljrep` 选 12 个，`fa_elec` 选 4 个。每个项从 A、D 两侧分别求和的差均低于 2×10⁻⁶。首次读取并准备 TMol pose 约 18 s，复用同 pose 换分项约 24 ms，重复同已缓存项约 1.5 ms；每种只计一次，不是批量吞吐。
 - 真实 ANARCII 2.0.8 对仓库 `vhh__boltzgen_7eow` 一条序列：IMGT 37 个选中位点、Chothia 32 个；两个协议不应混用。合成配体对照调换原子顺序和名字：无显式映射只选 `AB.O1`，提供映射后同时选中 `AC.OX`。
 - 证据目录：`/tmp/astrolabe-selector-acceptance.5yTG02`。未进行 AF2/AF3 原生推理、真实膜孔回放或生产部署。
+- `membrane()` 改名验收（基线 `c33d543`）：从 1BRS A 链生成两条各 108 残基的 C2 几何对照，`membrane()`、显式 `membrane(region="outer")` 和旧 `membrane_outer_surface()` 选中同样的 58 个物理位置。CLI 预演接受新语法并拒绝 `surface(region="membrane_outer")`；孔壁选项通过预检，未执行 HOLE 扫描。证据：`/tmp/astrolabe-membrane-entry.Z8xunZ`。
