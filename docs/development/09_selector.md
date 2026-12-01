@@ -56,18 +56,18 @@ loss:
 <a id="selector-loss-evidence"></a>
 ## Selector 与 Evaluator、Loss 的交接
 
-**待接入**：Evaluator 的 `CoreEvaluation` 可以发布逐样本原子、残基或 token 轴；上表的置信度 Loss 仍读旧 `residue_order`，不能直接消费这些新增证据。接入时，沿实际分数样本的物理链副本和坐标标签取轴；混有 PTM、拆成多个 token 的残基或配体时，要明确每个选中对象对应哪些索引。没有可以核对的映射就拒绝该选区，不用数组长度、文件名或最佳 CIF 补配。
+**已接通聚合物逐样本裁剪**：用 [`selector_mode: sample`](loss.md#sample-confidence-loss) 让 pLDDT/PAE/PDE 读取 `CoreEvaluation` 中的 `SampleKey`、原始坐标与 `Metric` 轴；不把 legacy 分数数组与 CIF 对号入座。每次普通或带显式条件的轨迹评估只派发一次。AF3 普通评估沿用原生输入准备；带条件时沿用 Core 条件投影。AF3 即使 `save_all_samples=false`，也临时提供每个原生样本的独立坐标；不多写任何 PAE 文件。其他适配器只使用其原本已发布的 Core 样本证据。
 
-[Loss 目标合同](loss.md#selector-metrics)规定逐样本结构选区配同一样本的置信度，也可显式使用可映射的冻结参考；通用两侧选区供 PAE、距离、`tmscore` 和 RMSD 使用。这不改变下表的已有行为，亦不定义自动原子配对。
+这份证据只在当前评估结果及其筛选、复制视图存活时可用，独立于后处理结构；合并时同复合物的新结果不继承旧请求的证据。不写入旧 native score envelope、debug initial cache 或跨进程恢复回执。只有可核对的原生归档可用 `bind_sample_loss_evidence` 接入同一 LossEngine；没有足够证据的旧归档不能补配。AF3 结构起点 soft-select 的单候选视图不从主结果借用样本证据。
 
-验收至少覆盖：一个多样本复合物中坐标与分数样本不可以互换；一个含聚合物和配体的输入中，两份结构的原子顺序或名称改变但显式映射不变；一个索引缺失或无法唯一映射的对照。分别报告逐点、成对归约和缺失行为，不把未支持的轴写成得分零。Evaluator 证据侧见[未完成事项](10_evaluator_unification_remaining.md)。
+跨结构的冻结参考、新几何指标的两侧选区和配体/多 token 映射仍按 [Loss 目标合同](loss.md#selector-metrics) 分开接入。Evaluator 证据侧见[未完成事项](10_evaluator_unification_remaining.md)。
 
 ### 已有行为与待定语义
 
 | 问题 | 当前行为 | 尚未决定 |
 | --- | --- | --- |
 | identity 与集合运算的先后 | **已确认（交互 03）：先投影，再做集合运算。** 每个叶子先在物理副本上选位置，再投影到指定 identity。`chain` / `segment` 在各自的共享 identity 空间做集合运算，`complex` 保持各物理副本独立；运算结束后才将结果展开到物理副本。 | — |
-| 结构选区与分数样本 | 给定结构定义的选区可裁剪共享已核验轴的多个分数样本；不声称这些分数来自该结构。PAE/PDE 两条轴用同一区域。 | 已定义目标，尚未接入逐样本 resolver 与不同左右选区；legacy 行为保留。 |
+| 结构选区与分数样本 | 未启用 sample 时，旧结构选区裁剪共享已核验轴的多个分数样本；PAE/PDE 两轴同区域。启用 sample 时，每样本重新选区、按各自轴裁剪，PAE/PDE 可选不同左右区域。 | 新合同下跨请求显式冻结参考与原子对应。 |
 | 配体原子 | 当前只接受显式配对，不按原子顺序或同名推断。 | 对称等价原子、缺原子或不同质子化状态的匹配规则；是否有用户授权的自动配对及歧义时如何拒绝。 |
 | CDR 协议与旧入口 | 当前 `scheme` 选择相应 CDR 定义；旧 `long_*` 和独立膜孔别名仍可读。`membrane()` 管膜，`surface()` 只管溶剂暴露，`pore_bottleneck()` 独立保留。 | 是否把编号 scheme 和 CDR 边界定义拆开配置；是否要迁移旧别名及膜孔对 `complex/segment` 的支持。 |
 

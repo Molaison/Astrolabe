@@ -1597,6 +1597,11 @@ def _current_loss_computer(loss_computer: LossEngine | None) -> LossEngine | Non
         return None
 
 
+def _needs_sample_loss_evidence(loss_computer, inputs) -> bool:
+    requires_evidence = getattr(_current_loss_computer(loss_computer), "needs_sample_loss_evidence", None)
+    return callable(requires_evidence) and requires_evidence(inputs)
+
+
 def _ensure_evaluation_complex_poses(
     args,
     evaluation_result,
@@ -2122,6 +2127,7 @@ class EvaluationWorkItem:
     inputs: Dict
     runtime_config: Dict
     detail: str
+    sample_loss: bool = False
 
 
 @dataclass(frozen=True)
@@ -2166,6 +2172,7 @@ def _build_evaluation_work_items(
                     inputs=inputs,
                     runtime_config=one_runtime,
                     detail="incremental",
+                    sample_loss=_needs_sample_loss_evidence(loss_computer, inputs),
                 )
             )
         return work_items
@@ -2183,6 +2190,7 @@ def _build_evaluation_work_items(
             inputs=inputs,
             runtime_config=work_runtime,
             detail="step",
+            sample_loss=_needs_sample_loss_evidence(loss_computer, inputs),
         )
     ]
 
@@ -2195,6 +2203,7 @@ def _execute_evaluation_work_item(work_item: EvaluationWorkItem) -> EvaluationRe
         step=work_item.step,
         oligo_names=work_item.oligo_names,
         detail=work_item.detail,
+        sample_loss=work_item.sample_loss,
     )
     return EvaluationResultItem(work_item=work_item, evaluation_result=result)
 
@@ -2383,6 +2392,7 @@ def _evaluate_with_observability(
     step: int,
     oligo_names: list[str] | None,
     detail: str,
+    sample_loss: bool = False,
 ) -> Any:
     outgoing = snapshot_folding_inputs(inputs)
     journal = _evaluation_journal()
@@ -2404,7 +2414,11 @@ def _evaluate_with_observability(
         oligo=_format_oligo_names(oligo_names), detail=detail,
     ) as span:
         try:
-            if any(getattr(item, "conditions", ()) for item in outgoing.values()):
+            if sample_loss:
+                evaluation_result = evaluator.evaluate_for_sample_loss(
+                    EvaluationRequest(outgoing, runtime_config)
+                )
+            elif any(getattr(item, "conditions", ()) for item in outgoing.values()):
                 evaluation_result = evaluator.evaluate_core(
                     EvaluationRequest(outgoing, runtime_config)
                 ).scores
@@ -2462,7 +2476,8 @@ def load_or_evaluate_initial(
 ):
     """Reuse only proven stateless raw results; hooks/finalization run normally."""
     cache = None
-    if os.getenv("DEBUG") == "1":
+    sample_loss = _needs_sample_loss_evidence(loss_computer, inputs)
+    if os.getenv("DEBUG") == "1" and not sample_loss:
         from astrolabe.evaluators.debug_cache import InitialDebugCache
         cache = InitialDebugCache.prepare(task_name, evaluator, args, inputs, runtime_config)
     evaluation_result = cache.load() if cache is not None else None
@@ -2508,6 +2523,7 @@ def load_or_evaluate_initial(
             step=0,
             oligo_names=list(inputs.keys()) if isinstance(inputs, dict) else None,
             detail="initial",
+            sample_loss=sample_loss,
         )
         if cache is not None:
             cache.publish(evaluation_result)

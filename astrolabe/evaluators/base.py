@@ -3,6 +3,8 @@ from __future__ import annotations
 from abc import abstractmethod
 from copy import deepcopy
 from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from astrolabe.core.folding_input import CoreInput, snapshot_folding_inputs
 from astrolabe.evaluators.contract import (
@@ -26,6 +28,22 @@ class Evaluator:
 
     def evaluate_core(self, request: EvaluationRequest) -> CoreEvaluation:
         """Project all states before dispatch. Never silently discard a condition."""
+        return self._evaluate_core(request)
+
+    def evaluate_for_sample_loss(self, request: EvaluationRequest):
+        """Evaluate once and carry same-sample evidence to the live LossEngine."""
+        from astrolabe.evaluators.evidence import bind_sample_loss_evidence, observe_evaluation_inputs
+
+        observations = observe_evaluation_inputs(request.inputs)
+        coordinates = TemporaryDirectory(prefix="astrolabe-sample-loss-")
+        try:
+            core = self._evaluate_core(request, sample_directory=Path(coordinates.name))
+            return bind_sample_loss_evidence(core, observations, coordinates=coordinates)
+        except BaseException:
+            coordinates.cleanup()
+            raise
+
+    def _evaluate_core(self, request: EvaluationRequest, *, sample_directory: Path | None = None) -> CoreEvaluation:
         if (not isinstance(request, EvaluationRequest)
                 or not isinstance(request.request_id, str) or not request.request_id):
             raise ValueError("Expected an EvaluationRequest with a request ID")
@@ -68,7 +86,14 @@ class Evaluator:
                     receipts.append(ConditionReceipt(state, index, condition.feature, "projected"))
             inputs[state] = projected
         with span("evaluator.core_request", backend=type(self).__name__, request_id=request.request_id):
-            scores, predictions = self._evaluate_core_projected(inputs, deepcopy(dict(request.runtime_config)))
+            runtime_config = deepcopy(dict(request.runtime_config))
+            if sample_directory is None:
+                scores, predictions = self._evaluate_core_projected(inputs, runtime_config)
+            else:
+                scores, predictions = self._evaluate_core_projected_for_sample_loss(
+                    inputs, runtime_config, sample_directory,
+                    conditioned=any(fold.conditions for fold in source.values()),
+                )
         from astrolabe.evaluators.utils import StandardScores
 
         if not isinstance(scores, StandardScores) or set(scores.names) != set(inputs):
@@ -88,6 +113,10 @@ class Evaluator:
     def _evaluate_core_projected(self, inputs, runtime_config):
         """Adapters provide sample evidence only when native identity is known."""
         return self.evaluate(inputs, runtime_config), ()
+
+    def _evaluate_core_projected_for_sample_loss(self, inputs, runtime_config, sample_directory, *, conditioned):
+        """Use published Core coordinates unless the adapter can retain more."""
+        return self._evaluate_core_projected(inputs, runtime_config)
 
     def evaluate(self, inputs=None, runtime_config=None):
         # Facade work can include RPC, features and output conversion. Keep it

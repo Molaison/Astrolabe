@@ -13,6 +13,7 @@ from astrolabe.core.chain_resolution import (
 )
 from astrolabe.evaluators.confidence_sidecar import resolve_af3_confidence_path
 from astrolabe.losses.base import loss_registry
+from astrolabe.losses.sample_confidence import confidence_selectors, selected_sample_confidence
 from astrolabe.losses.utils import pae_residue_aggregation
 
 
@@ -54,30 +55,46 @@ def _selected_confidence(eval_result, metric, selector, *, rank, selector_contex
     return scores
 
 
-@loss_registry.register(description="Mean predicted aligned error (PAE) score", optional_params=["normalize_factor", "selector"])
-def pae(eval_result, normalize_factor=20, selector=None, *, selector_context=None):
+def _pair_confidence(
+    eval_result, metric, normalize_factor, selector, selector_mode, left, right,
+    selector_context, selector_protomers,
+):
+    selectors = confidence_selectors(metric, selector_mode=selector_mode, selector=selector, left=left, right=right)
+    if selector_mode == "sample":
+        scores = selected_sample_confidence(
+            eval_result, metric, selectors,
+            protomers=selector_protomers if selector_protomers is not None else global_config.protomers,
+        )
+        return {name: score / normalize_factor for name, score in scores.items()}
     if selector is not None:
         scores = _selected_confidence(
-            eval_result, "pae", selector, rank=2, selector_context=selector_context,
+            eval_result, metric, selector, rank=2, selector_context=selector_context,
         )
         return {name: score / normalize_factor for name, score in scores.items()}
     return {
-        name: np.mean(eval_result["pae"][name]) / normalize_factor
+        name: np.mean(eval_result[metric][name]) / normalize_factor
         for name in eval_result.names
     }
 
 
-@loss_registry.register(description="Mean predicted distance error (PDE) score", optional_params=["normalize_factor", "selector"])
-def pde(eval_result, normalize_factor=20, selector=None, *, selector_context=None):
-    if selector is not None:
-        scores = _selected_confidence(
-            eval_result, "pde", selector, rank=2, selector_context=selector_context,
-        )
-        return {name: score / normalize_factor for name, score in scores.items()}
-    return {
-        name: np.mean(eval_result["pde"][name]) / normalize_factor
-        for name in eval_result.names
-    }
+@loss_registry.register(description="Mean predicted aligned error (PAE) score",
+                        optional_params=["normalize_factor", "selector", "selector_mode", "left", "right"])
+def pae(eval_result, normalize_factor=20, selector=None, *, selector_mode=None, left=None, right=None,
+        selector_context=None, selector_protomers=None):
+    return _pair_confidence(
+        eval_result, "pae", normalize_factor, selector, selector_mode, left, right,
+        selector_context, selector_protomers,
+    )
+
+
+@loss_registry.register(description="Mean predicted distance error (PDE) score",
+                        optional_params=["normalize_factor", "selector", "selector_mode", "left", "right"])
+def pde(eval_result, normalize_factor=20, selector=None, *, selector_mode=None, left=None, right=None,
+        selector_context=None, selector_protomers=None):
+    return _pair_confidence(
+        eval_result, "pde", normalize_factor, selector, selector_mode, left, right,
+        selector_context, selector_protomers,
+    )
 
 
 @loss_registry.register(description="Mean predicted TM score")
@@ -86,9 +103,16 @@ def ptm(eval_result):
     return {name: np.mean(eval_result["ptm"][name]) for name in eval_result.names}
 
 
-@loss_registry.register(description="Mean predicted LDDT score normalized to [0,1]", optional_params=["selector"])
-def plddt(eval_result, selector=None, *, selector_context=None):
+@loss_registry.register(description="Mean predicted LDDT score normalized to [0,1]",
+                        optional_params=["selector", "selector_mode"])
+def plddt(eval_result, selector=None, *, selector_mode=None, selector_context=None, selector_protomers=None):
     """Calculate mean predicted LDDT score."""
+    selectors = confidence_selectors("plddt", selector_mode=selector_mode, selector=selector)
+    if selector_mode == "sample":
+        return selected_sample_confidence(
+            eval_result, "plddt", selectors,
+            protomers=selector_protomers if selector_protomers is not None else global_config.protomers,
+        )
     if selector is not None:
         return _selected_confidence(
             eval_result, "plddt", selector, rank=1, selector_context=selector_context,

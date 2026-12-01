@@ -4,13 +4,13 @@ from omegaconf import OmegaConf
 from omegaconf.errors import OmegaConfBaseException
 
 from astrolabe.component_config import merge_component_config
-from astrolabe.loss_config import CONFIDENCE_SELECTOR_LOSSES
+from astrolabe.loss_config import SAMPLE_CONFIDENCE_LOSSES, confidence_selector_options
 from astrolabe.mutator_config import (
     MEMBRANE_SELECTOR_MUTATORS, MOTIFBREAKER_SELECTOR_DEFAULTS, MUTATOR_DEFAULTS,
     legacy_mutator_selectors, mutator_position_selector, normalize_membrane_label_selectors,
 )
 from astrolabe.runtime_usage import selected_explicit_losses, selected_mutator_terms
-from astrolabe.selectors.backends import ROSETTA
+from astrolabe.selectors.backends import NATIVE_COORDINATES, ROSETTA
 from astrolabe.selectors.utils import selector_backends
 
 
@@ -108,17 +108,27 @@ def selected_selector_backends(cfg, raw):
 
     for alias in losses:
         term = cfg.loss.loss_terms[alias]
-        if term.get("_type") in CONFIDENCE_SELECTOR_LOSSES:
-            path = f"loss.loss_terms.{alias}.selector"
-            try:
-                spec = term.get("selector")
-            except OmegaConfBaseException as exc:
-                raise ValueError(f"{path}: {exc}") from exc
-            add(spec, path, path, mutation=False)
+        kind = term.get("_type")
+        if kind not in SAMPLE_CONFIDENCE_LOSSES:
+            continue
+        path = f"loss.loss_terms.{alias}"
+        try:
+            fields = confidence_selector_options(kind, term)
+            if term.get("selector_mode") == "sample":
+                mode_path = f"{path}.selector_mode"
+                note("sample_coordinate_axis", NATIVE_COORDINATES, mode_path, mode_path)
+            specs = [(field, term[field]) for field in fields]
+        except (ValueError, OmegaConfBaseException) as exc:
+            raise ValueError(f"{path}: {exc}") from exc
+        for field, spec in specs:
+            field_path = f"{path}.{field}"
+            add(spec, field_path, field_path, mutation=False)
     return records
 
 
 def selector_backend_reason(record):
+    if record["selector"] == "sample_coordinate_axis":
+        return f"{record['consumer']}: sample mode verifies native coordinate labels"
     reason = f"{record['consumer']}: {record['selector']}() uses backend {record['backend']!r}"
     if record["source"] != record["consumer"]:
         reason += f" (from {record['source']})"

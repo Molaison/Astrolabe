@@ -4,7 +4,26 @@ from collections.abc import Sequence
 
 
 INTRINSIC_PARAMS = frozenset({"oligomer_specific"})
-CONFIDENCE_SELECTOR_LOSSES = frozenset({"plddt", "pae", "pde"})
+SAMPLE_CONFIDENCE_LOSSES = frozenset({"plddt", "pae", "pde"})
+
+
+def confidence_selector_options(kind, options):
+    """Return configured selector fields after checking confidence-loss intent."""
+    mode = options.get("selector_mode")
+    selector = options.get("selector")
+    left, right = options.get("left"), options.get("right")
+    if mode is None:
+        if left is not None or right is not None:
+            raise ValueError("left/right require selector_mode: sample")
+        return ("selector",) if selector is not None else ()
+    if mode != "sample":
+        raise ValueError("selector_mode must be 'sample' when specified")
+    if kind != "plddt" and left is not None and right is not None and selector is None:
+        return ("left", "right")
+    if selector is not None and left is None and right is None:
+        return ("selector",)
+    choices = "selector" if kind == "plddt" else "selector or both left and right (not both forms)"
+    raise ValueError(f"selector_mode: sample requires {choices}")
 
 
 def loss_oligomers(options):
@@ -32,3 +51,8 @@ def loss_parameter_errors(options, *, path, kind, required, optional):
     unexpected = set(options) - {"_type", "_for"} - INTRINSIC_PARAMS - required - optional
     for key in sorted(unexpected):
         yield f"{path}.{key}: invalid parameter for loss {kind!r}"
+    if kind in SAMPLE_CONFIDENCE_LOSSES and not unexpected:
+        try:
+            confidence_selector_options(kind, options)
+        except ValueError as exc:
+            yield f"{path}: {exc}"

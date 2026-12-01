@@ -141,13 +141,27 @@ class AlphaFold3Evaluator(Evaluator):
         scores, _ = self._evaluate_af3(inputs, runtime_config, include_predictions=False)
         return scores
 
-    def _evaluate_core_projected(self, inputs, runtime_config):
+    @staticmethod
+    def _require_distinct_sample_seeds(inputs):
+        for state, fold in inputs.items():
+            if not fold.rng_seeds or len(set(fold.rng_seeds)) != len(fold.rng_seeds):
+                raise ValueError(f"AF3 {state}: Core output requires one or more distinct native seeds")
+
+    def _evaluate_core_projected_for_sample_loss(self, inputs, runtime_config, sample_directory, *, conditioned):
+        if conditioned:
+            return self._evaluate_core_projected(inputs, runtime_config, sample_directory=sample_directory)
+        # Requesting a Loss crop alone must not change native input preparation.
+        self._require_distinct_sample_seeds(inputs)
+        return self._evaluate_af3(
+            inputs, runtime_config, include_predictions=True, sample_directory=sample_directory, core_input=False,
+        )
+
+    def _evaluate_core_projected(self, inputs, runtime_config, *, sample_directory=None):
         with self._evaluation_lock:
+            self._require_distinct_sample_seeds(inputs)
             settings = set()
             validated = {}
             for state, fold in inputs.items():
-                if not fold.rng_seeds or len(set(fold.rng_seeds)) != len(fold.rng_seeds):
-                    raise ValueError(f"AF3 {state}: Core output requires one or more distinct native seeds")
                 validated_fold = validate_legacy_input(state, fold)
                 validated[state] = validated_fold
                 cyclic = cyclic_settings(validated_fold)
@@ -159,7 +173,9 @@ class AlphaFold3Evaluator(Evaluator):
             bound = self._bound_cyclic_settings()
             if settings and bound is not None and settings != {bound}:
                 raise UnsupportedCondition("AF3 input cyclic encoding differs from the immutable model owner")
-            return self._evaluate_af3(validated, runtime_config, include_predictions=True)
+            return self._evaluate_af3(
+                validated, runtime_config, include_predictions=True, sample_directory=sample_directory, core_input=True,
+            )
 
     def _bound_cyclic_settings(self):
         runner = self.model_runner
@@ -184,7 +200,7 @@ class AlphaFold3Evaluator(Evaluator):
                 raise UnsupportedCondition("requested AF3 cyclic encoding is not configured on this resident owner")
         return projected
 
-    def _evaluate_af3(self, inputs, runtime_config, *, include_predictions):
+    def _evaluate_af3(self, inputs, runtime_config, *, include_predictions, sample_directory=None, core_input=False):
         # Legacy scientific configuration is not qualified for concurrent use.
         # Serialize this facade, but do not acquire a whole-evaluation GPU lease.
         with self._evaluation_lock:
@@ -223,7 +239,7 @@ class AlphaFold3Evaluator(Evaluator):
                 # the evaluator's configured output directory.
                 context.setdefault("out_dir", self.output_dir)
             request._request_context = SimpleNamespace(**context)
-            request._core_evaluation = include_predictions
+            request._core_evaluation = core_input
             frozen_runtime_config = copy.deepcopy(runtime_config)
             from astrolabe.profiling import span
 
@@ -234,7 +250,8 @@ class AlphaFold3Evaluator(Evaluator):
             with span("evaluator.prepare_output", backend=type(self).__name__):
                 if include_predictions:
                     scores = request.prepare_output(
-                        output, prepared_inputs, frozen_runtime_config, predictions=predictions
+                        output, prepared_inputs, frozen_runtime_config, predictions=predictions,
+                        sample_directory=sample_directory,
                     )
                 else:
                     scores = request.prepare_output(output, prepared_inputs, frozen_runtime_config)
@@ -504,7 +521,7 @@ class AlphaFold3Evaluator(Evaluator):
         if patches:
             self.kwargs[state]["cyclic_relative_patches"] = patches
 
-    def prepare_output(self, outputs, inputs, runtime_config, *, predictions=None):
+    def prepare_output(self, outputs, inputs, runtime_config, *, predictions=None, sample_directory=None):
 
         per_proto_plddt = defaultdict(list)
         step = self._context.step
@@ -526,6 +543,7 @@ class AlphaFold3Evaluator(Evaluator):
         )
         candidate_keys_by_oligo: dict[str, set[tuple[int, int]]] = {}
         scores_by_oligo = {}
+        core_input = getattr(self, "_core_evaluation", predictions is not None)
 
         def write_model_with_ligand_names(source_path, dest_path, lig_name_mapping):
             with open(source_path, "r") as f:
@@ -577,12 +595,12 @@ class AlphaFold3Evaluator(Evaluator):
                     mapping[ccd_code] = resolved_name
             return mapping
 
-        for oligo_name, input in inputs.items():
+        for state_index, (oligo_name, input) in enumerate(inputs.items()):
             # raw model output
-            state_label = quote(oligo_name, safe="") if predictions is not None else oligo_name
+            state_label = quote(oligo_name, safe="") if core_input else oligo_name
             jobname = f"step_{step:03d}_{state_label}"
             protomer_keys = oligo_name
-            if predictions is not None and (
+            if core_input and (
                 oligo_name not in self._context.num_tokens
                 or len(oligo_name) != len(input.chains)
                 or not all(key in self._context.protomers for key in oligo_name)
@@ -673,9 +691,14 @@ class AlphaFold3Evaluator(Evaluator):
             if predictions is not None:
                 from astrolabe.evaluators.af3_predictions import af3_state_prediction
 
+                coordinate_root = None
+                if sample_directory is not None:
+                    coordinate_root = sample_directory / f"state-{state_index}"
+                    coordinate_root.mkdir()
                 predictions.append(af3_state_prediction(
                     oligo_name, outputs[oligo_name], archive.selected, archive_paths,
                     shifted_token_indices=bool(self.query_residue_index_jumps),
+                    coordinate_root=coordinate_root,
                 ))
         plddt = {}
         ptm = {}

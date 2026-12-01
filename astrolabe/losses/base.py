@@ -6,6 +6,7 @@ import inspect
 import logging
 import math
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import PurePath
 from typing import Dict, List, Any
@@ -18,7 +19,9 @@ except Exception:  # pragma: no cover - optional dependency
 from omegaconf import DictConfig
 
 from astrolabe.core import global_config
-from astrolabe.loss_config import INTRINSIC_PARAMS, loss_oligomers, loss_parameter_errors
+from astrolabe.loss_config import (
+    INTRINSIC_PARAMS, SAMPLE_CONFIDENCE_LOSSES, loss_oligomers, loss_parameter_errors,
+)
 from astrolabe.losses.utils import LossRegistry
 from astrolabe.score_contributions import (
     score_contributions_from_runtime_config,
@@ -166,6 +169,18 @@ class LossEngine:
             loss_config.get("expression_terms", {}) or {}
         )
         self.active_loss_terms = None
+
+    def needs_sample_loss_evidence(self, oligomers) -> bool:
+        # A later stage's entrance expression can read the current evaluation
+        # using a term outside the current stage's active loss specs.
+        states = set(oligomers)
+        for spec in self.defined_losses.values():
+            if (isinstance(spec, Mapping) and spec.get("_type") in SAMPLE_CONFIDENCE_LOSSES
+                    and spec.get("selector_mode") == "sample"):
+                selected = loss_oligomers(spec)
+                if selected is None or states.intersection(selected):
+                    return True
+        return False
 
     def setup(
         self,
@@ -685,6 +700,9 @@ class LossEngine:
         """Extract scores using registered loss functions."""
         # Native loss functions still include process-global consumers.
         self.runtime_context.require_current()
+        if hasattr(eval_result, "sample_loss_evidence"):
+            # The native envelope does not encode transient sample coordinates.
+            return self._extract_scores_from_specs(eval_result, self.loss_specs)
         from astrolabe.design.native_scores import snapshot_scores
         from astrolabe.design.store import DataStore
 
@@ -776,7 +794,9 @@ class LossEngine:
                     scores = {}
                     span.skip(result="no_matching_oligomer", result_count=0)
                 else:
-                    if call_params.get("selector") is not None and "selector_context" in inspect.signature(loss_func).parameters:
+                    if spec in SAMPLE_CONFIDENCE_LOSSES and call_params.get("selector_mode") == "sample":
+                        call_params["selector_protomers"] = self.runtime_context.protomers
+                    elif call_params.get("selector") is not None and "selector_context" in inspect.signature(loss_func).parameters:
                         if selector_context is None:
                             from astrolabe.selectors.selection import SelectionContext
 

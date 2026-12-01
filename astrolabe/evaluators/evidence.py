@@ -4,12 +4,15 @@ These records do not own candidate state or assert an unknown sample identity.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from shutil import copyfile
 from typing import TYPE_CHECKING, Mapping
 
 if TYPE_CHECKING:
+    from tempfile import TemporaryDirectory
     from astrolabe.core.folding_input import Input
+    from astrolabe.evaluators.contract import CoreEvaluation, StatePrediction
     from astrolabe.evaluators.utils import StandardScores
 
 
@@ -26,6 +29,61 @@ class InputObservation:
     # Physical chain order and IDs are retained; ligands have no sequence.
     chains: tuple[tuple[str, str, str | None], ...]
     rng_seeds: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class SampleLossEvidence:
+    """Live request/state evidence, not a durable native score envelope."""
+
+    request_id: str
+    input: InputObservation
+    prediction: StatePrediction
+    # Clones and filtered results keep the same owner alive through scoring.
+    _coordinates: TemporaryDirectory | None = field(default=None, repr=False, compare=False)
+
+
+def bind_sample_loss_evidence(
+    core: CoreEvaluation,
+    observations: tuple[InputObservation, ...],
+    *,
+    coordinates: TemporaryDirectory | None = None,
+) -> StandardScores:
+    """Bind a Core result to the dispatched inputs; never pair legacy arrays to paths.
+
+    Live calls snapshot the original coordinates before hooks or later invocations
+    can replace the evaluator's public path. Replay callers supply an immutable
+    archive and are responsible for keeping it available during scoring.
+    """
+    by_state = {item.oligomer: item for item in observations}
+    if len(by_state) != len(observations) or set(by_state) != set(core.scores.names):
+        raise ValueError("Sample loss evidence does not match the dispatched states")
+    if not core.request_id:
+        raise ValueError("Sample loss evidence requires a request ID")
+    root = Path(coordinates.name).resolve() if coordinates is not None else None
+    source_paths = set()
+    evidence = {}
+    for state_index, prediction in enumerate(core.predictions):
+        state = prediction.state
+        if state not in by_state or state in evidence:
+            raise ValueError(f"Unexpected or duplicate sample evidence for {state!r}")
+        samples = []
+        for sample_index, sample in enumerate(prediction.samples):
+            path = sample.structure
+            if path is not None:
+                source = Path(path).resolve()
+                if source in source_paths:
+                    raise ValueError(f"{state!r} {sample.key}: sample coordinate path is not unique")
+                source_paths.add(source)
+                if root is not None and not source.is_relative_to(root):
+                    target = root / f"state-{state_index}-sample-{sample_index}{source.suffix}"
+                    copyfile(source, target)
+                    sample = replace(sample, structure=target)
+            samples.append(sample)
+        evidence[state] = SampleLossEvidence(
+            core.request_id, by_state[state], replace(prediction, samples=tuple(samples)), coordinates,
+        )
+    core.scores.sample_loss_evidence = evidence
+    return core.scores
 
 
 @dataclass(frozen=True)
@@ -190,11 +248,17 @@ def merge_evidence_metadata(
     records = []
     groups = []
     residue_axes = {}
+    sample_evidence = {}
     for result in results:
         reports.update(result.post_eval_hook_reports or {})
         for oligo, artifacts in (result.derived_structures or {}).items():
             derived.setdefault(oligo, []).extend(artifacts)
         records.extend(result.evaluation_records or ())
+        for assembly in result.names:
+            # A later producer owns the state; do not carry an earlier request
+            # across a replacement, including one with no sample evidence.
+            sample_evidence.pop(assembly, None)
+        sample_evidence.update(getattr(result, "sample_loss_evidence", {}))
         order = getattr(result, "residue_order", {})
         for metric in ("plddt", "pae", "pde"):
             for assembly in getattr(result, metric, None) or {}:
@@ -226,4 +290,6 @@ def merge_evidence_metadata(
             verified_order[assembly] = first
     if verified_order:
         merged.residue_order = verified_order
+    if sample_evidence:
+        merged.sample_loss_evidence = sample_evidence
     return merged

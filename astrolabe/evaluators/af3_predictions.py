@@ -105,7 +105,9 @@ def _axis_metric(name, values, unit, kind, labels, rank):
     return Metric(name, values, unit, axes)
 
 
-def af3_state_prediction(state, results, selected, paths, *, shifted_token_indices=False):
+def af3_state_prediction(
+    state, results, selected, paths, *, shifted_token_indices=False, coordinate_root=None,
+):
     samples = []
     selected_key = None
     for seed_result in results:
@@ -115,6 +117,11 @@ def af3_state_prediction(state, results, selected, paths, *, shifted_token_indic
             if (seed, sample_index) == selected:
                 selected_key = key
             path: Path | None = paths.get((seed, sample_index))
+            if coordinate_root is not None:
+                # Loss owns this scratch directory. Only coordinates are written
+                # here; the existing archive policy still controls PAE and CIFs.
+                path = coordinate_root / f"seed-{seed}_sample-{sample_index}.cif"
+                path.write_text(result.predicted_structure.to_mmcif(), encoding="utf-8")
             samples.append(SamplePrediction(
                 key,
                 structure=path if path is not None and path.is_file() else None,
