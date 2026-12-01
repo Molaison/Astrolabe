@@ -2015,6 +2015,9 @@ def _run_configured_refinement_locked(
         root_prediction_import = _prepare_root_prediction_import(
             args, search, selected_assets, initial_candidate, frozen_queries=frozen_queries,
         )
+        root_score_only = root_prediction_import is not None and (
+            search.max_evaluations == 1 or search.max_generations == 0
+        )
 
         def score_context(step):
             name = f"configured-refinement/score-context/{step}"
@@ -2028,7 +2031,9 @@ def _run_configured_refinement_locked(
 
         def load_mutator() -> _OwnedComponent:
             overrides = {}
-            if search.execution_mode == "isolated" and search.model_sharing == "replicated":
+            if search.execution_mode == "isolated" and (
+                search.model_sharing == "replicated" or root_score_only
+            ):
                 from .parallel_refinement import DeferredEvaluator
 
                 def deferred_factory(*_args, **_kwargs):
@@ -2325,6 +2330,7 @@ def _run_configured_refinement_locked(
                         loss_order=lambda: tuple(session_holder["session"].loss_computer.loss_specs),
                         score_context=score_context,
                         root_prediction_import=root_prediction_import,
+                        root_score_only=root_score_only,
                     )
                 else:
                     result = run_native_refinement(

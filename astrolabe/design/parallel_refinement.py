@@ -689,6 +689,7 @@ def run_parallel_native_refinement(
     loss_order=None,
     score_context=None,
     root_prediction_import=None,
+    root_score_only=False,
 ):
     """Run the same branching policy with spawn-isolated resident evaluators."""
     from astrolabe.app import Astrolabe
@@ -705,7 +706,10 @@ def run_parallel_native_refinement(
     handoff = None
     owner = None
     try:
-        if model_sharing == "shared":
+        role = "score" if root_score_only else "combined"
+        share_models = model_sharing == "shared" and not root_score_only
+        if share_models:
+            role = "prediction"
             score_pool = ProcessPoolExecutor(
                 max_workers=workers, mp_context=context, initializer=initialize,
                 initargs=(*initargs, "score"),
@@ -725,10 +729,10 @@ def run_parallel_native_refinement(
                     else:
                         os.environ[name] = value
         with ProcessPoolExecutor(
-            max_workers=workers, mp_context=context, initializer=initialize,
-            initargs=(*initargs, "prediction" if score_pool is not None else "combined"),
-        ) as prediction_pool:
-            pool = prediction_pool
+            max_workers=1 if root_score_only else workers,
+            mp_context=context, initializer=initialize, initargs=(*initargs, role),
+        ) as worker_pool:
+            pool = worker_pool
             if score_pool is not None:
                 from .refinement_worker import read_raw_receipt
                 def verify(task, returned):
@@ -738,7 +742,7 @@ def run_parallel_native_refinement(
                             raise ContractConflict("Returned prediction differs from durable raw receipt")
                         return raw
                 handoff = _ScoreHandoff(
-                    prediction_pool, score_pool, execute,
+                    worker_pool, score_pool, execute,
                     prediction_width=prediction_width or workers,
                     capacity=score_queue_size, verify=verify,
                 )
@@ -770,7 +774,7 @@ def run_parallel_native_refinement(
                 owner.checkpoint(
                     runtime.data.get(persisted.state, codec), request=None, report=False,
                 )
-            with _shared_models(owner, model_sharing == "shared"):
+            with _shared_models(owner, share_models):
                 final = Astrolabe(ControlRun(
                     policy, owner, initial, runtime, codec,
                     branch_codec(BranchAction), branch_codec(BranchEvent),
