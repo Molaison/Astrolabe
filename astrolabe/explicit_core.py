@@ -1,4 +1,4 @@
-"""Explicit AF3 Core evaluation and sample delivery for a standalone step 0."""
+"""Explicit Core evaluation and sample delivery for a standalone step 0."""
 
 from dataclasses import asdict, dataclass, replace
 from functools import partial
@@ -8,13 +8,15 @@ from pathlib import Path
 import numpy as np
 from omegaconf import OmegaConf
 
-from astrolabe.core.evaluation_conditions import Condition, FeatureMask, ResidueRef
+from astrolabe.core.evaluation_conditions import (
+    BioEmu2PropagationStart, Condition, FeatureMask, ResidueRef, StructureReference,
+)
 from astrolabe.evaluators.contract import EvaluationRequest, SampleKey, validate_condition_scope
 from astrolabe.runtime_support import atomic_text_writer
 
 
-_CONFIG_SCHEMA = "astrolabe.af3-explicit-core/v1"
-_RECEIPT_SCHEMA = "astrolabe.af3-explicit-core-result/v1"
+_AF3_SCHEMA = "astrolabe.af3-explicit-core/v1"
+_BIOEMU2_SCHEMA = "astrolabe.bioemu2-explicit-core/v1"
 _RECEIPT = "core_evaluation.json"
 
 
@@ -40,15 +42,37 @@ def _feature_mask(spec):
     )
 
 
+def _bioemu2_start(spec):
+    if (not isinstance(spec, dict) or spec.get("feature") != "bioemu2_propagation_start"
+            or set(spec) - {"feature", "required", "reference"}):
+        raise ValueError("BioEmu2 explicit_core supports bioemu2_propagation_start conditions")
+    reference = spec.get("reference")
+    if (not isinstance(reference, dict) or set(reference) - {"path", "format"}
+            or not isinstance(reference.get("path"), str) or not reference["path"]
+            or reference.get("format") not in (None, "mmcif")):
+        raise ValueError("BioEmu2 propagation start requires a complete mmCIF reference")
+    return Condition(BioEmu2PropagationStart(StructureReference(**reference)), required=spec.get("required", True))
+
+
+_PROTOCOLS = {
+    _AF3_SCHEMA: ("alphafold3", _feature_mask),
+    _BIOEMU2_SCHEMA: ("bioemu2", _bioemu2_start),
+}
+
+
 def parse_explicit_core(cfg):
     raw = cfg.get("explicit_core")
     if raw is None:
         return None
     if OmegaConf.is_config(raw):
         raw = OmegaConf.to_container(raw, resolve=True, throw_on_missing=True)
-    if (not isinstance(raw, dict) or raw.get("schema") != _CONFIG_SCHEMA
+    if (not isinstance(raw, dict) or not isinstance(raw.get("schema"), str)
+            or raw["schema"] not in _PROTOCOLS
             or set(raw) - {"schema", "rng_seeds", "conditions"}):
-        raise ValueError(f"explicit_core requires schema {_CONFIG_SCHEMA} with rng_seeds and optional conditions")
+        supported = ", ".join(_PROTOCOLS)
+        raise ValueError(
+            f"explicit_core requires a supported schema ({supported}) with rng_seeds and optional conditions"
+        )
     seeds = raw.get("rng_seeds")
     if (not isinstance(seeds, list) or not seeds
             or any(type(seed) is not int or not 0 <= seed < 2**32 for seed in seeds)
@@ -60,13 +84,25 @@ def parse_explicit_core(cfg):
     if (cfg.get("steps") != 1 or cfg.get("proposal_only")
             or any(cfg.get(key) is not None for key in ("search", "recovery", "structure_start"))):
         raise ValueError("explicit_core requires steps: 1 and excludes search, recovery, structure_start and proposal_only")
-    return ExplicitCoreEvaluation(tuple(seeds), tuple(_feature_mask(spec) for spec in conditions))
+    schema = raw["schema"]
+    if schema == _BIOEMU2_SCHEMA:
+        if len(seeds) != 1:
+            raise ValueError("BioEmu2 explicit_core requires exactly one RNG seed")
+        if len(conditions) != 1:
+            raise ValueError("BioEmu2 explicit_core requires exactly one propagation start")
+    _, parse_condition = _PROTOCOLS[schema]
+    return ExplicitCoreEvaluation(schema, tuple(seeds), tuple(parse_condition(spec) for spec in conditions))
 
 
 @dataclass(frozen=True)
 class ExplicitCoreEvaluation:
+    schema: str
     rng_seeds: tuple[int, ...]
     conditions: tuple[Condition, ...]
+
+    @property
+    def evaluator_kind(self):
+        return _PROTOCOLS[self.schema][0]
 
     def bind_inputs(self, inputs):
         if len(inputs) != 1:
@@ -82,31 +118,42 @@ class ExplicitCoreEvaluation:
         }
 
     def capture(self, evaluator, output):
-        from astrolabe.evaluators.alphafold3 import AlphaFold3Evaluator
+        if self.schema == _AF3_SCHEMA:
+            from astrolabe.evaluators.alphafold3 import AlphaFold3Evaluator
 
-        if not isinstance(evaluator, AlphaFold3Evaluator):
-            raise ValueError("explicit_core v1 requires an AF3 evaluator")
-        num_samples = getattr(evaluator.af3_conf, "num_samples", None)
-        if (not evaluator.save_all_samples or type(num_samples) is not int or num_samples < 1
-                or not evaluator.af3_conf.run_inference):
-            raise ValueError("explicit_core requires positive num_samples, run_inference and save_all_samples")
-        return partial(self._evaluate, num_samples=num_samples, output=Path(output))
+            if not isinstance(evaluator, AlphaFold3Evaluator):
+                raise ValueError("explicit_core requires an AF3 evaluator")
+            num_samples = getattr(evaluator.af3_conf, "num_samples", None)
+            if (not evaluator.save_all_samples or type(num_samples) is not int or num_samples < 1
+                    or not evaluator.af3_conf.run_inference):
+                raise ValueError("explicit_core requires positive num_samples, run_inference and save_all_samples")
+            expected = tuple(
+                SampleKey(f"sample-{index}", seed)
+                for seed in self.rng_seeds for index in range(num_samples)
+            )
+        else:
+            from astrolabe.evaluators.bioemu2 import BioEmu2Evaluator
 
-    def _evaluate(self, evaluator, inputs, runtime_config, *, num_samples, output):
+            if not isinstance(evaluator, BioEmu2Evaluator) or evaluator.options["mode"] != "propagation":
+                raise ValueError("BioEmu2 explicit_core requires a BioEmu2 evaluator in propagation mode")
+            configured_seed = evaluator.options["seed"]
+            if configured_seed is not None and configured_seed != self.rng_seeds[0]:
+                raise ValueError("BioEmu2 evaluator seed conflicts with explicit_core.rng_seeds")
+            num_samples = evaluator.options["num_samples"]
+            expected = tuple(SampleKey(f"frame:{index}") for index in range(num_samples))
+        return partial(self._evaluate, expected=expected, num_samples=num_samples, output=Path(output))
+
+    def _evaluate(self, evaluator, inputs, runtime_config, *, expected, num_samples, output):
         state, = inputs
         request = EvaluationRequest(inputs, runtime_config)
         core = evaluator.evaluate_core(request)
-        expected = tuple(
-            SampleKey(f"sample-{index}", seed)
-            for seed in self.rng_seeds for index in range(num_samples)
-        )
         if core.request_id != request.request_id or len(core.predictions) != 1:
-            raise ValueError("AF3 Core response does not identify the issued request and its one state")
+            raise ValueError("Core response does not identify the issued request and its one state")
         prediction, = core.predictions
         if (prediction.state != state or tuple(sample.key for sample in prediction.samples) != expected
                 or prediction.selected not in expected):
-            raise ValueError("AF3 Core response does not cover the ordered seed/sample request")
-        _publish(core, prediction, self.rng_seeds, num_samples, output)
+            raise ValueError("Core response does not cover the ordered seed/sample request")
+        _publish(core, prediction, self, num_samples, output)
         return core.scores
 
 
@@ -123,15 +170,24 @@ def _copy_sample(source, destination):
         stream.write(source.read_text(encoding="utf-8"))
 
 
-def _publish(core, prediction, seeds, num_samples, output):
+def _publish(core, prediction, plan, num_samples, output):
     state = prediction.state
     structures = output / "structures"
     legacy_coordinate = Path(core.scores.complex_paths[state])
     representative = structures / legacy_coordinate.name
-    if not representative.is_file() or any(
-        sample.structure is None or not sample.structure.is_file() for sample in prediction.samples
+    bioemu2 = plan.schema == _BIOEMU2_SCHEMA
+    if not legacy_coordinate.is_file() or any(
+        (sample.structure is None and (not bioemu2 or sample.key == prediction.selected))
+        or (sample.structure is not None and not sample.structure.is_file())
+        for sample in prediction.samples
     ):
-        raise ValueError("AF3 Core did not materialize every sample and the standard representative")
+        raise ValueError("Core did not materialize the required sample coordinates")
+    if bioemu2:
+        structures.mkdir(parents=True, exist_ok=True)
+        representative = structures / f"step_000_{state}_model.cif"
+        _copy_sample(legacy_coordinate, representative)
+    elif not representative.is_file():
+        raise ValueError("AF3 Core did not publish the standard representative")
 
     provenance_path = output / "provenance.json"
     provenance = json.loads(provenance_path.read_text(encoding="utf-8"))
@@ -139,12 +195,16 @@ def _publish(core, prediction, seeds, num_samples, output):
     rows = []
     for sample in prediction.samples:
         coordinate = representative
-        if sample.key != prediction.selected:
-            coordinate = structures / f"{prefix}_seed-{sample.key.seed}_{sample.key.native_id}_model.cif"
+        if sample.structure is None:
+            coordinate = None
+        elif sample.key != prediction.selected:
+            sample_name = (sample.key.native_id.replace(":", "-") if bioemu2
+                           else f"seed-{sample.key.seed}_{sample.key.native_id}")
+            coordinate = structures / f"{prefix}_{sample_name}_model.cif"
             _copy_sample(sample.structure, coordinate)
         rows.append({
             "key": asdict(sample.key),
-            "coordinate": coordinate.relative_to(output).as_posix(),
+            "coordinate": coordinate.relative_to(output).as_posix() if coordinate is not None else None,
             "metrics": {
                 metric.name: {
                     "unit": metric.unit,
@@ -154,29 +214,32 @@ def _publish(core, prediction, seeds, num_samples, output):
                 for metric in sample.metrics
             },
         })
+    receipt_schema = plan.schema.replace("-core/v1", "-core-result/v1")
     receipt = {
-        "schema": _RECEIPT_SCHEMA,
+        "schema": receipt_schema,
         "request_id": core.request_id,
         "state": state,
-        "rng_seeds": seeds,
+        "rng_seeds": plan.rng_seeds,
         "samples_per_seed": num_samples,
         "conditions": [asdict(condition) for condition in core.condition_receipts],
         "selected": asdict(prediction.selected),
         "samples": rows,
-        "legacy_first_seed": {
-            "seed": seeds[0],
-            "sample_keys": [row["key"] for row in rows if row["key"]["seed"] == seeds[0]],
+    }
+    if not bioemu2:
+        seed = plan.rng_seeds[0]
+        receipt["legacy_first_seed"] = {
+            "seed": seed,
+            "sample_keys": [row["key"] for row in rows if row["key"]["seed"] == seed],
             "plddt_fraction": _numeric_json(core.scores.plddt[state]),
             "ptm": _numeric_json(core.scores.ptm[state]),
             "iptm": _numeric_json(core.scores.iptm[state]),
-        },
-    }
+        }
     with atomic_text_writer(output / _RECEIPT) as stream:
         json.dump(receipt, stream, indent=2, allow_nan=False)
         stream.write("\n")
     provenance["core_evaluation"] = {
         "path": _RECEIPT,
-        "schema": _RECEIPT_SCHEMA,
+        "schema": receipt_schema,
         "request_id": core.request_id,
     }
     with atomic_text_writer(provenance_path) as stream:

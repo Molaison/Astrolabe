@@ -40,6 +40,28 @@ BioEmu2 with matching chain IDs, residues and sequence. A mutated candidate
 does not automatically acquire new side chains or a new initial structure;
 mismatches fail rather than silently propagating the wrong sequence.
 
+For a standalone, single-state propagation run, a typed start can be supplied
+in the task YAML. Set `steps: 1` and `repeats: 1`, select a BioEmu2 evaluator
+with `mode: propagation`, and supply one complete mmCIF start. Use the same
+request seed if the evaluator also sets `seed`.
+
+```yaml
+explicit_core:
+  schema: astrolabe.bioemu2-explicit-core/v1
+  rng_seeds: [17]
+  conditions:
+    - feature: bioemu2_propagation_start
+      reference:
+        path: /path/to/start.cif
+        format: mmcif
+```
+
+The top-level run `provenance.json` locates `core_evaluation.json`. The result
+records the propagation seed, native frame IDs, physicality outcomes, and the
+selected frame. A frame has a CIF path only when the native evaluator
+materializes that frame. The representative is available under `structures/`
+as `step_000_<state>_model.cif`.
+
 Every evaluation creates a separate directory under
 `raw_model_results_dir/bioemu2/<alias>/`. It contains the request, worker log,
 query MSAs, `samples.xtc`, `topology.cif`, `physicality.json`, `result.json`,

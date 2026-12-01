@@ -292,19 +292,19 @@ def validate_startup_config(
     if not isinstance(raw, dict):
         raise StartupValidationError("config: expected a mapping")
 
-    explicit_core_schema = None
+    explicit_core_plan = None
     if raw.get("explicit_core") is not None:
         from astrolabe.design.repeats import configured_repeat_count
         from astrolabe.explicit_core import parse_explicit_core
 
         try:
-            if parse_explicit_core(cfg) is not None:
-                explicit_core_schema = cfg["explicit_core"]["schema"]
-                if configured_repeat_count(cfg) != 1:
-                    errors.append("explicit_core requires exactly one repeat")
+            explicit_core_plan = parse_explicit_core(cfg)
+            if explicit_core_plan is not None and configured_repeat_count(cfg) != 1:
+                errors.append("explicit_core requires exactly one repeat")
         except (TypeError, ValueError, OmegaConfBaseException) as exc:
             errors.append(str(exc))
-    explicit_core_af3 = explicit_core_schema == "astrolabe.af3-explicit-core/v1"
+    explicit_core_evaluator = explicit_core_plan.evaluator_kind if explicit_core_plan is not None else None
+    explicit_core_af3 = explicit_core_evaluator == "alphafold3"
 
     for path, value in (("mutation_num", raw.get("mutation_num")),
                         ("mutator.mutation_num", (raw.get("mutator") or {}).get("mutation_num")
@@ -403,7 +403,7 @@ def validate_startup_config(
                 continue
             stage = cfg.stages[name]
             value = resolve(stage, f"stages.{name}")
-            if (explicit_core_schema is not None and name == "default"
+            if (explicit_core_evaluator is not None and name == "default"
                     and not resolve_environment and isinstance(value, dict)):
                 # The initial evaluator and states are task intent. Resolve them
                 # for route checks without resolving site assets or other fields.
@@ -517,7 +517,7 @@ def validate_startup_config(
     default_stage = stages.get("default") or {}
     default_evaluator_alias = default_stage.get("evaluator") if isinstance(default_stage, dict) else None
     default_evaluator_kind = None
-    if explicit_core_schema is not None:
+    if explicit_core_evaluator is not None:
         oligo = default_stage.get("oligo") if isinstance(default_stage, dict) else None
         if not isinstance(oligo, (list, tuple)) or len(oligo) != 1:
             errors.append("stages.default.oligo: explicit_core requires exactly one folding state")
@@ -572,6 +572,13 @@ def validate_startup_config(
                         _check_explicit_core_af3_options(
                             merged_cfg, resolved, path, errors, resolve_environment=resolve_environment,
                         )
+                    if explicit_core_evaluator == raw_kind == "bioemu2" and alias == default_evaluator_alias:
+                        mode = merged_cfg.get("mode")
+                        if mode != "propagation":
+                            errors.append(f"{path}.mode: BioEmu2 explicit_core requires propagation")
+                        seed = merged_cfg.get("seed")
+                        if seed is not None and seed != explicit_core_plan.rng_seeds[0]:
+                            errors.append(f"{path}.seed: conflicts with explicit_core.rng_seeds")
                 elif family == "mutator":
                     raw_kind = mutator_implementation(selected_term_cfg)
                     canonical = effective_mutator_fields(selected_term_cfg)
@@ -680,8 +687,8 @@ def validate_startup_config(
                         resolved, path=path, kind=kind, required=required, optional=optional,
                     ))
 
-    if explicit_core_af3 and default_evaluator_kind != "alphafold3":
-        errors.append("stages.default.evaluator: explicit_core v1 requires an AF3 evaluator")
+    if explicit_core_evaluator is not None and default_evaluator_kind != explicit_core_evaluator:
+        errors.append(f"stages.default.evaluator: explicit_core requires the {explicit_core_evaluator} evaluator")
 
     from astrolabe.task_references import sequence_inventory, validate_loss_references
     # Alias/complex membership needs no model or structure-coordinate runtime.
