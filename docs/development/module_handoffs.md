@@ -8,7 +8,7 @@
 
 | 目标写法 | 查找的对象 | 当前边界 |
 | --- | --- | --- |
-| `<oligomer>.<evaluator_alias>.<metric>`，例 `AB.Af3.pae` | 指定复合物、Evaluator **配置 alias** 和已公开指标。Loss 可取数值或带轴观测，Predocker 的 `_condition` 使用同一引用语义读取可用的分数。 | 现有 [LossEngine](../../astrolabe/losses/base.py) 支持复合物下的 Loss 取值；[Predocker 准入](../../astrolabe/structure_processors/base.py) 复用 Loss 分数上下文，通常取最后接受的评估。不能据此认为三段式引用已在两处全量可用。 |
+| `<oligomer>.<evaluator_alias>.<metric>`，例 `AB.Af3.pae_mean` | 指定复合物、Evaluator **配置 alias** 和已公开指标。Loss 可取数值或带轴观测，Predocker 的 `_condition` 使用同一引用语义读取可用的分数。完整 PAE 仅在 [PAE 评分窗口](loss.md#default-confidence)内可用，不是可从已提交状态读取的产物。 | 现有 [LossEngine](../../astrolabe/losses/base.py) 支持复合物下的 Loss 取值；[Predocker 准入](../../astrolabe/structure_processors/base.py) 复用 Loss 分数上下文，通常取最后接受的评估。不能据此认为三段式引用已在两处全量可用。 |
 | `<evaluator_alias>.structure`，例 `Af3.structure` | 该 Evaluator alias 发布的结构。当前操作在复合物作用域内时取该复合物；接受结构映射的入口可取多个复合物的明确映射。 | 现有提案批支持前导点的 `.<module_alias>.structure`：从当次评估记录按 alias 和复合物取唯一原始结构。保留兼容写法，不把省略前导点或引用任意候选宣传为已支持。见[原有解析](../../astrolabe/mutator_config.py)及[消费者](../../astrolabe/mutators/proposal_batch.py)。 |
 | `<mutator_alias>.structure`，例 `VdmStep.structure` | 绑定到指定 Mutator 提案的派生坐标；用于 stack 下一步时，必须交付该提案的工作序列和结构。 | [Mutator v1](mutator.md) 的 stack 只传序列；Mutator 结构产物的跨模块引用待接入。序列型 Mutator 没有结构产物时不能退回另一个生产者。 |
 

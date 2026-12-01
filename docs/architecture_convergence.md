@@ -629,3 +629,15 @@ conditions are evaluated; when a conditionally reachable backend should be
 prepared or deferred needs an explicit policy. Neither ambiguity authorizes
 changing an external runtime, installing unrelated packages, or claiming a
 read-only plan proves a base-to-child image build.
+
+<a id="loss-development-status"></a>
+## Loss 开发状态
+
+**合同已登记，未迁移运行时。** [Loss 开发合同](development/loss.md)以
+`main@15ae92f` 的定点源码核对为基线。以下是未关闭的交接项，不是已通过的验收：
+
+| 交接 | 基线中的事实 | 关闭条件 |
+| --- | --- | --- |
+| Evaluator → Selector / Score | AF3 已有逐样本 `full_pae`，旧 Loss 仍有残基 PAE/sidecar 入口；两条路径的轴和样本范围不等价。 | 样本与选区匹配；无 PAE 文件的新 Raw 可恢复 Score；旧 AF3 聚合和 gate 不换值。 |
+| 结构指标 → 通用 Selector | `tmscore` 用独立的单链裁剪入口；`ipae_min` 存在同名注册。 | 双侧均走 Selector；重复注册有诊断，旧重名指标有经实际入口核对的迁移映射。 |
+| 原生结果及运行状态 → 各自 owner | Rosetta 原生逐样本分量已存在，部分聚合仍在 legacy 附加字段；AutoDock 失败仍有 Loss 包装。 | 通用结果引用能访问对应状态统计；结构处理失败不成为数值分项。 |

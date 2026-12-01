@@ -10,8 +10,8 @@ before reusing evidence. The older [implementation ledger](architecture_converge
 records the scope of the convergence work.
 
 The [module roadmap](development/module_roadmap.md) names the development
-contracts and handoff checks for Evaluator, Selector, Predocker, Mutator, and
-environment preparation. Open decisions are recorded there and in the owning
+contracts and handoff checks for Evaluator, Selector, Loss, Predocker, Mutator,
+and environment preparation. Open decisions are recorded there and in the owning
 module pages, not treated as implementation defaults.
 
 `configuration.py` also routes explicit typed search to `design/`, whose durable
@@ -38,7 +38,7 @@ CLI / Hydra -> Astrolabe.run -> run_repeats -> _run_pipeline
 | Opt-in proposal batches | `mutators/proposal_batch.py` | `run --proposal-only` can collect MCMC edits and MPNN probabilities through resident daemons, compose a bounded batch, and write `proposals.json`. It does not evaluate or accept these candidates. |
 | Prediction / evidence | `core/folding_input.py`, `evaluators/{utils,evidence}.py` | Isolated outgoing transport graph; numerical and evidence fields merge separately; unknown sample alignment stays unknown. |
 | Unified evaluator API | `core/evaluation_conditions.py`, `evaluators/{base,contract,registry}.py` | `CoreInput` retains `Input` identity. Project supported conditions before requests cross into the backend. Sample evidence never replaces legacy score reductions. Registry checks new daemon owners and their native stage declaration. See the [migration ledger](development/08_evaluator_score_execution.md#evaluator-统一迁移台账). |
-| Assessment / acceptance | `losses/base.py`, `decision_context.py`, `decision_maker.py` | Higher is better; last accepted baseline; hard gates; rejected evidence can affect prefix stopping. |
+| Scoring and acceptance | `losses/base.py`, `decision_context.py`, `decision_maker.py` | The target boundary is [observations → metrics → objective → decision](#scoring-architecture). The current acceptance policy uses a higher-is-better objective, the last accepted baseline and hard gates; rejected evidence can affect prefix stopping. |
 | Stage entry | `stage_manager.py`, `stage_transaction.py`, `stage_transition.py` | Committed source may differ from execution target. A rejected direct stage entry does not undo an already accepted mutation. |
 | Structure transformation | `structure_expressions.py`, `structure_processors/`, `post_eval_hooks/` | Predocker takes assembly-keyed structures and per-operation settings and returns structures. Changed geometry is not a new prediction; keep original confidence and derived paths distinct. |
 | Resources / overlap | `runtime_support.py`, backend lifecycle methods, `run.py` | Explicit deduplicated cleanup; serial prediction, bounded ordered CPU finalization. |
@@ -46,6 +46,15 @@ CLI / Hydra -> Astrolabe.run -> run_repeats -> _run_pipeline
 | Run Git provenance | `launcher.py`, `git_provenance.py`, `run_config_lifecycle.py` | For container runs, the launcher observes the host checkout at dispatch. Each run uses that record when it matches the imported source root. |
 | AF3 compilation reuse | `af3_buckets.py`, `af3_compilation.py`, `launcher.py` | Native chemical token counts select the 40-token grid with inclusive 256/512/1024 windows. JAX owns executable compatibility; the launcher mounts its default disk cache outside ephemeral container HOME. Predictions and RNG remain fresh. See [cache controls](adaptive_runtime.md#af3-compilation-buckets-and-persistent-cache). |
 | Profiling | `profiling/`, public application/repeat scopes and module spans | Optional observations, separate per-process files and bounded resource sampling; no RNG, synchronization, scheduling or recovery authority. See [profiling](profiling.md). |
+
+<a id="scoring-architecture"></a>
+## 评分架构：观测、指标与接受分开
+
+**目标合同。** Evaluator 发布原结构、逐样本原始 PAE/pLDDT 和原生打分；Selector 为指定结构或样本解析物理链、区域和原子；Score 用一个方法入口为每个对象算指标；Loss 表达式绑定指标、归约、权重和门槛；Trial/Stage/Search 判定并提交，不让打分过程修改候选状态。共用 metric 方法不按 binder、hotspot 或外部流程复制算法。
+
+PAE 矩阵是一次预测内的工作数据。无论目标是否引用，Score 都要在丢弃 PAE 前产出该样本的默认置信度摘要，以及声明的链组、区域和方法变体。新协议以派生结果交接和恢复，不交付 PAE 文件；已发布旧协议不据此改变选样、数值或恢复行为。依赖坐标的置信度选择绑定同一样本，或显式声明跨样本参考与对应关系；Predocker 的派生坐标不是新的原始证据。
+
+结构指标（包括 `tmscore`）使用全局 Selector；pTM 仍是预测置信度。对接失败交给 Predocker 的执行回执，不进入 Loss；RosettaCrystal 的原生分量及状态统计由 Evaluator 发布，Loss 通过通用结果引用读取。默认清单、兼容迁移与分阶段验收见 [Loss 开发合同](development/loss.md)。
 
 <a id="cross-module-development-rules"></a>
 ## 跨模块开发规则

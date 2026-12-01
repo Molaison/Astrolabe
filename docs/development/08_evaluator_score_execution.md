@@ -53,6 +53,8 @@ AF3 owner 的 cyclic 配置固定。请求配置不同必须显式报错，不�
 
 ## Raw、Score 与成员提交
 
+下述是现有持久路径。对于[拟议的无 PAE 文件协议](loss.md#default-confidence)，必须在持久 Raw 发布前用同一样本的观测生成计划内的 PAE 衍生结果；Raw 不再携带整张 PAE，后续 Score 只消费冻结的 PAE 结果。先验收恢复，再改交付格式；保留旧回执协议与恢复语义。
+
 串行 durable refinement 使用以下持久轮次：
 
 ```text
