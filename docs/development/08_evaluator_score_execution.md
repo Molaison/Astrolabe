@@ -351,7 +351,7 @@ Structset 已入库坐标，但没导入预测分数，因此不报告本轮 GPU
 | `rhofold` | 单链 RNA 查询、原生置信度；Amber 前置信度与原预测而非松弛坐标绑定。 | RNA 多链、paired MSA/化学条件。 | 本轮完整后端及松弛轨迹没有重跑。 |
 | `drfold2` | 原生 daemon 单链，最终精修结构无模型置信度；双链 CPU 入口前拒绝。 | 多链、RNA 修改、未消费的 MSA。 | 本轮权重与 CPU 精修无重跑。 |
 | `numonomer` | 单链与显式实验性多链，保留所选 recycle 和置信度；单链 Core 循环编码投影到原生 topology，不增加键。 | 多链 circular、未消费的配对 MSA、显式 offset。 | 这次新增 topology 的真实模型运行、原生置信度前缀的 GPU 重验。 |
-| `zfold` | 单链，CPU adapter 将 typed 二级结构写入 native `ss_path/ss_fmt`，保留配置 sidecar 和 refinement 路由。 | 多链、paired MSA、重复配置和请求的二级结构来源。 | 完整后端和预测坐标。 |
+| `zfold` | 单链。CPU adapter 在 `stru_feat_type: both` 下将 typed 二级结构写入原生 `ss_path/ss_fmt`，保留配置 sidecar 和 refinement 路由。 | 默认 `LM` 模式只向模型传 structRFM 矩阵，必需 typed 二级结构在提交前拒绝，非必需条件标为 `skipped`。多链、paired MSA 或重复提供二级结构来源也会拒绝。 | `both` 模式的原生权重前向和 Rosetta 交付由 `Astrolabe-izo.54` 跟踪。 |
 | `rnabpflow` | 单链或显式实验性多链，CPU 双链归档重放保留多个 native seed 与样本。typed dot bracket 经原生 CPU 解析，并在固定权重的一条 9 残基单链上通过真实对照。NPY maps 走原接口。 | 链次序/长度不相符、重复条件来源、paired MSA。 | typed 多链的权重和交付复验、GPU 资源和冷暖。 |
 | `bioemu2` | 默认 resident、显式旧 subprocess；查询 MSA、传播起点或结构/平衡采样；真实 f102 两请求和逐帧物理检查。typed 传播起点经 CPU 映射及 GPU 单帧权重对照，公开结果带原生帧 ID、布尔物理检查及可用坐标。 | 非蛋白、修改、不可映射的传播起点、未消费的 MSA/template/bond。 | 多帧 typed 交付、两 worker 同卡、精确编译等价。 |
 | `generated_structure` | 既有生成坐标，保留未复折叠语义；已交付 CIF CPU 重放及条件拒绝。 | 不使用的预测条件、置信度。 | 不适用 GPU 模型；不同生成器的资产认证不在本轮。 |

@@ -138,13 +138,20 @@ class RnaEvaluator(Evaluator):
         self.backend = backend
         self.settings = dict(settings)
         self.settings["backend"] = backend
-        if backend in {"rnabpflow", "zfold"}:
-            inputs = self.core_contract.inputs
-            if backend == "zfold":
-                inputs = inputs | {CoreInputField.UNPAIRED_MSA}
+        if backend == "zfold":
+            # LM mode reads an SS file for compatibility but only feeds the LM
+            # matrix to native inference. Only "both" uses the SS matrix.
+            conditions = (
+                frozenset({CoreFeature.RNA_SECONDARY_STRUCTURE})
+                if self.settings.get("stru_feat_type") == "both" else frozenset()
+            )
             self.core_contract = replace(
-                self.core_contract, inputs=inputs,
-                conditions=frozenset({CoreFeature.RNA_SECONDARY_STRUCTURE}),
+                self.core_contract, conditions=conditions,
+                inputs=self.core_contract.inputs | {CoreInputField.UNPAIRED_MSA},
+            )
+        elif backend == "rnabpflow":
+            self.core_contract = replace(
+                self.core_contract, conditions=frozenset({CoreFeature.RNA_SECONDARY_STRUCTURE}),
             )
         elif backend == "numonomer":
             self.core_contract = replace(
