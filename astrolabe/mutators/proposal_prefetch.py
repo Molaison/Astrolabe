@@ -1,0 +1,186 @@
+"""One speculative CPU proposal batch, owned and reconciled by ordinary Trial."""
+
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextvars import Context
+from dataclasses import dataclass
+import hashlib
+import pickle
+from pathlib import Path
+from threading import Event
+from typing import Any
+import uuid
+
+from astrolabe.mutators.native_daemons import proposal_daemon_receipt
+from astrolabe.mutators.proposal_contract import AliasProposal
+
+
+@dataclass(frozen=True)
+class FrozenCpuProposal:
+    alias: str
+    budget: int
+    count: int
+    seed: int
+    body: bytes
+
+    @classmethod
+    def prepare(cls, alias, budget, count, seed, payload):
+        # In-process serialization of our own detached array/string payload;
+        # neither the bytes nor their decoder are an external input interface.
+        return cls(alias, budget, count, seed, pickle.dumps(payload, protocol=5))
+
+    @property
+    def input_digest(self):
+        identity = (self.alias, self.budget, self.count, self.seed, self.body)
+        return hashlib.sha256(pickle.dumps(identity, protocol=5)).hexdigest()
+
+    def receipt(self, proposal_request_id):
+        return {
+            "alias": self.alias, "budget": self.budget, "count": self.count, "seed": self.seed,
+            "input_digest": self.input_digest,
+            "proposal_request_id": proposal_request_id,
+        }
+
+    def dispatch(self, client, dispatch, proposal_request_id=None):
+        return dispatch(client, self.alias, self.budget, self.count, self.seed,
+                        pickle.loads(self.body), proposal_request_id=proposal_request_id)
+
+
+def _execute(client, dispatch, requests, request_ids, stop_sending):
+    """Dispatch frozen inputs until the coordinator revokes further sends."""
+    results, outcomes = {}, []
+    for request, proposal_id in zip(requests, request_ids, strict=True):
+        if stop_sending.is_set():
+            outcomes.extend({"outcome": "not_sent"} for _ in requests[len(outcomes):])
+            break
+        previous_receipt = client.last_runtime_receipt
+        try:
+            result = request.dispatch(client, dispatch, proposal_id)
+        except BaseException as error:
+            unknown = bool(getattr(error, "outcome_unknown", False))
+            details = {}
+            if client.last_runtime_receipt and client.last_runtime_receipt is not previous_receipt:
+                try:
+                    details = proposal_daemon_receipt(client)
+                except BaseException as observation_error:
+                    error.add_note(f"Could not read the failed native request receipt: {observation_error!r}")
+                else:
+                    details["runtime_request_id"] = details["request_id"]
+            transport_id = getattr(error, "request_id", None)
+            if transport_id is not None:
+                details.setdefault("request_id", transport_id)
+                details["transport_request_id"] = transport_id
+            if getattr(error, "generation", None) is not None:
+                details["transport_generation"] = error.generation
+            outcomes.append({**details, "outcome": "unknown" if unknown else "failed",
+                             "error_type": type(error).__name__, "error": str(error)})
+            outcomes.extend({"outcome": "not_sent"} for _ in requests[len(outcomes):])
+            return results, outcomes, error
+        results[request.alias] = result
+        receipt = result.requests[-1]
+        outcomes.append({**receipt, "runtime_request_id": receipt["request_id"], "outcome": "completed"})
+    return results, outcomes, None
+
+
+@dataclass
+class _Pending:
+    path: Path
+    receipt: dict
+    parent: tuple
+    scores: Any
+    requests: tuple[FrozenCpuProposal, ...]
+    stop_sending: Event
+    future: Future[tuple[dict[str, AliasProposal], list[dict], BaseException | None]]
+    discard_reason: str | None = None
+
+
+class ProposalPrefetch:
+    def __init__(self, publish):
+        self.publish = publish
+        self.executor = None
+        self.pending = None
+
+    def start(self, *, path, parent, scores, parent_receipt, step, requests, client, dispatch):
+        if self.pending is not None:
+            raise RuntimeError("A speculative proposal batch is already outstanding")
+        if not requests:
+            return
+        request_ids = tuple(uuid.uuid4().hex for _ in requests)
+        receipt = {
+            **parent_receipt, "status": "pending", "trigger_step": step - 1, "step": step,
+            "requests": [{**request.receipt(proposal_id), "outcome": "pending"}
+                         for request, proposal_id in zip(requests, request_ids, strict=True)],
+        }
+        if self.executor is None:
+            self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="trial-proposal-prefetch")
+        self.publish(path, receipt)
+        # Request profiling is process-local. Do not inherit scientific
+        # allocation, mutation telemetry, or model startup contexts.
+        stop_sending = Event()
+        future = self.executor.submit(
+            Context().run, _execute, client, dispatch, requests, request_ids, stop_sending,
+        )
+        self.pending = _Pending(path, receipt, parent, scores, requests, stop_sending, future)
+
+    def discard(self, reason):
+        if self.pending is not None and self.pending.discard_reason is None:
+            self.pending.discard_reason = reason
+            self.pending.stop_sending.set()
+
+    def claim(self, *, step, parent, scores, requests):
+        pending = self.pending
+        if pending is None:
+            return {}
+        if step != pending.receipt["step"]:
+            self.discard("step_changed")
+        elif parent != pending.parent:
+            self.discard("parent_changed")
+        elif scores is not pending.scores:
+            self.discard("evidence_changed")
+        elif requests != pending.requests:
+            self.discard("input_changed")
+        return self._settle()
+
+    def _settle(self):
+        pending = self.pending
+        results, outcomes, error = pending.future.result()
+        self.pending = None
+        reason = pending.discard_reason
+        if error is not None:
+            status = "unknown" if getattr(error, "outcome_unknown", False) else "failed"
+        else:
+            status = "discarded" if reason is not None else "consumed"
+        terminal = {
+            **pending.receipt, "status": status, "reason": reason,
+            "requests": [{**planned, **actual} for planned, actual in
+                         zip(pending.receipt["requests"], outcomes, strict=True)],
+        }
+        try:
+            self.publish(pending.path, terminal)
+        except BaseException as publish_error:
+            if error is None:
+                raise
+            error.add_note(f"Could not publish speculative proposal receipt: {publish_error!r}")
+        if error is not None:
+            error.add_note(f"Speculative proposal receipt: {pending.path}")
+            raise error
+        return {} if reason is not None else results
+
+    def close(self, reason):
+        first_error = None
+        try:
+            if self.pending is not None:
+                self.discard(reason)
+                self._settle()
+        except BaseException as error:
+            first_error = error
+            raise
+        finally:
+            if self.executor is not None:
+                try:
+                    self.executor.shutdown(wait=True)
+                except BaseException as shutdown_error:
+                    if first_error is None:
+                        raise
+                    first_error.add_note(f"Could not join the proposal worker: {shutdown_error!r}")
+                else:
+                    self.executor = None

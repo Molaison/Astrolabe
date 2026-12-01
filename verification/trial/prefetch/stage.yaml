@@ -1,0 +1,18 @@
+evaluator:
+  enabled_aliases: [Sequence, DummyCPU]
+  evaluator_terms:
+    DummyCPU:
+      _type: Dummy
+      plddt: 0.625
+      write_structure: false
+loss:
+  loss_terms:
+    dummy_confidence:
+      _type: plddt
+stages:
+  retry:
+    _entrance: 'step == 1'
+    oligo: [AB]
+    evaluator: DummyCPU
+    active_loss_terms: [dummy_confidence]
+    weighted_score_expression: dummy_confidence

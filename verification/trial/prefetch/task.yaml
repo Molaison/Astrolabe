@@ -1,0 +1,50 @@
+task_name: trial_prefetch
+out_dir: null
+seqs:
+  A: "+ACDE FGHIK@shared +LMNP"
+  B: "+QRST shared +TVWY"
+types:
+  A: p
+  B: p
+homologies: {}
+seed: 17
+steps: 5
+repeats: 1
+debug: false
+enable_pyrosetta: false
+skip_complex_poses: true
+use_metropolis_acceptance: false
+initializer:
+  mode: random
+evaluator:
+  evaluator_terms:
+    Sequence:
+      _type: sequence
+mutator:
+  proposal_batch:
+    count: 1
+    mode: unordered
+  mutator_terms:
+    MCMC:
+      _type: mcmc
+      allowed_residues: [W, Y]
+      avoid_current_residue: true
+      position_selector:
+        identity: segment
+        expression: positions(8, chain='A') | positions(8, chain='B')
+loss:
+  loss_terms:
+    WFrac:
+      _type: sequence_residue_fraction
+      residues: W,Y
+      included_protomers: A
+  expression_terms: {}
+stages:
+  default:
+    oligo: [AB]
+    evaluator: Sequence
+    active_loss_terms: [WFrac]
+    mutators: [MCMC]
+    mutation_num: 1
+    weighted_score_expression: WFrac
+    acceptance_gate: '0 == 1'

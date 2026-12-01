@@ -3234,7 +3234,7 @@ def _advance_optimization_state(
                 stage_name=stage_manager.current_stage,
             ))
             if supply is not None and preceding_stage != stage_manager.current_stage:
-                supply.invalidate()
+                supply.invalidate("stage_changed")
             return evaluation_result, False, early_stop
 
         # Evaluation phase
@@ -3274,8 +3274,13 @@ def _advance_optimization_state(
             global_config.segment_manager.clear_mutations()
             supply.invalidate()
         raise
-    if supply is not None and (is_accepted or preceding_stage != stage_manager.current_stage):
-        supply.invalidate()
+    if supply is not None:
+        if is_accepted:
+            supply.invalidate("accepted")
+        elif preceding_stage != stage_manager.current_stage:
+            supply.invalidate("stage_changed")
+        elif supply.prefetch is not None and mutation_input_scores is not evaluation_result:
+            supply.invalidate("evidence_changed")
 
     if is_early_stop:
         logging.info("Metrics have converged. Early stopping triggered.")
@@ -3447,10 +3452,18 @@ def _run_pipeline(cfg) -> None:
 
             # Initialize components
             loss_computer, stage_manager, inputs = initialize_pipeline_components(args)
+            supply = None
             if getattr(args.mutator, "proposal_batch", None) is not None and not cfg.get("proposal_only", False):
+                from astrolabe.mutator_config import ProposalBatchConfig
                 from astrolabe.mutators.proposal_batch import TrajectoryProposalSupply
 
-                global_config.init_const("proposal_supply", TrajectoryProposalSupply())
+                prefetch = ProposalBatchConfig.parse(args.mutator.proposal_batch).prefetch
+                supply = TrajectoryProposalSupply(prefetch=prefetch)
+                global_config.init_const("proposal_supply", supply)
+                if prefetch:
+                    # ResourceOwner closes in registration order. The supply
+                    # must join its dispatcher before its lazy CPU client.
+                    global_config.get_const("resource_owner").add(supply, "mutator.proposal_prefetch")
             runtime_config = {}
             runtime_config["mutator_stack_pre_update"] = bool(
                 getattr(getattr(args, "mutator", None), "stack_pre_update", False)
@@ -3477,10 +3490,11 @@ def _run_pipeline(cfg) -> None:
             if cfg.get("proposal_only", False):
                 _propose_from_initial(args, stage_manager, runtime_config, initial_loader)
             else:
-                run_optimization_loop(
-                    args, loss_computer, None, stage_manager, runtime_config,
-                    initial_loader=initial_loader,
-                )
+                with supply.running() if supply is not None else nullcontext():
+                    run_optimization_loop(
+                        args, loss_computer, None, stage_manager, runtime_config,
+                        initial_loader=initial_loader,
+                    )
         logging.info("Pipeline completed successfully")
         succeeded = True
 

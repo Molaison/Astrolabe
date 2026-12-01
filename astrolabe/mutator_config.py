@@ -119,6 +119,16 @@ def normalize_membrane_label_selectors(raw) -> dict[str, str]:
     return result
 
 
+def is_sequence_proposal_selector(spec):
+    """Only these leaves are independent of coordinate and activation state."""
+    from astrolabe.selectors.utils import selector_backends
+
+    return all(
+        name in {"positions", "segment", "sequence"}
+        for name, _ in selector_backends(spec, default_identity="chain", mutation=True)
+    )
+
+
 def structure_source_alias(reference):
     if not isinstance(reference, str) or not reference.endswith(".structure"):
         raise ValueError("expected .<module_alias>.structure")
@@ -134,11 +144,13 @@ class ProposalBatchConfig:
     mode: str = "unordered"
     structure_refs: dict[str, str] = field(default_factory=dict)
     commit_probability: float | None = None
+    prefetch: bool = False
 
     @classmethod
     def parse(cls, raw):
-        if not isinstance(raw, Mapping) or set(raw) - {"count", "mode", "structure_refs", "commit_probability"}:
-            raise ValueError("mutator.proposal_batch: expected count and optional mode/structure_refs/commit_probability")
+        optional = {"mode", "structure_refs", "commit_probability", "prefetch"}
+        if not isinstance(raw, Mapping) or set(raw) - {"count"} - optional:
+            raise ValueError(f"mutator.proposal_batch: expected count and optional {', '.join(sorted(optional))}")
         count = raw.get("count")
         if type(count) is not int or not 1 <= count <= 256:
             raise ValueError("mutator.proposal_batch.count: expected an integer in [1, 256]")
@@ -158,7 +170,12 @@ class ProposalBatchConfig:
             or not 0 < threshold <= 1
         ):
             raise ValueError("mutator.proposal_batch.commit_probability: expected a probability in (0, 1]")
-        return cls(count, mode, dict(references), threshold)
+        prefetch = raw.get("prefetch", False)
+        if type(prefetch) is not bool:
+            raise ValueError("mutator.proposal_batch.prefetch: expected true or false")
+        if prefetch and (mode != "unordered" or references):
+            raise ValueError("mutator.proposal_batch.prefetch: requires unordered mode without structure_refs")
+        return cls(count, mode, dict(references), threshold, prefetch)
 
 
 def validate_proposal_batch(cfg, stages, terms, evaluator_terms, *, effective_mutators=None):
@@ -167,6 +184,8 @@ def validate_proposal_batch(cfg, stages, terms, evaluator_terms, *, effective_mu
     if raw is None:
         return
     batch = ProposalBatchConfig.parse(raw)
+    if batch.prefetch and cfg.get("proposal_only"):
+        raise ValueError("mutator.proposal_batch.prefetch: requires an ordinary Trial with an Evaluator")
     if cfg.get("search") is not None or cfg.get("recovery") is not None:
         raise ValueError("mutator.proposal_batch: search and durable recovery are not supported")
     default_stage = stages.get("default") or {}
@@ -199,12 +218,26 @@ def _validate_batch_stage(batch, mutator, stage, terms, evaluator_terms, effecti
         raise ValueError("generated_structure Trial needs an exclusive RFD4 producer for every candidate")
     references_in_use = set()
     structure_producers = set()
+    legacy_selectors = None
     for index, alias in enumerate(aliases):
         if not isinstance(alias, str):
             continue
         raw_term = terms.get(alias) or {}
         term = effective_mutators.get(alias) or raw_term
         kind = mutator_implementation(raw_term)
+        if batch.prefetch:
+            path = "mutator.proposal_batch.prefetch"
+            if kind not in {"mcmc", "xmix"}:
+                raise ValueError(f"{path}: {alias!r} ({kind}) does not have request-local refill; use mcmc or xmix")
+            if kind == "mcmc":
+                default_mode = (mutator.get("MCMC") or {}).get("mode", "substitution")
+                if term.get("mode", default_mode) != "substitution":
+                    raise ValueError(f"{path}: {alias!r} requires MCMC mode: substitution")
+            if term.get("position_selector") is None and legacy_selectors is None:
+                legacy_selectors = legacy_mutator_selectors(mutator.get("selector_expression"), aliases)
+            spec, _ = mutator_position_selector(alias, kind, term, legacy_selectors)
+            if not is_sequence_proposal_selector(spec):
+                raise ValueError(f"{path}: {alias!r} requires a sequence-only Selector")
         if kind not in PROPOSAL_ADAPTERS:
             raise ValueError(f"mutator.proposal_batch: {alias!r} ({kind}) has no unified proposal adapter")
         if kind == "rfd4" and len(aliases) != 1:
