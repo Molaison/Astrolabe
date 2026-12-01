@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 import csv
 from dataclasses import dataclass
 import json
+from math import isfinite
 from pathlib import Path
 import re
 from statistics import median
@@ -793,8 +794,7 @@ def compare(args):
             paired["accepted"][arm] = best if advanced else parent
             paired[arm] = paired["accepted"][arm] if paired["accepted"][arm]["task"] else None
         if "hipae" in arms:
-            paired["delta"] = (paired["accepted"]["hipae"]["pae_reduction"]
-                               - paired["accepted"]["unrestricted"]["pae_reduction"])
+            paired["delta"] = _pae_advantage(paired, "hipae", "unrestricted")
         if paired["complete"]:
             by_target[start["target"]].append(paired)
         summary.append(paired)
@@ -817,7 +817,7 @@ def compare(args):
                          "hipae_median_original_hipae_contact_retention",
                          "unrestricted_median_original_hipae_contact_retention"])
         for target, entries in sorted(by_target.items()):
-            deltas = [entry["delta"] for entry in entries]
+            deltas = [_pae_advantage(entry, "hipae", "unrestricted") for entry in entries]
             per_arm = [[entry["accepted"][arm] for entry in entries] for arm in ARMS]
             writer.writerow([target, len(deltas), sum(d > 0 for d in deltas),
                              sum(d == 0 for d in deltas), sum(d < 0 for d in deltas), median(deltas),
@@ -862,16 +862,25 @@ def summarize_rounds(args):
                         raise ValueError(f"The actual refold budget was not filled in {result}")
                     previous = earlier.get((entry["id"], arm))
                     current = entry["accepted"][arm]
+                    reduction = current["pae_reduction"]
+                    if type(reduction) not in (int, float) or not isfinite(reduction):
+                        raise ValueError(f"Invalid accepted PAE reduction for {entry['id']!r}, {arm} in {result}")
                     prior_reduction = previous["pae_reduction"] if previous else 0.0
                     if entry["advanced"][arm]:
                         expected_parent = previous["task"] if previous else None
                         if (current.get("parent_task") != expected_parent
-                                or current["pae_reduction"] <= prior_reduction):
+                                or reduction <= prior_reduction):
                             raise ValueError(f"Accepted child does not improve its recorded parent in {result}")
                     elif (previous is None and current["task"] is not None) or (
                             previous is not None and current != previous):
                         raise ValueError(f"Recorded state changed without accepting a child in {result}")
                     earlier[(entry["id"], arm)] = current
+                if "hipae" in arms and "delta" in entry:
+                    cached = entry["delta"]
+                    expected = _pae_advantage(entry, "hipae", "unrestricted")
+                    if type(cached) not in (int, float) or cached != expected:
+                        raise ValueError(f"Conflicting cached delta for {entry['id']!r} in {result}: "
+                                         f"{cached!r}, expected {expected!r} from accepted PAE reductions")
             round_entries.extend(entries)
             summary.append(_round_metrics(round_number, target, entries, arms))
         trajectories.extend(round_entries)
@@ -888,10 +897,15 @@ def summarize_rounds(args):
     return 0
 
 
+def _pae_advantage(entry, left_arm, right_arm):
+    accepted = entry["accepted"]
+    return accepted[left_arm]["pae_reduction"] - accepted[right_arm]["pae_reduction"]
+
+
 def _round_metrics(round_number, target, entries, arms):
     summary = {"round": round_number, "target": target, "n": len(entries)}
     if "hipae" in arms:
-        deltas = [entry["delta"] for entry in entries]
+        deltas = [_pae_advantage(entry, "hipae", "unrestricted") for entry in entries]
         summary.update(wins=sum(delta > 0 for delta in deltas), ties=sum(delta == 0 for delta in deltas),
                        losses=sum(delta < 0 for delta in deltas), median_pae_advantage_A=median(deltas))
     if entries[0].get("max_mutations") is not None:
@@ -902,8 +916,7 @@ def _round_metrics(round_number, target, entries, arms):
         summary.update(entries[0]["sampling"])
     if "lopae" in arms and "hipae" in arms:
         for arm in ("hipae", "unrestricted"):
-            low_minus_other = [entry["accepted"]["lopae"]["pae_reduction"]
-                               - entry["accepted"][arm]["pae_reduction"] for entry in entries]
+            low_minus_other = [_pae_advantage(entry, "lopae", arm) for entry in entries]
             prefix = f"lopae_vs_{arm}"
             summary[f"{prefix}_wins"] = sum(delta > 0 for delta in low_minus_other)
             summary[f"{prefix}_ties"] = sum(delta == 0 for delta in low_minus_other)
