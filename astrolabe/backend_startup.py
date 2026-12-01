@@ -396,6 +396,17 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
             cfg = normalize_evaluator_options(kind, cfg, path=root)
         except ValueError as error:
             return [str(error)]
+        if check_paths and (os.environ.get('ASTROLABE_MODEL_PROVIDERS')
+                            or (isinstance(cfg.get('execution_env'), Mapping)
+                                and 'ASTROLABE_MODEL_PROVIDERS' in cfg['execution_env'])
+                            or (kind == 'esmfold2' and os.environ.get('ESMFOLD2_OPT'))):
+            from astrolabe.optimized_backends import OptimizedBackendError
+            from astrolabe.provider_runtime import validate_evaluator_provider
+
+            try:
+                validate_evaluator_provider(kind, cfg)
+            except OptimizedBackendError as error:
+                errors.append(f'{root}.provider: {error}')
     errors.extend(component_ownership_errors(family, kind, cfg, path=root,
                                              allow_unresolved=allow_unresolved))
     if family == 'evaluator' and kind in {'mol1', 'mol-1'}:
@@ -666,14 +677,6 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
             for field in ('esm_repo_path', 'transformers_repo_path'):
                 if value(field) not in _MISSING:
                     asset(field, kind='dir')
-            if check_paths and (os.environ.get('ASTROLABE_MODEL_PROVIDERS') or os.environ.get('ESMFOLD2_OPT')):
-                from astrolabe.optimized_backends import OptimizedBackendError
-                from astrolabe.provider_runtime import validate_staged_esmfold2_provider
-
-                try:
-                    validate_staged_esmfold2_provider(value('model_name') or 'biohub/ESMFold2', cfg)
-                except OptimizedBackendError as error:
-                    fail('provider', str(error))
         elif kind in {'mol1', 'mol-1'}:
             for field, asset_kind in (('repo_path', 'dir'), ('mol_root_dir', 'dir')):
                 asset(field, required=True, kind=asset_kind)

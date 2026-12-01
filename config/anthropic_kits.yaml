@@ -67,6 +67,16 @@ unmapped:
   esm2: no ESM2 kit; esmc is a different model family
   esm3: no ESM3 kit; esmc is a different model family
   rhofold: no RhoFold kit
+  drfold2: no DRfold2 kit
+  numonomer: no NUMonomer kit
+  zfold: no Zfold kit
+  rnabpflow: no RNAbpFlow kit
+  bioemu2: no BioEmu2 kit; atomistic ensembles are not structure predictions
+  mol1: no Mol-1 kit; Protenix is not a semantic replacement
+  sequence: no neural inference
+  dummy: no neural inference
+  generated_structure: reuses generated coordinates without prediction
+  rosetta_crystal: native scoring, not neural inference
   dplm: no DPLM kit
   nampnn: no NA-MPNN kit
   rapidock: no RAPiDock kit

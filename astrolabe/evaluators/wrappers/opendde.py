@@ -429,6 +429,9 @@ class OpenDDERunner:
         return cmd
 
     def run_inference(self, *, input_json: Path, out_dir: Path) -> Path:
+        from astrolabe.provider_runtime import validate_evaluator_provider
+
+        validate_evaluator_provider("opendde", {"execution_mode": self.execution_mode})
         if not self.repo_path.exists():
             raise FileNotFoundError(
                 f"Vendored OpenDDE repo not found: {self.repo_path}. Initialize vendor/opendde."

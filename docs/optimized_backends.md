@@ -88,11 +88,34 @@ does not establish numerical equivalence, GPU fit, or throughput.
 
 | Backend | Mode | Boundary and result |
 |---|---|---|
-| `protenix` | `exact`, explicit `fast`, `big` | `protenix_opt.enable(...)` patches Protenix before `ProtenixRunner` constructs its model. The loaded runner can then serve repeated predictions. |
+| `protenix` | `exact`, explicit `fast`, `big` | The v2 kit patches the model inside the load lease, before construction. The loader retains the selected preset and LayerNorm backend. The old constraint checkpoint is not a compatible v2 model. |
 | `chai1` | `exact` | The daemon preserves the module patched by `chai1_opt.enable(...)` and uses the kit's resident component loader. Requires the unmodified stock wheel and an explicit inference seed. |
 | `esmfold2` | `exact` | The model loader arms the kit and configures the loaded model and builder before the first staged forward. This is ESMFold2 only; `esmfold` is a different model family. |
-| `opendde` | `exact`, explicit `fast`, `big` | `opendde_opt.enable(...)` installs the served-runner hook. The existing Astrolabe wrapper starts a new CLI process per request, so retaining the model requires a new in-process owner. |
+| `opendde` | Native only for the current evaluator | The resident path uses the vendored `266ce4c` source and calls the staged model forward. The kit pins OpenDDE 1.1.1 and installs levers on its served runner; a managed 1.1.1 CLI success is not attestation for the vendored Astrolabe worker. |
 | `rf3` | `exact` | The isolated RF3 worker arms the kit before importing the engine and requires the configured graph and FPF reports before the first fold. Use the patched interpreter and an unmodified checkout at the kit's Foundry pin; the worker refuses to replace another Foundry version. |
+
+### Evaluator migration status
+
+Use the selected backend, not the presence of an installed `uplift` command or
+a daemon PID, to decide which runtime executed. The audit scope is the
+evaluator registry (20 backends; `mol1` and `mol-1` count as one).
+
+| Status | Evaluators | Qualification boundary |
+|---|---|---|
+| Exact request reaches the native owner; GPU parity still open | ESMFold2, RF3, Chai-1, Protenix v2 | f102 verified refusal at the real loader for the current Biohub pins, Foundry revision, patched Chai wheel and no-CUDA Protenix worker. These checks do not prove a successful exact fold or speedup. |
+| Kit exists, but it is not an in-place substitution | licensed AF3, Boltz-1, ESMFold v1, vendored OpenDDE | The corresponding published kit pins OF3-converted P2, Boltz-2, ESMFold2, and OpenDDE 1.1.1 respectively. Keep the existing path rather than switch weights, changes in supported conditions, or runner source implicitly. |
+| No corresponding kit for this backend | AF2, Mol-1, RhoFold, DRfold2, NUMonomer, Zfold, RNAbpFlow, BioEmu2 | AF2 initial-guess is not the generic AF2 evaluator. BioEmu2 generates an ensemble; a predicted structure is not a substitute. |
+| No neural prediction | Sequence, Dummy, generated structures, Rosetta crystal scoring | Keep the existing evaluation; there is no learned forward to replace. |
+
+No existing production configuration was switched. To qualify a deployment,
+check a short held-out input through the same Astrolabe evaluator with the
+same weights, request, seed, precision and kit-compatible stock settings.
+Compare coordinates and confidence from the corresponding samples, then check
+two compatible requests for reuse of one owner and record cold and warm
+latencies separately. `ASTROLABE_MODEL_REQUEST_TRACE_PATH` records the provider
+attestation for the common daemon clients when available; RF3 retains
+`rf3_execution_provider.json` beside each successful exact request. Requested
+exact mode cannot use the kit's force or lever-ablation overrides.
 
 `alphafold3` returns provider environment for the explicit `p2` OF3-converted
 route, but `activate_provider` refuses it because the existing loaded

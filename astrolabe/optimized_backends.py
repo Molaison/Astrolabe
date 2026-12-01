@@ -247,8 +247,9 @@ _PROVIDER_RULES: dict[str, _ProviderRule] = {
             "OPENDDE_OPT",
             "outside",
             True,
-            "The hook wraps runner.batch_inference.get_default_runner. Astrolabe's "
-            "current adapter starts runner.batch_inference in a separate process.",
+            "The vendor-pinned Astrolabe runner and the kit's stock OpenDDE 1.1.1 "
+            "runner are not the same source; their staged inference paths need "
+            "a validated source and result contract before exact can be used.",
         ),
     ),
     "rf3": _ProviderRule(
