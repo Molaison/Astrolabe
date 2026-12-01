@@ -687,8 +687,9 @@ def snapshot_scores(
             if name == _FROZEN_AF3_FIELD:
                 if type(value) is not Blob or type(value.identity) is not Key:
                     raise UnsupportedNativeScoresState("frozen_af3_raw requires a frozen AF3 Raw Blob")
+                # The field codec validates the reference at put. Resolving
+                # the Raw closure belongs to persistence and readback.
                 encoded = {_FROZEN_AF3_TAG: _blob_record(value)}
-                _decode_frozen_af3_reference(encoded, data)
             else:
                 encoded = _encode_value(value, data, active)
             rows.append(
