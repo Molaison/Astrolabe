@@ -23,6 +23,7 @@ from astrolabe.evaluators.contract import (
     Axis, CoreExecution, CoreInputField, EvaluatorContract, Metric, SampleKey,
     SamplePrediction, StatePrediction, UnsupportedCondition,
 )
+from astrolabe.evaluators.protenix_msa_cache import ProtenixMSAEncodingCache, protenix_msa_encoding_scope
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
 from astrolabe.evaluators.utils import StandardScores, shutdown_model_handles
 from astrolabe.evaluators.wrappers.protenix import (
@@ -247,6 +248,7 @@ class ProtenixEvaluator(Evaluator):
         self.model_runner = model_runner
         self.use_constraints = bool(use_constraints)
         self._evaluation_lock = RLock()
+        self._msa_encodings = ProtenixMSAEncodingCache()
         self._prediction_kernel = None
         dump_dir = getattr(model_runner.configs, "dump_dir", None)
         self.output_dir = Path(dump_dir) if dump_dir is not None else None
@@ -262,6 +264,7 @@ class ProtenixEvaluator(Evaluator):
 
     def shutdown(self) -> None:
         with self._evaluation_lock:
+            self._msa_encodings.clear()
             if self._prediction_kernel is not None:
                 self._prediction_kernel.close()
                 self._prediction_kernel = None
@@ -344,20 +347,19 @@ class ProtenixEvaluator(Evaluator):
             projected = getattr(cplx_input, "constraint_ir", None)
             projected = projected if isinstance(projected, _ProtenixCoreConstraints) else {}
             constraints = {field: projected[field] for field in ("pocket", "contact") if field in projected}
-            prepared = protenix_from_dict_to_feature(
-                from_af3_to_protenix(
-                    cplx_input,
-                    oligo_name,
-                    use_constraints=self.use_constraints,
-                    core_constraints=constraints or None,
-                    ligand_references=projected.get("ligand_references"),
-                    use_native_polymer_modifications=core,
-                    use_templates=bool(
-                        getattr(self.model_runner.configs, "use_template", False)
-                    ),
+            native_input = from_af3_to_protenix(
+                cplx_input,
+                oligo_name,
+                use_constraints=self.use_constraints,
+                core_constraints=constraints or None,
+                ligand_references=projected.get("ligand_references"),
+                use_native_polymer_modifications=core,
+                use_templates=bool(
+                    getattr(self.model_runner.configs, "use_template", False)
                 ),
-                configs=self.model_runner.configs,
             )
+            with protenix_msa_encoding_scope(self._msa_encodings):
+                prepared = protenix_from_dict_to_feature(native_input, configs=self.model_runner.configs)
             data, atom_array, stats = prepared
             cyclic_chain_ids = {
                 str(chain_id)
