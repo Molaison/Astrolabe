@@ -18,6 +18,8 @@ import logging
 import math
 from pathlib import Path
 
+from astrolabe.evaluators.contract import CoreProjectionRejected
+
 from . import coordinator
 from .legacy import LEGACY_REFERENCE_CODECS, standard_scores_to_evidence, translate_legacy_state
 from .operations import Components, operation
@@ -136,6 +138,7 @@ class NativeFlow:
             phase: operation(phase, NativeInvocation, NativeReceipt, self._invoke,
                 version="native-flow/v1", model_identity=self.identity,
                 paid_boundary=boundary, reference_codecs=(self.resources.codec,),
+                terminal_errors=(CoreProjectionRejected,) if phase == "prediction" else (),
                 on_result=self._on_result)
             for phase, boundary in _BOUNDARIES.items()
         }
@@ -274,8 +277,11 @@ def _write_execution_summary(args, runtime, *, state):
     path = Path(out_dir) / "execution.json"
     attempts = []
     for row in runtime._records("attempt").values():
-        attempts.append({"component": row["component"], "boundary": row["boundary"],
-                         "status": row["status"]})
+        attempt = {"component": row["component"], "boundary": row["boundary"],
+                   "status": row["status"]}
+        if row["status"] == "failed" and "error" in row:
+            attempt["error"] = row["error"]
+        attempts.append(attempt)
     checkpoint = runtime.load("run/state")
     history = checkpoint["history"] if checkpoint is not None else runtime.history
     payload = {"runner": "astrolabe.design.coordinator", "recovery": "process_lifetime",

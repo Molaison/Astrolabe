@@ -10,6 +10,7 @@ from astrolabe.core.folding_input import CoreInput, snapshot_folding_inputs
 from astrolabe.evaluators.contract import (
     ConditionReceipt,
     CoreEvaluation,
+    CoreProjectionRejected,
     EvaluationRequest,
     EvaluatorContract,
     StatePrediction,
@@ -83,7 +84,7 @@ class Evaluator:
                 except UnsupportedCondition as error:
                     message = f"{type(self).__name__} {state} condition {index} ({condition.feature.value}): {error}"
                     if condition.required:
-                        raise UnsupportedCondition(message) from error
+                        raise CoreProjectionRejected(message) from error
                     receipts.append(ConditionReceipt(state, index, condition.feature, "skipped", str(error)))
                 else:
                     receipts.append(ConditionReceipt(state, index, condition.feature, "projected"))
@@ -113,6 +114,7 @@ class Evaluator:
         return CoreEvaluation(request.request_id, scores, predictions, tuple(receipts))
 
     def _project_core_condition(self, state, fold, value):
+        """Translate one condition without dispatching the model."""
         raise UnsupportedCondition("no projection is implemented")
 
     def _evaluate_core_projected(self, inputs, runtime_config):

@@ -162,6 +162,10 @@ class UnsupportedCondition(ValueError):
     """The adapter cannot preserve this particular condition."""
 
 
+class CoreProjectionRejected(UnsupportedCondition):
+    """A required condition was rejected before any projected state was dispatched."""
+
+
 @dataclass(frozen=True, slots=True)
 class EvaluationRequest:
     inputs: Mapping[str, CoreInput]
