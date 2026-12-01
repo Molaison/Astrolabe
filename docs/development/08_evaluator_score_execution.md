@@ -380,5 +380,8 @@ CIF，与带 trace 的 `off` 对照仅写入时间不同，pLDDT 和 pTM 同值�
 调用 `Boltz1.load_from_checkpoint`，默认读 `boltz1_conf.ckpt`，而固定 kit
 登记的是 `boltz2_conf.ckpt`。ESMFold v1 的 loader 使用
 `esmfold.v1.esmfold.ESMFold` 和默认 `esmfold_3B_v1.pt`，固定 kit 登记的是
-`biohub/ESMFold2` 和 `biohub/ESMFold2-Fast`。实际部署路径的启动和参数检查记录在
+`biohub/ESMFold2` 和 `biohub/ESMFold2-Fast`。本地 `main` 的 `125f740`
+另用 f102 原 `esmfold_3B_v1.pt` 和 TY3 已验收的 Boltz-1 Python、源码与
+`boltz1_conf.ckpt` 分别复跑 `astrolabe run`。两次也都只报各自的 provider
+模型不匹配，退出码均为 2。实际部署路径的启动和参数检查记录在
 `/tmp/astrolabe-evaluator-exact.E64Mum/deployed-source-compatibility.u8fap2`。
