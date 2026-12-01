@@ -77,7 +77,14 @@ AF3 owner 的 cyclic 配置固定。请求配置不同必须显式报错，不�
 
 ## Raw、Score 与成员提交
 
-下述是现有持久路径。对于[拟议的无 PAE 文件协议](loss.md#default-confidence)，预测 owner 在持久 Raw 发布前用同一样本的观测出分；Raw 改存冻结的 PAE 衍生结果和评分请求覆盖清单，后续 CPU Score 不再读取矩阵。恢复核对原请求和完整 Raw；显式 root 导入另外核对目标计划是否被覆盖，不因当前入口允许改 Loss 就沿用旧 Raw。未提交 Raw 的请求仍遵守下述 unknown 围栏。先验收恢复和导入，再改交付格式；保留旧协议和回执。
+显式 [TypedRefinementTrial](../../astrolabe/design/native_typed_trial.py) 可组合
+[无 PAE 文件预测](loss.md#default-confidence)、冻结 Score 和现有搜索策略。
+预测 owner 在 Raw 发布前计算每个样本的衍生值，保存样本坐标、分数所用标签及
+查询覆盖。冷恢复核对原请求和完整 Raw，沿用已交付的 Score 或继续提交成员。
+预测已发出但没有完整 Raw 时，仍按下表处理。旧 `RefinementTrial` 保留原请求和回执。
+
+配置型 refinement 现有持久路径如下。对无 PAE 文件的配置型 root 导入，仍需核对
+目标 Score 计划是否受源 Raw 覆盖。
 
 串行 durable refinement 使用以下持久轮次：
 
@@ -301,10 +308,11 @@ Structset 已入库坐标，但没导入预测分数，因此不报告本轮 GPU
 | `Astrolabe-izo.22` | 本地 `main` 的 `c177437`、`1755d30` 接通公开 `Runtime.call` 的显式 typed factory。AF2 单样本 CPU 归档回放读回 v1 无条件输入。v2 恢复读回初猜附件、已应用与已跳过条件、选中 `SampleKey` 和对应坐标。原 Raw 不完整或来自另一有效请求时不能消费，恢复新增前向为零。 | `/tmp/astrolabe-audit-typed-raw-main.4MZbr9Uy`。配置型 refinement 和无矩阵 Raw 仍由 `Astrolabe-izo.3` 跟踪。 |
 | `Astrolabe-izo.3` | 显式 [`make_archive_free_af3_operation`](../../astrolabe/design/native_archive_free_prediction.py) 沿用 AF3 的条件投影和原生打分，冷读经 Runtime 保留两份样本的坐标与冻结值。此入口仅在请求暂存区物化 CIF，完整 PAE 在冻结后释放。CPU 回放未写原生置信度文件或 legacy 坐标投影，冷读新增预测为零，缺 Raw 保持 `unknown`。 | `/tmp/astrolabe-audit-af3-archive-operation.sWUiSkFt`。旧 typed 入口对照仍读到两份 7×7 PAE。配置型串行与隔离 Score、成员提交和 root 导入仍待接通。 |
 | `Astrolabe-izo.3` | 显式 [`make_frozen_af3_score_operation`](../../astrolabe/design/native_confidence_score.py) 从已提交 Raw 读取指定复合物的冻结查询。每项先在样本间等权平均，再按原发布单位应用调用方给出的权重。`Assessment` 绑定原证据、评分项及权重的版本、置信度计划和历史。 | f102 CPU 两样本对照的整体 pLDDT 为 0.75714286，A→B 全区块 PAE 为 6.25 Å。权重 `(1, -0.05)` 和 `(2, -0.05)` 得到 0.44464286 和 1.20178571。重启后均读原 Score，累计一份预测请求。未覆盖的 12 Å cutoff 和在 10 Å 缺 frame mask 的必需查询分别拒绝。证据 `/tmp/astrolabe-audit-af3-frozen-score.msFD1FKC`。 |
+| `Astrolabe-izo.3` | 本地 `main@fe61f2d` 从 `DesignRun` 验收 typed 根和提案子成员。根在 Raw 发布后中断，恢复从持久 Raw 评分并提交。子成员在 Score 发布后中断，恢复用原 Score 提交。缺 Raw 的已发出请求仍为 `unknown`，旧 v1 成员与分数可冷读。 | `/tmp/astrolabe-audit-typed-trial-main.CTLMuEnh`。每次根预测返回两份合成 AF3 样本，根恢复累计一份预测。根加子成员累计两份。具名 Score 回放为 0.3546428571，改 cutoff 时恢复拒绝。 |
 | `Astrolabe-izo.24` | 本地 `main@c88b32c` 的 `run` 和 `run --dry-run` 在初始化前报告 BioEmu2 的隔离共享能力，拒绝 `shared` 和独立 Score 队列。显式 `replicated`、队列为 0 的预演通过。 | `daemon backends --json` 提供同一能力声明。BioEmu2 保留每 worker 一个私有 owner。 |
 | `Astrolabe-izo.25` | 本地 `main@81f559e` 接入 RF3 原生逐链 A3M 行复用。33 组 CPU 对照在设备交接前逐值一致。相同输入的 MSA loader 中位数由 20.81 ms 到 1.34 ms，完整准备中位数从 3.753 s 到 3.776 s。 | [原生输入、逐组对照及计时](../../verification/rf3_preparation/README.md)。候选路径的 RF3 权重前向待验收。 |
 | `Astrolabe-izo.25` | Protenix v2.0.0 的 Evaluator 在原生配对与 token 映射之前复用逐链 MSA 编码。两链均有 301 行时，原输入复用两条链，单链改序列、A3M 或长度只重编码该链。完整重算与复用的 13 组对照各有 90 个张量、数组或坐标注解，逐值一致。同输入三次暖态准备中位数从 55.45 ms 到 40.01 ms。 | `/tmp/astrolabe-audit-protenix-msarows.RHFecf1O/comparison-final.log`。f102 CPU、原生准备到设备交接前，使用原 CCD；本次未运行权重或测模板复用。 |
-| `Astrolabe-izo.26` | f102 原 Uplift 批次各有 3 个任务。单 worker 全部交付。同卡两个初始任务在取得 `evaluation_memory` 租约之前等待约 86 分钟，随后因原生 admission 遥测错误终止。第三个原待处理任务补位，在同一物理 GPU 完成四次评估并交付。它的四个 Structset Beam objective 与单 worker 对应值逐项一致。 | 原队列和尝试位于 `/tmp/astrolabe-af3-same-card.IKfp1xJI`，终态回执和入库在 `/tmp/astrolabe-audit-af3-existing-runs.ugW9tstM`。同卡成功并发、吞吐及实际峰值仍待验收。GPU 锁与内层等候另见 `Astrolabe-izo.32`。 |
+| `Astrolabe-izo.26`、`Astrolabe-izo.32` | f102 原 Uplift 批次单 worker 交付 3/3。同卡原批次的两个初始任务在 `evaluation_memory` 前等待约 86 分钟，随后因遥测错误终止，第三项补位并交付。沿用原 RTX 3090、权重、输入、seed 和每任务 8192 MiB 做主线复验。单 worker 交付 4 个坐标，4 项 Beam objective 与原批次逐项一致。两个 Uplift 槽共享一个宿主 broker，内层预算每模型 4096 MiB 驻留和 4096 MiB 工作区。第二项在已有加载时立即被拒绝，第三项补位。第一、三项交付 8 个坐标，8 项 Beam objective 与原单 worker 逐项一致，34 笔租约均释放。 | 原批次 `/tmp/astrolabe-af3-same-card.IKfp1xJI`。主线公开回执、Structset 对照和 broker 日志 `/tmp/astrolabe-audit-af3-same-card-main.leDH9nuw`。单进程显存的约 1 秒采样最大值为 2346 MiB，设备合计 2805 MiB。真实双驻留、两次前向重叠和并发吞吐仍待验证。 |
 | `Astrolabe-izo.30` | 本地 `main@5080474` 在 AF3 原生 writer 后为每次 Core 调用留存已物化 CIF。同 step/state 两个受控请求分别读回各自样本和置信度。移走并重写旧 native 和投影路径后，两份 Core 回执仍可读取。 | `/tmp/astrolabe-audit-af3-coordinates.yZVdnmj7/replay.log`。CPU 原生写盘回放。 |
 | `Astrolabe-izo.31` | 本地 `main@29dc2ae` 沿用持久 journal 中的原科学身份，从已交付 Score 恢复。公开隔离 Dummy CLI 的自动暂存目录对照与显式目录对照各提交 1 个成员，恢复新增前向为零。改变 seed 的对照在提交前退出。 | `/tmp/astrolabe-audit-raw-scratch.M6gjgBRr`。旧暂存目录保留，源 Raw 可在不同的目标暂存目录导入。 |
 
