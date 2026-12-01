@@ -4,6 +4,9 @@ from collections import defaultdict
 from dataclasses import replace
 import logging
 from pathlib import Path
+from shutil import copyfile
+from tempfile import mkdtemp
+from threading import RLock
 from typing import Any
 
 import numpy as np
@@ -121,6 +124,7 @@ class ESMFold2Evaluator(Evaluator):
     ) -> None:
         self._model_name = model_name
         self._device = device
+        self._evaluation_lock = RLock()
         self.raw_model_results_dir = Path(raw_model_results_dir) if raw_model_results_dir else None
         self.runner = runner or ESMFold2Runner(
             python_bin=python_bin,
@@ -212,7 +216,12 @@ class ESMFold2Evaluator(Evaluator):
         raw_dir.mkdir(parents=True, exist_ok=True)
         return self.runner.run(input_feat, raw_dir)
 
-    def prepare_output(self, output, inputs, runtime_config, *, core=False):
+    def evaluate(self, inputs=None, runtime_config=None):
+        with self._evaluation_lock:
+            return super().evaluate(inputs, runtime_config)
+
+    def prepare_output(self, output, inputs, runtime_config, *, sample_directory=None):
+        core = sample_directory is not None
         names = [job["name"] for job in output["jobs"]]
         structure_dir = structure_directory(global_config.out_dir, getattr(self, "alias", None))
 
@@ -237,6 +246,7 @@ class ESMFold2Evaluator(Evaluator):
             jobname = f"step_{global_config.step:03d}_{oligo_name}"
             source_path = Path(job["structure_path"])
             target_path = structure_dir / f"{jobname}_model.cif"
+            sample_path = sample_directory / target_path.name if core else target_path
             # Biohub omits occupancy for its single-conformer predictions, but
             # downstream structure readers require it. Keep the native file
             # untouched and preserve every existing CIF value (no float rewrite).
@@ -248,9 +258,11 @@ class ESMFold2Evaluator(Evaluator):
                 cif["_atom_site.occupancy"] = ["1.0"] * len(cif["_atom_site.id"])
                 writer = MMCIFIO()
                 writer.set_dict(cif)
-                writer.save(str(target_path))
+                writer.save(str(sample_path))
             else:
-                target_path.write_text(source_path.read_text(encoding="utf-8"), encoding="utf-8")
+                sample_path.write_text(source_path.read_text(encoding="utf-8"), encoding="utf-8")
+            if core:
+                copyfile(sample_path, target_path)
             project_structure(target_path, global_config.out_dir, getattr(self, "alias", None))
             complex_paths[oligo_name] = target_path
 
@@ -298,10 +310,20 @@ class ESMFold2Evaluator(Evaluator):
             chain_pair_scores=chain_pair_scores or None,
         )
 
-    def _evaluate_core_projected(self, inputs, runtime_config):
-        prepared = self.prepare_input(inputs, runtime_config, core=True)
-        output = self.run_function(prepared)
-        scores = self.prepare_output(output, inputs, runtime_config, core=True)
-        return scores, tuple(
-            _core_prediction(job, scores.complex_paths[job["name"]]) for job in output["jobs"]
-        )
+    def _evaluate_core_projected(self, inputs, runtime_config, *, sample_directory=None):
+        # The runner reuses its raw filenames. Finish copying the evidence before
+        # another call can write there, and keep the legacy step paths as projections.
+        with self._evaluation_lock:
+            prepared = self.prepare_input(inputs, runtime_config, core=True)
+            output = self.run_function(prepared)
+            if sample_directory is None:
+                root = structure_directory(global_config.out_dir, getattr(self, "alias", None))
+                sample_directory = Path(mkdtemp(prefix="core-", dir=root))
+            scores = self.prepare_output(output, inputs, runtime_config, sample_directory=sample_directory)
+            return scores, tuple(
+                _core_prediction(job, sample_directory / scores.complex_paths[job["name"]].name)
+                for job in output["jobs"]
+            )
+
+    def _evaluate_core_projected_for_sample_loss(self, inputs, runtime_config, sample_directory, *, conditioned):
+        return self._evaluate_core_projected(inputs, runtime_config, sample_directory=sample_directory)
