@@ -14,6 +14,7 @@ import os
 import uuid
 from collections import Counter
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -36,6 +37,30 @@ from astrolabe.utils.mmcif_ids import int_id_to_str_id
 
 logger = logging.getLogger(__name__)
 
+VDM_PAIR_DAEMON_FACTORY = "astrolabe.mutators.vdm:vdm_pair_daemon_factory"
+_PROPOSER_INPUTS = (
+    "structure_path", "binder_chain", "binder_sequence", "mutable_positions",
+    "library_path", "reference_sequence", "max_total_mutations", "max_edits",
+    "sites", "parameters", "excluded_aas",
+)
+_SKIPPED_SEARCH = {"no_op_no_mutable_positions", "no_op_zero_budget"}
+
+
+@dataclass(frozen=True)
+class PreparedVdmPairProposal:
+    """One coordinator-owned input snapshot and its current runtime handoff."""
+
+    _features: dict = field(repr=False)
+    runtime: dict = field(repr=False)
+
+    def snapshot(self):
+        return copy.deepcopy(self._features)
+
+
+def _file_sha256(path):
+    with Path(path).open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
 
 def _integer(value, label, *, maximum=None):
     if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 0:
@@ -54,6 +79,57 @@ def _sequence(value, label):
 def _load_proposer():
     from astrolabe.mutators.vdm_geometry import propose_pair_including_existing
     return propose_pair_including_existing
+
+
+def _skip_search_status(features):
+    if not features["mutable_positions"]:
+        return "no_op_no_mutable_positions"
+    if features["max_edits"] == 0:
+        return "no_op_zero_budget"
+    return None
+
+
+def _compute_native_pair(features):
+    """Run the original proposer without coordinator state or artifact writes."""
+    if (status := _skip_search_status(features)) is not None:
+        return {"designed_sequence": features["sequence"], "status": status, "metadata": {}}
+    kwargs = copy.deepcopy({key: features[key] for key in _PROPOSER_INPUTS})
+    if features["pair_count"] == 1:
+        proposer = _load_proposer()
+    else:
+        from astrolabe.mutators.vdm_geometry import propose_pair_set
+        proposer = propose_pair_set
+        kwargs["pair_count"] = features["pair_count"]
+    try:
+        inspect.signature(proposer).bind(**kwargs)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"NEED_DECISION: propose_pair signature cannot accept the agreed keyword API: {exc}") from exc
+    return proposer(**kwargs)
+
+
+def vdm_pair_daemon_factory(settings):
+    """Keep the CPU proposer resident, but read structure/library per request."""
+    from astrolabe.model_execution import kernel_handler
+
+    def load(_):
+        def infer(request):
+            # No-match and other native terminal statuses are ordinary results;
+            # the coordinator classifies them only after checking input identity.
+            return _compute_native_pair(request["features"])
+
+        return infer, {"device": "cpu"}
+
+    return kernel_handler(
+        settings, load,
+        lifecycle={"backend": "vdm_pair", "resource": "cpu",
+                   "residency": "resident_kernel", "weights_loaded": False},
+    )
+
+
+def _clear_runtime_preview(runtime):
+    if runtime is not None:
+        runtime["vdm_pair_roles"] = None
+        runtime["vdm_pair_preview"] = None
 
 
 def _site_map_object(pairs):
@@ -232,9 +308,7 @@ class VdmPairMutator(Mutator):
         # Never leave a prior step's pair set usable after no-match or failure.
         if self.site_map_path is not None:
             self.last_mutation_telemetry = {"mutator": self.name, "oligos": {}}
-        if runtime_config is not None:
-            runtime_config["vdm_pair_roles"] = None
-            runtime_config["vdm_pair_preview"] = None
+        _clear_runtime_preview(runtime_config)
         return super().mutate(protomer, evaluation_scores, runtime_config)
 
     def __init__(self, *, library_path, binder_chain=None, position_selector=None,
@@ -370,7 +444,34 @@ class VdmPairMutator(Mutator):
             if self._site_inputs(inputs["complex"], features) != inputs:
                 raise ValueError("vdm_pair site_map structure/library/target input changed after preparation.")
 
-    def prepare_mutation_input(self, protomers, evaluation_scores, runtime_config):
+    def _check_proposal_inputs(self, features):
+        self._check_site_source(features)
+        identity = features.get("_proposal_input_identity")
+        if identity is None:
+            return
+        if self.site_map_path is None:
+            observed = {"structure_sha256": _file_sha256(features["structure_path"])}
+            if "library_sha256" in identity:
+                observed["library_sha256"] = _file_sha256(features["library_path"])
+        else:
+            # _check_site_source already checked these file identities against disk.
+            observed = {key: features["site_inputs"][key] for key in identity}
+        if observed != identity:
+            raise ValueError("vdm_pair proposal structure/library input changed after preparation.")
+
+    def prepare_proposal(self, protomers, evaluation_scores, runtime_config):
+        """Pin the evaluated structure and library on the coordinator before transport."""
+        runtime = {} if runtime_config is None else runtime_config
+        _clear_runtime_preview(runtime)
+        if self.site_map_path is not None:
+            self.last_mutation_telemetry = {"mutator": self.name, "oligos": {}}
+        features = self.prepare_mutation_input(
+            protomers, evaluation_scores, runtime, _pin_proposal_inputs=True,
+        )
+        return PreparedVdmPairProposal(features, runtime)
+
+    def prepare_mutation_input(self, protomers, evaluation_scores, runtime_config, *,
+                               _pin_proposal_inputs=False):
         native_budget = self.n_mutations()
         if native_budget == 0:
             raise ProposalInfeasible(
@@ -437,6 +538,10 @@ class VdmPairMutator(Mutator):
         structure_path = active.complex_paths.get(name)
         if not structure_path:
             raise FileNotFoundError("vdm_pair active complex has no structure.")
+        identity = None
+        if _pin_proposal_inputs:
+            structure_path = str(Path(structure_path).resolve())
+            identity = {"structure_sha256": _file_sha256(structure_path)}
         structure_sequences, numbering, chain_map = _structure_sequences(structure_path)
         expected = {c: str(all_protomers[p].sequence) for c, p in chains}
         if structure_sequences != expected:
@@ -571,7 +676,41 @@ class VdmPairMutator(Mutator):
             **({"site_source": site_source} if site_source is not None else {})}
         if site_source is not None:
             features["site_inputs"] = self._site_inputs(name, features)
+        if identity is not None:
+            if _skip_search_status(features) is None:
+                identity["library_sha256"] = (
+                    features["site_inputs"]["library_sha256"] if site_source is not None
+                    else _file_sha256(self.library_path)
+                )
+            features["_proposal_input_identity"] = identity
         return {name: features}
+
+    def _validate_native_result(self, features, result):
+        if not isinstance(result, dict) or not {"designed_sequence", "status", "metadata"} <= result.keys():
+            raise ValueError("NEED_DECISION: propose_pair must return dict with designed_sequence, status, metadata.")
+        status = result["status"]
+        if self.site_map_path is not None and status != "proposed":
+            logger.error("vdm_pair mapped search failed: %s", {
+                "status": status, "site_source": features["site_source"],
+                "site_inputs": features["site_inputs"], "metadata": result["metadata"]})
+            if status == "no_match":
+                raise ProposalInfeasible(
+                    "vdm_site_map_no_match",
+                    f"vdm_pair site_map live endpoint search failed: {status}.",
+                )
+            raise ValueError(f"vdm_pair site_map live endpoint search failed: {status}.")
+        if status == "no_match" or status in _SKIPPED_SEARCH:
+            raise ProposalInfeasible(
+                "vdm_pair_no_match",
+                f"vdm_pair did not produce a candidate: {status}.",
+            )
+        if features["pair_count"] > 1 and status != "proposed":
+            if status == "insufficient_pairs":
+                raise ProposalInfeasible(
+                    "vdm_pair_set_insufficient_pairs",
+                    f"vdm_pair insufficient complete disjoint pairs: {status}; required {features['pair_count']}.",
+                )
+            raise ValueError(f"vdm_pair insufficient complete disjoint pairs: {status}; required {features['pair_count']}.")
 
     def compute_mutation(self, mutation_input_features):
         outputs = {}
@@ -579,61 +718,51 @@ class VdmPairMutator(Mutator):
             # Keep an immutable-to-the-provider snapshot for output validation.
             features = copy.deepcopy(features)
             self._check_site_source(features)
-            if not features["mutable_positions"] or features["max_edits"] == 0:
-                result = {"designed_sequence": features["sequence"],
-                          "status": "no_op_no_mutable_positions" if not features["mutable_positions"]
-                          else "no_op_zero_budget", "metadata": {}}
-            else:
-                keys = ("structure_path", "binder_chain", "binder_sequence", "mutable_positions",
-                        "library_path", "reference_sequence", "max_total_mutations",
-                        "max_edits", "sites", "parameters", "excluded_aas")
-                if features["pair_count"] == 1:
-                    proposer = _load_proposer()
-                else:
-                    from astrolabe.mutators.vdm_geometry import propose_pair_set
-                    proposer = propose_pair_set
-                kwargs = copy.deepcopy({k: features[k] for k in keys})
-                if features["pair_count"] != 1:
-                    kwargs["pair_count"] = features["pair_count"]
-                try:
-                    inspect.signature(proposer).bind(**kwargs)
-                except (TypeError, ValueError) as exc:
-                    raise ValueError(f"NEED_DECISION: propose_pair signature cannot accept the agreed keyword API: {exc}") from exc
-                result = proposer(**kwargs)
+            result = _compute_native_pair(features)
             self._check_site_source(features)
-            if not isinstance(result, dict) or not {"designed_sequence", "status", "metadata"} <= result.keys():
-                raise ValueError("NEED_DECISION: propose_pair must return dict with designed_sequence, status, metadata.")
-            if self.site_map_path is not None and result["status"] != "proposed":
-                logger.error("vdm_pair mapped search failed: %s", {
-                    "status": result["status"], "site_source": features["site_source"],
-                    "site_inputs": features["site_inputs"], "metadata": result["metadata"]})
-                if result["status"] == "no_match":
-                    raise ProposalInfeasible(
-                        "vdm_site_map_no_match",
-                        f"vdm_pair site_map live endpoint search failed: {result['status']}.",
-                    )
-                raise ValueError(f"vdm_pair site_map live endpoint search failed: {result['status']}.")
-            if result["status"] in {"no_match", "no_op_no_mutable_positions", "no_op_zero_budget"}:
-                raise ProposalInfeasible(
-                    "vdm_pair_no_match",
-                    f"vdm_pair did not produce a candidate: {result['status']}.",
-                )
-            if features["pair_count"] > 1 and result["status"] != "proposed":
-                if result["status"] == "insufficient_pairs":
-                    raise ProposalInfeasible(
-                        "vdm_pair_set_insufficient_pairs",
-                        f"vdm_pair insufficient complete disjoint pairs: {result['status']}; required {features['pair_count']}.",
-                    )
-                raise ValueError(f"vdm_pair insufficient complete disjoint pairs: {result['status']}; required {features['pair_count']}.")
+            self._validate_native_result(features, result)
             outputs[name] = {"result": copy.deepcopy(result), "features": features}
         return outputs
+
+    def compute_proposal(self, prepared, *, client):
+        """Return native output. Apply it locally with prepare_mutation_output.
+
+        The daemon sees only the proposer's inputs, not coordinator state. Its
+        raw result cannot replace the local features or publish a preview.
+        """
+        _clear_runtime_preview(prepared.runtime)
+        (name, features), = prepared.snapshot().items()
+        self._check_proposal_inputs(features)
+        keys = (*_PROPOSER_INPUTS, "sequence", "pair_count")
+        result = client.request({"features": copy.deepcopy({key: features[key] for key in keys})})
+        self._check_proposal_inputs(features)
+        if not isinstance(result, dict) or not isinstance(result.get("status"), str):
+            raise ValueError("vdm_pair daemon returned an invalid native result.")
+        if (expected := _skip_search_status(features)) is not None:
+            if result["status"] != expected or result.get("designed_sequence") != features["sequence"]:
+                raise ValueError("vdm_pair daemon skipped a different native proposal.")
+        else:
+            metadata = result.get("metadata")
+            identity = features["_proposal_input_identity"]
+            if (not isinstance(metadata, Mapping)
+                    or any(metadata.get(key) != value for key, value in identity.items())
+                    or metadata.get("binder_chain") != features["binder_chain"]
+                    or metadata.get("original_binder_sequence") != features["sequence"]):
+                raise ValueError("vdm_pair daemon result does not match the prepared inputs.")
+            if (result["status"] in {"no_match", "insufficient_pairs"}
+                    and result.get("designed_sequence") != features["sequence"]):
+                raise ValueError("vdm_pair daemon returned an infeasible status with a changed sequence.")
+        self._validate_native_result(features, result)
+        return {name: {"result": copy.deepcopy(result), "features": features}}
 
     def prepare_mutation_output(self, mutation_output, protomers, evaluation_scores, runtime_config):
         if len(mutation_output) != 1:
             raise ValueError("vdm_pair output must contain exactly one joint proposal.")
         name, output = next(iter(mutation_output.items()))
         features, result = output["features"], output["result"]
-        self._check_site_source(features)
+        if "_proposal_input_identity" in features:
+            _clear_runtime_preview(runtime_config)
+        self._check_proposal_inputs(features)
         proto = protomers[features["binder_protomer"]]
         current = features["sequence"]
         if str(proto.sequence) != current:
@@ -775,7 +904,7 @@ class VdmPairMutator(Mutator):
                     **({"site_source": features["site_source"], "site_inputs": features["site_inputs"]}
                        if self.site_map_path is not None else {})},
                     indent=2, allow_nan=False)+'\n')
-            self._check_site_source(features)
+            self._check_proposal_inputs(features)
             if pending:
                 manager.add_mutations(pending, len(pending))
                 if any(m not in (manager.segments[s].mutations or []) for s, m in pending):
