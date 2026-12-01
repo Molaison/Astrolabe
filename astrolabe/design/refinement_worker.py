@@ -49,6 +49,16 @@ _RESULT_KEYS = {
 }
 
 
+def _worker_codecs():
+    from .configured_frozen_af3 import CONFIGURED_FROZEN_AF3_CODECS
+
+    return {codec.identity: codec for codec in (
+        *REFINEMENT_REFERENCE_CODECS, *LEGACY_REFERENCE_CODECS,
+        *CONFIGURED_FROZEN_AF3_CODECS,
+        design_codec, ArrayCodec(), JSONCodec(), _SCORE_RECEIPT_CODEC,
+    )}
+
+
 def _json(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
@@ -186,10 +196,7 @@ def read_root_prediction(path):
     if path.name != task["_request_hash"] + ".json":
         raise ContractConflict("expected a completed raw receipt, not an issued/Score receipt")
     reader.data = DataStore(reader.root.parent / ".framework" / "data")
-    reader.codecs = {codec.identity: codec for codec in (
-        *REFINEMENT_REFERENCE_CODECS, *LEGACY_REFERENCE_CODECS,
-        design_codec, ArrayCodec(), JSONCodec(), _SCORE_RECEIPT_CODEC,
-    )}
+    reader.codecs = _worker_codecs()
     for codec in reader.codecs.values():
         reader.data.register(codec)
     receipt = reader._read(path, task)
@@ -288,14 +295,7 @@ class _Worker:
         self.receipts.mkdir(parents=True, exist_ok=True)
         self.assemblies = tuple(assemblies)
         self.data = DataStore(Path(data_root))
-        self.codecs = {
-            codec.identity: codec
-            for codec in (
-                *REFINEMENT_REFERENCE_CODECS, *LEGACY_REFERENCE_CODECS,
-                design_codec, ArrayCodec(), JSONCodec(),
-                _SCORE_RECEIPT_CODEC,
-            )
-        }
+        self.codecs = _worker_codecs()
         for codec in self.codecs.values():
             self.data.register(codec)
         self.run = _load_run_module()
@@ -304,6 +304,12 @@ class _Worker:
         self.session_root.mkdir(parents=True, exist_ok=True)
         cfg = OmegaConf.create(config_yaml)
         cfg._set_flag("allow_objects", True)
+        self.prediction_artifact = OmegaConf.select(cfg, "search.prediction_artifact")
+        self.frozen_queries = {}
+        if self.prediction_artifact is not None and role != "score":
+            from .configured_refinement import _validate_configured_losses
+
+            self.frozen_queries = _validate_configured_losses(self.run, cfg)
         self.data.reuse_durable_closures = bool(
             OmegaConf.select(cfg, "search.execution.reuse_durable_closures", default=False)
         )
@@ -607,6 +613,9 @@ class _Worker:
                 ResourceClient.from_env(), backend="configured-score", phase="score",
                 identity=task["_request_hash"],
             )
+        frozen_request_id = None
+        if self.prediction_artifact is not None:
+            frozen_request_id = (prior or raw_receipt)["_request_hash"]
         with lease:
             with self.context.activate(candidate, translation=self.translation, data=self.data):
                 with self._output(root, task["seed"]):
@@ -615,7 +624,8 @@ class _Worker:
                     self.run._ensure_evaluation_complex_poses(self.args, scores, self.loss)
                     try:
                         measurement = measure_configured_scores(
-                            self.loss, scores, runtime_config, self.assemblies,
+                            self.loss, scores, runtime_config, self.assemblies, data=self.data,
+                            frozen_request_id=frozen_request_id,
                         )
                     finally:
                         # Poses are process-local scratch, not transport state.
@@ -641,6 +651,7 @@ class _Worker:
         from astrolabe.argparser import set_random_seeds
         from astrolabe.core import global_config
         from astrolabe.model_execution import capture_random_state
+        from .configured_refinement import _prediction_capture
 
         started = time.perf_counter()
         if self.closed or self._cleanup_requested or os.getpid() != self.pid:
@@ -711,6 +722,11 @@ class _Worker:
                                 self.args, self.evaluator,
                                 {"step": task["step"], "raw_model_results_dir": str(raw)},
                                 task["step"], list(self.assemblies), loss_computer=self.loss,
+                                **_prediction_capture(
+                                    self.prediction_artifact, self.data,
+                                    raw.parent / "structures" / "frozen-af3", request_hash,
+                                    self.frozen_queries,
+                                ),
                             )
                         finally:
                             self.args.skip_complex_poses = skip_poses
@@ -752,10 +768,7 @@ def read_raw_receipt(data_root, output_root, task):
     reader = SimpleNamespace(
         root=Path(output_root).expanduser().resolve(),
         data=SimpleNamespace(root=Path(data_root)),
-        codecs={codec.identity: codec for codec in (
-            *REFINEMENT_REFERENCE_CODECS, *LEGACY_REFERENCE_CODECS,
-            design_codec, ArrayCodec(), JSONCodec(), _SCORE_RECEIPT_CODEC,
-        )},
+        codecs=_worker_codecs(),
     )
     return _Worker._read(reader, reader.root / "receipts" / (task["_request_hash"] + ".json"), task)
 

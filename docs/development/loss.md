@@ -68,6 +68,28 @@
 
 Runtime 交付逐样本的轴域、方向、单位、分母、值或缺失原因，以及 AF3 Core 实际提供的样本坐标。新回执只发布这一份 Raw，不写入稠密数组或 legacy `StandardScores` 快照。`read_matrix_free_prediction` 核对 Raw、请求和计划，`required` 要求请求的每一项在该状态的所有样本上有精确覆盖和可用值。Runtime 重新进入已完成的调用时可直接读取这些冻结值，预测已发出但 Raw 未完成仍按 `unknown` 处理。
 
+配置型 `native_refinement` 用 `search.prediction_artifact: af3_frozen_confidence`
+显式选用同一份默认计划。串行与隔离 worker 都通过 AF3 Core 发布逐样本 CIF 和冻结查询。
+Score 沿用 `LossEngine` 的阶段表达式。旧的 `plddt`、`ptm` 和适用的 `iptm`
+保留首 seed 的归约。`frozen_af3_confidence` 按 `quantity`、`chains`、`direction`、
+`reduction` 和 `cutoff` 核对覆盖，对同一复合物的所有已交付样本取等权平均，
+并保留该项的发布单位。整体 PAE 均值以 Å 交付，可用以下配置计算。
+
+```yaml
+search:
+  prediction_artifact: af3_frozen_confidence
+loss:
+  loss_terms:
+    FrozenMeanPAE:
+      _type: frozen_af3_confidence
+      quantity: pae_mean
+      reduction: mean
+```
+
+选用 `stages.default.weighted_score_expression: plddt - 0.05 * FrozenMeanPAE`
+可组合旧 pLDDT 和该冻结值。隔离 `fixed_request` 根回执可导入到新运行，修改权重后复用原样本。
+新评分请求超出原覆盖或必需值缺失时，导入会在开 Score worker 前拒绝。
+
 #### 具名 Cα 接触 PAE
 
 调用方通过 [`make_named_pae_af3_operation`](../../astrolabe/design/native_confidence_prediction.py) 和 `NamedPAEPredictRequest.contact_pae` 显式附加计划。每个 `NamedContactPAE` 指定预测状态、名称、左右 Selector、方向、归约和以 Å 为单位的 cutoff。v1 使用 `source: sample`、`identity: complex` 的 `positions()` 表达式。预测发出前冻结计划，在每个样本的原始坐标上解析选区，复用 `contact_pae` 的 Cα 距离 `< cutoff` 和有向 PAE 归约。缺原始坐标、无法验证轴映射或有链对无接触时，具名计划无法完成。

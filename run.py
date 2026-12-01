@@ -2196,7 +2196,7 @@ def _build_evaluation_work_items(
     ]
 
 
-def _execute_evaluation_work_item(work_item: EvaluationWorkItem) -> EvaluationResultItem:
+def _execute_evaluation_work_item(work_item: EvaluationWorkItem, *, capture=None) -> EvaluationResultItem:
     result = _evaluate_with_observability(
         work_item.evaluator,
         work_item.inputs,
@@ -2205,6 +2205,7 @@ def _execute_evaluation_work_item(work_item: EvaluationWorkItem) -> EvaluationRe
         oligo_names=work_item.oligo_names,
         detail=work_item.detail,
         sample_loss=work_item.sample_loss,
+        capture=capture,
     )
     return EvaluationResultItem(work_item=work_item, evaluation_result=result)
 
@@ -2279,12 +2280,16 @@ def _execute_evaluation_work_items(
     args,
     work_items: list[EvaluationWorkItem],
     loss_computer: LossEngine | None,
+    *,
+    capture=None,
 ) -> list[EvaluationResultItem]:
+    if capture is not None and len(work_items) != 1:
+        raise ValueError("Durable frozen prediction requires one complete evaluation request")
     if not _overlap_cpu_postprocess_enabled(args, work_items):
         return [
             _finalize_evaluation_result_item(
                 args,
-                _execute_evaluation_work_item(work_item),
+                _execute_evaluation_work_item(work_item, capture=capture),
                 loss_computer,
             )
             for work_item in work_items
@@ -2394,6 +2399,7 @@ def _evaluate_with_observability(
     oligo_names: list[str] | None,
     detail: str,
     sample_loss: bool = False,
+    capture=None,
 ) -> Any:
     outgoing = snapshot_folding_inputs(inputs)
     # The factory assigns the configured alias. Take it from this dispatch,
@@ -2426,7 +2432,11 @@ def _evaluate_with_observability(
         oligo=_format_oligo_names(oligo_names), detail=detail,
     ) as span:
         try:
-            if sample_loss:
+            if capture is not None:
+                if sample_loss or publish_hipae_pae:
+                    raise ValueError("Durable frozen prediction cannot supply live sample or HiPAE matrices")
+                evaluation_result = capture(evaluator, outgoing, runtime_config)
+            elif sample_loss:
                 evaluation_result = evaluator.evaluate_for_sample_loss(
                     EvaluationRequest(outgoing, runtime_config)
                 )
@@ -2473,6 +2483,8 @@ def perform_evaluation(
     step: int,
     oligo_names: list[str] = None,
     loss_computer: LossEngine | None = None,
+    *,
+    capture=None,
 ) -> Any:
     """Perform evaluation for a given step."""
     work_items = _build_evaluation_work_items(
@@ -2483,7 +2495,7 @@ def perform_evaluation(
         oligo_names,
         loss_computer,
     )
-    result_items = _execute_evaluation_work_items(args, work_items, loss_computer)
+    result_items = _execute_evaluation_work_items(args, work_items, loss_computer, capture=capture)
     return _merge_evaluation_result_items(result_items)
 
 

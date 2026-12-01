@@ -27,6 +27,7 @@ from .native_core_prediction import (
 )
 from .native_prediction import FOLDING_INPUT_CODEC
 from .native_scores import NATIVE_STRUCTURE_BYTES_CODEC, _write_exact
+from .portable_native_state import _plain_config
 from .store import DataStore, JSONCodec
 from .types import Blob, key_for
 
@@ -83,7 +84,7 @@ def read_frozen_af3_raw(
         raise ValueError("Frozen AF3 Raw request ID differs from the issued request")
     if inputs is not None and raw.folding != _store_folds(DataStore(), inputs):
         raise ValueError("Frozen AF3 Raw folding inputs differ from the issued request")
-    if runtime_config is not None and raw.runtime_config != DataStore().put(dict(runtime_config), _JSON):
+    if runtime_config is not None and raw.runtime_config != DataStore().put(_plain_config(runtime_config), _JSON):
         raise ValueError("Frozen AF3 Raw runtime config differs from the issued request")
     folds = _load_folding_inputs(data, raw.folding)
     if not folds or not isinstance(data.get(raw.runtime_config, _JSON), dict):
@@ -91,19 +92,20 @@ def read_frozen_af3_raw(
     return _validate_raw(data, raw, folds, _default_plan(folds))
 
 
-def read_configured_frozen_af3(scores: StandardScores, data: DataStore) -> MatrixFreePredictionRaw:
+def read_configured_frozen_af3(
+    scores: StandardScores, data: DataStore, *, request_id: str | None = None,
+) -> MatrixFreePredictionRaw:
     """Read the frozen Raw bound to the original or restored representative scores.
 
     The score states and representative CIF bytes must match the selected
-    sample of each Raw state. For an independent dispatch ID or issued input
-    comparison, use ``read_frozen_af3_raw`` with the expected values.
+    sample of each Raw state. Pass the original dispatch ID when available.
     """
     if not isinstance(scores, StandardScores):
         raise TypeError("Configured frozen AF3 evidence requires StandardScores")
     reference = getattr(scores, "frozen_af3_raw", None)
     if not isinstance(reference, Blob):
         raise ValueError("StandardScores requires a frozen_af3_raw Blob")
-    raw = read_frozen_af3_raw(reference, data)
+    raw = read_frozen_af3_raw(reference, data, request_id=request_id)
     states = tuple(state.state for state in raw.states)
     paths = scores.complex_paths
     if tuple(scores.names) != states or not isinstance(paths, Mapping) or set(paths) != set(states):
@@ -184,7 +186,7 @@ def capture_frozen_af3(
     if not isinstance(request_id, str) or not request_id:
         raise ValueError("Frozen AF3 capture requires a request ID")
     folding = _store_folds(data, inputs)
-    runtime = data.put(dict(runtime_config), _JSON)
+    runtime = data.put(_plain_config(runtime_config), _JSON)
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="frozen-af3-", dir=directory) as scratch:
