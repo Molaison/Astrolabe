@@ -74,7 +74,9 @@ Runtime 交付逐样本的轴域、方向、单位、分母、值或缺失原因
 
 同一次 Runtime 调用发布默认 Raw 和版本化附加回执。附加回执保存计划、每个 `SampleKey` 实际选中的残基，以及各物理链对的接触数、方向摘要和归约结果。`read_named_contact_pae(required=...)` 只接受精确覆盖的计划项。恢复读取同一回执，改动已发出请求的 Selector、方向、归约或 cutoff 会触发 Runtime 的输入冲突。原有默认 Raw v1 仍由原入口恢复。
 
-AF3 Core 当前只发布 PAE 轴的链和残基标签，模型内部的 `batch.frames.mask` 没有随样本发布，因此默认 iPSAE/iPAE 仍记录缺项。具名计划需要 AF3 Core 提供各样本原始坐标，本次回放显式启用 `save_all_samples`。AF3 原生归档的 `*_confidences.json` 仍含完整 PAE。Astrolabe-izo.3 继续跟踪原生归档去矩阵、更多 Selector 与 PAE 方法、经验证的 frame 证据、隔离 worker、持久 Score/成员提交和 root 导入。
+当原生 token 能唯一映射到 PAE 行时，AF3 Core 在同一样本中发布 `reference_frame_mask`，其 token 轴与 PAE 的参考方向一致。重复残基标签或启用 query 位置跳号时，适配器暂不发布此掩码。f102 即时 CPU 回放使用原生 AF3 featurisation 和样本提取、两个合成蛋白链、一个单原子镁离子及两份受控前向响应。32 个补齐位置裁为 9 个实际 token，8 个蛋白位置具有参考帧，离子所在行缺少参考帧。两份样本各有 24 个已有指标与原生提取后直接投影的对照逐值一致。证据 `/tmp/astrolabe-audit-af3-frame.TA0FJm1S/replay.log`。
+
+Raw v1 的 iPSAE/iPAE 覆盖仍记录缺项，IPSAE2 归约和版本验收由 Astrolabe-izo.3 跟踪。上述具名计划入口仍通过 AF3 Core 的原始样本坐标，本次回放显式启用 `save_all_samples`。该入口使用的原生 `*_confidences.json` 含完整 PAE，需要使用明确的无归档入口才能免写。Astrolabe-izo.3 同时跟踪具名计划的无归档交付、配置型隔离 worker、持久 Score/成员提交和 root 导入。
 
 <a id="selector-metrics"></a>
 ## 2. 迁移：共享 Selector 与指标方法

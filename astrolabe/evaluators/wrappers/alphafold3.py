@@ -296,11 +296,21 @@ class ModelRunner:
         target_name: str,
     ) -> list[model.InferenceResult]:
         """Generates structures from model outputs."""
-        return list(
+        samples = list(
             model.Model.get_inference_result(
                 batch=batch, result=result, target_name=target_name
             )
         )
+        # AF3 broadcasts this native feature along each PAE reference row.
+        # Keep it with the same extraction, using AF3's unpadded token domain.
+        if "frames_mask" in batch:
+            frames = np.asarray(features.Frames.from_data_dict(batch).mask)
+            length = int(features.TokenFeatures.from_data_dict(batch).seq_length.item())
+            if frames.ndim == 1 and frames.dtype == np.bool_ and 0 < length <= len(frames):
+                reference_frames = frames[:length].copy()
+                for sample in samples:
+                    sample.metadata["astrolabe_reference_frame_mask"] = reference_frames
+        return samples
 
     def extract_embeddings(
         self,

@@ -78,6 +78,23 @@ def _sample_metrics(result, *, shifted_token_indices):
         if name in result.numerical_data:
             values = result.numerical_data[name]
             metrics.append(_axis_metric(name, values, unit, "token", token_labels, rank=2))
+    reference_frames = metadata.get("astrolabe_reference_frame_mask")
+    if (
+        reference_frames is not None
+        and token_labels is not None
+        and not shifted_token_indices
+        and len(token_labels) == len(set(token_labels))
+    ):
+        frame_values = np.asarray(reference_frames)
+        token_count = len(token_labels)
+        if (
+            frame_values.dtype == np.bool_
+            and frame_values.shape == (token_count,)
+            and np.shape(result.numerical_data.get("full_pae")) == (token_count, token_count)
+        ):
+            metrics.append(
+                Metric("reference_frame_mask", frame_values, "boolean", (Axis("token", token_labels),))
+            )
     for name, unit, rank in (
         ("chain_pair_iptm", "fraction", 2),
         ("chain_pair_pae_min", "angstrom", 2),
