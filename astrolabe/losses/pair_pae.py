@@ -10,9 +10,10 @@ from astrolabe.core import global_config
 from astrolabe.loss_config import resolve_sample_loss_selectors
 from astrolabe.losses.base import loss_registry
 from astrolabe.losses.sample_confidence import (
-    _axis_indices, _native_confidence, _polymer_sites_by_label, _select_sample_sites,
+    _axis_indices, _measurement_sites, _native_confidence, _polymer_sites_by_label,
     mean_sample_scores,
 )
+from astrolabe.selectors.frozen_reference import frozen_references_active
 from astrolabe.utils.log_events import log_event
 
 
@@ -146,8 +147,8 @@ def _selected_pair_pae(eval_result, kind, options, *, protomers, alias):
         cutoff = 5.0 if method == "sc" else 8.0
     direction_reduction = options.get("direction_reduction")
 
-    def measure(sample, context, request_id):
-        left, right = (_select_sample_sites(specs[side], context, side) for side in ("left", "right"))
+    def measure(sample, context, evidence):
+        left, right = (_measurement_sites(specs[side], sample, context, side, evidence) for side in ("left", "right"))
         if any(not isinstance(site.position, int) for site in left | right):
             raise ValueError(f"{kind} requires polymer residue selections")
         left_chains = {site.chain for site in left}
@@ -159,7 +160,7 @@ def _selected_pair_pae(eval_result, kind, options, *, protomers, alias):
         indices = _direction_indices(values, axes, context, labels, left, right, direction)
         report = partial(
             log_event, logger=logger, event="sample_pae", component="loss", alias=alias or kind,
-            method=kind, request_id=request_id, oligo=context.chains[0].complex,
+            method=kind, request_id=evidence.request_id, oligo=context.chains[0].complex,
             sample_id=sample.key.native_id, seed=sample.key.seed, unit="angstrom",
             direction=direction, reduction=reduction, direction_reduction=direction_reduction,
             left_chains=sorted(left_chains), right_chains=sorted(right_chains),
@@ -190,9 +191,10 @@ def contact_pae(
         left=left, right=right, direction=direction, reduction=reduction,
         direction_reduction=direction_reduction, contact_method=contact_method, cutoff=cutoff,
     )
-    frozen = frozen_contact_scores(eval_result.names, loss_alias, options)
-    if frozen is not None:
-        return frozen
+    if not frozen_references_active():
+        frozen = frozen_contact_scores(eval_result.names, loss_alias, options)
+        if frozen is not None:
+            return frozen
     return _selected_pair_pae(
         eval_result, "contact_pae", options,
         protomers=global_config.protomers if selector_protomers is None else selector_protomers,

@@ -152,11 +152,13 @@ Astrolabe-izo.73 用真实 PyRosetta 对 1BRS 构造的 C2 回放。原坐标先
 
 #### 跨请求冻结参考与原子配对（Astrolabe-izo.18）
 
-`source: sample` 对各样本重新求值。在定义跨请求冻结的测量时，调用方须指定参考预测调用及其坐标，在该坐标上求值一次。参考侧和每个被测侧各自绑定预测请求、复合物、`SampleKey`（或明确标记的代表结构）和原始坐标内容，再声明所用位点 identity。调用方将参考侧选中的物理位点显式映射到每份被测坐标的物理位点，测量按该样本自己的指标轴读取。当前 `source: sample` 入口只实现逐样本求值。下文用固定位置核对冻结后的算术。
+`source: sample` 默认对各样本重新求值。跨请求冻结时，从 `astrolabe.selectors.frozen_reference` 导入 `ReferenceSample`、`freeze_reference` 和 `use_frozen_references`。对参考和每一份被测结构，调用 `ReferenceSample.bind(scores, request_id=..., assembly=..., sample=..., coordinates=..., protomers=...)`，显式给出预测请求、复合物、原 `SampleKey` 和原坐标。代表结构如需用作参考，也须指定其原 `SampleKey`。`freeze_reference(spec, reference)` 在该坐标上应用一次公开 Selector 及其 `identity`。每个目标用 `frozen.pair(target, [(reference_site, target_site), ...])` 声明物理位置的对应，再在 `with use_frozen_references(*pairs):` 内照常调用 `LossEngine.compute_loss`。
 
-在两份合成 AB 坐标上使用 4 Å 的 A→B 界面选区。第一份选 A1，pLDDT 为 80%，第二份选 A2，pLDDT 为 100%，逐样本重选的均值为 0.90。若在第一份坐标上冻结 A1，并为第二份明确提供 A1→A1 的对应，两份 A1 的平均值为 `(80% + 20%) / 2 = 0.50`。CPU 对照在第二种情形用固定 `positions(1)` 执行其算术。[两份坐标与 Loss 回放](../../verification/evaluator_unification/izo29-raw-requery/README.md)
+在这个调用范围内，`plddt`、`pae`、`pde`、`interchain_pae` 和 `contact_pae` 的 sample Selector 都要求覆盖每份消费的样本及每个选区。`pae` / `pde` 分别按两侧的原生轴取数。`contact_pae` 在被测坐标内计算所选位置间的 CA 或 SC 接触。读 `NativeBindings.scores_for(..., sample_evidence=True)` 可以从已签发的 typed Raw 恢复被测坐标和留存的原生指标，也可用它恢复参考坐标。调用方在恢复的原样本上重新绑定并提供原配对。仅留存标量或预计算查询的配置型 Raw 无法重新裁剪，因此此入口要求有逐样本轴和数值。
 
-每个必需位点在两侧坐标和被测指标轴上都必须有唯一对应。出现缺原子、重复对应或身份错配时，拒绝整项测量，保持原样本覆盖范围。化学对称性可能使同一个参考原子有多个可选对应。调用方须明示唯一对应且在各样本上使用同一配对规则，未消歧时拒绝。质子化不同的结构仅在测量明示允许比较重原子、记录两侧配体状态，并能核对所选重原子的一一对应时可比较。请求需要氢原子或要求同一质子化状态时拒绝。当前配体坐标表可核对重原子轴，配体状态与其可比性由测量调用方提供。
+在两份合成 AB 坐标上使用 4 Å 的 A→B 界面选区。第一份选 A1，pLDDT 为 80%，第二份选 A2，pLDDT 为 100%，逐样本重选的均值为 0.90。若在第一份坐标上冻结 A1，且为两份被测样本各自明确提供 A1→A1，两份 A1 的平均值为 `(80% + 20%) / 2 = 0.50`。[两份坐标与原始 Loss 回放](../../verification/evaluator_unification/izo29-raw-requery/README.md)
+
+每个必需位点在两侧坐标和被测指标轴上都必须有唯一对应。出现缺原子、重复对应、原坐标替换或身份错配时，拒绝整项测量。化学对称性可能使同一个参考原子有多个可选对应。调用方须明示唯一对应且在各样本上使用同一配对规则，未消歧时拒绝。通过 `pair(..., ligand_states={(reference_chain, target_chain): LigandStates(...)})` 声明配体两侧状态。质子化不同时，只有显式允许 `compare_heavy_atoms_across_states=True` 且能够核对重原子的一一对应时才可比较。配体状态与其可比性由调用方提供。配对或轴引用氢原子时拒绝测量。
 
 配体对照使用两份合成坐标及原子 pLDDT。第一份的 O1 为 90%，第二份的 OX、OY 分别为 20%、80%。显式把 O1 对应到 OX 或 OY，等权结果分别为 0.55 和 0.85。把 OX 和 OY 指向同一 canonical ID、映射缺失的 OX、复用另一请求的映射，或把映射绑定到另一份坐标，均被拒绝。向合成酸式坐标加一个氢后，重原子轴和显式重原子映射仍得 0.55。把该氢加入原生轴则在坐标映射处拒绝。结果见 `Astrolabe-izo.18`。
 

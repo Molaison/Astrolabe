@@ -35,6 +35,7 @@ from astrolabe.score_contributions import (
     score_contributions_to_snapshot,
 )
 from astrolabe.selectors.backends import HOLE
+from astrolabe.selectors.frozen_reference import frozen_references_active
 from astrolabe.selectors.spec import SAMPLE
 from astrolabe.selectors.utils import selector_backends
 from astrolabe.utils.log_events import event_span, summarize_event_items
@@ -782,8 +783,8 @@ class LossEngine:
         """Extract scores using registered loss functions."""
         # Native loss functions still include process-global consumers.
         self.runtime_context.require_current()
-        if hasattr(eval_result, "sample_loss_evidence"):
-            # The native envelope does not encode transient sample coordinates.
+        if frozen_references_active() or hasattr(eval_result, "sample_loss_evidence"):
+            # These queries must verify the coordinates and sample coverage on each call.
             return self._extract_scores_from_specs(eval_result, self.loss_specs)
         if any(kind == "autodock_penalty" for kind, _, _ in self.loss_specs.values()):
             # The current step's Predocker sidecar can be replaced even within

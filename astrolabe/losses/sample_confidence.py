@@ -6,12 +6,13 @@ from contextvars import ContextVar
 from math import fsum
 from numbers import Integral
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 
-from astrolabe.selectors.selection import AtomName, SelectionContext
-from astrolabe.selectors.spec import SAMPLE
+from astrolabe.selectors.frozen_reference import (
+    frozen_references_active, paired_sample_sites, sample_selection_context as _sample_context,
+)
+from astrolabe.selectors.selection import AtomName
 from astrolabe.selectors.utils import select
 
 
@@ -30,26 +31,6 @@ def frozen_pde_score_context(read):
         yield
     finally:
         _FROZEN_PDE.reset(token)
-
-
-def _sample_context(state, path, observation, protomers, ligand_atom_ids):
-    # Do not expose the canonical result, poses or other states to this Selector.
-    # A sample index or seed is not a relationship between separate predictions.
-    view = SimpleNamespace(names=[state], complex_paths={state: path})
-    context = SelectionContext.from_evaluation(view, protomers, input_observation=observation)
-    context = replace(
-        context, ligand_atom_ids=ligand_atom_ids, require_ligand_atom_ids=True,
-        source=SAMPLE,
-    )
-    coordinate_chains = {chain.name for chain in context.model(state)}
-    dispatched_chains = {chain.name for chain in context.chains}
-    if coordinate_chains != dispatched_chains:
-        raise ValueError(
-            "sample coordinate chains do not match the dispatched physical chain IDs: "
-            f"missing {sorted(dispatched_chains - coordinate_chains)!r}, "
-            f"unexpected {sorted(coordinate_chains - dispatched_chains)!r}"
-        )
-    return context
 
 
 def _polymer_sites_by_label(context):
@@ -142,6 +123,17 @@ def _select_sample_sites(spec, context, side):
     return selected
 
 
+def _measurement_sites(spec, sample, context, side, evidence):
+    if evidence is not None:
+        try:
+            sites = paired_sample_sites(spec, sample, context, evidence)
+        except ValueError as exc:
+            raise ValueError(f"{side}: {exc}") from exc
+        if sites is not None:
+            return sites
+    return _select_sample_sites(spec, context, side)
+
+
 def _native_confidence_metric(sample, metric, rank, *, atom_plddt=False):
     native_names = {"plddt", "atom_plddt"} if atom_plddt else _NATIVE_METRICS[metric]
     observations = [
@@ -168,11 +160,11 @@ def _native_confidence(sample, metric, rank, *, atom_plddt=False):
     return observation.axes, np.asarray(observation.values), scale
 
 
-def measure_sample_confidence(sample, metric, selectors, context):
+def measure_sample_confidence(sample, metric, selectors, context, *, evidence=None):
     """Return the native crop's mean and the physical labels used on each axis."""
     rank = len(selectors)
     sides = ("left", "right") if rank == 2 else ("selector",)
-    selected_axes = [(side, _select_sample_sites(spec, context, side))
+    selected_axes = [(side, _measurement_sites(spec, sample, context, side, evidence))
                      for side, spec in zip(sides, selectors, strict=True)]
     atom_plddt = False
     if metric == "plddt":
@@ -235,7 +227,7 @@ def mean_sample_scores(eval_result, metric, *, protomers, measure):
                     state, sample.structure, evidence.input, protomers,
                     evidence.ligand_atom_ids.get(sample.key, {}),
                 )
-                means.append(measure(sample, context, evidence.request_id))
+                means.append(measure(sample, context, evidence))
             except (OSError, RuntimeError, ValueError) as exc:
                 raise ValueError(f"{metric} {state!r} {sample.key} (request {evidence.request_id}): {exc}") from exc
         result[state] = fsum(means) / len(means)
@@ -243,11 +235,11 @@ def mean_sample_scores(eval_result, metric, *, protomers, measure):
 
 
 def selected_sample_confidence(eval_result, metric, selectors, *, protomers):
-    if metric == "pde" and (read := _FROZEN_PDE.get()) is not None:
+    if metric == "pde" and not frozen_references_active() and (read := _FROZEN_PDE.get()) is not None:
         return {state: read(state, selectors) for state in eval_result.names}
     return mean_sample_scores(
         eval_result, metric, protomers=protomers,
-        measure=lambda sample, context, _request: measure_sample_confidence(
-            sample, metric, selectors, context,
+        measure=lambda sample, context, evidence: measure_sample_confidence(
+            sample, metric, selectors, context, evidence=evidence,
         )[0],
     )
