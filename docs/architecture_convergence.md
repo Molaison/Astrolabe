@@ -145,8 +145,10 @@ its request directory in place, and prevents bank publication and replay.
 
 In a source tree without Git metadata, the source identity covers the named
 entry files, including when Git is absent from `PATH`. A `.git` marker at
-the configured path, its resolved target, or their ancestors requires
-working Git enumeration. Git errors other than the ordinary source-only
+the configured path or its resolved target requires working Git enumeration.
+Git metadata in an ancestor also requires enumeration. Empty `.git`
+directories in ancestors, such as mount placeholders, are ignored.
+Git errors other than the ordinary source-only
 diagnostic also stop source observation. Keep untracked helpers, installed
 packages, submodule contents, and dependencies outside the listed types
 fixed while using the runner.

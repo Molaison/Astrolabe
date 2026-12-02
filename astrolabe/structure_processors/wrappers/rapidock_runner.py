@@ -294,9 +294,14 @@ class RAPiDockRunner:
         # through it. A worktree can have a .git file or directory.
         for root in {self.repo_path, self.repo_path.resolve()}:
             for directory in (root, *root.parents):
+                marker = directory / ".git"
                 try:
-                    (directory / ".git").lstat()
+                    mode = marker.lstat().st_mode
                 except FileNotFoundError:
+                    continue
+                # An empty container placeholder in an ancestor cannot
+                # describe a checkout. Keep rejecting a broken local marker.
+                if directory != root and stat.S_ISDIR(mode) and not any(marker.iterdir()):
                     continue
                 return True
         return False
