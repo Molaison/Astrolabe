@@ -29,12 +29,13 @@ from astrolabe.mutation_budget import (
 from astrolabe.mutator_config import (
     PROPOSAL_ADAPTERS, ProposalBatchConfig, is_sequence_proposal_selector, structure_source_alias, supports_ranked_pool,
 )
-from astrolabe.mutators.ligandmpnn import LigandMPNNMutator
 from astrolabe.mutators.native_daemons import NativeSequenceRunner, proposal_daemon_receipt
 from astrolabe.mutators.proposal_composition import AtomicDraws, Draw, combine_atomic, ranked_pool_draw
 from astrolabe.mutators.proposal_contract import AliasProposal, AtomicSample, ProposalRequest, StructureProposal
 from astrolabe.mutators.proposal_prefetch import FrozenCpuProposal, ProposalPrefetch
-from astrolabe.mutators.random_substitution import RandomSubstitutionMutator, generate_aa_freqs
+from astrolabe.mutators.random_substitution import (
+    PoreBlockingSubstitutionMutator, RandomSubstitutionMutator, generate_aa_freqs,
+)
 from astrolabe.mutators.vdm import VDM_PAIR_DAEMON_FACTORY, _structure_sequences
 from astrolabe.mutators.x_mix import XMixMutator
 from astrolabe.mutators.utils import (
@@ -220,8 +221,6 @@ def _proposal_seed(seed, step, purpose):
 
 
 def _mcmc_payload(mutator, base, scores, runtime):
-    from astrolabe.mutators.random_substitution import PoreBlockingSubstitutionMutator
-
     if isinstance(mutator, PoreBlockingSubstitutionMutator):
         features = mutator.prepare_mutation_input(base.mutable_protomers, scores, runtime)
         exclusions = features["excluded_pos_per_proto"]
@@ -983,6 +982,9 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
             tuple((alias, name, str(bound.path), bound.request_id)
                   for alias, items in structures.items() for name, bound in items.items()),
             tuple(handoff_keys),
+            # The Designer adapter emits one combination per request. Its
+            # native geometry pool already reuses the same search across draws.
+            draw_index if mutator.proposal_kind == "vdm_ligand" else None,
         )
         if key in frames:
             cached = frames[key]
@@ -1220,44 +1222,54 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
     }
 
 
-def _reusable_on_same_parent(mutator, settings):
-    if not is_sequence_proposal_selector(mutator.position_selector):
-        return False
-    if type(mutator) is RandomSubstitutionMutator:
-        return True
-    if mutator.proposal_kind == "rfd4":
-        return not mutator.feedback.get("repair_unsatisfied_attempts", False)
-    if mutator.proposal_kind in {"dplm", "xmix"}:
-        return True
-    return (settings.mode == "unordered" and type(mutator) is LigandMPNNMutator
-            and mutator.predocker is None and not mutator.membrane_label_selectors)
+def _parent_batch_blockers(mutators):
+    """Per-attempt scientific dependencies, not a list of supported backends."""
+    from astrolabe.selectors.utils import is_parent_bound_selector
+
+    blockers = []
+    for mutator in mutators:
+        alias = mutator.alias
+        for option in ("position_selector", "membrane_selector", "helix_selector", "loop_selector"):
+            if not is_parent_bound_selector(
+                getattr(mutator, option, None), default_identity="chain", mutation=True,
+            ):
+                blockers.append(f"{alias}.{option}")
+        for region, selector in (getattr(mutator, "membrane_label_selectors", None) or {}).items():
+            if not is_parent_bound_selector(selector, default_identity="chain", mutation=True):
+                blockers.append(f"{alias}.membrane_label_selectors.{region}")
+        if not is_parent_bound_selector(getattr(mutator, "center_selector", None), default_identity="complex"):
+            blockers.append(f"{alias}.center_selector")
+        if getattr(mutator, "predocker", None):
+            # Even on identical coordinates, a Predocker invocation can consume
+            # a new cached alternative or reevaluate a step-dependent condition.
+            blockers.append(f"{alias}.predocker")
+        if (getattr(mutator, "feedback", None) or {}).get("repair_unsatisfied_attempts", False):
+            blockers.append(f"{alias}.attempt_feedback")
+        if isinstance(mutator, PoreBlockingSubstitutionMutator) and (
+            mutator.active_steps is not None or mutator.active_step_interval is not None or len(mutators) != 1
+        ):
+            blockers.append(f"{alias}.activation_schedule")
+    return blockers
 
 
-def _reusable_placement_bank(mutators, settings):
-    """Only a fixed-evidence vdM stack can use these geometry-bound draws."""
-    if (settings.mode != "stack" or not mutators
-            or not getattr(mutators[0], "samples_pair_bank", False)):
-        return False
-    from astrolabe.selectors.utils import selector_backends
-
-    if any(name not in {"positions", "segment", "sequence", "surface", "interface"}
-           for name, _ in selector_backends(mutators[0].position_selector,
-                                             default_identity="chain", mutation=True)):
-        return False
-    return all(
-        is_sequence_proposal_selector(mutator.position_selector)
-        and not getattr(mutator, "center_selector", None)
-        for mutator in mutators[1:]
-    )
-
-
-def _placement_parent_files(mutator, scores):
+def _proposal_parent_files(mutators, scores):
     # Published Evaluator evidence is immutable. A replaced or rewritten input
     # cannot inherit the ready queue; the next native scan rechecks its digest.
     stamps = []
-    for path in sorted({str(value) for value in scores.complex_paths.values()} | {mutator.library_path}):
-        status = Path(path).stat()
-        stamps.append((path, status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns))
+    paths = {str(value) for value in scores.complex_paths.values() if value}
+    for mutator in mutators:
+        for option in ("library_path", "site_map_path", "cg_atommap"):
+            if value := getattr(mutator, option, None):
+                paths.add(str(value))
+        if value := (getattr(mutator, "feedback", None) or {}).get("fixed_plan_path"):
+            paths.add(str(value))
+    for path in sorted(paths):
+        try:
+            status = Path(path).stat()
+        except FileNotFoundError:
+            stamps.append((path, None))
+        else:
+            stamps.append((path, status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns))
     return tuple(stamps)
 
 
@@ -1315,15 +1327,11 @@ class TrajectoryProposalSupply:
         mutators = stage_manager.current_mutators
         if self.prefetch is not None and not all(_prefetch_compatible(mutator) for mutator in mutators):
             raise ValueError("mutator.proposal_batch.prefetch: runtime requires exact MCMC/XMix with sequence-only Selectors")
-        # Stateful selectors and coordinate-dependent models are evaluated on
-        # every attempted step until their full invalidation contract is known.
-        placement_reusable = _reusable_placement_bank(mutators, settings)
-        reusable = placement_reusable or all(_reusable_on_same_parent(mutator, settings) for mutator in mutators)
-        parent = (
-            accepted_revision, stage_manager.current_stage, stage_manager.execution_setting.evaluator,
-            tuple(stage_manager.current_oligo), tuple(stage_manager.current_mutator_weights.items()),
-            current_mutation_count(), tuple(current.sequences.items()), frozenset(current.protected),
-        )
+        blockers = _parent_batch_blockers(mutators) if settings.count > 1 else []
+        reusable = not blockers
+        record_pore_draw = (settings.count > 1 and reusable and len(mutators) == 1
+                            and isinstance(mutators[0], PoreBlockingSubstitutionMutator))
+        conditions = build_mutator_runtime_config(step=step, former_config=dict(runtime))
         parent_receipt = {
             "parent_revision": accepted_revision,
             "stage": stage_manager.current_stage,
@@ -1332,11 +1340,18 @@ class TrajectoryProposalSupply:
                 for record in (getattr(scores, "evaluation_records", None) or ())
             )),
         }
-        if placement_reusable:
-            parent = (*parent, _placement_parent_files(mutators[0], scores))
+        parent = (
+            accepted_revision, stage_manager.current_stage, stage_manager.execution_setting.evaluator,
+            tuple(stage_manager.current_oligo), tuple(stage_manager.current_mutator_weights.items()),
+            tuple(mutator.alias for mutator in mutators),
+            tuple(conditions.get("ignored_complexes") or ()),
+            tuple(conditions.get("negative_design_complexes") or ()),
+            _proposal_parent_files(mutators, scores) if reusable and settings.count > 1 else (),
+            current_mutation_count(), tuple(current.sequences.items()), tuple(current.segment_sequences.items()),
+            tuple(parent_receipt["parent_evaluation_invocation_ids"]), frozenset(current.protected),
+        )
         if self.prefetch is not None:
-            parent_inputs = (*parent[:-1], sorted(current.protected), tuple(current.segment_sequences.items()),
-                             parent_receipt["parent_evaluation_invocation_ids"])
+            parent_inputs = (*parent[:-1], sorted(current.protected))
             parent_receipt["parent_digest"] = hashlib.sha256(
                 json.dumps(parent_inputs, separators=(",", ":"), allow_nan=False).encode(),
             ).hexdigest()
@@ -1354,6 +1369,8 @@ class TrajectoryProposalSupply:
                 return results
 
             proposal_runtime = {**runtime, "record_mutator_selector_scores": True, "proposal_trial": True}
+            if record_pore_draw:
+                proposal_runtime["defer_pore_proposal_activation"] = True
             if any(getattr(mutator, "samples_pair_bank", False) for mutator in mutators):
                 proposal_runtime["vdm_sample_parent"] = {
                     **parent_receipt, "evaluator": stage_manager.execution_setting.evaluator,
@@ -1370,11 +1387,13 @@ class TrajectoryProposalSupply:
             input_digests = ({"input_digests": {request.alias: request.input_digest for request in self.cpu_requests}}
                              if self.prefetch is not None else {})
             self._publish(out / f"supply-{step:06d}.json", {
-                **parent_receipt, **self.receipt, **input_digests,
+                **parent_receipt, **self.receipt, **input_digests, "parent_batch_blockers": blockers,
             })
         draw = self.next_draw
         self.next_draw += 1
         attempt = self.receipt["draw_attempts"][draw]
+        if record_pore_draw and self.receipt["proposal_calls"]:
+            mutators[0].record_proposal_activation(step)
         if attempt["candidate_index"] is None:
             return ProposalInfeasible(attempt["reason"], "unified mutator produced no viable joint proposal")
         runtime["mutator_selector_score_contexts"] = list(self.selector_contexts[draw])
@@ -1401,6 +1420,9 @@ class TrajectoryProposalSupply:
         self._publish(out / f"step-{step:06d}.json", {
             **parent_receipt,
             "supply_step": self.receipt["step"], "draw": draw, "candidate": candidate,
+            **({"pore_activation": mutators[0].last_mutation_telemetry["metrics"]}
+               if (len(mutators) == 1 and isinstance(mutators[0], PoreBlockingSubstitutionMutator)
+                   and self.receipt["proposal_calls"]) else {}),
         })
         if candidate["generated"]:
             runtime["generated_structure_records"] = {

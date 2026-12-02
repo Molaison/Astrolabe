@@ -134,7 +134,7 @@ def _placement(raw, binder, endpoints):
 def _ligand_placement(raw, binder):
     assets = ("python_bin", "repo_path", "database_path", "cg_atommap")
     raw = _fields(raw, "placement", required=("mode", "anchor", *assets),
-                  optional=("position_selector", "scan_workers"))
+                  optional=("position_selector", "scan_workers", "sample_count"))
     if not _chain(raw["anchor"]) or raw["anchor"] == binder:
         raise ValueError("ligand placement requires a fixed CCD anchor chain distinct from binder_chain")
     workers = raw.get("scan_workers", 1)
@@ -334,14 +334,21 @@ def apply_protocol(cfg, protocol, *, proposal_only=False):
         type(weight) not in (int, float) or not math.isfinite(weight) or weight <= 0 for weight in weights
     )):
         raise ValueError("mutator_weights must supply one positive weight per enabled step, in placement → Proton order")
-    if cfg.get("mutator", {}).get("proposal_batch") is not None:
-        raise ValueError("the pH binder preset owns mutator.proposal_batch; do not configure it twice")
+    configured_batch = cfg.get("mutator", {}).get("proposal_batch")
+    if configured_batch is not None:
+        if not OmegaConf.is_dict(configured_batch) or set(configured_batch) != {"count"}:
+            raise ValueError("the pH binder preset only accepts mutator.proposal_batch.count from the task")
+        if placement is not None and "sample_count" in placement:
+            raise ValueError("choose either mutator.proposal_batch.count or placement.sample_count")
     if cfg.get("search") is not None or cfg.get("recovery") is not None:
         raise ValueError("the pH binder preset uses ordinary Trial; search and durable recovery are not supported")
     existing = cfg.mutator.get("mutator_terms") or {}
     if set(existing) & terms.keys():
         raise ValueError("the pH binder preset's mutator aliases are already defined")
-    batch = {"mode": "stack", "count": placement.get("sample_count", 1) if placement is not None else 1}
+    count = placement.get("sample_count", 1) if placement is not None else 1
+    if configured_batch is not None:
+        count = configured_batch["count"]
+    batch = {"mode": "stack", "count": count}
     if len(terms) == 2:
         batch["structure_refs"] = {_PROTON_ALIAS: f".{_PLACEMENT_ALIAS}.structure"}
         if weights is None:

@@ -289,9 +289,9 @@ def _validate_batch_stage(batch, mutator, stage, terms, evaluator_terms, effecti
         if batch.selection == "ranked_pool" and not supports_ranked_pool(kind, pair_count=term.get("pair_count")):
             raise ValueError("ranked_pool cannot split generation or dependent proposals; standalone vdM requires pair_count")
         if kind == "vdm_ligand" and (
-            batch.mode != "stack" or len(aliases) != 1 or batch.count != 1 or term.get("multi_site") is not True
+            batch.mode != "stack" or len(aliases) != 1 or term.get("multi_site") is not True
         ):
-            raise ValueError("vdm_ligand proposal batches require one exclusive multi-site geometry draw in stack mode")
+            raise ValueError("vdm_ligand proposal batches require an exclusive multi-site producer in stack mode")
         if _uses_placed_residues(term):
             reference = batch.structure_refs.get(alias)
             if (batch.mode != "stack" or reference is None

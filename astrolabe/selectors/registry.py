@@ -22,6 +22,7 @@ class SelectorRegistration:
     pose_required: bool
     path_only: bool = False
     backend: SelectorBackend | Callable[..., SelectorBackend] = backends.SEQUENCE
+    parent_bound: bool = False
 
 
 class SelectorRegistry(OperationOwner):
@@ -46,6 +47,7 @@ class SelectorRegistry(OperationOwner):
         pose_required: bool,
         path_only: bool = False,
         backend: SelectorBackend | Callable[..., SelectorBackend] | None = None,
+        parent_bound: bool = False,
     ) -> SelectorRegistration:
         if not name or not module or not class_name:
             raise ValueError("selector name, module, and class_name are required")
@@ -61,6 +63,7 @@ class SelectorRegistry(OperationOwner):
             backend=backend if backend is not None else (
                 backends.ROSETTA if pose_required and not path_only else backends.SEQUENCE
             ),
+            parent_bound=parent_bound,
         )
         cls._registrations[name] = registration
         return registration
@@ -167,6 +170,7 @@ def _register_defaults() -> None:
             pose_required=pose_required,
             path_only=path_only,
             backend=legacy_backends.get(name),
+            parent_bound=True,
         )
     leaves = {
         **dict.fromkeys(("positions", "segment", "sequence", "hotspot"), backends.SEQUENCE),
@@ -188,6 +192,7 @@ def _register_defaults() -> None:
             context="selection_context",
             pose_required=False,
             backend=backend,
+            parent_bound=True,
         )
     SelectorRegistry.register(
         "pair_score",
@@ -205,6 +210,7 @@ def _register_defaults() -> None:
         context="selection_context",
         pose_required=False,
         backend=backends.HIPAE,
+        parent_bound=True,
     )
     for name in ("hole_surface", "pore_bottleneck"):
         SelectorRegistry.register(
@@ -215,6 +221,7 @@ def _register_defaults() -> None:
             pose_required=True,
             path_only=True,
             backend=backends.HOLE,
+            parent_bound=name == "hole_surface",
         )
 
 

@@ -391,18 +391,8 @@ class PoreBlockingSubstitutionMutator(RandomSubstitutionMutator):
                 "pore_blocker_active": False,
             }
 
-        global_config.set_variable(
-            "pore_bottleneck_activation_index",
-            int(self._active_invocations),
-        )
-        self.last_mutation_telemetry = {
-            "metrics": {
-                "pore_blocker_active": True,
-                "pore_blocker_step": step,
-                "pore_blocker_activation_index": int(self._active_invocations),
-            }
-        }
-        self._active_invocations += 1
+        if not (runtime_config or {}).get("defer_pore_proposal_activation"):
+            self.record_proposal_activation(step)
         excluded_positions = prepare_exclude_sites(
             self.position_selector,
             evaluation_scores,
@@ -414,6 +404,14 @@ class PoreBlockingSubstitutionMutator(RandomSubstitutionMutator):
             "excluded_pos_per_proto": excluded_positions,
             "pore_blocker_active": True,
         }
+
+    def record_proposal_activation(self, step):
+        global_config.set_variable("pore_bottleneck_activation_index", int(self._active_invocations))
+        self.last_mutation_telemetry = {"metrics": {
+            "pore_blocker_active": True, "pore_blocker_step": step,
+            "pore_blocker_activation_index": int(self._active_invocations),
+        }}
+        self._active_invocations += 1
 
     def prepare_mutation_output(
         self, mutation_output, protomer, evaluation_scores, runtime_config

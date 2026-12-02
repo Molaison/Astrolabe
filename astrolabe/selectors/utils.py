@@ -134,6 +134,13 @@ def selector_backends(spec, *, default_identity=None, mutation=False):
             yield name, SelectorRegistry.backend_for(name, args, kwargs)
 
 
+def is_parent_bound_selector(spec, *, default_identity, mutation=False):
+    """Whether every leaf promises to read only its bound parent input."""
+    tree = _validated_expression(spec, default_identity=default_identity, mutation=mutation)
+    return all(SelectorRegistry.get(node.func.id).parent_bound
+               for node in ast.walk(tree) if isinstance(node, ast.Call))
+
+
 def split_legacy_selector_aliases(expression):
     """Read `alias: expr; alias: expr` without splitting literals in a call."""
     if not re.match(r"^\s*[\w.-]+\s*:", expression):

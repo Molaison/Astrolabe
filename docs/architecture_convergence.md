@@ -340,6 +340,17 @@ identities are recorded separately in release evidence.
 
 ## Configuration and mutation boundaries
 
+### Same-parent supply for all proposal adapters
+
+The common Trial queue no longer uses a Mutator-family allowlist. A batch
+may remain eligible across rejections if its parent, structure/evaluator
+evidence, task conditions and budget still match. Selector registrations
+declare whether they read only the bound parent. Attempt-local schedules,
+feedback, and Predocker consumption keep the next request step-local.
+Ligand vdM now supplies a separate combination per draw from its existing
+geometry pool. Neither asynchronous refill eligibility nor K=1 evaluation
+changed. See the [native CPU acceptance](../verification/trial/common-parent-supply.md).
+
 ### Sampled vdM placement bank
 
 `placement.sample_count` controls draws per parent batch, not edit budget

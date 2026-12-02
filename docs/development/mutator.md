@@ -70,7 +70,15 @@ f102 的 `run --proposal-only` 以 seed 17 对同一 CPU MCMC 配置发出一次
 **未定**：v1 的每 alias 等权是否作为长期默认，以及是否增加独立的冲突权重。
 有序 stack 已按候选分支保留工作序列与对应坐标，各分支继续按当前 Trial 策略消费。
 
-在普通 `run` 中，Trial 每次只按抽取顺序消费一个候选，不选 best-of-N。同一父修订、阶段及证据没变时，无动态条件的普通 MCMC、XMix、DPLM、基础无序 MPNN 和不使用尝试反馈的 RFD4 可继续用已有批次；接受或换阶段后失效。有动态条件或尝试反馈的 Mutator 只准备本次候选，不在 Evaluation 同时补位。此内存池不用于持久恢复。见[供给与失效规则](module_handoffs.md#proposal-supply)。
+在普通 `run` 中，启用 `mutator.proposal_batch` 的所有已接入 Mutator 使用同一个 Trial
+供给器。Trial 按抽取顺序每次只消费一个候选，不选 best-of-N。父修订、评估证据、工作序列、
+屏蔽位点、配额、参与的复合物以及坐标和库文件均未改变时，继续领取同一批次。
+Selector 可以声明只读绑定的父证据，比单纯判断它是否使用坐标更准确。依赖每次尝试的
+Predocker 消费、轮转选区、PoreBlocker 激活日程或 RFD4 反馈修复仍逐步准备；
+`supply-*.json` 的 `parent_batch_blockers` 说明是哪项条件。未设激活日程的单一
+PoreBlocker 在静态选区下可以备货，但激活游标只随实际领取推进。没有新默认批大小，
+也不为没有配置 `proposal_batch` 的运行启用新路径。此内存队列不用于持久恢复。
+见[供给与失效规则](module_handoffs.md#proposal-supply)和[回放证据](../../verification/trial/common-parent-supply.md)。
 
 <a id="trial-proposal-prefetch"></a>
 ### 普通 Trial 的异步补货

@@ -7,6 +7,9 @@
 也可以用 `--task TEMPLATE`。去掉 `--dry-run` 走普通 Trial；`--proposal-only` 只消费
 default 阶段的已有结构并交付提案，不接受候选。旧 overlay 和 `vdm_proton` 回放保持原入口。
 
+任务可用 `mutator.proposal_batch.count` 指定每个同父批次的抽样数（包括只启用 Proton 的协议）。
+协议仍管理 stack 和坐标引用；若用 `placement.sample_count` 指定放置批大小，不再重复设任务的 count。
+
 - **放置**：`placement.mode: core` 在 binder 核心放置。默认的
   [`interface` 模式](../examples/05_vdm_interface.protocol.yaml)必须指定固定蛋白 target 的链、
   链内序列位点或 `binding_site`；旧 `target` 仍可读。**不需要 `anchor_type`**：类型来自该链的实际结构。
@@ -24,6 +27,7 @@ default 阶段的已有结构并交付提案，不接受候选。旧 overlay 和
   映射由 Designer 的 `vdm_core.generate_cg_atommap` 生成；Astrolabe 验证映射所需原子
   都在指定 CCD 链上，复用 Designer 扫描以及已实现的组合冲突检查。该模式可省略 pH
   窗口和方向，交付保留配体的序列–结构提案，不把配体从上下文删除后再调用 Proton。
+  批次包含多个抽样时，每一抽都从该父结构的 Designer 放置池获取独立组合；不复用第一抽的结果。
   核酸锚点尚没有接入，不能将核酸链冒充单个 CCD。
 - **库**：把完整 v2 COMBS 配对库填在 `placement.library_path`（或共用
   `mutator.VDMPair.library_path`）。运行读取并验证选中的记录，不要求为每个任务
