@@ -22,7 +22,7 @@ from types import MappingProxyType
 from typing import Iterable, Sequence
 
 from astrolabe import __version__, config_dir
-from astrolabe.cli_command_definitions import set_handler
+from astrolabe.cli_command_definitions import core_requirements, set_handler
 from astrolabe.software_catalog import (
     SOFTWARE,
     SOFTWARE_PROFILES,
@@ -865,7 +865,7 @@ def register_commands(subparsers: argparse._SubParsersAction) -> None:
             "Put this option and the full command arguments last."
         ),
     )
-    set_handler(setup_parser, _cmd_setup)
+    set_handler(setup_parser, _cmd_setup, requirements=core_requirements)
 
     doctor_parser = subparsers.add_parser(
         "doctor",
@@ -883,7 +883,7 @@ def register_commands(subparsers: argparse._SubParsersAction) -> None:
     doctor_parser.add_argument("--soft-fail", action="store_true")
     doctor_parser.add_argument("--python-deps", action="store_true")
     doctor_parser.add_argument("--strict", action="store_true")
-    set_handler(doctor_parser, _cmd_doctor)
+    set_handler(doctor_parser, _cmd_doctor, requirements=core_requirements)
 
     demo_parser = subparsers.add_parser(
         "demo",
@@ -899,7 +899,7 @@ def register_commands(subparsers: argparse._SubParsersAction) -> None:
         required=True,
         help="A new output directory; existing results are never overwritten.",
     )
-    set_handler(demo_parser, _cmd_demo)
+    set_handler(demo_parser, _cmd_demo, requirements=core_requirements)
 
 
 __all__ = [

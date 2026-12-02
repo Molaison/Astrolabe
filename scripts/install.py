@@ -1935,6 +1935,40 @@ def _append_bind(binds: list[str], host_path: Path, container_path: str) -> None
         binds.append(bind)
 
 
+def _check_command_inputs(dependencies: dict, *, dry_run: bool) -> None:
+    for item in dependencies["manual"]:
+        print(f"Site dependency: {item}")
+    for key, command in dependencies["required_commands"].items():
+        if not dry_run and (not command or shutil.which(command) is None):
+            raise SystemExit(f"{key} requires an executable available to the calling Astrolabe: {command}")
+    for key, value in dependencies["required_paths"].items():
+        if not dry_run and (not value or not Path(value).exists()):
+            raise SystemExit(f"{key} requires an existing site path: {value}")
+
+
+def _bind_command_inputs(dependencies: dict, binds: list[str], extra_binds: list[str]) -> None:
+    values = {**dependencies["required_paths"], **dependencies["required_commands"]}
+    destinations = [
+        Path(spec.split(":")[1]) for spec in (*binds, *extra_binds) if ":" in spec
+    ]
+    for key, value in values.items():
+        if not value or "${" in value or not Path(value).is_absolute():
+            continue
+        path = Path(value)
+        if not path.exists() or any(path.is_relative_to(target) for target in destinations):
+            continue
+        if path.is_relative_to("/usr") or path.is_relative_to("/bin"):
+            continue
+        prefix = path.parent.parent
+        if (
+            path.parent.name == "bin" and (key.endswith(".python_bin") or key.endswith(".python"))
+            and ((prefix / "pyvenv.cfg").is_file() or (prefix / "conda-meta").is_dir())
+        ):
+            path = prefix
+        _append_bind(binds, path, f"{path}:ro")
+        destinations.append(path)
+
+
 def _prepare_turboab_databases(
     root: Path, databases: dict, *, clone_root: str | None, dry_run: bool,
 ) -> tuple[list[str], dict[str, str], list[Path]]:
@@ -3863,10 +3897,11 @@ def _run_doctor(args: argparse.Namespace, runner: Path) -> None:
         cmd = [str(runner), "-c", code]
         if args.srun:
             cmd = [*shlex.split(args.srun), *cmd]
-        print("+ check selected task dependencies in the generated runtime")
-        if not args.dry_run:
-            subprocess.run(cmd, cwd=REPO_ROOT, input=json.dumps(args.task_requirements),
-                           text=True, check=True)
+        for requirements in args.task_requirements:
+            print("+ check selected task dependencies in the generated runtime")
+            if not args.dry_run:
+                subprocess.run(cmd, cwd=REPO_ROOT, input=json.dumps(requirements),
+                               text=True, check=True)
         return
     cmd = [
         str(runner),
@@ -4332,37 +4367,44 @@ def main(argv: list[str] | None = None) -> int:
             from omegaconf.errors import OmegaConfBaseException
             from hydra.errors import HydraException
 
-            from astrolabe.cli import _compose_run_task, with_command_run_config
-            from astrolabe.environment_plan import plan_environment, selected_configuration, selected_environment_paths
+            from astrolabe.cli import _compose_run_task, resolve_command_requirements
+            from astrolabe.environment_plan import (
+                _command_path, plan_command_environment, plan_environment,
+                selected_configuration, selected_environment_paths,
+            )
             from astrolabe.runtime_requirements import task_requirements
             from astrolabe.startup_validation import validate_startup_config
 
             def plan_task(task):
                 validate_startup_config(task, check_dependencies=False, resolve_environment=False)
-                selected_config = selected_configuration(task, runner_commands=runner_commands)
+                rebound = {}
+                selected_config = selected_configuration(task, runner_commands=rebound)
                 requirements = task_requirements(selected_config, inspect_installation=False)
+                requirements["required_commands"] = {
+                    key: _command_path(command) for key, command in requirements["required_commands"].items()
+                } | rebound
                 plan = plan_environment(selected_config, requirements=requirements)
                 plan["environment_paths"] = selected_environment_paths(task, requirements["required_env_keys"])
                 for database in plan["turboab_databases"].values():
                     path = database["path"]
                     if isinstance(path, str) and path.strip() and "${" not in path and path != "???":
                         database["path"] = str(Path(os.path.expanduser(os.path.expandvars(path))).absolute())
-                # The public plan keeps host values. Final Doctor resolves these
-                # environment references after the runner has applied its binds.
-                requirements["required_commands"] = plan["required_commands"] | runner_commands
-                return plan, requirements
+                return plan, requirements, rebound
 
             caller_directory = Path.cwd()
             try:
                 if from_command:
-                    selection, args.task_requirements = with_command_run_config(args.command, plan_task)
+                    task_plans, command_requirements = resolve_command_requirements(args.command, plan_task)
+                    selection, runner_commands = plan_command_environment(task_plans, command_requirements)
+                    args.task_requirements = [requirements for _, requirements, _ in task_plans]
                 else:
                     task = _compose_run_task(argparse.Namespace(
                         task=args.task, standalone=args.config, config_dir=args.config_dir,
                         chdir=args.chdir, overrides=args.overrides, overrides_file=args.overrides_file,
                         hydra_overrides=[], overlay=args.overlay,
                     ))
-                    selection, args.task_requirements = plan_task(task)
+                    selection, task_deps, runner_commands = plan_task(task)
+                    args.task_requirements = [task_deps]
             except (HydraException, OmegaConfBaseException) as exc:
                 raise ValueError(str(exc)) from exc
             finally:
@@ -4377,6 +4419,7 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, OSError) as exc:
         raise SystemExit(str(exc)) from exc
     args.partial_runtime = from_config or bool(args.software) or bool(args.from_sif)
+    command_deps = (selection or {}).get("command_requirements")
     if from_config and args.doctor_task:
         raise SystemExit("The effective run configuration already selects the final doctor checks; omit --doctor-task.")
     if not from_config and not args.doctor_task:
@@ -4440,9 +4483,10 @@ def main(argv: list[str] | None = None) -> int:
             site_software.add(name)
     args.image_software = sorted((set(selected_software) & IMAGE_SOFTWARE) - site_software)
     command_image = None
+    host_command_only = command_deps is not None and not command_deps["configuration_count"] and not selected_software
     if args.profile is None:
         args.profile = "local"
-        if from_command:
+        if from_command and not host_command_only:
             image_selection = [args.image_software, args.container_builder, args.from_sif]
             image_tag = hashlib.sha256(json.dumps(image_selection).encode()).hexdigest()[:12]
             command_image = f"Astrolabe_runtime-{image_tag}.sif"
@@ -4456,6 +4500,9 @@ def main(argv: list[str] | None = None) -> int:
                 "opendde_databases": selection["opendde_databases"],
                 "opendde_model_assets": selection["opendde_model_assets"],
                 "services": selection["attached_services"],
+                "command_inputs": [
+                    command_deps["required_commands"], command_deps["required_paths"],
+                ],
                 "bindings": args.extra_bind,
                 "env_defaults": args.env_default,
                 "runner_backend": args.runner_backend,
@@ -4471,8 +4518,8 @@ def main(argv: list[str] | None = None) -> int:
         selection["image_software"] = args.image_software
         managed = [name for name in selected_software if name not in site_software]
         selection["site_software"] = sorted(site_software)
-        selection["site_profile"] = args.profile
-        selection["sif"] = args.sif or str(
+        selection["site_profile"] = None if host_command_only else args.profile
+        selection["sif"] = None if host_command_only else args.sif or str(
             _expand(args.root) / "images" / (command_image or f"Astrolabe_{args.profile}.sif")
         )
         selection["submodules"] = list(selected_submodules(managed))
@@ -4491,6 +4538,22 @@ def main(argv: list[str] | None = None) -> int:
         }
         print(json.dumps(selection, indent=2))
         return 0
+    if host_command_only:
+        from astrolabe.onboarding import cpu_diagnostics
+
+        if not args.dry_run and not cpu_diagnostics()["cpu_ready"]:
+            raise SystemExit("Astrolabe's CPU installation is incomplete. Check with astrolabe doctor.")
+        _check_command_inputs(command_deps, dry_run=args.dry_run)
+        print("Astrolabe CPU dependencies checked; this command does not require a model runtime.")
+        return 0
+    if command_deps:
+        for item in command_deps["manual"]:
+            print(f"Site dependency: {item}")
+        if command_deps["required_commands"] or command_deps["required_paths"]:
+            args.task_requirements.append({
+                "required_commands": command_deps["required_commands"],
+                "required_paths": command_deps["required_paths"],
+            })
     # Once defaults/profiles are resolved, every plan has exact selection semantics.
     software_selection_explicit = True
     selected_set = set(selected_software)
@@ -4607,6 +4670,7 @@ def main(argv: list[str] | None = None) -> int:
         or (runner_needed and args.runner_backend == "apptainer")
     )
     if (selection is not None and "alphafold3" in selected_set
+            and not (command_deps and not command_deps["configuration_count"])
             and "weight_path.alphafold3" not in selection["required_env_keys"]):
         args.allow_missing_af3 = True
         # In attach-only mode the client still needs AF3 input chemistry, but
@@ -5811,6 +5875,8 @@ def main(argv: list[str] | None = None) -> int:
             selection["environment_paths"], binds=binds, env_defaults=env_defaults,
             overridden=set(provided_env),
         )
+    if command_deps:
+        _bind_command_inputs(command_deps, binds, args.extra_bind)
     binds.extend(args.extra_bind)
     for raw in args.env_default:
         key, value = _parse_assignment(raw, "--env-default")

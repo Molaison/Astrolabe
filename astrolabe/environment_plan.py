@@ -249,6 +249,112 @@ def selected_configuration(cfg, *, runner_commands: dict[str, str] | None = None
     return raw
 
 
+def describe_software(roots):
+    """Resolve shared dependencies and retain every reason for installing them."""
+    required = {name: list(reasons) for name, reasons in roots.items()}
+    selected = resolve_software(roots)
+    for name in selected:
+        for dependency in SOFTWARE[name].requires:
+            required.setdefault(dependency, []).append(f"software.{name}")
+    return {
+        "software": list(selected),
+        "software_roots": list(roots),
+        "components": {
+            name: {
+                "required_by": required[name],
+                "install": "container" if name in IMAGE_SOFTWARE else "site",
+                "recipe": SOFTWARE[name].asset_source,
+                "asset_policy": SOFTWARE[name].asset_policy,
+                "license_id": SOFTWARE[name].license_id,
+                "requires": list(SOFTWARE[name].requires),
+                "host_envs": list(SOFTWARE[name].host_envs),
+                "sources": list(SOFTWARE[name].asset_urls),
+            }
+            for name in selected
+        },
+        "host_envs": list(selected_host_envs(selected)),
+        "submodules": list(selected_submodules(selected)),
+    }
+
+
+def _unique_list_fields(records, fields):
+    merged = {field: [] for field in fields}
+    for record in records:
+        for field in fields:
+            values = merged[field]
+            for value in record.get(field, ()):
+                if value not in values:
+                    values.append(value)
+    return merged
+
+
+def _merge_consumer_resources(records, field):
+    merged = {}
+    for index, record in enumerate(records, start=1):
+        for key, value in record.get(field, {}).items():
+            if key in merged and merged[key] != value:
+                key = f"configurations.{index}.{key}"
+            merged[key] = value
+    return merged
+
+
+def plan_command_environment(task_plans, command):
+    """Combine command requirements and its effective configurations."""
+    plans = [plan for plan, _, _ in task_plans]
+    environment_paths = {}
+    roots = {name: ["command"] for name in command.software}
+    for plan in plans:
+        for name in plan["software_roots"]:
+            reasons = roots.setdefault(name, [])
+            for reason in plan["components"][name]["required_by"]:
+                if not reason.startswith("software.") and reason not in reasons:
+                    reasons.append(reason)
+        for key, path in plan["environment_paths"].items():
+            previous = environment_paths.get(key)
+            if previous and path and previous != path:
+                raise ValueError(
+                    f"Selected configurations specify different values for {key}: "
+                    f"{previous} and {path}. Prepare a site profile for each value."
+                )
+            environment_paths[key] = previous or path
+    merged = describe_software(roots)
+    merged.update(_unique_list_fields(plans, (
+        "attached_services", "required_env_keys", "required_env_repo_files",
+        "required_repo_files", "required_imports", "required_hole_assets",
+        "selector_backends", "conditional_software",
+    )))
+    for field in ("turboab_databases", "opendde_databases", "opendde_model_assets"):
+        merged[field] = _merge_consumer_resources(plans, field)
+    commands = {}
+    runner_commands = {}
+    for index, (plan, _, rebound) in enumerate(task_plans, start=1):
+        for key, value in plan["required_commands"].items():
+            value = rebound.get(key, value)
+            destination = key
+            if destination in commands and commands[destination] != value:
+                destination = f"configurations.{index}.{key}"
+            commands[destination] = value
+            if key in rebound:
+                runner_commands[destination] = rebound[key]
+    merged.update(
+        environment_paths=environment_paths,
+        required_commands=commands,
+        command_requirements={
+            "required_commands": {key: _command_path(value) for key, value in command.required_commands.items()},
+            "required_paths": {key: _absolute_site_path(value) for key, value in command.required_paths.items()},
+            "manual": list(command.manual),
+            "notes": list(command.notes),
+            "core_only": command.core_only,
+            "configuration_count": len(plans),
+        },
+    )
+    return merged, runner_commands
+
+
+def _command_path(value):
+    return _absolute_site_path(value) if isinstance(value, str) and "/" in value else value
+
+
 def plan_environment(raw, *, requirements=None):
     from astrolabe.selectors.requirements import selector_conditional_software, selector_import_reasons
 
@@ -359,29 +465,8 @@ def plan_environment(raw, *, requirements=None):
         add("pyrosetta", "selected losses, mutator options, hooks or enable_pyrosetta")
     for reason in requirements["required_dalphaball"]:
         add("dalphaball", reason)
-    roots = list(required)
-    selected = resolve_software(roots)
-    for name in selected:
-        for dependency in SOFTWARE[name].requires:
-            add(dependency, f"software.{name}")
     return {
-        "software": list(selected),
-        "software_roots": roots,
-        "components": {
-            name: {
-                "required_by": required[name],
-                "install": "container" if name in IMAGE_SOFTWARE else "site",
-                "recipe": SOFTWARE[name].asset_source,
-                "asset_policy": SOFTWARE[name].asset_policy,
-                "license_id": SOFTWARE[name].license_id,
-                "requires": list(SOFTWARE[name].requires),
-                "host_envs": list(SOFTWARE[name].host_envs),
-                "sources": list(SOFTWARE[name].asset_urls),
-            }
-            for name in selected
-        },
-        "host_envs": list(selected_host_envs(selected)),
-        "submodules": list(selected_submodules(selected)),
+        **describe_software(required),
         "attached_services": requirements["attached_services"],
         "required_commands": requirements["required_commands"],
         "required_env_keys": requirements["required_env_keys"],

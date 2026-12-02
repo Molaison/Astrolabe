@@ -6038,6 +6038,18 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
             items.append(DoctorItem(key=key, value=command, exists=executable is not None,
                                     kind="executable" if executable else "not executable"))
 
+        for key, path in req.get("required_paths", {}).items():
+            if isinstance(path, str) and "${" in path and resolve:
+                try:
+                    path = OmegaConf.merge(env_cfg, {"_required_path": path})._required_path
+                except OmegaConfBaseException:
+                    pass
+            if not isinstance(path, str) or "${" in path:
+                items.append(DoctorItem(key, str(path), None, "unresolved site path"))
+                continue
+            exists = pathlib.Path(path).exists()
+            items.append(DoctorItem(key, path, exists, "site path" if exists else "missing site path"))
+
         from astrolabe.hole_assets import inspect_hole_asset
 
         for requirement in req.get("required_hole_assets", ()):
