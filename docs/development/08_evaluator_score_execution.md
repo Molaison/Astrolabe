@@ -564,3 +564,13 @@ f102 的同一张 RTX 3090 运行了 `off`（attempt
 `off` 对照也是 1.1.1，未覆盖从默认 1.0.0 路径迁移时的结果等价。
 公开回执、Structset 评分、配对坐标和 kit 报告保存在
 `/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-opendde-replay.Flu3QOHS`。
+
+另在 f101 的同一张 RTX 3090 上比较默认 1.0.0 原生路径和 1.1.1
+served `off`。两档共用原 `opendde.pt`、冻结任务配置和采样设置，各交付
+两个请求。原生 attempt 为 `3c8a1b4e48b24ffb917b78384d054ede`，
+served attempt 为 `1f1257ebe4f44f739a592732867df9a3`。首步的实际输入
+JSON 同值，Cα RMSD 为 0.00 Å（20/20，USalign 显示精度），整链 pLDDT
+（0–1）为 0.773361→0.773430，pTM 为 0.185877→0.185872。
+第二步的两条候选序列已分化，1.0.0 为 C2F，1.1.1 为 A1G。这一步不纳入
+坐标或置信度等价比较。该对照记录版本和运行路径一并切换时的可观测差异，
+不足以将差异归因于某个 kernel。公开交付和评分位于同一复跑目录。
