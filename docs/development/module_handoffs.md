@@ -31,6 +31,8 @@ Posthoc filter、collect CSV 导出和 Raw 归档由 `Publication` 按目标 man
 
 `posthoc prune` 预览仍可写 `--report-csv`。Prune 和 `posthoc refold-export` 在打开源库前解析输出路径，拒绝源 SQLite、其 `-wal`、`-shm`、`-journal` 和保留的 `.posthoc-locks` 路径。Refold 导出的 JSONL 与 CSV 必须使用不同目的地。
 
+`posthoc refold-export` 按 JSONL 目标加锁，在各自的目标目录内暂存任务清单和可选的诊断 CSV。两个文件关闭后，先发布 CSV，再原子替换 `posthoc refold-run` 直接读取的 JSONL。CSV 写入或发布失败时，已有 JSONL 仍可使用。若 CSV 已发布而 JSONL 替换失败，CSV 会记录本次导出的诊断，JSONL 仍指向上次提交的任务。重试成功后，两份文件均来自本次导出。
+
 <a id="incremental-preparation"></a>
 ### 冷启动准备支持跨迭代增量复用
 

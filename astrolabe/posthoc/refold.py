@@ -5,13 +5,15 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import time
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, TextIO, Tuple
 
 from omegaconf import OmegaConf
 
@@ -24,7 +26,7 @@ from astrolabe.evaluators.utils import construct_evaluators
 from astrolabe.posthoc import refold_backends
 from astrolabe.posthoc import refold_plan
 from astrolabe.posthoc import refold_receipts
-from astrolabe.posthoc.db import iter_records, open_db
+from astrolabe.posthoc.db import iter_records, open_db, owned_db
 from astrolabe.posthoc.filtering import (
     apply_filter_expression,
     apply_preset,
@@ -35,7 +37,7 @@ from astrolabe.posthoc.filtering import (
     load_preset,
 )
 from astrolabe.posthoc.io_utils import sanitize_token
-from astrolabe.posthoc.publication import resolve_output_path
+from astrolabe.posthoc.publication import acquire_publication_lock, resolve_output_path
 from astrolabe.utils.base import construct_standard_input
 
 
@@ -283,6 +285,56 @@ def _infer_needed_evaluators(
     return ordered
 
 
+@contextmanager
+def _stage_refold_export(
+    out_manifest: Path, report_csv: Path | None
+) -> Iterator[tuple[TextIO, TextIO | None]]:
+    targets = (out_manifest,) if report_csv is None else (out_manifest, report_csv)
+    if report_csv is not None and (
+        report_csv.is_relative_to(out_manifest) or out_manifest.is_relative_to(report_csv)
+    ):
+        raise ValueError("Refold outputs must be separate files with separate paths")
+
+    lock_dir = out_manifest.parent / ".posthoc-locks"
+    resolved_lock_dir = lock_dir.resolve()
+    for target in targets:
+        if target.is_relative_to(resolved_lock_dir):
+            raise ValueError(f"Refold output conflicts with the publication lock directory: {target}")
+        try:
+            mode = target.stat().st_mode
+        except FileNotFoundError:
+            continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"Refold output requires a directory at {target.parent}") from exc
+        if not stat.S_ISREG(mode):
+            raise ValueError(f"Refold output must be a regular file: {target}")
+
+    for target in targets:
+        target.parent.mkdir(parents=True, exist_ok=True)
+    lock_dir.mkdir(exist_ok=True)
+
+    with acquire_publication_lock(resolved_lock_dir / out_manifest.name), ExitStack() as staging:
+        staged = {}
+        for target in targets:
+            # Keep each staged file on the destination's filesystem.
+            directory = staging.enter_context(tempfile.TemporaryDirectory(
+                prefix=".posthoc-stage-", dir=target.parent, ignore_cleanup_errors=True
+            ))
+            staged[target] = Path(directory) / target.name
+
+        with ExitStack() as files:
+            manifest = files.enter_context(staged[out_manifest].open("w", encoding="utf-8"))
+            report = None
+            if report_csv is not None:
+                report = files.enter_context(staged[report_csv].open("w", encoding="utf-8", newline=""))
+            yield manifest, report
+
+        # The task list is the commit point for downstream refold readers.
+        if report_csv is not None:
+            os.replace(staged[report_csv], report_csv)
+        os.replace(staged[out_manifest], out_manifest)
+
+
 def export_refold_manifest(
     *,
     db_path: Path,
@@ -332,15 +384,10 @@ def export_refold_manifest(
         compiled_expr = compile_filter_expression(str(filter_expr))
         selector = compiled_expr.source
         required_keys = tuple(compiled_expr.required_keys)
-    out_manifest.parent.mkdir(parents=True, exist_ok=True)
-    if report_csv is not None:
-        report_csv.parent.mkdir(parents=True, exist_ok=True)
-
     maps = _parse_path_maps(list(path_map))
     if relpath_base is not None:
         relpath_base = Path(relpath_base).expanduser().resolve()
 
-    conn = open_db(db_path)
     written = 0
     total = 0
     passed = 0
@@ -349,27 +396,7 @@ def export_refold_manifest(
 
     cfg_cache: dict[Path, tuple[dict[str, Any], dict[str, Any], dict[str, str], dict[str, str]]] = {}
 
-    tmp = out_manifest.with_suffix(out_manifest.suffix + f".{os.getpid()}.tmp")
-    rep_tmp = None
     rep_writer = None
-    rep_fh = None
-    if report_csv is not None:
-        rep_tmp = report_csv.with_suffix(report_csv.suffix + f".{os.getpid()}.tmp")
-        rep_fh = rep_tmp.open("w", encoding="utf-8", newline="")
-        rep_writer = csv.DictWriter(
-            rep_fh,
-            fieldnames=[
-                "task",
-                "run",
-                "step",
-                "oligo",
-                "status",
-                "reason",
-                "src_run_dir",
-                "src_config",
-            ],
-        )
-        rep_writer.writeheader()
 
     def _report(row: Mapping[str, Any], status: str, reason: str) -> None:
         nonlocal failed
@@ -399,7 +426,23 @@ def export_refold_manifest(
             }
         )
 
-    with tmp.open("w", encoding="utf-8") as out_f:
+    with _stage_refold_export(out_manifest, report_csv) as (out_f, rep_fh), owned_db(db_path) as conn:
+        if rep_fh is not None:
+            rep_writer = csv.DictWriter(
+                rep_fh,
+                fieldnames=[
+                    "task",
+                    "run",
+                    "step",
+                    "oligo",
+                    "status",
+                    "reason",
+                    "src_run_dir",
+                    "src_config",
+                ],
+            )
+            rep_writer.writeheader()
+
         for row in iter_selected_rows(
             conn,
             prefer_oligo=str(prefer_oligo),
@@ -564,11 +607,6 @@ def export_refold_manifest(
 
             out_f.write(json.dumps(item, ensure_ascii=False) + "\n")
             written += 1
-
-    os.replace(str(tmp), str(out_manifest))
-    if rep_fh is not None and rep_tmp is not None and report_csv is not None:
-        rep_fh.close()
-        os.replace(str(rep_tmp), str(report_csv))
 
     return {
         "db_path": str(db_path),

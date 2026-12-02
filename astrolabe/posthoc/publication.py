@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
-from typing import Any, Collection
+from typing import Any, BinaryIO, Collection
 
 from astrolabe.posthoc.db import database_paths
 
@@ -41,6 +41,17 @@ def resolve_output_path(
     protected_paths.update(source_path.resolve() for source_path in source_paths)
     _check_output_target(target, protected_paths, other_targets)
     return target
+
+
+def acquire_publication_lock(path: Path) -> BinaryIO:
+    """Acquire a stable lock for a publication target. The caller closes it."""
+    lock = path.open("a+b")
+    try:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    except BaseException:
+        lock.close()
+        raise
+    return lock
 
 
 def content_digest(path: Path) -> str:
@@ -111,9 +122,8 @@ class Publication:
         lock_dir.mkdir(parents=True, exist_ok=True)
         resolved_lock_dir = lock_dir.resolve()
         self._lock_dirs = (lock_dir, resolved_lock_dir)
-        self._lock = (resolved_lock_dir / manifest.name).open("a+b")
+        self._lock = acquire_publication_lock(resolved_lock_dir / manifest.name)
         try:
-            fcntl.flock(self._lock.fileno(), fcntl.LOCK_EX)
             self.stage = Path(tempfile.mkdtemp(prefix=".posthoc-stage-", dir=manifest.parent))
         except BaseException:
             self._lock.close()
