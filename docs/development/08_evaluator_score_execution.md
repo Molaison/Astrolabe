@@ -417,6 +417,24 @@ CIF，与带 trace 的 `off` 对照仅写入时间不同，pLDDT 和 pTM 同值�
 模型不匹配，退出码均为 2。实际部署路径的启动和参数检查记录在
 `/tmp/astrolabe-evaluator-exact.E64Mum/deployed-source-compatibility.u8fap2`。
 
+原部署的三项启动诊断另有持久副本，位于
+`/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-exact-followup.uStxZG`，
+分别为 `af3-startup.log`、`boltz1-startup.log` 和 `esmfold-v1-startup.log`。
+发布版 `f4f62fa` 的源码给出了继续适配所需的边界。AF3 JAX 的
+`variants.model_flags` 固定传入 `--of3_weights`，Astrolabe 的原生
+`ModelRunner` 从已授权目录读取原始 AF3 参数。Boltz-1 与发布的 Boltz-2 kit
+使用同一上游包提交 `cb04aecc`，但 kit 把 exact 采样器挂在
+`boltz.model.modules.diffusionv2`，原 evaluator 使用 `Boltz1` 和
+`boltz.model.modules.diffusion`。ESMFold v1 使用旧 checkpoint 和
+`esm.esmfold.v1.esmfold.ESMFold`，Biohub kit 的安装钩子绑定
+`esm.models.esmfold2.processor.ESMFold2InputBuilder.fold`。要保留这三项
+原模型，需要分别在原生参数加载、采样器和前向入口实现并验收优化。
+
+RF3 的常规 Foundry `e760139` 和已验收 `4010e3e2` 在 RF3 推理引擎、
+模型前向与 Pairformer 源码上均有差异。`4010e3e2` 的同条件结果适用于
+已验收的固定部署。其余无同模型 kit 和没有神经前向的注册入口见
+[迁移状态表](../optimized_backends.md#evaluator-migration-status)。
+
 ### Chai-1 启动修复与同条件数值复查
 
 本轮公开回执、配对坐标表和 Structset 评分保存在 f102 的
@@ -493,3 +511,27 @@ f102 的同一张 RTX 3090 运行了 `off`（attempt
 共享编译缓存。这些时间记录各 worker 的加载和请求耗时。
 公开回执、输入配对、USalign 和 Structset 评分保存在
 `/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-opendde-served.VbM7sVeg`。
+
+使用同一张 RTX 3090 和原冻结配置，交替重放两次 `off`、两次 `exact`。
+每次启动一个 worker，使用空的独立 Torch 扩展、Triton 和 kit JIT 缓存，
+随后在同一进程中处理两个请求。四次各加载一次并各交付两份结构。按步核对
+四次实际输入 JSON 均同值。`exact` 的四份推理回执均为 `active=true`、
+`partial=false`，并记录 `stepgraph`。
+
+| 重放 | Uplift attempt | 模型加载（秒） | 首请求（秒） | 暖请求（秒） |
+|---|---|---:|---:|---:|
+| `off-a` | `ed9b634d59ba4368b964e8e29ea9d2c1` | 15.22 | 89.10 | 2.81 |
+| `exact-a` | `3dbde80097ae46df9d93e642ab358141` | 17.08 | 84.26 | 2.56 |
+| `off-b` | `e3053eb144e74921836cf8888f77690e` | 14.52 | 80.83 | 2.91 |
+| `exact-b` | `45c9c0f428c94523ba4ebb16e48fc256` | 22.34 | 91.09 | 3.40 |
+
+两次 `off`／`exact` 配对的 Cα RMSD 都是步骤 0 为 0.00 Å、步骤 1 为
+0.02 Å。两次 `off` 自身和两次 `exact` 自身的步骤 1 各相差 0.01 Å，
+所有配对均为 20/20 个 Cα，按 USalign 显示精度。步骤 1 的整链 pLDDT
+（0–1）从 0.776671、0.776699 降到 0.776605、0.776615。两次 `off`
+相差 0.000028，跨模式差为 0.000066 和 0.000084。pTM 同步测得差异。
+这两次复跑不足以确立等价容差或稳定的加速幅度。当前配置仍显式启用
+1.1.1 served runner，省略 provider 时使用原 1.0.0 路径。本次重放的
+`off` 对照也是 1.1.1，未覆盖从默认 1.0.0 路径迁移时的结果等价。
+公开回执、Structset 评分、配对坐标和 kit 报告保存在
+`/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-opendde-replay.Flu3QOHS`。
