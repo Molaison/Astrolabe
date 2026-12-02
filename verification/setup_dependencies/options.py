@@ -4,6 +4,7 @@ from itertools import product
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -116,6 +117,28 @@ def _protenix_cases(scratch):
         "protenix_downloads": 2,
         "protenix_unresolved": {f"{_PX}.load_checkpoint_path": {"kind": "file", "reference": None}},
     }
+    yield {
+        "id": "protenix-unresolved-weight-env", "task": "container_protenix_smoke",
+        "options": [f"weight_path.protenix={reference}"],
+        "site_protenix_keys": set(),
+        "protenix_downloads": 2,
+        "protenix_unresolved": {"weight_path.protenix": {"kind": "file", "reference": reference}},
+    }
+    link_root = scratch / "protenix-link-source"
+    link_root.mkdir()
+    link_destination = scratch / "external-site.pt"
+    link_destination.write_text("site path fixture\n", encoding="ascii")
+    (link_root / "outside-link.pt").symlink_to(link_destination)
+    (link_root / "checkpoint-entry.pt").symlink_to("outside-link.pt")
+    yield {
+        "id": "protenix-unbound-link", "task": "container_protenix_smoke",
+        "options": [f"weight_path.protenix={target / 'checkpoint-entry.pt'}"],
+        "installer_args": ["--extra-bind", f"{link_root}:{target}:ro"],
+        "site_protenix_keys": {"weight_path.protenix"},
+        "protenix_downloads": 2,
+        "protenix_host_paths": {str(link_destination)},
+        "protenix_unbound_link": {"weight_path.protenix": str(link_destination)},
+    }
 
 
 def _opendde_cases(scratch):
@@ -158,7 +181,37 @@ def _opendde_cases(scratch):
             "software": {"opendde", "hmmer", "kalign"}, "opendde_sources": 5,
             "opendde_program": True, "opendde_database_fields": {"seqres_database_path"},
             "forbidden_host_recipes": {"opendde", "opendde_assets"},
+            "profile_group": "opendde-site-profiles",
         }
+    plain_overlay = scratch / "opendde-000.yaml"
+    (scratch / "opendde-container.yaml").write_text(plain_overlay.read_text() + "      python_bin: null\n")
+    relative_overlay = scratch / "opendde-relative.yaml"
+    relative_overlay.write_text(plain_overlay.read_text() + "      python_bin: /site/env/bin/python\n")
+    for name in ("a", "b"):
+        caller = scratch / f"opendde-caller-{name}"
+        caller.mkdir()
+        yield {
+            "id": f"opendde-relative-caller-{name}", "task": "release_protein", "options": [],
+            "overlay": relative_overlay, "installer_args": ["--extra-bind", "env:/site/env:ro"],
+            "cwd": caller, "profile_group": "opendde-relative-profiles",
+        }
+    checkpoint = scratch / "bound-opendde"
+    yield {
+        "id": "opendde-bound-default-checkpoint", "task": "release_protein", "options": [],
+        "overlay": plain_overlay, "installer_args": ["--extra-bind", f"{checkpoint}:/models/opendde/checkpoint:ro"],
+        "opendde_sources": 4, "opendde_program": False, "opendde_database_fields": set(),
+        "forbidden_host_recipes": set(),
+        "opendde_bound_paths": {str(checkpoint / "opendde.pt")},
+    }
+    parent_sif = scratch / "parent.sif"
+    (scratch / "parent.sif.build.json").write_text(
+        json.dumps({"build_contract": {"partial_runtime": True}, "build_features": []}),
+    )
+    yield {
+        "id": "opendde-reuse-parent", "task": "release_protein", "options": [],
+        "overlay": plain_overlay, "installer_args": ["--from-sif", str(parent_sif)],
+        "sif": parent_sif,
+    }
 
 
 def _rna_secondary_cases(scratch):
@@ -239,6 +292,11 @@ def _check_case(plan, case, catalog):
         site_environment = component.get("site_environment", {})
         if site_environment != case.get("environment", {}):
             problems.append(f"Protenix reported unexpected site environment: {site_environment}")
+        unbound_links = {
+            key: asset["unbound_link"] for key, asset in component["site_files"].items() if "unbound_link" in asset
+        }
+        if unbound_links != case.get("protenix_unbound_link", {}):
+            problems.append(f"Protenix reported unexpected missing link targets: {unbound_links}")
     if "opendde_database_fields" in case:
         equal("OpenDDE FASTA fields", {key.rsplit(".", 1)[-1] for key in plan["opendde_databases"]},
               case["opendde_database_fields"])
@@ -252,6 +310,11 @@ def _check_case(plan, case, catalog):
             problems.append(f"explicit OpenDDE root still schedules host recipes {sorted(redundant)}")
         if ("opendde" in plan["downloadable_assets"]) != bool(case["opendde_sources"]):
             problems.append("OpenDDE downloadable status differs from its managed source selection")
+    if "opendde_bound_paths" in case:
+        files = plan["components"]["opendde"].get("site_files", {})
+        equal("OpenDDE mapped site assets", {file["host_path"] for file in files.values()}, case["opendde_bound_paths"])
+    if "sif" in case and plan["sif"] != str(case["sif"]):
+        problems.append(f"Expected setup to reuse {case['sif']}, received {plan['sif']}")
     if "rna_backend" in case:
         backend = case["rna_backend"]
         equal("RNA secondary software", set(plan["software"]) & {"nupack", "viennarna"},
@@ -270,7 +333,7 @@ def _check_case(plan, case, catalog):
     return problems
 
 
-def collect(root):
+def collect(root, *, focus=None):
     from astrolabe import software_catalog as catalog
 
     report = {"checked": 0, "findings": [], "cases": []}
@@ -282,16 +345,20 @@ def collect(root):
     with tempfile.TemporaryDirectory(prefix="astrolabe-verify-options-") as temp:
         scratch = Path(temp)
         install_root = scratch / "uncreated"
-        opendde_site_profiles = {}
+        opendde_profile_groups = {}
         for case in (*_af3_cases(scratch), *_protenix_cases(scratch), *_opendde_cases(scratch),
                      *_rna_secondary_cases(scratch), *_rhofold_cases()):
-            argv = [sys.executable, "-B", "scripts/install.py", "--root", str(install_root), "--plan",
-                    *case.get("installer_args", []), "--command", "run", "--task", case["task"]]
+            if focus is not None and focus != case["id"]:
+                continue
+            cwd = case.get("cwd", root)
+            argv = [sys.executable, "-B", str(root / "scripts/install.py"), "--root", str(install_root), "--plan",
+                    *case.get("installer_args", []), "--command", "--config-dir", str(root / "config"),
+                    "run", "--task", case["task"]]
             if case["options"]:
                 argv.extend(("--overrides", " ".join(case["options"])))
             if "overlay" in case:
                 argv.extend(("--overlay", str(case["overlay"])))
-            output = subprocess.run(argv, cwd=root, capture_output=True, text=True, timeout=60,
+            output = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=60,
                                     env={**plan_env, **case.get("environment", {})})
             report["checked"] += 1
             problems = []
@@ -317,9 +384,11 @@ def collect(root):
                         for key in ("sources", "site_files", "unresolved_site_files", "site_environment")
                         if key in plan["components"]["protenix"]
                     }
-                if case["id"].startswith("opendde-site-"):
+                if "profile_group" in case:
                     observed.update(site_profile=plan["site_profile"], sif=plan["sif"])
-                    opendde_site_profiles[case["id"]] = (plan["site_profile"], plan["sif"])
+                    opendde_profile_groups.setdefault(case["profile_group"], []).append(
+                        (plan["site_profile"], plan["sif"]),
+                    )
                 if case["id"] == "opendde-001":
                     preview_flags = ["--dry-run", "--skip-build", "--skip-submodules",
                                      "--skip-import-smoke", "--skip-doctor"]
@@ -344,12 +413,12 @@ def collect(root):
             })
             for problem in problems:
                 report["findings"].append({"id": case["id"], "message": problem})
-        if len(opendde_site_profiles) == 2:
-            profiles, images = map(set, zip(*opendde_site_profiles.values()))
-            if len(profiles) != 2 or len(images) != 1:
+        for group, observations in opendde_profile_groups.items():
+            profiles, images = map(set, zip(*observations))
+            if focus is None and (len(profiles) != 2 or len(images) != 1):
                 report["findings"].append({
-                    "id": "opendde-site-profiles",
-                    "message": "Changing the site assets must select a different profile and reuse the same image.",
+                    "id": group,
+                    "message": "Changing the site assets or bind source must change the profile and reuse the same image.",
                 })
         preview_flags = [
             sys.executable, "-B", "scripts/install.py", "--root", str(install_root),
@@ -368,19 +437,38 @@ def collect(root):
                                          str(scratch / "opendde-site.yaml"),
                                          "--opendde-assets", str(scratch / "external-opendde")],
              ["/usr/bin/python3 -c 'import opendde, torch'"]),
+            ("opendde-env-default-python", ["--task", "release_protein", "--overlay", str(opendde),
+                                            "--env-default", "GH_OPENDDE_PYTHON=/site/env/bin/python",
+                                            "--extra-bind", f"{Path(sys.executable).parent.parent}:/site/env:ro"],
+             [f"{Path(sys.executable).parent / 'python'} -c 'import opendde, torch'"]),
+            ("opendde-container-python", ["--task", "release_protein", "--overlay",
+                                          str(scratch / "opendde-container.yaml")],
+             ["OpenDDE container Python import ok"]),
+            ("opendde-bound-checkpoint-preview", ["--task", "release_protein", "--overlay", str(opendde),
+                                                  "--download-assets", "--skip-import-smoke",
+                                                  "--extra-bind", f"{scratch / 'bound-opendde'}:/models/opendde/checkpoint:ro"],
+             ["/common/components.cif"]),
         ):
+            if focus is not None and focus != name:
+                continue
             preview = subprocess.run(
                 [*preview_flags, *arguments], cwd=root, capture_output=True, text=True, timeout=60, env=plan_env,
             )
             problems = [f"dry-run omitted {value!r}" for value in expected if value not in preview.stdout]
             if preview.returncode or install_root.exists() or clone.exists():
                 problems.append(f"expected successful preview without writes: exit {preview.returncode}, {preview.stderr}")
-            if name == "opendde-explicit-python" and "--only opendde" in preview.stdout:
-                problems.append("explicit OpenDDE interpreter still schedules a managed environment")
+            if name.endswith("-python") and re.search(r"--only opendde(?:,|\s|$)", preview.stdout):
+                problems.append("OpenDDE unexpectedly schedules a managed interpreter")
+            if name == "opendde-bound-checkpoint-preview" and any(
+                line.startswith("+ download") and "/checkpoint/opendde.pt" in line for line in preview.stdout.splitlines()
+            ):
+                problems.append("OpenDDE downloads a checkpoint already supplied by the site")
             report["checked"] += 1
             report["cases"].append({
                 "id": name, "status": "findings" if problems else "passed",
                 "observed": {"exit": preview.returncode, "stdout": preview.stdout},
             })
             report["findings"].extend({"id": name, "message": problem} for problem in problems)
+    if focus is not None and not report["checked"]:
+        raise ValueError(f"No installer option case matches {focus!r}")
     return report

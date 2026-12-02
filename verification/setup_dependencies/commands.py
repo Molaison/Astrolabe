@@ -546,6 +546,35 @@ def _plan_cases(root, fixtures, leaves):
         ("--manifest", portable_manifest, "--out-root", "refold-output"),
         ("protenix",), 1, installer_args=("--protenix-assets", str(fixtures / "site-protenix")),
     )
+    indirect = _fixture(fixtures, "refold-indirect.yaml", {
+        "paths": {"checkpoint": "/site/protenix/base.pt"},
+        "weight_path": {"protenix": "${paths.checkpoint}"},
+        "evaluator": {"protenix": {"load_checkpoint_path": "${weight_path.protenix}"}},
+    })
+    indirect_manifest = _fixture(fixtures, "refold-indirect.jsonl", {
+        "task": "verification", "run": "1", "seqs": {"A": "AAAA"}, "needed_evaluators": ["protenix"],
+        "src_config": indirect,
+    })
+    yield PlanCase(
+        "refold-indirect-site-assets", "posthoc refold-run",
+        ("--manifest", indirect_manifest, "--out-root", "refold-output"), ("protenix",), 1,
+    )
+    conflicting_ccds = fixtures / "refold-conflicting-ccds.jsonl"
+    with conflicting_ccds.open("w", encoding="utf-8") as stream:
+        for index, variant in enumerate(("first", "second"), 1):
+            source = _fixture(fixtures, f"refold-{variant}-ccd.yaml", {
+                "evaluator": {"protenix": {
+                    "load_checkpoint_path": "/site/protenix/base.pt",
+                    "data": {"ccd_components_file": f"/site/protenix/{variant}.cif"},
+                }},
+            })
+            row = {"task": "verification", "run": str(index), "seqs": {"A": "AAAA"},
+                   "needed_evaluators": ["protenix"], "src_config": source}
+            stream.write(json.dumps(row) + "\n")
+    yield PlanCase(
+        "refold-conflicting-ccd-assets", "posthoc refold-run",
+        ("--manifest", str(conflicting_ccds), "--out-root", "refold-output"), ("protenix",), 2,
+    )
     refold_export = ("--db", "untouched.sqlite", "--expr", "true", "--out-manifest", "exported.jsonl")
     for action in ("run", "predict"):
         yield PlanCase(f"posthoc-refold-{action}", f"posthoc refold-{action}", refold_run, ("protenix",), 1)
@@ -622,6 +651,8 @@ def _plan_record(case, directory, root):
             "required_env_keys": plan["required_env_keys"],
             "sources": plan["components"]["protenix"]["sources"],
             "advertised_downloadable": "protenix" in plan["downloadable_assets"],
+            "site_files": plan["components"]["protenix"].get("site_files", {}),
+            "ccd_conflicts": plan["components"]["protenix"].get("ccd_conflicts", {}),
         }
     if record["writes"]:
         record["issue"] = "Public setup wrote to the isolated working directory."
@@ -655,10 +686,18 @@ def _plan_record(case, directory, root):
         required = {"weight_path.protenix", "protenix.ccd_components_file", "protenix.ccd_components_rdkit_mol_file"}
         if not required.issubset(assets["required_env_keys"]) or len(assets["sources"]) != 3:
             record["issue"] = "Explicit Protenix v2 refold config did not select its checkpoint and both CCD files."
+    elif case.id == "refold-indirect-site-assets":
+        checkpoint = record["protenix_assets"]["site_files"].get("weight_path.protenix", {})
+        if checkpoint.get("container_path") != "/site/protenix/base.pt":
+            record["issue"] = "The refold plan did not resolve the site checkpoint through its source configuration."
+    elif case.id == "refold-conflicting-ccd-assets":
+        conflicts = record["protenix_assets"]["ccd_conflicts"]
+        if conflicts != {"ccd_components_file": ["/site/protenix/first.cif", "/site/protenix/second.cif"]}:
+            record["issue"] = "The refold plan did not report the conflicting CCD files for one runner."
     return record
 
 
-def collect(root: Path) -> dict:
+def collect(root: Path, *, focus=None) -> dict:
     """Enumerate every leaf spelling and replay the named plan cases on one checkout."""
     from astrolabe import cli
 
@@ -682,6 +721,10 @@ def collect(root: Path) -> dict:
                 continue
             arguments = route["arguments"][len(name.split()):]
             cases.append(PlanCase(f"core-{name.replace(' ', '-')}", name, tuple(arguments)))
+        if focus is not None:
+            cases = [case for case in cases if f"commands.{case.id}" == focus]
+            if not cases:
+                raise ValueError(f"No public setup plan case matches {focus!r}")
         # Each public setup call has its own absent install/output paths.
         with ThreadPoolExecutor(max_workers=4) as pool:
             plans = list(pool.map(lambda case: _plan_record(case, directory, root), cases))
@@ -696,7 +739,7 @@ def collect(root: Path) -> dict:
         route["public_setup_plans"] = replays
         if replays:
             route["checks"].append("public setup plan")
-        else:
+        elif focus is None:
             findings.append({
                 "id": f"commands.no-setup-plan.{route['route'].replace(' ', '-')}",
                 "message": "The registered route needs a concrete public setup plan case.",

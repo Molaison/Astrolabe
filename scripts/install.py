@@ -2097,6 +2097,12 @@ def _extra_bind_paths(extra_binds: Iterable[str]) -> list[tuple[Path, Path]]:
     return sorted(supplied_binds, key=lambda pair: len(pair[1].parts))
 
 
+def _absolute_bind_source(bind: str) -> str:
+    source, separator, destination = bind.partition(":")
+    host = Path(os.path.expandvars(source)).expanduser().absolute()
+    return str(host) + separator + destination
+
+
 def _host_path_for_bind(
     target: Path, default_host: Path, extra_binds: list[tuple[Path, Path]],
     *, preserve_symlinks: bool = False,
@@ -2531,23 +2537,33 @@ def _unbound_protenix_link(
     target: Path, extra_binds: list[tuple[Path, Path]],
 ) -> tuple[Path, Path] | None:
     """Find a selected path component whose symlink destination is outside the binds."""
-    for source, destination in reversed(extra_binds):
-        if target == destination or not target.is_relative_to(destination):
-            continue
-        host = source.resolve()
-        guest = destination
-        for part in target.relative_to(destination).parts:
-            host = host / part
-            guest = guest / part
-            if not host.is_symlink():
+    visited = set()
+
+    def unresolved(path):
+        if path in visited:
+            return None
+        visited.add(path)
+        for source, destination in reversed(extra_binds):
+            if path == destination or not path.is_relative_to(destination):
                 continue
-            link = Path(os.path.normpath(guest.parent / host.readlink()))
-            mapped_host, supplied = _host_path_for_bind(link, link, extra_binds)
-            link_host = host.resolve()
-            if not supplied or mapped_host != link_host:
-                return link, link_host
-        break
-    return None
+            host = source.resolve()
+            guest = destination
+            suffix = path.relative_to(destination).parts
+            for index, part in enumerate(suffix):
+                host /= part
+                guest /= part
+                if not host.is_symlink():
+                    continue
+                link = Path(os.path.normpath(guest.parent / host.readlink()))
+                mapped_host, supplied = _host_path_for_bind(link, link, extra_binds)
+                link_host = host.resolve()
+                if not supplied or mapped_host != link_host:
+                    return link, link_host
+                return unresolved(link) or unresolved(link.joinpath(*suffix[index + 1:]))
+            break
+        return None
+
+    return unresolved(target)
 
 
 def _download_protenix_assets(
@@ -3554,6 +3570,29 @@ def _expected_marker_sha256(
     return None
 
 
+def _setup_parent_sif(args: argparse.Namespace) -> tuple[Path | None, set[str]]:
+    if not args.from_sif:
+        return None, set()
+    parent = _expand(args.from_sif)
+    if args.skip_build or args.remote or args.container_builder != "apptainer":
+        raise SystemExit("--from-sif requires a local Apptainer build; for direct reuse pass --skip-build --sif.")
+    parent_metadata = Path(str(parent) + ".build.json")
+    try:
+        metadata = json.loads(parent_metadata.read_text())
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"Unable to read managed parent metadata {parent_metadata}: {exc}") from exc
+    if not metadata.get("build_contract", {}).get("partial_runtime"):
+        raise SystemExit("--from-sif requires a managed partial SIF")
+    inherited = set(metadata["build_features"])
+    if not inherited.issuperset(args.image_software):
+        if not args.sif:
+            raise SystemExit("--from-sif needs a distinct --sif output path when adding software.")
+        destination = _expand(args.sif)
+        if destination == parent or (destination.is_file() and parent.is_file() and destination.samefile(parent)):
+            raise SystemExit("Choose a new --sif; an incremental build must not overwrite its parent.")
+    return parent, inherited
+
+
 def _validate_sif_build_contract(
     metadata: dict[str, object], *, expected_features: list[str]
 ) -> None:
@@ -4193,6 +4232,8 @@ def _run_import_smoke(
     args: argparse.Namespace,
     runner: Path,
     selected: Iterable[str] | None = None,
+    *,
+    opendde_uses_container_python: bool = False,
 ) -> None:
     modules = CONTAINER_IMPORT_SMOKE_MODULES
     programs = []
@@ -4241,6 +4282,12 @@ def _run_import_smoke(
             "; import astrolabe.evaluators.esmfold as gh_esmfold"
             "; gh_esmfold._load_esmfold_model_class()"
             "; print('ESMFold implementation import ok')"
+        )
+    if opendde_uses_container_python:
+        code += (
+            "; import os; "
+            "sys.path.insert(0, os.environ['GH_OPENDDE_REPO']); "
+            "import opendde, torch; print('OpenDDE container Python import ok')"
         )
     cmd = [str(runner), "-c", code]
     if args.srun:
@@ -4689,7 +4736,7 @@ def main(argv: list[str] | None = None) -> int:
                     if literal is None or _uses_runner_env(literal, PROTENIX_ENV_BY_REL_PATH[rel_path]):
                         protenix_paths[key] = None
                     else:
-                        protenix_paths[key] = path or literal
+                        protenix_paths[key] = path if path and Path(path).is_absolute() else literal
                         if isinstance(literal, str) and (env_key := _protenix_site_env_key(literal)):
                             protenix_site_env[key] = env_key
                 requirements["protenix_paths"] = protenix_paths
@@ -4834,6 +4881,10 @@ def main(argv: list[str] | None = None) -> int:
     args.image_software = sorted((set(selected_software) & IMAGE_SOFTWARE) - site_software)
     command_image = None
     host_command_only = command_deps is not None and not command_deps["configuration_count"] and not selected_software
+    parent_sif, inherited_software = (None, set()) if host_command_only else _setup_parent_sif(args)
+    if parent_sif is not None:
+        args.from_sif = str(parent_sif)
+    reuse_parent = parent_sif is not None and inherited_software.issuperset(args.image_software)
     root = _expand(args.root)
     selected_set = set(selected_software)
     clone_root = _expand(args.clone_root) if args.clone_root else root / "repos"
@@ -4842,17 +4893,26 @@ def main(argv: list[str] | None = None) -> int:
         supplied_assets, _ = _expand_arg_or_env(args.opendde_assets, "OPENDDE_ROOT_DIR")
         if supplied_assets is not None:
             opendde_assets = supplied_assets
+    args.extra_bind = [_absolute_bind_source(bind) for bind in args.extra_bind]
     extra_bind_paths = _extra_bind_paths(args.extra_bind)
     opendde_databases = (selection or {}).get("opendde_databases", {})
     _resolve_opendde_databases(opendde_databases, opendde_assets, extra_binds=extra_bind_paths)
     opendde_models = (selection or {}).get("opendde_model_assets", {})
-    opendde_asset_rel_paths = _managed_opendde_assets(opendde_models)
+    opendde_runtime_assets = _managed_opendde_assets(opendde_models) if "opendde" in selected_set else ()
+    opendde_bound_assets = {}
+    for rel_path in opendde_runtime_assets:
+        target = Path("/models/opendde") / rel_path
+        host, supplied = _host_path_for_bind(target, opendde_assets / rel_path, extra_bind_paths)
+        if supplied:
+            opendde_bound_assets[rel_path] = host
+    opendde_asset_rel_paths = tuple(rel_path for rel_path in opendde_runtime_assets if rel_path not in opendde_bound_assets)
     default_opendde_python = "opendde" in selected_set and (
         not opendde_models or any(
-            model["python_bin"] is None or "${" in model["python_bin"]
+            model["python_bin"] is not None and "${" in model["python_bin"]
             for model in opendde_models.values()
         )
     )
+    container_opendde_python = any(model["python_bin"] is None for model in opendde_models.values())
     explicit_opendde_pythons = {
         f"{alias}.python_bin": model["python_bin"] for alias, model in opendde_models.items()
         if model["python_bin"] and "${" not in model["python_bin"]
@@ -4861,7 +4921,21 @@ def main(argv: list[str] | None = None) -> int:
         _host_path_for_bind(Path(python), Path(python), extra_bind_paths, preserve_symlinks=True)[0]
         for python in explicit_opendde_pythons.values()
     ]
-    if default_opendde_python:
+    runner_opendde_python = None
+    if default_opendde_python and "GH_OPENDDE_PYTHON" in provided_env:
+        from astrolabe.component_contracts import opendde_python_path
+
+        runner_opendde_python = opendde_python_path(provided_env["GH_OPENDDE_PYTHON"])
+        if runner_opendde_python is None:
+            default_opendde_python = False
+            container_opendde_python = True
+            opendde_python = None
+        else:
+            provided_env["GH_OPENDDE_PYTHON"] = runner_opendde_python
+            target = Path(runner_opendde_python)
+            opendde_python, _ = _host_path_for_bind(target, target, extra_bind_paths, preserve_symlinks=True)
+            explicit_opendde_pythons["env-default.GH_OPENDDE_PYTHON.python_bin"] = runner_opendde_python
+    elif default_opendde_python:
         opendde_python, _ = _expand_python_arg_or_env(args.opendde_python, "GH_OPENDDE_PYTHON")
     else:
         opendde_python = None
@@ -4896,7 +4970,7 @@ def main(argv: list[str] | None = None) -> int:
                 if env_key := requirements["protenix_site_env"].get(key):
                     protenix_site_env[env_key] = str(configured)
                 if key.startswith("protenix.") or ".data." in key:
-                    protenix_site_ccd.setdefault(key.rsplit(".", 1)[-1], set()).add(str(target))
+                    protenix_site_ccd.setdefault(key.rsplit(".", 1)[-1], {})[host] = str(target)
         protenix_asset_rel_paths = tuple(
             rel_path for rel_path, config_key in PROTENIX_CONFIG_BY_REL_PATH.items()
             if config_key in managed_keys
@@ -4920,14 +4994,26 @@ def main(argv: list[str] | None = None) -> int:
     )
     if protenix_dir is None:
         protenix_dir = root / "repos" / "Protenix"
+    for rel_path in protenix_asset_rel_paths:
+        field = PROTENIX_CONFIG_BY_REL_PATH[rel_path].removeprefix("protenix.")
+        if field in protenix_site_ccd:
+            host = _protenix_asset_path(protenix_dir, rel_path, protenix_env_paths)
+            protenix_site_ccd[field][host.resolve()] = _container_path_under_root(
+                protenix_dir, host, "/models/protenix",
+            )
+    protenix_ccd_conflicts = {
+        field: sorted(paths.values()) for field, paths in protenix_site_ccd.items() if len(paths) > 1
+    }
+    if protenix_ccd_conflicts:
+        selection["components"]["protenix"]["ccd_conflicts"] = protenix_ccd_conflicts
     if args.profile is None:
         args.profile = "local"
         if from_command and not host_command_only:
-            image_selection = [args.image_software, args.container_builder, args.from_sif]
+            image_selection = [args.image_software, args.container_builder, str(parent_sif) if parent_sif else None]
             image_tag = hashlib.sha256(json.dumps(image_selection).encode()).hexdigest()[:12]
             command_image = f"Astrolabe_runtime-{image_tag}.sif"
             profile_selection = {
-                "image": args.sif or command_image,
+                "image": str(parent_sif) if reuse_parent else args.sif or command_image,
                 "software": selected_software,
                 "environment_paths": selection["environment_paths"],
                 "required_commands": selection["required_commands"],
@@ -4935,6 +5021,7 @@ def main(argv: list[str] | None = None) -> int:
                 "turboab_databases": selection["turboab_databases"],
                 "opendde_databases": selection["opendde_databases"],
                 "opendde_model_assets": selection["opendde_model_assets"],
+                "opendde_bound_assets": {path: str(host) for path, host in opendde_bound_assets.items()},
                 "opendde_managed_root": str(opendde_assets) if opendde_asset_rel_paths and "opendde" in selected_set else None,
                 "opendde_site_python": str(opendde_python) if opendde_python is not None else None,
                 "services": selection["attached_services"],
@@ -4983,6 +5070,11 @@ def main(argv: list[str] | None = None) -> int:
         selection["components"]["opendde"]["sources"] = [
             OPENDDE_ASSETS[rel_path][0] for rel_path in opendde_asset_rel_paths
         ]
+        if opendde_bound_assets:
+            selection["components"]["opendde"]["site_files"] = {
+                rel_path: {"host_path": str(path), "container_path": f"/models/opendde/{rel_path}"}
+                for rel_path, path in opendde_bound_assets.items()
+            }
 
     managed = [name for name in selected_software if name not in site_software]
     skip_host_envs = set()
@@ -5004,6 +5096,12 @@ def main(argv: list[str] | None = None) -> int:
             name for name in managed if not (args.partial_runtime and name in IMAGE_SOFTWARE)
         ) if name not in skip_host_envs
     )
+    default_sif_name = "Astrolabe_af3.sif"
+    if args.partial_runtime:
+        default_sif_name = command_image or f"Astrolabe_{args.profile}.sif"
+    sif = _expand(args.sif) if args.sif else root / "images" / default_sif_name
+    if reuse_parent:
+        sif = parent_sif
     if args.plan:
         for name in site_software:
             selection["components"][name]["install"] = "site"
@@ -5012,9 +5110,7 @@ def main(argv: list[str] | None = None) -> int:
         selection["site_profile"] = None if host_command_only else args.profile
         if host_command_only:
             selection["cpu_environment"] = str(_expand(args.root) / "envs" / "cpu")
-        selection["sif"] = None if host_command_only else args.sif or str(
-            _expand(args.root) / "images" / (command_image or f"Astrolabe_{args.profile}.sif")
-        )
+        selection["sif"] = None if host_command_only else str(sif)
         selection["submodules"] = list(selected_submodules(managed))
         selection["host_envs"] = list(host_env_only) if args.setup_host_envs else []
         selection["downloadable_assets"] = [
@@ -5061,6 +5157,15 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit("\n".join(messages))
         for message in messages:
             print(f"Site dependency: {message}")
+    if protenix_ccd_conflicts:
+        conflicts = "; ".join(f"{field}: {', '.join(paths)}" for field, paths in protenix_ccd_conflicts.items())
+        message = (
+            f"Protenix initializes one CCD file per runner for each field. Selected paths conflict: {conflicts}. "
+            "Supply the same CCD files or prepare separate site profiles."
+        )
+        if not args.dry_run:
+            raise SystemExit(message)
+        print(f"Site dependency: {message}")
     if not args.dry_run:
         for key, (host, target, _) in protenix_site_files.items():
             if key in protenix_unbound_links:
@@ -5116,33 +5221,17 @@ def main(argv: list[str] | None = None) -> int:
     opendde_model_binds, opendde_site_files = _prepare_opendde_model_binds(
         opendde_models, opendde_databases, extra_binds=extra_bind_paths, dry_run=args.dry_run,
     )
+    if not args.dry_run:
+        _require_opendde_site_files(
+            {host: [rel_path] for rel_path, host in opendde_bound_assets.items()}, label="bound model assets",
+        )
+    opendde_site_files.extend(opendde_bound_assets.values())
     opendde_site_files.extend(Path(requirement["host_path"]) for requirement in opendde_databases.values())
-    default_sif_name = "Astrolabe_af3.sif"
-    if args.partial_runtime:
-        default_sif_name = command_image or f"Astrolabe_{args.profile}.sif"
-    sif = _expand(args.sif) if args.sif else root / "images" / default_sif_name
-    inherited_software = set()
-    if args.from_sif:
-        parent = _expand(args.from_sif)
-        if args.skip_build or args.remote or args.container_builder != "apptainer":
-            raise SystemExit("--from-sif requires a local Apptainer build; for direct reuse pass --skip-build --sif.")
-        parent_metadata = Path(str(parent) + ".build.json")
-        try:
-            metadata = json.loads(parent_metadata.read_text())
-        except (OSError, ValueError) as exc:
-            raise SystemExit(f"Unable to read managed parent metadata {parent_metadata}: {exc}") from exc
-        if not metadata.get("build_contract", {}).get("partial_runtime"):
-            raise SystemExit("--from-sif requires a managed partial SIF")
-        inherited_software = set(metadata["build_features"])
-        if inherited_software.issuperset(args.image_software):
-            print(f"Reusing {parent}: all requested image software is already installed.")
-            sif = parent
+    if parent_sif is not None:
+        if reuse_parent:
+            print(f"Reusing {parent_sif}: all requested image software is already installed.")
             args.skip_build = True
             args.from_sif = None
-        elif not args.sif:
-            raise SystemExit("--from-sif needs a distinct --sif output path when adding software.")
-        elif sif == parent or (sif.is_file() and sif.samefile(parent)):
-            raise SystemExit("Choose a new --sif; an incremental build must not overwrite its parent.")
         missing_acceptance = inherited_software & LICENSED_IMAGE_SOFTWARE
         for name in sorted(missing_acceptance):
             if SOFTWARE[name].license_id not in accepted_licenses and not args.skip_build:
@@ -5848,7 +5937,7 @@ def main(argv: list[str] | None = None) -> int:
         env_defaults.setdefault(key, path)
     for field, paths in protenix_site_ccd.items():
         if len(paths) == 1:
-            env_defaults.setdefault(protenix_env_keys[f"protenix.{field}"], next(iter(paths)))
+            env_defaults.setdefault(protenix_env_keys[f"protenix.{field}"], next(iter(paths.values())))
 
     if boltz_cache is not None and (
         not software_selection_explicit or "boltz" in selected_set
@@ -5929,6 +6018,7 @@ def main(argv: list[str] | None = None) -> int:
     if selected_required("opendde"):
         if opendde_asset_rel_paths:
             _append_bind(binds, opendde_assets, "/models/opendde")
+        if opendde_runtime_assets:
             env_defaults["OPENDDE_ROOT_DIR"] = "/models/opendde"
         binds.extend(opendde_model_binds)
         binds.extend(opendde_database_binds)
@@ -6109,16 +6199,17 @@ def main(argv: list[str] | None = None) -> int:
     opendde_host_python = (
         opendde_python if opendde_python is not None and opendde_python.is_absolute() else None
     )
-    _append_python_env_bind_and_env(
-        binds=binds,
-        env_defaults=env_defaults,
-        host_python=opendde_host_python,
-        container_prefix="/envs/opendde",
-        env_key="GH_OPENDDE_PYTHON",
-        required=default_opendde_python,
-        label="OpenDDE Python",
-        dry_run=args.dry_run,
-    )
+    if runner_opendde_python is None:
+        _append_python_env_bind_and_env(
+            binds=binds,
+            env_defaults=env_defaults,
+            host_python=opendde_host_python,
+            container_prefix="/envs/opendde",
+            env_key="GH_OPENDDE_PYTHON",
+            required=default_opendde_python,
+            label="OpenDDE Python",
+            dry_run=args.dry_run,
+        )
     if selected_required("opendde"):
         env_defaults["GH_OPENDDE_REPO"] = f"{args.container_repo_root}/vendor/opendde"
         _bind_command_inputs(
@@ -6422,8 +6513,7 @@ def main(argv: list[str] | None = None) -> int:
         }
         _bind_command_inputs({"required_paths": explicit, "required_commands": {}}, binds, args.extra_bind)
     binds.extend(args.extra_bind)
-    for raw in args.env_default:
-        key, value = _parse_assignment(raw, "--env-default")
+    for key, value in provided_env.items():
         env_defaults[key] = value
     for raw in args.prepend_env:
         env_prepends.append(_parse_assignment(raw, "--prepend-env"))
@@ -6600,6 +6690,7 @@ def main(argv: list[str] | None = None) -> int:
             args,
             runner,
             selected=selected_software if software_selection_explicit else None,
+            opendde_uses_container_python=container_opendde_python,
         )
 
     if not args.skip_doctor:

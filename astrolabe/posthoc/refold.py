@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, TextIO, Tuple
 
 from omegaconf import OmegaConf
+from omegaconf.errors import OmegaConfBaseException
 
 from astrolabe.design.collection import Job, JobResult
 from astrolabe.design.fixed_list import FixedTask, run_fixed_task_list
@@ -921,6 +922,28 @@ def _protenix_refold_setup_options(node):
     return selected
 
 
+def _refold_site_value(cfg, raw, field, value):
+    """Follow portable aliases in the original config before projecting it for setup."""
+    if not isinstance(value, str) or "${" not in value:
+        return value
+    literal = value
+    visited = set()
+    while isinstance(literal, str):
+        if literal.startswith("${oc.env:"):
+            return literal
+        match = re.fullmatch(r"\$\{([A-Za-z_][\w.-]*)\}", literal)
+        if not match or match[1] in visited:
+            break
+        visited.add(match[1])
+        literal = raw
+        for part in match[1].split("."):
+            literal = literal.get(part) if isinstance(literal, Mapping) else None
+    try:
+        return OmegaConf.select(cfg, field, throw_on_missing=True)
+    except OmegaConfBaseException:
+        return value
+
+
 def _refold_requirement_config(backends, config_path):
     try:
         cfg = _load_cfg_for_refold(config_path)
@@ -934,9 +957,23 @@ def _refold_requirement_config(backends, config_path):
         requirements["evaluator"].update(payload)
     # Preserve the source site's bindings, including resolver names that the
     # generated runner will supply when the refold executes.
+    raw = OmegaConf.to_container(cfg, resolve=False)
+    protenix_fields = {
+        "weight_path": ("protenix", "protenix_constraint"),
+        "protenix": ("ccd_components_file", "ccd_components_rdkit_mol_file"),
+    }
     for key in ("weight_path", "hmmer", "protenix"):
-        if OmegaConf.is_config(cfg.get(key)):
-            requirements[key] = OmegaConf.to_container(cfg[key], resolve=False)
+        group = raw.get(key)
+        if not isinstance(group, dict):
+            node = cfg.get(key)
+            if not OmegaConf.is_dict(node):
+                continue
+            group = OmegaConf.to_container(node, resolve=False)
+        overrides = {
+            field: _refold_site_value(cfg, raw, f"{key}.{field}", group[field])
+            for field in protenix_fields.get(key, ()) if field in group
+        }
+        requirements[key] = group | overrides
     requirements.update(_load_refold_runtime_overrides(cfg))
     return OmegaConf.create(requirements)
 
