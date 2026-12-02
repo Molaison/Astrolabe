@@ -431,6 +431,23 @@ CIF，与带 trace 的 `off` 对照仅写入时间不同，pLDDT 和 pTM 同值�
 `esm.models.esmfold2.processor.ESMFold2InputBuilder.fold`。要保留这三项
 原模型，需要分别在原生参数加载、采样器和前向入口实现并验收优化。
 
+#### 原 AF3、Boltz-1 和 ESMFold v1 的 `exact` 复验
+
+用本地 `main` 的 `f0603f1`、原模型资产和既有 smoke 配置，分别在原 f102
+容器和 TY3 Boltz 环境中运行 `astrolabe run`。三项沿用 seed 17，均在加载
+模型前因 provider 不兼容退出，退出码为 2。
+
+| Evaluator | 原部署源码与权重 | 固定 kit `f4f62fa` 的兼容性边界 |
+| --- | --- | --- |
+| AF3 | AstroLabe `ModelRunner` 在原 AF3 容器中使用 `alphafold3.model.params` 读取 `af3.bin`。 | JAX kit 的 `model_flags` 强制 `--of3_weights`，kit 参数检查在原目录找不到 `of3_ported_weights.bin.zst`。Torch kit 同样使用 OF3 Preview 2 转换权重。 |
+| Boltz-1 | TY3 Python 3.11.14 读取原 vendored Boltz 源码，AstroLabe 选择 `Boltz1`、`diffusion` 和 `boltz1_conf.ckpt`。 | AstroLabe 的子模块与 kit 记录相同的 Boltz 上游提交 `cb04aecc`。kit 的采样钩子绑定 Boltz-2 的 `diffusionv2.AtomDiffusion.sample`，worker 读取 `boltz2_conf.ckpt`。 |
+| ESMFold v1 | 原容器实际导入 `esm2.esmfold.v1.esmfold.ESMFold`，使用 `esmfold_3B_v1.pt`。 | kit 的 hook 绑定 Biohub `ESMFold2InputBuilder.fold`，对应 ESMFold2 的 checkpoint 和前向。 |
+
+三项均缺少保持原模型语义的 `exact` 路径。同条件坐标及置信度、`exact`
+进程复用和冷暖耗时均未达到运行验收阶段，默认切换条件未满足。
+本次 CLI、实际源码入口及固定 kit 证据保存在
+`/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-legacy-exact-compat.3pVqpnFM`。
+
 RF3 的常规 Foundry `e760139` 和已验收 `4010e3e2` 在 RF3 推理引擎、
 模型前向与 Pairformer 源码上均有差异。`4010e3e2` 的同条件结果适用于
 已验收的固定部署。其余无同模型 kit 和没有神经前向的注册入口见
