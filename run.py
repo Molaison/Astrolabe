@@ -32,7 +32,7 @@ import time
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Callable, Dict, Tuple
 from uuid import uuid4
 
@@ -2202,8 +2202,11 @@ def _build_evaluation_work_items(
     ]
 
 
-def _execute_evaluation_work_item(work_item: EvaluationWorkItem, *, capture=None) -> EvaluationResultItem:
-    result = _evaluate_with_observability(
+def _execute_evaluation_work_item(
+    work_item: EvaluationWorkItem, *, capture=None, evaluate=None,
+) -> EvaluationResultItem:
+    evaluate = _evaluate_with_observability if evaluate is None else evaluate
+    result = evaluate(
         work_item.evaluator,
         work_item.inputs,
         work_item.runtime_config,
@@ -2396,7 +2399,11 @@ def _execution_stage_name():
 
 
 @native_phase("prediction")
-def _evaluate_with_observability(
+def _evaluate_with_observability(*args, **kwargs):
+    return _observe_evaluation(*args, **kwargs)
+
+
+def _observe_evaluation(
     evaluator: Any,
     inputs: Dict,
     runtime_config: Dict,
@@ -2427,6 +2434,7 @@ def _evaluate_with_observability(
                     execution_stage=execution_stage,
                     backend_alias=backend_alias,
                     inputs=observations,
+                    speculative=detail == "same_parent_lookahead",
                 )
         except Exception as exc:
             if journal is not None:
@@ -2503,6 +2511,85 @@ def perform_evaluation(
     )
     result_items = _execute_evaluation_work_items(args, work_items, loss_computer, capture=capture)
     return _merge_evaluation_result_items(result_items)
+
+
+def _evaluate_proposal_sibling(work_items):
+    """Run isolated raw evaluations, leaving hooks and the Decision to their own step."""
+    from astrolabe.proposal_input_files import observe_proposal_input_files
+
+    with observe_proposal_input_files() as input_files:
+        try:
+            results = [
+                _execute_evaluation_work_item(item, evaluate=_observe_evaluation)
+                for item in work_items
+            ]
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            # The opted-in evaluators are local reads. An unused sibling's
+            # missing or invalid data cannot fail an earlier Decision.
+            return error, tuple(input_files.values())
+    return results, tuple(input_files.values())
+
+
+def _evaluate_trajectory_proposal(
+    args, supply, stage_manager, runtime_config, step, loss_computer,
+):
+    from astrolabe.mutator_config import ProposalBatchConfig
+    from astrolabe.proposal_input_files import file_stamp
+
+    settings = ProposalBatchConfig.parse(args.mutator.proposal_batch)
+    evaluator = stage_manager.current_evaluator
+    oligos = stage_manager.current_oligo
+    if settings.dispatch_count == 1:
+        return perform_evaluation(args, evaluator, runtime_config, step, oligos,
+                                  loss_computer=loss_computer)
+    if not evaluator.supports_proposal_lookahead:
+        raise ValueError("Current Evaluator does not support mutator.proposal_batch.dispatch_count > 1")
+
+    prepared = supply.evaluations.pop(step, None)
+    if prepared is not None:
+        results, input_files = prepared
+        if all(file_stamp(stamp[0]) == stamp for stamp in input_files):
+            if isinstance(results, Exception):
+                raise results
+            work_items = _build_evaluation_work_items(
+                args, evaluator, runtime_config, step, oligos, loss_computer,
+            )
+            return _merge_evaluation_result_items([
+                _finalize_evaluation_result_item(
+                    args, EvaluationResultItem(work, result.evaluation_result), loss_computer,
+                )
+                for work, result in zip(work_items, results, strict=True)
+            ])
+
+    evaluation = perform_evaluation(
+        args, evaluator, runtime_config, step, oligos, loss_computer=loss_computer,
+    )
+    pending = min(settings.dispatch_count - 1, args.steps - step - 1,
+                  len(supply.receipt["draw_attempts"]) - supply.next_draw)
+    for offset in range(pending):
+        if not supply.inputs_current():
+            break
+        sibling_step = step + offset + 1
+        if sibling_step in supply.evaluations:
+            continue
+        sibling_runtime = dict(runtime_config)
+        with supply.preview(
+            stage_manager, sibling_runtime, step=sibling_step, draw=supply.next_draw + offset,
+        ) as rejected:
+            if rejected is not None:
+                break
+            work_items = _build_evaluation_work_items(
+                args, evaluator, sibling_runtime, sibling_step, oligos, loss_computer,
+            )
+            prepared = native_call(
+                "prediction", _evaluate_proposal_sibling, [
+                    replace(item, detail="same_parent_lookahead") for item in work_items
+                ],
+            )
+            supply.evaluations[sibling_step] = prepared
+            if isinstance(prepared[0], Exception):
+                break
+    return evaluation
 
 
 def load_or_evaluate_initial(
@@ -3266,14 +3353,15 @@ def _advance_optimization_state(
             return evaluation_result, False, early_stop
 
         # Evaluation phase
-        evaluation_result = perform_evaluation(
-            args,
-            stage_manager.current_evaluator,
-            runtime_config,
-            step,
-            stage_manager.current_oligo,
-            loss_computer=loss_computer,
-        )
+        if supply is None:
+            evaluation_result = perform_evaluation(
+                args, stage_manager.current_evaluator, runtime_config, step,
+                stage_manager.current_oligo, loss_computer=loss_computer,
+            )
+        else:
+            evaluation_result = _evaluate_trajectory_proposal(
+                args, supply, stage_manager, runtime_config, step, loss_computer,
+            )
         evaluation_result = _prepare_structure_start_runtime(
             evaluation_result,
             timing="pre_accept",

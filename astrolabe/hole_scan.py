@@ -22,6 +22,7 @@ from astrolabe.losses.channel_hole import (
     compute_channel_hole_metrics_for_structure,
     load_channel_scan_summary,
 )
+from astrolabe.proposal_input_files import observe_proposal_input_file
 
 _MANIFEST = "scan-binding.json"
 _ALIGNED = "input__channel_hole_aligned.pdb"
@@ -74,6 +75,7 @@ def _scan_artifacts(directory, aligned_name, *, expected=None):
 
 
 def _read_input(path):
+    observe_proposal_input_file(path)
     resolved = Path(path).expanduser().resolve(strict=True)
     content = resolved.read_bytes()
     return resolved, content, {"path": str(resolved), "sha256": _digest(content)}

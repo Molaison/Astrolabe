@@ -67,8 +67,11 @@ def validate_trajectory_recovery(cfg, stages, mutator_terms, evaluator_terms):
     if recovery.resume and (cfg.get("repeats", 1) != 1 or cfg.get("repeat_plan")):
         raise ValueError("ordinary trajectory recovery.resume requires one repeat")
     batch = (cfg.get("mutator") or {}).get("proposal_batch")
-    if batch is None or ProposalBatchConfig.parse(batch).prefetch:
+    settings = ProposalBatchConfig.parse(batch) if batch is not None else None
+    if settings is None or settings.prefetch:
         raise ValueError("ordinary trajectory recovery requires synchronous mutator.proposal_batch")
+    if settings.dispatch_count > 1:
+        raise ValueError("ordinary trajectory recovery requires mutator.proposal_batch.dispatch_count=1")
     if cfg.get("explicit_core") is not None or cfg.get("search") is not None:
         raise ValueError("ordinary trajectory recovery requires the ordinary evaluation route")
     unsupported = (

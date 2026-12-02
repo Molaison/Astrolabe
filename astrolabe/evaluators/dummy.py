@@ -37,6 +37,10 @@ class DummyEvaluator(Evaluator):
             pathlib.Path(structure_dir) if structure_dir is not None else None
         )
 
+    @property
+    def supports_proposal_lookahead(self):
+        return not self._write_structure
+
     @staticmethod
     def _ensure_pyrosetta_initialized():
         import os

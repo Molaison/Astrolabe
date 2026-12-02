@@ -1314,6 +1314,34 @@ previous rollback control. The ESM-IF1 Predocker replay also retained
 the source and prepared path binding on this tree. Release receipts:
 `/tmp/astrolabe-all-mutators-main.CAm230FY/`.
 
+### Ordinary Trial dependency checks and multiple dispatches
+
+`mutator.proposal_batch.dispatch_count` limits how many same-parent candidates
+can be sent to a compatible Evaluator before a Decision. The default is `1`.
+Each completed Decision keeps its original step and an accepted revision or
+stage change disqualifies the unused suffix. `execution_audit.json` marks the
+early invocations and links their IDs to assessments only when consumed. See the
+[supply contract](development/module_handoffs.md#proposal-supply).
+
+The f102 CPU replay used the existing a13 runtime and the ordinary CLI. Raw
+receipts are in `/tmp/astrod.mdsm4x`. Structural initial inputs remain fixed
+in the reject-only controls.
+
+| Scenario | Observed behavior |
+|---|---|
+| Sequence/MCMC, `count: 3`, `dispatch_count: 3` | Three candidates evaluated before the first Decision. Four consecutive rejections used draws `(1,0), (1,1), (1,2), (4,0)`. The default serial control retained the same draw order and consumed the existing async refill. |
+| First acceptance or stage entry | Each control kept two speculative old-parent or old-stage invocations in its audit with no matching assessment. Step 2 used draw 0 from a new supply. The stage-entry control also retained the ordinary Dummy stage reassessment. |
+| DynamicMPNN and conditional alignment | The existing native CPU worker consumed two fresh proposal inputs. The Predocker was skipped at step 1 and supplied the aligned coordinates at step 2. Both supply records named `Dynamic.predocker` as the reason to prepare per step. |
+| LigandMPNN label map | The effective interface label map and the native per-residue membrane model produced six designed positions. The shadowed, unregistered legacy selector did not block batching. |
+| Native HOLE reference change | After the first rejected draw, an instrumented Sequence Evaluator replaced only a scratch copy of the reference spheres. The baseline dispatched draw 1 from the old batch. The repair reached the native selector at step 2 and stopped on the invalid file before dispatch. |
+| Ligand vdM stage change | Both versions prepared the same three combinations at step 1. After a stage change on the same rejected parent, only the repaired Trial could draw its previously undispatched second combination. The geometry pool remained warm. |
+
+This replay covered Sequence and Dummy dispatch, real CPU Mutator paths, and a
+native HOLE scan with a synthetic input. The frozen `vdm_proton` consumer now
+uses the same file observation mechanism at its validated reads. Frozen
+handoff and GeneratedStructure multi-dispatch were not requalified end to end
+in this replay. No native structure prediction or GPU concurrency was measured.
+
 ## AF3-TurboAb in the trajectory evaluator
 
 `design antibody --af3-turboab VHH|IgG` selects AF3 and binds `AB.A`

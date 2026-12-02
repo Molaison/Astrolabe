@@ -19,10 +19,12 @@ from astrolabe.evaluators.contract import (
 from astrolabe.evaluators.utils import StandardScores
 from astrolabe.mutators.rfd4 import structure_sequences
 from astrolabe.mutators.rfd4_types import ChainSpec
+from astrolabe.proposal_input_files import observe_proposal_input_file
 
 
 class GeneratedStructureEvaluator(Evaluator):
     preserves_generated_coordinates = True
+    supports_proposal_lookahead = True
     core_contract = EvaluatorContract(
         frozenset(), CoreExecution.CONTROL,
         frozenset({CoreInputField.PROTEIN, CoreInputField.RNA, CoreInputField.DNA, CoreInputField.CCD}),
@@ -72,6 +74,7 @@ class GeneratedStructureEvaluator(Evaluator):
                 if type(origin_step) is not int or not 1 <= origin_step <= step:
                     raise ValueError(f"Invalid generated structure supply origin for {assembly}")
                 index_path = Path(record["index_path"])
+                observe_proposal_input_file(index_path)
                 index = json.loads(index_path.read_text())
                 if (index["assembly"] != assembly
                         or index["attempt"] != record["attempt"]
@@ -85,6 +88,7 @@ class GeneratedStructureEvaluator(Evaluator):
                 if len(sequences) != len(index["sequences"]) or sequences != expected:
                     raise ValueError("Generated structure sequence differs from evaluation input")
                 path = index_path.parent / "rfd4.generated.cif"
+                observe_proposal_input_file(path)
                 content = path.read_bytes()
                 digest = hashlib.sha256(content).hexdigest()
                 file_record = index["files"][path.name]

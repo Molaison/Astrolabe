@@ -46,6 +46,7 @@ from astrolabe.mutators.utils import (
     prepare_exclude_sites,
     sort_probabilities_by_aaorder,
 )
+from astrolabe.proposal_input_files import file_stamp, observe_proposal_input_files
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
 from astrolabe.runtime_support import atomic_text_writer
 from astrolabe.structure_processors.base import proposal_condition_scores
@@ -933,6 +934,7 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
     runtime = build_mutator_runtime_config(step=step, former_config=dict(runtime_config))
     total = current_mutation_count()
     runtime["proposal_total_budget"] = total
+    runtime["vdm_ligand_batch_reservations"] = set()
     pool = pool if pool is not None else ProposalDaemonPool()
     count = settings.count if draw_limit is None else min(settings.count, draw_limit)
     placement_banks = {mutator.alias for mutator in mutators if getattr(mutator, "samples_pair_bank", False)}
@@ -1229,17 +1231,21 @@ def _parent_batch_blockers(mutators):
     blockers = []
     for mutator in mutators:
         alias = mutator.alias
-        for option in ("position_selector", "membrane_selector", "helix_selector", "loop_selector"):
-            if not is_parent_bound_selector(
-                getattr(mutator, option, None), default_identity="chain", mutation=True,
-            ):
-                blockers.append(f"{alias}.{option}")
-        for region, selector in (getattr(mutator, "membrane_label_selectors", None) or {}).items():
+        owner = getattr(mutator, "proposal_input_owner", mutator)
+        selectors = {option: getattr(owner, option, None)
+                     for option in ("position_selector", "helix_selector", "loop_selector")}
+        membrane_labels = getattr(owner, "membrane_label_selectors", None)
+        if membrane_labels:
+            selectors.update({f"membrane_label_selectors.{label}": selector
+                              for label, selector in membrane_labels.items()})
+        else:
+            selectors["membrane_selector"] = getattr(owner, "membrane_selector", None)
+        for option, selector in selectors.items():
             if not is_parent_bound_selector(selector, default_identity="chain", mutation=True):
-                blockers.append(f"{alias}.membrane_label_selectors.{region}")
+                blockers.append(f"{alias}.{option}")
         if not is_parent_bound_selector(getattr(mutator, "center_selector", None), default_identity="complex"):
             blockers.append(f"{alias}.center_selector")
-        if getattr(mutator, "predocker", None):
+        if getattr(owner, "predocker", None):
             # Even on identical coordinates, a Predocker invocation can consume
             # a new cached alternative or reevaluate a step-dependent condition.
             blockers.append(f"{alias}.predocker")
@@ -1255,7 +1261,6 @@ def _parent_batch_blockers(mutators):
 def _proposal_parent_files(mutators, scores):
     # Published Evaluator evidence is immutable. A replaced or rewritten input
     # cannot inherit the ready queue; the next native scan rechecks its digest.
-    stamps = []
     paths = {str(value) for value in scores.complex_paths.values() if value}
     for mutator in mutators:
         for option in ("library_path", "site_map_path", "cg_atommap"):
@@ -1263,18 +1268,11 @@ def _proposal_parent_files(mutators, scores):
                 paths.add(str(value))
         if value := (getattr(mutator, "feedback", None) or {}).get("fixed_plan_path"):
             paths.add(str(value))
-    for path in sorted(paths):
-        try:
-            status = Path(path).stat()
-        except FileNotFoundError:
-            stamps.append((path, None))
-        else:
-            stamps.append((path, status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns))
-    return tuple(stamps)
+    return tuple(file_stamp(path) for path in sorted(paths))
 
 
 class TrajectoryProposalSupply:
-    """Supply exactly one draw per native Trial; do not change its decision."""
+    """Keep draws and their optional evaluations bound to the current Trial parent."""
 
     def __init__(self, *, prefetch=False):
         self.daemons = ProposalDaemonPool()
@@ -1288,6 +1286,8 @@ class TrajectoryProposalSupply:
         self.selector_contexts = ()
         self.cpu_requests = ()
         self.next_draw = 0
+        self.input_files = ()
+        self.evaluations = {}
 
     def checkpoint(self, current_scores):
         """Retain the undispatched draws only while their parent is current."""
@@ -1296,6 +1296,7 @@ class TrajectoryProposalSupply:
         return {
             "parent": self.parent, "receipt": self.receipt,
             "selector_contexts": self.selector_contexts, "next_draw": self.next_draw,
+            "input_files": self.input_files,
         }
 
     def restore_checkpoint(self, state, current_scores):
@@ -1306,6 +1307,7 @@ class TrajectoryProposalSupply:
         self.receipt = state["receipt"]
         self.selector_contexts = state["selector_contexts"]
         self.next_draw = state["next_draw"]
+        self.input_files = state.get("input_files", ())
         if not 0 <= self.next_draw <= len(self.receipt["draw_attempts"]):
             raise ValueError("Invalid trajectory proposal draw cursor")
         self.scores = current_scores
@@ -1341,6 +1343,9 @@ class TrajectoryProposalSupply:
             json.dump(payload, stream, indent=2, allow_nan=False)
             stream.write("\n")
 
+    def inputs_current(self):
+        return all(file_stamp(stamp[0]) == stamp for stamp in self.input_files)
+
     def stage_next(self, args, stage_manager, scores, runtime, *, step, accepted_revision):
         manager = global_config.segment_manager
         current = _Base(global_config.protomers, manager)
@@ -1361,13 +1366,14 @@ class TrajectoryProposalSupply:
                 for record in (getattr(scores, "evaluation_records", None) or ())
             )),
         }
+        parent_files = _proposal_parent_files(mutators, scores) if reusable and settings.count > 1 else ()
         parent = (
             accepted_revision, stage_manager.current_stage, stage_manager.execution_setting.evaluator,
             tuple(stage_manager.current_oligo), tuple(stage_manager.current_mutator_weights.items()),
             tuple(mutator.alias for mutator in mutators),
             tuple(conditions.get("ignored_complexes") or ()),
             tuple(conditions.get("negative_design_complexes") or ()),
-            _proposal_parent_files(mutators, scores) if reusable and settings.count > 1 else (),
+            parent_files,
             current_mutation_count(), tuple(current.sequences.items()), tuple(current.segment_sequences.items()),
             tuple(parent_receipt["parent_evaluation_invocation_ids"]), tuple(sorted(current.protected)),
         )
@@ -1380,6 +1386,7 @@ class TrajectoryProposalSupply:
         out = Path(args.out_dir) / "proposal_steps"
         out.mkdir(exist_ok=True)
         if (not reusable or self.parent != parent or self.scores is not scores or self.receipt is None
+                or not self.inputs_current()
                 or self.next_draw >= len(self.receipt["draw_attempts"])):
             self._clear_pool()
             contexts = []
@@ -1407,24 +1414,64 @@ class TrajectoryProposalSupply:
 
             from astrolabe.design.native_flow import native_proposal_refill
 
-            self.receipt, self.selector_contexts = native_proposal_refill(
-                refill, parent=parent, scores=scores, step=step
-            )
+            with observe_proposal_input_files() as input_files:
+                self.receipt, self.selector_contexts = native_proposal_refill(
+                    refill, parent=parent, scores=scores, step=step
+                )
+            self.input_files = (*parent_files, *input_files.values())
+            if not self.inputs_current():
+                raise RuntimeError("An external proposal input changed while preparing the batch")
             self.parent = parent
             self.scores = scores
             input_digests = ({"input_digests": {request.alias: request.input_digest for request in self.cpu_requests}}
                              if self.prefetch is not None else {})
             self._publish(out / f"supply-{step:06d}.json", {
                 **parent_receipt, **self.receipt, **input_digests, "parent_batch_blockers": blockers,
+                **({"external_input_paths": list(input_files)} if input_files else {}),
             })
         draw = self.next_draw
         self.next_draw += 1
-        attempt = self.receipt["draw_attempts"][draw]
+        rejection, candidate = self._stage_draw(current, stage_manager, runtime, step, draw)
         if record_pore_draw and self.receipt["proposal_calls"]:
             mutators[0].record_proposal_activation(step)
+        if rejection is not None:
+            return rejection
+        for branch in candidate.get("steps", ()):
+            if "proposal_call" not in branch:
+                continue
+            call = self.receipt["proposal_calls"][branch["proposal_call"]]
+            if not call["requests"] or call["requests"][-1].get("backend") != "vdm_designer":
+                continue
+            mutator = next(item for item in mutators if item.alias == call["alias"])
+            if mutator.multi_site:
+                mutator.record_dispatched_combination(branch["sequences"][call["requests"][-1]["receptor"]])
+        self._publish(out / f"step-{step:06d}.json", {
+            **parent_receipt,
+            "supply_step": self.receipt["step"], "draw": draw, "candidate": candidate,
+            **({"pore_activation": mutators[0].last_mutation_telemetry["metrics"]}
+               if (len(mutators) == 1 and isinstance(mutators[0], PoreBlockingSubstitutionMutator)
+                   and self.receipt["proposal_calls"]) else {}),
+        })
+        next_step = step + 1
+        if (self.prefetch is not None and self.cpu_requests and next_step < args.steps
+                and self.next_draw == len(self.receipt["draw_attempts"])):
+            # Stable adapters already prepared this payload on the accepted
+            # graph. Advance only its seed for the next refill.
+            requests = tuple(
+                replace(request, seed=_proposal_seed(args.seed, next_step, request.alias))
+                for request in self.cpu_requests
+            )
+            self.prefetch.start(
+                path=out / f"prefetch-{next_step:06d}.json", parent=parent, scores=scores,
+                parent_receipt=parent_receipt, step=next_step, requests=requests,
+                client=self.daemons.client("mcmc_proposal", _CPU_FACTORY), dispatch=_dispatch_cpu_proposal,
+            )
+        return None
+
+    def _stage_draw(self, current, stage_manager, runtime, step, draw):
+        attempt = self.receipt["draw_attempts"][draw]
         if attempt["candidate_index"] is None:
-            return ProposalInfeasible(attempt["reason"], "unified mutator produced no viable joint proposal")
-        runtime["mutator_selector_score_contexts"] = list(self.selector_contexts[draw])
+            return ProposalInfeasible(attempt["reason"], "unified mutator produced no viable joint proposal"), None
         candidate = {
             **self.receipt["candidates"][attempt["candidate_index"]],
             "edits": attempt["edits"],
@@ -1434,7 +1481,7 @@ class TrajectoryProposalSupply:
             candidate["steps"] = attempt["steps"]
         if (getattr(stage_manager.current_evaluator, "preserves_generated_coordinates", False)
                 and set(stage_manager.current_oligo) - candidate["generated"].keys()):
-            return ProposalInfeasible("joint_proposal_conflict", "no generated geometry for this candidate")
+            return ProposalInfeasible("joint_proposal_conflict", "no generated geometry for this candidate"), None
         edits = {
             (edit["segment"], edit["position"] - 1): edit["to"] for edit in candidate["edits"]
         }
@@ -1445,32 +1492,27 @@ class TrajectoryProposalSupply:
         ) or any(current.segment_sequences[name] != item["from"]
                  for name, item in candidate["reconstruction"].items())):
             raise RuntimeError("proposal no longer matches its working sequence")
-        self._publish(out / f"step-{step:06d}.json", {
-            **parent_receipt,
-            "supply_step": self.receipt["step"], "draw": draw, "candidate": candidate,
-            **({"pore_activation": mutators[0].last_mutation_telemetry["metrics"]}
-               if (len(mutators) == 1 and isinstance(mutators[0], PoreBlockingSubstitutionMutator)
-                   and self.receipt["proposal_calls"]) else {}),
-        })
+        runtime["mutator_selector_score_contexts"] = list(self.selector_contexts[draw])
+        runtime["generated_structure_records"] = {}
         if candidate["generated"]:
             runtime["generated_structure_records"] = {
                 assembly: {**record, "step": step, "origin_step": record["step"]}
                 for assembly, record in candidate["generated"].items()
             }
-        next_step = step + 1
-        if (self.prefetch is not None and self.cpu_requests and next_step < args.steps
-                and self.next_draw == len(self.receipt["draw_attempts"])):
-            # Stable adapters already prepared this payload on the accepted
-            # graph. Advance only its seed now, before queuing pending edits;
-            # the actual next step will independently rebuild every input.
-            requests = tuple(
-                replace(request, seed=_proposal_seed(args.seed, next_step, request.alias))
-                for request in self.cpu_requests
-            )
-            self.prefetch.start(
-                path=out / f"prefetch-{next_step:06d}.json", parent=parent, scores=scores,
-                parent_receipt=parent_receipt, step=next_step, requests=requests,
-                client=self.daemons.client("mcmc_proposal", _CPU_FACTORY), dispatch=_dispatch_cpu_proposal,
-            )
-        _queue_draw(manager, current, Draw(edits=edits, reconstruction=reconstruction))
-        return None
+        _queue_draw(global_config.segment_manager, current, Draw(edits=edits, reconstruction=reconstruction))
+        return None, candidate
+
+    @contextmanager
+    def preview(self, stage_manager, runtime, *, step, draw):
+        """Temporarily stage a sibling without consuming its draw or activation."""
+        manager = global_config.segment_manager
+        previous_step = global_config.step
+        with _stack_workspace(manager):
+            try:
+                global_config.set_variable("step", step)
+                manager.clear_mutations()
+                current = _Base(global_config.protomers, manager)
+                rejection, _ = self._stage_draw(current, stage_manager, runtime, step, draw)
+                yield rejection
+            finally:
+                global_config.set_variable("step", previous_step)

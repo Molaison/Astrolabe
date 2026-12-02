@@ -1011,6 +1011,7 @@ def validate_startup_config(
         validate_proposal_batch(
             raw, stages, terms_by_family["mutator"], terms_by_family["evaluator"],
             effective_mutators={alias: options for alias, _kind, options in active_mutators},
+            effective_evaluators={alias: options for alias, _kind, _raw, options in active_evaluators},
         )
         _workers, initialization_seed = initialization_options(cfg.get("evaluator", {}))
         validate_independent_plan(active_evaluators, initialization_seed)

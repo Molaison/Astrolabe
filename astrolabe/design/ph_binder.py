@@ -336,9 +336,10 @@ def apply_protocol(cfg, protocol, *, proposal_only=False):
         raise ValueError("mutator_weights must supply one positive weight per enabled step, in placement → Proton order")
     configured_batch = cfg.get("mutator", {}).get("proposal_batch")
     if configured_batch is not None:
-        if not OmegaConf.is_dict(configured_batch) or set(configured_batch) != {"count"}:
-            raise ValueError("the pH binder preset only accepts mutator.proposal_batch.count from the task")
-        if placement is not None and "sample_count" in placement:
+        if (not OmegaConf.is_dict(configured_batch) or not configured_batch
+                or set(configured_batch) - {"count", "dispatch_count"}):
+            raise ValueError("the pH binder preset accepts count and dispatch_count in mutator.proposal_batch")
+        if "count" in configured_batch and placement is not None and "sample_count" in placement:
             raise ValueError("choose either mutator.proposal_batch.count or placement.sample_count")
     if cfg.get("search") is not None or cfg.get("recovery") is not None:
         raise ValueError("the pH binder preset uses ordinary Trial; search and durable recovery are not supported")
@@ -346,9 +347,9 @@ def apply_protocol(cfg, protocol, *, proposal_only=False):
     if set(existing) & terms.keys():
         raise ValueError("the pH binder preset's mutator aliases are already defined")
     count = placement.get("sample_count", 1) if placement is not None else 1
-    if configured_batch is not None:
-        count = configured_batch["count"]
     batch = {"mode": "stack", "count": count}
+    if configured_batch is not None:
+        batch.update(configured_batch)
     if len(terms) == 2:
         batch["structure_refs"] = {_PROTON_ALIAS: f".{_PLACEMENT_ALIAS}.structure"}
         if weights is None:

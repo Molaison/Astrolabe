@@ -164,9 +164,10 @@ def _dynamic_shared_targets(assemblies, axes, base, exclusions):
 
 def _dynamic(request):
     mutator, base = request.mutator, request.base
-    if mutator._feature_helper.enforce_mutation_num:
+    input_owner = mutator.proposal_input_owner
+    if input_owner.enforce_mutation_num:
         raise ValueError(f"{mutator.alias!r} does not support native exact-count sampling")
-    entries, exclusions = _prepared_protein(request, mutator._feature_helper)
+    entries, exclusions = _prepared_protein(request, input_owner)
     prepared, axes = {}, {}
     for assembly, (native, axis) in entries.items():
         if native.get("transmembrane_interface") or native.get("transmembrane_buried"):

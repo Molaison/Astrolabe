@@ -41,13 +41,17 @@ class DynamicMPNNMutator(Mutator):
     def shutdown(self) -> None:
         self.runner.shutdown()
 
+    @property
+    def proposal_input_owner(self):
+        return self._feature_helper
+
     def prepare_mutation_input(
         self,
         protomer,
         evaluation_scores,
         runtime_config: Dict[str, Any],
     ):
-        return self._feature_helper.prepare_mutation_input(
+        return self.proposal_input_owner.prepare_mutation_input(
             protomer, evaluation_scores, runtime_config
         )
 

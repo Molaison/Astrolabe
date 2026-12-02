@@ -28,6 +28,7 @@ import numpy as np
 
 from astrolabe.core import global_config
 from astrolabe.design.proposal_rejection import ProposalInfeasible
+from astrolabe.proposal_input_files import observe_proposal_input_file
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
 from astrolabe.mutators.proton_pottsmpnn import (
     CANONICAL_AA,
@@ -66,6 +67,7 @@ def _sha(path):
 
 
 def _checked(path, expected):
+    observe_proposal_input_file(path)
     path = Path(path).expanduser().resolve()
     if not expected or _sha(path) != expected:
         raise ValueError(f"vdm_proton SHA256 mismatch: {path}")
@@ -372,6 +374,7 @@ class VdmProtonMutator(ProtonPottsMPNNMutator):
         return fixed
 
     def _packet(self):
+        observe_proposal_input_file(self.hbond_handoff)
         if self.manifest_sha:
             _checked(self.proposal_manifest, self.manifest_sha)
         if self.handoff_sha:

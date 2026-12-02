@@ -293,6 +293,7 @@ class VdmLigandMutator(Mutator):
                                      if token in TOKEN_TO_CANONICAL_AA),
             "ranked": runtime.get("vdm_ranked_proposal"),
             "proposal_seed": runtime.get("vdm_ligand_proposal_seed"),
+            "batch_reservations": runtime.get("vdm_ligand_batch_reservations"),
             **({
                 "residue_positions": {number: pos for pos, (number, _) in enumerate(ids)},
                 "parent_id": parent_id, "run_id": context.run_id,
@@ -458,6 +459,7 @@ class VdmLigandMutator(Mutator):
         weights = [math.exp(max(-30.0, score - top)) for score in scores]
         rejected = Counter()
         seed = features["proposal_seed"]
+        reservations = features.get("batch_reservations")
         rng = random if seed is None else random.Random(seed)
         for attempt in range(1, COMBINATION_TRIALS + 1):
             size = rng.randint(1, cap)
@@ -473,7 +475,7 @@ class VdmLigandMutator(Mutator):
             for placement, _, _, _ in selected:
                 new_sequence[placement["position"]] = placement["to"]
             designed = "".join(new_sequence)
-            if designed in pool.seen:
+            if designed in pool.seen or (reservations is not None and designed in reservations):
                 rejected["duplicate_sequence"] += 1
                 continue
             reason, displaced = pool.clash(selected, features["ligand_chain"])
@@ -528,7 +530,8 @@ class VdmLigandMutator(Mutator):
                 pool.source, pool.model, features, selected, designed, preview,
             )
             self._queue_placements(features, placements, protomers)
-            pool.seen.add(designed)
+            reservations = features.get("batch_reservations")
+            (pool.seen if reservations is None else reservations).add(designed)
             self.last_mutation_telemetry = {
                 "step": int(global_config.step), "mutation_count": len(placements),
                 "receptor_chain": features["receptor_chain"], "ligand_chain": features["ligand_chain"],
@@ -548,6 +551,9 @@ class VdmLigandMutator(Mutator):
         }
         logger.info("vdm_ligand proposal %s", json.dumps(self.last_mutation_telemetry, allow_nan=False))
         return {"vdm_ligand": self.last_mutation_telemetry}
+
+    def record_dispatched_combination(self, sequence):
+        self.combination_pool.seen.add(sequence)
 
 
 def propose_ligand_batch(request):
@@ -587,6 +593,6 @@ def propose_ligand_batch(request):
                     for name, _ in edits}
     manager.clear_mutations()
     receipt = {"request_id": request_id, "backend": "vdm_designer", "device": "cpu",
-               "seed": request.seed, **telemetry}
+               "seed": request.seed, "receptor": receptor, **telemetry}
     return AliasProposal(mutator.alias, request.budget, requests=(receipt,), structures={assembly: bound.payload()},
                          atomic_samples=(AtomicSample(replacements, {assembly: bound}),))

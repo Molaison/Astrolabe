@@ -26,6 +26,7 @@ class EvaluationInvocation:
     records: tuple[Any, ...] = ()
     error_type: str | None = None
     observation_errors: list[dict[str, str]] = field(default_factory=list)
+    speculative: bool = False
 
 
 @dataclass
@@ -57,12 +58,12 @@ class EvaluationJournal:
     def current_execution_stage(self) -> str | None:
         return self._execution_stages[-1] if self._execution_stages else None
 
-    def begin(self, *, step, committed_stage, execution_stage, backend_alias, inputs):
+    def begin(self, *, step, committed_stage, execution_stage, backend_alias, inputs, speculative=False):
         invocation = EvaluationInvocation(
             invocation_id=f"{self.run_id}::evaluation-{len(self.invocations) + 1:06d}",
             step=int(step), committed_stage=committed_stage,
             execution_stage=execution_stage, backend_alias=backend_alias,
-            inputs=tuple(inputs),
+            inputs=tuple(inputs), speculative=speculative,
         )
         self.invocations.append(invocation)
         return invocation

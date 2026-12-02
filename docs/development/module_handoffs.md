@@ -99,6 +99,21 @@ Posthoc filter、collect CSV 导出和 Raw 归档由 `Publication` 按目标 man
 普通 Trial 不再按 Mutator 类型决定是否复用批次。Selector 的注册项默认为不保证只读父证据；
 只有声明 `parent_bound` 的叶子可以跨步复用已解析的选区，外部实现不能默认继承该保证。
 仍需逐步消费状态的配置在供给回执中发布原因，而不是先准备旧候选再丢弃。
-批次使用父结构和相关库文件的版本记录；直接替换这些输入也会撤销旧批次的派发资格。
+批次检查实际准备输入的组件。DynamicMPNN 使用内部 LigandMPNN 的 Selector 和 Predocker；
+有效的 `membrane_label_selectors` 覆盖单项 `membrane_selector`。除了父结构和相关库，
+HOLE 与冻结 `vdm_proton` 记录本次读到的外部文件，领取时复查。配体 vdM 在一批内预留
+已抽中的组合，只有进入当前步评价的组合消耗父池。换阶段后，旧批尾部仍可按新阶段条件重新抽取。
+
+`mutator.proposal_batch.count` 是一次最多准备的抽样位置数。另设 `dispatch_count`
+可让普通 Trial 在当前步判定前派发同父的后续候选，默认为 `1`，上限是 `count`。
+例如 `count: 6`、`dispatch_count: 3` 表示一批准备最多六个抽样位置，每轮最多提前评价
+三个候选（含当前候选）。Sequence、GeneratedStructure 和不写坐标的 Dummy 支持此入口。
+`design ph-binder` 从 task 继承 `dispatch_count`，也可与 protocol 中的 `placement.sample_count`
+一起使用。`--proposal-only` 和持久恢复要求单候选派发设置。
+
+提前派发沿用各候选原定的步号，只运行原始 Evaluator 调用。Loss、结构后处理、接受和阶段切换
+仍在该候选进入正式步时按顺序运行。换父、换阶段或输入失效后，原始调用保留在
+`execution_audit.json`，提前调用标为 `speculative: true`，只在实际判定时关联 assessment。
+提前派发可以增加执行次数，例如同父三个候选已评价、首个被接受时，另外两次评价不会进入判定。
 
 验收用同一后端、输入、seed、预算和接受策略，对照不开与开启提前供给：核对拒绝继续使用同父、接受后不再派发旧候选、晚到响应仍被记账、恢复后不重发或改变抽样及接受结果。另计 Mutator 生产耗时、Evaluator 等候候选的空闲时间、就绪队列峰值与因过期未派发的候选数；若只是多生成并丢弃候选，没有缩短等候，不算消除了 Mutator 瓶颈。队列深度、预生成上限及策略允许额外生产多少尚无通用默认。

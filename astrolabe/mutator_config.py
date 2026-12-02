@@ -149,16 +149,20 @@ class ProposalBatchConfig:
     selection: str = "auto"
     rank_by: str | None = None
     rank_temperature: float = 1.0
+    dispatch_count: int = 1
 
     @classmethod
     def parse(cls, raw):
-        optional = {"mode", "structure_refs", "commit_probability", "prefetch",
+        optional = {"mode", "structure_refs", "commit_probability", "prefetch", "dispatch_count",
                     "selection", "rank_by", "rank_temperature"}
         if not isinstance(raw, Mapping) or set(raw) - {"count"} - optional:
             raise ValueError(f"mutator.proposal_batch: expected count and optional {', '.join(sorted(optional))}")
         count = raw.get("count")
         if type(count) is not int or not 1 <= count <= 256:
             raise ValueError("mutator.proposal_batch.count: expected an integer in [1, 256]")
+        dispatch_count = raw.get("dispatch_count", 1)
+        if type(dispatch_count) is not int or not 1 <= dispatch_count <= count:
+            raise ValueError("mutator.proposal_batch.dispatch_count: expected an integer between 1 and count")
         mode = raw.get("mode", "unordered")
         if mode not in ("unordered", "stack"):
             raise ValueError("mutator.proposal_batch.mode: expected unordered or stack")
@@ -196,10 +200,12 @@ class ProposalBatchConfig:
                 raise ValueError("rank_temperature must be positive and finite")
         elif rank_by is not None or "rank_temperature" in raw:
             raise ValueError("rank_by and rank_temperature apply only to ranked_pool")
-        return cls(count, mode, dict(references), threshold, prefetch, selection, rank_by, float(rank_temperature))
+        return cls(count, mode, dict(references), threshold, prefetch, selection, rank_by,
+                   float(rank_temperature), dispatch_count)
 
 
-def validate_proposal_batch(cfg, stages, terms, evaluator_terms, *, effective_mutators=None):
+def validate_proposal_batch(cfg, stages, terms, evaluator_terms, *,
+                            effective_mutators=None, effective_evaluators=None):
     mutator = cfg.get("mutator") or {}
     raw = mutator.get("proposal_batch") if isinstance(mutator, Mapping) else None
     if raw is None:
@@ -212,6 +218,8 @@ def validate_proposal_batch(cfg, stages, terms, evaluator_terms, *, effective_mu
     batch = ProposalBatchConfig.parse(raw)
     if batch.prefetch and cfg.get("proposal_only"):
         raise ValueError("mutator.proposal_batch.prefetch: requires an ordinary Trial with an Evaluator")
+    if batch.dispatch_count > 1 and cfg.get("proposal_only"):
+        raise ValueError("mutator.proposal_batch.dispatch_count > 1 requires an ordinary Trial with an Evaluator")
     if cfg.get("search") is not None:
         raise ValueError("mutator.proposal_batch: explicit search is not supported")
     if cfg.get("recovery") is not None:
@@ -229,8 +237,10 @@ def validate_proposal_batch(cfg, stages, terms, evaluator_terms, *, effective_mu
             continue
         effective = {**default_stage, **{key: value for key, value in stage.items() if value is not None}}
         references_in_use.update(
-            _validate_batch_stage(batch, mutator, effective, terms, evaluator_terms, effective_mutators or {},
-                                  trajectory=not cfg.get("proposal_only"))
+            _validate_batch_stage(
+                batch, mutator, effective, terms, evaluator_terms, effective_mutators or {},
+                effective_evaluators or {}, trajectory=not cfg.get("proposal_only"),
+            )
         )
     unknown = batch.structure_refs.keys() - references_in_use
     if unknown:
@@ -245,7 +255,8 @@ def supports_ranked_pool(kind, *, pair_count=None):
     return kind not in {"rfd4", "vdm_ligand", "vdm_proton"} and (kind != "vdm_pair" or pair_count is not None)
 
 
-def _validate_batch_stage(batch, mutator, stage, terms, evaluator_terms, effective_mutators, *, trajectory):
+def _validate_batch_stage(batch, mutator, stage, terms, evaluator_terms, effective_mutators,
+                          effective_evaluators, *, trajectory):
     if stage.get("transition_consistency_gate"):
         raise ValueError("mutator.proposal_batch: stack pre-update, state diagnostics and transition gates are not supported")
     aliases = stage.get("mutators") or []
@@ -253,7 +264,16 @@ def _validate_batch_stage(batch, mutator, stage, terms, evaluator_terms, effecti
     kinds = [mutator_implementation(terms.get(alias) or {}) for alias in aliases if isinstance(alias, str)]
     if batch.selection in {"remaining", "ranked_pool"} and len(aliases) > 1 and stage.get("mutator_weights") is not None:
         raise ValueError(f"{batch.selection} does not accept per-alias mutation quotas")
-    evaluator_kind = str((evaluator_terms.get(stage.get("evaluator")) or {}).get("_type", "")).lower()
+    evaluator_alias = stage.get("evaluator")
+    evaluator = evaluator_terms.get(evaluator_alias) or {}
+    evaluator_kind = str(evaluator.get("_type", "")).strip().lower()
+    evaluator_options = effective_evaluators.get(evaluator_alias, evaluator)
+    if batch.dispatch_count > 1 and not (
+        evaluator_kind in {"sequence", "generated_structure"}
+        or (evaluator_kind == "dummy" and not evaluator_options.get("write_structure", False))
+    ):
+        raise ValueError("mutator.proposal_batch.dispatch_count > 1 requires Sequence, GeneratedStructure "
+                         "or Dummy without write_structure in every stage")
     if trajectory and evaluator_kind == "generated_structure" and kinds != ["rfd4"]:
         raise ValueError("generated_structure Trial needs an exclusive RFD4 producer for every candidate")
     references_in_use = set()
