@@ -168,6 +168,18 @@ Shared DPLM response caches and incomplete predocker sidecars are rejected by
 the durable profile. Legacy live graphs, arbitrary stages/poses and unsupported
 cross-version records are not upgraded by these adapters.
 
+Astrolabe-izo.66 applies the static stage's explicit `active_loss_terms` to
+configured refinement's asset manifest, scientific config, and isolated
+worker handoff. A disabled Loss may have unavailable values. The original
+definitions remain available for interpolation, and readable values still
+participate in the same scientific identity. On f102, the public CPU CLI
+completed with pLDDT 0.9 and the disabled HOLE setting unset. The same setting
+failed at startup when selected. An active RMSD Loss resolved its reference
+from the disabled definition. The candidate resumed a completed `5ad3be2`
+run with its original installation value and rejected a changed objective or
+unavailable historical value. Receipts are in
+`/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-izo66-refinement-inactive-loss.3KS1oXdT/`.
+
 Score memoization now requires the native raw content identity, including array
 bytes and referenced structure contents, as well as run/configuration bindings.
 It returns caller-owned mappings; values without a full codec bypass reuse.

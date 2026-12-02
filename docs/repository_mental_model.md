@@ -235,6 +235,10 @@ feedback state in its original Runtime at proposal boundaries, including
 consumption by rejected proposals. Recovery validates prior proposal receipts
 before initialization and restores all selected projections before new mutation.
 Missing/stale state cannot authorize continuation; unknown stays unknown.
+In configured refinement, `active_loss_terms` controls which Loss definitions
+must resolve. Inactive definitions remain available to OmegaConf references.
+Readable values still participate in the original scientific identity. A
+missing value reached from an active definition still fails before evaluation.
 An explicit top-level `root_prediction_receipt` can instead import a verified
 original raw-only `evaluate/0` (generation/step 0, no parent) into **one fresh
 isolated fixed-request run**, through `astrolabe run`. This is not checkpoint

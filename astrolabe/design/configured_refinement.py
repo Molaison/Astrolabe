@@ -13,7 +13,7 @@ Prediction calls always receive the repeat seed unchanged.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 import hashlib
 import json
@@ -910,11 +910,11 @@ def _validate_configured_losses(run_module: Any, cfg: Any):
     from .native_mixed_ipsae2 import MIXED_IPSAE2_LOSS, mixed_requests, normalize_mixed_plan
     from .native_region_ipsae2 import REGION_IPSAE2_LOSS, normalize_region_plan, region_requests
 
-    loss_cfg = _plain_mapping(cfg.get("loss"))
+    loss_cfg = cfg.get("loss") or {}
     stages = _plain_mapping(cfg.get("stages"))
     stage = _plain_mapping(stages.get("default"))
     expression_terms = _plain_mapping(loss_cfg.get("expression_terms"))
-    defined_losses = _plain_mapping(loss_cfg.get("loss_terms"))
+    defined_losses = loss_cfg.get("loss_terms") or {}
     expressions = [
         stage.get("weighted_score_expression"),
         stage.get("acceptance_gate"),
@@ -941,9 +941,9 @@ def _validate_configured_losses(run_module: Any, cfg: Any):
     )
     frozen_queries, contact_plan, region_plan, mixed_plan = {}, [], [], []
 
-    # Defined terms are inspected conservatively even when this stage does not
-    # reference them.  That keeps the gate independent of expression pruning.
-    for name in sorted(referenced | set(defined_losses) | measured):
+    # With no explicit selection, keep inspecting all configured terms.
+    inspected = referenced | set(defined_losses) | measured if active is None else measured
+    for name in sorted(inspected):
         configured = defined_losses.get(name)
         if configured is None:
             if name not in loss_registry.valid_losses:
@@ -1068,20 +1068,19 @@ def _validate_static_preflight(run_module: Any, args: Any):
         predockers = _plain_mapping(
             _plain_mapping(getattr(args, "predocker", None)).get("predocker_terms")
         )
-        loss_specs = _plain_mapping(
-            _plain_mapping(getattr(args, "loss", None)).get("loss_terms")
-        )
+        loss = args.get("loss") or {}
+        loss_specs = loss.get("loss_terms") or {}
+        active = stage.get("active_loss_terms")
         expressions = [
             str(stage.get("weighted_score_expression") or ""),
-            *[str(item) for item in _plain_mapping(
-                _plain_mapping(getattr(args, "loss", None)).get("expression_terms")
-            ).values()],
+            *[str(item) for item in _plain_mapping(loss.get("expression_terms")).values()],
         ]
         if (
             any(value is not None for value in predockers.values())
             or any(
                 str(_plain_mapping(value).get("_type", alias)).lower() == "autodock_penalty"
-                for alias, value in loss_specs.items() if value is not None
+                for alias in loss_specs if active is None or alias in active
+                if (value := loss_specs[alias]) is not None
             )
             or any("autodock_penalty" in expression for expression in expressions)
         ):
@@ -1390,7 +1389,6 @@ def _resolved_active_config(
 
     from astrolabe import run_config_lifecycle
     from omegaconf import OmegaConf
-    from omegaconf.errors import InterpolationKeyError, MissingMandatoryValue
 
     persisted = (
         run_config_lifecycle.build_persisted_run_config(args)
@@ -1507,8 +1505,6 @@ def _resolved_active_config(
             task_requirements(filtered).get("required_env_keys") or ()
         )
     }
-    filtered_cfg = OmegaConf.create(filtered)
-    missing = object()
 
     def is_required(path: str, key: str) -> bool:
         top_level = path.split(".", 1)[0].casefold()
@@ -1538,29 +1534,76 @@ def _resolved_active_config(
             )
         )
 
+    raw = _resolve_config_values(OmegaConf.create(filtered), is_required=is_required)
+    if not isinstance(raw, Mapping):
+        raise ValueError("scientific configuration must resolve to a mapping")
+    result = {str(name): value for name, value in raw.items()}
+    for name in tuple(result):
+        original = unresolved_cfg[name]
+        if (
+            result[name] == {}
+            and OmegaConf.is_dict(original)
+            and len(original) > 0
+        ):
+            del result[name]
+    return result
+
+
+def _resolve_config_values(
+    cfg: Any,
+    *,
+    is_required: Callable[[str, str], bool],
+    preserve_mandatory: bool = False,
+) -> Any:
+    from omegaconf import OmegaConf
+    from omegaconf.errors import (
+        InterpolationKeyError, InterpolationResolutionError, MissingMandatoryValue,
+    )
+
+    # Configured refinement has one static stage. A null list enables all
+    # declared terms, while an explicit list can leave definitions dormant.
+    active = OmegaConf.select(cfg, "stages.default.active_loss_terms")
+    loss_terms = OmegaConf.select(cfg, "loss.loss_terms") or {}
+    inactive_losses = set(loss_terms) - set(active) if active is not None else set()
+    missing = object()
+
     def missing_value(
         error: Exception,
         *,
         path: str,
         key: str,
+        inactive_loss: bool,
     ) -> Any:
-        if is_required(path, key):
+        # Keep readable values for existing scientific identities. An active
+        # reference still resolves through the original OmegaConf subtree.
+        if inactive_loss:
+            return missing
+        if preserve_mandatory and isinstance(error, MissingMandatoryValue):
+            return "???"
+        if (
+            not isinstance(error, (InterpolationKeyError, MissingMandatoryValue))
+            or is_required(path, key)
+        ):
             raise error
         return missing
 
-    def resolve_node(node: Any, path: str, key: str) -> Any:
+    def resolve_node(node: Any, path: str, key: str, inactive_loss: bool = False) -> Any:
         if OmegaConf.is_dict(node):
             result = {}
             for raw_child_name in node.keys():
                 child_name = str(raw_child_name)
                 child_path = f"{path}.{child_name}" if path else child_name
+                child_inactive = inactive_loss or (
+                    path == "loss.loss_terms" and child_name in inactive_losses
+                )
                 try:
                     child = node[raw_child_name]
-                except (InterpolationKeyError, MissingMandatoryValue) as exc:
+                except (InterpolationResolutionError, MissingMandatoryValue) as exc:
                     resolved = missing_value(
                         exc,
                         path=child_path,
                         key=child_name,
+                        inactive_loss=child_inactive,
                     )
                     if resolved is not missing:
                         result[child_name] = resolved
@@ -1572,11 +1615,12 @@ def _resolved_active_config(
                         ),
                         path=child_path,
                         key=child_name,
+                        inactive_loss=child_inactive,
                     )
                     if resolved is not missing:
                         result[child_name] = resolved
                     continue
-                resolved = resolve_node(child, child_path, child_name)
+                resolved = resolve_node(child, child_path, child_name, child_inactive)
                 if resolved is not missing:
                     result[child_name] = resolved
             return result
@@ -1585,11 +1629,12 @@ def _resolved_active_config(
             for index in range(len(node)):
                 try:
                     child = node[index]
-                except (InterpolationKeyError, MissingMandatoryValue) as exc:
+                except (InterpolationResolutionError, MissingMandatoryValue) as exc:
                     resolved = missing_value(
                         exc,
                         path=f"{path}[{index}]",
                         key=key,
+                        inactive_loss=inactive_loss,
                     )
                     if resolved is not missing:
                         result.append(resolved)
@@ -1598,6 +1643,7 @@ def _resolved_active_config(
                     child,
                     f"{path}[{index}]",
                     key,
+                    inactive_loss,
                 )
                 if resolved is not missing:
                     result.append(resolved)
@@ -1612,22 +1658,25 @@ def _resolved_active_config(
                 resolve=True,
                 throw_on_missing=True,
             )
-        except (InterpolationKeyError, MissingMandatoryValue) as exc:
-            return missing_value(exc, path=path, key=key)
+        except (InterpolationResolutionError, MissingMandatoryValue) as exc:
+            return missing_value(exc, path=path, key=key, inactive_loss=inactive_loss)
 
-    raw = resolve_node(filtered_cfg, "", "")
-    if not isinstance(raw, Mapping):
-        raise ValueError("scientific configuration must resolve to a mapping")
-    result = {str(name): value for name, value in raw.items()}
-    for name in tuple(result):
-        original = unresolved_cfg[name]
-        if (
-            result[name] == {}
-            and OmegaConf.is_dict(original)
-            and len(original) > 0
-        ):
-            del result[name]
-    return result
+    return resolve_node(cfg, "", "")
+
+
+def _worker_config_yaml(cfg: Any) -> str:
+    from omegaconf import OmegaConf
+    from omegaconf.errors import InterpolationResolutionError
+
+    try:
+        return OmegaConf.to_yaml(cfg, resolve=True)
+    except InterpolationResolutionError:
+        # Transfer resolved values before the worker sets its own output paths.
+        # Outside dormant Loss terms, retain the YAML serializer's requirements.
+        resolved = _resolve_config_values(
+            cfg, is_required=lambda _path, _key: True, preserve_mandatory=True,
+        )
+        return OmegaConf.to_yaml(OmegaConf.create(resolved, flags={"allow_objects": True}))
 
 
 def _scientific_config_payload(args: Any) -> dict[str, Any]:
@@ -2363,12 +2412,11 @@ def _run_configured_refinement_locked(
                     on_event=event,
                 )
                 if search.execution_mode == "isolated":
-                    from omegaconf import OmegaConf
                     from .parallel_refinement import run_parallel_native_refinement
 
                     result = run_parallel_native_refinement(
                         spec, policy=policy, protocol=protocol, runtime=runtime,
-                        config_yaml=OmegaConf.to_yaml(run_cfg, resolve=True),
+                        config_yaml=_worker_config_yaml(run_cfg),
                         workers=search.workers,
                         worker_output=output / ".prediction_workers",
                         model_sharing=search.model_sharing,
