@@ -95,6 +95,32 @@ def _validate_opendde_served(config, options):
         raise ProviderConfigError("The OpenDDE served runner requires single-device FoldCP settings")
 
 
+def _validate_opendde_v2_served(config, options):
+    if config is not None:
+        if config.provider != "native":
+            raise ProviderConfigError("opendde_v2 requires the native provider; the Anthropic kit is pinned to v1")
+        _validate_native_config(config, "opendde")
+    if options.get("execution_mode", "daemon") != "daemon":
+        raise ProviderConfigError("opendde_v2 requires execution_mode='daemon'")
+    kernel = (options.get("execution_env") or {}).get(
+        "OPENDDE_KERNEL", os.environ.get("OPENDDE_KERNEL", ""),
+    )
+    if str(kernel).strip().lower() not in {"", "auto", "0"}:
+        raise ProviderConfigError(
+            f"opendde_v2 requires OPENDDE_KERNEL=0 for stock inference; got {kernel!r}"
+        )
+    if (options.get("foldcp_mode", "single") != "single"
+            or options.get("foldcp_size_dp", 1) not in (1, "1")
+            or options.get("foldcp_size_cp", 1) not in (1, "1")
+            or options.get("foldcp_devices") or options.get("foldcp_metrics_jsonl")):
+        raise ProviderConfigError("OpenDDE 2.0.0 removed FoldCP; opendde_v2 does not accept FoldCP controls")
+    checkpoint = options.get("load_checkpoint_path")
+    if checkpoint not in (None, "", "???") and (
+        not isinstance(checkpoint, (str, os.PathLike)) or Path(checkpoint).name != "opendde_v2.pt"
+    ):
+        raise ProviderConfigError("opendde_v2 supports only the released general-purpose opendde_v2.pt")
+
+
 def validate_evaluator_provider(backend, options):
     """Reject unsupported providers and signal when OpenDDE uses the served route."""
     from astrolabe.model_daemon import DaemonSpec
@@ -109,6 +135,9 @@ def validate_evaluator_provider(backend, options):
         raise ProviderConfigError(f"Set RF3 provider policy through the process {PROVIDER_ENV}")
     spec = DaemonSpec(backend=backend, factory="", settings={"config": options}, env=configured_env)
     config = _provider_config(spec)
+    if backend == "opendde" and options.get("model_name") == "opendde_v2":
+        _validate_opendde_v2_served(config, options)
+        return True
     if config is None:
         return
     if config.provider == "native":
@@ -141,6 +170,8 @@ def prepare_provider_spec(spec: Any) -> Any:
 
     config = _resolve_model_provider_config(spec, config)
     backend = _backend_name(getattr(spec, "backend", None))
+    if backend == "opendde" and spec.settings.get("model_name") == "opendde_v2":
+        _validate_opendde_v2_served(config, spec.settings)
     if backend == "esmfold2":
         _require_esmfold2_owned_mode({**os.environ, **(getattr(spec, "env", None) or {})})
     if config.provider == "anthropic":

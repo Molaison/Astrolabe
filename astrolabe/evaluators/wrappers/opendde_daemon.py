@@ -18,6 +18,7 @@ from typing import Any, Mapping
 
 
 OPENDDE_PIN = "266ce4c49d492ad1077866000d83704999985f46"
+OPENDDE_V2_RELEASE = "2.0.0"
 
 
 def verify_vendor(repo_path: str | os.PathLike[str]) -> Path:
@@ -455,25 +456,64 @@ def create_handler(settings: Mapping[str, Any]):
     return OpenDDEHandler(settings)
 
 
+def _build_v2_served_config(batch, flags):
+    # 2.0.0 removed get_default_runner and all FoldCP flags. Use the config
+    # builder owned by the native pred command rather than reconstructing it.
+    names = {
+        "dump_dir": "out_dir",
+        "n_cycle": "cycle",
+        "n_step": "step",
+        "n_sample": "sample",
+    }
+    return batch.build_predict_config(**{
+        names.get(key, key): value for key, value in flags.items()
+        if not key.startswith("foldcp_")
+    })
+
+
+def _verify_v2_checkpoint(checkpoint):
+    from opendde.config.model_manifest import (
+        get_checkpoint_manifest,
+        get_model_manifest,
+        load_model_manifest,
+    )
+
+    manifest = load_model_manifest()
+    model = get_model_manifest("opendde_v2", manifest)
+    entry = get_checkpoint_manifest(model, model["default_checkpoint"])
+    file = Path(checkpoint)
+    if file.name != entry["filename"] or file.stat().st_size != entry["size_bytes"]:
+        raise ValueError(f"OpenDDE 2.0.0 requires its released general-purpose checkpoint: {checkpoint}")
+    return manifest["source"]["revision"]
+
+
 def create_served_handler(settings: Mapping[str, Any]):
-    """Keep the OpenDDE 1.1.1 runner and its normal inference entry resident."""
+    """Keep a release-matched native OpenDDE runner resident across requests."""
     from astrolabe.model_execution import kernel_handler
     from astrolabe.provider_runtime import PROVIDER_REQUEST_KEY
 
-    request = settings[PROVIDER_REQUEST_KEY]
-    exact = request["mode"] == "exact"
+    v2 = settings.get("model_name") == "opendde_v2"
+    if v2 and os.environ.get("OPENDDE_KERNEL") != "0":
+        raise ValueError("The opendde_v2 served worker must start with OPENDDE_KERNEL=0")
+    exact = not v2 and settings[PROVIDER_REQUEST_KEY]["mode"] == "exact"
+    expected_version = OPENDDE_V2_RELEASE if v2 else "1.1.1"
     stock = distribution("opendde")
-    if stock.version != "1.1.1":
-        raise RuntimeError(f"OpenDDE served runner requires opendde==1.1.1, found {stock.version}")
+    if stock.version != expected_version:
+        raise RuntimeError(
+            f"OpenDDE served runner requires opendde=={expected_version}, found {stock.version}"
+        )
 
     initial_dump = tempfile.TemporaryDirectory(prefix="astrolabe-opendde-served-")
     runner = None
 
     def close():
+        nonlocal runner
         try:
-            if runner is not None:
+            if not v2 and runner is not None:
                 runner.close()
         finally:
+            if v2:
+                runner = None  # InferenceRunner 2.0.0 has no native close method.
             initial_dump.cleanup()
 
     def load(options):
@@ -489,33 +529,55 @@ def create_served_handler(settings: Mapping[str, Any]):
             if Path(module.__file__).resolve() != Path(stock.locate_file(member)).resolve():
                 raise RuntimeError(f"OpenDDE loaded {module.__file__} outside its installed stock package")
 
-        configs = batch.build_inference_config(model_name=options["model_name"], fill_required_with_null=True)
-        configs.load_checkpoint_path = options.get("load_checkpoint_path") or ""
-        configs.use_template = options["use_template"]
+        if v2:
+            flags = _runner_kwargs(options, dump_dir=initial_dump.name)
+            configs = _build_v2_served_config(batch, flags)
+        else:
+            configs = batch.build_inference_config(model_name=options["model_name"], fill_required_with_null=True)
+            configs.load_checkpoint_path = options.get("load_checkpoint_path") or ""
+            configs.use_template = options["use_template"]
         checkpoint = inference.resolve_checkpoint_path(configs)
         _verify_local_assets(configs, checkpoint)
-        flags = _runner_kwargs(options, dump_dir=initial_dump.name)
-        flags["foldcp_metrics_jsonl"] = options["foldcp_metrics_jsonl"]
-        runner = batch.get_default_runner(**flags)
+        metadata = {}
+        if v2:
+            metadata.update(
+                model_name=configs.model_name,
+                checkpoint_manifest_revision=_verify_v2_checkpoint(checkpoint),
+            )
+            runner = inference.InferenceRunner(configs)
+        else:
+            flags = _runner_kwargs(options, dump_dir=initial_dump.name)
+            flags["foldcp_metrics_jsonl"] = options["foldcp_metrics_jsonl"]
+            runner = batch.get_default_runner(**flags)
         kit_stack = importlib.import_module("opendde_opt.stack") if exact else None
 
         def infer(payload):
             input_json = payload["input_json"]
             out_dir = payload["out_dir"]
             preprocessed = _preprocess(batch, options, input_json, out_dir)
-            with Path(preprocessed).open(encoding="utf-8") as handle:
-                jobs = batch.validate_inference_jobs(json.load(handle))
+            if v2:
+                jobs = inference.load_inference_jobs(preprocessed)
+            else:
+                with Path(preprocessed).open(encoding="utf-8") as handle:
+                    jobs = batch.validate_inference_jobs(json.load(handle))
             if any(not job.get("modelSeeds") for job in jobs):
                 raise ValueError("The OpenDDE served runner requires modelSeeds for every job")
             configs = runner.configs
             configs.dump_dir = out_dir
             configs["input_json_path"] = preprocessed
-            runner.init_basics()
-            runner.init_dumper(
-                need_atom_confidence=configs.need_atom_confidence,
-                sorted_by_ranking_score=configs.sorted_by_ranking_score,
-            )
-            batch.infer_predict(runner, configs)
+            if v2:
+                # Native run_jobs reads both destinations from the runner, not
+                # just configs.dump_dir. Bind them to this request before use.
+                runner.dumper.base_dir = out_dir
+                runner.error_dir = str(Path(out_dir) / "ERR")
+                runner.run_jobs(jobs)
+            else:
+                runner.init_basics()
+                runner.init_dumper(
+                    need_atom_confidence=configs.need_atom_confidence,
+                    sorted_by_ranking_score=configs.sorted_by_ranking_score,
+                )
+                batch.infer_predict(runner, configs)
             for job in jobs:
                 _validate_prediction_outputs(out_dir, job["name"], job["modelSeeds"], flags["n_sample"])
             if kit_stack is not None:
@@ -545,9 +607,10 @@ def create_served_handler(settings: Mapping[str, Any]):
             return {"input_json": preprocessed, "out_dir": out_dir}
 
         return infer, {
+            **metadata,
             "backend": "opendde",
             "residency": "resident_model",
-            "runner": "opendde-1.1.1-served",
+            "runner": f"opendde-{expected_version}-served",
             "device": str(runner.device),
             "checkpoint": str(checkpoint),
             "explicit_seed_only": True,
@@ -555,7 +618,7 @@ def create_served_handler(settings: Mapping[str, Any]):
 
     try:
         handle = kernel_handler(
-            dict(settings), load, torch_device="auto", provider_owns_load=True,
+            dict(settings), load, torch_device="auto", provider_owns_load=not v2,
             lifecycle={"backend": "opendde", "residency": "resident_model"},
         )
     except BaseException:

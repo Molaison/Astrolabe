@@ -5610,10 +5610,19 @@ def _doctor_env_repo_file_items(
         base_key = str(spec.get("base_env_key") or "").strip()
         repo_rel = str(spec.get("path") or "").strip()
         label = str(spec.get("label") or pathlib.Path(repo_rel).name or "repo_file")
-        if not base_key or not repo_rel:
+        if not repo_rel:
             continue
 
         item_key = f"repo_file::{label}"
+        if not base_key:
+            # Selected backends may supply their own asset path instead of
+            # using a site environment key.
+            if "${" in repo_rel:
+                items.append(DoctorItem(key=item_key, value=repo_rel, exists=None, kind="unknown"))
+            else:
+                path = pathlib.Path(_expand_user_vars(repo_rel))
+                items.append(DoctorItem(key=item_key, value=str(path), exists=path.is_file(), kind="file"))
+            continue
         base_value = _get_doctor_env_value(env_obj, base_key)
         if base_value is None:
             items.append(
@@ -5807,7 +5816,10 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
         env_obj = OmegaConf.to_container(env_cfg, resolve=False)
         if resolve:
             keys = set(req.get("required_env_keys") or ())
-            keys.update(spec["base_env_key"] for spec in req.get("required_env_repo_files") or ())
+            keys.update(
+                spec["base_env_key"] for spec in req.get("required_env_repo_files") or ()
+                if spec["base_env_key"]
+            )
             if "subprocess_envs.meeko.python_bin" in keys:
                 keys.add("subprocess_envs.meeko.pythonpath")
             for key in sorted(keys):

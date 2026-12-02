@@ -374,6 +374,34 @@ Structset 已入库坐标，但没导入预测分数，因此不报告本轮 GPU
 公开目录与 Structset 入库、实测对照使用不同回执；原生 AF3 个别详细
 置信数组不被 Structset 自动导入，重放用公开 catalog 指向的具体附件。
 
+## OpenDDE 2.0.0 原生常驻验收（2026-12-02）
+
+`model_name: opendde_v2` 显式选择 [OpenDDE 2.0.0](https://github.com/aurekaresearch/OpenDDE/releases/tag/v2.0.0)
+（`19bd569566c62e19879f1fd7cf77b55490336b69`）和
+[manifest](https://github.com/aurekaresearch/OpenDDE/blob/v2.0.0/opendde/config/model_manifest.json)
+登记的通用 `opendde_v2.pt`，不改变 v1 的默认模式。官方 Hub revision
+`e37b53cd1a703bb96a51daa48981126721768369` 上的权重为 2,043,703,343 bytes。
+常驻路径保留现有输入投影，用原生 `build_predict_config` 建立
+`InferenceRunner`；同一实例通过 `run_jobs` 处理各请求。worker 启动时
+固定 `OPENDDE_KERNEL=0`，不启用上游可选插件。
+
+f102 上通过 Uplift `direct --cpu` 调用真实 Astrolabe CLI。输入为单链
+`ACDEFGHIK`，两步不改序列，实际投影的 `modelSeeds` 均为 `[17]`。
+每次请求使用 FP32、1 recycle、3 diffusion steps、1 sample，不运行
+MSA/template 搜索。父进程设置 `OPENDDE_KERNEL=auto`，两次请求均成功，
+worker PID `2313649`、`loader_count=1`；交付 1 个 Uplift 任务的 2 个 CIF。
+Structset 受管入库确认 2 个结构，本次未从该批次导入预测分数。
+
+证据目录为 `/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-opendde-v2.vIjZOtvY`。
+Uplift run ID `24cb25ecb7ce4e548b260c8c526bf2f8`，attempt ID
+`94d0df0ab29943a489fbb5922567c669`。复核 `smoke.yaml`、`run-status.json`、
+`run-catalog.json`、`model-request-trace.jsonl` 和 `structset-batch.json`。
+`doctor-v2_*.json` 和 `plan-v2_*.json` 显示 v2-only 不依赖 v1 checkout
+或权重；`doctor-v1_v2_mixed.json` 显示缺 v1 checkout 和默认权重时仍能
+独立检查 v2 权重。`negative-kernel-1.log` 记录显式启用被拒绝。
+本次只验收 CPU 的通用单链预测与依赖规划，不验收 GPU、OpenDDE-Kernel、
+v2 与 v1 的数值对照或重建 SIF。
+
 <a id="exact-provider-gpu-qualification"></a>
 ## 常驻 Evaluator 的 `exact` GPU 验收（2026-12-02）
 

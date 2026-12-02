@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import os
 import sys
 from functools import lru_cache
 from pathlib import Path
@@ -115,6 +116,17 @@ def resolve_required_command(key: str, command: str, config: Any, *, resolve: bo
     if key.endswith(".fpocket_path") and isinstance(command, str) and command.strip():
         return fpocket_command({"fpocket_path": command})
     return command
+
+
+def _opendde_config_path(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = os.fspath(value).strip()
+    if text.lower() in {"", "none", "null"}:
+        return None
+    if "${" in text:
+        return text
+    return os.path.abspath(os.path.expandvars(os.path.expanduser(text)))
 
 
 def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> dict:
@@ -282,47 +294,48 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
                     req_env_keys.add("weight_path.mol1_base")
         # Dependencies belong to the selected external interpreter, not the host.
 
-    opendde_terms_used = [
-        conf
-        for conf in evaluator_terms_used.values()
-        if str(conf.get("_type") or "").strip().lower() == "opendde"
-    ]
-    opendde_cfg = (task_cfg.get("evaluator") or {}).get("opendde") or {}
-    if not isinstance(opendde_cfg, dict):
-        opendde_cfg = {}
     if any(t.lower() == "boltz" for t in evaluator_types_used):
         req_env_keys.add("weight_path.boltz")
         req_imports |= {"boltz", "pytorch_lightning"}
 
     if any(t.lower() == "opendde" for t in evaluator_types_used):
+        from astrolabe.provider_runtime import uses_opendde_served_runner
+
+        opendde_defaults = (task_cfg.get("evaluator") or {}).get("opendde") or {}
+        if not isinstance(opendde_defaults, dict):
+            opendde_defaults = {}
+        v1_served = uses_opendde_served_runner()
+        root_key = "weight_path.opendde"
         for alias, conf in evaluator_terms_used.items():
             if str(conf.get("_type") or "").strip().lower() != "opendde":
                 continue
-            path = opendde_python_path(conf.get("python_bin", opendde_cfg.get("python_bin")))
+            options = {**opendde_defaults, **conf}
+            path = opendde_python_path(options.get("python_bin"))
             if path is not None:
                 required_commands[f"evaluator.evaluator_terms.{alias}.python_bin"] = str(path)
-        from astrolabe.provider_runtime import uses_opendde_served_runner
 
-        req_env_keys.add("weight_path.opendde")
-        if not uses_opendde_served_runner():
-            req_env_keys.add("subprocess_envs.opendde.repo_path")
-        if not (
-            opendde_cfg.get("load_checkpoint_path")
-            or any(conf.get("load_checkpoint_path") for conf in opendde_terms_used)
-        ):
-            req_env_repo_files.add(
-                ("weight_path.opendde", "checkpoint/opendde.pt", "opendde_checkpoint")
-            )
-        if any(
-            _as_bool(conf.get("use_template", opendde_cfg.get("use_template")), default=False)
-            for conf in opendde_terms_used
-        ):
-            req_env_keys |= {"hmmer.hmmsearch", "hmmer.hmmbuild"}
-        if any(
-            _as_bool(conf.get("use_rna_msa", opendde_cfg.get("use_rna_msa")), default=False)
-            for conf in opendde_terms_used
-        ):
-            req_env_keys |= {"hmmer.nhmmer", "hmmer.hmmalign", "hmmer.hmmbuild"}
+            v2 = options.get("model_name") == "opendde_v2"
+            if not v2 and not v1_served:
+                req_env_keys.add("subprocess_envs.opendde.repo_path")
+            root = _opendde_config_path(options.get("opendde_root_dir"))
+            site_root = root is None or root == "${weight_path.opendde}"
+            if site_root:
+                req_env_keys.add(root_key)
+            label = "opendde_v2_checkpoint" if v2 else "opendde_checkpoint"
+            checkpoint = _opendde_config_path(options.get("load_checkpoint_path"))
+            if checkpoint is None:
+                relative = "checkpoint/opendde_v2.pt" if v2 else "checkpoint/opendde.pt"
+                if site_root:
+                    req_env_repo_files.add((root_key, relative, label))
+                else:
+                    req_env_repo_files.add(("", str(Path(root) / relative), label))
+            elif v2:
+                req_env_repo_files.add(("", checkpoint, label))
+
+            if _as_bool(options.get("use_template"), default=False):
+                req_env_keys |= {"hmmer.hmmsearch", "hmmer.hmmbuild"}
+            if _as_bool(options.get("use_rna_msa"), default=False):
+                req_env_keys |= {"hmmer.nhmmer", "hmmer.hmmalign", "hmmer.hmmbuild"}
 
     if any(t.lower() == "chai1" for t in evaluator_types_used):
         req_imports.add("chai_lab")

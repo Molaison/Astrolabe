@@ -252,6 +252,16 @@ SOFTWARE: dict[str, SoftwareSpec] = {
         ),
         revision="eddd563ce96571f784012edd8f045181c8f8627d",
     ),
+    "opendde-v2": SoftwareSpec(
+        "opendde-v2", "OpenDDE 2.0.0 native served evaluator", "manual",
+        "Supply the isolated OpenDDE 2.0.0 interpreter and general-purpose local weights "
+        "under the OpenDDE-v2 Community License; see docs/optimized_backends.md.",
+        asset_urls=(
+            "https://github.com/aurekaresearch/OpenDDE/releases/tag/v2.0.0",
+            "https://huggingface.co/aurekaresearch/OpenDDE/resolve/e37b53cd1a703bb96a51daa48981126721768369/checkpoints/v2/opendde_v2.pt",
+        ),
+        revision="19bd569566c62e19879f1fd7cf77b55490336b69",
+    ),
     "esmfold2": SoftwareSpec(
         "esmfold2",
         "Biohub ESMFold2 subprocess evaluator",

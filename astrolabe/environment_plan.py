@@ -150,8 +150,18 @@ def selected_configuration(cfg, *, runner_commands: dict[str, str] | None = None
                 key = "mol1" if kind.lower() == "mol-1" else kind.lower()
                 merged = merge_component_config(cfg[family], (key,), term, resolve=False)
                 fields = ["run_data_pipeline", "use_template", "use_rna_msa", "service_socket"]
-                if key == "opendde" and "python_bin" in merged:
-                    terms[alias]["python_bin"] = command_value(merged, family, alias, "python_bin")
+                if key == "opendde":
+                    if "python_bin" in merged:
+                        terms[alias]["python_bin"] = command_value(merged, family, alias, "python_bin")
+                    fields.extend(("model_name", "load_checkpoint_path"))
+                    # Preserve the site's root as an environment requirement,
+                    # but resolve an explicitly configured per-term root.
+                    if "opendde_root_dir" in merged:
+                        root = OmegaConf.to_container(merged, resolve=False)["opendde_root_dir"]
+                        terms[alias]["opendde_root_dir"] = (
+                            root if root == "${weight_path.opendde}"
+                            else planning_value(merged, "opendde_root_dir")
+                        )
                 for field in fields:
                     if field in merged:
                         terms[alias][field] = planning_value(merged, field)
@@ -190,7 +200,12 @@ def plan_environment(raw, *, requirements=None):
             kind = str(definition.get("_type") or "").lower()
             if (family, kind) not in _MODEL_SOFTWARE:
                 raise ValueError(f"{family}.{family}_terms.{alias}: no software recipe for {kind!r}")
-            for name in _MODEL_SOFTWARE[family, kind]:
+            names = _MODEL_SOFTWARE[family, kind]
+            if family == "evaluator" and kind == "opendde":
+                defaults = (raw.get("evaluator") or {}).get("opendde") or {}
+                if definition.get("model_name", defaults.get("model_name")) == "opendde_v2":
+                    names = ("opendde-v2",)
+            for name in names:
                 add(name, f"{family}.{family}_terms.{alias}")
 
     for alias, definition in usage.predocker_terms.items():

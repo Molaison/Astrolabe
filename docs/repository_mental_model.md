@@ -156,6 +156,11 @@ configuration boundary.
 
 ## Constraints that are easy to miss
 
+- OpenDDE's `model_name: opendde_v2` selects the installed 2.0.0 native
+  served runner and its general-purpose `opendde_v2.pt` checkpoint. v1 keeps
+  its original staged and 1.1.1 served paths; neither v1 checkpoint nor the
+  Anthropic exact kit is a substitute for v2. See the
+  [OpenDDE v2 configuration](optimized_backends.md#native-opendde-v2-served-runner).
 - ESMFold2 may receive an unpaired target MSA via the existing homology input.
   The opt-in `preserveA3m` mode requires a wholly fixed chain and preserves the
   input A3M rows, headers and insertions; a separate paired MSA is rejected.

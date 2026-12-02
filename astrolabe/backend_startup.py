@@ -397,10 +397,13 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
             cfg = normalize_evaluator_options(kind, cfg, path=root)
         except ValueError as error:
             return [str(error)]
-        if check_paths and (os.environ.get('ASTROLABE_MODEL_PROVIDERS')
-                            or (isinstance(cfg.get('execution_env'), Mapping)
-                                and 'ASTROLABE_MODEL_PROVIDERS' in cfg['execution_env'])
-                            or (kind == 'esmfold2' and os.environ.get('ESMFOLD2_OPT'))):
+        opendde_v2 = kind == 'opendde' and cfg.get('model_name') == 'opendde_v2'
+        if opendde_v2 or (check_paths and (
+            os.environ.get('ASTROLABE_MODEL_PROVIDERS')
+            or (isinstance(cfg.get('execution_env'), Mapping)
+                and 'ASTROLABE_MODEL_PROVIDERS' in cfg['execution_env'])
+            or (kind == 'esmfold2' and os.environ.get('ESMFOLD2_OPT'))
+        )):
             from astrolabe.optimized_backends import OptimizedBackendError
             from astrolabe.provider_runtime import validate_evaluator_provider
 

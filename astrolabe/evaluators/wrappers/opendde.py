@@ -377,6 +377,8 @@ class OpenDDERunner:
         env["PYTHONPATH"] = repo_str if not existing else f"{repo_str}{os.pathsep}{existing}"
         if self.opendde_root_dir is not None:
             env["OPENDDE_ROOT_DIR"] = str(self.opendde_root_dir)
+        if served and self.model_name == "opendde_v2":
+            env["OPENDDE_KERNEL"] = "0"
         return env
 
     def _command(self, *, input_json: Path, out_dir: Path) -> list[str]:
@@ -465,7 +467,11 @@ class OpenDDERunner:
         from astrolabe.provider_runtime import validate_evaluator_provider
 
         return bool(validate_evaluator_provider(
-            "opendde", {**self._daemon_settings(), "execution_mode": self.execution_mode},
+            "opendde", {
+                **self._daemon_settings(),
+                "execution_mode": self.execution_mode,
+                "foldcp_metrics_jsonl": self.foldcp_metrics_jsonl,
+            },
         ))
 
     def _run_subprocess(self, *, input_json: Path, out_dir: Path) -> None:
