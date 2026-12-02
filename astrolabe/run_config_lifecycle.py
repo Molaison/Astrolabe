@@ -12,6 +12,7 @@ import platform
 import shutil
 import subprocess
 import sys
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import Any
 
@@ -21,6 +22,7 @@ from astrolabe.git_provenance import collect_checkout_git, read_host_git_provena
 from astrolabe.loss_config import canonicalize_legacy_loss_selectors
 from astrolabe.runtime_requirements import task_requirements
 from astrolabe.runtime_usage import analyze_runtime_usage
+from astrolabe.stage_config import STAGE_EXPRESSIONS
 
 
 _ENV_PRUNE_SECTION_KEYS = {
@@ -102,8 +104,9 @@ def _prune_env_sections(
     raw: dict[str, Any],
     *,
     replay_evaluator_types: set[str] | None = None,
+    usage: dict[str, Any] | None = None,
 ) -> None:
-    requirements = task_requirements(raw)
+    requirements = task_requirements(raw if usage is None else usage)
     required_env_keys = {
         str(key)
         for key in (requirements.get("required_env_keys") or [])
@@ -216,7 +219,7 @@ def _collect_stage_expressions(stages_cfg: dict[str, Any] | None) -> list[str]:
 
 def _ordered_expression_terms(
     *,
-    expression_terms: dict[str, Any],
+    expression_terms: Mapping[str, Any],
     expressions: list[str],
 ) -> list[str]:
     from astrolabe.losses.base import extract_best_namespace_terms, extract_variables
@@ -321,13 +324,13 @@ def _prune_loss_section(
     loss_cfg: dict[str, Any] | None,
     *,
     stages_cfg: dict[str, Any] | None,
+    expression_terms: Mapping[str, Any],
 ) -> None:
     if not isinstance(loss_cfg, dict):
         return
     expressions = _collect_stage_expressions(stages_cfg)
-    expression_terms = loss_cfg.get("expression_terms") or {}
     required_expression_terms: list[str] = []
-    if isinstance(expression_terms, dict):
+    if expression_terms:
         required_expression_terms = _ordered_expression_terms(
             expression_terms=expression_terms,
             expressions=expressions,
@@ -430,9 +433,23 @@ def build_persisted_run_config(args: Any, *, resolve: bool = False) -> Any:
         if predocker_cfg.get("enabled_aliases") is None:
             predocker_cfg["enabled_aliases"] = _collect_enabled_predocker_aliases(raw)
     _prune_component_section(predocker_cfg, terms_key="predocker_terms")
-    _prune_loss_section(raw.get("loss"), stages_cfg=raw.get("stages"))
+    # Select dependencies from expressions bound to the original task. Keep the
+    # unresolved values in raw so the saved replay view retains its references.
+    stages = dict(raw.get("stages") or {})
+    for name, stage in stages.items():
+        if isinstance(stage, dict):
+            stages[name] = stage.copy()
+            for key in STAGE_EXPRESSIONS & stage.keys():
+                stages[name][key] = args.stages[name][key]
+    expression_terms = (args.get("loss") or {}).get("expression_terms") or {}
+    loss = raw.get("loss")
+    _prune_loss_section(loss, stages_cfg=stages, expression_terms=expression_terms)
+    usage = {**raw, "stages": stages}
+    if isinstance(loss, dict) and isinstance(loss.get("expression_terms"), dict):
+        retained = {name: expression_terms[name] for name in loss["expression_terms"]}
+        usage["loss"] = {**loss, "expression_terms": retained}
     _prune_env_sections(
-        raw,
+        raw, usage=usage,
         replay_evaluator_types=replay_evaluator_types,
     )
     for key in ("hole_path", "hole_radius_file"):

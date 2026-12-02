@@ -1059,15 +1059,13 @@ def validate_startup_config(
         )
         loss_usage = {
             **selector_usage,
-            "loss": {**loss_section, "expression_terms": expression_values},
+            "loss": {**loss_section, "loss_terms": active_losses, "expression_terms": expression_values},
         }
         _, implicit_losses = selected_losses(loss_usage)
         for requirement in direct_hole_requirements(cfg, active_losses, implicit_losses):
             require_hole_assets(requirement["consumer"], requirement["assets"])
         check_selector_dependencies(selector_backends)
-        check_startup_dependencies({
-            **raw, "loss": {**(raw.get("loss") or {}), "loss_terms": active_losses},
-        })
+        check_startup_dependencies(loss_usage)
         if require_inputs:
             check_core_runtime_dependencies()
     if preview_messages is not None:
