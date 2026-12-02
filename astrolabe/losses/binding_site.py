@@ -11,6 +11,7 @@ from astrolabe.core import global_config
 from astrolabe.core.binding_site import BindingSiteSpec, ChainPositions, parse_binding_site
 from astrolabe.core.chain_resolution import chain_ids_for_oligo, resolve_selector_chain_ids
 from astrolabe.losses.base import loss_registry
+from astrolabe.selectors.measurement import CoordinateSelection
 
 
 class BindingSiteLossError(RuntimeError):
@@ -240,6 +241,17 @@ def _resolve_chain_selector_list(
     return out
 
 
+def _normalize_distance_atom_mode(atom_mode):
+    atom_mode_l = atom_mode.lower().strip()
+    if atom_mode_l in {"all", "any"}:
+        return "all"
+    if atom_mode_l in {"ca", "c-alpha", "c_alpha"}:
+        return "ca"
+    if atom_mode_l in {"cb", "c-beta", "c_beta"}:
+        return "cb"
+    raise ValueError(f"Unknown atom_mode={atom_mode!r} (expected: all|ca|cb)")
+
+
 def _chain_heavy_atom_coordinates(
     structure_path: pathlib.Path,
     chain_ids: Iterable[str],
@@ -247,12 +259,7 @@ def _chain_heavy_atom_coordinates(
     atom_mode: str,
     context: str,
 ) -> np.ndarray:
-    atom_mode_l = atom_mode.lower().strip()
-    if atom_mode_l in {"any"}:
-        atom_mode_l = "all"
-    if atom_mode_l not in {"all", "ca", "c-alpha", "c_alpha", "cb", "c-beta", "c_beta"}:
-        raise ValueError(f"Unknown atom_mode={atom_mode!r} (expected: all|ca|cb)")
-
+    atom_mode_l = _normalize_distance_atom_mode(atom_mode)
     wanted = set(str(chain_id) for chain_id in chain_ids)
     structure = _load_biopython_structure(structure_path)
     model = next(structure.get_models())
@@ -263,9 +270,9 @@ def _chain_heavy_atom_coordinates(
         for residue in chain.get_residues():
             for atom in residue.get_atoms():
                 name = atom.get_name()
-                if atom_mode_l in {"ca", "c-alpha", "c_alpha"} and name != "CA":
+                if atom_mode_l == "ca" and name != "CA":
                     continue
-                if atom_mode_l in {"cb", "c-beta", "c_beta"} and name != "CB":
+                if atom_mode_l == "cb" and name != "CB":
                     continue
                 if atom_mode_l == "all":
                     element = str(getattr(atom, "element", "") or name[:1]).strip().upper()
@@ -419,8 +426,24 @@ def binder_target_min_dist(
     target_chains=None,
     atom_mode: str | None = None,
     use_ca: bool | None = None,
+    left=None,
+    right=None,
 ):
     mode = _atom_mode_from_kwargs(atom_mode, use_ca)
+    if left is not None or right is not None:
+        if left is None or right is None or binder_chain != "A" or target_chains is not None:
+            raise ValueError("Specify both left and right Selectors, or the legacy binder/target options")
+        normalized_mode = _normalize_distance_atom_mode(mode)
+        explicit_mode = "heavy" if normalized_mode == "all" else normalized_mode
+        out = {}
+        for oligo_name in eval_result.complex_paths:
+            selection_left = CoordinateSelection.from_evaluation(eval_result, oligo_name, left)
+            selection_right = CoordinateSelection.from_evaluation(eval_result, oligo_name, right)
+            left_coords = np.concatenate(tuple(selection_left.coordinates_by_chain(atom_mode=explicit_mode).values()))
+            right_coords = np.concatenate(tuple(selection_right.coordinates_by_chain(atom_mode=explicit_mode).values()))
+            out[oligo_name] = _min_distance_between_coords(left_coords, right_coords)
+        return out
+
     out: dict[str, float] = {}
     for oligo_name, path_like in eval_result.complex_paths.items():
         binder_ids = _resolve_chain_selector_list(

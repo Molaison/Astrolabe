@@ -5,8 +5,8 @@ from omegaconf.errors import OmegaConfBaseException
 
 from astrolabe.component_config import merge_component_config
 from astrolabe.loss_config import (
-    SAMPLE_SELECTOR_LOSSES, TMSCORE_LOSSES,
-    resolve_sample_loss_selectors, resolve_tmscore_selectors,
+    SAMPLE_SELECTOR_LOSSES, STRUCTURE_SELECTOR_LOSSES, TMSCORE_LOSSES,
+    resolve_sample_loss_selectors, resolve_structure_loss_selectors, resolve_tmscore_selectors,
 )
 from astrolabe.mutator_config import (
     MEMBRANE_SELECTOR_MUTATORS, MOTIFBREAKER_SELECTOR_DEFAULTS, MUTATOR_DEFAULTS,
@@ -119,12 +119,14 @@ def selected_selector_backends(cfg, raw):
         if kind in {"ph_binding_endpoint", "proton_state_gap"} and term.get("selector") is not None:
             field = f"loss.loss_terms.{alias}.selector"
             add(term["selector"], field, field, mutation=False)
-        if kind not in SAMPLE_SELECTOR_LOSSES and kind not in TMSCORE_LOSSES:
+        if kind not in SAMPLE_SELECTOR_LOSSES | TMSCORE_LOSSES | STRUCTURE_SELECTOR_LOSSES:
             continue
         path = f"loss.loss_terms.{alias}"
         try:
             if kind in TMSCORE_LOSSES:
                 coordinate_source, specs = None, resolve_tmscore_selectors(kind, term)
+            elif kind in STRUCTURE_SELECTOR_LOSSES:
+                coordinate_source, specs = None, resolve_structure_loss_selectors(kind, term)
             else:
                 coordinate_source, specs = resolve_sample_loss_selectors(kind, term)
         except (ValueError, OmegaConfBaseException) as exc:
@@ -134,6 +136,8 @@ def selected_selector_backends(cfg, raw):
             if kind in TMSCORE_LOSSES:
                 # USalign input must be cropped even for a position-only Selector.
                 note("tmscore_coordinate_crop", NATIVE_COORDINATES, field_path, field_path)
+            elif kind in STRUCTURE_SELECTOR_LOSSES:
+                note(kind, NATIVE_COORDINATES, field_path, field_path)
             elif coordinate_source == SAMPLE:
                 source_path = f"{field_path}.source"
                 note("sample_coordinate_axis", NATIVE_COORDINATES, field_path, source_path)

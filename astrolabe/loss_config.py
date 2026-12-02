@@ -22,6 +22,56 @@ BINDCRAFT_DSSP_LOSSES = frozenset({
     "bindcraft_binder_loop_pct", "bindcraft_interface_loop_pct",
     "bindcraft_interface_plddt_norm", "bindcraft_ss_plddt_norm",
 })
+_PROTOMER_SCOPE_LOSSES = frozenset({
+    "single_chain_rog", "single_chain_ca_rog",
+    "secondary_structure_fraction", "longest_secondary_structure_run_fraction",
+})
+_CONTACT_SURFACE_SCOPE = frozenset({
+    "protomer_a", "protomer_b", "protomer_a_residues", "protomer_b_residues", "included_protomers",
+})
+_PAIR_STRUCTURE_LOSSES = {
+    "binder_target_min_dist": {"binder_chain", "target_chains"},
+    "contact_molecular_surface": _CONTACT_SURFACE_SCOPE,
+    "contact_molecular_surface_norm": _CONTACT_SURFACE_SCOPE,
+    "short_range_interface_pair_energy": (),
+}
+STRUCTURE_SELECTOR_LOSSES = _PROTOMER_SCOPE_LOSSES | _PAIR_STRUCTURE_LOSSES.keys() | {
+    "interface_backbone_rmsd", "ligand_pocket_occupancy", "ligand_protein_interface_occupancy",
+    "ligand_protein_interface_cb_alpha_shape_occupancy",
+    "circle_dual_cyclic", "cyclic_radius_cv", "cyclic_plane_rms_norm",
+    "cyclic_edge_cv", "cyclic_symmetry_composite", "separation_std",
+    "cyclic_closure_norm", "cyclic_closure_max_excess", "cyclic_all_bonds_closed",
+    "cyclic_max_bond_error", "cyclic_all_bonds_within_error", "cyclic_closure_distance_score",
+    "point_group_orbit_rmsd_raw", "point_group_orbit_rmsd_ratio", "point_group_rotation_raw",
+    "point_group_symmetry_norm",
+}
+
+
+def resolve_structure_loss_selectors(kind, options):
+    fields = ("selector",)
+    legacy_fields = ()
+    required_legacy = None
+    if kind in _PROTOMER_SCOPE_LOSSES:
+        legacy_fields = ("included_protomers",)
+        required_legacy = "included_protomers"
+    elif kind == "ligand_pocket_occupancy":
+        fields = ("pocket_selector",)
+        legacy_fields = ("pocket_chain", "pocket_residues", "pocket_residues_by_chain")
+        required_legacy = "pocket_chain"
+    elif kind in _PAIR_STRUCTURE_LOSSES:
+        fields = ("left", "right")
+        legacy_fields = _PAIR_STRUCTURE_LOSSES[kind]
+    specs = {field: options[field] for field in fields if options.get(field) is not None}
+    if not specs:
+        if required_legacy is not None and options.get(required_legacy) is None:
+            raise ValueError(f"requires {required_legacy} or {fields[0]}")
+        return specs
+    if specs.keys() != set(fields) or any(options.get(field) is not None for field in legacy_fields):
+        raise ValueError(f"specify {' and '.join(fields)} together, or the legacy scope fields")
+    for field, spec in specs.items():
+        if resolve_selector_spec(spec).source not in (None, EVALUATION):
+            raise ValueError(f"{field} requires evaluation coordinates")
+    return specs
 
 
 def odesign_tmscore_cache():
@@ -226,6 +276,11 @@ def loss_parameter_errors(options, *, path, kind, required, optional):
     unexpected = set(options) - {"_type", "_for"} - INTRINSIC_PARAMS - required - optional - legacy_loss_params(kind)
     for key in sorted(unexpected):
         yield f"{path}.{key}: invalid parameter for loss {kind!r}"
+    if kind in STRUCTURE_SELECTOR_LOSSES:
+        try:
+            resolve_structure_loss_selectors(kind, options)
+        except ValueError as exc:
+            yield f"{path}: {exc}"
     if kind in {"ph_binding_endpoint", "proton_state_gap"}:
         has_mask = options.get("local_residues") is not None
         has_selector = options.get("selector") is not None

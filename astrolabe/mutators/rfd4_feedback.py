@@ -319,7 +319,7 @@ def analyze_interface(
 
 def analyze_pose_interface(
     pose, binder_chains, target_chains, *, hbond_energy_cutoff=0.0,
-    interface_distance=5.0, buried_sasa_cutoff=1.0, sasa_probe_radius=1.4,
+    interface_distance=5.0, buried_sasa_cutoff=1.0, sasa_probe_radius=1.4, pair_residues=None,
 ) -> InterfaceFeedback:
     """Shared analyzer for scoring adapters. Clone the caller's pose before scoring.
 
@@ -327,6 +327,7 @@ def analyze_pose_interface(
     Interface membership uses the nearest other-group heavy atom, <= the
     distance cutoff in A. Satisfaction requires any HBondSet bond with energy
     strictly below hbond_energy_cutoff, including same-chain bonds.
+    Optional pair residue labels restrict the pair energy sum in the full scored pose.
     """
     import numpy as np
     import pyrosetta
@@ -367,6 +368,14 @@ def analyze_pose_interface(
             refs[index] = ResidueRef(cid, ordinal)
     binder_indices = [i for i, ref in refs.items() if ref.chain in binder]
     target_indices = [i for i, ref in refs.items() if ref.chain in target]
+    if pair_residues is not None:
+        from astrolabe.selectors.measurement import pose_residue_indices
+
+        left, right = (pose_residue_indices(pose, labels) for labels in pair_residues)
+        if not left or not right or not left.issubset(binder_indices) or not right.issubset(target_indices):
+            raise ValueError("Interface energy Selectors must stay within their binder and target groups")
+        binder_indices = [i for i in binder_indices if i in left]
+        target_indices = [i for i in target_indices if i in right]
     r = pyrosetta.rosetta
     scorefxn = pyrosetta.create_score_function("ref2015")
     energy_options = r.core.scoring.methods.EnergyMethodOptions(scorefxn.energy_method_options())

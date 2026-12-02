@@ -187,6 +187,24 @@ loss:
 
 **统一的单位是算法，不是任务名。** 指标定义声明所需输入、几个选区、单位、方法/后端、可用归约和缺失行为。复用现有 registry 和 [Selector](09_selector.md)：先查指定评估器/结构引用，再按 `complex/chain/segment` 合同解析位置，再投影到该样本的残基/原子/token 轴，最后由指标计算。多个输入分别解析 `query`、`reference` 或 `left`、`right`；显式区别逐样本局部选区与冻结参考选区。前者默认配同一样本，后者必须声明参考及可核对的跨对象映射。等长、相同序列或同名链都不是对应关系。
 
+### L3 物理坐标选区
+
+结构指标的 `source: evaluation` 读取当前评价交付的坐标。`identity: complex` 选择坐标中的物理链，`chain` 和 `segment` 经过设计映射。选区在原结构中解析，空选区和无法对应的已选位置会报错。保留旧字段的配置继续使用原来的范围和归约。
+
+- 回转半径和 DSSP 比例使用 `selector`。DSSP 先对完整的链进行二级结构分类，再按选区统计。最长连续段遇到选区间隔会断开。
+- `binder_target_min_dist` 和 Rosetta 分子接触面接受 `left`、`right`。界面骨架 RMSD 的 `selector` 从原参考界面截取两侧拟合位置。Rosetta `short_range_interface_pair_energy` 仍声明 `binder_chains`、`target_chains`，可用 `left`、`right` 限定全复合物 EnergyGraph 中求和的跨组残基对。
+- `ligand_pocket_occupancy` 的 `pocket_selector` 指定建盒的蛋白位置。动态界面盒和 Cβ alpha shape 的 `selector` 与按接触距离求出的界面相交，配体原子分母和 alpha shape 半径规则保持原值。
+- 环形与点群评分的 `selector` 在装配各链上选择对应位置。化学闭合只汇总两个端点均落入 `selector` 的已配置键，并使用原闭合距离、阈值及归约。
+
+```yaml
+loss:
+  loss_terms:
+    proximal_surface:
+      _type: contact_molecular_surface
+      left: {source: evaluation, identity: complex, expression: 'positions("12-28", chain="A")'}
+      right: {source: evaluation, identity: complex, expression: 'positions("8-24", chain="B")'}
+```
+
 <a id="sample-confidence-loss"></a>
 ### L1 已接通：逐样本置信度裁剪
 

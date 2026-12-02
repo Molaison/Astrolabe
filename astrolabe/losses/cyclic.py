@@ -5,6 +5,7 @@ import random
 import numpy as np
 
 from astrolabe.losses.base import loss_registry
+from astrolabe.selectors.measurement import CoordinateSelection
 
 
 def calculate_radius_of_gyration(coordinates):
@@ -102,18 +103,23 @@ def getCircle(p1, p2, p3):
     return center, r
 
 
-@loss_registry.register(required_params=["target_radius"], )
-def circle_dual_cyclic(eval_result, target_radius, exclude_terminal_residues=5):
+@loss_registry.register(required_params=["target_radius"], optional_params=["exclude_terminal_residues", "selector"])
+def circle_dual_cyclic(eval_result, target_radius, exclude_terminal_residues=5, selector=None):
     result = {}
     for oligo in eval_result.names:
-        result[oligo] = calculate_circle_dual_cyclic_single(oligo, eval_result, target_radius, exclude_terminal_residues)
+        result[oligo] = calculate_circle_dual_cyclic_single(
+            oligo, eval_result, target_radius, exclude_terminal_residues, selector=selector,
+        )
     return result
 
 
-def calculate_circle_dual_cyclic_single(oligo, eval_result, target_radius, exclude_terminal_residues=5):
-    file_path = eval_result.complex_paths[oligo]
-    coordinates = get_coord_CA(file_path)
+def calculate_circle_dual_cyclic_single(oligo, eval_result, target_radius, exclude_terminal_residues=5, *, selector=None):
+    coordinates = _ring_coordinates(oligo, eval_result, selector)
     chains = set(coordinates[:, 0])
+    if selector is not None:
+        positions = [tuple(coordinates[coordinates[:, 0] == chain, 1]) for chain in sorted(chains)]
+        if len(chains) < 3 or any(selected != positions[0] for selected in positions[1:]):
+            raise ValueError("Ring fit needs at least three chains with the same selected position correspondence")
 
     # Compare distances between adjacent chains, including first-last.
 
@@ -217,9 +223,14 @@ def _plane_rms_normalized(points: np.ndarray, scale: float) -> float:
     return float(np.sqrt(np.mean(distances**2)) / denom)
 
 
-def calculate_cyclic_symmetry_components_single(oligo, eval_result):
-    file_path = eval_result.complex_paths[oligo]
-    coordinates = get_coord_CA(file_path)
+def _ring_coordinates(oligo, eval_result, selector):
+    if selector is None:
+        return get_coord_CA(eval_result.complex_paths[oligo])
+    return CoordinateSelection.from_evaluation(eval_result, oligo, selector).polymer_ca_rows()
+
+
+def calculate_cyclic_symmetry_components_single(oligo, eval_result, *, selector=None):
+    coordinates = _ring_coordinates(oligo, eval_result, selector)
     _, protomer_coms = _ordered_chain_centroids(coordinates)
     if protomer_coms.shape[0] == 0:
         return {
@@ -246,52 +257,51 @@ def calculate_cyclic_symmetry_components_single(oligo, eval_result):
 
 
 @loss_registry.register(description="Coefficient of variation of protomer-centroid radii about global COM.")
-def cyclic_radius_cv(eval_result):
+def cyclic_radius_cv(eval_result, selector=None):
     return {
-        oligo: calculate_cyclic_symmetry_components_single(oligo, eval_result)["radius_cv"]
+        oligo: calculate_cyclic_symmetry_components_single(oligo, eval_result, selector=selector)["radius_cv"]
         for oligo in eval_result.names
     }
 
 
 @loss_registry.register(description="Normalized RMS distance of protomer centroids to their best-fit plane.")
-def cyclic_plane_rms_norm(eval_result):
+def cyclic_plane_rms_norm(eval_result, selector=None):
     return {
-        oligo: calculate_cyclic_symmetry_components_single(oligo, eval_result)["plane_rms_norm"]
+        oligo: calculate_cyclic_symmetry_components_single(oligo, eval_result, selector=selector)["plane_rms_norm"]
         for oligo in eval_result.names
     }
 
 
 @loss_registry.register(description="Coefficient of variation of adjacent protomer-centroid edge lengths.")
-def cyclic_edge_cv(eval_result):
+def cyclic_edge_cv(eval_result, selector=None):
     return {
-        oligo: calculate_cyclic_symmetry_components_single(oligo, eval_result)["edge_cv"]
+        oligo: calculate_cyclic_symmetry_components_single(oligo, eval_result, selector=selector)["edge_cv"]
         for oligo in eval_result.names
     }
 
 
 @loss_registry.register(description="Composite cyclic symmetry mismatch from radius, plane, and edge regularity.", )
-def cyclic_symmetry_composite(eval_result):
+def cyclic_symmetry_composite(eval_result, selector=None):
     return {
-        oligo: calculate_cyclic_symmetry_composite_single(oligo, eval_result)
+        oligo: calculate_cyclic_symmetry_composite_single(oligo, eval_result, selector=selector)
         for oligo in eval_result.names
     }
 
 
-def calculate_cyclic_symmetry_composite_single(oligo, eval_result):
-    return float(calculate_cyclic_symmetry_components_single(oligo, eval_result)["composite"])
+def calculate_cyclic_symmetry_composite_single(oligo, eval_result, *, selector=None):
+    return float(calculate_cyclic_symmetry_components_single(oligo, eval_result, selector=selector)["composite"])
 
 
 @loss_registry.register(description="Std of protomer COM radii about global COM.", )
-def separation_std(eval_result):
+def separation_std(eval_result, selector=None):
     result = {}
     for oligo in eval_result.names:
-        result[oligo] = calculate_separation_std_single(oligo, eval_result)
+        result[oligo] = calculate_separation_std_single(oligo, eval_result, selector=selector)
     return result
 
 
-def calculate_separation_std_single(oligo, eval_result):
-    file_path = eval_result.complex_paths[oligo]
-    coordinates = get_coord_CA(file_path)
+def calculate_separation_std_single(oligo, eval_result, *, selector=None):
+    coordinates = _ring_coordinates(oligo, eval_result, selector)
     _, protomer_coms = _ordered_chain_centroids(coordinates)
     if protomer_coms.shape[0] == 0:
         return 0.0

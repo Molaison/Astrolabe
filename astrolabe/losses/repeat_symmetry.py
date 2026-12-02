@@ -29,6 +29,7 @@ from astrolabe.core.repeat_symmetry import (
 )
 from astrolabe.core import global_config
 from astrolabe.losses.base import loss_registry
+from astrolabe.selectors.measurement import CoordinateSelection
 
 
 _ANANAS_FLOAT_RE = re.compile(
@@ -263,9 +264,28 @@ def _point_group_projection(
     return group, resolved_order, canonical_sets, average, desired, inverse_rotations
 
 
-def _oligomer_coord_sets(eval_result, oligo_name: str) -> list[np.ndarray]:
+def _oligomer_coord_sets(eval_result, oligo_name: str, selector=None) -> list[np.ndarray]:
     structure = load_structure(Path(eval_result.complex_paths[oligo_name]))
-    _, coord_sets, _, _ = cyclic_oligomer_atom_bundles(structure, str(oligo_name))
+    occurrences, coord_sets, _, _ = cyclic_oligomer_atom_bundles(structure, str(oligo_name))
+    if selector is not None:
+        selected = CoordinateSelection.from_evaluation(eval_result, oligo_name, selector).polymer_residues()
+        chain_ids = [occurrence.chain_id for occurrence in occurrences]
+        if set(chain_ids) != selected.keys():
+            raise ValueError("Point-group Selector must include every chain of the published orbit")
+        position_orders = []
+        for chain_id in chain_ids:
+            labels = selected[chain_id]
+            coordinate_labels = [
+                (residue.id[1], residue.id[2].strip(), residue.resname)
+                for residue in protein_residues(structure, chain_id)
+            ]
+            if not labels.keys() <= set(coordinate_labels):
+                raise ValueError(f"Point-group Selector does not map to fit residues of {chain_id!r}")
+            position_orders.append([index for index, label in enumerate(coordinate_labels) if label in labels])
+        indices = position_orders[0]
+        if len(indices) < 3 or any(positions != indices for positions in position_orders[1:]):
+            raise ValueError("Point-group Selector requires at least three corresponding positions on each chain")
+        coord_sets = [coordinates[indices] for coordinates in coord_sets]
     return coord_sets
 
 
@@ -656,15 +676,15 @@ def pseudocycle_closure_norm(
 
 @loss_registry.register(
     name="point_group_orbit_rmsd_raw",
-    optional_params=["point_group", "order"],
+    optional_params=["point_group", "order", "selector"],
     description="Point-group orbit CA RMSD in Angstrom after fitting a Cn/Dn ideal operator layout.",
     supports_oligomer_specific=True,
 )
-def point_group_orbit_rmsd_raw(eval_result, point_group="C", order=None):
+def point_group_orbit_rmsd_raw(eval_result, point_group="C", order=None, selector=None):
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
         orbit_rmsd, _ratio, _rotation = _point_group_orbit_metrics(
-            _oligomer_coord_sets(eval_result, oligo_name),
+            _oligomer_coord_sets(eval_result, oligo_name, selector),
             point_group=point_group,
             order=order,
         )
@@ -674,15 +694,15 @@ def point_group_orbit_rmsd_raw(eval_result, point_group="C", order=None):
 
 @loss_registry.register(
     name="point_group_orbit_rmsd_ratio",
-    optional_params=["point_group", "order"],
+    optional_params=["point_group", "order", "selector"],
     description="Point-group orbit CA RMSD divided by assembly radius for Cn/Dn assemblies.",
     supports_oligomer_specific=True,
 )
-def point_group_orbit_rmsd_ratio(eval_result, point_group="C", order=None):
+def point_group_orbit_rmsd_ratio(eval_result, point_group="C", order=None, selector=None):
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
         _orbit_rmsd, ratio, _rotation = _point_group_orbit_metrics(
-            _oligomer_coord_sets(eval_result, oligo_name),
+            _oligomer_coord_sets(eval_result, oligo_name, selector),
             point_group=point_group,
             order=order,
         )
@@ -692,15 +712,15 @@ def point_group_orbit_rmsd_ratio(eval_result, point_group="C", order=None):
 
 @loss_registry.register(
     name="point_group_rotation_raw",
-    optional_params=["point_group", "order"],
+    optional_params=["point_group", "order", "selector"],
     description="Mean protomer orientation residual in degrees against fitted Cn/Dn operators.",
     supports_oligomer_specific=True,
 )
-def point_group_rotation_raw(eval_result, point_group="C", order=None):
+def point_group_rotation_raw(eval_result, point_group="C", order=None, selector=None):
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
         _orbit_rmsd, _ratio, rotation = _point_group_orbit_metrics(
-            _oligomer_coord_sets(eval_result, oligo_name),
+            _oligomer_coord_sets(eval_result, oligo_name, selector),
             point_group=point_group,
             order=order,
         )
@@ -718,6 +738,7 @@ def point_group_rotation_raw(eval_result, point_group="C", order=None):
         "rotation_best",
         "rotation_worst",
         "rotation_weight",
+        "selector",
     ],
     description="Combined Cn/Dn point-group quality in [0,1] from orbit RMSD ratio and orientation residual.",
     supports_oligomer_specific=True,
@@ -731,6 +752,7 @@ def point_group_symmetry_norm(
     rotation_best=0.0,
     rotation_worst=25.0,
     rotation_weight=0.5,
+    selector=None,
 ):
     weight = float(rotation_weight)
     if not 0.0 <= weight <= 1.0:
@@ -738,7 +760,7 @@ def point_group_symmetry_norm(
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
         _orbit_rmsd, ratio, rotation = _point_group_orbit_metrics(
-            _oligomer_coord_sets(eval_result, oligo_name),
+            _oligomer_coord_sets(eval_result, oligo_name, selector),
             point_group=point_group,
             order=order,
         )

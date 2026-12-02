@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
 
 import numpy as np
 from Bio.PDB import MMCIFParser, PDBParser
+from astrolabe.selectors.measurement import CoordinateSelection
 
 _PYROSETTA_IMPORT_ERROR = None
 _PYROSETTA_IMPORT_ATTEMPTED = False
@@ -826,6 +827,7 @@ def _ligand_pocket_occupancy_from_structure_file(
     pocket_chain_number_specs: Iterable[tuple[str, set[int]]],
     ligand_chain_ids: Iterable[str],
     pocket_padding: float,
+    pocket_selection=None,
 ) -> float:
     model = _structure_model_from_file(structure_path)
     numbers_by_chain: dict[str, set[int]] = defaultdict(set)
@@ -837,7 +839,11 @@ def _ligand_pocket_occupancy_from_structure_file(
     for chain in model:
         chain_id = str(chain.id).strip()
         for residue in chain.get_residues():
-            if int(residue.id[1]) in numbers_by_chain.get(chain_id, set()):
+            selected = (
+                int(residue.id[1]) in numbers_by_chain.get(chain_id, set()) if pocket_selection is None
+                else (int(residue.id[1]), residue.id[2].strip(), residue.resname) in pocket_selection.get(chain_id, ())
+            )
+            if selected:
                 pocket_coords.extend(_residue_heavy_atom_coordinates_biopdb(residue))
             if chain_id in ligand_chains:
                 ligand_coords.extend(_residue_heavy_atom_coordinates_biopdb(residue))
@@ -1879,6 +1885,7 @@ def _compute_contact_molecular_surface_between_chains(
     use_rosetta_radii: bool = True,
     protomer_a_residues: str | None = None,
     protomer_b_residues: str | None = None,
+    residue_selectors=None,
 ):
     _require_pyrosetta()
     chains_a = [
@@ -1891,12 +1898,12 @@ def _compute_contact_molecular_surface_between_chains(
         return None
 
     cms_filter = ContactMolecularSurfaceFilter()
-    cms_filter.selector1(
-        _chain_group_region_selector(pose, chains_a, protomer_a_residues)
+    left, right = residue_selectors or (
+        _chain_group_region_selector(pose, chains_a, protomer_a_residues),
+        _chain_group_region_selector(pose, chains_b, protomer_b_residues),
     )
-    cms_filter.selector2(
-        _chain_group_region_selector(pose, chains_b, protomer_b_residues)
-    )
+    cms_filter.selector1(left)
+    cms_filter.selector2(right)
     cms_filter.distance_weight(float(distance_weight))
     cms_filter.use_rosetta_radii(bool(use_rosetta_radii))
     try:
@@ -1909,6 +1916,14 @@ def _compute_contact_molecular_surface_between_chains(
             exc,
         )
         return None
+
+
+def _pose_residue_selector(pose, selected):
+    from astrolabe.selectors.measurement import pose_residue_indices
+
+    indices = pose_residue_indices(pose, selected)
+    indices = ",".join(str(index) for index in sorted(indices))
+    return pyrosetta.rosetta.core.select.residue_selector.ResidueIndexSelector(indices)
 
 
 def _chain_relative_residue_indices(pose, chain: str, residues: str) -> list[int]:
@@ -2408,6 +2423,8 @@ def ligand_shape_complementarity(
         "included_protomers",
         "distance_weight",
         "use_rosetta_radii",
+        "left",
+        "right",
     ],
     supports_oligomer_specific=True,
 )
@@ -2420,10 +2437,19 @@ def contact_molecular_surface(
     included_protomers: str | None = None,
     distance_weight: float = 0.5,
     use_rosetta_radii: bool = True,
+    left=None,
+    right=None,
 ):
     _require_pyrosetta()
     complex_poses = getattr(eval_result, "complex_poses", None)
     pose_map = getattr(complex_poses, "poses", None) if complex_poses is not None else None
+    explicit = left is not None or right is not None
+    if explicit:
+        if left is None or right is None or any(value is not None for value in (
+            protomer_a, protomer_b, protomer_a_residues, protomer_b_residues, included_protomers,
+        )):
+            raise ValueError("Specify both contact surface Selectors, or legacy chain/residue options")
+        pose_map = None
     pose_map = validate_load_poses(
         pose_map,
         getattr(eval_result, "complex_paths", None),
@@ -2434,9 +2460,18 @@ def contact_molecular_surface(
 
     scores = {}
     for oligo_name, pose in pose_map.items():
-        chains_a, chains_b = _resolve_contact_chain_groups(
-            oligo_name, protomer_a, protomer_b
-        )
+        selectors = None
+        if explicit:
+            selected_a, selected_b = (
+                CoordinateSelection.from_evaluation(eval_result, oligo_name, spec).polymer_residues()
+                for spec in (left, right)
+            )
+            chains_a, chains_b = tuple(selected_a), tuple(selected_b)
+            if set(chains_a) & set(chains_b):
+                raise ValueError("Contact surface Selectors need disjoint chains")
+            selectors = tuple(_pose_residue_selector(pose, value) for value in (selected_a, selected_b))
+        else:
+            chains_a, chains_b = _resolve_contact_chain_groups(oligo_name, protomer_a, protomer_b)
         if not chains_a or not chains_b:
             scores[oligo_name] = 0.0
             continue
@@ -2449,6 +2484,7 @@ def contact_molecular_surface(
             use_rosetta_radii=use_rosetta_radii,
             protomer_a_residues=protomer_a_residues,
             protomer_b_residues=protomer_b_residues,
+            residue_selectors=selectors,
         )
         scores[oligo_name] = max(0.0, float(cms_value)) if cms_value is not None else 0.0
 
@@ -2470,6 +2506,8 @@ def contact_molecular_surface(
         "midpoint_value",
         "lower_scale",
         "upper_scale",
+        "left",
+        "right",
     ],
     supports_oligomer_specific=True,
 )
@@ -2486,6 +2524,8 @@ def contact_molecular_surface_norm(
     midpoint_value: float = 0.8,
     lower_scale: float = 150.0,
     upper_scale: float = 75.0,
+    left=None,
+    right=None,
 ):
     raw_scores = contact_molecular_surface(
         eval_result,
@@ -2496,6 +2536,8 @@ def contact_molecular_surface_norm(
         included_protomers=included_protomers,
         distance_weight=distance_weight,
         use_rosetta_radii=use_rosetta_radii,
+        left=left,
+        right=right,
     )
     return {
         oligo_name: normalize_contact_molecular_surface(
@@ -3051,10 +3093,11 @@ def ligand_delta_sasa_fraction(
 
 @loss_registry.register(
     name="ligand_pocket_occupancy",
-    required_params=["pocket_chain"],
     optional_params=[
+        "pocket_chain",
         "pocket_residues",
         "pocket_residues_by_chain",
+        "pocket_selector",
         "ligand_targets",
         "pocket_padding",
     ],
@@ -3063,19 +3106,26 @@ def ligand_delta_sasa_fraction(
 )
 def ligand_pocket_occupancy(
     eval_result,
-    pocket_chain: str | Sequence[str] | None,
+    pocket_chain: str | Sequence[str] | None = None,
     pocket_residues: int | str | Sequence[int | str] | Mapping[str, int | str | Sequence[int | str]] | None = None,
     pocket_residues_by_chain: Mapping[str, int | str | Sequence[int | str]] | None = None,
     ligand_targets: str | Sequence[str] | None = None,
     pocket_padding: float = 1.0,
+    pocket_selector=None,
 ):
-    raw_pocket_specs = _normalize_chain_residue_specs(
-        pocket_chain=pocket_chain,
-        pocket_residues=pocket_residues,
-        pocket_residues_by_chain=pocket_residues_by_chain,
-    )
-    if not raw_pocket_specs:
-        raise ValueError("ligand_pocket_occupancy requires nonempty pocket residues.")
+    if pocket_selector is not None and any(
+        value is not None for value in (pocket_chain, pocket_residues, pocket_residues_by_chain)
+    ):
+        raise ValueError("Specify pocket_selector or legacy pocket residues")
+    raw_pocket_specs = None
+    if pocket_selector is None:
+        raw_pocket_specs = _normalize_chain_residue_specs(
+            pocket_chain=pocket_chain,
+            pocket_residues=pocket_residues,
+            pocket_residues_by_chain=pocket_residues_by_chain,
+        )
+        if not raw_pocket_specs:
+            raise ValueError("ligand_pocket_occupancy requires nonempty pocket residues.")
 
     scores = {}
     names = list(getattr(eval_result, "names", []) or [])
@@ -3090,9 +3140,16 @@ def ligand_pocket_occupancy(
         raise ValueError("Ligand pocket occupancy loss requires complex paths or complex poses.")
 
     for oligo_name in names:
-        pocket_chain_number_specs = _resolve_pocket_chain_number_specs(
-            oligo_name, raw_pocket_specs
-        )
+        pocket_selection = None
+        if pocket_selector is not None:
+            if oligo_name not in complex_paths:
+                raise ValueError(f"pocket_selector requires coordinates for {oligo_name!r}")
+            pocket_selection = CoordinateSelection.from_evaluation(
+                eval_result, oligo_name, pocket_selector,
+            ).polymer_residues()
+            pocket_chain_number_specs = ()
+        else:
+            pocket_chain_number_specs = _resolve_pocket_chain_number_specs(oligo_name, raw_pocket_specs)
         ligands, _ = _resolve_ligand_chains(oligo_name, ligand_targets)
         if not ligands:
             raise ValueError(
@@ -3106,6 +3163,7 @@ def ligand_pocket_occupancy(
                 pocket_chain_number_specs=pocket_chain_number_specs,
                 ligand_chain_ids=ligand_chain_ids,
                 pocket_padding=pocket_padding,
+                pocket_selection=pocket_selection,
             )
             continue
 
@@ -3241,6 +3299,19 @@ def ligand_protein_interface_ca90(
     return scores
 
 
+def _select_interface_residues(eval_result, name, residues, selector):
+    if selector is None:
+        return residues
+    selected = CoordinateSelection.from_evaluation(eval_result, name, selector).polymer_residues()
+    retained = [
+        residue for residue in residues
+        if (residue.id[1], residue.id[2].strip(), residue.resname) in selected.get(residue.parent.id, ())
+    ]
+    if not retained:
+        raise ValueError(f"Selector has no residues in the measured protein interface for {name!r}")
+    return retained
+
+
 @loss_registry.register(
     name="ligand_protein_interface_occupancy",
     optional_params=[
@@ -3249,6 +3320,7 @@ def ligand_protein_interface_ca90(
         "interface_distance",
         "interface_padding",
         "min_box_size",
+        "selector",
     ],
     description=(
         "Fraction of ligand heavy atoms inside the AutoDock-style box built from "
@@ -3263,6 +3335,7 @@ def ligand_protein_interface_occupancy(
     interface_distance: float = 8.0,
     interface_padding: float = 1.0,
     min_box_size: float = AUTODOCK_MIN_BOX_SIZE,
+    selector=None,
 ):
     scores = {}
     names = list(getattr(eval_result, "names", []) or [])
@@ -3298,6 +3371,7 @@ def ligand_protein_interface_occupancy(
             interface_distance=float(interface_distance),
             context="ligand_protein_interface_occupancy",
         )
+        interface_residues = _select_interface_residues(eval_result, oligo_name, interface_residues, selector)
         interface_coords = _heavy_atom_coordinates_for_residues_biopdb(
             interface_residues,
             context="ligand_protein_interface_occupancy interface",
@@ -3326,6 +3400,7 @@ def ligand_protein_interface_occupancy(
         "alpha_min_radius",
         "alpha_max_radius",
         "alpha_tolerance",
+        "selector",
     ],
     description=(
         "Fraction of ligand heavy atoms inside the alpha shape built from C-beta "
@@ -3344,6 +3419,7 @@ def ligand_protein_interface_cb_alpha_shape_occupancy(
     alpha_min_radius: float = 3.0,
     alpha_max_radius: float = 8.0,
     alpha_tolerance: float = 1e-8,
+    selector=None,
 ):
     scores = {}
     names = list(getattr(eval_result, "names", []) or [])
@@ -3382,6 +3458,7 @@ def ligand_protein_interface_cb_alpha_shape_occupancy(
             interface_distance=float(interface_distance),
             context="ligand_protein_interface_cb_alpha_shape_occupancy",
         )
+        interface_residues = _select_interface_residues(eval_result, oligo_name, interface_residues, selector)
         interface_cb_coords = _cb_or_ca_coordinates_for_residues_biopdb(
             interface_residues,
             context="ligand_protein_interface_cb_alpha_shape_occupancy interface",

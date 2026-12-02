@@ -19,18 +19,19 @@ from astrolabe.utils.mmcif_ids import int_id_to_str_id
 from astrolabe.core import global_config
 from astrolabe.loss_config import parse_tmscore_selector
 from astrolabe.losses.base import loss_registry
+from astrolabe.selectors.measurement import CoordinateSelection
 
 
 @loss_registry.register(
     name="interface_backbone_rmsd",
     description="Reference-interface N/CA/C/O RMSD after joint interface superposition (angstrom)",
     required_params=["reference_complex", "binder_chain", "target_chain"],
-    optional_params=["contact_cutoff"],
+    optional_params=["contact_cutoff", "selector"],
     supports_oligomer_specific=True,
 )
 def interface_backbone_rmsd(
     eval_result, reference_complex: str, binder_chain: str, target_chain: str,
-    contact_cutoff: float = 10.0,
+    contact_cutoff: float = 10.0, selector=None,
 ):
     """Reference-contact iRMSD with chain-wise sequence-position correspondence.
 
@@ -84,6 +85,15 @@ def interface_backbone_rmsd(
             if matches:
                 interface.add(left_positions[i])
                 interface.update(right_positions[j] for j in matches)
+        if selector is not None:
+            region = CoordinateSelection.from_evaluation(eval_result, name, selector).polymer_residues()
+            interface = {
+                (chain, index) for chain, index in interface
+                if (pred_residues[chain][index].id[1], pred_residues[chain][index].id[2].strip(),
+                    pred_residues[chain][index].resname) in region.get(chain, ())
+            }
+            if not any(chain in binder for chain, _ in interface) or not any(chain in target for chain, _ in interface):
+                raise ValueError("Interface RMSD Selector must retain reference contacts on both sides")
         if not interface:
             raise ValueError("No reference-interface residues within contact_cutoff.")
         fixed, moving = [], []
@@ -416,20 +426,25 @@ def _protomer_sse_fraction_from_dssp_list(
     return 0.0
 
 
-def _longest_sse_run_fraction_from_chunk(chunk: list[str], sse_type: str) -> float:
+def _longest_sse_run_fraction_from_chunk(chunk: list[str], sse_type: str, *, positions=None) -> float:
     """Return longest contiguous run fraction for a coarse DSSP class."""
     if not chunk:
         return 0.0
-    collapsed = [_collapse_dssp_symbol(x) for x in chunk]
+    positions = range(1, len(chunk) + 1) if positions is None else positions
     longest = 0
     current = 0
-    for code in collapsed:
+    previous = 0
+    for position, symbol in zip(positions, chunk, strict=True):
+        if position != previous + 1:
+            current = 0
+        code = _collapse_dssp_symbol(symbol)
         if code == sse_type:
             current += 1
             longest = max(longest, current)
         else:
             current = 0
-    return float(longest / len(collapsed))
+        previous = position
+    return float(longest / len(chunk))
 
 
 def _protomer_longest_sse_run_fractions_from_dssp_list(
@@ -936,18 +951,40 @@ def compute_single_chain_rog(eval_result, included_protomers):
     return result
 
 
-@loss_registry.register(required_params=["included_protomers"], description="Calculate radius of gyration for included protomers", )
-def single_chain_rog(eval_result, included_protomers: str):
+def _selected_chain_radii(eval_result, selector, selector_context, *, atom_mode):
+    scores = {}
+    for name in eval_result.names:
+        selection = CoordinateSelection.from_evaluation(
+            eval_result, name, selector, context=selector_context,
+        )
+        selection.polymer_residues()
+        radii = [
+            _radius_of_gyration_from_coords(coordinates)
+            for coordinates in selection.coordinates_by_chain(atom_mode=atom_mode).values()
+        ]
+        scores[name] = float(np.mean(radii))
+    return scores
+
+
+@loss_registry.register(
+    optional_params=["included_protomers", "selector"],
+    description="Calculate radius of gyration for included protomers",
+)
+def single_chain_rog(eval_result, included_protomers: str | None = None, selector=None, *, selector_context=None):
     """Calculate single chain radius of gyration."""
+    if selector is not None:
+        return _selected_chain_radii(eval_result, selector, selector_context, atom_mode="all")
     return compute_single_chain_rog(eval_result, included_protomers)
 
 
 @loss_registry.register(
-    required_params=["included_protomers"],
+    optional_params=["included_protomers", "selector"],
     description="Mean C-alpha radius of gyration of included protein chains",
     supports_oligomer_specific=True,
 )
-def single_chain_ca_rog(eval_result, included_protomers: str):
+def single_chain_ca_rog(eval_result, included_protomers: str | None = None, selector=None, *, selector_context=None):
+    if selector is not None:
+        return _selected_chain_radii(eval_result, selector, selector_context, atom_mode="ca")
     scores = {}
     for name in eval_result.names:
         radii = []
@@ -998,20 +1035,44 @@ def _protomer_sse_fraction(proto_ss, proto_name: str, sse_type: str) -> float:
     return count / total
 
 
+def _selected_dssp(eval_result, name, selector, context):
+    selection = CoordinateSelection.from_evaluation(eval_result, name, selector, context=context)
+    path = pathlib.Path(eval_result.complex_paths[name])
+    for chain_id, selected in selection.polymer_residues().items():
+        chain = selection.context.by_chain[name, chain_id]
+        dssp = _dssp_list_for_chain_subset(path, [chain_id])
+        if chain.sequence is None or len(dssp) != len(chain.sequence):
+            raise ValueError(f"DSSP does not cover every residue in {name}.{chain_id}")
+        positions = sorted(selected.values())
+        yield positions, [dssp[position - 1] for position in positions]
+
+
 @loss_registry.register(
-    required_params=["included_protomers", "sse_type"],
+    required_params=["sse_type"],
+    optional_params=["included_protomers", "selector"],
     description="Compute DSSP fraction of a specific SSE type (E/H/L) for protomers",
 )
 def secondary_structure_fraction(
     eval_result,
-    included_protomers: str,
-    sse_type: str,
+    included_protomers: str | None = None,
+    sse_type: str = "H",
+    selector=None,
+    *,
+    selector_context=None,
 ):
     """Return the DSSP fraction for the requested secondary structure type."""
 
     sse_type = sse_type.upper()
     if sse_type not in ("E", "H", "L"):
         raise ValueError("sse_type must be one of 'E', 'H', or 'L'")
+    if selector is not None:
+        return {
+            name: float(np.mean([
+                sum(_collapse_dssp_symbol(code) == sse_type for code in symbols) / len(symbols)
+                for _, symbols in _selected_dssp(eval_result, name, selector, selector_context)
+            ]))
+            for name in eval_result.names
+        }
 
     include = [p.strip() for p in included_protomers.split(",") if p.strip()]
 
@@ -1041,19 +1102,31 @@ def secondary_structure_fraction(
 
 
 @loss_registry.register(
-    required_params=["included_protomers", "sse_type"],
+    required_params=["sse_type"],
+    optional_params=["included_protomers", "selector"],
     description="Compute longest contiguous DSSP run fraction for protomers",
 )
 def longest_secondary_structure_run_fraction(
     eval_result,
-    included_protomers: str,
-    sse_type: str,
+    included_protomers: str | None = None,
+    sse_type: str = "H",
+    selector=None,
+    *,
+    selector_context=None,
 ):
     """Return the max contiguous SSE run fraction across included protomer copies."""
 
     sse_type = sse_type.upper()
     if sse_type not in ("E", "H", "L"):
         raise ValueError("sse_type must be one of 'E', 'H', or 'L'")
+    if selector is not None:
+        return {
+            name: max(
+                _longest_sse_run_fraction_from_chunk(symbols, sse_type, positions=positions)
+                for positions, symbols in _selected_dssp(eval_result, name, selector, selector_context)
+            )
+            for name in eval_result.names
+        }
 
     include = {p.strip() for p in included_protomers.split(",") if p.strip()}
 
