@@ -448,6 +448,40 @@ CIF，与带 trace 的 `off` 对照仅写入时间不同，pLDDT 和 pTM 同值�
 本次 CLI、实际源码入口及固定 kit 证据保存在
 `/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-legacy-exact-compat.3pVqpnFM`。
 
+#### 原模型前向可接入的优化位置
+
+| Evaluator | 原部署与候选优化的交界 |
+| --- | --- |
+| AF3 | a13 中实际安装 AF3 3.0.1、JAX 和 jaxlib 0.4.34。`GLUT` 的接入点是原 `TriangleMultiplication` 的 GLU 投影，发布实现依赖 Tokamax 0.0.12 和 JAX 0.10.2，而原容器没有 Tokamax。用原 JAX 版本请求共享 Pallas provider 的 `glut` 命名行，RTX 3090 和 H800 的计算能力均返回 `outside every measured cell`。当前 Astrolabe 在 RTX/GeForce 上还会禁用原模型的 GLU kernel。迁移该算子需要针对原投影、掩码及参数布局的新接入和验收。 |
+| Boltz-1 | TY3 的原 Python 安装了 Torch 2.7.1 和 Triton 3.1.0。可单独评估的公共前向算子是 LayerNorm，但发布的 `exactln` 核对 Torch 2.12.0 的 ATen 算术，版本不匹配时退出该 kernel 路线。V1 的 `diffusion.AtomDiffusion.sample` 自己有默认关闭的 `use_inference_model_cache`，每次采样建立独立的 `model_cache`。这提供了原 sampler 的接入点，仍需在 V1 前向上实现并验证所需优化。 |
+| ESMFold v1 | 原容器的 Torch 为 2.7.1。`_compute_language_model_representations` 调用 ESM2，`forward` 在该调用前应用 `masking_pattern`，再将序列和 pair 表征送入原 folding trunk，`num_recycles` 由 trunk 消费。可移植的接入边界在 ESM2 表征与 V1 trunk 之间。发布 kit 的 `apply_to` 把 Biohub 模型和 builder 交给 `ef2_server.configure`，其表征缓存和前向安装均绑定 ESMFold2。 |
+
+原容器、TY3 解释器及 Pallas 选择记录保存在
+`/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-legacy-source-boundaries.Rs3sUZiZ`。
+
+#### RF3 固定部署复原
+
+从原存档的 Foundry `4010e3e2` 和 kit `f4f62fa` 复原独立的 stock 和
+patched 解释器，沿用部署依赖 Torch 2.7.1。kit 安装器通过原包来源
+校验，并确认 stock/patched 对应五个文件的状态。Astrolabe `8d94d5b`
+使用原冻结任务、remapped checkpoint 和独立的缓存目录，在 f102 RTX
+3090 GPU 1 各交付两份结构。发布的 `execution_audit.json` 确认每步输入
+均为同一 20 残基链、seed 17。两档保留 3 个 recycle、50 个扩散步和
+每请求 1 个样本。
+
+| 模式 | Uplift attempt | 模型加载（秒） | 首请求 / 暖请求往返（秒） |
+| --- | --- | ---: | ---: |
+| `off` | `667a39270e2b451a87534197a58fc379` | 19.47 | 114.88 / 9.38 |
+| `exact` | `6c6de2636a5240cb84aa551adbc27535` | 17.78 | 32.69 / 6.02 |
+
+两档每组一个 PID、一次加载。两份 `exact` 回执均为 `configured`，
+匹配 `rosettafold3:foundry@4010e3e2`。同一步的两份 CIF 仅 `_entry.time`
+不同，Cα RMSD 0.00 Å（20/20），整链 pLDDT 均为 0.7597895872，
+pTM 均为 0.2816172242。每档一次，首请求的往返包含初始化差异。
+验收适用于固定 Foundry 部署。原站点默认使用的 `e760139` 仍在固定
+源码门拒绝。双解释器、有效配置、Uplift 交付和 Structset 评分保存在
+`/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-rf3-pinned-resume.ngIygwAG`。
+
 RF3 的常规 Foundry `e760139` 和已验收 `4010e3e2` 在 RF3 推理引擎、
 模型前向与 Pairformer 源码上均有差异。`4010e3e2` 的同条件结果适用于
 已验收的固定部署。再次用本地 `main` `079a78b`、归档冻结输入、原 remapped
@@ -546,6 +580,16 @@ checkpoint 和当前 Foundry 环境进入实际 RF3 worker。首个请求在模�
   `809b114710374bc5aca532e04ba86e3c`。两组同条件复跑显示模式内和
   模式间都有波动。公开回执在
   `/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-protenix-main-exact.itSWb4VI`。
+  在同一 TY3 SIF 的 Torch 2.13.0+cu130 中，以 seed 17 构造固定的
+  Protenix v2 模型。启用 kit 的 `skip_random_init` 时替换了 13 个初始化
+  函数绑定，构造后的 Torch CPU RNG 状态和普通初始化不同，两路下一次
+  均匀抽样分别为 0.43424124 和 0.06219953。该诊断只构造模型。
+  Astrolabe 的常驻客户端会恢复 worker 构造后发布的 RNG 状态，分段
+  `predict_prepared` 沿用每次请求携带的状态。请求中标记的 seed 也由
+  `dumper` 用来标记交付路径。上游 CLI 在 `predict` 外按 `modelSeeds`
+  重置 RNG，常驻调用不经过这个循环。已有 GPU 回执尚不能判定逐请求的
+  CUDA RNG 状态是否相等，CPU 诊断也无法将坐标差归因于某个 kernel。
+  原部署诊断见同目录 `original-initialization-rng.log`。
 - **原 AF3、Boltz-1、ESMFold v1、OpenDDE**。用本地 `main` 的 `1be81d1`
   在已登记的原生模型资产上走真实 `astrolabe run`，四项仍均只报 provider
   不兼容并以 2 退出。复验保留原 1.0.0 OpenDDE runner、原 AF3 权重和两项
@@ -630,3 +674,27 @@ JSON 同值，Cα RMSD 为 0.00 Å（20/20，USalign 显示精度），整链 pL
 加载、首请求和暖请求分别是 `off` 13.65、77.56、2.65 秒和 `exact`
 16.50、80.15、2.52 秒。原命令省略模板的启动失败记录与本次交付回执同存于
 `/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-opendde-served-attestation.vi3V2o5N`。
+
+#### 固定两个请求的输入跨版本复验
+
+在 f102 的 RTX 3090 GPU 0 上分别运行原 `266ce4c` 1.0.0、1.1.1 served
+`off` 和 1.1.1 served `exact`，各用空的独立编译缓存。验收配置将
+`mutation_num` 设为 0，让每个 worker 的两个请求都使用原步骤 0 的
+20 残基序列。发布的输入 JSON 逐步骤同值，模型与 checkpoint 均为
+`opendde_v1`、原 `opendde.pt`。三档均为 seed 17、FP32、2 recycles、
+20 diffusion steps、每请求 1 个样本。每档交付两 CIF 并使用一个模型
+PID，`exact` 的两个请求均通过 worker 的逐请求 `active` 和完整性检查。
+
+| Runner | Uplift attempt | 首请求 / 暖请求往返（秒） | pLDDT（0–1），首 / 暖 | pTM，首 / 暖 |
+| --- | --- | ---: | ---: | ---: |
+| 1.0.0 | `8b8f2ca1526e4846b52561e85c002e40` | 15.73 / 11.44 | 0.773444 / 0.773396 | 0.185877 / 0.185885 |
+| 1.1.1 `off` | `2c70c9391ffc4f0585d1b62c2238e696` | 79.58 / 2.76 | 0.773491 / 0.773474 | 0.185882 / 0.185882 |
+| 1.1.1 `exact` | `7c4777198f0c486197ecae53b54c6a4b` | 79.10 / 2.51 | 0.773459 / 0.773475 | 0.185878 / 0.185886 |
+
+计时从 worker 就绪后开始，包含客户端请求往返，每档一次。三档两两逐步配对
+以及每档的两个请求互相比对，Cα RMSD 均为 0.00 Å（20/20 个 Cα，
+USalign 显示精度）。两种基线与 `exact` 的两步 CIF 各有 168 条原子
+坐标记录出现序列化值差异，逐步的置信度也有差异。当前结果可以确认同一
+输入下的短链结构接近、完整激活与进程复用。1.0.0 默认迁移所需的数值
+等价性仍未得到确认。公开交付、Structset 评分、输入和坐标比对保存在
+`/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-opendde-fixed-input.7hMX25jW`。
