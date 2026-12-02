@@ -844,3 +844,51 @@ CIF writer 直接保留该原子的采样坐标。[OpenDDE 1.1.1 发布说明](h
 `legacy-publication/` 内保留候选补丁、两组运行回执、Structset 评分和逐文件
 对照。AF3、Boltz-1、ESMFold v1 复用上面的原资产启动拒绝记录，当前主线
 仍保留相同的模型兼容性检查。
+
+<a id="opendde-v1-original-numerics"></a>
+
+#### OpenDDE v1 原数值设置的重复性
+
+1.1.1 kit 的逐位等价验收使用 `--det 1`，同时开启上游 PyTorch 确定性算法
+并在 Python 启动前设置 `CUBLAS_WORKSPACE_CONFIG=:4096:8`。在原
+`deterministic: false` 下，`stepgraph` 对新输入的回放使用实测 eager 波动
+作为误差界。[固定 kit 的确定性说明](https://github.com/anthropics/uplifting-biomolecular-modeling/blob/f4f62fa6592ae4938d49b1757bea0cfeff9f468e/opendde/README.md#notes)
+
+从前一节的原生 1.0.0 和 `91d0b22` 候选出发，两档只增加 cuBLAS workspace
+这一项。沿用原 `deterministic: false`、`opendde.pt`、seed 17、FP32、
+2 recycles、20 diffusion steps 和每请求 1 个样本。实际投影输入 JSON
+与原归档逐请求一致。两档在 f102 RTX 3090 GPU 0 以 `shared/no-wait`
+完成，各 1 个常驻 PID，各交付 2 份 CIF。
+
+| Runner | Uplift attempt | PID | 加载（秒） | 首请求 / 暖请求往返（秒） |
+| --- | --- | ---: | ---: | ---: |
+| 原生 1.0.0 | `a3f73f983c8941f4acdf78abca60776a` | 3301577 | 该回执未提供 | 19.13 / 13.57 |
+| 1.1.1 served `exact`，PyTorch LayerNorm 和旧写出 | `24f5aefd1b1d480c8d6d03b66d12c306` | 3306117 | 16.37（1 次） | 14.21 / 2.94 |
+
+两组对应的 CIF 各有 168 条原子坐标记录不同。每组自己的两份 CIF 也有
+168 条原子坐标记录不同。Structset 的 pLDDT（0–1）、pTM 及全局 PDE
+均在两档间出现差异，iPTM 均为 0。两个 `exact` 请求均报告
+`active=true`、`partial=false`，`stepgraph` 累计为 19、37。单独增加
+cuBLAS workspace 后，两档仍未达到逐位等价。
+
+隔离探针 `d059f9b` 使用原生 1.0.0、原 `deterministic: false` 和未设置
+cuBLAS workspace 的环境。每次扩散调用原生 `aggregate_atom_to_token`
+求均值时，用同一组 CUDA 输入张量额外执行 8 次，并把首次原生结果交回
+模型。attempt `a1105ac17fdb4c74b92480218bd57f0a` 在同卡即时准入，
+同一 PID `3307875` 处理两个请求，各交付 1 份 CIF。两次请求各有
+20/20 次聚合发生差异。单次聚合结果共 29,952 个 FP32 元素，两个请求
+分别最多有 180 和 193 个元素在重算时变化，最大绝对差均为
+`7.6294 × 10⁻⁶`。这直接复现了原生扩散前向中的一个非确定性算子。
+kit 源码将此处追溯到 CUDA `scatter_add_` 的浮点原子累加。探针额外执行
+了算子和 GPU 同步，耗时不参与性能对照。
+[固定 kit 的 stepgraph 实现](https://github.com/anthropics/uplifting-biomolecular-modeling/blob/f4f62fa6592ae4938d49b1757bea0cfeff9f468e/opendde/opt/opendde_opt/stepgraph.py)
+
+OpenDDE v1 原设定仍未达到默认切换条件。AF3、Boltz-1 和 ESMFold v1
+沿用真实启动拒绝和原源码证据。官方参考发布的 AF3 JAX/Torch 两档绑定
+OpenFold3 P2 权重，另外两项只提供 Boltz-2 和 ESMFold2 的源码入口。
+[官方 kit 清单](https://github.com/anthropics/uplifting-biomolecular-modeling/tree/f4f62fa6592ae4938d49b1757bea0cfeff9f468e#kits)
+
+Uplift、Structset、请求 trace 及逐文件对照保存在
+`/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-opendde-v1-numerics.kdgUXLLG`。
+`aggregation-probe.jsonl` 和 `aggregation-probe-summary.jsonl` 分别保留
+逐次聚合和逐请求的诊断数据。
