@@ -479,6 +479,17 @@ RF3 的常规 Foundry `e760139` 和已验收 `4010e3e2` 在 RF3 推理引擎、
   0.517603→0.520921、0.554096→0.553871。原 `off` 在同一轨迹的不同步骤
   之间相差 10.43 Å，不能作为同一步重跑的波动。新的同一步对照确认在原
   数值设置下，`off` 自身也会产生变化，一次重跑不足以界定等价范围。
+  基于本地 `main` 的后续候选把 kit 激活移到 CUDA RNG 初始化之前，并核对
+  原生 runner 的 sampler graph 和预测钩子。在相同 H800 GPU 6、原 SIF、
+  checkpoint 和冻结输入上，`off`（`476aa735e6124a81b8b937170107326a`）
+  和 `exact`（`a305fd576d544a8790f1cb096334924e`）各交付 2 份结构，
+  各用 1 个 PID 和 1 次模型加载。`exact` 记录 `applied`。两对结构各对齐
+  65 个 Cα，RMSD 为 2.44 和 1.65 Å。pLDDT（0–1）为
+  0.519783→0.524378、0.556665→0.549282。加载、首个及后续
+  `infer.run_seconds` 为 `off` 38.61、4.73、2.64 秒和 `exact`
+  36.06、9.72、0.99 秒，每档各一次，使用已部署的 JIT 缓存。
+  接入证据支持显式模式，数值差异仍需判定。公开回执在
+  `/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-protenix-main-exact.itSWb4VI`。
 - **原 AF3、Boltz-1、ESMFold v1、OpenDDE**。用本地 `main` 的 `1be81d1`
   在已登记的原生模型资产上走真实 `astrolabe run`，四项仍均只报 provider
   不兼容并以 2 退出。复验保留原 1.0.0 OpenDDE runner、原 AF3 权重和两项

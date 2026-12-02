@@ -639,6 +639,8 @@ def activate_provider(
                         raise ActivationNotActiveError(
                             "OpenDDE exact did not install its hook on the served runner"
                         )
+                elif selection.spec.backend == "protenix":
+                    provider_report = _protenix_bound_report(module)
                 else:
                     provider_report = module.status()
             _PROCESS_STATES[api.module] = "VERIFYING"
@@ -681,6 +683,23 @@ def activate_provider(
             _PROCESS_STATES[api.module] = "POISONED"
             _PROCESS_FAILURES[api.module] = exc
             raise
+
+
+def _protenix_bound_report(kit) -> dict[str, Any]:
+    from protenix_opt import runner_seam
+
+    if runner_seam.state()["runners"] != 1:
+        raise ActivationNotActiveError(
+            "Protenix kit did not install its runner hooks on the resident model"
+        )
+    records = kit.stack.late_records()
+    resolved = kit.stack.reconcile(kit.status(), records)
+    levers = resolved.get("levers_applied") or ()
+    if "sampler_graph" in levers and records.get("clisampler", {}).get("installed") is not True:
+        raise ActivationNotActiveError("Protenix kit did not install the resident sampler graph")
+    if "pred_release" in levers and resolved.get("pred_release", {}).get("patch") != "installed":
+        raise ActivationNotActiveError("Protenix kit did not patch the resident prediction path")
+    return resolved
 
 
 def _qualified_activation_state(

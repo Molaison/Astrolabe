@@ -1443,6 +1443,11 @@ def update_inference_configs(configs: Any, N_token: int):
     return configs
 
 
+def _prepare_protenix_model():
+    _patch_protenix_cyclic_relative_position_encoding()
+    _patch_protenix_fast_truncnorm_init()
+
+
 class ProtenixRunner(object):
     def __init__(self, configs: Any) -> None:
         self.configs = _normalize_protenix_configs(configs)
@@ -1517,8 +1522,7 @@ class ProtenixRunner(object):
         os.makedirs(self.error_dir, exist_ok=True)
 
     def init_model(self) -> None:
-        _patch_protenix_cyclic_relative_position_encoding()
-        _patch_protenix_fast_truncnorm_init()
+        _prepare_protenix_model()
         self.model = Protenix(self.configs).to(self.device)
 
     def load_checkpoint(self) -> None:
@@ -1684,3 +1688,22 @@ class ProtenixRunner(object):
         if OmegaConf.is_config(new_configs) or isinstance(new_configs, dict):
             new_configs = _normalize_protenix_configs(new_configs, request_derived=True)
         self.model.configs = new_configs
+
+
+def load_kit_runner(configs: Any) -> ProtenixRunner:
+    """Construct through the upstream hooks after the provider has armed them."""
+    normalized = _normalize_protenix_configs(configs)
+    from runner.inference import InferenceRunner
+
+    class KitRunner(ProtenixRunner, InferenceRunner):
+        def __init__(self):
+            InferenceRunner.__init__(self, normalized)
+
+        def init_model(self) -> None:
+            _prepare_protenix_model()
+            InferenceRunner.init_model(self)
+
+        def predict_prepared(self, data: Mapping[str, Any]) -> dict[str, torch.Tensor]:
+            return InferenceRunner.predict(self, data)
+
+    return KitRunner()

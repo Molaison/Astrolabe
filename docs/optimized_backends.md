@@ -88,7 +88,7 @@ does not establish numerical equivalence, GPU fit, or throughput.
 
 | Backend | Mode | Boundary and result |
 |---|---|---|
-| `protenix` | `exact`, explicit `fast`, `big` | The v2 kit patches the model inside the load lease, before construction. The loader retains the selected preset and LayerNorm backend. The old constraint checkpoint is not a compatible v2 model. |
+| `protenix` | `exact`, explicit `fast`, `big` | The v2 worker arms the kit inside the load lease before CUDA RNG setup, then loads the same preset and checkpoint through the upstream runner hooks. Activation checks the installed sampler and prediction patches. The loader retains the selected LayerNorm backend. The old constraint checkpoint requires its own model adapter. |
 | `chai1` | `exact` | The daemon preserves the module patched by `chai1_opt.enable(...)` and uses the kit's resident component loader. Requires the unmodified stock wheel and an explicit inference seed. |
 | `esmfold2` | `exact` | The model loader arms the kit and configures the loaded model and builder before the first staged forward. This is ESMFold2 only; `esmfold` is a different model family. |
 | `opendde` | `off`, `exact` | An explicit Anthropic selection serves the installed OpenDDE 1.1.1 `opendde_v1` model on one device. Both modes use the upstream resident runner. The default native route uses the vendored `266ce4c` staged forward. |
@@ -102,7 +102,7 @@ evaluator registry (20 backends; `mol1` and `mol-1` count as one).
 
 | Status | Evaluators | Qualification boundary |
 |---|---|---|
-| Exact structures delivered on H800; numerical parity open | ESMFold2, Protenix v2 | ESMFold2 reported a configured provider. The Protenix candidate reported an applied provider after binding the runner hooks. Both showed coordinate differences under the existing seed and precision settings. |
+| Exact structures delivered on H800; numerical parity open | ESMFold2, Protenix v2 | ESMFold2 reported a configured provider. Protenix reported an applied provider after binding the resident runner hooks. Both showed coordinate and confidence differences under the existing seed and precision settings. |
 | Same-input GPU parity for the pinned deployment | RF3 | Two corresponding stock and exact samples matched coordinates and confidence on the same RTX 3090. This deployment uses the kit's patched interpreter and Foundry `4010e3e2e`. |
 | Served GPU path verified; numerical differences measured | OpenDDE 1.1.1 | Both modes delivered two matched 20-residue requests on the same RTX 3090. Each worker loaded once. The paired Cα RMSDs were 0.00 and 0.01 Å at USalign's display precision, and both pairs showed confidence differences. |
 | Exact worker compatibility patch available; numerical parity open | Chai-1 | Explicit `exact` uses the allocator and result serialization fixes. Two stock and exact pairs from the patched kit on the same RTX 3090 showed coordinate and confidence differences. |
