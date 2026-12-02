@@ -346,19 +346,19 @@ Structset 已入库坐标，但没导入预测分数，因此不报告本轮 GPU
 ### 分后端支持、拒绝和未验证
 
 表中“支持”指实际适配器接口和证据级别，不表示任意科学条件通过。
-未列为可投影的 Core 条件由能力检查拒绝。所有未复跑的模型不因
-沿用已有 daemon 或归档而计为本轮 GPU 已验收。
+未列为可投影的 Core 条件由能力检查拒绝。分段、同卡并发、模型常驻与
+数值等价各有验收范围。表后保留精度和部署固定的原生对照。
 
 | 注册类型 | 支持及核验入口 | 明确拒绝的示例 | 尚未验证 |
 | --- | --- | --- | --- |
 | `alphafold3` | 原生多聚合物/配体/CCD，AF3 MSA/template、条件屏蔽、可保留的 CCD 键及独立的环编码；原生 prep、四样本归档重放和 GPU 前向、同条件新 GPU 轨迹和 JIT。显式 Core GPU 验证覆盖一个 20 残基蛋白链、两个 seed 各两样本，以及 A:2 MSA 遮罩。CCD request overlay 的原生字典经两个同名定义和空请求核对，无泄漏。 | 被原生删除的聚合物间键、SMILES 的无可靠原子端点键、不消费的核酸 MSA、与 resident owner 不匹配的循环配置。 | 新权重前向仅验证这一项 typed 遮罩。逐样本标量已用 Structset 候选入库，真实单样本及受控多 seed 证据见 `Astrolabe-izo.44`。 |
 | `alphafold2` | 蛋白、可用 MSA/template、初猜坐标或 template 和独立的循环位置编码。原生 CPU/GPU 权重对照观察到 `initial_prev_pos` 进入首个 recycle，见 `Astrolabe-izo.49`。 | 不消费初猜/template 的型号、未证实的共价条件和核酸。 | GPU 循环位置编码和实际签名复用。 |
 | `rf3` | 蛋白/RNA/DNA 与可投影配体，蛋白 MSA/完整模板、单键；实际 Foundry 输入、模板 cache 和 GPU 权重交付。显式 `REPLACE` 在固定部署进入 `ref_pos`，已用单 CCD 配体核对权重前向。 | 非单键、被过滤的 CCD、无法映射的模板或 ligand。Core 对必需 `ADD` 拒绝，可选 `ADD` 记录 `skipped`。固定模型只读取 `ref_pos`。 | 复杂 MSA/模板条件的 GPU 对照、原生 resident 整段拆分。 |
-| `chai1` | 原生 FASTA、unpaired MSA、CCD/SMILES 与原生 pocket、距离上限、键；真实 CPU context、子进程 ready 与单样本 NPZ/CIF。 | 正下界、不能证明配对语义的 MSA、未声明循环支持的实际 owner。 | 当代权重预测、dense 样本轴、原生模板 hits 的通用投影与 GPU 拆段。 |
+| `chai1` | 原生 FASTA、unpaired MSA、CCD/SMILES 与原生 pocket、距离上限、键；真实 CPU context、单样本 NPZ/CIF。固定 stock wheel 的 GPU 常驻请求已验证，显式确定性对照见[启动修复与同条件数值复查](#chai-1-启动修复与同条件数值复查)。 | 正下界、不能证明配对语义的 MSA、未声明循环支持的实际 owner。 | Dense 样本轴、原生模板 hits 的通用投影、GPU 拆段与默认部署的 `exact` 资格。 |
 | `boltz` | Boltz-1 的 native pocket、键和独立计算的周期/offset；CPU 原生 YAML/dataloader 两个对照和 daemon ready，没有代用 Boltz-2。 | 核酸修改/MSA 和实际 owner 未证实的显式 offsets。 | Boltz-1 新 GPU 数值、多样本归档、首请求外的模型分段时延。 |
 | `protenix` | 原生 CPU 读到 pocket/残基距离/原子距离/共价条件、RNA 5MC、循环 offsets；同内容 A3M 复用。SDF 输入经真实原生 atom builder，乙醇三个重原子坐标与参考最大差 `1.43e-8 Å`。同条件 GPU 运行交付两结构。 | 非 Constraint 权重的 pocket/contact，丢弃的 MSA/template；多 conformer 或无可核对原子名的 SDF 键；输入 SMILES 与文件图不一致。 | 数值精确等价未通过，基线也不可精确复现；多样本排名、native feature cache/融合未验收。 |
 | `mol1`、`mol-1` | 一套 resident owner，蛋白、可消费的 MSA、SITE/CONTACT/EXCLUSION；归档 base→Constraint→base 上三个具体样本的 1204 原子、152 残基标签核对。 | 数值距离、键/拓扑及 adapter 未能消费的模型输入。 | 此修改后的 GPU 固定条件复跑和融合/并发。 |
-| `opendde` | 当前蛋白/核酸、可用 MSA 条件和 native 单键；原生 atom builder 证实 N1–C8；现成 CIF 与原生 335 原子 pLDDT、40×40 PAE/PDE 回读。 | 未消费的约束、关闭时的 MSA、未声明的模板 hits/外部 FILE conformer。 | 修改后常驻 GPU 和融合复用。 |
+| `opendde` | 原生 atom builder 证实 N1–C8，已有 CIF 可回读 335 原子 pLDDT 与 40×40 PAE/PDE。OpenDDE 2.0.0 有 stock CPU/CUDA 常驻实测；1.1.1 served 有同卡 `off`／`exact` 及确定性对照。 | 未消费的约束、关闭时的 MSA、未声明的模板 hits/外部 FILE conformer，以及与模型或 runner 不匹配的 kit。 | 旧 1.0.0 默认设置到 1.1.1 served 的等价资格，以及更宽模型与输入条件下的融合复用。 |
 | `esmfold` | 实际 runner 声明 daemon 或 local；蛋白查询、单样本置信度，保留旧归约。 | 不消费的 MSA/template/化学条件。 | 本轮真实权重、序列链接场景及 GPU 复跑。 |
 | `esmfold2` | 蛋白 unpaired MSA、PTM、原生扩散样本。显式 standalone 使用 `schema: astrolabe.esmfold2-explicit-core/v1`、一个 `rng_seeds` 值和 `conditions: []`，PTM 写入 `seqs`。SER/SEP 双样本 GPU 对照见 `Astrolabe-izo.50`。 | 独立 paired MSA、未消费的 distogram conditioning、未知 CCD、显式请求种子冲突。 | 其余 PTM、复杂组装以及其他联合扩散样本数缺权重验证。 |
 | `rhofold` | 单链 RNA 查询、原生置信度；Amber 前置信度与原预测而非松弛坐标绑定。 | RNA 多链、paired MSA/化学条件。 | 本轮完整后端及松弛轨迹没有重跑。 |
@@ -370,7 +370,7 @@ Structset 已入库坐标，但没导入预测分数，因此不报告本轮 GPU
 | `generated_structure` | 既有生成坐标，保留未复折叠语义；已交付 CIF CPU 重放及条件拒绝。 | 不使用的预测条件、置信度。 | 不适用 GPU 模型；不同生成器的资产认证不在本轮。 |
 | `rosetta_crystal` | 保留参考态、重复号和原生评分；只给写出的重复附坐标，不把跨重复归约归给单一样本。 | 不消费的推理条件和 AF-style confidence。 | 本轮未重跑原生 Rosetta 数值。 |
 | `sequence` | 同一 registry 的受控 factory；显式 Core 正常、可选跳过、必需拒绝已复验。 | 预测条件、置信度。 | 无 GPU 模型。 |
-| `dummy` | 同配置、同 SIF 的旧 CLI 分数和选用路径与基线一致；无结构占位未改。 | Core 不为烟测数值生成真实置信度或样本。 | 无 GPU 模型。 |
+| `dummy` | 同配置、同 SIF 的 CLI 烟测分数与基线一致。关闭结构生成时，结果没有坐标路径。 | Core 不为烟测数值生成真实置信度或样本。 | 无 GPU 模型。 |
 
 适配器证据入口位于 `$E/af3-source/.af3-cpu-evidence/HANDOFF.md`、
 `$E/conditioning-source/.conditioning-evidence/handoff.md` 和

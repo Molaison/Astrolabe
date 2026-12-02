@@ -400,12 +400,13 @@ experimental predockers out of shared examples.
   score-selected reference into a fixed reference during migration.
 - Keep the current config shape and merge order.
 - Keep `_condition` on `StructureProcessor`, evaluated through loss score context.
-- For the new [Loss handoff](development/loss.md), gate downstream structure
-  consumption on the Predocker outcome and provenance, not a readable path.
-  A successful transform or explicitly configured fallback can supply
-  coordinates. An input copy written on a soft failure is diagnostic only.
-  The workflow handles failure or skips an optional step; Loss adds no
-  docking failure penalty. The current path-only interface is not this contract.
+- The explicit Vina `docking_failure_policy` gates downstream structure
+  consumption on the outcome and coordinate provenance. A successful transform
+  or explicitly configured fallback can supply coordinates. The legacy Vina
+  benchmark still uses `autodock_penalty`. See the
+  [Loss handoff](development/loss.md#3-迁移将执行状态和原生观测交还生产者)
+  for the active policy and [development status](development/module_roadmap.md#contract-audit)
+  for the remaining migration.
 - Keep env/path parameters backend-owned until an env contract migration is
   planned.
 - Add new predocker types through the shared dispatch and lazy registry.

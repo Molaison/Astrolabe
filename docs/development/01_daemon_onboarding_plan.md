@@ -22,23 +22,16 @@ a fresh model CLI for every request does not satisfy that requirement.
 - CPU behavior and packaging checks pass. GPU correctness or throughput is
   reported only for a measured workload on an allocated GPU.
 
-## Scope and evidence
+## Current entry points and evidence
 
-The starting checkout contains ongoing interface-refinement changes. They remain
-part of the working tree. The initial tracked diff and dirty-file hashes are
-saved locally at `/tmp/astrolabe-initial.patch` and
-`/tmp/astrolabe-initial-dirty.json` for review of this change.
-
-The existing backend registries are `astrolabe/evaluators/utils.py`,
-`astrolabe/mutators/base.py`, `astrolabe/structure_processors/base.py`, and
-`astrolabe/initializers`. Existing AF3, RF3, DPLM, SurfDesign, SurfPro, and RAPiDock
-services provide reusable lifecycle patterns. ProteinMPNN and several predictors
-already retain model objects in their owning process.
-
-The initial focused CPU check reported 145 passed and four failures. All four
-failures require the unavailable project fixture
-`inputs/001_binder_interface/01_astrolabe_beam/03_bind_target_homologies`.
-This is the pre-change baseline, not evidence for a new regression.
+Use [Getting started](../getting_started.md) for installation and the CPU example.
+The public `astrolabe daemon backends --json` command reports the execution policy
+from the [backend catalog](../../astrolabe/backend_catalog.py). The
+[daemon guide](../model_daemons.md) specifies the ownership and lifecycle of
+resident workers and attached services. The
+[Evaluator execution ledger](08_evaluator_score_execution.md) records native
+qualification by backend. The [development roadmap](module_roadmap.md) lists
+implementation and acceptance gaps across modules.
 
 ## Design inputs
 
@@ -83,30 +76,21 @@ Backend factories keep their model or engine in a closure or runtime object.
 An explicit attachment validates identity and does not transfer stop authority.
 This is separate from scientific model replacement and optimizer qualification.
 
-The registry includes neural structure processors as well as predictors and
-mutators. RAPiDock's present JSONL wrapper still launches an inference CLI inside
-its daemon. It needs real score and confidence model ownership. Native resident
-objects already avoid per-step weight loads, but do not establish external
-daemon or cross-trajectory reuse by themselves.
+The catalog includes neural structure processors, predictors and mutators.
+The standalone RAPiDock resident service owns its native model and binds the
+published candidate bank to the loaded assets and input coordinates. The
+[RAPiDock acceptance record](../architecture_convergence.md#rapidock-response-bank-integrity)
+documents the controlled native API replay. Astrolabe currently
+[rejects RAPiDock as a Predocker](../../astrolabe/predocker_config.py).
+SurfDesign and SurfPro are disabled in the [Mutator registry](mutator.md).
 
 The upstream `af3_jax` kit uses a converted OpenFold3 weight variant. Its current
 manifest mapping does not establish compatibility with licensed AF3 weights or
 Astrolabe's cyclic patches. Selection must preserve that distinction.
 
-## Throughput checkpoint
-
-- Blocking first steps are the backend inventory, model compatibility rules,
-  and worker protocol. They precede adapter changes.
-- Independent workstreams own installation, worker transport, and separate
-  backend adapter files. The coordinator owns CLI registration and integration.
-- Shared mutable state is limited to each worker's model state. Requests to one
-  model serialize. Separate workers have separate output paths and write sets.
-- The smallest safe decomposition reuses existing resident implementations and
-  adds persistence where loading currently repeats. It does not add an unrelated
-  distributed scheduler.
-
-Task state is tracked in `Astrolabe-izo`. Decisions and validation pointers are
-recorded in `02_daemon_onboarding_decisions.tsv` in this directory.
+Beads tracks the original implementation under `Astrolabe-izo`. The
+[decision ledger](02_daemon_onboarding_decisions.tsv) retains the 2026-10-31
+baseline and architectural decisions.
 
 ## Shared scientific contracts
 

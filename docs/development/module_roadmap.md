@@ -1,6 +1,6 @@
 # Astrolabe 逐模块开发路线
 
-**以一条能跑通并能区分错误的生产者 → 消费者交接作为开发单元，不以组件名或修了几个特例作为完成条件。** 各模块可以并行开发，但共同身份、引用与提交规则先对齐。架构职责见[仓库架构](../repository_mental_model.md#design-model)，实测结果由模块验收台账维护；下面的任务清单从本地 `main@311e7b5` 的需求审计演进，不把另一工作树的实现或旧测试当作主线结果。
+**以一条能跑通并能区分错误的生产者 → 消费者交接作为开发单元。** 各模块可以并行开发，但共同身份、引用与提交规则先对齐。架构职责见[仓库架构](../repository_mental_model.md#design-model)，逐条实现和验收状态见[合同核对](#contract-audit)。
 
 <a id="development-sequence"></a>
 ## 每条交接按四步开发
@@ -35,3 +35,88 @@
 每个模块保留**已确认要求、当前实现、未实现或未运行、待决语义**四种信息。新发现如果只影响一个配置，记在模块迁移/验收；如果两个以上模块可能遇到同一交接问题，先写成项目规则，再用一个具体对照证明规则能要求出正确行为。用户尚未定义的科学选择写出不同结果，不改写为默认。验收记下基线、有效配置、执行入口、输入及样本数量和证据位置；保留原有配置、科学口径及失败回执。修改默认算法、部署或生产入口不属于文档补全。
 
 交付默认合到本地 `main` 并在该工作树核验；不默认推送，不从旧工作树打包未提交改动，不切换生产运行入口。
+
+<a id="contract-audit"></a>
+## 现行合同逐项核对
+
+**2026-12-02 · 本地 `main@bfad591`**。42 个可独立验收的条款中，24 项在表内列明的范围已通过，11 项实现不完整，1 项被外部检查点阻塞，1 项已有实测未达数值验收条件，4 项缺完整验收证据，1 项按用户决定延期。**按代码或资产缺口计为 12 项，按全部未闭合条款计为 18 项。**
+
+相同交接在多份文档里的要求合并为一项。每行按消费者和可独立判断的验收条件计数。后端或样本变体共享一条条件时，在该行列出差异。现行合同明确要求的 opt-in、兼容读者及能力拒绝按其原范围核对。尚未选择的科学语义、草图中仅举例的后端及历史验收条目没有单列为未实现项。
+
+Beads 的 `Astrolabe-izo` 有 78 个子工单，76 个已关闭，`.54` 阻塞，`.17` 延期。这个数量按工单计。`.18` 已完成冻结参考的语义选择，通用消费入口另见第 25 项。`.44` 按用户确认的隔离工具联调证据关闭，相关安装与切换条件见 [Evaluator 台账](08_evaluator_score_execution.md#2026-12-02-审查续验)。
+
+### Core、配置与搜索控制
+
+| # | 要求 | 状态 | 实际入口与边界 |
+| --- | --- | --- | --- |
+| 01 | 配置预检、执行和保存采用同一选中组件与搜索路由 | 通过 | `run --dry-run` 对缺 `search.owner` 和非法 Evaluator alias 退出 2。实际 CPU 运行保存的配置重读仍选中 Dummy、seed 17。[配置路由](../../astrolabe/configuration.py) |
+| 02 | 候选保留共享变量、物理链副本和工作状态身份 | 通过 | typed 教程在两份状态共享序列赋值，固定尾段保持不变。普通 CPU 轨迹两条链同一共享位置同步变化，独立编辑数为 1。[typed 教程](../../examples/02_composable_sequence_search.py) · [Trial 回放](../../verification/trial/proposal-supply.md) |
+| 03 | 同一 typed Trial 可由多种策略调用 | 通过 | 正式 `DesignRun` CPU 示例跑通 trajectory、beam、population。已完成的 beam 可重新读取同一选择。[组合接口](../../astrolabe/design/composition.py) · [示例](../../examples/02_composable_sequence_search.py) |
+| 04 | 各家族的初始化、结构变换、选取、conditioning、packing 和提案可组成完整 typed 任务 | 实现不完整 | `PackRequest`、`ChooseArtifactRequest` 已有类型，完整配置示例的 `repeat_design` 及其通用操作 factory 无对应运行入口。现有核心和指定组合可执行。[目标用法](05_unified_framework_usage.md) · [运行 factory](../../astrolabe/configuration.py) |
+| 05 | 默认轨迹、直接组合、branch 和 collection 共用搜索驱动 | 通过 | Dummy/Sequence 的 `execution.json` 记录 `astrolabe.design.coordinator`。兼容入口和 branch/collection 从配置或 `ControlRun` 汇入 `drive()`。[入口矩阵](07_repository_control_audit.md) · [驱动](../../astrolabe/design/coordinator.py) |
+| 06 | 含普通提案批和 Predocker 的轨迹可跨进程恢复，保留父状态、RNG 和请求 | 实现不完整 | 默认轨迹的恢复为 `process_lifetime`。本次 CLI 用已有 CPU task 加 `recovery.mode=durable`，因 `mutator.proposal_batch` 明确拒绝。配置型 refinement 也拒绝恢复 Predocker 科学 sidecar。显式持久 refinement 和可移植 typed 路径支持各自范围。[预检](../../astrolabe/mutator_config.py) · [refinement](../../astrolabe/design/configured_refinement.py) · [默认回执](../../astrolabe/design/native_flow.py) |
+
+### 安装、常驻和优化
+
+| # | 要求 | 状态 | 实际入口与边界 |
+| --- | --- | --- | --- |
+| 07 | 公开 CLI 提供 CPU 首次使用、任务依赖计划和诊断 | 通过 | Python 3.11 禁用 site 包时可预览 CPU 安装，既有 a13 中 CPU demo、普通 Doctor 和 `container_smoke` 严格 Doctor 通过。本次基线的 `setup --json --command run -t container_smoke` 解析一个任务配置。[安装入口](../../astrolabe/onboarding.py) · [入门](../getting_started.md) |
+| 08 | 已登记模型后端可查执行策略 | 通过 | `daemon backends --json` 列出 57 条组件策略，包括 20 条 Evaluator 策略。Evaluator 中 16 条为 daemon、4 条为 local，Mol-1 两个别名同条。[后端目录](../../astrolabe/backend_catalog.py) |
+| 09 | 启用的常驻模型路径跨请求复用已加载模型 | 实现不完整 | AF3、BioEmu2、OpenDDE v2 有同 owner 执行记录。固定 Chai-1 stock GPU 的两个请求同 PID，每次仍加载组件。BioEmu2 仍提供按请求运行的兼容 subprocess 模式。[常驻对照](08_evaluator_score_execution.md#exact-provider-gpu-qualification) · [BioEmu2 路径](../../astrolabe/evaluators/bioemu2.py) |
+| 10 | 逐后端验证连续请求、请求错误、超时未知和停机 | 缺验收 | 通用 daemon 的状态、请求身份及 unknown 围栏已实现，CPU Mutator 有故障注入回放。仍缺其余模型逐项的一次加载、请求失败及退出清理组合证据。[daemon owner](../../astrolabe/model_daemon.py) · [运行剩余项](10_evaluator_unification_remaining.md) |
+| 11 | 固定优化源、校验模式和模型身份 | 通过 | 固定 Anthropic kit revision。原 AF3、Boltz-1、ESMFold v1、通用 AF2、Mol-1 等无语义匹配时按原资产预检拒绝。允许接入的 provider 另查激活回执。[优化预检](08_evaluator_score_execution.md#当前主线其余入口的-provider-拒绝) |
+| 12 | 已接入的优化在拟替换的原条件下达到数值验收 | 验收未通过 | RF3 的通过证据限固定 Foundry。Chai-1、ESMFold2 有指定确定性配方对照。Protenix v2 仍有扩散差异，BioEmu2 编译超原精确容差，OpenDDE v1 原数值设置未通过跨 runner 等价。各路径保持已验收范围。[扩散对照](08_evaluator_score_execution.md#protenix-v2-扩散阶段数值定位) · [OpenDDE 原设定](08_evaluator_score_execution.md#opendde-v1-原数值设置的重复性) |
+
+### Evaluator
+
+| # | 要求 | 状态 | 实际入口与边界 |
+| --- | --- | --- | --- |
+| 13 | E0/E1 条件在真实 factory 校验，原生推理只接收支持的输入 | 通过 | Sequence 的可选条件留跳过回执，必需条件在派发前拒绝。AF3 FeatureMask、AF2 初猜及 RF3 `REPLACE` 各有实际原生交接证据。RF3 `ADD` 依已确认能力拒绝。[兼容矩阵](08_evaluator_score_execution.md#分后端支持拒绝和未验证) |
+| 14 | E2 区分 AF3 代表坐标和兼容分数的原生样本 | 通过 | 双 seed × 双样本归档中，代表 CIF 来自 18/0，旧置信度归约 seed 17。Core 发布四个独立身份及实际能核对的轴。[原生归档回放](../../verification/evaluator_unification/af3-native-archive-replay.log) |
+| 15 | E2 其他后端交付可供逐样本 Selector 使用的原生轴及配置型 Raw | 实现不完整 | Chai-1 目前给出 `Axis(\"token\")` 的 PAE/PDE，缺可供位置裁剪的标签。另有后端只提供代表结构或局部观测，配置型样本留存集中在已接通的 AF3 路线。[Chai 适配](../../astrolabe/evaluators/chai1.py) · [样本 Raw](../../astrolabe/design/configured_sample_confidence.py) |
+| 16 | E2 Refold 的直接 Evaluator 调用发布同等可消费的样本来源 | 实现不完整 | Refold 的 Protenix 和 AF3 路径直接构造 Evaluator 并调用兼容 `evaluate()`，尚未消费 Core 逐样本证据并按同一合同发布给下游。[Refold 调用](../../astrolabe/posthoc/refold.py) · [评估入口](../../astrolabe/evaluators/base.py) |
+| 17 | E3 后端按实际 prepare、execute、finalize 和设备完成点交付资源 | 实现不完整 | AF3 native pipeline 已拆段。RF3、Chai-1 等仍有整段原生调用，已有适配器的 `prepare_input` 与 `prepare_output` 不足以区分模型内部资源边界。[阶段合同](08_evaluator_score_execution.md#阶段的资源与数据生命周期) · [待拆分入口](10_evaluator_unification_remaining.md) |
+| 18 | E3 AF3 指定形状的设备完成、双 worker 和补位 | 通过 | `.26` 的固定 GPU/形状回放有四轮前向重叠、第三条轨迹补位、12 份代表坐标对照、51 笔租约释放。其他形状和后端另行取证。[AF3 验收](08_evaluator_score_execution.md#2026-12-02-审查续验) |
+| 19 | E1 Zfold typed 二级结构进入所选权重并交付 Rosetta | 外部阻塞 | CPU 已投影两路输入。固定 `both` 模式需要 48 输入通道，已核对的两个上游发布包都只有 47 通道 LM 权重。真实前向与交付仍缺。[资产条件](10_evaluator_unification_remaining.md) |
+| 20 | 跨迭代只复用依赖仍有效的 AF3 与 Selector 准备产物 | 通过 | AF3 只复用不可变 MSA/template 中间项，重建突变影响的特征。Selector 只变 D 链时复用 A/B 索引及无关几何，结果对照当轮全量准备一致。[AF3 回放](../../verification/evaluator_unification/af3-incremental-preparation.md) · [Selector 回放](../../verification/selector/preparation-replay.md) |
+| 21 | RF3／Protenix 准备复用经过真实整段和更大输入对照 | 缺验收 | 同内容逐链 A3M 的冷暖权重前向已有记录，仍重建本次请求的下游特征。缺整段计时和更大输入的同条件对照。[准备与验证范围](10_evaluator_unification_remaining.md) |
+
+### Selector 与 Loss
+
+| # | 要求 | 状态 | 实际入口与边界 |
+| --- | --- | --- | --- |
+| 22 | S1 每个叶子先在物理副本取位，按声明的 identity 求集合 | 通过 | 公开 `select()` 的相同交集在 complex 下为空，chain 下为 AB.A2/AC.A2，segment 下再包含 AB.B1。反序输入得同样的完整位置集合。[公开对照](../../verification/selector/README.md) |
+| 23 | S2/S3、L1 的实际编辑及逐样本取值校验位置和轴 | 通过 | CPU Trial 读取共享位点并限制可变位置。本次 typed Raw 回放读两份样本，pLDDT 换区由 0.90 变 0.50，PDE 换区或交换方向由 4 Å 变为 8 或 14 Å。缺样本坐标或列轴标签均拒绝。[逐样本回放](../../verification/evaluator_unification/izo29-raw-requery/README.md) |
+| 24 | S0/S4 HOLE 依赖、当前坐标和本地归档复用 | 通过 | 启动／安装计划区分实际启用的 Selector 和运行期条件。真实 HOLE 回放核对同路径替换、缺文件、原始和派生产物，保留可复用的本地归档验证。[HOLE 绑定](09_selector.md#hole-selector-scan-binding) · [依赖交接](../architecture_convergence.md#selector-environment-handoff) |
+| 25 | S3 跨请求冻结参考并显式映射到被测样本 | 实现不完整 | 已确认参考身份和缺／多义规则。公开 `source: sample` 仍在每个样本重求选区，固定 `positions()` 只演示冻结后的算术。还缺绑定参考请求并把选中对象传给其他样本的通用入口。[冻结参考合同](09_selector.md#跨请求冻结参考与原子配对astrolabe-izo18) |
+| 26 | L0 保留旧 iPAE 口径并拒绝同名覆盖 | 通过 | `LossRegistry` 拒绝重名，分别注册接触 `ipae_min` 和区块 `interchain_pae_block_min`。三链复合物、双样本的真实 LossEngine 对照区分两者并核对 gate。[L0 对照](loss.md#ipae-l0) |
+| 27 | L2 显式 AF3 冻结评分、覆盖检查和冷恢复 | 通过 | typed 和配置型 AF3 在 Raw 前发布冻结查询。配置型串行/隔离、仅改权重根导入、覆盖外拒绝和 issued 无 Raw 的 unknown 已有回放。此次独立 typed 冷读累计仍只有一次原始求值。[冻结协议](loss.md#default-confidence) · [Raw 回放](../../verification/evaluator_unification/izo29-raw-requery/README.md) |
+| 28 | L2 普通轨迹自动交付自身可用的默认逐样本置信度及无 PAE 矩阵协议 | 实现不完整 | `search.prediction_artifact: af3_frozen_confidence` 覆盖明确的配置型 AF3 路线，普通轨迹仍按选中的 legacy/显式样本 Loss 分派及出分。未达到其他模型与普通轨迹的默认交付范围。[默认产出合同](loss.md#默认产出) · [普通评估入口](../../run.py) |
+| 29 | L2 混合 IPSAE2 覆盖剩余输入和归约边界 | 缺验收 | 有蛋白、蛋白 PTM、RNA、CCD 配体及离子的指定样本对照。DNA、修饰核苷酸、混合多样本归约和高于 2 Å 的 `d0` 尚缺原生对照。[覆盖缺口](10_evaluator_unification_remaining.md) |
+| 30 | L3 更广结构指标复用同一选择及指标方法 | 实现不完整 | 双侧 TM-score、接触和全区块 PAE 已经接通并有回放。几何形状、二级结构、占位、闭合及对称等仍按各指标族逐项迁移，存在独立入口。[指标迁移](loss.md#selector-metrics) · [双侧 TM-score](../../verification/selector/tmscore-replay.md) |
+| 31 | L4 Loss 与 Predocker 读取指定发布者的限定标量 | 通过 | CPU 轨迹在两个阶段分别读取指定 Dummy alias 的 0.65 和 0.82，下一步同分拒绝。Rosetta 则按指定 reference state 或 replicate 发布已核验的标量。[共享解析对照](../../verification/evaluator_unification/qualified-score-reference.md) · [Rosetta 合同](loss.md#rosetta-scalar-reference) |
+
+### Predocker 与 Mutator
+
+| # | 要求 | 状态 | 实际入口与边界 |
+| --- | --- | --- | --- |
+| 32 | P0–P2 配置验证、变换隔离和实际 Mutator 输入 | 通过 | 实际结构输入回放覆盖同名文件、同路径换内容、条件、C2 和 Vina。Dimer 同名对照重读 Cα 的 x 为 3 → 13 → 3 Å。主线 `align` 对照走过实际 Mutator 准备入口。[结构准备回放](../../verification/predocker_state/README.md) · [原生路径台账](../architecture_convergence.md#predocker-unification-acceptance) |
+| 33 | P2/P3 每步产物提供可直接供下游消费的派生关系与状态 | 实现不完整 | 普通结构链仍返回 `dict[assembly, Path]`，部分旧 score-aware 路径仅换 `complex_paths`。Vina 显式 policy 及个别后处理有自己的回执，缺所有活动处理器统一导出可核对的输入、参考、步骤及产物状态。[Predocker 入口](../../astrolabe/structure_processors/base.py) · [消费者](../../astrolabe/mutators/structure_inputs.py) |
+| 34 | L4/P3 显式 Vina policy 区分成功、回退、跳过和失败 | 通过 | policy 启用时发布坐标绑定回执。已损坏或未经授权的失败副本在实际 Mutator 消费前拒绝。回退只在显式授权时交付进入该 alias 的坐标。[交付合同及回放](loss.md#3-迁移将执行状态和原生观测交还生产者) |
+| 35 | L4 旧 Vina benchmark 迁离 `autodock_penalty` | 延期 | 现有基准 YAML 继续使用原惩罚分，迁移对应的 `Astrolabe-izo.17` 为 deferred。显式 Vina policy 可独立使用。[仍在用的基准](../../config/benchmark_ligand_v1_pocket_redesign.yaml) |
+| 36 | P4 每个后端通过实际变换和下游消费对照 | 缺验收 | 原生 Vina 和几个几何处理器有通过证据。AutoDock-GPU、PLACER、HADDOCK3 实际命令及能产出有效 pocket 的 fpocket 还缺这里要求的下游对照。[逐后端验收](../architecture_convergence.md#predocker-unification-acceptance) |
+| 37 | M0–M3 提案批使用统一 daemon 请求、预算和序列–结构 handoff | 通过 | 公开 `--proposal-only` 与普通 Trial 有 CPU、原生家族及已记录的 RFD4 GPU 实测。无序顺序对照和有序 stack 能核对实际下游候选。重构资格按长度范围管理。[提案批家族实测](../architecture_convergence.md#all-mutator-proposal-adapters) |
+| 38 | M4／框架全量迁移完成后退役仍使用旧共享状态的提案入口 | 实现不完整 | 启用家族已有提案批适配器，普通配置省略 `proposal_batch` 仍用旧路径写入待提交编辑。新路径和兼容路径分开保留，默认切换和旧路径退出条件尚未完成。[Mutator 迁移验收](mutator.md#mutator-downstream-acceptance) · [框架退役范围](03_unified_framework.md#完整能力迁移与退役) |
+| 39 | M2 三档 MPNN 使用本档真实输入和样本口径 | 通过 | 同两份结构和 ProteinMPNN 资产的 CPU 对照中，`probability` 各状态消费两批共六样本，`tied` 一次原生调用交付六份联合样本，`logits` 两次条件打分且无原生抽样。其他 MPNN 按各自支持范围拒绝切档。[三档实测](../architecture_convergence.md#mutator-daemon-audit-follow-up) |
+| 40 | M3 同父供给、预取和换父停发保持 Trial 顺序 | 通过 | CPU 开关对照每组派发四次，候选、顺序和接受一致。历史记录含接受后停发、已发未知不重发及阶段回退。已验收预取限无序 sequence-only MCMC/XMix。[预取回放](../../verification/trial/proposal-prefetch.md) |
+
+### 状态提交与发布
+
+| # | 要求 | 状态 | 实际入口与边界 |
+| --- | --- | --- | --- |
+| 41 | 候选接受和阶段试进分别提交，试进失败保留当前父证据 | 通过 | 普通 Trial 的阶段 gate 对照核对父修订和实际供给，阶段回退续读原评价，已接受变体仍由 Decision 持有。[阶段事务](../../astrolabe/stage_transaction.py) · [真实 CLI 回放](../../verification/trial/proposal-supply.md) |
+| 42 | Posthoc 输出、回执与源数据库有独立的发布边界 | 通过 | 已执行公共入口的并发发布、`PARTIAL`、源 SQLite/sidecar 防覆盖和 CSV 失败时保留已提交 refold JSONL 的对照。[发布合同](module_handoffs.md#artifact-contract) · [实施台账](../architecture_convergence.md) |
+
+本轮使用 f102 已登记的 Python 和 a13 CPU 镜像，运行公开 CLI 预检和现有 typed Raw 回放，并核对上轮在同一运行源码上的实际轨迹、Selector、USalign 与 Predocker 回执。实测和预检日志分别登记在
+`/xcf26/zpzeng/.cache/astrolabe-contract-review.xdi9WhAf/evidence` 与
+`/tmp/astrolabe-dev-audit.Him040gX`。模型 GPU 资格沿用各条已标注条件的历史回执。

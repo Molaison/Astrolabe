@@ -1113,9 +1113,9 @@ variable at startup, before evaluator initialization. CPU Dummy receipts are in
 <a id="loss-development-status"></a>
 ## Loss 开发状态
 
-**已接通活跃轨迹中的 L1 聚合物裁剪；默认评分和无矩阵恢复未迁移。**
-[Loss 开发合同](development/loss.md)以 `main@15ae92f` 的定点源码核对为基线。
-L1 逐样本切片以 `86c4f76` 为兼容基线，默认不启用：
+**普通轨迹可显式使用 L1 逐样本裁剪，AF3 已有显式冻结评分和无 PAE 矩阵恢复。**
+typed Runtime 和配置型 `native_refinement` 的适用范围见 [Loss 合同](development/loss.md#default-confidence)。
+下面是 L1 逐样本切片从 `86c4f76` 基线开始的验收记录：
 
 - f102 用真实 AF3 归档 `5ee33893d2d746d69fa620ef92eeba12` 的 2 seed × 2 sample，通过 `load_or_evaluate_initial` 重放无条件和显式 FeatureMask 两种交接；`perform_evaluation` 另消费 seed 17 的两条归档样本。无新推理，FeatureMask 只验证传到原生调用边界，不验证对模型输出的影响。四样本 pLDDT 为 0.671642（比例）；A1–2→A4–6 和反向 PAE 分别为 5.295833 Å 和 3.804167 Å。原生归档没有 full PDE；没有补成逐样本 PDE。AF3 的 `save_all_samples=false` 路径保持归档文件清单，每请求临时样本 CIF 随活跃结果释放。
 - 公开 LossEngine 用 AB 的两份 CPU 坐标，分别选 A1 与 A2/A3；独立打乱两条矩阵轴。pLDDT 0.475；PAE 正向/反向和 PDE（均除以 20）为 2.0/4.125/4.0。正向取样本等权 2.0，合并全部 3 个选中单元则会得到 2.333333。缺/多义轴、空选区、重复使用另一 `SampleKey` 的坐标路径和同状态替换时的旧证据全部被拒绝。相同旧 YAML/输入在 `86c4f76` 和候选均给出 0.25/0.6875/0.8125，目标值 −1.25。
@@ -1127,13 +1127,10 @@ L1 逐样本切片以 `86c4f76` 为兼容基线，默认不启用：
 - 以 `aa91b35` 为基线，Loss 与 Predocker 准入新增[限定标量引用](development/module_handoffs.md#references)。f102 两次跨阶段 Dummy CPU 轨迹的限定/两段式对照均为初始 0.65、重评估 0.82、同分候选拒绝；合并的两份同复合物调用仍分别读取 0.65/0.82，Predocker 继续取最后接受的评估。配置与回执见 [CPU 验收记录](../verification/evaluator_unification/qualified-score-reference.md)。未接通 PAE/Rosetta 扩展指标或新预测。
 - 阶段预检沿评分表达式和分项别名查引用。只会在其他阶段发布的装配与 alias 在模型构造前拒绝，入口条件按前序阶段检查，Predocker 执行时仍核对绑定的评估。f102 的直接、间接、继承及入口配置对照和 Predocker 已接受评估回放见 `/tmp/astrolabe-stage-audit-fixes.c6mlYVfe/`。
 
-以下是仍未关闭的交接项：
-
-| 交接 | 基线中的事实 | 关闭条件 |
-| --- | --- | --- |
-| Evaluator → Selector / Score | AF3 已有逐样本 `full_pae`，旧 Loss 仍有残基 PAE/sidecar 入口；两条路径的轴和样本范围不等价。隔离 CPU Score 在 Raw 后运行；旧 root 导入允许更换 Loss。 | 预测侧在 Raw 前配对样本与选区并出分；无矩阵 Raw 可恢复，root 导入会拒绝不覆盖的计划；旧 AF3 聚合和 gate 不换值。 |
-| 结构指标 → 通用 Selector | `tmscore` 用独立的单链裁剪入口。`contact_pae` 与 `interchain_pae` 已接通双侧逐样本 Selector；旧 iPAE 项仍按旧配置求值。 | TM-score 迁移保留旧 USalign 模式及归一化。旧 iPAE 配置按有效 `_type` 和证据来源核对后迁移，接触与全区块归约分别核验。 |
-| 原生结果及运行状态 → 各自 owner | Rosetta 原生逐样本分量已存在，部分聚合仍在 legacy 附加字段；AutoDock 失败仍有 Loss 包装，软失败也可能返回可读路径。 | 通用结果引用能访问对应状态统计；失败副本不是可交付结构，失败不成为数值分项。 |
+后续验收包括 [双侧 TM-score 与原生 USalign](../verification/selector/tmscore-replay.md)、
+[Rosetta 限定标量](development/loss.md#rosetta-scalar-reference)及
+[Vina 显式失败交付](development/loss.md#3-迁移将执行状态和原生观测交还生产者)。
+现行缺口见[开发路线的逐项核对](development/module_roadmap.md#contract-audit)。
 
 ### Mutator daemon audit follow-up
 

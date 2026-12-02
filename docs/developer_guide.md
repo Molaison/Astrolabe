@@ -50,7 +50,7 @@
 | --- | --- |
 | 发布 `main@2a8b72a` | CLI、组件、配置、默认轨迹、posthoc 和发布 CPU 检查；该提交没有本地 `design/` 统一控制模块 |
 | 本开发树 | 包含 `DesignRun`、`ControlRun`、共享 coordinator、native registry、持久 candidate batch，以及下述 evaluator/Score 执行合同 |
-| `generic-evaluator-pipeline`、`evaluator-stages` 开发副本 | 已按来源文件迁入通用阶段执行、AF3 native daemon adapter、Score worker 和回执合同；并行搜索 owner、runtime CLI/session/model pool 和动态供给仍未迁入本树，不能将整个副本视为已集成 |
+| `generic-evaluator-pipeline`、`evaluator-stages` 开发副本 | 历史迁入来源。通用阶段执行、AF3 native daemon adapter、Score worker 和回执合同已在主线演进；当前并行 refinement、设备准入和后端适用范围见 [执行合同](development/08_evaluator_score_execution.md) |
 
 Git HEAD 不标识 untracked 文件或未提交改动。
 无 Git 的副本使用冻结源码清单及补丁标识。
