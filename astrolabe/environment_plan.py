@@ -166,6 +166,13 @@ def selected_configuration(cfg, *, runner_commands: dict[str, str] | None = None
                 for field in fields:
                     if field in merged:
                         terms[alias][field] = planning_value(merged, field)
+                if key == "alphafold3" and "turboab" in merged:
+                    terms[alias]["turboab"] = OmegaConf.to_container(merged, resolve=False)["turboab"]
+                    datapipeline = merged.get("datapipeline")
+                    if OmegaConf.is_dict(datapipeline) and "jackhmmer_binary_path" in datapipeline:
+                        terms[alias].setdefault("datapipeline", {})["jackhmmer_binary_path"] = planning_value(
+                            datapipeline, "jackhmmer_binary_path",
+                        )
             elif family == "mutator":
                 merged = merge_component_config(cfg[family], MUTATOR_DEFAULTS.get(kind.lower(), ()), term, resolve=False)
                 for field in ("predocker", "runtime_key"):
@@ -236,6 +243,9 @@ def plan_environment(raw, *, requirements=None):
     for name, keys in tool_paths.items():
         for key in sorted(keys.intersection(requirements["required_env_keys"])):
             add(name, requirements["env_key_reasons"].get(key, key))
+    for key in requirements["required_commands"]:
+        if key.endswith(".datapipeline.jackhmmer_binary_path"):
+            add("hmmer", key)
     selector_backends = requirements["selector_backends"]
     selector_imports = selector_import_reasons(selector_backends)
     for module, reasons in selector_imports.items():

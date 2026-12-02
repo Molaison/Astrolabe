@@ -390,6 +390,11 @@ def _merge_component_mapping(
                     del result[existing]
                     break
             result[str(key)] = value
+    if _case_value(result, "turboab") is not None:
+        base_paths = _case_value(base or {}, "datapipeline")
+        override_paths = _case_value(override, "datapipeline")
+        if isinstance(base_paths, Mapping) and isinstance(override_paths, Mapping):
+            result["datapipeline"] = _merge_component_mapping(base_paths, override_paths)
     return result
 
 
@@ -595,6 +600,8 @@ def _model_component_assets(
     if selected in _WEIGHTLESS_COMPONENT_TYPES:
         return _AssetComponent(role, selected, "weight_free"), ()
     if selected == "alphafold3":
+        from astrolabe.evaluators.af3_turboab import turboab_settings
+
         raw_model_dir = _case_value(mapping, "model_dir")
         model_dir = _config_path(raw_model_dir)
         if model_dir is None:
@@ -602,6 +609,12 @@ def _model_component_assets(
                 f"{role} alphafold3 model_dir is not resolvable for durable resume"
             )
         files = _files_below(role, model_dir)
+        turboab = turboab_settings(mapping, check_paths=True)
+        if turboab is not None:
+            files += tuple(
+                _hash_selected_file(role, path)
+                for path in (*turboab.database_files(), turboab.jackhmmer)
+            )
         return _AssetComponent(role, selected, "hashed"), files
     if selected == "alphafold2":
         raw_data_dir = _case_value(mapping, "data_dir")

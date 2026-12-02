@@ -114,6 +114,8 @@ def resolve_required_command(key: str, command: str, config: Any, *, resolve: bo
         return command
     if key.endswith(".python_bin"):
         return opendde_python_path(command) or sys.executable
+    if key.endswith(".datapipeline.jackhmmer_binary_path"):
+        return command or "jackhmmer"
     if key.endswith(".fpocket_path") and isinstance(command, str) and command.strip():
         return fpocket_command({"fpocket_path": command})
     return command
@@ -216,6 +218,13 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
     for alias, conf in evaluator_terms_used.items():
         if str(conf.get("_type") or "").strip().lower() != "alphafold3":
             continue
+        if conf.get("turboab", af3_defaults.get("turboab")) is not None:
+            defaults = af3_defaults.get("datapipeline") or {}
+            datapipeline = conf.get("datapipeline") or {}
+            command = datapipeline.get("jackhmmer_binary_path", defaults.get("jackhmmer_binary_path"))
+            required_commands[f"evaluator.evaluator_terms.{alias}.datapipeline.jackhmmer_binary_path"] = (
+                command or "jackhmmer"
+            )
         socket = af3_service_socket(conf.get("service_socket", af3_defaults.get("service_socket")))
         if socket is None:
             af3_terms_used.append(conf)

@@ -102,11 +102,15 @@ def _prune_env_sections(
     *,
     replay_evaluator_types: set[str] | None = None,
 ) -> None:
+    requirements = task_requirements(raw)
     required_env_keys = {
         str(key)
-        for key in (task_requirements(raw).get("required_env_keys") or [])
+        for key in (requirements.get("required_env_keys") or [])
         if str(key)
     }
+    # The saved AF3 defaults still refer to the shared HMMER configuration.
+    if any(key.endswith(".datapipeline.jackhmmer_binary_path") for key in requirements["required_commands"]):
+        required_env_keys.add("hmmer")
     for backend in replay_evaluator_types or set():
         required_env_keys.update(_REFOLD_REPLAY_ENV_KEYS.get(str(backend), set()))
 
@@ -116,7 +120,7 @@ def _prune_env_sections(
 
     for section in list(_ENV_PRUNE_SECTION_KEYS):
         value = raw.get(section)
-        if not isinstance(value, dict):
+        if not isinstance(value, dict) or section in required_env_keys:
             continue
         section_paths = [
             tuple(part for part in req_key.split(".")[1:] if part)

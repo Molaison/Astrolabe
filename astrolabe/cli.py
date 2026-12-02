@@ -2699,6 +2699,8 @@ def _add_aptamer_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _add_antibody_arguments(parser: argparse.ArgumentParser) -> None:
+    from astrolabe.evaluators.af3_turboab import SUBSETS
+
     _add_common_one_shot_run_args(parser, task_name_required=False, out_dir_required=False)
     parser.add_argument("--binder-seq", required=False, help="Binder protomer statement for chain A (framework fixed with '+'; CDR/paratope mutable).")
     parser.add_argument("--framework", default=None, help="Use a built-in antibody/scFv framework preset (sequence-only; canonical name or alias). Use --list-frameworks to view names.")
@@ -2720,6 +2722,10 @@ def _add_antibody_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--binding-site-target", default=None, help="Optional epitope spec on target chain, e.g. 'B:64-68'. When set, inject binding_site constraints.")
     parser.add_argument("--binding-site-binder", action="append", default=None, help="Optional repeatable paratope spec on binder chain A, e.g. 'A:26-35'. If omitted, pocket-only binding_site is used with binder='A'.")
     parser.add_argument("--evaluator", default=None, help="Override stage evaluator alias (e.g. Alphafold3, Protenix).")
+    parser.add_argument(
+        "--af3-turboab", choices=SUBSETS,
+        help="Use AF3 and search this antibody MSA subset for binder chain A (ASTROLABE_TURBOAB_DB).",
+    )
 
 
 def _add_refine_ligand_common_args(parser: argparse.ArgumentParser) -> None:
@@ -3178,7 +3184,19 @@ def _cmd_bench_antibody_v1(ns: argparse.Namespace) -> int:
                 expr = expr + " + 0.05 * binding_site_framework_min_dist"
             cfg.stages.default.weighted_score_expression = expr
 
-    _set_stage_evaluator(cfg, ns.evaluator)
+    evaluator_alias = ns.evaluator
+    turboab = getattr(ns, "af3_turboab", None)
+    if turboab is not None:
+        evaluator_alias = evaluator_alias or "Alphafold3"
+        term = cfg.evaluator.evaluator_terms.get(evaluator_alias)
+        if term is None or str(term.get("_type", "")).lower() != "alphafold3":
+            raise ValueError("--af3-turboab requires an AlphaFold3 evaluator alias")
+        with open_dict(term):
+            term.turboab = {"AB": {"A": turboab}}
+            OmegaConf.update(
+                term, "datapipeline.turboab_db_dir", "${oc.env:ASTROLABE_TURBOAB_DB,null}",
+            )
+    _set_stage_evaluator(cfg, evaluator_alias)
 
     return design_preset_builder.finish_config(
         ns,

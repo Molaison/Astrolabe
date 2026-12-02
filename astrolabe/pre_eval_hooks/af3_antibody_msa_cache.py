@@ -724,11 +724,13 @@ _AF3_TURBOAB_DB_SUBDIRS = {
 }
 
 
-def _missing_af3_turboab_db_files(path: Path) -> list[str]:
-    return [name for name in _AF3_TURBOAB_REQUIRED_DB_FILES if not (path / name).is_file()]
+def _missing_af3_turboab_db_files(path: Path, required_files) -> list[str]:
+    return [name for name in required_files if not (path / name).is_file()]
 
 
-def _resolve_af3_turboab_db_dir(raw_path: Any, *, subset: Any) -> Path | None:
+def _resolve_af3_turboab_db_dir(
+    raw_path: Any, *, subset: Any, required_files=_AF3_TURBOAB_REQUIRED_DB_FILES, allow_direct=True,
+) -> Path | None:
     root = _path_from_config(
         raw_path,
         field_name="af3_turboab_db_dir",
@@ -736,7 +738,7 @@ def _resolve_af3_turboab_db_dir(raw_path: Any, *, subset: Any) -> Path | None:
     )
     if root is None:
         return None
-    if not _missing_af3_turboab_db_files(root):
+    if allow_direct and not _missing_af3_turboab_db_files(root, required_files):
         return root
 
     subset_key = str(subset or "VHH").strip().lower()
@@ -747,16 +749,16 @@ def _resolve_af3_turboab_db_dir(raw_path: Any, *, subset: Any) -> Path | None:
         )
     for name in candidates:
         candidate = root / name
-        if candidate.is_dir() and not _missing_af3_turboab_db_files(candidate):
+        if candidate.is_dir() and not _missing_af3_turboab_db_files(candidate, required_files):
             return candidate
 
-    missing = _missing_af3_turboab_db_files(root)
-    checked = ", ".join(str(root / name) for name in candidates)
+    checked = [root / name for name in candidates]
+    if allow_direct:
+        checked.insert(0, root)
+    missing = {str(path): _missing_af3_turboab_db_files(path, required_files) for path in checked}
     raise FileNotFoundError(
-        "AF3-TurboAb custom MSA database is missing required files "
-        f"{missing} under {root}; also checked subset directories: {checked}. "
-        "Use the Zenodo AF3TuboAb/AF3_customMSA/VHH or IgG directory, or pass "
-        "af3_turboab_db_dir to the AF3_customMSA root with af3_turboab_db_subset."
+        f"AF3-TurboAb {subset_key} database is missing required files: {missing}. "
+        "Use the AF3_customMSA root or the selected subset directory."
     )
 
 

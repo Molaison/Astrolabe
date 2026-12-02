@@ -1206,3 +1206,22 @@ stage-entry attempts; evaluator inputs and acceptance matched the
 previous rollback control. The ESM-IF1 Predocker replay also retained
 the source and prepared path binding on this tree. Release receipts:
 `/tmp/astrolabe-all-mutators-main.CAm230FY/`.
+
+## AF3-TurboAb in the trajectory evaluator
+
+`design antibody --af3-turboab VHH|IgG` selects AF3 and binds `AB.A`
+to the selected subset. In an AF3 alias, `turboab` maps folding states and
+physical protein chain IDs to subsets. The coordinator supplies the current
+sequence to the native protein search before AF3 featurisation. It replaces
+the selected unpaired MSA and passes through paired MSAs and templates.
+The existing paper hook retains its separate near-sequence reuse policy.
+
+On f102, the two CLI selections produced AF3 configurations and the control
+selected Protenix. The VHH original and mutant queries and the IgG original
+query initiated three native search rounds. Repeating the original VHH query
+issued no additional search. Native AF3 CPU featurisation consumed two MSA
+rows for one seed. The startup checks rejected a missing database and a
+simultaneous full data pipeline. The saved task configuration reproduced
+the selected chain, database and Jackhmmer path. The inputs used local
+one-sequence FASTAs in each database slot. Published database runs and
+AF3 model inference remain unverified. Evidence in `/tmp/astrolabe-turboab.CZJ1aj/`.

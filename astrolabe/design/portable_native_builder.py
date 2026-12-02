@@ -643,9 +643,11 @@ def _fill_inactive_runtime_defaults(args: Any) -> None:
     if run_data_pipeline is not False:
         return
 
-    from .configured_refinement import _matching_component_base
+    from .configured_refinement import _matching_component_base, _merge_component_mapping
 
     base = _matching_component_base(evaluator, evaluator_type)
+    if _merge_component_mapping(base, term).get("turboab") is not None:
+        return
     for value in (term, base):
         if isinstance(value, Mapping) and "datapipeline" in value:
             with open_dict(value):
@@ -1297,6 +1299,7 @@ def _selected_portable_assets(args: Any):
         _asset_manifest_identity,
         _asset_manifest_record,
         _matching_component_base,
+        _merge_component_mapping,
         _selected_asset_manifest,
     )
 
@@ -1339,6 +1342,12 @@ def _selected_portable_assets(args: Any):
             file_keys=_ASSET_FILE_KEYS,
         )
     )
+    if evaluator_type.casefold() == "alphafold3":
+        evaluator = selected["evaluator"]
+        effective = _merge_component_mapping(evaluator["defaults"], evaluator["term"])
+        if effective.get("turboab") is not None:
+            evaluator_fields["turboab"] = effective["turboab"]
+            evaluator_fields["datapipeline"] = effective.get("datapipeline", {})
     mutator_fields = _asset_projection(
         _matching_component_base(mutator_config, mutator_type),
         path=f"mutator.{mutator_type}",

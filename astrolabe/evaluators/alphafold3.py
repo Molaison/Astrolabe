@@ -92,6 +92,11 @@ class AlphaFold3Evaluator(Evaluator):
         self.af3_conf = af3_conf
         self._pre_eval_hook_reports = {}
         self._af3_antibody_msa_cache = None
+        self._turboab_msa = None
+        if self._get_config_value(af3_conf, "turboab") is not None:
+            from astrolabe.evaluators.af3_turboab import TurboAbMsa, turboab_settings
+
+            self._turboab_msa = TurboAbMsa(turboab_settings(af3_conf, check_paths=True))
         # The request facade is a shallow copy and shares this immutable-row owner.
         self._msa_rows = MsaRowCache()
         from astrolabe.af3_buckets import PREFERRED_BUCKETS
@@ -367,6 +372,8 @@ class AlphaFold3Evaluator(Evaluator):
         if hook_cfg is None:
             self._pre_eval_hook_reports = {}
             return inputs
+        if self._turboab_msa is not None and self._get_config_value(hook_cfg, "enabled", False):
+            raise ValueError("AF3 turboab conflicts with the paper af3_antibody_msa_cache hook")
 
         original_inputs = inputs
         updated_inputs, reports, cache = apply_af3_antibody_msa_cache_hook(
@@ -506,6 +513,9 @@ class AlphaFold3Evaluator(Evaluator):
     def prepare_input(self, inputs, runtime_config=None):
         self.kwargs = defaultdict(dict)
         inputs = self._apply_pre_eval_hooks(inputs)
+        if self._turboab_msa is not None:
+            for state, fold in inputs.items():
+                inputs[state] = self._turboab_msa.prepare(state, fold)
         # Convert lightweight folding inputs to AF3 folding_input.Input for featurisation.
         # Mutates the `inputs` mapping so `prepare_output` sees AF3 chain types too.
         from astrolabe.utils.af3_compat import to_af3_input

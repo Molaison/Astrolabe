@@ -540,6 +540,13 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
                         elif check_paths and not Path(filename).expanduser().is_file():
                             fail('initial_structures', f'file does not exist: {filename}')
         elif kind == 'alphafold3':
+            if value('turboab') is not None:
+                from astrolabe.evaluators.af3_turboab import turboab_settings
+
+                try:
+                    turboab_settings(cfg, check_paths=check_paths, allow_unresolved=allow_unresolved)
+                except (ValueError, OSError) as error:
+                    fail('turboab', str(error))
             if not value('service_socket') and value('model_dir') not in _MISSING:
                 asset('model_dir', kind='dir', base=child_base)
             if value('flash_attention_implementation') not in _MISSING:

@@ -224,6 +224,27 @@ antibody 示例：
   --dry-run
 ```
 
+抗体链需要随序列更新 MSA 时，为 `design antibody` 加上 `--af3-turboab VHH`
+或 `--af3-turboab IgG`。该参数选择 AlphaFold3，在 `AB` 的物理链 `A` 上
+用当前序列查询所选小库。靶标 MSA、已有模板和 paired MSA 沿用任务输入。
+在当前运行进程中，AF3 会复用相同序列和搜索配置生成的 MSA。
+
+`ASTROLABE_TURBOAB_DB` 指向含 `VHH/` 和 `IgG/` 子目录的 `AF3_customMSA` 根目录，
+也可指向单独使用的子库目录。搜索在 AF3 特征化所在的进程执行，需要四份蛋白搜索
+FASTA 和可执行的 Jackhmmer。容器运行时，在运行配置的 `binds` 中挂载数据库，并在
+`env.ASTROLABE_TURBOAB_DB` 中填写容器内路径。Jackhmmer 路径可由
+`datapipeline.jackhmmer_binary_path` 指定。
+普通 `astrolabe run` 配置可按折叠状态和物理链显式选择子库，例如在 AF3 alias 下填写
+
+```yaml
+turboab:
+  AB:
+    A: VHH
+datapipeline:
+  turboab_db_dir: ${oc.env:ASTROLABE_TURBOAB_DB}
+  jackhmmer_n_cpu: 2
+```
+
 ### 2.2 `astrolabe refine`：从现有结构/序列继续优化
 
 有现成 complex、binder、ligand pocket 或 oligomer 时优先选择 refine：
