@@ -249,7 +249,6 @@ def _download_url_unlocked(
     *,
     minimum_size: int = 1,
     expected_sha256: str | None = None,
-    dry_run: bool = False,
     attempts: int = 3,
     timeout_seconds: float = 30.0,
 ) -> Path:
@@ -263,9 +262,6 @@ def _download_url_unlocked(
                 expected_sha256=expected_sha256,
             )
         except RuntimeError:
-            if dry_run:
-                print(f"+ download {url} -> {dst}")
-                return dst
             part = Path(str(dst) + ".part")
             if dst.stat().st_size < minimum_size:
                 if not part.exists() or dst.stat().st_size > part.stat().st_size:
@@ -284,9 +280,6 @@ def _download_url_unlocked(
         else:
             print(f"Reusing asset: {dst}")
             return dst
-    if dry_run:
-        print(f"+ download {url} -> {dst}")
-        return dst
     if attempts < 1:
         raise ValueError("attempts must be >= 1")
 
@@ -467,18 +460,15 @@ def download_url(
 ) -> Path:
     """Download with a per-target process lock and resumable atomic writes."""
     dst = Path(destination)
+    if dry_run:
+        # Full validation can write a checksum stamp next to an existing asset.
+        if dst.is_file() and dst.stat().st_size >= minimum_size:
+            print(f"Reusing asset: {dst} (size-only preview)")
+        else:
+            print(f"+ download {url} -> {dst}")
+        return dst
     if attempts is None:
         attempts = _attempt_budget(minimum_size)
-    if dry_run:
-        return _download_url_unlocked(
-            url,
-            dst,
-            minimum_size=minimum_size,
-            expected_sha256=expected_sha256,
-            dry_run=True,
-            attempts=attempts,
-            timeout_seconds=timeout_seconds,
-        )
     if dst.exists():
         try:
             validate_file(
@@ -500,7 +490,6 @@ def download_url(
             dst,
             minimum_size=minimum_size,
             expected_sha256=expected_sha256,
-            dry_run=False,
             attempts=attempts,
             timeout_seconds=timeout_seconds,
         )

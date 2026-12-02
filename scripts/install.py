@@ -172,11 +172,13 @@ LIGANDMPNN_SHA256 = {
     "proteinmpnn_v_48_020.pt": "c9cb4a671d79604111231f8dbfc7c590e06f1197453b7a6854ac6661a642f5bd",
     "solublempnn_v_48_020.pt": "7af52d090172c230c7f0e9d21e02203f6b3a38b16db58d3c7a3960e0a9a6e31a",
 }
+PROTENIX_V2_ASSET = "release_model/protenix-v2.pt"
+PROTENIX_CONSTRAINT_ASSET = "release_model/protenix_base_constraint_v0.5.0.pt"
 PROTENIX_ASSET_URLS = {
-    "release_model/protenix-v2.pt": (
+    PROTENIX_V2_ASSET: (
         "https://protenix.tos-cn-beijing.volces.com/checkpoint/protenix-v2.pt"
     ),
-    "release_model/protenix_base_constraint_v0.5.0.pt": (
+    PROTENIX_CONSTRAINT_ASSET: (
         "https://protenix.tos-cn-beijing.volces.com/checkpoint/"
         "protenix_base_constraint_v0.5.0.pt"
     ),
@@ -190,10 +192,17 @@ PROTENIX_ASSET_URLS = {
 }
 PROTENIX_V2_SHA256 = "8f931f9774a396b67033d0e58628e1834f4a1448165e04254b40a780b0c0d599"
 PROTENIX_ASSET_SHA256 = {
-    "release_model/protenix-v2.pt": PROTENIX_V2_SHA256,
-    "release_model/protenix_base_constraint_v0.5.0.pt": "5358025b20b2212853ad75579be04387859557915f398a1d60f6a1a9a0c8c887",
+    PROTENIX_V2_ASSET: PROTENIX_V2_SHA256,
+    PROTENIX_CONSTRAINT_ASSET: "5358025b20b2212853ad75579be04387859557915f398a1d60f6a1a9a0c8c887",
     "release_data/components.v20240608.cif": "7240b17369ccfbbcc86e2d02dc8c9db59f46c32e0420f58889c6c121c60bfef0",
     "release_data/components.v20240608.cif.rdkit_mol.pkl": "2d6caced2d26c62015115a1d0a50f4106755a300e0c2a2d2b5c101c9038dcbcd",
+}
+PROTENIX_ASSET_REL_PATHS = tuple(PROTENIX_ASSET_URLS)
+PROTENIX_CONFIG_BY_REL_PATH = {
+    PROTENIX_V2_ASSET: "weight_path.protenix",
+    PROTENIX_CONSTRAINT_ASSET: "weight_path.protenix_constraint",
+    "release_data/components.v20240608.cif": "protenix.ccd_components_file",
+    "release_data/components.v20240608.cif.rdkit_mol.pkl": "protenix.ccd_components_rdkit_mol_file",
 }
 BOLTZ_ASSET_SHA256 = {
     "ccd.pkl": "2d3b2f03a3c5665944adba51e33263511e51b21c9cd05d902f9c4b7c1e58d2f4",
@@ -207,8 +216,10 @@ RHOFOLD_CHECKPOINT_SHA256 = (
     "3adb621978dfcd7ea0dc0edeb520d249f423d61530df85ff58a1fad2f33e5608"
 )
 OPENDDE_REVISION = str(SOFTWARE["opendde"].revision)
+OPENDDE_DEFAULT_CHECKPOINT = "checkpoint/opendde.pt"
+OPENDDE_CHEMISTRY_FILES = ("common/components.cif", "common/components.cif.rdkit_mol.pkl")
 OPENDDE_ASSETS = {
-    "checkpoint/opendde.pt": (
+    OPENDDE_DEFAULT_CHECKPOINT: (
         f"https://huggingface.co/aurekaresearch/OpenDDE/resolve/{OPENDDE_REVISION}/opendde.pt",
         2_625_249_069,
         "7b826620390afad877ee2babc6a4d0df81b94d3a0be030959853d6a7da0807cc",
@@ -234,6 +245,7 @@ OPENDDE_ASSETS = {
         "2bc08348d0efba438c109bb27be6fa25b611d371c60b8a8da3de387a4a0698ad",
     ),
 }
+OPENDDE_ASSET_REL_PATHS = tuple(OPENDDE_ASSETS)
 RAPIDOCK_ASSETS = {
     "rapidock_local.pt": (
         "https://zenodo.org/records/14193621/files/rapidock_local.pt?download=1",
@@ -419,12 +431,17 @@ def _protenix_asset_root(path: Path) -> Path:
     return path
 
 
-def _protenix_root_from_arg_or_env(raw: str | None) -> tuple[Path | None, bool, dict[str, Path]]:
+def _protenix_root_from_arg_or_env(
+    raw: str | None,
+    *,
+    asset_rel_paths: Iterable[str] = PROTENIX_ASSET_REL_PATHS,
+) -> tuple[Path | None, bool, dict[str, Path]]:
     if raw:
         return _expand(raw), False, {}
 
     env_paths: dict[str, Path] = {}
-    for env_key in PROTENIX_ENV_KEYS:
+    for rel_path in asset_rel_paths:
+        env_key = PROTENIX_ENV_BY_REL_PATH[rel_path]
         env_value = os.environ.get(env_key)
         if not env_value:
             continue
@@ -2017,6 +2034,140 @@ def _prepare_turboab_databases(
     return binds, defaults, list(dict.fromkeys(files))
 
 
+def _normalize_opendde_paths(records: dict, *, path_field: str) -> None:
+    # The run configuration can have its own working directory. Keep the
+    # configured spelling of symlinks, which is where the runner will look.
+    for key, requirement in records.items():
+        for field in (path_field, "opendde_root"):
+            value = requirement[field]
+            if value is None or (field == "opendde_root" and value == "${weight_path.opendde}"):
+                continue
+            if not isinstance(value, str) or "${" in value or value.strip() == "???":
+                raise ValueError(f"Invalid OpenDDE {field} for {key}: {value!r}")
+            value = value.strip()
+            requirement[field] = (
+                os.path.abspath(os.path.expandvars(os.path.expanduser(value)))
+                if value.lower() not in {"", "none", "null"} else None
+            )
+
+
+def _opendde_extra_binds(extra_binds: Iterable[str]) -> list[tuple[Path, Path]]:
+    supplied_binds = []
+    for bind in extra_binds:
+        source, _, destination = bind.partition(":")
+        supplied_binds.append((Path(source), Path(destination.split(":", 1)[0] or source)))
+    # For nested binds, the most specific container path supplies the file.
+    return sorted(supplied_binds, key=lambda pair: len(pair[1].parts))
+
+
+def _opendde_host_path(
+    target: Path, default_host: Path, extra_binds: list[tuple[Path, Path]],
+) -> tuple[Path, bool]:
+    for source, destination in reversed(extra_binds):
+        if target.is_relative_to(destination):
+            return (source / target.relative_to(destination)).resolve(), True
+    return default_host.resolve(), False
+
+
+def _resolve_opendde_databases(
+    databases: dict, site_root: Path, *, extra_binds: list[tuple[Path, Path]],
+) -> None:
+    for requirement in databases.values():
+        configured = requirement["path"]
+        root = requirement["opendde_root"]
+        if configured is not None:
+            host = target = Path(configured)
+        elif root in (None, "${weight_path.opendde}"):
+            host = site_root / requirement["relative_path"]
+            target = Path("/models/opendde") / requirement["relative_path"]
+        else:
+            host = target = Path(root) / requirement["relative_path"]
+        host, already_bound = _opendde_host_path(target, host, extra_binds)
+        if already_bound:
+            requirement["supplied_bind"] = True
+        requirement["host_path"] = str(host)
+        requirement["container_path"] = str(target)
+        requirement["asset_policy"] = "site"
+
+
+def _prepare_opendde_database_binds(databases: dict, *, dry_run: bool) -> list[str]:
+    consumers_by_path: dict[Path, list[str]] = {}
+    binds: list[str] = []
+    for key, requirement in databases.items():
+        host = Path(requirement["host_path"])
+        consumers_by_path.setdefault(host, []).append(key)
+        if not requirement.get("supplied_bind"):
+            _append_bind(binds, host, f"{requirement['container_path']}:ro")
+    if dry_run:
+        for bind in binds:
+            print(f"+ bind OpenDDE site database {bind}")
+    else:
+        _require_opendde_site_files(consumers_by_path, label="site FASTA files")
+    return binds
+
+
+def _require_opendde_site_files(consumers_by_path: dict[Path, list[str]], *, label: str) -> None:
+    missing = [
+        f"{path} ({', '.join(consumers)})"
+        for path, consumers in consumers_by_path.items()
+        if not path.is_file() or path.stat().st_size == 0
+    ]
+    if missing:
+        raise SystemExit(f"OpenDDE requires the following {label} before setup: " + ", ".join(missing))
+
+
+def _managed_opendde_assets(models: dict) -> tuple[str, ...]:
+    if not models:
+        return OPENDDE_ASSET_REL_PATHS  # Explicit software profiles install the released bundle.
+    site_models = [
+        model for model in models.values()
+        if model["opendde_root"] in (None, "${weight_path.opendde}")
+    ]
+    if not site_models:
+        return ()
+    if all(model["checkpoint"] is not None for model in site_models):
+        return tuple(rel_path for rel_path in OPENDDE_ASSET_REL_PATHS if rel_path != OPENDDE_DEFAULT_CHECKPOINT)
+    return OPENDDE_ASSET_REL_PATHS
+
+
+def _prepare_opendde_model_binds(
+    models: dict, databases: dict, *, extra_binds: list[tuple[Path, Path]], dry_run: bool,
+) -> tuple[list[str], list[Path]]:
+    consumers_by_path: dict[Path, list[str]] = {}
+    binds: list[str] = []
+    for alias, model in models.items():
+        root = model["opendde_root"]
+        checkpoint = model["checkpoint"]
+        if root not in (None, "${weight_path.opendde}"):
+            container_root = Path(root)
+            host_root, already_bound = _opendde_host_path(container_root, container_root, extra_binds)
+            if not already_bound:
+                _append_bind(binds, host_root, root)
+            common_files = OPENDDE_CHEMISTRY_FILES
+            if f"{alias}.seqres_database_path" in databases:
+                common_files = tuple(path for path in OPENDDE_ASSET_REL_PATHS if path.startswith("common/"))
+            for rel_path in common_files:
+                target = container_root / rel_path
+                host, _ = _opendde_host_path(target, target, extra_binds)
+                consumers_by_path.setdefault(host, []).append(alias)
+            if checkpoint is None:
+                target = container_root / OPENDDE_DEFAULT_CHECKPOINT
+                host, _ = _opendde_host_path(target, target, extra_binds)
+                consumers_by_path.setdefault(host, []).append(alias)
+        if checkpoint is not None:
+            target = Path(checkpoint)
+            host, already_bound = _opendde_host_path(target, target, extra_binds)
+            if not already_bound:
+                _append_bind(binds, host, f"{checkpoint}:ro")
+            consumers_by_path.setdefault(host, []).append(alias)
+    if dry_run:
+        for bind in binds:
+            print(f"+ bind OpenDDE site model asset {bind}")
+    else:
+        _require_opendde_site_files(consumers_by_path, label="site model assets")
+    return binds, list(consumers_by_path)
+
+
 def _require_path(
     host_path: Path | None,
     *,
@@ -2056,12 +2207,13 @@ def _append_bind_and_env(
     env_key: str,
     required: bool,
     label: str,
+    dry_run: bool = False,
 ) -> None:
     if host_path is None:
         if required:
             raise SystemExit(f"Missing required resource path: {label}")
         return
-    if required:
+    if required and not dry_run:
         _require_path(host_path, label=label)
     _append_bind(binds, host_path, container_path)
     env_defaults[env_key] = container_path
@@ -2099,14 +2251,15 @@ def _append_python_env_bind_and_env(
     env_key: str,
     required: bool,
     label: str,
+    dry_run: bool = False,
 ) -> None:
     if host_python is None:
         if required:
             raise SystemExit(f"Missing required Python executable path: {label}")
         return
-    if required:
+    if required and not dry_run:
         _require_path(host_python, label=label, executable=True)
-    elif not host_python.exists():
+    elif not required and not host_python.exists():
         return
     env_prefix = host_python.parent.parent
     _append_bind(binds, env_prefix, container_prefix)
@@ -2214,7 +2367,12 @@ def _validate_af2_params_dir(params_dir: Path) -> None:
             )
 
 
-def _af2_params_complete(params_dir: Path) -> bool:
+def _af2_params_complete(params_dir: Path, *, dry_run: bool = False) -> bool:
+    if dry_run:
+        return all(
+            path.is_file() and path.stat().st_size == AF2_PARAM_SPECS[path.name][0]
+            for path in (params_dir / name for name in AF2_PARAM_FILES)
+        )
     try:
         _validate_af2_params_dir(params_dir)
     except RuntimeError:
@@ -2233,7 +2391,9 @@ def _validate_af2_archive(path: Path) -> None:
 
 def _download_af2_params(af2_data_dir: Path, *, dry_run: bool) -> None:
     params_dir = af2_data_dir / "params"
-    if _af2_params_complete(params_dir):
+    if _af2_params_complete(params_dir, dry_run=dry_run):
+        if dry_run:
+            print(f"Reusing AF2 parameters: {params_dir} (size-only preview)")
         return
     tar_path = af2_data_dir / ".downloads" / Path(AF2_PARAMS_URL).name
     partial_dir = af2_data_dir / ".params.partial"
@@ -2312,7 +2472,7 @@ def _download_ligandmpnn_params(ligandmpnn_dir: Path, *, dry_run: bool) -> None:
         )
 
 
-def _protenix_download_target(
+def _protenix_asset_path(
     protenix_dir: Path,
     rel_path: str,
     protenix_env_paths: dict[str, Path] | None,
@@ -2325,24 +2485,23 @@ def _download_protenix_assets(
     protenix_dir: Path,
     *,
     protenix_env_paths: dict[str, Path] | None = None,
+    protenix_asset_rel_paths: Iterable[str] = PROTENIX_ASSET_REL_PATHS,
     dry_run: bool,
 ) -> None:
-    for rel_path, url in PROTENIX_ASSET_URLS.items():
-        dst = _protenix_download_target(
-            protenix_dir, rel_path, protenix_env_paths
-        )
+    for rel_path in protenix_asset_rel_paths:
+        dst = _protenix_asset_path(protenix_dir, rel_path, protenix_env_paths)
         expected_sha256 = PROTENIX_ASSET_SHA256[rel_path]
         minimum_size = 1_000_000_000 if rel_path.startswith("release_model/") else 50_000_000
         try:
             _download_url(
-                url,
+                PROTENIX_ASSET_URLS[rel_path],
                 dst,
                 dry_run=dry_run,
                 minimum_size=minimum_size,
                 expected_sha256=expected_sha256,
             )
         except RuntimeError as exc:
-            if rel_path.endswith("protenix-v2.pt"):
+            if rel_path == PROTENIX_V2_ASSET:
                 raise SystemExit(
                     "The official Protenix v2 endpoint is currently returning HTTP 403 "
                     "(upstream issue bytedance/Protenix#309). Supply an exact existing "
@@ -2426,8 +2585,10 @@ def _download_public_assets(
     ligandmpnn_dir: Path,
     protenix_dir: Path,
     protenix_env_paths: dict[str, Path] | None = None,
+    protenix_asset_rel_paths: tuple[str, ...] = PROTENIX_ASSET_REL_PATHS,
     rhofold_checkpoint: Path | None = None,
     opendde_assets: Path | None = None,
+    opendde_asset_rel_paths: tuple[str, ...] = OPENDDE_ASSET_REL_PATHS,
     rapidock_weights: Path | None = None,
     rf3_checkpoint: Path | None = None,
     rfd3_checkpoint: Path | None = None,
@@ -2440,12 +2601,8 @@ def _download_public_assets(
     del root  # Kept in the function signature for compatibility with earlier callers.
     selected_set = set(("alphafold2", "ligandmpnn", "protenix") if selected is None else selected)
     protenix_prefetched = False
-    if "protenix" in selected_set:
-        v2_path = _protenix_download_target(
-            protenix_dir,
-            "release_model/protenix-v2.pt",
-            protenix_env_paths,
-        )
+    if "protenix" in selected_set and PROTENIX_V2_ASSET in protenix_asset_rel_paths:
+        v2_path = _protenix_asset_path(protenix_dir, PROTENIX_V2_ASSET, protenix_env_paths)
         if v2_path.is_file() and not dry_run:
             validate_file(
                 v2_path,
@@ -2458,6 +2615,7 @@ def _download_public_assets(
             _download_protenix_assets(
                 protenix_dir,
                 protenix_env_paths=protenix_env_paths,
+                protenix_asset_rel_paths=protenix_asset_rel_paths,
                 dry_run=dry_run,
             )
             protenix_prefetched = True
@@ -2471,6 +2629,7 @@ def _download_public_assets(
             lambda: _download_protenix_assets(
                 protenix_dir,
                 protenix_env_paths=protenix_env_paths,
+                protenix_asset_rel_paths=protenix_asset_rel_paths,
                 dry_run=dry_run,
             )
         )
@@ -2478,10 +2637,12 @@ def _download_public_assets(
         actions.append(
             lambda: _download_rhofold_checkpoint(rhofold_checkpoint, dry_run=dry_run)
         )
-    if "opendde" in selected_set and opendde_assets is not None:
+    if "opendde" in selected_set and opendde_assets is not None and opendde_asset_rel_paths:
         actions.append(
             lambda: _download_exact_assets(
-                opendde_assets, OPENDDE_ASSETS, dry_run=dry_run
+                opendde_assets,
+                {rel_path: OPENDDE_ASSETS[rel_path] for rel_path in opendde_asset_rel_paths},
+                dry_run=dry_run,
             )
         )
     if "rapidock" in selected_set and rapidock_weights is not None:
@@ -2702,6 +2863,8 @@ def _validate_selected_assets(
     markers: dict[str, list[Path]],
     *,
     surfpro_asset: tuple[str, int, str] | None = None,
+    protenix_asset_rel_paths: tuple[str, ...] = PROTENIX_ASSET_REL_PATHS,
+    opendde_asset_rel_paths: tuple[str, ...] = OPENDDE_ASSET_REL_PATHS,
 ) -> None:
     validated = {
         "alphafold3",
@@ -2735,7 +2898,11 @@ def _validate_selected_assets(
         for path in markers.get(name, [])
         if not _marker_ready(path)
     ]
-    empty = [name for name in selected if name in validated and not markers.get(name)]
+    empty = [
+        name for name in selected
+        if name in validated and not markers.get(name)
+        and (name != "protenix" or protenix_asset_rel_paths)
+    ]
     if missing or empty:
         details = ", ".join((*empty, *missing))
         raise SystemExit(f"Selected software has missing or empty resources: {details}")
@@ -2747,14 +2914,12 @@ def _validate_selected_assets(
         for name, expected in LIGANDMPNN_SHA256.items():
             validate_file(markers["ligandmpnn"][0].parent / name, expected_sha256=expected)
     if "protenix" in selected:
-        for marker, (rel_path, expected) in zip(
-            markers["protenix"], PROTENIX_ASSET_SHA256.items()
-        ):
+        for marker, rel_path in zip(markers["protenix"], protenix_asset_rel_paths, strict=True):
             minimum_size = 1_000_000_000 if rel_path.startswith("release_model/") else 50_000_000
             validate_file(
                 marker,
                 minimum_size=minimum_size,
-                expected_sha256=expected,
+                expected_sha256=PROTENIX_ASSET_SHA256[rel_path],
             )
     if "boltz" in selected:
         root = markers["boltz"][0].parent
@@ -2785,9 +2950,8 @@ def _validate_selected_assets(
             expected_sha256=RHOFOLD_CHECKPOINT_SHA256,
         )
     if "opendde" in selected:
-        root = markers["opendde"][0].parents[1]
-        for rel_path, asset in OPENDDE_ASSETS.items():
-            _validate_single_exact_asset(root / rel_path, asset)
+        for marker, rel_path in zip(markers["opendde"], opendde_asset_rel_paths):
+            _validate_single_exact_asset(marker, OPENDDE_ASSETS[rel_path])
     if "rapidock" in selected:
         root = markers["rapidock"][0].parent
         for name, asset in RAPIDOCK_ASSETS.items():
@@ -2947,6 +3111,9 @@ def _asset_markers(
     autodock_gpu: Path | None,
     autogrid4_bin: Path | None,
     ananas_bin: Path | None,
+    protenix_asset_rel_paths: tuple[str, ...] = PROTENIX_ASSET_REL_PATHS,
+    opendde_asset_rel_paths: tuple[str, ...] = OPENDDE_ASSET_REL_PATHS,
+    opendde_site_files: Iterable[Path] = (),
 ) -> dict[str, list[Path]]:
     markers = {
         "alphafold3": [af3_weights] if af3_weights is not None else [],
@@ -2957,8 +3124,8 @@ def _asset_markers(
         ),
         "ligandmpnn": [ligandmpnn_dir / name for name in LIGANDMPNN_CKPTS],
         "protenix": [
-            protenix_env_paths.get(PROTENIX_ENV_BY_REL_PATH[rel], protenix_dir / rel)
-            for rel in PROTENIX_ASSET_URLS
+            _protenix_asset_path(protenix_dir, rel_path, protenix_env_paths)
+            for rel_path in protenix_asset_rel_paths
         ],
         "boltz": [boltz_cache / "ccd.pkl", boltz_cache / "boltz1_conf.ckpt"],
         "chai1": [
@@ -2990,7 +3157,9 @@ def _asset_markers(
         ],
         "rhofold": [rhofold_checkpoint],
         "nampnn": [REPO_ROOT / "vendor" / "na_mpnn" / "models" / "design_model" / "s_19137.pt"],
-        "opendde": [opendde_assets / rel_path for rel_path in OPENDDE_ASSETS],
+        "opendde": list(dict.fromkeys(
+            [opendde_assets / rel_path for rel_path in opendde_asset_rel_paths] + list(opendde_site_files)
+        )),
         "rapidock": [rapidock_weights / name for name in RAPIDOCK_ASSETS],
         "surfdesign": (
             [
@@ -3267,7 +3436,12 @@ def _preflight_hf_credentials(
 
 
 def _expected_marker_sha256(
-    name: str, marker: Path, marker_index: int
+    name: str,
+    marker: Path,
+    marker_index: int,
+    *,
+    protenix_asset_rel_paths: tuple[str, ...] = PROTENIX_ASSET_REL_PATHS,
+    opendde_asset_rel_paths: tuple[str, ...] = OPENDDE_ASSET_REL_PATHS,
 ) -> str | None:
     if name == "alphafold2":
         spec = AF2_PARAM_SPECS.get(marker.name)
@@ -3275,7 +3449,7 @@ def _expected_marker_sha256(
     if name == "ligandmpnn":
         return LIGANDMPNN_SHA256.get(marker.name)
     if name == "protenix":
-        return tuple(PROTENIX_ASSET_SHA256.values())[marker_index]
+        return PROTENIX_ASSET_SHA256[protenix_asset_rel_paths[marker_index]]
     if name == "boltz":
         return BOLTZ_ASSET_SHA256.get(marker.name)
     if name == "chai1":
@@ -3288,8 +3462,9 @@ def _expected_marker_sha256(
     if name == "rhofold":
         return RHOFOLD_CHECKPOINT_SHA256
     if name == "opendde":
-        by_name = {Path(rel_path).name: asset[2] for rel_path, asset in OPENDDE_ASSETS.items()}
-        return by_name.get(marker.name)
+        if marker_index < len(opendde_asset_rel_paths):
+            return OPENDDE_ASSETS[opendde_asset_rel_paths[marker_index]][2]
+        return None
     if name == "rapidock":
         asset = RAPIDOCK_ASSETS.get(marker.name)
         return asset[2] if asset is not None else None
@@ -3462,6 +3637,8 @@ def _write_software_manifest(
     dry_run: bool,
     container_identity: dict[str, object] | None = None,
     selected_asset_variants: dict[str, str] | None = None,
+    protenix_asset_rel_paths: tuple[str, ...] = PROTENIX_ASSET_REL_PATHS,
+    opendde_asset_rel_paths: tuple[str, ...] = OPENDDE_ASSET_REL_PATHS,
 ) -> None:
     selected = tuple(selected)
     if dry_run:
@@ -3513,7 +3690,9 @@ def _write_software_manifest(
                     if marker.is_file():
                         entry["size"] = marker.stat().st_size
                         expected_sha256 = _expected_marker_sha256(
-                            name, marker, marker_index
+                            name, marker, marker_index,
+                            protenix_asset_rel_paths=protenix_asset_rel_paths,
+                            opendde_asset_rel_paths=opendde_asset_rel_paths,
                         )
                         if expected_sha256 is not None:
                             entry["sha256"] = expected_sha256
@@ -3521,7 +3700,10 @@ def _write_software_manifest(
                 software_entry = {
                     "asset_policy": spec.asset_policy,
                     "asset_source": spec.asset_source,
-                    "asset_urls": list(spec.asset_urls),
+                    "asset_urls": (
+                        [PROTENIX_ASSET_URLS[rel_path] for rel_path in protenix_asset_rel_paths]
+                        if name == "protenix" else list(spec.asset_urls)
+                    ),
                     "license_id": spec.license_id,
                     "revision": spec.revision,
                     "requires": list(spec.requires),
@@ -3534,6 +3716,10 @@ def _write_software_manifest(
                     or (bool(files) and all(item["ready"] for item in files)),
                     "resources": files,
                 }
+                if name == "opendde":
+                    software_entry["asset_urls"] = [
+                        OPENDDE_ASSETS[rel_path][0] for rel_path in opendde_asset_rel_paths
+                    ]
                 variant = (selected_asset_variants or {}).get(name)
                 if name == "surfpro" and variant is not None:
                     url, exact_size, expected_sha256 = SURFPRO_ASSETS[variant]
@@ -3737,7 +3923,11 @@ def _write_site_profile(
     runner_backend: str,
     docker_bin: str | None,
     docker_image: str,
+    dry_run: bool = False,
 ) -> None:
+    if dry_run:
+        print(f"+ write site profile {path}")
+        return
     payload = {
         "schema_version": 1,
         "profile": profile,
@@ -4389,6 +4579,8 @@ def main(argv: list[str] | None = None) -> int:
                     path = database["path"]
                     if isinstance(path, str) and path.strip() and "${" not in path and path != "???":
                         database["path"] = str(Path(os.path.expanduser(os.path.expandvars(path))).absolute())
+                _normalize_opendde_paths(plan.get("opendde_databases", {}), path_field="path")
+                _normalize_opendde_paths(plan.get("opendde_model_assets", {}), path_field="checkpoint")
                 return plan, requirements, rebound
 
             caller_directory = Path.cwd()
@@ -4512,6 +4704,32 @@ def main(argv: list[str] | None = None) -> int:
                 json.dumps(profile_selection, sort_keys=True).encode()
             ).hexdigest()[:12]
             args.profile = f"command-{profile_tag}"
+    root = _expand(args.root)
+    opendde_assets = None
+    if "opendde" in selected_software:
+        opendde_assets, _ = _expand_arg_or_env(args.opendde_assets, "OPENDDE_ROOT_DIR")
+    if opendde_assets is None:
+        opendde_assets = root / "repos" / "opendde"
+    opendde_extra_binds = _opendde_extra_binds(args.extra_bind)
+    opendde_databases = (selection or {}).get("opendde_databases", {})
+    _resolve_opendde_databases(opendde_databases, opendde_assets, extra_binds=opendde_extra_binds)
+    opendde_models = (selection or {}).get("opendde_model_assets", {})
+    opendde_asset_rel_paths = _managed_opendde_assets(opendde_models)
+    if selection is not None and "opendde" in selected_software:
+        selection["components"]["opendde"]["sources"] = [
+            OPENDDE_ASSETS[rel_path][0] for rel_path in opendde_asset_rel_paths
+        ]
+
+    protenix_asset_rel_paths = PROTENIX_ASSET_REL_PATHS
+    if selection is not None and "protenix" in selected_software:
+        required_env_keys = set(selection["required_env_keys"])
+        protenix_asset_rel_paths = tuple(
+            rel_path for rel_path, config_key in PROTENIX_CONFIG_BY_REL_PATH.items()
+            if config_key in required_env_keys
+        )
+        selection["components"]["protenix"]["sources"] = [
+            PROTENIX_ASSET_URLS[rel_path] for rel_path in protenix_asset_rel_paths
+        ]
     if args.plan:
         for name in site_software:
             selection["components"][name]["install"] = "site"
@@ -4588,7 +4806,11 @@ def main(argv: list[str] | None = None) -> int:
                 "Explicit license acceptance required before download: "
                 + ", ".join(f"--accept-license {item}" for item in missing_acceptance)
             )
-    root = _expand(args.root)
+    opendde_database_binds = _prepare_opendde_database_binds(opendde_databases, dry_run=args.dry_run)
+    opendde_model_binds, opendde_site_files = _prepare_opendde_model_binds(
+        opendde_models, opendde_databases, extra_binds=opendde_extra_binds, dry_run=args.dry_run,
+    )
+    opendde_site_files.extend(Path(requirement["host_path"]) for requirement in opendde_databases.values())
     default_sif_name = "Astrolabe_af3.sif"
     if args.partial_runtime:
         default_sif_name = command_image or f"Astrolabe_{args.profile}.sif"
@@ -4719,10 +4941,14 @@ def main(argv: list[str] | None = None) -> int:
         ligandmpnn_dir = root / "assets" / "ligandmpnn"
     (
         protenix_dir,
-        protenix_from_env,
+        _,
         protenix_env_paths,
-    ) = (_protenix_root_from_arg_or_env(args.protenix_assets)
-         if check_selected("protenix") else (None, False, {}))
+    ) = (
+        _protenix_root_from_arg_or_env(
+            args.protenix_assets, asset_rel_paths=protenix_asset_rel_paths
+        )
+        if "protenix" in selected_set else (None, False, {})
+    )
     if protenix_dir is None:
         protenix_dir = root / "repos" / "Protenix"
     boltz_cache, boltz_from_env = site_path("boltz", args.boltz_cache, "GH_WEIGHT_BOLTZ")
@@ -4745,10 +4971,6 @@ def main(argv: list[str] | None = None) -> int:
         and (rhofold_asset.is_file() or rhofold_asset.suffix in {".pt", ".pth", ".ckpt"})
         else (rhofold_asset or root / "assets" / "rhofold") / "checkpoint.pt"
     )
-    opendde_assets, _opendde_assets_from_env = site_path("opendde", args.opendde_assets, "OPENDDE_ROOT_DIR"
-    )
-    if opendde_assets is None:
-        opendde_assets = root / "repos" / "opendde"
     rosetta_root = _expand(args.rosetta_root) if args.rosetta_root and check_selected("rosetta") else None
     molfile_to_params = _expand(args.molfile_to_params) if args.molfile_to_params and check_selected("rosetta") else None
     haddock3_wheel = _expand(args.haddock3_wheel) if args.haddock3_wheel and check_selected("haddock3") else None
@@ -4861,12 +5083,15 @@ def main(argv: list[str] | None = None) -> int:
         ligandmpnn_dir=ligandmpnn_dir,
         protenix_dir=protenix_dir,
         protenix_env_paths=protenix_env_paths,
+        protenix_asset_rel_paths=protenix_asset_rel_paths,
         boltz_cache=boltz_cache or root / "assets" / "boltz",
         chai_cache=chai_cache,
         torch_cache=torch_cache,
         hf_cache=hf_cache,
         rhofold_checkpoint=rhofold_checkpoint,
         opendde_assets=opendde_assets,
+        opendde_asset_rel_paths=opendde_asset_rel_paths,
+        opendde_site_files=opendde_site_files,
         rapidock_weights=rapidock_weights,
         surfdesign_python=surfdesign_python,
         surfdesign_repo=surfdesign_repo,
@@ -4948,6 +5173,8 @@ def main(argv: list[str] | None = None) -> int:
             early_validation,
             preflight_markers,
             surfpro_asset=SURFPRO_ASSETS[args.surfpro_model],
+            protenix_asset_rel_paths=protenix_asset_rel_paths,
+            opendde_asset_rel_paths=opendde_asset_rel_paths,
         )
 
     if not args.skip_build or not args.skip_submodules:
@@ -5094,6 +5321,8 @@ def main(argv: list[str] | None = None) -> int:
             "rapidock": rapidock_python, "rpxdock": rpxdock_python,
         }
         host_env_only = tuple(name for name in host_env_only if not existing_pythons.get(name))
+    if host_env_only is not None and not opendde_asset_rel_paths:
+        host_env_only = tuple(name for name in host_env_only if name != "opendde_assets")
     surface_env = {}
     if "surfdesign" in selected_set:
         surface_env.update(
@@ -5176,11 +5405,13 @@ def main(argv: list[str] | None = None) -> int:
             ligandmpnn_dir=ligandmpnn_dir,
             protenix_dir=protenix_dir,
             protenix_env_paths=protenix_env_paths,
+            protenix_asset_rel_paths=protenix_asset_rel_paths,
             rhofold_checkpoint=rhofold_checkpoint,
             selected=download_selected,
             jobs=args.asset_download_jobs,
             dry_run=args.dry_run,
             opendde_assets=opendde_assets,
+            opendde_asset_rel_paths=opendde_asset_rel_paths,
             rapidock_weights=rapidock_weights,
             rf3_checkpoint=rf3_checkpoint,
             rfd3_checkpoint=rfd3_checkpoint,
@@ -5298,6 +5529,7 @@ def main(argv: list[str] | None = None) -> int:
             env_key="GH_WEIGHT_AF2",
             required=full_needed or selected_required("alphafold2") or af2_from_env,
             label="AF2 data dir",
+            dry_run=args.dry_run,
         )
     if (
         (software_selection_explicit and "ligandmpnn" in selected_set)
@@ -5319,50 +5551,21 @@ def main(argv: list[str] | None = None) -> int:
             env_key="GH_WEIGHT_LIGANDMPNN",
             required=full_needed or selected_required("ligandmpnn") or ligandmpnn_from_env,
             label="LigandMPNN params",
+            dry_run=args.dry_run,
         )
 
-    if (
-        (software_selection_explicit and "protenix" in selected_set)
-        or (
-            not software_selection_explicit
-            and (protenix_dir.exists() or args.download_public_assets or full_needed or protenix_from_env)
-        )
-    ):
-        if protenix_from_env:
-            _require_path(protenix_dir, label="Protenix asset root")
-            for env_key, env_path in sorted(protenix_env_paths.items()):
-                _require_path(env_path, label=env_key)
-        if (full_needed or selected_required("protenix")) and not protenix_from_env:
-            _require_path(
-                protenix_dir / "release_model" / "protenix-v2.pt",
-                label="Protenix v2 checkpoint",
-            )
-            _require_path(
-                protenix_dir / "release_model" / "protenix_base_constraint_v0.5.0.pt",
-                label="Protenix constraint checkpoint",
-            )
-            _require_path(
-                protenix_dir / "release_data" / "components.v20240608.cif",
-                label="Protenix CCD",
-            )
-            _require_path(
-                protenix_dir / "release_data" / "components.v20240608.cif.rdkit_mol.pkl",
-                label="Protenix RDKit CCD cache",
-            )
+    if selected_required("protenix") and protenix_asset_rel_paths:
         _append_bind(binds, protenix_dir, "/models/protenix")
-        protenix_defaults = {
-            "GH_WEIGHT_PROTENIX": "/models/protenix/release_model/protenix-v2.pt",
-            "GH_WEIGHT_PROTENIX_CONSTRAINT": "/models/protenix/release_model/protenix_base_constraint_v0.5.0.pt",
-            "GH_PROTENIX_CCD": "/models/protenix/release_data/components.v20240608.cif",
-            "GH_PROTENIX_CCD_RDKIT": "/models/protenix/release_data/components.v20240608.cif.rdkit_mol.pkl",
-        }
-        for env_key, env_path in sorted(protenix_env_paths.items()):
-            protenix_defaults[env_key] = _container_path_under_root(
-                protenix_dir,
-                env_path,
-                "/models/protenix",
+        for env_key, host_path in protenix_env_paths.items():
+            _require_path(host_path, label=env_key)
+        for rel_path in protenix_asset_rel_paths:
+            env_key = PROTENIX_ENV_BY_REL_PATH[rel_path]
+            host_path = _protenix_asset_path(protenix_dir, rel_path, protenix_env_paths)
+            env_defaults[env_key] = _container_path_under_root(
+                protenix_dir, host_path, "/models/protenix",
             )
-        env_defaults.update(protenix_defaults)
+            if args.dry_run:
+                print(f"+ set {env_key}={env_defaults[env_key]}")
 
     if boltz_cache is not None and (
         not software_selection_explicit or "boltz" in selected_set
@@ -5375,6 +5578,7 @@ def main(argv: list[str] | None = None) -> int:
             env_key="GH_WEIGHT_BOLTZ",
             required=selected_required("boltz") or boltz_from_env,
             label="Boltz cache",
+            dry_run=args.dry_run,
         )
 
     if selected_required("chai1"):
@@ -5386,6 +5590,7 @@ def main(argv: list[str] | None = None) -> int:
             env_key="CHAI_DOWNLOADS_DIR",
             required=True,
             label="Chai-1 cache",
+            dry_run=args.dry_run,
         )
     if software_selection_explicit and selected_set & {"esm2", "esmif", "esmfold"}:
         _append_bind_and_env(
@@ -5396,6 +5601,7 @@ def main(argv: list[str] | None = None) -> int:
             env_key="TORCH_HOME",
             required=True,
             label="Torch model cache",
+            dry_run=args.dry_run,
         )
     if software_selection_explicit and selected_set & {"esm3", "dplm", "esmfold2"}:
         _append_bind_and_env(
@@ -5406,6 +5612,7 @@ def main(argv: list[str] | None = None) -> int:
             env_key="HF_HOME",
             required=True,
             label="Hugging Face cache",
+            dry_run=args.dry_run,
         )
         env_defaults["HUGGINGFACE_HUB_CACHE"] = "/models/huggingface/hub"
         env_defaults["HF_HUB_OFFLINE"] = "1"
@@ -5430,15 +5637,18 @@ def main(argv: list[str] | None = None) -> int:
                 Path("/models/huggingface") / esmc_snapshot
             )
     if selected_required("rhofold"):
-        _require_path(rhofold_checkpoint, label="RhoFold checkpoint")
+        if not args.dry_run:
+            _require_path(rhofold_checkpoint, label="RhoFold checkpoint")
         _append_bind(binds, rhofold_checkpoint.parent, "/models/rhofold")
         env_defaults["GH_RHOFOLD_CHECKPOINT"] = (
             f"/models/rhofold/{rhofold_checkpoint.name}"
         )
     if selected_required("opendde"):
-        _require_path(opendde_assets / "checkpoint" / "opendde.pt", label="OpenDDE checkpoint")
-        _append_bind(binds, opendde_assets, "/models/opendde")
-        env_defaults["OPENDDE_ROOT_DIR"] = "/models/opendde"
+        if opendde_asset_rel_paths:
+            _append_bind(binds, opendde_assets, "/models/opendde")
+            env_defaults["OPENDDE_ROOT_DIR"] = "/models/opendde"
+        binds.extend(opendde_model_binds)
+        binds.extend(opendde_database_binds)
     if selected_required("surfpro"):
         if not args.dry_run:
             _require_path(surfpro_checkpoint, label="SurfPro checkpoint")
@@ -5570,6 +5780,7 @@ def main(argv: list[str] | None = None) -> int:
         env_key="GH_DPLM_PYTHON",
         required=selected_required("dplm") or (full_needed and dplm_host_python is not None),
         label="DPLM Python",
+        dry_run=args.dry_run,
     )
     if dplm_python is not None and not dplm_python.is_absolute():
         env_defaults["GH_DPLM_PYTHON"] = str(dplm_python)
@@ -5623,6 +5834,7 @@ def main(argv: list[str] | None = None) -> int:
         env_key="GH_OPENDDE_PYTHON",
         required=selected_required("opendde"),
         label="OpenDDE Python",
+        dry_run=args.dry_run,
     )
     if selected_required("opendde"):
         env_defaults["GH_OPENDDE_REPO"] = f"{args.container_repo_root}/vendor/opendde"
@@ -5640,6 +5852,7 @@ def main(argv: list[str] | None = None) -> int:
         env_key="GH_ESMFOLD2_PYTHON",
         required=selected_required("esmfold2"),
         label="ESMFold2 Python",
+        dry_run=args.dry_run,
     )
     if selected_required("esmfold2"):
         env_defaults["GH_ESMFOLD2_ESM_REPO"] = f"{args.container_repo_root}/vendor/biohub_esm"
@@ -5891,12 +6104,15 @@ def main(argv: list[str] | None = None) -> int:
         ligandmpnn_dir=ligandmpnn_dir,
         protenix_dir=protenix_dir,
         protenix_env_paths=protenix_env_paths,
+        protenix_asset_rel_paths=protenix_asset_rel_paths,
         boltz_cache=resolved_boltz_cache,
         chai_cache=chai_cache,
         torch_cache=torch_cache,
         hf_cache=hf_cache,
         rhofold_checkpoint=rhofold_checkpoint,
         opendde_assets=opendde_assets,
+        opendde_asset_rel_paths=opendde_asset_rel_paths,
+        opendde_site_files=opendde_site_files,
         rapidock_weights=rapidock_weights,
         surfdesign_python=surfdesign_python,
         surfdesign_repo=surfdesign_repo,
@@ -5938,6 +6154,8 @@ def main(argv: list[str] | None = None) -> int:
             prebuild_selection,
             markers,
             surfpro_asset=SURFPRO_ASSETS[args.surfpro_model],
+            protenix_asset_rel_paths=protenix_asset_rel_paths,
+            opendde_asset_rel_paths=opendde_asset_rel_paths,
         )
 
     if not args.skip_build:
@@ -5996,6 +6214,7 @@ def main(argv: list[str] | None = None) -> int:
         runner_backend=args.runner_backend,
         docker_bin=args.docker_bin_resolved,
         docker_image=args.runner_docker_image,
+        dry_run=args.dry_run,
     )
     if runner_needed:
         _write_runner_from_profile(site_profile, dry_run=args.dry_run)
@@ -6040,6 +6259,8 @@ def main(argv: list[str] | None = None) -> int:
             validation_selection,
             markers,
             surfpro_asset=SURFPRO_ASSETS[args.surfpro_model],
+            protenix_asset_rel_paths=protenix_asset_rel_paths,
+            opendde_asset_rel_paths=opendde_asset_rel_paths,
         )
 
     if not args.skip_import_smoke:
@@ -6073,6 +6294,8 @@ def main(argv: list[str] | None = None) -> int:
         dry_run=args.dry_run,
         container_identity=container_identity,
         selected_asset_variants={"surfpro": args.surfpro_model},
+        protenix_asset_rel_paths=protenix_asset_rel_paths,
+        opendde_asset_rel_paths=opendde_asset_rel_paths,
     )
 
     _clean_dedicated_bootstrap_cache(root, dry_run=args.dry_run)
