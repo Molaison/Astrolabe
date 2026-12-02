@@ -311,6 +311,19 @@ completion and download-stamp guards are repaired; the sixth reversible Proton
 patch records fork-pool and Squashfs cleanup changes. Unused vendor training
 protocols remain outside the application release.
 
+Astrolabe-izo.75 serializes posthoc publication by manifest on filesystems
+with `flock` support. The public CLI replay on f102 reproduced the mismatched
+receipt and CSV at `42cd536`. With the lock, both filter publishers committed
+matching receipts, CSV rows, SQLite records and coordinates in sequence
+while an independent target completed during the pause. SQLite open failure
+preserved an intact `COMPLETE`. An interrupted promotion left `PARTIAL` and
+the waiting publisher acquired the lock after `SIGKILL`. Explicit outputs
+that targeted the manifest or its lock directory were rejected with the
+prior bundle intact. Public CSV export also serialized two publishers.
+Raw archive creation and reuse succeeded. The replay command and receipts
+are in `audit-posthoc-publication-race-20261202/outputs-izo75` in the
+candidate worktree.
+
 Release CPU checks include the new protocol suites and a configured-refinement
 cut after proposal terminal publication: the resumed next proposal matches the
 uninterrupted baseline. Native scientific canary, CI and deployed commit

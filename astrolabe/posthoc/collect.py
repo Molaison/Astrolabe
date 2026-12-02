@@ -15,7 +15,6 @@ from astrolabe.posthoc.db import (
     commit_collection,
     get_collection_receipt,
     merge_out_roots,
-    open_db,
     owned_db,
 )
 from astrolabe.posthoc.derive import (
@@ -206,31 +205,25 @@ def _archive_run_raw_model_results(
             "archive_path": str(archive_path),
             "status": "missing_raw_model_results",
         }
-    identity = input_identity([raw_dir], {"archive_version": 1})
     manifest = archive_path.with_name(archive_path.name + ".manifest.json")
-    if archive_path.is_file() and manifest.is_file() and not overwrite:
-        try:
-            receipt = json.loads(manifest.read_text())
-        except (OSError, ValueError):
-            receipt = {}
-        if (receipt.get("status") == "COMPLETE"
-                and receipt.get("input_identity") == identity
-                and receipt.get("outputs") == [{"path": str(archive_path),
-                                               "sha256": content_digest(archive_path)}]):
-            return {"run_dir": str(run_dir), "archive_path": str(archive_path),
-                    "status": "exists"}
-    bundle = Publication(manifest)
-    try:
+    with Publication(manifest) as bundle:
+        identity = input_identity([raw_dir], {"archive_version": 1})
+        if archive_path.is_file() and manifest.is_file() and not overwrite:
+            try:
+                receipt = json.loads(manifest.read_text())
+            except (OSError, ValueError):
+                receipt = {}
+            if (receipt.get("status") == "COMPLETE"
+                    and receipt.get("input_identity") == identity
+                    and receipt.get("outputs") == [{"path": str(archive_path),
+                                                   "sha256": content_digest(archive_path)}]):
+                return {"run_dir": str(run_dir), "archive_path": str(archive_path),
+                        "status": "exists"}
         with tarfile.open(bundle.path(archive_path), "w:gz") as tf:
             tf.add(raw_dir, arcname="raw_model_results")
         if input_identity([raw_dir], {"archive_version": 1}) != identity:
             raise RuntimeError("Archive inputs changed during collection")
         bundle.publish(input_identity=identity)
-    except BaseException as exc:
-        bundle.failed(exc)
-        raise
-    finally:
-        bundle.close()
     return {
         "run_dir": str(run_dir),
         "archive_path": str(archive_path),
@@ -919,22 +912,15 @@ def _collect_runs(
 
 def export_records_to_csv(*, db_path: Path, csv_path: Path, oligo: str | None = None) -> None:
     csv_path = Path(csv_path).expanduser().resolve()
-    bundle = Publication(csv_path.with_name(csv_path.name + ".manifest.json"))
-    conn = open_db(db_path)
-    try:
-        # Export one DB snapshot, not two unrelated passes over live rows.
-        conn.execute("BEGIN")
-        partial = conn.execute(
-            "SELECT 1 FROM runs WHERE collection_status != 'COMPLETE' LIMIT 1"
-        ).fetchone() is not None
-        _export_records_to_csv(conn=conn, csv_path=bundle.path(csv_path), oligo=oligo)
+    with Publication(csv_path.with_name(csv_path.name + ".manifest.json")) as bundle:
+        with owned_db(db_path) as conn:
+            # Export one DB snapshot, not two unrelated passes over live rows.
+            conn.execute("BEGIN")
+            partial = conn.execute(
+                "SELECT 1 FROM runs WHERE collection_status != 'COMPLETE' LIMIT 1"
+            ).fetchone() is not None
+            _export_records_to_csv(conn=conn, csv_path=bundle.path(csv_path), oligo=oligo)
         bundle.publish(status="PARTIAL" if partial else "COMPLETE", source_db=str(db_path))
-    except BaseException as exc:
-        bundle.failed(exc)
-        raise
-    finally:
-        conn.close()
-        bundle.close()
 
 
 def _export_records_to_csv(*, conn: Any, csv_path: Path, oligo: str | None = None) -> None:

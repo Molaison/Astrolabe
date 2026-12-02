@@ -1,6 +1,7 @@
 """Content proofs and manifest-last publication for rebuildable posthoc outputs."""
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -54,6 +55,8 @@ def _write_manifest(path: Path, payload: dict[str, Any]) -> None:
 class Publication:
     """Stage all files; a manifest, never file existence, defines the output set.
 
+    Hold the manifest's lock from construction through cleanup so checks of
+    existing outputs and all receipt transitions see one publisher at a time.
     Before promotion, failure leaves the old complete bundle untouched. During
     multi-file promotion a PARTIAL manifest fences a mixed set, including after
     process death. Only the final manifest replacement announces completion.
@@ -61,15 +64,41 @@ class Publication:
 
     def __init__(self, manifest: Path):
         self.manifest = manifest
-        manifest.parent.mkdir(parents=True, exist_ok=True)
-        self.stage = Path(tempfile.mkdtemp(prefix=".posthoc-stage-", dir=manifest.parent))
         self.files: dict[Path, Path] = {}
         self.promoting = False
         self.retain_stage = False
+        self._manifest_path = manifest.parent.resolve() / manifest.name
+        # Keep a stable inode across manifest replacements and waiting writers.
+        lock_dir = self._manifest_path.parent / ".posthoc-locks"
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        resolved_lock_dir = lock_dir.resolve()
+        self._lock_dirs = (lock_dir, resolved_lock_dir)
+        self._lock = (resolved_lock_dir / manifest.name).open("a+b")
+        try:
+            fcntl.flock(self._lock.fileno(), fcntl.LOCK_EX)
+            self.stage = Path(tempfile.mkdtemp(prefix=".posthoc-stage-", dir=manifest.parent))
+        except BaseException:
+            self._lock.close()
+            raise
+
+    def __enter__(self) -> Publication:
+        return self
+
+    def __exit__(self, exc_type, exc, traceback) -> None:
+        try:
+            if exc is not None:
+                self.failed(exc)
+        finally:
+            self.close()
 
     def path(self, final: Path) -> Path:
         # Replace an output symlink itself, never its possibly original input.
         final = final.expanduser().absolute()
+        target = final.parent.resolve() / final.name
+        if target == self._manifest_path:
+            raise ValueError(f"Posthoc output conflicts with its publication manifest: {final}")
+        if any(target.is_relative_to(directory) for directory in self._lock_dirs):
+            raise ValueError(f"Posthoc output conflicts with the publication lock directory: {final}")
         if final not in self.files:
             self.files[final] = self.stage / f"{len(self.files)}{final.suffix}"
         return self.files[final]
@@ -125,5 +154,8 @@ class Publication:
             )
 
     def close(self) -> None:
-        if not self.retain_stage:
-            shutil.rmtree(self.stage, ignore_errors=True)
+        try:
+            if not self.retain_stage:
+                shutil.rmtree(self.stage, ignore_errors=True)
+        finally:
+            self._lock.close()

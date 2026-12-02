@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List
@@ -18,6 +19,7 @@ from astrolabe.posthoc.db import (
     infer_db_out_root,
     iter_records,
     open_db,
+    owned_db,
     set_meta,
     set_out_roots,
     upsert_records,
@@ -857,28 +859,20 @@ def filter_structures(
     intended_db = Path(out_db) if out_db is not None else Path(dst_dir) / "filtered.sqlite"
     if not dry_run and intended_db.expanduser().resolve() == db_path:
         raise ValueError("--out-db must not overwrite the source --db")
-    bundle = None if dry_run else Publication(
+    publication = nullcontext() if dry_run else Publication(
         Path(dst_dir).expanduser().resolve() / "bundle_manifest.json"
     )
-    conn = open_db(db_path)
-    try:
-        # Validation, selection and export all see the same source snapshot.
-        conn.execute("BEGIN")
-        result = _filter_structures(**arguments, _bundle=bundle, _conn=conn)
+    with publication as bundle:
+        with owned_db(db_path) as conn:
+            # Validation, selection and export all see the same source snapshot.
+            conn.execute("BEGIN")
+            result = _filter_structures(**arguments, _bundle=bundle, _conn=conn)
         status = "PARTIAL" if result["structure_missing"] or result["required_metrics_failed"] else "COMPLETE"
         if bundle is not None:
             bundle.publish(status=status, selector=result["selector"], source_db=str(db_path))
         result["status"] = status
         result["bundle_manifest"] = str(bundle.manifest) if bundle is not None else ""
         return result
-    except BaseException as exc:
-        if bundle is not None:
-            bundle.failed(exc)
-        raise
-    finally:
-        conn.close()
-        if bundle is not None:
-            bundle.close()
 
 
 def _filter_structures(

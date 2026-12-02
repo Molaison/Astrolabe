@@ -27,6 +27,8 @@
 
 此表是对已有 owner 的接入要求，不授权放宽已经发布的恢复或导入协议。具体例子见 [Loss 的 PAE 交接](loss.md#default-confidence)、下文 [状态变化](#hidden-state)和[候选供给](#proposal-supply)。
 
+Posthoc filter、collect CSV 导出和 Raw 归档由 `Publication` 按目标 manifest 串行发布。发布者检查已有输出前，在 manifest 旁的 `.posthoc-locks` 目录锁定同名文件，写完回执并完成清理后释放锁。锁文件保留，持锁进程退出后同一目标可再次发布。普通输出路径不得指向本次 manifest 或其 `.posthoc-locks` 目录及其中的路径。替换产物前发布 `PARTIAL`，完成替换后发布最终回执。若失败发生在替换前，内容仍完整的既有 `COMPLETE` 继续有效。消费者以回执中的状态和文件清单判断产物可用性。不同 manifest 的显式输出路径应彼此独立。[发布实现](../../astrolabe/posthoc/publication.py)
+
 <a id="incremental-preparation"></a>
 ### 冷启动准备支持跨迭代增量复用
 
