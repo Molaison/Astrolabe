@@ -1,20 +1,20 @@
 # A mutable protein binder and a fixed protein target on B.
-# B:42 is a 1-based chain sequence position; use a Lys anchor in this example.
+# Scan B's native His, Lys and Arg. To restrict to one anchor use e.g. 'B:42'.
 stage: default
 binder_chain: A
 ph_window: [6.0, 7.4]
 direction: acid-off
 placement:
   mode: interface
-  anchor: "B:42"
-  anchor_type: K
-  pair_types: [H-K]
+  anchor: B
+  pair_types: [H-K, H-R]
   pair_count: 1
   scan_workers: 2
-  # Point to the shared, unfiltered COMBS pair library, not an H-K-only file.
+  # Point to the shared, unfiltered COMBS pair library.
   library_path: ./combs_pairs.json
 proton:
   centers:
+    # His may be the newly placed binder residue or the native target anchor.
     source: placement
     residues: [H]
   criteria:

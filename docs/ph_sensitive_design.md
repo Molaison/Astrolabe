@@ -9,9 +9,13 @@ default 阶段的已有结构并交付提案，不接受候选。旧 overlay 和
 
 - **放置**：`placement.mode: core` 在 binder 核心放置。默认的
   [`interface` 模式](../examples/05_vdm_interface.protocol.yaml)必须指定固定蛋白 target 的链、
-  链内序列位点或 `binding_site`；旧 `target` 仍可读。 `pair_types: [H-H, H-K, H-R]`
+  链内序列位点或 `binding_site`；旧 `target` 仍可读。**不需要 `anchor_type`**：类型来自该链的实际结构。
+  `pair_types: [H-H, H-K, H-R]`
   在同一份库上过滤**两个端点**，不隐含 His；例如 `[D-K, E-R]` 写进同一字段。
-  端点方向由结构和锚点约束决定，`K-D` 与 `D-K` 是同一库筛选。 `pair_count` 规定不重叠的成对几何数量，
+  `H-K`、`H-R` 支持 His 在 binder 或靶链，两种方向都不改写靶链残基身份。
+  锚点默认保留侧链坐标；显式 `repack_anchor: true` 才按同一残基类型重排侧链。旧协议里的
+  `anchor_type` 仍读取为额外过滤，不用于没有该键的新协议。
+  `K-D` 与 `D-K` 是同一库筛选。 `pair_count` 规定不重叠的成对几何数量，
   `scan_workers` 并行拟合位点而不改变全局排名。界面 acid-on 默认扫描 His–Asp/Glu，
   界面 acid-off 和 core 默认扫描 His–His/Lys/Arg；这些是**搜索假设**，不是任一对残基的实验方向。
   [小分子协议](../examples/04_vdm_ligand.protocol.yaml)用
@@ -33,10 +37,15 @@ default 阶段的已有结构并交付提案，不接受候选。旧 overlay 和
   `.ph_placement.structure` 交给 Proton。通用结构提案能声明已放置残基；
   Proton 将选定类型翻译成同一残基的目标/对照 token，不读取 vdM 私有角色来选中心。
   `proton.centers.source` 可选 `native`（原生找位点；`composition: [H, H]` 指恰好两个同类中心）、
-  `placement`（已有放置位点）或 `selector`（当前工作结构中实际存在且可编辑的 H/D/E）。
+  `placement`（已放置配对的两端，包括固定靶链锚点）或 `selector`（当前工作结构实际存在的 H/D/E）。
   后两种可用 `residues` 缩小类型范围；`selector` 另填 Selector 表达式。
-  在预览上选其他中心不会放开已经放置的残基。靶链 H/D/E 只能通过
-  `scoring.center_selector` 指定端点评分位置；原生 redesign 不接受靶链 pin。
+  比如 `source: placement`、`residues: [H]` 对 H–K/H–R 自动追踪 His 所在的物理链；
+  不论 His 在哪一端，Proton 都会锁定配对中 binder 端的残基身份。
+  `source: selector` 也可以独立用 `positions([42], chain='B')` 选靶面中心，无需 vdM。
+  靶链中心需要 [Astrolabe 的 Proton 补丁源码](proton_installation.md)，使用 `block_descent` 和 Potts 后端。
+  两个微态都用于计算目标，但只优化 binder，靶链序列不变、不占突变预算；原生回执记录
+  `center_states` 的物理链、PDB 位点、实际目标/对照 token 和局部选择性能量。
+  `scoring.center_selector` 是独立的端点评分选区，不自动跟随重设计中心。
 - **Proton 控制**：协议 `proton.criteria` 可设置 `combined_lambda`、`infill_scope`、
   `neighbour_k`、`block_size`、`temperature`、`samples_per_site` 等现有原生项。
   `placement_by`、`placement_region` 只适用于原生找中心；当前按指定组成选一组中心，

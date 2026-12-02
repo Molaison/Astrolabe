@@ -596,8 +596,9 @@ across experiments. `pair_types` select both canonical sidechain endpoints,
 independent of their order; `anchor` fixes their placement orientation.
 The pH preset keeps previous location aliases readable and records new
 `interface` placement in the protocol. A centre Selector is bound to the
-current candidate/parent structure; a target-chain residue can be a scoring
-endpoint but not a binder-only native pin.
+current candidate/parent structure. In the original qualification below,
+target-chain residues were scoring endpoints only. The chain-qualified
+redesign follow-up now supports them as fixed-sequence microstate centres.
 
 Immediate CPU acceptance (`/tmp/astrolabe-placement-pool.pPe1X0/`):
 
@@ -632,6 +633,45 @@ Immediate CPU acceptance (`/tmp/astrolabe-placement-pool.pPe1X0/`):
   without comparable entropy failed explicitly. These checks qualify
   ranking and budgeting, not a biological advantage or legacy runs that
   have not enabled proposal batches.
+
+### Interface anchors and chain-qualified Proton centres
+
+The current host interprets fixed anchor identities from the input structure
+and filters them against the loaded pair families before backbone fitting.
+No `anchor_type` is required; explicitly filtered saved protocols still replay
+their original restriction. An optional same-identity anchor repack uses the
+existing geometry engine, not a new type or a target sequence mutation.
+
+An upstream structure proposal supplies both physical pair endpoints. The
+Proton adapter locks placed binder identities but lets either endpoint be a
+microstate centre. With a target centre, the native Potts block-descent engine
+resolves `(chain_id, res_id)` on the actual token axis, keeps target canonical
+identity and masks all nonbinder edits. It publishes the selected sequence's
+actual centre token, tested contrast tokens and local selective energy. The
+daemon checks these against the request before publishing a successful design.
+An older upstream source tree without the patch is fenced off for a target
+centre, not allowed to bind its residue number on the binder.
+
+Immediate f102 CPU acceptance (`/tmp/astrolabe-ph-target-centers.pakzrru/`):
+
+- Four real vdM→Proton proposals used archived 1AOF (H–K) and 1BUU (H–R)
+  coordinate fragments, the shared full library, `anchor: B`, and no
+  `anchor_type`. Each installed the requested counterpart, passed the graft
+  to the unchanged v6 weights, and preserved the target sequence and placed
+  residue. Proton returned one or two additional binder edits per proposal.
+  Both reverse orientations reported B8 `HIS-S` vs `HIS-P`, not A8. The
+  target-Arg control retained the first rejected receipt/log for mutable,
+  excluded native Cys, then fixed those two unchanged Cys on the same frame
+  and passed under the same exclusion policy.
+- Independently of vdM, a Selector on the retained assembly used B15
+  `HIS-P` vs `HIS-S` and B10 `ASP-P` vs `ASP-D` in separate redesigns;
+  target sequences were unchanged. The legacy external backend rejected the
+  target-centre request explicitly. An explicit anchor repack also proposed
+  a geometry without changing the target sequence.
+- These are controlled geometry/model-interface checks, not estimates of
+  full-scaffold hit rates or experimental acid response. Revisit pH metric
+  scales on a larger paired benchmark in **Astrolabe-a76**; the historical
+  bH1 scales and default reporting were not changed.
 
 ### Design preset and ligand chemical-group placement
 

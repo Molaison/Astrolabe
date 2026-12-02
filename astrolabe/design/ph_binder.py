@@ -55,7 +55,7 @@ def load_protocol(path):
 
 
 def _placement(raw, binder, endpoints):
-    options = ("mode", "anchor", "anchor_type", "library_path", "pair_types", "partner_types",
+    options = ("mode", "anchor", "anchor_type", "repack_anchor", "library_path", "pair_types", "partner_types",
                "position_selector", "pair_count", "scan_workers")
     raw = _fields(raw, "placement", optional=options)
     mode = raw.get("mode", "interface")
@@ -90,7 +90,7 @@ def _placement(raw, binder, endpoints):
     if "library_path" in raw:
         result["library_path"] = raw["library_path"]
     if mode == "core":
-        if "anchor" in raw or "anchor_type" in raw:
+        if {"anchor", "anchor_type", "repack_anchor"} & raw.keys():
             raise ValueError("core placement does not take a target anchor")
         result["position_selector"] = raw.get(
             "position_selector", "not surface() and not interface(interface_distance=4.5)")
@@ -102,8 +102,15 @@ def _placement(raw, binder, endpoints):
         if anchor.split(":", 1)[0] == binder:
             raise ValueError("target placement anchor cannot be on the binder chain")
         result["anchor"] = anchor
+        # Existing saved protocols may opt into this old identity filter.
+        # Without it, the observed target identity and the pair allowlist
+        # determine valid orientations (including His on the fixed chain).
         if "anchor_type" in raw:
             result["anchor_residue"] = raw["anchor_type"]
+        if "repack_anchor" in raw:
+            if type(raw["repack_anchor"]) is not bool:
+                raise ValueError("placement.repack_anchor must be true or false")
+            result["repack_anchor"] = raw["repack_anchor"]
         if "position_selector" in raw:
             result["position_selector"] = raw["position_selector"]
     for name, value in (("pair_count", result["pair_count"]), ("scan_workers", result["parameters"]["scan_workers"])):

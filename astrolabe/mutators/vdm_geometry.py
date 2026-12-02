@@ -516,6 +516,15 @@ def _search_pair_geometry(*, structure_path, binder_chain, binder_sequence,
         stats["missing_library_families"] = sorted(missing)
         if library_size and not pairs:
             raise ValueError(f"vdm_pair library contains none of the requested families: {requested}")
+        # A fixed anchor's identity comes from the structure, not an assumed
+        # end of the allowlist. Drop other residues before fitting backbones.
+        library_endpoint_types = {aa for family in matched_families for aa in family.split("-")}
+        for index, spec in enumerate(specs):
+            if spec["sequence"] != "fixed":
+                continue
+            observed_sequence = chains[spec["chain"]][1]
+            choices[index] = [position for position in choices[index]
+                              if observed_sequence[position] in library_endpoint_types]
     elif library_size and not pairs:
         raise ValueError("vdm_pair library contains none of the requested legacy partner_types; use pair_types for a v2 library")
     target_sequences = {chain: seq for chain, (_, seq) in chains.items() if chain != binder_chain}

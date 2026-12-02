@@ -1,0 +1,113 @@
+diff --git a/vendor/proton_pottsmpnn/foundry/models/mpnn/src/mpnn/inference_engines/potts_mpnn_ph.py b/vendor/proton_pottsmpnn/foundry/models/mpnn/src/mpnn/inference_engines/potts_mpnn_ph.py
+index 4a0998b..a2a6869 100644
+--- a/vendor/proton_pottsmpnn/foundry/models/mpnn/src/mpnn/inference_engines/potts_mpnn_ph.py
++++ b/vendor/proton_pottsmpnn/foundry/models/mpnn/src/mpnn/inference_engines/potts_mpnn_ph.py
+@@ -206,7 +206,7 @@ class PHDesignCriteria:
+     # --- multi-center placement (pin a SET of protonated centers, redesign the union of their
+     #     neighbourhoods). center_count == 1 reproduces the single-center behavior. ---
+     center_count: int = 1
+-    # explicit_centers: [{res_id, protonation_type}, ...] -> exactly ONE plan with those pins,
++    # explicit_centers: [{res_id, protonation_type, chain_id?}, ...] -> exactly ONE plan with those pins,
+     # bypassing the random site search (mix-and-match by hand). Its length overrides center_count.
+     explicit_centers: List[Dict] = field(default_factory=list)
+     # center_types: an EXACT protonation-type multiset e.g. ["ASP-P","ASP-P","HIS-P"] to place. Unlike
+@@ -548,8 +548,8 @@ def sample_criteria(params: Optional[Dict], rng) -> List[PHDesignCriteria]:
+ 
+ @dataclass
+ class PlacementPin:
+-    """One pinned protonated center."""
+-    position: int           # binder POSITION index into the sequence tensor S (ctx coord), not res_id
++    """One centre locked to its desired microstate, on binder or target."""
++    position: int           # complex index into the sequence tensor S, not res_id
+     protonation_type: str   # "HIS-P" | "ASP-P" | "GLU-P"
+     prot_idx: int           # ctx.encoding.token_to_idx[protonation_type]
+     dep_idxs: List[int]     # deprotonated-alternative token idxs (ctx.encoding of crit.dep_map[type])
+@@ -645,6 +645,7 @@ class PHDesignOutput:
+     # extended_tokens}. The last two are the binder sequence AT that step (1-letter + 3-letter/protonation
+     # token string), so any step's sequence can be saved. step 0 = initial seq.
+     energy_trajectory: Optional[List[Dict[str, Any]]] = None
++    center_state_observations: Optional[List[Dict[str, Any]]] = None
+ 
+     def design_id(self) -> str:
+         if self.protonation_type is not None and self.center_res_ids:
+@@ -676,6 +677,8 @@ class PHDesignOutput:
+             "center_res_ids": self.center_res_ids,
+             "center_protonation_types": self.center_protonation_types,
+             "selective_energies": self.selective_energies,
++            **({"center_state_observations": self.center_state_observations}
++               if self.center_state_observations is not None else {}),
+             "method": self.method,
+             "backend": self.backend,
+             "selective_source": self.selective_source,
+@@ -852,6 +855,7 @@ class PottsMPNNPHEngine(MPNNInferenceEngine):
+     """Foundry PottsMPNN engine + protonation-aware redesign methods."""
+ 
+     model_type = "potts_mpnn"
++    supports_chain_qualified_centers = True
+ 
+     # ------------------------------------------------------------------ #
+     # Model loading — vocab-aware (adds v6 / 30-token, HIS-S support)
+@@ -1442,8 +1446,17 @@ class PottsMPNNPHEngine(MPNNInferenceEngine):
+             return [PlacementPlan(pins=[], designable=designable, label="")]
+ 
+         if crit.explicit_centers:
+-            pins = [self._pin(ctx, crit, ctx.binder_pos_of_res_id(int(c["res_id"])),
+-                              str(c["protonation_type"])) for c in crit.explicit_centers]
++            pins = []
++            used = set()
++            for centre in crit.explicit_centers:
++                res_id = int(centre["res_id"])
++                chain_id = centre.get("chain_id")
++                position = (ctx.binder_pos_of_res_id(res_id) if chain_id is None
++                            else ctx.pos_of_chain_res_id(str(chain_id), res_id))
++                if position in used:
++                    raise ValueError("Explicit centres must refer to distinct physical positions.")
++                used.add(position)
++                pins.append(self._pin(ctx, crit, position, str(centre["protonation_type"])))
+             plan = _finalize_plan(ctx, crit, pins)
+             return [plan] if plan is not None else []
+ 
+@@ -1559,6 +1572,7 @@ class PottsMPNNPHEngine(MPNNInferenceEngine):
+         sel_e = glob = pl_prob = pl_ent = None
+         n_neigh = center_res = proto = None
+         n_centers = center_res_ids = center_types = sel_each = None
++        center_states = None
+         score_positions = binder_idx
+         if plan is not None:
+             pins = plan.pins
+@@ -1581,6 +1595,14 @@ class PottsMPNNPHEngine(MPNNInferenceEngine):
+                 center_res = primary.res_id
+                 center_res_ids = [p.res_id for p in pins]
+                 center_types = [p.protonation_type for p in pins]
++                if any("chain_id" in centre for centre in crit.explicit_centers):
++                    center_states = [
++                        dict(chain_id=str(ctx.token_aa.chain_id[p.position]), res_id=p.res_id,
++                             target_token=str(ctx.encoding.idx_to_token[int(seq[p.position])]),
++                             contrast_tokens=[str(ctx.encoding.idx_to_token[idx]) for idx in p.dep_idxs],
++                             selective_energy=energy)
++                        for p, energy in zip(pins, sel_each, strict=True)
++                    ]
+             else:                                              # centre-free (greedy_energy_block): no pins
+                 sel_each, sel_e = [], 0.0
+ 
+@@ -1604,6 +1626,7 @@ class PottsMPNNPHEngine(MPNNInferenceEngine):
+             block_size=crit.block_size,     # solver knob: joint-move size (cost ~ V**block_size)
+             sweep_order=crit.sweep_order,   # solver knob: visit order of the designable positions
+             energy_trajectory=energy_trajectory,
++            center_state_observations=center_states,
+         )
+ 
+ 
+@@ -1864,6 +1887,12 @@ class _PHContext:
+                 f"res_id {res_id} is not a free binder position on chain {self.binder_chain}.")
+         return pos
+ 
++    def pos_of_chain_res_id(self, chain_id: str, res_id: int) -> int:
++        matches = np.flatnonzero((self.token_aa.chain_id == chain_id) & (self.token_aa.res_id == res_id))
++        if len(matches) != 1:
++            raise ValueError(f"Centre {chain_id}:{res_id} is missing or ambiguous in the model context.")
++        return int(matches[0])
++
+     def decode_canonical(self, seq: torch.Tensor, positions: Sequence[int]) -> str:
+         """Foldable one-letter over ``positions``: microstate -> canonical parent -> 1-letter."""
+         idx_to_token = self.encoding.idx_to_token

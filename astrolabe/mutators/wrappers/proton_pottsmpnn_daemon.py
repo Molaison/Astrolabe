@@ -587,38 +587,66 @@ def _validate_explicit_centers(
         for index, chain in enumerate(token_aa.chain_id)
         if str(chain) == binder_chain
     ]
-    position_by_res_id = {
-        int(token_aa.res_id[index]): binder_index
-        for binder_index, index in enumerate(binder_positions)
-    }
+    binder_ordinals = {index: order for order, index in enumerate(binder_positions)}
+    positions = {}
+    for index, (chain, res_id) in enumerate(zip(token_aa.chain_id, token_aa.res_id, strict=True)):
+        positions.setdefault((str(chain), int(res_id)), []).append(index)
     fixed = {int(position) for position in fixed_positions}
     forbidden = {str(token) for token in criteria.get("forbidden_tokens") or []}
+    seen = set()
     for center in centers:
         if not isinstance(center, dict) or "res_id" not in center:
             raise ValueError(
                 "Proton-PottsMPNN explicit_centers entries require res_id and "
                 "protonation_type."
             )
+        chain = str(center.get("chain_id", binder_chain))
+        res_id = int(center["res_id"])
+        key = (chain, res_id)
+        matches = positions.get(key, ())
+        if key in seen or len(matches) != 1:
+            raise ValueError(f"Proton-PottsMPNN centre {chain}:{res_id} is duplicate, missing or ambiguous.")
+        seen.add(key)
         protonation_type = str(center.get("protonation_type") or "").strip()
+        if chain != binder_chain:
+            # Target microstates condition the binder; they must not replace
+            # the native amino acid or consume the binder's fixed-site budget.
+            parent = str(token_aa.res_name[matches[0]]).upper()
+            neutral = {"HIS": "HIS-S", "ASP": "ASP-D", "GLU": "GLU-D"}.get(parent)
+            protonated = f"{parent}-P"
+            contrast = criteria["dep_map"].get(protonation_type, ())
+            if (neutral is None or protonation_type not in {neutral, protonated}
+                    or list(contrast) != [neutral if protonation_type == protonated else protonated]):
+                raise ValueError(f"Proton-PottsMPNN centre {chain}:{res_id} must switch two states of native {parent}.")
+            continue
         if protonation_type and protonation_type in forbidden:
             raise ValueError(
                 "Proton-PottsMPNN explicit centre "
                 f"protonation_type {protonation_type!r} is forbidden by "
                 "exclude_AA/forbidden_tokens."
             )
-        res_id = int(center["res_id"])
-        binder_index = position_by_res_id.get(res_id)
-        if binder_index is None:
-            raise ValueError(
-                f"Proton-PottsMPNN explicit centre res_id {res_id!r} is not in "
-                f"binder chain {binder_chain!r}."
-            )
-        if binder_index in fixed:
+        if binder_ordinals[matches[0]] in fixed:
             raise ValueError(
                 f"Proton-PottsMPNN explicit centre res_id {res_id!r} is a fixed "
                 "position; fixed residues cannot be redesigned or protonated by "
                 "the model."
             )
+
+
+def _validate_center_observations(metadata, criteria, binder_chain):
+    expected = {
+        (center.get("chain_id", binder_chain), int(center["res_id"])): center["protonation_type"]
+        for center in criteria["explicit_centers"]
+    }
+    observations = metadata.get("center_state_observations") or []
+    observed = {(center["chain_id"], center["res_id"]): center for center in observations}
+    if len(observed) != len(observations) or observed.keys() != expected.keys():
+        raise RuntimeError("Proton-PottsMPNN returned different physical centres from the request.")
+    for key, token in expected.items():
+        center = observed[key]
+        if (center["target_token"] != token or center["contrast_tokens"] != criteria["dep_map"][token]
+                or not math.isfinite(center["selective_energy"])):
+            raise RuntimeError(f"Proton-PottsMPNN did not apply the requested two states at {key}.")
 
 
 def _infer(runtime, message: dict[str, Any], output_dir: Path) -> dict[str, Any]:
@@ -661,6 +689,16 @@ def _infer(runtime, message: dict[str, Any], output_dir: Path) -> dict[str, Any]
         criteria_cls, dict(message.get("criteria") or {}), max_mutations
     )
     _validate_explicit_centers(criteria, token_aa, binder_chain, fixed_positions)
+    chain_qualified = any("chain_id" in center for center in criteria.get("explicit_centers") or [])
+    if chain_qualified:
+        if any(center.get("chain_id", binder_chain) not in chain_sequences
+               for center in criteria["explicit_centers"]):
+            raise ValueError("Proton-PottsMPNN centres must belong to the declared complex chains.")
+        if not getattr(engine, "supports_chain_qualified_centers", False):
+            raise ValueError("Target-chain centres require the Astrolabe-patched Proton source; "
+                             "set GH_PROTON_POTTSMPNN_REPO to that source directory.")
+        if criteria.get("method") != "block_descent" or criteria.get("backend", "potts") != "potts":
+            raise ValueError("Target-chain centres require Proton block_descent with the Potts backend.")
     seed = int(message.get("seed", 0))
     n_jobs = max(1, int(message.get("n_jobs", 1) or 1))
     _timing("parse_validate_mask", started, message.get("id"))
@@ -683,6 +721,9 @@ def _infer(runtime, message: dict[str, Any], output_dir: Path) -> dict[str, Any]
     if not designs:
         raise RuntimeError("Proton-PottsMPNN engine returned no designs.")
     selected = designs[0]
+    selected_metadata = _design_metadata(selected)
+    if chain_qualified:
+        _validate_center_observations(selected_metadata, criteria, binder_chain)
     if str(selected.canonical_sequence) != str(selected.canonical_sequence).strip().upper():
         raise RuntimeError("Proton-PottsMPNN selected sequence is not canonical uppercase.")
     if len(str(selected.canonical_sequence)) != len(binder_sequence):
@@ -702,7 +743,7 @@ def _infer(runtime, message: dict[str, Any], output_dir: Path) -> dict[str, Any]
         "criteria": criteria,
         "seed": seed,
         "seed_provenance": message.get("seed_provenance"),
-        "selected": _design_metadata(selected),
+        "selected": selected_metadata,
         "designs": [_design_metadata(design) for design in designs],
         "seed_energies": seed_energies,
     }
@@ -712,7 +753,7 @@ def _infer(runtime, message: dict[str, Any], output_dir: Path) -> dict[str, Any]
     _write_json_atomic(raw_output_path, raw_payload)
     _timing("serialize_write", started, request_id)
     return {
-        "selected": _design_metadata(selected),
+        "selected": selected_metadata,
         "designs_considered": len(designs),
         "raw_output_path": str(raw_output_path),
         "seed_energies": seed_energies,

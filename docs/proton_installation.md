@@ -1,12 +1,15 @@
 # Proton-PottsMPNN installation and supported boundary
 
 Astrolabe includes the selected Proton source at upstream commit
-`09682abfa7d20e0abcdeea0490b7a4b1c190aee3`, plus five declared patches.
+`09682abfa7d20e0abcdeea0490b7a4b1c190aee3`, plus the declared local patches.
 `vendor/proton_pottsmpnn/SOURCE_PROVENANCE.json` records each source file,
 its upstream Git blob, SHA256 and size, and the patch order and working
 directories. Reversing the patches reconstructs the pinned upstream files.
 The patches preserve the design mask and add the existing histidine/network
-proposal behavior. This is a patched adapter, not pristine upstream execution.
+proposal behavior and chain-qualified target centres. Target-centred Potts
+block descent requires the patched source. A configured external checkout
+without this patch is rejected rather than interpreting a target residue
+number on the binder. Unqualified binder centres keep their prior runtime path.
 
 The public source archive contains these sources and patches. The Python wheel
 contains the Astrolabe interfaces; it does not contain vendor code. Run model

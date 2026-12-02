@@ -120,6 +120,8 @@ def _proton_proposal(request):
             "native_designable_budget": feature["criteria"]["max_mutations"],
             "pin_budget": feature["pin_budget"],
             "realized_edits": telemetry[assembly]["n_edits"],
+            **({"center_states": native["selected"]["center_state_observations"]}
+               if "center_state_observations" in native["selected"] else {}),
             **({"placement_source": {
                 "producer": request.structures[source][assembly].producer,
                 "request_id": request.structures[source][assembly].request_id,

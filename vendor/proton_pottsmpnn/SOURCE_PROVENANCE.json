@@ -784,7 +784,8 @@
     "patches/vendor/proton_pottsmpnn/03_geometry_joint_network.patch": "7c7e5d337b68c99789145ccea2be7cc3ec6bd8917940a57e22b53251232db0c5",
     "patches/vendor/proton_pottsmpnn/04_network_only_proposals.patch": "c4301a87d1bd3d1c9ac71100c70a8d83c4f202904c1a6ecb2920e5940e520cad",
     "patches/vendor/proton_pottsmpnn/05_best_effort_pair_roles.patch": "f0808ed53206a33f317f0d4c3ca199c05ede168194213ddd66a9f0cde7717c80",
-    "patches/vendor/proton_pottsmpnn/06_lifecycle_boundaries.patch": "5603ecac51c950d9c77db0083e5292daa5540d0df784d1d6aa0b1c046cd5ede1"
+    "patches/vendor/proton_pottsmpnn/06_lifecycle_boundaries.patch": "5603ecac51c950d9c77db0083e5292daa5540d0df784d1d6aa0b1c046cd5ede1",
+    "patches/vendor/proton_pottsmpnn/07_chain_qualified_centers.patch": "f6b9a7995b03d66c1f209fee6fea776b51bb817b6fa5c74d43a5b2bd014ff5bd"
   },
   "local_patch_workdirs": {
     "patches/vendor/proton_pottsmpnn/01_preserve_design_mask.patch": ".",
@@ -792,7 +793,8 @@
     "patches/vendor/proton_pottsmpnn/03_geometry_joint_network.patch": "vendor/proton_pottsmpnn",
     "patches/vendor/proton_pottsmpnn/04_network_only_proposals.patch": ".",
     "patches/vendor/proton_pottsmpnn/05_best_effort_pair_roles.patch": ".",
-    "patches/vendor/proton_pottsmpnn/06_lifecycle_boundaries.patch": "."
+    "patches/vendor/proton_pottsmpnn/06_lifecycle_boundaries.patch": ".",
+    "patches/vendor/proton_pottsmpnn/07_chain_qualified_centers.patch": "."
   },
   "patch_chain_verified": {
     "method": "Reverse patches 6..1 with zero fuzz, match upstream Git blobs, apply 1..6 and match original bytes",
