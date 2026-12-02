@@ -212,8 +212,12 @@ def validate_proposal_batch(cfg, stages, terms, evaluator_terms, *, effective_mu
     batch = ProposalBatchConfig.parse(raw)
     if batch.prefetch and cfg.get("proposal_only"):
         raise ValueError("mutator.proposal_batch.prefetch: requires an ordinary Trial with an Evaluator")
-    if cfg.get("search") is not None or cfg.get("recovery") is not None:
-        raise ValueError("mutator.proposal_batch: search and durable recovery are not supported")
+    if cfg.get("search") is not None:
+        raise ValueError("mutator.proposal_batch: explicit search is not supported")
+    if cfg.get("recovery") is not None:
+        from astrolabe.design.trajectory_recovery import validate_trajectory_recovery
+
+        validate_trajectory_recovery(cfg, stages, effective_mutators or terms, evaluator_terms)
     default_stage = stages.get("default") or {}
     diagnostics = mutator.get("state_conflict_diagnostics") or {}
     if mutator.get("stack_pre_update") or (isinstance(diagnostics, Mapping) and diagnostics.get("enabled")):

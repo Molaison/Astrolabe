@@ -371,6 +371,9 @@ class DecisionState:
     observation_state: Blob | None = field(
         default=None, metadata={"omit_none": True}
     )
+    unscored_attempts: Blob | None = field(
+        default=None, metadata={"omit_none": True}
+    )
 
     def __post_init__(self) -> None:
         if self.schema != DECISION_STATE_SCHEMA:
@@ -725,6 +728,19 @@ def snapshot_decision_state(decisions: Any, data: DataStore) -> DecisionState:
         raise UnsupportedPortableNativeState(
             "Decisions score and evaluation step histories differ"
         )
+    unscored_steps = sorted(set(decisions.sequences) - set(score_steps))
+    all_steps = set(score_steps) | set(unscored_steps)
+    if any(set(history) != all_steps for history in (
+        decisions.sequences, decisions.scores_detail, decisions.stage_history
+    )):
+        raise UnsupportedPortableNativeState("Decisions has incomplete attempt history")
+    unscored_attempts = None
+    if unscored_steps:
+        unscored_attempts = store_numeric_tree(data, [
+            (step, decisions.sequences[step], decisions.scores_detail[step],
+             decisions.stage_history[step])
+            for step in unscored_steps
+        ])
     if any(
         type(decisions.evaluation_results[step]) is not StandardScores
         for step in score_steps
@@ -833,6 +849,7 @@ def snapshot_decision_state(decisions: Any, data: DataStore) -> DecisionState:
         evaluation_scores=evaluations,
         assessments=tuple(assessments),
         observation_state=observation_state,
+        unscored_attempts=unscored_attempts,
     )
 
 
@@ -840,6 +857,8 @@ def restore_decision_state(
     state: DecisionState,
     data: DataStore,
     destination: Path | str,
+    *,
+    preserve_paths: bool = False,
 ) -> Any:
     """Reconstruct the legacy owner without replaying its scientific methods."""
     from astrolabe.decision_maker import DecisionAssessment, Decisions
@@ -860,6 +879,7 @@ def restore_decision_state(
             item.value,
             data,
             destination / "scores" / f"step_{item.step:08d}",
+            preserve_paths=preserve_paths,
         )
         for item in state.evaluation_scores
     }
@@ -878,6 +898,13 @@ def restore_decision_state(
     decisions.accepted_steps = list(state.accepted_steps)
     decisions.last_accepted = state.last_accepted
     decisions.stage_history = dict(state.stage_history)
+    if state.unscored_attempts is not None:
+        for step, sequences, details, stage in read_numeric_tree(data, state.unscored_attempts):
+            if step in decisions.sequences:
+                raise UnsupportedPortableNativeState("Duplicate unscored attempt step")
+            decisions.sequences[step] = sequences
+            decisions.scores_detail[step] = details
+            decisions.stage_history[step] = stage
     decisions.row_history = list(rows)
     decisions.assessments = []
     # Older records contain no attempt identities or assessment evidence.
@@ -900,6 +927,7 @@ def restore_decision_state(
                     assessment.evaluation_scores,
                     data,
                     destination / "assessments" / f"assessment_{index:08d}",
+                    preserve_paths=preserve_paths,
                 )
             )
             decisions.assessments.append(

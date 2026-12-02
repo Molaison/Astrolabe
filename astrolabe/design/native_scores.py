@@ -863,6 +863,8 @@ def _restore_scores(
     data: DataStore,
     destination: Path,
     active_blobs: set[Blob],
+    *,
+    preserve_paths: bool = False,
 ) -> Any:
     envelope = data.get(blob, NATIVE_SCORES_ENVELOPE_CODEC)
     if not isinstance(envelope, NativeScoresEnvelope):
@@ -872,7 +874,15 @@ def _restore_scores(
 
     expected_fields = tuple(field.name for field in fields(StandardScores))
     extensions = _validate_field_layout(envelope, expected_fields)
-    targets = _restore_structures(envelope, data, destination)
+    if preserve_paths:
+        targets = tuple(Path(item.original_path) for item in envelope.structures)
+        for target, item in zip(targets, envelope.structures, strict=True):
+            if not target.is_file() or target.read_bytes() != data.get(
+                item.content, NATIVE_STRUCTURE_BYTES_CODEC
+            ):
+                raise ValueError(f"Trajectory coordinate source changed or is missing: {target}")
+    else:
+        targets = _restore_structures(envelope, data, destination)
     values: dict[str, Any] = {}
     for row in envelope.fields:
         encoded = data.get(row.value, NATIVE_SCORES_FIELD_CODEC)
@@ -907,8 +917,9 @@ def restore_scores(
     destination: Path | str,
     *,
     _active_blobs: set[Blob] | None = None,
+    preserve_paths: bool = False,
 ) -> Any:
-    """Restore exact native score fields and selected structure files."""
+    """Restore score fields, optionally verify and retain original coordinates."""
 
     if not isinstance(blob, Blob):
         raise TypeError("blob must be a Blob")
@@ -925,7 +936,9 @@ def restore_scores(
         )
     active_blobs.add(blob)
     try:
-        return _restore_scores(blob, data, Path(destination), active_blobs)
+        return _restore_scores(
+            blob, data, Path(destination), active_blobs, preserve_paths=preserve_paths
+        )
     finally:
         active_blobs.remove(blob)
 

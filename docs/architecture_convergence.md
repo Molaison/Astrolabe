@@ -181,6 +181,41 @@ Normal direct stage rejection keeps the previously accepted mutation while resto
 
 The overlap default bounds unconsumed finalizations to `max_workers + 1`. Success results preserve request order. Errors are now surfaced in request order and backpressure stops later submission after an observed failure; this is an explicit error-handling improvement, not a claim of identical simultaneous-error precedence to the old unbounded producer loop.
 
+### Ordinary trajectory recovery
+
+普通同步 `mutator.proposal_batch` 可通过 `astrolabe run` 显式选择
+`recovery.mode=durable` 和 `recovery.resume=false`。恢复时沿用原任务与覆盖项，
+设 `recovery.resume=true`，并把 `out_dir` 指向已有的具体运行目录，例如
+`OUT/TASK/001_run`。运行目录保留 `.trajectory/journal.sqlite`、配套数据和原坐标。
+恢复会核对有效配置、实现来源、命名输入及选用的 ProteinMPNN 权重。编排器默认仍为
+`process_lifetime`。旧 `execution.json`、`execution_audit.json`、`scores.csv`
+和 `proposal_steps/` 可以读历史。恢复要求新运行的 `.trajectory` 日志。
+显式 portable-native 和 configured refinement 各自使用原恢复协议。
+
+Runtime 在发出求值或补充提案批次前登记请求。完成回执携带结果和调用后的 RNG。
+发出后缺终态的批次整批保持 `unknown`，包括批次内部分调用已经返回的情形。
+恢复时从已提交的候选、Decision 历史、阶段与引用、提案游标及 Predocker 缓存重建运行态。
+已完成的求值和补货从回执交付。同一 Trial 内的 Decision 和直接阶段试进仍由原 owner
+执行，阶段回退保留已经接受的突变。换父、换阶段或证据变化继续按提案供给器的现有规则弃用未领取的抽样。
+坐标原地址参与缓存键，恢复会核对源坐标，保留原地址。损坏坐标导致拒绝时，已完成的运行保留原有终态回执。
+
+恢复范围包括 CPU Sequence／Dummy、定长共享 Segment、序列 Selector、同步 MCMC、
+XMix 和 ProteinMPNN。支持 ProteinMPNN 前置的 `all_alanine` 和 `align`，
+以及 `plddt`、`sequence_residue_fraction` 和阶段表达式。普通路线的后台预取、
+带动态位点或 native sidecar 的 Predocker、活 pose、变长提案、transition-consistency
+gate 和 GPU 预测不在此协议范围。Predocker 派生交付及默认置信度仍由各自模块发布。
+
+f102 CPU CLI 使用 `e0ae2f4` 基线，每组固定 seed 17 与每 Trial 一个共享位点预算。
+Sequence/Dummy/MCMC 对照各完成 1 次根评价、4 次 Trial、4 次阶段重评和 2 次 MCMC
+真实请求。第一步接受，后三步拒绝，四次试进回退。第 2 步提交后以 `SIGKILL`
+终止，恢复领取批次 2 的第 1、2 抽，索引从零开始。Dummy/ProteinMPNN 对照各完成
+1 次根评价、4 次 Trial 和 4 次原权重 CPU ProteinMPNN 请求。第 2 步完成求值后中断，
+恢复只调用第 3、4 步，缓存消费从 2 接续到 3、4。26 个配对 Cα 的实际坐标与不中断组一致，
+对齐后相对原坐标的最大位移为 42.171 Å。两组的 CSV、Decision 记录、候选、
+预算和 Python／NumPy／Torch 下一组 RNG 取值一致。已发无终态、改步数上限、改参考文件、
+改已提交原坐标及旧目录各有拒绝对照。验收未运行结构预测。
+证据目录为 `/xcf26/zpzeng/.cache/astrolabe-implementation.R1G2gTsB/evidence/06`。
+
 ## Evidence levels
 
 Mol-1 is a narrow native-family adapter port (source `9e85ad16`, separate base/Constraint weights), not a legacy runtime merge. Auto selects from merged request constraints and dynamic hints, freezes both switchable assets, and replaces the current native client only after normal shutdown. Constraint-only legacy configuration remains supported. Real deterministic base → Constraint → base requests on the main integration tree matched their native atom coordinates/confidence exactly and stopped the previous process at each switch; 13 selection/input routes and 15 existing checks passed. Non-deterministic comparisons are retained as failures. Full recovery/service/performance qualification and daily promotion remain pending ([usage](mol1_constraint.md)).

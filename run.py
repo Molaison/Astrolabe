@@ -3340,8 +3340,14 @@ def run_optimization_loop(
     runtime_config: Dict,
     *,
     initial_loader=None,
+    trajectory=None,
 ) -> Any:
     """Delegate the canonical optimization lifecycle to the native flow owner."""
+    if trajectory is not None:
+        return trajectory.optimize(
+            loss_computer, stage_manager, runtime_config, initial_loader=initial_loader,
+            initialize=_initialize_optimization_state, advance=_advance_optimization_state,
+        )
     from astrolabe.design.native_flow import run_native_optimization
 
     return run_native_optimization(
@@ -3459,14 +3465,23 @@ def _run_pipeline(cfg, *, explicit_core=None) -> None:
     """Execute a single astrolabe run."""
     args = None
     recipe = None
+    trajectory = None
     succeeded = False
     active_error = None
+
+    def finish(state, error=None):
+        if state == "completed" or trajectory is None or not trajectory.previously_completed:
+            _finish_run_provenance(args, state, error=error)
+
     try:
         recovery = (
             cfg.get("recovery") if hasattr(cfg, "get")
             else getattr(cfg, "recovery", None)
         )
-        if recovery is not None:
+        from astrolabe.design.trajectory_recovery import selects_trajectory_recovery
+
+        ordinary_recovery = selects_trajectory_recovery(cfg)
+        if recovery is not None and not ordinary_recovery:
             evaluator_conf = _config_get(cfg, "evaluator", None)
             terms = _config_get(evaluator_conf, "evaluator_terms", {}) or {}
             if any(str(_config_get(term, "_type", "")).strip().lower() == "generated_structure"
@@ -3491,7 +3506,12 @@ def _run_pipeline(cfg, *, explicit_core=None) -> None:
             logging.info("Starting durable Astrolabe design pipeline")
             recipe.run()
         else:
-            args = parse_arguments(cfg)
+            if ordinary_recovery:
+                from astrolabe.design.trajectory_recovery import open_trajectory
+
+                args, trajectory = open_trajectory(cfg, sys.modules[__name__])
+            else:
+                args = parse_arguments(cfg)
             setup_logging(args.out_dir, getattr(args, "logging", None))
             logging.info("Starting Astrolabe design pipeline")
 
@@ -3545,7 +3565,7 @@ def _run_pipeline(cfg, *, explicit_core=None) -> None:
                 with supply.running() if supply is not None else nullcontext():
                     run_optimization_loop(
                         args, loss_computer, None, stage_manager, runtime_config,
-                        initial_loader=initial_loader,
+                        initial_loader=initial_loader, trajectory=trajectory,
                     )
         logging.info("Pipeline completed successfully")
         succeeded = True
@@ -3554,16 +3574,16 @@ def _run_pipeline(cfg, *, explicit_core=None) -> None:
         # Include full traceback in debug/info logs.
         logging.exception("Pipeline failed")
         active_error = exc
-        _finish_run_provenance(args, "failed", error=exc)
+        finish("failed", exc)
         raise
     except BaseException as exc:
         # Interruptions (KeyboardInterrupt/SystemExit) must never be recorded as
         # completion; provenance keeps the failure visible for the run directory.
         active_error = exc
-        _finish_run_provenance(args, "interrupted", error=exc)
+        finish("interrupted", exc)
         raise
     else:
-        _finish_run_provenance(args, "completed")
+        finish("completed")
     finally:
         cleanup_error = None
         report = None
@@ -3584,14 +3604,18 @@ def _run_pipeline(cfg, *, explicit_core=None) -> None:
                 cleanup_error = RuntimeError("Pipeline resources have unresolved cleanup")
             cleanup_error.cleanup_report = report
             cleanup_error.cleanup_owner = global_config.get_const("resource_owner")
-        _cleanup_auto_managed_raw_dir(
-            args=args, succeeded=succeeded and cleanup_error is None)
+        try:
+            _cleanup_auto_managed_raw_dir(
+                args=args, succeeded=succeeded and cleanup_error is None)
+        finally:
+            if trajectory is not None:
+                trajectory.close()
         if cleanup_error is not None:
             if active_error is not None:
                 active_error.add_note(f"pipeline cleanup failed: {cleanup_error!r}")
                 active_error.cleanup_error = cleanup_error
             else:
-                _finish_run_provenance(args, "failed", error=cleanup_error)
+                finish("failed", cleanup_error)
                 raise cleanup_error
 
 

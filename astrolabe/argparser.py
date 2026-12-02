@@ -105,6 +105,7 @@ def parse_arguments(
     *,
     existing_run_dir=None,
     persist_config: bool = True,
+    retain_default_raw: bool = False,
 ):
     if type(persist_config) is not bool:
         raise TypeError("persist_config must be boolean")
@@ -158,6 +159,9 @@ def parse_arguments(
 
     if explicit_raw_dir is not None:
         raw_dir = pathlib.Path(str(explicit_raw_dir)).expanduser()
+        raw_dir.mkdir(parents=True, exist_ok=True)
+    elif retain_default_raw:
+        raw_dir = args.out_dir / "raw_model_results"
         raw_dir.mkdir(parents=True, exist_ok=True)
     else:
         run_name = f"{args.task_name}_{pathlib.Path(args.out_dir).name}"

@@ -50,6 +50,12 @@ def native_call(phase, function, *args, **kwargs):
     return owner.call(phase, function, args, kwargs)
 
 
+def native_proposal_refill(function, *, parent, scores, step):
+    """Only the durable Trial journals actual refills of the ordinary supply."""
+    refill = getattr(_ACTIVE.get(), "proposal_refill", None)
+    return function() if refill is None else refill(function, parent, scores, step)
+
+
 def native_phase(phase):
     """Keep standalone owner functions callable outside a design run."""
     if phase not in _BOUNDARIES:
@@ -78,12 +84,11 @@ def _translate(stage_manager, data):
     return translate_legacy_state(assemblies=stage_manager.all_oligos, data=data)
 
 
-def _project(scores, translation, data, resources, decisions, stage_manager, revision, history):
+def _project(scores, translation, data, decisions, stage_manager, history, *,
+             process_resource=None, checkpoint=None):
     candidate = translation.candidate
-    resource = resources.retain(scores, label="native-scores", candidate=candidate.identity,
-                                revision=revision)
     evidence = standard_scores_to_evidence(scores, translation.system, candidate, data,
-        state=translation.state, process_resource=resource)
+        state=translation.state, process_resource=process_resource)
     # Decisions already computed this value under the active objective. A
     # projection must not call the loss or draw acceptance RNG a second time.
     value = float(decisions.scores[decisions.last_accepted])
@@ -101,8 +106,12 @@ def _project(scores, translation, data, resources, decisions, stage_manager, rev
         "current_negative_design_complexes", "current_transition_consistency_gate",
     )}
     objective = key_for(("native-stage-objective/v3", stage, effective, losses))
-    inputs = manifest((Dependency("evidence", evidence.identity),
-                       Dependency("objective", objective), Dependency("history", history.revision)))
+    inputs = manifest((
+        Dependency("evidence", evidence.identity),
+        Dependency("objective", objective),
+        Dependency("history", history.revision),
+        *((Dependency("trajectory-state", checkpoint.identity),) if checkpoint else ()),
+    ))
     return Scored(candidate, evidence, Assessment(evidence.identity, objective, history.revision,
                                                  (value,), (), inputs))
 
@@ -209,8 +218,12 @@ class NativeFlow:
         translated = _translate(self.stages, self.data)
         if translated.system != self.system:
             raise ContractConflict("A native operation changed the declared molecular topology")
-        return _project(self.current, translated, self.data, self.resources, self.decisions,
-                        self.stages, self.revision, runtime.history)
+        resource = self.resources.retain(
+            self.current, label="native-scores", candidate=translated.candidate.identity,
+            revision=self.revision,
+        )
+        return _project(self.current, translated, self.data, self.decisions,
+                        self.stages, runtime.history, process_resource=resource)
 
     def root(self, candidate, runtime):
         with self.active(runtime):
@@ -270,21 +283,26 @@ def run_native_optimization(args, loss_computer, stage_manager, runtime_config, 
             flow.close()
 
 
-def _write_execution_summary(args, runtime, *, state):
+def _write_execution_summary(args, runtime, *, state, recovery="process_lifetime"):
     out_dir = getattr(args, "out_dir", None)
     if out_dir is None:
         return
     path = Path(out_dir) / "execution.json"
     attempts = []
-    for row in runtime._records("attempt").values():
+    rows = runtime._records("attempt")
+    durable = {item.identity: item for item in runtime.attempts()} if runtime.root else {}
+    for identity, row in rows.items():
         attempt = {"component": row["component"], "boundary": row["boundary"],
                    "status": row["status"]}
+        if identity in durable:
+            item = durable[identity]
+            attempt.update(id=identity, work=item.key.work_id, call=item.key.named_round, status=item.status)
         if row["status"] == "failed" and "error" in row:
             attempt["error"] = row["error"]
         attempts.append(attempt)
     checkpoint = runtime.load("run/state")
     history = checkpoint["history"] if checkpoint is not None else runtime.history
-    payload = {"runner": "astrolabe.design.coordinator", "recovery": "process_lifetime",
+    payload = {"runner": "astrolabe.design.coordinator", "recovery": recovery,
                "state": state, "advances": len(history.records), "attempts": attempts}
     temporary = path.with_suffix(".json.tmp")
     temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")

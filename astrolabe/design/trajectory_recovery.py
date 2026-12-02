@@ -1,0 +1,432 @@
+"""Durable continuation of the ordinary synchronous proposal-batch Trial."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from importlib.metadata import PackageNotFoundError, version
+import logging
+import os
+from pathlib import Path
+import sys
+
+from omegaconf import OmegaConf
+
+from astrolabe.core import global_config
+from astrolabe.mutator_config import (
+    ProposalBatchConfig, is_sequence_proposal_selector, legacy_mutator_selectors,
+    mutator_implementation, mutator_position_selector,
+)
+from astrolabe.predocker_config import referenced_predockers
+from .store import design_codec
+
+
+JOURNAL_DIR = ".trajectory"
+
+
+def selects_trajectory_recovery(cfg):
+    recovery = cfg.get("recovery")
+    if recovery is None:
+        return False
+    if (cfg.get("mutator") or {}).get("proposal_batch") is not None:
+        return True
+    if recovery.get("resume") is True and cfg.get("out_dir"):
+        return (Path(cfg.out_dir).expanduser() / JOURNAL_DIR).exists()
+    return False
+
+
+def open_trajectory(cfg, run_module):
+    from astrolabe.component_config import merge_component_config
+    from astrolabe.mutator_config import MUTATOR_DEFAULTS
+
+    mutator = cfg.mutator
+    terms = {
+        alias: merge_component_config(mutator, MUTATOR_DEFAULTS.get(mutator_implementation(term), ()),
+                                      term, resolve=False)
+        for alias, term in mutator.mutator_terms.items() if term is not None
+    }
+    recovery = validate_trajectory_recovery(
+        cfg, cfg.stages, terms, cfg.evaluator.evaluator_terms,
+    )
+    existing_dir = Path(cfg.out_dir).expanduser().resolve() if recovery.resume else None
+    if existing_dir is not None and not (existing_dir / JOURNAL_DIR / "journal.sqlite").is_file():
+        raise ValueError("No ordinary trajectory journal in out_dir; legacy run receipts cannot authorize recovery")
+    args = run_module.parse_arguments(
+        cfg, existing_run_dir=existing_dir, persist_config=not recovery.resume,
+        retain_default_raw=True,
+    )
+    torch = sys.modules.get("torch")
+    if torch is not None and torch.cuda.is_available():
+        raise ValueError("ordinary trajectory recovery requires CPU-only execution")
+    return args, DurableTrajectory(args, run_module, recovery)
+
+
+def validate_trajectory_recovery(cfg, stages, mutator_terms, evaluator_terms):
+    """Bound the live owners whose complete scientific state can be restored."""
+    from .portable_native_builder import read_recovery_policy
+
+    recovery = read_recovery_policy(cfg)
+    if recovery.resume and (cfg.get("repeats", 1) != 1 or cfg.get("repeat_plan")):
+        raise ValueError("ordinary trajectory recovery.resume requires one repeat")
+    batch = (cfg.get("mutator") or {}).get("proposal_batch")
+    if batch is None or ProposalBatchConfig.parse(batch).prefetch:
+        raise ValueError("ordinary trajectory recovery requires synchronous mutator.proposal_batch")
+    if cfg.get("explicit_core") is not None or cfg.get("search") is not None:
+        raise ValueError("ordinary trajectory recovery requires the ordinary evaluation route")
+    unsupported = (
+        "structure_start", "pre_eval_hooks", "post_eval_hooks", "enable_pyrosetta",
+        "dynamic_binding_site_enabled", "user_ccd", "homologies", "root_prediction_receipt",
+    )
+    for name in unsupported:
+        if cfg.get(name):
+            raise ValueError(f"ordinary trajectory recovery cannot restore {name}")
+    if os.environ.get("DEBUG") == "1":
+        raise ValueError("ordinary trajectory recovery requires DEBUG unset (live initial cache)")
+    if ((cfg.get("initializer") or {}).get("mode") or "random") not in (
+        "random", "aa_set", "x_mix", "mask_mix",
+    ):
+        raise ValueError("ordinary trajectory recovery requires a local sequence initializer")
+    default = stages["default"]
+    for alias, term in ((cfg.get("loss") or {}).get("loss_terms") or {}).items():
+        if term is not None and term.get("_type", alias) not in {
+            "plddt", "sequence_residue_fraction",
+        }:
+            raise ValueError(f"ordinary trajectory recovery cannot restore Loss {alias!r}")
+    evaluators = set()
+    aliases = set()
+    for stage in stages.values():
+        if stage is None:
+            continue
+        evaluators.add(stage.get("evaluator") or default["evaluator"])
+        names = stage.get("mutators") or default["mutators"]
+        aliases.update((names,) if isinstance(names, str) else names)
+    for alias in evaluators:
+        term = evaluator_terms.get(alias) or {}
+        if str(term.get("_type", "")).lower() not in {"sequence", "dummy"}:
+            raise ValueError(f"ordinary trajectory recovery does not support evaluator {alias!r}")
+        if term.get("structure_dir"):
+            raise ValueError("ordinary trajectory recovery owns Dummy's coordinate output paths")
+        if term.get("write_structure") and cfg.get("skip_complex_poses") is not True:
+            raise ValueError("ordinary trajectory recovery of Dummy coordinates requires skip_complex_poses=true")
+    predockers = (cfg.get("predocker") or {}).get("predocker_terms") or {}
+    legacy_selectors = legacy_mutator_selectors(cfg["mutator"].get("selector_expression"), aliases)
+    for alias in aliases:
+        term = mutator_terms.get(alias) or {}
+        kind = mutator_implementation(term)
+        if kind not in {"mcmc", "xmix", "proteinmpnn"} or (
+            kind == "mcmc" and term.get("mode", "substitution") != "substitution"
+        ):
+            raise ValueError(f"ordinary trajectory recovery does not support mutator {alias!r} ({kind})")
+        selector, _ = mutator_position_selector(alias, kind, term, legacy_selectors)
+        if term.get("supplemental_structures") or any(term.get(name) for name in (
+            "membrane_selector", "membrane_label_selectors",
+        )) or not is_sequence_proposal_selector(selector):
+            raise ValueError(f"ordinary trajectory recovery cannot restore {alias!r} structure-dependent selection")
+        for processor in referenced_predockers((term.get("predocker"),)):
+            if kind != "proteinmpnn" or (predockers.get(processor) or {}).get("_type") not in {
+                "all_alanine", "align",
+            }:
+                raise ValueError(f"ordinary trajectory recovery cannot restore Predocker {processor!r} for {alias!r}")
+    return recovery
+
+
+def _dependency_versions():
+    versions = {}
+    for name in ("numpy", "torch", "omegaconf", "biotite", "pyrosetta", "prody", "pandas"):
+        try:
+            versions[name] = version(name)
+        except PackageNotFoundError:
+            versions[name] = None
+    return versions
+
+
+def _scientific_contract(args, run_module):
+    from astrolabe.component_config import merge_component_config
+    from astrolabe.run_config_lifecycle import build_persisted_run_config
+    from .portable_native_builder import content_manifest, source_manifest
+    from .types import key_for
+
+    config = OmegaConf.to_container(build_persisted_run_config(args, resolve=True), resolve=False)
+    config.pop("recovery", None)
+    # Preserve ordering where it defines stage priority or the shared graph.
+    order = [tuple(config.get(name, {})) for name in ("stages", "seqs")]
+    named_files = global_config.get_const("named_files")
+    files = {f"named/{name}": value.file_path for name, value in named_files.items()}
+    weight_paths = {}
+    for alias in args.mutator.enabled_aliases:
+        term = args.mutator.mutator_terms[alias]
+        if mutator_implementation(term) == "proteinmpnn":
+            options = merge_component_config(args.mutator, ("LigandMPNN",), term, resolve=False)
+            weight_paths[f"mutator/{alias}/weights"] = options.checkpoint_protein_mpnn
+    files.update(weight_paths)
+    sources = source_manifest(run_module)
+    return key_for((
+        "astrolabe.ordinary-trajectory/v1", config, order, sources,
+        content_manifest(files, prefix="trajectory"),
+        sys.executable, tuple(sys.version_info[:3]), _dependency_versions(),
+        {name: os.environ.get(name) for name in (
+            "ASTROLABE_MODEL_EXECUTION", "ASTROLABE_MODEL_OWNER", "CUDA_VISIBLE_DEVICES",
+            "OMP_NUM_THREADS", "MKL_NUM_THREADS",
+        )},
+    ))
+
+
+@dataclass(frozen=True)
+class TrajectoryCall:
+    inputs: str
+
+
+class DurableTrajectory:
+    """Journal actual calls and reconnect coordinator successors to native state."""
+
+    fail_fast = True
+
+    def __init__(self, args, run_module, recovery):
+        from .legacy import LEGACY_REFERENCE_CODECS
+        from .operations import Components, operation
+        from .portable_native_state import PORTABLE_NATIVE_REFERENCE_CODECS
+        from .runtime import Runtime
+        from .types import Blob
+
+        self.args = args
+        self.root_dir = Path(args.out_dir).resolve() / JOURNAL_DIR
+        self.identity = _scientific_contract(args, run_module)
+        if recovery.resume and not (self.root_dir / "journal.sqlite").is_file():
+            raise ValueError("No ordinary trajectory journal in out_dir; legacy run receipts cannot authorize recovery")
+        if not recovery.resume and self.root_dir.exists():
+            raise FileExistsError(f"Ordinary trajectory journal already exists: {self.root_dir}")
+        reference_codecs = PORTABLE_NATIVE_REFERENCE_CODECS + LEGACY_REFERENCE_CODECS
+        names = ("native_prediction", "native_proposal_batch")
+        self.operations = {name: operation(
+            name, TrajectoryCall, Blob, self._invoke,
+            version="ordinary-trajectory/v1", model_identity=self.identity,
+            result_codec=design_codec, paid_boundary=name, reference_codecs=reference_codecs,
+        ) for name in names}
+        self.parts = Components(self.operations)
+        self.requirements = self.parts.requirements(names)
+        self.runtime = Runtime(
+            self.parts, root=self.root_dir, scientific_contract=self.identity,
+            require_existing=recovery.resume,
+        )
+        self.data = self.runtime.data
+        try:
+            self.previously_completed = self.runtime.load("run/manifest") is not None
+        except BaseException:
+            self.close()
+            raise
+        self._pending = None
+        self._live = None
+
+    def close(self):
+        self.runtime.close()
+
+    def _invoke(self, request):
+        if self._pending is None:
+            raise RuntimeError("Ordinary trajectory request has no live producer")
+        return self._pending()
+
+    def _record(self, phase, inputs, produce):
+        from .types import key_for
+
+        ordinal = self._ordinals.get(phase, 0)
+        self._ordinals[phase] = ordinal + 1
+        self._pending = lambda: self.data.put(produce(), design_codec)
+        try:
+            reference = self.runtime.call(
+                f"{phase}/{ordinal}", self.operations[phase], TrajectoryCall(key_for(inputs).digest)
+            )
+            return self.data.get(reference)
+        finally:
+            self._pending = None
+
+    def _restore_scores(self, blob):
+        from .native_scores import restore_scores
+
+        return restore_scores(blob, self.data, self.root_dir, preserve_paths=True)
+
+    def _bank_states(self):
+        return {alias: processor.snapshot_bank_state(binding=self.identity.digest).to_dict()
+                for alias, processor in global_config.predockers.items()}
+
+    def _restore_banks(self, states):
+        if states.keys() != global_config.predockers.keys():
+            raise ValueError("Checkpoint Predocker aliases differ from the current trajectory")
+        for alias, state in states.items():
+            global_config.predockers[alias].restore_bank_state(state, binding=self.identity.digest)
+
+    def call(self, phase, function, args, kwargs):
+        if phase != "prediction":
+            # Decisions, stage transactions and draw consumption run on the
+            # restored graph. Only producers of external results are journaled.
+            return function(*args, **kwargs)
+        return self._prediction(function, *args, **kwargs)
+
+    def _prediction(self, function, evaluator, inputs, runtime_config, **kwargs):
+        from astrolabe.evaluators.evidence import observe_evaluation_inputs
+        from astrolabe.execution_audit import _json_value
+        from .native_scores import snapshot_scores
+
+        journal = global_config.evaluation_journal
+        observations = observe_evaluation_inputs(inputs)
+        ordinal = self._ordinals.get("native_prediction", 0)
+        # Dummy can write its CPU control structure. Give each invocation an
+        # immutable address even when a rejected stage reuses a step number.
+        runtime_config = dict(runtime_config, _trajectory_coordinate_slot=str(
+            self.root_dir / "coordinates" / self.runtime._work / str(ordinal)
+        ))
+        begin = len(journal.invocations)
+
+        def produce():
+            scores = function(evaluator, inputs, runtime_config, **kwargs)
+            return {"scores": snapshot_scores(scores, self.data),
+                    "invocations": _json_value(journal.invocations[begin:])}
+
+        result = self._record("native_prediction", (
+            evaluator.alias, kwargs["step"], kwargs["detail"], self.stages.current_stage,
+            journal.current_execution_stage, _json_value(observations),
+        ), produce)
+        if len(journal.invocations) == begin:
+            journal.invocations.extend(result["invocations"])
+        return self._restore_scores(result["scores"])
+
+    def proposal_refill(self, function, parent, scores, step):
+        from astrolabe.mutators.state_protocol import file_reference, validate_reference
+        from .native_scores import snapshot_scores
+        from .portable_native_state import NUMERIC_TREE_CODEC, read_numeric_tree
+
+        def produce():
+            receipt, contexts = function()
+            paths = {path for call in receipt["proposal_calls"]
+                     for paths in call["structures"].values()
+                     for path in paths.values() if path}
+            return {
+                "batch": self.data.put((receipt, contexts), NUMERIC_TREE_CODEC),
+                "banks": self._bank_states(),
+                "coordinates": [file_reference(path) for path in sorted(paths)],
+            }
+
+        result = self._record("native_proposal_batch", (
+            step, parent, snapshot_scores(scores, self.data),
+        ), produce)
+        for reference in result["coordinates"]:
+            validate_reference(reference)
+        self._restore_banks(result["banks"])
+        return read_numeric_tree(self.data, result["batch"])
+
+    def _snapshot(self):
+        from astrolabe.execution_audit import _json_value
+        from .native_flow import _project, _translate
+        from .native_scores import snapshot_scores
+        from .portable_native_state import DECISION_STATE_CODEC, NUMERIC_TREE_CODEC, snapshot_decision_state
+
+        translated = _translate(self.stages, self.data)
+        if translated.system != self.system:
+            raise ValueError("Ordinary trajectory changed its declared topology")
+        journal = global_config.evaluation_journal
+        state = {
+            "candidate": translated.candidate,
+            "step": global_config.step,
+            "stage": self.stages.current_stage, "last_stage": self.stages.last_stage,
+            "stage_references": {
+                name: snapshot_scores(scores, self.data)
+                for name, scores in self.stages.stage_entry_reference_scores.items()
+            },
+            "current": snapshot_scores(self.current, self.data),
+            "decisions": self.data.put(snapshot_decision_state(self.decisions, self.data), DECISION_STATE_CODEC),
+            "supply": self.data.put(self.supply.checkpoint(self.current), NUMERIC_TREE_CODEC),
+            "runtime_config": self.data.put(self.runtime_config, NUMERIC_TREE_CODEC),
+            "banks": self._bank_states(),
+            "audit": _json_value({name: getattr(journal, name) for name in (
+                "invocations", "transitions", "cache_reuses", "observation_errors",
+            )}),
+        }
+        reference = self.data.put(state, design_codec)
+        self.runtime.save(f"trajectory/state/{reference.identity.digest}", state)
+        self._live = _project(self.current, translated, self.data, self.decisions,
+                              self.stages, self.runtime.history, checkpoint=reference)
+        return self._live
+
+    def _restore(self, parent):
+        from .portable_native_state import DECISION_STATE_CODEC, read_numeric_tree, restore_decision_state
+        from .runtime import ContractConflict
+
+        if parent == self._live:
+            return
+        checkpoint, = (dep.identity for dep in parent.assessment.inputs.dependencies
+                       if dep.role == "trajectory-state")
+        state = self.runtime.load(f"trajectory/state/{checkpoint.digest}")
+        if (state is None or self.data.put(state, design_codec).identity != checkpoint
+                or state["candidate"] != parent.candidate):
+            raise ContractConflict("Ordinary trajectory predecessor checkpoint is missing or inconsistent")
+        record = self.data.get(state["decisions"], DECISION_STATE_CODEC)
+        decisions = restore_decision_state(record, self.data, self.root_dir, preserve_paths=True)
+        accepted = next(item.value for item in record.evaluation_scores if item.step == record.last_accepted)
+        current = (decisions.evaluation_results[record.last_accepted] if state["current"] == accepted
+                   else self._restore_scores(state["current"]))
+        stage_refs = {name: self._restore_scores(blob) for name, blob in state["stage_references"].items()}
+        self._restore_banks(state["banks"])
+        self.context.apply_candidate(parent.candidate, data=self.data)
+        global_config.set_variable("step", state["step"])
+        self.stages.restore_trajectory_stage(state["stage"], state["last_stage"], stage_refs)
+        if self.decisions is None:
+            global_config.init_const("decisions", decisions)
+        else:
+            global_config.update_const("decisions", decisions)
+        self.decisions, self.current = decisions, current
+        self.supply.restore_checkpoint(read_numeric_tree(self.data, state["supply"]), current)
+        self.runtime_config.clear()
+        self.runtime_config.update(read_numeric_tree(self.data, state["runtime_config"]))
+        for name, values in state["audit"].items():
+            setattr(global_config.evaluation_journal, name, values)
+        self._live = parent
+
+    def root(self, candidate, runtime):
+        self._ordinals = {}
+        self.decisions, self.current = self.initialize(
+            self.args, self.loss, self.initial_loader(), self.stages, self.runtime_config,
+        )
+        return self._snapshot()
+
+    def perform(self, work, runtime):
+        from .types import Continuation, TrialOutcome
+
+        parent, = work.parents
+        self._restore(parent)
+        self._ordinals = {}
+        self.current, _accepted, stopped = self.advance(
+            self.args, self.loss, self.current, self.stages, self.runtime_config,
+            self.decisions, int(work.sample.index),
+        )
+        successor = self._snapshot()
+        return TrialOutcome(work.identity, "completed", (), (successor,), (),
+                            Continuation(successor, "scientific_early_stop" if stopped else None))
+
+    def optimize(self, loss, stages, runtime_config, *, initial_loader, initialize, advance):
+        from .coordinator import run
+        from .legacy import LegacyContext
+        from .native_flow import _ACTIVE, _write_execution_summary
+        from .successor_search import AcceptedSuccessorPolicy
+
+        self.loss, self.stages, self.runtime_config = loss, stages, runtime_config
+        self.supply = global_config.proposal_supply
+        self.initial_loader, self.initialize, self.advance = initial_loader, initialize, advance
+        self.decisions = self.current = None
+        self.context = LegacyContext()
+        translation = self.context.capture_candidate(assemblies=stages.all_oligos, data=self.data)
+        self.system = translation.system
+        if any(domain.length_bounds is not None for domain in self.system.domains):
+            raise ValueError("ordinary trajectory recovery requires fixed Segment lengths")
+        policy = AcceptedSuccessorPolicy(rounds=max(0, int(self.args.steps) - 1), seed=int(self.args.seed))
+        token = _ACTIVE.set(self)
+        state = "failed"
+        try:
+            result = run(self.system, translation.candidate, self, policy, self.runtime)
+            self._restore(result.selected[0])
+            self.decisions.dump_results(Path(self.args.out_dir), incremental=False)
+            state = "completed"
+            return self.current
+        finally:
+            _ACTIVE.reset(token)
+            if state == "completed" or not self.previously_completed:
+                try:
+                    _write_execution_summary(self.args, self.runtime, state=state, recovery="durable")
+                except Exception:
+                    logging.exception("Could not write ordinary trajectory execution summary")

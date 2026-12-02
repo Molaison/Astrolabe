@@ -54,7 +54,7 @@ Beads 的 `Astrolabe-izo` 有 78 个子工单，76 个已关闭，`.54` 阻塞�
 | 03 | 同一 typed Trial 可由多种策略调用 | 通过 | 正式 `DesignRun` CPU 示例跑通 trajectory、beam、population。已完成的 beam 可重新读取同一选择。[组合接口](../../astrolabe/design/composition.py) · [示例](../../examples/02_composable_sequence_search.py) |
 | 04 | 各家族的初始化、结构变换、选取、conditioning、packing 和提案可组成完整 typed 任务 | 实现不完整 | `PackRequest`、`ChooseArtifactRequest` 已有类型，完整配置示例的 `repeat_design` 及其通用操作 factory 无对应运行入口。现有核心和指定组合可执行。[目标用法](05_unified_framework_usage.md) · [运行 factory](../../astrolabe/configuration.py) |
 | 05 | 默认轨迹、直接组合、branch 和 collection 共用搜索驱动 | 通过 | Dummy/Sequence 的 `execution.json` 记录 `astrolabe.design.coordinator`。兼容入口和 branch/collection 从配置或 `ControlRun` 汇入 `drive()`。[入口矩阵](07_repository_control_audit.md) · [驱动](../../astrolabe/design/coordinator.py) |
-| 06 | 含普通提案批和 Predocker 的轨迹可跨进程恢复，保留父状态、RNG 和请求 | 实现不完整 | 默认轨迹的恢复为 `process_lifetime`。本次 CLI 用已有 CPU task 加 `recovery.mode=durable`，因 `mutator.proposal_batch` 明确拒绝。配置型 refinement 也拒绝恢复 Predocker 科学 sidecar。显式持久 refinement 和可移植 typed 路径支持各自范围。[预检](../../astrolabe/mutator_config.py) · [refinement](../../astrolabe/design/configured_refinement.py) · [默认回执](../../astrolabe/design/native_flow.py) |
+| 06 | 含普通提案批和 Predocker 的轨迹可跨进程恢复，保留父状态、RNG 和请求 | CPU 范围通过，原生预测未覆盖 | 普通 `proposal_batch` 可显式使用持久恢复。CPU CLI 核对了 MCMC 同父续抽、接受与回退、已发未知拒绝重发，以及 ProteinMPNN 实际消费 `all_alanine` 和 `align` 的坐标与缓存。普通旧回执保持 `process_lifetime`，显式 refinement 和 portable-native 各自读取原协议。[恢复合同和验收](../architecture_convergence.md#ordinary-trajectory-recovery) |
 
 ### 安装、常驻和优化
 

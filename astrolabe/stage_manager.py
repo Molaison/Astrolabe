@@ -225,6 +225,16 @@ class StageManager:
             )
         )
 
+    def restore_trajectory_stage(self, stage_name, last_stage, reference_scores):
+        """Restore a quiescent stage, including references from direct entry attempts."""
+        previous = self.stage_args[last_stage or "default"]
+        if set(reference_scores) - self.stage_args.keys():
+            raise ValueError("Checkpoint contains a reference for an unknown stage")
+        self.set_stage(stage_name)
+        self.last_stage = last_stage
+        self.last_setting = previous
+        self.stage_entry_reference_scores = reference_scores
+
     def get_current_stage(self) -> str:
         """Get the name of the current stage."""
         return self.current_stage

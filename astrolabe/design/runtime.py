@@ -100,7 +100,8 @@ def _blob(record):
 class Runtime:
     def __init__(self, operations=(), *, root: Path | str | None = None,
                  data: DataStore | None = None, budgets=None,
-                 scientific_contract: Key | None = None, on_checkpoint=None):
+                 scientific_contract: Key | None = None, on_checkpoint=None,
+                 require_existing=False):
         self.root = Path(root).resolve() if root is not None else None
         self.data = data if data is not None else DataStore(self.root / "data" if self.root else None)
         self.data.register(design_codec)
@@ -145,6 +146,8 @@ class Runtime:
                 self._connection.execute("PRAGMA journal_mode=PERSIST")
                 self._connection.execute("CREATE TABLE IF NOT EXISTS records (kind TEXT, name TEXT, value TEXT, PRIMARY KEY(kind,name))")
             existing = self._read("meta", "contract")
+            if require_existing and existing is None:
+                raise ContractConflict("No committed Runtime contract to resume")
             contract = {"revision": self.scientific_contract.digest,
                         "operations": {k: v.descriptor.identity.digest for k, v in self.operations.items()},
                         "budgets": self.budgets, "journal_version": 1}

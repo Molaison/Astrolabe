@@ -32,6 +32,12 @@
 raw/Score receipts and scientific identity checks own recovery. The observational
 `execution_audit.json` described below remains a separate artifact; it cannot
 authorize replay of an uncertain inference request.
+The ordinary synchronous `proposal_batch` Trial can explicitly select
+[`recovery.mode=durable`](architecture_convergence.md#ordinary-trajectory-recovery)
+for the supported CPU owners. It keeps the same accepted-successor policy and
+uses Runtime to bind an evaluator invocation or proposal refill to its work,
+input, result and RNG. The selected continuation binds the shared Segment
+candidate, Decisions, stage references, proposal cursor and Predocker cache.
 
 ```text
 CLI / Hydra -> Astrolabe.run -> run_repeats -> _run_pipeline
@@ -278,10 +284,10 @@ Set this individual field to the absolute original
 set `search.resume`. Old journals, checkpoints and unknown fences are untouched.
 DPLM requires `response_cache=false` for this durable profile. Predocker bank
 projections alone do not cover dynamic-site/sidecar state, so configured durable
-refinement rejects predockers before initialization. The legacy trajectory,
-pre-update stacks, dynamic stages and live poses retain their existing live-only
-or explicitly qualified portable boundaries. No arbitrary checkpoint migration
-is provided.
+refinement rejects predockers before initialization. Ordinary durable
+`proposal_batch` has its own qualified CPU profile. Pre-update stacks,
+transition-consistency gates and live poses remain outside that profile.
+Existing portable-native and refinement journals retain their own entry points.
 
 Initialization proof and current residency are separately observable.
 Partially failed pipeline/model initialization cannot be retried by ordinary

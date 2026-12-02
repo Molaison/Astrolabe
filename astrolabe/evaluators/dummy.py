@@ -78,6 +78,9 @@ class DummyEvaluator(Evaluator):
                 if raw_dir
                 else pathlib.Path("dummy_structures")
             )
+        if slot := runtime_config.get("_trajectory_coordinate_slot"):
+            # The durable owner retains each invocation's original coordinates.
+            structure_dir = pathlib.Path(slot)
         structure_dir.mkdir(parents=True, exist_ok=True)
 
         protein_chains = list(getattr(input_obj, "protein_chains", []) or [])

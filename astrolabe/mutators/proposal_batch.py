@@ -1289,6 +1289,27 @@ class TrajectoryProposalSupply:
         self.cpu_requests = ()
         self.next_draw = 0
 
+    def checkpoint(self, current_scores):
+        """Retain the undispatched draws only while their parent is current."""
+        if self.scores is not current_scores or self.receipt is None:
+            return None
+        return {
+            "parent": self.parent, "receipt": self.receipt,
+            "selector_contexts": self.selector_contexts, "next_draw": self.next_draw,
+        }
+
+    def restore_checkpoint(self, state, current_scores):
+        self._clear_pool()
+        if state is None:
+            return
+        self.parent = state["parent"]
+        self.receipt = state["receipt"]
+        self.selector_contexts = state["selector_contexts"]
+        self.next_draw = state["next_draw"]
+        if not 0 <= self.next_draw <= len(self.receipt["draw_attempts"]):
+            raise ValueError("Invalid trajectory proposal draw cursor")
+        self.scores = current_scores
+
     def invalidate(self, reason="run_failed"):
         self._clear_pool()
         if self.prefetch is not None:
@@ -1348,10 +1369,10 @@ class TrajectoryProposalSupply:
             tuple(conditions.get("negative_design_complexes") or ()),
             _proposal_parent_files(mutators, scores) if reusable and settings.count > 1 else (),
             current_mutation_count(), tuple(current.sequences.items()), tuple(current.segment_sequences.items()),
-            tuple(parent_receipt["parent_evaluation_invocation_ids"]), frozenset(current.protected),
+            tuple(parent_receipt["parent_evaluation_invocation_ids"]), tuple(sorted(current.protected)),
         )
         if self.prefetch is not None:
-            parent_inputs = (*parent[:-1], sorted(current.protected))
+            parent_inputs = parent
             parent_receipt["parent_digest"] = hashlib.sha256(
                 json.dumps(parent_inputs, separators=(",", ":"), allow_nan=False).encode(),
             ).hexdigest()
@@ -1375,13 +1396,20 @@ class TrajectoryProposalSupply:
                 proposal_runtime["vdm_sample_parent"] = {
                     **parent_receipt, "evaluator": stage_manager.execution_setting.evaluator,
                 }
-            self.receipt = run_proposal_batch(
-                args, stage_manager, scores, proposal_runtime,
-                step=step, pool=self.daemons, selector_contexts=contexts,
-                draw_limit=None if reusable else 1,
-                claim_cpu_refill=claim_cpu_refill if self.prefetch is not None else None,
+            def refill():
+                receipt = run_proposal_batch(
+                    args, stage_manager, scores, proposal_runtime,
+                    step=step, pool=self.daemons, selector_contexts=contexts,
+                    draw_limit=None if reusable else 1,
+                    claim_cpu_refill=claim_cpu_refill if self.prefetch is not None else None,
+                )
+                return receipt, tuple(contexts)
+
+            from astrolabe.design.native_flow import native_proposal_refill
+
+            self.receipt, self.selector_contexts = native_proposal_refill(
+                refill, parent=parent, scores=scores, step=step
             )
-            self.selector_contexts = tuple(contexts)
             self.parent = parent
             self.scores = scores
             input_digests = ({"input_digests": {request.alias: request.input_digest for request in self.cpu_requests}}
