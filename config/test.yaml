@@ -30,7 +30,7 @@ predocker:
       _type: chemnet_placer
       _for: ACD
 mutator:
-  selector_expression: "sse('H') and interface()"
+  selector_expression: "sse('H') and interface() and positions('31-40', protomer='A')"
   mutator_terms:
     LigandMPNN:
       _type: LigandMPNN
@@ -58,7 +58,7 @@ stages:
     oligo: [ACD]
     evaluator: Alphafold3
     mutators: [LigandMPNN]
-    # The old B quota did not name a protomer in this smoke configuration.
+    # The selector keeps the ten-site quota on A's variable segment. B is absent.
     mutation_num: 10
     weighted_score_expression: >-
       ACD.cross_contact_lis * 0.2 + ptm * 0.2 + hotspot_dsasa + iptm * 0.1

@@ -81,6 +81,7 @@ stages:
     mutators: [ "MCMC","LMPNN_wo_center" ]
     mutator_weights: [ 0.3, 0.7 ]
     oligo: [ "AC" ]
+    # The AC objective reads iptm, which the monomer ESMFold evaluator does not publish.
     evaluator: Alphafold3
     active_loss_terms: [ptm, iptm, plddt]
     weighted_score_expression: >-

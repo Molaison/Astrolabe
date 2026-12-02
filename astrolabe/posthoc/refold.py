@@ -850,10 +850,12 @@ def _build_protomers(
             global_config.mutable_protomers[proto] = protomer
 
 
-def _load_eval_subcfg(cfg: Any, key: str) -> Dict[str, Any]:
+def _load_eval_subcfg(cfg: Any, key: str, *, for_setup=False) -> Dict[str, Any]:
     node = getattr(getattr(cfg, "evaluator", None), key, None)
     if node is None:
         raise ValueError(f"Missing evaluator.{key} in src config")
+    if for_setup and key == "protenix":
+        return _protenix_refold_setup_options(node)
     raw = OmegaConf.to_container(node, resolve=True)
     if raw is None or not isinstance(raw, dict):
         raise ValueError(f"Invalid evaluator.{key} config")
@@ -874,15 +876,49 @@ def _read_refold_manifest(path: Path) -> Iterator[dict[str, Any]]:
                 yield json.loads(line)
 
 
-def _refold_evaluator_config(backend, selected_config, cfg):
+def _refold_evaluator_config(backend, selected_config, cfg, *, for_setup=False):
     key = _backend_config_key(backend)
     alias = {"af3": "Alphafold3", "protenix": "Protenix"}[backend]
     payload = {"evaluator_terms": {alias: {"_type": alias}}, key: selected_config}
-    if backend == "protenix":
+    if backend == "protenix" and not for_setup:
         weight_path = _load_optional_cfg_node(cfg, "weight_path")
         if weight_path is not None:
             payload["weight_path"] = weight_path
     return payload
+
+
+def _protenix_refold_setup_options(node):
+    """Resolve backend options while retaining the installer's asset references."""
+    raw = OmegaConf.to_container(node, resolve=False)
+    if not isinstance(raw, dict):
+        raise ValueError("Invalid evaluator.protenix config")
+
+    def option(parent, field, literal, asset_references=None):
+        if asset_references is not None and isinstance(literal, str) and (
+            literal in asset_references or literal.startswith("${oc.env:")
+        ):
+            return literal
+        value = parent[field]
+        return OmegaConf.to_container(value, resolve=True) if OmegaConf.is_config(value) else value
+
+    checkpoint_fields = {
+        "load_checkpoint_path": ("${weight_path.protenix}", "${weight_path.protenix_constraint}"),
+        "load_checkpoint_dir": (),
+    }
+    ccd_fields = {
+        "ccd_components_file": ("${protenix.ccd_components_file}",),
+        "ccd_components_rdkit_mol_file": ("${protenix.ccd_components_rdkit_mol_file}",),
+    }
+    selected = {}
+    for field, literal in raw.items():
+        if field == "data" and isinstance(literal, dict):
+            selected[field] = {
+                item: option(node.data, item, value, ccd_fields.get(item))
+                for item, value in literal.items()
+            }
+        else:
+            selected[field] = option(node, field, literal, checkpoint_fields.get(field))
+    return selected
 
 
 def _refold_requirement_config(backends, config_path):
@@ -892,12 +928,12 @@ def _refold_requirement_config(backends, config_path):
         raise ValueError(str(error)) from error
     requirements = {"enable_pyrosetta": False, "evaluator": {"evaluator_terms": {}}}
     for backend in sorted(backends):
-        selected_config = _load_eval_subcfg(cfg, _backend_config_key(backend))
-        payload = _refold_evaluator_config(backend, selected_config, cfg)
+        selected_config = _load_eval_subcfg(cfg, _backend_config_key(backend), for_setup=True)
+        payload = _refold_evaluator_config(backend, selected_config, cfg, for_setup=True)
         requirements["evaluator"]["evaluator_terms"].update(payload.pop("evaluator_terms"))
         requirements["evaluator"].update(payload)
-    # Keep the source site's bindings for installation planning. The selected
-    # evaluator defaults above are the same resolved values passed to execution.
+    # Preserve the source site's bindings, including resolver names that the
+    # generated runner will supply when the refold executes.
     for key in ("weight_path", "hmmer", "protenix"):
         if OmegaConf.is_config(cfg.get(key)):
             requirements[key] = OmegaConf.to_container(cfg[key], resolve=False)

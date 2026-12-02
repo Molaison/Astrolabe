@@ -2295,7 +2295,7 @@ def _cmd_design_multidomain_binder(ns: argparse.Namespace) -> int:
             cfg.repeats = int(ns.repeats)
         if ns.steps is not None:
             cfg.steps = int(ns.steps)
-        cfg.binding_site.target = _format_hotspot_target("B", combined_hotspots)
+        cfg.binding_site.AB.target = _format_hotspot_target("B", combined_hotspots)
         cfg.loss.loss_terms.hotspot_target_global.select_expression = _format_hotspot_select(
             "B", combined_hotspots
         )

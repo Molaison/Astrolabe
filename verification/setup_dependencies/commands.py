@@ -292,6 +292,95 @@ def _interface_fixture(directory):
     return ("--input", str(cases), "--target-homology", homology, "--out-dir", "interface-output")
 
 
+def _sequence_preset_cases():
+    task = ("--task-name", "verification", "--out-dir", "preset-output")
+    sequence = "ACDEFGHIKLMNPQRSTVWY"
+    target = ("--target-seq", sequence)
+    binder = ("--binder-len", "12-14", *target)
+    peptide = ("--peptide-len", "8-10", *target)
+    aptamer = ("--aptamer-len", "12-14", *target)
+    repeat = ("--unit-len", "12-14", "--copies", "2")
+    refine = ("--seq", sequence, "--copies", "2")
+    ligand = ("--protein-len", "12-14", "--ligand", "ATP")
+    cid = ("--protein-a-len", "12-14", "--protein-b-len", "12-14", "--ligand", "ATP")
+    for routes, arguments, roots in (
+        (("bench-binder-v1-4", "design protein-binder", "design binder"), binder,
+         ("protenix", "dplm", "ligandmpnn", "dssp", "gemmi", "pyrosetta")),
+        (("bench-idr-binder-v1", "design idr-binder"), binder,
+         ("protenix", "alphafold3", "dplm", "ligandmpnn", "dssp", "gemmi", "pyrosetta")),
+        (("bench-peptide-binder-v1", "design peptide", "design peptide-binder"), peptide,
+         ("protenix", "ligandmpnn", "gemmi", "pyrosetta")),
+        (("bench-aptamer-v1", "design aptamer", "design dna-aptamer"), aptamer, ("alphafold3", "nampnn")),
+        (("bench-pseudocycle-v1", "bench-tandem-repeat-v1"), repeat, ("alphafold3", "ligandmpnn", "dplm")),
+        (("design oligomer",), ("--shape", "C2", "--protein-len", "12-14"),
+         ("alphafold2", "dplm", "ligandmpnn", "rpxdock", "dssp", "gemmi")),
+        (("refine oligomer", "refine-oligomer-v3"), refine, ("alphafold3", "ligandmpnn", "esm3", "dssp", "pyrosetta")),
+        (("refine-heterooligomer-v1",), (*refine, "--interface", "4-8"), ("alphafold3", "ligandmpnn", "dplm")),
+        (("design ligand", "design ligand-binder"), ligand,
+         ("protenix", "alphafold3", "dplm", "ligandmpnn", "autodock-vina", "rosetta", "dssp", "pyrosetta", "dalphaball")),
+        (("design cid", "design cid-generate"), cid,
+         ("alphafold3", "ligandmpnn", "autodock-vina", "dplm", "rosetta", "pyrosetta", "dalphaball")),
+    ):
+        for route in routes:
+            yield PlanCase(f"preset-{route.replace(' ', '-')}", route, (*task, *arguments), roots, 1)
+
+
+def _multitarget_preset_cases(root, fixtures):
+    task = ("--task-name", "verification", "--out-dir", "preset-output", "--binder-len", "12-14")
+    sequence = "ACDEFGHIKLMNPQRSTVWY"
+    yield PlanCase(
+        "preset-multidomain", "design multidomain-binder",
+        (*task, "--variant", "af3", "--target-name", "synthetic", "--target-seq", sequence,
+         "--domain-indices", "1-8", "--domain-indices", "10-18"),
+        ("protenix", "alphafold3", "dplm", "ligandmpnn", "dssp", "gemmi", "pyrosetta"), 1,
+    )
+    hotspots = _fixture(fixtures, "hotspots.json", {"B": [2, 3], "C": [3, 4]})
+    yield PlanCase(
+        "preset-multitarget", "design multitarget-binder",
+        (*task, "--variant", "dplm-protenix", "--pair-name", "synthetic", "--shared-hotspot-manifest", hotspots,
+         "--target-b-seq", sequence, "--target-c-seq", sequence,
+         "--target-b-hotspots", "2-3", "--target-c-hotspots", "3-4"),
+        ("protenix", "dplm", "ligandmpnn", "dssp", "usalign", "gemmi", "pyrosetta"), 1,
+    )
+    yield PlanCase(
+        "preset-ph-binder", "design ph-binder",
+        ("--task", "container_protenix_smoke", "--protocol", str(root / "examples/03_ph_binder.protocol.yaml")),
+        ("protenix", "vdm_pair", "proton_pottsmpnn", "gemmi", "biotite"), 1,
+    )
+
+
+def _structure_preset_cases(fixtures):
+    structure = fixtures / "interface" / "first.pdb"
+    task = ("--task-name", "verification", "--out-dir", "preset-output")
+    yield PlanCase(
+        "preset-refine-binder", "refine binder",
+        (*task, "--structure", str(structure), "--target-chain", "B", "--binder-chains", "A"),
+        ("alphafold3", "ligandmpnn", "gemmi", "pyrosetta"), 1,
+    )
+    ligand_structure = fixtures / "covalent.pdb"
+    structure_lines = structure.read_text(encoding="ascii").splitlines()
+    ligand_atom = "HETATM   33  C1  LIG C   1       3.000   1.000   0.000  1.00 20.00           C"
+    ligand_structure.write_text(
+        "\n".join([*structure_lines[:-1], ligand_atom, "CONECT    1   33", "END", ""]), encoding="ascii",
+    )
+    ligand_input = (*task, "--structure", str(ligand_structure), "--protein-chain", "A")
+    ligand_roots = ("alphafold3", "ligandmpnn", "autodock-vina", "dssp", "pyrosetta", "rosetta", "dalphaball")
+    yield PlanCase("preset-refine-ligand", "refine ligand", (*ligand_input, "--ligand", "ATP"), ligand_roots, 1)
+    yield PlanCase(
+        "preset-refine-ligand-pocket", "refine ligand-pocket", (*ligand_input, "--ligand", "ATP"),
+        (*ligand_roots, "gemmi", "biotite"), 1,
+    )
+    positions = fixtures / "mutable.txt"
+    positions.write_text("1-2\n", encoding="ascii")
+    spheres = fixtures / "spheres.pdb"
+    spheres.write_text(ligand_atom + "\nEND\n", encoding="ascii")
+    yield PlanCase(
+        "preset-refine-channel", "refine channel",
+        (*ligand_input, "--ligand-residue", "C:LIG:1", "--mutable-positions", str(positions), "--spheres", str(spheres)),
+        ("rf3", "ligandmpnn", "hole", "gemmi", "pyrosetta", "rosetta"), 1,
+    )
+
+
 def _plan_cases(root, fixtures, leaves):
     for route in CORE:
         if route in leaves and not _minimal_arguments(leaves[route]):
@@ -309,6 +398,8 @@ def _plan_cases(root, fixtures, leaves):
                    ("evaluate-protenix2", "--overrides", "seqs.A=ACDEFGHIKLMNPQRSTVWY seqs.B=ACDEFGHIKLMNPQRSTVWY",
                     "--out-dir", "paper-output", "--dump-config", "composed.yaml"),
                    ("protenix",), 1)
+    yield from _sequence_preset_cases()
+    yield from _multitarget_preset_cases(root, fixtures)
 
     vdm_build = ("--database", "combs", "--originals", "pdbs", "--output", "library", "--inventory", "inventory.json")
     for route in ("design vdm-library build", "design vdm-library extract"):
@@ -343,6 +434,7 @@ def _plan_cases(root, fixtures, leaves):
     yield PlanCase("candidate-checkout", "experimental candidate-batch", candidate, ("protenix",), 1)
 
     interface = _interface_fixture(fixtures)
+    yield from _structure_preset_cases(fixtures)
     yield PlanCase("interface-prepare", "refine interface", (*interface, "--prepare-only"))
     yield PlanCase("interface-owned", "refine interface", (*interface, "--budget", "3"),
                    ("alphafold3", "dalphaball", "ligandmpnn", "pyrosetta"), 2,
@@ -429,6 +521,31 @@ def _plan_cases(root, fixtures, leaves):
         "src_config": refold_src,
     })
     refold_run = ("--manifest", manifest, "--out-root", "refold-output")
+    portable = _fixture(fixtures, "refold-portable.yaml", {
+        "weight_path": {"protenix": "${oc.env:GH_WEIGHT_PROTENIX,/models/protenix/release_model/protenix-v2.pt}"},
+        "protenix": {
+            "ccd_components_file": "${oc.env:GH_PROTENIX_CCD,/models/protenix/release_data/components.v20240608.cif}",
+            "ccd_components_rdkit_mol_file": (
+                "${oc.env:GH_PROTENIX_CCD_RDKIT,/models/protenix/release_data/components.v20240608.cif.rdkit_mol.pkl}"
+            ),
+        },
+        "evaluator": {"protenix": {
+            "model_name": "protenix-v2", "load_checkpoint_path": "${weight_path.protenix}",
+            "data": {
+                "ccd_components_file": "${protenix.ccd_components_file}",
+                "ccd_components_rdkit_mol_file": "${protenix.ccd_components_rdkit_mol_file}",
+            },
+        }},
+    })
+    portable_manifest = _fixture(fixtures, "refold-portable.jsonl", {
+        "task": "verification", "run": "1", "seqs": {"A": "AAAA"}, "needed_evaluators": ["protenix"],
+        "src_config": portable,
+    })
+    yield PlanCase(
+        "refold-portable-managed-assets", "posthoc refold-run",
+        ("--manifest", portable_manifest, "--out-root", "refold-output"),
+        ("protenix",), 1, installer_args=("--protenix-assets", str(fixtures / "site-protenix")),
+    )
     refold_export = ("--db", "untouched.sqlite", "--expr", "true", "--out-manifest", "exported.jsonl")
     for action in ("run", "predict"):
         yield PlanCase(f"posthoc-refold-{action}", f"posthoc refold-{action}", refold_run, ("protenix",), 1)
@@ -533,7 +650,7 @@ def _plan_record(case, directory, root):
             if (not install.returncode or "--config-yaml" not in install.stderr
                     or any(path != home for path in cwd.iterdir())):
                 record["issue"] = "Setup with unresolved refold configuration must stop before writing."
-    elif case.id == "refold-db-config":
+    elif case.id in {"refold-db-config", "refold-portable-managed-assets"}:
         assets = record["protenix_assets"]
         required = {"weight_path.protenix", "protenix.ccd_components_file", "protenix.ccd_components_rdkit_mol_file"}
         if not required.issubset(assets["required_env_keys"]) or len(assets["sources"]) != 3:
@@ -579,6 +696,11 @@ def collect(root: Path) -> dict:
         route["public_setup_plans"] = replays
         if replays:
             route["checks"].append("public setup plan")
+        else:
+            findings.append({
+                "id": f"commands.no-setup-plan.{route['route'].replace(' ', '-')}",
+                "message": "The registered route needs a concrete public setup plan case.",
+            })
     return {
         "checked": len(routes) + len(plans),
         "findings": findings,

@@ -2527,6 +2527,29 @@ def _protenix_site_env_key(expression: str) -> str | None:
     return None
 
 
+def _unbound_protenix_link(
+    target: Path, extra_binds: list[tuple[Path, Path]],
+) -> tuple[Path, Path] | None:
+    """Find a selected path component whose symlink destination is outside the binds."""
+    for source, destination in reversed(extra_binds):
+        if target == destination or not target.is_relative_to(destination):
+            continue
+        host = source.resolve()
+        guest = destination
+        for part in target.relative_to(destination).parts:
+            host = host / part
+            guest = guest / part
+            if not host.is_symlink():
+                continue
+            link = Path(os.path.normpath(guest.parent / host.readlink()))
+            mapped_host, supplied = _host_path_for_bind(link, link, extra_binds)
+            link_host = host.resolve()
+            if not supplied or mapped_host != link_host:
+                return link, link_host
+        break
+    return None
+
+
 def _download_protenix_assets(
     protenix_dir: Path,
     *,
@@ -4671,8 +4694,8 @@ def main(argv: list[str] | None = None) -> int:
                             protenix_site_env[key] = env_key
                 requirements["protenix_paths"] = protenix_paths
                 requirements["protenix_site_paths"] = {
-                    key: (_absolute_site_path(path), kind)
-                    for key, (path, kind) in requirements["protenix_site_paths"].items()
+                    key: (_absolute_site_path(path), filename)
+                    for key, (path, filename) in requirements["protenix_site_paths"].items()
                 }
                 for asset in resources:
                     key = f"{asset['scope']}.{asset['field']}"
@@ -4846,6 +4869,8 @@ def main(argv: list[str] | None = None) -> int:
     protenix_site_files = {}
     protenix_site_requests = {}
     protenix_site_env = {}
+    protenix_site_ccd = {}
+    protenix_unbound_links = {}
     if selection is not None and "protenix" in selected_set:
         managed_keys = set()
         for requirements in args.task_requirements:
@@ -4854,19 +4879,24 @@ def main(argv: list[str] | None = None) -> int:
                 if path is None:
                     managed_keys.add(key)
                 else:
-                    site_paths[key] = (path, "file")
-            for key, (path, kind) in site_paths.items():
+                    site_paths[key] = (path, None)
+            for key, (path, filename) in site_paths.items():
                 if not isinstance(path, str) or not Path(path).is_absolute():
-                    protenix_site_requests[key] = {"kind": kind, "reference": path}
+                    protenix_site_requests[key] = {"kind": "file", "reference": path}
                     continue
-                target = Path(path)
+                configured = Path(path)
+                target = configured / filename if filename else configured
                 host, supplied = _host_path_for_bind(target, target, extra_bind_paths)
                 label = key
                 if key in protenix_site_files and protenix_site_files[key][1] != target:
                     label = f"{key} ({target})"
-                protenix_site_files[label] = (host, target, supplied, kind)
+                protenix_site_files[label] = (host, target, supplied)
+                if supplied and (unbound := _unbound_protenix_link(target, extra_bind_paths)):
+                    protenix_unbound_links[label] = unbound
                 if env_key := requirements["protenix_site_env"].get(key):
-                    protenix_site_env[env_key] = str(target)
+                    protenix_site_env[env_key] = str(configured)
+                if key.startswith("protenix.") or ".data." in key:
+                    protenix_site_ccd.setdefault(key.rsplit(".", 1)[-1], set()).add(str(target))
         protenix_asset_rel_paths = tuple(
             rel_path for rel_path, config_key in PROTENIX_CONFIG_BY_REL_PATH.items()
             if config_key in managed_keys
@@ -4875,9 +4905,11 @@ def main(argv: list[str] | None = None) -> int:
             PROTENIX_ASSET_URLS[rel_path] for rel_path in protenix_asset_rel_paths
         ]
         selection["components"]["protenix"]["site_files"] = {
-            key: {"host_path": str(host), "container_path": str(target), "kind": kind}
-            for key, (host, target, _, kind) in protenix_site_files.items()
+            key: {"host_path": str(host), "container_path": str(target), "kind": "file"}
+            for key, (host, target, _) in protenix_site_files.items()
         }
+        for key, (link, _) in protenix_unbound_links.items():
+            selection["components"]["protenix"]["site_files"][key]["unbound_link"] = str(link)
         if protenix_site_requests:
             selection["components"]["protenix"]["unresolved_site_files"] = protenix_site_requests
         if protenix_site_env:
@@ -5020,7 +5052,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if protenix_site_requests:
         messages = [
-            f"{key} requires a resolvable site {request['kind']}: {request['reference']}"
+            f"{key} requires a resolvable site file: {request['reference']}"
+            if request["reference"] is not None
+            else f"{key}: set load_checkpoint_path or load_checkpoint_dir."
             for key, request in protenix_site_requests.items()
         ]
         if not args.dry_run:
@@ -5028,11 +5062,14 @@ def main(argv: list[str] | None = None) -> int:
         for message in messages:
             print(f"Site dependency: {message}")
     if not args.dry_run:
-        for key, (host, _target, _, kind) in protenix_site_files.items():
-            if kind == "dir":
-                if not host.is_dir():
-                    raise SystemExit(f"{key} requires an existing site directory: {host}")
-            elif not host.is_file() or not host.stat().st_size:
+        for key, (host, target, _) in protenix_site_files.items():
+            if key in protenix_unbound_links:
+                link, link_host = protenix_unbound_links[key]
+                raise SystemExit(
+                    f"{key}: {target} links to an unbound container path {link}. "
+                    f"Supply --extra-bind {link_host}:{link}:ro for the link target."
+                )
+            if not host.is_file() or not host.stat().st_size:
                 raise SystemExit(f"{key} requires an existing nonempty site file: {host}")
     if command_deps:
         for item in command_deps["manual"]:
@@ -5800,7 +5837,7 @@ def main(argv: list[str] | None = None) -> int:
     protenix_env_keys = {
         key: PROTENIX_ENV_BY_REL_PATH[rel_path] for rel_path, key in PROTENIX_CONFIG_BY_REL_PATH.items()
     }
-    for key, (host, target, supplied, _) in protenix_site_files.items():
+    for key, (host, target, supplied) in protenix_site_files.items():
         if not supplied:
             _append_bind(binds, host, f"{target}:ro")
         if key in protenix_env_keys:
@@ -5809,6 +5846,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"+ use Protenix site file {host} for {key}")
     for key, path in protenix_site_env.items():
         env_defaults.setdefault(key, path)
+    for field, paths in protenix_site_ccd.items():
+        if len(paths) == 1:
+            env_defaults.setdefault(protenix_env_keys[f"protenix.{field}"], next(iter(paths)))
 
     if boltz_cache is not None and (
         not software_selection_explicit or "boltz" in selected_set
@@ -6378,6 +6418,7 @@ def main(argv: list[str] | None = None) -> int:
             f"{index}.{asset['scope']}.{asset['field']}": asset["path"]
             for index, asset in enumerate(selection["backend_resources"])
             if _site_backend_resource(asset)
+            and f"{asset['scope']}.{asset['field']}" not in protenix_site_files
         }
         _bind_command_inputs({"required_paths": explicit, "required_commands": {}}, binds, args.extra_bind)
     binds.extend(args.extra_bind)
@@ -6578,7 +6619,7 @@ def main(argv: list[str] | None = None) -> int:
         container_identity["import_smoke_passed"] = not args.skip_import_smoke
         container_identity["doctor_passed"] = not args.skip_doctor
     if protenix_site_files:
-        site_markers = dict.fromkeys(host for host, _, _, _ in protenix_site_files.values())
+        site_markers = dict.fromkeys(host for host, _, _ in protenix_site_files.values())
         markers["protenix"].extend(path for path in site_markers if path not in markers["protenix"])
     _write_software_manifest(
         software_manifest,

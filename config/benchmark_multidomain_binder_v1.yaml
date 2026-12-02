@@ -50,10 +50,11 @@ evaluator:
     - Alphafold3
 
 binding_site:
-  binder: A
-  target: ???
-  mode: pocket
-  max_distance: 8.0
+  AB:
+    binder: A
+    target: ???
+    mode: pocket
+    max_distance: 8.0
 
 loss:
   loss_terms:

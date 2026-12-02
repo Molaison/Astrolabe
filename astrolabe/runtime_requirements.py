@@ -332,7 +332,7 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
                 if path == ref:
                     req_env_keys.add(key)
                 elif path:
-                    protenix_site_paths[f"{scope}.data.{field}"] = (path, "file")
+                    protenix_site_paths[f"{scope}.data.{field}"] = (path, None)
             if protenix_uses_constraint_checkpoint(
                 options, binding_site=binding_site_cfg, constraint=protenix_constraint_cfg,
                 dynamic_binding_site_enabled=dynamic_binding_site_cfg,
@@ -345,9 +345,14 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
                 if checkpoint in (base_ref, PROTENIX_CONSTRAINT_CHECKPOINT_REFERENCE):
                     req_env_keys.add(checkpoint[2:-1])
                 elif checkpoint:
-                    protenix_site_paths[f"{scope}.load_checkpoint_path"] = (checkpoint, "file")
+                    protenix_site_paths[f"{scope}.load_checkpoint_path"] = (checkpoint, None)
                 elif directory := options.get("load_checkpoint_dir"):
-                    protenix_site_paths[f"{scope}.load_checkpoint_dir"] = (directory, "dir")
+                    model = options.get("model_name")
+                    if not isinstance(model, str) or not model.strip():
+                        model = "protenix-v2"
+                    protenix_site_paths[f"{scope}.load_checkpoint_dir"] = (directory, f"{model}.pt")
+                else:
+                    protenix_site_paths[f"{scope}.load_checkpoint_path"] = (None, None)
             triangle_attention = str(options.get("triangle_attention") or "").lower()
             triangle_multiplicative = str(options.get("triangle_multiplicative") or "").lower()
             if _as_bool(options.get("use_deepspeed_evo_attention")) or triangle_attention == "deepspeed":

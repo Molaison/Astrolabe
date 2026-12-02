@@ -200,7 +200,7 @@ def selected_configuration(cfg, *, runner_commands: dict[str, str] | None = None
                 if key == "rhofold":
                     fields.append("relax_steps")
                 if key == "protenix":
-                    fields.extend(("use_constraints", "dynamic_binding_site"))
+                    fields.extend(("use_constraints", "dynamic_binding_site", "model_name"))
                     raw_options = OmegaConf.to_container(merged, resolve=False)
                     for field in ("load_checkpoint_path", "load_checkpoint_dir"):
                         reference = raw_options.get(field)

@@ -102,6 +102,20 @@ def _protenix_cases(scratch):
         "protenix_downloads": 2,
         "environment": environment,
     }
+    yield {
+        "id": "protenix-checkpoint-directory", "task": "container_protenix_smoke",
+        "options": [f"++{_PX}.load_checkpoint_path=null", f"++{_PX}.load_checkpoint_dir={host}"],
+        "site_protenix_keys": {f"{_PX}.load_checkpoint_dir"},
+        "protenix_downloads": 2,
+        "protenix_host_paths": {str(host / "protenix-v2.pt")},
+    }
+    yield {
+        "id": "protenix-no-checkpoint", "task": "container_protenix_smoke",
+        "options": [f"++{_PX}.load_checkpoint_path=null"],
+        "site_protenix_keys": set(),
+        "protenix_downloads": 2,
+        "protenix_unresolved": {f"{_PX}.load_checkpoint_path": {"kind": "file", "reference": None}},
+    }
 
 
 def _opendde_cases(scratch):
@@ -297,6 +311,12 @@ def collect(root):
                     required_env_keys=plan["required_env_keys"],
                     opendde_fasta_fields=sorted(plan["opendde_databases"]),
                 )
+                if "protenix" in plan["components"]:
+                    observed["protenix_assets"] = {
+                        key: plan["components"]["protenix"][key]
+                        for key in ("sources", "site_files", "unresolved_site_files", "site_environment")
+                        if key in plan["components"]["protenix"]
+                    }
                 if case["id"].startswith("opendde-site-"):
                     observed.update(site_profile=plan["site_profile"], sif=plan["sif"])
                     opendde_site_profiles[case["id"]] = (plan["site_profile"], plan["sif"])
