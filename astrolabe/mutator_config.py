@@ -212,9 +212,20 @@ class ProposalBatchConfig:
                    float(rank_temperature), dispatch_count)
 
 
+def ordinary_mutation_mode(mutator):
+    """Interpret the ordinary trajectory route for preflight and execution."""
+    mode = mutator.get("trajectory_mode", "auto")
+    if mode not in ("auto", "legacy"):
+        raise ValueError("mutator.trajectory_mode: expected auto or legacy")
+    if mode == "legacy" and mutator.get("proposal_batch") is not None:
+        raise ValueError("mutator.trajectory_mode=legacy cannot be combined with proposal_batch")
+    return mode
+
+
 def validate_proposal_batch(cfg, stages, terms, evaluator_terms, *,
                             effective_mutators=None, effective_evaluators=None):
     mutator = cfg.get("mutator") or {}
+    ordinary_mutation_mode(mutator)
     raw = mutator.get("proposal_batch") if isinstance(mutator, Mapping) else None
     if raw is None:
         for alias, term in (effective_mutators or {}).items():

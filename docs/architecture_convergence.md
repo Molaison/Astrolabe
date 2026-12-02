@@ -1223,6 +1223,19 @@ typed Runtime 和配置型 `native_refinement` 的适用范围见 [Loss 合同](
 
 ### Mutator daemon audit follow-up
 
+The #38/#39 replay retains its public CLI runs under
+`/xcf26/zpzeng/.cache/astrolabe-implementation.R1G2gTsB/evidence/38`.
+The same AB/AC layouts and original `proteinmpnn_v_48_020.pt` ran in three
+ordinary default trajectories and three explicit-batch trajectories. Each
+default trajectory contains four Trial candidates and matches the pinned
+ordinary run's delivered samples, candidate order, decisions and RNG.
+For the first parent, explicit `probability` returned six samples on each of
+two structural requests, `tied` returned six samples from one four-chain
+request, and `logits` returned two conditional scoring results with zero
+native samples. The records identify the exact coordinates and native calls.
+The ordinary default preserves the runner's historical delivered sample axis,
+including its single returned sample row for the configured legacy batch count.
+
 Two independent source reviews at `78ed7cd` found that the first proposal
 batch was disconnected from Trial, excluded non-editable chains from Selector
 context, and had no accepted-score binding for conditional Predockers. They

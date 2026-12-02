@@ -159,7 +159,7 @@ Trial 作者调用科学操作，无需各自实现预算和恢复循环。
 | 结构处理与 pre/post hooks | 统一为有类型的输入或 Artifact 操作，保留条件、候选 bank 与来源 |
 | selector 与 conditioning | 统一选择/轴和能力声明；保留原生特征构造，移除散落任务分支 |
 | evaluator 与模型执行 | 全注册项通过输入、证据和能力边界适配；保留模型数学与 owner |
-| mutator 与采样 | 全注册项适配直接/联合提案或明确分布；迁移后删除共享概率/分数写入机制 |
+| mutator 与采样 | 普通 MCMC、PoreBlocker、XMix、ESM2、ESM-IF1、ESM3 和已验收 daemon MPNN 已使用请求局部数据；显式批次继续消费直接/联合提案或分布。其他注册家族和使用 pre-update、状态诊断、阶段一致性 gate 等旧语义的调用仍依赖兼容路径。待这些调用完成普通轨迹比对再移除旧写入机制 |
 | loss 与逐残基指标 | 共用测量读取、选择与目标评价；删除同指标的重复入口与不完整缓存 |
 | 单轨迹、beam、population、stage、collection | 同一 coordinator 配合策略；迁移调用方后删除对应专属控制循环 |
 | 配置、输出、posthoc 与 replay | 统一有效配置、候选/证据记录和视图；保留旧格式边界转译与读者验收 |

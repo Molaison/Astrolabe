@@ -2661,18 +2661,19 @@ def load_or_evaluate_initial(
 
 
 @timer("mutation step")
-def execute_mutation_step(mutators, evaluation_result, runtime_config: Dict, step: int, *, record_rejection=False):
+def execute_mutation_step(mutators, evaluation_result, runtime_config: Dict, step: int, *,
+                          record_rejection=False, ordinary_proposals=None):
     """Existing synchronous entrypoint; same ordered mutation implementation."""
     from astrolabe.design.continuation import complete
     return complete(execute_mutation_step_continuation(
         mutators, evaluation_result, runtime_config, step, cooperative=False,
-        record_rejection=record_rejection,
+        record_rejection=record_rejection, ordinary_proposals=ordinary_proposals,
     ))
 
 
 def execute_mutation_step_continuation(
     mutators, evaluation_result, runtime_config: Dict, step: int, *,
-    cooperative=True, record_rejection=False,
+    cooperative=True, record_rejection=False, ordinary_proposals=None,
 ):
     """Execute mutation for all mutators."""
     from astrolabe.profiling import event as profile_event
@@ -2684,6 +2685,10 @@ def execute_mutation_step_continuation(
 
     def invoke(mutator):
         try:
+            if ordinary_proposals is not None:
+                return ordinary_proposals.mutate(
+                    mutator, global_config.mutable_protomers, evaluation_result, runtime_config,
+                )
             return mutator.mutate(global_config.mutable_protomers, evaluation_result, runtime_config)
         except ProposalInfeasible as error:
             if outcome_is_unknown(error):
@@ -2718,6 +2723,8 @@ def execute_mutation_step_continuation(
         raise ValueError("Proton-PottsMPNN mutation stacks require explicit pre-update.")
     secondary_structure_by_proto = extract_secondary_structure_by_proto(evaluation_result)
     runtime_config["mutator_selector_score_contexts"] = []
+    if ordinary_proposals is not None:
+        runtime_config["ordinary_mutation_proposal_slot"] = 0
     runtime_config.pop("mutator_stack_source_sequences", None)
     if pre_update:
         runtime_config["mutator_stack_source_sequences"] = {
@@ -3325,9 +3332,12 @@ def _advance_optimization_state(
                 step=step, accepted_revision=decisions.last_accepted,
             )
         else:
+            ordinary_proposals = global_config.build_runtime_context().get_const(
+                "ordinary_mutation_proposals", None,
+            )
             rejection = execute_mutation_step(
                 stage_manager.current_mutators, mutation_input_scores, runtime_config, step,
-                record_rejection=True,
+                record_rejection=True, ordinary_proposals=ordinary_proposals,
             )
         if rejection is not None:
             _finalize_mutator_stack_pre_update(runtime_config, accepted=False)
@@ -3617,6 +3627,13 @@ def _run_pipeline(cfg, *, explicit_core=None) -> None:
                     # ResourceOwner closes in registration order. The supply
                     # must join its dispatcher before its lazy CPU client.
                     global_config.get_const("resource_owner").add(supply, "mutator.proposal_prefetch")
+            elif not cfg.get("proposal_only", False):
+                from astrolabe.mutator_config import ordinary_mutation_mode
+
+                if ordinary_mutation_mode(args.mutator) == "auto":
+                    from astrolabe.mutators.trajectory_proposal import OrdinaryMutationProposals
+
+                    global_config.init_const("ordinary_mutation_proposals", OrdinaryMutationProposals())
             # Retain an eligible parent evaluation for selectors in later stages.
             runtime_config = {"publish_hipae_pae": _selects_hipae(args)}
             runtime_config["mutator_stack_pre_update"] = bool(

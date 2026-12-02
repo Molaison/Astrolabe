@@ -842,21 +842,18 @@ class Protomer:
                 "Tied positions should not be updated with different values. "
             )
 
-    def propagating_probs(self, probs: np.ndarray) -> None:
+    def propagating_probs(self, probs: np.ndarray, *, segments=None) -> None:
         """Propagate probabilities to all segments."""
         if probs.shape[-2] != self.length:
             raise ValueError(
                 f"Probabilities shape {probs.shape[-2]} does not match protomer length {self.length}."
             )
         averaged_probs = np.mean(probs, axis=0)
-        processed = []
+        segments = global_config.segments if segments is None else segments
         for idx, name in enumerate(self.components):
-            segment = global_config.segments[name]
+            segments[name].add_probs(averaged_probs[self.components_slices[idx]])
 
-            processed.append(id(segment))
-            segment.add_probs(averaged_probs[self.components_slices[idx]])
-
-    def propagating_scores(self, scores: np.ndarray) -> None:
+    def propagating_scores(self, scores: np.ndarray, *, segments=None) -> None:
         """Propagate scores to all segments."""
         scores = np.asarray(scores)
         if scores.shape[-1] != self.length:
@@ -867,12 +864,9 @@ class Protomer:
             averaged_scores = np.mean(scores, axis=0)
         else:
             averaged_scores = scores
-        processed = []
+        segments = global_config.segments if segments is None else segments
         for idx, name in enumerate(self.components):
-            segment = global_config.segments[name]
-
-            processed.append(id(segment))
-            segment.add_scores(averaged_scores[self.components_slices[idx]])
+            segments[name].add_scores(averaged_scores[self.components_slices[idx]])
 
     def collect_mutations(self) -> List[Tuple[int, str, str, float, float]]:
         """Collect mutations from all segments."""
@@ -1066,9 +1060,7 @@ class SegmentManager:
             self.unique_segments[segment_id] = segment
             self.primary_names[segment_id] = name
 
-    def collect_mutations(
-        self,
-    ) -> List[(Tuple[str, Tuple[int, str, str, float, float]])]:
+    def collect_mutations(self) -> List[(Tuple[str, Tuple[int, str, str, float, float]])]:
         """Collect mutations from all segments."""
         mutations = []
         for segment_id, segment in self.unique_segments.items():
@@ -1081,6 +1073,17 @@ class SegmentManager:
             if segment_mutations:
                 mutations.extend(segment_mutations)
         return mutations
+
+    def sampling_copy(self):
+        """Retain Segment aliases and traversal order in a request-local graph."""
+        local = SegmentManager()
+        copied = {}
+        for name, segment in self.segments.items():
+            key = id(segment)
+            if key not in copied:
+                copied[key] = Segment(segment.sequence, segment.ptm_dict, segment.is_fixed, segment.type)
+            local.add_segment(name, copied[key])
+        return local
 
     def add_mutations(
         self,

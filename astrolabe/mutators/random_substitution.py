@@ -112,11 +112,12 @@ class RandomSubstitutionMutator(Mutator):
         self.avoid_current_residue = bool(avoid_current_residue)
 
     def compute_mutation(self, mutation_input_features):
-        # select positions to mutate
-        protomers = global_config.protomers
+        self._project_probabilities(mutation_input_features)
+
+    def _project_probabilities(self, mutation_input_features, *, segments=None):
         excluded_positions = mutation_input_features.get("excluded_pos_per_proto", {})
 
-        for name, protomer in protomers.items():
+        for name, protomer in global_config.protomers.items():
             if protomer.type not in self.enabled_types:
                 continue
             aa_probs = generate_aa_freqs(
@@ -138,7 +139,10 @@ class RandomSubstitutionMutator(Mutator):
                 ),
                 excluded_positions.get(name, ()),
             )
-            protomer.propagating_probs(aa_probs)
+            if segments is None:
+                protomer.propagating_probs(aa_probs)
+            else:
+                protomer.propagating_probs(aa_probs, segments=segments)
 
     def prepare_mutation_input(
         self,
@@ -236,12 +240,15 @@ class RandomSubstitutionMutator(Mutator):
 
         mutations = sort_by_score(mutations)
 
-        n_mutations = self.n_mutations(maximum=self.max_mutations)
-
-        global_config.segment_manager.add_mutations(mutations, n_mutations)
+        self._stage_ranked_mutations(mutations)
 
         # apply mutation based on the mutation_output
         return mutation_output
+
+    def _stage_ranked_mutations(self, mutations):
+        budget = self.n_mutations(maximum=self.max_mutations)
+        global_config.segment_manager.add_mutations(mutations, budget)
+        return budget
 
 
 class PoreBlockingSubstitutionMutator(RandomSubstitutionMutator):
@@ -424,19 +431,15 @@ class PoreBlockingSubstitutionMutator(RandomSubstitutionMutator):
             key=lambda item: item[1][-1],
         )
 
-        if self.last_mutation_telemetry.get("metrics", {}).get(
-            "pore_blocker_active"
-        ) is False:
-            global_config.segment_manager.add_mutations(mutations, 0)
-            return mutation_output
-
-        n_mutations = min(len(mutations), self.n_mutations(maximum=self.max_mutations))
-
-        self.last_mutation_telemetry.setdefault("metrics", {})[
-            "pore_blocker_candidate_mutations"
-        ] = len(mutations)
-        self.last_mutation_telemetry["metrics"][
-            "pore_blocker_queued_mutations"
-        ] = n_mutations
-        global_config.segment_manager.add_mutations(mutations, n_mutations)
+        self._stage_ranked_mutations(mutations)
         return mutation_output
+
+    def _stage_ranked_mutations(self, mutations):
+        metrics = self.last_mutation_telemetry.setdefault("metrics", {})
+        if metrics.get("pore_blocker_active") is False:
+            return 0
+        budget = min(len(mutations), self.n_mutations(maximum=self.max_mutations))
+        metrics["pore_blocker_candidate_mutations"] = len(mutations)
+        metrics["pore_blocker_queued_mutations"] = budget
+        global_config.segment_manager.add_mutations(mutations, budget)
+        return budget

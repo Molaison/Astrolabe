@@ -53,7 +53,8 @@ class Mutator:
     def mutate_continuation(self, protomer, evaluation_scores=None, runtime_config=None):
         return (yield from self._mutate_steps(protomer, evaluation_scores, runtime_config, cooperative=True))
 
-    def _mutate_steps(self, protomer, evaluation_scores, runtime_config, *, cooperative):
+    def _mutate_steps(self, protomer, evaluation_scores, runtime_config, *, cooperative,
+                      compute_sync=None, apply_output=None):
         for name, segment in global_config.segments.items():
             segment.clean_up()
         sentinel = object()
@@ -86,8 +87,10 @@ class Mutator:
                 else:
                     runtime_config["record_mutator_selector_scores"] = previous_record_flag
         compute = getattr(self, "compute_mutation_continuation", None) if cooperative else None
+        compute_sync = self.compute_mutation if compute_sync is None else compute_sync
+        apply_output = self.prepare_mutation_output if apply_output is None else apply_output
         if compute is None:
-            mutation_output = self.compute_mutation(input_feat)
+            mutation_output = compute_sync(input_feat)
         else:
             mutation_output = yield from compute(input_feat)
         extra_output = None
@@ -121,7 +124,7 @@ class Mutator:
                             previous_record_flag
                         )
             if compute is None:
-                extra_output = self.compute_mutation(extra_input_feat)
+                extra_output = compute_sync(extra_input_feat)
             else:
                 extra_output = yield from compute(extra_input_feat)
 
@@ -134,7 +137,7 @@ class Mutator:
             runtime_config["transition_consistency_gate_output"] = extra_output
         try:
             with span("proposal.apply", part="output", backend=type(self).__name__) if cooperative else nullcontext():
-                std_output = self.prepare_mutation_output(
+                std_output = apply_output(
                     mutation_output, protomer, evaluation_scores, runtime_config
                 )
         finally:

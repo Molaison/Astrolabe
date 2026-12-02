@@ -303,11 +303,17 @@ class ESM3Mutator(Mutator):
     def prepare_mutation_output(
         self, mutation_output, protomer, evaluation_scores, runtime_config
     ):
-        sample_mutations_by_aa_probs(
+        self._sample_mutation_output(mutation_output, evaluation_scores, runtime_config)
+
+    def _sample_mutation_output(
+        self, mutation_output, evaluation_scores, runtime_config, *, sampling_manager=None,
+    ):
+        return sample_mutations_by_aa_probs(
             evaluation_scores,
             mutation_output,
             self.aa_order,
             self.mutation_weight,
             mutation_alias=getattr(self, "alias", None),
             runtime_config=runtime_config,
+            sampling_manager=sampling_manager,
         )

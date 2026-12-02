@@ -652,9 +652,12 @@ class LigandMPNNMutator(Mutator):
         Returns:
             dict: Updated mutation sites for each prototype.
         """
-        # Extract mappings and sequence lengths
+        self._sample_mutation_output(mutation_output, evaluation_scores, runtime_config)
 
-        sample_mutations_by_aa_probs(
+    def _sample_mutation_output(
+        self, mutation_output, evaluation_scores, runtime_config, *, sampling_manager=None,
+    ):
+        return sample_mutations_by_aa_probs(
             evaluation_scores,
             mutation_output,
             self.aa_order,
@@ -664,6 +667,7 @@ class LigandMPNNMutator(Mutator):
             entropy_cutoff=self.entropy_cutoff,
             enforce_mutation_num=self.enforce_mutation_num,
             enforce_mutation_distribution=self.enforce_mutation_distribution,
+            sampling_manager=sampling_manager,
         )
 
 

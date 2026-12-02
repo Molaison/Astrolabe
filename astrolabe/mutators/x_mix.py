@@ -166,6 +166,14 @@ class XMixMutator(Mutator):
         return mutation_inputs
 
     def compute_mutation(self, mutation_input_features):
+        mutation_output, telemetry = self._sample_sequences(
+            mutation_input_features, self.x_fraction, self.residue_set, random,
+        )
+        self.last_mutation_telemetry = telemetry
+        return mutation_output
+
+    @staticmethod
+    def _sample_sequences(mutation_input_features, x_fraction, residue_set, rng):
         mutation_output = {}
         per_proto_telemetry: dict[str, dict[str, Any]] = {}
 
@@ -176,11 +184,11 @@ class XMixMutator(Mutator):
 
             x_count = 0
             for pos in sampled_positions:
-                if random.random() < self.x_fraction:
+                if rng.random() < x_fraction:
                     tokens[pos] = "X"
                     x_count += 1
                 else:
-                    tokens[pos] = random.choice(self.residue_set)
+                    tokens[pos] = rng.choice(residue_set)
 
             mutation_output[proto_name] = {
                 "name": proto_name,
@@ -193,7 +201,7 @@ class XMixMutator(Mutator):
                 "x_fraction_observed": (x_count / len(sampled_positions)) if sampled_positions else 0.0,
             }
 
-        self.last_mutation_telemetry = {
+        telemetry = {
             "metrics": {
                 "entropy_norm": "N/A",
                 "selection_score": "N/A",
@@ -201,7 +209,7 @@ class XMixMutator(Mutator):
             },
             "protomers": per_proto_telemetry,
         }
-        return mutation_output
+        return mutation_output, telemetry
 
     def prepare_mutation_output(
         self,

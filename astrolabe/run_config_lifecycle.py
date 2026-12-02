@@ -409,7 +409,7 @@ def build_persisted_run_config(args: Any, *, resolve: bool = False) -> Any:
         raw["evaluator"].update(preserved_replay_cfg)
     mutator_cfg = raw.get("mutator")
     # Proposal composition is run intent, not a replaceable backend default.
-    mutator_preserve_keys = {"proposal_batch"}
+    mutator_preserve_keys = {"proposal_batch", "trajectory_mode"}
     if isinstance(mutator_cfg, dict):
         from astrolabe.mutator_config import MUTATOR_DEFAULTS, mutator_implementation
         aliases = set(mutator_cfg.get("enabled_aliases") or ())

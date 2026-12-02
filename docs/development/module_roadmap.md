@@ -106,7 +106,7 @@ Beads 的 `Astrolabe-izo` 有 78 个子工单，76 个已关闭，`.54` 阻塞�
 | 35 | L4 旧 Vina benchmark 迁离 `autodock_penalty` | 待决定失败语义 | 7 个分支各对照旧策略、提前拒绝和显式回退。软失败后，旧策略继续评价并读 100 惩罚，提前拒绝会改变调用数，显式回退可能改变接受结果。原基准保留现用目标，候选作为独立 overlay。[软失败对照](loss.md#vina-benchmark-的迁移取决于失败时的搜索语义) |
 | 36 | P4 每个后端通过实际变换和下游消费对照 | 缺验收 | 原生 Vina 和几个几何处理器有通过证据。AutoDock-GPU、PLACER、HADDOCK3 实际命令及能产出有效 pocket 的 fpocket 还缺这里要求的下游对照。[逐后端验收](../architecture_convergence.md#predocker-unification-acceptance) |
 | 37 | M0–M3 提案批使用统一 daemon 请求、预算和序列–结构 handoff | 通过 | 公开 `--proposal-only` 与普通 Trial 有 CPU、原生家族及已记录的 RFD4 GPU 实测。无序顺序对照和有序 stack 能核对实际下游候选。重构资格按长度范围管理。[提案批家族实测](../architecture_convergence.md#all-mutator-proposal-adapters) |
-| 38 | M4／框架全量迁移完成后退役仍使用旧共享状态的提案入口 | 实现不完整 | 启用家族已有提案批适配器，普通配置省略 `proposal_batch` 仍用旧路径写入待提交编辑。新路径和兼容路径分开保留，默认切换和旧路径退出条件尚未完成。[Mutator 迁移验收](mutator.md#mutator-downstream-acceptance) · [框架退役范围](03_unified_framework.md#完整能力迁移与退役) |
+| 38 | M4／框架全量迁移完成后退役仍使用旧共享状态的提案入口 | 部分默认迁移，旧入口仍在用 | 普通 MCMC、PoreBlocker、XMix、ESM2、ESM-IF1、ESM3 和已验收的 daemon MPNN 接入请求局部提案。保留旧抽样顺序、预算、接受和阶段结果，旧 YAML 仍可打开。其他家族及特殊执行条件仍需逐条比较普通轨迹。[Mutator 迁移验收](mutator.md#mutator-downstream-acceptance) · [框架退役范围](03_unified_framework.md#完整能力迁移与退役) |
 | 39 | M2 三档 MPNN 使用本档真实输入和样本口径 | 通过 | 同两份结构和 ProteinMPNN 资产的 CPU 对照中，`probability` 各状态消费两批共六样本，`tied` 一次原生调用交付六份联合样本，`logits` 两次条件打分且无原生抽样。其他 MPNN 按各自支持范围拒绝切档。[三档实测](../architecture_convergence.md#mutator-daemon-audit-follow-up) |
 | 40 | M3 同父供给、预取和换父停发保持 Trial 顺序 | 通过 | CPU 开关对照每组派发四次，候选、顺序和接受一致。历史记录含接受后停发、已发未知不重发及阶段回退。已验收预取限无序 sequence-only MCMC/XMix。[预取回放](../../verification/trial/proposal-prefetch.md) |
 

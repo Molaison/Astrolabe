@@ -1,6 +1,8 @@
 # Mutator 开发合同
 
-**统一的是提案请求和回执，不是把所有模型换成同一个采样实现。** 当前内置注册类型通过 `mutator.proposal_batch` 使用同一组合器。可单独交付提案，也可让普通 Trial 逐个消费，接受仍由原 Trial 提交。未启用该选项时保留旧入口。逐家族的原生验收和环境限制见[实施验收台账](../architecture_convergence.md#all-mutator-proposal-adapters)。
+**普通 Trial 省略 `proposal_batch` 时，MCMC、PoreBlocker、XMix、ESM2、ESM-IF1、ESM3 和已接入的 daemon MPNN 通过请求局部数据生成提案。** 它们沿用原 alias 顺序、随机流和阶段预算，接受与换阶段仍由原 Trial 提交。显式 `proposal_batch` 继续按既定批次规则组合候选。逐家族的原生验收和环境限制见[实施验收台账](../architecture_convergence.md#all-mutator-proposal-adapters)。
+
+`mutator.trajectory_mode: legacy` 可在普通轨迹中显式选择原路由。`auto` 是默认值，按实际 Mutator 和执行方式选路。开启前置物化、当前阶段使用 transition-consistency gate、或 MPNN 使用状态冲突诊断、本地模型 owner 时，相关调用经过旧路由。显式批配置与 `trajectory_mode: legacy` 冲突。默认路由回执见 `mutation_proposals/<step>/<slot>.json`，包括实际工作序列、共享 Segment 编辑、预算及 daemon 请求。正式接受与阶段结果仍查 `scores.csv` 和运行审计。
 
 <a id="mutator-responsibility"></a>
 ## 输入、输出和归属
@@ -47,7 +49,7 @@
   后续候选局部 pLDDT、全局差和抽样历史需要绑定真实被测的候选，并不从父 pLDDT 推导。
 - 有上游坐标依赖时用 `stack`。`selection: remaining` 只从当前候选预算扣去已生效的编辑；
   预算为零的下游保留跳过记录。新的 `design ph-binder` 两步协议未声明权重即使用此模式。
-  未启用提案批的任务仍走原入口；已启用提案批的旧轨迹可显式设 `selection: allocated` 重放原配额。
+  普通默认路由沿用其原配额；已启用提案批的旧轨迹可显式设 `selection: allocated` 重放原配额。
 
 - **有序 stack**：每条分支独立物化序列；下游可用 `.Pair.structure` 消费同分支的 vdM 坐标和工作序列。同一步的分支若工作序列、坐标来源和上游联合样本交接相同，共享一次原生响应；分歧后单独请求。坐标不继承父候选的预测分数。若后续纯序列编辑使坐标过期，最终候选不再携带该坐标；中间记录保留。违反任一已选择样本的参考序列预算时，整条分支不送 Evaluator。
 - **无序组合**：先收齐本批参与者的可用结果，复用现有共享位点对齐和概率归约，再组合概率或已采样编辑，最后抽样。没有该位点提议的 alias 不作为一票。v1 在同一冲突位点对每个参与 alias 等权，而不是按返回条数投票。例如 A 只提议 L，B 对 I 和 V 各给一半，则在该位点未施加其他约束前是 L 50%、I 25%、V 25%。这不是经过候选去重、预算和联合约束后的最终频率。无序模式应核对调整 alias 声明或完成顺序不改变固定 seed 的结果。
@@ -76,8 +78,8 @@ f102 的 `run --proposal-only` 以 seed 17 对同一 CPU MCMC 配置发出一次
 Selector 可以声明只读绑定的父证据，比单纯判断它是否使用坐标更准确。依赖每次尝试的
 Predocker 消费、轮转选区、PoreBlocker 激活日程或 RFD4 反馈修复仍逐步准备；
 `supply-*.json` 的 `parent_batch_blockers` 说明是哪项条件。未设激活日程的单一
-PoreBlocker 在静态选区下可以备货，但激活游标只随实际领取推进。没有新默认批大小，
-也不为没有配置 `proposal_batch` 的运行启用新路径。此内存队列不用于持久恢复。
+PoreBlocker 在静态选区下可以备货，但激活游标只随实际领取推进。
+普通默认路由为每次实际 alias 调用生成提案。它沿用普通轨迹的随机流，不将任意多个候选预取给 Trial。
 见[供给与失效规则](module_handoffs.md#proposal-supply)和[回放证据](../../verification/trial/common-parent-supply.md)。
 
 <a id="trial-proposal-prefetch"></a>

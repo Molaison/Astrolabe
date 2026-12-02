@@ -665,11 +665,17 @@ def aggregate_per_proto_scores(
 def propagate_evaluation_scores_to_protomers(
     evaluation_scores,
     runtime_config: Mapping[str, Any] | None = None,
+    *,
+    segments=None,
 ) -> None:
     for proto_name, scores in aggregate_per_proto_scores(
         evaluation_scores, runtime_config
     ).items():
-        global_config.protomers[proto_name].propagating_scores(scores)
+        protomer = global_config.protomers[proto_name]
+        if segments is None:
+            protomer.propagating_scores(scores)
+        else:
+            protomer.propagating_scores(scores, segments=segments)
 
 
 def concatenate_proteins(protein_A, protein_B):
@@ -1648,7 +1654,10 @@ def sample_mutations_by_aa_probs(
     enforce_mutation_num: bool = False,
     enforce_mutation_distribution: str = "raw_log_probs",
     mutation_alias: str | None = None,
+    *,
+    sampling_manager=None,
 ):
+    segments = sampling_manager.segments if sampling_manager is not None else None
     if propagate_scores:
         per_proto_scores = aggregate_per_proto_scores(
             evaluation_scores,
@@ -1669,7 +1678,10 @@ def sample_mutations_by_aa_probs(
                     protomer.length,
                 )
                 continue
-            protomer.propagating_scores(scores_array)
+            if segments is None:
+                protomer.propagating_scores(scores_array)
+            else:
+                protomer.propagating_scores(scores_array, segments=segments)
     write_state_conflict_diagnostics(
         evaluation_scores,
         mutation_output,
@@ -1711,8 +1723,12 @@ def sample_mutations_by_aa_probs(
                 protomer_name=name,
                 distribution=enforce_mutation_distribution,
             )
-        protomer.propagating_probs(sorted_probs)
-    mutations = global_config.segment_manager.collect_mutations()
+        if segments is None:
+            protomer.propagating_probs(sorted_probs)
+        else:
+            protomer.propagating_probs(sorted_probs, segments=segments)
+    manager = global_config.segment_manager
+    mutations = (sampling_manager if sampling_manager is not None else manager).collect_mutations()
 
     # todo filter out by position_selector
 
@@ -1791,4 +1807,6 @@ def sample_mutations_by_aa_probs(
         )
     n_mutations = max(min(requested_mutations, len(shuffled_mutations)), 0)
 
-    global_config.segment_manager.add_mutations(shuffled_mutations, n_mutations)
+    if sampling_manager is not None:
+        return shuffled_mutations, n_mutations
+    manager.add_mutations(shuffled_mutations, n_mutations)
