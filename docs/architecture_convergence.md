@@ -144,8 +144,12 @@ dispatch preserves the request ID and daemon generation as unknown, leaves
 its request directory in place, and prevents bank publication and replay.
 
 In a source tree without Git metadata, the source identity covers the named
-entry files. Keep untracked helpers, installed packages, submodule contents,
-and dependencies outside the listed types fixed while using the runner.
+entry files, including when Git is absent from `PATH`. A `.git` marker at
+the configured path, its resolved target, or their ancestors requires
+working Git enumeration. Git errors other than the ordinary source-only
+diagnostic also stop source observation. Keep untracked helpers, installed
+packages, submodule contents, and dependencies outside the listed types
+fixed while using the runner.
 Custom daemon scripts must honor the Python launch flags. The checks observe
 source at startup, dispatch and receipt boundaries. A temporary edit reverted
 before the next observation can escape detection.

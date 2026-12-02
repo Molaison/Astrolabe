@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import pathlib
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -288,16 +289,34 @@ class RAPiDockRunner:
             or references.get(role) != expected_references.get(role)
         )
 
+    def _has_git_worktree_marker(self) -> bool:
+        # Inspect both the configured path and the directory that Git reaches
+        # through it. A worktree can have a .git file or directory.
+        for root in {self.repo_path, self.repo_path.resolve()}:
+            for directory in (root, *root.parents):
+                try:
+                    (directory / ".git").lstat()
+                except FileNotFoundError:
+                    continue
+                return True
+        return False
+
     def _source_cache_metadata(self) -> Dict[str, Any]:
         git = ["git", "-C", str(self.repo_path)]
         env = dict(os.environ, LC_ALL="C", GIT_OPTIONAL_LOCKS="0")
-        head = subprocess.run(
-            [*git, "rev-parse", "--revs-only", "HEAD"],
-            capture_output=True, env=env,
-        )
+        try:
+            head = subprocess.run(
+                [*git, "rev-parse", "--revs-only", "HEAD"],
+                capture_output=True, env=env,
+            )
+        except FileNotFoundError:
+            # A binary with a missing interpreter can also raise ENOENT.
+            if shutil.which("git", path=env.get("PATH")) is not None:
+                raise
+            head = None
         revision = None
         files = None
-        if head.returncode == 0:
+        if head is not None and head.returncode == 0:
             revision = head.stdout.decode("ascii").strip() or None
             # Include HEAD as well as the index. A staged removal can leave
             # an importable file in the worktree.
@@ -313,11 +332,19 @@ class RAPiDockRunner:
                 os.fsdecode(path): self._source_file_sha256(self.repo_path / os.fsdecode(path))
                 for path in sorted(paths)
             }
-        elif not head.stderr.startswith(b"fatal: not a git repository"):
-            raise ValueError(
-                f"Cannot enumerate RAPiDock source at {self.repo_path}: "
-                f"{os.fsdecode(head.stderr).strip()}"
+        else:
+            missing_git = head is None
+            diagnostic = (
+                "Git executable was not found on PATH"
+                if missing_git else os.fsdecode(head.stderr).strip()
             )
+            source_only_candidate = (
+                missing_git or diagnostic.startswith("fatal: not a git repository (or any")
+            )
+            if not source_only_candidate or self._has_git_worktree_marker():
+                raise ValueError(
+                    f"Cannot enumerate tracked RAPiDock source at {self.repo_path}: {diagnostic}"
+                )
 
         entrypoints = {
             self.repo_path / "RAPiDock" / "API.py",
