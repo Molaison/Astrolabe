@@ -121,6 +121,48 @@ on cold reads through the link or target for both relative and absolute links.
 Its receipts are in
 `/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-izo70-rapidock-links.5qgpRk3J`.
 
+### RAPiDock resident source binding
+
+V7 uses the same source identity for a response bank and for daemon reuse.
+The identity covers `RAPiDock/API.py`, `inference.py`, the configured daemon
+script and its Astrolabe runtime, plus Git `HEAD` and the worktree contents
+of tracked source paths in `HEAD` or the index. These paths include Python,
+Cython, native Python libraries such as `Geometry.so` and `PeptideBuilder.so`,
+and shell, YAML, JSON and TOML files. The runner reads those files directly
+even when Git reports the same status. Coordinate files and model checkpoints
+keep their existing request and model asset identities.
+
+Before issuing a native request, the runner retires a daemon whose loaded
+source identity differs from the current source. Each new process receives
+an empty, private Python bytecode cache prefix with bytecode writes disabled.
+The bundled daemon requires those settings before model loading. This
+bypasses timestamp-based bytecode for source-backed imports and preserves the
+existing environment's bytecode files. The maintained runtime verifies that
+Python resolved its API import to the configured checkout. A source change
+observed around startup is rejected before dock. A change observed after
+dispatch preserves the request ID and daemon generation as unknown, leaves
+its request directory in place, and prevents bank publication and replay.
+
+In a source tree without Git metadata, the source identity covers the named
+entry files. Keep untracked helpers, installed packages, submodule contents,
+and dependencies outside the listed types fixed while using the runner.
+Custom daemon scripts must honor the Python launch flags. The checks observe
+source at startup, dispatch and receipt boundaries. A temporary edit reverted
+before the next observation can escape detection.
+
+V6 disk receipts and staged coordinates remain in their original key space.
+V6 state cannot restore a cursor because it cannot establish what the daemon
+loaded. A V7 state restores under its current source identity and retains
+each historical bank's source identity and cursor.
+
+The f102 CPU replay used the native JSONL daemon with a controlled RAPiDock
+API on Python 3.9 and 3.11. Two compatible requests shared one PID. Two
+equal-size writes to a tracked helper produced B and C on separate PIDs with
+the old timestamp bytecode still in place. Cold cache and current cursor
+restore issued zero docks. A confirmed source change after dispatch issued
+one dock and published no bank. The commands and receipts are in
+`/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-izo74-rapidock-source.qh8So2Un`.
+
 ## Compatibility and recovery
 
 `scores.csv` keeps its columns and multiple-assessment-per-step rows. Its existing full-history rewrite is now an atomic single-file replacement. The `incremental` argument remains accepted. The writer preserves destination permissions and symlink targets; serialization/replace failure preserves the old file and removes the temporary output.

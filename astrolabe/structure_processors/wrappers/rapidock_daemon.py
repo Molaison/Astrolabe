@@ -29,6 +29,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--confidence-model-dir")
     parser.add_argument("--confidence-ckpt", default="best_model.pt")
     parser.add_argument("--device")
+    parser.add_argument("--isolated-bytecode-prefix")
     return parser.parse_args()
 
 
@@ -79,6 +80,11 @@ def _create_runtime_handler(runtime, device):
 
 def main() -> int:
     args = _parse_args()
+    if args.isolated_bytecode_prefix is not None and (
+        getattr(sys, "pycache_prefix", None) != args.isolated_bytecode_prefix
+        or not sys.dont_write_bytecode
+    ):
+        raise RuntimeError("RAPiDock runner requires an isolated Python bytecode cache with writes disabled")
     repo_path = pathlib.Path(args.repo_path).expanduser().resolve()
     model_dir = pathlib.Path(args.model_dir).expanduser().resolve()
     ckpt_path = model_dir / args.ckpt

@@ -7,6 +7,7 @@ import os
 import pathlib
 import stat
 import subprocess
+import tempfile
 import threading
 import uuid
 from dataclasses import dataclass
@@ -19,7 +20,11 @@ from astrolabe.mutators.state_protocol import (
 )
 
 
-_CACHE_PAYLOAD_VERSION = 6
+_CACHE_PAYLOAD_VERSION = 7
+_TRACKED_SOURCE_PATTERNS = (
+    "*.py", "*.pyw", "*.pyc", "*.pyx", "*.pxd", "*.so", "*.so.*", "*.pyd",
+    "*.yaml", "*.yml", "*.json", "*.toml", "*.sh",
+)
 
 
 @dataclass(frozen=True)
@@ -95,6 +100,8 @@ class RAPiDockRunner:
 
         self._proc: subprocess.Popen | None = None
         self._resident_assets = None
+        self._resident_source = None
+        self._bytecode_cache = None
         self._asset_references = {}
         self._unknown: RequestOutcomeUnknown | None = None
         self._last_request_id: str | None = None
@@ -113,9 +120,9 @@ class RAPiDockRunner:
         if self._cleanup_pending:
             raise ValueError("RAPiDock cleanup is unresolved")
 
-    def _state_identity(self, binding, assets):
+    def _state_identity(self, binding, assets, source):
         return {"binding": binding, "bank_format": _CACHE_PAYLOAD_VERSION,
-                "model_assets": assets, "params": self._dock_params(),
+                "model_assets": assets, "source": source, "params": self._dock_params(),
                 "repo_path": str(self.repo_path), "model_dir": str(self.model_dir),
                 "ckpt": self.ckpt, "confidence_model_dir": self.confidence_model_dir,
                 "confidence_ckpt": self.confidence_ckpt, "device": self.device,
@@ -124,19 +131,21 @@ class RAPiDockRunner:
     def snapshot_state(self, *, binding):
         """Quiescent bank receipts; no daemon creation, ping or model loading.
 
-        Bind the snapshot to the current model assets, and retain each bank's
-        publication identity and cursor across asset changes.
+        Bind the snapshot to the current model assets and source. Retain
+        each bank's publication identity and cursor across revisions.
         """
         with self._lock:
             self._require_quiescent()
             assets, observation = self._model_assets()
+            source = self._source_cache_metadata()
             banks = {}
             for key, bank in self._response_cache_mem.items():
                 self._validate_bank(key, bank)
                 banks[key] = {**bank, "cursor": self._cursor_mem.get(key, 0)}
             self._check_model_assets(observation)
+            self._check_source(source)
             return ScientificState.create(
-                "rapidock-bank", self._state_identity(binding, assets), {"banks": banks})
+                "rapidock-bank", self._state_identity(binding, assets, source), {"banks": banks})
 
     def export_state(self):
         return self.snapshot_state(binding={}).to_dict()
@@ -158,15 +167,21 @@ class RAPiDockRunner:
                         "RAPiDock v5 bank state lacks frozen request coordinates; "
                         "the consumption cursor cannot be restored"
                     )
+                if isinstance(identity, dict) and identity.get("bank_format") == 6:
+                    raise ValueError(
+                        "RAPiDock v6 bank state cannot identify the source loaded by the daemon; "
+                        "the consumption cursor cannot be restored"
+                    )
             assets, observation = self._model_assets()
+            source = self._source_cache_metadata()
             payload = ScientificState.validate(
-                record, "rapidock-bank", self._state_identity(binding, assets))
+                record, "rapidock-bank", self._state_identity(binding, assets, source))
             fields(payload, ("banks",))
             if not isinstance(payload["banks"], dict):
                 raise ValueError("Invalid RAPiDock banks")
             banks, cursors = {}, {}
             for key, record in payload["banks"].items():
-                fields(record, ("samples", "bank_id", "model_assets", "inputs", "cursor"))
+                fields(record, ("samples", "bank_id", "model_assets", "inputs", "source", "cursor"))
                 if (not isinstance(key, str) or len(key) != 64
                         or not isinstance(record["samples"], list)
                         or natural(record["cursor"]) > len(record["samples"])):
@@ -176,6 +191,7 @@ class RAPiDockRunner:
                 banks[key] = bank
                 cursors[key] = record["cursor"]
             self._check_model_assets(observation)
+            self._check_source(source)
             self._response_cache_mem, self._cursor_mem = banks, cursors
 
     def _get(self, key: str, default=None):
@@ -196,17 +212,14 @@ class RAPiDockRunner:
         return path
 
     @staticmethod
-    def _sha256_file(path: pathlib.Path) -> str:
-        digest = hashlib.sha256()
-        with path.open("rb") as handle:
-            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-                digest.update(chunk)
-        return digest.hexdigest()
-
-    def _optional_file_sha256(self, path: pathlib.Path) -> str | None:
-        if not path.exists() or not path.is_file():
+    def _source_file_sha256(path: pathlib.Path) -> str | None:
+        try:
+            info = path.stat()
+        except FileNotFoundError:
             return None
-        return self._sha256_file(path)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"RAPiDock source must be a regular file: {path}")
+        return file_reference(path)["sha256"]
 
     def _model_asset_observation(self):
         """Observe the score and configured confidence files through their load paths."""
@@ -276,46 +289,55 @@ class RAPiDockRunner:
         )
 
     def _source_cache_metadata(self) -> Dict[str, Any]:
-        try:
-            revision = subprocess.run(
-                ["git", "-C", str(self.repo_path), "rev-parse", "HEAD"],
-                check=False,
-                capture_output=True,
-                text=True,
-            )
+        git = ["git", "-C", str(self.repo_path)]
+        env = dict(os.environ, LC_ALL="C", GIT_OPTIONAL_LOCKS="0")
+        head = subprocess.run(
+            [*git, "rev-parse", "--revs-only", "HEAD"],
+            capture_output=True, env=env,
+        )
+        revision = None
+        files = None
+        if head.returncode == 0:
+            revision = head.stdout.decode("ascii").strip() or None
+            # Include HEAD as well as the index. A staged removal can leave
+            # an importable file in the worktree.
+            tree = [f"--with-tree={revision}"] if revision is not None else []
             tracked = subprocess.run(
-                [
-                    "git",
-                    "-C",
-                    str(self.repo_path),
-                    "status",
-                    "--porcelain",
-                    "--untracked-files=no",
-                ],
-                check=False,
-                capture_output=True,
-                text=True,
+                [*git, "ls-files", "-z", "--cached", *tree, "--", *_TRACKED_SOURCE_PATTERNS],
+                capture_output=True, env=env, check=True,
             )
-        except OSError:
-            return {"revision": None, "tracked_changes_sha256": None}
-        revision_text = (
-            revision.stdout.strip()
-            if revision.returncode == 0
-            else None
-        )
-        tracked_text = (
-            tracked.stdout.strip()
-            if tracked.returncode == 0
-            else None
-        )
-        return {
-            "revision": revision_text,
-            "tracked_changes_sha256": (
-                hashlib.sha256(tracked_text.encode("utf-8")).hexdigest()
-                if tracked_text is not None
-                else None
-            ),
+            paths = set(tracked.stdout.split(b"\0")) - {b""}
+            # Read worktree bytes even for clean-index paths. Git's dirtiness
+            # and stat cache cannot distinguish some same-size rewrites.
+            files = {
+                os.fsdecode(path): self._source_file_sha256(self.repo_path / os.fsdecode(path))
+                for path in sorted(paths)
+            }
+        elif not head.stderr.startswith(b"fatal: not a git repository"):
+            raise ValueError(
+                f"Cannot enumerate RAPiDock source at {self.repo_path}: "
+                f"{os.fsdecode(head.stderr).strip()}"
+            )
+
+        entrypoints = {
+            self.repo_path / "RAPiDock" / "API.py",
+            self.repo_path / "inference.py",
+            self.daemon_script_path,
+            default_rapidock_daemon_script_path().with_name("rapidock_runtime.py"),
+            self.daemon_script_path.resolve().with_name("rapidock_runtime.py"),
         }
+        return {
+            "revision": revision,
+            "tracked_source_sha256": digest(files) if files is not None else None,
+            "entrypoints": {
+                str(path): self._source_file_sha256(path) for path in sorted(entrypoints)
+            },
+        }
+
+    def _check_source(self, expected: dict) -> None:
+        current = self._source_cache_metadata()
+        if current != expected:
+            raise ValueError(f"RAPiDock source changed during the operation: {self.repo_path}")
 
     def _dock_params(self) -> Dict[str, Any]:
         params = {
@@ -335,24 +357,17 @@ class RAPiDockRunner:
         }
         return params
 
-    def _cache_key(self, *, coordinates: dict[str, _CoordinateInput], assets: dict) -> str:
-        runtime_path = pathlib.Path(__file__).with_name("rapidock_runtime.py")
-        source = self._source_cache_metadata()
+    def _cache_key(self, *, coordinates: dict[str, _CoordinateInput], assets: dict,
+                   source: dict) -> str:
         payload = {
             "version": _CACHE_PAYLOAD_VERSION,
             "model_assets": assets,
+            "source": source,
             "inputs": {
                 role: {"sha256": coordinate.sha256, "suffix": pathlib.Path(coordinate.filename).suffix}
                 for role, coordinate in coordinates.items()
             },
             "repo_path": str(self.repo_path),
-            "api_sha256": self._optional_file_sha256(self.repo_path / "RAPiDock" / "API.py"),
-            "inference_sha256": self._optional_file_sha256(self.repo_path / "inference.py"),
-            "source_revision": source["revision"],
-            "source_tracked_changes_sha256": source["tracked_changes_sha256"],
-            "runtime_sha256": self._optional_file_sha256(runtime_path),
-            "daemon_script_path": str(self.daemon_script_path),
-            "daemon_script_sha256": self._optional_file_sha256(self.daemon_script_path),
             "model_dir": str(self.model_dir),
             "ckpt": self.ckpt,
             "device": None if self.device in (None, "", "null", "None") else str(self.device),
@@ -381,13 +396,15 @@ class RAPiDockRunner:
 
     def _validate_bank(self, key, bank) -> List[str]:
         try:
-            fields(bank, ("samples", "bank_id", "model_assets", "inputs"))
+            fields(bank, ("samples", "bank_id", "model_assets", "inputs", "source"))
             samples = bank["samples"]
             assets = bank["model_assets"]
             inputs = bank["inputs"]
-            if (not isinstance(assets, dict) or not isinstance(samples, list) or not samples
-                    or bank["bank_id"] != digest([key, assets, inputs, samples])):
-                raise ValueError("invalid model, request coordinate or ordered candidate binding")
+            source = bank["source"]
+            if (not isinstance(assets, dict) or not isinstance(source, dict)
+                    or not isinstance(samples, list) or not samples
+                    or bank["bank_id"] != digest([key, assets, source, inputs, samples])):
+                raise ValueError("invalid model, source, request coordinate or ordered candidate binding")
             self._validate_staged_coordinates(inputs)
             paths = []
             for sample in samples:
@@ -400,7 +417,7 @@ class RAPiDockRunner:
         except (OSError, ValueError) as error:
             raise ValueError(f"Cannot verify RAPiDock bank {key}: {error}") from error
 
-    def _load_cached_candidates(self, key: str, assets: dict) -> List[str]:
+    def _load_cached_candidates(self, key: str, assets: dict, source: dict) -> List[str]:
         bank = self._response_cache_mem.get(key)
         if bank is None:
             path = self._cache_path(key)
@@ -410,8 +427,8 @@ class RAPiDockRunner:
                 return []
             except (OSError, ValueError) as error:
                 raise ValueError(f"Cannot read RAPiDock bank receipt {path}: {error}") from error
-            # Legacy banks stay in their own key space. V5 keyed the caller
-            # paths' original bytes without binding the files read by the daemon.
+            # Legacy banks stay in their own key space. V6 could identify
+            # frozen inputs, but not the source loaded by the daemon.
             if not isinstance(payload, dict) or payload.get("version") != _CACHE_PAYLOAD_VERSION:
                 raise ValueError(f"Unsupported RAPiDock bank version at {path}")
             fields(payload, ("version", "bank"))
@@ -419,12 +436,15 @@ class RAPiDockRunner:
         candidates = self._validate_bank(key, bank)
         if bank["model_assets"] != assets:
             raise ValueError(f"RAPiDock bank {key} has a different model asset identity")
+        if bank["source"] != source:
+            raise ValueError(f"RAPiDock bank {key} has a different source identity")
         self._response_cache_mem[key] = bank
         return candidates
 
-    def _store_cached_candidates(self, key: str, samples: list[dict], assets: dict, inputs: dict) -> None:
-        bank = {"samples": samples, "bank_id": digest([key, assets, inputs, samples]),
-                "model_assets": assets, "inputs": inputs}
+    def _store_cached_candidates(self, key: str, samples: list[dict], assets: dict, source: dict,
+                                 inputs: dict) -> None:
+        bank = {"samples": samples, "bank_id": digest([key, assets, source, inputs, samples]),
+                "model_assets": assets, "source": source, "inputs": inputs}
         payload = {"version": _CACHE_PAYLOAD_VERSION, "bank": bank}
         path = self._cache_path(key)
         tmp_path = path.with_suffix(path.suffix + f".{os.getpid()}.{uuid.uuid4().hex}.tmp")
@@ -433,19 +453,25 @@ class RAPiDockRunner:
         self._response_cache_mem[key] = bank
         self._cursor_mem[key] = 0
 
-    def _ensure_daemon(self, observation) -> subprocess.Popen:
+    def _ensure_daemon(self, observation, source: dict) -> subprocess.Popen:
         self._require_quiescent()
         self._check_model_assets(observation)
         if (self._proc is not None and self._proc.poll() is None
-                and self._resident_assets == observation):
+                and self._resident_assets == observation and self._resident_source == source):
             return self._proc
         if self._proc is not None:
             self.shutdown()
             self._check_model_assets(observation)
+        self._check_source(source)
 
+        # -B alone would still read timestamp-valid bytecode from the repo.
+        bytecode_cache = tempfile.TemporaryDirectory(prefix="rapidock-pycache-")
         cmd = [
             str(self.python_bin),
             "-u",
+            "-B",
+            "-X",
+            f"pycache_prefix={bytecode_cache.name}",
             str(self.daemon_script_path),
             "--repo-path",
             str(self.repo_path),
@@ -454,22 +480,29 @@ class RAPiDockRunner:
             "--ckpt",
             str(self.ckpt),
         ]
+        if self.daemon_script_path.resolve() == default_rapidock_daemon_script_path():
+            cmd.extend(["--isolated-bytecode-prefix", bytecode_cache.name])
         if self.confidence_model_dir not in (None, "", "null", "None"):
             cmd.extend(["--confidence-model-dir", str(self.confidence_model_dir)])
             cmd.extend(["--confidence-ckpt", str(self.confidence_ckpt)])
         if self.device not in (None, "", "null", "None"):
             cmd.extend(["--device", str(self.device)])
 
-        proc = subprocess.Popen(
-            args=cmd,
-            cwd=str(self.repo_path),
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=None,
-            text=True,
-            bufsize=1,
-            start_new_session=True,
-        )
+        try:
+            proc = subprocess.Popen(
+                args=cmd,
+                cwd=str(self.repo_path),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=None,
+                text=True,
+                bufsize=1,
+                start_new_session=True,
+            )
+        except BaseException:
+            bytecode_cache.cleanup()
+            raise
+        self._bytecode_cache = bytecode_cache
         self._proc = proc
         try:
             request_id = uuid.uuid4().hex
@@ -480,7 +513,9 @@ class RAPiDockRunner:
                 detail = response.get("message") or "model is not ready"
                 raise RuntimeError(f"RAPiDock daemon startup failed: {detail}")
             self._check_model_assets(observation)
+            self._check_source(source)
             self._resident_assets = observation
+            self._resident_source = source
             self.last_runtime_status = {
                 key: response[key]
                 for key in (
@@ -518,7 +553,7 @@ class RAPiDockRunner:
             raise
 
     def _request_bank(self, *, name: str, coordinates: dict[str, _CoordinateInput],
-                      observation) -> tuple[dict, list[dict]]:
+                      observation, source: dict) -> tuple[dict, list[dict]]:
         request_id = uuid.uuid4().hex
         request_dir = self.work_dir / request_id
         # RAPiDock can search output_dir recursively for ranked PDBs.
@@ -541,8 +576,9 @@ class RAPiDockRunner:
             ],
             "params": self._dock_params(),
         }
-        proc = self._ensure_daemon(observation)
+        proc = self._ensure_daemon(observation, source)
         self._check_model_assets(observation)
+        self._check_source(source)
         self._last_request_id = request_id
         response = self._daemon_exchange(payload)
         if response.get("type") != "result" or response.get("id") != request_id:
@@ -576,6 +612,7 @@ class RAPiDockRunner:
             # Confidence may load lazily inside this request. A changed file
             # in this window leaves the delivered computation unverifiable.
             self._check_model_assets(observation)
+            self._check_source(source)
             return inputs, samples
         except Exception as error:
             self._unknown = RequestOutcomeUnknown(
@@ -587,7 +624,9 @@ class RAPiDockRunner:
         with self._lock:
             self._require_quiescent()
             _, observation = self._model_assets()
-            self._ensure_daemon(observation)
+            source = self._source_cache_metadata()
+            self._ensure_daemon(observation, source)
+            self._check_source(source)
             request_id = uuid.uuid4().hex
             response = self._daemon_exchange({"type": "ping", "id": request_id})
             if response.get("type") != "pong" or response.get("id") != request_id:
@@ -595,6 +634,7 @@ class RAPiDockRunner:
             if response.get("model_ready") is False:
                 detail = response.get("message") or "model is not ready"
                 raise RuntimeError(f"RAPiDock daemon is not ready: {detail}")
+            self._check_source(source)
             self.last_runtime_status = {
                 key: response[key]
                 for key in (
@@ -614,35 +654,39 @@ class RAPiDockRunner:
             return "pong"
 
     def _request_bank_with_retry(
-        self, *, name: str, coordinates: dict[str, _CoordinateInput], observation
+        self, *, name: str, coordinates: dict[str, _CoordinateInput], observation, source: dict
     ) -> tuple[dict, list[dict]]:
         # Kept as a compatibility seam; retries belong to the durable owner.
-        return self._request_bank(name=name, coordinates=coordinates, observation=observation)
+        return self._request_bank(
+            name=name, coordinates=coordinates, observation=observation, source=source)
 
     def _load_or_request_bank(
         self,
         *,
         key: str | None,
         assets: dict,
+        source: dict,
         observation,
         name: str,
         coordinates: dict[str, _CoordinateInput],
         force_refresh: bool,
     ) -> List[str]:
         if key is not None and not force_refresh:
-            candidates = self._load_cached_candidates(key, assets)
+            candidates = self._load_cached_candidates(key, assets, source)
             if candidates:
                 self._check_model_assets(observation)
+                self._check_source(source)
                 return candidates
 
         inputs, samples = self._request_bank_with_retry(
             name=name,
             coordinates=coordinates,
             observation=observation,
+            source=source,
         )
         if key is not None:
             try:
-                self._store_cached_candidates(key, samples, assets, inputs)
+                self._store_cached_candidates(key, samples, assets, source, inputs)
             except Exception as error:
                 self._unknown = RequestOutcomeUnknown(
                     "RAPiDock computed bank but cache publication failed",
@@ -655,8 +699,13 @@ class RAPiDockRunner:
         coordinates = {"protein": _CoordinateInput.capture(protein_pdb),
                        "peptide": _CoordinateInput.capture(peptide_pdb)}
         assets, observation = self._model_assets()
-        key = self._cache_key(coordinates=coordinates, assets=assets) if self.response_cache else None
-        return dict(key=key, assets=assets, observation=observation, name=name, coordinates=coordinates)
+        source = self._source_cache_metadata()
+        key = (
+            self._cache_key(coordinates=coordinates, assets=assets, source=source)
+            if self.response_cache else None
+        )
+        return dict(key=key, assets=assets, source=source, observation=observation,
+                    name=name, coordinates=coordinates)
 
     def dock_candidates(self, *, name: str, protein_pdb: str, peptide_pdb: str) -> List[str]:
         with self._lock:
@@ -688,4 +737,7 @@ class RAPiDockRunner:
             stop_owned_stdio_process(proc)
             self._proc = None
             self._resident_assets = None
+            self._resident_source = None
             self._cleanup_pending = False
+            self._bytecode_cache.cleanup()
+            self._bytecode_cache = None

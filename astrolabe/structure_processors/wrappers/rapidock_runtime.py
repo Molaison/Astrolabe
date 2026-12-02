@@ -112,8 +112,7 @@ def _load_inference_class(repo_path: pathlib.Path):
         )
 
     repo_text = os.fspath(repo_path)
-    if repo_text not in sys.path:
-        sys.path.insert(0, repo_text)
+    sys.path.insert(0, repo_text)
     importlib.invalidate_caches()
     try:
         module = importlib.import_module("RAPiDock.API")
@@ -123,6 +122,11 @@ def _load_inference_class(repo_path: pathlib.Path):
             f"{type(exc).__name__}: {exc}"
         ) from exc
 
+    module_file = getattr(module, "__file__", None)
+    if module_file is None or pathlib.Path(module_file).resolve() != api_path.resolve():
+        raise RuntimeError(
+            f"RAPiDock imported '{module_file}' instead of the configured API at '{api_path}'."
+        )
     inference_class = getattr(module, "RAPiDockInference", None)
     if not callable(inference_class):
         raise RuntimeError(
