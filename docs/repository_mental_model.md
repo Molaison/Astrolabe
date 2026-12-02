@@ -248,6 +248,12 @@ exporting. Missing, corrupt, pending or unknown evidence cannot be finalized.
 
 ## Scientific restoration and initialization protocols
 
+For `bivalent_geometry` under `archived_refinement`, the RNA adapter selects
+the repeat's starting statement from `seqs.A`, the seeded random initializer,
+or the selected archived start. Paper dry-run and setup validate a copy with
+that input and the top-level `oligo` binding-site scope. The printed paper
+configuration retains the caller's initialization and sequence statements.
+
 Runtime contexts retain an immutable run identity. Old explicit stores remain
 readable; pipeline/legacy-global operations reject an inactive store. Legacy
 snapshots remain live-object projections and now validate their run/topology and

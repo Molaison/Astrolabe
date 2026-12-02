@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Mapping
 from contextlib import contextmanager
 import hashlib
 import json
@@ -314,6 +315,20 @@ def _validate_deprecated_paper_engine(cfg) -> None:
     validate_execution_selection(cfg)
 
 
+def preview_protocol_inputs(cfg):
+    """Select the paper protocol's effective inputs for CPU preflight."""
+    search = cfg.get("search")
+    if isinstance(search, Mapping) and (
+        str(search.get("owner", "")).strip() == "archived_refinement"
+        and str(search.get("algorithm", "")).strip() == "branching"
+        and str(search.get("measurement", "")).strip().lower() == "bivalent_geometry"
+    ):
+        from astrolabe.rna_beam import bivalent_preview_config
+
+        return bivalent_preview_config(cfg)
+    return cfg
+
+
 def _run(ns):
     from omegaconf import OmegaConf, open_dict
     from astrolabe import cli
@@ -365,6 +380,12 @@ def _run(ns):
         if capture is not None:
             capture(cfg)
             return 0
+        if ns.dry_run:
+            from astrolabe.startup_validation import validate_startup_config
+
+            preview = preview_protocol_inputs(cfg)
+            if preview is not cfg:
+                validate_startup_config(preview, check_dependencies=False, resolve_environment=False)
         if ns.print_config or ns.dry_run:
             print(OmegaConf.to_yaml(cfg, resolve=False))
         if dump:

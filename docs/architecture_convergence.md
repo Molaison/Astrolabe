@@ -378,6 +378,16 @@ identities are recorded separately in release evidence.
 
 ## Configuration and mutation boundaries
 
+### Bivalent RNA input preview
+
+On f102, `paper run bivalent-rna --dry-run` and `setup --json --command paper
+run bivalent-rna` accepted a configured shared 20-nt repeat and rejected a
+19-nt repeat. Both accepted `A:40` and rejected `A:41` for direct binding sites
+and for sites keyed by `ABC`. At `36e4185` both entries accepted the 19-nt
+repeat and the direct `A:41` site. The setup planner already rejected the
+explicit `ABC` site at position 41. The CPU receipts, including the random
+and archived initialization controls, are in `/tmp/astrolabe-bivalent-startup.mvsvNy`.
+
 ### Same-parent supply for all proposal adapters
 
 The common Trial queue no longer uses a Mutator-family allowlist. A batch

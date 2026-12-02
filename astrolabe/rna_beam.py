@@ -108,16 +108,23 @@ def _expand_repeated_protomer(oligo: str) -> str:
     return physical_oligo
 
 
+_BIVALENT_REPEAT_NT = 20
+
+
+def _validate_bivalent_layout(oligo, protomers):
+    if oligo != "ABC" or list(protomers) != list("ABC"):
+        raise ValueError("Bivalent RNA requires ordered RNA A and U1A proteins B/C, oligo: [ABC]")
+
+
 def _validate_bivalent_rna(protomers, segments, oligo: str) -> str:
     from astrolabe.core.protomer_config_parser import ProtomerTypes
 
-    if oligo != "ABC" or list(protomers) != list("ABC"):
-        raise ValueError("Bivalent RNA requires ordered RNA A and U1A proteins B/C, oligo: [ABC]")
+    _validate_bivalent_layout(oligo, protomers)
     rna = protomers["A"]
     if rna.type != ProtomerTypes.RNA or len(rna.components) != 2:
         raise ValueError("RNA A must contain two references to one shared 20nt segment")
     first, second = (segments[name] for name in rna.components)
-    if first is not second or len(first.sequence) != 20 or set(first.sequence) - set("ACGU"):
+    if first is not second or len(first.sequence) != _BIVALENT_REPEAT_NT or set(first.sequence) - set("ACGU"):
         raise ValueError("RNA A must contain two identical shared 20nt repeats, e.g. '20@repeat repeat'")
     if rna.ptm_dict or not rna.mutable_mask.all():
         raise ValueError("Both RNA repeats must be unmodified and mutable")
@@ -135,9 +142,102 @@ def _normalize_bivalent_sequence_statement(statement: str) -> str:
     tokens = statement.split()
     for index, token in enumerate(tokens):
         definition, *aliases = token.split("@")
-        if definition == "20":
-            tokens[index] = "@".join(["20-20", *aliases])
+        if definition == str(_BIVALENT_REPEAT_NT):
+            tokens[index] = "@".join([f"{definition}-{definition}", *aliases])
     return " ".join(tokens)
+
+
+def _bivalent_start_statement(initialization, seqs, start):
+    if initialization == "archived":
+        if start is None:
+            raise ValueError("archived bivalent_geometry refinement requires start or archived_starts")
+        return f"{start['sequence']}@repeat repeat"
+    if initialization == "random":
+        return f"{_BIVALENT_REPEAT_NT}@repeat repeat"
+    if initialization == "configured":
+        return seqs["A"]
+    raise ValueError("Bivalent initialization must be archived, random, or configured")
+
+
+def _preview_bivalent_statement(statement, seed, source):
+    """Resolve only the repeat length. No bases or native RNG state are consumed."""
+    from astrolabe.core.protomer_config_parser import clean_statement
+    from astrolabe.core.sequence_ranges import parse_random_length_range
+
+    tokens = statement.split() if isinstance(statement, str) else []
+    if len(tokens) != 2:
+        raise ValueError(f"{source}: expected two references to one shared 20nt RNA segment")
+    definition, *aliases = tokens[0].split("@")
+    reference = clean_statement(tokens[1].split("@", 1)[0])
+    if reference not in ("A_1", *aliases) or not reference:
+        raise ValueError(f"{source}: the second RNA segment must reference the first 20nt segment")
+    if definition and set(definition) <= set("0123456789-"):
+        minimum, maximum = parse_random_length_range(definition)
+        length = minimum
+        if minimum != maximum:
+            # RNA A is the first protomer. Its first draw is RnaRandomHandler's
+            # inclusive randint under the repeat seed.
+            import numpy as np
+
+            length = np.random.RandomState(seed).randint(minimum, maximum + 1)
+        tokens[0] = "@".join([str(length), *aliases])
+    else:
+        if not definition or set(definition) - set("ACGU"):
+            raise ValueError(f"{source}: bivalent repeats must be mutable, unmodified A/C/G/U RNA")
+        length = len(definition)
+    if length != _BIVALENT_REPEAT_NT:
+        raise ValueError(f"{source}: bivalent RNA requires one shared 20nt segment repeated twice, got {length}nt")
+    return " ".join(tokens)
+
+
+def bivalent_preview_config(cfg):
+    """Give startup the sequences and folding state consumed by this RNA search."""
+    from omegaconf import OmegaConf
+    from astrolabe.core.protomer_config_parser import ProtomerTypes
+    from astrolabe.design.repeats import plan_repeat_runs
+
+    search = cfg.search
+    seqs = cfg.get("seqs") or {}
+    oligos = cfg.get("oligo") or ["".join(seqs)]
+    if len(oligos) != 1:
+        raise ValueError("RNA beam search refines exactly one configured oligomer")
+    oligo = oligos[0]
+    _validate_bivalent_layout(oligo, seqs)
+    if ProtomerTypes.from_alias((cfg.get("types") or {}).get("A", "protein")) != ProtomerTypes.RNA:
+        raise ValueError("types.A: bivalent repeat segments require RNA")
+    initialization = str(search.get("initialization", "configured")).strip().lower()
+    preview = copy.deepcopy(cfg)
+    # Dependency planning also accepts templates with no output directory.
+    # Repeat seeds and starts do not depend on the output path.
+    plan_cfg = cfg if cfg.get("out_dir") else OmegaConf.merge(cfg, {"out_dir": "."})
+    for repeat in plan_repeat_runs(plan_cfg):
+        starts, index = _archived_start_options(search, repeat, initialization)
+        start = starts[int(index)] if initialization == "archived" and starts else None
+        initial = repeat.initial_sequence
+        configured = {"A": initial["value"]} if initial and initial["target"] == "A" else seqs
+        statement = _bivalent_start_statement(initialization, configured, start)
+        # Every accepted repeat has the same residue bounds. Keep its aliases
+        # so that the common reference checker can resolve the shared segment.
+        source = f"archived start for repeat {repeat.number}" if initialization == "archived" else "seqs.A"
+        preview.seqs.A = _preview_bivalent_statement(statement, repeat.seed, source)
+
+    site = cfg.get("binding_site")
+    if isinstance(site, Mapping):
+        if "binder" in site or "target" in site:
+            preview.binding_site = {oligo: site}
+        else:
+            preview.binding_site = {oligo: site.get(oligo)}
+        if cfg.get("stages"):
+            # Trajectory stages can select other complexes. Check the RNA
+            # search's selected site even when none of those stages uses ABC.
+            from astrolabe.task_references import validate_references
+
+            def fail(path, message):
+                raise ValueError(f"{path}: {message}")
+
+            fields = OmegaConf.masked_copy(preview, ["seqs", "types", "named_files", "binding_site"])
+            validate_references(OmegaConf.to_container(fields), check_paths=False, fail=fail)
+    return preview
 
 
 def validate_bivalent_objective_weights(objective_weights) -> dict[str, float]:
@@ -856,13 +956,10 @@ def _run_rna_scientific_composition(
     initialization = "configured"
     if bivalent:
         initialization = str(args.beam_search.get("initialization", "configured"))
+        start = None
         if initialization == "archived":
             start = args.beam_search.archived_starts[int(args.beam_search.get("archived_start", 0))]
-            args.seqs.A = f"{start['sequence']}@repeat repeat"
-        elif initialization == "random":
-            args.seqs.A = "20@repeat repeat"
-        elif initialization != "configured":
-            raise ValueError("Bivalent initialization must be archived, random, or configured")
+        args.seqs.A = _bivalent_start_statement(initialization, args.seqs, start)
     _validate_sequence_statements({name: statement for name, statement in args.seqs.items()
                                    if not bivalent or name != "A"})
     evaluator_alias = _single_component(args.evaluator.evaluator_terms, "alphafold3")
@@ -1290,6 +1387,52 @@ def _run_rna_scientific_composition(
                 owner.shutdown()
 
 
+def _archived_start_options(search, repeat, initialization):
+    start = repeat.start if repeat.start is not None else search.get("start")
+    archived_starts = search.get("archived_starts")
+    archived_start = search.get("archived_start", 0)
+    if start is not None and initialization != "archived":
+        raise ValueError("cfg.search.start is valid only for archived initialization")
+    if start is not None:
+        if isinstance(start, str):
+            archived_starts = [{"sequence": start}]
+        elif hasattr(start, "items"):
+            record = dict(start)
+            if "sequence" not in record and "seq" in record:
+                record["sequence"] = record["seq"]
+            if not isinstance(record.get("sequence"), str) or not record["sequence"]:
+                raise ValueError("cfg.search.start mapping requires a sequence")
+            archived_starts = [record]
+        else:
+            raise TypeError("cfg.search.start must be a sequence string or mapping")
+        archived_start = 0
+    if archived_starts is not None:
+        if isinstance(archived_starts, str):
+            archived_starts = [{"sequence": archived_starts}]
+            archived_start = 0
+        try:
+            items = list(archived_starts)
+        except TypeError as error:
+            raise TypeError("cfg.search.archived_starts must be a sequence") from error
+        if not items:
+            raise ValueError("cfg.search.archived_starts must not be empty")
+        archived_starts = []
+        for item in items:
+            if not hasattr(item, "items"):
+                raise TypeError(
+                    "cfg.search.archived_starts entries must be mappings"
+                )
+            record = dict(item)
+            if "sequence" not in record and "seq" in record:
+                record["sequence"] = record["seq"]
+            if not isinstance(record.get("sequence"), str) or not record["sequence"]:
+                raise ValueError(
+                    "cfg.search.archived_starts entries require a sequence"
+                )
+            archived_starts.append(record)
+    return archived_starts, archived_start
+
+
 def run_configured_refinement(cfg, repeat: RepeatRun) -> dict:
     """Configured assembly adapter from canonical search fields to RNA science.
 
@@ -1340,48 +1483,8 @@ def run_configured_refinement(cfg, repeat: RepeatRun) -> dict:
     legacy_search = {"initialization": initialization}
     if proposal_request_budget is not None:
         legacy_search["max_proposal_requests"] = proposal_request_budget
-    start = repeat.start if repeat.start is not None else search.get("start")
-    archived_starts = search.get("archived_starts")
-    archived_start = search.get("archived_start", 0)
-    if start is not None and initialization != "archived":
-        raise ValueError("cfg.search.start is valid only for archived initialization")
-    if start is not None:
-        if isinstance(start, str):
-            archived_starts = [{"sequence": start}]
-        elif hasattr(start, "items"):
-            record = dict(start)
-            if "sequence" not in record and "seq" in record:
-                record["sequence"] = record["seq"]
-            if not isinstance(record.get("sequence"), str) or not record["sequence"]:
-                raise ValueError("cfg.search.start mapping requires a sequence")
-            archived_starts = [record]
-        else:
-            raise TypeError("cfg.search.start must be a sequence string or mapping")
-        archived_start = 0
+    archived_starts, archived_start = _archived_start_options(search, repeat, initialization)
     if archived_starts is not None:
-        if isinstance(archived_starts, str):
-            archived_starts = [{"sequence": archived_starts}]
-            archived_start = 0
-        try:
-            items = list(archived_starts)
-        except TypeError as error:
-            raise TypeError("cfg.search.archived_starts must be a sequence") from error
-        if not items:
-            raise ValueError("cfg.search.archived_starts must not be empty")
-        archived_starts = []
-        for item in items:
-            if not hasattr(item, "items"):
-                raise TypeError(
-                    "cfg.search.archived_starts entries must be mappings"
-                )
-            record = dict(item)
-            if "sequence" not in record and "seq" in record:
-                record["sequence"] = record["seq"]
-            if not isinstance(record.get("sequence"), str) or not record["sequence"]:
-                raise ValueError(
-                    "cfg.search.archived_starts entries require a sequence"
-                )
-            archived_starts.append(record)
         legacy_search["archived_starts"] = archived_starts
         legacy_search["archived_start"] = archived_start
 
@@ -1432,11 +1535,8 @@ def run_configured_refinement(cfg, repeat: RepeatRun) -> dict:
 
     persisted = copy.deepcopy(cfg)
     selected_start = None
-    if initialization == "archived":
-        if start is not None:
-            selected_start = dict(archived_starts[0])
-        elif archived_starts is not None:
-            selected_start = dict(archived_starts[int(archived_start)])
+    if initialization == "archived" and archived_starts is not None:
+        selected_start = dict(archived_starts[int(archived_start)])
     with open_dict(persisted):
         persisted.seed = repeat.seed
         persisted.repeats = 1

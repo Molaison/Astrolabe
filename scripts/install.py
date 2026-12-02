@@ -4699,12 +4699,13 @@ def main(argv: list[str] | None = None) -> int:
                 selected_configuration, selected_environment_paths,
             )
             from astrolabe.runtime_requirements import task_requirements
+            from astrolabe.paper import preview_protocol_inputs
             from astrolabe.startup_validation import validate_startup_config
 
             def plan_task(task):
                 resources = []
                 validate_startup_config(
-                    task, check_dependencies=False, resolve_environment=False,
+                    preview_protocol_inputs(task), check_dependencies=False, resolve_environment=False,
                     record_backend_resource=resources.append,
                 )
                 rebound = {}
