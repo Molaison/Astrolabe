@@ -4,6 +4,7 @@ import copy
 import logging
 import json
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any, Dict
 
 import numpy as np
@@ -543,6 +544,8 @@ class ProtonPottsMPNNMutator(Mutator):
         max_total_mutations=None,
         network_proposal=None,
         network_only=False,
+        placement_center_tokens=None,
+        preserve_placed_residues=False,
     ):
         self.runner = sequence_model_runner
         if not isinstance(network_only, bool):
@@ -570,6 +573,23 @@ class ProtonPottsMPNNMutator(Mutator):
             )
             network_proposal = {**dict(network_proposal or {}), "enabled": True}
         self.criteria = _normalize_criteria(criteria)
+        from astrolabe.ph_protocol import TOKENS_BY_RESIDUE
+
+        if not isinstance(preserve_placed_residues, bool):
+            raise ValueError("preserve_placed_residues must be boolean")
+        self.placement_center_tokens = dict(placement_center_tokens or {})
+        self.preserve_placed_residues = preserve_placed_residues or bool(self.placement_center_tokens)
+        for residue, token in self.placement_center_tokens.items():
+            if (token not in TOKENS_BY_RESIDUE.get(residue, ())
+                    or self.criteria["dep_map"].get(token) != [
+                        state for state in TOKENS_BY_RESIDUE[residue] if state != token
+                    ]):
+                raise ValueError("placement_center_tokens requires a v6 token and its opposite state for each placed residue")
+        if self.placement_center_tokens and (
+            network_only or self.criteria.get("center_types") or self.criteria.get("explicit_centers")
+            or self.criteria.get("method") in WHOLE_CHAIN_METHODS
+        ):
+            raise ValueError("placement_center_tokens cannot be combined with independent centre placement or whole-chain methods")
         from astrolabe.mutators.proton_network_geometry import NetworkProposalParameters
         self.network_proposal = NetworkProposalParameters.from_mapping(network_proposal)
         if self.network_proposal.enabled and not _is_centre_free(self.criteria):
@@ -820,9 +840,40 @@ class ProtonPottsMPNNMutator(Mutator):
             criteria = _apply_excluded_amino_acids(
                 self.criteria, global_config.exclude_AA
             )
-            designable_cap, pin_budget = resolve_designable_cap(
-                criteria, budget, binder_length=len(binder_sequence)
-            )
+            placed_sites = ()
+            centers = []
+            if self.preserve_placed_residues:
+                placement = runtime.get("proton_bound_placements", {}).get(oligo_name)
+                if placement is None or placement.path != Path(active_scores.complex_paths[oligo_name]):
+                    raise ValueError("Proton placed residues do not belong to this geometry")
+                placed_sites = tuple(site for site in placement.placed_residues if site.chain == binder_chain)
+                centers = [site for site in placed_sites if site.identity in self.placement_center_tokens]
+                if not placed_sites or len({site.position for site in placed_sites}) != len(placed_sites) or any(
+                    site.protomer != binder_proto_name or not 0 <= site.position < len(binder_sequence)
+                    or binder_sequence[site.position] != site.identity for site in placed_sites
+                ):
+                    raise ValueError("Proton placed residues do not match the working binder")
+            if self.placement_center_tokens:
+                if not centers:
+                    from astrolabe.design.proposal_rejection import ProposalInfeasible
+
+                    raise ProposalInfeasible("proton_no_placed_centers", "No placed binder residue has a configured endpoint token")
+                if any(site.insertion_code or site.position in (protected_positions or {}).get(binder_proto_name, ())
+                       for site in centers) or len({site.pdb_number for site in centers}) != len(centers):
+                    raise ValueError("Proton placed centre numbering is ambiguous or the centre is protected")
+                criteria.update(
+                    explicit_centers=[dict(res_id=site.pdb_number,
+                                           protonation_type=self.placement_center_tokens[site.identity])
+                                      for site in centers],
+                    center_count=len(centers), center_types=[],
+                )
+                # These pins already have their canonical identity on the working
+                # sequence. The decoder still checks they remain unchanged.
+                designable_cap, pin_budget = budget, 0
+            else:
+                designable_cap, pin_budget = resolve_designable_cap(
+                    criteria, budget, binder_length=len(binder_sequence)
+                )
             criteria["max_mutations"] = designable_cap
             pdb_path = active_scores.complex_paths.get(oligo_name)
             if pdb_path in (None, ""):
@@ -851,6 +902,10 @@ class ProtonPottsMPNNMutator(Mutator):
                             raise ValueError("Proton-PottsMPNN staged seed changes a source-structure protected residue.")
                         binder_mask[position] = False
                 fixed_positions = sorted(int(p) for p in np.where(~binder_mask)[0].tolist())
+            if placed_sites:
+                center_positions = {site.position for site in centers}
+                fixed_positions = sorted((set(fixed_positions) | {site.position for site in placed_sites})
+                                         - center_positions)
             if self.max_total_mutations is not None:
                 if len(self.reference_sequence) != len(binder_sequence):
                     raise ValueError("reference_sequence length does not match the binder.")
@@ -879,6 +934,8 @@ class ProtonPottsMPNNMutator(Mutator):
                 "criteria": criteria,
                 "max_mutations": budget,
                 "pin_budget": pin_budget,
+                **({"placed_identities": {site.position: site.identity for site in placed_sites}}
+                   if placed_sites else {}),
                 "n_jobs": self.n_jobs,
                 **seed_features,
             }
@@ -912,6 +969,9 @@ class ProtonPottsMPNNMutator(Mutator):
             current = str(features["binder_sequence"])
             _assert_no_forbidden_tokens(selected, features)
             designed = str(selected["canonical_sequence"])
+            if any(designed[position] != identity
+                   for position, identity in features.get("placed_identities", {}).items()):
+                raise ValueError("Proton-PottsMPNN changed an upstream placed residue")
             edits = canonical_edits(
                 current,
                 designed,

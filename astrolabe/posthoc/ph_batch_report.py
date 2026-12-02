@@ -10,13 +10,14 @@ import math
 from pathlib import Path
 import re
 
+from astrolabe.ph_protocol import PREFERENCE_SIGN as TARGETS
+
 
 METRICS = {
     "proton": ("Proton-Potts MPNN", "model_energy"),
     "wyman": ("PROPKA/Wyman", "proton*pH"),
     "fa_elec": ("Rosetta fa_elec", "REU"),
 }
-TARGETS = {"acid-off": 1, "acid-on": -1}
 STATUSES = ("passed", "partial", "failed", "blocked")
 BH1_RMS = {
     "proton": 0.807281774271109,

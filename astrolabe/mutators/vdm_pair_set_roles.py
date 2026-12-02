@@ -124,8 +124,11 @@ def _build(oligo_name, features, telemetry, protomers):
     _require(all(p in ("fixed", "mutable") for p in policies), "invalid site sequence policy")
     per_pair = sum(p == "mutable" for p in policies)
     _require(per_pair > 0, "pair requires at least one mutable site")
-    pair_count, remainder = divmod(budget, per_pair)
-    _require(pair_count > 0, "resolved mutation budget is insufficient for a pair")
+    capacity = budget // per_pair
+    requested = features.get("requested_pair_count")
+    pair_count = capacity if requested is None else _v1._integer(requested, "requested_pair_count", minimum=1)
+    _require(0 < pair_count <= capacity, "resolved mutation budget is insufficient for the requested pairs")
+    remainder = budget - pair_count * per_pair
     if "pair_count" in features:
         _require(_v1._integer(features["pair_count"], "features.pair_count", minimum=1) == pair_count,
                  "feature pair_count disagrees with resolved mutation budget")

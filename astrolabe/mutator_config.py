@@ -29,7 +29,7 @@ LOCAL_EDIT_PROPOSAL_TYPES = MCMC_PROPOSAL_TYPES | {"xmix"}
 MPNN_PROPOSAL_TYPES = frozenset(
     kind for kind, defaults in MUTATOR_DEFAULTS.items() if defaults == ("LigandMPNN",)
 )
-STRUCTURE_PROPOSAL_TYPES = frozenset({"vdm_pair", "rfd4"})
+STRUCTURE_PROPOSAL_TYPES = frozenset({"vdm_pair", "vdm_ligand", "rfd4"})
 SEQUENCE_PROPOSAL_TYPES = frozenset({"esmif", "esm2", "esm3", "dplm", "carbondesign"})
 SPECIALIZED_PROPOSAL_TYPES = frozenset({"dynamicmpnn", "nampnn"})
 COUPLED_PROPOSAL_TYPES = frozenset({"proton_pottsmpnn", "proton-pottsmpnn", "vdm_proton", "rfd4"})
@@ -41,6 +41,7 @@ PROPOSAL_ADAPTERS = {
     **dict.fromkeys(COUPLED_PROPOSAL_TYPES, "coupled"),
     "motifbreaker": "motifbreaker",
     "vdm_pair": "vdm_pair",
+    "vdm_ligand": "vdm_ligand",
 }
 MPNN_BACKENDS = {
     "ligandmpnn": "mpnn",
@@ -182,6 +183,9 @@ def validate_proposal_batch(cfg, stages, terms, evaluator_terms, *, effective_mu
     mutator = cfg.get("mutator") or {}
     raw = mutator.get("proposal_batch") if isinstance(mutator, Mapping) else None
     if raw is None:
+        for alias, term in (effective_mutators or {}).items():
+            if _uses_placed_residues(term):
+                raise ValueError(f"{alias!r} requires a stack to consume an upstream placement")
         return
     batch = ProposalBatchConfig.parse(raw)
     if batch.prefetch and cfg.get("proposal_only"):
@@ -205,6 +209,10 @@ def validate_proposal_batch(cfg, stages, terms, evaluator_terms, *, effective_mu
     unknown = batch.structure_refs.keys() - references_in_use
     if unknown:
         raise ValueError(f"mutator.proposal_batch.structure_refs: inactive aliases {sorted(unknown)!r}")
+
+
+def _uses_placed_residues(term):
+    return bool(term.get("placement_center_tokens") or term.get("preserve_placed_residues"))
 
 
 def _validate_batch_stage(batch, mutator, stage, terms, evaluator_terms, effective_mutators, *, trajectory):
@@ -242,6 +250,15 @@ def _validate_batch_stage(batch, mutator, stage, terms, evaluator_terms, effecti
             raise ValueError(f"mutator.proposal_batch: {alias!r} ({kind}) has no unified proposal adapter")
         if kind == "rfd4" and len(aliases) != 1:
             raise ValueError("RFD4 is an exclusive native generator; it cannot mix with other Mutators in a stage")
+        if kind == "vdm_ligand" and (
+            batch.mode != "stack" or len(aliases) != 1 or batch.count != 1 or term.get("multi_site") is not True
+        ):
+            raise ValueError("vdm_ligand proposal batches require one exclusive multi-site geometry draw in stack mode")
+        if _uses_placed_residues(term):
+            reference = batch.structure_refs.get(alias)
+            if (batch.mode != "stack" or reference is None
+                    or structure_source_alias(reference) not in structure_producers):
+                raise ValueError(f"{alias!r} requires a structure reference to a preceding placement producer")
         if batch.mode == "unordered" and kind == "vdm_proton" and "vdm_pair" in kinds:
             raise ValueError("live vdM-Proton consumes the chosen vdM pair; use an ordered stack")
         if kind in SEQUENCE_PROPOSAL_TYPES | SPECIALIZED_PROPOSAL_TYPES | (COUPLED_PROPOSAL_TYPES - {"rfd4"}):

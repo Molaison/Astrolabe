@@ -1,12 +1,13 @@
 """Raw local-His binding endpoint descriptors (benchmark revisions 49/50).
 
-His endpoint metrics are (complex - partner_a - partner_b)_P minus the same
-quantity in S. The standalone Wyman producer instead integrates the matched
+Endpoint metrics are (complex - partner_a - partner_b)_P minus the same
+quantity in S. The Wyman producer instead integrates the matched
 PROPKA proton-uptake difference over an explicit pH window. No composite is applied.
 ``local_residues`` is an explicit frozen list of PDB keys (e.g. ``A:35`` or
 ``A:35B`` with insertion code). It defines BOTH the local packing region and,
-by intersection with the current sequence, the His S->P centres. All other His
-are neutral native HIS. Partner chain lists are literal structure chain IDs,
+by intersection with the current sequence, the His S->P centres. Proton can
+also compare Asp/Glu charge states explicitly. All other His stay neutral.
+Partner chain lists are literal structure chain IDs,
 not protomer selectors; multi-chain partners are never flattened.
 
 Numerical readouts, without models or relaxation:
@@ -34,6 +35,7 @@ from __future__ import annotations
 from functools import lru_cache
 import hashlib
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -44,6 +46,15 @@ import tempfile
 import traceback
 
 import numpy as np
+
+if __name__ == "__main__":
+    # The isolated worker intentionally has no Astrolabe installation or host
+    # PYTHONPATH. Load only the pure endpoint convention from this source tree.
+    from runpy import run_path
+
+    TOKENS_BY_RESIDUE = run_path(str(Path(__file__).resolve().parents[1] / "ph_protocol.py"))["TOKENS_BY_RESIDUE"]
+else:
+    from astrolabe.ph_protocol import TOKENS_BY_RESIDUE
 
 SYSTEMS = ("complex", "partner_a", "partner_b")
 TOKENS = ("ALA ARG ASN ASP CYS GLN GLU GLY HIS ILE LEU LYS MET PHE PRO SER THR TRP TYR VAL "
@@ -84,7 +95,8 @@ def endpoint_difference(states):
     return _finite(delta["P"] - delta["S"])
 
 
-def proton_table_gap(table, eidx, sequence, rows, token_to_idx, local_residues):
+def proton_table_gap(table, eidx, sequence, rows, token_to_idx, local_residues, *,
+                     residue_types=("H",), pair_evidence=False):
     """Pure audited H(P)-H(S), promoting entries BEFORE subtraction/reduction.
 
     ``rows`` must contain key and canonical resname in token order. Masks are
@@ -111,9 +123,11 @@ def proton_table_gap(table, eidx, sequence, rows, token_to_idx, local_residues):
         _require(name in AA3 and int(sequence[i]) == token_to_idx[REFERENCE.get(name, name)],
                  f"Canonical/background reference mismatch at {row['key']}")
         _require(row.get("token_index", i) == i and row.get("aa", AA3[name]) == AA3[name], "Token identity/order mismatch")
-    positions = [by_key[k] for k in keys if k in by_key and rows[by_key[k]]["resname"] == "HIS"]
+    positions = [by_key[k] for k in keys if k in by_key and AA3[rows[by_key[k]]["resname"]] in residue_types]
     current = sequence.copy()
-    current[positions] = token_to_idx["HIS-P"]
+    for position in positions:
+        residue = AA3[rows[position]["resname"]]
+        current[position] = token_to_idx[TOKENS_BY_RESIDUE[residue][1]]
     ii, kk = np.indices(eidx.shape)
     # Every directed entry once, including incoming edges to selected centres.
     affected = np.isin(ii, positions) | np.isin(eidx, positions)
@@ -121,16 +135,28 @@ def proton_table_gap(table, eidx, sequence, rows, token_to_idx, local_residues):
     jj = eidx[ii, kk]
     old = table[ii, kk, sequence[ii], sequence[jj]].astype(np.float64)
     new = table[ii, kk, current[ii], current[jj]].astype(np.float64)
-    return _finite((new - old).sum(dtype=np.float64))
+    differences = new - old
+    gap = _finite(differences.sum(dtype=np.float64))
+    if not pair_evidence:
+        return gap
+    axes = [dict(key=row["key"], aa=AA3[row["resname"]]) for row in rows]
+    full_ii = np.arange(length)[:, None]
+    high = _finite(table[full_ii, np.arange(neighbors), sequence[:, None], sequence[eidx]].sum(dtype=np.float64))
+    return dict(
+        gap=gap, high_energy=high, low_energy=_finite(high + gap), axes=axes,
+        self_terms=[[int(i), float(value)] for i, j, value in zip(ii, jj, differences, strict=True) if i == j],
+        directed_pairs=[[int(i), int(j), float(value)] for i, j, value in zip(ii, jj, differences, strict=True) if i != j],
+        centers=[rows[i]["key"] for i in positions],
+    )
 
 
-def _context_identity(rows_by_system, local_residues):
+def _context_identity(rows_by_system, local_residues, *, residue_types=("H",)):
     identities = [{r["key"]: r["resname"] for r in rows_by_system[s]} for s in SYSTEMS]
     _require(all(len(d) == len(rows_by_system[s]) for d, s in zip(identities, SYSTEMS)), "Duplicate context residue keys")
     c, a, b = identities
     _require(c and a and b and not a.keys() & b.keys() and c == {**a, **b}, "Context identity/partner partition mismatch")
     _require(set(local_residues) <= c.keys(), f"Mask keys absent from complex: {sorted(set(local_residues) - c.keys())}")
-    return sorted(k for k in local_residues if c[k] == "HIS")
+    return sorted(k for k in local_residues if AA3[c[k]] in residue_types)
 
 
 def proton_endpoint_from_npz(directory, local_residues):
@@ -219,7 +245,8 @@ def read_saved_rosetta_endpoints(paths, local_residues):
     return _run_worker(request, sys.executable)
 
 
-def _prepare_original(path, binder_chains, target_chains, local_residues, root, *, strict_partition=False):
+def _prepare_original(path, binder_chains, target_chains, local_residues, root, *, strict_partition=False,
+                      sequence_context=False):
     from Bio.PDB import MMCIFParser, PDBParser, PDBIO, Select
 
     parser = MMCIFParser(QUIET=True) if Path(path).suffix.lower() in {".cif", ".mmcif"} else PDBParser(QUIET=True, PERMISSIVE=False)
@@ -245,11 +272,16 @@ def _prepare_original(path, binder_chains, target_chains, local_residues, root, 
                          and 0 < atom.occupancy <= 1, "Invalid coordinate/occupancy")
             rows.append({"key": f"{chain.id}:{residue.id[1]}{residue.id[2].strip()}", "resname": name,
                          "aa": AA3[name], "chain_id": chain.id})
-    rows_by_system = {s: [r for r in rows if s == "complex" or r["chain_id"] in
-                         (binder_chains if s == "partner_a" else target_chains)] for s in SYSTEMS}
-    _context_identity(rows_by_system, local_residues)
+    if sequence_context:
+        _require(rows and set(local_residues) <= {r["key"] for r in rows},
+                 "Empty sequence context or local residue key missing from structure")
+        rows_by_system = {"complex": rows}
+    else:
+        rows_by_system = {s: [r for r in rows if s == "complex" or r["chain_id"] in
+                             (binder_chains if s == "partner_a" else target_chains)] for s in SYSTEMS}
+        _context_identity(rows_by_system, local_residues)
     paths = {}
-    for system in SYSTEMS:
+    for system in rows_by_system:
         chains = {r["chain_id"] for r in rows_by_system[system]}
         class KeepChains(Select):
             def accept_chain(self, chain):
@@ -453,18 +485,26 @@ def _proton_features(path, rows, encoding, seed):
 def _proton_worker(request):
     import torch
 
+    sequence_context = request.get("scope") == "sequence"
+    keys = request["local_residues"] or ()
     paths, rows = _prepare_original(request["path"], request["binder_chains"], request["target_chains"],
-                                    request["local_residues"], Path.cwd())
+                                    keys, Path.cwd(), sequence_context=sequence_context)
+    if sequence_context and request["local_residues"] is None:
+        keys = [row["key"] for row in rows["complex"]]
     model, encoding = _init_endpoint_proton(request["proton_config"])
     gaps = {}
-    for system in SYSTEMS:
+    for system in paths:
         features, sequence, processed = _proton_features(paths[system], rows[system], encoding, seed=0)
         with torch.inference_mode():
             table, eidx = model.run_potts_encoder(features)
         _require(torch.equal(features['S'], sequence[None]), "Encoder changed reference tokens")
         gaps[system] = proton_table_gap(table[0].cpu().numpy(), eidx[0].cpu().numpy(), sequence.numpy(),
-                                        processed, encoding, request["local_residues"])
-    centres = _context_identity(rows, request["local_residues"])
+                                        processed, encoding, keys,
+                                        residue_types=request.get("residue_types", ("H",)),
+                                        pair_evidence=sequence_context)
+    if sequence_context:
+        return gaps["complex"]
+    centres = _context_identity(rows, request["local_residues"], residue_types=request.get("residue_types", ("H",)))
     return {"proton": _finite(math.fsum((gaps['complex'], -gaps['partner_a'], -gaps['partner_b']))),
             "system_gaps": gaps, "centres": centres}
 
@@ -730,7 +770,12 @@ def _wyman_worker(request):
 def _live_cached(request_json, source_sha256):
     request = json.loads(request_json)
     _require(hashlib.sha256(Path(request['path']).read_bytes()).hexdigest() == source_sha256, "Source changed before scoring")
-    python_bin = request['proton_config']['python_bin'] if request['kind'] == 'proton' else sys.executable
+    if request["kind"] == "proton":
+        python_bin = request["proton_config"]["python_bin"]
+    elif request["kind"] == "wyman":
+        python_bin = request["wyman_python"]
+    else:
+        python_bin = sys.executable
     result = _run_worker(request, python_bin)
     _require(hashlib.sha256(Path(request['path']).read_bytes()).hexdigest() == source_sha256, "Source changed while scoring")
     return json.dumps(result, allow_nan=False)
@@ -753,19 +798,77 @@ if __name__ == "__main__":
     raise SystemExit(0)
 
 from astrolabe.losses.base import loss_registry
+from astrolabe.pair_scores import PairScoreObservation, PairScoreRegistry
+
+
+def _proton_runtime(proton_config):
+    _require(proton_config is not None, "proton_config is required for live Proton")
+    cfg = dict(proton_config)
+    _require(set(cfg) == {"python_bin", "repo_path", "checkpoint_path", "hbplus_bin"},
+             "proton_config requires exactly python_bin/repo_path/checkpoint_path/hbplus_bin")
+    # Preserve the virtualenv entry path instead of resolving its symlink.
+    cfg = {key: str(Path(value).expanduser().absolute() if key == "python_bin"
+                    else Path(value).expanduser().resolve(strict=True)) for key, value in cfg.items()}
+    _require(Path(cfg["python_bin"]).is_file(), "Proton python_bin does not exist")
+    return cfg
+
+
+def _validated_proton_residues(residues):
+    _require(isinstance(residues, (list, tuple)) and residues
+             and all(isinstance(residue, str) and residue in TOKENS_BY_RESIDUE for residue in residues),
+             "residue_types must select H, D or E")
+    return sorted(set(residues))
+
+
+def _proton_sequence(path, *, chains, proton_config, local_residues=None, residue_types=("H",)):
+    _require(not isinstance(chains, str) and chains and all(isinstance(c, str) and len(c) == 1 and c.strip()
+                                                           for c in chains) and len(set(chains)) == len(chains),
+             "Proton sequence scoring requires distinct physical chain IDs")
+    keys = None if local_residues is None else _mask(local_residues)
+    path = Path(path).resolve(strict=True)
+    request = dict(kind="proton", scope="sequence", path=str(path), binder_chains=list(chains),
+                   target_chains=[], local_residues=keys, residue_types=_validated_proton_residues(residue_types),
+                   proton_config=_proton_runtime(proton_config))
+    return json.loads(_live_cached(json.dumps(request, sort_keys=True, allow_nan=False),
+                                   hashlib.sha256(path.read_bytes()).hexdigest()))
+
+
+@PairScoreRegistry.register("proton_state_gap")
+def _proton_pair_scores(path, **options):
+    response = _proton_sequence(path, **options)
+    return PairScoreObservation(
+        residues=tuple((row["key"], row["aa"]) for row in response["axes"]),
+        pairs=tuple((i, j, _finite(delta)) for i, j, delta in response["directed_pairs"]),
+        units="model_energy",
+    )
+
+
+@loss_registry.register(
+    name="proton_state_gap",
+    description="Proton low-minus-high model energy on one fixed sequence context, without partner subtraction",
+    required_params=["chains", "proton_config"],
+    optional_params=["local_residues", "residue_types"],
+    supports_oligomer_specific=True,
+)
+def proton_state_gap(eval_result, chains, proton_config, local_residues=None, residue_types=("H",)):
+    return {name: _finite(_proton_sequence(
+        eval_result.complex_paths[name], chains=chains, proton_config=proton_config,
+        local_residues=local_residues, residue_types=residue_types,
+    )["gap"]) for name in eval_result.names}
 
 
 @loss_registry.register(
     name="ph_binding_endpoint",
-    description="Raw local-His endpoint binding difference P-S (Proton H, ref2015, or fa_elec)",
+    description="Raw local-His endpoint binding difference P-S or a PROPKA/Wyman pH-window integral",
     required_params=["metric", "binder_chains", "target_chains", "local_residues"],
-    optional_params=["seed", "proton_config"],
+    optional_params=["seed", "proton_config", "wyman_python", "ph_window", "residue_types"],
     supports_oligomer_specific=True,
 )
 def ph_binding_endpoint(eval_result, metric, binder_chains, target_chains, local_residues,
-                        seed=0, proton_config=None):
+                        seed=0, proton_config=None, wyman_python=None, ph_window=None, residue_types=None):
     """Native raw producer; return {oligomer_name: finite scalar} for LossEngine."""
-    _require(metric in {"proton", "rosetta", "fa_elec"}, "metric must be proton, rosetta, or fa_elec")
+    _require(metric in {"proton", "rosetta", "fa_elec", "wyman"},
+             "metric must be proton, rosetta, fa_elec, or wyman")
     _require(not isinstance(binder_chains, str) and not isinstance(target_chains, str), "Use explicit chain lists")
     binder, target = list(binder_chains), list(target_chains)
     _require(binder and target and all(isinstance(c, str) and len(c) == 1 and c.strip() for c in binder + target)
@@ -773,23 +876,35 @@ def ph_binding_endpoint(eval_result, metric, binder_chains, target_chains, local
     keys = _mask(local_residues)
     _require(isinstance(seed, int) and not isinstance(seed, bool) and 0 <= seed < 2**31, "seed must be an integer in [0, 2**31)")
     cfg = None
+    wyman = {}
+    if metric == "wyman":
+        from astrolabe.ph_protocol import parse_ph_window
+
+        _require(wyman_python is not None, "wyman_python is required for live Wyman")
+        python = Path(wyman_python).expanduser().absolute()
+        _require(python.is_file() and os.access(python, os.X_OK), "wyman_python must be an executable")
+        wyman = {"wyman_python": str(python), "ph_window": parse_ph_window(ph_window)}
+    elif wyman_python is not None or ph_window is not None:
+        raise ValueError("wyman_python and ph_window apply only to the Wyman metric")
     if metric == 'proton':
-        _require(proton_config is not None, "proton_config is required for live Proton")
-        cfg = dict(proton_config)
-        _require(set(cfg) == {'python_bin', 'repo_path', 'checkpoint_path', 'hbplus_bin'}, "proton_config requires exactly python_bin/repo_path/checkpoint_path/hbplus_bin")
-        # Resolving a venv's Python symlink selects the base interpreter and
-        # loses pyvenv.cfg/site-packages. Preserve its executable entry path.
-        cfg = {k: str(Path(v).expanduser().absolute() if k == 'python_bin'
-                      else Path(v).expanduser().resolve(strict=True)) for k, v in cfg.items()}
-        _require(Path(cfg['python_bin']).is_file(), "Proton python_bin does not exist")
+        cfg = _proton_runtime(proton_config)
+    proton = {}
+    if residue_types is not None:
+        _require(metric == "proton", "residue_types applies only to the Proton endpoint metric")
+        proton = {"residue_types": _validated_proton_residues(residue_types)}
     result = {}
     for name in eval_result.names:
         path = Path(eval_result.complex_paths[name]).resolve(strict=True)
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        request = dict(kind='proton' if metric == 'proton' else 'rosetta', path=str(path),
+        kind = metric if metric in {"proton", "wyman"} else "rosetta"
+        request = dict(kind=kind, path=str(path),
                        binder_chains=binder, target_chains=target, local_residues=keys,
-                       seed=seed, proton_config=cfg)
+                       seed=seed, proton_config=cfg, **wyman, **proton)
         request_json = json.dumps(request, sort_keys=True, allow_nan=False)
         values = json.loads(_live_cached(request_json, digest))
+        if kind == "wyman" and values["status"] == "failed":
+            raise ValueError(f"{name}: Wyman lacks matching PROPKA groups; no zero imputation")
+        if kind == "wyman" and values["status"] == "partial":
+            logging.getLogger(__name__).warning("Wyman for %s includes PROPKA warnings: %s", name, values["warnings"])
         result[name] = _finite(values[metric])
     return result

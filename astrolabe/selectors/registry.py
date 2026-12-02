@@ -190,6 +190,15 @@ def _register_defaults() -> None:
             backend=backend,
         )
     SelectorRegistry.register(
+        "pair_score",
+        module="astrolabe.selectors.pair_score",
+        class_name="pair_score",
+        context="selection_context",
+        pose_required=True,
+        path_only=True,
+        backend=backends.PAIR_SCORE,
+    )
+    SelectorRegistry.register(
         "hipae_interface",
         module="astrolabe.selectors.hipae",
         class_name="hipae_interface",

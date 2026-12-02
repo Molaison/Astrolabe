@@ -13,6 +13,7 @@ import yaml
 
 from astrolabe.losses import ph_binding_endpoint as endpoint
 from astrolabe.posthoc.ph_batch_report import METRICS, normalized_score, resolve_normalization, write_html
+from astrolabe.ph_protocol import parse_ph_window
 
 
 CANONICAL = frozenset(endpoint.AA3.values())
@@ -115,11 +116,10 @@ def _load(path):
             raise ValueError(f"{name}: choose exactly one of local_residues or local_mask_file")
         if "local_mask_file" in case:
             case["local_mask_file"] = _file_reference(case["local_mask_file"], directory)
-        window = case["ph_window"]
-        if (not isinstance(window, list) or len(window) != 2
-                or any(type(p) not in (float, int) for p in window)
-                or not 0 <= window[0] < window[1] <= 14):
-            raise ValueError(f"{name}: explicitly specify ascending ph_window within [0,14]")
+        try:
+            parse_ph_window(case["ph_window"])
+        except ValueError as error:
+            raise ValueError(f"{name}: {error}") from error
         _integer(case["rosetta_seed"], 0, 2**31 - 1, f"{name}.rosetta_seed")
         mode = case["mode"]
         if mode == "score":

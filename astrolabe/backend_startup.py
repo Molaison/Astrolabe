@@ -754,6 +754,19 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
             modes = {'substitution', 'pore_blocker'} if normalized_kind == 'mcmc' else {'pore_blocker'}
             fallback_mode = 'substitution' if normalized_kind == 'mcmc' else 'pore_blocker'
             choice('mode', modes, fallback_mode)
+        elif normalized_kind == 'vdm_ligand':
+            asset('python_bin', required=True, executable=True)
+            repo = asset('repo_path', required=True, kind='dir')
+            asset('database_path', required=True, kind='dir')
+            atommap = asset('cg_atommap', required=True)
+            if atommap is not None and '${' not in str(atommap) and atommap.suffix.lower() != '.json':
+                fail('cg_atommap', 'expected the vdM Designer JSON atom map')
+            if check_paths and repo is not None and '${' not in str(repo):
+                sampler = repo / 'vdm_core/sample_vdm_with_anchor_ligand_polars_cg_first.py'
+                if not sampler.is_file():
+                    fail('repo_path', f'missing {sampler.relative_to(repo)}')
+                elif value('multi_site') is True and '--defer_clashes' not in sampler.read_text():
+                    fail('repo_path', 'multi_site requires Designer with deferred sidechain clash screening')
         elif normalized_kind == 'vdm_pair':
             asset('library_path', required=True)
             if value('site_map') not in _MISSING:

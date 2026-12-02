@@ -589,6 +589,40 @@ native Protenix construction to distinguish documented behavior from inference.
 
 ## Native vdM and normalized pH metric integration
 
+### Design preset and ligand chemical-group placement
+
+`design ph-binder` composes the host task with one direction/window. Protein
+pair scans and the fixed-CCD Designer path use the same Mutator proposal
+stack. The latter ports the group-map/sampler integration and combination
+preview from `81bea13`, `65c9d7a` and `48afcc3` without importing the older
+trajectory or replacing evaluator input with a graft. It requires the
+Designer version supporting deferred clashes for joint placement. Proton
+consumes a generic placed-residue record, not a vdM role packet; old
+`vdm_proton` replays retain their existing semantics.
+
+Immediate f102 CPU qualification (`/tmp/astrolabe-design-ph.XLfHNN/`):
+
+- CLI preview routed acid-off to `HIS-S`/positive preference and acid-on to
+  `HIS-P`/negative preference. A malformed anchor failed before model startup;
+  Bash and Zsh completion both exposed the preset.
+- On a retained protein frame with Ala substituted at A53/A64 for this
+  control, one and two scan workers chose the same His/His pair and edits.
+  In the full proposal stack, the stock-v6 Proton request bound the published
+  graft, pinned both existing His identities as `HIS-S`, and changed A54
+  T to R without changing either endpoint. No prediction or acceptance ran.
+- The separate ADRB2–NVP control used the retained root and existing atom map.
+  Designer returned 14 options; the selected graft encoded A86 V to D,
+  matched NVP C6/C7/N8 to `ccn`, and retained NVP. A nonexistent mapped atom
+  was rejected before Designer started. This did not rerun the previous
+  single-site ranking or an AF3 trajectory.
+- The registered Proton sequence gap and its sum of self/directed terms
+  agreed on the two-His context; the generic Selector consumed the pair
+  records and returned 16 residues at the demonstration threshold of
+  0.1 model-energy units. The registered Rosetta static two-state and
+  Wyman pH 6.0–7.4 entry points returned finite scores on the retained frame.
+  No scaling threshold, GPU throughput, nucleic-acid anchor, or experimental
+  pH response was qualified.
+
 The qualified vdM pair proposal, role projection and local Proton adapter are
 integrated through the existing native mutator factory rather than restoring
 the historical base/runtime wholesale. Fixed/target constraints, starting-root

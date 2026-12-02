@@ -55,7 +55,7 @@ def runtime_profile(root, argv, env):
             run_profile = profile
     # Existing container installations already configure the CPU dependencies
     # through "run". An explicit posthoc profile still takes precedence.
-    if words[:2] == ["posthoc", "ph-batch"]:
+    if words[:2] in (["posthoc", "ph-batch"], ["design", "ph-binder"]):
         return run_profile
     return None
 
@@ -102,7 +102,7 @@ def _input_mounts(argv, cwd):
     # changes directory before reading overlays and resolving output overrides.
     run_cwd = cwd
     words = command_words(argv)
-    if words and words[0] == "run":
+    if words and (words[0] == "run" or words[:2] == ["design", "ph-binder"]):
         standalone = None
         chdir = True
         for i, argument in enumerate(argv):
@@ -119,7 +119,7 @@ def _input_mounts(argv, cwd):
         "--input", "--structure", "--target-homology", "--out-dir", "--out",
         "--service-socket", "--config-dir", "--standalone", "--overlay",
         "-o", "--overrides-file", "--mutable-positions", "--spheres", "--msa",
-        "--ligand-conformer", "--manifest", "--config-yaml", "--from-results", "--out-html",
+        "--ligand-conformer", "--manifest", "--config-yaml", "--from-results", "--out-html", "--protocol",
     }
     for i, argument in enumerate(argv):
         key, equal, value = argument.partition("=")
@@ -132,7 +132,7 @@ def _input_mounts(argv, cwd):
             if i + 1 >= len(argv):
                 continue
             value = argv[i + 1]
-        base = cwd if key in ("--standalone", "--config-dir") else run_cwd
+        base = cwd if key in ("--standalone", "--config-dir", "--protocol") else run_cwd
         if key == "--target-homology" and not (base / Path(value).expanduser()).exists():
             # The native homology parser also accepts file.json:chain.
             value = value.rsplit(":", 1)[0]
@@ -185,7 +185,8 @@ def runtime_command(root, argv, profile, environment=None, cwd=None):
         values.update(CUDA_VISIBLE_DEVICES="", JAX_PLATFORMS="cpu")
     values["ASTROLABE_RUNTIME_ACTIVE"] = "1"
     values["PYTHONPATH"] = container_root + (":" + values["PYTHONPATH"] if values.get("PYTHONPATH") else "")
-    if command_words(argv)[:1] == ["run"]:
+    words = command_words(argv)
+    if words[:1] == ["run"] or words[:2] == ["design", "ph-binder"]:
         from astrolabe.git_provenance import GIT_PROVENANCE_ENV, encode_host_git_provenance
 
         values[GIT_PROVENANCE_ENV] = ""

@@ -733,7 +733,7 @@ def _compose_run_task(ns: argparse.Namespace) -> Any:
     return cfg
 
 
-def _cmd_run(ns: argparse.Namespace) -> int:
+def _cmd_run(ns: argparse.Namespace, *, configure=None) -> int:
     if getattr(ns, "finalize_run", None) or getattr(ns, "finalize_output", None):
         if not getattr(ns, "finalize_run", None) or not getattr(ns, "finalize_output", None):
             raise ValueError("--finalize-run and --finalize-output must be supplied together")
@@ -773,6 +773,8 @@ def _cmd_run(ns: argparse.Namespace) -> int:
         return 2
 
     cfg = _compose_run_task(ns)
+    if configure is not None:
+        configure(cfg)
 
     if getattr(ns, "profile", False):
         with open_dict(cfg):
@@ -831,6 +833,28 @@ def _cmd_run(ns: argparse.Namespace) -> int:
     return _run_from_config(
         cfg, autoselect_gpu=autoselect_gpu, planned_repeats=planned_repeats, gpus=gpus,
     )
+
+
+def _cmd_design_ph_binder(ns: argparse.Namespace) -> int:
+    from astrolabe.design.ph_binder import apply_protocol, load_protocol
+
+    protocol = load_protocol(ns.protocol)
+    return _cmd_run(ns, configure=lambda cfg: apply_protocol(cfg, protocol, proposal_only=ns.proposal_only))
+
+
+def _add_ph_binder_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--protocol", required=True, help="YAML with placement and/or Proton redesign, plus pH endpoints when used.")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--task", help="Task template name in the Astrolabe config directory.")
+    source.add_argument("--standalone", help="Existing run YAML path.")
+    parser.add_argument("--overlay", help="YAML overlay applied before the pH protocol.")
+    parser.add_argument("--config-dir", help="Astrolabe task template directory.")
+    parser.add_argument("--chdir", action=argparse.BooleanOptionalAction, default=True,
+                        help="Resolve standalone task paths relative to its directory (default: true).")
+    parser.add_argument("--dry-run", action="store_true", help="Validate and print the composed run without loading models.")
+    parser.add_argument("--print-config", action="store_true", help="Print the composed run before execution.")
+    parser.add_argument("--proposal-only", action="store_true", help="Return proposals without evaluating or accepting them.")
+    parser.set_defaults(overrides=None, overrides_file=None, hydra_overrides=[])
 
 
 def _cmd_completion_bash(_ns: argparse.Namespace) -> int:
@@ -7039,6 +7063,14 @@ def _build_parser() -> argparse.ArgumentParser:
 
     design_p = sub.add_parser("design", help="One-shot design presets (fill template + run).")
     design_sub = design_p.add_subparsers(dest="design_cmd", required=True)
+
+    design_ph_p = design_sub.add_parser(
+        "ph-binder",
+        help="Place vdM contacts or redesign a pH-responsive binder under one protocol.",
+        description="Compose a task/standalone run, apply an overlay, then apply the pH binder protocol.",
+    )
+    _add_ph_binder_arguments(design_ph_p)
+    cli_defs.set_handler(design_ph_p, _cmd_design_ph_binder)
 
     design_binder_p = design_sub.add_parser(
         "protein-binder",

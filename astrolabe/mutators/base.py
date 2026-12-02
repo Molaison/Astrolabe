@@ -621,6 +621,16 @@ def _build_nampnn_mutator(term_conf, *, alias, mutator_conf, raw_model_results_d
     )
 
 
+@register_mutator_factory("vdm_ligand")
+def _build_vdm_ligand_mutator(term_conf, *, alias, mutator_conf, raw_model_results_dir):
+    from astrolabe.mutators.vdm_ligand import VdmLigandMutator
+
+    return VdmLigandMutator(
+        **term_conf,
+        output_dir=pathlib.Path(raw_model_results_dir) / "vdm_ligand" / str(alias),
+    )
+
+
 @register_mutator_factory("vdm_pair")
 def _build_vdm_pair_mutator(term_conf, *, alias, mutator_conf, raw_model_results_dir):
     """Build vdM via the same native registry, selector and stage as other mutators."""

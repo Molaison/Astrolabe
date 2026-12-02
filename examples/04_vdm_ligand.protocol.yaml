@@ -1,0 +1,15 @@
+# Use with a task containing receptor A and a fixed CCD ligand on B.
+# Replace the four paths; they are relative to this protocol file.
+stage: default
+binder_chain: A
+proton: false
+placement:
+  mode: ligand
+  anchor: B
+  python_bin: ./designer-env/bin/python
+  repo_path: ./vdm_designer
+  database_path: ./COMBS/vdMs
+  cg_atommap: ./ligand-cg-atommap.json
+  scan_workers: 2
+# The task's stages.default.mutation_num caps receptor changes.
+# Designer must support --defer_clashes for joint placement.

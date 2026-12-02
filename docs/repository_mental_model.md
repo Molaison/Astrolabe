@@ -313,6 +313,18 @@ reachable Proton fork-pool and Squashfs lifecycle boundaries were repaired.
 
 ## Proton integration boundary
 
+`design ph-binder` is a task preset, not a second search engine. It composes
+one pH window and direction into native token pairs and the declared score
+views. The ordered Mutator stack passes changed sequence, exact preview and
+typed placed-residue identities together. Plain Proton can pin those existing
+canonical identities without consuming canonical substitutions at the pins;
+it does not require a vdM-specific consumer. The producer's geometry is not
+republished as a prediction. Phase endpoints are not a titration model.
+Protein residue pairs and fixed-CCD ligand groups are separate placement
+providers behind the same preset. The latter uses the Designer chemical-group
+map and COMBS templates carried forward from the ligand-vdM worktrees; the
+generic stack records the graft, never discards ligand context to fit Proton.
+
 `proton_pottsmpnn` / `Proton-PottsMPNN` are lazy, protein-only joint sequence
 mutators registered through the existing factory and merged component defaults.
 The persistent external runner also supplies fixed-context pH state scores;

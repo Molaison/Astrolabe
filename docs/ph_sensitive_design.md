@@ -1,5 +1,44 @@
 # Proton-PottsMPNN 与 pH-sensitive binder 评分
 
+## 在现有任务上一处配置 pH 设计
+
+`astrolabe design ph-binder --standalone TASK.yaml --protocol PH.yaml --dry-run`
+先读取任务、再应用可选的 `--overlay`、最后应用 [pH 设计协议](../examples/03_ph_binder.protocol.yaml)。
+也可以用 `--task TEMPLATE`。去掉 `--dry-run` 走普通 Trial；`--proposal-only` 只消费
+default 阶段的已有结构并交付提案，不接受候选。旧 overlay 和 `vdm_proton` 回放保持原入口。
+
+- **放置**：`placement.mode: core` 在 binder 核心放 His–His/Lys/Arg。默认的
+  `target` 模式必须指定固定蛋白 target 的链、链内序列位点或 `binding_site`。
+  `partner_types` 筛库，`pair_count` 规定不重叠的成对几何数量，
+  `scan_workers` 并行拟合位点而不改变全局排名。默认酸性增强扫描 His–Asp/Glu，
+  默认酸性减弱扫描 His–His/Lys/Arg；这些是**搜索假设**，不是任一对残基的实验方向。
+  [小分子协议](../examples/04_vdm_ligand.protocol.yaml)用
+  `placement.mode: ligand`、`anchor: B`、`proton: false`；提供 Designer
+  的 `python_bin`、`repo_path`、`database_path` 和 `cg_atommap`。原子名→化学组
+  映射由 Designer 的 `vdm_core.generate_cg_atommap` 生成；Astrolabe 验证映射所需原子
+  都在指定 CCD 链上，复用 Designer 扫描以及已实现的组合冲突检查。该模式可省略 pH
+  窗口和方向，交付保留配体的序列–结构提案，不把配体从上下文删除后再调用 Proton。
+  核酸锚点尚没有接入，不能将核酸链冒充单个 CCD。
+- **序列**：省略 `placement` 使用 Proton 原生中心搜索；`proton: false` 只放置。
+  两步同时启用时，标准 Mutator stack 把本分支的工作序列和
+  `.ph_placement.structure` 交给 Proton。通用结构提案能声明已放置残基；
+  Proton 将选定类型翻译成同一残基的目标/对照 token，不读取 vdM 私有角色来选中心。
+  `placement_centers: false` 则让 Proton 在同一预览上自行选中心，已放置残基仍固定身份。
+  固定目标链的中心不会被 binder-only 的原生 redesign 切换；打分可以指定靶链 His。
+- **评分**：`scoring` 启用 `ph_rosetta_elec`、`ph_proton_gap` 和 `ph_wyman`。
+  在两种方向下原始分数均按低端点减高端点；对应的 `*_preference` 仅翻方向。
+  不自动加权、不改变宿主任务的接受条件。只有 Wyman 使用实际 pH 数值区间；
+  Rosetta 和 Proton 的离散状态是该区间的计算对照，不是 pKa 解。
+  Rosetta 固定使用原来的 `fa_elec` 独立读出（侧链重排用 ref2015）；
+  `proton_scope: sequence` 只读一个已声明的结构上下文，不扣去游离伙伴。
+  `proton_residue_types` 可以在 Proton 评分中选 H、D 或 E；Rosetta 端点仍只切换 His。
+
+`proton_state_gap` 也可通过统一的 `pair_score` Selector 使用。其带坐标轴的观测保存
+有观测的有向 Potts 残基对项，另有自项参与整序列能量；Selector 按物理链配对，仅将同一对的
+有向项相加，无边不填零。其 `options` 和同名 Loss 共用 `chains`、`local_residues`、
+`residue_types`、`proton_config`；`chain` 是要返回位点的链，`partner_chain` 是另一端。
+整序列差、选中的残基对贡献和扣去两个游离伙伴的端点结合差不能互换。
+
 安装、来源和运行资产说明见 [Proton 安装与来源](proton_installation.md)。
 当前产品源码包含固定上游源码和已记录的本地补丁；v6 checkpoint 与 EV6 labeller
 的 pkl 是独立 runtime assets，不进入 Git 或源码包。保留

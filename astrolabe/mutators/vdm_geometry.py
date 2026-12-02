@@ -22,6 +22,8 @@ Cys/Gly/Pro protections are opt-in and only narrow the caller's effective mask.
 No candidate/rotamer truncation, file writes, downloads, or AF3 calls occur in
 propose_pair. write_preview is an explicit optional coordinate export helper.
 """
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 import copy
 import hashlib
 import itertools
@@ -78,7 +80,7 @@ def _parameters(parameters):
     if parameters is not None and not isinstance(parameters, dict):
         raise ValueError('parameters must be a dict')
     params = dict(DEFAULTS)
-    unknown = set(parameters or {}) - set(params)
+    unknown = set(parameters or {}) - set(params) - {"scan_workers"}
     if unknown:
         raise ValueError(f'unknown parameters: {sorted(unknown)}')
     params.update(parameters or {})
@@ -94,7 +96,11 @@ def _parameters(parameters):
     if params['allow_noop'] or not params['require_hbond']:
         raise ValueError('nonempty mutations and actual direct-pair distance checks are mandatory')
     params['min_sequence_separation'] = _integer(params['min_sequence_separation'], 'min_sequence_separation')
-    for key in set(params) - {'min_sequence_separation', 'protect_gly_pro',
+    if "scan_workers" in params:
+        params["scan_workers"] = _integer(params["scan_workers"], "scan_workers", minimum=1)
+        if params["scan_workers"] > 32:
+            raise ValueError("scan_workers must be at most 32")
+    for key in set(params) - {'min_sequence_separation', 'scan_workers', 'protect_gly_pro',
                              'preserve_disulfides', 'require_hbond', 'allow_noop', 'partner_types'}:
         v = params[key]
         if isinstance(v, bool) or not isinstance(v, numbers.Real) or not math.isfinite(v) or v < 0:
@@ -412,69 +418,89 @@ def _search_pair_geometry(*, structure_path, binder_chain, binder_sequence,
         for roles in (('his', 'partner'), ('partner', 'his')):
             mobile = np.array([pair[role]['backbone'][a] for role in roles for a in BACKBONE], float)
             records.append((index, roles, mobile, edges))
+    def fit_sites(first):
+        # Fit independently, then join in input order. Geometry choice and
+        # truncation remain in the original global ranking below.
+        counts = Counter()
+        fits = []
+        for second in choices[1]:
+            positions = (first, second)
+            keys = tuple((spec['chain'], p) for spec, p in zip(specs, positions))
+            if keys[0] == keys[1]:
+                counts['rejected_duplicate_site'] += 1
+                continue
+            if keys[0][0] == keys[1][0] and abs(positions[0]-positions[1]) < params['min_sequence_separation']:
+                counts['rejected_separation'] += 1
+                continue
+            counts['position_pairs'] += 1
+            residues = [chains[c][0][p] for c, p in keys]
+            actual_types = [chains[c][1][p] for c, p in keys]
+            target = np.array([r[a].coord for r in residues for a in BACKBONE], float)
+            ca_distance = np.linalg.norm(target[1]-target[4])
+            selected = []
+            for record in records:
+                index, roles, mobile, edges = record
+                identities = [pairs[index][role]['aa'] for role in roles]
+                if any(spec['sequence'] == 'mutable' and aa != actual and aa in excluded_aas
+                       for spec, aa, actual in zip(specs, identities, actual_types)):
+                    counts['rejected_excluded_aa'] += 1
+                    continue
+                if any((spec['residue_type'] is not None and aa not in spec['residue_type']) or
+                       (spec['sequence'] == 'fixed' and aa != actual)
+                       for spec, aa, actual in zip(specs, identities, actual_types)):
+                    counts['rejected_identity'] += 1
+                    continue
+                if abs(np.linalg.norm(mobile[1]-mobile[4])-ca_distance) <= math.sqrt(12)*params['max_backbone_rmsd']+1e-8:
+                    selected.append(record)
+            counts['distance_candidates'] += len(selected)
+            if not selected:
+                continue
+            # v1 batched proper Kabsch: six N/CA/C anchors, one rigid pair transform.
+            mobiles = np.array([r[2] for r in selected])
+            xc, tc = mobiles-mobiles.mean(1, keepdims=True), target-target.mean(0)
+            u, _, vt = np.linalg.svd(np.einsum('nki,kj->nij', xc, tc))
+            d = np.ones((len(selected), 3)); d[:, 2] = np.linalg.det(u @ vt)
+            rotations = (u*d[:, None, :]) @ vt
+            rmsds = np.sqrt(np.mean(np.sum((xc @ rotations-tc)**2, axis=2), axis=1))
+            counts['backbone_fits'] += len(selected)
+            counts['rejected_backbone'] += int(np.count_nonzero(rmsds > params['max_backbone_rmsd']))
+            for k in np.flatnonzero(rmsds <= params['max_backbone_rmsd']):
+                index, roles, mobile, edges = selected[k]
+                proposed = list(sequence)
+                for spec, p, role in zip(specs, positions, roles):
+                    if spec['sequence'] == 'mutable':
+                        proposed[p] = pairs[index][role]['aa']
+                proposed = ''.join(proposed)
+                edits = sum(a != b for a, b in zip(sequence, proposed))
+                if not edits and _pair_set is None and not _accept_unchanged:
+                    counts['rejected_noop'] += 1
+                    continue
+                # Another disjoint pair may restore parent-reference identities.
+                # Single-pair mode retains the historical exact budget filter.
+                recoverable = (0 if _pair_set is None else
+                               min(max_edits-edits, 2*(_pair_set['pair_count']-1)))
+                if (edits > max_edits or
+                        sum(a != b for a, b in zip(reference, proposed)) > max_total_mutations+recoverable):
+                    counts['rejected_budget'] += 1
+                    continue
+                rotation = rotations[k]
+                translation = target.mean(0)-mobile.mean(0) @ rotation
+                fits.append((float(rmsds[k]), keys, index, roles, rotation, translation, proposed, edges))
+        return fits, counts
+
     candidates = []
-    for positions in itertools.product(*choices):
-        keys = tuple((spec['chain'], p) for spec, p in zip(specs, positions))
-        if keys[0] == keys[1]:
-            stats['rejected_duplicate_site'] += 1
-            continue
-        if keys[0][0] == keys[1][0] and abs(positions[0]-positions[1]) < params['min_sequence_separation']:
-            stats['rejected_separation'] += 1
-            continue
-        stats['position_pairs'] += 1
-        residues = [chains[c][0][p] for c, p in keys]
-        actual_types = [chains[c][1][p] for c, p in keys]
-        target = np.array([r[a].coord for r in residues for a in BACKBONE], float)
-        ca_distance = np.linalg.norm(target[1]-target[4])
-        selected = []
-        for record in records:
-            index, roles, mobile, edges = record
-            identities = [pairs[index][role]['aa'] for role in roles]
-            if any(spec['sequence'] == 'mutable' and aa != actual and aa in excluded_aas
-                   for spec, aa, actual in zip(specs, identities, actual_types)):
-                stats['rejected_excluded_aa'] += 1
-                continue
-            if any((spec['residue_type'] is not None and aa not in spec['residue_type']) or
-                   (spec['sequence'] == 'fixed' and aa != actual)
-                   for spec, aa, actual in zip(specs, identities, actual_types)):
-                stats['rejected_identity'] += 1
-                continue
-            if abs(np.linalg.norm(mobile[1]-mobile[4])-ca_distance) <= math.sqrt(12)*params['max_backbone_rmsd']+1e-8:
-                selected.append(record)
-        stats['distance_candidates'] += len(selected)
-        if not selected:
-            continue
-        # v1 batched proper Kabsch: six N/CA/C anchors, one rigid pair transform.
-        mobiles = np.array([r[2] for r in selected])
-        xc, tc = mobiles-mobiles.mean(1, keepdims=True), target-target.mean(0)
-        u, _, vt = np.linalg.svd(np.einsum('nki,kj->nij', xc, tc))
-        d = np.ones((len(selected), 3)); d[:, 2] = np.linalg.det(u @ vt)
-        rotations = (u*d[:, None, :]) @ vt
-        rmsds = np.sqrt(np.mean(np.sum((xc @ rotations-tc)**2, axis=2), axis=1))
-        stats['backbone_fits'] += len(selected)
-        stats['rejected_backbone'] += int(np.count_nonzero(rmsds > params['max_backbone_rmsd']))
-        for k in np.flatnonzero(rmsds <= params['max_backbone_rmsd']):
-            index, roles, mobile, edges = selected[k]
-            proposed = list(sequence)
-            for spec, p, role in zip(specs, positions, roles):
-                if spec['sequence'] == 'mutable':
-                    proposed[p] = pairs[index][role]['aa']
-            proposed = ''.join(proposed)
-            edits = sum(a != b for a, b in zip(sequence, proposed))
-            if not edits and _pair_set is None and not _accept_unchanged:
-                stats['rejected_noop'] += 1
-                continue
-            # Another disjoint pair may restore parent-reference identities.
-            # Single-pair mode retains the historical exact budget filter.
-            recoverable = (0 if _pair_set is None else
-                           min(max_edits-edits, 2*(_pair_set['pair_count']-1)))
-            if (edits > max_edits or
-                    sum(a != b for a, b in zip(reference, proposed)) > max_total_mutations+recoverable):
-                stats['rejected_budget'] += 1
-                continue
-            rotation = rotations[k]
-            translation = target.mean(0)-mobile.mean(0) @ rotation
-            candidates.append((float(rmsds[k]), keys, index, roles, rotation, translation, proposed, edges))
+    def collect(results):
+        for fits, counts in results:
+            candidates.extend(fits)
+            for key, count in counts.items():
+                stats[key] += count
+
+    workers = min(params.get('scan_workers', 1), len(choices[0]))
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            collect(executor.map(fit_sites, choices[0]))
+    else:
+        collect(map(fit_sites, choices[0]))
     candidates.sort(key=lambda c: (c[0], c[1], c[2], c[3]))
     metadata['ranked_candidates'] = len(candidates)
     if not candidates:
@@ -761,6 +787,16 @@ def propose_pair_set(*, structure_path, binder_chain, binder_sequence,
     return dict(status='proposed', designed_sequence=designed, metadata=metadata)
 
 
+def replace_preview_sidechain(residue, aa, coordinates):
+    """Graft a placed heavy sidechain without changing the retained backbone."""
+    for atom in list(residue):
+        if atom.name not in MAINCHAIN:
+            residue.detach_child(atom.id)
+    residue.resname = seq3(aa).upper()
+    for name, xyz in coordinates.items():
+        residue.add(Atom(name, _xyz(xyz), 0.0, 1.0, ' ', f'{name:>4}', 0, element=name[0]))
+
+
 def build_preview_model(structure_path, result):
     """Build complete heavy-sidechain pose from a proposed result; no file writes.
 
@@ -781,12 +817,7 @@ def build_preview_model(structure_path, result):
         if placed['sidechain_policy'] == 'fixed':
             continue
         residue = chains[placed['chain']][placed['position_zero_based']]
-        for atom in list(residue):
-            if atom.name not in MAINCHAIN:
-                residue.detach_child(atom.id)
-        residue.resname = seq3(placed['residue_type']).upper()
-        for name, xyz in placed['coordinates'].items():
-            residue.add(Atom(name, _xyz(xyz), 0.0, 1.0, ' ', f'{name:>4}', 0, element=name[0]))
+        replace_preview_sidechain(residue, placed['residue_type'], placed['coordinates'])
     sequences = {c: ''.join(seq1(r.resname, custom_map={'UNK': 'X'}) for r in rr) for c, rr in chains.items()}
     if sequences[meta['binder_chain']] != result['designed_sequence']:
         raise ValueError('preview/result binder sequence mismatch')

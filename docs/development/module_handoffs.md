@@ -48,7 +48,7 @@ Posthoc filter、collect CSV 导出和 Raw 归档由 `Publication` 按目标 man
 | --- | --- | --- |
 | `<oligomer>.<evaluator_alias>.<metric>`，例 `AB.Af3.plddt` | 从交给消费者的评估中，按复合物和 Evaluator **配置 alias** 定位唯一调用，再读取随该结果发布的标量。 | [LossEngine](../../astrolabe/losses/base.py) 和 [Predocker `_condition`](../../astrolabe/structure_processors/base.py) 共用标量解析器。原生标量可带字面量限定符，例如 `AB.Rx.interaction_energy(reference_state="minus2", replicate=0)`，可用取值由 [Rosetta 发布合同](loss.md#rosetta-scalar-reference) 定义。Predocker 仍使用最后接受或显式绑定的基础评估。带轴观测、未声明的归约和 `best` 历史值不属于此引用。 |
 | `<evaluator_alias>.structure`，例 `Af3.structure` | 该 Evaluator alias 发布的结构。当前操作在复合物作用域内时取该复合物；接受结构映射的入口可取多个复合物的明确映射。 | 提案批支持前导点或无前导点：从本阶段父评估记录按 alias 和复合物取唯一原始结构，不允许引用任意候选。见[解析](../../astrolabe/mutator_config.py)与[消费者](../../astrolabe/mutators/proposal_batch.py)。 |
-| `<mutator_alias>.structure`，例 `VdmStep.structure` | 绑定到指定 Mutator 提案的派生坐标；用于 stack 下一步时，交付该提案的工作序列和结构。 | [统一提案入口](mutator.md) 支持多条候选分支分别读取 `.VdmStep.structure` 或 `VdmStep.structure`。不应用到别的候选或落后于当前工作序列的坐标。 |
+| `<mutator_alias>.structure`，例 `VdmStep.structure` | 绑定到指定 Mutator 提案的派生坐标；用于 stack 下一步时，交付该提案的工作序列和结构。可选的已放置残基记录含 protomer、物理链、序列位置、PDB 编号和残基身份，不声明质子化。 | [统一提案入口](mutator.md) 支持各候选分支分别读取 `.VdmStep.structure` 或 `VdmStep.structure`。Proton 只保留或锁定明确引用的本分支同序列残基；不消费别的候选或落后于工作序列的坐标。 |
 
 - **同一个引用解析 owner，按消费入口限定类型。** 配置校验检查作用域、alias、可引用产物和依赖环；运行时核对结果属于哪次调用、哪份父状态、哪个复合物及哪个样本或已声明的归约。装配标识、alias、指标名是引用的路径，不是可以随意访问的 Python 属性。结构引用返回结构或明确的结构映射，条件不直接把结构或未归约数组当布尔量。接入时复用既有结构/分数所有者，不给每个模块复制一套字符串解释。
 - **引用作用域不得漂移。** 为消费请求绑定接受的父状态或显式工作分支；后续的同名 alias、晚到结果和其他轨迹不改写该绑定。若一个引用有多个可能样本或结构，要求显式选择或由模块合同声明归约；没有匹配对象、轴不对或出现歧义就按必需/可选合同失败或记录跳过，不自动取最新、第一项或其他后端。

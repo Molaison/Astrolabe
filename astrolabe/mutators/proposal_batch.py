@@ -417,6 +417,8 @@ def _project_structure(scores, state, reference, structures):
 
 
 def _vdm_proposal(mutator, base, scores, runtime, budget, pool):
+    from astrolabe.mutators.proposal_contract import PlacedResidue
+
     prepared = mutator.prepare_proposal(base.mutable_protomers, scores, runtime)
     client = pool.client("vdm_pair_proposal", VDM_PAIR_DAEMON_FACTORY)
     previous_receipt = client.last_runtime_receipt
@@ -450,9 +452,15 @@ def _vdm_proposal(mutator, base, scores, runtime, budget, pool):
     directory.mkdir(exist_ok=True)
     published = directory / f"{receipt['request_id']}{path.suffix}"
     shutil.copyfile(path, published)
+    roles = prepared.runtime.get("vdm_pair_roles")
+    placed = tuple(
+        PlacedResidue(site["protomer"], site["chain_label"], site["position_0based"],
+                      site["pdb_number"], site["insertion_code"], site["selected_identity"])
+        for pair in (roles or {}).get("pairs", ()) for site in pair["sites"]
+    )
     bound = StructureProposal(
         mutator.alias, assembly, published, {name: sequences[name] for name in dict.fromkeys(assembly)},
-        receipt["request_id"],
+        receipt["request_id"], placed,
     )
     manager.clear_mutations()
     replacements = {
@@ -460,7 +468,7 @@ def _vdm_proposal(mutator, base, scores, runtime, budget, pool):
         for name in {name for name, _ in edits}
     }
     handoff = {
-        "vdm_pair_roles": prepared.runtime.get("vdm_pair_roles"),
+        "vdm_pair_roles": roles,
         "vdm_pair_preview": {**preview, "structure_path": str(published)},
     }
     return AliasProposal(
@@ -837,6 +845,9 @@ def _adapter(request):
         )
     if family == "vdm_pair":
         return _vdm_proposal(mutator, request.base, request.scores, request.runtime, request.budget, request.pool)
+    if family == "vdm_ligand":
+        from astrolabe.mutators.vdm_ligand import propose_ligand_batch
+        return propose_ligand_batch(request)
     if family == "motifbreaker":
         return _motif_proposal(request)
     if family == "sequence":
@@ -906,7 +917,10 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
             **runtime, **handoff, "proposal_selector_protomers": current.protomers,
             "current_mutator_alias": mutator.alias, "mutator_selector_score_contexts": contexts,
         }
-        input_scores = _project_structure(scores, current, settings.structure_refs.get(mutator.alias), structures)
+        reference = settings.structure_refs.get(mutator.alias)
+        if reference:
+            alias_runtime["proposal_structure_source_alias"] = structure_source_alias(reference)
+        input_scores = _project_structure(scores, current, reference, structures)
         native_seed = seeded(mutator.alias if not draw_index else f"{mutator.alias}:branch:{draw_index}")
         request = ProposalRequest(
             mutator, current, input_scores, alias_runtime, budget, count, native_seed, pool,
@@ -1035,7 +1049,7 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
                 })
                 last_source.update(selected.sources)
                 reconstructions.update(selected.reconstruction)
-                if mutator.proposal_kind in {"vdm_pair", "rfd4"}:
+                if mutator.proposal_kind in {"vdm_pair", "vdm_ligand", "rfd4"}:
                     structures.setdefault(mutator.alias, {})
                 structures.update(selected.structures)
                 generated.update(selected.generated)

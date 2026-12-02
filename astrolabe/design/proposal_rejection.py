@@ -1,6 +1,12 @@
 """Typed, local proposal infeasibility."""
 
+CANDIDATES_EXHAUSTED = "vdm_candidates_exhausted"
+
 PROPOSAL_INFEASIBILITY_REASONS = frozenset({
+    CANDIDATES_EXHAUSTED,
+    "vdm_ligand_no_eligible_placements",
+    "vdm_ligand_sampling_limit",
+    "proton_no_placed_centers",
     "vdm_pair_no_match",
     "vdm_site_map_endpoint_not_mutable",
     "vdm_site_map_no_match",

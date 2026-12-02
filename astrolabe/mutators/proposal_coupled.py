@@ -59,6 +59,12 @@ def _proton_proposal(request):
     else:
         total = request.budget
         allocation = {"allocation": total}
+    if mutator.preserve_placed_residues:
+        source = runtime.get("proposal_structure_source_alias")
+        placements = request.structures.get(source)
+        if not placements:
+            raise ValueError("Proton placement constraints require an explicit upstream structure with placed residues")
+        runtime["proton_bound_placements"] = placements
     prepared = mutator.prepare_mutation_input(
         base.mutable_protomers, request.scores, runtime,
         protected_positions=protected, **allocation,
@@ -114,6 +120,12 @@ def _proton_proposal(request):
             "native_designable_budget": feature["criteria"]["max_mutations"],
             "pin_budget": feature["pin_budget"],
             "realized_edits": telemetry[assembly]["n_edits"],
+            **({"placement_source": {
+                "producer": request.structures[source][assembly].producer,
+                "request_id": request.structures[source][assembly].request_id,
+                "structure_path": feature["pdb_path"],
+                "centers": feature["criteria"].get("explicit_centers", []),
+            }} if mutator.preserve_placed_residues else {}),
             **({"vdm_budget": audits[assembly]["input"]["vdm_proton"]["budget"]} if is_vdm else {}),
         })
     return AliasProposal(mutator.alias, request.budget, requests=tuple(receipts), atomic_samples=tuple(samples))

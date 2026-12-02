@@ -221,8 +221,10 @@ def _literal_lineage(proto):
     }
 
 
-def _structure_sequences(path):
+def _structure_sequences(path, *, fixed_ccd_chains=None, fixed_ccd_atoms=None,
+                         require_matching_chain_ids=False):
     path = Path(path)
+    fixed_ccd_chains = fixed_ccd_chains or {}
     if not path.is_file():
         raise FileNotFoundError(f"vdm_pair structure does not exist: {path}")
     author_ids = None
@@ -234,6 +236,8 @@ def _structure_sequences(path):
         for label, author in zip(columns["_atom_site.label_asym_id"],
                                  columns["_atom_site.auth_asym_id"]):
             author_ids.setdefault(label, set()).add(author)
+        if require_matching_chain_ids and any(ids != {label} for label, ids in author_ids.items()):
+            raise ValueError("Ligand vdM sampling requires matching mmCIF label and author chain IDs.")
         # Biopython 1.79 in the existing runtime predates auth_chains=False.
         # Scope the column remap to this parser instance, never the source file.
         class LabelMMCIFParser(MMCIFParser):
@@ -250,6 +254,17 @@ def _structure_sequences(path):
         raise ValueError("vdm_pair requires exactly one structure model.")
     sequences, numbering = {}, {}
     for chain in models[0]:
+        if chain.id in fixed_ccd_chains:
+            residues = [residue for residue in chain if residue.id[0] != "W"]
+            if (len(residues) != 1 or residues[0].id[0] == " "
+                    or residues[0].resname != fixed_ccd_chains[chain.id]):
+                raise ValueError(f"vdm_pair expected single CCD {fixed_ccd_chains[chain.id]!r} on {chain.id}.")
+            missing_atoms = (fixed_ccd_atoms or {}).get(chain.id, set()) - {
+                atom.name for atom in residues[0]
+            }
+            if missing_atoms:
+                raise ValueError(f"CCD {chain.id} is missing mapped chemical-group atoms: {sorted(missing_atoms)}")
+            continue
         residues, ids = [], []
         for residue in chain:
             aa = seq1(residue.resname, undef_code="X")
@@ -266,6 +281,8 @@ def _structure_sequences(path):
         if residues:
             sequences[str(chain.id)] = "".join(residues)
             numbering[str(chain.id)] = ids
+    if not set(fixed_ccd_chains).issubset(models[0].child_dict):
+        raise ValueError("vdm_pair structure is missing a declared CCD context chain.")
     chain_map = {chain: chain for chain in sequences}
     if author_ids is not None:
         for chain in sequences:
@@ -316,7 +333,7 @@ class VdmPairMutator(Mutator):
                  preserve_disulfides=False, protect_gly_pro=False, parameters=None,
                  anchor=None, anchor_residue=None, repack_anchor=False,
                  site_1=None, site_2=None, save_repack_preview=True, aa_bias=None,
-                 partner_types=None, site_map=None):
+                 partner_types=None, site_map=None, pair_count=None):
         if not isinstance(library_path, (str, Path)) or not str(library_path).strip():
             raise ValueError("vdm_pair requires library_path.")
         self.library_path = str(Path(library_path).expanduser().resolve())
@@ -324,6 +341,9 @@ class VdmPairMutator(Mutator):
         self.position_selector = position_selector
         self.max_edits = (None if max_edits is None else
                           _integer(max_edits, "max_edits"))
+        self.requested_pair_count = None if pair_count is None else _integer(pair_count, "pair_count")
+        if self.requested_pair_count == 0:
+            raise ValueError("vdm_pair pair_count must be positive.")
         self.reference_sequence = (None if reference_sequence is None else
                                    _sequence(reference_sequence, "reference_sequence"))
         self.max_total_mutations = (None if max_total_mutations is None else
@@ -647,11 +667,13 @@ class VdmPairMutator(Mutator):
         mutable_per_pair = sum(s["sequence"] == "mutable" for s in normalized_sites)
         if not mutable_per_pair:
             raise ValueError("vdm_pair requires at least one mutable site per pair.")
-        pair_count, unused_budget = divmod(native_budget, mutable_per_pair)
-        if not pair_count:
+        capacity = native_budget // mutable_per_pair
+        pair_count = self.requested_pair_count if self.requested_pair_count is not None else capacity
+        unused_budget = native_budget - pair_count * mutable_per_pair
+        if not pair_count or pair_count > capacity:
             raise ProposalInfeasible(
                 "vdm_pair_budget_insufficient",
-                f"vdm_pair resolved native mutation budget is insufficient for one pair (need {mutable_per_pair}).",
+                f"vdm_pair allocation of {native_budget} cannot cover {max(pair_count, 1)} pair(s) at {mutable_per_pair} sites per pair.",
             )
         if pair_count > 1 and any(s["position"] is not None for s in normalized_sites):
             raise ValueError("vdm_pair budget requests multiple disjoint pairs but a site specifies one fixed position; supply a search over distinct positions or lower the native budget.")
@@ -671,6 +693,7 @@ class VdmPairMutator(Mutator):
             "library_path": self.library_path, "reference_sequence": reference,
             "max_total_mutations": total_budget,
             "max_edits": edit_budget, "pair_count": pair_count, "mutation_budget": native_budget,
+            "requested_pair_count": self.requested_pair_count,
             "unused_mutation_budget": unused_budget, "parameters": parameters,
             "binder_protomer": binder_name, "excluded_aas": excluded_aas, "residue_ids": numbering[chain],
             **({"site_source": site_source} if site_source is not None else {})}

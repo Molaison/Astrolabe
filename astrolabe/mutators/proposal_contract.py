@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -13,22 +13,38 @@ Site = tuple[str, int]
 
 
 @dataclass(frozen=True)
+class PlacedResidue:
+    """Residue identity in a producer's bound geometry, not a microstate."""
+
+    protomer: str
+    chain: str
+    position: int
+    pdb_number: int
+    insertion_code: str
+    identity: str
+
+
+@dataclass(frozen=True)
 class StructureProposal:
     producer: str
     assembly: str
     path: Path
     sequences: dict[str, str]
     request_id: str
+    placed_residues: tuple[PlacedResidue, ...] = ()
 
     def matches(self, sequences):
         return all(sequences[name] == sequence for name, sequence in self.sequences.items())
 
     def payload(self):
-        return {
+        result = {
             "producer": self.producer, "assembly": self.assembly,
             "path": str(self.path), "sequences": self.sequences,
             "request_id": self.request_id, "kind": "proposal_geometry",
         }
+        if self.placed_residues:
+            result["placed_residues"] = [asdict(site) for site in self.placed_residues]
+        return result
 
 
 @dataclass(frozen=True)
