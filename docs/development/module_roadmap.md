@@ -39,7 +39,7 @@
 <a id="contract-audit"></a>
 ## 现行合同逐项核对
 
-**2026-12-02 · 本地 `main@bfad591`**。42 个可独立验收的条款中，24 项在表内列明的范围已通过，11 项实现不完整，1 项被外部检查点阻塞，1 项已有实测未达数值验收条件，4 项缺完整验收证据，1 项按用户决定延期。**按代码或资产缺口计为 12 项，按全部未闭合条款计为 18 项。**
+**2026-12-02 · 初审基线 `main@bfad591`**。42 个可独立验收的条款中，24 项在表内列明的范围已通过，11 项实现不完整，1 项被外部检查点阻塞，1 项已有实测未达数值验收条件，4 项缺完整验收证据，1 项当时延期。初审共有 **18 项未闭合**。下表记录每项最新已验证范围，部分路径通过的条款仍列为未闭合。
 
 相同交接在多份文档里的要求合并为一项。每行按消费者和可独立判断的验收条件计数。后端或样本变体共享一条条件时，在该行列出差异。现行合同明确要求的 opt-in、兼容读者及能力拒绝按其原范围核对。尚未选择的科学语义、草图中仅举例的后端及历史验收条目没有单列为未实现项。
 
@@ -54,7 +54,7 @@ Beads 的 `Astrolabe-izo` 有 78 个子工单，76 个已关闭，`.54` 阻塞�
 | 03 | 同一 typed Trial 可由多种策略调用 | 通过 | 正式 `DesignRun` CPU 示例跑通 trajectory、beam、population。已完成的 beam 可重新读取同一选择。[组合接口](../../astrolabe/design/composition.py) · [示例](../../examples/02_composable_sequence_search.py) |
 | 04 | 各家族的初始化、结构变换、选取、conditioning、packing 和提案可组成完整 typed 任务 | 实现不完整 | `PackRequest`、`ChooseArtifactRequest` 已有类型，完整配置示例的 `repeat_design` 及其通用操作 factory 无对应运行入口。现有核心和指定组合可执行。[目标用法](05_unified_framework_usage.md) · [运行 factory](../../astrolabe/configuration.py) |
 | 05 | 默认轨迹、直接组合、branch 和 collection 共用搜索驱动 | 通过 | Dummy/Sequence 的 `execution.json` 记录 `astrolabe.design.coordinator`。兼容入口和 branch/collection 从配置或 `ControlRun` 汇入 `drive()`。[入口矩阵](07_repository_control_audit.md) · [驱动](../../astrolabe/design/coordinator.py) |
-| 06 | 含普通提案批和 Predocker 的轨迹可跨进程恢复，保留父状态、RNG 和请求 | CPU 范围通过，原生预测未覆盖 | 普通 `proposal_batch` 可显式使用持久恢复。CPU CLI 核对了 MCMC 同父续抽、接受与回退、已发未知拒绝重发，以及 ProteinMPNN 实际消费 `all_alanine` 和 `align` 的坐标与缓存。普通旧回执保持 `process_lifetime`，显式 refinement 和 portable-native 各自读取原协议。[恢复合同和验收](../architecture_convergence.md#ordinary-trajectory-recovery) |
+| 06 | 含普通提案批和 Predocker 的轨迹可跨进程恢复，保留父状态、RNG 和请求 | 部分完成 | 普通同步定长 `proposal_batch` 可显式使用持久恢复。CPU CLI 核对了 MCMC 同父续抽、接受与回退、已发未知拒绝重发，以及 ProteinMPNN 实际消费 `all_alanine` 和 `align` 的坐标与缓存。预取、动态 Predocker、变长、活 pose、跨阶段一致性 gate 及 GPU 预测仍待验收。[恢复合同和验收](../architecture_convergence.md#ordinary-trajectory-recovery) |
 
 ### 安装、常驻和优化
 
@@ -74,7 +74,7 @@ Beads 的 `Astrolabe-izo` 有 78 个子工单，76 个已关闭，`.54` 阻塞�
 | 13 | E0/E1 条件在真实 factory 校验，原生推理只接收支持的输入 | 通过 | Sequence 的可选条件留跳过回执，必需条件在派发前拒绝。AF3 FeatureMask、AF2 初猜及 RF3 `REPLACE` 各有实际原生交接证据。RF3 `ADD` 依已确认能力拒绝。[兼容矩阵](08_evaluator_score_execution.md#分后端支持拒绝和未验证) |
 | 14 | E2 区分 AF3 代表坐标和兼容分数的原生样本 | 通过 | 双 seed × 双样本归档中，代表 CIF 来自 18/0，旧置信度归约 seed 17。Core 发布四个独立身份及实际能核对的轴。[原生归档回放](../../verification/evaluator_unification/af3-native-archive-replay.log) |
 | 15 | E2 其他后端交付可供逐样本 Selector 使用的原生轴及配置型 Raw | 实现不完整 | Chai-1 目前给出 `Axis(\"token\")` 的 PAE/PDE，缺可供位置裁剪的标签。另有后端只提供代表结构或局部观测，配置型样本留存集中在已接通的 AF3 路线。[Chai 适配](../../astrolabe/evaluators/chai1.py) · [样本 Raw](../../astrolabe/design/configured_sample_confidence.py) |
-| 16 | E2 Refold 的直接 Evaluator 调用发布同等可消费的样本来源 | 通过（CPU 归档回放） | AF3 和 Protenix 的 `refold-run` 发布同次响应的 Core 样本。冷读核对 2 份既有原生样本、8 份受控样本及其选中坐标，另验证旧回执、错轴、失败和无派发复用。Protenix 有数值但缺位置标签的轴保留缺失。[交付与验收](08_evaluator_score_execution.md#refold-core-samples) |
+| 16 | E2 Refold 的直接 Evaluator 调用发布同等可消费的样本来源 | 部分完成 | AF3 和 Protenix 的 `refold-run` 发布同次响应的 Core 样本。冷读核对 2 份既有原生样本、8 份受控回放样本及其选中坐标，另验证旧回执、错轴、失败和无派发复用。两后端的原生多样本 Refold 和 Protenix 的物理轴仍待取证。[交付与验收](08_evaluator_score_execution.md#refold-core-samples) |
 | 17 | E3 后端按实际 prepare、execute、finalize 和设备完成点交付资源 | 实现不完整 | AF3 native pipeline 已拆段。RF3、Chai-1 等仍有整段原生调用，已有适配器的 `prepare_input` 与 `prepare_output` 不足以区分模型内部资源边界。[阶段合同](08_evaluator_score_execution.md#阶段的资源与数据生命周期) · [待拆分入口](10_evaluator_unification_remaining.md) |
 | 18 | E3 AF3 指定形状的设备完成、双 worker 和补位 | 通过 | `.26` 的固定 GPU/形状回放有四轮前向重叠、第三条轨迹补位、12 份代表坐标对照、51 笔租约释放。其他形状和后端另行取证。[AF3 验收](08_evaluator_score_execution.md#2026-12-02-审查续验) |
 | 19 | E1 Zfold typed 二级结构进入所选权重并交付 Rosetta | 外部阻塞 | CPU 已投影两路输入。固定 `both` 模式需要 48 输入通道，已核对的两个上游发布包都只有 47 通道 LM 权重。真实前向与交付仍缺。[资产条件](10_evaluator_unification_remaining.md) |
