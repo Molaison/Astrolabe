@@ -3,6 +3,7 @@
 from collections import defaultdict
 from dataclasses import dataclass
 import gzip
+from hashlib import sha256
 from io import StringIO
 import json
 from pathlib import Path
@@ -165,7 +166,7 @@ def _af3_residue_pae(publication, structure):
     return matrix, [(chain, int(number)) for chain, number in keys]
 
 
-def _prediction_pae(scores, oligo, path):
+def _prediction_pae(scores, oligo, path, *, context=None):
     where = f"HiPAE complex {oligo!r} at {path}"
     records = [r for r in scores.evaluation_records or () if r.input.oligomer == oligo]
     if not records:
@@ -186,11 +187,26 @@ def _prediction_pae(scores, oligo, path):
         if publication.scope != (record.invocation_id, oligo):
             raise ValueError(f"PAE axis belongs to another prediction {publication.scope!r}")
         path = Path(path)
-        if (record.original_complex_path is None
-                or Path(record.original_complex_path).resolve() != path.resolve()
-                or path.resolve() != publication.coordinates.path):
+        source = None
+        observed_path = path
+        if context is not None:
+            observed_path = context.structures.get(oligo)
+            if observed_path is None:
+                raise ValueError("The selection context has no evaluated coordinates for this complex")
+            observed_path = Path(observed_path)
+            source = context._coordinate_source(oligo)
+        contents = source.contents if source is not None else None
+        resolved = source.path if source is not None and contents is not None else observed_path.resolve()
+        original = record.original_complex_path
+        if (original is None or resolved != publication.coordinates.path
+                or (Path(original) != observed_path and Path(original).resolve() != resolved)
+                or (path != observed_path and path.resolve() != resolved)):
             raise ValueError("Coordinates differ from those published by this prediction")
-        structure = read_atomic_residues(path, contents=publication.coordinates.verified_bytes())
+        if contents is None:
+            contents = publication.coordinates.verified_bytes()
+        elif sha256(contents).hexdigest() != publication.coordinates.content_digest:
+            raise ValueError("Selection context coordinates differ from those published with this PAE")
+        structure = read_atomic_residues(path, contents=contents)
         if isinstance(publication, PublishedResiduePAE):
             if order is None:
                 raise ValueError("Missing published residue order for PAE")
@@ -218,7 +234,8 @@ def _prediction_pae(scores, oligo, path):
 
 
 def _selected_positions(evaluation_result, protomers, *, binder_chain, partner_chain,
-                        contact_cutoff=5.0, pae_cutoff=10.0, oligo=None, region="high", top_k=None):
+                        contact_cutoff=5.0, pae_cutoff=10.0, oligo=None, region="high", top_k=None,
+                        context=None):
     if evaluation_result is None:
         raise ValueError("HiPAE requires an evaluation result with coordinates and PAE")
     if region not in {"high", "low"}:
@@ -238,7 +255,7 @@ def _selected_positions(evaluation_result, protomers, *, binder_chain, partner_c
     path = evaluation_result.complex_paths.get(oligo)
     if path is None:
         raise ValueError(f"HiPAE requires evaluated coordinates for {oligo!r}")
-    structure, matrix, positions = _prediction_pae(evaluation_result, oligo, path)
+    structure, matrix, positions = _prediction_pae(evaluation_result, oligo, path, context=context)
     binder_keys = structure.keys(binder_chain)
     binder_proto = chains[binder_chain]
     binder = protomers.get(binder_proto)
@@ -266,12 +283,10 @@ def hipae_interface(evaluator, *, binder_chain, partner_chain, **options):
     context = evaluator.context
     scores = context.evaluation_result
     oligo, binder_proto, selected = _selected_positions(
-        scores, context.protomers, binder_chain=binder_chain, partner_chain=partner_chain, **options,
+        scores, context.protomers, binder_chain=binder_chain, partner_chain=partner_chain, context=context, **options,
     )
     chain = context.by_chain.get((oligo, binder_chain))
-    path = context.structures.get(oligo)
-    if (chain is None or chain.protomer != binder_proto or chain.sequence is None
-            or path is None or Path(path).resolve() != Path(scores.complex_paths[oligo]).resolve()):
+    if chain is None or chain.protomer != binder_proto or chain.sequence is None:
         raise ValueError("HiPAE selection context does not match the evaluated binder coordinates")
     return {chain.site(pos + 1) for pos in selected}
 
