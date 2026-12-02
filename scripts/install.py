@@ -3928,7 +3928,7 @@ def _run_import_smoke(
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Bootstrap Astrolabe on the current server.")
-    p.add_argument("--profile", default="local", help="Site profile name.")
+    p.add_argument("--profile", help="Site profile name. Defaults to a command-specific profile with --command.")
     p.add_argument("--root", default=str(DEFAULT_ROOT), help="Bootstrap root, default: ~/.gh_envs.")
     p.add_argument("--apptainer-bin", default=None, help="Explicit apptainer/singularity executable.")
     p.add_argument(
@@ -4410,12 +4410,41 @@ def main(argv: list[str] | None = None) -> int:
         if name in selected_software and override:
             site_software.add(name)
     args.image_software = sorted((set(selected_software) & IMAGE_SOFTWARE) - site_software)
+    command_image = None
+    if args.profile is None:
+        args.profile = "local"
+        if from_command:
+            image_selection = [args.image_software, args.container_builder, args.from_sif]
+            image_tag = hashlib.sha256(json.dumps(image_selection).encode()).hexdigest()[:12]
+            command_image = f"Astrolabe_runtime-{image_tag}.sif"
+            profile_selection = {
+                "image": args.sif or command_image,
+                "software": selected_software,
+                "environment_paths": selection["environment_paths"],
+                "required_commands": selection["required_commands"],
+                "af3_weights": args.af3_weights,
+                "turboab_databases": selection["turboab_databases"],
+                "opendde_databases": selection["opendde_databases"],
+                "services": selection["attached_services"],
+                "bindings": args.extra_bind,
+                "env_defaults": args.env_default,
+                "runner_backend": args.runner_backend,
+                "no_nv": args.no_nv,
+            }
+            profile_tag = hashlib.sha256(
+                json.dumps(profile_selection, sort_keys=True).encode()
+            ).hexdigest()[:12]
+            args.profile = f"command-{profile_tag}"
     if args.plan:
         for name in site_software:
             selection["components"][name]["install"] = "site"
         selection["image_software"] = args.image_software
         managed = [name for name in selected_software if name not in site_software]
         selection["site_software"] = sorted(site_software)
+        selection["site_profile"] = args.profile
+        selection["sif"] = args.sif or str(
+            _expand(args.root) / "images" / (command_image or f"Astrolabe_{args.profile}.sif")
+        )
         selection["submodules"] = list(selected_submodules(managed))
         selection["host_envs"] = (
             list(selected_host_envs(name for name in managed if name not in IMAGE_SOFTWARE))
@@ -4469,7 +4498,7 @@ def main(argv: list[str] | None = None) -> int:
     root = _expand(args.root)
     default_sif_name = "Astrolabe_af3.sif"
     if args.partial_runtime:
-        default_sif_name = f"Astrolabe_{args.profile}.sif"
+        default_sif_name = command_image or f"Astrolabe_{args.profile}.sif"
     sif = _expand(args.sif) if args.sif else root / "images" / default_sif_name
     inherited_software = set()
     if args.from_sif:

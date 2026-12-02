@@ -92,13 +92,25 @@ It does not install, download, or write.
 `--json` also prints a complete plan. JSON output is always plan-only, even
 when `--dry-run` is omitted.
 
+To prepare the environment for a particular invocation, put its full
+Astrolabe argument list after `setup --command`. Installer arguments go
+before `--command`. The JSON plan reports direct software choices, named
+dependencies, selected host environments, and inputs supplied by the site.
+The installer reuses the image for matching build features and gives different
+site bindings separate default profiles. Set `--site-name` to choose a profile
+explicitly.
+
+```bash
+astrolabe setup --json --command run --task release_protein
+```
+
 ## Choose a profile
 
 | Profile | Software selection | Intended use |
 |---|---|---|
 | `cpu` | None | CLI, configuration, diagnostics, and the bundled coordinate demo. |
 | `protein` | `alphafold2`, `ligandmpnn` | A smaller public protein setup that combines structure evaluation with sequence design. |
-| `af3` | `alphafold3` | AlphaFold 3 with user-supplied licensed parameters. |
+| `af3` | `alphafold3`, `af3-turboab`, `hmmer` | AlphaFold 3 with user-supplied licensed parameters and the public TurboAb library. |
 | `rna` | `rhofold`, `nampnn` | The existing catalog RNA profile. |
 | `all` | Every software ID in the installed catalog | Full inventory planning and explicitly prepared site installs. |
 
@@ -195,7 +207,7 @@ the full source archive. It does not run a partial setup from the wheel.
 The onboarding CLI forwards these installer controls as argv items:
 
 ```text
---setup-host-envs
+--setup-host-envs / --no-setup-host-envs
 --fakeroot
 --skip-build
 --skip-import-smoke
@@ -205,6 +217,9 @@ The onboarding CLI forwards these installer controls as argv items:
 --apptainer-bin PATH
 --sif PATH
 --container-build-cache PATH
+--site-software NAME
+--extra-bind HOST:CONTAINER
+--env-default KEY=VALUE
 --container-builder apptainer|docker
 --runner-backend apptainer|docker-apptainer
 --bootstrap-apptainer auto|always|never
