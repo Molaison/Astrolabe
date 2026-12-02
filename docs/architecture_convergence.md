@@ -1022,6 +1022,12 @@ files and 212 tracked example YAML files. Cases that require caller-owned
 inputs retain their exact missing fields and any dependency preview that can
 be evaluated before the inputs are supplied.
 
+The full verification at `32a8e60` returned zero findings across 6,186 graph
+checks, 63 option cases, 112 public plans, and the two file inventories.
+Of the 88 configurations that require caller inputs, 86 still allowed a
+dependency preview. The self-test detected all 18 injected faults and
+reproduced the original results in all five sections after restoring the files.
+
 The review at `e0ae2f4` found configuration errors and plan discrepancies.
 The setup changes align the OpenDDE asset recipe with the selected site root,
 retain the unresolved source requirements for DB-only refold, and reject
