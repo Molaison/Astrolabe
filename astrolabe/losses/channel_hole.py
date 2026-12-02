@@ -20,6 +20,7 @@ from astrolabe.core.repeat_symmetry import (
     cyclic_oligomer_atom_bundles,
     kabsch_transform,
 )
+from astrolabe.hole_assets import hole_asset_options, require_hole_assets
 from astrolabe.losses.base import loss_registry
 
 
@@ -890,8 +891,14 @@ def _channel_hole_metrics_by_oligo(
     hole_executable: str | None = None,
     hole_radius_file: str | None = None,
 ) -> dict[str, dict[str, Any]]:
-    hole_exec = _resolve_hole_executable(hole_executable)
-    hole_radius = _resolve_hole_radius_file(hole_radius_file)
+    context = global_config.build_runtime_context()
+    options = hole_asset_options(
+        {"hole_executable": hole_executable, "hole_radius_file": hole_radius_file},
+        {key: context.get_const(key, None) for key in ("hole_path", "hole_radius_file")},
+    )
+    assets = require_hole_assets("direct HOLE Loss", options)
+    hole_exec = assets["hole_executable"]
+    hole_radius = assets["hole_radius_file"]
     alignment_chain_tokens = ()
     if alignment_chains is None:
         alignment_chain_tokens = ()

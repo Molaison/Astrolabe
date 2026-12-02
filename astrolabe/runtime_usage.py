@@ -44,7 +44,6 @@ def analyze_runtime_usage(task_cfg: Any) -> RuntimeUsage:
     evaluator_terms = _terms(task_cfg, "evaluator", "evaluator_terms")
     mutator_terms = selected_mutator_terms(task_cfg)
     predocker_terms = _terms(task_cfg, "predocker", "predocker_terms")
-    loss_terms = _terms(task_cfg, "loss", "loss_terms")
     predocker_config = task_cfg.get("predocker")
     if isinstance(predocker_config, Mapping):
         enabled = predocker_config.get("enabled_aliases")
@@ -65,7 +64,7 @@ def analyze_runtime_usage(task_cfg: Any) -> RuntimeUsage:
         if alias not in predocker_terms:
             raise ValueError(f"Selected mutator requires missing or disabled predocker {alias!r}")
     predocker_terms = _select_terms(predocker_terms, used_predocker_aliases)
-    loss_terms, implicit_losses = _selected_losses(task_cfg, loss_terms)
+    loss_terms, implicit_losses = selected_losses(task_cfg)
 
     return RuntimeUsage(
         evaluator_terms=evaluator_terms,
@@ -118,7 +117,8 @@ def selected_explicit_losses(task_cfg):
     return _active_loss_terms(stages, terms) if isinstance(stages, Mapping) else terms
 
 
-def _selected_losses(task_cfg, terms):
+def selected_losses(task_cfg):
+    terms = _terms(task_cfg, "loss", "loss_terms")
     loss = task_cfg.get("loss") or {}
     expressions = loss.get("expression_terms") or {}
     stages = task_cfg.get("stages") or {}
@@ -129,18 +129,21 @@ def _selected_losses(task_cfg, terms):
     for stage in (stage for stage in (stages or {"default": {}}).values()
                   if isinstance(stage, Mapping)):
         active = stage.get("active_loss_terms")
+        if isinstance(active, (list, tuple)):
+            implicit.update(set(active) - terms.keys() - expressions.keys())
         pending = [
             stage.get(field) if stage.get(field) is not None else default.get(field)
             for field in ("weighted_score_expression", "acceptance_threshold",
                           "acceptance_gate", "early_stopping", "prefix_early_stopping")
         ]
+        pending.append(stage.get("_entrance"))
         visited = set()
         while pending:
             expression = pending.pop()
             if not isinstance(expression, str) or not expression or "${" in expression:
                 continue
             parsed = parse_score_expression(expression)
-            for name in parsed.names | parsed.best_direct_terms:
+            for name in parsed.names | parsed.loss_attributes | parsed.best_direct_terms:
                 if name in expressions and name not in visited:
                     visited.add(name)
                     pending.append(expressions[name])

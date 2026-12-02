@@ -5894,6 +5894,13 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
             items.append(DoctorItem(key=key, value=command, exists=executable is not None,
                                     kind="executable" if executable else "not executable"))
 
+        from astrolabe.hole_assets import inspect_hole_asset
+
+        for requirement in req.get("required_hole_assets", ()):
+            for field, asset in requirement["assets"].items():
+                value, exists, kind = inspect_hole_asset(field, asset)
+                items.append(DoctorItem(f"{requirement['consumer']}.{field}", value, exists, kind))
+
         for service in req.get("attached_services", ()):
             from astrolabe.evaluators.inference_service import probe_socket
 

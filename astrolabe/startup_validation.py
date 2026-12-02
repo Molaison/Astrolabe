@@ -747,8 +747,8 @@ def validate_startup_config(
     loss_section = raw.get("loss") if isinstance(raw.get("loss"), dict) else {}
     expression_terms = loss_section.get("expression_terms") or {}
     dependencies = {}
+    expression_values = {}
     if isinstance(expression_terms, dict):
-        expression_values = {}
         for name in expression_terms:
             try:
                 expression = resolve(cfg["loss"]["expression_terms"][name], f"loss.expression_terms.{name}")
@@ -988,10 +988,19 @@ def validate_startup_config(
     except ValueError as exc:
         raise StartupValidationError(f"Startup configuration errors:\n- {exc}") from exc
     if check_dependencies:
+        from astrolabe.hole_assets import direct_hole_requirements, require_hole_assets
+        from astrolabe.runtime_usage import selected_losses
         from astrolabe.startup_dependencies import (
             check_core_runtime_dependencies, check_selector_dependencies,
             check_startup_dependencies,
         )
+        loss_usage = {
+            **selector_usage,
+            "loss": {**loss_section, "expression_terms": expression_values},
+        }
+        _, implicit_losses = selected_losses(loss_usage)
+        for requirement in direct_hole_requirements(cfg, active_losses, implicit_losses):
+            require_hole_assets(requirement["consumer"], requirement["assets"])
         check_selector_dependencies(selector_backends)
         check_startup_dependencies({
             **raw, "loss": {**(raw.get("loss") or {}), "loss_terms": active_losses},

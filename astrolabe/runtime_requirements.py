@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from astrolabe.component_contracts import af3_service_socket, opendde_python_path
+from astrolabe.hole_assets import DIRECT_HOLE_LOSSES, direct_hole_requirements
 from astrolabe.loss_config import TMSCORE_LOSSES
 from astrolabe.predocker_config import fpocket_command, predocker_implementation
 from astrolabe.runtime_usage import analyze_runtime_usage
@@ -163,7 +164,7 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
     evaluator_terms_used = usage.evaluator_terms
     mutator_terms_used = usage.mutator_terms
     predocker_terms_used = usage.predocker_terms
-    tool_loss_types = TMSCORE_LOSSES | {
+    tool_loss_types = TMSCORE_LOSSES | DIRECT_HOLE_LOSSES | {
         "min_dssp_fractions", "ananas_rmsd_raw", "ananas_rmsd_norm",
         "ph_core_network", "interface_shape_complementarity", "interface_hbond_count",
         "interface_polar_satisfaction", "short_range_interface_pair_energy",
@@ -791,6 +792,9 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
         ],
         "required_repo_files": sorted(req_repo_files),
         "required_imports": sorted(req_imports),
+        "required_hole_assets": direct_hole_requirements(
+            task_cfg, usage.loss_terms, usage.implicit_loss_names,
+        ),
         "selector_backends": selector_backends,
         "required_dalphaball": list(dalphaball_reasons),
     }

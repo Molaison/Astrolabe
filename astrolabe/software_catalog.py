@@ -50,7 +50,7 @@ SOFTWARE: dict[str, SoftwareSpec] = {
     ),
     "hole": SoftwareSpec(
         "hole", "HOLE pore scan and verification of bound scan inputs", "manual-binary",
-        "Supply the site HOLE executable and radius file through the Selector options "
+        "Supply the site HOLE executable and radius file through the Loss or Selector options "
         "hole_executable and hole_radius_file or the site YAML keys hole_path and hole_radius_file. "
         "Fallbacks are hole on PATH and GH_HOLE_RADIUS_FILE.",
     ),

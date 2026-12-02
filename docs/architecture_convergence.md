@@ -721,7 +721,7 @@ effective run working directory before HOLE enters a scan directory.
 
 | HOLE condition | `install --plan`, `env doctor --task … --strict`, and `run --dry-run` | `run` |
 | --- | --- | --- |
-| No active pore Selector | No HOLE requirement. | No Selector HOLE check. |
+| No active pore Selector | No Selector HOLE requirement. | No Selector HOLE check. |
 | An active pore Selector may read future evaluation coordinates | Report HOLE as conditional, with the consuming Selector and the checks it will make. The tool and radius table are outside the startup requirements. | Check the bound scan inputs when the Selector receives coordinates. |
 | Matching, readable bound scan | The preview still reports the runtime condition. | Verify the binding against the inputs, including the readable executable and radius file, and reuse the scan with the executable's run bit unset. |
 | No matching scan | The preview still reports the runtime condition. | Require a runnable HOLE executable at the first scan. A missing asset or insufficient execution permission fails the Selector with the affected path. |
@@ -741,6 +741,22 @@ Selector setting also took precedence over deliberately unavailable site
 paths. The saved configuration retained the site paths. The baseline failed
 to consume them. Receipts are in
 `/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-izo4-hole-site.BmO5GKLV/`.
+
+Astrolabe-izo.63 makes HOLE a startup dependency for active direct Loss terms
+`channel_hole`, `best_channel_effective_path_len`, `best_channel_min_radius`
+and `channel_softplus_radius`. The installation plan lists each consumer and
+asset source. Strict Doctor and `run` check an executable and readable radius
+table using the same selection as the scan. Loss options take precedence over
+site settings, then `hole` on `PATH` and `GH_HOLE_RADIUS_FILE`. Active pore
+Selectors keep the coordinate-time checks above.
+
+On f102, the four direct Loss terms completed on one 204-residue synthetic Gly
+trace using native HOLE 2.2.005. The process and radius staging events show that
+the bare Loss command and its radius table took precedence over missing site
+assets. Each missing site asset caused strict Doctor and `run` to exit 2 when
+selected. The inactive direct Loss and Selector-only plans had no required
+startup HOLE assets. Receipts are in
+`/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-izo63-hole-direct.Y5bNqDro/`.
 
 Native Trial now takes its objective configuration from `LossEngine` after stage
 setup. It includes active Loss definitions and the expression aliases they use.

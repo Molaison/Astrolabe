@@ -94,6 +94,10 @@ def selected_configuration(cfg, *, runner_commands: dict[str, str] | None = None
                 initializer[field] = cfg.initializer[field]
     if "enable_pyrosetta" in raw:
         raw["enable_pyrosetta"] = cfg.enable_pyrosetta
+    expressions = (raw.get("loss") or {}).get("expression_terms")
+    if isinstance(expressions, dict):
+        for name in expressions:
+            expressions[name] = planning_value(cfg.loss.expression_terms, name)
     for stage, options in (raw.get("stages") or {}).items():
         if not isinstance(options, dict):
             continue
@@ -224,6 +228,8 @@ def plan_environment(raw, *, requirements=None):
     conditional_software = selector_conditional_software(selector_backends)
     for component in conditional_software:
         add(component["name"], component["reason"])
+    for requirement in requirements["required_hole_assets"]:
+        add("hole", f"{requirement['consumer']} ({requirement['loss']})")
     if requirements["pyrosetta_required_without_selectors"]:
         add("pyrosetta", "selected losses, mutator options, hooks or enable_pyrosetta")
     for reason in requirements["required_dalphaball"]:
@@ -248,6 +254,7 @@ def plan_environment(raw, *, requirements=None):
         "attached_services": requirements["attached_services"],
         "required_commands": requirements["required_commands"],
         "required_env_keys": requirements["required_env_keys"],
+        "required_hole_assets": requirements["required_hole_assets"],
         "selector_backends": selector_backends,
         "conditional_software": conditional_software,
     }
