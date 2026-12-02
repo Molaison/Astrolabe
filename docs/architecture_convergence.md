@@ -714,6 +714,10 @@ and final Doctor runs using temporary profiles and an existing CPU SIF. The
 OpenDDE run controls stopped at startup before inference.
 
 HOLE remains a conditional site requirement when scan artifacts must be made.
+`hole_executable: ./hole` resolves from the effective run working directory
+before HOLE enters a scan directory. Bare command names are looked up on
+`PATH`. A readable file at the explicit path can still verify an existing
+scan binding after its execute bit is removed.
 Native Trial now takes its objective configuration from `LossEngine` after stage
 setup. It includes active Loss definitions and the expression aliases they use.
 On f102, `run -t container_smoke --standalone` completed with the environment

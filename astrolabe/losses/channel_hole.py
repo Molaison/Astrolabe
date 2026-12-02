@@ -545,11 +545,12 @@ def _write_channel_scan_summary(
 
 
 def _resolve_hole_executable(hole_executable: str | None) -> str:
-    if hole_executable:
-        return str(pathlib.Path(str(hole_executable)).expanduser())
-    configured = getattr(global_config, "hole_path", None)
+    configured = hole_executable or getattr(global_config, "hole_path", None)
     if configured:
-        return str(pathlib.Path(str(configured)).expanduser())
+        name = str(configured)
+        path = pathlib.Path(name).expanduser()
+        # Keep explicit paths anchored when native HOLE runs in a scan directory.
+        return str(path.absolute() if os.path.dirname(name) else path)
     discovered = shutil.which("hole")
     if discovered:
         return discovered
