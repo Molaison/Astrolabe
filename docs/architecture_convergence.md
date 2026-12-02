@@ -64,8 +64,10 @@ was performed.
 
 The runner keys v5 banks by the score checkpoint, the configured confidence
 checkpoint if present, and the model parameter files alongside them. It reuses
-a file reference while the path and its file metadata remain stable. The
-readiness exchange brackets score model loading. Dispatch and receipt checks
+a file reference when the path and its sub-second change time remain stable.
+For whole-second change times, each asset check reads file contents because
+an equal-size rewrite can leave the file metadata unchanged. The readiness
+exchange brackets score model loading. Dispatch and receipt checks
 also cover the confidence model, which can load on its first use. A cache miss
 retires a resident whose asset observation changed. An asset or output change
 detected after dispatch leaves an unknown receipt and blocks replay.

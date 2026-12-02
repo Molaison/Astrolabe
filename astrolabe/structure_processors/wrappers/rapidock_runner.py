@@ -211,28 +211,43 @@ class RAPiDockRunner:
         return observation
 
     def _model_assets(self):
-        observation = self._model_asset_observation()
+        files = self._model_asset_observation()
         references = {}
-        for role, (path, stamp) in observation.items():
+        for role, (path, stamp) in files.items():
             if stamp is None:
                 references[role] = None
                 continue
             previous = self._asset_references.get(role)
-            if previous is not None and previous[0] == observation[role]:
+            # Some filesystems report ctime at whole-second resolution. An
+            # in-place rewrite in that second can leave every stat field equal.
+            precise_ctime = stamp[-1] % 1_000_000_000 != 0
+            if precise_ctime and previous is not None and previous[0] == files[role]:
                 references[role] = previous[1]
             else:
                 references[role] = file_reference(path)
-        self._check_model_assets(observation)
-        self._asset_references = {role: (observed, references[role])
-                                  for role, observed in observation.items()}
-        return references, observation
+        current_files = self._model_asset_observation()
+        self._reject_changed_assets(
+            role for role in files if files[role] != current_files[role]
+        )
+        self._asset_references = {
+            role: (observed, references[role]) for role, observed in files.items()
+        }
+        return references, (files, references)
+
+    @staticmethod
+    def _reject_changed_assets(roles):
+        changed = sorted(roles)
+        if changed:
+            raise ValueError(f"RAPiDock model assets changed during the operation: {', '.join(changed)}")
 
     def _check_model_assets(self, expected):
-        observed = self._model_asset_observation()
-        if observed != expected:
-            changed = sorted(role for role in expected.keys() | observed.keys()
-                             if observed.get(role) != expected.get(role))
-            raise ValueError(f"RAPiDock model assets changed during the operation: {', '.join(changed)}")
+        expected_files, expected_references = expected
+        references, (files, _) = self._model_assets()
+        self._reject_changed_assets(
+            role for role in expected_files.keys() | files.keys()
+            if files.get(role) != expected_files.get(role)
+            or references.get(role) != expected_references.get(role)
+        )
 
     def _source_cache_metadata(self) -> Dict[str, Any]:
         try:
@@ -527,7 +542,8 @@ class RAPiDockRunner:
     def ping(self) -> str:
         with self._lock:
             self._require_quiescent()
-            self._ensure_daemon(self._model_asset_observation())
+            _, observation = self._model_assets()
+            self._ensure_daemon(observation)
             request_id = uuid.uuid4().hex
             response = self._daemon_exchange({"type": "ping", "id": request_id})
             if response.get("type") != "pong" or response.get("id") != request_id:
