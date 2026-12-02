@@ -354,3 +354,9 @@ f102 CPU 合成回放使用两份 alias，每份两种状态，每个状态各�
 **切换条件：** L0 是兼容对照，L1/L2 是撤掉 PAE 文件的前置，L3 按指标族分批验收，L4 只在对应生产者与消费者都具备目标行为后启用。后端缺轴、审计只找到旧聚合、原生临时文件尚未替换等都逐项记在[实施台账](../architecture_convergence.md#loss-development-status)，不把文档合同或通过预演记作后端已迁移。
 
 常规 Mutator 可在 AutoDock Vina alias 下显式设置 `docking_failure_policy: reject`。每次交付在 `OUT/predocker/docking-*/receipt.json` 记录 alias、装配、步号、输入、所选坐标及其来源。`success` 交付选中的对接坐标。只有 `docking_failure_policy: fallback_to_input` 授权 `fallback` 交付进入该 alias 的原始坐标。已有 `_condition` 判为假时，`skipped` 记录条件跳过并传递输入。无回退软失败或回执无效时，普通提案流程在 Mutator 使用坐标前拒绝提案，沿用上次接受的状态。启用该设置的 alias 不产出数值惩罚。省略设置时继续使用旧回执和 `autodock_penalty`，`benchmark_ligand_v1_pocket_redesign.yaml` 仍沿用旧路径。
+
+#### Vina benchmark 的迁移取决于失败时的搜索语义
+
+[隔离候选 overlay](../../examples/benchmark_ligand_v1_pocket_redesign_delivery_candidate.yaml) 保留 benchmark 的输入、阶段以及 `ligand_burial < 0.7` 条件。它启用 `reject` 并移除目标中的惩罚项。两份配置都经过公开 CLI 组合。坐标和观测受控回放使用同一个 Decision 入口。父分数为 1.9 时，旧软失败仍把坐标交给 Mutator，并对评价结果加 100 惩罚，子分数为 −97.9。`reject` 在准备坐标前结束该提案，不产生子分数。使用显式 `fallback_to_input` 的对照则交付 Vina 输入坐标，移除数值惩罚后得到 2.1，并接受该候选。
+
+旧损坏 JSON 同样映射为 100。旧 JSON 缺失时惩罚为 0。显式回执无效时拒绝把坐标交给 Mutator。更换这一策略前须确定软失败时应该继续执行序列提案和评估、在准备前结束提案，还是允许未对接坐标参与无惩罚的接受判断。benchmark 模板本身不指定历史蛋白序列、配体和初始坐标，受控回放的绝对分数只用于区分这些决定。

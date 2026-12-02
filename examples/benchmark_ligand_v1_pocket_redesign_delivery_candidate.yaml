@@ -1,0 +1,11 @@
+# Optional candidate overlay for benchmark_ligand_v1_pocket_redesign.
+# Apply only when the experiment permits rejecting a failed docking before
+# sequence preparation. Use the same benchmark input overlay and assets.
+predocker:
+  predocker_terms:
+    autodock_vina_box:
+      docking_failure_policy: reject
+
+stages:
+  default:
+    weighted_score_expression: iptm + ptm + plddt + ligand_burial - holes
