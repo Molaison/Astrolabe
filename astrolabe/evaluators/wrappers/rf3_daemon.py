@@ -219,6 +219,11 @@ def main() -> int:
                     message.get("add_missing_atoms", True)
                 )
             with diagnostics:
+                replace_selections = message.get("ground_truth_conformer_replace")
+                if replace_selections:
+                    from astrolabe.evaluators.wrappers.rf3_conformer import prepare_replaced_conformers
+
+                    prepare_replaced_conformers(run_kwargs, replace_selections)
                 cached["kernel"](run_kwargs)
             evidence = {}
             if os.environ.get("ASTROLABE_MODEL_REQUEST_TRACE_PATH"):

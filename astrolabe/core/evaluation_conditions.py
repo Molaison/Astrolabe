@@ -25,6 +25,7 @@ class CoreFeature(str, Enum):
     LIGAND_CONFORMERS = "ligand_conformers"
     RNA_SECONDARY_STRUCTURE = "RNA_secondary_structure"
     BIOEMU2_PROPAGATION_START = "bioemu2_propagation_start"
+    GROUNDTRUTH_CONFORMER_REPLACE = "rf3_groundtruth_conformer_replace"
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,6 +181,13 @@ class RF3GroundTruthConformer:
     feature: ClassVar = CoreFeature.GROUNDTRUTH_CONFORMER
     chain_id: str
     reference: StructureReference
+
+
+@dataclass(frozen=True, slots=True)
+class RF3ReplaceGroundTruthConformer(RF3GroundTruthConformer):
+    """Use the supplied ligand geometry in Foundry's reference conformer."""
+
+    feature: ClassVar = CoreFeature.GROUNDTRUTH_CONFORMER_REPLACE
 
 
 @dataclass(frozen=True, slots=True)

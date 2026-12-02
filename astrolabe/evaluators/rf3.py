@@ -7,7 +7,7 @@ import io
 import json
 import logging
 import shutil
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from collections import defaultdict
 from functools import lru_cache
 from pathlib import Path
@@ -19,12 +19,13 @@ from Bio.PDB import MMCIFIO, MMCIFParser, PDBIO, PDBParser
 from Bio.PDB.Chain import Chain as BioChain
 from Bio.PDB.MMCIF2Dict import MMCIF2Dict
 from Bio.PDB.Model import Model as BioModel
+from Bio.PDB.Residue import Residue as BioResidue
 from Bio.PDB.Structure import Structure as BioStructure
 from omegaconf import OmegaConf
 
 from astrolabe.core import global_config
-from astrolabe.core.evaluation_conditions import CoreFeature, CovalentBond
-from astrolabe.core.folding_input import DnaChain, Input, Ligand, ProteinChain, RnaChain
+from astrolabe.core.evaluation_conditions import CoreFeature, CovalentBond, RF3ReplaceGroundTruthConformer
+from astrolabe.core.folding_input import CoreInput, DnaChain, Input, Ligand, ProteinChain, RnaChain
 from astrolabe.evaluators.base import Evaluator
 from astrolabe.evaluators.contract import (
     Axis, CoreExecution, CoreInputField, EvaluatorContract, Metric, SampleKey,
@@ -770,8 +771,8 @@ def _fixed_ligand_cfg_for_chain(
     return dict(cfg)
 
 
-def _as_selection_list(value: Any) -> list[str] | None:
-    if value in (None, "", []):
+def _as_selection_list(value: Any, *, explicit_empty: bool = False) -> list[str] | None:
+    if value in (None, "") or (value == [] and not explicit_empty):
         return None
     if isinstance(value, str):
         return [value]
@@ -1066,11 +1067,68 @@ def _rf3_archive_predictions(state, response):
     )
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _RF3Input(CoreInput):
+    replace_conformers: tuple[tuple[str, BioResidue], ...] = ()
+
+
+def _reference_ligand_residue(value: RF3ReplaceGroundTruthConformer, ligand: Ligand) -> BioResidue:
+    reference = value.reference
+    path = reference.path.expanduser()
+    suffix = path.with_suffix("").suffix if path.suffix.lower() == ".gz" else path.suffix
+    structure_format = reference.format or {
+        ".pdb": "pdb", ".cif": "mmcif", ".mmcif": "mmcif",
+    }.get(suffix.lower())
+    if structure_format not in {"pdb", "mmcif"}:
+        raise UnsupportedCondition("RF3 REPLACE requires PDB or mmCIF coordinates")
+    opener = gzip.open if path.suffix.lower() == ".gz" else open
+    with opener(path, "rt", encoding="utf-8") as handle:
+        if structure_format == "pdb":
+            structure = PDBParser(QUIET=True).get_structure("rf3_conformer", handle)
+        else:
+            # Native CIF writers may omit the presentation fields Bio.PDB requires.
+            cif = MMCIF2Dict(handle)
+            atom_site = {key: values for key, values in cif.items() if key.startswith("_atom_site.")}
+            count = len(atom_site["_atom_site.id"])
+            atom_site.setdefault("_atom_site.B_iso_or_equiv", ["0"] * count)
+            atom_site.setdefault("_atom_site.occupancy", ["1"] * count)
+            buffer = io.StringIO()
+            writer = MMCIFIO()
+            writer.set_dict({"data_": "ligand_reference", **atom_site})
+            writer.save(buffer)
+            buffer.seek(0)
+            structure = MMCIFParser(QUIET=True).get_structure("rf3_conformer", buffer)
+    models = list(structure.get_models())
+    index = reference.model_index
+    if index is None and len(models) == 1:
+        index = 0
+    if type(index) is not int or not 0 <= index < len(models):
+        raise UnsupportedCondition(f"RF3 REPLACE source needs one model or a valid model_index: {path}")
+    ccd_id = _ligand_residue_name(ligand)
+    matches = [
+        residue for chain in models[index]
+        if reference.source_chain is None or chain.id == reference.source_chain
+        for residue in chain
+        if residue.resname == ccd_id
+        and (reference.source_residue is None or residue.id[1] == reference.source_residue)
+    ]
+    if len(matches) != 1:
+        raise UnsupportedCondition(
+            f"RF3 REPLACE for {ligand.id!r} needs one {ccd_id!r} residue in {path}; "
+            f"matched {len(matches)} with chain={reference.source_chain!r}, residue={reference.source_residue!r}"
+        )
+    residue = matches[0]
+    if (residue.is_disordered() or not _heavy_atom_names_in_residue(residue)
+            or any(not np.isfinite(atom.coord).all() for atom in residue.get_atoms())):
+        raise UnsupportedCondition("RF3 REPLACE needs a finite, unambiguous ligand geometry")
+    residue.detach_parent()
+    return residue
+
+
 class RoseTTAFold3Evaluator(Evaluator):
     core_contract = EvaluatorContract(
-        # Foundry ADD prepares ref_pos_ground_truth. The RF3 model reads
-        # ref_pos instead. Expose this condition only with a verified consumer.
-        frozenset({CoreFeature.BOND, CoreFeature.CYCLIC_BOND}),
+        # The model reads ref_pos. Foundry ADD only fills ref_pos_ground_truth.
+        frozenset({CoreFeature.BOND, CoreFeature.CYCLIC_BOND, CoreFeature.GROUNDTRUTH_CONFORMER_REPLACE}),
         CoreExecution.MIXED,
         frozenset({
             CoreInputField.PROTEIN, CoreInputField.RNA, CoreInputField.DNA, CoreInputField.CCD,
@@ -1109,6 +1167,23 @@ class RoseTTAFold3Evaluator(Evaluator):
             if not any(tuple(map(tuple, existing)) in (pair, pair[::-1]) for existing in pairs):
                 pairs += (pair,)
             return replace(fold, bonded_atom_pairs=pairs)
+        if isinstance(value, RF3ReplaceGroundTruthConformer):
+            ligand = next((chain for chain in fold.ligands if chain.id == value.chain_id), None)
+            if ligand is None or not ligand.ccd_ids or len(ligand.ccd_ids) != 1:
+                raise UnsupportedCondition("RF3 REPLACE targets one CCD ligand per condition")
+            ccd_id = ligand.ccd_ids[0]
+            if ccd_id in _RF3_FILTERED_CCD_IDS:
+                raise UnsupportedCondition(f"RF3 JSON assembly filters out CCD {ccd_id!r}")
+            if any(character in ligand.id + ccd_id for character in "/*"):
+                raise UnsupportedCondition("RF3 REPLACE requires literal chain and CCD names")
+            fixed_ligands = _normalize_rf3_conf_container(self.rf3_conf).get("fixed_ligands") or {}
+            conformers = getattr(fold, "replace_conformers", ())
+            if ligand.id in fixed_ligands or any(chain_id == ligand.id for chain_id, _ in conformers):
+                raise UnsupportedCondition(f"RF3 conformer for {ligand.id!r} already has a coordinate source")
+            return _RF3Input(
+                **{field.name: getattr(fold, field.name) for field in fields(CoreInput)},
+                replace_conformers=conformers + ((ligand.id, _reference_ligand_residue(value, ligand)),),
+            )
         return super()._project_core_condition(state, fold, value)
 
     def _evaluate_core_projected(self, inputs, runtime_config):
@@ -1161,10 +1236,10 @@ class RoseTTAFold3Evaluator(Evaluator):
         base_overrides.pop("_type", None)
         fixed_ligands = dict(base_overrides.pop("fixed_ligands", {}) or {})
         template_selection_override = _as_selection_list(
-            base_overrides.pop("template_selection", None)
+            base_overrides.pop("template_selection", None), explicit_empty=archive is not None,
         )
         conformer_selection_override = _as_selection_list(
-            base_overrides.pop("ground_truth_conformer_selection", None)
+            base_overrides.pop("ground_truth_conformer_selection", None), explicit_empty=archive is not None,
         )
         for oligo_name, input_obj in inputs.items():
             jobname = f"step_{step:03d}_{oligo_name}"
@@ -1179,8 +1254,22 @@ class RoseTTAFold3Evaluator(Evaluator):
             derived_protein_template_selections: list[str] = []
             components: list[dict[str, Any]] = []
             has_path_backed_ligand = False
+            replace_conformers = dict(getattr(input_obj, "replace_conformers", ()))
+            replace_selections: list[str] = []
             for chain in input_obj.chains:
                 if isinstance(chain, Ligand):
+                    if chain.id in replace_conformers:
+                        ccd_id = _ligand_residue_name(chain)
+                        conformer_path = output_dir / f"{jobname}__{chain.id}_conformer.cif"
+                        _write_residue_to_cif(
+                            residue=replace_conformers[chain.id], output_chain_id=chain.id,
+                            output_resname=ccd_id, output_resseq=1, output_icode="",
+                            output_path=conformer_path,
+                        )
+                        components.append({"path": str(conformer_path)})
+                        replace_selections.append(f"{chain.id}/{ccd_id}/1/*")
+                        has_path_backed_ligand = True
+                        continue
                     component, selection = _ligand_component_and_selection(
                         chain,
                         jobname=jobname,
@@ -1243,6 +1332,7 @@ class RoseTTAFold3Evaluator(Evaluator):
                     payload["ground_truth_conformer_selection"]
                 ),
                 rf3_overrides=request_overrides,
+                ground_truth_conformer_replace=tuple(replace_selections),
             )
         return requests
 

@@ -131,6 +131,7 @@ class RF3RunnerRequest:
     template_selection: list[str]
     ground_truth_conformer_selection: list[str]
     rf3_overrides: dict[str, Any]
+    ground_truth_conformer_replace: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -328,6 +329,8 @@ class RF3RunnerService:
                 "ground_truth_conformer_selection": list(
                     request.ground_truth_conformer_selection
                 ),
+                **({"ground_truth_conformer_replace": request.ground_truth_conformer_replace}
+                   if request.ground_truth_conformer_replace else {}),
                 "add_missing_atoms": bool(request.rf3_overrides.get("add_missing_atoms", True)),
                 **({"execution_provider": self._exact_provider} if self._exact_provider is not None else {}),
             }
@@ -388,6 +391,10 @@ class RF3RunnerService:
                 cached = self._get_engine(request.rf3_overrides)
                 _restore_rng_state(cached.post_init_rng_state)
                 kwargs = self._run_kwargs(cached.engine, request)
+                if request.ground_truth_conformer_replace:
+                    from astrolabe.evaluators.wrappers.rf3_conformer import prepare_replaced_conformers
+
+                    prepare_replaced_conformers(kwargs, request.ground_truth_conformer_replace)
                 if cached.kernel is None:
                     cached.engine.run(**kwargs)
                 else:

@@ -9,8 +9,8 @@ import numpy as np
 from omegaconf import OmegaConf
 
 from astrolabe.core.evaluation_conditions import (
-    BioEmu2PropagationStart, Condition, FeatureMask, ResidueRef, RNASecondaryStructure,
-    StructureReference,
+    BioEmu2PropagationStart, Condition, FeatureMask, ResidueRef, RF3GroundTruthConformer,
+    RF3ReplaceGroundTruthConformer, RNASecondaryStructure, StructureReference,
 )
 from astrolabe.evaluators.contract import EvaluationRequest, SampleKey, validate_condition_scope
 from astrolabe.runtime_support import atomic_text_writer
@@ -20,6 +20,7 @@ _AF3_SCHEMA = "astrolabe.af3-explicit-core/v1"
 _BIOEMU2_SCHEMA = "astrolabe.bioemu2-explicit-core/v1"
 _ESMFOLD2_SCHEMA = "astrolabe.esmfold2-explicit-core/v1"
 _RNABPFLOW_SCHEMA = "astrolabe.rnabpflow-explicit-core/v1"
+_RF3_SCHEMA = "astrolabe.rf3-explicit-core/v1"
 _RECEIPT = "core_evaluation.json"
 
 
@@ -68,11 +69,36 @@ def _rna_secondary_structure(spec):
     return Condition(RNASecondaryStructure(tuple(chains), dot_bracket=bracket), required=spec.get("required", True))
 
 
+def _rf3_conformer(spec):
+    if (not isinstance(spec, dict) or spec.get("feature") != "groundtruth_conformer"
+            or set(spec) - {"feature", "mode", "required", "chain_id", "reference"}):
+        raise ValueError("RF3 explicit_core supports groundtruth_conformer conditions")
+    mode = spec.get("mode", "add")
+    if mode not in ("add", "replace"):
+        raise ValueError("RF3 groundtruth_conformer mode must be add or replace")
+    chain = spec.get("chain_id")
+    reference = spec.get("reference")
+    if not isinstance(chain, str) or not chain:
+        raise ValueError("RF3 groundtruth_conformer requires a ligand chain_id")
+    if (not isinstance(reference, dict)
+            or set(reference) - {"path", "format", "source_chain", "source_residue", "model_index"}
+            or not isinstance(reference.get("path"), str) or not reference["path"]
+            or reference.get("format") not in (None, "pdb", "mmcif")
+            or (reference.get("source_chain") is not None
+                and not isinstance(reference["source_chain"], str))
+            or any(reference.get(key) is not None and type(reference[key]) is not int
+                   for key in ("source_residue", "model_index"))):
+        raise ValueError("RF3 groundtruth_conformer requires a PDB/mmCIF reference and valid source selectors")
+    condition_type = RF3ReplaceGroundTruthConformer if mode == "replace" else RF3GroundTruthConformer
+    return Condition(condition_type(chain, StructureReference(**reference)), required=spec.get("required", True))
+
+
 _PROTOCOLS = {
     _AF3_SCHEMA: ("alphafold3", _feature_mask),
     _BIOEMU2_SCHEMA: ("bioemu2", _bioemu2_start),
     _ESMFOLD2_SCHEMA: ("esmfold2", None),
     _RNABPFLOW_SCHEMA: ("rnabpflow", _rna_secondary_structure),
+    _RF3_SCHEMA: ("rf3", _rf3_conformer),
 }
 
 
@@ -110,6 +136,8 @@ def parse_explicit_core(cfg):
         raise ValueError("RNAbpFlow explicit_core requires one RNG seed and one secondary structure")
     if schema == _ESMFOLD2_SCHEMA and (len(seeds) != 1 or conditions):
         raise ValueError("ESMFold2 explicit_core requires one RNG seed; declare protein modifications in the sequences")
+    if schema == _RF3_SCHEMA and len(seeds) != 1:
+        raise ValueError("RF3 explicit_core requires exactly one RNG seed")
     _, parse_condition = _PROTOCOLS[schema]
     return ExplicitCoreEvaluation(schema, tuple(seeds), tuple(parse_condition(spec) for spec in conditions))
 
@@ -181,6 +209,20 @@ class ExplicitCoreEvaluation:
             num_samples = evaluator.settings["samples_per_sequence"]
             seeds = sample_seeds(self.rng_seeds[0], num_samples)
             expected = tuple(SampleKey(f"Sample_{index}", seed) for index, seed in enumerate(seeds))
+        elif self.schema == _RF3_SCHEMA:
+            from astrolabe.component_contracts import INFERENCE_FIELDS
+            from astrolabe.evaluators.rf3 import RoseTTAFold3Evaluator
+
+            if not isinstance(evaluator, RoseTTAFold3Evaluator):
+                raise ValueError("explicit_core requires an RF3 evaluator")
+            num_samples = evaluator.rf3_conf.get(INFERENCE_FIELDS["rf3"]["samples"])
+            if type(num_samples) is not int or num_samples < 1:
+                raise ValueError("RF3 explicit_core requires a positive sample count")
+            seed, = self.rng_seeds
+            configured_seed = evaluator.rf3_conf.get("seed")
+            if configured_seed is not None and configured_seed != seed:
+                raise ValueError("RF3 evaluator seed conflicts with explicit_core.rng_seeds")
+            expected = tuple(SampleKey(f"seed-{seed}_sample-{index}", seed) for index in range(num_samples))
         else:
             from astrolabe.evaluators.esmfold2 import ESMFold2Evaluator
 
@@ -198,6 +240,8 @@ class ExplicitCoreEvaluation:
 
     def _evaluate(self, evaluator, inputs, runtime_config, *, expected, num_samples, output):
         state, = inputs
+        if self.schema == _RF3_SCHEMA:
+            runtime_config = {**runtime_config, "seed": self.rng_seeds[0]}
         request = EvaluationRequest(inputs, runtime_config)
         core = evaluator.evaluate_core(request)
         if core.request_id != request.request_id or len(core.predictions) != 1:
