@@ -88,7 +88,7 @@ Beads 的 `Astrolabe-izo` 有 78 个子工单，76 个已关闭，`.54` 阻塞�
 | 22 | S1 每个叶子先在物理副本取位，按声明的 identity 求集合 | 通过 | 公开 `select()` 的相同交集在 complex 下为空，chain 下为 AB.A2/AC.A2，segment 下再包含 AB.B1。反序输入得同样的完整位置集合。[公开对照](../../verification/selector/README.md) |
 | 23 | S2/S3、L1 的实际编辑及逐样本取值校验位置和轴 | 通过 | CPU Trial 读取共享位点并限制可变位置。本次 typed Raw 回放读两份样本，pLDDT 换区由 0.90 变 0.50，PDE 换区或交换方向由 4 Å 变为 8 或 14 Å。缺样本坐标或列轴标签均拒绝。[逐样本回放](../../verification/evaluator_unification/izo29-raw-requery/README.md) |
 | 24 | S0/S4 HOLE 依赖、当前坐标和本地归档复用 | 通过 | 启动／安装计划区分实际启用的 Selector 和运行期条件。真实 HOLE 回放核对同路径替换、缺文件、原始和派生产物，保留可复用的本地归档验证。[HOLE 绑定](09_selector.md#hole-selector-scan-binding) · [依赖交接](../architecture_convergence.md#selector-environment-handoff) |
-| 25 | S3 跨请求冻结参考并显式映射到被测样本 | 实现不完整 | 已确认参考身份和缺／多义规则。公开 `source: sample` 仍在每个样本重求选区，固定 `positions()` 只演示冻结后的算术。还缺绑定参考请求并把选中对象传给其他样本的通用入口。[冻结参考合同](09_selector.md#跨请求冻结参考与原子配对astrolabe-izo18) |
+| 25 | S3 跨请求冻结参考并显式映射到被测样本 | 通过 | 公开 `freeze_reference` 绑定请求、装配、样本和原坐标。5 个样本 Loss 消费显式配对。10 个场景核对聚合物、配体、方向轴、缺失、歧义、错来源和坐标改写，typed Raw 冷读新增模型求值为 0。[冻结参考合同](09_selector.md#跨请求冻结参考与原子配对astrolabe-izo18) |
 | 26 | L0 保留旧 iPAE 口径并拒绝同名覆盖 | 通过 | `LossRegistry` 拒绝重名，分别注册接触 `ipae_min` 和区块 `interchain_pae_block_min`。三链复合物、双样本的真实 LossEngine 对照区分两者并核对 gate。[L0 对照](loss.md#ipae-l0) |
 | 27 | L2 显式 AF3 冻结评分、覆盖检查和冷恢复 | 通过 | typed 和配置型 AF3 在 Raw 前发布冻结查询。配置型串行/隔离、仅改权重根导入、覆盖外拒绝和 issued 无 Raw 的 unknown 已有回放。此次独立 typed 冷读累计仍只有一次原始求值。[冻结协议](loss.md#default-confidence) · [Raw 回放](../../verification/evaluator_unification/izo29-raw-requery/README.md) |
 | 28 | L2 普通轨迹自动交付自身可用的默认逐样本置信度及无 PAE 矩阵协议 | 实现不完整 | `search.prediction_artifact: af3_frozen_confidence` 覆盖明确的配置型 AF3 路线，普通轨迹仍按选中的 legacy/显式样本 Loss 分派及出分。未达到其他模型与普通轨迹的默认交付范围。[默认产出合同](loss.md#默认产出) · [普通评估入口](../../run.py) |
