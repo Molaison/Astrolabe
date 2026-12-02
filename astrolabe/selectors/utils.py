@@ -9,7 +9,9 @@ from functools import lru_cache
 import importlib
 import io
 import operator
+from pathlib import Path
 import re
+from tempfile import TemporaryDirectory
 import tokenize
 from types import SimpleNamespace
 
@@ -174,6 +176,28 @@ class _SelectionEvaluation:
         self.results = {}
         self.legacy_poses = None
 
+    def _build_legacy_poses(self):
+        from astrolabe.evaluators.utils import ComplexPoses
+
+        with TemporaryDirectory(prefix="astrolabe-selector-poses-") as scratch:
+            paths = {}
+            for index, (name, original) in enumerate(self.context.structures.items()):
+                source = self.context._coordinate_source(name)
+                if source.contents is None:
+                    paths[name] = original
+                    continue
+                # Keep the file format and let the ordinary Rosetta loader
+                # handle residue parameters and any configured CIF fallback.
+                path = Path(scratch) / str(index) / Path(original).name
+                path.parent.mkdir()
+                path.write_bytes(source.contents)
+                paths[name] = path
+            try:
+                return ComplexPoses.construct_complex_poses(SimpleNamespace(complex_paths=paths))
+            except (OSError, RuntimeError, ValueError) as error:
+                error.add_note(f"Selector coordinate sources: {self.context.structures!r}")
+                raise
+
     def _legacy(self, name, registration, provider, args, kwargs):
         if self.identity != "chain":
             raise ValueError(f"{name} returns protomer masks; it only supports chain identity")
@@ -192,9 +216,7 @@ class _SelectionEvaluation:
                 if self.legacy_poses is None:
                     if not self.context.structures:
                         raise ValueError(f"{name} requires evaluated complex coordinates")
-                    self.legacy_poses = ComplexPoses.construct_complex_poses(
-                        SimpleNamespace(complex_paths=self.context.structures)
-                    )
+                    self.legacy_poses = self._build_legacy_poses()
                 poses = self.legacy_poses
             # The consumer's paths and loader belong to this selection.
             poses = ComplexPoses({}) if poses is None else copy(poses)

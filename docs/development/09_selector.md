@@ -95,7 +95,9 @@ loss:
 
 对可跨 context 复用的代表坐标，内容相同可跳过 Gemmi 解析；内容改动时仍需读和解析整份 PDB/mmCIF 来确认各链的状态。Selector 只为原子内容、声明的链/序列或映射有变化的链重建原子表和几何索引。跨连接触和 SASA 按参与链重新核对依赖，任何参与链改变都会重算；最终选区、投影和 Loss 仍属于本轮。
 
-对 `.pdb`、`.ent`、`.cif` 和 `.mmcif`，每个 context 在首次读取坐标时绑定文件字节及解析后的来源路径，包括 `from_structures`、原始样本和没有生产者记录的结构。跨 context 准备缓存仍只用于符合前述来源条件的代表结构。HOLE、TMol 及 `select()` 的膜外表面选择器使用同一份绑定字节。HOLE 或膜外表面先读取坐标可只使用 Bio，之后同一 context 的 Gemmi 选区按已绑定字节解析。TMol pose 和能量矩阵只在当前 context 内复用。其他后缀（如 `.cif.gz`）沿用后端原有的路径读取行为，不保证同路径替换后仍读到原内容。
+对 `.pdb`、`.ent`、`.cif` 和 `.mmcif`，每个 context 在首次读取坐标时绑定文件字节及解析后的来源路径，包括 `from_structures`、原始样本和没有生产者记录的结构。跨 context 准备缓存仍只用于符合前述来源条件的代表结构。HOLE、TMol 及 `select()` 的膜外表面选择器使用同一份绑定字节。HOLE 或膜外表面先读取坐标可只使用 Bio，之后同一 context 的 Gemmi 选区按已绑定字节解析。文件来源的 Rosetta Selector 从绑定的字节构建 Pose，已有 Pose 仍直接使用；mmCIF fallback 沿用当前运行的设置，临时转换随 Pose 构建结束清理。TMol pose 和能量矩阵只在当前 context 内复用。其他后缀（如 `.cif.gz`）沿用后端原有的路径读取行为，不保证同路径替换后仍读到原内容。
+
+Astrolabe-izo.73 用真实 PyRosetta 对 1BRS 构造的 C2 回放。原坐标先绑定且路径随后替换或删除，原 context 的 Rosetta B-factor 掩码在 PDB 和 mmCIF 上均为 A/B 各 0 位，新 context 对替换坐标各选 11 位。Rosetta 首读后，Gemmi 也使用同一份坐标。受控 native mmCIF 导入失败时，启用 fallback 可以产出同样掩码，禁用时保留明确的失败。证据 `/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-rosetta-selector-context.2Sje7iYx/`。
 
 `hipae_interface()` 使用当前 context 的接触坐标，并核对它与同次预测发布的 PAE 坐标一致。已绑定发布坐标的 context 可在原路径替换或删除后继续判断接触。已绑定其他坐标的 context 会拒绝该 PAE，即使原路径随后恢复。预测调用、残基轴、PAE 矩阵和 AF3 原生置信度仍各自核对。f102 用合成 AB 两链对照，接触距离从 3 Å 改为 30 Å 后复现并核对两个方向的错配。证据 `/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-hipae-context-pairing.geoS2e0A/`。
 
