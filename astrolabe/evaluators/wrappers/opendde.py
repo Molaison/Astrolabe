@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -735,16 +736,35 @@ def collect_opendde_outputs(
 
     if core:
         from astrolabe.evaluators.contract import Axis, Metric
+        from astrolabe.evaluators.opendde_samples import opendde_sample_metrics
 
         # Native filenames, not independently filtered score arrays, associate
         # a summary with its particular seed/sample CIF.
         native_samples = []
-        chain_axis = Axis("chain")
         for summary, path in zip(summaries, structure_paths, strict=True):
             seed_label = path.parent.parent.name.removeprefix("seed_")
             sample_label = path.stem.removeprefix(f"{prepared.job_name}_sample_")
             if not seed_label.isdecimal() or not sample_label.isdecimal():
                 raise ValueError(f"Invalid OpenDDE native seed/sample identity: {path}")
+            chain_axis = Axis("chain")
+            sample_metrics = ()
+            full_path = path.with_name(f"{prepared.job_name}_full_data_sample_{sample_label}.json")
+            if path.is_file() and full_path.is_file():
+                full = _read_json(full_path)
+                try:
+                    sample_metrics, chain_axis = opendde_sample_metrics(path, full, prepared.chain_order)
+                except (OSError, KeyError, ValueError) as error:
+                    logging.getLogger(__name__).warning("OpenDDE %s sample axes unavailable: %s", path, error)
+                    atom_axis, token_axis = Axis("atom"), Axis("token")
+                    sample_metrics = tuple(
+                        Metric(field, _as_array(full[field]), unit, axes)
+                        for field, unit, axes in (
+                            ("atom_plddt", "fraction", (atom_axis,)),
+                            ("token_pair_pae", "angstrom", (token_axis, token_axis)),
+                            ("token_pair_pde", "angstrom", (token_axis, token_axis)),
+                        )
+                        if full.get(field) is not None
+                    )
             metrics = [
                 Metric(field, _as_float(summary[field], field=field), unit)
                 for field, unit in (("plddt", "percent"), ("ptm", "fraction"),
@@ -760,17 +780,7 @@ def collect_opendde_outputs(
                 if summary.get(field) is not None:
                     metrics.append(Metric(field, _as_array(summary[field]).reshape(-1),
                                           "angstrom" if field == "chain_gpde" else "fraction", (chain_axis,)))
-            full_path = path.with_name(f"{prepared.job_name}_full_data_sample_{sample_label}.json")
-            if full_path.is_file():
-                full = _read_json(full_path)
-                atom_axis, token_axis = Axis("atom"), Axis("token")
-                for field, unit, axes in (
-                    ("atom_plddt", "fraction", (atom_axis,)),
-                    ("token_pair_pae", "angstrom", (token_axis, token_axis)),
-                    ("token_pair_pde", "angstrom", (token_axis, token_axis)),
-                ):
-                    if full.get(field) is not None:
-                        metrics.append(Metric(field, _as_array(full[field]), unit, axes))
+            metrics.extend(sample_metrics)
             native_samples.append((int(seed_label), f"sample_{sample_label}",
                                    path if path.is_file() else None, tuple(metrics)))
         result["native_samples"] = tuple(native_samples)

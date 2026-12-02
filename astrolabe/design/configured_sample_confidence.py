@@ -89,7 +89,7 @@ CONFIGURED_SAMPLE_RAW_CODECS = (CONFIGURED_SAMPLE_RAW_CODEC, CONFIGURED_SAMPLE_R
 
 
 def configured_sample_metrics(kind):
-    if kind in {"chai1", "esmfold2", "mol1", "mol-1"}:
+    if kind in {"chai1", "esmfold2", "mol1", "mol-1", "opendde", "protenix"}:
         return frozenset({"plddt", "pae", "pde"})
     if kind in {"alphafold2", "esmfold"}:
         return frozenset({"plddt", "pae"})

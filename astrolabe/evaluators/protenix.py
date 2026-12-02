@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import io
+import logging
 import os
 import shutil
 from collections import defaultdict
 from dataclasses import replace
 from pathlib import Path
 from threading import RLock
+from uuid import uuid4
 
 import numpy as np
 import torch
@@ -24,6 +26,7 @@ from astrolabe.evaluators.contract import (
     SamplePrediction, StatePrediction, UnsupportedCondition,
 )
 from astrolabe.evaluators.protenix_msa_cache import ProtenixMSAEncodingCache, protenix_msa_encoding_scope
+from astrolabe.evaluators.protenix_samples import ProtenixSampleAxes
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
 from astrolabe.evaluators.utils import StandardScores, shutdown_model_handles
 from astrolabe.evaluators.wrappers.protenix import (
@@ -31,6 +34,8 @@ from astrolabe.evaluators.wrappers.protenix import (
     from_af3_to_protenix,
     update_inference_configs,
 )
+
+_LOG = logging.getLogger(__name__)
 
 
 class _ProtenixCoreConstraints(dict):
@@ -348,6 +353,7 @@ class ProtenixEvaluator(Evaluator):
             projected = getattr(cplx_input, "constraint_ir", None)
             projected = projected if isinstance(projected, _ProtenixCoreConstraints) else {}
             constraints = {field: projected[field] for field in ("pocket", "contact") if field in projected}
+            physical_entities = {}
             native_input = from_af3_to_protenix(
                 cplx_input,
                 oligo_name,
@@ -359,12 +365,14 @@ class ProtenixEvaluator(Evaluator):
                     getattr(self.model_runner.configs, "use_template", False)
                 ),
                 template_proofs=template_proofs,
+                physical_chain_entities=physical_entities,
             )
             with protenix_msa_encoding_scope(self._msa_encodings):
                 prepared = protenix_from_dict_to_feature(
                     native_input, configs=self.model_runner.configs, template_proofs=template_proofs,
                 )
             data, atom_array, stats = prepared
+            data["_astrolabe_physical_entities"] = physical_entities
             cyclic_chain_ids = {
                 str(chain_id)
                 for chain_id in (getattr(cplx_input, "cyclic_chain_ids", None) or ())
@@ -447,11 +455,13 @@ class ProtenixEvaluator(Evaluator):
                 if not np.any(np.isclose(matrix[np.ix_(binder, locations)], pocket["max_distance"])):
                     raise ValueError(f"Protenix did not materialize Core pocket site: {site}")
 
-    def _core_predictions(self, output):
+    def _core_predictions(self, output, *, sample_directory=None):
         config = self.model_runner.configs
         dump_dir = self.output_dir or Path(config.dump_dir)
         dataset = f"step_{int(getattr(global_config, 'step', 0) or 0):03d}"
         seed = config.seed
+        if sample_directory is None:
+            sample_directory = dump_dir / ".core-samples" / uuid4().hex
         sorted_by_score = getattr(
             getattr(self.model_runner, "dumper", None), "sorted_by_ranking_score",
             getattr(config, "sorted_by_ranking_score", True),
@@ -462,12 +472,27 @@ class ProtenixEvaluator(Evaluator):
             summaries = native.get("summary_confidence") or ()
             ranks = DataDumper.ranker_indices(native, sorted_by_ranking_score=sorted_by_score)
             samples = []
-            atom_axis, token_axis, chain_axis = Axis("atom"), Axis("token"), Axis("chain")
+            native_axes = native.get("_astrolabe_sample_axes")
+            coordinates = native.get("coordinate")
             for index, (rank, summary) in enumerate(zip(ranks, summaries, strict=True)):
                 key = SampleKey(f"sample_{int(rank)}", int(seed))
                 path = self._find_raw_prediction_cif(
                     dump_dir=dump_dir, dataset_name=dataset, oligo_name=state, seed=seed, sample_idx=int(rank),
                 )
+                sample_axes = None
+                if native_axes is not None and coordinates is not None and path is not None:
+                    try:
+                        path = native_axes.take_written_coordinates(
+                            path, coordinates[index], sample_directory / state / path.name,
+                        )
+                    except (OSError, KeyError, ValueError) as error:
+                        _LOG.warning("Protenix %s %s coordinates unavailable: %s", state, key, error)
+                        path = None
+                    else:
+                        sample_axes = native_axes
+                atom_axis = sample_axes.physical_atoms if sample_axes is not None else Axis("atom")
+                token_axis = sample_axes.tokens if sample_axes is not None else Axis("token")
+                chain_axis = sample_axes.chains if sample_axes is not None else Axis("chain")
                 metrics = []
                 for field, unit in (("ptm", "fraction"), ("iptm", "fraction"), ("plddt", "percent"),
                                     ("gpde", "angstrom"), ("ranking_score", "native")):
@@ -480,12 +505,28 @@ class ProtenixEvaluator(Evaluator):
                                 "fraction")
                         metrics.append(Metric(field, self._normalize_summary_value(summary[field], field_name=field), unit, axes))
                 if index < len(full):
+                    sample_full = full[index]
+                    if sample_axes is not None:
+                        try:
+                            sample_axes.validate_full_axes(sample_full)
+                        except ValueError as error:
+                            _LOG.warning("Protenix %s %s confidence unavailable: %s", state, key, error)
+                            samples.append(SamplePrediction(key, path, tuple(metrics)))
+                            continue
                     for field, unit, axes in (("atom_plddt", "fraction", (atom_axis,)),
                                               ("token_pair_pae", "angstrom", (token_axis, token_axis)),
                                               ("token_pair_pde", "angstrom", (token_axis, token_axis))):
-                        if full[index].get(field) is not None:
-                            metrics.append(Metric(field, self._normalize_summary_value(full[index][field], field_name=field),
+                        if sample_full.get(field) is not None:
+                            metrics.append(Metric(field, self._normalize_summary_value(sample_full[field], field_name=field),
                                                   unit, axes))
+                    if sample_axes is not None and sample_full.get("token_has_frame") is not None:
+                        frames = self._normalize_summary_value(sample_full["token_has_frame"], field_name="token_has_frame")
+                        if frames.shape == (len(token_axis.labels),) and np.isin(frames, (0, 1)).all():
+                            metrics.append(Metric("reference_frame_mask", frames.astype(bool), "boolean", (token_axis,)))
+                    if sample_axes is not None and sample_full.get("atom_plddt") is not None:
+                        residue_plddt = sample_axes.polymer_plddt(sample_full["atom_plddt"])
+                        if residue_plddt is not None:
+                            metrics.append(residue_plddt)
                 samples.append(SamplePrediction(key, path, tuple(metrics)))
             selected = next((sample.key for sample in samples if sample.key.native_id == "sample_0"), None)
             if samples:
@@ -502,6 +543,14 @@ class ProtenixEvaluator(Evaluator):
         dataset_name = f"step_{step:03d}"
         for oligo_name, cplx_input in input_feat.items():
             data, atom_array, data_error_message = cplx_input
+            data = dict(data)
+            physical_entities = data.pop("_astrolabe_physical_entities", None)
+            sample_axes = None
+            if physical_entities:
+                try:
+                    sample_axes = ProtenixSampleAxes.from_features(data, atom_array, physical_entities)
+                except (AttributeError, KeyError, ValueError) as error:
+                    _LOG.warning("Protenix %s physical sample axes unavailable: %s", oligo_name, error)
             atom_to_residue = data["input_feature_dict"]["atom_to_token_idx"]
             new_configs = update_inference_configs(
                 self.model_runner.configs, data["N_token"].item()
@@ -542,6 +591,8 @@ class ProtenixEvaluator(Evaluator):
                     entity_poly_type=data["entity_poly_type"],
                 ))
             prediction["atom_to_residue"] = atom_to_residue
+            if sample_axes is not None:
+                prediction["_astrolabe_sample_axes"] = sample_axes
             result[oligo_name] = prediction
 
         return result

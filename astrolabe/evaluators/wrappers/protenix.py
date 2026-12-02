@@ -968,6 +968,7 @@ def from_af3_to_protenix(
     ligand_references: Mapping[str, tuple[str, str]] | None = None,
     use_native_polymer_modifications: bool = False,
     template_proofs=None,
+    physical_chain_entities: dict[str, str] | None = None,
 ):
     protenix_inputs = {"name": cplx, "sequences": []}
     chain_id_to_entities: dict[str, list[int]] = defaultdict(list)
@@ -1082,6 +1083,11 @@ def from_af3_to_protenix(
                     )
             else:
                 raise ValueError("Ligand chain must have either smiles or ccd_ids")
+
+    if physical_chain_entities is not None:
+        for chain_id, entities in chain_id_to_entities.items():
+            if len(entities) == 1:
+                physical_chain_entities[str(entities[0])] = chain_id
 
     if template_chains:
         paths = _materialize_inline_templates(cplx=cplx, chains=template_chains, template_proofs=template_proofs)
