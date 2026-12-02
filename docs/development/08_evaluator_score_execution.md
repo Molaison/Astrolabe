@@ -437,6 +437,12 @@ CIF，与带 trace 的 `off` 对照仅写入时间不同，pLDDT 和 pTM 同值�
   `execute.run_seconds` 为 `off` 67.18／68.82 秒、`exact` 33.45／6.96 秒，
   每档各一次。较早的 `off` 与本次 `off` 相差 0.95／0.03 Å，两次使用的
   Astrolabe 提交有差异，尚未形成可用于验收的原生波动范围。
+  stock 对照接入合入 `fb4c771` 后，本地 `main` 用发布版 kit 的 `off`
+  在同卡交付两份结构，attempt `d1dd94d567564747a47f2b2ddc001f1e`，
+  两个请求共用 PID 3199876 和一次 daemon 加载。与隔离候选的 `off`
+  配对，RMSD 为 0.81／0.08 Å，pLDDT 为 0.559599、0.546134。相对同一
+  候选 `off`，`exact` 的两次 pLDDT 差值仍大于本次 `off` 复跑的差值。
+  发布版 kit 继续使用原 pin，两个 kit 修复保留在隔离候选。
 - **ESMFold2 Full**。在原 TY3 H800 GPU 6 的归档上，以残基编号限制 USalign 的
   对应关系。两对 `off`／`exact` 均是 65/65 Cα、0.01 Å。`off` 两请求之间为
   0.00 Å，`exact` 两请求之间为 0.01 Å，均按 USalign 的显示精度。对应
