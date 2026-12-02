@@ -47,3 +47,31 @@ class PhEndpoints:
         return {aa: target for aa, (target, _) in states.items()}, {
             target: [contrast] for target, contrast in states.values()
         }
+
+
+def select_protein_residues(selector, context, assembly):
+    """Bind occurrence-aware Selector sites to author residue keys on their structure."""
+    from pathlib import Path
+    from Bio.PDB import MMCIFParser, PDBParser
+    from Bio.SeqUtils import seq1
+    from astrolabe.selectors.utils import select
+
+    sites = sorted((site for site in select(selector, context, identity="complex", ligand_atoms=False).sites
+                    if site.complex == assembly), key=lambda site: (site.chain, site.position))
+    path = Path(context.structures[assembly])
+    parser = MMCIFParser(QUIET=True) if path.suffix.lower() in {".cif", ".mmcif"} else PDBParser(QUIET=True)
+    models = list(parser.get_structure("center_selector", path))
+    if len(models) != 1:
+        raise ValueError("pH centre Selector requires exactly one structural model")
+    result = []
+    for chain_name in sorted({site.chain for site in sites}):
+        chain = context.by_chain[assembly, chain_name]
+        if chain.polymer_type != "p" or chain_name not in models[0]:
+            raise ValueError("pH centre Selector requires a physical protein chain from the structure")
+        residues = [r for r in models[0][chain_name] if r.id[0] == " "]
+        if "".join(seq1(r.resname) for r in residues) != chain.sequence:
+            raise ValueError("pH centre Selector chain sequence does not match the author structure")
+        for site in (site for site in sites if site.chain == chain_name):
+            residue = residues[site.position - 1]
+            result.append((chain, site.position - 1, residue.id[1], residue.id[2].strip(), seq1(residue.resname)))
+    return result

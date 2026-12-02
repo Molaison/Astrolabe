@@ -333,7 +333,7 @@ class VdmPairMutator(Mutator):
                  preserve_disulfides=False, protect_gly_pro=False, parameters=None,
                  anchor=None, anchor_residue=None, repack_anchor=False,
                  site_1=None, site_2=None, save_repack_preview=True, aa_bias=None,
-                 partner_types=None, site_map=None, pair_count=None):
+                 partner_types=None, site_map=None, pair_count=None, pair_types=None):
         if not isinstance(library_path, (str, Path)) or not str(library_path).strip():
             raise ValueError("vdm_pair requires library_path.")
         self.library_path = str(Path(library_path).expanduser().resolve())
@@ -362,6 +362,12 @@ class VdmPairMutator(Mutator):
         if parameters is not None and not isinstance(parameters, Mapping):
             raise ValueError("vdm_pair parameters must be a mapping.")
         self.parameters = copy.deepcopy(dict(parameters or {}))
+        if pair_types is not None:
+            from astrolabe.mutators.vdm_geometry import normalize_pair_types
+
+            if partner_types is not None or {"pair_types", "partner_types"} & self.parameters.keys():
+                raise ValueError("vdm_pair pair_types conflicts with another pair-type declaration")
+            self.parameters["pair_types"] = normalize_pair_types(pair_types)
         if partner_types is not None:
             if 'partner_types' in self.parameters:
                 raise ValueError('vdm_pair partner_types specified twice.')

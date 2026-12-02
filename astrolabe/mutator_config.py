@@ -146,10 +146,14 @@ class ProposalBatchConfig:
     structure_refs: dict[str, str] = field(default_factory=dict)
     commit_probability: float | None = None
     prefetch: bool = False
+    selection: str = "auto"
+    rank_by: str | None = None
+    rank_temperature: float = 1.0
 
     @classmethod
     def parse(cls, raw):
-        optional = {"mode", "structure_refs", "commit_probability", "prefetch"}
+        optional = {"mode", "structure_refs", "commit_probability", "prefetch",
+                    "selection", "rank_by", "rank_temperature"}
         if not isinstance(raw, Mapping) or set(raw) - {"count"} - optional:
             raise ValueError(f"mutator.proposal_batch: expected count and optional {', '.join(sorted(optional))}")
         count = raw.get("count")
@@ -176,7 +180,23 @@ class ProposalBatchConfig:
             raise ValueError("mutator.proposal_batch.prefetch: expected true or false")
         if prefetch and (mode != "unordered" or references):
             raise ValueError("mutator.proposal_batch.prefetch: requires unordered mode without structure_refs")
-        return cls(count, mode, dict(references), threshold, prefetch)
+        selection = raw.get("selection", "ranked_pool" if "rank_by" in raw else "auto")
+        if selection not in ("auto", "allocated", "remaining", "ranked_pool"):
+            raise ValueError("mutator.proposal_batch.selection: expected auto, allocated, remaining or ranked_pool")
+        if selection == "remaining" and mode != "stack":
+            raise ValueError("remaining selection requires an ordered stack")
+        rank_by = raw.get("rank_by")
+        rank_temperature = raw.get("rank_temperature", 1.0)
+        if selection == "ranked_pool":
+            if mode != "unordered" or references or prefetch:
+                raise ValueError("ranked_pool requires unordered mode without prefetch or structure_refs")
+            if rank_by not in ("entropy", "parent_plddt"):
+                raise ValueError("ranked_pool requires rank_by: entropy or parent_plddt")
+            if type(rank_temperature) not in (int, float) or not math.isfinite(rank_temperature) or rank_temperature <= 0:
+                raise ValueError("rank_temperature must be positive and finite")
+        elif rank_by is not None or "rank_temperature" in raw:
+            raise ValueError("rank_by and rank_temperature apply only to ranked_pool")
+        return cls(count, mode, dict(references), threshold, prefetch, selection, rank_by, float(rank_temperature))
 
 
 def validate_proposal_batch(cfg, stages, terms, evaluator_terms, *, effective_mutators=None):
@@ -215,12 +235,18 @@ def _uses_placed_residues(term):
     return bool(term.get("placement_center_tokens") or term.get("preserve_placed_residues"))
 
 
+def supports_ranked_pool(kind, *, pair_count=None):
+    return kind not in {"rfd4", "vdm_ligand", "vdm_proton"} and (kind != "vdm_pair" or pair_count is not None)
+
+
 def _validate_batch_stage(batch, mutator, stage, terms, evaluator_terms, effective_mutators, *, trajectory):
     if stage.get("transition_consistency_gate"):
         raise ValueError("mutator.proposal_batch: stack pre-update, state diagnostics and transition gates are not supported")
     aliases = stage.get("mutators") or []
     aliases = [aliases] if isinstance(aliases, str) else aliases
     kinds = [mutator_implementation(terms.get(alias) or {}) for alias in aliases if isinstance(alias, str)]
+    if batch.selection in {"remaining", "ranked_pool"} and len(aliases) > 1 and stage.get("mutator_weights") is not None:
+        raise ValueError(f"{batch.selection} does not accept per-alias mutation quotas")
     evaluator_kind = str((evaluator_terms.get(stage.get("evaluator")) or {}).get("_type", "")).lower()
     if trajectory and evaluator_kind == "generated_structure" and kinds != ["rfd4"]:
         raise ValueError("generated_structure Trial needs an exclusive RFD4 producer for every candidate")
@@ -250,6 +276,8 @@ def _validate_batch_stage(batch, mutator, stage, terms, evaluator_terms, effecti
             raise ValueError(f"mutator.proposal_batch: {alias!r} ({kind}) has no unified proposal adapter")
         if kind == "rfd4" and len(aliases) != 1:
             raise ValueError("RFD4 is an exclusive native generator; it cannot mix with other Mutators in a stage")
+        if batch.selection == "ranked_pool" and not supports_ranked_pool(kind, pair_count=term.get("pair_count")):
+            raise ValueError("ranked_pool cannot split generation or dependent proposals; standalone vdM requires pair_count")
         if kind == "vdm_ligand" and (
             batch.mode != "stack" or len(aliases) != 1 or batch.count != 1 or term.get("multi_site") is not True
         ):

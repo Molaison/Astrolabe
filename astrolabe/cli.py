@@ -728,7 +728,10 @@ def _compose_run_task(ns: argparse.Namespace) -> Any:
             dot_cfg = OmegaConf.from_dotlist(_normalize_dotlist_overrides(post_overrides))
             with open_dict(cfg):
                 cfg = merge_configs(cfg, dot_cfg)
-    cfg = _apply_override_config_file(cfg, ns.overlay)
+    # Like standalone YAML, an overlay may define a named stage or module.
+    # Validate those names and fields after all YAML layers have been applied.
+    with open_dict(cfg):
+        cfg = _apply_override_config_file(cfg, ns.overlay)
 
     return cfg
 
@@ -840,6 +843,12 @@ def _cmd_design_ph_binder(ns: argparse.Namespace) -> int:
 
     protocol = load_protocol(ns.protocol)
     return _cmd_run(ns, configure=lambda cfg: apply_protocol(cfg, protocol, proposal_only=ns.proposal_only))
+
+
+def _cmd_design_vdm_library(ns: argparse.Namespace) -> int:
+    from astrolabe.mutators.vdm_library import run
+
+    return run(ns)
 
 
 def _add_ph_binder_arguments(parser: argparse.ArgumentParser) -> None:
@@ -7063,6 +7072,11 @@ def _build_parser() -> argparse.ArgumentParser:
 
     design_p = sub.add_parser("design", help="One-shot design presets (fill template + run).")
     design_sub = design_p.add_subparsers(dest="design_cmd", required=True)
+    from astrolabe.vdm_library_cli import add_arguments as add_vdm_library_arguments
+
+    vdm_library = design_sub.add_parser("vdm-library", help="Inspect or build the shared COMBS residue-pair library.")
+    vdm_library.set_defaults(_cuda_preinitialize=False)
+    add_vdm_library_arguments(vdm_library, register_leaf=lambda leaf: cli_defs.set_handler(leaf, _cmd_design_vdm_library))
 
     design_ph_p = design_sub.add_parser(
         "ph-binder",

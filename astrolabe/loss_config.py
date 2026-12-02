@@ -214,3 +214,8 @@ def loss_parameter_errors(options, *, path, kind, required, optional):
     unexpected = set(options) - {"_type", "_for"} - INTRINSIC_PARAMS - required - optional - legacy_loss_params(kind)
     for key in sorted(unexpected):
         yield f"{path}.{key}: invalid parameter for loss {kind!r}"
+    if kind in {"ph_binding_endpoint", "proton_state_gap"}:
+        has_mask = options.get("local_residues") is not None
+        has_selector = options.get("selector") is not None
+        if (has_mask and has_selector) or (kind == "ph_binding_endpoint" and not (has_mask or has_selector)):
+            yield f"{path}: specify {'exactly one' if kind == 'ph_binding_endpoint' else 'at most one'} of local_residues and selector"

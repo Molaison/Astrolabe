@@ -381,9 +381,8 @@ def _validate_selected_pair(oligo_name, features, telemetry, protomers):
     raw_sites = _v1._items(metadata["sites"], "metadata.sites", size=2)
     specs = _v1._items(features["sites"], "features.sites", size=2)
     roles = _v1._items(metadata["library_roles"], "metadata.library_roles", size=2)
-    _v1._require(all(isinstance(r, str) for r in roles) and set(roles) == {"his", "partner"},
-             "library roles must be exactly his and partner")
     source = _v1._mapping(metadata["source"], "metadata.source")
+    _v1._validate_library_roles(roles, source, raw_sites, features)
     author_labels = {a: c for c, a in author_map.items()}
     sites, pair_positions, pair_edits = [], {}, {}
     occupied = set()
@@ -405,7 +404,7 @@ def _validate_selected_pair(oligo_name, features, telemetry, protomers):
         old, selected, role = raw["original_residue_type"], raw["residue_type"], raw["library_role"]
         _v1._require(old == sequences[label][p], "site original identity disagrees with structure")
         _v1._require(role == roles[i], "site role disagrees with source library_roles order")
-        _v1._require(isinstance(selected, str) and selected in {"H", "K", "R", "D", "E"}
+        _v1._require(isinstance(selected, str) and selected in _v1.SIDECHAINS
                  and (role != "his" or selected == "H"), "unsupported selected identity for library role")
         role_source = _v1._mapping(source[role], f"source.{role}")
         _v1._require(_v1._SOURCE_IDENTITIES.get(role_source["resname"]) == selected,
@@ -414,7 +413,7 @@ def _validate_selected_pair(oligo_name, features, telemetry, protomers):
         # physical residue identity must agree with the named natural role.
         if "correspondence" in source:
             correspondence = _v1._mapping(source["correspondence"], "source.correspondence")
-            atom_source = _v1._mapping(correspondence["Y10" if role == "his" else "X10"],
+            atom_source = _v1._mapping(correspondence[_v1._source_label(source, role)],
                                    "source atom correspondence")
             for key in ("original", "database_source"):
                 record = _v1._mapping(atom_source[key], f"source correspondence {key}")

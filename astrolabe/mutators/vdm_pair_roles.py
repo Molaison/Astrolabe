@@ -14,9 +14,12 @@ from collections.abc import Mapping
 from numbers import Integral
 from pathlib import Path
 
+from Bio.SeqUtils import seq3
+from astrolabe.mutators.vdm_geometry import SIDECHAINS, normalize_pair_types
+
 
 _CANONICAL = frozenset("ACDEFGHIKLMNPQRSTVWY")
-_SOURCE_IDENTITIES = {"HIS": "H", "LYS": "K", "ARG": "R", "ASP": "D", "GLU": "E"}
+_SOURCE_IDENTITIES = {seq3(aa).upper(): aa for aa in SIDECHAINS}
 
 
 def _require(condition, message):
@@ -27,6 +30,27 @@ def _require(condition, message):
 def _mapping(value, label):
     _require(isinstance(value, Mapping), f"{label} must be a mapping")
     return value
+
+
+def _validate_library_roles(roles, source, sites, features):
+    _require(set(roles) in ({"his", "partner"}, {"first", "second"}), "invalid native pair library roles")
+    if "first" in roles and "endpoint_mapping" in source:
+        mapping = _mapping(source["endpoint_mapping"], "source.endpoint_mapping")
+        _require(set(mapping) == set(roles) and set(mapping.values()) == {"X10", "Y10"},
+                 "invalid v2 source endpoint mapping")
+    elif "first" in roles:
+        _require({"his", "partner"} <= source.keys(), "v2 source lacks reciprocal endpoint provenance")
+    params = features.get("parameters") or {}
+    if "pair_types" in params:
+        allowed = normalize_pair_types(params["pair_types"])
+        family = "-".join(sorted(site["residue_type"] for site in sites))
+        _require(allowed == "all" or family in allowed, "native pair is outside the requested families")
+
+
+def _source_label(source, role):
+    if role in ("first", "second") and "endpoint_mapping" in source:
+        return source["endpoint_mapping"][role]
+    return "Y10" if role in ("his", "first") else "X10"
 
 
 def _items(value, label, *, size=None):
@@ -222,9 +246,8 @@ def _build(oligo_name, features, telemetry, protomers):
     raw_sites = _items(metadata["sites"], "metadata.sites", size=2)
     specs = _items(features["sites"], "features.sites", size=2)
     roles = _items(metadata["library_roles"], "metadata.library_roles", size=2)
-    _require(all(isinstance(r, str) for r in roles) and set(roles) == {"his", "partner"},
-             "library roles must be exactly his and partner")
     source = _mapping(metadata["source"], "metadata.source")
+    _validate_library_roles(roles, source, raw_sites, features)
     author_labels = {a: c for c, a in author_map.items()}
     sites, pair_positions, pair_edits = [], {}, {}
     occupied = set()
@@ -246,7 +269,7 @@ def _build(oligo_name, features, telemetry, protomers):
         old, selected, role = raw["original_residue_type"], raw["residue_type"], raw["library_role"]
         _require(old == sequences[label][p], "site original identity disagrees with structure")
         _require(role == roles[i], "site role disagrees with source library_roles order")
-        _require(isinstance(selected, str) and selected in {"H", "K", "R", "D", "E"}
+        _require(isinstance(selected, str) and selected in SIDECHAINS
                  and (role != "his" or selected == "H"), "unsupported selected identity for library role")
         role_source = _mapping(source[role], f"source.{role}")
         _require(_SOURCE_IDENTITIES.get(role_source["resname"]) == selected,
@@ -255,7 +278,7 @@ def _build(oligo_name, features, telemetry, protomers):
         # physical residue identity must agree with the named natural role.
         if "correspondence" in source:
             correspondence = _mapping(source["correspondence"], "source.correspondence")
-            atom_source = _mapping(correspondence["Y10" if role == "his" else "X10"],
+            atom_source = _mapping(correspondence[_source_label(source, role)],
                                    "source atom correspondence")
             for key in ("original", "database_source"):
                 record = _mapping(atom_source[key], f"source correspondence {key}")

@@ -1,0 +1,25 @@
+# A mutable protein binder and a fixed protein target on B.
+# B:42 is a 1-based chain sequence position; use a Lys anchor in this example.
+stage: default
+binder_chain: A
+ph_window: [6.0, 7.4]
+direction: acid-off
+placement:
+  mode: interface
+  anchor: "B:42"
+  anchor_type: K
+  pair_types: [H-K]
+  pair_count: 1
+  scan_workers: 2
+  # Point to the shared, unfiltered COMBS pair library, not an H-K-only file.
+  library_path: ./combs_pairs.json
+proton:
+  centers:
+    source: placement
+    residues: [H]
+  criteria:
+    combined_lambda: 0.3
+    infill_scope: neighbourhood
+    neighbour_k: 16
+    block_size: 2
+# The stack spends the vdM edit first, then passes the remaining stage budget to Proton.

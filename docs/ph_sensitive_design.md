@@ -7,11 +7,13 @@
 也可以用 `--task TEMPLATE`。去掉 `--dry-run` 走普通 Trial；`--proposal-only` 只消费
 default 阶段的已有结构并交付提案，不接受候选。旧 overlay 和 `vdm_proton` 回放保持原入口。
 
-- **放置**：`placement.mode: core` 在 binder 核心放 His–His/Lys/Arg。默认的
-  `target` 模式必须指定固定蛋白 target 的链、链内序列位点或 `binding_site`。
-  `partner_types` 筛库，`pair_count` 规定不重叠的成对几何数量，
-  `scan_workers` 并行拟合位点而不改变全局排名。默认酸性增强扫描 His–Asp/Glu，
-  默认酸性减弱扫描 His–His/Lys/Arg；这些是**搜索假设**，不是任一对残基的实验方向。
+- **放置**：`placement.mode: core` 在 binder 核心放置。默认的
+  [`interface` 模式](../examples/05_vdm_interface.protocol.yaml)必须指定固定蛋白 target 的链、
+  链内序列位点或 `binding_site`；旧 `target` 仍可读。 `pair_types: [H-H, H-K, H-R]`
+  在同一份库上过滤**两个端点**，不隐含 His；例如 `[D-K, E-R]` 写进同一字段。
+  端点方向由结构和锚点约束决定，`K-D` 与 `D-K` 是同一库筛选。 `pair_count` 规定不重叠的成对几何数量，
+  `scan_workers` 并行拟合位点而不改变全局排名。界面 acid-on 默认扫描 His–Asp/Glu，
+  界面 acid-off 和 core 默认扫描 His–His/Lys/Arg；这些是**搜索假设**，不是任一对残基的实验方向。
   [小分子协议](../examples/04_vdm_ligand.protocol.yaml)用
   `placement.mode: ligand`、`anchor: B`、`proton: false`；提供 Designer
   的 `python_bin`、`repo_path`、`database_path` 和 `cg_atommap`。原子名→化学组
@@ -19,12 +21,29 @@ default 阶段的已有结构并交付提案，不接受候选。旧 overlay 和
   都在指定 CCD 链上，复用 Designer 扫描以及已实现的组合冲突检查。该模式可省略 pH
   窗口和方向，交付保留配体的序列–结构提案，不把配体从上下文删除后再调用 Proton。
   核酸锚点尚没有接入，不能将核酸链冒充单个 CCD。
+- **库**：把完整 v2 COMBS 配对库填在 `placement.library_path`（或共用
+  `mutator.VDMPair.library_path`）。运行读取并验证选中的记录，不要求为每个任务
+  预切小库。 `astrolabe design vdm-library inspect LIBRARY --pair-types H-K D-R`
+  列出筛选计数与库中没有的家族；部分缺失不拦截其余家族，扫描没有匹配记录才报错。
+  只有首次建共享库时才用
+  `astrolabe design vdm-library build --database COMBS_VDMS --originals SOURCE_PDBS --output LIBRARY --inventory INVENTORY`；
+  它需要 COMBS 表、对应原始 PDB 及 Polars，不由一个设计任务隐式启动。
 - **序列**：省略 `placement` 使用 Proton 原生中心搜索；`proton: false` 只放置。
   两步同时启用时，标准 Mutator stack 把本分支的工作序列和
   `.ph_placement.structure` 交给 Proton。通用结构提案能声明已放置残基；
   Proton 将选定类型翻译成同一残基的目标/对照 token，不读取 vdM 私有角色来选中心。
-  `placement_centers: false` 则让 Proton 在同一预览上自行选中心，已放置残基仍固定身份。
-  固定目标链的中心不会被 binder-only 的原生 redesign 切换；打分可以指定靶链 His。
+  `proton.centers.source` 可选 `native`（原生找位点；`composition: [H, H]` 指恰好两个同类中心）、
+  `placement`（已有放置位点）或 `selector`（当前工作结构中实际存在且可编辑的 H/D/E）。
+  后两种可用 `residues` 缩小类型范围；`selector` 另填 Selector 表达式。
+  在预览上选其他中心不会放开已经放置的残基。靶链 H/D/E 只能通过
+  `scoring.center_selector` 指定端点评分位置；原生 redesign 不接受靶链 pin。
+- **Proton 控制**：协议 `proton.criteria` 可设置 `combined_lambda`、`infill_scope`、
+  `neighbour_k`、`block_size`、`temperature`、`samples_per_site` 等现有原生项。
+  `placement_by`、`placement_region` 只适用于原生找中心；当前按指定组成选一组中心，
+  不用旧路径的 `topk_sites`。`neighbour_k` 只控制 `infill_scope: neighbourhood` 下每个中心的邻域。
+  不在此处重复设 `dep_map`、`max_mutations` 或 pH 状态；它们分别来自 pH 方向及阶段的真实预算。
+  原生 `global_weight` 固定为零：它总是最小化低端减高端，不会随 `acid-off` 翻向。
+  有 vdM→Proton 依赖、且未给 `mutator_weights` 时，vdM 先用实际编辑，Proton 使用剩余额度。
 - **评分**：`scoring` 启用 `ph_rosetta_elec`、`ph_proton_gap` 和 `ph_wyman`。
   在两种方向下原始分数均按低端点减高端点；对应的 `*_preference` 仅翻方向。
   不自动加权、不改变宿主任务的接受条件。只有 Wyman 使用实际 pH 数值区间；

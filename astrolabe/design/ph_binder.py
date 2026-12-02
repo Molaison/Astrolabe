@@ -55,25 +55,36 @@ def load_protocol(path):
 
 
 def _placement(raw, binder, endpoints):
-    options = ("mode", "anchor", "anchor_type", "library_path", "partner_types",
+    options = ("mode", "anchor", "anchor_type", "library_path", "pair_types", "partner_types",
                "position_selector", "pair_count", "scan_workers")
     raw = _fields(raw, "placement", optional=options)
-    mode = raw.get("mode", "target")
-    if mode not in ("core", "target"):
-        raise ValueError("placement.mode must be core, target, or ligand; nucleic-acid anchors are not supported")
-    partner_types = raw.get("partner_types")
-    if partner_types is None:
-        if mode == "core" or (endpoints is not None and endpoints.direction == "acid-off"):
-            partner_types = ["H", "K", "R"]
-        else:
-            partner_types = ["D", "E"] if endpoints is not None else ["H", "K", "R", "D", "E"]
-    if not isinstance(partner_types, list) or not partner_types or any(
-        not isinstance(aa, str) or aa not in {"H", "K", "R", "D", "E"} for aa in partner_types
-    ) or len(set(partner_types)) != len(partner_types):
-        raise ValueError("placement.partner_types must be a unique, nonempty list of H, K, R, D or E")
-    if mode == "core" and not set(partner_types) <= {"H", "K", "R"}:
-        raise ValueError("core placement uses His-H/K/R pairs")
-    result = {"_type": "vdm_pair", "binder_chain": binder, "partner_types": partner_types,
+    mode = raw.get("mode", "interface")
+    if mode == "target":
+        mode = "interface"  # Saved protocols use this name.
+    if mode not in ("core", "interface"):
+        raise ValueError("placement.mode must be core, interface, or ligand; nucleic-acid anchors are not supported")
+    from astrolabe.mutators.vdm_geometry import normalize_pair_types
+
+    if "pair_types" in raw and "partner_types" in raw:
+        raise ValueError("Use placement.pair_types instead of the legacy placement.partner_types")
+    if "pair_types" in raw:
+        pair_types = raw["pair_types"]
+    elif "partner_types" in raw:
+        legacy = raw["partner_types"]
+        if (not isinstance(legacy, list) or not legacy
+                or any(aa not in ("H", "K", "R", "D", "E") for aa in legacy)
+                or len(set(legacy)) != len(legacy)):
+            raise ValueError("Legacy partner_types must contain H, K, R, D or E")
+        pair_types = None
+    elif mode == "core" or (endpoints is not None and endpoints.direction == "acid-off"):
+        pair_types = ["H-H", "H-K", "H-R"]
+    elif endpoints is not None:
+        pair_types = ["D-H", "E-H"]
+    else:
+        pair_types = "all"
+    pair_selection = ({"partner_types": raw["partner_types"]} if "partner_types" in raw
+                      else {"pair_types": normalize_pair_types(pair_types)})
+    result = {"_type": "vdm_pair", "binder_chain": binder, **pair_selection,
               "pair_count": raw.get("pair_count", 1),
               "parameters": {"scan_workers": raw.get("scan_workers", 1)}}
     if "library_path" in raw:
@@ -86,7 +97,7 @@ def _placement(raw, binder, endpoints):
     else:
         anchor = raw.get("anchor")
         if not isinstance(anchor, str) or not re.fullmatch(r"[A-Z](?::[1-9][0-9]*)?|binding_site", anchor):
-            raise ValueError("target placement requires a protein anchor: chain, chain:position or binding_site; "
+            raise ValueError("interface placement requires a protein anchor: chain, chain:position or binding_site; "
                              "use placement.mode: ligand for a CCD ligand")
         if anchor.split(":", 1)[0] == binder:
             raise ValueError("target placement anchor cannot be on the binder chain")
@@ -100,7 +111,7 @@ def _placement(raw, binder, endpoints):
             raise ValueError(f"placement.{name} must be a positive integer")
     if result["parameters"]["scan_workers"] > 32:
         raise ValueError("placement.scan_workers must be at most 32")
-    if mode == "target" and ":" in result["anchor"] and result["pair_count"] != 1:
+    if mode == "interface" and ":" in result["anchor"] and result["pair_count"] != 1:
         raise ValueError("a single target residue can anchor only one disjoint pair")
     return result
 
@@ -120,21 +131,85 @@ def _ligand_placement(raw, binder):
 
 
 def _proton(raw, binder, endpoints, *, placed):
-    raw = _fields(raw, "proton", optional=("center_residues", "position_selector", "placement_centers", "device"))
+    raw = _fields(raw, "proton", optional=("centers", "center_residues", "position_selector",
+                                          "placement_centers", "device", "criteria"))
     default_residues = ["H"] if not placed or endpoints.direction == "acid-off" else ["H", "D", "E"]
-    target, contrast = endpoints.proton_tokens(raw.get("center_residues", default_residues))
-    use_placed = raw.get("placement_centers", placed)
-    if not isinstance(use_placed, bool) or (use_placed and not placed):
-        raise ValueError("proton.placement_centers requires a placement producer")
+    if "centers" in raw:
+        if {"center_residues", "placement_centers"} & raw.keys():
+            raise ValueError("proton.centers cannot be combined with legacy center_residues or placement_centers")
+        centers = _fields(raw["centers"], "proton.centers", required=("source",),
+                          optional=("residues", "composition", "selector"))
+        source = centers["source"]
+        if source not in ("native", "placement", "selector"):
+            raise ValueError("proton.centers.source must be native, placement or selector")
+        if ("selector" in centers) != (source == "selector"):
+            raise ValueError("proton.centers.selector is required only for source: selector")
+        if "composition" in centers and (source != "native" or "residues" in centers):
+            raise ValueError("proton.centers.composition applies only to native placement and replaces residues")
+        if "composition" in centers:
+            composition = centers["composition"]
+            if not isinstance(composition, list) or not composition or not all(isinstance(aa, str) for aa in composition):
+                raise ValueError("proton.centers.composition must be a nonempty list")
+            residues = list(dict.fromkeys(composition))
+        else:
+            default = ["H", "D", "E"] if source in ("placement", "selector") else ["H"]
+            composition = residues = centers.get("residues", default)
+    else:
+        use_placed = raw.get("placement_centers", placed)
+        if not isinstance(use_placed, bool):
+            raise ValueError("legacy proton.placement_centers must be boolean")
+        source = "placement" if use_placed else "native"
+        composition = residues = raw.get("center_residues", default_residues)
+        centers = {}
+    if source == "placement" and not placed:
+        raise ValueError("proton.centers.source: placement requires a placement producer")
+    target, contrast = endpoints.proton_tokens(residues)
+    criteria = _fields(raw.get("criteria", {}), "proton.criteria", optional=(
+        "combined_lambda", "temperature", "block_size", "infill_scope", "neighbour_k",
+        "placement_by", "placement_region", "samples_per_site",
+    ))
+    for field in ("combined_lambda", "temperature"):
+        if field not in criteria:
+            continue
+        value = criteria[field]
+        if (type(value) not in (int, float) or not math.isfinite(value) or value < 0
+                or (field == "combined_lambda" and value > 1)):
+            raise ValueError(f"proton.criteria.{field} has an invalid value")
+    for field in ("block_size", "neighbour_k", "samples_per_site"):
+        if field not in criteria:
+            continue
+        value = criteria[field]
+        if type(value) is not int or value < (0 if field == "neighbour_k" else 1):
+            raise ValueError(f"proton.criteria.{field} has an invalid integer count")
+    if criteria.get("infill_scope", "neighbourhood") not in ("neighbourhood", "chain"):
+        raise ValueError("proton.criteria.infill_scope must be neighbourhood or chain")
+    if criteria.get("placement_by", "scan_potts") not in ("scan_potts", "scan_mpnn", "random"):
+        raise ValueError("proton.criteria.placement_by must be scan_potts, scan_mpnn or random")
+    if "placement_region" in criteria:
+        region = criteria["placement_region"]
+        if not isinstance(region, list) or not region or any(
+            item not in ("core", "surface", "interface", "all") for item in region
+        ):
+            raise ValueError("proton.criteria.placement_region must be a nonempty list of core/surface/interface/all")
+    if source != "native" and {"placement_by", "placement_region"} & criteria.keys():
+        raise ValueError("placement_by and placement_region apply to native centre placement")
+    # The native global readout is always low-minus-high pH and does not
+    # follow the centre target/contrast direction. Keep it report-only here.
     result = {"_type": "proton_pottsmpnn", "binder_chain": binder,
-              "criteria": {"dep_map": contrast, "selective": True}}
+              "criteria": {**criteria, "dep_map": contrast, "selective": True, "global_weight": 0.0}}
     if placed:
         result["preserve_placed_residues"] = True
-    if use_placed:
+    if source == "placement":
         result["placement_center_tokens"] = target
+    elif source == "selector":
+        from astrolabe.selectors.spec import resolve_selector_spec
+
+        spec = resolve_selector_spec(centers["selector"], default_identity="complex")
+        if spec.identity != "complex" or spec.source is not None:
+            raise ValueError("Proton centre Selector binds physical sites on the current structure (identity: complex)")
+        result.update(center_selector=spec.expression, selector_center_tokens=target)
     else:
-        # Upstream interprets this as the exact composition of one placement.
-        result["criteria"]["center_types"] = list(target.values())
+        result["criteria"]["center_types"] = [target[aa] for aa in composition]
     for key in ("position_selector", "device"):
         if key in raw:
             result[key] = raw[key]
@@ -142,17 +217,28 @@ def _proton(raw, binder, endpoints, *, placed):
 
 
 def _scoring(raw, binder, endpoints, assemblies):
-    raw = _fields(raw, "scoring", required=("target_chains", "local_residues", "wyman_python"),
-                  optional=("rosetta_seed", "proton_scope", "proton_residue_types"))
+    raw = _fields(raw, "scoring", required=("target_chains", "wyman_python"),
+                  optional=("local_residues", "center_selector", "rosetta_seed", "proton_scope", "proton_residue_types"))
+    if ("local_residues" in raw) == ("center_selector" in raw):
+        raise ValueError("scoring requires exactly one of local_residues and center_selector")
     target = raw["target_chains"]
     if not isinstance(target, list) or not target or any(not _chain(chain) or chain == binder for chain in target) or len(set(target)) != len(target):
         raise ValueError("scoring.target_chains must be unique, physical A-Z chains distinct from the binder")
-    local = raw["local_residues"]
-    if not isinstance(local, list) or not local or any(
+    local = raw.get("local_residues")
+    if "local_residues" in raw and (not isinstance(local, list) or not local or any(
         not isinstance(site, str) or not re.fullmatch(r"[A-Z]:-?\d+[A-Za-z]?", site)
         or site.split(":", 1)[0] not in {binder, *target} for site in local
-    ) or len(set(local)) != len(local):
+    ) or len(set(local)) != len(local)):
         raise ValueError("scoring.local_residues must contain unique chain:PDB-number keys on the declared partners")
+    if "center_selector" in raw:
+        from astrolabe.selectors.spec import resolve_selector_spec
+
+        spec = resolve_selector_spec(raw["center_selector"], default_identity="complex")
+        if spec.identity != "complex" or spec.source is not None:
+            raise ValueError("scoring.center_selector requires physical sites on the current structure")
+        region = {"selector": {"identity": "complex", "expression": spec.expression}}
+    else:
+        region = {"local_residues": local}
     seed = raw.get("rosetta_seed", 0)
     if type(seed) is not int or not 0 <= seed < 2**31:
         raise ValueError("scoring.rosetta_seed must be an integer in [0, 2**31)")
@@ -160,8 +246,7 @@ def _scoring(raw, binder, endpoints, assemblies):
         name: "${mutator.ProtonPottsMPNN." + name + "}"
         for name in ("python_bin", "repo_path", "checkpoint_path", "hbplus_bin")
     }
-    common = dict(binder_chains=[binder], target_chains=target, local_residues=local,
-                  oligomer_specific=assemblies)
+    common = dict(binder_chains=[binder], target_chains=target, oligomer_specific=assemblies, **region)
     rosetta, proton, wyman = _SCORE_ALIASES
     proton_scope = raw.get("proton_scope", "binding")
     residue_types = raw.get("proton_residue_types", ["H"])
@@ -170,8 +255,8 @@ def _scoring(raw, binder, endpoints, assemblies):
         proton_term = dict(common, _type="ph_binding_endpoint", metric="proton", proton_config=runtime,
                            residue_types=residue_types)
     elif proton_scope == "sequence":
-        proton_term = dict(_type="proton_state_gap", chains=[binder, *target], local_residues=local,
-                           proton_config=runtime, residue_types=residue_types, oligomer_specific=assemblies)
+        proton_term = dict(_type="proton_state_gap", chains=[binder, *target],
+                           proton_config=runtime, residue_types=residue_types, oligomer_specific=assemblies, **region)
     else:
         raise ValueError("scoring.proton_scope must be binding or sequence")
     return {
@@ -221,10 +306,10 @@ def apply_protocol(cfg, protocol, *, proposal_only=False):
         terms[_PROTON_ALIAS] = _proton(proton, binder, endpoints, placed=placement is not None)
     if not terms:
         raise ValueError("enable at least one of placement or proton")
-    weights = protocol.get("mutator_weights", [1.0] * len(terms))
-    if not isinstance(weights, list) or len(weights) != len(terms) or any(
+    weights = protocol.get("mutator_weights")
+    if "mutator_weights" in protocol and (not isinstance(weights, list) or len(weights) != len(terms) or any(
         type(weight) not in (int, float) or not math.isfinite(weight) or weight <= 0 for weight in weights
-    ):
+    )):
         raise ValueError("mutator_weights must supply one positive weight per enabled step, in placement → Proton order")
     if cfg.get("mutator", {}).get("proposal_batch") is not None:
         raise ValueError("the pH binder preset owns mutator.proposal_batch; do not configure it twice")
@@ -236,6 +321,8 @@ def apply_protocol(cfg, protocol, *, proposal_only=False):
     batch = {"mode": "stack", "count": 1}
     if len(terms) == 2:
         batch["structure_refs"] = {_PROTON_ALIAS: f".{_PLACEMENT_ALIAS}.structure"}
+        if weights is None:
+            batch["selection"] = "remaining"
 
     scores = _scoring(scoring, binder, endpoints, list(assemblies)) if scoring is not None else {}
     if set(scores) & set(cfg.loss.get("loss_terms") or {}):

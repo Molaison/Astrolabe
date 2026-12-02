@@ -31,6 +31,7 @@ import json
 import math
 import numbers
 from pathlib import Path
+import re
 
 import numpy as np
 from Bio.PDB import MMCIFIO, PDBIO
@@ -47,21 +48,57 @@ SIDECHAINS = {
     'R': ('CB', 'CG', 'CD', 'NE', 'CZ', 'NH1', 'NH2'),
     'D': ('CB', 'CG', 'OD1', 'OD2'),
     'E': ('CB', 'CG', 'CD', 'OE1', 'OE2'),
+    'N': ('CB', 'CG', 'OD1', 'ND2'),
+    'Q': ('CB', 'CG', 'CD', 'OE1', 'NE2'),
+    'S': ('CB', 'OG'),
+    'T': ('CB', 'OG1', 'CG2'),
+    'Y': ('CB', 'CG', 'CD1', 'CD2', 'CE1', 'CE2', 'CZ', 'OH'),
+    'W': ('CB', 'CG', 'CD1', 'CD2', 'NE1', 'CE2', 'CE3', 'CZ2', 'CZ3', 'CH2'),
+    'C': ('CB', 'SG'),
+    'M': ('CB', 'CG', 'SD', 'CE'),
 }
+# Sidechain entries from COMBS2024 can_hbond, including alternative names for
+# the same donor hydrogen. Edge validation still requires reciprocal annotations.
 HYDROGEN_PARENT = {
     'H': {'HD1': 'ND1', 'HE2': 'NE2'},
-    'K': {'HZ1': 'NZ', 'HZ2': 'NZ', 'HZ3': 'NZ'},
+    'K': dict.fromkeys(('HZ1', 'HZ2', 'HZ3', '1HZ', '2HZ', '3HZ'), 'NZ'),
     'R': {'HE': 'NE', 'HH11': 'NH1', 'HH12': 'NH1',
-          'HH21': 'NH2', 'HH22': 'NH2'},
-    'D': {}, 'E': {},
+          'HH21': 'NH2', 'HH22': 'NH2', '1HH1': 'NH1', '2HH1': 'NH1',
+          '1HH2': 'NH2', '2HH2': 'NH2'},
+    'N': dict.fromkeys(('HD21', 'HD22', '1HD2', '2HD2'), 'ND2'),
+    'Q': dict.fromkeys(('HE21', 'HE22', '1HE2', '2HE2'), 'NE2'),
+    'S': {'HG': 'OG'},
+    'T': {'HG1': 'OG1'},
+    'Y': {'HH': 'OH'},
+    'W': {'HE1': 'NE1'},
+    'C': {'HG': 'SG'},
 }
-ACCEPTORS = {'H': ('ND1', 'NE2'), 'D': ('OD1', 'OD2'), 'E': ('OE1', 'OE2')}
+ACCEPTORS = {'H': ('ND1', 'NE2'), 'D': ('OD1', 'OD2'), 'E': ('OE1', 'OE2'),
+             'N': ('OD1',), 'Q': ('OE1',), 'S': ('OG',), 'T': ('OG1',),
+             'Y': ('OH',), 'C': ('SG',), 'M': ('SD',)}
 DEFAULTS = dict(max_backbone_rmsd=1.0, clash_radius_scale=0.75,
                 max_ca_cb_length_delta=0.25, max_ca_cb_angle_delta_degrees=20.0,
                 min_sequence_separation=3, max_fixed_sidechain_rmsd=0.5,
                 max_hbond_distance=3.5, max_repack_backbone_rmsd=1.0,
                 protect_gly_pro=False, preserve_disulfides=False,
                 require_hbond=True, allow_noop=False, partner_types=('H', 'K', 'R'))
+
+
+def normalize_pair_types(values):
+    """Canonical unordered two-endpoint types, or an explicit all-family scan."""
+    if values == "all":
+        return "all"
+    if not isinstance(values, (list, tuple)) or not values:
+        raise ValueError("pair_types must be 'all' or a nonempty list such as [H-H, H-K, D-R]")
+    types = []
+    for value in values:
+        if (not isinstance(value, str) or re.fullmatch(r"[A-Z]-[A-Z]", value) is None
+                or any(aa not in SIDECHAINS for aa in (value[0], value[2]))):
+            raise ValueError(f"Invalid pair type {value!r}; specify two supported sidechain identities")
+        types.append("-".join(sorted((value[0], value[2]))))
+    if len(set(types)) != len(types):
+        raise ValueError("pair_types contains duplicate unordered residue pairs")
+    return sorted(types)
 
 
 def _integer(value, label, minimum=0):
@@ -80,16 +117,22 @@ def _parameters(parameters):
     if parameters is not None and not isinstance(parameters, dict):
         raise ValueError('parameters must be a dict')
     params = dict(DEFAULTS)
-    unknown = set(parameters or {}) - set(params) - {"scan_workers"}
+    unknown = set(parameters or {}) - set(params) - {"scan_workers", "pair_types"}
     if unknown:
         raise ValueError(f'unknown parameters: {sorted(unknown)}')
     params.update(parameters or {})
-    types = params['partner_types']
-    if isinstance(types, str):
-        types = [types]
-    if not isinstance(types, (list, tuple)) or not types or any(x not in SIDECHAINS for x in types):
-        raise ValueError('partner_types must be a nonempty list drawn from H, K, R, D, E')
-    params['partner_types'] = sorted(set(types))
+    if "pair_types" in params:
+        if "partner_types" in (parameters or {}):
+            raise ValueError("Use pair_types, not both pair_types and legacy partner_types")
+        params.pop("partner_types")
+        params["pair_types"] = normalize_pair_types(params["pair_types"])
+    else:
+        types = params['partner_types']
+        if isinstance(types, str):
+            types = [types]
+        if not isinstance(types, (list, tuple)) or not types or any(x not in {'H', 'K', 'R', 'D', 'E'} for x in types):
+            raise ValueError('legacy partner_types must be drawn from H, K, R, D, E')
+        params['partner_types'] = sorted(set(types))
     for key in ('protect_gly_pro', 'preserve_disulfides', 'require_hbond', 'allow_noop'):
         if not isinstance(params[key], bool):
             raise ValueError(f'{key} must be boolean')
@@ -101,7 +144,7 @@ def _parameters(parameters):
         if params["scan_workers"] > 32:
             raise ValueError("scan_workers must be at most 32")
     for key in set(params) - {'min_sequence_separation', 'scan_workers', 'protect_gly_pro',
-                             'preserve_disulfides', 'require_hbond', 'allow_noop', 'partner_types'}:
+                             'preserve_disulfides', 'require_hbond', 'allow_noop', 'partner_types', 'pair_types'}:
         v = params[key]
         if isinstance(v, bool) or not isinstance(v, numbers.Real) or not math.isfinite(v) or v < 0:
             raise ValueError(f'invalid geometry parameter {key}')
@@ -132,26 +175,43 @@ def _usable(residue):
                                       - residue['CA'].coord) >= 2)
 
 
+def _library_roles(pair):
+    return ('first', 'second') if 'first' in pair else ('his', 'partner')
+
+
 def _edges(pair):
     """Return reciprocal annotated donor-heavy -> acceptor-heavy edges.
 
-    X is partner; Y is His in the v1 library. Only chemically supported sidechain
-    hydrogen/nitrogen contacts qualify; boolean `source.hbond` is never used.
+    V2 retains the source endpoint labels when it reorders the residues.
+    Only chemically supported contacts between the two endpoints qualify.
     """
+    first, second = _library_roles(pair)
+    source = pair.get('source', {})
+    endpoint_mapping = source.get('endpoint_mapping')
+    if first == 'first' and endpoint_mapping is not None:
+        if (not isinstance(endpoint_mapping, dict) or set(endpoint_mapping) != {first, second}
+                or {endpoint_mapping[first], endpoint_mapping[second]} != {'X10', 'Y10'}):
+            raise ValueError('invalid library source endpoint_mapping')
+        roles = {label[0]: role for role, label in endpoint_mapping.items()}
+    else:
+        if first == 'first' and not {'his', 'partner'} <= source.keys():
+            raise ValueError('v2 pair requires source endpoint_mapping or legacy His/partner provenance')
+        roles = {'Y': first, 'X': second}
     contacts = {}
-    for row in pair.get('source', {}).get('hbond_contacts', []):
+    for row in source.get('hbond_contacts', []):
+        if first == 'first' and row.get('resnum') != 10:
+            continue
         key = (row.get('chain'), row.get('name'))
         contacts.setdefault(key, set()).update(
             x.strip() for x in (row.get('partners_hb') or '').split(',') if x.strip())
     edges = set()
-    roles = {'X': 'partner', 'Y': 'his'}
     for donor_chain, acceptor_chain in (('X', 'Y'), ('Y', 'X')):
         donor_role, acceptor_role = roles[donor_chain], roles[acceptor_chain]
         aa = pair[donor_role]['aa']
         acceptors = ACCEPTORS.get(pair[acceptor_role]['aa'], ())
         if not acceptors:
             continue
-        for hydrogen, donor in HYDROGEN_PARENT[aa].items():
+        for hydrogen, donor in HYDROGEN_PARENT.get(aa, {}).items():
             for acceptor in acceptors:
                 if (acceptor in contacts.get((donor_chain, hydrogen), set()) and
                         hydrogen in contacts.get((acceptor_chain, acceptor), set())):
@@ -159,16 +219,67 @@ def _edges(pair):
     return sorted(edges)
 
 
-def _library(path):
+def _library_records(source):
+    # The native COMBS producer writes one array. Decode one motif at a time
+    # instead of materializing hundreds of thousands of unselected records.
+    header = re.match(r'\s*\{\s*"schema_version"\s*:\s*([12])\s*,\s*"pairs"\s*:\s*\[', source)
+    if header is None:
+        data = json.loads(source)
+        if (not isinstance(data, dict) or type(data.get("schema_version")) is not int
+                or data["schema_version"] not in {1, 2} or not isinstance(data.get("pairs"), list)):
+            raise ValueError("invalid pair library schema")
+        return data["schema_version"], iter(data["pairs"])
+
+    def records():
+        decoder = json.JSONDecoder()
+        whitespace = re.compile(r"\s*")
+        pos = whitespace.match(source, header.end()).end()
+        if source[pos:pos + 1] != "]":
+            while True:
+                pair, pos = decoder.raw_decode(source, pos)
+                yield pair
+                pos = whitespace.match(source, pos).end()
+                if source[pos:pos + 1] != ",":
+                    break
+                pos = whitespace.match(source, pos + 1).end()
+        if source[pos:pos + 1] != "]":
+            raise ValueError("invalid end of pair library array")
+        # Legacy JSON may also carry descriptive fields after the pair array.
+        json.loads('{"pairs":[]' + source[pos + 1:])
+
+    return int(header.group(1)), records()
+
+
+def _selected_library(path, params=None, *, validate_geometry=True):
     raw = Path(path).read_bytes()
-    lib = json.loads(raw)
-    if not isinstance(lib, dict) or lib.get('schema_version') != 1 or not isinstance(lib.get('pairs'), list):
-        raise ValueError('invalid pair library schema')
-    for index, pair in enumerate(lib['pairs']):
+    digest = hashlib.sha256(raw).hexdigest()
+    schema_version, records = _library_records(raw.decode())
+    del raw
+    roles = ('his', 'partner') if schema_version == 1 else ('first', 'second')
+    selected = {}
+    total = 0
+    available = Counter()
+    for index, pair in enumerate(records):
+        total += 1
         try:
-            if pair['his']['aa'] != 'H' or pair['partner']['aa'] not in SIDECHAINS:
-                raise ValueError('invalid H--K/R/H/D/E pair identity')
-            for role in ('his', 'partner'):
+            if (_library_roles(pair) != roles or any(pair[role]['aa'] not in SIDECHAINS for role in roles)
+                    or (schema_version == 1 and pair['his']['aa'] != 'H')):
+                raise ValueError('invalid pair endpoints for the library schema')
+            if schema_version == 2:
+                family = '-'.join(pair[role]['aa'] for role in roles)
+                if pair['family_id'] != family:
+                    raise ValueError('library family_id does not match its endpoint identities')
+            family = "-".join(sorted(pair[role]["aa"] for role in roles))
+            available[family] += 1
+            if params is not None:
+                explicit = params.get("pair_types")
+                if explicit is not None and explicit != "all" and family not in explicit:
+                    continue
+                if explicit is None and (schema_version != 1 or pair["partner"]["aa"] not in params["partner_types"]):
+                    continue
+            if not validate_geometry:
+                continue
+            for role in roles:
                 unit = pair[role]
                 if set(unit['sidechain']) != set(SIDECHAINS[unit['aa']]):
                     raise ValueError('library requires complete canonical heavy sidechains')
@@ -180,9 +291,15 @@ def _library(path):
                 if np.linalg.matrix_rank(bb-bb.mean(0)) < 2:
                     raise ValueError('degenerate library backbone')
             _edges(pair)
+            selected[index] = pair
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError(f'invalid library pair {index}: {exc}') from exc
-    return lib['pairs'], hashlib.sha256(raw).hexdigest()
+    return selected, digest, total, available
+
+
+def _library(path):
+    pairs, digest, _, _ = _selected_library(path)
+    return list(pairs.values()), digest
 
 
 def _sites(sites, binder_chain, chains, effective):
@@ -380,7 +497,7 @@ def _search_pair_geometry(*, structure_path, binder_chain, binder_sequence,
                  (params['preserve_disulfides'] and sequence[p] == 'C')}
     effective = mask-protected
     specs, choices = _sites(sites, binder_chain, chains, effective)
-    pairs, library_sha = _library(library_path)
+    pairs, library_sha, library_size, available_families = _selected_library(library_path, params)
     stats = {name: 0 for name in (
         'position_pairs', 'rejected_duplicate_site', 'rejected_separation', 'rejected_identity',
         'rejected_excluded_aa',
@@ -388,10 +505,19 @@ def _search_pair_geometry(*, structure_path, binder_chain, binder_sequence,
         'rejected_noop', 'rejected_source_hbond', 'rejected_fixed_sidechain',
         'rejected_attachment', 'rejected_clash', 'rejected_hbond',
         'repack_templates_considered', 'rejected_repack_backbone')}
-    stats['library_pairs'] = len(pairs)
-    stats['matching_library_pairs'] = sum(pair['partner']['aa'] in params['partner_types'] for pair in pairs)
-    if pairs and not stats['matching_library_pairs']:
-        raise ValueError('vdm_pair library contains none of the requested partner_types')
+    stats['library_pairs'] = library_size
+    stats['matching_library_pairs'] = len(pairs)
+    if "pair_types" in params:
+        matched_families = Counter("-".join(sorted(pair[role]["aa"] for role in _library_roles(pair)))
+                                   for pair in pairs.values())
+        stats["matching_library_families"] = dict(sorted(matched_families.items()))
+        requested = params["pair_types"]
+        missing = set(requested) - available_families.keys() if requested != "all" else set()
+        stats["missing_library_families"] = sorted(missing)
+        if library_size and not pairs:
+            raise ValueError(f"vdm_pair library contains none of the requested families: {requested}")
+    elif library_size and not pairs:
+        raise ValueError("vdm_pair library contains none of the requested legacy partner_types; use pair_types for a v2 library")
     target_sequences = {chain: seq for chain, (_, seq) in chains.items() if chain != binder_chain}
     metadata = dict(parameters=params, statistics=stats, library_sha256=library_sha,
                     structure_sha256=hashlib.sha256(Path(structure_path).read_bytes()).hexdigest(),
@@ -408,14 +534,13 @@ def _search_pair_geometry(*, structure_path, binder_chain, binder_sequence,
                     placed_sidechains=[], sites=[], direct_pair_hbonds=[], source=None)
     # Expand both library role assignments. Identity filtering precedes fitting.
     records = []
-    for index, pair in enumerate(pairs):
-        if pair['partner']['aa'] not in params['partner_types']:
-            continue
+    for index, pair in pairs.items():
         edges = _edges(pair)
         if not edges:
             stats['rejected_source_hbond'] += 1
             continue
-        for roles in (('his', 'partner'), ('partner', 'his')):
+        first, second = _library_roles(pair)
+        for roles in ((first, second), (second, first)):
             mobile = np.array([pair[role]['backbone'][a] for role in roles for a in BACKBONE], float)
             records.append((index, roles, mobile, edges))
     def fit_sites(first):
@@ -517,10 +642,8 @@ def _search_pair_geometry(*, structure_path, binder_chain, binder_sequence,
             residue = chains[key[0]][0][key[1]]
             target = np.array([residue[a].coord for a in BACKBONE])
             options = []
-            for index, pair in enumerate(pairs):
-                if pair['partner']['aa'] not in params['partner_types']:
-                    continue
-                for role in ('his', 'partner'):
+            for index, pair in pairs.items():
+                for role in _library_roles(pair):
                     unit = pair[role]
                     if unit['aa'] != aa:
                         continue

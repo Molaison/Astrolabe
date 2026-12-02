@@ -92,6 +92,9 @@ def selected_selector_backends(cfg, raw):
         elif source and "position_selector" not in term and defaults:
             source = f"mutator.{defaults[-1]}.position_selector"
         add(spec, consumer, source, mutation=True)
+        if kind_key in {"proton_pottsmpnn", "proton-pottsmpnn"} and merged.get("center_selector") is not None:
+            source = f"{path}.center_selector"
+            add({"identity": "complex", "expression": merged["center_selector"]}, source, source, mutation=False)
 
         # MPNN's label map overrides the single membrane selector; match that
         # precedence without touching a shadowed expression.
@@ -113,6 +116,9 @@ def selected_selector_backends(cfg, raw):
     for alias in losses:
         term = cfg.loss.loss_terms[alias]
         kind = term.get("_type")
+        if kind in {"ph_binding_endpoint", "proton_state_gap"} and term.get("selector") is not None:
+            field = f"loss.loss_terms.{alias}.selector"
+            add(term["selector"], field, field, mutation=False)
         if kind not in SAMPLE_SELECTOR_LOSSES and kind not in TMSCORE_LOSSES:
             continue
         path = f"loss.loss_terms.{alias}"

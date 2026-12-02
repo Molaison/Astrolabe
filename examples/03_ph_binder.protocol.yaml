@@ -8,21 +8,20 @@ direction: acid-off
 # Omit placement to use native Proton centre placement instead.
 placement:
   mode: core
-  partner_types: [H, K, R]
+  pair_types: [H-H, H-K, H-R]
   pair_count: 1
   scan_workers: 2
   # Set library_path (relative to this file), mutator.VDMPair.library_path in
   # the run config, or GH_VDM_PAIR_LIBRARY. No library ships with this example.
-  # For a target-surface scan use mode: target and an explicit anchor (B or B:42).
+  # For a target-surface scan use mode: interface and an explicit anchor (B or B:42).
 proton:
-  center_residues: [H]
-  # true pins the placed titratable residues; false uses native centre search
-  # on the same mutated sequence and preview geometry.
-  placement_centers: true
+  centers:
+    source: placement
+    residues: [H]
 
-# Uses the selected stage's mutation_num; a core pair needs two vdM sites.
-# These weights yield allocations of 2 and 6 in a stage with mutation_num: 8.
-mutator_weights: [1, 3]
+# The selected stage's mutation_num covers the whole stack. One core pair
+# needs two vdM sites; Proton can use the remaining 6 from an 8-site budget
+# if vdM actually changes both sites. Only explicit weights use fixed quotas.
 
 # Optional diagnostics/inputs to the host stage's objective:
 # scoring:

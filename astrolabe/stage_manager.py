@@ -543,8 +543,7 @@ class StageManager:
             )
         return self.resolve_stage_evaluator_instance(self.execution_setting)
 
-    @property
-    def current_mutator_weights(self):
+    def _mutator_aliases_and_weights(self):
         stage_setting = self.execution_setting
         mutator_names = stage_setting.mutators
         weights = stage_setting.mutator_weights
@@ -552,6 +551,15 @@ class StageManager:
             mutator_names = self.default_setting.mutators or []
             if weights is None:
                 weights = self.default_setting.mutator_weights
+        return mutator_names, weights
+
+    @property
+    def has_explicit_mutator_weights(self):
+        return self._mutator_aliases_and_weights()[1] is not None
+
+    @property
+    def current_mutator_weights(self):
+        mutator_names, weights = self._mutator_aliases_and_weights()
         if len(set(mutator_names)) != len(mutator_names):
             raise ValueError("Stage mutators must use distinct aliases. Define a second alias to run a type twice.")
         if weights is None:

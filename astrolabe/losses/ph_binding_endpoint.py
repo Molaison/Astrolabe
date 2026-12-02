@@ -820,6 +820,19 @@ def _validated_proton_residues(residues):
     return sorted(set(residues))
 
 
+def _scored_centers(selector, context, assembly, chains):
+    from astrolabe.ph_protocol import select_protein_residues
+
+    if context is None:
+        raise ValueError("A centre Selector requires the current evaluated structure and physical chain context")
+    selected = select_protein_residues(selector, context, assembly)
+    keys = [f"{chain.name}:{number}{insertion}" for chain, _, number, insertion, identity in selected
+            if chain.name in chains and identity in TOKENS_BY_RESIDUE]
+    if not keys:
+        raise ValueError(f"{assembly}: centre Selector found no H/D/E on the declared chains")
+    return _mask(keys)
+
+
 def _proton_sequence(path, *, chains, proton_config, local_residues=None, residue_types=("H",)):
     _require(not isinstance(chains, str) and chains and all(isinstance(c, str) and len(c) == 1 and c.strip()
                                                            for c in chains) and len(set(chains)) == len(chains),
@@ -847,25 +860,31 @@ def _proton_pair_scores(path, **options):
     name="proton_state_gap",
     description="Proton low-minus-high model energy on one fixed sequence context, without partner subtraction",
     required_params=["chains", "proton_config"],
-    optional_params=["local_residues", "residue_types"],
+    optional_params=["local_residues", "residue_types", "selector"],
     supports_oligomer_specific=True,
 )
-def proton_state_gap(eval_result, chains, proton_config, local_residues=None, residue_types=("H",)):
+def proton_state_gap(eval_result, chains, proton_config, local_residues=None, residue_types=("H",),
+                     selector=None, selector_context=None):
+    if selector is not None and local_residues is not None:
+        raise ValueError("Use either selector or local_residues for a Proton state gap")
     return {name: _finite(_proton_sequence(
         eval_result.complex_paths[name], chains=chains, proton_config=proton_config,
-        local_residues=local_residues, residue_types=residue_types,
+        local_residues=(_scored_centers(selector, selector_context, name, chains)
+                        if selector is not None else local_residues),
+        residue_types=residue_types,
     )["gap"]) for name in eval_result.names}
 
 
 @loss_registry.register(
     name="ph_binding_endpoint",
     description="Raw local-His endpoint binding difference P-S or a PROPKA/Wyman pH-window integral",
-    required_params=["metric", "binder_chains", "target_chains", "local_residues"],
-    optional_params=["seed", "proton_config", "wyman_python", "ph_window", "residue_types"],
+    required_params=["metric", "binder_chains", "target_chains"],
+    optional_params=["seed", "proton_config", "wyman_python", "ph_window", "residue_types", "local_residues", "selector"],
     supports_oligomer_specific=True,
 )
-def ph_binding_endpoint(eval_result, metric, binder_chains, target_chains, local_residues,
-                        seed=0, proton_config=None, wyman_python=None, ph_window=None, residue_types=None):
+def ph_binding_endpoint(eval_result, metric, binder_chains, target_chains, local_residues=None,
+                        seed=0, proton_config=None, wyman_python=None, ph_window=None, residue_types=None,
+                        selector=None, selector_context=None):
     """Native raw producer; return {oligomer_name: finite scalar} for LossEngine."""
     _require(metric in {"proton", "rosetta", "fa_elec", "wyman"},
              "metric must be proton, rosetta, fa_elec, or wyman")
@@ -873,7 +892,8 @@ def ph_binding_endpoint(eval_result, metric, binder_chains, target_chains, local
     binder, target = list(binder_chains), list(target_chains)
     _require(binder and target and all(isinstance(c, str) and len(c) == 1 and c.strip() for c in binder + target)
              and len(set(binder + target)) == len(binder + target), "Partner chains must be nonempty, unique and disjoint")
-    keys = _mask(local_residues)
+    _require((selector is None) != (local_residues is None), "Supply exactly one of local_residues or selector")
+    fixed_keys = _mask(local_residues) if selector is None else None
     _require(isinstance(seed, int) and not isinstance(seed, bool) and 0 <= seed < 2**31, "seed must be an integer in [0, 2**31)")
     cfg = None
     wyman = {}
@@ -894,6 +914,8 @@ def ph_binding_endpoint(eval_result, metric, binder_chains, target_chains, local
         proton = {"residue_types": _validated_proton_residues(residue_types)}
     result = {}
     for name in eval_result.names:
+        keys = (fixed_keys if selector is None else
+                _scored_centers(selector, selector_context, name, set(binder + target)))
         path = Path(eval_result.complex_paths[name]).resolve(strict=True)
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         kind = metric if metric in {"proton", "wyman"} else "rosetta"

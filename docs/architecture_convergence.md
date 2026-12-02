@@ -589,6 +589,50 @@ native Protenix construction to distinguish documented behavior from inference.
 
 ## Native vdM and normalized pH metric integration
 
+### Interface pairing, physical centres and shared proposal budgets
+
+The common builder/reader (ported from `b1319e3`) keeps one v2 COMBS library
+across experiments. `pair_types` select both canonical sidechain endpoints,
+independent of their order; `anchor` fixes their placement orientation.
+The pH preset keeps previous location aliases readable and records new
+`interface` placement in the protocol. A centre Selector is bound to the
+current candidate/parent structure; a target-chain residue can be a scoring
+endpoint but not a binder-only native pin.
+
+Immediate CPU acceptance (`/tmp/astrolabe-placement-pool.pPe1X0/`):
+
+- The public CLI composed both `--standalone TASK --protocol PROTOCOL` and
+  `--task base --overlay TASK --protocol PROTOCOL`; each effective YAML
+  resolved the interface's K–D allowlist entry to D–K. The overlay declared
+  a new evaluator alias and `default` stage without Hydra CLI overrides.
+- The registered library command indexed 212,342 records across 79
+  families. It selected 10,963 D–K, 23,364 E–R and 743 H–H records in one
+  inspection. A separate COMBS build using one source table and one archive
+  PDB recovered one D–K record; the other 11,716 annotated instances did
+  not have an available source in that deliberately narrow input.
+- The interface CLI used that same unfiltered full library on a retained
+  natural two-site fragment with a substituted binder Ala. It selected a
+  D–K placement, delivered A1 A→D, and left target B1 K unchanged.
+- The two-step CLI used a 5-site budget: vdM used two canonical edits,
+  the next alias could use three. The actual v6 Proton request selected
+  A53/A64 on the new preview as HIS-S pins, preserved both, and returned
+  two further edits. A separate target B15 His endpoint selected by the
+  registered Selector matched the explicit PDB key's Proton gap exactly.
+- A public proposal run with a uniform-pLDDT Dummy parent and two native
+  MCMC arms selected the ranked pool with no `selection`, `rank_by` or
+  stage weights. All eight draws used three edits; four used one arm only.
+  Adding explicit weights recovered the old 2/1 allocation. An ordinary
+  Trial on the same input used the same default shared-pool policy.
+- The retained interface fragment offered a D–K preview and a competing
+  MCMC edit at the same site under a one-site cap. Four of eight draws used
+  each producer. Only the D–K candidate retained the preview coordinates;
+  absent parent pLDDT was explicitly null for all draws.
+- A native CPU ProteinMPNN entropy draw used ranks 1 and 3 from the
+  published probability rows (two-site budget); concrete MCMC proposals
+  without comparable entropy failed explicitly. These checks qualify
+  ranking and budgeting, not a biological advantage or legacy runs that
+  have not enabled proposal batches.
+
 ### Design preset and ligand chemical-group placement
 
 `design ph-binder` composes the host task with one direction/window. Protein

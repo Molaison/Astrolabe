@@ -27,11 +27,11 @@ from astrolabe.mutation_budget import (
     current_mutation_count, exceeded_stack_reference_budget, proposal_allocation, stack_reference_constraints,
 )
 from astrolabe.mutator_config import (
-    PROPOSAL_ADAPTERS, ProposalBatchConfig, is_sequence_proposal_selector, structure_source_alias,
+    PROPOSAL_ADAPTERS, ProposalBatchConfig, is_sequence_proposal_selector, structure_source_alias, supports_ranked_pool,
 )
 from astrolabe.mutators.ligandmpnn import LigandMPNNMutator
 from astrolabe.mutators.native_daemons import NativeSequenceRunner, proposal_daemon_receipt
-from astrolabe.mutators.proposal_composition import AtomicDraws, Draw, combine_atomic
+from astrolabe.mutators.proposal_composition import AtomicDraws, Draw, combine_atomic, ranked_pool_draw
 from astrolabe.mutators.proposal_contract import AliasProposal, AtomicSample, ProposalRequest, StructureProposal
 from astrolabe.mutators.proposal_prefetch import FrozenCpuProposal, ProposalPrefetch
 from astrolabe.mutators.random_substitution import RandomSubstitutionMutator, generate_aa_freqs
@@ -762,6 +762,7 @@ def _candidate_payload(base, draw, total):
         "structures": _structure_payload(draw.structures),
         "generated": draw.generated,
         "native_samples": draw.native_samples,
+        **({"ranked_selection": draw.ranking} if draw.ranking else {}),
     }
 
 
@@ -884,6 +885,19 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
     settings = ProposalBatchConfig.parse(args.mutator.proposal_batch)
     manager = global_config.segment_manager
     mutators = stage_manager.current_mutators
+    if settings.selection == "auto":
+        independent = (
+            settings.mode == "unordered" and not settings.structure_refs and not settings.prefetch
+            and len(mutators) > 1 and not stage_manager.has_explicit_mutator_weights
+            and all(
+                supports_ranked_pool(mutator.proposal_kind, pair_count=getattr(mutator, "requested_pair_count", None))
+                for mutator in mutators
+            )
+        )
+        if independent:
+            settings = replace(settings, selection="ranked_pool", rank_by="parent_plddt_when_available")
+        else:
+            settings = replace(settings, selection="allocated")
     for mutator in mutators:
         declare = getattr(mutator, "declare_variable_topology", None)
         if callable(declare):
@@ -904,8 +918,13 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
     budgets = {}
     frames = {}
     failures = []
+    pool_failures = []
 
-    def allocated_budget(mutator):
+    def allocated_budget(mutator, remaining=None):
+        if settings.selection in {"ranked_pool", "remaining"}:
+            limit = total if remaining is None else remaining
+            maximum = getattr(mutator, "max_mutations", None)
+            return limit if maximum is None else min(limit, maximum)
         return current_mutation_count(
             alias=mutator.alias, maximum=getattr(mutator, "max_mutations", None),
             unordered=(settings.mode == "unordered"),
@@ -928,8 +947,8 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
         )
         return request, contexts
 
-    def obtain(mutator, current, structures, handoff, handoff_keys, draw_index, *, prepared=None):
-        budget = allocated_budget(mutator) if prepared is None else prepared[0].budget
+    def obtain(mutator, current, structures, handoff, handoff_keys, draw_index, *, prepared=None, remaining=None):
+        budget = allocated_budget(mutator, remaining) if prepared is None else prepared[0].budget
         key = (
             mutator.alias, budget, tuple(current.segment_sequences.items()),
             tuple((alias, name, str(bound.path), bound.request_id)
@@ -1002,6 +1021,7 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
         draw_attempts.append({
             "candidate_index": index, "edits": candidate["edits"], "native_samples": candidate["native_samples"],
             **({"steps": candidate["steps"]} if "steps" in candidate else {}),
+            **({"ranked_selection": candidate["ranked_selection"]} if "ranked_selection" in candidate else {}),
         })
         if selector_contexts is not None:
             selector_contexts.append(tuple(contexts))
@@ -1036,7 +1056,17 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
         with _stack_workspace(manager):
             for mutator in mutators:
                 current = _Base(global_config.protomers, manager)
-                result, selected_contexts, call = obtain(mutator, current, structures, handoff, handoff_keys, draw_index)
+                remaining = None
+                if settings.selection == "remaining":
+                    consumed = sum(current.before[site] != letter for site, letter in base.before.items()
+                                   if site[0] not in reconstructions)
+                    remaining = total - consumed
+                    if remaining == 0:
+                        steps.append({"alias": mutator.alias, "status": "skipped_budget_exhausted", "edits": []})
+                        continue
+                result, selected_contexts, call = obtain(
+                    mutator, current, structures, handoff, handoff_keys, draw_index, remaining=remaining,
+                )
                 contexts.extend(selected_contexts)
                 selected = _draw((result,), current, rng, atomic_draws)
                 step_payload = _candidate_payload(current, selected, result.budget)
@@ -1087,7 +1117,8 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
     else:
         with _stack_workspace(manager):
             try:
-                ordered = sorted(mutators, key=lambda item: item.alias)
+                ordered = ([] if settings.selection == "ranked_pool" and total == 0
+                           else sorted(mutators, key=lambda item: item.alias))
                 prepared = {}
                 if claim_cpu_refill is not None:
                     for mutator in ordered:
@@ -1101,14 +1132,26 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
                     # before composing or issuing any replacement alias request.
                     claimed = claim_cpu_refill(tuple(item[2] for item in prepared.values()))
                     prepared = {alias: (*item, claimed.get(alias)) for alias, item in prepared.items()}
-                frames_for_draw = [
-                    obtain(mutator, base, {}, {}, (), 0, prepared=prepared.get(mutator.alias))
-                    for mutator in ordered
-                ]
+                frames_for_draw = []
+                for mutator in ordered:
+                    try:
+                        frames_for_draw.append(obtain(mutator, base, {}, {}, (), 0, prepared=prepared.get(mutator.alias)))
+                    except ProposalInfeasible as error:
+                        if settings.selection != "ranked_pool":
+                            raise
+                        pool_failures.append({"alias": mutator.alias, "reason": error.reason,
+                                              "request": getattr(error, "proposal_request", None)})
+                        last_pool_error = error
+                if not frames_for_draw and pool_failures:
+                    raise last_pool_error
                 proposals = [frame[0] for frame in frames_for_draw]
                 contexts = [item for frame in frames_for_draw for item in frame[1]]
                 for _ in range(count):
-                    selected = _draw(proposals, base, rng, atomic_draws)
+                    if settings.selection == "ranked_pool":
+                        selected = ranked_pool_draw(proposals, base, scores, rng, total,
+                                                    rank_by=settings.rank_by, temperature=settings.rank_temperature)
+                    else:
+                        selected = _draw(proposals, base, rng, atomic_draws)
                     candidate = _candidate_payload(base, selected, total)
                     try:
                         check_reference_budget(selected.reference_constraints, candidate)
@@ -1122,6 +1165,8 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
     return {
         "protocol": _PROTOCOL, "status": "proposed" if rejection is None else "infeasible",
         "reason": rejection.reason if rejection is not None else None, "mode": settings.mode,
+        **({"selection": settings.selection, "rank_by": settings.rank_by, "pool_infeasible": pool_failures}
+           if settings.selection != "allocated" else {}),
         "rejection_request": getattr(rejection, "proposal_request", None),
         "outcome": "infeasible" if rejection is not None else "zero_budget" if total == 0 else (
             "edits" if any(candidate["edits"] or candidate["reconstruction"] for candidate in candidates)

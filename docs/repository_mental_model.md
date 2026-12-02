@@ -324,6 +324,13 @@ Protein residue pairs and fixed-CCD ligand groups are separate placement
 providers behind the same preset. The latter uses the Designer chemical-group
 map and COMBS templates carried forward from the ligand-vdM worktrees; the
 generic stack records the graft, never discards ligand context to fit Proton.
+The protein provider filters an unmodified v1/v2 pair library by two endpoint
+identities. Proton centre selection identifies native placements or explicit
+physical binder sites; target sites can participate in endpoint measurements
+without becoming native sequence-redesign pins. Ordered pH stacks without
+explicit quotas pass the remaining site budget downstream. Independent arms
+can instead select in a single ranked pool using a comparable observation;
+pool choices do not change how a Trial accepts its one evaluated candidate.
 
 `proton_pottsmpnn` / `Proton-PottsMPNN` are lazy, protein-only joint sequence
 mutators registered through the existing factory and merged component defaults.

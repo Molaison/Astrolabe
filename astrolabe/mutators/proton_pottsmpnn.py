@@ -546,6 +546,8 @@ class ProtonPottsMPNNMutator(Mutator):
         network_only=False,
         placement_center_tokens=None,
         preserve_placed_residues=False,
+        center_selector=None,
+        selector_center_tokens=None,
     ):
         self.runner = sequence_model_runner
         if not isinstance(network_only, bool):
@@ -578,18 +580,25 @@ class ProtonPottsMPNNMutator(Mutator):
         if not isinstance(preserve_placed_residues, bool):
             raise ValueError("preserve_placed_residues must be boolean")
         self.placement_center_tokens = dict(placement_center_tokens or {})
+        self.center_selector = center_selector
+        self.selector_center_tokens = dict(selector_center_tokens or {})
+        if bool(center_selector) != bool(self.selector_center_tokens) or (
+            self.placement_center_tokens and self.selector_center_tokens
+        ):
+            raise ValueError("Select either placement or Selector centres, supplying the state tokens for that source")
         self.preserve_placed_residues = preserve_placed_residues or bool(self.placement_center_tokens)
-        for residue, token in self.placement_center_tokens.items():
+        explicit_tokens = self.placement_center_tokens or self.selector_center_tokens
+        for residue, token in explicit_tokens.items():
             if (token not in TOKENS_BY_RESIDUE.get(residue, ())
                     or self.criteria["dep_map"].get(token) != [
                         state for state in TOKENS_BY_RESIDUE[residue] if state != token
                     ]):
-                raise ValueError("placement_center_tokens requires a v6 token and its opposite state for each placed residue")
-        if self.placement_center_tokens and (
+                raise ValueError("Explicit centres require a v6 token and its opposite state for each residue")
+        if explicit_tokens and (
             network_only or self.criteria.get("center_types") or self.criteria.get("explicit_centers")
             or self.criteria.get("method") in WHOLE_CHAIN_METHODS
         ):
-            raise ValueError("placement_center_tokens cannot be combined with independent centre placement or whole-chain methods")
+            raise ValueError("Explicit centre selection cannot be combined with independent placement or whole-chain methods")
         from astrolabe.mutators.proton_network_geometry import NetworkProposalParameters
         self.network_proposal = NetworkProposalParameters.from_mapping(network_proposal)
         if self.network_proposal.enabled and not _is_centre_free(self.criteria):
@@ -853,17 +862,33 @@ class ProtonPottsMPNNMutator(Mutator):
                     or binder_sequence[site.position] != site.identity for site in placed_sites
                 ):
                     raise ValueError("Proton placed residues do not match the working binder")
-            if self.placement_center_tokens:
+            if self.selector_center_tokens:
+                from astrolabe.mutators.proposal_contract import PlacedResidue
+                from astrolabe.ph_protocol import select_protein_residues
+                from astrolabe.selectors.selection import SelectionContext
+
+                context = SelectionContext.from_evaluation(active_scores, protomers, include_unobserved=True)
+                selected = select_protein_residues(self.center_selector, context, oligo_name)
+                for chain, position, number, insertion, identity in selected:
+                    if identity not in self.selector_center_tokens:
+                        continue
+                    if chain.name != binder_chain:
+                        raise ValueError("Native Proton redesign cannot pin target-chain centres; use scoring.center_selector")
+                    if not binder_proto.mutable_mask[position]:
+                        raise ValueError("Native Proton redesign cannot pin a fixed binder residue")
+                    centers.append(PlacedResidue(chain.protomer, chain.name, position, number, insertion, identity))
+            explicit_tokens = self.placement_center_tokens or self.selector_center_tokens
+            if explicit_tokens:
                 if not centers:
                     from astrolabe.design.proposal_rejection import ProposalInfeasible
 
-                    raise ProposalInfeasible("proton_no_placed_centers", "No placed binder residue has a configured endpoint token")
+                    raise ProposalInfeasible("proton_no_placed_centers", "No selected binder residue has a configured endpoint token")
                 if any(site.insertion_code or site.position in (protected_positions or {}).get(binder_proto_name, ())
                        for site in centers) or len({site.pdb_number for site in centers}) != len(centers):
                     raise ValueError("Proton placed centre numbering is ambiguous or the centre is protected")
                 criteria.update(
                     explicit_centers=[dict(res_id=site.pdb_number,
-                                           protonation_type=self.placement_center_tokens[site.identity])
+                                           protonation_type=explicit_tokens[site.identity])
                                       for site in centers],
                     center_count=len(centers), center_types=[],
                 )
@@ -902,7 +927,7 @@ class ProtonPottsMPNNMutator(Mutator):
                             raise ValueError("Proton-PottsMPNN staged seed changes a source-structure protected residue.")
                         binder_mask[position] = False
                 fixed_positions = sorted(int(p) for p in np.where(~binder_mask)[0].tolist())
-            if placed_sites:
+            if placed_sites or centers:
                 center_positions = {site.position for site in centers}
                 fixed_positions = sorted((set(fixed_positions) | {site.position for site in placed_sites})
                                          - center_positions)
@@ -934,8 +959,8 @@ class ProtonPottsMPNNMutator(Mutator):
                 "criteria": criteria,
                 "max_mutations": budget,
                 "pin_budget": pin_budget,
-                **({"placed_identities": {site.position: site.identity for site in placed_sites}}
-                   if placed_sites else {}),
+                **({"placed_identities": {site.position: site.identity for site in (*placed_sites, *centers)}}
+                   if placed_sites or centers else {}),
                 "n_jobs": self.n_jobs,
                 **seed_features,
             }
