@@ -450,7 +450,14 @@ CIF，与带 trace 的 `off` 对照仅写入时间不同，pLDDT 和 pTM 同值�
 
 RF3 的常规 Foundry `e760139` 和已验收 `4010e3e2` 在 RF3 推理引擎、
 模型前向与 Pairformer 源码上均有差异。`4010e3e2` 的同条件结果适用于
-已验收的固定部署。其余无同模型 kit 和没有神经前向的注册入口见
+已验收的固定部署。再次用本地 `main` `079a78b`、归档冻结输入、原 remapped
+checkpoint 和当前 Foundry 环境进入实际 RF3 worker。首个请求在模型加载前
+报告 kit 要求 `4010e3e2`、当前源码为 `e760139`。已验收版本的原隔离解释器
+位于已清理的临时目录，归档仍保留交付结构和原 trace。该版本的主线 `exact`
+有 1 次加载（25.44 秒）、两个请求（47.90 和 8.89 秒，按 RPC 往返计）。
+当前部署的拒绝回执位于
+`/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-rf3-deployed-exact.pHkgHsoV`。
+其余无同模型 kit 和没有神经前向的注册入口见
 [迁移状态表](../optimized_backends.md#evaluator-migration-status)。
 
 ### Chai-1 启动修复与同条件数值复查
