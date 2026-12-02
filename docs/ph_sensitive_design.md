@@ -45,6 +45,10 @@ default 阶段的已有结构并交付提案，不接受候选。旧 overlay 和
   靶链中心需要 [Astrolabe 的 Proton 补丁源码](proton_installation.md)，使用 `block_descent` 和 Potts 后端。
   两个微态都用于计算目标，但只优化 binder，靶链序列不变、不占突变预算；原生回执记录
   `center_states` 的物理链、PDB 位点、实际目标/对照 token 和局部选择性能量。
+  对多个中心，Proton 最小化同一结构上下文内的 `E(全部目标态) - E(全部对照态)`。
+  双 His 在 acid-off 时是 `E(SS) - E(PP)`，在 acid-on 时反过来；不相加两个逐点翻转的差值。
+  提案回执的 `selective_energy_definition: joint_target_minus_contrast` 标明此定义；
+  `center_states` 里的逐点能量只用于诊断。多中心协议需要带联合端点补丁的 Proton 源码。
   `scoring.center_selector` 是独立的端点评分选区，不自动跟随重设计中心。
 - **Proton 控制**：协议 `proton.criteria` 可设置 `combined_lambda`、`infill_scope`、
   `neighbour_k`、`block_size`、`temperature`、`samples_per_site` 等现有原生项。
@@ -56,7 +60,10 @@ default 阶段的已有结构并交付提案，不接受候选。旧 overlay 和
 - **评分**：`scoring` 启用 `ph_rosetta_elec`、`ph_proton_gap` 和 `ph_wyman`。
   PROPKA 3.5.1 的解释器是环境配置，使用 `GH_PROPKA_PYTHON`，或在 `task.yaml`／环境 overlay 的
   `subprocess_envs.propka.python_bin` 配置。只在选中 Wyman 时需要它；`scoring` 不再接受 `wyman_python`。
+  `env doctor --resolve` 用配置的解释器预检实际 Wyman worker 依赖。正式运行时依赖不可导入或
+  PROPKA 版本不符会在任何端点评分前失败；`--dry-run` 只检查配置，不启动该解释器。
   在两种方向下原始分数均按低端点减高端点；对应的 `*_preference` 仅翻方向。
+  Proton 端点评分在每个评分上下文同步切换所选中心；结合范围再从复合物的差值扣除两个游离伙伴的差值。
   不自动加权、不改变宿主任务的接受条件。只有 Wyman 使用实际 pH 数值区间；
   Rosetta 和 Proton 的离散状态是该区间的计算对照，不是 pKa 解。
   Rosetta 固定使用原来的 `fa_elec` 独立读出（侧链重排用 ref2015）；

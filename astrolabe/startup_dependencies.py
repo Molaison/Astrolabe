@@ -217,14 +217,27 @@ def _diagnostic(value: str | bytes | None) -> str:
 
 
 def check_startup_dependencies(cfg: dict, *, timeout: float = 5.0) -> Path | None:
-    """Fail fast only for selected DAlphaBall losses; return the checked path.
+    """Probe dependencies of selected losses before starting scientific workers.
 
-    The probe inherits the process environment unchanged, uses no shell and has
-    a finite positive timeout in seconds. subprocess.run kills and reaps the
-    direct executable on timeout. Success requires a zero exit and a valid
-    positive, finite one-sphere surface/volume response, not merely existence
-    or an executable mode bit. Nothing is chmod'ed or installed here.
+    Return the DAlphaBall path when selected. Wyman's interpreter is looked up
+    through its environment binding and probed once per distinct path.
     """
+    from astrolabe.ph_protocol import propka_python_path
+    from astrolabe.propka_runtime import probe_propka_python
+
+    wyman_paths = {}
+    for alias, term in ((cfg.get("loss") or {}).get("loss_terms") or {}).items():
+        if term and term.get("_type") == "ph_binding_endpoint" and term.get("metric") == "wyman":
+            try:
+                path = propka_python_path(term.get("wyman_python"), check_executable=False)
+            except ValueError as exc:
+                raise StartupDependencyError(f"loss.loss_terms.{alias}: {exc}") from exc
+            wyman_paths.setdefault(path, []).append(alias)
+    for path, aliases in wyman_paths.items():
+        try:
+            probe_propka_python(path)
+        except ValueError as exc:
+            raise StartupDependencyError(f"Wyman ({', '.join(aliases)}): {exc}") from exc
     required = dalphaball_required_by(cfg)
     return probe_dalphaball(required, timeout=timeout) if required else None
 

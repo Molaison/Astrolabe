@@ -35,6 +35,7 @@ Conventions (unify the Potts energy head and the decoder log-prob field):
 """
 
 import copy
+import math
 import multiprocessing as mp
 import random
 import threading
@@ -232,7 +233,7 @@ class PHDesignCriteria:
     # protonation type that feed the multi-center combinations.
     candidate_pool: int = 12
     n_plan_samples: int = 64          # cap on center combinations evaluated (random subsample if larger)
-    max_plans_per_seed: int = 8       # plans kept after ranking combos by locked Σ_centers (e_P - e_D)
+    max_plans_per_seed: int = 8       # plans kept after ranking centre combinations
     infill_scope: str = "neighbourhood"   # "neighbourhood" (∪ pin kNN) | "chain" (whole free binder)
     # sweep_order: order block descent visits designable positions (greedy → order matters).
     #   "position" — ascending residue index; "knn" — closest-coupled first; "energy" — largest
@@ -562,7 +563,7 @@ class PlacementPlan:
     pins: List[PlacementPin]
     designable: List[int]        # sorted positions to redesign (excludes pin positions)
     label: str                   # "+".join(sorted protonation types), e.g. "GLU-P+HIS-P"
-    placement_score: float = 0.0 # locked Σ_centers (e_P - e_D) at selection time (lower = more selective)
+    placement_score: float = 0.0 # locked centre score at selection time (lower = more selective)
 
     @property
     def seed_key(self) -> int:
@@ -598,7 +599,7 @@ class PHDesignOutput:
     """One finished design: its binder sequence plus every energy score.
 
     ``final_potts_energy`` is the whole-system Potts Hamiltonian (lower = stabler).
-    ``selective_energy`` is the centre RES-P-vs-RES-D gap (lower = RES-P preferred).
+    ``selective_energy`` is the target-minus-contrast gap (lower favours the target endpoint).
     ``global_protonation_dH`` is the binder's H(all titratable→prot) − H(→deprot)
     (lower = prefers protonated / low-pH-favoured). Placement metrics describe the chosen site.
     """
@@ -616,7 +617,7 @@ class PHDesignOutput:
     site_rank: Optional[int] = None
     center_res_id: Optional[int] = None          # primary (first) center res_id
     n_neighbours: Optional[int] = None
-    selective_energy: Optional[float] = None      # total locked Σ_centers (e_P - e_D)
+    selective_energy: Optional[float] = None      # on-state minus off-state Potts energy
     # multi-center detail (None for whole-chain baselines):
     n_centers: Optional[int] = None
     center_res_ids: Optional[List[int]] = None
@@ -646,6 +647,8 @@ class PHDesignOutput:
     # token string), so any step's sequence can be saved. step 0 = initial seq.
     energy_trajectory: Optional[List[Dict[str, Any]]] = None
     center_state_observations: Optional[List[Dict[str, Any]]] = None
+    selective_energy_definition: Optional[str] = None
+    contrast_potts_energy: Optional[float] = None
 
     def design_id(self) -> str:
         if self.protonation_type is not None and self.center_res_ids:
@@ -664,6 +667,10 @@ class PHDesignOutput:
             "extended_tokens": " ".join(self.extended_tokens),
             "potts_energy": self.final_potts_energy,
             "selective_energy": self.selective_energy,
+            **({"selective_energy_definition": self.selective_energy_definition}
+               if self.selective_energy_definition is not None else {}),
+            **({"contrast_potts_energy": self.contrast_potts_energy}
+               if self.contrast_potts_energy is not None else {}),
             "global_protonation_dH": self.global_protonation_dH,
             "placement_prob": self.placement_prob,
             "placement_entropy": self.placement_entropy,
@@ -856,6 +863,7 @@ class PottsMPNNPHEngine(MPNNInferenceEngine):
 
     model_type = "potts_mpnn"
     supports_chain_qualified_centers = True
+    supports_joint_endpoint_selectivity = True
 
     # ------------------------------------------------------------------ #
     # Model loading — vocab-aware (adds v6 / 30-token, HIS-S support)
@@ -1432,7 +1440,7 @@ class PottsMPNNPHEngine(MPNNInferenceEngine):
         """Placement plans for this seed. explicit_centers -> ONE hand-picked plan. Otherwise draw
         candidate positions from the chosen placement function (random / scan_potts / scan_mpnn) within
         the region, form center_count-combinations (mix-and-match types), and (for the scan strategies)
-        rank them by the locked joint Σ_centers (e_P - e_D). Keeps max_plans_per_seed."""
+        rank them by the locked centre score. Keeps max_plans_per_seed."""
         if crit.center_count == 0:                       # CENTRE-FREE (greedy_energy_block): no pins.
             # designable = free binder positions, restricted to placement_region (e.g. [interface] to
             # focus on the interacting residues; [all] = whole chain).
@@ -1573,6 +1581,8 @@ class PottsMPNNPHEngine(MPNNInferenceEngine):
         n_neigh = center_res = proto = None
         n_centers = center_res_ids = center_types = sel_each = None
         center_states = None
+        selective_definition = None
+        contrast_energy = None
         score_positions = binder_idx
         if plan is not None:
             pins = plan.pins
@@ -1583,10 +1593,17 @@ class PottsMPNNPHEngine(MPNNInferenceEngine):
             score_positions = plan.designable or binder_idx
             if pins:
                 primary = pins[0]
-                # seq already carries every center pinned to RES-P (the redesign never touched them),
-                # so each per-pin selective gap is evaluated in the presence of the others.
+                # Per-site diagnostics keep the other centres in the target
+                # state. They do not add up to a coupled joint endpoint gap.
                 sel_each = [_selective_energy_of(ctx, seq, p.position, p.prot_idx, p.dep_idxs) for p in pins]
-                sel_e = float(sum(sel_each))
+                sel_e = _selective_endpoint_gap(ctx, seq, pins)
+                selective_definition = ("joint_target_minus_contrast" if _has_joint_endpoints(pins)
+                                        else "legacy_marginal_contrast_mean")
+                if selective_definition == "joint_target_minus_contrast":
+                    contrast = seq.clone()
+                    for pin in pins:
+                        contrast[pin.position] = pin.dep_idxs[0]
+                    contrast_energy = ctx.scorer.H_of(contrast)
                 valid_idx = valid_mask.nonzero().flatten()
                 vp = {int(t): i for i, t in enumerate(valid_idx.tolist())}
                 if P_native is not None and primary.prot_idx in vp:
@@ -1627,6 +1644,8 @@ class PottsMPNNPHEngine(MPNNInferenceEngine):
             sweep_order=crit.sweep_order,   # solver knob: visit order of the designable positions
             energy_trajectory=energy_trajectory,
             center_state_observations=center_states,
+            selective_energy_definition=selective_definition,
+            contrast_potts_energy=contrast_energy,
         )
 
 
@@ -1933,8 +1952,9 @@ def _score_at(ctx, field_at, valid_mask, S, i, pins, *, selective, lam=None):
     """Energy of each token at neighbour i with ALL centers pinned at RES-P (lower = better).
 
     ``field_at(S, i)`` returns position i's [V] conditional energies (the fast per-position scorer).
-    selective: subtract the mean deprotonated-centre field, averaged over the pinned centers.
-    converged_mcmc_combined (lam set): LEGACY unscaled blend (1+lam)*stab - lam*mean_dep — distinct from the
+    selective: subtract the joint off-state field for single-contrast pins.
+    Legacy alternate-token contrasts retain their marginal mean field.
+    converged_mcmc_combined (lam set): unscaled blend (1+lam)*stab - lam*off — distinct from the
     z-scored manuscript Eq (6) objective O=(1-λ)*z(H)+λ*z(sel) that block_descent uses. Invalid tokens -> +inf.
     Every centre is restored to RES-P.
     """
@@ -1943,28 +1963,35 @@ def _score_at(ctx, field_at, valid_mask, S, i, pins, *, selective, lam=None):
     e_stab = field_at(S, i).clone()
     if not selective and lam is None:
         return e_stab.masked_fill(~valid_mask, float("inf"))
-    ed = torch.zeros_like(e_stab)
-    for p in pins:
-        c = torch.zeros_like(e_stab)
-        for d in p.dep_idxs:
-            S[p.position] = d
-            c += field_at(S, i)
-        S[p.position] = p.prot_idx
-        ed += c / len(p.dep_idxs)
-    ed = ed / len(pins)
+    if len(pins) > 1 and _has_joint_endpoints(pins):
+        for p in pins:
+            S[p.position] = p.dep_idxs[0]
+        ed = field_at(S, i).clone()
+        for p in pins:
+            S[p.position] = p.prot_idx
+    else:
+        ed = torch.zeros_like(e_stab)
+        for p in pins:
+            c = torch.zeros_like(e_stab)
+            for d in p.dep_idxs:
+                S[p.position] = d
+                c += field_at(S, i)
+            S[p.position] = p.prot_idx
+            ed += c / len(p.dep_idxs)
+        ed = ed / len(pins)
     sc = (1.0 + lam) * e_stab - lam * ed if lam is not None else e_stab - ed
     return sc.masked_fill(~valid_mask, float("inf"))
 
 
 def _energy_snapshot(ctx, S, pins) -> Dict[str, Any]:
-    """One trajectory point for S: total selective energy (Σ centers RES-P vs RES-D gap), the binder
+    """One trajectory point for S: endpoint selective energy, the binder
     global protonation ΔH (metric), the total Potts Hamiltonian H, and the binder SEQUENCE at this step —
     both the one-letter ``canonical_sequence`` and the ``extended_tokens`` (3-letter + protonation state,
     e.g. ``HIS-P``/``ASP-D``), so the sequence can be saved/read off any step. Centers pinned at RES-P.
     Only built when a trajectory is being recorded (see _record)."""
     binder_idx = ctx.chainA_all_idx.tolist()
     return {
-        "selective_energy": _selective_energy_sum(ctx, S, pins),
+        "selective_energy": _selective_endpoint_gap(ctx, S, pins),
         "global_protonation_dH": _global_protonation_dH(ctx, S),
         "potts_energy": ctx.scorer.H_of(S),
         "canonical_sequence": ctx.decode_canonical(S, binder_idx),
@@ -1986,12 +2013,12 @@ def _record(trajectory, ctx, S, pins, *, initial=False) -> None:
 
 def _sampler_zscales(ctx, S, order, pins, valid_idx):
     """Freeze the std of single-mutation deltas for the MPNN sampler's two terms over ``order``:
-    naturalness (PottsMPNN decoder -log p) and selectivity (Σ centers e_P - e_D). Centers locked."""
+    naturalness (PottsMPNN decoder -log p) and endpoint selectivity. Centers locked."""
     Sloc = S.clone()
     for p in pins:
         Sloc[p.position] = p.prot_idx
     nat_full = ctx.field_mpnn(Sloc)                       # [L, V], one forward
-    sel0 = _selective_energy_sum(ctx, Sloc, pins)
+    sel0 = _selective_endpoint_gap(ctx, Sloc, pins)
     nat_d, sel_d = [], []
     for j in order:
         cur = int(Sloc[j])
@@ -1999,7 +2026,7 @@ def _sampler_zscales(ctx, S, order, pins, valid_idx):
         for a in valid_idx:
             nat_d.append(float(nat_full[j, a]) - base)
             Sloc[j] = a
-            sel_d.append(_selective_energy_sum(ctx, Sloc, pins) - sel0)
+            sel_d.append(_selective_endpoint_gap(ctx, Sloc, pins) - sel0)
         Sloc[j] = cur
     sdNat = max(float(np.std(nat_d)) if nat_d else 1.0, 1e-6)
     sdSel = max(float(np.std(sel_d)) if sel_d else 1.0, 1e-6)
@@ -2007,13 +2034,13 @@ def _sampler_zscales(ctx, S, order, pins, valid_idx):
 
 
 def _selective_row(ctx, valid_idx, S, j, pins) -> torch.Tensor:
-    """[V] selectivity energy Σ centers (e_P - e_D) for each candidate AA at position j (others fixed,
+    """[V] endpoint selectivity for each candidate AA at position j (others fixed,
     centers locked). Invalid AAs stay +inf. S[j] restored on exit."""
     out = torch.full((ctx.V,), float("inf"), device=ctx.device)
     cur = int(S[j])
     for a in valid_idx:
         S[j] = a
-        out[a] = _selective_energy_sum(ctx, S, pins)
+        out[a] = _selective_endpoint_gap(ctx, S, pins)
     S[j] = cur
     return out
 
@@ -2049,7 +2076,7 @@ def _masked_infill(ctx, crit, valid_mask, pins, order, initial_sequence, traject
     """Autoregressive MPNN infill (the 'autoregressive'/MPNN method), generalized to a set of centers:
     lock ALL centers, mask the union of their neighbourhoods (``order``) to UNK, then decode positions
     one-by-one, SAMPLING each from softmax(-J/T). Two selectivity sources (crit.selective_source):
-        "potts"   — J(a) = (1-λ)·z(-log p_MPNN(a)) + λ·z(Σ centers (e_P - e_D)(a));
+        "potts"   — J(a) = (1-λ)·z(-log p_MPNN(a)) + λ·z(endpoint gap(a));
                     naturalness = the PottsMPNN decoder (protonation-aware), selectivity = Potts gap.
         "decoder" — J(a) = -[ p(a|centers=target) - λ·p(a|centers=off) ]; a pure two-state decoder
                     probability contrast (see _selective_reward_decoder), no Potts, no z-scaling."""
@@ -2157,7 +2184,7 @@ def _block_mutation_tables(ctx, valid_mask, S, neigh, pins, want_global):
     S = S.clone()
     for p in pins:
         S[p.position] = p.prot_idx
-    sel0 = _selective_energy_sum(ctx, S, pins)
+    sel0 = _selective_endpoint_gap(ctx, S, pins)
     glob0 = _global_protonation_dH(ctx, S) if want_global else None
     for n, i in enumerate(neigh):
         cur = int(S[i])
@@ -2170,7 +2197,7 @@ def _block_mutation_tables(ctx, valid_mask, S, neigh, pins, want_global):
             if a == cur:
                 continue
             S[i] = a
-            dSel[n, a] = _selective_energy_sum(ctx, S, pins) - sel0
+            dSel[n, a] = _selective_endpoint_gap(ctx, S, pins) - sel0
             if want_global:
                 g = _global_protonation_dH(ctx, S)
                 dGlob[n, a] = (g - glob0) if g is not None else 0.0
@@ -2338,7 +2365,7 @@ def _block_descent(ctx, crit, valid_mask, pins, neigh, initial_sequence, rng, tr
     partners, build the EXACT combined score over all V**block_size joint assignments, and commit
     the argmin (temperature==0) or a Boltzmann sample (temperature>0). Iterate until a full sweep
     makes no change or block_max_rounds is reached. z-scale (std of single-mutation deltas) is
-    computed ONCE and frozen so J = (1-λ)·z(H_stab) + λ·z(Σ centers (e_P - e_D)) [+ gw·z(global)] is
+    computed ONCE and frozen so J = (1-λ)·z(H_stab) + λ·z(endpoint gap) [+ gw·z(global)] is
     a fixed objective (global term off by default; global_weight=0 -> dH is a report-only metric).
     """
     V = ctx.V
@@ -2410,14 +2437,14 @@ def _block_descent(ctx, crit, valid_mask, pins, neigh, initial_sequence, rng, tr
         unary part is folded in by the caller via block_stability_potentials; here we add only the
         sel+glob contribution (stability handled separately so its pairwise stays exact)."""
         cur = int(S[p])
-        sel0 = _selective_energy_sum(ctx, S, pins)
+        sel0 = _selective_endpoint_gap(ctx, S, pins)
         glob0 = _global_protonation_dH(ctx, S) if want_global else None
         u = torch.zeros(V, device=ctx.device)
         for a in range(V):
             if invalid[a] or a == cur:
                 continue
             S[p] = a
-            u[a] += wSel * (_selective_energy_sum(ctx, S, pins) - sel0)
+            u[a] += wSel * (_selective_endpoint_gap(ctx, S, pins) - sel0)
             if want_global:
                 g = _global_protonation_dH(ctx, S)
                 if g is not None:
@@ -3238,13 +3265,32 @@ def _selective_energy_of(ctx, seq, center, prot_idx, dep_idxs) -> float:
     return e_p - ed / len(dep_idxs)
 
 
-def _selective_energy_sum(ctx, seq, pins) -> float:
-    """Σ over pinned centers of (e_P - mean_d e_D), all centers locked protonated (each center's gap
-    is measured in the presence of the others). Equals _selective_energy_of for a single pin."""
+def _has_joint_endpoints(pins) -> bool:
+    return all(len(pin.dep_idxs) == 1 for pin in pins)
+
+
+def _selective_endpoint_gap(ctx, seq, pins) -> float:
+    """E(all target tokens) - E(all contrast tokens) on one Potts context.
+
+    Telescoping single-position changes along the same state transition counts
+    every directed energy term exactly once, including centre-centre couplings.
+    Legacy vocabularies with alternative contrast tokens keep their old
+    marginal mean; they do not define a unique joint off state.
+    """
+    if not pins:
+        return 0.0
     s = seq.clone()
     for p in pins:
         s[p.position] = p.prot_idx
-    return float(sum(_selective_energy_of(ctx, s, p.position, p.prot_idx, p.dep_idxs) for p in pins))
+    if len(pins) == 1 or not _has_joint_endpoints(pins):
+        return float(sum(_selective_energy_of(ctx, s, p.position, p.prot_idx, p.dep_idxs) for p in pins))
+    differences = []
+    for p in pins:
+        off = p.dep_idxs[0]
+        field = ctx.scorer.cond_energy_at(s, p.position)
+        differences.append(float(field[p.prot_idx]) - float(field[off]))
+        s[p.position] = off
+    return math.fsum(differences)
 
 
 # ---------------------------------------------------------------------------
@@ -3292,7 +3338,9 @@ def _place_random(ctx, crit, region_idx, prot_idx, dep_idxs, initial_sequence, r
 
 
 def _locked_selective_score(ctx, field_fn, seq, pins) -> float:
-    """Locked joint Σ centers (e_P - min_d e_D) from ONE field_fn(S) call (all centers locked)."""
+    """Rank Potts plans by their joint endpoint gap; retain the decoder's placement heuristic."""
+    if field_fn is ctx.field_potts and len(pins) > 1 and _has_joint_endpoints(pins):
+        return _selective_endpoint_gap(ctx, seq, pins)
     S = seq.clone()
     for p in pins:
         S[p.position] = p.prot_idx

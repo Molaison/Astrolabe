@@ -540,12 +540,14 @@ def _looks_like_path(value: str) -> bool:
 
 
 def _doctor_scan_env(env_path, resolve):  # type: (pathlib.Path, bool) -> List[DoctorItem]
+    from astrolabe.ph_protocol import PROPKA_PYTHON_KEY
+
     cfg = OmegaConf.load(str(env_path))
     as_obj = OmegaConf.to_container(cfg, resolve=resolve)
     items = []  # type: List[DoctorItem]
 
     for key, value in _iter_string_leaves(as_obj):
-        if not _looks_like_path(value):
+        if key != PROPKA_PYTHON_KEY and not _looks_like_path(value):
             continue
         if "${" in value:
             items.append(DoctorItem(key=key, value=value, exists=None, kind="unknown"))
@@ -5597,26 +5599,33 @@ def _expand_user_vars(raw: str) -> str:
     return os.path.expanduser(os.path.expandvars(raw))
 
 
-def _candidate_env_paths(value: str, *, env_path: pathlib.Path | None = None) -> list[pathlib.Path]:
+def _candidate_env_paths(
+    value: str, *, env_path: pathlib.Path | None = None, preserve_final_symlink: bool = False,
+) -> list[pathlib.Path]:
     expanded = _expand_user_vars(value)
     raw_path = pathlib.Path(expanded)
     if raw_path.is_absolute():
         return [raw_path]
 
+    def resolve_candidate(path: pathlib.Path) -> pathlib.Path:
+        return (path.parent.resolve() / path.name) if preserve_final_symlink else path.resolve()
+
     candidates: list[pathlib.Path] = []
     if env_path is not None:
-        candidates.append((env_path.expanduser().resolve().parent / raw_path).resolve())
-    repo_candidate = (_repo_root() / raw_path).resolve()
+        candidates.append(resolve_candidate(env_path.expanduser().resolve().parent / raw_path))
+    repo_candidate = resolve_candidate(_repo_root() / raw_path)
     if repo_candidate not in candidates:
         candidates.append(repo_candidate)
-    cwd_candidate = (pathlib.Path.cwd() / raw_path).resolve()
+    cwd_candidate = resolve_candidate(pathlib.Path.cwd() / raw_path)
     if cwd_candidate not in candidates:
         candidates.append(cwd_candidate)
     return candidates
 
 
-def _resolve_existing_env_path(value: str, *, env_path: pathlib.Path | None = None) -> pathlib.Path | None:
-    for candidate in _candidate_env_paths(value, env_path=env_path):
+def _resolve_existing_env_path(
+    value: str, *, env_path: pathlib.Path | None = None, preserve_final_symlink: bool = False,
+) -> pathlib.Path | None:
+    for candidate in _candidate_env_paths(value, env_path=env_path, preserve_final_symlink=preserve_final_symlink):
         if candidate.exists():
             return candidate
     return None
@@ -6008,6 +6017,22 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
             _doctor_env_repo_file_items(req, env_obj, env_path=env_path)
         )
 
+    if resolve:
+        from astrolabe.ph_protocol import PROPKA_PYTHON_KEY
+        from astrolabe.propka_runtime import probe_propka_python
+
+        for index, item in enumerate(items):
+            if item.key == PROPKA_PYTHON_KEY and item.exists is True:
+                python = _resolve_existing_env_path(
+                    item.value, env_path=env_path, preserve_final_symlink=True,
+                ) or item.value
+                try:
+                    path = probe_propka_python(python)
+                except ValueError as exc:
+                    items[index] = DoctorItem(item.key, item.value, False, str(exc))
+                else:
+                    items[index] = DoctorItem(item.key, path, True, "PROPKA 3.5.1 worker imports passed")
+
     items_sorted = sorted(items, key=lambda it: str(it.key))
 
     missing = [it for it in items_sorted if it.exists is False]
@@ -6137,6 +6162,8 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
                 base_hint = "set env vars or use --resolve"
                 if env_var:
                     base_hint = f"set env var {env_var} (shell or .env) or use --resolve"
+            elif resolve and item.key == PROPKA_PYTHON_KEY and item.kind.startswith(f"{PROPKA_PYTHON_KEY}:"):
+                base_hint = item.kind.removeprefix(f"{PROPKA_PYTHON_KEY}: ")
             else:
                 base_hint = "mount or edit env.yaml"
             reason = reason_map.get(str(item.key))

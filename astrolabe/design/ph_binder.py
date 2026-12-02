@@ -198,7 +198,7 @@ def _proton(raw, binder, endpoints, *, placed):
         raise ValueError("placement_by and placement_region apply to native centre placement")
     # The native global readout is always low-minus-high pH and does not
     # follow the centre target/contrast direction. Keep it report-only here.
-    result = {"_type": "proton_pottsmpnn", "binder_chain": binder,
+    result = {"_type": "proton_pottsmpnn", "binder_chain": binder, "require_joint_two_state": True,
               "criteria": {**criteria, "dep_map": contrast, "selective": True, "global_weight": 0.0}}
     if placed:
         result["preserve_placed_residues"] = True

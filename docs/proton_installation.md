@@ -9,7 +9,11 @@ The patches preserve the design mask and add the existing histidine/network
 proposal behavior and chain-qualified target centres. Target-centred Potts
 block descent requires the patched source. A configured external checkout
 without this patch is rejected rather than interpreting a target residue
-number on the binder. Unqualified binder centres keep their prior runtime path.
+number on the binder. Multi-centre `design ph-binder` requires the joint
+endpoint patch even for binder-only centres: its objective switches all
+selected centres as a group, not a sum of one-at-a-time flips. The pH
+protocol rejects an older external checkout rather than using its marginal
+objective. Single unqualified binder centres keep their prior runtime path.
 
 The public source archive contains these sources and patches. The Python wheel
 contains the Astrolabe interfaces; it does not contain vendor code. Run model

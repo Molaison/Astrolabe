@@ -775,6 +775,8 @@ class ProtonPottsMPNNRunner:
             }
             if "structure_chain_sequences" in features:
                 payload["structure_chain_sequences"] = features["structure_chain_sequences"]
+            if features.get("require_joint_two_state"):
+                payload["require_joint_two_state"] = True
             self._request_index += 1
             with self._scientific_request(payload, "request_roundtrip") as response:
                 selected = response.get("selected")

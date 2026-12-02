@@ -84,13 +84,6 @@ def validate_scoring_settings(family, kind, options, *, path, check_paths) -> li
             fail(key, "asset does not exist")
 
     if family == "loss":
-        if kind == "ph_binding_endpoint" and options.get("metric") == "wyman" and check_paths:
-            from astrolabe.ph_protocol import propka_python_path
-
-            try:
-                propka_python_path(options.get("wyman_python"))
-            except ValueError as exc:
-                errors.append(f"{path}: {exc}")
         if kind in _CHAIN_PAIRS:
             for key in ("chain_a", "chain_b"):
                 chain(key, multiple=True)

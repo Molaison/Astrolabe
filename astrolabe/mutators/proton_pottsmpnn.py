@@ -551,6 +551,7 @@ class ProtonPottsMPNNMutator(Mutator):
         preserve_placed_residues=False,
         center_selector=None,
         selector_center_tokens=None,
+        require_joint_two_state=False,
     ):
         self.runner = sequence_model_runner
         if not isinstance(network_only, bool):
@@ -582,6 +583,9 @@ class ProtonPottsMPNNMutator(Mutator):
 
         if not isinstance(preserve_placed_residues, bool):
             raise ValueError("preserve_placed_residues must be boolean")
+        if not isinstance(require_joint_two_state, bool):
+            raise ValueError("require_joint_two_state must be boolean")
+        self.require_joint_two_state = require_joint_two_state
         self.placement_center_tokens = dict(placement_center_tokens or {})
         self.center_selector = center_selector
         self.selector_center_tokens = dict(selector_center_tokens or {})
@@ -968,6 +972,7 @@ class ProtonPottsMPNNMutator(Mutator):
                    if structure_chain_sequences is not None else {}),
                 "fixed_positions": fixed_positions,
                 "criteria": criteria,
+                **({"require_joint_two_state": True} if self.require_joint_two_state else {}),
                 "max_mutations": budget,
                 "pin_budget": pin_budget,
                 **({"placed_identities": {site.position: site.identity for site in (*placed_binder, *binder_centers)}}

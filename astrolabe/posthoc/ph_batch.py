@@ -340,6 +340,9 @@ def run(config_path, out_dir, *, dry_run=False):
     config = _load(Path(config_path))
     if dry_run:
         return dict(config, status="preview")
+    from astrolabe.propka_runtime import probe_propka_python
+
+    probe_propka_python(config["wyman_python"])
     root = Path(out_dir).absolute() / "ph_batch"
     root.mkdir(parents=True)
     _write_json(root / "effective_config.json", dict(

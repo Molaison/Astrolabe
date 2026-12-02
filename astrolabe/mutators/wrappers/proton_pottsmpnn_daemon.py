@@ -688,6 +688,12 @@ def _infer(runtime, message: dict[str, Any], output_dir: Path) -> dict[str, Any]
     criteria = _validate_criteria(
         criteria_cls, dict(message.get("criteria") or {}), max_mutations
     )
+    center_count = (len(criteria.get("explicit_centers") or criteria.get("center_types") or [])
+                    or int(criteria.get("center_count", 1)))
+    joint_required = message.get("require_joint_two_state", False) and center_count > 1
+    if joint_required and not getattr(engine, "supports_joint_endpoint_selectivity", False):
+        raise ValueError("Multi-centre two-state design requires the joint endpoint patch in Proton; "
+                         "set GH_PROTON_POTTSMPNN_REPO to the Astrolabe-patched source.")
     _validate_explicit_centers(criteria, token_aa, binder_chain, fixed_positions)
     chain_qualified = any("chain_id" in center for center in criteria.get("explicit_centers") or [])
     if chain_qualified:
@@ -722,6 +728,8 @@ def _infer(runtime, message: dict[str, Any], output_dir: Path) -> dict[str, Any]
         raise RuntimeError("Proton-PottsMPNN engine returned no designs.")
     selected = designs[0]
     selected_metadata = _design_metadata(selected)
+    if joint_required and selected_metadata.get("selective_energy_definition") != "joint_target_minus_contrast":
+        raise RuntimeError("Proton-PottsMPNN did not use the jointly switched endpoints for this multi-centre request.")
     if chain_qualified:
         _validate_center_observations(selected_metadata, criteria, binder_chain)
     if str(selected.canonical_sequence) != str(selected.canonical_sequence).strip().upper():

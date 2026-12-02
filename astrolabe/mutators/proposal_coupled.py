@@ -120,6 +120,9 @@ def _proton_proposal(request):
             "native_designable_budget": feature["criteria"]["max_mutations"],
             "pin_budget": feature["pin_budget"],
             "realized_edits": telemetry[assembly]["n_edits"],
+            **({key: native["selected"][key] for key in (
+                "selective_energy", "selective_energy_definition", "potts_energy", "contrast_potts_energy",
+            ) if key in native["selected"]} if "selective_energy_definition" in native["selected"] else {}),
             **({"center_states": native["selected"]["center_state_observations"]}
                if "center_state_observations" in native["selected"] else {}),
             **({"placement_source": {

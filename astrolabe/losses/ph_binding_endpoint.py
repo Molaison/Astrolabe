@@ -97,7 +97,7 @@ def endpoint_difference(states):
 
 def proton_table_gap(table, eidx, sequence, rows, token_to_idx, local_residues, *,
                      residue_types=("H",), pair_evidence=False):
-    """Pure audited H(P)-H(S), promoting entries BEFORE subtraction/reduction.
+    """Joint H(P...P)-H(S...S), promoting entries BEFORE subtraction/reduction.
 
     ``rows`` must contain key and canonical resname in token order. Masks are
     projected into this context; the three-context API checks global coverage.
@@ -208,6 +208,7 @@ def rosetta_endpoint_from_poses(poses, scorefxn, local_residues):
 
 def _run_worker(request, python_bin, evidence_dir=None):
     from contextlib import nullcontext
+    from astrolabe.propka_runtime import endpoint_worker_env
 
     workspace = (tempfile.TemporaryDirectory(prefix="astrolabe-ph-endpoint-")
                  if evidence_dir is None else nullcontext(evidence_dir))
@@ -216,17 +217,9 @@ def _run_worker(request, python_bin, evidence_dir=None):
         source = root / "request.json"
         with source.open("x") as stream:
             json.dump(request, stream, allow_nan=False, indent=2)
-        env = os.environ.copy()
-        env.update(CUDA_VISIBLE_DEVICES="", PYTHONDONTWRITEBYTECODE="1", PYTHONHASHSEED="0",
-                   OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1",
-                   NUMEXPR_NUM_THREADS="1", BLIS_NUM_THREADS="1", VECLIB_MAXIMUM_THREADS="1")
-        # Match the isolated Proton runner, never inherit the host's package path.
-        if request["kind"] in {"proton", "design", "wyman"}:
-            env.pop("PYTHONPATH", None)
-            env.pop("APPTAINERENV_PYTHONPATH", None)
         proc = subprocess.run([str(python_bin), "-B", str(Path(__file__).resolve()),
                                str(source), str(root / "result.json")],
-                              cwd=root, env=env, capture_output=True, text=True)
+                              cwd=root, env=endpoint_worker_env(request["kind"]), capture_output=True, text=True)
         if evidence_dir is not None:
             (root / "stdout.log").write_text(proc.stdout)
             (root / "stderr.log").write_text(proc.stderr)
@@ -697,13 +690,21 @@ def _wyman_result(systems, residues, ph_window):
                 formula="-integral_low^high(nH_complex-nH_free)dpH")
 
 
+def _propka_run():
+    from propka import run
+    from importlib.metadata import version
+
+    __import__("Bio.PDB")  # Worker also needs the structure parser when preparing the three systems.
+    _require(version("propka") == "3.5.1", "Expected qualified PROPKA 3.5.1")
+    return run
+
+
 def _wyman_worker(request):
     """rev49 PROPKA/HH interface on explicitly UNRELAXED AF3 geometry."""
     import contextlib
     import logging
-    import propka.run
-    from importlib.metadata import version
-    _require(version("propka") == "3.5.1", "Expected qualified PROPKA 3.5.1")
+
+    propka_run = _propka_run()
     root = Path.cwd()
     paths, residues = _prepare_original(request["path"], request["binder_chains"],
                                         request["target_chains"], request["local_residues"], root)
@@ -731,7 +732,7 @@ def _wyman_worker(request):
                 logging.getLogger().addHandler(handler)
                 try:
                     os.chdir(output)
-                    mol = propka.run.single(str(path), write_pka=True)
+                    mol = propka_run.single(str(path), write_pka=True)
                 finally:
                     os.chdir(root)
                     logging.getLogger().removeHandler(handler)
@@ -784,6 +785,9 @@ def _live_cached(request_json, source_sha256):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--check-propka"]:
+        _propka_run()
+        raise SystemExit(0)
     request = json.loads(Path(sys.argv[1]).read_text())
     workers = {"proton": _proton_worker, "rosetta": _rosetta_worker, "wyman": _wyman_worker,
                "design": _proton_design_worker, "thread": _thread_worker}
