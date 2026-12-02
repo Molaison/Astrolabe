@@ -15,7 +15,7 @@
 | P1 | **Protenix 数值对照不确定，BioEmu2 编译未达精确对照。** Protenix 候选和未修改基线复跑都超过原精确坐标阈值，当前不能归因。本轮 BioEmu2 可选编译超过精确容差，仍默认关闭；AF3 只验证已选签名下的等长序列变化。 | Protenix 先建立同条件基线复跑的可重复范围，再用事前确定的比较指标评估候选；BioEmu2 在同后端环境固定编译器、精度及采样条件复验，达不到原口径时不改默认。其余适用后端分别核对冷/热执行、序列值变化复用及静态形状变化失效，报告实际样本数、输出偏差及完成耗时。 |
 | P2 | **AF3 混合 IPSAE2 的部分输入仍缺实测。** `Astrolabe-izo.56` 的显式方向和 `Astrolabe-izo.43` 的对象对与具名组已用 `.53` 的 AF3 样本对照固定 IPSAE2，覆盖蛋白 PTM、RNA、单 CCD 配体及离子。完整未修饰蛋白链对和标准蛋白具名子区间见 `Astrolabe-izo.3` 和 `Astrolabe-izo.51`。 | 仍缺 DNA、修饰核苷酸、混合多样本归约和高于 2 Å 的 `d0` 对照。已交付范围及原始证据见[执行验收](08_evaluator_score_execution.md)。 |
 | P2 | **其余后端的输出轴、范围和经验性新能力继续补证。** `08` 的逐后端矩阵还有 CPU/归档以外的缺项，包括 RF3 / Chai-1 / Boltz-1 / Mol-1 / OpenDDE、ESMFold、RNA 后端和 Rosetta 的真实入口。独立跨模型复核没有返回可采信结果。 | 以目标分支真实 registry 为清单逐行关闭；沿公开入口、原生记录和实际调用核对字段、样本轴、单位及独有条件。新发现的等价语义纳入已有类型，不能等价则明确为专有能力。缺失字段保持缺失，天然不支持和本轮未验收分开记录。 |
-| 未排期 | **Core 样本轴已接通 opt-in 的实时 Selector Loss，未覆盖各原生布局和持久恢复。** AF3 已回放四份原生 pLDDT/PAE 样本；PDE 与显式配体轴只有 CPU 对照。旧配置仍消费 legacy `residue_order`。 | 按 [Selector/Loss 交接](09_selector.md#selector-loss-evidence)核对其他后端和持久边界。Evaluator 要提供实际原子/残基/token 标签，不从最佳坐标猜测其他样本的轴，也不能改变旧归约。 |
+| 未排期 | **Core 样本轴仍需补齐原生布局和默认留存范围。** AF3 已回放四份原生 pLDDT/PAE 样本，PDE 与显式配体轴已有 CPU 对照。`Astrolabe-izo.59` 已通过 typed Runtime 冷读既有两样本 pLDDT/PDE，新增预测为 0。 | 按[交接合同](09_selector.md#selector-loss-evidence)核对其他后端的实际原子/残基/token 标签，按 `Astrolabe-izo.29` 确定配置型 Raw 的默认留存范围和查询覆盖。旧配置仍消费 legacy `residue_order` 并保留原归约。 |
 
 ## 续做约定
 
