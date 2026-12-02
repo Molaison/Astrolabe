@@ -698,3 +698,44 @@ USalign 显示精度）。两种基线与 `exact` 的两步 CIF 各有 168 条�
 输入下的短链结构接近、完整激活与进程复用。1.0.0 默认迁移所需的数值
 等价性仍未得到确认。公开交付、Structset 评分、输入和坐标比对保存在
 `/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-opendde-fixed-input.7hMX25jW`。
+
+<a id="opendde-deterministic-replay"></a>
+
+#### OpenDDE 逐位等价的确定性对照
+
+原三档 Uplift 回执均记录 f102 RTX 3090 GPU 0、共享 `no-wait`、
+每进程 23552 MiB 预算，准入时均有 24125 MiB 空闲。原配置保留
+`deterministic: false`，其坐标及置信度差异仍以原交付为准。
+
+固定 kit 的[逐位等价声明](https://github.com/anthropics/uplifting-biomolecular-modeling/blob/f4f62fa6592ae4938d49b1757bea0cfeff9f468e/opendde/README.md#notes)
+以 1.1.1 stock 和 `--det 1` 为条件。用本地 `main` `7bd504b` 在同卡
+另作诊断。沿用同一 20 残基输入、`opendde_v1`、`opendde.pt`、seed 17、
+FP32、2 recycles、20 diffusion steps 和每请求 1 个样本。按上游配方
+显式设置 `deterministic: true` 和 `CUBLAS_WORKSPACE_CONFIG=:4096:8`。
+三档沿用同一 GPU 和共享 `no-wait` 预算，各用独立空编译缓存。
+各档交付的模型输入 JSON 与该档原请求逐步骤同值。
+
+| Runner | Uplift attempt | worker PID / 可见加载次数 | 模型加载（秒） | 首请求 / 暖请求往返（秒） |
+| --- | --- | ---: | ---: | ---: |
+| 原生 1.0.0 | `8e177d4dc7da4902b73d0a09be3c6665` | 2094513 / 未发布 | 未发布 | 17.28 / 13.47 |
+| 1.1.1 served `off` | `94ba1c50264a4a37935fabf5cd9b8b76` | 2031569 / 1 | 16.15 | 86.39 / 3.73 |
+| 1.1.1 served `exact` | `5f90d55a8d144ff78e74e040bd8fde0b` | 2050517 / 1 | 17.64 | 86.94 / 3.19 |
+
+首请求从 worker 就绪后起算，每档首、暖各一次。从 Uplift 分配
+任务到 worker 就绪，三档依次为 156.42、27.29、33.21 秒。
+各档交付 2 份 CIF，同一进程的两份 CIF 仅请求名称不同。1.1.1
+served `off` 和 `exact` 的 CIF 按请求配对逐文件一致。
+Structset 的 4 项已发布置信度在这 4 个 served 请求中逐项
+同值，pLDDT（0–1）为 0.7734510040，pTM 为 0.1858816594，iPTM
+为 0，全局 PDE 为 0.0457388401 Å。`exact` 两次均
+`active=true`、`partial=false`，`stepgraph` 累计计数为 19、37。
+20 token 触发 kit 的短输入规则，三角乘法（低于 101 token）和
+三角注意力（低于 300 token）走 stock 路径。
+
+原生 1.0.0 与 served `exact` 的两对 CIF 各有 168 条原子记录出现
+坐标差异，均对齐 20/20 个 Cα，USalign RMSD 显示为 0.00 Å。
+原生两次的 pLDDT 为 0.7734094238，pTM 为 0.1858843267，
+全局 PDE 为 0.0457348406 Å。确定性配方使各档在本输入上重复一致，
+跨版本仍有差异，原配置的默认切换条件尚未满足。Uplift 终态、Structset
+评分、请求追踪及坐标对照保存在
+`/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-opendde-determinism.6oscJUGK`。

@@ -104,7 +104,7 @@ evaluator registry (20 backends; `mol1` and `mol-1` count as one).
 |---|---|---|
 | Exact structures delivered on H800; numerical parity open | ESMFold2, Protenix v2 | ESMFold2 reported a configured provider. Protenix reported an applied provider after binding the resident runner hooks. Both showed coordinate and confidence differences under the existing seed and precision settings. |
 | Same-input GPU parity at the kit pin | RF3 | The restored Foundry `4010e3e2e` deployment reproduced the coordinate and confidence match on a second RTX 3090, with two requests and one load per worker. The worker rejects the site's `e760139` source. |
-| Served GPU path verified; numerical differences measured | OpenDDE 1.1.1 | Two fixed-input requests each for native 1.0.0, served `off`, and served `exact` finished on the same RTX 3090. Every paired Cα RMSD rounds to 0.00 Å. The published atom coordinates and confidence values differ. |
+| Served GPU parity under the deterministic recipe | OpenDDE 1.1.1 | On two matched requests, the recipe gave identical CIFs and published confidence values for served `off` and `exact`. Native 1.0.0 produced different atom coordinates and confidence values with both the original settings and the deterministic recipe. |
 | Exact delivered from main; numerical parity open | Chai-1 | The pinned wheel used one exact model load for both requests. Matched inputs on the same RTX 3090 showed coordinate and confidence differences. The deployed vendored source also exposes cyclic encoding absent from the kit wheel. |
 | Published kit pins a different model | licensed AF3, Boltz-1, ESMFold v1 | The real Astrolabe CLI refused these three exact requests. The corresponding kits pin OF3-converted P2, Boltz-2 and ESMFold2. |
 | No corresponding kit for this backend | AF2, Mol-1, RhoFold, DRfold2, NUMonomer, Zfold, RNAbpFlow, BioEmu2 | AF2 initial-guess is not the generic AF2 evaluator. BioEmu2 generates an ensemble; a predicted structure is not a substitute. |
@@ -217,6 +217,12 @@ requires an active, complete kit report after each request. The raw request
 directory's `opendde_execution_provider.json` records the kit's process-wide
 lever counters, fallbacks, input-dependent exclusions and any refusal reason.
 Omitting the provider entry selects the original native staged evaluator.
+
+The kit's bitwise parity claim applies to stock 1.1.1 with the upstream
+deterministic recipe. In Astrolabe the diagnostic used `deterministic: true`
+and `CUBLAS_WORKSPACE_CONFIG=:4096:8` from process startup. The original task
+left deterministic algorithms disabled. See the
+[same-device replay](development/08_evaluator_score_execution.md#opendde-deterministic-replay).
 
 ## Environment names
 
