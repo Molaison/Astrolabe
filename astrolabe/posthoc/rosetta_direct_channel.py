@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Sequence
+from uuid import uuid4
 
 import numpy as np
 
@@ -399,6 +400,7 @@ def run_pocket_fixed_screen(
     )
 
     rows: list[dict[str, Any]] = []
+    screen_request = uuid4().hex
     for variant in plan["variants"]:
         variant_name = str(variant["name"])
         variant_dir = runs_dir / variant_name
@@ -439,6 +441,7 @@ def run_pocket_fixed_screen(
             radius_gate_path_len_threshold=radius_gate_path_len_threshold,
             hole_executable=hole_executable,
             hole_radius_file=hole_radius_file,
+            screen_request=screen_request,
         )
         row = {
             "variant": variant_name,
@@ -457,7 +460,7 @@ def run_pocket_fixed_screen(
             ),
             "mutated_structure_path": str(mutated_path),
             "mutation_plan_path": str(mutation_plan_path),
-            "channel_hole_dir": str((variant_dir / "channel_hole").resolve()),
+            "channel_hole_dir": str(metrics["channel_hole_dir"]),
             "best_channel_min_radius": float(metrics["best_channel_min_radius"]),
             "best_channel_effective_path_len": float(metrics["best_channel_effective_path_len"]),
             "channel_hole": float(metrics["channel_hole"]),
@@ -821,19 +824,37 @@ def score_mutated_structure(
     radius_gate_path_len_threshold: float = 40.0,
     hole_executable: str | None = None,
     hole_radius_file: str | None = None,
+    screen_request: str | None = None,
 ) -> dict[str, object]:
-    from astrolabe.losses.channel_hole import compute_channel_hole_metrics_for_structure
+    from astrolabe.hole_scan import DIRECT_SCAN_DIRECTORY, bound_coordinate_scan
+    from astrolabe.losses.channel_hole import (
+        DEFAULT_SOFTPLUS_RADIUS_TARGET,
+        DEFAULT_SOFTPLUS_RADIUS_TEMPERATURE,
+        FRAME_SOURCE_REFERENCE_SPHERES,
+        _alignment_chain_tokens,
+        _resolve_hole_executable,
+        _resolve_hole_radius_file,
+    )
 
-    return compute_channel_hole_metrics_for_structure(
+    settings = {
+        "frame_source": FRAME_SOURCE_REFERENCE_SPHERES,
+        "alignment_chains": list(_alignment_chain_tokens(alignment_chains)),
+        "lateral_step": float(lateral_step),
+        "end_radius": float(end_radius),
+        "effective_radius_cutoff": float(effective_radius_cutoff),
+        "radius_gate_path_len_threshold": float(radius_gate_path_len_threshold),
+        "softplus_target_min_radius": DEFAULT_SOFTPLUS_RADIUS_TARGET,
+        "softplus_temperature": DEFAULT_SOFTPLUS_RADIUS_TEMPERATURE,
+    }
+    scan_dir, metrics = bound_coordinate_scan(
+        Path(output_dir).expanduser().resolve() / DIRECT_SCAN_DIRECTORY,
         structure_path=structure_path,
         reference_structure_path=reference_structure_path,
         reference_spheres_path=reference_spheres_path,
-        output_dir=output_dir,
-        alignment_chains=alignment_chains,
-        lateral_step=lateral_step,
-        end_radius=end_radius,
-        effective_radius_cutoff=effective_radius_cutoff,
-        radius_gate_path_len_threshold=radius_gate_path_len_threshold,
-        hole_executable=hole_executable,
-        hole_radius_file=hole_radius_file,
+        purpose="posthoc_screen",
+        executions=[] if screen_request is None else [{"screen_request": screen_request}],
+        hole_executable=_resolve_hole_executable(hole_executable),
+        hole_radius_file=_resolve_hole_radius_file(hole_radius_file),
+        settings=settings,
     )
+    return {**metrics, "channel_hole_dir": str(scan_dir)}

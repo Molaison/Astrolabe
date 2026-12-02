@@ -787,6 +787,12 @@ recorded reduction settings. When multiple direct scans qualify for one step
 and complex, the report records the ambiguity and leaves the derived values
 unset. Each bound scan remains available through its own receipt.
 
+`posthoc channel-screen` also publishes a bound scan for each variant. Its
+`channel_hole_dir` column points to the verified scan from that invocation.
+Running a screen again in the same output root gives the new invocation its own
+scan directory and leaves earlier scans accessible. Each invocation still
+uses HOLE's native default random seed.
+
 Native Trial now takes its objective configuration from `LossEngine` after stage
 setup. It includes active Loss definitions and the expression aliases they use.
 On f102, `run -t container_smoke --standalone` completed with the environment

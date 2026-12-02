@@ -777,6 +777,14 @@ def _channel_hole_output_dir(oligo_name: str) -> pathlib.Path:
     return pathlib.Path(root).expanduser().resolve() / "channel_hole" / f"step_{step:03d}_{oligo_name}"
 
 
+def _alignment_chain_tokens(alignment_chains: str | Sequence[str] | None) -> tuple[str, ...]:
+    if alignment_chains is None:
+        return ()
+    if isinstance(alignment_chains, str):
+        return tuple(token for token in re.split(r"[,\s]+", alignment_chains) if token)
+    return tuple(str(token) for token in alignment_chains if str(token).strip())
+
+
 def compute_channel_hole_metrics_for_structure(
     *,
     structure_path: str | pathlib.Path,
@@ -801,16 +809,7 @@ def compute_channel_hole_metrics_for_structure(
 ) -> dict[str, Any]:
     hole_exec = _resolve_hole_executable(hole_executable)
     hole_radius = _resolve_hole_radius_file(hole_radius_file)
-    if alignment_chains is None:
-        alignment_chain_tokens: tuple[str, ...] = ()
-    elif isinstance(alignment_chains, str):
-        alignment_chain_tokens = tuple(
-            token for token in re.split(r"[,\s]+", alignment_chains) if token
-        )
-    else:
-        alignment_chain_tokens = tuple(
-            str(token) for token in alignment_chains if str(token).strip()
-        )
+    alignment_chain_tokens = _alignment_chain_tokens(alignment_chains)
     structure = _as_path(structure_path).expanduser().resolve()
     output_root = _as_path(output_dir).expanduser().resolve()
     frame_source_norm = _normalize_frame_source(frame_source)
@@ -891,7 +890,7 @@ def _channel_hole_metrics_by_oligo(
     hole_executable: str | None = None,
     hole_radius_file: str | None = None,
 ) -> dict[str, dict[str, Any]]:
-    from astrolabe.hole_scan import bound_direct_scan
+    from astrolabe.hole_scan import DIRECT_SCAN_DIRECTORY, bound_coordinate_scan
 
     context = global_config.build_runtime_context()
     options = hole_asset_options(
@@ -899,13 +898,7 @@ def _channel_hole_metrics_by_oligo(
         {key: context.get_const(key, None) for key in ("hole_path", "hole_radius_file")},
     )
     assets = require_hole_assets("direct HOLE Loss", options)
-    if alignment_chains is None:
-        chain_ids = []
-    elif isinstance(alignment_chains, str):
-        chain_ids = [token for token in re.split(r"[,\s]+", alignment_chains) if token]
-    else:
-        chain_ids = [str(token) for token in alignment_chains if str(token).strip()]
-
+    chain_ids = list(_alignment_chain_tokens(alignment_chains))
     frame_source_norm = _normalize_frame_source(frame_source)
     settings = {
         "frame_source": frame_source_norm,
@@ -940,11 +933,12 @@ def _channel_hole_metrics_by_oligo(
              "evaluator": record.backend_alias, "stage": record.execution_stage}
             for record in records if record.input.oligomer == oligo_name
         ]
-        out[oligo_name] = bound_direct_scan(
-            _channel_hole_output_dir(oligo_name),
+        _, out[oligo_name] = bound_coordinate_scan(
+            _channel_hole_output_dir(oligo_name) / DIRECT_SCAN_DIRECTORY,
             structure_path=structure_path_like,
             reference_structure_path=reference_structure,
             reference_spheres_path=reference_spheres,
+            purpose="direct_loss",
             executions=executions,
             settings=scan_options,
             **assets,

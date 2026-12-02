@@ -27,7 +27,7 @@ _MANIFEST = "scan-binding.json"
 _ALIGNED = "input__channel_hole_aligned.pdb"
 _EXACT = "input__channel_hole_exact_cyclic.pdb"
 _SUMMARY = "scan_summary.tsv"
-_DIRECT_SCANS = "direct-scans"
+DIRECT_SCAN_DIRECTORY = "direct-scans"
 
 
 class AmbiguousDirectScans(ValueError):
@@ -130,25 +130,26 @@ def bound_selector_scan(
         executable=_resolve_hole_executable(hole_executable),
         radius_file=_resolve_hole_radius_file(hole_radius_file),
         settings=settings,
-        allow_legacy=True,
     )
     return scan_dir, scan_dir / _ALIGNED
 
 
-def bound_direct_scan(
-    step_dir: Path,
+def bound_coordinate_scan(
+    root: Path,
     *,
     structure_path,
     reference_structure_path,
     reference_spheres_path,
+    purpose,
     executions,
     hole_executable,
     hole_radius_file,
     settings,
-):
+) -> tuple[Path, dict]:
+    """Run or reuse a direct scan with its own coordinate and assets."""
     path, coordinates, evidence = _read_input(structure_path)
-    _, rows = _bound_scan(
-        step_dir / _DIRECT_SCANS,
+    scan_dir, rows = _bound_scan(
+        root,
         coordinates=coordinates,
         coordinate_evidence={"kind": "file", **evidence, "executions": executions},
         coordinate_suffix=path.suffix,
@@ -157,8 +158,9 @@ def bound_direct_scan(
         executable=hole_executable,
         radius_file=hole_radius_file,
         settings=settings,
+        purpose=purpose,
     )
-    return _direct_metrics(rows, settings)
+    return scan_dir, _direct_metrics(rows, settings)
 
 
 def _bound_scan(
@@ -172,7 +174,7 @@ def _bound_scan(
     executable,
     radius_file,
     settings,
-    allow_legacy=False,
+    purpose=None,
 ):
     coordinate_name = f"input{coordinate_suffix}"
     inputs = {coordinate_name: coordinates}
@@ -209,11 +211,11 @@ def _bound_scan(
             "random_seed": "native_default",
         },
     }
-    if not allow_legacy:
-        binding["purpose"] = "direct_loss"
+    if purpose is not None:
+        binding["purpose"] = purpose
     scan_dir = root / _digest(_render_receipt(binding).encode("utf-8"))
     if not scan_dir.exists():
-        if allow_legacy:
+        if purpose is None:
             # Older selector scans bind inputs only. Keep their identity and
             # selection results without manufacturing an output receipt for them.
             legacy_receipt = _render_receipt({**binding, "schema": 1})
@@ -249,7 +251,7 @@ def _bound_scan(
                 receipt = {**binding, "artifacts": artifacts}
                 (pending / _MANIFEST).write_text(_render_receipt(receipt), encoding="utf-8")
             except Exception as error:
-                if not allow_legacy:
+                if purpose is not None:
                     failed_dir = root / Path(scratch).name.replace(".pending-", ".failed-", 1)
                     try:
                         pending.rename(failed_dir)
@@ -301,7 +303,7 @@ def _direct_metrics(rows, settings):
 def direct_step_metrics(step_dir):
     """Read a step summary when it identifies a single direct HOLE scan."""
     legacy = step_dir / _SUMMARY
-    scans = step_dir / _DIRECT_SCANS
+    scans = step_dir / DIRECT_SCAN_DIRECTORY
     directories = sorted(
         path for path in scans.iterdir() if path.is_dir() and not path.name.startswith(".")
     ) if scans.is_dir() else []
