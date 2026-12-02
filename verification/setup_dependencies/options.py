@@ -45,7 +45,7 @@ def _af3_cases(scratch):
         }
 
 
-def _protenix_cases():
+def _protenix_cases(scratch):
     for use, dynamic, expression in product((False, True), (False, True), (False, True)):
         options = [f"{_PX}.use_constraints={_bool(use)}"]
         if expression:
@@ -60,6 +60,32 @@ def _protenix_cases():
             "keys": _PX_CCD | {"weight_path." + variant},
             "checkpoint": "protenix_base_constraint_v0.5.0.pt" if use and dynamic else "protenix-v2.pt",
         }
+    for label, keys, expected_downloads, options in (
+        ("site-checkpoint", {"weight_path.protenix"}, 2, []),
+        ("site-all", {"weight_path.protenix", *_PX_CCD}, 0, []),
+        ("site-constraint", {"weight_path.protenix_constraint"}, 2,
+         [f"{_PX}.use_constraints=true", f"++{_PX}.dynamic_binding_site=true"]),
+    ):
+        yield {
+            "id": f"protenix-{label}", "task": "container_protenix_smoke",
+            "options": [*options, *(f"{key}={scratch / key}" for key in sorted(keys))],
+            "site_protenix_keys": keys, "protenix_downloads": expected_downloads,
+        }
+    target = scratch / "mounted-protenix"
+    host = scratch / "host-protenix"
+    names = {
+        "load_checkpoint_path": "site.pt",
+        "data.ccd_components_file": "components.cif",
+        "data.ccd_components_rdkit_mol_file": "components.pkl",
+    }
+    yield {
+        "id": "protenix-mapped-evaluator-files", "task": "container_protenix_smoke",
+        "options": [f"++{_PX}.{key}={target / name}" for key, name in names.items()],
+        "installer_args": ["--extra-bind", f"{host}:{target}:ro"],
+        "site_protenix_keys": {f"{_PX}.{key}" for key in names},
+        "protenix_downloads": 0,
+        "protenix_host_paths": {str(host / name) for name in names.values()},
+    }
 
 
 def _opendde_cases(scratch):
@@ -165,6 +191,18 @@ def _check_case(plan, case, catalog):
         urls = plan["components"].get("protenix", {}).get("sources", ())
         equal("Protenix checkpoint", [url.rsplit("/", 1)[-1] for url in urls if url.endswith(".pt")],
               [case["checkpoint"]])
+    if "site_protenix_keys" in case:
+        component = plan["components"]["protenix"]
+        equal("Protenix site asset keys", set(component["site_files"]), case["site_protenix_keys"])
+        if len(component["sources"]) != case["protenix_downloads"] or any(
+            url.endswith(".pt") for url in component["sources"]
+        ):
+            problems.append(f"Protenix scheduled unselected managed files: {component['sources']}")
+        if ("protenix" in plan["downloadable_assets"]) != bool(case["protenix_downloads"]):
+            problems.append("Protenix downloadable status differs from its managed source selection")
+        if "protenix_host_paths" in case:
+            equal("Protenix mapped host paths", {file["host_path"] for file in component["site_files"].values()},
+                  case["protenix_host_paths"])
     if "opendde_database_fields" in case:
         equal("OpenDDE FASTA fields", {key.rsplit(".", 1)[-1] for key in plan["opendde_databases"]},
               case["opendde_database_fields"])
@@ -209,7 +247,7 @@ def collect(root):
         scratch = Path(temp)
         install_root = scratch / "uncreated"
         opendde_site_profiles = {}
-        for case in (*_af3_cases(scratch), *_protenix_cases(), *_opendde_cases(scratch),
+        for case in (*_af3_cases(scratch), *_protenix_cases(scratch), *_opendde_cases(scratch),
                      *_rna_secondary_cases(scratch), *_rhofold_cases()):
             argv = [sys.executable, "-B", "scripts/install.py", "--root", str(install_root), "--plan",
                     *case.get("installer_args", []), "--command", "run", "--task", case["task"]]

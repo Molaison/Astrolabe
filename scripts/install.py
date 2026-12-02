@@ -2087,7 +2087,7 @@ def _normalize_opendde_paths(records: dict, *, path_field: str) -> None:
             )
 
 
-def _opendde_extra_binds(extra_binds: Iterable[str]) -> list[tuple[Path, Path]]:
+def _extra_bind_paths(extra_binds: Iterable[str]) -> list[tuple[Path, Path]]:
     supplied_binds = []
     for bind in extra_binds:
         source, _, destination = bind.partition(":")
@@ -2096,7 +2096,7 @@ def _opendde_extra_binds(extra_binds: Iterable[str]) -> list[tuple[Path, Path]]:
     return sorted(supplied_binds, key=lambda pair: len(pair[1].parts))
 
 
-def _opendde_host_path(
+def _host_path_for_bind(
     target: Path, default_host: Path, extra_binds: list[tuple[Path, Path]],
     *, preserve_symlinks: bool = False,
 ) -> tuple[Path, bool]:
@@ -2120,7 +2120,7 @@ def _resolve_opendde_databases(
             target = Path("/models/opendde") / requirement["relative_path"]
         else:
             host = target = Path(root) / requirement["relative_path"]
-        host, already_bound = _opendde_host_path(target, host, extra_binds)
+        host, already_bound = _host_path_for_bind(target, host, extra_binds)
         if already_bound:
             requirement["supplied_bind"] = True
         requirement["host_path"] = str(host)
@@ -2178,7 +2178,7 @@ def _prepare_opendde_model_binds(
         checkpoint = model["checkpoint"]
         if root not in (None, "${weight_path.opendde}"):
             container_root = Path(root)
-            host_root, already_bound = _opendde_host_path(container_root, container_root, extra_binds)
+            host_root, already_bound = _host_path_for_bind(container_root, container_root, extra_binds)
             if not already_bound:
                 _append_bind(binds, host_root, root)
             common_files = OPENDDE_CHEMISTRY_FILES
@@ -2186,15 +2186,15 @@ def _prepare_opendde_model_binds(
                 common_files = tuple(path for path in OPENDDE_ASSET_REL_PATHS if path.startswith("common/"))
             for rel_path in common_files:
                 target = container_root / rel_path
-                host, _ = _opendde_host_path(target, target, extra_binds)
+                host, _ = _host_path_for_bind(target, target, extra_binds)
                 consumers_by_path.setdefault(host, []).append(alias)
             if checkpoint is None:
                 target = container_root / OPENDDE_DEFAULT_CHECKPOINT
-                host, _ = _opendde_host_path(target, target, extra_binds)
+                host, _ = _host_path_for_bind(target, target, extra_binds)
                 consumers_by_path.setdefault(host, []).append(alias)
         if checkpoint is not None:
             target = Path(checkpoint)
-            host, already_bound = _opendde_host_path(target, target, extra_binds)
+            host, already_bound = _host_path_for_bind(target, target, extra_binds)
             if not already_bound:
                 _append_bind(binds, host, f"{checkpoint}:ro")
             consumers_by_path.setdefault(host, []).append(alias)
@@ -3399,7 +3399,7 @@ def _preflight_selected_resources(
         "surfpro": "SurfPro runtime/checkpoint",
     }
     missing = [
-        f"{labels[name]}:{path}"
+        f"{labels.get(name, name)}:{path}"
         for name in selected_set & DOWNLOADABLE_ASSET_SOFTWARE
         for path in markers.get(name, ())
         if not _marker_ready(path)
@@ -3491,7 +3491,9 @@ def _expected_marker_sha256(
     if name == "ligandmpnn":
         return LIGANDMPNN_SHA256.get(marker.name)
     if name == "protenix":
-        return PROTENIX_ASSET_SHA256[protenix_asset_rel_paths[marker_index]]
+        if marker_index < len(protenix_asset_rel_paths):
+            return PROTENIX_ASSET_SHA256[protenix_asset_rel_paths[marker_index]]
+        return None
     if name == "boltz":
         return BOLTZ_ASSET_SHA256.get(marker.name)
     if name == "chai1":
@@ -4621,7 +4623,7 @@ def main(argv: list[str] | None = None) -> int:
 
             from astrolabe.cli import _compose_run_task, resolve_command_requirements
             from astrolabe.environment_plan import (
-                _command_path, plan_command_environment, plan_environment,
+                _absolute_site_path, _command_path, _uses_runner_env, plan_command_environment, plan_environment,
                 selected_configuration, selected_environment_paths,
             )
             from astrolabe.runtime_requirements import task_requirements
@@ -4645,6 +4647,22 @@ def main(argv: list[str] | None = None) -> int:
                     item for item in plan["backend_resources"] if _site_backend_resource(item)
                 ]
                 plan["environment_paths"] = selected_environment_paths(task, requirements["required_env_keys"])
+                protenix_paths = {}
+                for rel_path, key in PROTENIX_CONFIG_BY_REL_PATH.items():
+                    if key not in requirements["required_env_keys"]:
+                        continue
+                    section, field = key.split(".")
+                    literal = (selected_config.get(section) or {}).get(field)
+                    path = plan["environment_paths"].get(key)
+                    protenix_paths[key] = (
+                        path if path and Path(path).is_absolute()
+                        and not _uses_runner_env(literal, PROTENIX_ENV_BY_REL_PATH[rel_path]) else None
+                    )
+                requirements["protenix_paths"] = protenix_paths
+                requirements["protenix_site_paths"] = {
+                    key: (_absolute_site_path(path), kind)
+                    for key, (path, kind) in requirements["protenix_site_paths"].items()
+                }
                 for database in plan["turboab_databases"].values():
                     path = database["path"]
                     if isinstance(path, str) and path.strip() and "${" not in path and path != "???":
@@ -4784,9 +4802,9 @@ def main(argv: list[str] | None = None) -> int:
         supplied_assets, _ = _expand_arg_or_env(args.opendde_assets, "OPENDDE_ROOT_DIR")
         if supplied_assets is not None:
             opendde_assets = supplied_assets
-    opendde_extra_binds = _opendde_extra_binds(args.extra_bind)
+    extra_bind_paths = _extra_bind_paths(args.extra_bind)
     opendde_databases = (selection or {}).get("opendde_databases", {})
-    _resolve_opendde_databases(opendde_databases, opendde_assets, extra_binds=opendde_extra_binds)
+    _resolve_opendde_databases(opendde_databases, opendde_assets, extra_binds=extra_bind_paths)
     opendde_models = (selection or {}).get("opendde_model_assets", {})
     opendde_asset_rel_paths = _managed_opendde_assets(opendde_models)
     default_opendde_python = "opendde" in selected_set and (
@@ -4800,13 +4818,50 @@ def main(argv: list[str] | None = None) -> int:
         if model["python_bin"] and "${" not in model["python_bin"]
     }
     opendde_host_pythons = [
-        _opendde_host_path(Path(python), Path(python), opendde_extra_binds, preserve_symlinks=True)[0]
+        _host_path_for_bind(Path(python), Path(python), extra_bind_paths, preserve_symlinks=True)[0]
         for python in explicit_opendde_pythons.values()
     ]
     if default_opendde_python:
         opendde_python, _ = _expand_python_arg_or_env(args.opendde_python, "GH_OPENDDE_PYTHON")
     else:
         opendde_python = None
+    protenix_asset_rel_paths = PROTENIX_ASSET_REL_PATHS
+    protenix_site_files = {}
+    if selection is not None and "protenix" in selected_set:
+        managed_keys = set()
+        for requirements in args.task_requirements:
+            site_paths = dict(requirements["protenix_site_paths"])
+            for key, path in requirements["protenix_paths"].items():
+                if path is None:
+                    managed_keys.add(key)
+                else:
+                    site_paths[key] = (path, "file")
+            for key, (path, kind) in site_paths.items():
+                if not isinstance(path, str) or not Path(path).is_absolute():
+                    raise SystemExit(f"{key} requires a resolvable site {kind}: {path}")
+                target = Path(path)
+                host, supplied = _host_path_for_bind(target, target, extra_bind_paths)
+                label = key
+                if key in protenix_site_files and protenix_site_files[key][1] != target:
+                    label = f"{key} ({target})"
+                protenix_site_files[label] = (host, target, supplied, kind)
+        protenix_asset_rel_paths = tuple(
+            rel_path for rel_path, config_key in PROTENIX_CONFIG_BY_REL_PATH.items()
+            if config_key in managed_keys
+        )
+        selection["components"]["protenix"]["sources"] = [
+            PROTENIX_ASSET_URLS[rel_path] for rel_path in protenix_asset_rel_paths
+        ]
+        selection["components"]["protenix"]["site_files"] = {
+            key: {"host_path": str(host), "container_path": str(target), "kind": kind}
+            for key, (host, target, _, kind) in protenix_site_files.items()
+        }
+    protenix_dir, _, protenix_env_paths = (
+        _protenix_root_from_arg_or_env(args.protenix_assets, asset_rel_paths=protenix_asset_rel_paths)
+        if "protenix" in selected_set else (None, False, {})
+    )
+    if protenix_dir is None:
+        protenix_dir = root / "repos" / "Protenix"
     if args.profile is None:
         args.profile = "local"
         if from_command and not host_command_only:
@@ -4838,6 +4893,12 @@ def main(argv: list[str] | None = None) -> int:
                 "runner_backend": args.runner_backend,
                 "no_nv": args.no_nv,
             }
+            if "protenix" in selected_set:
+                profile_selection["protenix"] = {
+                    "site_files": selection["components"]["protenix"]["site_files"],
+                    "managed_root": str(protenix_dir) if protenix_asset_rel_paths else None,
+                    "managed_bindings": {key: str(path) for key, path in protenix_env_paths.items()},
+                }
             profile_tag = hashlib.sha256(
                 json.dumps(profile_selection, sort_keys=True).encode()
             ).hexdigest()[:12]
@@ -4864,16 +4925,6 @@ def main(argv: list[str] | None = None) -> int:
             OPENDDE_ASSETS[rel_path][0] for rel_path in opendde_asset_rel_paths
         ]
 
-    protenix_asset_rel_paths = PROTENIX_ASSET_REL_PATHS
-    if selection is not None and "protenix" in selected_software:
-        required_env_keys = set(selection["required_env_keys"])
-        protenix_asset_rel_paths = tuple(
-            rel_path for rel_path, config_key in PROTENIX_CONFIG_BY_REL_PATH.items()
-            if config_key in required_env_keys
-        )
-        selection["components"]["protenix"]["sources"] = [
-            PROTENIX_ASSET_URLS[rel_path] for rel_path in protenix_asset_rel_paths
-        ]
     managed = [name for name in selected_software if name not in site_software]
     skip_host_envs = set()
     if args.partial_runtime:
@@ -4940,6 +4991,13 @@ def main(argv: list[str] | None = None) -> int:
                 python = Path(bootstrap_python)
             prepared_cpu_command(python, args.command)
         return 0
+    if not args.dry_run:
+        for key, (host, _target, _, kind) in protenix_site_files.items():
+            if kind == "dir":
+                if not host.is_dir():
+                    raise SystemExit(f"{key} requires an existing site directory: {host}")
+            elif not host.is_file() or not host.stat().st_size:
+                raise SystemExit(f"{key} requires an existing nonempty site file: {host}")
     if command_deps:
         for item in command_deps["manual"]:
             print(f"Site dependency: {item}")
@@ -4983,7 +5041,7 @@ def main(argv: list[str] | None = None) -> int:
             )
     opendde_database_binds = _prepare_opendde_database_binds(opendde_databases, dry_run=args.dry_run)
     opendde_model_binds, opendde_site_files = _prepare_opendde_model_binds(
-        opendde_models, opendde_databases, extra_binds=opendde_extra_binds, dry_run=args.dry_run,
+        opendde_models, opendde_databases, extra_binds=extra_bind_paths, dry_run=args.dry_run,
     )
     opendde_site_files.extend(Path(requirement["host_path"]) for requirement in opendde_databases.values())
     default_sif_name = "Astrolabe_af3.sif"
@@ -5105,18 +5163,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     if ligandmpnn_dir is None:
         ligandmpnn_dir = root / "assets" / "ligandmpnn"
-    (
-        protenix_dir,
-        _,
-        protenix_env_paths,
-    ) = (
-        _protenix_root_from_arg_or_env(
-            args.protenix_assets, asset_rel_paths=protenix_asset_rel_paths
-        )
-        if "protenix" in selected_set else (None, False, {})
-    )
-    if protenix_dir is None:
-        protenix_dir = root / "repos" / "Protenix"
     boltz_cache, boltz_from_env = site_path("boltz", args.boltz_cache, "GH_WEIGHT_BOLTZ")
     if boltz_cache is None and "boltz" in selected_set and software_selection_explicit:
         boltz_cache = root / "assets" / "boltz"
@@ -5267,7 +5313,10 @@ def main(argv: list[str] | None = None) -> int:
         ananas_bin=ananas_bin,
     )
     _preflight_selected_resources(
-        selected=selected_software,
+        selected=[
+            name for name in selected_software
+            if name != "protenix" or protenix_asset_rel_paths
+        ],
         markers=preflight_markers,
         download_assets=args.download_public_assets,
         dry_run=args.dry_run,
@@ -5712,6 +5761,16 @@ def main(argv: list[str] | None = None) -> int:
             )
             if args.dry_run:
                 print(f"+ set {env_key}={env_defaults[env_key]}")
+    protenix_env_keys = {
+        key: PROTENIX_ENV_BY_REL_PATH[rel_path] for rel_path, key in PROTENIX_CONFIG_BY_REL_PATH.items()
+    }
+    for key, (host, target, supplied, _) in protenix_site_files.items():
+        if not supplied:
+            _append_bind(binds, host, f"{target}:ro")
+        if key in protenix_env_keys:
+            env_defaults.setdefault(protenix_env_keys[key], str(target))
+        if args.dry_run:
+            print(f"+ use Protenix site file {host} for {key}")
 
     if boltz_cache is not None and (
         not software_selection_explicit or "boltz" in selected_set
@@ -6480,6 +6539,9 @@ def main(argv: list[str] | None = None) -> int:
     if container_identity is not None:
         container_identity["import_smoke_passed"] = not args.skip_import_smoke
         container_identity["doctor_passed"] = not args.skip_doctor
+    if protenix_site_files:
+        site_markers = dict.fromkeys(host for host, _, _, _ in protenix_site_files.values())
+        markers["protenix"].extend(path for path in site_markers if path not in markers["protenix"])
     _write_software_manifest(
         software_manifest,
         selected=selected_software,

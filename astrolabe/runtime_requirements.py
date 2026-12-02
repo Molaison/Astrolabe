@@ -315,19 +315,24 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
                 req_env_keys.add(key)
                 if field == "ckpt_path":
                     req_env_keys.add("weight_path.rf3")
+    protenix_site_paths = {}
     if any(t.lower() == "protenix" for t in evaluator_types_used):
         defaults = (task_cfg.get("evaluator") or {}).get("protenix") or {}
         base_ref = "${weight_path.protenix}"
-        for term in evaluator_terms_used.values():
+        for alias, term in evaluator_terms_used.items():
             if str(term.get("_type") or "").strip().lower() != "protenix":
                 continue
+            scope = f"evaluator.evaluator_terms.{alias}"
             options = {**defaults, **term}
             data = {**(defaults.get("data") or {}), **(term.get("data") or {})}
             for field in ("ccd_components_file", "ccd_components_rdkit_mol_file"):
                 key = f"protenix.{field}"
                 ref = "${" + key + "}"
-                if data.get(field, ref) == ref:
+                path = data.get(field, ref)
+                if path == ref:
                     req_env_keys.add(key)
+                elif path:
+                    protenix_site_paths[f"{scope}.data.{field}"] = (path, "file")
             if protenix_uses_constraint_checkpoint(
                 options, binding_site=binding_site_cfg, constraint=protenix_constraint_cfg,
                 dynamic_binding_site_enabled=dynamic_binding_site_cfg,
@@ -339,6 +344,10 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
                 )
                 if checkpoint in (base_ref, PROTENIX_CONSTRAINT_CHECKPOINT_REFERENCE):
                     req_env_keys.add(checkpoint[2:-1])
+                elif checkpoint:
+                    protenix_site_paths[f"{scope}.load_checkpoint_path"] = (checkpoint, "file")
+                elif directory := options.get("load_checkpoint_dir"):
+                    protenix_site_paths[f"{scope}.load_checkpoint_dir"] = (directory, "dir")
             triangle_attention = str(options.get("triangle_attention") or "").lower()
             triangle_multiplicative = str(options.get("triangle_multiplicative") or "").lower()
             if _as_bool(options.get("use_deepspeed_evo_attention")) or triangle_attention == "deepspeed":
@@ -955,6 +964,7 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
         "loss_types": sorted([t for t in loss_types if t]),
         "env_key_reasons": env_key_reasons,
         "required_env_keys": sorted(req_env_keys),
+        "protenix_site_paths": protenix_site_paths,
         "required_commands": required_commands,
         "required_software": required_software,
         "attached_services": attached_services,

@@ -723,6 +723,7 @@ def _backend_installer_args(namespace: argparse.Namespace) -> tuple[str, ...]:
         ("--profile", "site_name"),
         ("--fpocket-bin", "fpocket_bin"),
         ("--hmmer-bin-dir", "hmmer_bin_dir"),
+        ("--protenix-assets", "protenix_assets"),
         ("--nupack-site-packages", "nupack_site_packages"),
     ):
         value = getattr(namespace, attribute, None)
@@ -918,6 +919,7 @@ def register_commands(subparsers: argparse._SubParsersAction) -> None:
     setup_parser.add_argument("--site-name", help="Name of the generated installer site profile.")
     setup_parser.add_argument("--fpocket-bin", help="Use a selected fpocket executable at this site.")
     setup_parser.add_argument("--hmmer-bin-dir", help="Use the selected HMMER tools from this directory.")
+    setup_parser.add_argument("--protenix-assets", help="Use this Protenix release_model and release_data root.")
     setup_parser.add_argument("--nupack-site-packages", help="Use an authorized NUPACK 4 package directory.")
     setup_parser.add_argument("--site-software", action="append", default=[], metavar="NAME",
                               help="Use the selected component's existing site installation.")
