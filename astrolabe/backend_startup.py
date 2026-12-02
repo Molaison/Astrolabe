@@ -15,6 +15,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from astrolabe.loss_config import BINDCRAFT_DSSP_LOSSES, odesign_tmscore_cache
+from astrolabe.mutator_config import PROTEIN_MPNN_MODEL_TYPES
 
 
 _RNA = frozenset({'drfold2', 'numonomer', 'zfold', 'rnabpflow'})
@@ -28,9 +29,6 @@ _MPNN_CHECKPOINTS = {
     'global_label_membrane_mpnn': 'checkpoint_global_label_membrane_mpnn',
     'soluble_mpnn': 'checkpoint_soluble_mpnn',
 }
-_PROTEIN_MPNN_ONLY = frozenset({'proteinmpnn', 'multistateproteinmpnn',
-                               'faraparttiedmultitargetligandmpnn',
-                               'far_apart_tied_multitarget_ligandmpnn'})
 _MISSING = (None, '', 'None', 'null', '???')
 _OWN_PYTHON_ASSET = frozenset({
     'bioemu2', 'esmfold2', 'mol1', 'mol-1', 'rfd4', 'vdm_ligand', 'surfdesign',
@@ -899,10 +897,11 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
             if allow_unresolved and isinstance(value('model_type'), str) and '${' in value('model_type'):
                 return errors  # The selected checkpoint cannot yet be determined.
             subtype = str(cfg.get('model_type') or 'protein_mpnn').lower()
+            allowed = PROTEIN_MPNN_MODEL_TYPES.get(normalized_kind)
             if subtype not in _MPNN_CHECKPOINTS:
                 fail('model_type', f'must be one of {sorted(_MPNN_CHECKPOINTS)!r}')
-            elif normalized_kind in _PROTEIN_MPNN_ONLY and subtype != 'protein_mpnn':
-                fail('model_type', 'this ProteinMPNN family requires protein_mpnn')
+            elif allowed and subtype not in allowed:
+                fail('model_type', f"this ProteinMPNN family requires {' or '.join(allowed)}")
             else:
                 asset(_MPNN_CHECKPOINTS[subtype], required=True)
         elif normalized_kind == 'dynamicmpnn':

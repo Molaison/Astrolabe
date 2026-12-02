@@ -342,6 +342,19 @@ def _multitarget_preset_cases(root, fixtures):
          "--target-b-hotspots", "2-3", "--target-c-hotspots", "3-4"),
         ("protenix", "dplm", "ligandmpnn", "dssp", "usalign", "gemmi", "pyrosetta"), 1,
     )
+    archived_inputs = _fixture(fixtures, "archived-dual-target.json", {
+        "seqs": {"B": "+" + sequence, "C": "+" + sequence[::-1]},
+        "homologies": {
+            "B": {"unpairedMsa": f">query\n{sequence}\n"},
+            "C": {"unpairedMsa": f">query\n{sequence[::-1]}\n"},
+        },
+    })
+    yield PlanCase(
+        "paper-archived-dual-target-checkpoints", "paper run",
+        ("dual-target-af3-archived", "--config-env", "env", "--inputs", archived_inputs,
+         "--out-dir", "preset-output"),
+        ("alphafold3", "ligandmpnn", "dplm", "dssp", "usalign", "gemmi", "pyrosetta"), 1,
+    )
     yield PlanCase(
         "preset-ph-binder", "design ph-binder",
         ("--task", "container_protenix_smoke", "--protocol", str(root / "examples/03_ph_binder.protocol.yaml")),
@@ -663,6 +676,17 @@ def _plan_record(case, directory, root):
         record["nupack_site_packages"] = actual
         if actual != str(cwd / "nupack-site") or "nupack" in plan["image_software"]:
             record["issue"] = "Setup failed to pass the NUPACK site package directory to the installer."
+    elif case.id == "paper-archived-dual-target-checkpoints":
+        checkpoints = {
+            asset["scope"].rsplit(".", 1)[-1]: asset["field"]
+            for asset in plan["backend_resources"] if asset["field"].startswith("checkpoint_")
+            and asset["scope"].startswith("mutator.mutator_terms.LigandMPNN_")
+        }
+        record["archived_checkpoints"] = checkpoints
+        if checkpoints != {
+            "LigandMPNN_itf": "checkpoint_protein_mpnn", "LigandMPNN_noitf": "checkpoint_soluble_mpnn",
+        }:
+            record["issue"] = "The archived tied MPNN plan did not retain its configured checkpoint choices."
     elif case.id == "posthoc-refold-db-protenix-assets":
         assets = record["protenix_assets"]
         if assets["advertised_downloadable"] or assets["sources"] or not any(

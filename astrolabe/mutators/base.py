@@ -11,7 +11,8 @@ from astrolabe.runtime_support import ResourceOwner
 from astrolabe.core import global_config
 from astrolabe.mutation_budget import current_mutation_count
 from astrolabe.mutator_config import (
-    MUTATOR_DEFAULTS, effective_mutator_fields, mutator_implementation, mutator_position_selector,
+    MUTATOR_DEFAULTS, PROTEIN_MPNN_MODEL_TYPES, effective_mutator_fields,
+    mutator_implementation, mutator_position_selector,
 )
 from astrolabe.model_execution import ExecutionMode, execution_mode
 from astrolabe.mutators.capabilities import (
@@ -419,15 +420,16 @@ def _build_grouped_ligandmpnn_mutator(
     )
 
 
-def _as_proteinmpnn_term_conf(term_conf):
+def _as_proteinmpnn_term_conf(term_conf, family="proteinmpnn"):
     term_conf = dict(term_conf)
     model_type = str(term_conf.get("model_type") or "protein_mpnn").lower()
-    if model_type != "protein_mpnn":
+    allowed = PROTEIN_MPNN_MODEL_TYPES[family]
+    if model_type not in allowed:
         raise ValueError(
-            "ProteinMPNN mutators require model_type: protein_mpnn, "
+            f"ProteinMPNN mutators require model_type: {' or '.join(allowed)}, "
             f"got {model_type!r}."
         )
-    term_conf["model_type"] = "protein_mpnn"
+    term_conf["model_type"] = model_type
     return term_conf
 
 
@@ -448,19 +450,28 @@ def _build_proteinmpnn_mutator(
 
 @register_mutator_factory("MultistateProteinMPNN")
 @register_mutator_factory("multistate_proteinmpnn")
-@register_mutator_factory("FarApartTiedMultitargetLigandMPNN")
-@register_mutator_factory("far_apart_tied_multitarget_ligandmpnn")
 def _build_multistate_proteinmpnn_mutator(
-    term_conf, *, alias, mutator_conf, raw_model_results_dir
+    term_conf, *, alias, mutator_conf, raw_model_results_dir, family="multistateproteinmpnn"
 ):
     from astrolabe.mutators.proteinmpnn import MultistateProteinMPNNMutator
 
     return _build_mpnn_mutator(
         MultistateProteinMPNNMutator,
-        _as_proteinmpnn_term_conf(term_conf),
+        _as_proteinmpnn_term_conf(term_conf, family),
         mutator_conf=mutator_conf,
         raw_model_results_dir=raw_model_results_dir,
         output_name=f"MultistateProteinMPNN_{alias}",
+    )
+
+
+@register_mutator_factory("FarApartTiedMultitargetLigandMPNN")
+@register_mutator_factory("far_apart_tied_multitarget_ligandmpnn")
+def _build_archived_tied_ligandmpnn_mutator(
+    term_conf, *, alias, mutator_conf, raw_model_results_dir
+):
+    return _build_multistate_proteinmpnn_mutator(
+        term_conf, alias=alias, mutator_conf=mutator_conf, raw_model_results_dir=raw_model_results_dir,
+        family="faraparttiedmultitargetligandmpnn",
     )
 
 

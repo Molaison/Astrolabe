@@ -8,6 +8,14 @@ import os
 
 DISABLED_MUTATOR_TYPES = frozenset({"surfdesign", "surfpro"})
 
+PROTEIN_MPNN_MODEL_TYPES = {
+    "proteinmpnn": ("protein_mpnn",),
+    "multistateproteinmpnn": ("protein_mpnn",),
+    "multistate_proteinmpnn": ("protein_mpnn",),
+    "faraparttiedmultitargetligandmpnn": ("protein_mpnn", "soluble_mpnn"),
+    "far_apart_tied_multitarget_ligandmpnn": ("protein_mpnn", "soluble_mpnn"),
+}
+
 
 MUTATOR_DEFAULTS = {
     "rfd4": ("rfd4",),
