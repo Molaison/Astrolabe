@@ -154,8 +154,10 @@ class AlphaFold3Evaluator(Evaluator):
             with featurisation_environment(None):
                 self._msa_rows.clear()
 
-    def evaluate(self, inputs=None, runtime_config=None):
-        scores, _ = self._evaluate_af3(inputs, runtime_config, include_predictions=False)
+    def evaluate(self, inputs=None, runtime_config=None, *, observe_output=None):
+        scores, _ = self._evaluate_af3(
+            inputs, runtime_config, include_predictions=False, observe_output=observe_output,
+        )
         return scores
 
     @staticmethod
@@ -231,7 +233,7 @@ class AlphaFold3Evaluator(Evaluator):
 
     def _evaluate_af3(
         self, inputs, runtime_config, *, include_predictions, sample_directory=None, core_input=False,
-        archive_native_outputs=True,
+        archive_native_outputs=True, observe_output=None,
     ):
         # Legacy scientific configuration is not qualified for concurrent use.
         # Serialize this facade, but do not acquire a whole-evaluation GPU lease.
@@ -291,6 +293,8 @@ class AlphaFold3Evaluator(Evaluator):
                     )
                 else:
                     scores = request.prepare_output(output, prepared_inputs, frozen_runtime_config)
+            if observe_output is not None:
+                observe_output(request, output, prepared_inputs, scores)
             # Reuse the hook cache only after this request has finished. All
             # per-request kwargs, buckets, reports and inputs stay on its copy.
             self._af3_antibody_msa_cache = request._af3_antibody_msa_cache

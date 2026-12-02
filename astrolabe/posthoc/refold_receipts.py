@@ -513,6 +513,10 @@ class RefoldReceiptSlot:
     def lock_path(self) -> Path:
         return self.directory / "receipt.lock"
 
+    @property
+    def sample_store(self) -> Path:
+        return self.directory / "sample_evidence"
+
     @contextmanager
     def lock(self) -> Iterator[None]:
         self.directory.mkdir(parents=True, exist_ok=True)
@@ -588,6 +592,29 @@ class RefoldReceiptSlot:
                 "Target output has an AF3/Protenix marker but no committed "
                 f"receipt; refusing to infer or overwrite it: {self.receipt_path}"
             )
+        receipt = self.read_completed()
+        expected_identity = identity_sha256(identity)
+        if receipt.get("identity_sha256") != expected_identity:
+            raise RefoldReceiptConflict(
+                "Committed refold receipt does not match the current scientific "
+                f"identity; refusing stale reuse or paid recomputation: {self.receipt_path}"
+            )
+        contract = receipt.get("outputs")
+        if not isinstance(contract, Mapping):
+            raise RefoldOutputContractConflict(
+                f"Committed refold receipt has no output contract: {self.receipt_path}"
+            )
+        validate_output_contract(
+            contract,
+            files=output_roots,
+            run_dir=self.run_dir,
+        )
+        return "reusable"
+
+    def read_completed(self) -> dict[str, Any]:
+        """Read a terminal slot receipt without acquiring admission or dispatching."""
+        if not self.receipt_path.exists():
+            raise FileNotFoundError(self.receipt_path)
         receipt = _read_json(self.receipt_path)
         if receipt.get("schema") != RECEIPT_SCHEMA:
             raise RefoldReceiptConflict(
@@ -617,23 +644,7 @@ class RefoldReceiptSlot:
             raise RefoldReceiptConflict(
                 f"Refold receipt belongs to another slot: {self.receipt_path}"
             )
-        expected_identity = identity_sha256(identity)
-        if receipt.get("identity_sha256") != expected_identity:
-            raise RefoldReceiptConflict(
-                "Committed refold receipt does not match the current scientific "
-                f"identity; refusing stale reuse or paid recomputation: {self.receipt_path}"
-            )
-        contract = receipt.get("outputs")
-        if not isinstance(contract, Mapping):
-            raise RefoldOutputContractConflict(
-                f"Committed refold receipt has no output contract: {self.receipt_path}"
-            )
-        validate_output_contract(
-            contract,
-            files=output_roots,
-            run_dir=self.run_dir,
-        )
-        return "reusable"
+        return receipt
 
     def issue(
         self,
@@ -666,6 +677,7 @@ class RefoldReceiptSlot:
         *,
         identity: Mapping[str, Any],
         output_roots: Iterable[Path],
+        sample_evidence: Mapping[str, Any] | None = None,
     ) -> None:
         receipt = _read_json(self.receipt_path)
         if receipt.get("schema") != RECEIPT_SCHEMA or receipt.get("status") != "issued":
@@ -686,4 +698,6 @@ class RefoldReceiptSlot:
                 "completed_pid": os.getpid(),
             }
         )
+        if sample_evidence is not None:
+            receipt["sample_evidence"] = dict(sample_evidence)
         _atomic_json(self.receipt_path, receipt)

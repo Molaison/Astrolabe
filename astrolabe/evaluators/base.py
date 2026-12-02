@@ -125,7 +125,7 @@ class Evaluator:
         """Use published Core coordinates unless the adapter can retain more."""
         return self._evaluate_core_projected(inputs, runtime_config)
 
-    def evaluate(self, inputs=None, runtime_config=None):
+    def evaluate(self, inputs=None, runtime_config=None, *, observe_output=None):
         # Facade work can include RPC, features and output conversion. Keep it
         # distinct from the native evaluator's prepare/infer/finalize stages.
         backend = type(self).__name__
@@ -135,6 +135,8 @@ class Evaluator:
             output = self.run_function(input_feat)
         with span("evaluator.prepare_output", backend=backend):
             std_output = self.prepare_output(output, inputs, runtime_config)
+        if observe_output is not None:
+            observe_output(self, output, inputs, std_output)
         return std_output
 
     def debug_cache_identity(self):

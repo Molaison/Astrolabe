@@ -26,6 +26,7 @@ from astrolabe.evaluators.utils import construct_evaluators
 from astrolabe.posthoc import refold_backends
 from astrolabe.posthoc import refold_plan
 from astrolabe.posthoc import refold_receipts
+from astrolabe.posthoc.refold_samples import evaluate_refold_samples, reuse_refold_samples
 from astrolabe.posthoc.db import iter_records, open_db, owned_db
 from astrolabe.posthoc.filtering import (
     apply_filter_expression,
@@ -1269,6 +1270,7 @@ class _RefoldSlotOutcome:
     outcome: str
     source_note: str | None = None
     metrics: Mapping[str, Any] | None = None
+    sample_evidence: Mapping[str, Any] | None = None
     error_type: str | None = None
     error: str | None = None
 
@@ -1333,6 +1335,7 @@ def _retarget_refold_evaluators(
         if runner is None:
             return
         dump_dir = raw_root / "protenix"
+        evaluator.output_dir = dump_dir
         try:
             runner.configs.dump_dir = dump_dir
         except Exception:
@@ -2024,6 +2027,7 @@ def run_refold(
                                     slot.complete(
                                         identity=payload.identity,
                                         output_roots=_target_outputs(payload),
+                                        sample_evidence=reuse_refold_samples(source_slot, slot),
                                     )
                                     return JobResult(
                                         job=job,
@@ -2112,7 +2116,9 @@ def run_refold(
                     backend="protenix",
                     dst_run_dir=payload.dst_run_dir,
                 )
-                evals["Protenix"].evaluate(inputs, runtime_config={})
+                _, sample_evidence = evaluate_refold_samples(
+                    evals["Protenix"], inputs, slot=_target_slot(payload), identity=payload.identity,
+                )
                 if not keep_protenix_structures:
                     shutil.rmtree(str(tmp_out), ignore_errors=True)
                 outcome = _RefoldSlotOutcome(
@@ -2120,6 +2126,7 @@ def run_refold(
                     backend="protenix",
                     outcome="ran",
                     source_note=admission_source_notes.get(job.job_id),
+                    sample_evidence=sample_evidence,
                 )
             elif payload.backend == "af3":
                 _init_refold_global_config(
@@ -2158,9 +2165,8 @@ def run_refold(
                     backend="af3",
                     dst_run_dir=payload.dst_run_dir,
                 )
-                std_scores = evals["Alphafold3"].evaluate(
-                    inputs,
-                    runtime_config={},
+                std_scores, sample_evidence = evaluate_refold_samples(
+                    evals["Alphafold3"], inputs, slot=_target_slot(payload), identity=payload.identity,
                 )
                 metrics: Dict[str, Any] = {
                     "src_run_dir": str(payload.item.get("src_run_dir", "")),
@@ -2195,6 +2201,7 @@ def run_refold(
                     outcome="ran",
                     source_note=admission_source_notes.get(job.job_id),
                     metrics=metrics,
+                    sample_evidence=sample_evidence,
                 )
             else:
                 raise ValueError(f"Unsupported refold backend: {payload.backend!r}")
@@ -2228,6 +2235,7 @@ def run_refold(
                 slot.complete(
                     identity=payload.identity,
                     output_roots=_target_outputs(payload),
+                    sample_evidence=outcome.sample_evidence,
                 )
         except refold_receipts.RefoldReceiptConflict as exc:
             completion_conflicts[payload.item_index] = exc

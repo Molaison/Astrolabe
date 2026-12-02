@@ -270,9 +270,9 @@ class ProtenixEvaluator(Evaluator):
                 self._prediction_kernel = None
             shutdown_model_handles(self.model_runner)
 
-    def evaluate(self, inputs=None, runtime_config=None):
+    def evaluate(self, inputs=None, runtime_config=None, *, observe_output=None):
         with self._evaluation_lock:
-            return super().evaluate(inputs, runtime_config)
+            return super().evaluate(inputs, runtime_config, observe_output=observe_output)
 
     @classmethod
     def _normalize_summary_value(cls, value, *, field_name: str) -> np.ndarray:

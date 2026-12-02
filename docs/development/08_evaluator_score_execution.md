@@ -27,6 +27,17 @@ Evaluator 从 `EvaluationRequest` 取得各复合物的序列、结构条件和�
 
 目前普通轨迹可直接使用旧 `evaluate()`、有条件时走 Core 投影、实时逐样本 Loss 用 `evaluate_for_sample_loss()`。验收改变的入口，不把启用了一个入口的结果推广到其他入口。更换持久协议还须满足[跨模块产物合同](module_handoffs.md#artifact-contract)。
 
+<a id="refold-core-samples"></a>
+### Posthoc refold 逐样本归档
+
+`astrolabe posthoc refold-run` 和从数据库启动的 `posthoc refold` 在 AF3、Protenix 的原有 `evaluate()` 产出结构和兼容分数后，从同一次原生响应采集 Core 样本。交付包括请求 ID、物理链输入与请求 seed、原生 `SampleKey`、选中样本、原始坐标及 `Metric` 的单位和轴。缺失的坐标、指标和轴标签保留缺失。AF3 的样本坐标在 `save_all_samples=false` 时也随此归档交付。原生目录的保留策略和 CSV／SQLite 报表沿用原格式。
+
+完成的 `astrolabe.posthoc-refold.receipt/v1` 可以引用 `astrolabe.posthoc-refold.core-samples/v1`，两者和样本数据一起位于运行目录的 `.framework/refold/<backend>/step_<step>_<oligo>/`。交接运行目录时保留整个 slot。回执提交前，样本数据对读者不可见。匹配既有科学身份和原生文件合同的 source reuse 复制同一个样本归档和请求 ID。样本归档有单独的可用状态，原生预测完成后证据写出失败则在回执中记录 `unavailable`。
+
+消费端用 `astrolabe.posthoc.refold_samples.read_refold_sample_scores(run_dir, backend=..., step=..., oligo=...)` 读取 slot，并将返回的 `StandardScores` 视图和匹配的 protomer 上下文交给 `source: sample` 的 Loss。视图持有样本坐标的临时副本，保留视图直到测量完成。样本视图的数值由归档中的逐样本指标提供，兼容标量继续由旧 CSV 或原生文件读取。已完成的旧回执或 `unavailable` 返回 `None`。无回执、已发出但无完成回执，以及已发布引用缺失分别报错。重新读取样本归档无需加载模型或提交请求。
+
+条款 16 在 f102 通过公开 `refold-run` 回放 2 份既有原生样本及 8 份受控样本。受控回放覆盖 4 个后端 slot 和 4 份代表坐标。AF3 Loss 按各样本的物理标签读取等长反序轴，拒绝标签指向不存在残基的样本。Protenix 归档保留原生 `token_pair_pae`、`token_pair_pde` 以及缺失的标签。另核对 4 个旧回执、已有结果的同目录复用与跨目录交付，各复用 4 个 slot，新增派发均为 0。固定基线和候选各有 2 条记录经 `posthoc collect` 和 `posthoc report` 产生一致的报表。验收材料在 `/xcf26/zpzeng/.cache/astrolabe-implementation.R1G2gTsB/evidence/16`。
+
 ## 来源与迁入范围
 
 本批复用 `generic-evaluator-pipeline` / `evaluator-stages` 开发线的
