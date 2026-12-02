@@ -52,7 +52,7 @@ def load_protocol(path):
 
 def _placement(raw, binder, endpoints):
     options = ("mode", "anchor", "anchor_type", "repack_anchor", "library_path", "pair_types", "partner_types",
-               "position_selector", "pair_count", "scan_workers", "inventory_limit")
+               "position_selector", "pair_count", "scan_workers", "inventory_limit", "sample_count")
     raw = _fields(raw, "placement", optional=options)
     mode = raw.get("mode", "interface")
     if mode == "target":
@@ -121,6 +121,11 @@ def _placement(raw, binder, endpoints):
         if result["pair_count"] != 1:
             raise ValueError("placement.inventory_limit requires pair_count: 1")
         result["parameters"]["inventory_limit"] = limit
+    if "sample_count" in raw:
+        if ("inventory_limit" in raw or result["pair_count"] != 1
+                or type(raw["sample_count"]) is not int or not 1 <= raw["sample_count"] <= 256):
+            raise ValueError("placement.sample_count must be in [1, 256] and requires pair_count: 1 without inventory_limit")
+        result["parameters"]["sample_bank"] = True
     if mode == "interface" and ":" in result["anchor"] and result["pair_count"] != 1:
         raise ValueError("a single target residue can anchor only one disjoint pair")
     return result
@@ -336,7 +341,7 @@ def apply_protocol(cfg, protocol, *, proposal_only=False):
     existing = cfg.mutator.get("mutator_terms") or {}
     if set(existing) & terms.keys():
         raise ValueError("the pH binder preset's mutator aliases are already defined")
-    batch = {"mode": "stack", "count": 1}
+    batch = {"mode": "stack", "count": placement.get("sample_count", 1) if placement is not None else 1}
     if len(terms) == 2:
         batch["structure_refs"] = {_PROTON_ALIAS: f".{_PLACEMENT_ALIAS}.structure"}
         if weights is None:

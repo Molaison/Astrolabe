@@ -416,21 +416,49 @@ def _project_structure(scores, state, reference, structures):
     return StandardScores(names=list(scores.names), plddt={}, complex_paths=paths)
 
 
-def _vdm_proposal(mutator, base, scores, runtime, budget, pool):
-    from astrolabe.mutators.proposal_contract import PlacedResidue
-
+def _vdm_proposal(request):
+    mutator, base, scores, runtime, budget, pool = (
+        request.mutator, request.base, request.scores, request.runtime, request.budget, request.pool,
+    )
     prepared = mutator.prepare_proposal(base.mutable_protomers, scores, runtime)
     client = pool.client("vdm_pair_proposal", VDM_PAIR_DAEMON_FACTORY)
     previous_receipt = client.last_runtime_receipt
+    draw = {"count": request.count, "seed": request.seed, "parent": runtime.get("vdm_sample_parent")}
     try:
-        outputs = mutator.compute_proposal(prepared, client=client)
+        response = mutator.compute_proposal(prepared, client=client, draw=draw)
     except ProposalInfeasible as error:
         if client.last_runtime_receipt is not previous_receipt:
             error.proposal_request = proposal_daemon_receipt(client)
             if getattr(error, "placement_inventory", None) is not None:
                 error.proposal_request["placement_inventory"] = error.placement_inventory
+            if getattr(error, "placement_sampling", None) is not None:
+                error.proposal_request["placement_sampling"] = error.placement_sampling
         raise
     receipt = proposal_daemon_receipt(client)
+    if mutator.samples_pair_bank:
+        outputs, sampling = response
+        samples = tuple(
+            _vdm_sample(request, prepared, output, f"{receipt['request_id']}-{index}")
+            for index, output in zip(sampling["indices"], outputs, strict=True)
+        )
+        return AliasProposal(mutator.alias, budget, requests=(receipt,), atomic_samples=samples,
+                             native_sampling={"placement_bank": sampling})
+    outputs = response
+    sample = _vdm_sample(request, prepared, outputs, receipt["request_id"])
+    assembly, = outputs
+    inventory = outputs[assembly]["result"]["metadata"].get("placement_inventory")
+    return AliasProposal(
+        mutator.alias, budget, requests=(receipt,),
+        structures={assembly: sample.structures[assembly].payload()},
+        native_sampling={"placement_inventory": inventory} if inventory is not None else {},
+        atomic_samples=(sample,),
+    )
+
+
+def _vdm_sample(request, prepared, outputs, placement_id):
+    from astrolabe.mutators.proposal_contract import PlacedResidue
+
+    mutator, base, scores, budget = request.mutator, request.base, request.scores, request.budget
     mutator.prepare_mutation_output(outputs, base.mutable_protomers, scores, prepared.runtime)
     manager = global_config.segment_manager
     edits = {
@@ -452,7 +480,7 @@ def _vdm_proposal(mutator, base, scores, runtime, budget, pool):
         raise ValueError("vdm_pair geometry does not encode its proposed sequences")
     directory = Path(global_config.out_dir) / "proposal_structures"
     directory.mkdir(exist_ok=True)
-    published = directory / f"{receipt['request_id']}{path.suffix}"
+    published = directory / f"{placement_id}{path.suffix}"
     shutil.copyfile(path, published)
     roles = prepared.runtime.get("vdm_pair_roles")
     placed = tuple(
@@ -462,7 +490,7 @@ def _vdm_proposal(mutator, base, scores, runtime, budget, pool):
     )
     bound = StructureProposal(
         mutator.alias, assembly, published, {name: sequences[name] for name in dict.fromkeys(assembly)},
-        receipt["request_id"], placed,
+        placement_id, placed,
     )
     manager.clear_mutations()
     replacements = {
@@ -473,13 +501,8 @@ def _vdm_proposal(mutator, base, scores, runtime, budget, pool):
         "vdm_pair_roles": roles,
         "vdm_pair_preview": {**preview, "structure_path": str(published)},
     }
-    inventory = outputs[assembly]["result"]["metadata"].get("placement_inventory")
-    return AliasProposal(
-        mutator.alias, budget, requests=(receipt,), structures={assembly: bound.payload()},
-        native_sampling={"placement_inventory": inventory} if inventory is not None else {},
-        atomic_samples=(AtomicSample(replacements, {assembly: bound}, handoff=handoff,
-                                     reference_constraints=tuple(stack_reference_constraints(mutator))),),
-    )
+    return AtomicSample(replacements, {assembly: bound}, handoff=handoff,
+                        reference_constraints=tuple(stack_reference_constraints(mutator)))
 
 
 def _bind_mpnn_features(mutator, base, prepared, exclusions):
@@ -849,7 +872,7 @@ def _adapter(request):
             mutator, request.base, request.scores, request.runtime, request.budget,
         )
     if family == "vdm_pair":
-        return _vdm_proposal(mutator, request.base, request.scores, request.runtime, request.budget, request.pool)
+        return _vdm_proposal(request)
     if family == "vdm_ligand":
         from astrolabe.mutators.vdm_ligand import propose_ligand_batch
         return propose_ligand_batch(request)
@@ -913,6 +936,7 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
     runtime["proposal_total_budget"] = total
     pool = pool if pool is not None else ProposalDaemonPool()
     count = settings.count if draw_limit is None else min(settings.count, draw_limit)
+    placement_banks = {mutator.alias for mutator in mutators if getattr(mutator, "samples_pair_bank", False)}
 
     def seeded(purpose):
         return _proposal_seed(args.seed, step, purpose)
@@ -945,8 +969,9 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
             alias_runtime["proposal_structure_source_alias"] = structure_source_alias(reference)
         input_scores = _project_structure(scores, current, reference, structures)
         native_seed = seeded(mutator.alias if not draw_index else f"{mutator.alias}:branch:{draw_index}")
+        native_count = 1 if reference and structure_source_alias(reference) in placement_banks else count
         request = ProposalRequest(
-            mutator, current, input_scores, alias_runtime, budget, count, native_seed, pool,
+            mutator, current, input_scores, alias_runtime, budget, native_count, native_seed, pool,
             settings.commit_probability, step, draw_index, structures,
         )
         return request, contexts
@@ -1077,9 +1102,15 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
                 sequence_constraints.extend(selected.reference_constraints)
                 check_reference_budget(sequence_constraints, step_payload,
                                        request=result.requests[-1] if result.requests else None)
+                branch_structures = result.structures
+                if result.alias in placement_banks:
+                    branch_structures = {
+                        assembly: bound.payload()
+                        for assembly, bound in selected.structures.get(result.alias, {}).items()
+                    }
                 steps.append({
                     "alias": result.alias, "before_sequences": current.sequences,
-                    **step_payload, "structures": result.structures, "proposal_call": call,
+                    **step_payload, "structures": branch_structures, "proposal_call": call,
                 })
                 last_source.update(selected.sources)
                 reconstructions.update(selected.reconstruction)
@@ -1202,6 +1233,34 @@ def _reusable_on_same_parent(mutator, settings):
             and mutator.predocker is None and not mutator.membrane_label_selectors)
 
 
+def _reusable_placement_bank(mutators, settings):
+    """Only a fixed-evidence vdM stack can use these geometry-bound draws."""
+    if (settings.mode != "stack" or not mutators
+            or not getattr(mutators[0], "samples_pair_bank", False)):
+        return False
+    from astrolabe.selectors.utils import selector_backends
+
+    if any(name not in {"positions", "segment", "sequence", "surface", "interface"}
+           for name, _ in selector_backends(mutators[0].position_selector,
+                                             default_identity="chain", mutation=True)):
+        return False
+    return all(
+        is_sequence_proposal_selector(mutator.position_selector)
+        and not getattr(mutator, "center_selector", None)
+        for mutator in mutators[1:]
+    )
+
+
+def _placement_parent_files(mutator, scores):
+    # Published Evaluator evidence is immutable. A replaced or rewritten input
+    # cannot inherit the ready queue; the next native scan rechecks its digest.
+    stamps = []
+    for path in sorted({str(value) for value in scores.complex_paths.values()} | {mutator.library_path}):
+        status = Path(path).stat()
+        stamps.append((path, status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns))
+    return tuple(stamps)
+
+
 class TrajectoryProposalSupply:
     """Supply exactly one draw per native Trial; do not change its decision."""
 
@@ -1258,7 +1317,8 @@ class TrajectoryProposalSupply:
             raise ValueError("mutator.proposal_batch.prefetch: runtime requires exact MCMC/XMix with sequence-only Selectors")
         # Stateful selectors and coordinate-dependent models are evaluated on
         # every attempted step until their full invalidation contract is known.
-        reusable = all(_reusable_on_same_parent(mutator, settings) for mutator in mutators)
+        placement_reusable = _reusable_placement_bank(mutators, settings)
+        reusable = placement_reusable or all(_reusable_on_same_parent(mutator, settings) for mutator in mutators)
         parent = (
             accepted_revision, stage_manager.current_stage, stage_manager.execution_setting.evaluator,
             tuple(stage_manager.current_oligo), tuple(stage_manager.current_mutator_weights.items()),
@@ -1272,6 +1332,8 @@ class TrajectoryProposalSupply:
                 for record in (getattr(scores, "evaluation_records", None) or ())
             )),
         }
+        if placement_reusable:
+            parent = (*parent, _placement_parent_files(mutators[0], scores))
         if self.prefetch is not None:
             parent_inputs = (*parent[:-1], sorted(current.protected), tuple(current.segment_sequences.items()),
                              parent_receipt["parent_evaluation_invocation_ids"])
@@ -1291,9 +1353,13 @@ class TrajectoryProposalSupply:
                 self.cpu_requests = requests
                 return results
 
+            proposal_runtime = {**runtime, "record_mutator_selector_scores": True, "proposal_trial": True}
+            if any(getattr(mutator, "samples_pair_bank", False) for mutator in mutators):
+                proposal_runtime["vdm_sample_parent"] = {
+                    **parent_receipt, "evaluator": stage_manager.execution_setting.evaluator,
+                }
             self.receipt = run_proposal_batch(
-                args, stage_manager, scores,
-                {**runtime, "record_mutator_selector_scores": True, "proposal_trial": True},
+                args, stage_manager, scores, proposal_runtime,
                 step=step, pool=self.daemons, selector_contexts=contexts,
                 draw_limit=None if reusable else 1,
                 claim_cpu_refill=claim_cpu_refill if self.prefetch is not None else None,

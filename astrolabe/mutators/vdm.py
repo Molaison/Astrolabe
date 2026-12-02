@@ -11,6 +11,7 @@ import inspect
 import json
 import logging
 import os
+import random
 import uuid
 from collections import Counter
 from collections.abc import Mapping
@@ -22,7 +23,7 @@ from Bio.PDB import MMCIFParser, PDBParser
 from Bio.PDB.MMCIF2Dict import MMCIF2Dict
 from Bio.SeqUtils import seq1
 
-from astrolabe.design.proposal_rejection import ProposalInfeasible
+from astrolabe.design.proposal_rejection import CANDIDATES_EXHAUSTED, ProposalInfeasible
 from astrolabe.core import global_config
 from astrolabe.core.binding_site import parse_binding_site, parse_chain_positions
 from astrolabe.core.protomer_config_parser import ProtomerTypes
@@ -94,14 +95,16 @@ def _compute_native_pair(features):
     if (status := _skip_search_status(features)) is not None:
         return {"designed_sequence": features["sequence"], "status": status, "metadata": {}}
     kwargs = copy.deepcopy({key: features[key] for key in _PROPOSER_INPUTS})
+    sample_bank = kwargs["parameters"].pop("sample_bank", False)
     inventory_limit = kwargs["parameters"].pop("inventory_limit", None)
-    if inventory_limit is not None:
+    if inventory_limit is not None or sample_bank:
         if features["pair_count"] != 1:
             raise ValueError("vdm_pair inventory requires pair_count: 1")
         from astrolabe.mutators.vdm_geometry import propose_pair_inventory
 
         proposer = propose_pair_inventory
-        kwargs["inventory_limit"] = inventory_limit
+        kwargs["inventory_limit"] = 256 if sample_bank else inventory_limit
+        kwargs["include_bank"] = sample_bank
     elif features["pair_count"] == 1:
         proposer = _load_proposer()
     else:
@@ -116,14 +119,41 @@ def _compute_native_pair(features):
 
 
 def vdm_pair_daemon_factory(settings):
-    """Keep the CPU proposer resident, but read structure/library per request."""
+    """Keep one trajectory's sample bank for the exact current input frame."""
     from astrolabe.model_execution import kernel_handler
 
     def load(_):
+        current_key = None
+        scan = None
+        undrawn = []
+
         def infer(request):
-            # No-match and other native terminal statuses are ordinary results;
-            # the coordinator classifies them only after checking input identity.
-            return _compute_native_pair(request["features"])
+            nonlocal current_key, scan, undrawn
+            features = request["features"]
+            if "draw" not in request:
+                return _compute_native_pair(features)
+            draw = request["draw"]
+            key = (features, draw["input_identity"], draw["parent"])
+            cache_hit = key == current_key
+            if not cache_hit:
+                scan = _compute_native_pair(features)
+                undrawn = list(range(len(scan.get("candidate_bank", ()))))
+                current_key = key
+            candidates = scan.get("candidate_bank", ())
+            indices = random.Random(draw["seed"]).sample(undrawn, min(draw["count"], len(undrawn)))
+            selected = set(indices)
+            undrawn = [index for index in undrawn if index not in selected]
+            inventory = scan["metadata"].get("placement_inventory", {})
+            return {
+                "options": [candidates[index] for index in indices],
+                "unsampled_result": {key: scan[key] for key in ("status", "designed_sequence", "metadata")}
+                if not candidates else None,
+                "sampling": {
+                    "seed": draw["seed"], "cache_hit": cache_hit, "bank_size": len(candidates),
+                    "complete": inventory.get("complete"), "remaining": len(undrawn),
+                    "indices": indices,
+                },
+            }
 
         return infer, {"device": "cpu"}
 
@@ -370,6 +400,11 @@ class VdmPairMutator(Mutator):
         if parameters is not None and not isinstance(parameters, Mapping):
             raise ValueError("vdm_pair parameters must be a mapping.")
         self.parameters = copy.deepcopy(dict(parameters or {}))
+        self.samples_pair_bank = self.parameters.get("sample_bank", False)
+        if (type(self.samples_pair_bank) is not bool
+                or self.samples_pair_bank and (self.requested_pair_count != 1
+                                               or "inventory_limit" in self.parameters or site_map is not None)):
+            raise ValueError("vdm_pair sample_bank requires an unmapped pair_count: 1 and no inventory_limit")
         if pair_types is not None:
             from astrolabe.mutators.vdm_geometry import normalize_pair_types
 
@@ -763,7 +798,7 @@ class VdmPairMutator(Mutator):
             outputs[name] = {"result": copy.deepcopy(result), "features": features}
         return outputs
 
-    def compute_proposal(self, prepared, *, client):
+    def compute_proposal(self, prepared, *, client, draw=None):
         """Return native output. Apply it locally with prepare_mutation_output.
 
         The daemon sees only the proposer's inputs, not coordinator state. Its
@@ -773,8 +808,33 @@ class VdmPairMutator(Mutator):
         (name, features), = prepared.snapshot().items()
         self._check_proposal_inputs(features)
         keys = (*_PROPOSER_INPUTS, "sequence", "pair_count")
-        result = client.request({"features": copy.deepcopy({key: features[key] for key in keys})})
+        payload = {"features": copy.deepcopy({key: features[key] for key in keys})}
+        if self.samples_pair_bank:
+            if draw is None:
+                raise ValueError("vdm_pair sample_bank requires a native batch draw")
+            payload["draw"] = {**draw, "input_identity": features["_proposal_input_identity"]}
+        result = client.request(payload)
         self._check_proposal_inputs(features)
+        if self.samples_pair_bank:
+            sampling = result["sampling"]
+            if not result["options"]:
+                if result["unsampled_result"] is not None:
+                    try:
+                        self._validate_proposal_result(features, result["unsampled_result"])
+                    except ProposalInfeasible as error:
+                        error.placement_sampling = sampling
+                        raise
+                error = ProposalInfeasible(CANDIDATES_EXHAUSTED, "vdM placement bank has no undrawn candidates")
+                error.placement_sampling = sampling
+                raise error
+            return [self._proposal_output(name, features, value) for value in result["options"]], sampling
+        return self._proposal_output(name, features, result)
+
+    def _proposal_output(self, name, features, result):
+        self._validate_proposal_result(features, result)
+        return {name: {"result": copy.deepcopy(result), "features": features}}
+
+    def _validate_proposal_result(self, features, result):
         if not isinstance(result, dict) or not isinstance(result.get("status"), str):
             raise ValueError("vdm_pair daemon returned an invalid native result.")
         if (expected := _skip_search_status(features)) is not None:
@@ -792,7 +852,6 @@ class VdmPairMutator(Mutator):
                     and result.get("designed_sequence") != features["sequence"]):
                 raise ValueError("vdm_pair daemon returned an infeasible status with a changed sequence.")
         self._validate_native_result(features, result)
-        return {name: {"result": copy.deepcopy(result), "features": features}}
 
     def prepare_mutation_output(self, mutation_output, protomers, evaluation_scores, runtime_config):
         if len(mutation_output) != 1:

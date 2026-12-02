@@ -775,7 +775,7 @@ def _pair_candidate_search(pair_count, candidate_cap, endpoint_identity_option_c
 def propose_pair_inventory(*, structure_path, binder_chain, binder_sequence,
                            mutable_positions, library_path, reference_sequence,
                            max_total_mutations, max_edits, sites, parameters=None,
-                           excluded_aas=(), inventory_limit=128):
+                           excluded_aas=(), inventory_limit=128, include_bank=False):
     """Keep the first compatible geometry for each distinct site/identity pair.
 
     Use the single-pair search and its ranking, including unchanged placements.
@@ -805,7 +805,8 @@ def propose_pair_inventory(*, structure_path, binder_chain, binder_sequence,
         tuple(sorted((site["chain"], site["position_one_based"]) for site in entry["sites"]))
         for entry in candidates
     }
-    result = options[0] if options else final
+    best = options[0] if options else final
+    result = {**best, "metadata": dict(best["metadata"])}
     result["metadata"]["statistics"] = final["metadata"]["statistics"]
     result["metadata"]["placement_inventory"] = {
         "limit": limit, "complete": not search["candidate_cap_reached"],
@@ -814,6 +815,8 @@ def propose_pair_inventory(*, structure_path, binder_chain, binder_sequence,
         "statistics": final["metadata"]["statistics"],
         "candidates": candidates,
     }
+    if include_bank:
+        result["candidate_bank"] = options
     return result
 
 

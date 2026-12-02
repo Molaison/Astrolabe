@@ -40,6 +40,16 @@ default 阶段的已有结构并交付提案，不接受候选。旧 overlay 和
   并列出代表方案的侧链坐标；无匹配时在 `rejection_request.placement_inventory` 中报告。
   `complete: false` 表示已到上限，数量是下界。不同侧链构象不会重复计数，
   清单也不表示这些放置能同时装入一个结构。正常提案仍只交付排名第一的结构，不改默认行为。
+- **从多个 vdM 放置中抽样**：将单配对配置改为 `placement.sample_count: 4`
+  （不同时指定 `inventory_limit`），由任务顶层 seed 控制。Mutator 先保留最多 256 个
+  通过原几何条件的不同位点／身份方案，再在每个父结构上分批不放回地抽取；
+  `sample_count` 是每批抽样预算，不是对单个候选安装四个配对。候选
+  各有自己的坐标；配置了 Proton 时，每次由 Proton 读取该分支的工作序列及放置坐标，
+  不在每套坐标上重复请求整批序列。
+  `--proposal-only` 返回独立候选；普通 Trial 在同一父证据和静态选区上沿用
+  已就绪的候选，仍按顺序一次派发一个给 Evaluator。接受新父或换阶段后不再派发旧候选。
+  库、结构、序列、选区或预算变化会重建对应的几何池；耗尽时不复抽。
+  该路径复用 Trial 供给器，不启用 MCMC/XMix 的后台异步补货。
 - **序列**：省略 `placement` 使用 Proton 原生中心搜索；`proton: false` 只放置。
   两步同时启用时，标准 Mutator stack 把本分支的工作序列和
   `.ph_placement.structure` 交给 Proton。通用结构提案能声明已放置残基；

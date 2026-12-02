@@ -204,6 +204,8 @@ def validate_proposal_batch(cfg, stages, terms, evaluator_terms, *, effective_mu
     raw = mutator.get("proposal_batch") if isinstance(mutator, Mapping) else None
     if raw is None:
         for alias, term in (effective_mutators or {}).items():
+            if mutator_implementation(term) == "vdm_pair" and (term.get("parameters") or {}).get("sample_bank"):
+                raise ValueError(f"{alias!r} needs mutator.proposal_batch for vdM sample_bank")
             if _uses_placed_residues(term):
                 raise ValueError(f"{alias!r} requires a stack to consume an upstream placement")
         return
@@ -274,6 +276,14 @@ def _validate_batch_stage(batch, mutator, stage, terms, evaluator_terms, effecti
                 raise ValueError(f"{path}: {alias!r} requires a sequence-only Selector")
         if kind not in PROPOSAL_ADAPTERS:
             raise ValueError(f"mutator.proposal_batch: {alias!r} ({kind}) has no unified proposal adapter")
+        if kind == "vdm_pair" and (term.get("parameters") or {}).get("sample_bank"):
+            if (batch.mode != "stack" or index != 0 or kinds not in (
+                ["vdm_pair"], ["vdm_pair", "proton_pottsmpnn"], ["vdm_pair", "proton-pottsmpnn"],
+            ) or term.get("pair_count") != 1 or term.get("site_map") is not None
+                    or (term.get("parameters") or {}).get("inventory_limit") is not None):
+                raise ValueError("vdm_pair sample_bank needs one unmapped pair in a stack, optionally followed by Proton")
+            if len(aliases) == 2 and batch.structure_refs.get(aliases[1]) != f".{alias}.structure":
+                raise ValueError("vdm_pair sample_bank needs Proton to consume the selected placement's structure")
         if kind == "rfd4" and len(aliases) != 1:
             raise ValueError("RFD4 is an exclusive native generator; it cannot mix with other Mutators in a stage")
         if batch.selection == "ranked_pool" and not supports_ranked_pool(kind, pair_count=term.get("pair_count")):

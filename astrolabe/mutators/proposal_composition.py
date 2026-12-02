@@ -26,7 +26,7 @@ class Draw:
 
 
 class AtomicDraws:
-    """Offer every sibling once before repeating an exhausted native bank."""
+    """Offer every sibling once; a finite placement bank must never cycle."""
 
     def __init__(self, rng):
         self.rng = rng
@@ -34,8 +34,15 @@ class AtomicDraws:
 
     def next(self, result):
         size = len(result.atomic_samples)
-        if size == 1:
+        finite_bank = "placement_bank" in result.native_sampling
+        if size == 1 and not finite_bank:
             return result.atomic_samples[0]
+        if finite_bank and id(result) in self.orders and not self.orders[id(result)]:
+            from astrolabe.design.proposal_rejection import CANDIDATES_EXHAUSTED, ProposalInfeasible
+
+            error = ProposalInfeasible(CANDIDATES_EXHAUSTED, "vdM placement batch has no undrawn candidates")
+            error.proposal_request = result.requests[-1]
+            raise error
         order = self.orders.setdefault(id(result), [])
         if not order:
             order.extend(self.rng.permutation(size).tolist())

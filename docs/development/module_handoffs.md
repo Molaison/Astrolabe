@@ -87,4 +87,6 @@ Posthoc filter、collect CSV 导出和 Raw 归档由 `Publication` 按目标 man
 
 `run --proposal-only` 先通过 Evaluator 取得父状态所需的结构或分数，再返回同源提案。此入口在评估候选或计算目标函数前结束。普通 Trial 按顺序消费并对新父状态失效；[显式开启 `proposal_batch.prefetch`](mutator.md#trial-proposal-prefetch) 后，受支持的 CPU Mutator 可以在 Evaluator 处理当前批最后一个候选时，给同一父状态补一个请求批次。既有 `async_mutator` 仍是另一路单 live proposal；两条入口都不由此获得持久恢复或通用多后端补货。
 
+`design ph-binder` 的显式 `placement.sample_count` 使用同一个普通 Trial 供给器。vdM daemon 只缓存一个精确输入的几何池（输入结构和库的内容标识、当前序列、实际选区、配对门槛、可变位点及预算，另绑定父修订、阶段和评估证据），从未抽取的方案补位。同父拒绝时，静态选区允许前台继续领取已就绪候选；动态选区则在该步重新准备输入，再决定能否复用几何池。队列资格失效不会重标已派发候选；没有启用异步预取。见 [vdM 候选供给回放](../../verification/trial/vdm-bank-supply.md)。
+
 验收用同一后端、输入、seed、预算和接受策略，对照不开与开启提前供给：核对拒绝继续使用同父、接受后不再派发旧候选、晚到响应仍被记账、恢复后不重发或改变抽样及接受结果。另计 Mutator 生产耗时、Evaluator 等候候选的空闲时间、就绪队列峰值与因过期未派发的候选数；若只是多生成并丢弃候选，没有缩短等候，不算消除了 Mutator 瓶颈。队列深度、预生成上限及策略允许额外生产多少尚无通用默认。

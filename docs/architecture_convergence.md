@@ -340,6 +340,16 @@ identities are recorded separately in release evidence.
 
 ## Configuration and mutation boundaries
 
+### Sampled vdM placement bank
+
+`placement.sample_count` controls draws per parent batch, not edit budget
+or the number of pairs installed in one candidate. The resident vdM proposer
+keeps one bounded, exact-input bank and records its remaining indices. The
+existing Trial supply consumes ready branches in order, and must stop
+dispatching old-parent branches after acceptance or a change of evidence.
+Proton receives one request on each selected graft. This does not enable
+asynchronous refill or change K=1 evaluation. See the [executed CPU replay](../verification/trial/vdm-bank-supply.md).
+
 ### BioEmu2 isolation preflight
 
 Astrolabe-izo.24, f102 CPU, baseline `f8d26e6`. The baseline dry-run accepted
