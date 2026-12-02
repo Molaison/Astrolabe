@@ -98,6 +98,10 @@ def selected_configuration(cfg, *, runner_commands: dict[str, str] | None = None
         except OmegaConfBaseException:
             return OmegaConf.to_container(options, resolve=False)[field]
 
+    def protenix_path(options, field, reference):
+        value = planning_value(options, field)
+        return reference if value == "???" else value
+
     raw = OmegaConf.to_container(cfg, resolve=False)
     hook = (raw.get("pre_eval_hooks") or {}).get("af3_antibody_msa_cache")
     if isinstance(hook, dict):
@@ -196,16 +200,20 @@ def selected_configuration(cfg, *, runner_commands: dict[str, str] | None = None
                 if key == "rhofold":
                     fields.append("relax_steps")
                 if key == "protenix":
-                    fields.extend(("use_constraints", "dynamic_binding_site", "load_checkpoint_dir"))
-                    checkpoint = OmegaConf.to_container(merged, resolve=False).get("load_checkpoint_path")
-                    if checkpoint not in ("${weight_path.protenix}", "${weight_path.protenix_constraint}"):
-                        fields.append("load_checkpoint_path")
+                    fields.extend(("use_constraints", "dynamic_binding_site"))
+                    raw_options = OmegaConf.to_container(merged, resolve=False)
+                    for field in ("load_checkpoint_path", "load_checkpoint_dir"):
+                        reference = raw_options.get(field)
+                        if field in raw_options and reference not in (
+                            "${weight_path.protenix}", "${weight_path.protenix_constraint}",
+                        ):
+                            terms[alias][field] = protenix_path(merged, field, reference)
                     data = merged.get("data")
                     if OmegaConf.is_dict(data):
                         raw_data = OmegaConf.to_container(data, resolve=False)
                         for field in ("ccd_components_file", "ccd_components_rdkit_mol_file"):
                             if field in raw_data and raw_data[field] != "${protenix." + field + "}":
-                                raw_data[field] = planning_value(data, field)
+                                raw_data[field] = protenix_path(data, field, raw_data[field])
                         terms[alias]["data"] = raw_data
                 if key == "opendde":
                     if "python_bin" in merged:

@@ -558,6 +558,13 @@ def collect(root: Path) -> dict:
         fixtures = directory / "fixtures"
         fixtures.mkdir()
         cases = list(_plan_cases(root, fixtures, leaves))
+        covered = {case.route for case in cases}
+        for route in routes:
+            name = route["route"]
+            if name in covered or route["expected_owner"] != "cli_command_definitions.core_requirements":
+                continue
+            arguments = route["arguments"][len(name.split()):]
+            cases.append(PlanCase(f"core-{name.replace(' ', '-')}", name, tuple(arguments)))
         # Each public setup call has its own absent install/output paths.
         with ThreadPoolExecutor(max_workers=4) as pool:
             plans = list(pool.map(lambda case: _plan_record(case, directory, root), cases))

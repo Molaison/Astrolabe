@@ -86,6 +86,22 @@ def _protenix_cases(scratch):
         "protenix_downloads": 0,
         "protenix_host_paths": {str(host / name) for name in names.values()},
     }
+    reference = "${oc.env:GH_VERIFY_PROTENIX_V1,???}"
+    yield {
+        "id": "protenix-unresolved-site-checkpoint", "task": "container_protenix_smoke",
+        "options": [f"++{_PX}.load_checkpoint_path={reference}"],
+        "site_protenix_keys": set(),
+        "protenix_downloads": 2,
+        "protenix_unresolved": {f"{_PX}.load_checkpoint_path": {"kind": "file", "reference": reference}},
+    }
+    environment = {"GH_VERIFY_PROTENIX_V1": str(host / "site.pt")}
+    yield {
+        "id": "protenix-resolved-site-checkpoint", "task": "container_protenix_smoke",
+        "options": [f"++{_PX}.load_checkpoint_path={reference}"],
+        "site_protenix_keys": {f"{_PX}.load_checkpoint_path"},
+        "protenix_downloads": 2,
+        "environment": environment,
+    }
 
 
 def _opendde_cases(scratch):
@@ -203,6 +219,12 @@ def _check_case(plan, case, catalog):
         if "protenix_host_paths" in case:
             equal("Protenix mapped host paths", {file["host_path"] for file in component["site_files"].values()},
                   case["protenix_host_paths"])
+        unresolved = component.get("unresolved_site_files", {})
+        if unresolved != case.get("protenix_unresolved", {}):
+            problems.append(f"Protenix reported unexpected unresolved site files: {unresolved}")
+        site_environment = component.get("site_environment", {})
+        if site_environment != case.get("environment", {}):
+            problems.append(f"Protenix reported unexpected site environment: {site_environment}")
     if "opendde_database_fields" in case:
         equal("OpenDDE FASTA fields", {key.rsplit(".", 1)[-1] for key in plan["opendde_databases"]},
               case["opendde_database_fields"])
@@ -256,7 +278,7 @@ def collect(root):
             if "overlay" in case:
                 argv.extend(("--overlay", str(case["overlay"])))
             output = subprocess.run(argv, cwd=root, capture_output=True, text=True, timeout=60,
-                                    env=plan_env)
+                                    env={**plan_env, **case.get("environment", {})})
             report["checked"] += 1
             problems = []
             observed = {"exit": output.returncode}

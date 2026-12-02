@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
+import re
 import shlex
 import shutil
 import subprocess
@@ -2519,6 +2520,13 @@ def _protenix_asset_path(
     return (protenix_env_paths or {}).get(env_key, protenix_dir / rel_path)
 
 
+def _protenix_site_env_key(expression: str) -> str | None:
+    match = re.fullmatch(r"\$\{oc\.env:([A-Za-z_][A-Za-z0-9_]*)(?:,[^{}]*)?\}", expression)
+    if match and os.environ.get(match[1]):
+        return match[1]
+    return None
+
+
 def _download_protenix_assets(
     protenix_dir: Path,
     *,
@@ -4648,21 +4656,30 @@ def main(argv: list[str] | None = None) -> int:
                 ]
                 plan["environment_paths"] = selected_environment_paths(task, requirements["required_env_keys"])
                 protenix_paths = {}
+                protenix_site_env = {}
                 for rel_path, key in PROTENIX_CONFIG_BY_REL_PATH.items():
                     if key not in requirements["required_env_keys"]:
                         continue
                     section, field = key.split(".")
                     literal = (selected_config.get(section) or {}).get(field)
                     path = plan["environment_paths"].get(key)
-                    protenix_paths[key] = (
-                        path if path and Path(path).is_absolute()
-                        and not _uses_runner_env(literal, PROTENIX_ENV_BY_REL_PATH[rel_path]) else None
-                    )
+                    if literal is None or _uses_runner_env(literal, PROTENIX_ENV_BY_REL_PATH[rel_path]):
+                        protenix_paths[key] = None
+                    else:
+                        protenix_paths[key] = path or literal
+                        if isinstance(literal, str) and (env_key := _protenix_site_env_key(literal)):
+                            protenix_site_env[key] = env_key
                 requirements["protenix_paths"] = protenix_paths
                 requirements["protenix_site_paths"] = {
                     key: (_absolute_site_path(path), kind)
                     for key, (path, kind) in requirements["protenix_site_paths"].items()
                 }
+                for asset in resources:
+                    key = f"{asset['scope']}.{asset['field']}"
+                    if key in requirements["protenix_site_paths"]:
+                        if env_key := _protenix_site_env_key(asset["literal"]):
+                            protenix_site_env[key] = env_key
+                requirements["protenix_site_env"] = protenix_site_env
                 for database in plan["turboab_databases"].values():
                     path = database["path"]
                     if isinstance(path, str) and path.strip() and "${" not in path and path != "???":
@@ -4827,6 +4844,8 @@ def main(argv: list[str] | None = None) -> int:
         opendde_python = None
     protenix_asset_rel_paths = PROTENIX_ASSET_REL_PATHS
     protenix_site_files = {}
+    protenix_site_requests = {}
+    protenix_site_env = {}
     if selection is not None and "protenix" in selected_set:
         managed_keys = set()
         for requirements in args.task_requirements:
@@ -4838,13 +4857,16 @@ def main(argv: list[str] | None = None) -> int:
                     site_paths[key] = (path, "file")
             for key, (path, kind) in site_paths.items():
                 if not isinstance(path, str) or not Path(path).is_absolute():
-                    raise SystemExit(f"{key} requires a resolvable site {kind}: {path}")
+                    protenix_site_requests[key] = {"kind": kind, "reference": path}
+                    continue
                 target = Path(path)
                 host, supplied = _host_path_for_bind(target, target, extra_bind_paths)
                 label = key
                 if key in protenix_site_files and protenix_site_files[key][1] != target:
                     label = f"{key} ({target})"
                 protenix_site_files[label] = (host, target, supplied, kind)
+                if env_key := requirements["protenix_site_env"].get(key):
+                    protenix_site_env[env_key] = str(target)
         protenix_asset_rel_paths = tuple(
             rel_path for rel_path, config_key in PROTENIX_CONFIG_BY_REL_PATH.items()
             if config_key in managed_keys
@@ -4856,6 +4878,10 @@ def main(argv: list[str] | None = None) -> int:
             key: {"host_path": str(host), "container_path": str(target), "kind": kind}
             for key, (host, target, _, kind) in protenix_site_files.items()
         }
+        if protenix_site_requests:
+            selection["components"]["protenix"]["unresolved_site_files"] = protenix_site_requests
+        if protenix_site_env:
+            selection["components"]["protenix"]["site_environment"] = protenix_site_env
     protenix_dir, _, protenix_env_paths = (
         _protenix_root_from_arg_or_env(args.protenix_assets, asset_rel_paths=protenix_asset_rel_paths)
         if "protenix" in selected_set else (None, False, {})
@@ -4898,6 +4924,7 @@ def main(argv: list[str] | None = None) -> int:
                     "site_files": selection["components"]["protenix"]["site_files"],
                     "managed_root": str(protenix_dir) if protenix_asset_rel_paths else None,
                     "managed_bindings": {key: str(path) for key, path in protenix_env_paths.items()},
+                    "site_environment": protenix_site_env,
                 }
             profile_tag = hashlib.sha256(
                 json.dumps(profile_selection, sort_keys=True).encode()
@@ -4991,6 +5018,15 @@ def main(argv: list[str] | None = None) -> int:
                 python = Path(bootstrap_python)
             prepared_cpu_command(python, args.command)
         return 0
+    if protenix_site_requests:
+        messages = [
+            f"{key} requires a resolvable site {request['kind']}: {request['reference']}"
+            for key, request in protenix_site_requests.items()
+        ]
+        if not args.dry_run:
+            raise SystemExit("\n".join(messages))
+        for message in messages:
+            print(f"Site dependency: {message}")
     if not args.dry_run:
         for key, (host, _target, _, kind) in protenix_site_files.items():
             if kind == "dir":
@@ -5771,6 +5807,8 @@ def main(argv: list[str] | None = None) -> int:
             env_defaults.setdefault(protenix_env_keys[key], str(target))
         if args.dry_run:
             print(f"+ use Protenix site file {host} for {key}")
+    for key, path in protenix_site_env.items():
+        env_defaults.setdefault(key, path)
 
     if boltz_cache is not None and (
         not software_selection_explicit or "boltz" in selected_set
