@@ -42,14 +42,14 @@ def _residue_kind(residue):
 
 
 def infer_structure_chains(paths):
-    from astrolabe.selectors.preparation import read_coordinate_snapshot
+    from astrolabe.selectors.preparation import prepare_coordinate_snapshot, read_coordinate_source
 
     snapshots = {}
     chains = []
     for complex_name, path in paths.items():
         key = Path(path)
         if key not in snapshots:
-            snapshots[key] = read_coordinate_snapshot(key)
+            snapshots[key] = prepare_coordinate_snapshot(read_coordinate_source(key))
         for chain in snapshots[key].model:
             residues = [_residue_kind(residue) for residue in chain]
             polymer = [(kind, code) for kind, code in residues if code is not None]

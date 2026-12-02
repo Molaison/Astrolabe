@@ -95,7 +95,7 @@ loss:
 
 对可跨 context 复用的代表坐标，内容相同可跳过 Gemmi 解析；内容改动时仍需读和解析整份 PDB/mmCIF 来确认各链的状态。Selector 只为原子内容、声明的链/序列或映射有变化的链重建原子表和几何索引。跨连接触和 SASA 按参与链重新核对依赖，任何参与链改变都会重算；最终选区、投影和 Loss 仍属于本轮。
 
-对 `.pdb`、`.ent`、`.cif` 和 `.mmcif`，每个 context 在首次读取坐标时绑定文件字节，包括 `from_structures`、原始样本和没有生产者记录的结构。这不让它们进入跨 context 准备缓存。TMol 用同一份字节读取完整化学注解，不重新打开可能已被替换的发布路径；pose 和能量矩阵仍只在当前 context 内复用。其他后缀（如 `.cif.gz`）沿用后端原有的路径读取行为，不保证同路径替换后仍读到原内容。
+对 `.pdb`、`.ent`、`.cif` 和 `.mmcif`，每个 context 在首次读取坐标时绑定文件字节及解析后的来源路径，包括 `from_structures`、原始样本和没有生产者记录的结构。跨 context 准备缓存仍只用于符合前述来源条件的代表结构。HOLE 和 TMol 使用同一份绑定字节。HOLE 首先读取坐标时可以只使用 Bio 和原生工具，之后同一 context 的 Gemmi 选区按已绑定字节解析。TMol pose 和能量矩阵只在当前 context 内复用。其他后缀（如 `.cif.gz`）沿用后端原有的路径读取行为，不保证同路径替换后仍读到原内容。
 
 在 1BRS 单独移动 D 链的 f102 CPU 回放中，A/B 原子表和索引、A↔B 距离及不含 D 的 SASA 均未重建；有关 D 的项目重算，Mutator 掩码与 Loss 分数和本轮全量重建逐位一致。计时、失败对照和复核入口见[代表坐标准备回放](../../verification/selector/preparation-replay.md)。这不是原生模型吞吐量。
 
@@ -178,7 +178,7 @@ bash "$evidence/replay.sh" "$replay/native" > "$replay/selection.json"
 <a id="hole-selector-scan-binding"></a>
 ### 膜孔扫描只跟随当前坐标，不跟随 step 中上一次扫描
 
-选择器读取当前 `SelectionContext` 的坐标路径；在旧 evaluation 入口、没有指定文件时才可导出本次 Pose。路径不存在会报错，不找其他坐标；`source: sample` 不读取 evaluation Pose。每次取位核对已对齐 PDB 的物理链 ID 和聚合物残基数，按该链的序列位置生成掩码，不按 PDB 链出现顺序或 protomer 名猜物理副本。公开 `select()` 默认让集合运算按 `complex`、`chain` 或 `segment` 的通用规则处理这些掩码；显式旧选项 `merge="all"` 仍只允许 `chain`（先对同复合物的同 protomer 副本取并，再跨复合物取交）。
+选择器使用当前 `SelectionContext` 首次读取时绑定的待测坐标内容和来源路径。新 context 首次读取缺失路径时报错。旧 evaluation 入口无指定文件时可以导出当前 Pose，`source: sample` 只读取样本坐标。每次取位核对已对齐 PDB 的物理链 ID 和聚合物残基数，按该链的序列位置生成掩码，不按 PDB 链出现顺序或 protomer 名猜物理副本。公开 `select()` 默认让集合运算按 `complex`、`chain` 或 `segment` 的通用规则处理这些掩码；显式旧选项 `merge="all"` 仍只允许 `chain`（先对同复合物的同 protomer 副本取并，再跨复合物取交）。
 
 每个绑定发布到 `raw_model_results/channel_hole/step_<NNN>_<complex>/selector-scans/<binding-id>/`。`scan-binding.json` 记录以下证据：
 
@@ -192,6 +192,8 @@ bash "$evidence/replay.sh" "$replay/native" > "$replay/selection.json"
 读取 v2 扫描时逐项核对其输入和发布产物。文件缺失、为空、内容变化或回执残缺均报告实际路径并拒绝使用，保留现场。v1 扫描继续按原绑定验证输入并复用原产物。v1 回执只有输入证据，没有可用于核对输出的内容标识。
 
 Astrolabe-izo.64 用 f102 的真实 HOLE 和合成 204 位点结构复验。只平移已发布的对齐 PDB，基线复用同一绑定并从 204 位点变为 0。v2 分别拒绝被替换的对齐 PDB、扫描摘要和选中 spheres 文件。恢复原文件、维持工具禁执行后，仍返回完整的 204 位点。原 v1 缓存也通过禁执行回放。回执见 `/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-hole-artifact-integrity.7NfzwXpt/`。
+
+Astrolabe-izo.65 起，在同路径替换输入坐标并禁执行后，原 context 仍读取先前绑定的 204 位点，新 context 会尝试冷扫并报告执行权限。先用 HOLE 读取坐标，再改符号链接指向的坐标，使 B-factor 超阈位点从 0 增至 1。原 context 的 B-factor 选区仍为 0，且链接移除后仍能用原坐标取得 204 位点。无 Gemmi 的 Bio 环境和旧 Pose 导出也通过真实 HOLE 控制。1BRS 的原生接触、SASA 和 TMol 回放保持原结果。证据见 `/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-hole-context-snapshot.kjQrmfTf/`。
 
 已绑定的扫描用原工具文件及半径表的可读内容核对绑定。需要新扫描时，HOLE 文件必须可执行。Selector 的 `hole_executable` 和 `hole_radius_file` 优先，随后使用站点 YAML 的 `hole_path` 和 `hole_radius_file`，最后分别查 `PATH` 和 `GH_HOLE_RADIUS_FILE`。f102 用合成坐标和原生 HOLE 2.2.005 发布一次扫描，去掉同一份工具文件的执行权限后，公开 `select()` 仍返回同样的 204 个位置和一份扫描绑定。更换坐标后在启动工具前报出实际文件路径。证据见 `/tmp/astrolabe-audit-hole-cache.rPPi02SN/`。公开依赖提示和检查时点见[环境准备](../architecture_convergence.md#selector-environment-handoff)。是否允许工具文件完全缺失时复用持久扫描由 Astrolabe-izo.62 跟踪。
 

@@ -71,9 +71,13 @@ def _read_input(path):
     return resolved, content, {"path": str(resolved), "sha256": _digest(content)}
 
 
-def _coordinate_input(structure_path, pose):
-    if structure_path is not None:
-        path, content, evidence = _read_input(structure_path)
+def _coordinate_input(source, pose):
+    if source is not None:
+        path, content = source.path, source.contents
+        if content is None:
+            path, content, evidence = _read_input(path)
+        else:
+            evidence = {"path": str(path), "sha256": _digest(content)}
         return content, {"kind": "file", **evidence}, path.suffix
     if pose is None:
         raise ValueError("HOLE selectors require evaluated complex coordinates")
@@ -87,7 +91,7 @@ def _coordinate_input(structure_path, pose):
 def bound_selector_scan(
     step_dir: Path,
     *,
-    structure_path,
+    coordinate_source,
     pose,
     reference_structure_path,
     reference_spheres_path,
@@ -96,7 +100,7 @@ def bound_selector_scan(
     hole_executable,
     hole_radius_file,
 ) -> tuple[Path, Path]:
-    coordinates, coordinate_evidence, coordinate_suffix = _coordinate_input(structure_path, pose)
+    coordinates, coordinate_evidence, coordinate_suffix = _coordinate_input(coordinate_source, pose)
     ref_structure, ref_coordinates, ref_structure_evidence = _read_input(reference_structure_path)
     ref_spheres, spheres, ref_spheres_evidence = _read_input(reference_spheres_path)
     _, radii, radius_evidence = _read_input(_resolve_hole_radius_file(hole_radius_file))

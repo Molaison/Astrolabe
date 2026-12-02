@@ -76,10 +76,32 @@ def canonical_coordinate_slots(evaluation, paths, chains):
 
 
 @dataclass(frozen=True, eq=False)
-class _CoordinateSnapshot:
+class CoordinateSource:
+    path: Path
     contents: bytes | None
+    format_name: str | None
+
+
+def read_coordinate_source(path):
+    """Bind a standard-format file without loading a geometry backend."""
+    path = Path(path)
+    format_name = _FORMATS.get(path.suffix.lower())
+    if format_name is None:
+        # Keep each backend's path-based reader for other formats.
+        return CoordinateSource(path, None, None)
+    path = path.expanduser().resolve(strict=True)
+    return CoordinateSource(path, path.read_bytes(), format_name)
+
+
+@dataclass(frozen=True, eq=False)
+class _CoordinateSnapshot:
+    source: CoordinateSource
     model: object
     _chain_states: dict = field(default_factory=dict, repr=False)
+
+    @property
+    def contents(self):
+        return self.source.contents
 
     def chain_state(self, chain):
         if chain.name not in self._chain_states:
@@ -92,24 +114,21 @@ class _CoordinateSnapshot:
         return self._chain_states[chain.name]
 
 
-def _read_snapshot(path, format_name, *, cache=None, slot=None):
+def _read_snapshot(source, *, cache=None, slot=None):
     from astrolabe.selectors.structure import read_model
 
-    # Keep Gemmi's path-based reader for formats outside the snapshot contract.
-    contents = path.read_bytes() if format_name is not None else None
-
     def parse():
-        return _CoordinateSnapshot(contents, read_model(path, contents=contents, format_name=format_name))
+        model = read_model(source.path, contents=source.contents, format_name=source.format_name)
+        return _CoordinateSnapshot(source, model)
 
     if cache is None:
         return parse()
-    return cache.get((slot, format_name), contents, parse)
+    return cache.get((slot, source.format_name), source.contents, parse)
 
 
-def read_coordinate_snapshot(path):
-    """Read a context-local model and keep its exact standard-format input."""
-    path = Path(path)
-    return _read_snapshot(path, _FORMATS.get(path.suffix.lower()))
+def prepare_coordinate_snapshot(source):
+    """Prepare a context-local model of the bound input."""
+    return _read_snapshot(source)
 
 
 class CoordinatePreparation:
@@ -122,9 +141,7 @@ class CoordinatePreparation:
         self.distances = _RecentPreparation(128)
         self.sasa = _RecentPreparation(48)
 
-    def snapshot(self, slot, path):
-        path = Path(path)
-        format_name = _FORMATS.get(path.suffix.lower())
-        if slot is None or format_name is None:
+    def snapshot(self, slot, source):
+        if slot is None or source.format_name is None:
             return None
-        return _read_snapshot(path, format_name, cache=self._files, slot=slot)
+        return _read_snapshot(source, cache=self._files, slot=slot)

@@ -124,7 +124,7 @@ class _HolePositionSelector(PositionSelector):
                 raise ValueError(f"HOLE selector has no coordinates for complex {name!r}")
             scan_dir, aligned_path = bound_selector_scan(
                 _channel_hole_output_dir(name),
-                structure_path=path,
+                coordinate_source=context._coordinate_source(name) if path is not None else None,
                 pose=pose,
                 reference_structure_path=self.reference_structure_path,
                 reference_spheres_path=self.reference_spheres_path,

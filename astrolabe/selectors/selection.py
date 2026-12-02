@@ -15,7 +15,7 @@ from astrolabe.selectors.spec import EVALUATION, IDENTITIES
 
 if TYPE_CHECKING:
     from astrolabe.evaluators.evidence import InputObservation
-    from astrolabe.selectors.preparation import CoordinatePreparation
+    from astrolabe.selectors.preparation import CoordinatePreparation, CoordinateSource
 
 Identity = Literal["complex", "chain", "segment"]
 _INPUT_CHAIN_TYPES = {"p": "ProteinChain", "r": "RnaChain", "d": "DnaChain", "s": "Ligand", "c": "Ligand"}
@@ -74,6 +74,9 @@ class SelectionContext:
     require_ligand_atom_ids: bool = field(default=False, repr=False, kw_only=True)
     source: str = field(default=EVALUATION, kw_only=True)
     _local_snapshots: dict = field(default_factory=dict, init=False, repr=False)
+    _coordinate_sources: dict[Path, CoordinateSource] = field(
+        default_factory=dict, init=False, repr=False, compare=False,
+    )
     _preparation: CoordinatePreparation | None = field(default=None, init=False, repr=False, compare=False)
     _coordinate_slots: dict = field(default_factory=dict, init=False, repr=False, compare=False)
     _snapshots: dict = field(default_factory=dict, init=False, repr=False, compare=False)
@@ -225,22 +228,33 @@ class SelectionContext:
             return None
         if name not in self._snapshots:
             self._snapshots[name] = self._preparation.snapshot(
-                self._coordinate_slots[name], self.structures[name],
+                self._coordinate_slots[name], self._coordinate_source(name),
             )
         return self._snapshots[name]
 
-    def _coordinate_snapshot(self, name):
-        from astrolabe.selectors.preparation import read_coordinate_snapshot
+    def _coordinate_source(self, name):
+        from astrolabe.selectors.preparation import read_coordinate_source
 
-        snapshot = self._shared_coordinate_snapshot(name)
-        if snapshot is not None:
-            return snapshot
         if name not in self.structures:
             raise ValueError(f"Selector requires coordinates for complex {name!r}")
         path = Path(self.structures[name])
         # A path can identify one first read inside this context, not across contexts.
+        if path in self._local_snapshots:
+            return self._local_snapshots[path].source
+        if path not in self._coordinate_sources:
+            self._coordinate_sources[path] = read_coordinate_source(path)
+        return self._coordinate_sources[path]
+
+    def _coordinate_snapshot(self, name):
+        from astrolabe.selectors.preparation import prepare_coordinate_snapshot
+
+        snapshot = self._shared_coordinate_snapshot(name)
+        if snapshot is not None:
+            return snapshot
+        source = self._coordinate_source(name)
+        path = Path(self.structures[name])
         if path not in self._local_snapshots:
-            self._local_snapshots[path] = read_coordinate_snapshot(path)
+            self._local_snapshots[path] = prepare_coordinate_snapshot(source)
         return self._local_snapshots[path]
 
     def _coordinate_model(self, name):
