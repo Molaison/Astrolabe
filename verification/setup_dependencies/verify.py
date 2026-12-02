@@ -54,6 +54,16 @@ _MUTATIONS = (
     Mutation("retain-unneeded-opendde-recipe", "options", "scripts/install.py",
              '        skip_host_envs.add("opendde_assets")', '        pass  # schedule redundant assets',
              "opendde-001"),
+    Mutation("download-opendde-asset-already-bound", "options", "scripts/install.py",
+             "            opendde_bound_assets[rel_path] = host",
+             "            pass  # ignore the resolved site bind", "opendde-bound-default-checkpoint"),
+    Mutation("plan-ignores-reused-parent", "options", "scripts/install.py",
+             '        selection["sif"] = None if host_command_only else str(sif)',
+             '        selection["sif"] = None if host_command_only else str(root / "images" / default_sif_name)',
+             "opendde-reuse-parent"),
+    Mutation("nupack-path-follows-checkout-cwd", "options", "astrolabe/onboarding.py",
+             "            path = Path(os.path.expandvars(os.path.expanduser(value))).resolve()",
+             "            path = Path(value)", "nupack-software-caller"),
     Mutation("omit-channel-screen-hole", "commands", "astrolabe/cli.py",
              '        software=("pyrosetta", "hole"),', '        software=("pyrosetta",),',
              "commands.posthoc-channel-screen-dependencies"),
@@ -68,6 +78,10 @@ _MUTATIONS = (
              '        note(stage_conf.get("evaluator") or default_alias)', '        note(default_alias)',
              "configurations/config/benchmark_dihedral_d2_dplm_protenix_af2_rpxdock_v1.yaml/"
              "stage-dependency/evaluator.evaluator_terms.alphafold2"),
+    Mutation("invalid-stage-with-pending-inputs", "configurations", "config/benchmark_multidomain_binder_v1.yaml",
+             "      - A\n    evaluator: Protenix",
+             "      - A\n    unsupported_verification_field: 1\n    evaluator: Protenix",
+             "configurations/config/benchmark_multidomain_binder_v1.yaml/setup-plan"),
     Mutation("example-selects-unknown-backend", "examples",
              "examples/hcar1/hcar1_chai1_ep64_68_paratope_smoke.yaml",
              "      _type: chai1", "      _type: verification_missing",
@@ -80,16 +94,19 @@ def _run(*args, root, timeout=120):
                           env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
 
 
-def _section(root, name):
+def _section(root, name, focus=None):
     os.chdir(root)
     sys.path.insert(0, str(root))
     sys.path.insert(1, str(_HERE.parent))
-    return importlib.import_module(f"setup_dependencies.{name}").collect(root)
+    collector = importlib.import_module(f"setup_dependencies.{name}").collect
+    return collector(root, focus=focus) if focus is not None else collector(root)
 
 
-def _collect(root, name):
-    completed = _run(sys.executable, "-B", str(Path(__file__).resolve()), "--section", name,
-                     "--root", str(root), root=root, timeout=480)
+def _collect(root, name, focus=None):
+    args = [sys.executable, "-B", str(Path(__file__).resolve()), "--section", name, "--root", str(root)]
+    if focus is not None:
+        args.extend(("--case", focus))
+    completed = _run(*args, root=root, timeout=480)
     if completed.returncode:
         raise RuntimeError(f"{name} verification could not run (exit {completed.returncode}):\n{completed.stderr}")
     return json.loads(completed.stdout)
@@ -129,7 +146,8 @@ def _prove_detector(root, baseline):
                     continue
                 try:
                     file.write_text(original.replace(mutation.before, mutation.after, 1))
-                    observed = _collect(directory, mutation.section)
+                    focus = None if mutation.section == "graph" else mutation.counterexample
+                    observed = _collect(directory, mutation.section, focus=focus)
                 finally:
                     file.write_text(original)
                 before = _finding_counts(baseline[mutation.section])[mutation.counterexample]
@@ -153,11 +171,14 @@ def main(argv=None):
     parser.add_argument("--self-test", action="store_true", help="Prove the detectors with real-code mutations.")
     parser.add_argument("--output", type=Path, help="Write the complete JSON receipt to a new file.")
     parser.add_argument("--section", choices=_SECTIONS, help=argparse.SUPPRESS)
+    parser.add_argument("--case", help=argparse.SUPPRESS)
     parser.add_argument("--root", type=Path, default=_ROOT, help=argparse.SUPPRESS)
     settings = parser.parse_args(argv)
     root = settings.root.resolve()
+    if settings.case and (not settings.section or settings.section == "graph"):
+        parser.error("--case requires a non-graph verification section")
     if settings.section:
-        print(json.dumps(_section(root, settings.section)))
+        print(json.dumps(_section(root, settings.section, focus=settings.case)))
         return 0
     if settings.output and settings.output.exists():
         parser.error(f"receipt already exists: {settings.output}")

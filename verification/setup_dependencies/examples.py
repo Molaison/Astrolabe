@@ -165,6 +165,17 @@ def _register(
             sys.executable, "-B", "scripts/install.py", "--plan", "--root", str(scratch / "install"),
             "--config-dir", str(root / "config"), "--config", str_path,
         ]]
+    if path == Path("examples/benchmark_ligand_v1_pocket_redesign_delivery_candidate.yaml"):
+        receipt = {
+            "role": "task_overlay", "status": "caller_required", "evidence": evidence,
+            "source": "docs/development/loss.md",
+            "reason": "Applies to benchmark_ligand_v1_pocket_redesign with the caller's ligand and input.",
+        }
+        return receipt, [[
+            *_setup_prefix(scratch), "--command", "--config-dir", str(root / "config"),
+            "run", "--task", "benchmark_ligand_v1_pocket_redesign", "--overlay", str_path,
+            "--overrides", "task_name=verify_delivery out_dir=unused seqs.A=ACDEFGHIKL seqs.B=ATP types.B=c",
+        ]]
     if path.name.endswith(".overlay.yaml"):
         receipt = {"role": "task_overlay", "status": "caller_required", "evidence": evidence}
         task = next((name for name in ("benchmark_binder_v1_4", "benchmark_antibody_v1")
@@ -217,13 +228,17 @@ def _complete(path: str, row: dict, previews: list[dict]) -> list[dict]:
     return findings
 
 
-def collect(root: Path) -> dict:
+def collect(root: Path, *, focus=None) -> dict:
     """Return per-example YAML receipts and exclusion counts outside the checked denominator."""
     from omegaconf import OmegaConf
     from omegaconf.errors import OmegaConfBaseException
 
     paths, exclusions = _tracked_yaml(root)
     tracked = set(paths)
+    if focus is not None:
+        paths = [path for path in paths if focus.startswith(f"{path}/")]
+        if not paths:
+            raise ValueError(f"No tracked example matches {focus!r}")
     env = _plan_environment()
     represented: set[str] = set()
     findings = []

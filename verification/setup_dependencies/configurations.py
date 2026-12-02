@@ -403,7 +403,7 @@ def _auxiliary(root: Path, path: str, raw: dict, install_root: Path, env: dict) 
     return None
 
 
-def collect(root: Path) -> dict:
+def collect(root: Path, *, focus=None) -> dict:
     """Return JSON-serializable per-file receipts and explicit coverage findings."""
     from omegaconf import OmegaConf
 
@@ -411,6 +411,10 @@ def collect(root: Path) -> dict:
 
     paths = _tracked_configs(root)
     templates = [Path(path).stem for path in paths if Path(path).parent == Path("config")]
+    if focus is not None:
+        paths = [path for path in paths if focus.startswith(f"configurations/{path}/")]
+        if not paths:
+            raise ValueError(f"No tracked configuration matches {focus!r}")
     receipts: dict[str, dict] = {}
     pending = []
     env = _plan_environment()

@@ -255,6 +255,44 @@ def _rhofold_cases():
         }
 
 
+def _startup_cases(scratch):
+    for name, task, body, rejection in (
+        ("segment-alias-interpolation", "test",
+         "seqs: {A: '${seq_source}', C: shared}\n"
+         "seq_source: ACDE@shared\n"
+         "loss: {loss_terms: {hotspot_dsasa: {select_expression: 'shared:1-4'}}}\n", None),
+        ("segment-interpolation-cycle", "profiling_cpu_example",
+         "seqs: {A: '${seqs.A}'}\n", "seqs.A"),
+        ("literal-with-other-type-alias", "profiling_cpu_example",
+         "seqs: {A: '2@ACG', B: ACG}\n"
+         "types: {A: protein, B: rna}\n"
+         "stages: {default: {oligo: [AB]}}\n"
+         "binding_site: {binder: 'B:3', target: 'A:1'}\n", None),
+        ("stage-entrance-source-term", "test_stages",
+         "stages: {stage_1: {active_loss_terms: [ptm, iptm]}}\n", None),
+        ("stage-entrance-target-term", "test_stages",
+         "stages: {stage_1: {_entrance: 'iptm > 0.5'}}\n", "iptm"),
+    ):
+        overlay = scratch / f"{name}.yaml"
+        overlay.write_text(body, encoding="utf-8")
+        yield {"id": name, "task": task, "options": [], "overlay": overlay, "rejection": rejection}
+
+    paper = "bivalent-rna"
+    for length in (19, 20):
+        yield {
+            "id": f"bivalent-configured-repeat-{length}", "task": paper, "paper": paper,
+            "options": ["search.initialization=configured", f"'seqs.A={length}@repeat repeat'"],
+            "rejection": "repeat" if length == 19 else None,
+        }
+    for residue in (40, 41):
+        inputs = scratch / f"bivalent-site-{residue}.yaml"
+        inputs.write_text(f"binding_site: {{binder: 'A:{residue}', target: 'B:1'}}\n", encoding="utf-8")
+        yield {
+            "id": f"bivalent-site-{residue}", "task": paper, "paper": paper, "inputs": inputs, "options": [],
+            "rejection": "upper bound 40" if residue == 41 else None,
+        }
+
+
 def _check_case(plan, case, catalog):
     problems = plan_findings(plan, catalog)
 
@@ -347,13 +385,18 @@ def collect(root, *, focus=None):
         install_root = scratch / "uncreated"
         opendde_profile_groups = {}
         for case in (*_af3_cases(scratch), *_protenix_cases(scratch), *_opendde_cases(scratch),
-                     *_rna_secondary_cases(scratch), *_rhofold_cases()):
+                     *_rna_secondary_cases(scratch), *_rhofold_cases(), *_startup_cases(scratch)):
             if focus is not None and focus != case["id"]:
                 continue
             cwd = case.get("cwd", root)
             argv = [sys.executable, "-B", str(root / "scripts/install.py"), "--root", str(install_root), "--plan",
-                    *case.get("installer_args", []), "--command", "--config-dir", str(root / "config"),
-                    "run", "--task", case["task"]]
+                    *case.get("installer_args", []), "--command", "--config-dir", str(root / "config")]
+            if "paper" in case:
+                argv.extend(("paper", "run", case["paper"], "--config-env", "env"))
+                if "inputs" in case:
+                    argv.extend(("--inputs", str(case["inputs"])))
+            else:
+                argv.extend(("run", "--task", case["task"]))
             if case["options"]:
                 argv.extend(("--overrides", " ".join(case["options"])))
             if "overlay" in case:
