@@ -297,6 +297,64 @@ def read_typed_prediction(
     return replace(raw, states=tuple(replace(state, conditions=receipts[state.state]) for state in raw.states))
 
 
+class _SampleEvidenceReads(DataStore):
+    """Reuse decoded, read-only Core metric arrays for a single sample view."""
+
+    def __init__(self, data: DataStore):
+        super().__init__()
+        self._source = data
+        self._arrays: dict[Blob, np.ndarray] = {}
+
+    def get(self, reference, codec=None):
+        if codec is not _ARRAY or not isinstance(reference, Blob):
+            return self._source.get(reference, codec)
+        if reference not in self._arrays:
+            self._arrays[reference] = self._source.get(reference, codec)
+        return self._arrays[reference]
+
+
+def _restore_sample_predictions(raw: TypedPredictionRaw, data: DataStore, directory: Path):
+    predictions = []
+    for state_index, state in enumerate(raw.states):
+        samples = []
+        for sample_index, sample in enumerate(state.samples):
+            path = None
+            if sample.coordinates is not None:
+                source = sample.coordinates.relative_path
+                if (not isinstance(source, Path) or source.name in {"", ".", ".."}
+                        or source.parts != (source.name,)):
+                    raise ValueError(f"{state.state!r} {sample.key}: invalid Core sample coordinate path")
+                sample_directory = directory / f"state-{state_index}-sample-{sample_index}"
+                sample_directory.mkdir()
+                path = sample_directory / source.name
+                path.write_bytes(data.get(sample.coordinates.content, NATIVE_STRUCTURE_BYTES_CODEC))
+            metrics = tuple(Metric(row.name, data.get(row.values, _ARRAY), row.unit, row.axes)
+                            for row in sample.metrics)
+            samples.append(SamplePrediction(sample.key, path, metrics))
+        predictions.append(StatePrediction(state.state, tuple(samples), state.selected))
+    return tuple(predictions)
+
+
+def _restore_typed_sample_scores(evidence: Evidence, data: DataStore, destination: Path):
+    from astrolabe.evaluators.evidence import bind_sample_loss_evidence, observe_evaluation_inputs
+
+    # The registered v1 Raw reader also serves Runtime recovery. Reuse its
+    # validation and keep the decoded arrays for constructing this view.
+    reads = _SampleEvidenceReads(data)
+    raw = read_typed_prediction(evidence, reads)
+    observations = observe_evaluation_inputs(read_typed_folding_inputs(reads, raw.folding))
+    scores = restore_scores(raw.scores, reads, destination)
+    coordinates = TemporaryDirectory(prefix="astrolabe-typed-samples-")
+    try:
+        predictions = _restore_sample_predictions(raw, reads, Path(coordinates.name))
+        receipts = tuple(receipt for state in raw.states for receipt in state.conditions)
+        core = CoreEvaluation(raw.request_id, scores, predictions, receipts)
+        return bind_sample_loss_evidence(core, observations, coordinates=coordinates)
+    except BaseException:
+        coordinates.cleanup()
+        raise
+
+
 def _raw_artifact_identity(artifact: Artifact) -> Key:
     return key_for(("artifact/typed-prediction-raw/v1", artifact.candidate, artifact.occurrences,
                     artifact.sample, artifact.content, artifact.derived_from, artifact.inputs))

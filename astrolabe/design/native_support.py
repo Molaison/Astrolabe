@@ -228,8 +228,21 @@ class NativeBindings:
         self.validate(self.translation.system, candidate)
         return self.context.activate(candidate, translation=self.translation, data=self.data)
 
-    def scores_for(self, evidence: Evidence, destination: Path | str | None = None):
+    def scores_for(
+        self, evidence: Evidence, destination: Path | str | None = None, *,
+        sample_evidence: bool = False,
+    ):
+        """Restore native scores and optionally bind verified typed Raw samples.
+
+        ``destination`` holds representative structures. With sample evidence
+        enabled, the result and its views own the original sample copies for
+        as long as they hold the evidence.
+        """
         snapshot = native_score_artifact(evidence)
         target = (Path(destination) if destination is not None else
                   self.work_root / "native-inputs" / evidence.identity.digest)
+        if sample_evidence:
+            from .native_core_prediction import _restore_typed_sample_scores
+
+            return _restore_typed_sample_scores(evidence, self.data, target)
         return restore_scores(snapshot.content, self.data, target)

@@ -119,14 +119,16 @@ loss:
 <a id="raw-confidence-requery"></a>
 ### 已签发 Raw 的 pLDDT 和 PDE 重查边界（Astrolabe-izo.29）
 
-| 同一份 Raw 上改变什么 | `c88b32c` 的公开入口与结果 |
+| 同一份 Raw 上改变什么 | 公开入口与实测结果 |
 | --- | --- |
 | 只改权重 | `astrolabe run` 的 `root_prediction_receipt` 可把已核验、原始的 isolated `fixed_request` 根 Raw 导入一个新运行，预测输入、候选、seed 和 Evaluator 资产仍须匹配。Score 从同一 Raw 读已交付的观测，按新的 Loss 和阶段表达式出分。CPU Dummy 的 pLDDT 保持 0.9，目标从 0.9 到 1.8，新根记录 `inference_count: 0`。同一运行的 resume 仍按原配置。 |
 | 改旧 `source: evaluation` Selector | 从当前评估视图取位，按已核验的 `residue_order` 和相符数组裁剪。需要几何时使用该视图的坐标。PDE 两轴共用此选区，只有标量的 PDE 仍可按旧方式聚合，裁剪时报错。上述 Dummy 根的标量 pLDDT 缺残基轴，导入成功后 Score 拒绝裁剪，导入推理数仍为 0。 |
 | 在配置化 refinement 改成 `source: sample` | 预检拒绝 pLDDT 或 PDE 的具体 Loss 键，也适用于既有根导入。同一份 Dummy Raw 的两个导入请求都在发出预测前报错。 |
-| 通过显式 typed Runtime 冷读后改 `source: sample` Selector | `read_typed_prediction()` 可读已提交的 `typed-prediction-raw/v1` 中实际交付的 `SampleKey`、原始坐标 blob、`Metric` 值、单位和轴。普通 `scores_for()` 只恢复兼容 envelope。调用方可用 typed folding inputs 恢复发出时的输入观察，按样本取回坐标和指标，再显式调用 `bind_sample_loss_evidence()` 与 `LossEngine.compute_loss()`。两样本 CPU 回放在同一请求上改权重、改 pLDDT 选区或改 PDE 选区均成功，额外 Dummy 调用为 0。缺一份坐标或缺 PDE 列轴标签会拒绝整项。 |
+| 通过显式 typed Runtime 冷读后改 `source: sample` Selector | 对 `Runtime.call` 恢复的 `Evidence` 调用 `NativeBindings.scores_for(evidence, sample_evidence=True)`，结果可直接交给 `LossEngine.compute_loss()`。入口使用 `read_typed_prediction()` 核对 `typed-prediction-raw/v1` 的发出证明和原生样本，再将已交付的 `SampleKey`、原始坐标、`Metric` 值、单位及独立轴与原请求的输入观察绑定。两样本 CPU 回放在同一请求上改权重、改 pLDDT/PDE 选区及交换 PDE 方向，额外 Dummy 调用为 0。普通 `scores_for()` 继续恢复兼容 envelope。 |
 
-逐样本重算要求所有参与样本都保留原始坐标、同一次请求的物理链和序列、所请求的原生指标和可核验标签。pLDDT 用一条轴，PDE 的行列轴分别对应 `left` 和 `right`。需要共享 Segment 或配体原子 identity 的请求还须有对应的显式映射和 Selector 依赖。每个样本独立选择、裁剪和求均值，再等权平均。代表结构、派生坐标和标量各沿自己的旧入口读取。冷读要求 typed Raw 及其引用产物齐全。重建的实时视图持有临时坐标，最后一个持有者释放时清理。归档调用方直接提供文件时由调用方保证评分期间文件可读且内容固定。旧无条件 `folding-input/v1` 和 native score envelope 继续按各自协议读取。只有证据充分的旧原生归档才能显式绑定逐样本查询。
+逐样本重算要求所有参与样本都保留原始坐标、同一次请求的物理链和序列、所请求的原生指标和可核验标签。pLDDT 用一条轴，PDE 的行列轴分别对应 `left` 和 `right`。需要共享 Segment 或配体原子 identity 的请求还须有对应的显式映射和 Selector 依赖。每个样本独立选择、裁剪和求均值，再等权平均。引用缺失或损坏时，typed 读取失败。合法 Raw 中若有样本缺坐标或查询所需轴标签，Loss 会拒绝对应分项。
+
+`scores_for(..., destination=...)` 的目标目录仍用于代表结构。逐样本坐标在独立的临时目录中，最后一个持有样本证据的结果或过滤、复制视图释放时清理。同一次读取在校验和绑定之间复用已解码的数组。旧无条件 `folding-input/v1` 和 native score envelope 继续使用兼容入口。缺 typed Raw 的回执拒绝显式 `sample_evidence=True`。归档调用方也可用 `bind_sample_loss_evidence()` 直接绑定原生证据，由调用方保证评分期间文件可读且内容固定。
 
 持久存储范围仍由 Astrolabe-izo.29 决定。对于只交付冻结值的请求，只有请求语义和依据相符的覆盖项可用于改权重或重用同一分项。覆盖至少绑定协议、预测请求和样本集合、Selector 及每个样本的解析对象和依赖、指标方法和有效参数、单位、方向和归约，并记录值或不可用原因。对于交付充分样本证据的请求，可在其坐标与轴覆盖域内重算新选区。缺覆盖或证据时，必需查询须明确拒绝，保留已有 Raw 和原请求状态。适用的 PAE 发布合同继续见 [Loss](loss.md#default-confidence) 和 Astrolabe-izo.3。CPU 结果、实际回执与待决选项见 [Astrolabe-izo.29 回放](../../verification/evaluator_unification/izo29-raw-requery/README.md)。
 
