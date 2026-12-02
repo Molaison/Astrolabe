@@ -324,6 +324,15 @@ Raw archive creation and reuse succeeded. The replay command and receipts
 are in `audit-posthoc-publication-race-20261202/outputs-izo75` in the
 candidate worktree.
 
+Astrolabe-izo.76 preflights prune and refold-export output paths before
+opening the source SQLite database. On f102, all 20 public CLI conflict
+cases exited with code 2 before the SQLite connection or a removal call.
+The copied `5687927` source still supported a filter preview. A normal prune
+preview reported one target and deleted zero paths. Refold-export wrote
+one valid JSONL record and, in a second run, a separate CSV diagnostic for
+a row with a missing sequence. See the replay and receipts in
+`/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-izo76-prune-refold.9saDfm8h/`.
+
 Release CPU checks include the new protocol suites and a configured-refinement
 cut after proposal terminal publication: the resumed next proposal matches the
 uninterrupted baseline. Native scientific canary, CI and deployed commit

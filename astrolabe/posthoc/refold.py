@@ -35,6 +35,7 @@ from astrolabe.posthoc.filtering import (
     load_preset,
 )
 from astrolabe.posthoc.io_utils import sanitize_token
+from astrolabe.posthoc.publication import resolve_output_path
 from astrolabe.utils.base import construct_standard_input
 
 
@@ -309,6 +310,9 @@ def export_refold_manifest(
     db_path = Path(db_path).expanduser().resolve()
     if bool(preset_path) == bool(filter_expr):
         raise ValueError("Exactly one of preset_path or filter_expr must be provided")
+    out_manifest = resolve_output_path(Path(out_manifest), source_db=db_path)
+    if report_csv is not None:
+        report_csv = resolve_output_path(Path(report_csv), source_db=db_path, other_targets=(out_manifest,))
 
     preset_name = ""
     compiled_expr = None
@@ -328,10 +332,8 @@ def export_refold_manifest(
         compiled_expr = compile_filter_expression(str(filter_expr))
         selector = compiled_expr.source
         required_keys = tuple(compiled_expr.required_keys)
-    out_manifest = Path(out_manifest).expanduser().resolve()
     out_manifest.parent.mkdir(parents=True, exist_ok=True)
     if report_csv is not None:
-        report_csv = Path(report_csv).expanduser().resolve()
         report_csv.parent.mkdir(parents=True, exist_ok=True)
 
     maps = _parse_path_maps(list(path_map))

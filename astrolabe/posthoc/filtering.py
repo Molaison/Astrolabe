@@ -27,7 +27,7 @@ from astrolabe.posthoc.db import (
     upsert_run_signature,
 )
 from astrolabe.posthoc.io_utils import sanitize_token
-from astrolabe.posthoc.publication import Publication, content_digest
+from astrolabe.posthoc.publication import Publication, content_digest, resolve_output_path
 
 
 _MISSING = object()
@@ -1205,6 +1205,8 @@ def prune_outputs(
         )
 
     db_path = Path(db_path).expanduser().resolve()
+    if report_csv is not None:
+        report_csv = resolve_output_path(Path(report_csv), source_db=db_path)
     conn = open_db(db_path)
     preset: Preset | None = None
     compiled_expr: CompiledFilterExpression | None = None
@@ -1335,7 +1337,6 @@ def prune_outputs(
         )
 
     if report_csv is not None:
-        report_csv = Path(report_csv).expanduser().resolve()
         report_csv.parent.mkdir(parents=True, exist_ok=True)
         tmp = report_csv.with_suffix(report_csv.suffix + f".{os.getpid()}.tmp")
         with tmp.open("w", encoding="utf-8", newline="") as handle:

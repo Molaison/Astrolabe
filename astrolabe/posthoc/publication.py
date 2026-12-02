@@ -8,9 +8,39 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
-from typing import Any
+from typing import Any, Collection
 
 from astrolabe.posthoc.db import database_paths
+
+
+def _check_output_target(
+    target: Path,
+    protected_paths: Collection[Path],
+    other_targets: Collection[Path] = (),
+) -> None:
+    if target in protected_paths:
+        raise ValueError(f"Posthoc publication would overwrite the source database or its sidecar: {target}")
+    if ".posthoc-locks" in target.parts:
+        raise ValueError(f"Posthoc publication conflicts with the publication lock directory: {target}")
+    if target in other_targets:
+        raise ValueError(f"Multiple Posthoc outputs map to the same path: {target}")
+
+
+def resolve_output_path(
+    path: Path,
+    *,
+    source_db: Path,
+    other_targets: Collection[Path] = (),
+) -> Path:
+    """Preflight a direct writer's destination against its resolved source database."""
+    requested = path.expanduser().absolute()
+    source_paths = database_paths(source_db)
+    _check_output_target(requested, source_paths)
+    target = requested.resolve()
+    protected_paths = set(source_paths)
+    protected_paths.update(source_path.resolve() for source_path in source_paths)
+    _check_output_target(target, protected_paths, other_targets)
+    return target
 
 
 def content_digest(path: Path) -> str:
@@ -75,7 +105,7 @@ class Publication:
             set(database_paths(source_db.expanduser().resolve()))
             if source_db is not None else set()
         )
-        self._check_target(self._manifest_path)
+        _check_output_target(self._manifest_path, self._protected_paths)
         # Keep a stable inode across manifest replacements and waiting writers.
         lock_dir = self._manifest_path.parent / ".posthoc-locks"
         lock_dir.mkdir(parents=True, exist_ok=True)
@@ -99,23 +129,15 @@ class Publication:
         finally:
             self.close()
 
-    def _check_target(self, target: Path) -> None:
-        if target in self._protected_paths:
-            raise ValueError(f"Posthoc publication would overwrite the source database or its sidecar: {target}")
-        if ".posthoc-locks" in target.parts:
-            raise ValueError(f"Posthoc publication conflicts with the publication lock directory: {target}")
-
     def path(self, final: Path) -> Path:
         # Replace an output symlink itself, never its possibly original input.
         final = final.expanduser().absolute()
         target = final.parent.resolve() / final.name
-        self._check_target(target)
+        _check_output_target(target, self._protected_paths, self._targets)
         if target == self._manifest_path:
             raise ValueError(f"Posthoc output conflicts with its publication manifest: {final}")
         if any(target.is_relative_to(directory) for directory in self._lock_dirs):
             raise ValueError(f"Posthoc output conflicts with the publication lock directory: {final}")
-        if target in self._targets:
-            raise ValueError(f"Multiple Posthoc outputs map to the same path: {target}")
         staged = self.stage / f"{len(self.files)}{final.suffix}"
         self.files[final] = staged
         self._targets.add(target)
