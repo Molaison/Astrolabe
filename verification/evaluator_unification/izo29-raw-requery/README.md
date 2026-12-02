@@ -1,6 +1,28 @@
 # Astrolabe-izo.29 已签发 Raw 的 CPU 回放
 
-基线为 `c88b32c`，在 f102 用已登记的 `Astrolabe_a13_schema_runtime_20261118.sif`、只读 `astrolabe-startup-deps-20261106` 和镜像内 `/alphafold3_venv/bin/python` 执行。新样本使用合成 `AGG` 或 `AG`、`G`，坐标和置信度为人工对照。每条发布路径各执行一次 Dummy 求值。回读旧 AF2 回执只消费既有的四残基 CPU writer 产物。所有查询和回读的新增预测数为 0。
+## 配置型 Raw 的交付
+
+实现基线为本地 `main` 的 `b900886`。基线已能通过 `NativeBindings.scores_for(..., sample_evidence=True)` 冷读 typed Raw。配置型 `_validate_configured_losses()` 仍拒绝 `source: sample` 的 pLDDT/PDE，AF3 的冻结发布拿到了原生逐样本指标，但配置型 Score 只读兼容 envelope 和既有冻结 PAE 计划。
+
+在 f102 的既有 a13 镜像用公开 `astrolabe run` 发布、评分和冷恢复 `[AG, G]`，共一个原生 seed 17、两个样本。配置入口、AF3 准备输入、样本发布、Raw/Score 和成员提交均实际执行。回放在 AF3 原生返回处供应合成 `InferenceResult`，并重排两个样本各自的 PDE 行列以检查独立标签。每条源请求执行一次受控 AF3 调用。冷导入和两项中断恢复均新增 0 次调用。所有情形都使用 CPU。
+
+| 原 Raw 或运行阶段 | 改动与结果 |
+| --- | --- |
+| 默认留存，串行和隔离各发出一份 Raw | 4 Å 界面分别选中 A1、A2。pLDDT 为 0.90，PDE 为 `(2 + 6) / 2 = 4 Å`，Loss 分项 0.20，目标 0.70。每份 Raw 有两份原始坐标和两条带标签 pLDDT 向量。默认 PDE 只有两个冻结值及各自的选择依据。 |
+| 导入同一份默认 Raw | pLDDT 权重 1→2 得 1.60。pLDDT 选区换成 A1 得 0.50，PDE 保持 4 Å，目标 0.30。PDE 的 `normalize_factor` 从 20 改为 10 得 0.50。PDE 左侧改成 A1 时在导入预检退出 2，没有发布新根回执。 |
+| 源请求未声明逐样本 Loss | 旧全域 pLDDT 得 0.633333。增加逐样本界面 pLDDT 查询后，冷导入同一 Raw 得 0.90。 |
+| 导入显式矩阵 Raw | `search.retain_pde_matrix: true` 的源请求交付两个 `3 × 3` PDE 矩阵，各维标签独立。把 PDE 左侧换成 A1 得 `(2 + 14) / 2 = 8 Å`，目标 0.50。交换原来的左右侧得 `(16 + 12) / 2 = 14 Å`，目标 0.20。 |
+| 普通 AF3，兼容归档 | 同一输入得 0.70。样本附件仍按默认 PDE 政策发布，兼容归档照原合同交付。两份 `af3_frozen_confidence` 对照的原生 sidecar 均为 0，冻结 PAE 均值均为 6 Å。 |
+| 第二样本缺 PDE 列标签 | 默认留存记录第二样本不可用原因。显式矩阵留存仅保存第一份矩阵。两种情形均完成 Raw，随后 Score 拒绝必需分项。 |
+| 仅完成 Raw 后中断 | 冷恢复从已发布 Raw 补齐 Score 和成员，目标 0.70。隔离的 `replicated` 设置下重新构造了一次回放对象，累计受控调用仍为一次。 |
+| 请求已发出但 Raw 未发布 | 冷恢复报告 `evaluate/0` 为 `unknown`，保留 issued 记录，累计受控调用仍为一次。 |
+| 历史兼容入口 | Dummy 根兼容 pLDDT 0.90，冷导入加倍权重目标 1.80，新增 0 次 Dummy 调用。加 `source: sample` 的两项旧根导入在预检报具体 Loss。历史 AF2 `folding-input/v1` 冷读恢复四个 92% CA pLDDT。历史 typed Raw 用 `NativeBindings.scores_for(..., sample_evidence=True)` 冷读得 0.70 和改权重后的 1.60，释放最后一个视图后两个临时坐标文件清理。 |
+
+回放输入见 [configured.yaml](configured.yaml)，原生响应与 Raw 查看入口见 [replay_configured.py](replay_configured.py)，阶段、实际调用次数及回执摘录见 [configured.log](configured.log)。f102 完整命令、日志及运行目录为 `/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-izo29-configured.mKh6EGp4/`。在下文的 `cpu` 函数中绑定 `$scratch`，将回放脚本复制到 `$scratch/hook/sitecustomize.py` 并将 `$scratch/hook` 加到 `PYTHONPATH`。给容器内进程和它派生的 worker 传 `ASTROLABE_IZO29_REPLAY_EVENTS`，其值为本用例事件日志路径。`ASTROLABE_IZO29_REPLAY_ASSET_DIR` 指向含一个可读标识文件的本次回放目录。用 `configured.yaml` 替换 `dummy.yaml` 即可复核 AF3。把 `ASTROLABE_IZO29_REPLAY_STOP` 设为 `score` 或 `raw` 可在对应回执发布前中断。再次调用时清除该变量，设 `search.resume=true`，并将 `out_dir` 指向原运行的 `001_run`。
+
+## 历史对照
+
+历史基线为 `c88b32c`，在 f102 用已登记的 `Astrolabe_a13_schema_runtime_20261118.sif`、只读 `astrolabe-startup-deps-20261106` 和镜像内 `/alphafold3_venv/bin/python` 执行。新样本使用合成 `AGG` 或 `AG`、`G`，坐标和置信度为人工对照。每条发布路径各执行一次 Dummy 求值。回读旧 AF2 回执只消费既有的四残基 CPU writer 产物。所有查询和回读的新增预测数为 0。
 
 ## 同一份 legacy 根 Raw
 
@@ -24,13 +46,13 @@
 
 回放另外移除绑定视图中第二样本的原始坐标、单独移除其 PDE 列轴标签，两种查询均报错。坐标临时目录由绑定的实时结果持有，释放原始结果后，过滤后的复制视图仍能评分。该视图释放后目录清理。冷读、兼容查询、显式绑定和失败对照前后，Dummy 的累计事件都只有一次构造和一次求值。
 
-## Astrolabe-izo.29 待选择的持久证据范围
+## Astrolabe-izo.29 的留存政策与历史备选
 
-建议采用第一项。三项均沿用已有 PAE 文件与覆盖合同，保留旧读入口和原回执。所有必需查询若缺同语义覆盖或充分原始证据都明确拒绝。重查只使用已发布证据。
+采用第一项，沿用已有 PAE 文件与覆盖合同，保留旧读入口和原回执。所有必需查询缺同语义覆盖或充分原始证据时明确拒绝。重查只使用已发布证据。
 
 | 选择 | 新签发 Raw 保留什么 | 今后可重查什么 |
 | --- | --- | --- |
-| **推荐：保存带轴 pLDDT，PDE 默认存已声明覆盖** | 对可校验的 pLDDT 保留逐样本原始坐标、物理位置映射和带单位的一维原生值。PDE 默认保留声明的冻结结果及覆盖。用户若明确需要新任意 PDE 选区，可为该请求选择保存所需 PDE 矩阵及独立两轴。 | pLDDT 在已保存域内可换选区。PDE 默认可改权重和复用同语义覆盖。保留 PDE 矩阵的请求可以重算其覆盖域内的新选区。 |
+| **已选：保存带轴 pLDDT，PDE 默认存已声明覆盖** | 对可校验的 pLDDT 保留逐样本原始坐标、物理位置映射和带单位的一维原生值。PDE 默认保留声明的冻结结果及覆盖。用户若明确需要新任意 PDE 选区，可为新请求设置 `search.retain_pde_matrix: true` 保存 PDE 矩阵及独立两轴。 | pLDDT 在已保存域内可换选区。PDE 默认可改权重和复用同语义覆盖。保留 PDE 矩阵的请求可以重算其覆盖域内的新选区。 |
 | pLDDT、PDE 均冻结 | 发布前解析已声明请求，保留每项覆盖、值或不可用原因。重查无需保留逐样本原始坐标和原生数组。 | 可改权重、复用同语义覆盖。未覆盖选区明确拒绝。 |
 | pLDDT、PDE 均存足量证据 | 每个有证据的样本保存可供 Selector 使用的原始坐标、输入映射、原生 pLDDT 数组与 PDE 矩阵和各自的轴。 | 两种指标均可在已保存域内重算。坐标和数组随样本数增长，PDE 值的存储量随每样本行数乘列数增长。 |
 

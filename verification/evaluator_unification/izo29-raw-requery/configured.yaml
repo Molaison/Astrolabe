@@ -1,0 +1,61 @@
+seed: 17
+types: {A: p, B: p}
+seqs: {A: AG, B: G}
+initializer:
+  mode: random
+execution:
+  mode: resident_serial
+  devices: []
+search:
+  resume: false
+  algorithm: branching
+  owner: native_refinement
+  width: 1
+  proposals_per_parent: 1
+  max_evaluations: 1
+  proposal_cap: 1
+  max_generations: 0
+  prediction_rng: fixed_request
+  prediction_artifact: af3_frozen_confidence
+  measurement: weighted_score
+  summary_format: json
+  execution:
+    mode: isolated
+    workers: 1
+    model_sharing: replicated
+evaluator:
+  evaluator_terms:
+    Replay:
+      _type: AlphaFold3
+      execution: in_process
+      model_dir: ${oc.env:ASTROLABE_IZO29_REPLAY_ASSET_DIR}
+      num_seeds: 1
+      diffusion_samples: 2
+      save_all_samples: false
+loss:
+  loss_terms:
+    region:
+      _type: plddt
+      selector:
+        source: sample
+        identity: complex
+        expression: 'interface(4.0, source="chain:A", partner="chain:B", side="source")'
+    distance:
+      _type: pde
+      left:
+        source: sample
+        identity: complex
+        expression: 'interface(4.0, source="chain:A", partner="chain:B", side="source")'
+      right:
+        source: sample
+        identity: complex
+        expression: 'positions(1, chain="B")'
+    frozenPAE:
+      _type: frozen_af3_confidence
+      quantity: pae_mean
+      reduction: mean
+stages:
+  default:
+    evaluator: Replay
+    oligo: [AB]
+    weighted_score_expression: region - distance + 0*frozenPAE

@@ -1,6 +1,8 @@
 """Crop native confidence observations before taking the equal-sample mean."""
 
 from dataclasses import replace
+from contextlib import contextmanager
+from contextvars import ContextVar
 from math import fsum
 from numbers import Integral
 from pathlib import Path
@@ -18,6 +20,16 @@ _NATIVE_METRICS = {
     "pae": {"pae", "full_pae"},
     "pde": {"pde", "full_pde"},
 }
+_FROZEN_PDE = ContextVar("configured_frozen_pde", default=None)
+
+
+@contextmanager
+def frozen_pde_score_context(read):
+    token = _FROZEN_PDE.set(read)
+    try:
+        yield
+    finally:
+        _FROZEN_PDE.reset(token)
 
 
 def _sample_context(state, path, observation, protomers, ligand_atom_ids):
@@ -130,7 +142,7 @@ def _select_sample_sites(spec, context, side):
     return selected
 
 
-def _native_confidence(sample, metric, rank, *, atom_plddt=False):
+def _native_confidence_metric(sample, metric, rank, *, atom_plddt=False):
     native_names = {"plddt", "atom_plddt"} if atom_plddt else _NATIVE_METRICS[metric]
     observations = [
         value for value in sample.metrics if value.name in native_names and len(value.axes) == rank
@@ -148,10 +160,16 @@ def _native_confidence(sample, metric, rank, *, atom_plddt=False):
     values = np.asarray(observation.values)
     if values.ndim != rank:
         raise ValueError(f"native {metric} no longer has rank {rank}")
-    return observation.axes, values, scales[observation.unit]
+    return observation, scales[observation.unit]
 
 
-def _sample_mean(sample, metric, selectors, context):
+def _native_confidence(sample, metric, rank, *, atom_plddt=False):
+    observation, scale = _native_confidence_metric(sample, metric, rank, atom_plddt=atom_plddt)
+    return observation.axes, np.asarray(observation.values), scale
+
+
+def measure_sample_confidence(sample, metric, selectors, context):
+    """Return the native crop's mean and the physical labels used on each axis."""
     rank = len(selectors)
     sides = ("left", "right") if rank == 2 else ("selector",)
     selected_axes = [(side, _select_sample_sites(spec, context, side))
@@ -163,7 +181,8 @@ def _sample_mean(sample, metric, selectors, context):
         if 0 < num_ligand_atoms < len(selected):
             raise ValueError("pLDDT cannot mix ligand atoms and polymer residues in one selector")
         atom_plddt = num_ligand_atoms > 0
-    axes, values, scale = _native_confidence(sample, metric, rank, atom_plddt=atom_plddt)
+    observation, scale = _native_confidence_metric(sample, metric, rank, atom_plddt=atom_plddt)
+    axes, values = observation.axes, np.asarray(observation.values)
     polymer_labels = (
         _polymer_sites_by_label(context)
         if any(isinstance(site.position, int) for _, sites in selected_axes for site in sites)
@@ -178,7 +197,23 @@ def _sample_mean(sample, metric, selectors, context):
     subset = values[indices[0]] if rank == 1 else values[np.ix_(*indices)]
     if not np.isfinite(subset).all():
         raise ValueError("selected confidence includes non-finite values")
-    return float(np.mean(subset)) * scale
+    selected_axes = tuple(replace(axis, labels=tuple(axis.labels[index] for index in selected))
+                          for axis, selected in zip(axes, indices, strict=True))
+    return float(np.mean(subset)) * scale, selected_axes
+
+
+def retain_polymer_confidence(sample, metric, rank, context):
+    """Return an unchanged observation whose labelled polymer domain can be resolved."""
+    observation, _ = _native_confidence_metric(sample, metric, rank)
+    polymer_labels = _polymer_sites_by_label(context)
+    for axis, size in zip(observation.axes, np.shape(observation.values), strict=True):
+        selected = {polymer_labels[(label.chain_id, label.residue_index)]
+                    for label in axis.labels or ()
+                    if (label.chain_id, label.residue_index) in polymer_labels}
+        if not selected:
+            raise ValueError(f"requires a verified polymer {metric} axis")
+        _axis_indices(axis, size, context, polymer_labels, selected)
+    return observation
 
 
 def mean_sample_scores(eval_result, metric, *, protomers, measure):
@@ -208,7 +243,11 @@ def mean_sample_scores(eval_result, metric, *, protomers, measure):
 
 
 def selected_sample_confidence(eval_result, metric, selectors, *, protomers):
+    if metric == "pde" and (read := _FROZEN_PDE.get()) is not None:
+        return {state: read(state, selectors) for state in eval_result.names}
     return mean_sample_scores(
         eval_result, metric, protomers=protomers,
-        measure=lambda sample, context, _request: _sample_mean(sample, metric, selectors, context),
+        measure=lambda sample, context, _request: measure_sample_confidence(
+            sample, metric, selectors, context,
+        )[0],
     )

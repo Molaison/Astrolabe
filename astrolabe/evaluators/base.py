@@ -27,9 +27,9 @@ class Evaluator:
     def __init__(self, *args, **kwargs):
         pass
 
-    def evaluate_core(self, request: EvaluationRequest) -> CoreEvaluation:
+    def evaluate_core(self, request: EvaluationRequest, *, sample_directory: Path | None = None) -> CoreEvaluation:
         """Project all states before dispatch. Never silently discard a condition."""
-        return self._evaluate_core(request)
+        return self._evaluate_core(request, sample_directory=sample_directory)
 
     def evaluate_for_sample_loss(self, request: EvaluationRequest):
         """Evaluate once and carry same-sample evidence to the live LossEngine."""

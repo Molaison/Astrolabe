@@ -1,0 +1,161 @@
+Astrolabe-izo.29 | f102.hn.org | local main baseline b900886 | a13 schema runtime, CPU
+Native response events below are recorded at the controlled AF3 return boundary.
+The serial case publishes through its Runtime journal. The other roots use worker receipts.
+
+default exit=0 worker_issued=1 worker_raw=1 worker_score=1
+[{"phase":"construction","count":1},{"phase":"native_response","count":1}]
+{"score":0.7,"loss":{"distance":0.2,"frozenPAE":6,"region":0.9},"member_selected":true}
+
+serial exit=0 worker_issued=0 worker_raw=0 worker_score=0
+[{"phase":"construction","count":1},{"phase":"native_response","count":1}]
+{"score":0.7,"loss":{"distance":0.2,"frozenPAE":6,"region":0.9},"member_selected":true}
+
+weights exit=0 worker_issued=0 worker_raw=1 worker_score=1
+No controlled evaluator construction or native response event.
+{"score":1.6,"loss":{"distance":0.2,"frozenPAE":6,"region":0.9},"member_selected":true}
+{"inference_count":0,"source_receipt":"af504fa80c64d5ebb76d85a0fdbf58d7a6cd8a3008c1e65645e25bdf9791ad1d.json"}
+
+plddt-a1 exit=0 worker_issued=0 worker_raw=1 worker_score=1
+No controlled evaluator construction or native response event.
+{"score":0.3,"loss":{"distance":0.2,"frozenPAE":6,"region":0.5},"member_selected":true}
+{"inference_count":0,"source_receipt":"af504fa80c64d5ebb76d85a0fdbf58d7a6cd8a3008c1e65645e25bdf9791ad1d.json"}
+
+pde-uncovered exit=2 worker_issued=0 worker_raw=0 worker_score=0
+No controlled evaluator construction or native response event.
+astrolabe: root import confidence evidence: Loss 'distance': AB: Raw does not cover this ordered PDE Selector query
+
+pde-normalization exit=0 worker_issued=0 worker_raw=1 worker_score=1
+No controlled evaluator construction or native response event.
+{"score":0.5,"loss":{"distance":0.4,"frozenPAE":6,"region":0.9},"member_selected":true}
+{"inference_count":0,"source_receipt":"af504fa80c64d5ebb76d85a0fdbf58d7a6cd8a3008c1e65645e25bdf9791ad1d.json"}
+
+matrix exit=0 worker_issued=1 worker_raw=1 worker_score=1
+[{"phase":"construction","count":1},{"phase":"native_response","count":1}]
+{"score":0.7,"loss":{"distance":0.2,"frozenPAE":6,"region":0.9},"member_selected":true}
+
+pde-a1 exit=0 worker_issued=0 worker_raw=1 worker_score=1
+No controlled evaluator construction or native response event.
+{"score":0.5,"loss":{"distance":0.4,"frozenPAE":6,"region":0.9},"member_selected":true}
+{"inference_count":0,"source_receipt":"43105b51c0f5535793348e840c7ffbf8aab296da30665953c32488c92c4af20c.json"}
+
+pde-reverse exit=0 worker_issued=0 worker_raw=1 worker_score=1
+No controlled evaluator construction or native response event.
+{"score":0.20000000000000007,"loss":{"distance":0.7,"frozenPAE":6,"region":0.9},"member_selected":true}
+{"inference_count":0,"source_receipt":"43105b51c0f5535793348e840c7ffbf8aab296da30665953c32488c92c4af20c.json"}
+
+ordinary-af3 exit=0 worker_issued=1 worker_raw=1 worker_score=1
+[{"phase":"construction","count":1},{"phase":"native_response","count":1}]
+{"score":0.7,"loss":{"distance":0.2,"region":0.9},"member_selected":true}
+
+no-sample-loss exit=0 worker_issued=1 worker_raw=1 worker_score=1
+[{"phase":"construction","count":1},{"phase":"native_response","count":1}]
+{"score":0.6333333253860474,"loss":{"frozenPAE":6,"region":0.6333333253860474},"member_selected":true}
+
+add-sample-plddt exit=0 worker_issued=0 worker_raw=1 worker_score=1
+No controlled evaluator construction or native response event.
+{"score":0.9,"loss":{"frozenPAE":6,"region":0.9},"member_selected":true}
+{"inference_count":0,"source_receipt":"b6477a772c6ed8bc583925fe8b8ce66c83206937e43aa5380d8ba54fd30221b0.json"}
+
+missing-axis exit=2 worker_issued=1 worker_raw=1 worker_score=0
+[{"phase":"construction","count":1},{"phase":"native_response","count":1}]
+Loss 'distance': AB SampleKey(native_id='sample-1', seed=17): frozen PDE unavailable: right: requires a verified residue/token axis, got 'token'
+
+matrix-missing-axis exit=2 worker_issued=1 worker_raw=1 worker_score=0
+[{"phase":"construction","count":1},{"phase":"native_response","count":1}]
+Loss 'distance': pde 'AB' SampleKey(native_id='sample-1', seed=17) (request a32c45a6133c3a361b90bcd2d916f704c4f5ad1e78bd8d2296c0b748322c0a94): expected one rank-2 native pde, found 0
+
+recover-score exit=1 worker_issued=1 worker_raw=1 worker_score=1
+[{"phase":"construction","count":2},{"phase":"interrupted_before_score_publication","count":1},{"phase":"native_response","count":1}]
+At the interruption, only Raw was completed. Worker Score count above is measured after score-resume.
+RuntimeError: controlled interruption before score publication
+
+score-resume exit=0 worker_issued=1 worker_raw=1 worker_score=1
+[{"phase":"construction","count":2},{"phase":"interrupted_before_score_publication","count":1},{"phase":"native_response","count":1}]
+{"score":0.7,"loss":{"distance":0.2,"frozenPAE":6,"region":0.9},"member_selected":true}
+
+missing-raw exit=1 worker_issued=1 worker_raw=0 worker_score=0
+[{"phase":"construction","count":1},{"phase":"interrupted_before_raw_publication","count":1},{"phase":"native_response","count":1}]
+RuntimeError: controlled interruption before raw publication
+
+unknown-resume exit=1 worker_issued=1 worker_raw=0 worker_score=0
+[{"phase":"construction","count":1},{"phase":"interrupted_before_raw_publication","count":1},{"phase":"native_response","count":1}]
+astrolabe.design.runtime.OutcomeUnknown: Attempt evaluate/0 has no verified terminal outcome; automatic replay is blocked
+
+legacy-source exit=0 worker_issued=1 worker_raw=1 worker_score=1
+{"event":"prediction_received","evaluation_id":0,"worker_pid":2592048}
+{"score":0.9,"loss":{"plddt":0.9},"member_selected":true}
+
+legacy-weight exit=0 worker_issued=0 worker_raw=1 worker_score=1
+No controlled evaluator construction or native response event.
+{"score":1.8,"loss":{"plddt":0.9},"member_selected":true}
+{"inference_count":0,"source_receipt":"1acc7dd75808086fe3994c38fd1fb6d7da28a3f1385d0f015b1d913cdc84a799.json"}
+
+legacy-plddt-reject exit=2 worker_issued=0 worker_raw=0 worker_score=0
+No controlled evaluator construction or native response event.
+astrolabe: loss.loss_terms.sampleTerm: source: sample has no configured Raw plddt evidence
+
+legacy-pde-reject exit=2 worker_issued=0 worker_raw=0 worker_score=0
+No controlled evaluator construction or native response event.
+astrolabe: loss.loss_terms.sampleTerm: source: sample has no configured Raw pde evidence
+
+Cold Raw inspection through the source receipt reader
+Raw af504fa80c64d5ebb76d85a0fdbf58d7a6cd8a3008c1e65645e25bdf9791ad1d retain_pde_matrix False native sidecars 0
+state AB selected SampleKey(native_id='sample-0', seed=17)
+sample SampleKey(native_id='sample-0', seed=17) coordinates seed-17_sample-0.cif
+residue_plddt percent [80.0, 40.0, 60.0] [(('A', 1), ('A', 2), ('B', 1))]
+sample SampleKey(native_id='sample-1', seed=17) coordinates seed-17_sample-1.cif
+residue_plddt percent [20.0, 100.0, 80.0] [(('A', 1), ('A', 2), ('B', 1))]
+frozen SampleConfidenceQuery(state='AB', metric='pde', selectors=(SelectorSpec(expression='interface(4.0, source="chain:A", partner="chain:B", side="source")', identity='complex', source='sample'), SelectorSpec(expression='positions(1, chain="B")', identity='complex', source='sample')))
+SampleKey(native_id='sample-0', seed=17) 2.0 (Axis(kind='token', labels=(CoordinateLabel(chain_id='A', residue_index=1, atom_name=None),)), Axis(kind='token', labels=(CoordinateLabel(chain_id='B', residue_index=1, atom_name=None),))) None
+SampleKey(native_id='sample-1', seed=17) 6.0 (Axis(kind='token', labels=(CoordinateLabel(chain_id='A', residue_index=2, atom_name=None),)), Axis(kind='token', labels=(CoordinateLabel(chain_id='B', residue_index=1, atom_name=None),))) None
+Raw 43105b51c0f5535793348e840c7ffbf8aab296da30665953c32488c92c4af20c retain_pde_matrix True native sidecars 0
+state AB selected SampleKey(native_id='sample-0', seed=17)
+sample SampleKey(native_id='sample-0', seed=17) coordinates seed-17_sample-0.cif
+residue_plddt percent [80.0, 40.0, 60.0] [(('A', 1), ('A', 2), ('B', 1))]
+full_pde angstrom [[8.0, 5.0, 1.0], [1.0, 16.0, 10.0], [2.0, 1.0, 4.0]] [(('A', 2), ('B', 1), ('A', 1)), (('B', 1), ('A', 1), ('A', 2))]
+sample SampleKey(native_id='sample-1', seed=17) coordinates seed-17_sample-1.cif
+residue_plddt percent [20.0, 100.0, 80.0] [(('A', 1), ('A', 2), ('B', 1))]
+full_pde angstrom [[12.0, 1.0, 9.0], [13.0, 14.0, 1.0], [1.0, 6.0, 17.0]] [(('B', 1), ('A', 1), ('A', 2)), (('A', 2), ('B', 1), ('A', 1))]
+Raw 4ff856cde6f496f1b8a8e33ecdb83488e732ad114aad903e1786e328164211f7 retain_pde_matrix False native sidecars 5
+state AB selected SampleKey(native_id='sample-0', seed=17)
+sample SampleKey(native_id='sample-0', seed=17) coordinates seed-17_sample-0.cif
+residue_plddt percent [80.0, 40.0, 60.0] [(('A', 1), ('A', 2), ('B', 1))]
+sample SampleKey(native_id='sample-1', seed=17) coordinates seed-17_sample-1.cif
+residue_plddt percent [20.0, 100.0, 80.0] [(('A', 1), ('A', 2), ('B', 1))]
+frozen SampleConfidenceQuery(state='AB', metric='pde', selectors=(SelectorSpec(expression='interface(4.0, source="chain:A", partner="chain:B", side="source")', identity='complex', source='sample'), SelectorSpec(expression='positions(1, chain="B")', identity='complex', source='sample')))
+SampleKey(native_id='sample-0', seed=17) 2.0 (Axis(kind='token', labels=(CoordinateLabel(chain_id='A', residue_index=1, atom_name=None),)), Axis(kind='token', labels=(CoordinateLabel(chain_id='B', residue_index=1, atom_name=None),))) None
+SampleKey(native_id='sample-1', seed=17) 6.0 (Axis(kind='token', labels=(CoordinateLabel(chain_id='A', residue_index=2, atom_name=None),)), Axis(kind='token', labels=(CoordinateLabel(chain_id='B', residue_index=1, atom_name=None),))) None
+Raw b6477a772c6ed8bc583925fe8b8ce66c83206937e43aa5380d8ba54fd30221b0 retain_pde_matrix False native sidecars 0
+state AB selected SampleKey(native_id='sample-0', seed=17)
+sample SampleKey(native_id='sample-0', seed=17) coordinates seed-17_sample-0.cif
+residue_plddt percent [80.0, 40.0, 60.0] [(('A', 1), ('A', 2), ('B', 1))]
+sample SampleKey(native_id='sample-1', seed=17) coordinates seed-17_sample-1.cif
+residue_plddt percent [20.0, 100.0, 80.0] [(('A', 1), ('A', 2), ('B', 1))]
+Raw feccd321a3b5e8d1ea53ac5481df5a1cb6f23efde606b889699782df13453296 retain_pde_matrix False native sidecars 0
+state AB selected SampleKey(native_id='sample-0', seed=17)
+sample SampleKey(native_id='sample-0', seed=17) coordinates seed-17_sample-0.cif
+residue_plddt percent [80.0, 40.0, 60.0] [(('A', 1), ('A', 2), ('B', 1))]
+sample SampleKey(native_id='sample-1', seed=17) coordinates seed-17_sample-1.cif
+residue_plddt percent [20.0, 100.0, 80.0] [(('A', 1), ('A', 2), ('B', 1))]
+frozen SampleConfidenceQuery(state='AB', metric='pde', selectors=(SelectorSpec(expression='interface(4.0, source="chain:A", partner="chain:B", side="source")', identity='complex', source='sample'), SelectorSpec(expression='positions(1, chain="B")', identity='complex', source='sample')))
+SampleKey(native_id='sample-0', seed=17) 2.0 (Axis(kind='token', labels=(CoordinateLabel(chain_id='A', residue_index=1, atom_name=None),)), Axis(kind='token', labels=(CoordinateLabel(chain_id='B', residue_index=1, atom_name=None),))) None
+SampleKey(native_id='sample-1', seed=17) None () right: requires a verified residue/token axis, got 'token'
+Raw a32c45a6133c3a361b90bcd2d916f704c4f5ad1e78bd8d2296c0b748322c0a94 retain_pde_matrix True native sidecars 0
+state AB selected SampleKey(native_id='sample-0', seed=17)
+sample SampleKey(native_id='sample-0', seed=17) coordinates seed-17_sample-0.cif
+residue_plddt percent [80.0, 40.0, 60.0] [(('A', 1), ('A', 2), ('B', 1))]
+full_pde angstrom [[8.0, 5.0, 1.0], [1.0, 16.0, 10.0], [2.0, 1.0, 4.0]] [(('A', 2), ('B', 1), ('A', 1)), (('B', 1), ('A', 1), ('A', 2))]
+sample SampleKey(native_id='sample-1', seed=17) coordinates seed-17_sample-1.cif
+residue_plddt percent [20.0, 100.0, 80.0] [(('A', 1), ('A', 2), ('B', 1))]
+
+Historical typed Runtime public sample view
+public NativeBindings request 68ad10960d2ca56e28c1ecaabd091073f438ae7b002de36c4e46a050163e684b coordinates present [True, True]
+cold score {"distance": 0.2, "objective": 0.7, "region": 0.9}
+filtered score {"distance": 0.2, "objective": 1.6, "region": 0.9}
+coordinates after release [False, False]
+cumulative Dummy events ['constructor', 'evaluate']
+
+Historical folding-input/v1
+legacy resume: ['A'], sequence AGGC, recovered selected pLDDT [92.0, 92.0, 92.0, 92.0]
+v1 opt-in: Evidence requires exactly one typed prediction Raw artifact
+cumulative AF2 events: ['constructor', 'controlled AF2 forward, typed attachment=False']

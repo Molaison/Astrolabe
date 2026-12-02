@@ -51,10 +51,11 @@ _RESULT_KEYS = {
 
 def _worker_codecs():
     from .configured_frozen_af3 import CONFIGURED_FROZEN_AF3_CODECS
+    from .configured_sample_confidence import CONFIGURED_SAMPLE_RAW_CODEC
 
     return {codec.identity: codec for codec in (
         *REFINEMENT_REFERENCE_CODECS, *LEGACY_REFERENCE_CODECS,
-        *CONFIGURED_FROZEN_AF3_CODECS,
+        *CONFIGURED_FROZEN_AF3_CODECS, CONFIGURED_SAMPLE_RAW_CODEC,
         design_codec, ArrayCodec(), JSONCodec(), _SCORE_RECEIPT_CODEC,
     )}
 
@@ -305,11 +306,9 @@ class _Worker:
         cfg = OmegaConf.create(config_yaml)
         cfg._set_flag("allow_objects", True)
         self.prediction_artifact = OmegaConf.select(cfg, "search.prediction_artifact")
-        self.frozen_plan = None
-        if self.prediction_artifact is not None and role != "score":
-            from .configured_refinement import _validate_configured_losses
+        from .configured_refinement import _validate_configured_losses
 
-            self.frozen_plan = _validate_configured_losses(self.run, cfg)
+        self.frozen_plan, self.sample_plan = _validate_configured_losses(self.run, cfg)
         self.data.reuse_durable_closures = bool(
             OmegaConf.select(cfg, "search.execution.reuse_durable_closures", default=False)
         )
@@ -613,9 +612,7 @@ class _Worker:
                 ResourceClient.from_env(), backend="configured-score", phase="score",
                 identity=task["_request_hash"],
             )
-        frozen_request_id = None
-        if self.prediction_artifact is not None:
-            frozen_request_id = (prior or raw_receipt)["_request_hash"]
+        request_id = (prior or raw_receipt)["_request_hash"]
         with lease:
             with self.context.activate(candidate, translation=self.translation, data=self.data):
                 with self._output(root, task["seed"]):
@@ -625,7 +622,8 @@ class _Worker:
                     try:
                         measurement = measure_configured_scores(
                             self.loss, scores, runtime_config, self.assemblies, data=self.data,
-                            frozen_request_id=frozen_request_id,
+                            frozen_request_id=request_id if self.prediction_artifact is not None else None,
+                            sample_plan=self.sample_plan, sample_request_id=request_id,
                         )
                     finally:
                         # Poses are process-local scratch, not transport state.
@@ -725,7 +723,7 @@ class _Worker:
                                 **_prediction_capture(
                                     self.prediction_artifact, self.data,
                                     raw.parent / "structures" / "frozen-af3", request_hash,
-                                    self.frozen_plan,
+                                    self.frozen_plan, self.sample_plan,
                                 ),
                             )
                         finally:

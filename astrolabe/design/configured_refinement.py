@@ -46,6 +46,7 @@ _SEARCH_KEYS = frozenset(
         "execution",
         "prediction_rng",
         "prediction_artifact",
+        "retain_pde_matrix",
     }
 )
 _WEIGHTED_SCORE_MEASUREMENTS = frozenset({None, "", "score", "loss", "weighted_score"})
@@ -135,6 +136,7 @@ class _SearchSettings:
     prediction_rng: str
     model_sharing: str
     prediction_artifact: str | None = None
+    retain_pde_matrix: bool = False
     reuse_durable_closures: bool = False
     async_mutator: bool = False
     score_queue_size: int = 0
@@ -308,6 +310,9 @@ def _search_settings(cfg: Any) -> _SearchSettings:
     prediction_artifact = search.get("prediction_artifact")
     if prediction_artifact not in (None, _FROZEN_AF3):
         raise ValueError(f"search.prediction_artifact must be null or {_FROZEN_AF3!r}")
+    retain_pde_matrix = search.get("retain_pde_matrix", False)
+    if type(retain_pde_matrix) is not bool:
+        raise ValueError("search.retain_pde_matrix must be boolean")
     return _SearchSettings(
         width=width,
         proposals_per_parent=per_parent,
@@ -323,6 +328,7 @@ def _search_settings(cfg: Any) -> _SearchSettings:
         prediction_rng=prediction_rng,
         model_sharing=sharing,
         prediction_artifact=prediction_artifact,
+        retain_pde_matrix=retain_pde_matrix,
         reuse_durable_closures=execution.get("reuse_durable_closures", False),
         async_mutator=execution.get("async_mutator", False),
         score_queue_size=score_queue_size,
@@ -907,6 +913,9 @@ def _validate_configured_losses(run_module: Any, cfg: Any):
     )
     from astrolabe.runtime_usage import selected_explicit_losses
     from astrolabe.selectors.spec import SAMPLE
+    from .configured_sample_confidence import (
+        ConfiguredSamplePlan, SampleConfidenceQuery, configured_sample_metrics,
+    )
     from .native_mixed_ipsae2 import MIXED_IPSAE2_LOSS, mixed_requests, normalize_mixed_plan
     from .native_mixed_ipsae2_summary import (
         SUMMARY_IPSAE2_LOSS, mixed_summary_requests, normalize_mixed_summary_plan,
@@ -931,7 +940,16 @@ def _validate_configured_losses(run_module: Any, cfg: Any):
     isolated = _plain_mapping(
         _plain_mapping(cfg.get("search")).get("execution")
     ).get("mode", "serial") == "isolated"
-    frozen = _plain_mapping(cfg.get("search")).get("prediction_artifact") == _FROZEN_AF3
+    search = _plain_mapping(cfg.get("search"))
+    frozen = search.get("prediction_artifact") == _FROZEN_AF3
+    evaluator_terms = _plain_mapping(_plain_mapping(cfg.get("evaluator")).get("evaluator_terms"))
+    evaluator_kind = str(_plain_mapping(evaluator_terms.get(stage.get("evaluator"))).get("_type", "")).strip().lower()
+    sample_metrics = configured_sample_metrics(evaluator_kind)
+    if sample_metrics and run_module._selects_hipae(cfg):
+        sample_metrics = frozenset()
+    retain_pde_matrix = search.get("retain_pde_matrix", False)
+    if retain_pde_matrix and "pde" not in sample_metrics:
+        raise ValueError("search.retain_pde_matrix requires an evaluator with configured sample PDE evidence")
     unsupported_frozen_losses = PAIR_PAE_LOSSES | {
         "pae", "pde", "ipsae", "ipsae_min", "pae_min", "scaled_pae_min",
         "target_hotspot_plddt", "binder_iptm", "binder_ptm", "chain_pair_iptm",
@@ -939,10 +957,12 @@ def _validate_configured_losses(run_module: Any, cfg: Any):
         "cross_contact_lis", "cross_iptm", "cross_lis", "cross_pae_min",
     }
     active = stage.get("active_loss_terms")
+    assemblies = tuple(stage.get("oligo") or ())
     measured = (
         referenced | set(selected_explicit_losses(cfg)) if active is None else set(active)
     )
     frozen_queries, contact_plan, region_plan, mixed_plan, summary_plan = {}, [], [], [], []
+    required_samples = []
     ipsae_plans = {
         REGION_IPSAE2_LOSS: (region_requests, region_plan),
         MIXED_IPSAE2_LOSS: (mixed_requests, mixed_plan),
@@ -952,6 +972,7 @@ def _validate_configured_losses(run_module: Any, cfg: Any):
     # With no explicit selection, keep inspecting all configured terms.
     inspected = referenced | set(defined_losses) | measured if active is None else measured
     for name in sorted(inspected):
+        configured_sample = False
         configured = defined_losses.get(name)
         if configured is None:
             if name not in loss_registry.valid_losses:
@@ -965,19 +986,28 @@ def _validate_configured_losses(run_module: Any, cfg: Any):
             if spec_name in SAMPLE_CONFIDENCE_LOSSES:
                 path = f"loss.loss_terms.{name}"
                 try:
-                    source, _ = resolve_confidence_selectors(spec_name, configured)
+                    source, specs = resolve_confidence_selectors(spec_name, configured)
                 except ValueError as exc:
                     raise ValueError(f"{path}: {exc}") from exc
                 if source == SAMPLE:
-                    raise ValueError(
-                        f"{path}: source: sample requires live sample evidence; "
-                        "durable refinement cannot store it in Raw prediction receipts"
-                    )
+                    if spec_name not in sample_metrics:
+                        raise ValueError(f"{path}: source: sample has no configured Raw {spec_name} evidence")
+                    configured_sample = True
+                    if name in measured:
+                        selectors = ((specs["selector"],) * (1 if spec_name == "plddt" else 2)
+                                     if "selector" in specs else (specs["left"], specs["right"]))
+                        selected = loss_oligomers(configured) or assemblies
+                        if missing := set(selected) - set(assemblies):
+                            raise ValueError(f"{path}: sample confidence state(s) not evaluated: {sorted(missing)}")
+                        required_samples.extend(
+                            (name, SampleConfidenceQuery.from_specs(state, spec_name, selectors))
+                            for state in selected
+                        )
         planned_contact = frozen and spec_name == "contact_pae" and name in measured
         needs_native_confidence = spec_name in unsupported_frozen_losses or (
             spec_name == "plddt" and configured is not None and configured.get("selector") is not None
         )
-        if frozen and name in measured and needs_native_confidence and not planned_contact:
+        if frozen and name in measured and needs_native_confidence and not (planned_contact or configured_sample):
             raise ValueError(
                 f"loss {name!r} ({spec_name}): {_FROZEN_AF3} does not supply this legacy confidence query"
             )
@@ -1040,8 +1070,9 @@ def _validate_configured_losses(run_module: Any, cfg: Any):
                 f"post-eval hook ({name!r}); an exact pose codec is required"
             )
     states = stage.get("oligo") or ()
-    return (frozen_queries, tuple(contact_plan), normalize_region_plan(region_plan, states),
-            normalize_mixed_plan(mixed_plan, states), normalize_mixed_summary_plan(summary_plan, states))
+    frozen_plan = (frozen_queries, tuple(contact_plan), normalize_region_plan(region_plan, states),
+                   normalize_mixed_plan(mixed_plan, states), normalize_mixed_summary_plan(summary_plan, states))
+    return frozen_plan, ConfiguredSamplePlan(sample_metrics, retain_pde_matrix, tuple(required_samples))
 
 
 def _validate_static_preflight(run_module: Any, args: Any):
@@ -1269,21 +1300,29 @@ def _loss_context(
 
 def measure_configured_scores(
     loss_computer, scores, runtime_config, assemblies, *, data=None, frozen_request_id=None,
+    sample_plan=None, sample_request_id=None,
 ) -> NativeMeasurement:
     """Keep registry order, reductions and the configured expression unchanged."""
+    from contextlib import ExitStack
+    from .configured_sample_confidence import configured_sample_score_view
     from .native_refinement import NativeMeasurement
 
-    if frozen_request_id is not None or getattr(scores, "frozen_af3_raw", None) is not None:
-        from astrolabe.losses.frozen_af3 import frozen_af3_score_context
-        from .configured_frozen_af3 import read_configured_frozen_af3_evidence
+    with ExitStack() as stack:
+        frozen_af3 = None
+        if frozen_request_id is not None or getattr(scores, "frozen_af3_raw", None) is not None:
+            from astrolabe.losses.frozen_af3 import frozen_af3_score_context
+            from .configured_frozen_af3 import read_configured_frozen_af3_evidence
 
-        evidence = read_configured_frozen_af3_evidence(scores, data, request_id=frozen_request_id)
-        with frozen_af3_score_context(evidence.base, evidence.named_contact_pae,
-                                      evidence.protein_ipsae2, evidence.region_ipsae2, evidence.mixed_ipsae2,
-                                      evidence.mixed_summary):
-            weighted_score, terms = loss_computer.compute_loss(scores, runtime_config)
-    else:
-        weighted_score, terms = loss_computer.compute_loss(scores, runtime_config)
+            evidence = read_configured_frozen_af3_evidence(scores, data, request_id=frozen_request_id)
+            frozen_af3 = evidence.base
+            stack.enter_context(frozen_af3_score_context(
+                frozen_af3, evidence.named_contact_pae, evidence.protein_ipsae2,
+                evidence.region_ipsae2, evidence.mixed_ipsae2, evidence.mixed_summary,
+            ))
+        view = scores if sample_plan is None else stack.enter_context(configured_sample_score_view(
+            scores, data, request_id=sample_request_id, plan=sample_plan, frozen_af3=frozen_af3,
+        ))
+        weighted_score, terms = loss_computer.compute_loss(view, runtime_config)
     score = float(weighted_score)
     if not math.isfinite(score):
         raise ValueError(f"configured refinement score is not finite: {score!r}")
@@ -1322,9 +1361,15 @@ def snapshot_score_context(runtime_config, data) -> Blob:
     return reference
 
 
-def _prediction_capture(mode, data, directory, request_id, frozen_plan):
+def _prediction_capture(mode, data, directory, request_id, frozen_plan, sample_plan):
     if mode is None:
-        return {}
+        if not sample_plan.metrics:
+            return {}
+        from functools import partial
+        from .configured_sample_confidence import capture_sample_confidence
+
+        return {"capture": partial(capture_sample_confidence, request_id=request_id,
+                                   plan=sample_plan, data=data)}
     from .configured_frozen_af3 import capture_frozen_af3, configured_confidence_plan
 
     required, contact_plan, region_plan, mixed_plan, summary_plan = frozen_plan
@@ -1340,6 +1385,7 @@ def _prediction_capture(mode, data, directory, request_id, frozen_plan):
             evaluator, inputs, runtime_config, data=data, directory=directory, request_id=request_id,
             contact_plan=contact_plan, region_plan=region_plan, mixed_plan=mixed_plan,
             summary_plan=summary_plan,
+            sample_plan=sample_plan,
             protein_ipsae2=any(len(fold.chains) > 1 for fold in inputs.values()),
         )
 
@@ -1385,6 +1431,8 @@ def _canonical_config(cfg: Any, repeat: RepeatRun, search: _SearchSettings) -> A
         }
         if search.prediction_artifact is not None:
             value.search.prediction_artifact = search.prediction_artifact
+        if search.retain_pde_matrix:
+            value.search.retain_pde_matrix = True
     return value
 
 
@@ -1795,7 +1843,7 @@ def _write_json_atomic(path: Path, value: Any) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def _prepare_root_prediction_import(args, search, selected_assets, candidate, *, frozen_plan):
+def _prepare_root_prediction_import(args, search, selected_assets, candidate, *, frozen_plan, sample_plan):
     """Verify a raw-only root in a separate source epoch, before model loading.
 
     Deliberately not resume/migration: only loss configuration and the stage's
@@ -1870,37 +1918,45 @@ def _prepare_root_prediction_import(args, search, selected_assets, candidate, *,
     assemblies = tuple(args.stages.default.oligo)
     if {item.assembly for item in envelope.structures} != set(assemblies):
         raise ContractConflict("root import raw structures do not match the selected assemblies")
-    if search.prediction_artifact == _FROZEN_AF3:
+    if search.prediction_artifact == _FROZEN_AF3 or sample_plan.required:
         from tempfile import TemporaryDirectory
         from astrolabe.losses.frozen_af3 import (
             covered_confidence, covered_contact_pae, covered_mixed_ipsae2, covered_mixed_summary,
             covered_region_ipsae2,
         )
         from .configured_frozen_af3 import read_configured_frozen_af3_evidence
+        from .configured_sample_confidence import require_configured_sample_queries
         from .native_scores import restore_scores
 
         frozen_queries, contact_plan, region_plan, mixed_plan, summary_plan = frozen_plan
         try:
             with TemporaryDirectory(prefix="astrolabe-frozen-root-") as destination:
                 scores = restore_scores(_blob(receipt["raw_scores"]), source_data, destination)
-                evidence = read_configured_frozen_af3_evidence(
-                    scores, source_data, request_id=receipt["_request_hash"],
-                    required_region_plan=region_plan, required_mixed_plan=mixed_plan,
-                    required_summary_plan=summary_plan,
+                evidence = None
+                if search.prediction_artifact == _FROZEN_AF3:
+                    evidence = read_configured_frozen_af3_evidence(
+                        scores, source_data, request_id=receipt["_request_hash"],
+                        required_region_plan=region_plan, required_mixed_plan=mixed_plan,
+                        required_summary_plan=summary_plan,
+                    )
+                require_configured_sample_queries(
+                    scores, source_data, request_id=receipt["_request_hash"], plan=sample_plan,
+                    frozen_af3=evidence.base if evidence is not None else None,
                 )
-            for state in evidence.base.states:
-                for query in frozen_queries.get(state.state, ()):
-                    covered_confidence(state, query, evidence.protein_ipsae2)
-            for entry in contact_plan:
-                covered_contact_pae(evidence.named_contact_pae, entry)
-            for entry in region_plan:
-                covered_region_ipsae2(evidence.region_ipsae2, entry)
-            for entry in mixed_plan:
-                covered_mixed_ipsae2(evidence.mixed_ipsae2, entry)
-            for entry in summary_plan:
-                covered_mixed_summary(evidence.mixed_summary, entry)
-        except (ValueError, KeyError, TypeError) as error:
-            raise ContractConflict(f"root import frozen AF3 evidence: {error}") from error
+            if evidence is not None:
+                for state in evidence.base.states:
+                    for query in frozen_queries.get(state.state, ()):
+                        covered_confidence(state, query, evidence.protein_ipsae2)
+                for entry in contact_plan:
+                    covered_contact_pae(evidence.named_contact_pae, entry)
+                for entry in region_plan:
+                    covered_region_ipsae2(evidence.region_ipsae2, entry)
+                for entry in mixed_plan:
+                    covered_mixed_ipsae2(evidence.mixed_ipsae2, entry)
+                for entry in summary_plan:
+                    covered_mixed_summary(evidence.mixed_summary, entry)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise ContractConflict(f"root import confidence evidence: {error}") from error
     return {"path": str(path), "source_sha256": hashlib.sha256(original).hexdigest()}
 
 
@@ -1971,7 +2027,7 @@ def _run_configured_refinement_locked(
     global_config.reset()
     run_module = _load_run_module()
 
-    frozen_plan = _validate_static_preflight(run_module, run_cfg)
+    frozen_plan, sample_plan = _validate_static_preflight(run_module, run_cfg)
     try:
         existing_run_dir = (
             Path(str(run_cfg.out_dir)).expanduser().resolve()
@@ -2020,10 +2076,11 @@ def _run_configured_refinement_locked(
             )
         data = DataStore(runtime_root / "data")
         data.reuse_durable_closures = search.reuse_durable_closures
-        if search.prediction_artifact == _FROZEN_AF3:
+        if search.prediction_artifact == _FROZEN_AF3 or sample_plan.metrics:
             from .configured_frozen_af3 import CONFIGURED_FROZEN_AF3_CODECS
+            from .configured_sample_confidence import CONFIGURED_SAMPLE_RAW_CODEC
 
-            for codec in CONFIGURED_FROZEN_AF3_CODECS:
+            for codec in (*CONFIGURED_FROZEN_AF3_CODECS, CONFIGURED_SAMPLE_RAW_CODEC):
                 data.register(codec)
         runtime = Runtime(
             root=runtime_root,
@@ -2122,7 +2179,7 @@ def _run_configured_refinement_locked(
             raise ValueError("translated assemblies differ from selected stage assemblies")
         expected_assemblies = assemblies
         root_prediction_import = _prepare_root_prediction_import(
-            args, search, selected_assets, initial_candidate, frozen_plan=frozen_plan,
+            args, search, selected_assets, initial_candidate, frozen_plan=frozen_plan, sample_plan=sample_plan,
         )
         root_score_only = root_prediction_import is not None and (
             search.max_evaluations == 1 or search.max_generations == 0
@@ -2260,10 +2317,14 @@ def _run_configured_refinement_locked(
         if search.async_mutator:
             propose.continuation = propose_continuation
 
-        def frozen_request_id(proposal_id, candidate):
-            if search.prediction_artifact is not None:
-                return key_for(("configured-frozen-af3", protocol, proposal_id, candidate.identity)).digest
-            return None
+        def confidence_request_id(proposal_id, candidate):
+            if search.prediction_artifact == _FROZEN_AF3:
+                label = "configured-frozen-af3"
+            elif sample_plan.metrics:
+                label = "configured-sample-confidence"
+            else:
+                return None
+            return key_for((label, protocol, proposal_id, candidate.identity)).digest
 
         def evaluate(
             evaluator: _OwnedComponent,
@@ -2297,7 +2358,7 @@ def _run_configured_refinement_locked(
                 loss_computer=session.loss_computer,
                 **_prediction_capture(
                     search.prediction_artifact, data, output / "frozen-af3",
-                    frozen_request_id(proposal_id, candidate), frozen_plan,
+                    confidence_request_id(proposal_id, candidate), frozen_plan, sample_plan,
                 ),
             )
 
@@ -2313,9 +2374,11 @@ def _run_configured_refinement_locked(
             active_assemblies = tuple(session.stage_manager.current_oligo or ())
             if active_assemblies != assemblies:
                 raise ValueError("measurement callback stage assemblies changed")
+            request_id = confidence_request_id(job.id, candidate)
             return measure_configured_scores(
                 session.loss_computer, scores, runtime_config, active_assemblies, data=data,
-                frozen_request_id=frozen_request_id(job.id, candidate),
+                frozen_request_id=request_id if search.prediction_artifact == _FROZEN_AF3 else None,
+                sample_plan=sample_plan, sample_request_id=request_id,
             )
 
         policy = BranchingPolicy(

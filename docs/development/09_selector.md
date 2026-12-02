@@ -112,7 +112,7 @@ Astrolabe-izo.73 用真实 PyRosetta 对 1BRS 构造的 C2 回放。原坐标先
 
 [双侧接触及全区块 PAE](loss.md#selector-pair-pae) 沿用同一绑定，两侧分别做 Selector identity 投影，再用当前样本的行列轴索引实际物理残基。选择相同方向时，接触 PAE 在所选链对的接触位置取值，全区块 PAE 在两侧选区的全部单元取值。启动和安装计划检查两侧表达式各自所需的后端，两侧均需 Gemmi 核对坐标标签。接触 PAE 核还需 SciPy，使用纯 `positions()` 选区时也会申报这个依赖。
 
-实时 `SampleLossEvidence` 随当前结果及持有它的筛选、复制视图存活，独立于后处理结构。同复合物换成新结果时，合并视图只交付新请求的证据。旧 native score envelope、debug initial cache 和配置化 refinement 的 Raw 无法恢复这个实时视图。可核对的原生归档可用 `bind_sample_loss_evidence` 接入同一 LossEngine。AF3 结构起点 soft-select 的单候选视图须使用自身证据。显式 typed Runtime 的持久样本产物见下节。
+实时 `SampleLossEvidence` 随当前结果及持有它的筛选、复制视图存活，独立于后处理结构。同复合物换成新结果时，合并视图只交付新请求的证据。旧 native score envelope 和 debug initial cache 延用代表结果。可核对的原生归档可用 `bind_sample_loss_evidence` 接入同一 LossEngine。AF3 结构起点 soft-select 的单候选视图须使用自身证据。配置型 refinement 和显式 typed Runtime 都可以从已交付的逐样本证据恢复评分。
 
 配体原子可经 [显式原子 identity 入口](loss.md#sample-ligand-atom-ids) 接入同一个 Loss：先把该样本坐标中的局部原子交给 `SelectionContext.ligand_atom_ids`，再核验实际分数轴。跨结构的冻结参考、新几何指标的两侧选区和未标注原子的 token 仍按 [Loss 目标合同](loss.md#selector-metrics) 分开处理。Evaluator 证据侧见[未完成事项](10_evaluator_unification_remaining.md)。
 
@@ -125,14 +125,19 @@ Astrolabe-izo.73 用真实 PyRosetta 对 1BRS 构造的 C2 回放。原坐标先
 | --- | --- |
 | 只改权重 | `astrolabe run` 的 `root_prediction_receipt` 可把已核验、原始的 isolated `fixed_request` 根 Raw 导入一个新运行，预测输入、候选、seed 和 Evaluator 资产仍须匹配。Score 从同一 Raw 读已交付的观测，按新的 Loss 和阶段表达式出分。CPU Dummy 的 pLDDT 保持 0.9，目标从 0.9 到 1.8，新根记录 `inference_count: 0`。同一运行的 resume 仍按原配置。 |
 | 改旧 `source: evaluation` Selector | 从当前评估视图取位，按已核验的 `residue_order` 和相符数组裁剪。需要几何时使用该视图的坐标。PDE 两轴共用此选区，只有标量的 PDE 仍可按旧方式聚合，裁剪时报错。上述 Dummy 根的标量 pLDDT 缺残基轴，导入成功后 Score 拒绝裁剪，导入推理数仍为 0。 |
-| 在配置化 refinement 改成 `source: sample` | 预检拒绝 pLDDT 或 PDE 的具体 Loss 键，也适用于既有根导入。同一份 Dummy Raw 的两个导入请求都在发出预测前报错。 |
+| 在配置型 refinement 改 `source: sample` 的 pLDDT Selector | AF3 新签发的 Raw 保留可核对的逐样本原始坐标、输入中的物理链和序列、带单位的原生一维值及标签。根导入可在各样本共同支持的范围内重算选区。旧 Raw 缺该附件时会在导入预检报告具体 Loss。 |
+| 在配置型 refinement 改 `source: sample` 的 PDE Selector | 默认仅覆盖发出预测前声明的逐样本 PDE 查询。Score 核对复合物、左右 Selector 及顺序，读取原单位 Å 的冻结值。新运行明确设 `search.retain_pde_matrix: true` 后签发的 Raw 才可用各样本矩阵和独立行列轴重算，覆盖范围取决于留存的坐标与轴。 |
 | 通过显式 typed Runtime 冷读后改 `source: sample` Selector | 对 `Runtime.call` 恢复的 `Evidence` 调用 `NativeBindings.scores_for(evidence, sample_evidence=True)`，结果可直接交给 `LossEngine.compute_loss()`。入口使用 `read_typed_prediction()` 核对 `typed-prediction-raw/v1` 的发出证明和原生样本，再将已交付的 `SampleKey`、原始坐标、`Metric` 值、单位及独立轴与原请求的输入观察绑定。两样本 CPU 回放在同一请求上改权重、改 pLDDT/PDE 选区及交换 PDE 方向，额外 Dummy 调用为 0。普通 `scores_for()` 继续恢复兼容 envelope。 |
 
 逐样本重算要求所有参与样本都保留原始坐标、同一次请求的物理链和序列、所请求的原生指标和可核验标签。pLDDT 用一条轴，PDE 的行列轴分别对应 `left` 和 `right`。需要共享 Segment 或配体原子 identity 的请求还须有对应的显式映射和 Selector 依赖。每个样本独立选择、裁剪和求均值，再等权平均。引用缺失或损坏时，typed 读取失败。合法 Raw 中若有样本缺坐标或查询所需轴标签，Loss 会拒绝对应分项。
 
 `scores_for(..., destination=...)` 的目标目录仍用于代表结构。逐样本坐标在独立的临时目录中，最后一个持有样本证据的结果或过滤、复制视图释放时清理。同一次读取在校验和绑定之间复用已解码的数组。旧无条件 `folding-input/v1` 和 native score envelope 继续使用兼容入口。缺 typed Raw 的回执拒绝显式 `sample_evidence=True`。归档调用方也可用 `bind_sample_loss_evidence()` 直接绑定原生证据，由调用方保证评分期间文件可读且内容固定。
 
-持久存储范围仍由 Astrolabe-izo.29 决定。对于只交付冻结值的请求，只有请求语义和依据相符的覆盖项可用于改权重或重用同一分项。覆盖至少绑定协议、预测请求和样本集合、Selector 及每个样本的解析对象和依赖、指标方法和有效参数、单位、方向和归约，并记录值或不可用原因。对于交付充分样本证据的请求，可在其坐标与轴覆盖域内重算新选区。缺覆盖或证据时，必需查询须明确拒绝，保留已有 Raw 和原请求状态。适用的 PAE 发布合同继续见 [Loss](loss.md#default-confidence) 和 Astrolabe-izo.3。CPU 结果、实际回执与待决选项见 [Astrolabe-izo.29 回放](../../verification/evaluator_unification/izo29-raw-requery/README.md)。
+配置型 Raw 的 `configured-sample-confidence/v1` 附件随原请求原子提交。普通 AF3 使用已有的逐样本评估路径保留原生输入准备和兼容分数。`search.prediction_artifact: af3_frozen_confidence` 从同一份原生响应补充该附件，并核对两个 Raw 记录中的请求、折叠输入、复合物、选中样本和各样本的坐标。Astrolabe-izo.3 的无矩阵 PAE 计划和普通 AF3 的兼容归档各自沿用原合同。RF3 的配置入口读取后端声明的 `configured_sample_metrics`，缺此能力的 Loss 在发出预测前拒绝。配体原子的配置型 Raw 尚无显式 canonical atom ID 映射。适用的 PAE 合同见 [Loss](loss.md#default-confidence)。
+
+冻结 PDE 覆盖键包含复合物和有序的规范化 Selector。一条 `selector` 与两条相同的 `left`、`right` 表达同一查询。每份样本保存 `SampleKey`、原始坐标摘要、实际取值的两条物理轴标签，以及 Å 均值或不可用原因。Loss 别名、权重和 `normalize_factor` 可变化。变动任一侧的 Selector 或交换两个不同的侧会请求另一项覆盖。冻结值回答的是发布时坐标上解析出的查询。样本一律等权，任何必需样本的证据缺失都会使分项失败。
+
+样本坐标和需要重算的数组跟随 Raw 保存，Score 临时还原的文件用完即释放。原始隔离根的导入沿用源请求的留存模式，先核对新查询的覆盖，再发布新运行的 Raw、Score 和成员。已发出请求缺完整 Raw 时仍为 `unknown`。已有 configured Raw 继续读取原 envelope 及其冻结 AF3 覆盖，显式 typed v1 继续读取其原先交付的矩阵和样本。回放命令及配置型验证结果见 [Astrolabe-izo.29 回放](../../verification/evaluator_unification/izo29-raw-requery/README.md)。
 
 ### 已有行为与待定语义
 

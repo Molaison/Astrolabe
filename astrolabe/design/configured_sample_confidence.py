@@ -1,0 +1,282 @@
+"""Sample pLDDT and declared PDE evidence attached to configured refinement Raw."""
+
+from contextlib import contextmanager
+from copy import copy
+from dataclasses import asdict, dataclass, replace
+from functools import partial
+from hashlib import sha256
+from math import fsum, isfinite
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from astrolabe.core import global_config
+from astrolabe.evaluators.contract import (
+    Axis, ConditionReceipt, CoordinateLabel, EvaluationRequest, SampleKey,
+)
+from astrolabe.evaluators.evidence import bind_sample_loss_evidence, observe_evaluation_inputs
+from astrolabe.losses.sample_confidence import (
+    _sample_context, frozen_pde_score_context, measure_sample_confidence,
+    retain_polymer_confidence, selected_sample_confidence,
+)
+from astrolabe.selectors.spec import SAMPLE, SelectorSpec, resolve_selector_spec
+
+from .native_core_prediction import (
+    CoreAttachment, CoreMetricRecord, CoreSampleRecord, CoreStateRecord,
+    _check_receipts, _load_folding_inputs, _snapshot_predictions, bind_stored_sample_scores,
+)
+from .store import DataclassCodec
+from .types import Blob
+
+
+@dataclass(frozen=True)
+class SampleConfidenceQuery:
+    state: str
+    metric: str
+    selectors: tuple[SelectorSpec, ...]
+
+    @classmethod
+    def from_specs(cls, state, metric, specs):
+        return cls(state, metric, tuple(
+            replace(resolve_selector_spec(spec), source=SAMPLE) for spec in specs
+        ))
+
+
+@dataclass(frozen=True)
+class ConfiguredSamplePlan:
+    metrics: frozenset[str]
+    retain_pde_matrix: bool
+    required: tuple[tuple[str, SampleConfidenceQuery], ...]
+
+
+@dataclass(frozen=True)
+class FrozenPDESample:
+    key: SampleKey
+    coordinate_digest: str | None
+    selected_axes: tuple[Axis, ...]
+    angstrom: float | None
+    missing_reason: str | None
+
+
+@dataclass(frozen=True)
+class FrozenPDEQuery:
+    query: SampleConfidenceQuery
+    samples: tuple[FrozenPDESample, ...]
+
+
+@dataclass(frozen=True)
+class ConfiguredSampleRaw:
+    request_id: str
+    folding: Blob
+    states: tuple[CoreStateRecord, ...]
+    retain_pde_matrix: bool
+    frozen_pde: tuple[FrozenPDEQuery, ...]
+
+
+CONFIGURED_SAMPLE_RAW_CODEC = DataclassCodec(
+    ConfiguredSampleRaw, "astrolabe.design.configured-sample-confidence/v1",
+    nested_types=(
+        CoreStateRecord, CoreSampleRecord, CoreMetricRecord, CoreAttachment, ConditionReceipt,
+        SampleKey, Axis, CoordinateLabel, FrozenPDEQuery, FrozenPDESample, SampleConfidenceQuery,
+        SelectorSpec,
+    ),
+)
+
+
+def configured_sample_metrics(kind):
+    if kind == "alphafold3":
+        return frozenset({"plddt", "pde"})
+    if kind == "rf3":
+        from astrolabe.evaluators.rf3 import RoseTTAFold3Evaluator
+
+        return getattr(RoseTTAFold3Evaluator, "configured_sample_metrics", frozenset())
+    return frozenset()
+
+
+def _freeze_pde_row(sample, query, context, digest, missing):
+    axes, angstrom = (), None
+    if context is not None:
+        try:
+            angstrom, axes = measure_sample_confidence(
+                sample, "pde", tuple(asdict(spec) for spec in query.selectors), context,
+            )
+        except (OSError, RuntimeError, ValueError) as error:
+            missing = str(error)
+    return FrozenPDESample(sample.key, digest, axes, angstrom, missing)
+
+
+def publish_sample_confidence(core, folds, folding, plan, data, *, scores=None):
+    """Keep the sample set intact, even when some samples lack usable evidence."""
+    receipts = _check_receipts(folds, core.condition_receipts)
+    bound = bind_sample_loss_evidence(replace(core, scores=copy(core.scores)), observe_evaluation_inputs(folds))
+    frozen = {
+        query: [] for _, query in plan.required
+        if query.metric == "pde" and not plan.retain_pde_matrix
+    }
+    retained = []
+    for evidence in bound.sample_loss_evidence.values():
+        state = evidence.prediction
+        samples = []
+        state_queries = tuple(query for query in frozen if query.state == state.state)
+        for sample in state.samples:
+            context, digest, missing = None, None, None
+            try:
+                if sample.structure is None:
+                    raise ValueError("missing original sample coordinates")
+                path = Path(sample.structure)
+                if state_queries:
+                    digest = sha256(path.read_bytes()).hexdigest()
+                context = _sample_context(state.state, path, evidence.input,
+                                          global_config.protomers, {})
+            except (OSError, RuntimeError, ValueError) as error:
+                missing = str(error)
+            metrics = []
+            if context is not None:
+                for metric, rank in (("plddt", 1), ("pde", 2)):
+                    if metric not in plan.metrics or (metric == "pde" and not plan.retain_pde_matrix):
+                        continue
+                    try:
+                        metrics.append(retain_polymer_confidence(sample, metric, rank, context))
+                    except ValueError:
+                        # A backend's unlabelled or ambiguous native evidence
+                        # does not confer a recomputable domain on this sample.
+                        pass
+            for query in state_queries:
+                frozen[query].append(_freeze_pde_row(sample, query, context, digest, missing))
+            samples.append(replace(sample, structure=sample.structure if metrics else None,
+                                   metrics=tuple(metrics)))
+        retained.append(replace(state, samples=tuple(samples)))
+    states = _snapshot_predictions(data, folds, tuple(retained), receipts)
+    raw = ConfiguredSampleRaw(
+        core.request_id, folding, states, plan.retain_pde_matrix,
+        tuple(FrozenPDEQuery(query, tuple(rows)) for query, rows in frozen.items()),
+    )
+    envelope = core.scores if scores is None else scores
+    envelope.configured_sample_raw = data.put(raw, CONFIGURED_SAMPLE_RAW_CODEC)
+    return envelope
+
+
+def capture_sample_confidence(evaluator, inputs, runtime_config, *, request_id, plan, data):
+    from .configured_frozen_af3 import _store_folds
+
+    folding = _store_folds(data, inputs)
+    with TemporaryDirectory(prefix="astrolabe-configured-samples-") as directory:
+        root = Path(directory)
+        folds = _load_folding_inputs(data, folding, root / "conditions")
+        samples = root / "coordinates"
+        samples.mkdir()
+        core = evaluator.evaluate_core(
+            EvaluationRequest(folds, runtime_config, request_id), sample_directory=samples,
+        )
+        if core.request_id != request_id or set(core.scores.names) != set(inputs):
+            raise ValueError("Core sample reply does not match the issued request")
+        return publish_sample_confidence(core, folds, folding, plan, data)
+
+
+def read_configured_sample_confidence(scores, data, *, request_id, frozen_af3=None):
+    """Read the configured attachment under the source dispatch and sample identities."""
+    reference = getattr(scores, "configured_sample_raw", None)
+    if reference is None:
+        raise ValueError("Raw has no configured sample pLDDT/PDE evidence")
+    raw = data.get(reference, CONFIGURED_SAMPLE_RAW_CODEC)
+    folds = _load_folding_inputs(data, raw.folding)
+    if (not request_id or raw.request_id != request_id
+            or tuple(row.state for row in raw.states) != tuple(folds)
+            or set(folds) != set(scores.names)
+            or type(raw.retain_pde_matrix) is not bool
+            or (raw.retain_pde_matrix and raw.frozen_pde)):
+        raise ValueError("Configured sample Raw does not match the issued request or retention policy")
+    receipts = _check_receipts(folds, tuple(row for state in raw.states for row in state.conditions))
+    states = {state.state: state for state in raw.states}
+    if frozen_af3 is not None and (frozen_af3.request_id != request_id or frozen_af3.folding != raw.folding
+                                   or tuple(state.state for state in frozen_af3.states) != tuple(states)):
+        raise ValueError("Configured sample Raw does not match the frozen AF3 dispatch")
+    for index, state in enumerate(raw.states):
+        if state.conditions != receipts[state.state]:
+            raise ValueError(f"{state.state}: Core condition receipts are misbound")
+        keys = {sample.key for sample in state.samples}
+        if len(keys) != len(state.samples) or (state.selected is not None and state.selected not in keys):
+            raise ValueError(f"{state.state}: invalid configured sample identities")
+        for sample in state.samples:
+            if (not isinstance(sample.key.native_id, str) or not sample.key.native_id
+                    or (sample.key.seed is not None and type(sample.key.seed) is not int)
+                    or bool(sample.metrics) != (sample.coordinates is not None)):
+                raise ValueError(f"{state.state} {sample.key}: invalid configured sample evidence")
+            for metric in sample.metrics:
+                if (metric.name in {"plddt", "residue_plddt"} and len(metric.axes) == 1
+                        and metric.unit in {"percent", "fraction"}):
+                    continue
+                if (raw.retain_pde_matrix and metric.name in {"pde", "full_pde"}
+                        and len(metric.axes) == 2 and metric.unit == "angstrom"
+                        and all(axis.labels for axis in metric.axes)):
+                    continue
+                raise ValueError(f"{state.state} {sample.key}: unexpected retained metric {metric.name}")
+        if frozen_af3 is not None:
+            base = frozen_af3.states[index]
+            if (state.selected != base.selected
+                    or tuple(sample.key for sample in state.samples) != tuple(sample.key for sample in base.samples)
+                    or any(sample.coordinates is not None and sample.coordinates != original.coordinates
+                           for sample, original in zip(state.samples, base.samples, strict=True))):
+                raise ValueError(f"{state.state}: configured sample evidence differs from frozen AF3 samples")
+    frozen = {row.query: row.samples for row in raw.frozen_pde}
+    if len(frozen) != len(raw.frozen_pde):
+        raise ValueError("Duplicate frozen PDE coverage")
+    for query, rows in frozen.items():
+        state = states.get(query.state)
+        if (query.metric != "pde" or len(query.selectors) != 2 or state is None
+                or tuple(row.key for row in rows) != tuple(sample.key for sample in state.samples)):
+            raise ValueError(f"{query.state}: frozen PDE coverage differs from the issued sample set")
+        for row, sample in zip(rows, state.samples, strict=True):
+            if ((row.angstrom is None) != bool(row.missing_reason)
+                    or (row.angstrom is not None and (
+                        not isfinite(row.angstrom) or row.coordinate_digest is None
+                        or len(row.selected_axes) != 2 or any(not axis.labels for axis in row.selected_axes)))
+                    or (sample.coordinates is not None and row.coordinate_digest != sample.coordinates.content.identity.digest)):
+                raise ValueError(f"{query.state} {row.key}: invalid frozen PDE observation")
+    return raw, folds, frozen
+
+
+def _covered_pde(frozen, state, selectors):
+    query = SampleConfidenceQuery.from_specs(state, "pde", selectors)
+    rows = frozen.get(query)
+    if not rows:
+        raise ValueError(f"{state}: Raw does not cover this ordered PDE Selector query")
+    for row in rows:
+        if row.missing_reason:
+            raise ValueError(f"{state} {row.key}: frozen PDE unavailable: {row.missing_reason}")
+    return fsum(row.angstrom for row in rows) / len(rows)
+
+
+@contextmanager
+def configured_sample_score_view(scores, data, *, request_id, plan, frozen_af3=None):
+    """Bind a private Score view only if the current Loss requests sample confidence."""
+    if not plan.required:
+        yield scores
+        return
+    try:
+        raw, folds, frozen = read_configured_sample_confidence(
+            scores, data, request_id=request_id, frozen_af3=frozen_af3,
+        )
+    except ValueError as error:
+        raise ValueError(f"Loss {plan.required[0][0]!r}: {error}") from error
+    requires_samples = raw.retain_pde_matrix or any(query.metric == "plddt" for _, query in plan.required)
+    view = bind_stored_sample_scores(copy(scores), raw.request_id, folds, raw.states, data) if requires_samples else scores
+    try:
+        with frozen_pde_score_context(None if raw.retain_pde_matrix else partial(_covered_pde, frozen)):
+            yield view
+    finally:
+        if view is not scores:
+            view.sample_loss_evidence.clear()
+
+
+def require_configured_sample_queries(scores, data, *, request_id, plan, frozen_af3=None):
+    """Check imported coverage before publishing a new root receipt or starting a worker."""
+    with configured_sample_score_view(scores, data, request_id=request_id, plan=plan,
+                                      frozen_af3=frozen_af3) as view:
+        for alias, query in plan.required:
+            try:
+                selected_sample_confidence(
+                    view.filter_by_oligomer([query.state]), query.metric,
+                    tuple(asdict(spec) for spec in query.selectors), protomers=global_config.protomers,
+                )
+            except ValueError as error:
+                raise ValueError(f"Loss {alias!r}: {error}") from error

@@ -428,6 +428,7 @@ def capture_frozen_af3(
     region_plan: tuple[NamedProteinRegionIPSAE2, ...] = (),
     mixed_plan: tuple[MixedIPSAE2Query, ...] = (),
     summary_plan: tuple[MixedSummaryQuery, ...] = (),
+    sample_plan=None,
 ) -> StandardScores:
     """Capture AF3 Raw and project legacy scalar/residue scores from one call.
 
@@ -498,6 +499,10 @@ def capture_frozen_af3(
             validate_mixed_summary(frozen_summary, reference, raw, folds)
             summary_reference = data.put(frozen_summary, MIXED_SUMMARY_CODEC)
         scores = _legacy_projection(core, raw, folds, directory / "frozen-af3-structures", data)
+        if sample_plan is not None:
+            from .configured_sample_confidence import publish_sample_confidence
+
+            publish_sample_confidence(core, folds, folding, sample_plan, data, scores=scores)
     scores.frozen_af3_raw = reference
     if addon is not None:
         scores.frozen_af3_addendum = addon

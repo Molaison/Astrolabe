@@ -313,9 +313,9 @@ class _SampleEvidenceReads(DataStore):
         return self._arrays[reference]
 
 
-def _restore_sample_predictions(raw: TypedPredictionRaw, data: DataStore, directory: Path):
+def _restore_sample_predictions(states: tuple[CoreStateRecord, ...], data: DataStore, directory: Path):
     predictions = []
-    for state_index, state in enumerate(raw.states):
+    for state_index, state in enumerate(states):
         samples = []
         for sample_index, sample in enumerate(state.samples):
             path = None
@@ -335,24 +335,30 @@ def _restore_sample_predictions(raw: TypedPredictionRaw, data: DataStore, direct
     return tuple(predictions)
 
 
-def _restore_typed_sample_scores(evidence: Evidence, data: DataStore, destination: Path):
+def bind_stored_sample_scores(scores, request_id, folds, states, data):
+    """Materialize the original Core samples with the existing view lifetime."""
     from astrolabe.evaluators.evidence import bind_sample_loss_evidence, observe_evaluation_inputs
 
-    # The registered v1 Raw reader also serves Runtime recovery. Reuse its
-    # validation and keep the decoded arrays for constructing this view.
-    reads = _SampleEvidenceReads(data)
-    raw = read_typed_prediction(evidence, reads)
-    observations = observe_evaluation_inputs(read_typed_folding_inputs(reads, raw.folding))
-    scores = restore_scores(raw.scores, reads, destination)
+    observations = observe_evaluation_inputs(folds)
     coordinates = TemporaryDirectory(prefix="astrolabe-typed-samples-")
     try:
-        predictions = _restore_sample_predictions(raw, reads, Path(coordinates.name))
-        receipts = tuple(receipt for state in raw.states for receipt in state.conditions)
-        core = CoreEvaluation(raw.request_id, scores, predictions, receipts)
+        predictions = _restore_sample_predictions(states, data, Path(coordinates.name))
+        receipts = tuple(receipt for state in states for receipt in state.conditions)
+        core = CoreEvaluation(request_id, scores, predictions, receipts)
         return bind_sample_loss_evidence(core, observations, coordinates=coordinates)
     except BaseException:
         coordinates.cleanup()
         raise
+
+
+def _restore_typed_sample_scores(evidence: Evidence, data: DataStore, destination: Path):
+    # Reuse the registered v1 Raw validation and its decoded arrays.
+    reads = _SampleEvidenceReads(data)
+    raw = read_typed_prediction(evidence, reads)
+    return bind_stored_sample_scores(
+        restore_scores(raw.scores, reads, destination), raw.request_id,
+        read_typed_folding_inputs(reads, raw.folding), raw.states, reads,
+    )
 
 
 def _raw_artifact_identity(artifact: Artifact) -> Key:
