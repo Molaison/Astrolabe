@@ -2701,7 +2701,7 @@ def _add_aptamer_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _add_antibody_arguments(parser: argparse.ArgumentParser) -> None:
-    from astrolabe.evaluators.af3_turboab import SUBSETS
+    from astrolabe.af3_turboab_assets import SUBSETS
 
     _add_common_one_shot_run_args(parser, task_name_required=False, out_dir_required=False)
     parser.add_argument("--binder-seq", required=False, help="Binder protomer statement for chain A (framework fixed with '+'; CDR/paratope mutable).")
@@ -3193,10 +3193,19 @@ def _cmd_bench_antibody_v1(ns: argparse.Namespace) -> int:
         term = cfg.evaluator.evaluator_terms.get(evaluator_alias)
         if term is None or str(term.get("_type", "")).lower() != "alphafold3":
             raise ValueError("--af3-turboab requires an AlphaFold3 evaluator alias")
+        if not os.getenv("ASTROLABE_TURBOAB_DB") and cfg.get("af3_turboab_db_dir") is None:
+            config_dir = design_preset_builder.config_dir_from_namespace(ns, default_config_dir=_default_config_dir)
+            site_path = default_local_env_path_for_config_dir(config_dir)
+            if site_path.is_file():
+                database = OmegaConf.select(OmegaConf.load(site_path), "af3_turboab_db_dir")
+                if database is not None:
+                    with open_dict(cfg):
+                        cfg.af3_turboab_db_dir = database
         with open_dict(term):
             term.turboab = {"AB": {"A": turboab}}
             OmegaConf.update(
-                term, "datapipeline.turboab_db_dir", "${oc.env:ASTROLABE_TURBOAB_DB,null}",
+                term, "datapipeline.turboab_db_dir",
+                "${oc.env:ASTROLABE_TURBOAB_DB,${oc.select:af3_turboab_db_dir,null}}",
             )
     _set_stage_evaluator(cfg, evaluator_alias)
 

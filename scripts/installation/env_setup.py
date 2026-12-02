@@ -1114,6 +1114,28 @@ def _setup_one_env(env_spec, ctx):
 
     # Allow specs to reference the computed prefix in pip/commands via {{PREFIX}}.
     substitutions["PREFIX"] = str(prefix)
+    asset = env_spec.get("asset")
+    if manager == "asset" and asset:
+        if asset != "af3-turboab":
+            raise ValueError(f"Unknown environment asset: {asset}")
+        if ctx.get("skip_commands"):
+            return {"env": env_name, "status": "commands_skipped", "prefix": str(prefix)}
+
+        sys.path.insert(0, str(REPO_ROOT))
+        try:
+            from astrolabe.af3_turboab_assets import install_database, validate_existing_database
+        finally:
+            sys.path.pop(0)
+        key = "af3_turboab_db_dir"
+        value, meta = _resolve_export_entry(key, env_spec["export"][key], substitutions, ctx["env"])
+        database = _expand_path(value)
+        if meta["used_env_var"]:
+            validate_existing_database(database)
+        else:
+            install_database(database)
+        sprint(f"AF3-TurboAb database ready: {database}")
+        return {"env": env_name, "status": "ok", "prefix": str(prefix)}
+
     state = _load_state(state_root, env_name)
     pip_specs = _materialize_list(env_spec.get("pip", []), substitutions)
     _validate_local_pip_specs(env_name, pip_specs)
@@ -1840,8 +1862,6 @@ def main():
     spec = OmegaConf.to_container(OmegaConf.load(str(spec_path)), resolve=True)
     if not isinstance(spec, dict) or "envs" not in spec:
         raise ValueError("Invalid spec file: expected top-level 'envs'")
-    _validate_third_party_source_inventory(REPO_ROOT)
-
     envs = spec["envs"]
     if not isinstance(envs, list):
         raise ValueError("Spec 'envs' must be a list")
@@ -1853,10 +1873,14 @@ def main():
 
     if not selected:
         raise RuntimeError("No environments selected.")
+    if any(env_spec.get("manager") != "asset" or not env_spec.get("asset") for env_spec in selected):
+        _validate_third_party_source_inventory(REPO_ROOT)
 
     # micromamba selection/bootstrap
     micromamba = _detect_executable("micromamba")
-    if not micromamba:
+    if not micromamba and any(
+        (env_spec.get("manager") or "micromamba").strip().lower() == "micromamba" for env_spec in selected
+    ):
         micromamba = _bootstrap_micromamba(bin_dir)
     sprint("micromamba: %s" % micromamba)
 

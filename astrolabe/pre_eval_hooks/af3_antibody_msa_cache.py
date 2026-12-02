@@ -11,6 +11,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Mapping
 
+from astrolabe.af3_turboab_assets import TURBOAB_FASTAS
 from astrolabe.core.folding_input import (
     DnaChain,
     Input,
@@ -707,14 +708,6 @@ def _path_from_config(value: Any, *, field_name: str, must_exist: bool) -> Path 
     return path
 
 
-_AF3_TURBOAB_REQUIRED_DB_FILES = (
-    "uniref90_2022_05.fa",
-    "bfd-first_non_consensus_sequences.fasta",
-    "mgy_clusters_2022_05.fa",
-    "uniprot_all_2021_04.fa",
-    "pdb_seqres_2022_09_28.fasta",
-)
-
 _AF3_TURBOAB_DB_SUBDIRS = {
     "vhh": ("VHH",),
     "nb": ("VHH",),
@@ -729,7 +722,7 @@ def _missing_af3_turboab_db_files(path: Path, required_files) -> list[str]:
 
 
 def _resolve_af3_turboab_db_dir(
-    raw_path: Any, *, subset: Any, required_files=_AF3_TURBOAB_REQUIRED_DB_FILES, allow_direct=True,
+    raw_path: Any, *, subset: Any, required_files=TURBOAB_FASTAS, allow_direct=True,
 ) -> Path | None:
     root = _path_from_config(
         raw_path,

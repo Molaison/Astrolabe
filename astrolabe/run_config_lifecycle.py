@@ -34,6 +34,7 @@ _ENV_PRUNE_SECTION_KEYS = {
     "weight_path",
 }
 _ENV_PRUNE_SCALAR_KEYS = {
+    "af3_turboab_db_dir",
     "dssp_path",
     "molfile_to_params",
     "obabel_path",
@@ -110,7 +111,7 @@ def _prune_env_sections(
     }
     # The saved AF3 defaults still refer to the shared HMMER configuration.
     if any(key.endswith(".datapipeline.jackhmmer_binary_path") for key in requirements["required_commands"]):
-        required_env_keys.add("hmmer")
+        required_env_keys.update({"hmmer", "af3_turboab_db_dir"})
     for backend in replay_evaluator_types or set():
         required_env_keys.update(_REFOLD_REPLAY_ENV_KEYS.get(str(backend), set()))
 

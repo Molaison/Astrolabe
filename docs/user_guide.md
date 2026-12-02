@@ -229,11 +229,10 @@ antibody 示例：
 用当前序列查询所选小库。靶标 MSA、已有模板和 paired MSA 沿用任务输入。
 在当前运行进程中，AF3 会复用相同序列和搜索配置生成的 MSA。
 
-`ASTROLABE_TURBOAB_DB` 指向含 `VHH/` 和 `IgG/` 子目录的 `AF3_customMSA` 根目录，
-也可指向单独使用的子库目录。搜索在 AF3 特征化所在的进程执行，需要四份蛋白搜索
-FASTA 和可执行的 Jackhmmer。容器运行时，在运行配置的 `binds` 中挂载数据库，并在
-`env.ASTROLABE_TURBOAB_DB` 中填写容器内路径。Jackhmmer 路径可由
-`datapipeline.jackhmmer_binary_path` 指定。
+环境初始化用 `env_setup.py --only af3_turboab_assets` 安装作者发布的 `VHH` 和 `IgG`
+小库。抗体命令从生成的站点配置读取目录。已有库可通过 `ASTROLABE_TURBOAB_DB`
+指定，容器配置也沿用这个变量。搜索在 AF3 特征化所在的进程执行，Jackhmmer 路径
+可由 `datapipeline.jackhmmer_binary_path` 指定。见[小库安装说明](third_party_envs.md#af3-turboab-antibody-msa-database)。
 普通 `astrolabe run` 配置可按折叠状态和物理链显式选择子库，例如在 AF3 alias 下填写
 
 ```yaml

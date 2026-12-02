@@ -521,6 +521,31 @@ CLI flags still win, but when they are omitted the script reads host
 `GH_WEIGHT_RF3`, `GH_WEIGHT_RFD3`, `GH_WEIGHT_SURFPRO`, and `GH_USALIGN` before
 falling back to managed defaults.
 
+### AF3-TurboAb antibody MSA database
+
+Provision the database once as part of host environment setup for antibody
+workflows. The installer takes the VHH and IgG FASTAs from the authors'
+21.6 MB `AF3_customMSA.zip` and gives them the filenames used by Astrolabe.
+The selected release is [Zenodo 17153101](https://zenodo.org/records/17153101).
+
+```bash
+python3 scripts/installation/env_setup.py \
+  --only af3_turboab_assets --yes \
+  --write-env-yaml config/env/env_local.yaml --verify-env-yaml
+```
+
+The default database root is
+`~/.gh_envs/repos/af3-turboab/zenodo-17153101/AF3_customMSA`. `--clone-root`
+selects where the versioned directory is installed. Setup reuses an existing
+normalized database when `ASTROLABE_TURBOAB_DB` points to it. The generated
+`af3_turboab_db_dir` is read by `astrolabe design antibody --af3-turboab`.
+The shell variable takes precedence when both are present.
+
+For Apptainer, bind the database read-only in the command's runtime profile
+and set `ASTROLABE_TURBOAB_DB` to the path inside the container.
+The AF3 evaluator needs Jackhmmer available in the same environment as
+featurisation.
+
 ## Single-env mode
 
 `config/third_party_envs.yaml` is configured for a **single** runtime env `gh` that installs all vendored evaluator deps.

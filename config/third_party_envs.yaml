@@ -477,6 +477,16 @@ envs:
         env_var: GH_WEIGHT_AF3
         optional: true
 
+  - name: af3_turboab_assets
+    manager: asset
+    asset: af3-turboab
+    prefix: "{{CLONE_ROOT}}/af3-turboab/zenodo-17153101"
+    export:
+      af3_turboab_db_dir:
+        value: "{{PREFIX}}/AF3_customMSA"
+        env_var: ASTROLABE_TURBOAB_DB
+        optional: true
+
   - name: alphafold2_assets
     manager: path
     prefix: "{{CLONE_ROOT}}/alphafold2"

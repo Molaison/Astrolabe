@@ -1222,6 +1222,15 @@ query initiated three native search rounds. Repeating the original VHH query
 issued no additional search. Native AF3 CPU featurisation consumed two MSA
 rows for one seed. The startup checks rejected a missing database and a
 simultaneous full data pipeline. The saved task configuration reproduced
-the selected chain, database and Jackhmmer path. The inputs used local
-one-sequence FASTAs in each database slot. Published database runs and
-AF3 model inference remain unverified. Evidence in `/tmp/astrolabe-turboab.CZJ1aj/`.
+the selected chain, database and Jackhmmer path. The initial acceptance used
+local one-sequence FASTAs in each database slot. Evidence in
+`/tmp/astrolabe-turboab.CZJ1aj/`.
+
+The host `af3_turboab_assets` setup step installed the authors' Zenodo 17153101
+archive and exported `af3_turboab_db_dir`. A repeat setup reused the database.
+An explicit existing single subset was accepted and a missing override was
+rejected. With `ASTROLABE_TURBOAB_DB` unset, the public antibody command read
+the installed path from `env_local.yaml`, and a saved config retained it.
+Native CPU search and AF3 featurisation consumed 10,891 and 11,137 alignment
+rows for one VHH and one IgG query, respectively. These checks stop at
+featurisation. Evidence in `/tmp/astrolabe-turboab-setup.4xPjYs/`.

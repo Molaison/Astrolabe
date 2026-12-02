@@ -8,13 +8,7 @@ import shutil
 from collections.abc import Mapping
 from pathlib import Path
 
-SUBSETS = ("VHH", "IgG")
-_DB_FILES = {
-    "uniref90_database_path": "uniref90_2022_05.fa",
-    "small_bfd_database_path": "bfd-first_non_consensus_sequences.fasta",
-    "mgnify_database_path": "mgy_clusters_2022_05.fa",
-    "uniprot_cluster_annot_database_path": "uniprot_all_2021_04.fa",
-}
+from astrolabe.af3_turboab_assets import PROTEIN_DATABASES, SUBSETS
 
 
 @dataclasses.dataclass(frozen=True)
@@ -25,7 +19,7 @@ class TurboAbSettings:
     workers: int
 
     def database_files(self):
-        return (directory / name for directory in self.databases.values() for name in _DB_FILES.values())
+        return (directory / name for directory in self.databases.values() for name in PROTEIN_DATABASES.values())
 
 
 def turboab_settings(config, *, check_paths, allow_unresolved=False):
@@ -84,7 +78,7 @@ def turboab_settings(config, *, check_paths, allow_unresolved=False):
             and (root.name.lower() == subset.lower() or root.name.lower() not in subset_names)
         )
         databases[subset] = _resolve_af3_turboab_db_dir(
-            root, subset=subset, required_files=tuple(_DB_FILES.values()), allow_direct=direct,
+            root, subset=subset, required_files=PROTEIN_DATABASES.values(), allow_direct=direct,
         ).resolve()
     executable = shutil.which(os.path.expanduser(command or "jackhmmer"))
     if executable is None:
@@ -112,7 +106,7 @@ class TurboAbMsa:
                 seqres_database_path=os.devnull,
                 pdb_database_path=str(directory),
                 max_template_date=datetime.date.max,
-                **{field: str(directory / filename) for field, filename in _DB_FILES.items()},
+                **{field: str(directory / filename) for field, filename in PROTEIN_DATABASES.items()},
             ))
             for subset, directory in settings.databases.items()
         }
