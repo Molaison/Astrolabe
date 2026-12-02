@@ -589,6 +589,26 @@ native Protenix construction to distinguish documented behavior from inference.
 
 ## Native vdM and normalized pH metric integration
 
+### PROPKA environment and repeat-owned pH seeds
+
+`design ph-binder` binds the Wyman worker to `subprocess_envs.propka.python_bin`
+and the Rosetta loss to the generic repeat's `seed`. An enabled Wyman loss
+surfaces the interpreter through environmental requirements and startup checks.
+The Rosetta adapter projects the uint32 run seed to int31 and reuses it for
+each state/system of a paired score; the Proton proposal seed stream
+and the deterministic Proton endpoint encoding are unchanged.
+
+Immediate f102 CPU qualification (`/tmp/astrolabe-ph-env-seed.hp3g89t/`):
+the design CLI preview planned consecutive seeds straddling the int31 limit;
+`env doctor` listed the selected interpreter, and normal startup rejected
+a missing one before model execution. The standalone batch preview derived
+Rosetta seed 1 and Proton design seed 2147483648 from one seed and rejected
+a conflicting legacy per-case override. The native p10 three-descriptor run
+used the same structure, local keys and weights for new (`seed: 17` and
+`GH_PROPKA_PYTHON`) and legacy (explicit archived input fields) manifests;
+all three raw scores were identical and all six evaluations passed. No
+normalization scales, production providers or model parameters were changed.
+
 ### Interface pairing, physical centres and shared proposal budgets
 
 The common builder/reader (ported from `b1319e3`) keeps one v2 COMBS library

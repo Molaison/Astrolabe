@@ -11,6 +11,7 @@ from typing import Any, Iterable
 from astrolabe.component_contracts import af3_service_socket, opendde_python_path
 from astrolabe.hole_assets import DIRECT_HOLE_LOSSES, direct_hole_requirements
 from astrolabe.loss_config import TMSCORE_LOSSES
+from astrolabe.ph_protocol import PROPKA_PYTHON_KEY, PROPKA_PYTHON_REFERENCE
 from astrolabe.predocker_config import fpocket_command, predocker_implementation
 from astrolabe.runtime_usage import analyze_runtime_usage
 
@@ -176,6 +177,13 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
     evaluator_terms_used = usage.evaluator_terms
     mutator_terms_used = usage.mutator_terms
     predocker_terms_used = usage.predocker_terms
+    propka_environment_required = any(
+        definition.get("_type") == "ph_binding_endpoint" and definition.get("metric") == "wyman"
+        and definition.get("wyman_python") in (None, PROPKA_PYTHON_REFERENCE)
+        for definition in usage.loss_terms.values()
+    )
+    if propka_environment_required:
+        req_env_keys.add(PROPKA_PYTHON_KEY)
     tool_loss_types = TMSCORE_LOSSES | DIRECT_HOLE_LOSSES | {
         "min_dssp_fractions", "ananas_rmsd_raw", "ananas_rmsd_norm",
         "ph_core_network", "interface_shape_complementarity", "interface_hbond_count",
@@ -614,6 +622,9 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
         for key in keys:
             if key in req_env_keys and key not in env_key_reasons:
                 env_key_reasons[key] = reason
+
+    if propka_environment_required:
+        _note_env([PROPKA_PYTHON_KEY], "isolated PROPKA 3.5.1 interpreter for Wyman endpoint scoring")
 
     if any(t.lower() == "alphafold3" for t in evaluator_types_used):
         _note_env(["weight_path.alphafold3"], "required by Alphafold3 evaluator")

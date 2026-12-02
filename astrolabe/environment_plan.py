@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 
 from astrolabe.backend_catalog import BACKENDS
+from astrolabe.ph_protocol import PROPKA_PYTHON_KEY
 from astrolabe.predocker_config import predocker_implementation
 from astrolabe.runtime_requirements import task_requirements
 from astrolabe.runtime_usage import (
@@ -229,6 +230,7 @@ def plan_environment(raw, *, requirements=None):
         "dssp": {"dssp_path"},
         "usalign": {"usalign_path"},
         "proton_pottsmpnn": {"subprocess_envs.proton_pottsmpnn.hbplus_bin"},
+        "propka": {PROPKA_PYTHON_KEY},
         "hmmer": {key for key in requirements["required_env_keys"] if key.startswith("hmmer.")},
     }
     for name, keys in tool_paths.items():

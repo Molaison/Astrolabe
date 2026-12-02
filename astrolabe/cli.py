@@ -851,6 +851,13 @@ def _cmd_design_vdm_library(ns: argparse.Namespace) -> int:
     return run(ns)
 
 
+def _add_repeat_seed_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--repeats", type=int, metavar="N",
+                        help="Number of repeats using the same config (default: configured repeats).")
+    parser.add_argument("--seed", metavar="auto|N",
+                        help="Sample distinct seeds for this invocation, or start a sequence at N (N, N+1, ...).")
+
+
 def _add_ph_binder_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--protocol", required=True, help="YAML with placement and/or Proton redesign, plus pH endpoints when used.")
     source = parser.add_mutually_exclusive_group(required=True)
@@ -858,6 +865,7 @@ def _add_ph_binder_arguments(parser: argparse.ArgumentParser) -> None:
     source.add_argument("--standalone", help="Existing run YAML path.")
     parser.add_argument("--overlay", help="YAML overlay applied before the pH protocol.")
     parser.add_argument("--config-dir", help="Astrolabe task template directory.")
+    _add_repeat_seed_arguments(parser)
     parser.add_argument("--chdir", action=argparse.BooleanOptionalAction, default=True,
                         help="Resolve standalone task paths relative to its directory (default: true).")
     parser.add_argument("--dry-run", action="store_true", help="Validate and print the composed run without loading models.")
@@ -6928,17 +6936,7 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="GPU[,GPU...]",
         help="Local GPU indices from nvidia-smi or GPU UUIDs, one repeat at a time per GPU.",
     )
-    run_p.add_argument(
-        "--repeats",
-        type=int,
-        metavar="N",
-        help="Number of repeats using the same config (default: configured repeats).",
-    )
-    run_p.add_argument(
-        "--seed",
-        metavar="auto|N",
-        help="Sample distinct seeds for this invocation, or start a sequence at N (N, N+1, ...).",
-    )
+    _add_repeat_seed_arguments(run_p)
     run_p.add_argument(
         "--print-config",
         action="store_true",

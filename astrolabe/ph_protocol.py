@@ -1,6 +1,8 @@
 """Shared task intent for a two-endpoint pH comparison."""
 
 from dataclasses import dataclass
+import os
+from pathlib import Path
 
 
 # The first token is the higher-pH proxy, the second the lower-pH proxy.
@@ -10,6 +12,31 @@ TOKENS_BY_RESIDUE = {
     "E": ("GLU-D", "GLU-P"),
 }
 PREFERENCE_SIGN = {"acid-off": 1, "acid-on": -1}
+PROPKA_PYTHON_ENV = "GH_PROPKA_PYTHON"
+PROPKA_PYTHON_KEY = "subprocess_envs.propka.python_bin"
+PROPKA_PYTHON_REFERENCE = "${" + PROPKA_PYTHON_KEY + "}"
+
+
+def propka_python_path(value=None, *, check_executable=True):
+    """Resolve the selected external interpreter without dereferencing a venv symlink."""
+    if value is None:
+        value = os.environ.get(PROPKA_PYTHON_ENV)
+    if isinstance(value, os.PathLike):
+        value = os.fspath(value)
+    if not isinstance(value, str) or not value.strip() or "${" in value:
+        raise ValueError(f"Set {PROPKA_PYTHON_KEY} or {PROPKA_PYTHON_ENV} to a PROPKA 3.5.1 Python interpreter")
+    path = Path(value).expanduser().absolute()
+    if check_executable and (not path.is_file() or not os.access(path, os.X_OK)):
+        raise ValueError(f"{PROPKA_PYTHON_KEY}: not an executable interpreter: {path}")
+    return str(path)
+
+
+def endpoint_rosetta_seed(seed):
+    """Keep archived int31 seeds; project the rest of the run's uint32 range to positive int31."""
+    if type(seed) is not int or not 0 <= seed < 2**32:
+        raise ValueError("pH endpoint seed must be an integer in [0, 2**32)")
+    max_int31 = 2**31 - 1
+    return seed if seed <= max_int31 else 1 + (seed - 1) % max_int31
 
 
 def parse_ph_window(value):
@@ -51,7 +78,6 @@ class PhEndpoints:
 
 def select_protein_residues(selector, context, assembly):
     """Bind occurrence-aware Selector sites to author residue keys on their structure."""
-    from pathlib import Path
     from Bio.PDB import MMCIFParser, PDBParser
     from Bio.SeqUtils import seq1
     from astrolabe.selectors.utils import select

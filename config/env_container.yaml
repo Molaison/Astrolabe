@@ -49,6 +49,8 @@ obabel_path: ${oc.env:GH_OBABEL,/usr/local/bin/obabel}
 molfile_to_params: ${oc.env:GH_MOLFILE_TO_PARAMS,/rosetta/molfile_to_params.py}
 
 subprocess_envs:
+  propka:
+    python_bin: ${oc.env:GH_PROPKA_PYTHON,null}
   rfd4:
     python_bin: ${oc.env:ASTROLABE_RFD4_PYTHON,null}
     repo_path: ${oc.env:ASTROLABE_RFD4_SOURCE,???}

@@ -76,6 +76,10 @@ SOFTWARE: dict[str, SoftwareSpec] = {
         asset_urls=("https://github.com/christian-creator/ProtonPottsMPNN",),
         revision="09682abfa7d20e0abcdeea0490b7a4b1c190aee3",
     ),
+    "propka": SoftwareSpec(
+        "propka", "PROPKA 3.5.1 for Wyman endpoint integration", "manual",
+        "Supply a Python with PROPKA 3.5.1 and Biopython via GH_PROPKA_PYTHON or subprocess_envs.propka.python_bin.",
+    ),
     "bioemu2": SoftwareSpec(
         "bioemu2", "BioEmu2 native daemon / explicit subprocess evaluator", "manual",
         "Supply an independently installed BioEmu2 interpreter and populated bioemu2-preview cache; see docs/bioemu2.md",

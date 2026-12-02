@@ -54,12 +54,25 @@ default 阶段的已有结构并交付提案，不接受候选。旧 overlay 和
   原生 `global_weight` 固定为零：它总是最小化低端减高端，不会随 `acid-off` 翻向。
   有 vdM→Proton 依赖、且未给 `mutator_weights` 时，vdM 先用实际编辑，Proton 使用剩余额度。
 - **评分**：`scoring` 启用 `ph_rosetta_elec`、`ph_proton_gap` 和 `ph_wyman`。
+  PROPKA 3.5.1 的解释器是环境配置，使用 `GH_PROPKA_PYTHON`，或在 `task.yaml`／环境 overlay 的
+  `subprocess_envs.propka.python_bin` 配置。只在选中 Wyman 时需要它；`scoring` 不再接受 `wyman_python`。
   在两种方向下原始分数均按低端点减高端点；对应的 `*_preference` 仅翻方向。
   不自动加权、不改变宿主任务的接受条件。只有 Wyman 使用实际 pH 数值区间；
   Rosetta 和 Proton 的离散状态是该区间的计算对照，不是 pKa 解。
   Rosetta 固定使用原来的 `fa_elec` 独立读出（侧链重排用 ref2015）；
   `proton_scope: sequence` 只读一个已声明的结构上下文，不扣去游离伙伴。
   `proton_residue_types` 可以在 Proton 评分中选 H、D 或 E；Rosetta 端点仍只切换 His。
+
+**随机种子**：普通设计只在任务顶层设 `seed`，或用 `design ph-binder --seed N --repeats M`
+覆盖本次运行。每次 repeat 先由通用运行入口确定有效 seed，Evaluator 使用它，Proton 由
+现有提案组合器按步骤和 alias 派生自己的流，Rosetta 则从该 repeat seed 投影到正 int31 范围，
+并在两个 pH 态和三个结合体系上使用同一个 packing seed。Wyman 不使用随机 seed；Proton
+端点评分保持原有固定编码，不把 scorer 的内部常量变成新的用户参数。历史已物化的 loss
+配置仍可使用原来的显式参数回放。旧 protocol 中的 `scoring.rosetta_seed` 需迁移，不能与新规则混用。
+
+`astrolabe posthoc ph-batch` 的新清单也使用一个顶层 `seed`：Rosetta 和可选的 Proton 设计
+从它取种子，同批 case 共享该根 seed，方便配对比较。Wyman 解释器取同一环境变量，也可放在清单的
+`subprocess_envs.propka.python_bin`；旧清单的显式解释器及逐 case seed 保留回放，不与新字段混用。
 
 `proton_state_gap` 也可通过统一的 `pair_score` Selector 使用。其带坐标轴的观测保存
 有观测的有向 Potts 残基对项，另有自项参与整序列能量；Selector 按物理链配对，仅将同一对的

@@ -13,7 +13,7 @@ import yaml
 
 from astrolabe.losses import ph_binding_endpoint as endpoint
 from astrolabe.posthoc.ph_batch_report import METRICS, normalized_score, resolve_normalization, write_html
-from astrolabe.ph_protocol import parse_ph_window
+from astrolabe.ph_protocol import endpoint_rosetta_seed, parse_ph_window, propka_python_path
 
 
 CANONICAL = frozenset(endpoint.AA3.values())
@@ -53,8 +53,12 @@ def _aas(sequence):
     return isinstance(sequence, str) and bool(sequence) and set(sequence) <= CANONICAL
 
 
-def _design(value, binder):
-    fields = {"chains", "scope", "seed", "temperature", "sweeps", "num_samples", "allowed_aas"}
+def _design(value, binder, batch_seed):
+    fields = {"chains", "scope", "temperature", "sweeps", "num_samples", "allowed_aas"}
+    if batch_seed is None:
+        fields.add("seed")  # Archived manifests retain separate backend seeds.
+    elif isinstance(value, dict) and "seed" in value:
+        raise ValueError("Remove design.seed when the batch seed is set")
     _keys(value, fields, {"mutable_residues"}, label="design")
     chains = _chains(value["chains"])
     if not set(chains) <= set(binder):
@@ -69,7 +73,7 @@ def _design(value, binder):
         endpoint._mask(residues)
     elif "mutable_residues" in value:
         raise ValueError("whole_chains conflicts with design.mutable_residues")
-    _integer(value["seed"], 0, 2**31 - 1, "design.seed")
+    seed = _integer(value["seed"], 0, 2**31 - 1, "design.seed") if batch_seed is None else batch_seed
     _integer(value["sweeps"], 1, sys.maxsize, "design.sweeps")
     _integer(value["num_samples"], 1, sys.maxsize, "design.num_samples")
     temperature = value["temperature"]
@@ -78,13 +82,27 @@ def _design(value, binder):
     allowed = value["allowed_aas"]
     if not _aas(allowed) or len(allowed) != len(set(allowed)):
         raise ValueError("design.allowed_aas must list distinct canonical one-letter codes")
-    return dict(value)
+    return dict(value, seed=seed)
+
+
+def _propka_environment(config, directory):
+    if "subprocess_envs" in config:
+        _keys(config["subprocess_envs"], {"propka"}, label="subprocess_envs")
+        profile = config["subprocess_envs"]["propka"]
+        _keys(profile, {"python_bin"}, label="subprocess_envs.propka")
+        if "wyman_python" in config:
+            raise ValueError("Use subprocess_envs.propka.python_bin instead of legacy wyman_python, not both")
+        return _file_reference(profile["python_bin"], directory)
+    if "wyman_python" in config:
+        return _file_reference(config["wyman_python"], directory)
+    return propka_python_path(check_executable=False)
 
 
 def _load(path):
     directory = path.absolute().parent
     config = yaml.safe_load(path.read_text())
-    _keys(config, {"schema_version", "proton", "wyman_python", "cases"}, {"normalization"},
+    _keys(config, {"schema_version", "proton", "cases"},
+          {"normalization", "seed", "subprocess_envs", "wyman_python"},
           label="manifest")
     if type(config["schema_version"]) is not int or config["schema_version"] != 1:
         raise ValueError("Expected schema_version: 1")
@@ -92,14 +110,15 @@ def _load(path):
     proton = config["proton"]
     _keys(proton, {"python_bin", "repo_path", "checkpoint_path", "hbplus_bin"}, label="proton runtime")
     proton = {key: _file_reference(value, directory) for key, value in proton.items()}
-    wyman_python = _file_reference(config["wyman_python"], directory)
+    wyman_python = _propka_environment(config, directory)
+    batch_seed = _integer(config["seed"], 1, 2**32 - 1, "seed") if "seed" in config else None
     if not isinstance(config["cases"], list) or not config["cases"]:
         raise ValueError("Expected a nonempty cases list")
     ids = set()
     cases = []
-    required = {"id", "structure", "mode", "binder_chains", "target_chains", "ph_window", "rosetta_seed"}
+    required = {"id", "structure", "mode", "binder_chains", "target_chains", "ph_window"}
     for original in config["cases"]:
-        _keys(original, required, {"local_residues", "local_mask_file", "sequences", "design"}, label="case")
+        _keys(original, required, {"local_residues", "local_mask_file", "sequences", "design", "rosetta_seed"}, label="case")
         case = dict(original)
         name = case["id"]
         if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name) or name in ids:
@@ -120,7 +139,14 @@ def _load(path):
             parse_ph_window(case["ph_window"])
         except ValueError as error:
             raise ValueError(f"{name}: {error}") from error
-        _integer(case["rosetta_seed"], 0, 2**31 - 1, f"{name}.rosetta_seed")
+        if batch_seed is not None:
+            if "rosetta_seed" in case:
+                raise ValueError(f"{name}: remove rosetta_seed when the batch seed is set")
+            case["rosetta_seed"] = endpoint_rosetta_seed(batch_seed)
+        else:
+            if "rosetta_seed" not in case:
+                raise ValueError(f"{name}: set one top-level seed for the batch")
+            _integer(case["rosetta_seed"], 0, 2**31 - 1, f"{name}.rosetta_seed")
         mode = case["mode"]
         if mode == "score":
             if "design" in case:
@@ -131,12 +157,12 @@ def _load(path):
                         or any(not _aas(s) for s in sequences.values())):
                     raise ValueError(f"{name}: sequences must map binder chains to uppercase canonical sequences")
         elif mode == "design" and "sequences" not in case:
-            case["design"] = _design(case.get("design"), binder)
+            case["design"] = _design(case.get("design"), binder, batch_seed)
         else:
             raise ValueError(f"{name}: use mode: score or mode: design without an input design sequence")
         cases.append(case)
     return dict(schema_version=1, proton=proton, wyman_python=wyman_python, cases=cases,
-                normalization=normalization)
+                normalization=normalization, **({"seed": batch_seed} if batch_seed is not None else {}))
 
 
 def _mask(case):

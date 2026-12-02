@@ -7,7 +7,7 @@ import re
 from omegaconf import OmegaConf, open_dict
 import yaml
 
-from astrolabe.ph_protocol import PhEndpoints
+from astrolabe.ph_protocol import PROPKA_PYTHON_REFERENCE, PhEndpoints
 
 
 _PLACEMENT_ALIAS = "ph_placement"
@@ -47,10 +47,6 @@ def load_protocol(path):
             if key in placement:
                 placement[key] = _relative_file(placement[key], path.parent, f"placement.{key}",
                                                 executable=key == "python_bin")
-    scoring = raw.get("scoring")
-    if isinstance(scoring, dict) and "wyman_python" in scoring:
-        scoring["wyman_python"] = _relative_file(scoring["wyman_python"], path.parent, "scoring.wyman_python",
-                                                  executable=True)
     return raw
 
 
@@ -224,8 +220,16 @@ def _proton(raw, binder, endpoints, *, placed):
 
 
 def _scoring(raw, binder, endpoints, assemblies):
-    raw = _fields(raw, "scoring", required=("target_chains", "wyman_python"),
-                  optional=("local_residues", "center_selector", "rosetta_seed", "proton_scope", "proton_residue_types"))
+    if isinstance(raw, dict):
+        migrations = []
+        if "wyman_python" in raw:
+            migrations.append("Move scoring.wyman_python to subprocess_envs.propka.python_bin or GH_PROPKA_PYTHON")
+        if "rosetta_seed" in raw:
+            migrations.append("Remove scoring.rosetta_seed; endpoint packing uses the task seed (or --seed)")
+        if migrations:
+            raise ValueError("; ".join(migrations))
+    raw = _fields(raw, "scoring", required=("target_chains",),
+                  optional=("local_residues", "center_selector", "proton_scope", "proton_residue_types"))
     if ("local_residues" in raw) == ("center_selector" in raw):
         raise ValueError("scoring requires exactly one of local_residues and center_selector")
     target = raw["target_chains"]
@@ -246,9 +250,6 @@ def _scoring(raw, binder, endpoints, assemblies):
         region = {"selector": {"identity": "complex", "expression": spec.expression}}
     else:
         region = {"local_residues": local}
-    seed = raw.get("rosetta_seed", 0)
-    if type(seed) is not int or not 0 <= seed < 2**31:
-        raise ValueError("scoring.rosetta_seed must be an integer in [0, 2**31)")
     runtime = {
         name: "${mutator.ProtonPottsMPNN." + name + "}"
         for name in ("python_bin", "repo_path", "checkpoint_path", "hbplus_bin")
@@ -267,10 +268,10 @@ def _scoring(raw, binder, endpoints, assemblies):
     else:
         raise ValueError("scoring.proton_scope must be binding or sequence")
     return {
-        rosetta: dict(common, _type="ph_binding_endpoint", metric="fa_elec", seed=seed),
+        rosetta: dict(common, _type="ph_binding_endpoint", metric="fa_elec", seed="${seed}"),
         proton: proton_term,
         wyman: dict(common, _type="ph_binding_endpoint", metric="wyman", ph_window=list(endpoints.ph_window),
-                    wyman_python=raw["wyman_python"]),
+                    wyman_python=PROPKA_PYTHON_REFERENCE),
     }
 
 

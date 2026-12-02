@@ -430,6 +430,7 @@ def _rosetta_worker(request):
                 _require(all(math.dist(xyz, tuple(pose.residue(i).xyz(a))) <= 1e-6 for (i, a), xyz in frozen.items()), "Relaxation moved fixed atoms")
     result = rosetta_endpoint_from_poses(poses, sf, request["local_residues"])
     result["centres"] = [keys[i - 1] for i in centres]
+    result["packing_seed"] = request["seed"]
     result["pyrosetta_version"] = pyrosetta.version()
     return result
 
@@ -894,16 +895,13 @@ def ph_binding_endpoint(eval_result, metric, binder_chains, target_chains, local
              and len(set(binder + target)) == len(binder + target), "Partner chains must be nonempty, unique and disjoint")
     _require((selector is None) != (local_residues is None), "Supply exactly one of local_residues or selector")
     fixed_keys = _mask(local_residues) if selector is None else None
-    _require(isinstance(seed, int) and not isinstance(seed, bool) and 0 <= seed < 2**31, "seed must be an integer in [0, 2**31)")
+    from astrolabe.ph_protocol import endpoint_rosetta_seed, parse_ph_window, propka_python_path
+
+    seed = endpoint_rosetta_seed(seed)
     cfg = None
     wyman = {}
     if metric == "wyman":
-        from astrolabe.ph_protocol import parse_ph_window
-
-        _require(wyman_python is not None, "wyman_python is required for live Wyman")
-        python = Path(wyman_python).expanduser().absolute()
-        _require(python.is_file() and os.access(python, os.X_OK), "wyman_python must be an executable")
-        wyman = {"wyman_python": str(python), "ph_window": parse_ph_window(ph_window)}
+        wyman = {"wyman_python": propka_python_path(wyman_python), "ph_window": parse_ph_window(ph_window)}
     elif wyman_python is not None or ph_window is not None:
         raise ValueError("wyman_python and ph_window apply only to the Wyman metric")
     if metric == 'proton':

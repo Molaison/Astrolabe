@@ -24,10 +24,10 @@ proton:
 # if vdM actually changes both sites. Only explicit weights use fixed quotas.
 
 # Optional diagnostics/inputs to the host stage's objective:
+# Configure PROPKA through GH_PROPKA_PYTHON (or subprocess_envs.propka.python_bin).
+# Rosetta packing uses the task's repeat seed, not a protocol-local seed.
 # scoring:
 #   target_chains: [B]
 #   local_residues: [A:35, A:36, B:42]   # physical PDB residue keys
-#   wyman_python: /path/to/propka-3.5.1/bin/python
 #   proton_scope: binding              # or sequence, without partner subtraction
 #   proton_residue_types: [H]           # optionally D/E for Proton only
-#   rosetta_seed: 17
