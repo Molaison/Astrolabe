@@ -4,13 +4,16 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from typing import Literal
 
+from astrolabe.hole_assets import DIRECT_HOLE_LOSSES
+from astrolabe.loss_config import BINDCRAFT_DSSP_LOSSES, DSSP_LOSSES, TMSCORE_LOSSES
 from astrolabe.rna_backend_catalog import RNA_BACKENDS
+from astrolabe.startup_dependencies import DALPHABALL_LOSSES
 
 
 @dataclass(frozen=True)
 class Backend:
     name: str
-    component: Literal["evaluator", "mutator", "initializer", "processor"]
+    component: Literal["evaluator", "mutator", "initializer", "processor", "loss"]
     aliases: tuple[str, ...]
     software: tuple[str, ...]
     execution: Literal["daemon", "in_process", "subprocess", "custom", "local", "tool"]
@@ -62,8 +65,11 @@ BACKENDS = (
             "Native joint Potts proposals and fixed-context state scoring; not positional probabilities."),
     Backend("dynamicmpnn", "mutator", ("dynamicmpnn",), ("dynamicmpnn",), "daemon",
             "Pinned resident two-state factory or explicit compatible custom factory; source and checkpoint are explicit."),
-    Backend("vdm_pair", "mutator", ("vdm_pair",), (), "daemon",
-            "The CPU proposal owner retains the vdM library; the candidate binds coordinates and sequence."),
+    Backend("vdm_pair", "mutator", ("vdm_pair",), ("vdm_pair",), "daemon",
+            "Local geometry and CPU proposal batches use a v1/v2 pair library and optional site map. "
+            "A shared Proton scorer is selected by ProtonPottsMPNN.runtime_key."),
+    Backend("vdm_ligand", "mutator", ("vdm_ligand",), ("vdm_ligand",), "subprocess",
+            "The selected Designer interpreter, source, COMBS database and atom map supply ligand placements."),
     Backend("vdm_proton", "mutator", ("vdm_proton",), ("proton_pottsmpnn",), "daemon",
             "The Proton owner consumes a bound vdM pair or a validated historical packet."),
     Backend("rfd4", "mutator", ("rfd4",), ("rfd4",), "daemon",
@@ -82,26 +88,56 @@ BACKENDS = (
             "NA-MPNN preserves mixed protein, DNA and RNA design semantics."),
     Backend("local_mutation", "mutator", ("mcmc", "pore_blocker_mcmc", "xmix", "motifbreaker"),
             (), "local", "Proposal batches use a resident CPU worker; the legacy path is local. No model weights."),
-    Backend("rfd3", "initializer", ("rfd3",), ("rfd3",), "daemon",
+    Backend("rfd3", "initializer", ("rfd3", "rfd-3"), ("rfd3",), "daemon",
             "The RFD3 engine uses an isolated Foundry interpreter."),
     Backend("dplm_initializer", "initializer", ("dplm",), ("dplm",), "daemon",
             "Initialization uses the configured DPLM runner."),
+    Backend("structure", "initializer",
+            ("structure", "start-from-structure", "start_from_structure",
+             "existing-structure", "existing_structure"), (), "local",
+            "Consumes initial coordinates and the selected sequence-designer mutator."),
+    Backend("sequence_initializers", "initializer",
+            ("random", "aa_set", "mask_mix", "all_a", "pssm", "x_mix"), (), "local",
+            "Initial sequence construction is local."),
     Backend("rapidock", "processor", ("RAPiDock",), ("rapidock",), "daemon",
             "Standalone runtime only; RAPiDock is temporarily disabled as a predocker."),
     Backend("small_molecule", "processor", ("small_molecule",), (), "custom",
             "Method selects an existing docking, geometry or PLACER implementation."),
     Backend("chemnet_placer", "processor", ("chemnet_placer",), (), "daemon",
             "The owner retains a manually installed PLACER model; inputs are request-scoped."),
-    Backend("docking_tools", "processor",
-            ("autodock_gpu", "autodock_vina", "haddock3", "haddock3_nucleic", "HADDOCK3_nucleic"),
-            ("autodock-gpu", "autodock-vina", "haddock3"), "tool",
-            "These docking executables do not expose persistent neural weights."),
-    Backend("symmetry_canonicalizer", "processor", ("symmetry_canonicalizer",),
-            ("rpxdock",), "tool", "RPXDock geometry and score tables are distinct from RAPiDock."),
+    Backend("autodock_gpu", "processor", ("autodock_gpu",), ("autodock-gpu",), "tool",
+            "Uses AutoDock-GPU, AutoGrid, Open Babel and Meeko."),
+    Backend("autodock_vina", "processor", ("autodock_vina",), ("autodock-vina",), "tool",
+            "Uses Vina, Open Babel and Meeko."),
+    Backend("haddock3", "processor", ("haddock3", "haddock3_nucleic", "HADDOCK3_nucleic", "haddock3-nucleic"),
+            ("haddock3",), "tool", "Uses the selected HADDOCK3 executable."),
+    Backend("symmetry_canonicalizer", "processor", ("symmetry_canonicalizer",), (), "custom",
+            "RPXDock software is selected by backend: rpxdock."),
+    Backend("ligand_fpocket_alignment", "processor", ("ligand_fpocket_alignment",),
+            ("openbabel", "fpocket"), "tool", "Locates a ligand placement pocket with fpocket."),
+    Backend("ligand_centroid_alignment", "processor", ("ligand_centroid_alignment",),
+            ("openbabel",), "tool", "Uses Open Babel for ligand processing."),
+    Backend("all_alanine", "processor", ("all_alanine",),
+            ("biotite",), "local", "Uses Biotite to rewrite selected amino acids."),
     Backend("geometry", "processor",
-            ("all_alanine", "ligand_fpocket_alignment", "ligand_centroid_alignment",
-             "dimer_interface_placer", "align", "hotspot_reference_align"),
+            ("dimer_interface_placer", "align", "hotspot_reference_align"),
             (), "local", "Geometry operations have no neural model weights."),
+    Backend("usalign", "loss", tuple(sorted(TMSCORE_LOSSES)), ("usalign",), "tool",
+            "The TM-score losses call USalign."),
+    Backend("odesign_tmscore", "loss", ("odesign_tmscore",), ("odesign-tmscore",), "tool",
+            "Uses the selected upstream TMscore executable or compiles the selected C++ source."),
+    Backend("dssp", "loss", tuple(sorted(DSSP_LOSSES | BINDCRAFT_DSSP_LOSSES)), ("dssp",), "tool",
+            "BindCraft metrics try mkdssp and dssp on PATH; the other DSSP losses can take dssp_path."),
+    Backend("ananas", "loss", ("ananas_rmsd_raw", "ananas_rmsd_norm"), ("ananas",), "tool",
+            "AnAnaS computes the symmetry RMSD."),
+    Backend("hole", "loss", tuple(sorted(DIRECT_HOLE_LOSSES)), ("hole",), "tool",
+            "Direct pore scans use a HOLE executable and a radius file."),
+    Backend("dalphaball", "loss", tuple(sorted(DALPHABALL_LOSSES)), ("pyrosetta", "dalphaball"), "tool",
+            "Rosetta packing measurements use the selected DAlphaBall executable."),
+    Backend("ph_binding_endpoint", "loss", ("ph_binding_endpoint",), ("pyrosetta",), "custom",
+            "Only metric: wyman requires an isolated PROPKA interpreter."),
+    Backend("ph_core_network", "loss", ("ph_core_network",), ("pyrosetta",), "custom",
+            "Only metric: release can request the shared Proton scorer."),
 )
 
 

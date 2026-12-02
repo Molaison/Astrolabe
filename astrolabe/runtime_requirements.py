@@ -3,16 +3,20 @@ from __future__ import annotations
 import ast
 import importlib.util
 import os
+import shutil
 import sys
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
 
-from astrolabe.component_contracts import af3_service_socket, opendde_python_path
+from astrolabe.component_contracts import (
+    PROTENIX_CONSTRAINT_CHECKPOINT_KEY, PROTENIX_CONSTRAINT_CHECKPOINT_REFERENCE,
+    af3_service_socket, opendde_python_path, protenix_uses_constraint_checkpoint,
+)
 from astrolabe.hole_assets import DIRECT_HOLE_LOSSES, direct_hole_requirements
-from astrolabe.loss_config import TMSCORE_LOSSES
-from astrolabe.ph_protocol import PROPKA_PYTHON_KEY, PROPKA_PYTHON_REFERENCE
-from astrolabe.predocker_config import fpocket_command, predocker_implementation
+from astrolabe.loss_config import BINDCRAFT_DSSP_LOSSES, DSSP_LOSSES, TMSCORE_LOSSES, odesign_tmscore_cache
+from astrolabe.ph_protocol import PROPKA_PYTHON_KEY, PROPKA_PYTHON_REFERENCE, propka_python_path
+from astrolabe.predocker_config import AUTODOCK_METHODS, fpocket_command, predocker_implementation
 from astrolabe.runtime_usage import analyze_runtime_usage
 
 
@@ -116,6 +120,10 @@ def resolve_required_command(key: str, command: str, config: Any, *, resolve: bo
         return opendde_python_path(command) or sys.executable
     if key.endswith(".datapipeline.jackhmmer_binary_path"):
         return command or "jackhmmer"
+    if key.endswith(".wyman_python") and isinstance(command, str):
+        return str(Path(command).expanduser().absolute()) if command.strip() else command
+    if key.endswith(".tmscore_bin") and isinstance(command, str):
+        return str(Path(command).expanduser().absolute())
     if key.endswith(".fpocket_path") and isinstance(command, str) and command.strip():
         return fpocket_command({"fpocket_path": command})
     return command
@@ -138,7 +146,11 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
     req_env_repo_files: set[tuple[str, str, str]] = set()
     req_imports: set[str] = set()
     required_commands: dict[str, str] = {}
+    required_software: dict[str, list[str]] = {}
     attached_services: list[dict[str, str]] = []
+
+    def require_software(name, scope):
+        required_software.setdefault(name, []).append(scope)
 
     def _as_bool(value: Any, *, default: bool = False) -> bool:
         if value is None:
@@ -179,15 +191,20 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
     evaluator_terms_used = usage.evaluator_terms
     mutator_terms_used = usage.mutator_terms
     predocker_terms_used = usage.predocker_terms
-    propka_environment_required = any(
-        definition.get("_type") == "ph_binding_endpoint" and definition.get("metric") == "wyman"
-        and definition.get("wyman_python") in (None, PROPKA_PYTHON_REFERENCE)
-        for definition in usage.loss_terms.values()
-    )
-    if propka_environment_required:
-        req_env_keys.add(PROPKA_PYTHON_KEY)
-    tool_loss_types = TMSCORE_LOSSES | DIRECT_HOLE_LOSSES | {
-        "min_dssp_fractions", "ananas_rmsd_raw", "ananas_rmsd_norm",
+    for alias, definition in usage.loss_terms.items():
+        if definition.get("_type") != "ph_binding_endpoint" or definition.get("metric") != "wyman":
+            continue
+        scope = f"loss.loss_terms.{alias}.wyman_python"
+        require_software("propka", scope)
+        python = definition.get("wyman_python")
+        if python in (None, PROPKA_PYTHON_REFERENCE):
+            req_env_keys.add(PROPKA_PYTHON_KEY)
+        elif isinstance(python, str) and python.strip():
+            required_commands[scope] = (
+                python if "${" in python else propka_python_path(python, check_executable=False)
+            )
+    tool_loss_types = TMSCORE_LOSSES | DIRECT_HOLE_LOSSES | DSSP_LOSSES | BINDCRAFT_DSSP_LOSSES | {
+        "odesign_tmscore", "ananas_rmsd_raw", "ananas_rmsd_norm",
         "ph_core_network", "interface_shape_complementarity", "interface_hbond_count",
         "interface_polar_satisfaction", "short_range_interface_pair_energy",
     }
@@ -201,6 +218,11 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
     for alias, conf in predocker_terms_used.items():
         implementation = predocker_implementation(str(conf.get("_type") or "").strip(), conf)
         predocker_implementations.add(implementation)
+        if implementation == "all_alanine" or (
+            implementation in AUTODOCK_METHODS and conf.get("all_alanine")
+        ):
+            req_imports.add("biotite")
+            require_software("biotite", f"predocker.predocker_terms.{alias} (all_alanine)")
         if implementation == "ligand_fpocket_alignment":
             required_commands[f"predocker.predocker_terms.{alias}.fpocket_path"] = fpocket_command(conf)
 
@@ -276,25 +298,48 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
         # AF2 still imports TensorFlow in-process through the vendored stack.
         req_imports.add("tensorflow")
 
-    if any(t.lower() == "protenix" for t in evaluator_types_used):
-        req_env_keys.add("weight_path.protenix")
-        req_env_keys.add("protenix.ccd_components_file")
-        req_env_keys.add("protenix.ccd_components_rdkit_mol_file")
-        protenix_cfg = (task_cfg.get("evaluator") or {}).get("protenix") or {}
-        protenix_dynamic_binding_site = False
-        if isinstance(protenix_cfg, dict):
-            protenix_dynamic_binding_site = bool(protenix_cfg.get("dynamic_binding_site", False))
-        if (
-            binding_site_cfg not in (None, {}, "null", "None")
-            or protenix_constraint_cfg not in (None, {}, "null", "None")
-            or bool(dynamic_binding_site_cfg)
-            or protenix_dynamic_binding_site
+    rf3_defaults = (task_cfg.get("evaluator") or {}).get("rf3") or {}
+    for term in evaluator_terms_used.values():
+        if str(term.get("_type") or "").strip().lower() != "rf3":
+            continue
+        options = {**rf3_defaults, **term}
+        for field, key in (
+            ("repo_path", "rf3.repo_path"),
+            ("ckpt_path", "rf3.ckpt_path"),
+            ("python_bin", "subprocess_envs.rf3.python_bin"),
         ):
-            req_env_keys.add("weight_path.protenix_constraint")
-        if isinstance(protenix_cfg, dict):
-            triangle_attention = str(protenix_cfg.get("triangle_attention") or "").lower()
-            triangle_multiplicative = str(protenix_cfg.get("triangle_multiplicative") or "").lower()
-            if protenix_cfg.get("use_deepspeed_evo_attention") or triangle_attention == "deepspeed":
+            ref = "${" + key + "}"
+            if options.get(field, ref) == ref:
+                req_env_keys.add(key)
+                if field == "ckpt_path":
+                    req_env_keys.add("weight_path.rf3")
+    if any(t.lower() == "protenix" for t in evaluator_types_used):
+        defaults = (task_cfg.get("evaluator") or {}).get("protenix") or {}
+        base_ref = "${weight_path.protenix}"
+        for term in evaluator_terms_used.values():
+            if str(term.get("_type") or "").strip().lower() != "protenix":
+                continue
+            options = {**defaults, **term}
+            data = {**(defaults.get("data") or {}), **(term.get("data") or {})}
+            for field in ("ccd_components_file", "ccd_components_rdkit_mol_file"):
+                key = f"protenix.{field}"
+                ref = "${" + key + "}"
+                if data.get(field, ref) == ref:
+                    req_env_keys.add(key)
+            if protenix_uses_constraint_checkpoint(
+                options, binding_site=binding_site_cfg, constraint=protenix_constraint_cfg,
+                dynamic_binding_site_enabled=dynamic_binding_site_cfg,
+            ):
+                req_env_keys.add(PROTENIX_CONSTRAINT_CHECKPOINT_KEY)
+            else:
+                checkpoint = options.get(
+                    "load_checkpoint_path", None if options.get("load_checkpoint_dir") else base_ref,
+                )
+                if checkpoint in (base_ref, PROTENIX_CONSTRAINT_CHECKPOINT_REFERENCE):
+                    req_env_keys.add(checkpoint[2:-1])
+            triangle_attention = str(options.get("triangle_attention") or "").lower()
+            triangle_multiplicative = str(options.get("triangle_multiplicative") or "").lower()
+            if _as_bool(options.get("use_deepspeed_evo_attention")) or triangle_attention == "deepspeed":
                 req_env_keys.add("CUTLASS_PATH")
                 req_imports.add("deepspeed")
             if triangle_attention == "cuequivariance" or triangle_multiplicative == "cuequivariance":
@@ -334,6 +379,8 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
             v2 = options.get("model_name") == "opendde_v2"
             if not v2 and not v1_served:
                 req_env_keys.add("subprocess_envs.opendde.repo_path")
+                if options.get("execution_mode") != "subprocess":
+                    required_commands[f"evaluator.evaluator_terms.{alias}.git"] = "git"
             root = _opendde_config_path(options.get("opendde_root_dir"))
             site_root = root is None or root == "${weight_path.opendde}"
             if site_root:
@@ -357,6 +404,9 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
     if any(t.lower() == "chai1" for t in evaluator_types_used):
         req_imports.add("chai_lab")
 
+    if any(t.lower() == "rosetta_crystal" for t in evaluator_types_used):
+        req_imports.add("pyrosetta")
+
     # These backends own their explicit interpreter/assets in selected term
     # settings, checked by backend_startup, not in a synthetic global env block.
     if any(t.lower() == "bioemu2" for t in evaluator_types_used):
@@ -373,6 +423,18 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
                for conf in mutator_terms_used.values()
                if str(conf.get("_type") or "").lower() == "rfd4"):
             req_imports.add("pyrosetta")
+    if any(t.lower() == "vdm_ligand" for t in mutator_types_used):
+        req_repo_files.add("astrolabe/mutators/vdm_ligand.py")
+    if any(t.lower() == "vdm_pair" for t in mutator_types_used):
+        req_repo_files.add("astrolabe/mutators/vdm_geometry.py")
+    dynamicmpnn_defaults = (task_cfg.get("mutator") or {}).get("DynamicMPNN") or {}
+    for alias, term in mutator_terms_used.items():
+        if str(term.get("_type") or "").strip().lower() != "dynamicmpnn":
+            continue
+        factory = term.get("backend_factory", dynamicmpnn_defaults.get("backend_factory"))
+        pinned = "astrolabe.mutators.wrappers.dynamicmpnn_multichain:create_backend"
+        if factory in (pinned, pinned.replace(":", ".")):
+            required_commands[f"mutator.mutator_terms.{alias}.git"] = "git"
 
     if any(t.lower() == "esmfold2" for t in evaluator_types_used):
         req_env_keys |= {
@@ -405,8 +467,27 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
         req_env_keys.add("weight_path.ligandmpnn")
         req_imports.add("prody")
 
-    if any(t.lower() == "dplm" for t in mutator_types_used):
-        req_env_keys |= {"subprocess_envs.dplm.python_bin", "subprocess_envs.dplm.repo_path"}
+    dplm_defaults = (task_cfg.get("mutator") or {}).get("DPLM") or {}
+    dplm_options = [
+        {**dplm_defaults, **term} for term in mutator_terms_used.values()
+        if str(term.get("_type") or "").strip().lower() == "dplm"
+    ]
+    if initializer_mode == "dplm" and not initializer_cfg.get("dplm_alias"):
+        section = task_cfg.get("mutator") or {}
+        terms = section.get("mutator_terms") or {}
+        order = [*(section.get("enabled_aliases") or ()), *terms]
+        first_dplm = next(
+            (terms[alias] for alias in order if isinstance(terms.get(alias), dict)
+             and str(terms[alias].get("_type") or "").lower() == "dplm"),
+            {},
+        )
+        dplm_options.append({**dplm_defaults, **first_dplm, **(initializer_cfg.get("dplm") or {})})
+    for options in dplm_options:
+        for field in ("python_bin", "repo_path"):
+            key = f"subprocess_envs.dplm.{field}"
+            ref = "${" + key + "}"
+            if options.get(field, ref) == ref:
+                req_env_keys.add(key)
 
     if any(t.lower() == "surfdesign" for t in mutator_types_used):
         req_env_keys |= {
@@ -486,13 +567,22 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
         (task_cfg.get("mutator") or {}).get("ProtonPottsMPNN") or {}
         if isinstance(task_cfg, dict) else {}
     )
-    proton_used = (
-        any(t.lower() in {"proton_pottsmpnn", "proton-pottsmpnn", "vdm_proton"}
-            for t in mutator_types_used)
-        or (any(t.lower() == "vdm_pair" for t in mutator_types_used)
-            and bool(proton_defaults.get("runtime_key")))
-        or "ph_core_network" in loss_types
-    )
+    shared_proton_scopes = [
+        f"mutator.mutator_terms.{alias} via mutator.ProtonPottsMPNN.runtime_key"
+        for alias, term in mutator_terms_used.items()
+        if str(term.get("_type") or "").lower() == "vdm_pair" and proton_defaults.get("runtime_key")
+    ]
+    release_terms = {
+        alias: term for alias, term in usage.loss_terms.items()
+        if term.get("_type") == "ph_core_network" and str(term.get("metric") or "").strip().lower() == "release"
+    }
+    for scope in shared_proton_scopes:
+        require_software("proton_pottsmpnn", scope)
+    for alias in release_terms:
+        require_software("proton_pottsmpnn", f"loss.loss_terms.{alias} (metric: release)")
+    proton_used = bool(shared_proton_scopes or any(
+        t.lower() in {"proton_pottsmpnn", "proton-pottsmpnn", "vdm_proton"} for t in mutator_types_used
+    ))
     if proton_used:
         req_env_keys |= {
             "weight_path.proton_pottsmpnn",
@@ -544,9 +634,6 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
         }
 
     # Predocker requirements
-    if "dplm" == initializer_mode:
-        req_env_keys |= {"subprocess_envs.dplm.python_bin", "subprocess_envs.dplm.repo_path"}
-
     if "autodock_gpu" in predocker_implementations:
         req_env_keys |= {
             "obabel_path",
@@ -567,6 +654,11 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
 
     if predocker_implementations & {"ligand_centroid_alignment", "ligand_fpocket_alignment"}:
         req_env_keys.add("obabel_path")
+    if predocker_implementations & (AUTODOCK_METHODS | {
+        "ligand_centroid_alignment", "ligand_fpocket_alignment",
+    }):
+        # All four implementations import the same AutoDock module.
+        req_imports.add("prody")
 
     if "haddock3" in predocker_implementations:
         req_env_keys.add("subprocess_envs.haddock3.haddock3_bin")
@@ -584,10 +676,33 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
             }
 
     # Loss requirements (external tools)
-    if loss_types & TMSCORE_LOSSES:
+    if loss_types & TMSCORE_LOSSES or any(
+        isinstance(stage, dict) and stage.get("transition_consistency_gate") is not None
+        for stage in (task_cfg.get("stages") or {}).values()
+    ):
         req_env_keys.add("usalign_path")
-    if "min_dssp_fractions" in loss_types:
+    if loss_types & DSSP_LOSSES:
         req_env_keys.add("dssp_path")
+    for kind in sorted(loss_types & BINDCRAFT_DSSP_LOSSES):
+        require_software("dssp", f"loss.{kind} uses mkdssp or dssp")
+    if loss_types & BINDCRAFT_DSSP_LOSSES:
+        required_commands["loss.bindcraft_dssp"] = (
+            "dssp" if inspect_installation and not shutil.which("mkdssp") and shutil.which("dssp")
+            else "mkdssp"
+        )
+    if "odesign_tmscore" in loss_types:
+        for alias, definition in usage.loss_terms.items():
+            if definition.get("_type") != "odesign_tmscore":
+                continue
+            scope = f"loss.loss_terms.{alias}"
+            require_software("odesign-tmscore", scope)
+            command = definition.get("tmscore_bin")
+            if isinstance(command, str) and command.strip():
+                required_commands[f"{scope}.tmscore_bin"] = (
+                    command if "${" in command else str(Path(command).expanduser().absolute())
+                )
+            elif not inspect_installation or not odesign_tmscore_cache().exists():
+                required_commands[f"{scope}.tmscore_cpp.compiler"] = "g++"
     if loss_types & {"ananas_rmsd_raw", "ananas_rmsd_norm"}:
         req_env_keys.add("ananas_path")
 
@@ -598,7 +713,7 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
     }
     needs_pyrosetta = any(t in pyro_losses for t in loss_types)
     for conf in mutator_terms_used.values():
-        if str(conf.get("_type") or "").lower() in {"proton_pottsmpnn", "proton-pottsmpnn", "vdm_proton", "vdm_pair"}:
+        if str(conf.get("_type") or "").lower() in {"proton_pottsmpnn", "proton-pottsmpnn", "vdm_proton"}:
             if any(_as_bool(conf.get(flag, proton_defaults.get(flag)), default=False)
                    for flag in ("preserve_disulfides", "protect_gly_pro")):
                 needs_pyrosetta = True
@@ -632,7 +747,7 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
             if key in req_env_keys and key not in env_key_reasons:
                 env_key_reasons[key] = reason
 
-    if propka_environment_required:
+    if PROPKA_PYTHON_KEY in req_env_keys:
         _note_env([PROPKA_PYTHON_KEY], "isolated PROPKA 3.5.1 interpreter for Wyman endpoint scoring")
 
     if any(t.lower() == "alphafold3" for t in evaluator_types_used):
@@ -650,6 +765,11 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
             )
     if any(t.lower() == "alphafold2" for t in evaluator_types_used):
         _note_env(["weight_path.alphafold"], "required by Alphafold2 evaluator")
+    if any(t.lower() == "rf3" for t in evaluator_types_used):
+        _note_env(
+            ["weight_path.rf3", "rf3.repo_path", "rf3.ckpt_path", "subprocess_envs.rf3.python_bin"],
+            "required by the selected Foundry RF3 evaluator",
+        )
     if any(t.lower() == "protenix" for t in evaluator_types_used):
         _note_env(["weight_path.protenix"], "required by Protenix evaluator checkpoint")
         _note_env(
@@ -799,9 +919,12 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
             ],
             "required by symmetry_canonicalizer rpxdock backend",
         )
-    if loss_types & TMSCORE_LOSSES:
-        _note_env(["usalign_path"], "required by TM-score style loss terms")
-    if "min_dssp_fractions" in loss_types:
+    if "usalign_path" in req_env_keys:
+        reason = "required by TM-score style loss terms" if loss_types & TMSCORE_LOSSES else (
+            "required by transition_consistency_gate"
+        )
+        _note_env(["usalign_path"], reason)
+    if loss_types & DSSP_LOSSES:
         _note_env(["dssp_path"], "required by DSSP-based loss terms")
     if loss_types & {"ananas_rmsd_raw", "ananas_rmsd_norm"}:
         _note_env(["ananas_path"], "required by AnAnaS symmetry RMSD loss terms")
@@ -816,6 +939,7 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
         "env_key_reasons": env_key_reasons,
         "required_env_keys": sorted(req_env_keys),
         "required_commands": required_commands,
+        "required_software": required_software,
         "attached_services": attached_services,
         "required_env_repo_files": [
             {

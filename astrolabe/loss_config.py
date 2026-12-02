@@ -3,6 +3,7 @@
 from collections.abc import Mapping, Sequence
 from math import isfinite
 from numbers import Real
+from pathlib import Path
 
 from omegaconf.errors import OmegaConfBaseException
 
@@ -14,6 +15,17 @@ SAMPLE_CONFIDENCE_LOSSES = frozenset({"plddt", "pae", "pde"})
 PAIR_PAE_LOSSES = frozenset({"contact_pae", "interchain_pae"})
 SAMPLE_SELECTOR_LOSSES = SAMPLE_CONFIDENCE_LOSSES | PAIR_PAE_LOSSES
 TMSCORE_LOSSES = frozenset({"tmscore", "binder_pair_tmscore"})
+DSSP_LOSSES = frozenset({
+    "min_dssp_fractions", "secondary_structure_fraction", "longest_secondary_structure_run_fraction",
+})
+BINDCRAFT_DSSP_LOSSES = frozenset({
+    "bindcraft_binder_loop_pct", "bindcraft_interface_loop_pct",
+    "bindcraft_interface_plddt_norm", "bindcraft_ss_plddt_norm",
+})
+
+
+def odesign_tmscore_cache():
+    return Path(__file__).resolve().parents[2] / ".cache" / "odesign_tmscore" / "TMscore"
 
 
 def legacy_loss_params(kind):

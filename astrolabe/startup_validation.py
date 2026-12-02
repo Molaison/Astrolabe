@@ -574,6 +574,20 @@ def validate_startup_config(
                     base_kind = {"mol-1": "mol1"}.get(raw_kind, raw_kind)
                     merged_cfg = merge_component_config(section_cfg, (base_kind,), selected_term_cfg, resolve=resolve_environment, family="evaluator")
                     resolved = OmegaConf.to_container(merged_cfg, resolve=resolve_environment)
+                    if raw_kind == "protenix" and resolve_environment:
+                        from astrolabe.component_contracts import (
+                            PROTENIX_CONSTRAINT_CHECKPOINT_KEY, protenix_uses_constraint_checkpoint,
+                        )
+
+                        if protenix_uses_constraint_checkpoint(
+                            resolved, binding_site=cfg.get("binding_site"),
+                            constraint=cfg.get("protenix_constraint"),
+                            dynamic_binding_site_enabled=cfg.get("dynamic_binding_site_enabled"),
+                        ):
+                            checkpoint = OmegaConf.select(cfg, PROTENIX_CONSTRAINT_CHECKPOINT_KEY)
+                            if not isinstance(checkpoint, str) or not checkpoint.strip() or checkpoint == "???":
+                                raise ValueError("constraint guidance requires `weight_path.protenix_constraint`")
+                            resolved["load_checkpoint_path"] = checkpoint
                     if explicit_core_af3 and alias == default_evaluator_alias and raw_kind == "alphafold3":
                         _check_explicit_core_af3_options(
                             merged_cfg, resolved, path, errors, resolve_environment=resolve_environment,

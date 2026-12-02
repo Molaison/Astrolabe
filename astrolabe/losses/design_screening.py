@@ -245,10 +245,10 @@ _RMSD_RE = re.compile(r"RMSD\\s*of\\s*the\\s*common\\s*residues\\s*=\\s*([0-9.]+
 
 
 def _ensure_odesign_tmscore_binary(tmscore_cpp: Path | None = None) -> Path:
-    root = Path(__file__).resolve().parents[3]
-    build_dir = root / ".cache" / "odesign_tmscore"
-    build_dir.mkdir(parents=True, exist_ok=True)
-    exe = build_dir / "TMscore"
+    from astrolabe.loss_config import odesign_tmscore_cache
+
+    exe = odesign_tmscore_cache()
+    exe.parent.mkdir(parents=True, exist_ok=True)
     if exe.exists():
         return exe
 

@@ -7,8 +7,8 @@ Required/unknown keys and component names belong to startup_validation.
 from __future__ import annotations
 
 import math
-from pathlib import Path
-import shutil
+
+from astrolabe.backend_startup import validate_backend_settings
 
 
 _INTERFACE_PAE = {"ipae", "ipae_min", "ipae_minimal", "ipae_max", "ipsae"}
@@ -28,7 +28,10 @@ def validate_scoring_settings(family, kind, options, *, path, check_paths) -> li
     """
     if family not in {"loss", "predocker"} or not isinstance(options, dict):
         return []
-    errors: list[str] = []
+    errors = validate_backend_settings(
+        family, "haddock3" if kind in _HADDOCK else kind, options,
+        path=path, check_paths=check_paths,
+    )
 
     def fail(key, message):
         errors.append(f"{path}.{key}: {message}")
@@ -73,15 +76,6 @@ def validate_scoring_settings(family, kind, options, *, path, check_paths) -> li
             good = False
         if not good:
             fail(key, "expected a non-empty chain selector" + (" or list of selectors" if multiple else ""))
-
-    def asset(key, *, nullable=True):
-        if key not in options or (nullable and options[key] is None):
-            return
-        value = options[key]
-        if not isinstance(value, str) or not value.strip():
-            fail(key, "expected a non-empty path or command")
-        elif check_paths and "${" not in value and not (Path(value).expanduser().exists() or shutil.which(value)):
-            fail(key, "asset does not exist")
 
     if family == "loss":
         if kind in _CHAIN_PAIRS:
@@ -128,8 +122,6 @@ def validate_scoring_settings(family, kind, options, *, path, check_paths) -> li
         # The AutoDock reference box clamps this floor with max(value, 0.0).
         # Zero and negative values therefore have the same supported effect.
         number("reference_min_box_size")
-        for key in ("obabel_path", "vina_path", "autodock_gpu_path", "autogrid4_path", "mk_prepare_receptor", "mk_prepare_ligand", "mk_prepare_python_bin", "reference_structure_path"):
-            asset(key, nullable=key != "obabel_path")
     elif kind in _HADDOCK:
         for key in ("sampling", "ncores", "max_restraints", "max_binding_site_pairs"):
             integer(key)
@@ -150,9 +142,6 @@ def validate_scoring_settings(family, kind, options, *, path, check_paths) -> li
                     value = []
             if not isinstance(value, (list, tuple)) or len(value) != 3 or not all(finite_number(x) for x in value) or not (0 < value[0] <= value[1] <= value[2]):
                 fail("restraint_distance", "expected three ordered positive distances")
-        asset("haddock3_bin")
     elif kind == "symmetry_canonicalizer" and options.get("backend") == "rpxdock":
         integer("rpxdock_timeout_s")
-        for key in ("rpxdock_python_bin", "rpxdock_vendor_repo", "rpxdock_willutil_repo"):
-            asset(key)
     return errors

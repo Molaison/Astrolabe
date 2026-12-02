@@ -14,6 +14,8 @@ import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 
+from astrolabe.loss_config import BINDCRAFT_DSSP_LOSSES, odesign_tmscore_cache
+
 
 _RNA = frozenset({'drfold2', 'numonomer', 'zfold', 'rnabpflow'})
 _MPNN = frozenset({'mpnn', 'ligandmpnn', 'grouped_ligandmpnn', 'ProteinMPNN',
@@ -30,6 +32,10 @@ _PROTEIN_MPNN_ONLY = frozenset({'proteinmpnn', 'multistateproteinmpnn',
                                'faraparttiedmultitargetligandmpnn',
                                'far_apart_tied_multitarget_ligandmpnn'})
 _MISSING = (None, '', 'None', 'null', '???')
+_OWN_PYTHON_ASSET = frozenset({
+    'bioemu2', 'esmfold2', 'mol1', 'mol-1', 'rfd4', 'vdm_ligand', 'surfdesign',
+    'surfpro', 'dplm', 'proton_pottsmpnn', 'proton-pottsmpnn', 'vdm_proton',
+})
 
 
 def _validate_common_options(family, kind, cfg, root, *, allow_unresolved=False):
@@ -378,13 +384,21 @@ def _validate_af2_initial_guess(guess, *, path, base, check_paths, allow_unresol
 
 
 def validate_backend_settings(family, kind, options, *, path, check_paths,
-                              allow_unresolved=False) -> list[str]:
+                              allow_unresolved=False, record_resource=None,
+                              resource_literals=None) -> list[str]:
     """Return field-specific errors without side effects.
 
     ``allow_unresolved`` is solely for the caller's intentional unresolved
     dry-run pass; disabling filesystem checks alone does not enable it.
+
+    Pass ``record_resource`` to receive the selected asset checks during
+    planning, including when ``check_paths`` is false. ``resource_literals``
+    is the merged configuration before interpolation. The consumer uses it to
+    distinguish a managed reference from a site override. Collection never
+    substitutes a path or follows symlinks.
     """
     root = str(path).rstrip('.')
+    kind = str(kind).strip().lower()
     errors: list[str] = []
     if not isinstance(options, Mapping):
         return [f'{root}: expected a mapping of resolved backend settings']
@@ -442,12 +456,23 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
     def fail(field, reason):
         errors.append(f'{root}.{field}: {reason}')
 
+    def lookup(options, field):
+        for part in field.split('.'):
+            if not isinstance(options, Mapping):
+                return None
+            options = options.get(part)
+        return options
+
     def value(field):
-        return cfg.get(field)
+        return lookup(cfg, field)
+
+    recorded_fields = set()
 
     def asset(field, *, required=False, kind='file', explicit_only=False,
-              base=None, executable=False):
+              base=None, executable=False, path_only=False, default=None):
         raw = value(field)
+        if raw in _MISSING:
+            raw = default
         if raw in _MISSING:
             if required:
                 fail(field, 'is required')
@@ -455,13 +480,35 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
         if not isinstance(raw, (str, os.PathLike)):
             fail(field, 'must be a path')
             return None
-        target = Path(raw).expanduser()
-        if explicit_only and not target.is_absolute() and target.parent == Path('.'):
+        raw_path = os.fspath(raw)
+        target = Path(raw_path).expanduser()
+        bare = os.sep not in raw_path and not raw_path.startswith('~')
+        if explicit_only and bare and '${' not in raw_path:
             return target  # model/checkpoint name resolved by the child
         if base is not None and not target.is_absolute():
             target = Path(base).expanduser() / target
+        if record_resource is not None and field not in recorded_fields:
+            literal = lookup(resource_literals, field)
+            resource_path = target
+            if executable and (path_only or not bare) and '${' not in raw_path:
+                resource_path = target.absolute()
+            record_resource({
+                "scope": root,
+                "field": field,
+                "path": raw_path if executable and bare and not path_only else str(resource_path),
+                "literal": os.fspath(literal) if isinstance(literal, (str, os.PathLike)) else raw_path,
+                "kind": kind,
+                "executable": executable,
+                "required": required,
+            })
+            recorded_fields.add(field)
+        if allow_unresolved and '${' in raw_path:
+            return target
         if check_paths:
-            found = shutil.which(str(target)) if executable and target.parent == Path('.') else None
+            found = shutil.which(raw_path) if executable and bare and not path_only else None
+            if executable and bare and not path_only and not found:
+                fail(field, f'executable is not on PATH: {raw_path}')
+                return target
             good = bool(found) or (target.is_dir() if kind == 'dir' else target.is_file() if kind == 'file' else target.exists())
             if not good:
                 fail(field, f'{kind} does not exist: {target}')
@@ -492,6 +539,8 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
     # These controls are consumed by NativeModelClient or explicit subprocess
     # runners. No absent/default control is inferred from another namespace.
     for field in ('execution_python_bin', 'python_bin'):
+        if field == 'python_bin' and (family == 'initializer' or kind in _OWN_PYTHON_ASSET):
+            continue  # These adapters declare the interpreter in their selected branch.
         if value(field) not in _MISSING:
             asset(field, executable=True)
     if value('execution_cwd') not in _MISSING:
@@ -575,9 +624,12 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
             if value('model_name') not in _MISSING:
                 asset('model_name', explicit_only=not str(value('model_name')).endswith('.pt'), base=child_base)
         elif kind == 'protenix':
-            for field, asset_kind in (('load_checkpoint_path', 'file'), ('load_checkpoint_dir', 'dir')):
-                if value(field) not in _MISSING:
-                    asset(field, kind=asset_kind)
+            if value('load_checkpoint_path') not in _MISSING:
+                asset('load_checkpoint_path')
+            elif value('load_checkpoint_dir') not in _MISSING:
+                asset('load_checkpoint_dir', kind='dir')
+            for field in ('ccd_components_file', 'ccd_components_rdkit_mol_file'):
+                asset(f'data.{field}')
         elif kind == 'boltz':
             # Boltz creates its cache before download; this is an output path,
             # not an existing model asset. Validation must never create it.
@@ -682,6 +734,11 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
         elif kind == 'esmfold2':
             if value('python_bin') not in _MISSING:
                 asset('python_bin', executable=True)
+            if value('local_files_only') is True and value('cache_dir') not in _MISSING:
+                asset('cache_dir', kind='dir')
+            model = value('model_name')
+            if isinstance(model, str) and (model.startswith(('/', '.', '~')) or Path(model).is_dir()):
+                asset('model_name', kind='dir')
             choice('execution_mode', {'daemon', 'subprocess'}, 'daemon')
             if value('kernel_backend') not in _MISSING:
                 choice('kernel_backend', {'fused'})
@@ -717,12 +774,15 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
                     asset(field, kind=asset_kind)
             choice('execution_mode', {'daemon', 'subprocess'}, 'daemon')
             # Optional tools/databases are needed only for the selected feature.
-            if cfg.get('use_msa'):
-                for field in ('kalign_binary_path', 'hmmsearch_binary_path', 'hmmbuild_binary_path', 'seqres_database_path'):
-                    if value(field) not in _MISSING:
-                        asset(field, executable=field.endswith('binary_path'))
-            if cfg.get('use_rna_msa'):
-                for field in ('nhmmer_binary_path', 'hmmalign_binary_path', 'hmmbuild_rna_binary_path', 'ntrna_database_path', 'rfam_database_path', 'rna_central_database_path'):
+            for feature, fields in (
+                ('use_template', ('kalign_binary_path', 'hmmsearch_binary_path',
+                                  'hmmbuild_binary_path', 'seqres_database_path')),
+                ('use_rna_msa', ('nhmmer_binary_path', 'hmmalign_binary_path', 'hmmbuild_rna_binary_path',
+                                 'ntrna_database_path', 'rfam_database_path', 'rna_central_database_path')),
+            ):
+                if cfg.get(feature) is not True:
+                    continue
+                for field in fields:
                     if value(field) not in _MISSING:
                         asset(field, executable=field.endswith('binary_path'))
         # alphafold3 service_socket is attached-service identity, not local weights.
@@ -762,7 +822,7 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
             fallback_mode = 'substitution' if normalized_kind == 'mcmc' else 'pore_blocker'
             choice('mode', modes, fallback_mode)
         elif normalized_kind == 'vdm_ligand':
-            asset('python_bin', required=True, executable=True)
+            asset('python_bin', required=True, executable=True, path_only=True)
             repo = asset('repo_path', required=True, kind='dir')
             asset('database_path', required=True, kind='dir')
             atommap = asset('cg_atommap', required=True)
@@ -849,9 +909,17 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
                 fail('backend_factory', 'is required as an import path for daemon mode')
             if mode not in {'daemon', 'in_process'}:
                 fail('execution_mode', 'must be daemon or in_process')
+            pinned = 'astrolabe.mutators.wrappers.dynamicmpnn_multichain:create_backend'
+            pinned_factory = value('backend_factory') in (pinned, pinned.replace(':', '.'))
+            repo = asset('repo_path', required=pinned_factory, kind='dir')
+            if pinned_factory:
+                field = 'checkpoint' if value('checkpoint') not in _MISSING else 'model_ref'
+                if value(field) in _MISSING:
+                    field = 'checkpoint'
+                asset(field, required=True, base=repo)
         elif normalized_kind == 'dplm':
-            if value('repo_path') not in _MISSING:
-                asset('repo_path', kind='dir')
+            asset('python_bin', required=True, executable=True, path_only=True)
+            asset('repo_path', required=True, kind='dir')
         elif normalized_kind == 'surfdesign':
             for field, asset_kind in (('python_bin', 'file'), ('repo_path', 'dir'), ('experiment_path', 'dir')):
                 asset(field, required=True, kind=asset_kind, executable=field == 'python_bin')
@@ -896,11 +964,10 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
                 asset('daemon_script_path')
         elif normalized_kind == 'nampnn':
             repo = asset('repo_path', required=True, kind='dir')
-            if repo is not None:
-                checkpoint = value('checkpoint') or 'models/design_model/s_19137.pt'
-                target = Path(checkpoint).expanduser()
-                if not target.is_absolute():
-                    target = repo / target
+            if value('checkpoint') not in _MISSING:
+                asset('checkpoint', base=repo)
+            elif repo is not None:
+                target = repo / 'models/design_model/s_19137.pt'
                 if check_paths and not target.is_file():
                     fail('checkpoint', f'file does not exist: {target}')
             choice('execution_mode', {'daemon', 'subprocess'}, 'daemon')
@@ -913,4 +980,55 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
         asset('python_bin', required=True, executable=True)
         asset('ckpt_path', required=True, explicit_only=True)
         choice('execution_mode', {'daemon', 'subprocess'}, 'daemon')
+    elif family == 'predocker':
+        if kind in {'autodock_gpu', 'autodock_vina'}:
+            python_field = 'mk_prepare_python_bin' if value('mk_prepare_python_bin') else 'mk_prepare_python'
+            asset(python_field, executable=True)
+            executable_scripts = value(python_field) in _MISSING
+            asset('obabel_path', required='obabel_path' in cfg, executable=True)
+            scripts = ('mk_prepare_ligand',)
+            if kind == 'autodock_gpu':
+                fields = ('autodock_gpu_path', 'autogrid4_path')
+                scripts += ('mk_prepare_receptor',)
+            else:
+                fields = ('vina_path',)
+            for field in fields:
+                asset(field, executable=True)
+            for field in scripts:
+                asset(field if value(field) else field + '_path', executable=executable_scripts)
+            asset('reference_structure_path')
+        elif kind in {'ligand_centroid_alignment', 'ligand_fpocket_alignment'}:
+            asset('obabel_path', executable=True)
+            if kind == 'ligand_fpocket_alignment':
+                asset('fpocket_path', executable=True)
+        elif kind == 'haddock3':
+            asset('haddock3_bin', executable=True, default='haddock3')
+        elif kind == 'chemnet_placer':
+            cwd = asset('cwd', kind='dir')
+            asset('weights_path', base=cwd)
+        elif kind == 'symmetry_canonicalizer' and value('backend') == 'rpxdock':
+            asset('rpxdock_python_bin', executable=True)
+            for field in ('rpxdock_vendor_repo', 'rpxdock_willutil_repo'):
+                asset(field, kind='dir')
+    elif family == 'loss':
+        if kind == 'ph_binding_endpoint' and value('metric') == 'wyman':
+            asset('wyman_python', executable=True, path_only=True)
+        elif (kind == 'ph_core_network' and str(value('metric')).strip().lower() == 'release'
+              and isinstance(value('runner_config'), Mapping)):
+            asset('runner_config.python_bin', required=True, executable=True, path_only=True)
+            asset('runner_config.repo_path', required=True, kind='dir')
+            asset('runner_config.hbplus_bin', required=True, executable=True)
+            asset('runner_config.checkpoint_path')
+            asset('runner_config.daemon_script_path')
+        elif kind in BINDCRAFT_DSSP_LOSSES and check_paths:
+            if not (shutil.which('mkdssp') or shutil.which('dssp')):
+                fail('mkdssp', 'neither mkdssp nor dssp is on PATH')
+        elif kind == 'odesign_tmscore':
+            asset('reference_structure', required=True)
+            if value('tmscore_bin') not in _MISSING:
+                asset('tmscore_bin', executable=True, path_only=True)
+            elif not check_paths or not odesign_tmscore_cache().exists():
+                asset('tmscore_cpp', required=check_paths)
+                if check_paths and not shutil.which('g++'):
+                    fail('tmscore_cpp', 'compiler is not on PATH: g++')
     return errors

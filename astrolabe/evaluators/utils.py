@@ -189,8 +189,11 @@ def construct_evaluators(
                 term_conf = _merge_conf_with_defaults(evaluator_conf, name, conf, alias=alias)
                 from astrolabe.backend_startup import validate_backend_settings
 
+                validation_conf = term_conf
+                if name == "protenix" and _protenix_constraint_checkpoint_required(term_conf):
+                    validation_conf = _protenix_constraint_config(evaluator_conf, term_conf)
                 errors = validate_backend_settings(
-                    "evaluator", name, OmegaConf.to_container(term_conf),
+                    "evaluator", name, OmegaConf.to_container(validation_conf),
                     path=f"evaluator.evaluator_terms.{alias}", check_paths=True,
                 )
                 if errors:
@@ -530,67 +533,20 @@ def _build_protenix_evaluator(
     if protenix_conf is None:
         raise ValueError("Protenix configuration is missing.")
     mode, execution_options = _execution_controls(protenix_conf)
-    raw_use_constraints = protenix_conf.get("use_constraints", True)
-    if not isinstance(raw_use_constraints, bool):
+    use_constraints = protenix_conf.get("use_constraints", True)
+    if not isinstance(use_constraints, bool):
         raise ValueError(
             f"Protenix evaluator alias {alias!r} use_constraints must be boolean."
         )
-    use_constraints = raw_use_constraints
+    constraint_checkpoint = _protenix_constraint_checkpoint_required(protenix_conf)
     if "use_constraints" in protenix_conf:
         del protenix_conf["use_constraints"]
-
-    # If binding_site constraints are requested, Protenix needs the constraint-capable
-    # checkpoint + enabled constraint embedders. The default checkpoint ignores the
-    # provided pocket/contact features, which makes binding_site appear ineffective.
-    from astrolabe.core import global_config as _global_config
-    from astrolabe.core.binding_site import has_binding_site_config as _has_binding_site_config
-
-    try:
-        raw_constraint = getattr(_global_config, "protenix_constraint", None)
-    except RuntimeError:
-        raw_constraint = None
-    try:
-        static_binding_site = getattr(_global_config, "binding_site", None)
-    except RuntimeError:
-        static_binding_site = None
-    try:
-        global_dynamic_binding_site_enabled = bool(
-            getattr(_global_config, "dynamic_binding_site_enabled", False)
-        )
-    except RuntimeError:
-        global_dynamic_binding_site_enabled = False
-    dynamic_binding_site_enabled = global_dynamic_binding_site_enabled or bool(
-        protenix_conf.get("dynamic_binding_site", False)
-    )
     if "dynamic_binding_site" in protenix_conf:
         del protenix_conf["dynamic_binding_site"]
-    constraint_guidance_enabled = _has_binding_site_config(
-        static_binding_site
-    ) or dynamic_binding_site_enabled or raw_constraint is not None
-
-    if use_constraints and constraint_guidance_enabled:
+    if constraint_checkpoint:
         # The native checkpoint preset owns its constraint embedder architecture.
-        # Resolve the selected checkpoint in the original config root.
-        try:
-            from astrolabe.component_config import merge_component_config
-
-            selected = OmegaConf.to_container(protenix_conf, resolve=False)
-            selected.update(model_name="protenix_base_constraint_v0.5.0",
-                            load_checkpoint_path="${weight_path.protenix_constraint}")
-            protenix_conf = merge_component_config(evaluator_conf, (), selected)
-            resolved = OmegaConf.to_container(protenix_conf, resolve=True)
-        except Exception as exc:
-            raise ValueError(
-                "constraint guidance is set but failed to resolve `weight_path.protenix_constraint` "
-                f"for Protenix: {exc}"
-            ) from exc
-        ckpt_path = None
-        if isinstance(resolved, dict):
-            ckpt_path = resolved.get("load_checkpoint_path")
-        if not isinstance(ckpt_path, str) or not ckpt_path.strip():
-            raise ValueError(
-                "constraint guidance is set but resolved Protenix constraint checkpoint path is empty."
-            )
+        protenix_conf = _protenix_constraint_config(evaluator_conf, protenix_conf)
+        ckpt_path = protenix_conf.load_checkpoint_path
         import os as _os
 
         if not _os.path.exists(ckpt_path):
@@ -606,6 +562,43 @@ def _build_protenix_evaluator(
     else:
         model_runner = ProtenixRunner(protenix_conf)
     return ProtenixEvaluator(model_runner, use_constraints=use_constraints)
+
+
+def _protenix_constraint_checkpoint_required(options):
+    from astrolabe.component_contracts import protenix_uses_constraint_checkpoint
+
+    def runtime_option(name):
+        try:
+            return getattr(global_config, name, None)
+        except RuntimeError:
+            return None
+
+    return protenix_uses_constraint_checkpoint(
+        options,
+        binding_site=runtime_option("binding_site"),
+        constraint=runtime_option("protenix_constraint"),
+        dynamic_binding_site_enabled=runtime_option("dynamic_binding_site_enabled"),
+    )
+
+
+def _protenix_constraint_config(evaluator_conf, options):
+    from astrolabe.component_config import merge_component_config
+    from astrolabe.component_contracts import PROTENIX_CONSTRAINT_CHECKPOINT_REFERENCE
+
+    selected = OmegaConf.to_container(options, resolve=False)
+    selected.update(model_name="protenix_base_constraint_v0.5.0",
+                    load_checkpoint_path=PROTENIX_CONSTRAINT_CHECKPOINT_REFERENCE)
+    try:
+        config = merge_component_config(evaluator_conf, (), selected)
+    except Exception as exc:
+        raise ValueError(
+            "constraint guidance is set but failed to resolve `weight_path.protenix_constraint` "
+            f"for Protenix: {exc}"
+        ) from exc
+    path = config.load_checkpoint_path
+    if not isinstance(path, str) or not path.strip() or path == "???":
+        raise ValueError("constraint guidance requires `weight_path.protenix_constraint`")
+    return config
 
 
 @register_evaluator_factory("rhofold", _existing=True)

@@ -38,6 +38,8 @@ _ESMFOLD2_ARGUMENTS = frozenset({
     *INFERENCE_FIELDS["esmfold2"].values(),
 })
 _ABSENT = object()
+PROTENIX_CONSTRAINT_CHECKPOINT_KEY = "weight_path.protenix_constraint"
+PROTENIX_CONSTRAINT_CHECKPOINT_REFERENCE = "${" + PROTENIX_CONSTRAINT_CHECKPOINT_KEY + "}"
 _EXECUTION_FIELDS = frozenset({
     "execution", "execution_mode", "execution_python_bin", "execution_cwd",
     "execution_env", "execution_request_timeout", "execution_max_frame_bytes",
@@ -92,6 +94,19 @@ def opendde_python_path(value):
         if "${" not in text:
             return os.path.abspath(os.path.expandvars(os.path.expanduser(text)))
     return value
+
+
+def protenix_uses_constraint_checkpoint(options, *, binding_site, constraint,
+                                        dynamic_binding_site_enabled):
+    """Match the Protenix factory's switch to the native Constraint preset."""
+    from astrolabe.core.binding_site import has_binding_site_config
+
+    return options.get("use_constraints", True) is True and (
+        has_binding_site_config(binding_site)
+        or bool(dynamic_binding_site_enabled)
+        or bool(options.get("dynamic_binding_site", False))
+        or constraint is not None
+    )
 
 
 def normalize_evaluator_options(kind, options, *, path="evaluator"):

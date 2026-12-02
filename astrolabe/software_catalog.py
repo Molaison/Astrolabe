@@ -32,7 +32,7 @@ SOFTWARE: dict[str, SoftwareSpec] = {
         "Use the shared container wheel lock or the selectors extra in the site Python runtime.",
     ),
     "biotite": SoftwareSpec(
-        "biotite", "SASA and atom arrays for coordinate selectors", "bundled-build",
+        "biotite", "SASA and atom arrays for coordinate selectors and alanine preprocessing", "bundled-build",
         "Use the shared container wheel lock or the selectors extra in the site Python runtime.",
     ),
     "anarcii": SoftwareSpec(
@@ -77,6 +77,17 @@ SOFTWARE: dict[str, SoftwareSpec] = {
     "rfd4": SoftwareSpec(
         "rfd4", "RFD4 native sequence/structure mutator", "manual",
         "Supply the accepted RFD4 source, model.safetensors/config.json and isolated interpreter; no geometry guide",
+    ),
+    "vdm_ligand": SoftwareSpec(
+        "vdm_ligand", "vdM Designer ligand-anchored proposals", "manual-assets",
+        "Supply the selected Designer interpreter (python_bin), source (repo_path), "
+        "COMBS database (database_path) and chemical-group atom map (cg_atommap). "
+        "The selected Designer must support --defer_clashes when multi_site is enabled.",
+    ),
+    "vdm_pair": SoftwareSpec(
+        "vdm_pair", "Local vdM pair geometry library", "manual-assets",
+        "Supply a v1/v2 library through library_path or GH_VDM_PAIR_LIBRARY, "
+        "and the lineage site_map if configured.",
     ),
     "proton_pottsmpnn": SoftwareSpec(
         "proton_pottsmpnn", "Proton-PottsMPNN joint design and state scoring", "manual",
@@ -299,7 +310,7 @@ SOFTWARE: dict[str, SoftwareSpec] = {
     ),
     "rapidock": SoftwareSpec(
         "rapidock",
-        "RAPiDock predocker",
+        "RAPiDock standalone peptide docking runtime",
         "public",
         "Pinned RAPiDock source plus official Zenodo local/global checkpoints",
         host_envs=("rapidock", "rapidock_assets"),
@@ -430,6 +441,10 @@ SOFTWARE: dict[str, SoftwareSpec] = {
         "DSSP-based losses",
         "container",
         "Install pinned DSSP in the container or bind a compatible mkdssp executable.",
+    ),
+    "odesign-tmscore": SoftwareSpec(
+        "odesign-tmscore", "Upstream ODesign TM-score executable", "manual-binary-or-source",
+        "Supply tmscore_bin, or supply tmscore_cpp and a C++ compiler (g++) for the first use.",
     ),
     "usalign": SoftwareSpec(
         "usalign",
