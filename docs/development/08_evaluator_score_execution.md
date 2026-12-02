@@ -795,3 +795,52 @@ Structset 的 4 项已发布置信度在这 4 个 served 请求中逐项
 跨版本仍有差异，原配置的默认切换条件尚未满足。Uplift 终态、Structset
 评分、请求追踪及坐标对照保存在
 `/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-opendde-determinism.6oscJUGK`。
+
+<a id="opendde-v1-layernorm-and-cif-publication"></a>
+
+#### OpenDDE v1 的 LayerNorm 和 CIF 写出差异
+
+原生 1.0.0 的镜像未设置 `LAYERNORM_TYPE`，vendored 源码在该条件下用
+PyTorch LayerNorm。Astrolabe 1.1.1 served provider 默认给 `off` 和 `exact`
+都设置 `fast_layernorm`。本轮用本地 `main` `7a4497e` 在同一 f102 RTX 3090
+GPU 0 对齐为 `LAYERNORM_TYPE=torch`。沿用原 `opendde.pt`、20 残基输入、
+seed 17、FP32、2 recycles、20 diffusion steps 和每请求 1 样本。每个请求的
+实际模型输入 JSON 均与对应归档逐文件一致。两套运行环境均为 PyTorch
+2.7.1+cu126，但 Python 和 cuEquivariance 版本不同。LayerNorm 的对照只在
+同一 1.1.1 运行环境内改变这一项。
+
+沿用前一节的确定性设置时，PyTorch LayerNorm 的 `off` 和 `exact` 两对
+CIF 完全一致，四项发布置信度恢复到原生 1.0.0 的值。`exact` 在该设置下与
+原生每份 CIF 的 168 条原子记录中有 167 条相同，唯一差异是末端 Tyr20 的
+`OXT`。与采用 fused LayerNorm 的 1.1.1 `exact` 相比，每份有 168 条原子
+记录不同。OpenDDE 1.1.1 在序列化前修复自由 C 端的异常 `OXT`，1.0.0 的
+CIF writer 直接保留该原子的采样坐标。[OpenDDE 1.1.1 发布说明](https://github.com/aurekaresearch/OpenDDE/releases/tag/v1.1.1#fixed)
+
+隔离候选 `91d0b22` 在 1.1.1 served worker 内保留 1.0.0 的 `OXT` 写出
+行为。沿用确定性配方和 PyTorch LayerNorm 后，两份候选 CIF 分别与原生
+1.0.0 逐文件一致，Structset 四项分数逐请求同值。原 `deterministic: false`
+设定下复跑同一候选，每对仍有 168 条原子坐标记录发生差异。两次 pLDDT
+（0–1）分别从 0.7734443665 变为 0.7733764648、从 0.7733960724 变为
+0.7734076691，pTM 也不同。同一原生 1.0.0 进程两次处理同一输入时，
+168 条原子坐标记录和置信度本身也有差异。原设定下的 `off` 与 `exact`
+只对齐 LayerNorm 时同样出现这些差异。
+
+| 设置与 runner | Uplift attempt | PID | 加载（秒） | 首请求 / 暖请求往返（秒） |
+| --- | --- | ---: | ---: | ---: |
+| 确定性 `off`，PyTorch LayerNorm | `42f7085108f34b52943a131c4b2efd3c` | 3270982 | 17.11 | 15.86 / 3.44 |
+| 确定性 `exact`，PyTorch LayerNorm | `d265c439f00d4ebf93a67c1147ba6fe9` | 3272725 | 17.77 | 15.51 / 3.45 |
+| 原设定 `off`，PyTorch LayerNorm | `0ec6e9c5f5064028ae302f8c122e388a` | 3278584 | 15.45 | 13.27 / 2.14 |
+| 原设定 `exact`，PyTorch LayerNorm | `2e060e5024dc46ca9ca57bf6001de03f` | 3280218 | 16.19 | 13.49 / 2.50 |
+| 确定性 `exact`，PyTorch LayerNorm 和旧写出 | `193c6426ff864248ad1cf4b41da2196c` | 3283443 | 16.54 | 14.48 / 2.86 |
+| 原设定 `exact`，PyTorch LayerNorm 和旧写出 | `5e6e74f837ba46c5a8da95da374d16a3` | 3285299 | 15.88 | 14.48 / 2.89 |
+
+各组用 Uplift `shared/no-wait` 即时准入，卡上空闲 24125 MiB，预留
+23552 MiB。各组一次加载、两个请求、交付两份 CIF，使用独立空编译缓存。
+首、暖请求各测一次，均从 worker 就绪后起算。四组 `exact` 的请求回执均为
+`active=true`、`partial=false`，`stepgraph` 累计为 19、37。原设定仍未通过
+跨 runner 等价验收，旧写出候选留在隔离分支，生产默认沿用原设定。
+证据保存在
+`/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-opendde-v1-layernorm.dx7tYP2Z`。
+`legacy-publication/` 内保留候选补丁、两组运行回执、Structset 评分和逐文件
+对照。AF3、Boltz-1、ESMFold v1 复用上面的原资产启动拒绝记录，当前主线
+仍保留相同的模型兼容性检查。
