@@ -241,7 +241,7 @@ class ExplicitCoreEvaluation:
     def _evaluate(self, evaluator, inputs, runtime_config, *, expected, num_samples, output):
         state, = inputs
         if self.schema == _RF3_SCHEMA:
-            runtime_config = {**runtime_config, "seed": self.rng_seeds[0]}
+            runtime_config = {**runtime_config, "seed": self.rng_seeds[0], "rf3_explicit_core": True}
         request = EvaluationRequest(inputs, runtime_config)
         core = evaluator.evaluate_core(request)
         if core.request_id != request.request_id or len(core.predictions) != 1:

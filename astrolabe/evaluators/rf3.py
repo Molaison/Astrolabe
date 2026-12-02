@@ -19,6 +19,7 @@ from Bio.PDB import MMCIFIO, MMCIFParser, PDBIO, PDBParser
 from Bio.PDB.Chain import Chain as BioChain
 from Bio.PDB.MMCIF2Dict import MMCIF2Dict
 from Bio.PDB.Model import Model as BioModel
+from Bio.PDB.PDBExceptions import PDBConstructionException
 from Bio.PDB.Residue import Residue as BioResidue
 from Bio.PDB.Structure import Structure as BioStructure
 from omegaconf import OmegaConf
@@ -1180,9 +1181,15 @@ class RoseTTAFold3Evaluator(Evaluator):
             conformers = getattr(fold, "replace_conformers", ())
             if ligand.id in fixed_ligands or any(chain_id == ligand.id for chain_id, _ in conformers):
                 raise UnsupportedCondition(f"RF3 conformer for {ligand.id!r} already has a coordinate source")
+            try:
+                residue = _reference_ligand_residue(value, ligand)
+            except UnsupportedCondition:
+                raise
+            except (OSError, ValueError, KeyError, IndexError, PDBConstructionException) as exc:
+                raise UnsupportedCondition(f"RF3 REPLACE cannot read {value.reference.path}: {exc}") from exc
             return _RF3Input(
                 **{field.name: getattr(fold, field.name) for field in fields(CoreInput)},
-                replace_conformers=conformers + ((ligand.id, _reference_ligand_residue(value, ligand)),),
+                replace_conformers=conformers + ((ligand.id, residue),),
             )
         return super()._project_core_condition(state, fold, value)
 
@@ -1235,12 +1242,8 @@ class RoseTTAFold3Evaluator(Evaluator):
         base_overrides = _normalize_rf3_conf_container(self.rf3_conf)
         base_overrides.pop("_type", None)
         fixed_ligands = dict(base_overrides.pop("fixed_ligands", {}) or {})
-        template_selection_override = _as_selection_list(
-            base_overrides.pop("template_selection", None), explicit_empty=archive is not None,
-        )
-        conformer_selection_override = _as_selection_list(
-            base_overrides.pop("ground_truth_conformer_selection", None), explicit_empty=archive is not None,
-        )
+        template_override = base_overrides.pop("template_selection", None)
+        conformer_override = base_overrides.pop("ground_truth_conformer_selection", None)
         for oligo_name, input_obj in inputs.items():
             jobname = f"step_{step:03d}_{oligo_name}"
             if archive is not None:
@@ -1255,6 +1258,11 @@ class RoseTTAFold3Evaluator(Evaluator):
             components: list[dict[str, Any]] = []
             has_path_backed_ligand = False
             replace_conformers = dict(getattr(input_obj, "replace_conformers", ()))
+            # The standalone protocol and REPLACE distinguish an explicit
+            # empty selection from omission. Existing callers keep inference.
+            explicit_empty = bool(replace_conformers or runtime_config.get("rf3_explicit_core"))
+            template_selection_override = _as_selection_list(template_override, explicit_empty=explicit_empty)
+            conformer_selection_override = _as_selection_list(conformer_override, explicit_empty=explicit_empty)
             replace_selections: list[str] = []
             for chain in input_obj.chains:
                 if isinstance(chain, Ligand):

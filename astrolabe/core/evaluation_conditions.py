@@ -231,7 +231,8 @@ class BioEmu2PropagationStart:
 ConditionValue = (
     CovalentBond | CyclicBond | CyclicEncoding | FeatureMask | FocusSites
     | DistanceConstraint | ContactConstraint | ExclusionSites | AF2InitialGuess
-    | RF3GroundTruthConformer | LigandConformers | RNASecondaryStructure | BioEmu2PropagationStart
+    | RF3GroundTruthConformer | RF3ReplaceGroundTruthConformer
+    | LigandConformers | RNASecondaryStructure | BioEmu2PropagationStart
 )
 
 
