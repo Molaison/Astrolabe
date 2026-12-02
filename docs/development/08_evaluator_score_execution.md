@@ -490,6 +490,21 @@ checkpoint 和当前 Foundry 环境进入实际 RF3 worker。首个请求在模�
   `off` 选择器继续核对发布版 `f4f62fa`。用原 a13 SIF 验证了两个模式的
   CLI 配置读取，并复现了发布版提交在 `exact` 选择器中的拒绝。GPU
   的数值记录来自上面的同一 kit 修订和原 GPU 候选。
+  此后原续传进程交付固定的 5,678,940,466 字节 ESM 文件。本地 `main`
+  `879a9db` 留用同一份冻结配置、权重和 f102 RTX 3090。`off`
+  （attempt `c8e12945e18849bc9c81fb33b1a15d27`）和 `exact`
+  （`4a82db5483884f038ac1bf6321e9c372`）各交付两份 CIF，逐步实际输入
+  FASTA 相同。`exact` 两次均为 `applied`，同一个进程加载模型一次。
+  `off` 的两次请求共用 stock worker，仍按 stock 方式加载和移动组件。
+  两步 RMSD 为 0.71 和 0.05 Å（各 20/20 Cα），pLDDT（0–1）为
+  0.559870→0.560076、0.542832→0.543310，pTM 为
+  0.093319→0.093436、0.095431→0.095626。`off` 的 worker 初始化为
+  7.92 秒，首请求及后续 `execute.run_seconds` 为 70.37 和 68.69 秒。
+  `exact` 的模型加载为 55.50 秒，两次请求为 30.99 和 6.64 秒。
+  原 a13 SIF 默认实际导入 vendored Chai，其 `run_inference` 接受
+  `cyclic_subchains`，固定 stock wheel 缺少该参数。GPU 回执、配对、
+  Structset 评分及源码探针见
+  `/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-chai-served-exact.hzFLWmhY`。
 - **ESMFold2 Full**。在原 TY3 H800 GPU 6 的归档上，以残基编号限制 USalign 的
   对应关系。两对 `off`／`exact` 均是 65/65 Cα、0.01 Å。`off` 两请求之间为
   0.00 Å，`exact` 两请求之间为 0.01 Å，均按 USalign 的显示精度。对应
@@ -535,6 +550,12 @@ checkpoint 和当前 Foundry 环境进入实际 RF3 worker。首个请求在模�
   在已登记的原生模型资产上走真实 `astrolabe run`，四项仍均只报 provider
   不兼容并以 2 退出。复验保留原 1.0.0 OpenDDE runner、原 AF3 权重和两项
   原 checkpoint，没有调度 GPU。
+
+本轮默认切换核对覆盖 Chai-1、ESMFold2、RF3、Protenix v2，四者均继续通过
+显式 provider 配置启用 `exact`。Chai-1 和 Protenix v2 已测得坐标和置信度
+差异。ESMFold2 在 `fused`、不分块的对照中也有差异，且项目默认配置仍为
+`kernel_backend: null`、`chunk_size: 64`。RF3 的等价证据对应固定 Foundry
+`4010e3e2`，当前部署的 `e760139` 已在实际 worker 中被源码检查拒绝。
 
 ### OpenDDE 1.1.1 served runner 的同卡验收
 

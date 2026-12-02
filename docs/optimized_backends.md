@@ -103,9 +103,9 @@ evaluator registry (20 backends; `mol1` and `mol-1` count as one).
 | Status | Evaluators | Qualification boundary |
 |---|---|---|
 | Exact structures delivered on H800; numerical parity open | ESMFold2, Protenix v2 | ESMFold2 reported a configured provider. Protenix reported an applied provider after binding the resident runner hooks. Both showed coordinate and confidence differences under the existing seed and precision settings. |
-| Same-input GPU parity for the pinned deployment | RF3 | Two corresponding stock and exact samples matched coordinates and confidence on the same RTX 3090. This deployment uses the kit's patched interpreter and Foundry `4010e3e2e`. |
+| Same-input GPU parity at the kit pin | RF3 | Two corresponding stock and exact samples matched coordinates and confidence on the same RTX 3090 at Foundry `4010e3e2e`. The worker rejects the deployed `e760139` source. |
 | Served GPU path verified; numerical differences measured | OpenDDE 1.1.1 | Both modes delivered two matched 20-residue requests on the same RTX 3090. Each worker loaded once. The paired Cα RMSDs were 0.00 and 0.01 Å at USalign's display precision, and both pairs showed confidence differences. |
-| Exact worker compatibility patch available; numerical parity open | Chai-1 | Explicit `exact` uses the allocator and result serialization fixes. Two stock and exact pairs from the patched kit on the same RTX 3090 showed coordinate and confidence differences. |
+| Exact delivered from main; numerical parity open | Chai-1 | The pinned wheel used one exact model load for both requests. Matched inputs on the same RTX 3090 showed coordinate and confidence differences. The deployed vendored source also exposes cyclic encoding absent from the kit wheel. |
 | Published kit pins a different model | licensed AF3, Boltz-1, ESMFold v1 | The real Astrolabe CLI refused these three exact requests. The corresponding kits pin OF3-converted P2, Boltz-2 and ESMFold2. |
 | No corresponding kit for this backend | AF2, Mol-1, RhoFold, DRfold2, NUMonomer, Zfold, RNAbpFlow, BioEmu2 | AF2 initial-guess is not the generic AF2 evaluator. BioEmu2 generates an ensemble; a predicted structure is not a substitute. |
 | No neural prediction | Sequence, Dummy, generated structures, Rosetta crystal scoring | Keep the existing evaluation; there is no learned forward to replace. |
