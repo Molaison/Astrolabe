@@ -1478,6 +1478,7 @@ def _resolved_active_config(
     # older lifecycle serializer. Resolve selected component subtrees while
     # dropping inactive roots whose optional assets are deliberately unset.
     active_component_names: set[str] = set()
+    overwritten_defaults: dict[tuple[str, str], set[str]] = {}
     known_component_names: dict[str, set[str]] = {}
     sections: dict[str, Mapping[str, Any]] = {}
     for section_name, terms_name, selector_name in (
@@ -1522,10 +1523,13 @@ def _resolved_active_config(
                 continue
             component_type = str(term.get("_type") or "").strip()
             if component_type:
+                base_name = _component_base_name(component_type)
                 active_component_names.add(component_type.casefold())
-                active_component_names.add(
-                    _component_base_name(component_type)
-                )
+                active_component_names.add(base_name)
+                override_keys = {str(key).casefold() for key in term}
+                overwritten_defaults.setdefault(
+                    (section_name, base_name), set(override_keys)
+                ).intersection_update(override_keys)
 
     unresolved_cfg = OmegaConf.create(unresolved)
     filtered = dict(unresolved)
@@ -1582,6 +1586,15 @@ def _resolved_active_config(
     }
 
     def is_required(path: str, key: str) -> bool:
+        parts = path.split(".")
+        if len(parts) == 3:
+            section, backend, option = parts
+            # Environment pruning follows the effective alias. A default can
+            # still contain an interpolation that no selected alias reads.
+            if option.casefold() in overwritten_defaults.get(
+                (section, backend.casefold()), ()
+            ):
+                return False
         top_level = path.split(".", 1)[0].casefold()
         selected_component_path = (
             top_level in active_component_names
