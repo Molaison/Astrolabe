@@ -64,6 +64,11 @@ CLI / Hydra -> Astrolabe.run -> run_repeats -> _run_pipeline
 | AF3 antibody MSA search | `af3_turboab_assets.py`, `evaluators/af3_turboab.py`, `evaluators/alphafold3.py` | Host setup installs the pinned VHH and IgG FASTAs and exports the site path. The selected folding state and physical chain bind the current antibody sequence to a subset. The coordinator replaces that chain's unpaired MSA before native featurisation. AF3 caches by sequence and search settings. Configured refinement records the selected database FASTAs and Jackhmmer executable as evaluator assets. |
 | Profiling | `profiling/`, public application/repeat scopes and module spans | Optional observations, separate per-process files and bounded resource sampling; no RNG, synchronization, scheduling or recovery authority. See [profiling](profiling.md). |
 
+CPU subcommands declare package extras in `CommandRequirements.python_extras`.
+The package metadata in `setup.py` pins their dependencies. The vdM library
+builder selects `vdm-library` when it reads COMBS Parquet, and inspection of
+an existing library uses the base package.
+
 ### RAPiDock request coordinates
 
 The runner owns the captured protein and peptide bytes used for cache lookup

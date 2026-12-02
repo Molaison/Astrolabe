@@ -870,9 +870,7 @@ def _cmd_design_vdm_library(ns: argparse.Namespace) -> int:
 def _vdm_library_requirements(ns, consume_run_config):
     if ns.command == "inspect":
         return cli_defs.CommandRequirements()
-    return cli_defs.CommandRequirements(
-        manual=("Install Polars in the CPU Python executing the vdM library preparation command.",),
-    )
+    return cli_defs.CommandRequirements(python_extras=("vdm-library",))
 
 
 def _add_repeat_seed_arguments(parser: argparse.ArgumentParser) -> None:
@@ -8519,8 +8517,10 @@ def resolve_command_requirements(
             results = []
             with _redirect_stdout_to_stderr():
                 requirements = resolver(ns, lambda cfg: results.append(consume_run_config(cfg)))
-            if not any((results, requirements.software, requirements.required_commands,
-                        requirements.required_paths, requirements.manual)):
+            if not any((
+                results, requirements.software, requirements.python_extras,
+                requirements.required_commands, requirements.required_paths, requirements.manual,
+            )):
                 requirements = replace(requirements, core_only=True)
             return tuple(results), requirements
         if getattr(ns, "_composes_run_config", False):

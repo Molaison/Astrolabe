@@ -221,8 +221,18 @@ def _originals(directory):
     return paths
 
 
+def _load_polars():
+    try:
+        import polars
+    except ModuleNotFoundError as error:
+        if error.name != 'polars':
+            raise
+        raise ValueError('Install the Astrolabe[vdm-library] extra in the Python running this command.') from error
+    return polars
+
+
 def missing_originals(database, originals, output):
-    import polars as pl
+    pl = _load_polars()
 
     local = _originals(originals)
     sources = set()
@@ -258,7 +268,7 @@ def _verify_source(task):
 
 
 def extract(database, originals, output, inventory, workers):
-    import polars as pl  # preparation only, no requirement on the GPU runtime
+    pl = _load_polars()
 
     started = time.monotonic()
     tables = _tables(database)

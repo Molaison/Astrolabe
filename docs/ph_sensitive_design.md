@@ -30,8 +30,10 @@ default 阶段的已有结构并交付提案，不接受候选。旧 overlay 和
   预切小库。 `astrolabe design vdm-library inspect LIBRARY --pair-types H-K D-R`
   列出筛选计数与库中没有的家族；部分缺失不拦截其余家族，扫描没有匹配记录才报错。
   只有首次建共享库时才用
-  `astrolabe design vdm-library build --database COMBS_VDMS --originals SOURCE_PDBS --output LIBRARY --inventory INVENTORY`；
-  它需要 COMBS 表、对应原始 PDB 及 Polars，不由一个设计任务隐式启动。
+  `astrolabe design vdm-library build --database COMBS_VDMS --originals SOURCE_PDBS --output LIBRARY --inventory INVENTORY`。
+  `build`、`extract` 和 `missing-originals` 在指定的 CPU Python 中读取 COMBS Parquet。
+  在仓库根运行 `uv pip install --python /path/to/cpu-venv/bin/python '.[vdm-library]'`
+  安装这三个入口共用的 Polars 版本。`inspect` 直接读取已建库的 JSON，使用基础安装即可。
 - **vdM 候选清单**：在同一个 `design ph-binder --proposal-only` 入口中设
   `proton: false`、`placement.pair_count: 1` 和 `placement.inventory_limit: 128`
   （上限 256）。在不改变配对几何门槛的情况下，每组「物理位点对＋残基身份」

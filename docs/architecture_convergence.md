@@ -932,6 +932,16 @@ runtimes stay external, and incompatible external interpreters are not
 silently converted to the shared stack. See the
 [container guide](../container/README.md#task-driven-partial-images).
 
+The CPU package's `vdm-library` extra pins Polars 1.35.1 for the public
+`build`, `extract` and `missing-originals` leaves. In an isolated f102
+CPython 3.11 venv, the base package ran `inspect` and the bundled demo,
+including posthoc collection, filtering and reporting. Both Parquet leaves
+reported the missing extra before writing outputs. After the extra was added,
+`missing-originals` found 337 source IDs and 336 absent originals in the
+archived COMBS ARG table. `build` reproduced the archived single H–R pair
+from 343 reciprocal annotations, with 342 skipped for absent original PDBs.
+The CPU venv used neither PyArrow nor the model runtime packages.
+
 <a id="selector-environment-handoff"></a>
 ## Selector backend and installation handoff
 
