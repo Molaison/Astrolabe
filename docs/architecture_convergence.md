@@ -91,6 +91,30 @@ failure each kept the original unknown request ID with no replay. Commands and
 observations are in
 `/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-izo69-rapidock-bank.3lsHt5MP`.
 
+### RAPiDock request coordinate binding
+
+The runner captures both coordinate files once per call. A v6 cache key uses
+the captured bytes and file suffix for each role. A native request stages those
+bytes under its retained request directory. The protein and peptide keep their
+filenames in separate directories. The daemon's output directory is separate
+from both inputs so its ranked-PDB scan only sees outputs.
+
+A verified cache hit does not stage files or send a request. A v6 bank
+records both staged coordinate references with the ordered candidates.
+Snapshot and restore verify these references and preserve the consumption
+cursor. V5 disk receipts stay in their own key space. V5 snapshots cannot
+restore a cursor because they cannot identify the coordinates read by the
+daemon. A dispatch retains its staged coordinates even if the response is
+unknown. The existing transport owner continues to fence replay.
+
+The f102 CPU replay used a controlled RAPiDock API through the native JSONL
+daemon. The baseline read B after the original peptide file was replaced
+following dispatch. V6 read A when both original files were replaced after
+dispatch, including with response caching disabled. A cold hit for renamed
+copies and a v6 cursor restore each issued zero additional dock requests.
+The recorded paths, receipts and commands are in
+`/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-izo70-rapidock-inputs.mZ02nIqS`.
+
 ## Compatibility and recovery
 
 `scores.csv` keeps its columns and multiple-assessment-per-step rows. Its existing full-history rewrite is now an atomic single-file replacement. The `incremental` argument remains accepted. The writer preserves destination permissions and symlink targets; serialization/replace failure preserves the old file and removes the temporary output.

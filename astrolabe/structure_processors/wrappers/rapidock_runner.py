@@ -9,6 +9,7 @@ import stat
 import subprocess
 import threading
 import uuid
+from dataclasses import dataclass
 from typing import Any, Dict, List
 
 from astrolabe.model_daemon import RequestOutcomeUnknown
@@ -18,7 +19,26 @@ from astrolabe.mutators.state_protocol import (
 )
 
 
-_CACHE_PAYLOAD_VERSION = 5
+_CACHE_PAYLOAD_VERSION = 6
+
+
+@dataclass(frozen=True)
+class _CoordinateInput:
+    filename: str
+    contents: bytes
+    sha256: str
+
+    @classmethod
+    def capture(cls, source: str) -> _CoordinateInput:
+        path = pathlib.Path(source).expanduser()
+        contents = path.read_bytes()
+        return cls(path.name, contents, hashlib.sha256(contents).hexdigest())
+
+    def stage(self, directory: pathlib.Path) -> dict[str, str]:
+        directory.mkdir(parents=True)
+        path = directory / self.filename
+        path.write_bytes(self.contents)
+        return {"path": str(path), "sha256": self.sha256}
 
 
 def default_rapidock_daemon_script_path() -> pathlib.Path:
@@ -132,6 +152,11 @@ class RAPiDockRunner:
                         "Legacy RAPiDock bank state lacks checkpoint provenance; "
                         "the consumption cursor cannot be restored"
                     )
+                if isinstance(identity, dict) and identity.get("bank_format") == 5:
+                    raise ValueError(
+                        "RAPiDock v5 bank state lacks frozen request coordinates; "
+                        "the consumption cursor cannot be restored"
+                    )
             assets, observation = self._model_assets()
             payload = ScientificState.validate(
                 record, "rapidock-bank", self._state_identity(binding, assets))
@@ -140,7 +165,7 @@ class RAPiDockRunner:
                 raise ValueError("Invalid RAPiDock banks")
             banks, cursors = {}, {}
             for key, record in payload["banks"].items():
-                fields(record, ("samples", "bank_id", "model_assets", "cursor"))
+                fields(record, ("samples", "bank_id", "model_assets", "inputs", "cursor"))
                 if (not isinstance(key, str) or len(key) != 64
                         or not isinstance(record["samples"], list)
                         or natural(record["cursor"]) > len(record["samples"])):
@@ -309,16 +334,16 @@ class RAPiDockRunner:
         }
         return params
 
-    def _cache_key(self, *, protein_pdb: str, peptide_pdb: str, assets: dict) -> str:
-        protein_path = pathlib.Path(protein_pdb).resolve()
-        peptide_path = pathlib.Path(peptide_pdb).resolve()
+    def _cache_key(self, *, coordinates: dict[str, _CoordinateInput], assets: dict) -> str:
         runtime_path = pathlib.Path(__file__).with_name("rapidock_runtime.py")
         source = self._source_cache_metadata()
         payload = {
             "version": _CACHE_PAYLOAD_VERSION,
             "model_assets": assets,
-            "protein_sha256": self._sha256_file(protein_path),
-            "peptide_sha256": self._sha256_file(peptide_path),
+            "inputs": {
+                role: {"sha256": coordinate.sha256, "suffix": pathlib.Path(coordinate.filename).suffix}
+                for role, coordinate in coordinates.items()
+            },
             "repo_path": str(self.repo_path),
             "api_sha256": self._optional_file_sha256(self.repo_path / "RAPiDock" / "API.py"),
             "inference_sha256": self._optional_file_sha256(self.repo_path / "inference.py"),
@@ -345,14 +370,24 @@ class RAPiDockRunner:
         return self.response_cache_dir / f"{key}.json"
 
     @staticmethod
-    def _validate_bank(key, bank) -> List[str]:
+    def _validate_staged_coordinates(inputs) -> None:
+        fields(inputs, ("protein", "peptide"))
+        for role, reference in inputs.items():
+            try:
+                validate_reference(reference)
+            except (OSError, ValueError) as error:
+                raise ValueError(f"cannot verify frozen {role} coordinates: {error}") from error
+
+    def _validate_bank(self, key, bank) -> List[str]:
         try:
-            fields(bank, ("samples", "bank_id", "model_assets"))
+            fields(bank, ("samples", "bank_id", "model_assets", "inputs"))
             samples = bank["samples"]
             assets = bank["model_assets"]
+            inputs = bank["inputs"]
             if (not isinstance(assets, dict) or not isinstance(samples, list) or not samples
-                    or bank["bank_id"] != digest([key, assets, samples])):
-                raise ValueError("invalid model or ordered candidate binding")
+                    or bank["bank_id"] != digest([key, assets, inputs, samples])):
+                raise ValueError("invalid model, request coordinate or ordered candidate binding")
+            self._validate_staged_coordinates(inputs)
             paths = []
             for sample in samples:
                 try:
@@ -374,8 +409,8 @@ class RAPiDockRunner:
                 return []
             except (OSError, ValueError) as error:
                 raise ValueError(f"Cannot read RAPiDock bank receipt {path}: {error}") from error
-            # v4 keys were derived without weights. Leave those files in place
-            # and never infer an asset binding or consumption from their paths.
+            # Legacy banks stay in their own key space. V5 keyed the caller
+            # paths' original bytes without binding the files read by the daemon.
             if not isinstance(payload, dict) or payload.get("version") != _CACHE_PAYLOAD_VERSION:
                 raise ValueError(f"Unsupported RAPiDock bank version at {path}")
             fields(payload, ("version", "bank"))
@@ -386,8 +421,9 @@ class RAPiDockRunner:
         self._response_cache_mem[key] = bank
         return candidates
 
-    def _store_cached_candidates(self, key: str, samples: list[dict], assets: dict) -> None:
-        bank = {"samples": samples, "bank_id": digest([key, assets, samples]), "model_assets": assets}
+    def _store_cached_candidates(self, key: str, samples: list[dict], assets: dict, inputs: dict) -> None:
+        bank = {"samples": samples, "bank_id": digest([key, assets, inputs, samples]),
+                "model_assets": assets, "inputs": inputs}
         payload = {"version": _CACHE_PAYLOAD_VERSION, "bank": bank}
         path = self._cache_path(key)
         tmp_path = path.with_suffix(path.suffix + f".{os.getpid()}.{uuid.uuid4().hex}.tmp")
@@ -480,27 +516,33 @@ class RAPiDockRunner:
             self._unknown = error
             raise
 
-    def _request_bank(self, *, name: str, protein_pdb: str, peptide_pdb: str,
-                      observation) -> list[dict]:
-        proc = self._ensure_daemon(observation)
+    def _request_bank(self, *, name: str, coordinates: dict[str, _CoordinateInput],
+                      observation) -> tuple[dict, list[dict]]:
         request_id = uuid.uuid4().hex
-        self._last_request_id = request_id
-        output_dir = self.work_dir / request_id
-        output_dir.mkdir(parents=True, exist_ok=True)
+        request_dir = self.work_dir / request_id
+        # RAPiDock can search output_dir recursively for ranked PDBs.
+        output_dir = request_dir / "outputs"
+        output_dir.mkdir(parents=True)
+        inputs = {
+            role: coordinate.stage(request_dir / "inputs" / role)
+            for role, coordinate in coordinates.items()
+        }
         payload = {
             "type": "dock",
             "id": request_id,
             "tasks": [
                 {
                     "name": str(name),
-                    "protein_pdb": str(protein_pdb),
-                    "peptide_pdb": str(peptide_pdb),
+                    "protein_pdb": inputs["protein"]["path"],
+                    "peptide_pdb": inputs["peptide"]["path"],
                     "output_dir": str(output_dir),
                 }
             ],
             "params": self._dock_params(),
         }
+        proc = self._ensure_daemon(observation)
         self._check_model_assets(observation)
+        self._last_request_id = request_id
         response = self._daemon_exchange(payload)
         if response.get("type") != "result" or response.get("id") != request_id:
             self._unknown = RequestOutcomeUnknown(
@@ -529,10 +571,11 @@ class RAPiDockRunner:
                 else:
                     reference = file_reference(path)
                 samples.append(reference)
+            self._validate_staged_coordinates(inputs)
             # Confidence may load lazily inside this request. A changed file
             # in this window leaves the delivered computation unverifiable.
             self._check_model_assets(observation)
-            return samples
+            return inputs, samples
         except Exception as error:
             self._unknown = RequestOutcomeUnknown(
                 f"RAPiDock output validation failed; not replayed: {error}",
@@ -570,12 +613,10 @@ class RAPiDockRunner:
             return "pong"
 
     def _request_bank_with_retry(
-        self, *, name: str, protein_pdb: str, peptide_pdb: str, observation
-    ) -> list[dict]:
+        self, *, name: str, coordinates: dict[str, _CoordinateInput], observation
+    ) -> tuple[dict, list[dict]]:
         # Kept as a compatibility seam; retries belong to the durable owner.
-        return self._request_bank(
-            name=name, protein_pdb=protein_pdb, peptide_pdb=peptide_pdb,
-            observation=observation)
+        return self._request_bank(name=name, coordinates=coordinates, observation=observation)
 
     def _load_or_request_bank(
         self,
@@ -584,8 +625,7 @@ class RAPiDockRunner:
         assets: dict,
         observation,
         name: str,
-        protein_pdb: str,
-        peptide_pdb: str,
+        coordinates: dict[str, _CoordinateInput],
         force_refresh: bool,
     ) -> List[str]:
         if key is not None and not force_refresh:
@@ -594,15 +634,14 @@ class RAPiDockRunner:
                 self._check_model_assets(observation)
                 return candidates
 
-        samples = self._request_bank_with_retry(
+        inputs, samples = self._request_bank_with_retry(
             name=name,
-            protein_pdb=protein_pdb,
-            peptide_pdb=peptide_pdb,
+            coordinates=coordinates,
             observation=observation,
         )
         if key is not None:
             try:
-                self._store_cached_candidates(key, samples, assets)
+                self._store_cached_candidates(key, samples, assets, inputs)
             except Exception as error:
                 self._unknown = RequestOutcomeUnknown(
                     "RAPiDock computed bank but cache publication failed",
@@ -610,42 +649,23 @@ class RAPiDockRunner:
                 raise self._unknown from error
         return [ref["path"] for ref in samples]
 
-    def dock_candidates(self, *, name: str, protein_pdb: str, peptide_pdb: str) -> List[str]:
-        protein_path = str(self._resolve_path(protein_pdb, must_exist=True))
-        peptide_path = str(self._resolve_path(peptide_pdb, must_exist=True))
+    def _bank_request(self, *, name: str, protein_pdb: str, peptide_pdb: str) -> dict:
+        self._require_quiescent()
+        coordinates = {"protein": _CoordinateInput.capture(protein_pdb),
+                       "peptide": _CoordinateInput.capture(peptide_pdb)}
+        assets, observation = self._model_assets()
+        key = self._cache_key(coordinates=coordinates, assets=assets) if self.response_cache else None
+        return dict(key=key, assets=assets, observation=observation, name=name, coordinates=coordinates)
 
+    def dock_candidates(self, *, name: str, protein_pdb: str, peptide_pdb: str) -> List[str]:
         with self._lock:
-            self._require_quiescent()
-            assets, observation = self._model_assets()
-            key = (self._cache_key(protein_pdb=protein_path, peptide_pdb=peptide_path, assets=assets)
-                   if self.response_cache else None)
-            return self._load_or_request_bank(
-                key=key,
-                assets=assets,
-                observation=observation,
-                name=name,
-                protein_pdb=protein_path,
-                peptide_pdb=peptide_path,
-                force_refresh=False,
-            )
+            request = self._bank_request(name=name, protein_pdb=protein_pdb, peptide_pdb=peptide_pdb)
+            return self._load_or_request_bank(**request, force_refresh=False)
 
     def dock_candidate(self, *, name: str, protein_pdb: str, peptide_pdb: str) -> str:
-        protein_path = str(self._resolve_path(protein_pdb, must_exist=True))
-        peptide_path = str(self._resolve_path(peptide_pdb, must_exist=True))
-
         with self._lock:
-            self._require_quiescent()
-            assets, observation = self._model_assets()
-            key = (self._cache_key(protein_pdb=protein_path, peptide_pdb=peptide_path, assets=assets)
-                   if self.response_cache else None)
-            request = dict(
-                key=key,
-                assets=assets,
-                observation=observation,
-                name=name,
-                protein_pdb=protein_path,
-                peptide_pdb=peptide_path,
-            )
+            request = self._bank_request(name=name, protein_pdb=protein_pdb, peptide_pdb=peptide_pdb)
+            key = request["key"]
             candidates = self._load_or_request_bank(**request, force_refresh=False)
             if key is None:
                 return candidates[0]

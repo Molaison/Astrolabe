@@ -63,6 +63,13 @@ CLI / Hydra -> Astrolabe.run -> run_repeats -> _run_pipeline
 | AF3 compilation reuse | `af3_buckets.py`, `af3_compilation.py`, `launcher.py` | Native chemical token counts select the 40-token grid with inclusive 256/512/1024 windows. JAX owns executable compatibility; the launcher mounts its default disk cache outside ephemeral container HOME. Predictions and RNG remain fresh. See [cache controls](adaptive_runtime.md#af3-compilation-buckets-and-persistent-cache). |
 | Profiling | `profiling/`, public application/repeat scopes and module spans | Optional observations, separate per-process files and bounded resource sampling; no RNG, synchronization, scheduling or recovery authority. See [profiling](profiling.md). |
 
+### RAPiDock request coordinates
+
+The runner owns the captured protein and peptide bytes used for cache lookup
+and native dispatch. A dispatched request retains both coordinates by role
+with its outputs. Consumers verify the published bank before drawing from its
+cursor. See [request coordinate binding](architecture_convergence.md#rapidock-request-coordinate-binding).
+
 <a id="scoring-architecture"></a>
 ## 评分架构：观测、指标与接受分开
 
