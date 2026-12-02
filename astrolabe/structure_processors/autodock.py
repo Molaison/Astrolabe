@@ -2205,10 +2205,10 @@ class AutoDockVinaLigandPoseRescue(AutoDockProcessorBase):
         self.docking_failure_policy = docking_failure_policy("autodock_vina", kwargs)
         super().__init__(**kwargs)
 
-    def _transform_one(self, assembly, path):
+    def _transform_one(self, assembly, path, *, on_dispatch):
         if self.docking_failure_policy is None:
-            return super()._transform_one(assembly, path)
-        return self._run_with_docking_receipt(path, assembly=assembly)
+            return super()._transform_one(assembly, path, on_dispatch=on_dispatch)
+        return self._run_with_docking_receipt(path, assembly=assembly, on_dispatch=on_dispatch)
 
     def run(self, input_file, *, assembly=None):
         if self.docking_failure_policy is None:
@@ -2217,9 +2217,9 @@ class AutoDockVinaLigandPoseRescue(AutoDockProcessorBase):
             raise ValueError("Vina docking receipts require an assembly-keyed structure input")
         return str(self._run_with_docking_receipt(input_file, assembly=assembly).path)
 
-    def _run_with_docking_receipt(self, input_file, *, assembly):
+    def _run_with_docking_receipt(self, input_file, *, assembly, on_dispatch=None):
         source = Path(input_file).absolute()
-        artifact = Path(super().run(str(source))).absolute()
+        artifact = Path(super().run(str(source), _on_dispatch=on_dispatch)).absolute()
         directory = Path(tempfile.mkdtemp(prefix="docking-", dir=self.debug_dir))
         receipt = directory / "receipt.json"
         alias = self._event_alias()

@@ -336,17 +336,17 @@ class HADDOCK3NucleicDockingProcessor(StructureProcessor):
         )
         return digest.hexdigest()
 
-    def _transform_one(self, assembly, path):
-        return self._describe_delivery(Path(self.run_for_oligo(str(path), assembly)))
+    def _transform_one(self, assembly, path, *, on_dispatch):
+        return self._describe_delivery(Path(self.run_for_oligo(str(path), assembly, _on_dispatch=on_dispatch)))
 
     def run_on_scores(self, evaluation_scores: StandardScores) -> StandardScores:
         """Compatibility for callers of the former score-shaped interface."""
         return self.transform_scores(evaluation_scores)
 
-    def run_for_oligo(self, input_file: str, oligo_name: str) -> str:
+    def run_for_oligo(self, input_file: str, oligo_name: str, *, _on_dispatch=None) -> str:
         self._runtime_oligo_name = str(oligo_name)
         try:
-            return self.run(input_file)
+            return self.run(input_file, _on_dispatch=_on_dispatch)
         finally:
             self._runtime_oligo_name = None
 

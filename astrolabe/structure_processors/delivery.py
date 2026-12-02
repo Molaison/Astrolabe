@@ -53,6 +53,9 @@ class PredockerInvocation:
     def reference(self, role, name, path) -> StructureReference:
         return StructureReference(role, name, StructureCoordinate.read(path))
 
+    def bind_references(self, references):
+        self.current = replace(self.current, references=tuple(references))
+
     def apply(self, assembly, execute, *, references=(), published=None):
         self.current = self._record(assembly)
         source = StructureCoordinate.read(self.current.source_path)

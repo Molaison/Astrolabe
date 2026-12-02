@@ -420,8 +420,12 @@ class StructureProcessor(ABC):
             if callable(runtime_clone):
                 processor = runtime_clone(oligo=assembly)
             record = invocation.apply(
-                assembly, lambda: processor._transform_one(assembly, path),
-                references=processor._structure_references(invocation),
+                assembly, lambda: processor._transform_one(
+                    assembly, path,
+                    on_dispatch=lambda: invocation.bind_references(
+                        processor._structure_references(invocation),
+                    ),
+                ),
                 published=processor._published_outputs,
             )
             if processor.cache_enabled and record.output_coordinate.path != record.input_coordinate.path:
@@ -430,8 +434,8 @@ class StructureProcessor(ABC):
     def _structure_references(self, invocation):
         return ()
 
-    def _transform_one(self, assembly, path):
-        return self._describe_delivery(Path(self.run(str(path))))
+    def _transform_one(self, assembly, path, *, on_dispatch):
+        return self._describe_delivery(Path(self.run(str(path), _on_dispatch=on_dispatch)))
 
     def _describe_delivery(self, output):
         outcome = self._last_operation or {}
@@ -444,7 +448,7 @@ class StructureProcessor(ABC):
     def _event_alias(self) -> str:
         return str(getattr(self, "alias", None) or self.__class__.__name__)
 
-    def run(self, input_file) -> Any:
+    def run(self, input_file, *, _on_dispatch=None) -> Any:
         """
         Run the predocker with caching support.
         This method should be cached since it is expensive to run and maybe called multiple times with the same input.
@@ -487,6 +491,8 @@ class StructureProcessor(ABC):
                     self._last_operation = {"status": "skipped", "input": str(input_file)}
                     span.skip(artifact=input_file, detail="condition_false")
                     return input_file
+            if _on_dispatch is not None:
+                _on_dispatch()
             input_file = self.preprocess(input_file)
             log_event(
                 logger=logger,
