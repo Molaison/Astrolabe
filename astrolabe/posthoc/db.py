@@ -44,6 +44,14 @@ def open_db(path: str | Path) -> sqlite3.Connection:
     return conn
 
 
+def database_paths(db_path: Path) -> tuple[Path, ...]:
+    """Include SQLite sidecars that may appear while the database is open."""
+    return tuple(
+        db_path.with_name(db_path.name + suffix)
+        for suffix in ("", "-wal", "-shm", "-journal")
+    )
+
+
 def _close_db(conn: sqlite3.Connection, *, error: BaseException | None = None) -> None:
     try:
         conn.close()

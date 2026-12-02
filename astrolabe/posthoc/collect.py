@@ -912,14 +912,16 @@ def _collect_runs(
 
 def export_records_to_csv(*, db_path: Path, csv_path: Path, oligo: str | None = None) -> None:
     csv_path = Path(csv_path).expanduser().resolve()
-    with Publication(csv_path.with_name(csv_path.name + ".manifest.json")) as bundle:
+    manifest = csv_path.with_name(csv_path.name + ".manifest.json")
+    with Publication(manifest, source_db=db_path) as bundle:
+        staged_csv = bundle.path(csv_path)
         with owned_db(db_path) as conn:
             # Export one DB snapshot, not two unrelated passes over live rows.
             conn.execute("BEGIN")
             partial = conn.execute(
                 "SELECT 1 FROM runs WHERE collection_status != 'COMPLETE' LIMIT 1"
             ).fetchone() is not None
-            _export_records_to_csv(conn=conn, csv_path=bundle.path(csv_path), oligo=oligo)
+            _export_records_to_csv(conn=conn, csv_path=staged_csv, oligo=oligo)
         bundle.publish(status="PARTIAL" if partial else "COMPLETE", source_db=str(db_path))
 
 

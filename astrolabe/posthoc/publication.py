@@ -10,6 +10,8 @@ import shutil
 import tempfile
 from typing import Any
 
+from astrolabe.posthoc.db import database_paths
+
 
 def content_digest(path: Path) -> str:
     digest = hashlib.sha256()
@@ -62,12 +64,18 @@ class Publication:
     process death. Only the final manifest replacement announces completion.
     """
 
-    def __init__(self, manifest: Path):
+    def __init__(self, manifest: Path, *, source_db: Path | None = None):
         self.manifest = manifest
         self.files: dict[Path, Path] = {}
+        self._targets: set[Path] = set()
         self.promoting = False
         self.retain_stage = False
         self._manifest_path = manifest.parent.resolve() / manifest.name
+        self._protected_paths = (
+            set(database_paths(source_db.expanduser().resolve()))
+            if source_db is not None else set()
+        )
+        self._check_target(self._manifest_path)
         # Keep a stable inode across manifest replacements and waiting writers.
         lock_dir = self._manifest_path.parent / ".posthoc-locks"
         lock_dir.mkdir(parents=True, exist_ok=True)
@@ -91,17 +99,27 @@ class Publication:
         finally:
             self.close()
 
+    def _check_target(self, target: Path) -> None:
+        if target in self._protected_paths:
+            raise ValueError(f"Posthoc publication would overwrite the source database or its sidecar: {target}")
+        if ".posthoc-locks" in target.parts:
+            raise ValueError(f"Posthoc publication conflicts with the publication lock directory: {target}")
+
     def path(self, final: Path) -> Path:
         # Replace an output symlink itself, never its possibly original input.
         final = final.expanduser().absolute()
         target = final.parent.resolve() / final.name
+        self._check_target(target)
         if target == self._manifest_path:
             raise ValueError(f"Posthoc output conflicts with its publication manifest: {final}")
         if any(target.is_relative_to(directory) for directory in self._lock_dirs):
             raise ValueError(f"Posthoc output conflicts with the publication lock directory: {final}")
-        if final not in self.files:
-            self.files[final] = self.stage / f"{len(self.files)}{final.suffix}"
-        return self.files[final]
+        if target in self._targets:
+            raise ValueError(f"Multiple Posthoc outputs map to the same path: {target}")
+        staged = self.stage / f"{len(self.files)}{final.suffix}"
+        self.files[final] = staged
+        self._targets.add(target)
+        return staged
 
     def publish(self, *, status: str = "COMPLETE", **metadata: Any) -> None:
         outputs = [{"path": str(final), "sha256": content_digest(staged)}

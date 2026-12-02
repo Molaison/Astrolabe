@@ -16,6 +16,7 @@ from typing import Any, Dict, List
 from omegaconf import OmegaConf
 
 from astrolabe.posthoc.db import (
+    database_paths,
     infer_db_out_root,
     iter_records,
     open_db,
@@ -260,22 +261,13 @@ def _default_filtered_db_path(dst_dir: Path) -> Path:
     return Path(dst_dir) / "filtered.sqlite"
 
 
-def _sqlite_output_paths(db_path: Path) -> tuple[Path, Path, Path]:
-    db_path = Path(db_path)
-    return (
-        db_path,
-        Path(str(db_path) + "-wal"),
-        Path(str(db_path) + "-shm"),
-    )
-
-
 def _prepare_fresh_sqlite_output(out_db: Path, *, source_db: Path) -> Path:
     out_db = Path(out_db).expanduser().resolve()
     source_db = Path(source_db).expanduser().resolve()
     if out_db == source_db:
         raise ValueError("--out-db must not overwrite the source --db")
     out_db.parent.mkdir(parents=True, exist_ok=True)
-    for path in _sqlite_output_paths(out_db):
+    for path in database_paths(out_db):
         try:
             path.unlink()
         except FileNotFoundError:
@@ -860,7 +852,7 @@ def filter_structures(
     if not dry_run and intended_db.expanduser().resolve() == db_path:
         raise ValueError("--out-db must not overwrite the source --db")
     publication = nullcontext() if dry_run else Publication(
-        Path(dst_dir).expanduser().resolve() / "bundle_manifest.json"
+        Path(dst_dir).expanduser().resolve() / "bundle_manifest.json", source_db=db_path,
     )
     with publication as bundle:
         with owned_db(db_path) as conn:
@@ -1044,8 +1036,6 @@ def _filter_structures(
                             if content_digest(dst_path) != content_digest(src_path):
                                 raise FileExistsError(f"Existing structure differs from source: {dst_path}; use overwrite")
                         staged_path = _bundle.path(dst_path)
-                        if staged_path.exists():
-                            raise ValueError(f"Multiple selected structures map to the same output: {dst_path}")
                         if hardlink:
                             try:
                                 os.link(src_path, staged_path)
