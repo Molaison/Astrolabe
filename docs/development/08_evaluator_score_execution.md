@@ -504,6 +504,18 @@ CIF，与带 trace 的 `off` 对照仅写入时间不同，pLDDT 和 pTM 同值�
 本次 CLI、实际源码入口及固定 kit 证据保存在
 `/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-legacy-exact-compat.3pVqpnFM`。
 
+#### 通用 AF2 和 Mol-1 的 `exact` 预检
+
+在 f102 的原 a13 容器执行真实 `astrolabe run`。AF2 沿用
+`Astrolabe-izo.49` 的单链输入、seed 17、`model_3_multimer_v3` 权重和三次
+recycle。Mol-1 指向原 Molence 源码、解释器及 base/Constraint 权重，以
+原 `auto` 选择和 `daemon` 路径完成配置检查。两项均在加载前以状态码 2
+退出，仅报告 `no semantic Anthropic provider`。AF2 的 `af2ig` kit 固定
+`dl_binder_design` 和 `model_1_ptm` 的 PDB initial-guess 推理。Mol-1 的
+原生 worker 调用 `mol.runner.inference.infer_predict`，固定 kit 清单中没有
+对应模型。这两项使用原模型资产的拒绝回执保存在
+`/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-af2-mol1-exact.653rIBBR`。
+
 #### 原模型前向可接入的优化位置
 
 | Evaluator | 原部署与候选优化的交界 |
@@ -639,12 +651,13 @@ checkpoint 和当前 Foundry 环境进入实际 RF3 worker。首个请求在模�
   在同一 TY3 SIF 的 Torch 2.13.0+cu130 中，以 seed 17 构造固定的
   Protenix v2 模型。启用 kit 的 `skip_random_init` 时替换了 13 个初始化
   函数绑定，构造后的 Torch CPU RNG 状态和普通初始化不同，两路下一次
-  均匀抽样分别为 0.43424124 和 0.06219953。该诊断只构造模型。
+  均匀抽样分别为 0.06219953（普通初始化）和 0.43424124（跳过初始化）。
+  该诊断只构造模型。
   Astrolabe 的常驻客户端会恢复 worker 构造后发布的 RNG 状态，分段
   `predict_prepared` 沿用每次请求携带的状态。请求中标记的 seed 也由
   `dumper` 用来标记交付路径。上游 CLI 在 `predict` 外按 `modelSeeds`
-  重置 RNG，常驻调用不经过这个循环。已有 GPU 回执尚不能判定逐请求的
-  CUDA RNG 状态是否相等，CPU 诊断也无法将坐标差归因于某个 kernel。
+  重置 RNG，常驻调用不经过这个循环。该 CPU 诊断无法将坐标差归因于
+  某个 kernel。
   原部署诊断见同目录 `original-initialization-rng.log`。
 - **原 AF3、Boltz-1、ESMFold v1、OpenDDE**。用本地 `main` 的 `1be81d1`
   在已登记的原生模型资产上走真实 `astrolabe run`，四项仍均只报 provider
@@ -656,6 +669,76 @@ checkpoint 和当前 Foundry 环境进入实际 RF3 worker。首个请求在模�
 差异。ESMFold2 在 `fused`、不分块的对照中也有差异，且项目默认配置仍为
 `kernel_backend: null`、`chunk_size: 64`。RF3 的等价证据对应固定 Foundry
 `4010e3e2`，当前部署的 `e760139` 已在实际 worker 中被源码检查拒绝。
+
+#### 原配置复跑与确定性对照
+
+- **Chai-1**。在 f102 同一张 RTX 3090，用原冻结的两次 20 残基请求、
+  固定 Chai 0.6.1 wheel、权重及 seed 17 比较。只关闭 TorchScript profiling 时，
+  `off`／`exact` 的两对 RMSD 为 0.41、0.03 Å（每对 20/20 Cα），pLDDT
+  和 pTM 有差异。完整 kit 确定性配方附加了 cuBLAS 工作区和 Torch/cuDNN
+  确定性设置，且 exact 使用 eager。两对 CIF 的 167、169 条 ATOM 记录
+  逐行相同，对应 pLDDT（0–1）为 0.55948949、0.54713148，pTM 为
+  0.09343226、0.09560195。两个模式各用一个 worker，`exact` 加载模型一次。
+  诊断回执分别为 `4661cdd17beb4d3292c0b7ef1aa9cd0c`、`4935591ca0034ab49daf087e3f030daf`，
+  证据在 `/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-chai-numerics.xeckkFhO`。
+  正式常驻入口显式设置 `CHAI_DETERMINISTIC=1` 后得到相同坐标和评分。
+  `off` 在 PID 115898 的初始化为 6.31 秒，首个／后续 `execute.run_seconds`
+  为 70.58／72.24 秒，该路径在每次请求中加载组件。`exact` 在 PID 147689
+  的单次模型加载为 59.88 秒，两个请求均为 `applied`，执行为
+  35.42／8.86 秒。attempt 为 `9344483ea5d14168a3f2831965769d7e` 和
+  `7b0f682b58eb4d309d4e65da0f6e11d4`。
+  数值一致的范围是固定 stock wheel 和该配方。vendored `cyclic_subchains`
+  入口和原设置的资格判断沿用上面的部署记录。
+- **ESMFold2 Full**。TY3 H800 GPU 4 使用原冻结的双请求、65 残基链、Biohub/ESMC
+  权重、seed 17、3 recycles、50 diffusion steps、1 sample 和 fused unchunked。
+  双臂都应用 kit 的一级确定性设置，包括关闭 MSA 列 masking。两个模式分别用
+  PID 663631、771217 处理全部请求，两次 `exact` 均为 `configured`。
+  两对 CIF 的 ATOM 记录逐行相同。两次请求的 pLDDT（0–1）均为 0.46107578，
+  pTM 均为 0.19335090。worker 就绪后的首个／后续请求往返为
+  `off` 15.43／1.75 秒，`exact` 5.18／1.30 秒，每档各一次。attempt
+  `cdd2d1fc2a774a36915c76ba12ad8d2b`、`2678b196eef040329f09f1573f98651f`。
+  禁用 MSA 列 masking 改变了原配置下的采样条件，该项用于定位差异。
+  原配置下，旧 `exact` worker 在 H800 GPU 5 报告 `configured`，但 raw
+  回执的 `alloc_export` 记录 allocator 已初始化，未导出 `expandable_segments`，
+  attempt `6a097c0bbe28451fa62389d68a86fca5`。新 worker 在 load lease 内先
+  arm kit，再恢复 CUDA RNG 和加载模型。H800 GPU 4 的实际回执确认
+  `alloc_export: exported`，PID 940636 两次均以 `configured` 交付，
+  worker 就绪后的请求往返为 4.69／1.18 秒，attempt
+  `f54d5592faeb4a46b38719afb57c9ea6`。与同卡已归档的原设置 `off`
+  `da782c5c9c8946d4bbe8a3be85b87cd1` 比较，两对 Cα RMSD 为 0.07、0.03 Å
+  （65/65），pLDDT 为 0.46050036→0.46094927、0.46080565→0.46064517。
+  allocator 启动修复和原设置的坐标、评分等价是两项独立验收。
+- **Protenix v2**。在 TY3 H800 GPU 6 的原 65 残基、seed 17、3 recycles、
+  50 diffusion steps 和 1 sample 的同卡双请求中，模型就绪和前后向共 5 次
+  采集的 Torch CUDA RNG 状态逐字节相同，CPU RNG 状态不同。两对 `off`／`exact`
+  RMSD 为 1.42、0.95 Å（每对 65/65 Cα）。次轮把两个 `exact` 请求前向前的
+  Torch CPU RNG 恢复为对应 `off` 状态，保留相同 CUDA 状态。实际请求的 MSA
+  有两行，两次前向前后对应的 CPU 和 CUDA 状态均相等。两对 RMSD 仍为 1.51、
+  0.68 Å，pLDDT 和 pTM 仍有差异。CPU RNG 偏移无法单独解释差异。`off`、
+  `exact`、CPU replay 的 attempt 分别为 `ffbf1142fe404b9ebd9d0062d79cd23b`、
+  `8673d553f5954fb9a03fd8d46cac22b7`、`3078f321796e47c19f18aae0a702d41e`。
+  另在同一 H800 GPU 6 为两档设置 kit 的一级确定性配方，将参考 scatter 放入
+  只读容器 bind，保持原输入、权重及算术精度。`off` 在解释器启动时加载配方，
+  `exact` 由 worker 调用 kit 时加载。若在 `exact` 的解释器启动时预加载 kit
+  `sitecustomize`，kit 会把它当作另一条激活入口，返回未激活报告，见
+  `2d05190f7a784e9d98f283704fa1a846`。切回 worker 入口后两档均交付两份结构。
+  两对 Cα RMSD 为 0.81、0.63 Å（65/65），pLDDT（0–1）为
+  0.51722703→0.51934154、0.54861066→0.55265302，pTM 也有差异。两档各一次加载、
+  一个 PID。首个／后续 `infer.run_seconds` 为 `off` 4.28／3.10 秒，
+  `exact` 9.01／1.20 秒，各计一次。attempt 为 `4e6afcce341e452d929ca0a5934ce5c9`、
+  `706b1956f47a4535ad162b6999358add`。诊断的两个请求进出前向时 CUDA RNG
+  相同，Torch CPU RNG 仍有差异。
+  在同一确定性配方下再逐请求恢复 `off` 的 Torch CPU RNG，
+  attempt `01a847c0807e430e9fb4f6a5bc041bc6` 的两次前向前后 CPU 和 CUDA
+  状态均对应相同。与同一份确定性 `off` 相比，RMSD 收窄至 0.05、0.04 Å，
+  CIF ATOM 记录仍不同。pLDDT（0–1）为 0.51722703→0.51723043、
+  0.54861066→0.54888212，pTM 为 0.33303851→0.33294001、
+  0.32743901→0.32757676。`exact` 两次均为 `applied`，一次加载处理两次请求，
+  `infer.run_seconds` 为 8.56／1.15 秒。该对照说明两项数值条件一起收窄了
+  这两次请求的差异，残差来源尚未确定。
+
+两项 TY3 诊断的 Uplift 公开回执、配对坐标、worker trace 和 Structset 评分
+保存在 `/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-ty3-worker-numerics.SAGAkGwd`。
 
 ### OpenDDE 1.1.1 served runner 的同卡验收
 

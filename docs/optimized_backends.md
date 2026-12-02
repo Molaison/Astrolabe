@@ -90,7 +90,7 @@ does not establish numerical equivalence, GPU fit, or throughput.
 |---|---|---|
 | `protenix` | `exact`, explicit `fast`, `big` | The v2 worker arms the kit inside the load lease before CUDA RNG setup, then loads the same preset and checkpoint through the upstream runner hooks. Activation checks the installed sampler and prediction patches. The loader retains the selected LayerNorm backend. The old constraint checkpoint requires its own model adapter. |
 | `chai1` | `exact` | The daemon preserves the module patched by `chai1_opt.enable(...)` and uses the kit's resident component loader. Requires the unmodified stock wheel and an explicit inference seed. |
-| `esmfold2` | `exact` | The model loader arms the kit and configures the loaded model and builder before the first staged forward. This is ESMFold2 only; `esmfold` is a different model family. |
+| `esmfold2` | `exact` | The load lease arms the kit before CUDA RNG restoration. The loader configures the loaded model and builder before the first staged forward. This kit targets Biohub ESMFold2. |
 | `opendde` | `off`, `exact` | An explicit Anthropic selection serves the installed OpenDDE 1.1.1 `opendde_v1` model on one device. Both modes use the upstream resident runner. The default native route uses the vendored `266ce4c` staged forward. |
 | `rf3` | `exact` | The isolated RF3 worker arms the kit before importing the engine and requires the configured graph and FPF reports before the first fold. Use the patched interpreter and an unmodified checkout at the kit's Foundry pin; the worker refuses to replace another Foundry version. |
 
@@ -102,12 +102,13 @@ evaluator registry (20 backends; `mol1` and `mol-1` count as one).
 
 | Status | Evaluators | Qualification boundary |
 |---|---|---|
-| Exact structures delivered on H800; numerical parity open | ESMFold2, Protenix v2 | ESMFold2 reported a configured provider. Protenix reported an applied provider after binding the resident runner hooks. Both showed coordinate and confidence differences under the existing seed and precision settings. |
+| Exact structures delivered on H800; original numerics still differ | ESMFold2 | Exact reported a configured provider. The kit's level-1 diagnostic, including disabling MSA column masking, matched published ATOM records and confidence values on two paired requests. |
+| Exact structures delivered on H800; original numerics still differ | Protenix v2 | The worker reported the installed runner hooks as applied. Combining the kit's deterministic recipe with restoration of the stock Torch CPU RNG reduced the paired coordinate differences. Published coordinates and confidence values still differed. |
 | Same-input GPU parity at the kit pin | RF3 | The restored Foundry `4010e3e2e` deployment reproduced the coordinate and confidence match on a second RTX 3090, with two requests and one load per worker. The worker rejects the site's `e760139` source. |
 | Served GPU parity under the deterministic recipe | OpenDDE 1.1.1 | On two matched requests, the recipe gave identical CIFs and published confidence values for served `off` and `exact`. Native 1.0.0 produced different atom coordinates and confidence values with both the original settings and the deterministic recipe. |
-| Exact delivered from main; numerical parity open | Chai-1 | The pinned wheel used one exact model load for both requests. Matched inputs on the same RTX 3090 showed coordinate and confidence differences. The deployed vendored source also exposes cyclic encoding absent from the kit wheel. |
+| Pinned-wheel GPU parity under the deterministic recipe | Chai-1 | Two matching requests on the same RTX 3090 had identical published coordinates and confidence values. Exact used one model load. The original settings showed differences, and cyclic encoding remains specific to the vendored source. |
 | Published kit pins a different model | licensed AF3, Boltz-1, ESMFold v1 | The real Astrolabe CLI refused these three exact requests. The corresponding kits pin OF3-converted P2, Boltz-2 and ESMFold2. |
-| No corresponding kit for this backend | AF2, Mol-1, RhoFold, DRfold2, NUMonomer, Zfold, RNAbpFlow, BioEmu2 | AF2 initial-guess is not the generic AF2 evaluator. BioEmu2 generates an ensemble; a predicted structure is not a substitute. |
+| No corresponding kit for this backend | AF2, Mol-1, RhoFold, DRfold2, NUMonomer, Zfold, RNAbpFlow, BioEmu2 | The real CLI refused the generic AF2 and Mol-1 exact requests with their original assets. The AF2 kit is for the `dl_binder_design` initial-guess path. |
 | No neural prediction | Sequence, Dummy, generated structures, Rosetta crystal scoring | Keep the existing evaluation; there is no learned forward to replace. |
 
 No existing production configuration was switched. To qualify a deployment,
@@ -144,9 +145,11 @@ configures a model, the same report changes to `applied="configured"` with the
 model's applied levers; that qualified form can be published as active. The
 Astrolabe ESMFold2 worker can serve repeated requests as a daemon. Its staged
 forward bypasses the first-fold hook, so the loader calls `stack.apply_to` under
-the model load lease. Both daemon and one-shot execution require a configured
-report before the first forward and publish it as `execution_provider` in the
-native output. Select `esmfold2` through `ASTROLABE_MODEL_PROVIDERS`; raw
+the model load lease. The lease arms the allocator before CUDA RNG restoration.
+Both daemon and one-shot execution require a configured report before the first
+forward and publish it as `execution_provider` in the native output. The raw
+report's `alloc.alloc_export` records whether the allocator policy was exported.
+Select `esmfold2` through `ASTROLABE_MODEL_PROVIDERS`. Raw
 `ESMFOLD2_OPT` activation and the kit's force override are not accepted.
 The existing `biohub/ESMFold2` and `biohub/ESMFold2-Fast` model names select
 the kit variants `full_msa` and `fast` respectively; both request kit **mode**
@@ -191,6 +194,13 @@ Install the kit from this checkout in the worker interpreter. The first
 commit exports the allocator before the Torch GPU probe. The second keeps
 the public `StructureCandidates` type name for daemon replies. Use the
 published revision for `mode: off`.
+
+Set `CHAI_DETERMINISTIC=1` in the worker environment for both stock-wheel modes
+to apply the kit's deterministic recipe. The resident worker supplies the
+cuBLAS workspace default and disables TorchScript profiling by default for this
+recipe. The kit uses eager inference in deterministic exact mode. Two matched
+requests on the same RTX 3090 had identical published ATOM records, pLDDT and pTM
+in the two modes. [GPU runs and timings](development/08_evaluator_score_execution.md#原配置复跑与确定性对照).
 
 The gate is visible in the pinned
 [`check_pins.py` byte comparison](https://github.com/anthropics/uplifting-biomolecular-modeling/blob/f4f62fa6592ae4938d49b1757bea0cfeff9f468e/chai1/stock/check_pins.py#L174)
