@@ -472,6 +472,16 @@ RF3 的常规 Foundry `e760139` 和已验收 `4010e3e2` 在 RF3 推理引擎、
   pLDDT（0–1）从 `off` 的 0.460603、0.460669 变为 0.460244、0.460256。
   原 GPU 4 的同卡对照为 0.14 Å，原生重跑为 0.09 Å。现有对照仍未确认坐标
   和置信度等价。
+  又在 TY3 H800 GPU 4 用原冻结双请求配置、固定 Biohub/ESMC 权重、
+  `fused` 和 `chunk_size: null` 各运行一组 `off`、`exact`。两组各交付
+  两份结构，各组使用一个 PID 和 model ID。`exact` 两次均为 `configured`。
+  对应两步 Cα RMSD 为 0.00 和 0.14 Å，各对齐 65 个 Cα。`off` 进程内及
+  `exact` 进程内的同输入两次请求分别相差 0.08 和 0.11 Å。两步整链
+  pLDDT（0–1）为 0.460500→0.460636、0.460806→0.460522。
+  从 worker 就绪后计，首个及后续请求为 `off` 6.59、1.53 秒和
+  `exact` 9.66、1.14 秒。attempt `da782c5c9c8946d4bbe8a3be85b87cd1`、
+  `0305c9b8791344f491ef1fd639a5b0cd`。公开回执保存在
+  `/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-esmfold2-paired-replay.UtWnKKnk`。
 - **Protenix v2**。TY3 同一张 H800 GPU 6 以原输入、模板、权重和种子重新启动
   `off`，attempt `5df2c85e23774e4cbd84545f00dbcdfd` 交付两次请求。与原 `off`
   逐步骤配对，65/65 Cα 的 RMSD 分别为 4.28 和 1.23 Å，原 `off`／`exact`
@@ -488,7 +498,14 @@ RF3 的常规 Foundry `e760139` 和已验收 `4010e3e2` 在 RF3 推理引擎、
   0.519783→0.524378、0.556665→0.549282。加载、首个及后续
   `infer.run_seconds` 为 `off` 38.61、4.73、2.64 秒和 `exact`
   36.06、9.72、0.99 秒，每档各一次，使用已部署的 JIT 缓存。
-  接入证据支持显式模式，数值差异仍需判定。公开回执在
+  同一候选、同一 GPU 再复跑一组，跨模式 RMSD 为 4.09 和 0.34 Å。
+  与各自模式的上一组逐步比较，`off` 自身为 2.08 和 1.09 Å，`exact`
+  自身为 4.38 和 0.96 Å。第二组 pLDDT 为 0.522288→0.517926、
+  0.552777→0.553896，两个步骤的差值方向都和第一组相反。
+  首请求及暖请求的 `infer.run_seconds` 为 `off` 3.64、2.53 秒和
+  `exact` 6.31、1.02 秒。attempt `a08ed8a0b2a94c988d0579a2fce8b67b`、
+  `809b114710374bc5aca532e04ba86e3c`。两组同条件复跑显示模式内和
+  模式间都有波动。公开回执在
   `/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-protenix-main-exact.itSWb4VI`。
 - **原 AF3、Boltz-1、ESMFold v1、OpenDDE**。用本地 `main` 的 `1be81d1`
   在已登记的原生模型资产上走真实 `astrolabe run`，四项仍均只报 provider
