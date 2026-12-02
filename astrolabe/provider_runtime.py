@@ -203,6 +203,17 @@ def prepare_provider_spec(spec: Any) -> Any:
                 raise ProviderConfigError(f"Select {backend} through {PROVIDER_ENV}, not {variable}")
             _require_exact_without_overrides(selection, {**os.environ, **(getattr(spec, "env", None) or {})})
             startup_env[variable] = ""
+        if backend == "chai1":
+            configured_env = {**os.environ, **(getattr(spec, "env", None) or {})}
+            deterministic = configured_env.get("CHAI_DETERMINISTIC", "").strip()
+            if deterministic not in {"", "0", "1"}:
+                raise ProviderConfigError("CHAI_DETERMINISTIC must be 0 or 1")
+            if deterministic == "1":
+                startup_env.update(
+                    CHAI_DETERMINISTIC="1",
+                    CHAI_JIT_PROFILING_OFF=configured_env.get("CHAI_JIT_PROFILING_OFF", "1"),
+                    CUBLAS_WORKSPACE_CONFIG=configured_env.get("CUBLAS_WORKSPACE_CONFIG", ":4096:8"),
+                )
         if backend == "opendde":
             # The pinned served kit uses this stock LayerNorm in both modes.
             configured_env = {**os.environ, **(getattr(spec, "env", None) or {})}

@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 import importlib
+import os
 from pathlib import Path
 import subprocess
 import threading
@@ -615,6 +616,8 @@ def activate_provider(
                 f"{api.module}.{api.function} is absent; the selected kit is not installed"
             )
         kwargs: dict[str, Any] = {"strict": True}
+        if selection.spec.backend == "chai1" and os.environ.get("CHAI_DETERMINISTIC") == "1":
+            kwargs["det"] = 1
         if api.startup_env == "ESMFOLD2_OPT":
             variant = selection.env.get("ESMFOLD2_VARIANT")
             if variant:

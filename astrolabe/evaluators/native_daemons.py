@@ -898,6 +898,11 @@ def _chai1_factory(settings: dict[str, Any]) -> Callable[[dict[str, Any]], Any]:
                 f"Chai-1 kit {provider_request.get('mode')} requires the pinned stock wheel; "
                 f"this evaluator selects the vendored Chai source at {vendor}"
             )
+    stock_numerics = None
+    if stock and not exact and os.environ.get("CHAI_DETERMINISTIC") == "1":
+        from chai1_opt.det import apply
+
+        stock_numerics = apply(1)
 
     placement = "component_cpu_offload"
     if stock:
@@ -951,6 +956,7 @@ def _chai1_factory(settings: dict[str, Any]) -> Callable[[dict[str, Any]], Any]:
                 parameters
             ),
             "module_path": chai_evaluator._CHAI1_MODULE_PATH,
+            **({"stock_numerics": stock_numerics} if stock_numerics is not None else {}),
             **({"component_state": component_state} if component_cache is not None else {}),
         }
 
