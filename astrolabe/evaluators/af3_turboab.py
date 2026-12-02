@@ -8,7 +8,7 @@ import shutil
 from collections.abc import Mapping
 from pathlib import Path
 
-from astrolabe.af3_turboab_assets import PROTEIN_DATABASES, SUBSETS
+from astrolabe.af3_turboab_assets import DATABASE_ENV, PROTEIN_DATABASES, SUBSETS
 
 
 @dataclasses.dataclass(frozen=True)
@@ -47,7 +47,7 @@ def turboab_settings(config, *, check_paths, allow_unresolved=False):
         raise ValueError("datapipeline settings are required")
     db_root = paths.get("turboab_db_dir")
     if db_root is None:
-        db_root = os.environ.get("ASTROLABE_TURBOAB_DB")
+        db_root = os.environ.get(DATABASE_ENV)
     if not isinstance(db_root, str) or not db_root.strip() or db_root == "???":
         if not allow_unresolved:
             raise ValueError("set ASTROLABE_TURBOAB_DB or datapipeline.turboab_db_dir")
@@ -62,16 +62,24 @@ def turboab_settings(config, *, check_paths, allow_unresolved=False):
     if not check_paths:
         return None
 
-    from astrolabe.pre_eval_hooks.af3_antibody_msa_cache import _resolve_af3_turboab_db_dir
-
     subsets = {subset for chains in selection.values() for subset in chains.values()}
     root = Path(os.path.expandvars(db_root)).expanduser().resolve()
-    # A direct subset directory must match the selected subset when its name
-    # identifies it. A common root can supply both subdirectories.
+    databases = resolve_databases(root, subsets)
+    executable = shutil.which(os.path.expanduser(command or "jackhmmer"))
+    if executable is None:
+        raise ValueError(f"Jackhmmer executable not found: {command or 'jackhmmer'}")
+    selection = {state: dict(chains) for state, chains in selection.items()}
+    return TurboAbSettings(selection, databases, Path(executable).resolve(), workers)
+
+
+def resolve_databases(root: Path, subsets):
+    from astrolabe.pre_eval_hooks.af3_antibody_msa_cache import _resolve_af3_turboab_db_dir
+
     if not root.is_dir():
         raise FileNotFoundError(f"AF3 TurboAb database directory does not exist: {root}")
     databases = {}
     subset_names = {name.lower() for name in SUBSETS}
+    # A directly configured subset directory must match the requested subset.
     for subset in sorted(subsets):
         direct = (
             len(subsets) == 1 and not (root / subset).is_dir()
@@ -80,11 +88,7 @@ def turboab_settings(config, *, check_paths, allow_unresolved=False):
         databases[subset] = _resolve_af3_turboab_db_dir(
             root, subset=subset, required_files=PROTEIN_DATABASES.values(), allow_direct=direct,
         ).resolve()
-    executable = shutil.which(os.path.expanduser(command or "jackhmmer"))
-    if executable is None:
-        raise ValueError(f"Jackhmmer executable not found: {command or 'jackhmmer'}")
-    selection = {state: dict(chains) for state, chains in selection.items()}
-    return TurboAbSettings(selection, databases, Path(executable).resolve(), workers)
+    return databases
 
 
 class TurboAbMsa:

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 
+from astrolabe.af3_turboab_assets import DATABASE_ENV
 from astrolabe.backend_catalog import BACKENDS
 from astrolabe.ph_protocol import PROPKA_PYTHON_KEY
 from astrolabe.predocker_config import predocker_implementation
@@ -68,6 +69,15 @@ def selected_configuration(cfg, *, runner_commands: dict[str, str] | None = None
             return OmegaConf.to_container(options, resolve=False)[field]
 
     raw = OmegaConf.to_container(cfg, resolve=False)
+    hook = (raw.get("pre_eval_hooks") or {}).get("af3_antibody_msa_cache")
+    if isinstance(hook, dict):
+        options = cfg.pre_eval_hooks.af3_antibody_msa_cache
+        hook["enabled"] = planning_value(options, "enabled") if "enabled" in options else False
+        if hook["enabled"] and hook.get("data_pipeline_command"):
+            for field in ("af3_turboab_db_dir", "custom_msa_db_dir", "af3_turboab_db_subset"):
+                if field in hook:
+                    value = planning_value(options, field)
+                    hook[field] = None if _uses_runner_env(value, DATABASE_ENV) else value
     site_envs = raw.get("subprocess_envs")
     site_opendde = site_envs.get("opendde") if isinstance(site_envs, dict) else None
 
@@ -167,12 +177,22 @@ def selected_configuration(cfg, *, runner_commands: dict[str, str] | None = None
                     if field in merged:
                         terms[alias][field] = planning_value(merged, field)
                 if key == "alphafold3" and "turboab" in merged:
-                    terms[alias]["turboab"] = OmegaConf.to_container(merged, resolve=False)["turboab"]
+                    turboab = planning_value(merged, "turboab")
+                    terms[alias]["turboab"] = (
+                        OmegaConf.to_container(turboab, resolve=True) if OmegaConf.is_config(turboab) else turboab
+                    )
+                    if turboab is None:
+                        continue
                     datapipeline = merged.get("datapipeline")
-                    if OmegaConf.is_dict(datapipeline) and "jackhmmer_binary_path" in datapipeline:
-                        terms[alias].setdefault("datapipeline", {})["jackhmmer_binary_path"] = planning_value(
-                            datapipeline, "jackhmmer_binary_path",
-                        )
+                    if OmegaConf.is_dict(datapipeline):
+                        for field in ("turboab_db_dir", "jackhmmer_binary_path"):
+                            if field in datapipeline:
+                                terms[alias].setdefault("datapipeline", {})[field] = planning_value(datapipeline, field)
+                        expression = OmegaConf.to_container(datapipeline, resolve=False).get("jackhmmer_binary_path")
+                        if runner_commands is not None and expression == "${hmmer.jackhmmer}":
+                            runner_commands[
+                                f"evaluator.evaluator_terms.{alias}.datapipeline.jackhmmer_binary_path"
+                            ] = expression
             elif family == "mutator":
                 merged = merge_component_config(cfg[family], MUTATOR_DEFAULTS.get(kind.lower(), ()), term, resolve=False)
                 for field in ("predocker", "runtime_key"):
@@ -197,6 +217,7 @@ def plan_environment(raw, *, requirements=None):
     if requirements is None:
         requirements = task_requirements(raw, inspect_installation=False)
     required = {}
+    turboab_databases = {}
 
     def add(name, reason):
         reasons = required.setdefault(name, [])
@@ -215,6 +236,16 @@ def plan_environment(raw, *, requirements=None):
                     names = ("opendde-v2",)
             for name in names:
                 add(name, f"{family}.{family}_terms.{alias}")
+            if family == "evaluator" and kind == "alphafold3" and definition.get("turboab") is not None:
+                reason = f"evaluator.evaluator_terms.{alias}.turboab"
+                turboab = definition["turboab"]
+                if not isinstance(turboab, dict) or any(not isinstance(chains, dict) for chains in turboab.values()):
+                    raise ValueError(f"{reason}: expected a mapping of folding states to antibody chains.")
+                add("af3-turboab", reason)
+                turboab_databases[reason] = {
+                    "path": (definition.get("datapipeline") or {}).get("turboab_db_dir"),
+                    "subsets": sorted({subset for chains in turboab.values() for subset in chains.values()}),
+                }
 
     for alias, definition in usage.predocker_terms.items():
         kind = predocker_implementation(str(definition.get("_type") or ""), definition)
@@ -226,6 +257,16 @@ def plan_environment(raw, *, requirements=None):
             names = _PROCESSOR_SOFTWARE[kind]
         for name in names:
             add(name, f"predocker.predocker_terms.{alias} ({kind})")
+
+    hook = (raw.get("pre_eval_hooks") or {}).get("af3_antibody_msa_cache")
+    if "alphafold3" in required and isinstance(hook, dict) and hook.get("enabled") and hook.get("data_pipeline_command"):
+        reason = "pre_eval_hooks.af3_antibody_msa_cache"
+        add("af3-turboab", reason)
+        turboab_databases[reason] = {
+            "path": hook.get("af3_turboab_db_dir") or hook.get("custom_msa_db_dir"),
+            "subsets": [str(hook.get("af3_turboab_db_subset") or "VHH")],
+            "external_pipeline": True,
+        }
 
     initializer = raw.get("initializer") or {}
     mode = str(initializer.get("mode") or "").lower()
@@ -272,6 +313,8 @@ def plan_environment(raw, *, requirements=None):
                 "required_by": required[name],
                 "install": "container" if name in IMAGE_SOFTWARE else "site",
                 "recipe": SOFTWARE[name].asset_source,
+                "asset_policy": SOFTWARE[name].asset_policy,
+                "license_id": SOFTWARE[name].license_id,
                 "host_envs": list(SOFTWARE[name].host_envs),
                 "sources": list(SOFTWARE[name].asset_urls),
             }
@@ -282,6 +325,7 @@ def plan_environment(raw, *, requirements=None):
         "required_commands": requirements["required_commands"],
         "required_env_keys": requirements["required_env_keys"],
         "required_hole_assets": requirements["required_hole_assets"],
+        "turboab_databases": turboab_databases,
         "selector_backends": selector_backends,
         "conditional_software": conditional_software,
     }

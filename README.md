@@ -50,10 +50,27 @@ astrolabe setup --profile protein
 ```
 
 The `protein` profile selects AlphaFold 2 and LigandMPNN. The `af3` profile
-requires `--af3-weights /path/to/authorized/models`. Use `--software` for a
-specific catalog selection. `--dry-run` and `--json` print a plan without
+includes the AF3-TurboAb database and requires
+`--af3-weights /path/to/authorized/models`. Use `--software` for a specific
+catalog selection. `--dry-run` and `--json` print a plan without
 downloads or writes. Model installation uses the source checkout's existing
 container installer. See [the first-run guide](docs/getting_started.md).
+
+To install for the exact command you plan to run, put its full argument list
+after `--command`. For example, preview the requirements of this antibody
+design, using your own target alignment:
+
+```bash
+astrolabe setup --dry-run --command design antibody -t vhh -o outputs \
+  --framework vhh_7eow --target-homology target.a3m --af3-turboab VHH
+```
+
+For installation, omit `--dry-run` and put your installer options, such as
+`--af3-weights` and any required `--accept-license`, before `--command`.
+The installer reuses existing assets and fetches missing public assets.
+The TurboAb option selects Jackhmmer and the antibody FASTAs. See the
+[container guide](container/README.md#task-driven-partial-images) for runner
+selection and site-provided dependencies.
 
 The repository may require access through your GitHub account while the
 manuscript is in preparation. A supplied `astrolabe-source.tar.gz` can instead

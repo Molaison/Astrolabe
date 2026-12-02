@@ -45,6 +45,11 @@ def finish_config(
     run_config: RunConfig,
     resolve_print: bool = False,
 ) -> int:
+    capture = getattr(ns, "_capture_run_config", None)
+    if capture is not None:
+        capture(cfg)
+        return 0
+
     if bool(getattr(ns, "print_config", False)) or bool(getattr(ns, "dry_run", False)):
         print(OmegaConf.to_yaml(cfg, resolve=resolve_print))
         if bool(getattr(ns, "dry_run", False)):

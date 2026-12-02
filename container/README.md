@@ -30,15 +30,28 @@ or at the site.
 ```bash
 python scripts/install.py --task release_protein --plan
 python scripts/install.py --config /path/to/run.yaml --overlay /path/to/site.yaml --plan
+./scripts/astrolabe setup --dry-run --command run --task release_protein
 ```
+
+Use `--command` with `run`, `paper run`, and the design, refine, and benchmark
+presets that compose a run configuration. Installer options go before
+`--command`. You can choose the generated site profile with `--site-name`.
+The successful install prints the runner to use for that command. Specialized
+workflows such as `refine interface` and `posthoc refold-run` have independent
+configuration and use the explicit site/software installation routes below.
 
 `--config` uses the same layering as `astrolabe run --standalone`.
 `--task` and `--config` may be combined to layer a standalone file over a
 task template. `--overrides` and `--overrides-file` use run CLI syntax. The
 installer checks stage selections, transition gates, initializer choices,
 selected mutator Predockers and needed losses, not every component definition.
-An AF3 service attachment retains the local AF3 input/chemistry package, but
-does not install or check model weights or HMMER for the service.
+An AF3 service attachment needs the local AF3 input/chemistry package.
+TurboAb still needs Jackhmmer and the antibody FASTAs on the coordinator.
+The installer reuses `ASTROLABE_TURBOAB_DB` or the configured database when
+supplied. It downloads the pinned archive containing both VHH and IgG when
+no database is configured. Archived antibody paper protocols that specify an
+external data-pipeline command still use the configured
+`ASTROLABE_AF3_DATA_PIPELINE` script.
 
 For Selector providers, see the [known installation-plan gap](../docs/architecture_convergence.md#selector-environment-handoff).
 A current plan can omit the selected optional provider or list PyRosetta for
@@ -77,7 +90,7 @@ versions are not claimed to match the managed image.
 | Selected tool | Installation routes |
 |---|---|
 | AF2, AF3, Boltz, Chai-1, Protenix, RhoFold, ESM and MPNN families | Install the selected shared-prefix code; supply authorized assets or use the catalog's supported prefetch. |
-| HMMER, USalign, DSSP, Open Babel, AutoDock Vina, Meeko | Install the selected image tool or supply the matching installer path. HMMER also recognizes all required commands on PATH when they share a bin directory. |
+| HMMER, USalign, DSSP, Open Babel, AutoDock Vina, Meeko | Install the selected image tool or supply the matching installer path. HMMER also recognizes the selected executables on PATH when they share a bin directory. |
 | AutoDock-GPU/AutoGrid4, HADDOCK3, fpocket | Use an existing executable or install upstream and bind it. The installer recognizes these selected tools on PATH; HADDOCK3 also accepts an explicit wheel. |
 | DPLM, Biohub ESMFold2, OpenDDE, RPXDock, RAPiDock, SurfDesign/SurfPro and Mol-1 | Use the applicable `--setup-host-envs` recipe or provide an existing compatible interpreter, source and assets. RAPiDock remains disabled as a Predocker. |
 | RF3/RFD3, RFD4, BioEmu2, RNA evaluators, Proton-PottsMPNN, DynamicMPNN, CarbonDesign and PLACER | Supply the pinned or configured site runtime. Mount its Python, source and assets via the corresponding options or `--extra-bind`; keep paths in the task/environment pointed at the mounted locations. |

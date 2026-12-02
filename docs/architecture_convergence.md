@@ -902,6 +902,18 @@ backend options to choose software and vendor source. The run initializes only
 Predockers referenced by its selected mutators. Environment planning does not
 load models or require unselected environment interpolations.
 
+`setup --command` hands the parsed subcommand's effective config to that
+planner before run output or configuration dumps are written. The VHH
+antibody preset selected AF3-TurboAb and Jackhmmer when enabled. The same
+command with plain AF3 or Protenix omitted both. The host `runtime` profile
+selected the antibody database and exported its path. A separate `run`
+configuration selecting TurboAb IgG fetched the public archive into an
+empty installer root and reused it on retry. With a prebuilt AF3 image and
+the site's CPU startup dependencies, the generated runner imported AF3,
+read the mounted IgG database, ran Jackhmmer and passed strict Doctor.
+An explicitly supplied VHH-only directory was rejected for the IgG task.
+The check reused an existing image and ran no GPU inference.
+
 The shared image owns a single locked Python/CUDA runtime. A partial image
 installs selected roots and their locked dependency closure. An incremental
 image adds missing software to an explicit read-only parent SIF; an image

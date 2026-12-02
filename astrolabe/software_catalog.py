@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass
 import json
 from typing import Iterable
 
+from astrolabe.af3_turboab_assets import RELEASE, RELEASE_URL
 from astrolabe.rna_backend_catalog import RNA_BACKENDS
 
 
@@ -101,6 +102,11 @@ SOFTWARE: dict[str, SoftwareSpec] = {
     "hmmer": SoftwareSpec(
         "hmmer", "Sequence search executables selected by data-pipeline options",
         "system", "Install the Ubuntu HMMER package in the container or bind an existing compatible bin directory.",
+    ),
+    "af3-turboab": SoftwareSpec(
+        "af3-turboab", "VHH and IgG search databases for AF3-TurboAb",
+        "public", "Reuse the configured FASTAs or fetch the pinned AF3-TurboAb archive.",
+        requires=("hmmer",), asset_urls=(RELEASE_URL,), revision=RELEASE,
     ),
     "openbabel": SoftwareSpec(
         "openbabel", "Small-molecule format conversion",

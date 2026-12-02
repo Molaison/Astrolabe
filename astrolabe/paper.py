@@ -122,7 +122,7 @@ def register_commands(subparsers) -> None:
     run.add_argument("--dump-config", default=None, help="Write the composed YAML to this path.")
     run.add_argument("--print-config", action="store_true", help="Print the composed YAML before execution.")
     run.add_argument("--dry-run", action="store_true", help="Compose/print only; no model loading or inference.")
-    cli_defs.set_handler(run, _run)
+    cli_defs.set_handler(run, _run, _composes_run_config=True)
 
     from astrolabe.paper_baselines import METHODS
     baseline = sub.add_parser("baseline", help="Run a source-grounded external comparator or study adapter.")
@@ -361,6 +361,10 @@ def _run(ns):
             with open_dict(cfg):
                 cfg = OmegaConf.merge(cfg, OmegaConf.from_dotlist([item.lstrip("+") for item in overrides]))
         validate_execution_selection(cfg)
+        capture = getattr(ns, "_capture_run_config", None)
+        if capture is not None:
+            capture(cfg)
+            return 0
         if ns.print_config or ns.dry_run:
             print(OmegaConf.to_yaml(cfg, resolve=False))
         if dump:

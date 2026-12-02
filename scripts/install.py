@@ -1933,6 +1933,54 @@ def _append_bind(binds: list[str], host_path: Path, container_path: str) -> None
         binds.append(bind)
 
 
+def _prepare_turboab_databases(
+    root: Path, databases: dict, *, clone_root: str | None, dry_run: bool,
+) -> tuple[list[str], dict[str, str], list[Path]]:
+    from astrolabe.af3_turboab_assets import (
+        DATABASE_ENV, PROTEIN_DATABASES, SUBSETS, TURBOAB_FASTAS, install_database, managed_database,
+    )
+    from astrolabe.evaluators.af3_turboab import resolve_databases
+    from astrolabe.pre_eval_hooks.af3_antibody_msa_cache import _resolve_af3_turboab_db_dir
+
+    published = managed_database(_expand(clone_root) if clone_root else root / "repos")
+    env_override = os.environ.get(DATABASE_ENV)
+    binds = []
+    files = []
+    destinations = []
+    fallback = None
+    requirements = databases.values() if databases else ({"path": None, "subsets": SUBSETS},)
+    for requirement in requirements:
+        configured = requirement["path"]
+        supplied = env_override if configured is None else configured
+        if supplied is not None:
+            if not isinstance(supplied, str) or not supplied.strip() or "${" in supplied or supplied == "???":
+                raise ValueError(f"Invalid AF3-TurboAb database directory: {supplied!r}")
+            target = Path(os.path.expandvars(os.path.expanduser(supplied))).absolute()
+            host = target.resolve()
+        else:
+            host = published
+            target = Path("/databases/af3-turboab")
+        if not dry_run:
+            if supplied is None or (host == published and not host.exists()):
+                install_database(host)
+            if requirement.get("external_pipeline"):
+                subset = requirement["subsets"][0]
+                subset_dirs = (_resolve_af3_turboab_db_dir(host, subset=subset),)
+                names = TURBOAB_FASTAS
+            else:
+                subset_dirs = resolve_databases(host, requirement["subsets"]).values()
+                names = PROTEIN_DATABASES.values()
+            files.extend(directory / name for directory in subset_dirs for name in names)
+        _append_bind(binds, host, f"{target}:ro")
+        destinations.append(str(target))
+        if configured is None:
+            fallback = str(target)
+    if fallback is None and len(set(destinations)) == 1:
+        fallback = destinations[0]
+    defaults = {DATABASE_ENV: fallback} if fallback else {}
+    return binds, defaults, list(dict.fromkeys(files))
+
+
 def _require_path(
     host_path: Path | None,
     *,
@@ -3973,6 +4021,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--overrides", help="Hydra task overrides, as in astrolabe run.")
     p.add_argument("--overrides-file", help="Hydra override file, as in astrolabe run.")
     p.add_argument("--plan", action="store_true", help="Print the task dependency plan as JSON and exit.")
+    p.add_argument(
+        "--command", nargs=argparse.REMAINDER, metavar="ASTROLABE_ARGS",
+        help="Derive software from an Astrolabe run or preset. Put this option and the full command arguments last.",
+    )
     p.add_argument("--from-sif", help="Inherit a managed partial SIF and install only missing image software.")
     p.add_argument("--oci-base-archive", help="Use a local OCI archive of the exact base digest for a fresh build.")
     p.add_argument("--site-software", action="append", default=[], metavar="NAME",
@@ -4041,8 +4093,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--setup-host-envs",
-        action="store_true",
-        help="Run scripts/installation/env_setup.py before writing the container site profile.",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Install selected host environments. Enabled by default for task or command configuration.",
     )
     p.add_argument(
         "--host-env-profile",
@@ -4211,35 +4264,61 @@ def main(argv: list[str] | None = None) -> int:
     args.task_requirements = None
     selection = None
     runner_commands: dict[str, str] = {}
-    from_config = args.task is not None or args.config is not None
+    from_command = args.command is not None
+    if from_command:
+        if not args.command:
+            raise SystemExit("--command requires Astrolabe subcommand arguments.")
+        if any(value is not None for value in (
+            args.task, args.config, args.config_dir, args.overlay, args.overrides, args.overrides_file,
+        )) or not args.chdir:
+            raise SystemExit("Place run configuration options within --command, or use --task/--config.")
+    from_config = from_command or args.task is not None or args.config is not None
+    if args.setup_host_envs is None:
+        args.setup_host_envs = from_config
     full_needed = args.needed_softwares == "full"
     if (args.software and (full_needed or from_config)) or (from_config and full_needed):
-        raise SystemExit("--task/--config, --software and --needed-softwares full are alternative selection modes.")
+        raise SystemExit("--command, --task/--config, --software and --needed-softwares full are alternative selection modes.")
     if from_config and args.submodule_set is not None:
         raise SystemExit("Task-driven setup does not allow an unrelated --submodule-set.")
     if args.plan and not from_config:
-        raise SystemExit("--plan requires --task or --config.")
+        raise SystemExit("--plan requires --command, --task or --config.")
     try:
         if from_config:
-            from astrolabe.cli import _compose_run_task
+            from omegaconf.errors import OmegaConfBaseException
+            from hydra.errors import HydraException
+
+            from astrolabe.cli import _compose_run_task, with_command_run_config
             from astrolabe.environment_plan import plan_environment, selected_configuration
             from astrolabe.runtime_requirements import task_requirements
             from astrolabe.startup_validation import validate_startup_config
 
-            caller_directory = Path.cwd()
-            try:
-                task = _compose_run_task(argparse.Namespace(
-                    task=args.task, standalone=args.config, config_dir=args.config_dir,
-                    chdir=args.chdir, overrides=args.overrides, overrides_file=args.overrides_file,
-                    hydra_overrides=[], overlay=args.overlay,
-                ))
+            def plan_task(task):
                 validate_startup_config(task, check_dependencies=False, resolve_environment=False)
                 selected_config = selected_configuration(task, runner_commands=runner_commands)
-                args.task_requirements = task_requirements(selected_config, inspect_installation=False)
-                selection = plan_environment(selected_config, requirements=args.task_requirements)
+                requirements = task_requirements(selected_config, inspect_installation=False)
+                plan = plan_environment(selected_config, requirements=requirements)
+                for database in plan["turboab_databases"].values():
+                    path = database["path"]
+                    if isinstance(path, str) and path.strip() and "${" not in path and path != "???":
+                        database["path"] = str(Path(os.path.expanduser(os.path.expandvars(path))).absolute())
                 # The public plan keeps host values. Final Doctor resolves these
                 # environment references after the runner has applied its binds.
-                args.task_requirements["required_commands"] = selection["required_commands"] | runner_commands
+                requirements["required_commands"] = plan["required_commands"] | runner_commands
+                return plan, requirements
+
+            caller_directory = Path.cwd()
+            try:
+                if from_command:
+                    selection, args.task_requirements = with_command_run_config(args.command, plan_task)
+                else:
+                    task = _compose_run_task(argparse.Namespace(
+                        task=args.task, standalone=args.config, config_dir=args.config_dir,
+                        chdir=args.chdir, overrides=args.overrides, overrides_file=args.overrides_file,
+                        hydra_overrides=[], overlay=args.overlay,
+                    ))
+                    selection, args.task_requirements = plan_task(task)
+            except (HydraException, OmegaConfBaseException) as exc:
+                raise ValueError(str(exc)) from exc
             finally:
                 os.chdir(caller_directory)
             selected_software = tuple(selection["software"])
@@ -4253,7 +4332,7 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(str(exc)) from exc
     args.partial_runtime = from_config or bool(args.software) or bool(args.from_sif)
     if from_config and args.doctor_task:
-        raise SystemExit("--task/--config already selects the final doctor checks; omit --doctor-task.")
+        raise SystemExit("The effective run configuration already selects the final doctor checks; omit --doctor-task.")
     if not from_config and not args.doctor_task:
         if args.partial_runtime:
             args.skip_doctor = True  # The selected import/tool probes still run.
@@ -4266,8 +4345,14 @@ def main(argv: list[str] | None = None) -> int:
     # unrelated tool on PATH.
     if "hmmer" in selected_software:
         hmmer = args.hmmer_bin_dir or os.environ.get("GH_HMMER_DIR")
-        programs = [key.split(".")[-1] for key in (selection or {}).get("required_env_keys", [])
-                    if key.startswith("hmmer.")] or ["jackhmmer", "nhmmer", "hmmalign", "hmmsearch", "hmmbuild"]
+        programs = {key.split(".")[-1] for key in (selection or {}).get("required_env_keys", [])
+                    if key.startswith("hmmer.")}
+        if "af3-turboab" in selected_software:
+            programs.add("jackhmmer")
+            if any(requirement.get("external_pipeline")
+                   for requirement in (selection or {}).get("turboab_databases", {}).values()):
+                programs.update(("nhmmer", "hmmalign", "hmmsearch", "hmmbuild"))
+        programs = sorted(programs) or ["jackhmmer", "nhmmer", "hmmalign", "hmmsearch", "hmmbuild"]
         found = [shutil.which(program) for program in programs] if hmmer is None else []
         if found and all(found) and len({Path(path).parent for path in found}) == 1:
             hmmer = str(Path(found[0]).parent)
@@ -5559,18 +5644,30 @@ def main(argv: list[str] | None = None) -> int:
                 raise SystemExit(f"AF3 service {service['alias']} at {socket}: {exc}") from exc
         _append_bind(binds, socket.parent, str(socket.parent))
     if "hmmer" in selected_set:
+        container_bindir = "/usr/bin"
         if args.hmmer_bin_dir:
             hmdir = _expand(args.hmmer_bin_dir)
-            for program in args.hmmer_programs:
-                _require_path(hmdir / program, label=f"HMMER {program}", executable=True)
-            _append_bind(binds, hmdir, "/tools/hmmer/bin")
             container_bindir = "/tools/hmmer/bin"
-        else:
-            if "hmmer" in site_software:
-                raise SystemExit("Site HMMER is not on PATH; use --hmmer-bin-dir.")
-            container_bindir = "/usr/bin"
+            for program in args.hmmer_programs:
+                binary = _require_path(hmdir / program, label=f"HMMER {program}", executable=True)
+                _append_bind(binds, binary, f"{container_bindir}/{program}:ro")
+            # Apptainer prepends to the image's PATH, including its Python.
+            env_defaults["PREPEND_PATH"] = container_bindir
+        elif "hmmer" in site_software:
+            raise SystemExit("Site HMMER is not on PATH; use --hmmer-bin-dir.")
+        env_defaults["GH_HMMER_DIR"] = container_bindir
         for program in args.hmmer_programs:
             env_defaults[f"GH_{program.upper()}"] = f"{container_bindir}/{program}"
+    if "af3-turboab" in selected_set:
+        try:
+            turboab_binds, turboab_env, turboab_files = _prepare_turboab_databases(
+                root, (selection or {}).get("turboab_databases", {}),
+                clone_root=args.clone_root, dry_run=args.dry_run,
+            )
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"AF3-TurboAb setup failed: {exc}") from exc
+        binds.extend(turboab_binds)
+        env_defaults.update(turboab_env)
     if args.partial_runtime and "usalign" in selected_set and usalign_bin is None:
         env_defaults["GH_USALIGN"] = "/usr/bin/USalign"
 
@@ -5613,6 +5710,8 @@ def main(argv: list[str] | None = None) -> int:
         autogrid4_bin=autogrid4_bin,
         ananas_bin=ananas_bin,
     )
+    if "af3-turboab" in selected_set:
+        markers["af3-turboab"] = turboab_files
     if not args.dry_run:
         deferred_prefetch = (
             selected_set & CONTAINER_PREFETCH_SOFTWARE

@@ -1,14 +1,10 @@
 """Install the antibody search FASTAs published with AF3-TurboAb."""
 
-import fcntl
 import os
 import shutil
 import tempfile
 import zipfile
 from pathlib import Path
-
-from astrolabe.asset_download import download_url
-
 
 SUBSETS = ("VHH", "IgG")
 PROTEIN_DATABASES = {
@@ -18,12 +14,19 @@ PROTEIN_DATABASES = {
     "uniprot_cluster_annot_database_path": "uniprot_all_2021_04.fa",
 }
 TURBOAB_FASTAS = (*PROTEIN_DATABASES.values(), "pdb_seqres_2022_09_28.fasta")
+RELEASE = "17153101"
+RELEASE_URL = f"https://zenodo.org/records/{RELEASE}"
+DATABASE_ENV = "ASTROLABE_TURBOAB_DB"
 
 _ARCHIVE = "AF3_customMSA.zip"
-_URL = f"https://zenodo.org/records/17153101/files/{_ARCHIVE}"
+_URL = f"{RELEASE_URL}/files/{_ARCHIVE}"
 _SHA256 = "fbd2bd1f80407be65d59e248a16ebd44bae53b75aaebae3ca893ca0fe4d09e8e"
 _DOWNLOAD_BYTES = 21_577_178
 _SOURCE_SUBSETS = {"VHH": ("AF3_customMSA_Nb", "Nb"), "IgG": ("IgG", "IgG")}
+
+
+def managed_database(clone_root: Path) -> Path:
+    return clone_root / "af3-turboab" / f"zenodo-{RELEASE}" / "AF3_customMSA"
 
 
 def validate_existing_database(database: Path) -> None:
@@ -42,6 +45,10 @@ def _validate_managed_database(database: Path) -> None:
 
 def install_database(database: Path) -> None:
     """Download the pinned archive and publish the normalized directory once."""
+    import fcntl
+
+    from astrolabe.asset_download import download_url
+
     database.parent.mkdir(parents=True, exist_ok=True)
     with database.with_suffix(".lock").open("a+b") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)

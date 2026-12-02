@@ -739,7 +739,10 @@ def _compose_run_task(ns: argparse.Namespace) -> Any:
 
 
 def _cmd_run(ns: argparse.Namespace, *, configure=None) -> int:
+    capture = getattr(ns, "_capture_run_config", None)
     if getattr(ns, "finalize_run", None) or getattr(ns, "finalize_output", None):
+        if capture is not None:
+            raise ValueError("Run finalization does not select a model environment.")
         if not getattr(ns, "finalize_run", None) or not getattr(ns, "finalize_output", None):
             raise ValueError("--finalize-run and --finalize-output must be supplied together")
         run_options = any(getattr(ns, field, None) for field in (
@@ -789,6 +792,10 @@ def _cmd_run(ns: argparse.Namespace, *, configure=None) -> int:
             raise ValueError("--proposal-only requires a run without search or recovery.")
         with open_dict(cfg):
             cfg.proposal_only = True
+
+    if capture is not None:
+        capture(cfg)
+        return 0
 
     planned_repeats = None
     gpus = getattr(ns, "gpus", None)
@@ -3049,6 +3056,8 @@ def _cmd_bench_aptamer_v1(ns: argparse.Namespace) -> int:
 
 def _cmd_bench_antibody_v1(ns: argparse.Namespace) -> int:
     if getattr(ns, "list_frameworks", False):
+        if getattr(ns, "_capture_run_config", None) is not None:
+            raise ValueError("--list-frameworks does not select a run configuration.")
         from astrolabe.antibody_framework_presets import list_antibody_framework_presets
 
         for preset in list_antibody_framework_presets():
@@ -3849,16 +3858,9 @@ def _build_refine_channel_config(
 
 def _cmd_refine_channel_v1(ns: argparse.Namespace) -> int:
     cfg, _structure_path = _build_refine_channel_config(ns)
-
-    if ns.print_config or ns.dry_run:
-        print(OmegaConf.to_yaml(cfg, resolve=False))
-        if ns.dry_run:
-            _maybe_dump_config(cfg, ns.dump_config)
-            return 0
-
-    _maybe_dump_config(cfg, ns.dump_config)
-    _run_from_config(cfg, autoselect_gpu=bool(getattr(ns, "autoselect_gpu", False)))
-    return 0
+    return design_preset_builder.finish_config(
+        ns, cfg, dump_config=_maybe_dump_config, run_config=_run_from_config,
+    )
 
 
 def _parse_oligo_list(raw: str) -> list[str]:
@@ -7016,7 +7018,7 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Enable module profiling (same as profiling.enabled=true). Place before overrides.",
     )
-    cli_defs.set_handler(run_p, _cmd_run, parser_ref=True)
+    cli_defs.set_handler(run_p, _cmd_run, parser_ref=True, _composes_run_config=True)
 
     completion_p = sub.add_parser(
         "completion",
@@ -7092,35 +7094,35 @@ def _build_parser() -> argparse.ArgumentParser:
         help="One-shot: fill binder benchmark v1.4 config and run.",
     )
     _add_protein_binder_arguments(bench_binder_p)
-    cli_defs.set_handler(bench_binder_p, _cmd_bench_binder_v1_4)
+    cli_defs.set_handler(bench_binder_p, _cmd_bench_binder_v1_4, _composes_run_config=True)
 
     bench_idr_p = sub.add_parser(
         "bench-idr-binder-v1",
         help="One-shot: fill IDR-target binder benchmark v1 config and run.",
     )
     _add_idr_binder_arguments(bench_idr_p)
-    cli_defs.set_handler(bench_idr_p, _cmd_design_idr_binder)
+    cli_defs.set_handler(bench_idr_p, _cmd_design_idr_binder, _composes_run_config=True)
 
     bench_pep_p = sub.add_parser(
         "bench-peptide-binder-v1",
         help="One-shot: fill peptide binder benchmark v1 config and run.",
     )
     _add_peptide_binder_arguments(bench_pep_p)
-    cli_defs.set_handler(bench_pep_p, _cmd_bench_peptide_binder_v1)
+    cli_defs.set_handler(bench_pep_p, _cmd_bench_peptide_binder_v1, _composes_run_config=True)
 
     bench_apt_p = sub.add_parser(
         "bench-aptamer-v1",
         help="One-shot: fill RNA aptamer benchmark v1 config and run.",
     )
     _add_aptamer_arguments(bench_apt_p)
-    cli_defs.set_handler(bench_apt_p, _cmd_bench_aptamer_v1)
+    cli_defs.set_handler(bench_apt_p, _cmd_bench_aptamer_v1, _composes_run_config=True)
 
     bench_ab_p = sub.add_parser(
         "bench-antibody-v1",
         help="One-shot: fill antibody/scFv benchmark v1 config and run.",
     )
     _add_antibody_arguments(bench_ab_p)
-    cli_defs.set_handler(bench_ab_p, _cmd_bench_antibody_v1)
+    cli_defs.set_handler(bench_ab_p, _cmd_bench_antibody_v1, _composes_run_config=True)
 
     design_p = sub.add_parser("design", help="One-shot design presets (fill template + run).")
     design_sub = design_p.add_subparsers(dest="design_cmd", required=True)
@@ -7136,7 +7138,7 @@ def _build_parser() -> argparse.ArgumentParser:
         description="Compose a task/standalone run, apply an overlay, then apply the pH binder protocol.",
     )
     _add_ph_binder_arguments(design_ph_p)
-    cli_defs.set_handler(design_ph_p, _cmd_design_ph_binder)
+    cli_defs.set_handler(design_ph_p, _cmd_design_ph_binder, _composes_run_config=True)
 
     design_binder_p = design_sub.add_parser(
         "protein-binder",
@@ -7144,14 +7146,14 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Protein binder benchmark preset (v1.4).",
     )
     _add_protein_binder_arguments(design_binder_p)
-    cli_defs.set_handler(design_binder_p, _cmd_bench_binder_v1_4)
+    cli_defs.set_handler(design_binder_p, _cmd_bench_binder_v1_4, _composes_run_config=True)
 
     design_idr_p = design_sub.add_parser(
         "idr-binder",
         help="IDR-target protein binder benchmark preset (v1).",
     )
     _add_idr_binder_arguments(design_idr_p)
-    cli_defs.set_handler(design_idr_p, _cmd_design_idr_binder)
+    cli_defs.set_handler(design_idr_p, _cmd_design_idr_binder, _composes_run_config=True)
 
     design_multidomain_p = design_sub.add_parser(
         "multidomain-binder",
@@ -7204,7 +7206,7 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional repeatable hotspot group for one target domain. Must align 1:1 with --domain-indices. When omitted, each domain index group is also used as its hotspot group.",
     )
-    cli_defs.set_handler(design_multidomain_p, _cmd_design_multidomain_binder)
+    cli_defs.set_handler(design_multidomain_p, _cmd_design_multidomain_binder, _composes_run_config=True)
 
     design_oligomer_p = design_sub.add_parser(
         "oligomer",
@@ -7236,7 +7238,7 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     design_oligomer_p.add_argument("--evaluator", default=None, help="Override all stage evaluator aliases (e.g. alphafold2, Protenix).")
-    cli_defs.set_handler(design_oligomer_p, _cmd_design_oligomer)
+    cli_defs.set_handler(design_oligomer_p, _cmd_design_oligomer, _composes_run_config=True)
 
     design_multitarget_p = design_sub.add_parser(
         "multitarget-binder",
@@ -7272,7 +7274,7 @@ def _build_parser() -> argparse.ArgumentParser:
     design_multitarget_p.add_argument("--dump-config", default=None, help="Optional: write the filled overlay YAML to this path.")
     design_multitarget_p.add_argument("--print-config", action="store_true", help="Print composed config before running.")
     design_multitarget_p.add_argument("--dry-run", action="store_true", help="Print config and exit without running.")
-    cli_defs.set_handler(design_multitarget_p, _cmd_design_multitarget_binder)
+    cli_defs.set_handler(design_multitarget_p, _cmd_design_multitarget_binder, _composes_run_config=True)
 
     design_pep_p = design_sub.add_parser(
         "peptide",
@@ -7280,14 +7282,14 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Peptide binder benchmark preset (v1).",
     )
     _add_peptide_binder_arguments(design_pep_p)
-    cli_defs.set_handler(design_pep_p, _cmd_bench_peptide_binder_v1)
+    cli_defs.set_handler(design_pep_p, _cmd_bench_peptide_binder_v1, _composes_run_config=True)
 
     design_apt_p = design_sub.add_parser(
         "aptamer",
         help="RNA aptamer benchmark preset (v1).",
     )
     _add_aptamer_arguments(design_apt_p)
-    cli_defs.set_handler(design_apt_p, _cmd_bench_aptamer_v1)
+    cli_defs.set_handler(design_apt_p, _cmd_bench_aptamer_v1, _composes_run_config=True)
 
     design_dna_apt_p = design_sub.add_parser(
         "dna-aptamer",
@@ -7313,14 +7315,14 @@ def _build_parser() -> argparse.ArgumentParser:
     design_dna_apt_p.add_argument("--target-structure", default=None, help="Optional target structure (.pdb/.cif[.gz]). When set with --target-chain, infer sequence and embed as template homology.")
     design_dna_apt_p.add_argument("--target-chain", default=None, help="Target chain ID in --target-structure.")
     design_dna_apt_p.add_argument("--evaluator", default=None, help="Override stage evaluator alias (e.g. Alphafold3, Protenix).")
-    cli_defs.set_handler(design_dna_apt_p, _cmd_bench_aptamer_v1, aptamer_type="dna")
+    cli_defs.set_handler(design_dna_apt_p, _cmd_bench_aptamer_v1, _composes_run_config=True, aptamer_type="dna")
 
     design_ab_p = design_sub.add_parser(
         "antibody",
         help="Antibody/scFv benchmark preset (v1).",
     )
     _add_antibody_arguments(design_ab_p)
-    cli_defs.set_handler(design_ab_p, _cmd_bench_antibody_v1)
+    cli_defs.set_handler(design_ab_p, _cmd_bench_antibody_v1, _composes_run_config=True)
 
     design_ligand_p = design_sub.add_parser(
         "ligand-binder",
@@ -7343,7 +7345,7 @@ def _build_parser() -> argparse.ArgumentParser:
     cli_defs.add_completion_choices(design_ligand_type_action, _LIGAND_TYPE_COMPLETION_CHOICES)
     design_ligand_p.add_argument("--ligand-resname", default=None, help="Optional Rosetta params name override for ligand entity B (e.g. LIG or 9TP). This only renames the ligand entry; it does not switch CCD vs SMILES chemistry parsing.")
     design_ligand_p.add_argument("--evaluator", default=None, help="Override stage evaluator alias (e.g. Alphafold3, Protenix).")
-    cli_defs.set_handler(design_ligand_p, _cmd_bench_ligand_v1)
+    cli_defs.set_handler(design_ligand_p, _cmd_bench_ligand_v1, _composes_run_config=True)
 
     design_cid_p = design_sub.add_parser(
         "cid-generate",
@@ -7376,14 +7378,14 @@ def _build_parser() -> argparse.ArgumentParser:
     cli_defs.add_completion_choices(design_cid_ligand_type_action, _LIGAND_TYPE_COMPLETION_CHOICES)
     design_cid_p.add_argument("--ligand-resname", default=None, help="Optional Rosetta params name override for ligand entity C (e.g. LIG or 9TP).")
     design_cid_p.add_argument("--evaluator", default=None, help="Override stage evaluator alias (e.g. Alphafold3, Protenix).")
-    cli_defs.set_handler(design_cid_p, _cmd_design_cid_generate)
+    cli_defs.set_handler(design_cid_p, _cmd_design_cid_generate, _composes_run_config=True)
 
     refine_oligo_alias_p = sub.add_parser(
         "refine-oligomer-v3",
         help="Compatibility alias for `astrolabe refine oligomer`.",
     )
     _add_refine_oligomer_common_args(refine_oligo_alias_p)
-    cli_defs.set_handler(refine_oligo_alias_p, _cmd_refine_oligomer_v3)
+    cli_defs.set_handler(refine_oligo_alias_p, _cmd_refine_oligomer_v3, _composes_run_config=True)
 
     refine_p = sub.add_parser("refine", help="One-shot refine presets (start from structure/seq + run).")
     refine_sub = refine_p.add_subparsers(dest="refine_cmd", required=True)
@@ -7457,14 +7459,14 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Fraction of reference hotspot score required when --reference-hotspot-expression is set.",
     )
     refine_binder_p.add_argument("--evaluator", default=None, help="Override stage evaluator alias (e.g. Alphafold3, Protenix).")
-    cli_defs.set_handler(refine_binder_p, _cmd_refine_binder_v1_3)
+    cli_defs.set_handler(refine_binder_p, _cmd_refine_binder_v1_3, _composes_run_config=True)
 
     refine_ligand_p = refine_sub.add_parser(
         "ligand",
         help="Refine/design protein+ligand from an existing structure.",
     )
     _add_refine_ligand_common_args(refine_ligand_p)
-    cli_defs.set_handler(refine_ligand_p, _cmd_refine_ligand_v1)
+    cli_defs.set_handler(refine_ligand_p, _cmd_refine_ligand_v1, _composes_run_config=True)
 
     refine_ligand_pocket_p = refine_sub.add_parser(
         "ligand-pocket",
@@ -7513,21 +7515,21 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Reference pocket residue positions on --reference-chain, e.g. '72,103-105,107'. Requires --reference-structure and --reference-chain.",
     )
-    cli_defs.set_handler(refine_ligand_pocket_p, _cmd_refine_ligand_pocket_v1)
+    cli_defs.set_handler(refine_ligand_pocket_p, _cmd_refine_ligand_pocket_v1, _composes_run_config=True)
 
     refine_channel_p = refine_sub.add_parser(
         "channel",
         help="Channel-broaden refine preset from a protein-ligand structure.",
     )
     _add_refine_channel_common_args(refine_channel_p)
-    cli_defs.set_handler(refine_channel_p, _cmd_refine_channel_v1)
+    cli_defs.set_handler(refine_channel_p, _cmd_refine_channel_v1, _composes_run_config=True)
 
     refine_oligo_p = refine_sub.add_parser(
         "oligomer",
         help="Refine a homo-oligomeric assembly (protomer A repeated).",
     )
     _add_refine_oligomer_common_args(refine_oligo_p)
-    cli_defs.set_handler(refine_oligo_p, _cmd_refine_oligomer_v3)
+    cli_defs.set_handler(refine_oligo_p, _cmd_refine_oligomer_v3, _composes_run_config=True)
 
     bench_pseudocycle_p = sub.add_parser(
         "bench-pseudocycle-v1",
@@ -7552,7 +7554,7 @@ def _build_parser() -> argparse.ArgumentParser:
     bench_pseudocycle_p.add_argument("--dump-config", default=None, help="Optional: write the filled overlay YAML to this path.")
     bench_pseudocycle_p.add_argument("--print-config", action="store_true", help="Print composed config before running.")
     bench_pseudocycle_p.add_argument("--dry-run", action="store_true", help="Print config and exit without running.")
-    cli_defs.set_handler(bench_pseudocycle_p, _cmd_bench_pseudocycle_v1)
+    cli_defs.set_handler(bench_pseudocycle_p, _cmd_bench_pseudocycle_v1, _composes_run_config=True)
 
     bench_tandem_p = sub.add_parser(
         "bench-tandem-repeat-v1",
@@ -7583,7 +7585,7 @@ def _build_parser() -> argparse.ArgumentParser:
     bench_tandem_p.add_argument("--dump-config", default=None, help="Optional: write the filled overlay YAML to this path.")
     bench_tandem_p.add_argument("--print-config", action="store_true", help="Print composed config before running.")
     bench_tandem_p.add_argument("--dry-run", action="store_true", help="Print config and exit without running.")
-    cli_defs.set_handler(bench_tandem_p, _cmd_bench_tandem_repeat_v1)
+    cli_defs.set_handler(bench_tandem_p, _cmd_bench_tandem_repeat_v1, _composes_run_config=True)
 
     refine_hetero_p = sub.add_parser(
         "refine-heterooligomer-v1",
@@ -7615,7 +7617,7 @@ def _build_parser() -> argparse.ArgumentParser:
     refine_hetero_p.add_argument("--dump-config", default=None, help="Optional: write the filled overlay YAML to this path.")
     refine_hetero_p.add_argument("--print-config", action="store_true", help="Print composed config before running.")
     refine_hetero_p.add_argument("--dry-run", action="store_true", help="Print config and exit without running.")
-    cli_defs.set_handler(refine_hetero_p, _cmd_refine_heterooligomer_v1)
+    cli_defs.set_handler(refine_hetero_p, _cmd_refine_heterooligomer_v1, _composes_run_config=True)
 
     posthoc_p = sub.add_parser("posthoc", help="Post-hoc tools (collect/filter/refold).")
     posthoc_p.set_defaults(_cuda_preinitialize=False)
@@ -8287,6 +8289,25 @@ def _rewrite_legacy_posthoc_refold_argv(
         if tuple(raw[route_index:route_end]) == legacy:
             return [*raw[:route_index], *canonical, *raw[route_end:]]
     return raw
+
+
+def with_command_run_config(argv: List[str], consume) -> Any:
+    """Use a CLI command's effective config in its input context without running it."""
+    parser = _build_parser()
+    ns = parser.parse_args(_rewrite_legacy_posthoc_refold_argv(argv, parser))
+    handler = getattr(ns, "_handler", None)
+    if not getattr(ns, "_composes_run_config", False):
+        raise ValueError(
+            "This command does not expose a run configuration for setup. "
+            "Use run, paper run, or a configuration-based design, refine, or bench command."
+        )
+    results = []
+    ns._capture_run_config = lambda cfg: results.append(consume(cfg))
+    with _redirect_stdout_to_stderr():
+        handler(ns)
+    if not results:
+        raise ValueError("This command invocation did not select a run configuration.")
+    return results[0]
 
 
 def main(argv=None):  # type: (Optional[List[str]]) -> None

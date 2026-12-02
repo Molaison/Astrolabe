@@ -79,8 +79,8 @@ PROFILES = MappingProxyType(
         ),
         "af3": InstallProfile(
             "af3",
-            "AlphaFold 3 with user-supplied licensed model parameters.",
-            resolve_software(("alphafold3",)),
+            "AlphaFold 3 and AF3-TurboAb with user-supplied licensed model parameters.",
+            resolve_software(("alphafold3", "af3-turboab")),
         ),
         "rna": InstallProfile(
             "rna",
@@ -636,6 +636,7 @@ def _backend_installer_args(namespace: argparse.Namespace) -> tuple[str, ...]:
         ("--skip-build", "skip_build"),
         ("--skip-import-smoke", "skip_import_smoke"),
         ("--skip-doctor", "skip_doctor"),
+        ("--skip-submodules", "skip_submodules"),
         ("--no-nv", "no_nv"),
         ("--force", "force"),
     ):
@@ -645,6 +646,7 @@ def _backend_installer_args(namespace: argparse.Namespace) -> tuple[str, ...]:
         ("--apptainer-bin", "apptainer_bin"),
         ("--sif", "sif"),
         ("--container-build-cache", "container_build_cache"),
+        ("--profile", "site_name"),
     ):
         value = getattr(namespace, attribute, None)
         if value:
@@ -661,8 +663,27 @@ def _backend_installer_args(namespace: argparse.Namespace) -> tuple[str, ...]:
 
 
 def _cmd_setup(namespace: argparse.Namespace) -> int:
+    if namespace.command is not None:
+        if not namespace.command:
+            raise OnboardingError("--command requires Astrolabe subcommand arguments.")
+        if namespace.profile or namespace.software:
+            raise OnboardingError("--command selects the software. Omit --profile and --software.")
+        installer = Path(__file__).resolve().parents[1] / "scripts" / "install.py"
+        if not installer.is_file():
+            raise OnboardingError("--command setup requires a source checkout containing scripts/install.py.")
+        argv = [sys.executable, str(installer), "--root", namespace.root]
+        if namespace.af3_weights:
+            argv.extend(["--af3-weights", namespace.af3_weights])
+        for license_id in _normalize_licenses(namespace.accept_license):
+            argv.extend(["--accept-license", license_id])
+        argv.extend(_backend_installer_args(namespace))
+        if namespace.dry_run or namespace.json:
+            argv.append("--plan")
+        # The child command interprets its inputs relative to the caller.
+        return subprocess.run([*argv, "--command", *namespace.command], check=False).returncode
+
     plan = build_plan(
-        profile=namespace.profile,
+        profile=namespace.profile or "cpu",
         software=namespace.software,
         root=namespace.root,
         af3_weights=namespace.af3_weights,
@@ -746,7 +767,6 @@ def register_commands(subparsers: argparse._SubParsersAction) -> None:
     setup_parser.add_argument(
         "--profile",
         choices=tuple(PROFILES),
-        default="cpu",
         help="Installation profile (default: cpu).",
     )
     setup_parser.add_argument(
@@ -791,7 +811,7 @@ def register_commands(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help=(
             "Build and verify the environment but do not point this source checkout "
-            "at the generated runner."
+            "at the generated runner. --command always leaves checkout activation explicit."
         ),
     )
     setup_parser.add_argument("--setup-host-envs", action="store_true")
@@ -799,11 +819,13 @@ def register_commands(subparsers: argparse._SubParsersAction) -> None:
     setup_parser.add_argument("--skip-build", action="store_true")
     setup_parser.add_argument("--skip-import-smoke", action="store_true")
     setup_parser.add_argument("--skip-doctor", action="store_true")
+    setup_parser.add_argument("--skip-submodules", action="store_true")
     setup_parser.add_argument("--no-nv", action="store_true")
     setup_parser.add_argument("--force", action="store_true")
     setup_parser.add_argument("--apptainer-bin")
     setup_parser.add_argument("--sif", help="Existing SIF path; normally pair with --skip-build.")
     setup_parser.add_argument("--container-build-cache")
+    setup_parser.add_argument("--site-name", help="Name of the generated installer site profile.")
     setup_parser.add_argument(
         "--container-builder",
         choices=("apptainer", "docker"),
@@ -815,6 +837,13 @@ def register_commands(subparsers: argparse._SubParsersAction) -> None:
     setup_parser.add_argument(
         "--bootstrap-apptainer",
         choices=("auto", "always", "never"),
+    )
+    setup_parser.add_argument(
+        "--command", nargs=argparse.REMAINDER, metavar="ASTROLABE_ARGS",
+        help=(
+            "Install the dependencies of an Astrolabe run or preset. "
+            "Put this option and the full command arguments last."
+        ),
     )
     set_handler(setup_parser, _cmd_setup)
 
