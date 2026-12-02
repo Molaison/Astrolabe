@@ -914,7 +914,7 @@ def _validate_configured_losses(run_module: Any, cfg: Any):
     from astrolabe.runtime_usage import selected_explicit_losses
     from astrolabe.selectors.spec import SAMPLE
     from .configured_sample_confidence import (
-        ConfiguredSamplePlan, SampleConfidenceQuery, configured_sample_metrics,
+        ConfiguredSamplePlan, SampleConfidenceQuery, configured_sample_metrics, require_frozen_pde_selectors,
     )
     from .native_mixed_ipsae2 import MIXED_IPSAE2_LOSS, mixed_requests, normalize_mixed_plan
     from .native_mixed_ipsae2_summary import (
@@ -996,6 +996,11 @@ def _validate_configured_losses(run_module: Any, cfg: Any):
                     if name in measured:
                         selectors = ((specs["selector"],) * (1 if spec_name == "plddt" else 2)
                                      if "selector" in specs else (specs["left"], specs["right"]))
+                        if spec_name == "pde" and not retain_pde_matrix:
+                            try:
+                                require_frozen_pde_selectors(selectors)
+                            except ValueError as exc:
+                                raise ValueError(f"{path}: {exc}") from exc
                         selected = loss_oligomers(configured) or assemblies
                         if missing := set(selected) - set(assemblies):
                             raise ValueError(f"{path}: sample confidence state(s) not evaluated: {sorted(missing)}")

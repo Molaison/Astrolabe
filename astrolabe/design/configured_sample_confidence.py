@@ -18,7 +18,9 @@ from astrolabe.losses.sample_confidence import (
     _sample_context, frozen_pde_score_context, measure_sample_confidence,
     retain_polymer_confidence, selected_sample_confidence,
 )
+from astrolabe.selectors import backends
 from astrolabe.selectors.spec import SAMPLE, SelectorSpec, resolve_selector_spec
+from astrolabe.selectors.utils import selector_backends
 
 from .native_core_prediction import (
     CoreAttachment, CoreMetricRecord, CoreSampleRecord, CoreStateRecord,
@@ -85,11 +87,23 @@ CONFIGURED_SAMPLE_RAW_CODEC = DataclassCodec(
 def configured_sample_metrics(kind):
     if kind == "alphafold3":
         return frozenset({"plddt", "pde"})
-    if kind == "rf3":
-        from astrolabe.evaluators.rf3 import RoseTTAFold3Evaluator
-
-        return getattr(RoseTTAFold3Evaluator, "configured_sample_metrics", frozenset())
     return frozenset()
+
+
+def require_frozen_pde_selectors(selectors):
+    """Frozen values can bind only the inputs archived with the sample."""
+    sample_backends = {
+        backends.SEQUENCE, backends.NATIVE_COORDINATES, backends.NATIVE_DISTANCES,
+        backends.BIOTITE, backends.TMOL, backends.MEMBRANE_OUTER,
+    }
+    for spec in selectors:
+        for name, backend in selector_backends(spec):
+            if backend not in sample_backends:
+                raise ValueError(
+                    f"{name}() uses the {backend.name!r} backend outside frozen PDE coverage; "
+                    "use a Selector bound to the sample, or set search.retain_pde_matrix: true "
+                    "to recompute with its dependencies from a new Raw"
+                )
 
 
 def _freeze_pde_row(sample, query, context, digest, missing):
