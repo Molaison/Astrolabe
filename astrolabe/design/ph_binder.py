@@ -52,7 +52,7 @@ def load_protocol(path):
 
 def _placement(raw, binder, endpoints):
     options = ("mode", "anchor", "anchor_type", "repack_anchor", "library_path", "pair_types", "partner_types",
-               "position_selector", "pair_count", "scan_workers")
+               "position_selector", "pair_count", "scan_workers", "inventory_limit")
     raw = _fields(raw, "placement", optional=options)
     mode = raw.get("mode", "interface")
     if mode == "target":
@@ -114,6 +114,13 @@ def _placement(raw, binder, endpoints):
             raise ValueError(f"placement.{name} must be a positive integer")
     if result["parameters"]["scan_workers"] > 32:
         raise ValueError("placement.scan_workers must be at most 32")
+    if "inventory_limit" in raw:
+        limit = raw["inventory_limit"]
+        if type(limit) is not int or not 1 <= limit <= 256:
+            raise ValueError("placement.inventory_limit must be an integer in [1, 256]")
+        if result["pair_count"] != 1:
+            raise ValueError("placement.inventory_limit requires pair_count: 1")
+        result["parameters"]["inventory_limit"] = limit
     if mode == "interface" and ":" in result["anchor"] and result["pair_count"] != 1:
         raise ValueError("a single target residue can anchor only one disjoint pair")
     return result
@@ -301,6 +308,9 @@ def apply_protocol(cfg, protocol, *, proposal_only=False):
     proton = protocol.get("proton", {})
     scoring = protocol.get("scoring")
     ligand_placement = isinstance(placement, dict) and placement.get("mode") == "ligand"
+    if (isinstance(placement, dict) and "inventory_limit" in placement
+            and (proton is not False or not proposal_only)):
+        raise ValueError("placement.inventory_limit requires proton: false and --proposal-only")
     if ligand_placement and (proton is not False or scoring is not None):
         raise ValueError("ligand placement requires proton: false and no protein pH scoring; "
                          "do not drop the ligand from the evaluation context")

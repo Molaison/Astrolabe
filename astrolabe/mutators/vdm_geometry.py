@@ -765,6 +765,58 @@ def _search_pair_geometry(*, structure_path, binder_chain, binder_sequence,
     return dict(status='no_match', designed_sequence=sequence, metadata=metadata)
 
 
+def _pair_candidate_search(pair_count, candidate_cap, endpoint_identity_option_cap):
+    return dict(pair_count=pair_count, candidate_cap=candidate_cap, options=[],
+                candidate_cap_reached=False, search_exhausted=True,
+                endpoint_identity_option_cap=endpoint_identity_option_cap, endpoint_identity_counts={},
+                skipped_endpoint_identity_options=0, skipped_endpoint_identity_groups=set())
+
+
+def propose_pair_inventory(*, structure_path, binder_chain, binder_sequence,
+                           mutable_positions, library_path, reference_sequence,
+                           max_total_mutations, max_edits, sites, parameters=None,
+                           excluded_aas=(), inventory_limit=128):
+    """Keep the first compatible geometry for each distinct site/identity pair.
+
+    Use the single-pair search and its ranking, including unchanged placements.
+    This is not a catalogue of all rotamers or a jointly compatible pair set.
+    """
+    limit = _integer(inventory_limit, "inventory_limit", minimum=1)
+    if limit > 256:
+        raise ValueError("inventory_limit must be at most 256")
+    if _integer(max_edits, "max_edits") > 2:
+        raise ValueError("max_edits must be <= 2 for a pair inventory")
+    search = _pair_candidate_search(1, limit, 1)
+    final = _search_pair_geometry(
+        structure_path=structure_path, binder_chain=binder_chain,
+        binder_sequence=binder_sequence, mutable_positions=mutable_positions,
+        library_path=library_path, reference_sequence=reference_sequence,
+        max_total_mutations=max_total_mutations, max_edits=max_edits, sites=sites,
+        parameters=parameters, excluded_aas=excluded_aas, _pair_set=search)
+    options = search["options"]
+    candidates = [
+        {key: option["metadata"][key] for key in (
+            "sites", "placed_sidechains", "backbone_rmsd_A", "direct_pair_hbonds",
+            "library_index", "source", "edits",
+        )}
+        for option in options
+    ]
+    position_pairs = {
+        tuple(sorted((site["chain"], site["position_one_based"]) for site in entry["sites"]))
+        for entry in candidates
+    }
+    result = options[0] if options else final
+    result["metadata"]["statistics"] = final["metadata"]["statistics"]
+    result["metadata"]["placement_inventory"] = {
+        "limit": limit, "complete": not search["candidate_cap_reached"],
+        "compatible_position_pairs": len(position_pairs),
+        "compatible_site_identity_pairs": len(candidates),
+        "statistics": final["metadata"]["statistics"],
+        "candidates": candidates,
+    }
+    return result
+
+
 def propose_pair_set(*, structure_path, binder_chain, binder_sequence,
                      mutable_positions, library_path, reference_sequence,
                      max_total_mutations, max_edits, sites, parameters=None,
@@ -791,11 +843,7 @@ def propose_pair_set(*, structure_path, binder_chain, binder_sequence,
     if max_edits > 2*pair_count:
         raise ValueError('max_edits must be <= 2*pair_count for a pair-set proposal')
     max_total_mutations = _integer(max_total_mutations, 'max_total_mutations')
-    search = dict(pair_count=pair_count, candidate_cap=128, options=[],
-                  candidate_cap_reached=False, search_exhausted=True,
-                  endpoint_identity_option_cap=4, endpoint_identity_counts={},
-                  skipped_endpoint_identity_options=0,
-                  skipped_endpoint_identity_groups=set())
+    search = _pair_candidate_search(pair_count, 128, 4)
     original = _search_pair_geometry(
         structure_path=structure_path, binder_chain=binder_chain,
         binder_sequence=binder_sequence, mutable_positions=mutable_positions,

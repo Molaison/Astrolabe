@@ -94,7 +94,15 @@ def _compute_native_pair(features):
     if (status := _skip_search_status(features)) is not None:
         return {"designed_sequence": features["sequence"], "status": status, "metadata": {}}
     kwargs = copy.deepcopy({key: features[key] for key in _PROPOSER_INPUTS})
-    if features["pair_count"] == 1:
+    inventory_limit = kwargs["parameters"].pop("inventory_limit", None)
+    if inventory_limit is not None:
+        if features["pair_count"] != 1:
+            raise ValueError("vdm_pair inventory requires pair_count: 1")
+        from astrolabe.mutators.vdm_geometry import propose_pair_inventory
+
+        proposer = propose_pair_inventory
+        kwargs["inventory_limit"] = inventory_limit
+    elif features["pair_count"] == 1:
         proposer = _load_proposer()
     else:
         from astrolabe.mutators.vdm_geometry import propose_pair_set
@@ -729,10 +737,12 @@ class VdmPairMutator(Mutator):
                 )
             raise ValueError(f"vdm_pair site_map live endpoint search failed: {status}.")
         if status == "no_match" or status in _SKIPPED_SEARCH:
-            raise ProposalInfeasible(
+            error = ProposalInfeasible(
                 "vdm_pair_no_match",
                 f"vdm_pair did not produce a candidate: {status}.",
             )
+            error.placement_inventory = result["metadata"].get("placement_inventory")
+            raise error
         if features["pair_count"] > 1 and status != "proposed":
             if status == "insufficient_pairs":
                 raise ProposalInfeasible(

@@ -427,6 +427,8 @@ def _vdm_proposal(mutator, base, scores, runtime, budget, pool):
     except ProposalInfeasible as error:
         if client.last_runtime_receipt is not previous_receipt:
             error.proposal_request = proposal_daemon_receipt(client)
+            if getattr(error, "placement_inventory", None) is not None:
+                error.proposal_request["placement_inventory"] = error.placement_inventory
         raise
     receipt = proposal_daemon_receipt(client)
     mutator.prepare_mutation_output(outputs, base.mutable_protomers, scores, prepared.runtime)
@@ -471,8 +473,10 @@ def _vdm_proposal(mutator, base, scores, runtime, budget, pool):
         "vdm_pair_roles": roles,
         "vdm_pair_preview": {**preview, "structure_path": str(published)},
     }
+    inventory = outputs[assembly]["result"]["metadata"].get("placement_inventory")
     return AliasProposal(
         mutator.alias, budget, requests=(receipt,), structures={assembly: bound.payload()},
+        native_sampling={"placement_inventory": inventory} if inventory is not None else {},
         atomic_samples=(AtomicSample(replacements, {assembly: bound}, handoff=handoff,
                                      reference_constraints=tuple(stack_reference_constraints(mutator))),),
     )

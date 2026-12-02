@@ -32,6 +32,14 @@ default 阶段的已有结构并交付提案，不接受候选。旧 overlay 和
   只有首次建共享库时才用
   `astrolabe design vdm-library build --database COMBS_VDMS --originals SOURCE_PDBS --output LIBRARY --inventory INVENTORY`；
   它需要 COMBS 表、对应原始 PDB 及 Polars，不由一个设计任务隐式启动。
+- **vdM 候选清单**：在同一个 `design ph-binder --proposal-only` 入口中设
+  `proton: false`、`placement.pair_count: 1` 和 `placement.inventory_limit: 128`
+  （上限 256）。在不改变配对几何门槛的情况下，每组「物理位点对＋残基身份」
+  保留第一个通过检查的坐标方案。原生 `proposals.json` 的
+  `proposal_calls[].native_sampling.placement_inventory` 分别报告物理位点对数和含身份的方案数，
+  并列出代表方案的侧链坐标；无匹配时在 `rejection_request.placement_inventory` 中报告。
+  `complete: false` 表示已到上限，数量是下界。不同侧链构象不会重复计数，
+  清单也不表示这些放置能同时装入一个结构。正常提案仍只交付排名第一的结构，不改默认行为。
 - **序列**：省略 `placement` 使用 Proton 原生中心搜索；`proton: false` 只放置。
   两步同时启用时，标准 Mutator stack 把本分支的工作序列和
   `.ph_placement.structure` 交给 Proton。通用结构提案能声明已放置残基；
