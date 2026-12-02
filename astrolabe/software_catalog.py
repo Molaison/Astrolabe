@@ -60,11 +60,10 @@ SOFTWARE: dict[str, SoftwareSpec] = {
         "TMol 0.2.0 requires Torch >=2.11 and Biotite 1.6.0.",
     ),
     "hole": SoftwareSpec(
-        "hole", "HOLE pore scan and verification of bound scan inputs", "manual-binary",
-        "Supply the site HOLE executable and radius file through the Loss or Selector options "
-        "hole_executable and hole_radius_file or the site YAML keys hole_path and hole_radius_file. "
-        "Fallbacks are hole on PATH and GH_HOLE_RADIUS_FILE. For new scans, "
-        "the explicit host recipe hole2 provides bin/hole 2.3.1 and share/hole2/rad/simple.rad.",
+        "hole", "HOLE pore scan and verification of bound scan inputs", "managed-host",
+        "For new scans without site settings, install the pinned HOLE2 executable and "
+        "radius table together. Existing files or scan bindings use their configured pair.",
+        host_envs=("hole2",),
     ),
     "mol1": SoftwareSpec(
         "mol1", "Molence Mol-1 automatic base/Constraint native evaluator", "manual",

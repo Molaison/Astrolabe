@@ -253,8 +253,7 @@ envs:
     commands:
       - "fpocket"
 
-  # Opt-in HOLE 2.3.1 pair. Older scan bindings may require a different
-  # executable or radii, so keep the pair a separate, explicit host selection.
+  # Matched default pair for newly configured HOLE scans.
   - name: hole2
     manager: micromamba
     python: "3.11"

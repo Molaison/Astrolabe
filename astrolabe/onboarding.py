@@ -12,10 +12,12 @@ import csv
 from dataclasses import dataclass
 import hashlib
 from importlib import metadata, resources
+from importlib.util import find_spec
 import json
 import math
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 from types import MappingProxyType
@@ -406,7 +408,13 @@ def _demo_input_bytes() -> bytes:
     )
 
 
-def cpu_diagnostics() -> dict[str, object]:
+_CPU_MODULES = (
+    "absl", "Bio", "filelock", "hydra", "jsonschema", "matplotlib", "numpy",
+    "omegaconf", "pandas", "prompt_toolkit", "scipy", "termcolor", "yaml",
+)
+
+
+def cpu_diagnostics(*, extra_modules=()) -> dict[str, object]:
     """Return checks that do not import model runtimes or inspect model assets."""
 
     reason = None
@@ -418,6 +426,7 @@ def cpu_diagnostics() -> dict[str, object]:
         reason = str(exc)
     configs_available = (config_dir() / "base.yaml").is_file()
     installer = Path(__file__).resolve().parents[1] / "scripts" / "install.py"
+    missing_modules = [name for name in (*_CPU_MODULES, *extra_modules) if find_spec(name) is None]
     return {
         "astrolabe_version": __version__,
         "python": sys.version.split()[0],
@@ -427,12 +436,51 @@ def cpu_diagnostics() -> dict[str, object]:
         "demo_input_available": demo_available,
         "demo_input_error": reason,
         "source_installer_available": installer.is_file(),
-        "cpu_ready": bool(sys.version_info >= (3, 11) and configs_available and demo_available),
+        "missing_modules": missing_modules,
+        "cpu_ready": bool(sys.version_info >= (3, 11) and configs_available and demo_available
+                          and not missing_modules),
         "next_commands": [
             "astrolabe demo --out-dir outputs/cpu-demo",
             "astrolabe setup --profile protein --dry-run",
         ],
     }
+
+
+def prepare_cpu_runtime(root, *, source, extras=(), extra_modules=()):
+    """Reuse the calling CPU package or prepare a dedicated CPU environment."""
+    import fcntl
+    import venv
+
+    if cpu_diagnostics(extra_modules=extra_modules)["cpu_ready"]:
+        return None
+    prefix = root / "envs" / "cpu"
+    prefix.parent.mkdir(parents=True, exist_ok=True)
+    python = prefix / "bin" / "python"
+    check = (
+        "from astrolabe.onboarding import cpu_diagnostics; "
+        f"raise SystemExit(not cpu_diagnostics(extra_modules={tuple(extra_modules)!r})['cpu_ready'])"
+    )
+    with (prefix.parent / ".cpu-install.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if python.is_file() and subprocess.run(
+            [str(python), "-I", "-c", check], capture_output=True,
+        ).returncode == 0:
+            return python
+        if not (prefix / "bin" / "pip").is_file():
+            venv.EnvBuilder(with_pip=True).create(prefix)
+        requested = str(source)
+        if extras:
+            requested += "[" + ",".join(extras) + "]"
+        subprocess.run([str(python), "-I", "-m", "pip", "install", requested], check=True)
+        subprocess.run([str(python), "-I", "-c", check], check=True)
+    return python
+
+
+def prepared_cpu_command(python, argv):
+    if python is None:
+        print("Astrolabe CPU dependencies are ready in the calling Python.")
+    else:
+        print("Use: " + shlex.join([str(python.parent / "astrolabe"), *argv]))
 
 
 def _report_command(argv: Sequence[str], *, cwd: Path, log_path: Path) -> None:

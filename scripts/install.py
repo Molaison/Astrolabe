@@ -1994,6 +1994,27 @@ def _site_backend_resource(asset):
     )
 
 
+def _hole_install_selection(selection, command_deps, provided_env):
+    direct = (selection or {}).get("required_hole_assets", ())
+    command_paths = (command_deps or {}).get("required_paths", {})
+    standalone = "channel-screen.hole_radius_file" in command_paths
+    wants_default_binary = any(
+        item["assets"]["hole_executable"]["source"] == "PATH" for item in direct
+    ) or (standalone and command_deps["required_commands"]["channel-screen.hole_executable"] == "hole")
+    radius = provided_env.get("GH_HOLE_RADIUS_FILE") or os.environ.get("GH_HOLE_RADIUS_FILE")
+    binary = shutil.which("hole")
+    explicit = any(
+        item["assets"]["hole_executable"]["source"] != "PATH"
+        or item["assets"]["hole_radius_file"]["source"] != "GH_HOLE_RADIUS_FILE"
+        for item in direct
+    ) or (standalone and (
+        not wants_default_binary or command_paths["channel-screen.hole_radius_file"] != "${oc.env:GH_HOLE_RADIUS_FILE}"
+    ))
+    bound_scans_only = selection is not None and not direct and not standalone
+    use_site = bool(radius or binary or explicit or bound_scans_only)
+    return use_site, binary if wants_default_binary else None, radius
+
+
 def _prepare_turboab_databases(
     root: Path, databases: dict, *, clone_root: str | None, dry_run: bool,
 ) -> tuple[list[str], dict[str, str], list[Path]]:
@@ -4639,6 +4660,13 @@ def main(argv: list[str] | None = None) -> int:
     if site_software - set(selected_software):
         raise SystemExit("--site-software must name software selected by this task or --software.")
     provided_env = dict(_parse_assignment(raw, "--env-default") for raw in args.env_default)
+    hole_site_binary = hole_site_radius = None
+    if "hole" in selected_software:
+        use_site_hole, hole_site_binary, hole_site_radius = _hole_install_selection(
+            selection, command_deps, provided_env,
+        )
+        if use_site_hole:
+            site_software.add("hole")
     fpocket_aliases = {
         key: command for key, command in (selection or {}).get("required_commands", {}).items()
         if key.endswith(".fpocket_path") and key not in runner_commands
@@ -4715,6 +4743,7 @@ def main(argv: list[str] | None = None) -> int:
                     item for item in selection["backend_resources"] if _site_backend_resource(item)
                 ],
                 "bindings": args.extra_bind,
+                "hole": [hole_site_binary, hole_site_radius],
                 "env_defaults": args.env_default,
                 "runner_backend": args.runner_backend,
                 "no_nv": args.no_nv,
@@ -4756,6 +4785,8 @@ def main(argv: list[str] | None = None) -> int:
         managed = [name for name in selected_software if name not in site_software]
         selection["site_software"] = sorted(site_software)
         selection["site_profile"] = None if host_command_only else args.profile
+        if host_command_only:
+            selection["cpu_environment"] = str(_expand(args.root) / "envs" / "cpu")
         selection["sif"] = None if host_command_only else args.sif or str(
             _expand(args.root) / "images" / (command_image or f"Astrolabe_{args.profile}.sif")
         )
@@ -4776,12 +4807,14 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(selection, indent=2))
         return 0
     if host_command_only:
-        from astrolabe.onboarding import cpu_diagnostics
+        from astrolabe.onboarding import prepare_cpu_runtime, prepared_cpu_command
 
-        if not args.dry_run and not cpu_diagnostics()["cpu_ready"]:
-            raise SystemExit("Astrolabe's CPU installation is incomplete. Check with astrolabe doctor.")
         _check_command_inputs(command_deps, dry_run=args.dry_run)
-        print("Astrolabe CPU dependencies checked; this command does not require a model runtime.")
+        if args.dry_run:
+            print(f"+ prepare CPU environment if needed under {_expand(args.root) / 'envs' / 'cpu'}")
+        else:
+            python = prepare_cpu_runtime(_expand(args.root), source=REPO_ROOT)
+            prepared_cpu_command(python, args.command)
         return 0
     if command_deps:
         for item in command_deps["manual"]:
@@ -6068,6 +6101,33 @@ def main(argv: list[str] | None = None) -> int:
                 {PROPKA_PYTHON_KEY: str(python.absolute())}, binds=binds,
                 env_defaults=env_defaults, overridden=set(),
             )
+    if "hole" in selected_set and "hole" not in site_software:
+        prefix = root / "envs" / "hole2"
+        radius = prefix / "share" / "hole2" / "rad" / "simple.rad"
+        if not args.dry_run:
+            _require_path(prefix / "bin" / "hole", label="HOLE2", executable=True)
+            _require_path(radius, label="HOLE2 radius table")
+        _append_bind(binds, prefix, f"{prefix}:ro")
+        _prepend_container_path(env_defaults, str(prefix / "bin"))
+        env_defaults["GH_HOLE_RADIUS_FILE"] = str(radius)
+    elif "hole" in selected_set:
+        if hole_site_binary:
+            _append_bind(binds, Path(hole_site_binary), "/tools/hole:ro")
+            _prepend_container_path(env_defaults, "/tools")
+        if hole_site_radius and "GH_HOLE_RADIUS_FILE" not in provided_env:
+            radius = _expand(hole_site_radius)
+            if not args.dry_run:
+                _require_path(radius, label="HOLE radius table")
+            _append_bind(binds, radius, f"{radius}:ro")
+            env_defaults["GH_HOLE_RADIUS_FILE"] = str(radius)
+        if selection is not None:
+            explicit_hole = {
+                f"{item['consumer']}.{field}": asset["value"]
+                for item in selection["required_hole_assets"]
+                for field, asset in item["assets"].items()
+                if asset["source"] not in {"PATH", "GH_HOLE_RADIUS_FILE"}
+            }
+            _bind_command_inputs({"required_paths": explicit_hole, "required_commands": {}}, binds, args.extra_bind)
     for service in (selection or {}).get("attached_services", []):
         from astrolabe.evaluators.inference_service import probe_socket
 

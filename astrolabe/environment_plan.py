@@ -266,7 +266,10 @@ def describe_software(roots):
         "components": {
             name: {
                 "required_by": required[name],
-                "install": "container" if name in IMAGE_SOFTWARE else "site",
+                "install": (
+                    "container" if name in IMAGE_SOFTWARE else
+                    "host-environment" if SOFTWARE[name].host_envs else "site"
+                ),
                 "recipe": SOFTWARE[name].asset_source,
                 "asset_policy": SOFTWARE[name].asset_policy,
                 "license_id": SOFTWARE[name].license_id,
