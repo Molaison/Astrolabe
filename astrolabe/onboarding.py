@@ -656,6 +656,8 @@ def _backend_installer_args(namespace: argparse.Namespace) -> tuple[str, ...]:
         ("--sif", "sif"),
         ("--container-build-cache", "container_build_cache"),
         ("--profile", "site_name"),
+        ("--fpocket-bin", "fpocket_bin"),
+        ("--hmmer-bin-dir", "hmmer_bin_dir"),
     ):
         value = getattr(namespace, attribute, None)
         if value:
@@ -838,6 +840,8 @@ def register_commands(subparsers: argparse._SubParsersAction) -> None:
     setup_parser.add_argument("--sif", help="Existing SIF path; normally pair with --skip-build.")
     setup_parser.add_argument("--container-build-cache")
     setup_parser.add_argument("--site-name", help="Name of the generated installer site profile.")
+    setup_parser.add_argument("--fpocket-bin", help="Use a selected fpocket executable at this site.")
+    setup_parser.add_argument("--hmmer-bin-dir", help="Use the selected HMMER tools from this directory.")
     setup_parser.add_argument("--site-software", action="append", default=[], metavar="NAME",
                               help="Use the selected component's existing site installation.")
     setup_parser.add_argument("--extra-bind", action="append", default=[], metavar="HOST:CONTAINER")

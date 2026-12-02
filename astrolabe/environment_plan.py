@@ -22,6 +22,7 @@ IMAGE_SOFTWARE = frozenset({
     "esm2-runtime", "esm2", "esmif", "esmfold", "esm3", "ligandmpnn", "nampnn",
     "dssp", "openbabel", "autodock-vina", "meeko", "hmmer", "usalign",
     "pyrosetta", "ananas", "rosetta", "gemmi", "biotite",
+    "anarcii", "abnumber",
 })
 LICENSED_IMAGE_SOFTWARE = frozenset({"pyrosetta", "ananas", "rosetta"})
 # Software aliases are case-insensitive just as the owning model factories are.
@@ -204,8 +205,11 @@ def selected_configuration(cfg, *, runner_commands: dict[str, str] | None = None
                     # but resolve an explicitly configured per-term root.
                     if "opendde_root_dir" in merged:
                         root = OmegaConf.to_container(merged, resolve=False)["opendde_root_dir"]
+                        site_root = (raw.get("weight_path") or {}).get("opendde")
                         terms[alias]["opendde_root_dir"] = (
-                            root if root == "${weight_path.opendde}"
+                            root if root == "${weight_path.opendde}" and (
+                                not isinstance(site_root, str) or "${" in site_root
+                            )
                             else planning_value(merged, "opendde_root_dir")
                         )
                 for field in fields:
@@ -254,6 +258,7 @@ def plan_environment(raw, *, requirements=None):
     required = {}
     turboab_databases = {}
     opendde_databases = {}
+    opendde_model_assets = {}
 
     def add(name, reason):
         reasons = required.setdefault(name, [])
@@ -272,13 +277,18 @@ def plan_environment(raw, *, requirements=None):
                 if options.get("model_name") == "opendde_v2":
                     names = ("opendde-v2",)
                 else:
+                    root = _absolute_site_path(options.get("opendde_root_dir")) or "${weight_path.opendde}"
+                    opendde_model_assets[f"evaluator.evaluator_terms.{alias}"] = {
+                        "opendde_root": root,
+                        "checkpoint": _absolute_site_path(options.get("load_checkpoint_path")),
+                    }
                     for flag, search_files in _OPENDDE_SEARCH_FILES.items():
                         if str(options.get(flag)).strip().lower() not in {"true", "1", "yes", "on"}:
                             continue
                         for field, filename in search_files.items():
                             opendde_databases[f"evaluator.evaluator_terms.{alias}.{field}"] = {
                                 "path": _absolute_site_path(options.get(field)),
-                                "opendde_root": _absolute_site_path(options.get("opendde_root_dir")),
+                                "opendde_root": root,
                                 "relative_path": f"search_database/{filename}",
                             }
             for name in names:
@@ -381,6 +391,7 @@ def plan_environment(raw, *, requirements=None):
         "required_hole_assets": requirements["required_hole_assets"],
         "turboab_databases": turboab_databases,
         "opendde_databases": opendde_databases,
+        "opendde_model_assets": opendde_model_assets,
         "selector_backends": selector_backends,
         "conditional_software": conditional_software,
     }

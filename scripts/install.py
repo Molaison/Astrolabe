@@ -332,6 +332,8 @@ SOFTWARE_IMPORT_SMOKE_MODULES = {
     "autodock-vina": ("vina",),
     "meeko": ("meeko",),
     "esm2-runtime": ("esm2",),
+    "anarcii": ("anarcii",),
+    "abnumber": ("abnumber", "anarci"),
 }
 RUNTIME_SUBMODULE_PATHS = (
     "vendor/fakeroot",
@@ -2004,6 +2006,11 @@ def _fpocket_host_binary(command: str, *, label: str) -> Path:
     if resolved is None and not Path(command).is_absolute():
         raise SystemExit(f"Required executable is not on PATH for {label}: {command}")
     return _require_path(_expand(resolved or command), label=label, executable=True)
+
+
+def _prepend_container_path(env_defaults: dict[str, str], path: str) -> None:
+    paths = env_defaults.get("PREPEND_PATH", "").split(os.pathsep)
+    env_defaults["PREPEND_PATH"] = os.pathsep.join(dict.fromkeys((path, *(item for item in paths if item))))
 
 
 def _append_bind_and_env(
@@ -4297,6 +4304,7 @@ def main(argv: list[str] | None = None) -> int:
         print_catalog(as_json=bool(args.list_software_json))
         return 0
     from astrolabe.environment_plan import IMAGE_SOFTWARE, LICENSED_IMAGE_SOFTWARE
+    from astrolabe.ph_protocol import PROPKA_PYTHON_KEY
 
     args.task_requirements = None
     selection = None
@@ -4379,6 +4387,25 @@ def main(argv: list[str] | None = None) -> int:
     site_software = set(args.site_software)
     if site_software - set(selected_software):
         raise SystemExit("--site-software must name software selected by this task or --software.")
+    provided_env = dict(_parse_assignment(raw, "--env-default") for raw in args.env_default)
+    fpocket_aliases = {
+        key: command for key, command in (selection or {}).get("required_commands", {}).items()
+        if key.endswith(".fpocket_path") and key not in runner_commands
+    }
+    fpocket_site_default = args.fpocket_bin or os.environ.get("GH_FPOCKET") or "fpocket"
+    fpocket_uses_default = not from_config or any(key.endswith(".fpocket_path") for key in runner_commands)
+    fpocket_requested = list(fpocket_aliases.values())
+    if fpocket_uses_default:
+        fpocket_requested.append(fpocket_site_default)
+    if "fpocket" in selected_software and not any(
+        command == "fpocket" and shutil.which(command) is None
+        for command in fpocket_requested
+    ):
+        site_software.add("fpocket")
+    propka_site = (selection or {}).get("environment_paths", {}).get(PROPKA_PYTHON_KEY)
+    propka_site = propka_site or os.environ.get("GH_PROPKA_PYTHON")
+    if "propka" in selected_software and (propka_site or "GH_PROPKA_PYTHON" in provided_env):
+        site_software.add("propka")
     # Recognize an explicit install or a site executable without checking any
     # unrelated tool on PATH.
     if "hmmer" in selected_software:
@@ -4390,6 +4417,8 @@ def main(argv: list[str] | None = None) -> int:
             if any(requirement.get("external_pipeline")
                    for requirement in (selection or {}).get("turboab_databases", {}).values()):
                 programs.update(("nhmmer", "hmmalign", "hmmsearch", "hmmbuild"))
+        if "abnumber" in selected_software:
+            programs.add("hmmscan")
         programs = sorted(programs) or ["jackhmmer", "nhmmer", "hmmalign", "hmmsearch", "hmmbuild"]
         found = [shutil.which(program) for program in programs] if hmmer is None else []
         if found and all(found) and len({Path(path).parent for path in found}) == 1:
@@ -4425,6 +4454,7 @@ def main(argv: list[str] | None = None) -> int:
                 "af3_weights": args.af3_weights,
                 "turboab_databases": selection["turboab_databases"],
                 "opendde_databases": selection["opendde_databases"],
+                "opendde_model_assets": selection["opendde_model_assets"],
                 "services": selection["attached_services"],
                 "bindings": args.extra_bind,
                 "env_defaults": args.env_default,
@@ -5695,31 +5725,49 @@ def main(argv: list[str] | None = None) -> int:
         env_defaults["APPTAINERENV_LD_LIBRARY_PATH"] = "/host-libs/libgfortran3"
 
     if "fpocket" in selected_set:
-        configured_commands = {
-            key: command for key, command in (selection or {}).get("required_commands", {}).items()
-            if key.endswith(".fpocket_path") and key not in runner_commands
-        }
-        site_aliases = sorted(key for key in runner_commands if key.endswith(".fpocket_path"))
-        if site_aliases or not from_config:
-            label = ", ".join(site_aliases) or "fpocket (use --fpocket-bin)"
-            if args.fpocket_bin:
-                binary = _require_path(_expand(args.fpocket_bin), label=label, executable=True)
+        managed = root / "envs" / "fpocket"
+        if fpocket_uses_default:
+            fpocket_aliases["GH_FPOCKET"] = fpocket_site_default
+        for key, command in sorted(fpocket_aliases.items()):
+            from_managed = command == "fpocket" and shutil.which(command) is None and "fpocket" not in site_software
+            if from_managed:
+                binary = managed / "bin" / "fpocket"
+                if not args.dry_run:
+                    _require_path(binary, label=key, executable=True)
             else:
-                command = selection["required_commands"][site_aliases[0]] if site_aliases else (
-                    os.environ.get("GH_FPOCKET") or "fpocket"
-                )
-                binary = _fpocket_host_binary(command, label=label)
-            container_path = "/tools/site/fpocket" if "fpocket" in configured_commands.values() else "/tools/fpocket"
-            _append_bind(binds, binary, container_path)
-            env_defaults["GH_FPOCKET"] = container_path
-        for key, command in sorted(configured_commands.items()):
-            binary = _fpocket_host_binary(command, label=key)
-            if Path(command).is_absolute():
-                _append_bind(binds, binary, command)
+                binary = _fpocket_host_binary(command, label=key)
+            prefix = binary.parent.parent
+            if from_managed or (binary.parent.name == "bin" and (prefix / "conda-meta").is_dir()):
+                _append_bind(binds, prefix, f"{prefix}:ro")
+                target = str(binary)
+                if key != "GH_FPOCKET" and not Path(command).is_absolute():
+                    _prepend_container_path(env_defaults, str(binary.parent))
+                elif Path(command).is_absolute() and command != target:
+                    _append_bind(binds, binary, f"{command}:ro")
+            elif Path(command).is_absolute():
+                target = command
+                _append_bind(binds, binary, f"{target}:ro")
             else:
-                _append_bind(binds, binary, f"/tools/{command}")
-                if ("PATH", "/tools") not in env_prepends:
-                    env_prepends.append(("PATH", "/tools"))
+                target = "/tools/site/fpocket" if key == "GH_FPOCKET" else f"/tools/{command}"
+                _append_bind(binds, binary, f"{target}:ro")
+                if key != "GH_FPOCKET":
+                    _prepend_container_path(env_defaults, "/tools")
+            if key == "GH_FPOCKET":
+                env_defaults["GH_FPOCKET"] = target
+    if "propka" in selected_set and "GH_PROPKA_PYTHON" not in provided_env:
+        from astrolabe.propka_runtime import probe_propka_python
+
+        python = Path(propka_site) if propka_site else root / "envs" / "propka" / "bin" / "python"
+        if not args.dry_run:
+            try:
+                probe_propka_python(python)
+            except ValueError as exc:
+                raise SystemExit(str(exc)) from exc
+        if python.is_file():
+            _bind_selected_site_environment(
+                {PROPKA_PYTHON_KEY: str(python.absolute())}, binds=binds,
+                env_defaults=env_defaults, overridden=set(),
+            )
     for service in (selection or {}).get("attached_services", []):
         from astrolabe.evaluators.inference_service import probe_socket
 
@@ -5739,7 +5787,7 @@ def main(argv: list[str] | None = None) -> int:
                 binary = _require_path(hmdir / program, label=f"HMMER {program}", executable=True)
                 _append_bind(binds, binary, f"{container_bindir}/{program}:ro")
             # Apptainer prepends to the image's PATH, including its Python.
-            env_defaults["PREPEND_PATH"] = container_bindir
+            _prepend_container_path(env_defaults, container_bindir)
         elif "hmmer" in site_software:
             raise SystemExit("Site HMMER is not on PATH; use --hmmer-bin-dir.")
         env_defaults["GH_HMMER_DIR"] = container_bindir
@@ -5761,7 +5809,7 @@ def main(argv: list[str] | None = None) -> int:
     if selection is not None:
         _bind_selected_site_environment(
             selection["environment_paths"], binds=binds, env_defaults=env_defaults,
-            overridden={_parse_assignment(raw, "--env-default")[0] for raw in args.env_default},
+            overridden=set(provided_env),
         )
     binds.extend(args.extra_bind)
     for raw in args.env_default:
