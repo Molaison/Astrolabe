@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import pathlib
+import stat
 import subprocess
 import threading
 import uuid
@@ -17,7 +18,7 @@ from astrolabe.mutators.state_protocol import (
 )
 
 
-_CACHE_PAYLOAD_VERSION = 4
+_CACHE_PAYLOAD_VERSION = 5
 
 
 def default_rapidock_daemon_script_path() -> pathlib.Path:
@@ -72,23 +73,28 @@ class RAPiDockRunner:
         self.daemon_script_path = self._resolve_path(daemon_script_path, must_exist=True)
 
         self._proc: subprocess.Popen | None = None
+        self._resident_assets = None
+        self._asset_references = {}
         self._unknown: RequestOutcomeUnknown | None = None
         self._last_request_id: str | None = None
         self._cleanup_pending = False
         self.request_timeout = positive_timeout(self._get("request_timeout"))
         self.startup_timeout = positive_timeout(self._get("startup_timeout"), default=600.0)
         self._lock = threading.RLock()
-        self._response_cache_mem: Dict[str, List[str]] = {}
+        self._response_cache_mem: Dict[str, dict] = {}
         self._cursor_mem: Dict[str, int] = {}
         self.last_runtime_status: Dict[str, Any] | None = None
         atexit.register(self.shutdown)
 
-    def _state_identity(self, binding):
+    def _require_quiescent(self):
         if self._unknown is not None:
             raise self._unknown
         if self._cleanup_pending:
             raise ValueError("RAPiDock cleanup is unresolved")
-        return {"binding": binding, "params": self._dock_params(),
+
+    def _state_identity(self, binding, assets):
+        return {"binding": binding, "bank_format": _CACHE_PAYLOAD_VERSION,
+                "model_assets": assets, "params": self._dock_params(),
                 "repo_path": str(self.repo_path), "model_dir": str(self.model_dir),
                 "ckpt": self.ckpt, "confidence_model_dir": self.confidence_model_dir,
                 "confidence_ckpt": self.confidence_ckpt, "device": self.device,
@@ -97,18 +103,19 @@ class RAPiDockRunner:
     def snapshot_state(self, *, binding):
         """Quiescent bank receipts; no daemon creation, ping or model loading.
 
-        Bank identity binds native cache identity and immutable output bytes.
-        Consumption identity is (bank_id, cursor), not another inference call.
-        Caller binding includes validated native assets and input identity.
+        Bind the snapshot to the current model assets, and retain each bank's
+        publication identity and cursor across asset changes.
         """
         with self._lock:
-            identity = self._state_identity(binding)
+            self._require_quiescent()
+            assets, observation = self._model_assets()
             banks = {}
-            for key, candidates in self._response_cache_mem.items():
-                refs = [file_reference(path) for path in candidates]
-                banks[key] = {"samples": refs, "bank_id": digest([key, refs]),
-                              "cursor": self._cursor_mem.get(key, 0)}
-            return ScientificState.create("rapidock-bank", identity, {"banks": banks})
+            for key, bank in self._response_cache_mem.items():
+                self._validate_bank(key, bank)
+                banks[key] = {**bank, "cursor": self._cursor_mem.get(key, 0)}
+            self._check_model_assets(observation)
+            return ScientificState.create(
+                "rapidock-bank", self._state_identity(binding, assets), {"banks": banks})
 
     def export_state(self):
         return self.snapshot_state(binding={}).to_dict()
@@ -116,20 +123,33 @@ class RAPiDockRunner:
     def restore_state(self, state, *, binding=None):
         binding = {} if binding is None else binding
         with self._lock:
-            payload = ScientificState.validate(state, "rapidock-bank", self._state_identity(binding))
+            self._require_quiescent()
+            record = state.to_dict() if isinstance(state, ScientificState) else state
+            if isinstance(record, dict) and record.get("protocol") == "rapidock-bank":
+                identity = record.get("identity")
+                if isinstance(identity, dict) and "bank_format" not in identity:
+                    raise ValueError(
+                        "Legacy RAPiDock bank state lacks checkpoint provenance; "
+                        "the consumption cursor cannot be restored"
+                    )
+            assets, observation = self._model_assets()
+            payload = ScientificState.validate(
+                record, "rapidock-bank", self._state_identity(binding, assets))
             fields(payload, ("banks",))
             if not isinstance(payload["banks"], dict):
                 raise ValueError("Invalid RAPiDock banks")
             banks, cursors = {}, {}
             for key, record in payload["banks"].items():
-                fields(record, ("samples", "bank_id", "cursor"))
+                fields(record, ("samples", "bank_id", "model_assets", "cursor"))
                 if (not isinstance(key, str) or len(key) != 64
                         or not isinstance(record["samples"], list)
-                        or record["bank_id"] != digest([key, record["samples"]])
                         or natural(record["cursor"]) > len(record["samples"])):
                     raise ValueError("Invalid RAPiDock bank/consumption binding")
-                banks[key] = [validate_reference(ref) for ref in record["samples"]]
+                bank = {field: value for field, value in record.items() if field != "cursor"}
+                self._validate_bank(key, bank)
+                banks[key] = bank
                 cursors[key] = record["cursor"]
+            self._check_model_assets(observation)
             self._response_cache_mem, self._cursor_mem = banks, cursors
 
     def _get(self, key: str, default=None):
@@ -161,6 +181,58 @@ class RAPiDockRunner:
         if not path.exists() or not path.is_file():
             return None
         return self._sha256_file(path)
+
+    def _model_asset_observation(self):
+        """Observe the score and configured confidence files through their load paths."""
+        paths = {
+            "score_checkpoint": self.model_dir / self.ckpt,
+            "score_config": self.model_dir / "model_parameters.yml",
+        }
+        if self.confidence_model_dir not in (None, "", "null", "None"):
+            # The daemon resolves relative confidence paths in its repository cwd.
+            confidence_dir = self.repo_path / pathlib.Path(self.confidence_model_dir).expanduser()
+            paths["confidence_checkpoint"] = confidence_dir / self.confidence_ckpt
+            paths["confidence_config"] = confidence_dir / "model_parameters.yml"
+
+        observation = {}
+        for role, path in paths.items():
+            try:
+                info = path.stat()
+            except FileNotFoundError:
+                if role.endswith("_checkpoint"):
+                    raise FileNotFoundError(f"Required RAPiDock {role} is missing: {path}") from None
+                observation[role] = (path, None)
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError(f"RAPiDock {role} must be a regular file: {path}")
+            observation[role] = (
+                path, (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+            )
+        return observation
+
+    def _model_assets(self):
+        observation = self._model_asset_observation()
+        references = {}
+        for role, (path, stamp) in observation.items():
+            if stamp is None:
+                references[role] = None
+                continue
+            previous = self._asset_references.get(role)
+            if previous is not None and previous[0] == observation[role]:
+                references[role] = previous[1]
+            else:
+                references[role] = file_reference(path)
+        self._check_model_assets(observation)
+        self._asset_references = {role: (observed, references[role])
+                                  for role, observed in observation.items()}
+        return references, observation
+
+    def _check_model_assets(self, expected):
+        observed = self._model_asset_observation()
+        if observed != expected:
+            changed = sorted(role for role in expected.keys() | observed.keys()
+                             if observed.get(role) != expected.get(role))
+            raise ValueError(f"RAPiDock model assets changed during the operation: {', '.join(changed)}")
 
     def _source_cache_metadata(self) -> Dict[str, Any]:
         try:
@@ -222,13 +294,14 @@ class RAPiDockRunner:
         }
         return params
 
-    def _cache_key(self, *, protein_pdb: str, peptide_pdb: str) -> str:
+    def _cache_key(self, *, protein_pdb: str, peptide_pdb: str, assets: dict) -> str:
         protein_path = pathlib.Path(protein_pdb).resolve()
         peptide_path = pathlib.Path(peptide_pdb).resolve()
         runtime_path = pathlib.Path(__file__).with_name("rapidock_runtime.py")
         source = self._source_cache_metadata()
         payload = {
             "version": _CACHE_PAYLOAD_VERSION,
+            "model_assets": assets,
             "protein_sha256": self._sha256_file(protein_path),
             "peptide_sha256": self._sha256_file(peptide_path),
             "repo_path": str(self.repo_path),
@@ -257,53 +330,66 @@ class RAPiDockRunner:
         return self.response_cache_dir / f"{key}.json"
 
     @staticmethod
-    def _existing_candidates(candidates: List[str]) -> List[str]:
-        return [str(item) for item in candidates if pathlib.Path(item).exists()]
-
-    def _load_cached_candidates(self, key: str) -> List[str]:
-        if key in self._response_cache_mem:
-            candidates = self._existing_candidates(self._response_cache_mem[key])
-            if len(candidates) != len(self._response_cache_mem[key]):
-                self._store_cached_candidates(key, candidates)
-            return list(candidates)
-
-        path = self._cache_path(key)
+    def _validate_bank(key, bank) -> List[str]:
         try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return []
-        except Exception:
-            return []
-        if payload.get("version") != _CACHE_PAYLOAD_VERSION:
-            return []
+            fields(bank, ("samples", "bank_id", "model_assets"))
+            samples = bank["samples"]
+            assets = bank["model_assets"]
+            if (not isinstance(assets, dict) or not isinstance(samples, list) or not samples
+                    or bank["bank_id"] != digest([key, assets, samples])):
+                raise ValueError("invalid model or ordered candidate binding")
+            paths = []
+            for sample in samples:
+                try:
+                    paths.append(validate_reference(sample))
+                except (OSError, ValueError) as error:
+                    path = sample.get("path") if isinstance(sample, dict) else None
+                    raise ValueError(f"cannot verify candidate {path}: {error}") from error
+            return paths
+        except (OSError, ValueError) as error:
+            raise ValueError(f"Cannot verify RAPiDock bank {key}: {error}") from error
 
-        raw_candidates = payload.get("candidates")
-        if not isinstance(raw_candidates, list):
-            return []
-        candidates = self._existing_candidates(
-            [str(item) for item in raw_candidates if isinstance(item, str)]
-        )
-        self._response_cache_mem[key] = list(candidates)
-        return list(candidates)
+    def _load_cached_candidates(self, key: str, assets: dict) -> List[str]:
+        bank = self._response_cache_mem.get(key)
+        if bank is None:
+            path = self._cache_path(key)
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                return []
+            except (OSError, ValueError) as error:
+                raise ValueError(f"Cannot read RAPiDock bank receipt {path}: {error}") from error
+            # v4 keys were derived without weights. Leave those files in place
+            # and never infer an asset binding or consumption from their paths.
+            if not isinstance(payload, dict) or payload.get("version") != _CACHE_PAYLOAD_VERSION:
+                raise ValueError(f"Unsupported RAPiDock bank version at {path}")
+            fields(payload, ("version", "bank"))
+            bank = payload["bank"]
+        candidates = self._validate_bank(key, bank)
+        if bank["model_assets"] != assets:
+            raise ValueError(f"RAPiDock bank {key} has a different model asset identity")
+        self._response_cache_mem[key] = bank
+        return candidates
 
-    def _store_cached_candidates(self, key: str, candidates: List[str]) -> None:
-        normalized = [str(path) for path in candidates if pathlib.Path(path).exists()]
-        self._response_cache_mem[key] = list(normalized)
-        payload = {"version": _CACHE_PAYLOAD_VERSION, "candidates": normalized}
+    def _store_cached_candidates(self, key: str, samples: list[dict], assets: dict) -> None:
+        bank = {"samples": samples, "bank_id": digest([key, assets, samples]), "model_assets": assets}
+        payload = {"version": _CACHE_PAYLOAD_VERSION, "bank": bank}
         path = self._cache_path(key)
         tmp_path = path.with_suffix(path.suffix + f".{os.getpid()}.{uuid.uuid4().hex}.tmp")
         tmp_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         os.replace(str(tmp_path), str(path))
+        self._response_cache_mem[key] = bank
+        self._cursor_mem[key] = 0
 
-    def _ensure_daemon(self) -> subprocess.Popen:
-        if self._unknown is not None:
-            raise self._unknown
-        if self._cleanup_pending:
-            raise RuntimeError("RAPiDock daemon cleanup is unresolved")
-        if self._proc is not None and self._proc.poll() is None:
+    def _ensure_daemon(self, observation) -> subprocess.Popen:
+        self._require_quiescent()
+        self._check_model_assets(observation)
+        if (self._proc is not None and self._proc.poll() is None
+                and self._resident_assets == observation):
             return self._proc
         if self._proc is not None:
             self.shutdown()
+            self._check_model_assets(observation)
 
         cmd = [
             str(self.python_bin),
@@ -341,6 +427,8 @@ class RAPiDockRunner:
             if response.get("model_ready") is False:
                 detail = response.get("message") or "model is not ready"
                 raise RuntimeError(f"RAPiDock daemon startup failed: {detail}")
+            self._check_model_assets(observation)
+            self._resident_assets = observation
             self.last_runtime_status = {
                 key: response[key]
                 for key in (
@@ -377,11 +465,9 @@ class RAPiDockRunner:
             self._unknown = error
             raise
 
-    def _daemon_request(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        self._ensure_daemon()
-        return self._daemon_exchange(payload)
-
-    def _request_bank(self, *, name: str, protein_pdb: str, peptide_pdb: str) -> List[str]:
+    def _request_bank(self, *, name: str, protein_pdb: str, peptide_pdb: str,
+                      observation) -> list[dict]:
+        proc = self._ensure_daemon(observation)
         request_id = uuid.uuid4().hex
         self._last_request_id = request_id
         output_dir = self.work_dir / request_id
@@ -399,33 +485,51 @@ class RAPiDockRunner:
             ],
             "params": self._dock_params(),
         }
-        response = self._daemon_request(payload)
+        self._check_model_assets(observation)
+        response = self._daemon_exchange(payload)
         if response.get("type") != "result" or response.get("id") != request_id:
             self._unknown = RequestOutcomeUnknown(
-                "Unexpected RAPiDock daemon response; not replayed", request_id=request_id)
+                "Unexpected RAPiDock daemon response; not replayed",
+                request_id=request_id, generation=str(proc.pid))
             raise self._unknown
 
         try:
             results = response.get("results") or []
             if not results:
                 raise ValueError("RAPiDock daemon returned no results.")
-            candidates = [
-                str(item.get("peptide_pdb"))
-                for item in (results[0].get("candidates") or [])
-                if item.get("peptide_pdb")
-            ]
-            if not candidates:
+            rows = results[0].get("candidates")
+            if not isinstance(rows, list) or not rows:
                 raise ValueError("RAPiDock daemon returned no candidate pdb paths.")
-            return candidates
+            samples = []
+            for row in rows:
+                path = row.get("peptide_pdb")
+                if not isinstance(path, str) or not path:
+                    raise ValueError("RAPiDock daemon returned an invalid candidate path.")
+                # A custom daemon may only supply paths. The bundled daemon
+                # supplies the file reference captured before replying.
+                if "reference" in row:
+                    reference = row["reference"]
+                    if validate_reference(reference) != str(pathlib.Path(path).absolute()):
+                        raise ValueError(f"RAPiDock candidate reference has a different path: {path}")
+                else:
+                    reference = file_reference(path)
+                samples.append(reference)
+            # Confidence may load lazily inside this request. A changed file
+            # in this window leaves the delivered computation unverifiable.
+            self._check_model_assets(observation)
+            return samples
         except Exception as error:
             self._unknown = RequestOutcomeUnknown(
-                "RAPiDock output validation failed; not replayed", request_id=request_id)
+                f"RAPiDock output validation failed; not replayed: {error}",
+                request_id=request_id, generation=str(proc.pid))
             raise self._unknown from error
 
     def ping(self) -> str:
         with self._lock:
+            self._require_quiescent()
+            self._ensure_daemon(self._model_asset_observation())
             request_id = uuid.uuid4().hex
-            response = self._daemon_request({"type": "ping", "id": request_id})
+            response = self._daemon_exchange({"type": "ping", "id": request_id})
             if response.get("type") != "pong" or response.get("id") != request_id:
                 raise RuntimeError(f"Unexpected RAPiDock ping response: {response}")
             if response.get("model_ready") is False:
@@ -450,113 +554,89 @@ class RAPiDockRunner:
             return "pong"
 
     def _request_bank_with_retry(
-        self, *, name: str, protein_pdb: str, peptide_pdb: str
-    ) -> List[str]:
+        self, *, name: str, protein_pdb: str, peptide_pdb: str, observation
+    ) -> list[dict]:
         # Kept as a compatibility seam; retries belong to the durable owner.
         return self._request_bank(
-            name=name, protein_pdb=protein_pdb, peptide_pdb=peptide_pdb)
+            name=name, protein_pdb=protein_pdb, peptide_pdb=peptide_pdb,
+            observation=observation)
 
     def _load_or_request_bank(
         self,
         *,
-        key: str,
+        key: str | None,
+        assets: dict,
+        observation,
         name: str,
         protein_pdb: str,
         peptide_pdb: str,
         force_refresh: bool,
     ) -> List[str]:
-        if self._unknown is not None:
-            raise self._unknown
-        if self._cleanup_pending:
-            raise RuntimeError("RAPiDock daemon cleanup is unresolved")
-        if self.response_cache and not force_refresh:
-            candidates = self._load_cached_candidates(key)
+        if key is not None and not force_refresh:
+            candidates = self._load_cached_candidates(key, assets)
             if candidates:
+                self._check_model_assets(observation)
                 return candidates
 
-        candidates = self._request_bank_with_retry(
+        samples = self._request_bank_with_retry(
             name=name,
             protein_pdb=protein_pdb,
             peptide_pdb=peptide_pdb,
+            observation=observation,
         )
-        if self.response_cache:
+        if key is not None:
             try:
-                self._store_cached_candidates(key, candidates)
+                self._store_cached_candidates(key, samples, assets)
             except Exception as error:
                 self._unknown = RequestOutcomeUnknown(
                     "RAPiDock computed bank but cache publication failed",
-                    request_id=self._last_request_id)
+                    request_id=self._last_request_id, generation=str(self._proc.pid))
                 raise self._unknown from error
-            self._cursor_mem[key] = 0
-        return candidates
+        return [ref["path"] for ref in samples]
 
     def dock_candidates(self, *, name: str, protein_pdb: str, peptide_pdb: str) -> List[str]:
         protein_path = str(self._resolve_path(protein_pdb, must_exist=True))
         peptide_path = str(self._resolve_path(peptide_pdb, must_exist=True))
 
         with self._lock:
-            key = self._cache_key(protein_pdb=protein_path, peptide_pdb=peptide_path)
-            candidates = self._load_or_request_bank(
+            self._require_quiescent()
+            assets, observation = self._model_assets()
+            key = (self._cache_key(protein_pdb=protein_path, peptide_pdb=peptide_path, assets=assets)
+                   if self.response_cache else None)
+            return self._load_or_request_bank(
                 key=key,
+                assets=assets,
+                observation=observation,
                 name=name,
                 protein_pdb=protein_path,
                 peptide_pdb=peptide_path,
                 force_refresh=False,
             )
-
-            if not candidates:
-                raise RuntimeError("RAPiDock candidate bank is empty.")
-
-            return list(candidates)
 
     def dock_candidate(self, *, name: str, protein_pdb: str, peptide_pdb: str) -> str:
         protein_path = str(self._resolve_path(protein_pdb, must_exist=True))
         peptide_path = str(self._resolve_path(peptide_pdb, must_exist=True))
 
         with self._lock:
-            if not self.response_cache:
-                return self._request_bank_with_retry(
-                    name=name,
-                    protein_pdb=protein_path,
-                    peptide_pdb=peptide_path,
-                )[0]
-            key = self._cache_key(protein_pdb=protein_path, peptide_pdb=peptide_path)
-            candidates = self._load_or_request_bank(
+            self._require_quiescent()
+            assets, observation = self._model_assets()
+            key = (self._cache_key(protein_pdb=protein_path, peptide_pdb=peptide_path, assets=assets)
+                   if self.response_cache else None)
+            request = dict(
                 key=key,
+                assets=assets,
+                observation=observation,
                 name=name,
                 protein_pdb=protein_path,
                 peptide_pdb=peptide_path,
-                force_refresh=False,
             )
+            candidates = self._load_or_request_bank(**request, force_refresh=False)
+            if key is None:
+                return candidates[0]
             cursor = self._cursor_mem.get(key, 0)
             if cursor >= len(candidates):
-                candidates = self._load_or_request_bank(
-                    key=key,
-                    name=name,
-                    protein_pdb=protein_path,
-                    peptide_pdb=peptide_path,
-                    force_refresh=True,
-                )
+                candidates = self._load_or_request_bank(**request, force_refresh=True)
                 cursor = 0
-
-            existing_candidates = self._existing_candidates(candidates)
-            if len(existing_candidates) != len(candidates):
-                candidates = existing_candidates
-                self._store_cached_candidates(key, candidates)
-                if cursor >= len(candidates):
-                    cursor = 0
-
-            if not candidates:
-                candidates = self._load_or_request_bank(
-                    key=key,
-                    name=name,
-                    protein_pdb=protein_path,
-                    peptide_pdb=peptide_path,
-                    force_refresh=True,
-                )
-                cursor = 0
-            if not candidates:
-                raise RuntimeError("RAPiDock candidate bank is empty.")
 
             candidate = candidates[cursor]
             self._cursor_mem[key] = cursor + 1
@@ -570,4 +650,5 @@ class RAPiDockRunner:
             self._cleanup_pending = True
             stop_owned_stdio_process(proc)
             self._proc = None
+            self._resident_assets = None
             self._cleanup_pending = False

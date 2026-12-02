@@ -10,6 +10,7 @@ import sys
 from typing import Any, Dict
 
 from astrolabe.model_execution import KernelStages, kernel_handler
+from astrolabe.mutators.state_protocol import file_reference
 
 try:
     from .rapidock_runtime import build_rapidock_runtime
@@ -153,6 +154,9 @@ def main() -> int:
                         "error_type": response["error_type"],
                         "message": response["error"]})
             else:
+                for result in response["result"]:
+                    for candidate in result["candidates"]:
+                        candidate["reference"] = file_reference(candidate["peptide_pdb"])
                 _write({"type": "result", "id": message.get("id"),
                         "results": response["result"]})
         except Exception as exc:

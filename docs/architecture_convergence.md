@@ -60,6 +60,35 @@ ranking, the next cached draw after an owner-state restore, and per-step
 penalties for the current request's fallback. No prediction or Trial resume
 was performed.
 
+### RAPiDock response bank integrity
+
+The runner keys v5 banks by the score checkpoint, the configured confidence
+checkpoint if present, and the model parameter files alongside them. It reuses
+a file reference while the path and its file metadata remain stable. The
+readiness exchange brackets score model loading. Dispatch and receipt checks
+also cover the confidence model, which can load on its first use. A cache miss
+retires a resident whose asset observation changed. An asset or output change
+detected after dispatch leaves an unknown receipt and blocks replay.
+
+The daemon publishes references to the ranked PDBs. The runner verifies the
+ordered bank before returning or consuming any row. A missing or changed
+candidate leaves the bank and its cursor intact and causes an explicit failure.
+V4 disk records stay in their own key space. A fresh request can create a v5
+bank. A legacy snapshot provides no weight provenance, so restoring its
+cursor is refused. Current snapshots restore the exact bank and cursor under
+the same model asset identity, and preserve provenance for previously seen
+asset revisions.
+
+The f102 CPU replay used the public runner and native JSONL daemon with a
+controlled RAPiDock API. Two requests shared one resident model load. Warm and
+cold hits and cursor restore issued zero native requests. Same-path score and
+confidence checkpoint replacements each produced one new request on a new
+resident. Candidate edit and loss preserved the cursor with zero new requests.
+A change during lazy confidence loading, a disconnect, and a publication
+failure each kept the original unknown request ID with no replay. Commands and
+observations are in
+`/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-izo69-rapidock-bank.3lsHt5MP`.
+
 ## Compatibility and recovery
 
 `scores.csv` keeps its columns and multiple-assessment-per-step rows. Its existing full-history rewrite is now an atomic single-file replacement. The `incremental` argument remains accepted. The writer preserves destination permissions and symlink targets; serialization/replace failure preserves the old file and removes the temporary output.
