@@ -469,6 +469,25 @@ def collect(root, *, focus=None):
                 "observed": {"exit": preview.returncode, "stdout": preview.stdout},
             })
             report["findings"].extend({"id": name, "message": problem} for problem in problems)
+        name = "nupack-software-caller"
+        if focus in (None, name):
+            caller = scratch / "nupack-caller"
+            caller.mkdir()
+            argv = [sys.executable, "-B", "-m", "astrolabe", "setup", "--json", "--root", str(install_root),
+                    "--software", "nupack", "--nupack-site-packages", "nupack-site"]
+            plan = subprocess.run(
+                argv, cwd=caller, capture_output=True, text=True, timeout=60, env={**plan_env, "PYTHONPATH": str(root)},
+            )
+            backend_args = json.loads(plan.stdout).get("backend_args", []) if plan.returncode == 0 else []
+            expected = ["--nupack-site-packages", str(caller / "nupack-site")]
+            correct = plan.returncode == 0 and backend_args == expected and not install_root.exists()
+            report["checked"] += 1
+            report["cases"].append({
+                "id": name, "status": "passed" if correct else "findings",
+                "observed": {"exit": plan.returncode, "backend_args": backend_args, "stderr": plan.stderr},
+            })
+            if not correct:
+                report["findings"].append({"id": name, "message": "NUPACK packages must be relative to the setup caller."})
     if focus is not None and not report["checked"]:
         raise ValueError(f"No installer option case matches {focus!r}")
     return report

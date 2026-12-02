@@ -2097,12 +2097,6 @@ def _extra_bind_paths(extra_binds: Iterable[str]) -> list[tuple[Path, Path]]:
     return sorted(supplied_binds, key=lambda pair: len(pair[1].parts))
 
 
-def _absolute_bind_source(bind: str) -> str:
-    source, separator, destination = bind.partition(":")
-    host = Path(os.path.expandvars(source)).expanduser().absolute()
-    return str(host) + separator + destination
-
-
 def _host_path_for_bind(
     target: Path, default_host: Path, extra_binds: list[tuple[Path, Path]],
     *, preserve_symlinks: bool = False,
@@ -4893,7 +4887,9 @@ def main(argv: list[str] | None = None) -> int:
         supplied_assets, _ = _expand_arg_or_env(args.opendde_assets, "OPENDDE_ROOT_DIR")
         if supplied_assets is not None:
             opendde_assets = supplied_assets
-    args.extra_bind = [_absolute_bind_source(bind) for bind in args.extra_bind]
+    from astrolabe.onboarding import absolute_bind_source
+
+    args.extra_bind = [absolute_bind_source(bind) for bind in args.extra_bind]
     extra_bind_paths = _extra_bind_paths(args.extra_bind)
     opendde_databases = (selection or {}).get("opendde_databases", {})
     _resolve_opendde_databases(opendde_databases, opendde_assets, extra_binds=extra_bind_paths)

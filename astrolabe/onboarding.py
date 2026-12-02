@@ -693,6 +693,12 @@ def run_cpu_demo(out_dir: str | Path) -> dict[str, object]:
     return result
 
 
+def absolute_bind_source(bind: str) -> str:
+    source, separator, destination = bind.partition(":")
+    host = Path(os.path.expandvars(source)).expanduser().absolute()
+    return str(host) + separator + destination
+
+
 def _backend_installer_args(namespace: argparse.Namespace) -> tuple[str, ...]:
     values: list[str] = []
     host_envs = getattr(namespace, "setup_host_envs", None)
@@ -704,6 +710,8 @@ def _backend_installer_args(namespace: argparse.Namespace) -> tuple[str, ...]:
         ("--env-default", "env_default"),
     ):
         for value in getattr(namespace, attribute, ()):
+            if attribute == "extra_bind":
+                value = absolute_bind_source(value)
             values.extend([flag, value])
     for flag, attribute in (
         ("--fakeroot", "fakeroot"),
@@ -723,16 +731,18 @@ def _backend_installer_args(namespace: argparse.Namespace) -> tuple[str, ...]:
         ("--profile", "site_name"),
         ("--fpocket-bin", "fpocket_bin"),
         ("--hmmer-bin-dir", "hmmer_bin_dir"),
-        ("--protenix-assets", "protenix_assets"),
     ):
         value = getattr(namespace, attribute, None)
         if value:
             values.extend([flag, str(value)])
-    nupack_packages = getattr(namespace, "nupack_site_packages", None)
-    if nupack_packages:
-        # The software route starts the installer in the checkout.
-        path = Path(os.path.expandvars(os.path.expanduser(nupack_packages))).resolve()
-        values.extend(["--nupack-site-packages", str(path)])
+    # The software route starts the installer in the checkout.
+    for flag, attribute in (
+        ("--protenix-assets", "protenix_assets"),
+        ("--nupack-site-packages", "nupack_site_packages"),
+    ):
+        if value := getattr(namespace, attribute, None):
+            path = Path(os.path.expandvars(os.path.expanduser(value))).resolve()
+            values.extend([flag, str(path)])
     for flag, attribute in (
         ("--container-builder", "container_builder"),
         ("--runner-backend", "runner_backend"),
