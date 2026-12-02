@@ -70,20 +70,21 @@ MIXED_IPSAE2_CODEC = DataclassCodec(
 )
 
 
-def mixed_requests(states, name, *, left, right, quantity, direction, cutoff=10.0):
-    def parse(side):
-        if not isinstance(side, Sequence) or isinstance(side, (str, bytes)) or not side:
-            raise ValueError(f"loss {name!r}: each mixed IPSAE2 side requires a nonempty list of selections")
-        if any(not isinstance(item, Mapping) or (
-            set(item) != {"chain"} and (
-                set(item) != {"chain", "start", "end"}
-                or type(item["start"]) is not int or type(item["end"]) is not int
-            )
-        ) for item in side):
-            raise ValueError(f"loss {name!r}: each selection requires chain or chain/start/end")
-        return tuple(MolecularSelection(**item) for item in side)
+def _parse_selections(side, name):
+    if not isinstance(side, Sequence) or isinstance(side, (str, bytes)) or not side:
+        raise ValueError(f"loss {name!r}: each mixed IPSAE2 side requires a nonempty list of selections")
+    if any(not isinstance(item, Mapping) or (
+        set(item) != {"chain"} and (
+            set(item) != {"chain", "start", "end"}
+            or type(item["start"]) is not int or type(item["end"]) is not int
+        )
+    ) for item in side):
+        raise ValueError(f"loss {name!r}: each selection requires chain or chain/start/end")
+    return tuple(MolecularSelection(**item) for item in side)
 
-    left, right = parse(left), parse(right)
+
+def mixed_requests(states, name, *, left, right, quantity, direction, cutoff=10.0):
+    left, right = _parse_selections(left, name), _parse_selections(right, name)
     return normalize_mixed_plan(tuple(
         MixedIPSAE2Query(state, name, left, right, quantity, direction, cutoff) for state in states
     ), states)
@@ -147,10 +148,15 @@ def _selected_residues(fold, side):
     return selected
 
 
-def _query_sides(entry, fold):
-    left, right = (_selected_residues(fold, side) for side in (entry.left, entry.right))
+def _molecular_pair(left, right, fold):
+    left, right = (_selected_residues(fold, side) for side in (left, right))
     if all(kind == "ion" for kind, _ in left.values()) and all(kind == "ion" for kind, _ in right.values()):
         raise ValueError("ion-only directions between two ion-only sides are undefined")
+    return left, right
+
+
+def _query_sides(entry, fold):
+    left, right = _molecular_pair(entry.left, entry.right, fold)
     return (left, right) if entry.direction == "left_to_right" else (right, left)
 
 
@@ -293,12 +299,19 @@ def validate_mixed_ipsae2(frozen, reference, base, folds):
             )):
         raise ValueError("Frozen mixed IPSAE2 has missing, duplicate or misordered sample coverage")
     for row, (entry, sample) in zip(frozen.rows, expected, strict=True):
-        pae = sample.domains.get("full_pae")
-        atom_domain = sample.domains.get("atom_plddt")
-        labels, atoms = _sample_axes(pae, atom_domain, None if pae is None else pae.shape)
-        refs, units, columns, cutoff = _direction_domain(entry, folds[entry.state], labels, atoms)
-        if (atom_domain.shape != (len(atoms),)
-                or (row.scored_tokens, row.scored_units, row.cutoff) != (len(columns), len(units), cutoff)
-                or not _valid_result(row, tuple(labels[index] for index in refs),
-                                     sum(kind == "prot" for kind, _ in units))):
-            raise ValueError(f"{row.state}/{row.name} {row.sample}: invalid frozen mixed IPSAE2 direction proof")
+        _validate_direction_row(row, entry, sample, folds[entry.state])
+
+
+def _validate_direction_row(row, entry, sample, fold):
+    if (type(row) is not MixedDirectionRow
+            or (row.state, row.name, row.sample) != (entry.state, entry.name, sample.key)):
+        raise ValueError(f"{entry.state}/{entry.name} {sample.key}: invalid frozen mixed IPSAE2 row address")
+    pae = sample.domains.get("full_pae")
+    atom_domain = sample.domains.get("atom_plddt")
+    labels, atoms = _sample_axes(pae, atom_domain, None if pae is None else pae.shape)
+    refs, units, columns, cutoff = _direction_domain(entry, fold, labels, atoms)
+    if (atom_domain.shape != (len(atoms),)
+            or (row.scored_tokens, row.scored_units, row.cutoff) != (len(columns), len(units), cutoff)
+            or not _valid_result(row, tuple(labels[index] for index in refs),
+                                 sum(kind == "prot" for kind, _ in units))):
+        raise ValueError(f"{row.state}/{row.name} {row.sample}: invalid frozen mixed IPSAE2 direction proof")

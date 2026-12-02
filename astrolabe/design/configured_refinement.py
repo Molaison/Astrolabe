@@ -908,6 +908,9 @@ def _validate_configured_losses(run_module: Any, cfg: Any):
     from astrolabe.runtime_usage import selected_explicit_losses
     from astrolabe.selectors.spec import SAMPLE
     from .native_mixed_ipsae2 import MIXED_IPSAE2_LOSS, mixed_requests, normalize_mixed_plan
+    from .native_mixed_ipsae2_summary import (
+        SUMMARY_IPSAE2_LOSS, mixed_summary_requests, normalize_mixed_summary_plan,
+    )
     from .native_region_ipsae2 import REGION_IPSAE2_LOSS, normalize_region_plan, region_requests
 
     loss_cfg = cfg.get("loss") or {}
@@ -939,7 +942,12 @@ def _validate_configured_losses(run_module: Any, cfg: Any):
     measured = (
         referenced | set(selected_explicit_losses(cfg)) if active is None else set(active)
     )
-    frozen_queries, contact_plan, region_plan, mixed_plan = {}, [], [], []
+    frozen_queries, contact_plan, region_plan, mixed_plan, summary_plan = {}, [], [], [], []
+    ipsae_plans = {
+        REGION_IPSAE2_LOSS: (region_requests, region_plan),
+        MIXED_IPSAE2_LOSS: (mixed_requests, mixed_plan),
+        SUMMARY_IPSAE2_LOSS: (mixed_summary_requests, summary_plan),
+    }
 
     # With no explicit selection, keep inspecting all configured terms.
     inspected = referenced | set(defined_losses) | measured if active is None else measured
@@ -996,7 +1004,7 @@ def _validate_configured_losses(run_module: Any, cfg: Any):
             for state in stage.get("oligo") or ():
                 if selected is None or state in selected:
                     frozen_queries.setdefault(state, []).append(query)
-        if spec_name in (REGION_IPSAE2_LOSS, MIXED_IPSAE2_LOSS) and name in measured:
+        if spec_name in ipsae_plans and name in measured:
             if not frozen:
                 raise ValueError(f"loss {name!r} needs search.prediction_artifact={_FROZEN_AF3}")
             options = configured or {}
@@ -1012,10 +1020,8 @@ def _validate_configured_losses(run_module: Any, cfg: Any):
                 key: options[key] for key in ("quantity", "left", "right", "direction", "cutoff")
                 if key in options
             }
-            if spec_name == MIXED_IPSAE2_LOSS:
-                mixed_plan.extend(mixed_requests(states, name, **query_options))
-            else:
-                region_plan.extend(region_requests(states, name, **query_options))
+            requests, plan = ipsae_plans[spec_name]
+            plan.extend(requests(states, name, **query_options))
         try:
             function = loss_registry.get_function(spec_name)
         except (KeyError, ValueError) as exc:
@@ -1035,7 +1041,7 @@ def _validate_configured_losses(run_module: Any, cfg: Any):
             )
     states = stage.get("oligo") or ()
     return (frozen_queries, tuple(contact_plan), normalize_region_plan(region_plan, states),
-            normalize_mixed_plan(mixed_plan, states))
+            normalize_mixed_plan(mixed_plan, states), normalize_mixed_summary_plan(summary_plan, states))
 
 
 def _validate_static_preflight(run_module: Any, args: Any):
@@ -1273,7 +1279,8 @@ def measure_configured_scores(
 
         evidence = read_configured_frozen_af3_evidence(scores, data, request_id=frozen_request_id)
         with frozen_af3_score_context(evidence.base, evidence.named_contact_pae,
-                                      evidence.protein_ipsae2, evidence.region_ipsae2, evidence.mixed_ipsae2):
+                                      evidence.protein_ipsae2, evidence.region_ipsae2, evidence.mixed_ipsae2,
+                                      evidence.mixed_summary):
             weighted_score, terms = loss_computer.compute_loss(scores, runtime_config)
     else:
         weighted_score, terms = loss_computer.compute_loss(scores, runtime_config)
@@ -1320,11 +1327,11 @@ def _prediction_capture(mode, data, directory, request_id, frozen_plan):
         return {}
     from .configured_frozen_af3 import capture_frozen_af3, configured_confidence_plan
 
-    required, contact_plan, region_plan, mixed_plan = frozen_plan
+    required, contact_plan, region_plan, mixed_plan, summary_plan = frozen_plan
 
     def capture(evaluator, inputs, runtime_config):
         if required:
-            plan = configured_confidence_plan(inputs, mixed=bool(mixed_plan))
+            plan = configured_confidence_plan(inputs, mixed=bool(mixed_plan or summary_plan))
             for state, queries in required.items():
                 for query in queries:
                     if query not in plan.get(state, ()):
@@ -1332,6 +1339,7 @@ def _prediction_capture(mode, data, directory, request_id, frozen_plan):
         return capture_frozen_af3(
             evaluator, inputs, runtime_config, data=data, directory=directory, request_id=request_id,
             contact_plan=contact_plan, region_plan=region_plan, mixed_plan=mixed_plan,
+            summary_plan=summary_plan,
             protein_ipsae2=any(len(fold.chains) > 1 for fold in inputs.values()),
         )
 
@@ -1865,18 +1873,20 @@ def _prepare_root_prediction_import(args, search, selected_assets, candidate, *,
     if search.prediction_artifact == _FROZEN_AF3:
         from tempfile import TemporaryDirectory
         from astrolabe.losses.frozen_af3 import (
-            covered_confidence, covered_contact_pae, covered_mixed_ipsae2, covered_region_ipsae2,
+            covered_confidence, covered_contact_pae, covered_mixed_ipsae2, covered_mixed_summary,
+            covered_region_ipsae2,
         )
         from .configured_frozen_af3 import read_configured_frozen_af3_evidence
         from .native_scores import restore_scores
 
-        frozen_queries, contact_plan, region_plan, mixed_plan = frozen_plan
+        frozen_queries, contact_plan, region_plan, mixed_plan, summary_plan = frozen_plan
         try:
             with TemporaryDirectory(prefix="astrolabe-frozen-root-") as destination:
                 scores = restore_scores(_blob(receipt["raw_scores"]), source_data, destination)
                 evidence = read_configured_frozen_af3_evidence(
                     scores, source_data, request_id=receipt["_request_hash"],
                     required_region_plan=region_plan, required_mixed_plan=mixed_plan,
+                    required_summary_plan=summary_plan,
                 )
             for state in evidence.base.states:
                 for query in frozen_queries.get(state.state, ()):
@@ -1887,6 +1897,8 @@ def _prepare_root_prediction_import(args, search, selected_assets, candidate, *,
                 covered_region_ipsae2(evidence.region_ipsae2, entry)
             for entry in mixed_plan:
                 covered_mixed_ipsae2(evidence.mixed_ipsae2, entry)
+            for entry in summary_plan:
+                covered_mixed_summary(evidence.mixed_summary, entry)
         except (ValueError, KeyError, TypeError) as error:
             raise ContractConflict(f"root import frozen AF3 evidence: {error}") from error
     return {"path": str(path), "source_sha256": hashlib.sha256(original).hexdigest()}

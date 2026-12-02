@@ -16,8 +16,8 @@ _RAW = ContextVar("astrolabe_frozen_af3_score_request", default=None)
 
 
 @contextmanager
-def frozen_af3_score_context(raw, contacts, ipsae2, regions=None, mixed=None):
-    token = _RAW.set(({state.state: state for state in raw.states}, contacts, ipsae2, regions, mixed))
+def frozen_af3_score_context(raw, contacts, ipsae2, regions=None, mixed=None, mixed_summary=None):
+    token = _RAW.set(({state.state: state for state in raw.states}, contacts, ipsae2, regions, mixed, mixed_summary))
     try:
         yield
     finally:
@@ -110,7 +110,7 @@ def frozen_af3_confidence(eval_result, quantity, chains=(), direction=None, redu
     current = _RAW.get()
     if current is None:
         raise ValueError("frozen_af3_confidence requires scored, configured AF3 frozen Raw")
-    states, _, ipsae2, _, _ = current
+    states, _, ipsae2, *_ = current
     query = confidence_query(quantity, chains, direction, reduction, cutoff)
     return {name: covered_confidence(states[name], query, ipsae2) for name in eval_result.names}
 
@@ -189,3 +189,47 @@ def frozen_af3_mixed_ipsae2(eval_result, quantity, left, right, direction, cutof
     entries = mixed_requests(tuple(eval_result.names), loss_alias, left=left, right=right,
                              quantity=quantity, direction=direction, cutoff=cutoff)
     return {entry.state: covered_mixed_ipsae2(current[4], entry) for entry in entries}
+
+
+def covered_mixed_summary(summary, entry):
+    from astrolabe.design.native_mixed_ipsae2_summary import summary_source
+
+    if summary is None or entry not in summary.plan:
+        raise ValueError(f"{entry.state}/{entry.name}: frozen AF3 Raw does not cover this mixed IPSAE2 summary")
+    values = []
+    for row in summary.rows:
+        address = row.left_to_right
+        if (address.state, address.name) != (entry.state, entry.name):
+            continue
+        source = summary_source(entry, row)
+        if source is None:
+            reason = ", ".join(
+                f"{name}: {getattr(row, name).result.missing_reason}"
+                for name in ("left_to_right", "right_to_left")
+                if getattr(row, name).result.score is None
+            )
+            value = None
+        else:
+            result = getattr(row, source).result
+            value = result.ipae if entry.quantity == "ipae" else result.score
+            reason = f"{source}: {result.missing_reason or 'the winning frame has zero eligible scored units'}"
+        if value is None:
+            raise ValueError(f"{entry.state}/{entry.name} {address.sample}: {entry.quantity} is unavailable: {reason}")
+        values.append(value)
+    return fsum(values) / len(values)
+
+
+@loss_registry.register(
+    description="Equal-sample mean of a named mixed AF3 IPSAE2 pair or group from frozen Raw",
+    required_params=["quantity", "left", "right"], optional_params=["direction", "cutoff"],
+    supports_oligomer_specific=True,
+)
+def frozen_af3_mixed_ipsae2_summary(eval_result, quantity, left, right, direction=None, cutoff=10.0, *, loss_alias):
+    from astrolabe.design.native_mixed_ipsae2_summary import mixed_summary_requests
+
+    current = _RAW.get()
+    if current is None:
+        raise ValueError("frozen_af3_mixed_ipsae2_summary requires scored, configured AF3 frozen Raw")
+    entries = mixed_summary_requests(tuple(eval_result.names), loss_alias, left=left, right=right,
+                                     quantity=quantity, direction=direction, cutoff=cutoff)
+    return {entry.state: covered_mixed_summary(current[5], entry) for entry in entries}

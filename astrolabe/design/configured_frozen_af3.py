@@ -37,6 +37,10 @@ from .native_mixed_ipsae2 import (
     MIXED_IPSAE2_CODEC, FrozenMixedIPSAE2, MixedIPSAE2Query, freeze_mixed_ipsae2,
     normalize_mixed_plan, validate_mixed_folds, validate_mixed_ipsae2,
 )
+from .native_mixed_ipsae2_summary import (
+    MIXED_SUMMARY_CODEC, FrozenMixedSummary, MixedSummaryQuery, freeze_mixed_summary,
+    normalize_mixed_summary_plan, validate_mixed_summary, validate_mixed_summary_folds,
+)
 from .native_prediction import FOLDING_INPUT_CODEC
 from .native_region_ipsae2 import (
     REGION_IPSAE2_CODEC, FrozenRegionIPSAE2, NamedProteinRegionIPSAE2,
@@ -57,6 +61,7 @@ class ConfiguredFrozenAF3Evidence:
     protein_ipsae2: FrozenProteinIPSAE2 | None = None
     region_ipsae2: FrozenRegionIPSAE2 | None = None
     mixed_ipsae2: FrozenMixedIPSAE2 | None = None
+    mixed_summary: FrozenMixedSummary | None = None
 
 
 @dataclass(frozen=True)
@@ -75,6 +80,7 @@ CONFIGURED_FROZEN_AF3_ADDENDUM_CODEC = DataclassCodec(
 
 _JSON = JSONCodec()
 _MIXED_PLAN_VERSION = "astrolabe.design.af3-configured-mixed-confidence/v1"
+_SUMMARY_PLAN_VERSION = "astrolabe.design.af3-configured-mixed-summary-confidence/v1"
 CONFIGURED_FROZEN_AF3_CODECS = (
     MATRIX_FREE_PREDICTION_RAW_CODEC,
     TYPED_FOLDING_INPUT_CODEC,
@@ -86,6 +92,7 @@ CONFIGURED_FROZEN_AF3_CODECS = (
     PROTEIN_IPSAE2_CODEC,
     REGION_IPSAE2_CODEC,
     MIXED_IPSAE2_CODEC,
+    MIXED_SUMMARY_CODEC,
     CONFIGURED_FROZEN_AF3_ADDENDUM_CODEC,
 )
 FROZEN_AF3_REFERENCE_CODECS = CONFIGURED_FROZEN_AF3_CODECS
@@ -154,8 +161,8 @@ def read_frozen_af3_raw(
     folds = _load_folding_inputs(data, raw.folding)
     if not folds or not isinstance(data.get(raw.runtime_config, _JSON), dict):
         raise ValueError("Frozen AF3 Raw requires folding states and a runtime config mapping")
-    mixed = raw.plan_version == _MIXED_PLAN_VERSION
-    plan_version = _MIXED_PLAN_VERSION if mixed else _PLAN_VERSION
+    mixed = raw.plan_version in (_MIXED_PLAN_VERSION, _SUMMARY_PLAN_VERSION)
+    plan_version = raw.plan_version if mixed else _PLAN_VERSION
     return _validate_raw(data, raw, folds, configured_confidence_plan(folds, mixed=mixed), plan_version)
 
 
@@ -223,6 +230,7 @@ def read_configured_frozen_af3_evidence(
     require_protein_ipsae2: bool = False,
     required_region_plan: tuple[NamedProteinRegionIPSAE2, ...] = (),
     required_mixed_plan: tuple[MixedIPSAE2Query, ...] = (),
+    required_summary_plan: tuple[MixedSummaryQuery, ...] = (),
 ) -> ConfiguredFrozenAF3Evidence:
     """Read and validate the base and addenda, including requested plan coverage.
 
@@ -265,17 +273,28 @@ def read_configured_frozen_af3_evidence(
             raise ValueError(f"{entry.state}/{entry.name}: frozen AF3 Raw does not cover this region IPSAE2 request")
     mixed = None
     mixed_reference = getattr(scores, "frozen_af3_mixed_ipsae2", None)
-    if (mixed_reference is not None) != (base.plan_version == _MIXED_PLAN_VERSION):
+    summary = None
+    summary_reference = getattr(scores, "frozen_af3_mixed_ipsae2_summary", None)
+    if (summary_reference is not None) != (base.plan_version == _SUMMARY_PLAN_VERSION):
+        raise ValueError("Configured frozen AF3 summary plan and evidence must be published together")
+    if summary_reference is None and (mixed_reference is not None) != (base.plan_version == _MIXED_PLAN_VERSION):
         raise ValueError("Configured frozen AF3 mixed plan and evidence must be published together")
-    if mixed_reference is not None:
-        mixed = data.get(mixed_reference, MIXED_IPSAE2_CODEC)
+    if mixed_reference is not None or summary_reference is not None:
         folds = _load_folding_inputs(data, base.folding)
-        validate_mixed_ipsae2(mixed, reference, base, folds)
-        _require_mixed_coverage(mixed.plan, folds)
+        if mixed_reference is not None:
+            mixed = data.get(mixed_reference, MIXED_IPSAE2_CODEC)
+            validate_mixed_ipsae2(mixed, reference, base, folds)
+        if summary_reference is not None:
+            summary = data.get(summary_reference, MIXED_SUMMARY_CODEC)
+            validate_mixed_summary(summary, reference, base, folds)
+        _require_mixed_coverage((mixed.plan if mixed else ()) + (summary.plan if summary else ()), folds)
     for entry in normalize_mixed_plan(required_mixed_plan, states):
         if mixed is None or entry not in mixed.plan:
             raise ValueError(f"{entry.state}/{entry.name}: frozen AF3 Raw does not cover this mixed IPSAE2 request")
-    return ConfiguredFrozenAF3Evidence(base, named, protein, regions, mixed)
+    for entry in normalize_mixed_summary_plan(required_summary_plan, states):
+        if summary is None or entry not in summary.plan:
+            raise ValueError(f"{entry.state}/{entry.name}: frozen AF3 Raw does not cover this mixed IPSAE2 summary")
+    return ConfiguredFrozenAF3Evidence(base, named, protein, regions, mixed, summary)
 
 
 def _require_mixed_coverage(plan, folds):
@@ -315,8 +334,8 @@ def _freeze_addendum(data, reference, raw, folds, core, contact_plan, protein_ip
     ), CONFIGURED_FROZEN_AF3_ADDENDUM_CODEC)
 
 
-def _freeze_configured_states(data, folds, plan, core, mixed):
-    if not mixed:
+def _freeze_configured_states(data, folds, plan, core, mixed_states):
+    if not mixed_states:
         return _freeze_states(data, folds, plan, core)
     receipts = _check_receipts(folds, core.condition_receipts)
     predictions = {prediction.state: prediction for prediction in core.predictions}
@@ -326,10 +345,9 @@ def _freeze_configured_states(data, folds, plan, core, mixed):
     protein_core = replace(core, predictions=tuple(predictions[state] for state in protein_folds),
                            condition_receipts=tuple(row for row in core.condition_receipts if row.state in protein_folds))
     proteins = {state.state: state for state in _freeze_states(data, protein_folds, plan, protein_core)}
-    with_mixed_queries = {entry.state for entry in mixed}
     states = []
     for name in folds:
-        if name not in with_mixed_queries:
+        if name not in mixed_states:
             states.append(proteins[name])
             continue
         prediction = predictions[name]
@@ -409,6 +427,7 @@ def capture_frozen_af3(
     contact_plan: tuple[NamedContactPAE, ...] = (), protein_ipsae2: bool = False,
     region_plan: tuple[NamedProteinRegionIPSAE2, ...] = (),
     mixed_plan: tuple[MixedIPSAE2Query, ...] = (),
+    summary_plan: tuple[MixedSummaryQuery, ...] = (),
 ) -> StandardScores:
     """Capture AF3 Raw and project legacy scalar/residue scores from one call.
 
@@ -429,17 +448,20 @@ def capture_frozen_af3(
     contacts = _normalize_contact_plan(contact_plan, inputs)
     regions = normalize_region_plan(region_plan, inputs)
     mixed = normalize_mixed_plan(mixed_plan, inputs)
+    summaries = normalize_mixed_summary_plan(summary_plan, inputs)
+    mixed_states = {entry.state for entry in (*mixed, *summaries)}
     runtime = data.put(_plain_config(runtime_config), _JSON)
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="frozen-af3-", dir=directory) as scratch:
         folds = _load_folding_inputs(data, folding, Path(scratch) / "conditions")
-        plan = configured_confidence_plan(folds, mixed=bool(mixed))
-        plan_version = _MIXED_PLAN_VERSION if mixed else _PLAN_VERSION
-        _require_mixed_coverage(mixed, folds)
+        plan = configured_confidence_plan(folds, mixed=bool(mixed_states))
+        plan_version = _SUMMARY_PLAN_VERSION if summaries else (_MIXED_PLAN_VERSION if mixed else _PLAN_VERSION)
+        _require_mixed_coverage((*mixed, *summaries), folds)
         validate_mixed_folds(mixed, folds)
+        validate_mixed_summary_folds(summaries, folds)
         validate_region_folds(regions, folds)
-        if mixed:
+        if mixed_states:
             if any(not plan[entry.state] for entry in (*contacts, *regions)):
                 raise ValueError("Configured mixed AF3 states require the explicit mixed IPSAE2 query for PAE")
             protein_ipsae2 = protein_ipsae2 and any(
@@ -452,7 +474,7 @@ def capture_frozen_af3(
         if (not isinstance(core, CoreEvaluation) or core.request_id != request_id
                 or tuple(core.scores.names) != tuple(folds)):
             raise ValueError("AF3 Core reply does not match the issued request")
-        states = _freeze_configured_states(data, folds, plan, core, mixed)
+        states = _freeze_configured_states(data, folds, plan, core, mixed_states)
         raw = MatrixFreePredictionRaw(request_id, folding, runtime, plan_version,
                                      key_for((plan_version, plan)), states)
         raw = _validate_raw(data, raw, folds, plan, plan_version)
@@ -470,6 +492,11 @@ def capture_frozen_af3(
             frozen_mixed = freeze_mixed_ipsae2(reference, mixed, folds, core)
             validate_mixed_ipsae2(frozen_mixed, reference, raw, folds)
             mixed_reference = data.put(frozen_mixed, MIXED_IPSAE2_CODEC)
+        summary_reference = None
+        if summaries:
+            frozen_summary = freeze_mixed_summary(reference, summaries, folds, core)
+            validate_mixed_summary(frozen_summary, reference, raw, folds)
+            summary_reference = data.put(frozen_summary, MIXED_SUMMARY_CODEC)
         scores = _legacy_projection(core, raw, folds, directory / "frozen-af3-structures", data)
     scores.frozen_af3_raw = reference
     if addon is not None:
@@ -478,4 +505,6 @@ def capture_frozen_af3(
         scores.frozen_af3_region_ipsae2 = region_reference
     if mixed_reference is not None:
         scores.frozen_af3_mixed_ipsae2 = mixed_reference
+    if summary_reference is not None:
+        scores.frozen_af3_mixed_ipsae2_summary = summary_reference
     return scores
