@@ -980,7 +980,11 @@ show which component requested each dependency and which host recipes will
 run. Configuration fields that point to explicit resources carry their
 consumer paths through to the generated runner's Doctor checks. OpenDDE v1
 selects template and RNA FASTAs independently. Protenix selects weights from
-the effective constraint options while retaining its required CCD files.
+the effective constraint options and resolves the selected CCD files.
+Explicit files are checked through the effective bind table before
+installation. A configured checkpoint directory requires the file named by
+the effective model. Refold setup retains portable resource references so
+the installer can prepare them under the selected asset root.
 
 The shared image owns a single locked Python/CUDA runtime. A partial image
 installs selected roots and their locked dependency closure. An incremental
@@ -1002,23 +1006,21 @@ The CPU venv used neither PyArrow nor the model runtime packages.
 
 [Setup dependency verification](../.agents/skills/verify-setup-dependencies/SKILL.md)
 checks the declared software graph and replays the real planning entry points.
-The covered setup revision `a9a3904` has 61 software IDs and eight software
-profiles. All 5,997 graph selections passed. The verifier enumerated 90 public
-command routes and ran 58 plans across 41 routes. It recorded the consumer for
-all 160 tracked `config/` files and 211 tracked example YAML files. Of the
-87 configurations stopped by missing caller inputs, 84 still passed a
-dependency preview before startup input validation.
+The verifier enumerates 90 public command spellings and requires a concrete
+setup plan for each. It records the consumer of all 160 tracked `config/`
+files and 212 tracked example YAML files. Cases that require caller-owned
+inputs retain their exact missing fields and any dependency preview that can
+be evaluated before the inputs are supplied.
 
-The verifier retains two planner discrepancies. With a complete, explicit
-OpenDDE root, JSON lists `opendde_assets` but the install dry-run skips that
-recipe. DB-only Protenix refold advertises a download with no checkpoint or
-CCD sources. Explicitly supplying the Protenix v2 configuration exposes all
-three. The receipt also retains six configuration rejections and six example
-rejections from startup validation, including the RNA secondary-to-joint
-template and five multiring example inputs. The self-test caught all eight
-injected regressions in a temporary worktree, and all five checks restored their
-baseline findings after the edits were removed. Site assets, file transfers
-and model execution require separate verification.
+The review at `e0ae2f4` found configuration errors and plan discrepancies.
+The setup changes align the OpenDDE asset recipe with the selected site root,
+retain the unresolved source requirements for DB-only refold, and reject
+installation before it writes when a required site input is missing. CPU
+preparation checks exercised the Protenix site profile and asset receipt with
+small local files. A CPU container check also read a singly bound checkpoint
+and confirmed that absolute links within a directory bind require a reachable
+target. These checks establish routing and file visibility. They leave asset
+content, upstream transfers, new image builds, and GPU inference unverified.
 
 <a id="selector-environment-handoff"></a>
 ## Selector backend and installation handoff

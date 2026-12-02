@@ -99,7 +99,8 @@ dependencies, selected host environments, Python extras, and inputs supplied
 by the site. Each software entry lists `requires` and `required_by`.
 The installer reuses the image for matching build features and gives different
 site bindings separate default profiles. Set `--site-name` to choose a profile
-explicitly.
+explicitly. Relative host paths in `--extra-bind`, `--protenix-assets`, and
+`--nupack-site-packages` start at the setup caller's working directory.
 
 ```bash
 astrolabe setup --json --command run --task release_protein
@@ -117,6 +118,17 @@ Task-specific plans use the same input and output arguments as the target
 command. Setup resolves them without running the analysis or predicting a
 structure. An actual setup still needs any selected licensed weights, local
 databases, or custom runtimes shown in the plan.
+
+For Protenix, the plan lists the checkpoint and CCD files selected by the
+effective configuration. `components.protenix.sources` lists managed asset
+URLs. `site_files` lists configured paths and their host bindings, including
+paths supplied through `--extra-bind`. A missing site setting appears in
+`unresolved_site_files`. Supply the referenced setting before installation.
+Use `--protenix-assets` to choose an existing Protenix asset root with
+`release_model` and `release_data` directories.
+Protenix initializes each CCD file once in the runner. If configurations
+select different files for the same CCD field, setup lists the conflicting
+paths before writing a site profile.
 
 ## Choose a profile
 
