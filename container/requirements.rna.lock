@@ -1,0 +1,5 @@
+# Optional RNA tools for the Linux x86-64 CPython 3.11 image.
+openmm==8.2.0 \
+    --hash=sha256:9bceb7bc344f1dbe1cd678f59d4472d0f5815806b2b6d7a372939f89160295f9
+viennarna==2.7.2 \
+    --hash=sha256:c85a09270bda4ddb4aa07d2d373e135c4efac94253b121601bb733cfda22dc79

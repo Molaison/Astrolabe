@@ -18,6 +18,7 @@ from typing import Any
 
 
 _INPUT_SECTIONS = ("seqs", "types", "homologies", "named_files", "structure_start", "initializer.structure")
+_TASK_INPUT_SECTIONS = {"benchmark_channel_v1_refine": ("loss.loss_terms.channel_hole",)}
 _INPUT_ENV = re.compile(r"\$\{oc\.env:([A-Z_][A-Z_0-9]*)\}")
 _OVERLAY_PARENTS = {
     "pipeline_overlap": "beam_refinement",
@@ -164,7 +165,10 @@ def _external_inputs(raw: dict, case: SetupCase) -> dict:
         for field, value in raw.items():
             scan(value, field)
     else:
-        fields = _INPUT_SECTIONS + ("pre_eval_hooks.af3_antibody_msa_cache",)
+        fields = (
+            _INPUT_SECTIONS + ("pre_eval_hooks.af3_antibody_msa_cache",)
+            + _TASK_INPUT_SECTIONS.get(case.task, ())
+        )
         for field in fields:
             value = raw
             for key in field.split("."):
@@ -297,7 +301,13 @@ def _evaluate_setup(root: Path, path: str, raw: dict, case: SetupCase, receipt: 
                     selected, requirements=task_requirements(selected, inspect_installation=False),
                 )
             except Exception as exc:
-                receipt["dependency_preview_error"] = f"{type(exc).__name__}: {exc}"
+                external = receipt["external_inputs"]
+                missing = set(external["mandatory_placeholders"]) | set(external["declared_paper_input_paths"])
+                match = re.search(r"\bMissing mandatory value: ([\w.-]+)", str(exc))
+                if match and match[1] in missing:
+                    receipt["dependency_preview_blocked_by"] = match[1]
+                else:
+                    findings.append(_finding(path, "dependency-preview", f"{type(exc).__name__}: {exc}"))
             else:
                 receipt["dependency_preview"] = {
                     "software": provisional["software"],

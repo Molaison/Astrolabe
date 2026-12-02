@@ -261,6 +261,7 @@ class PlanCase:
     attached_services: tuple[dict[str, str], ...] = ()
     env_keys: dict[str, bool] = field(default_factory=dict)
     global_args: tuple[str, ...] = ()
+    installer_args: tuple[str, ...] = ()
 
 
 def _fixture(directory, name, value):
@@ -413,6 +414,11 @@ def _plan_cases(root, fixtures, leaves):
                    required_commands={"channel-screen.hole_executable": "{cwd}/site/hole"},
                    required_paths={"channel-screen.hole_radius_file": "{cwd}/site/simple.rad"})
 
+    yield PlanCase("rna-nupack-site-option", "run", ("--task", "rna_secondary_to_joint"),
+                   ("alphafold3", "nupack"), 1,
+                   global_args=("--config-dir", str(root / "config")),
+                   installer_args=("--nupack-site-packages", "nupack-site"))
+
     refold_src = _fixture(fixtures, "refold-config.yaml", {"evaluator": {"protenix": {"model_name": "protenix-v2"}}})
     refold_db = ("--db", "untouched.sqlite", "--expr", "true", "--evaluators", "protenix")
     yield PlanCase("refold-db-preview", "posthoc refold", (*refold_db, "--dry-run"))
@@ -452,7 +458,7 @@ def _plan_record(case, directory, root):
     }
     argv = [
         sys.executable, "-m", "astrolabe", "setup", "--json", "--root", str(cwd / "install"),
-        "--command", *case.global_args, *case.route.split(), *case.arguments,
+        *case.installer_args, "--command", *case.global_args, *case.route.split(), *case.arguments,
     ]
     record = {"id": f"commands.{case.id}", "route": case.route, "argv": argv, "cwd": str(cwd)}
     try:
@@ -493,6 +499,7 @@ def _plan_record(case, directory, root):
         "env_keys": case.env_keys,
     }
     record.update(observed=observed, manual_entries=requirements["manual"], differences=_map_differences(expected, observed))
+    record["unresolved"] = requirements["unresolved"]
     if "protenix" in plan["components"]:
         record["protenix_assets"] = {
             "required_env_keys": plan["required_env_keys"],
@@ -503,14 +510,29 @@ def _plan_record(case, directory, root):
         record["issue"] = "Public setup wrote to the isolated working directory."
     elif record["differences"]:
         record["issue"] = "The public setup plan differs from the expected dependencies."
+    elif case.id == "rna-nupack-site-option":
+        actual = plan["components"]["nupack"].get("site_packages")
+        record["nupack_site_packages"] = actual
+        if actual != str(cwd / "nupack-site") or "nupack" in plan["image_software"]:
+            record["issue"] = "Setup failed to pass the NUPACK site package directory to the installer."
     elif case.id == "posthoc-refold-db-protenix-assets":
         assets = record["protenix_assets"]
-        if assets["advertised_downloadable"] and not assets["sources"]:
+        if assets["advertised_downloadable"] or assets["sources"] or not any(
+            "--config-yaml" in item and "manifest" in item for item in record["unresolved"]
+        ):
             record["issue"] = (
-                "DB-only refold advertises downloadable Protenix assets but lists no sources or asset keys. "
-                "The selected DB rows may determine the checkpoint. The plan needs to expose the assets "
-                "or report them as unresolved rather than downloadable."
+                "DB-only refold must report unresolved source settings with an actionable input "
+                "and omit the unselected Protenix assets."
             )
+        else:
+            install = subprocess.run(
+                [arg for arg in argv if arg != "--json"], cwd=cwd, env=environment,
+                text=True, capture_output=True, timeout=45,
+            )
+            record["unresolved_install"] = {"exit": install.returncode, "stderr": install.stderr}
+            if (not install.returncode or "--config-yaml" not in install.stderr
+                    or any(path != home for path in cwd.iterdir())):
+                record["issue"] = "Setup with unresolved refold configuration must stop before writing."
     elif case.id == "refold-db-config":
         assets = record["protenix_assets"]
         required = {"weight_path.protenix", "protenix.ccd_components_file", "protenix.ccd_components_rdkit_mol_file"}

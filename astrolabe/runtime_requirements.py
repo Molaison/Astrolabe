@@ -450,6 +450,16 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
     if any(t.lower() == "rhofold" for t in evaluator_types_used):
         req_env_keys.add("rhofold.checkpoint")
         req_imports |= {"rhofold", "torch"}
+        defaults = (task_cfg.get("evaluator") or {}).get("rhofold") or {}
+        for alias, term in evaluator_terms_used.items():
+            if str(term.get("_type") or "").lower() != "rhofold":
+                continue
+            relax_steps = term.get("relax_steps", defaults.get("relax_steps"))
+            if isinstance(relax_steps, str) and "${" in relax_steps:
+                continue  # Raw saved-config views only need the environment keys.
+            if relax_steps is not None and int(relax_steps) > 0:
+                require_software("openmm", f"evaluator.evaluator_terms.{alias}.relax_steps")
+                req_imports.add("simtk.openmm.app")
 
     # Mutator requirements
     if any(
@@ -582,6 +592,11 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
         require_software("proton_pottsmpnn", scope)
     for alias in release_terms:
         require_software("proton_pottsmpnn", f"loss.loss_terms.{alias} (metric: release)")
+    from astrolabe.rna_secondary_backends import RNA_SECONDARY_MODULES, selected_rna_secondary_backends
+
+    for alias, backend in selected_rna_secondary_backends(usage.loss_terms):
+        require_software(backend, f"loss.loss_terms.{alias}")
+        req_imports.add(RNA_SECONDARY_MODULES[backend])
     proton_used = bool(shared_proton_scopes or any(
         t.lower() in {"proton_pottsmpnn", "proton-pottsmpnn", "vdm_proton"} for t in mutator_types_used
     ))

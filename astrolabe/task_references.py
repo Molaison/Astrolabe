@@ -27,7 +27,7 @@ def sequence_inventory(seqs, types, files, *, check_paths, fail):
     Unknown lengths stay unknown. Structure sequences use the exact lightweight
     parser used by Protomer. Atom geometry and chemistry remain runtime checks.
     """
-    from astrolabe.core.sequence_ranges import parse_ranges
+    from astrolabe.core.sequence_ranges import parse_random_length_range, parse_ranges
     from astrolabe.core.structure_parser import create_structure_parser
 
     bounds, segments, structures = {}, {}, {}
@@ -62,8 +62,11 @@ def sequence_inventory(seqs, types, files, *, check_paths, fail):
             length = None
             if clean in segments:
                 length = segments[clean]
-            elif re.fullmatch(r"\d+-\d+", token):
-                length = int(token.split("-")[1])
+            elif re.fullmatch(r"[0-9]+(?:-[0-9]+)?", token):
+                try:
+                    _, length = parse_random_length_range(token)
+                except ValueError:
+                    pass  # The sequence grammar reports the invalid range.
             elif clean in files and ":" in token:
                 path = f"seqs.{proto}"
                 try:

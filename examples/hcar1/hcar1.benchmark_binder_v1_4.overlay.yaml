@@ -8,9 +8,9 @@ seqs:
 homologies:
   B: /path/to/hcar1/af3_unique_chains_part_1_data.json:A
 binding_site:
-  # binder/target use "Chain" or "Chain:pos[,pos-range]" format (1-indexed).
-  binder: A
-  target: B:258
+  AB:
+    binder: A
+    target: B:258
 loss:
   loss_terms:
     hotspot_dsasa:

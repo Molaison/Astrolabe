@@ -22,7 +22,7 @@ IMAGE_SOFTWARE = frozenset({
     "esm2-runtime", "esm2", "esmif", "esmfold", "esm3", "ligandmpnn", "nampnn",
     "dssp", "openbabel", "autodock-vina", "meeko", "hmmer", "usalign",
     "pyrosetta", "ananas", "rosetta", "gemmi", "biotite",
-    "anarcii", "abnumber", "prody", "kalign", "cxx",
+    "anarcii", "abnumber", "prody", "kalign", "cxx", "viennarna", "openmm",
 })
 LICENSED_IMAGE_SOFTWARE = frozenset({"pyrosetta", "ananas", "rosetta"})
 # Software aliases are case-insensitive just as the owning model factories are.
@@ -163,7 +163,7 @@ def selected_configuration(cfg, *, runner_commands: dict[str, str] | None = None
             "mutator": ("_type", "predocker"),
             "evaluator": ("_type",),
             "predocker": ("_type", "method", "backend"),
-            "loss": ("_type",),
+            "loss": ("_type", "backend"),
         }[family]
         # Resolve aliases/dispatch only for relevant terms. Inactive term
         # definitions can refer to site data that is not installed.
@@ -193,6 +193,8 @@ def selected_configuration(cfg, *, runner_commands: dict[str, str] | None = None
                 key = "mol1" if kind.lower() == "mol-1" else kind.lower()
                 merged = merge_component_config(cfg[family], (key,), term, resolve=False)
                 fields = ["run_data_pipeline", "use_template", "use_rna_msa", "service_socket"]
+                if key == "rhofold":
+                    fields.append("relax_steps")
                 if key == "protenix":
                     fields.extend(("use_constraints", "dynamic_binding_site"))
                 if key == "opendde":
@@ -350,6 +352,7 @@ def plan_command_environment(task_plans, command):
             "required_commands": {key: _command_path(value) for key, value in command.required_commands.items()},
             "required_paths": {key: _absolute_site_path(value) for key, value in command.required_paths.items()},
             "manual": list(command.manual),
+            "unresolved": list(command.unresolved),
             "notes": list(command.notes),
             "python_extras": list(command.python_extras),
             "core_only": command.core_only,

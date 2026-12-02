@@ -1,5 +1,6 @@
 defaults:
   - base
+  - _self_
 
 task_name: test_stages
 
@@ -60,13 +61,14 @@ loss:
     hotspot_dsasa:
       _type: hotspot_dsasa
       _for: ACD
-      select_expression: "alias2:1-10@3"
+      select_expression: "A_1:1-10@3"
 
 stages:
   default:
     mutation_num: 10
     oligo: [ "A", "C" ]
     evaluator: esmfold
+    active_loss_terms: [ptm, plddt]
     mutators: [ "MCMC","LMPNN_wo_center" ]
     mutator_weights: [ 0.3, 0.7 ]
     weighted_score_expression: >-
@@ -79,6 +81,8 @@ stages:
     mutators: [ "MCMC","LMPNN_wo_center" ]
     mutator_weights: [ 0.3, 0.7 ]
     oligo: [ "AC" ]
+    evaluator: Alphafold3
+    active_loss_terms: [ptm, iptm, plddt]
     weighted_score_expression: >-
       ptm * 0.2  +
       iptm * 0.1

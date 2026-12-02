@@ -89,6 +89,61 @@ def _opendde_cases(scratch):
             "opendde_sources": 0 if explicit else 5,
             "forbidden_host_recipes": {"opendde_assets"} if explicit else set(),
         }
+    site_overlay = scratch / "opendde-site.yaml"
+    site_overlay.write_text(
+        "stages:\n  default:\n    evaluator: VerifyOpenDDE\n    weighted_score_expression: '0'\n"
+        "evaluator:\n  evaluator_terms:\n    VerifyOpenDDE:\n      _type: OpenDDE\n"
+        "      use_template: true\n      python_bin: /usr/bin/python3\n",
+    )
+    for site in ("a", "b"):
+        yield {
+            "id": f"opendde-site-{site}", "task": "release_protein", "options": [],
+            "overlay": site_overlay, "installer_args": ["--opendde-assets", str(scratch / f"assets-{site}")],
+            "software": {"opendde", "hmmer", "kalign"}, "opendde_sources": 5,
+            "opendde_program": True, "opendde_database_fields": {"seqres_database_path"},
+            "forbidden_host_recipes": {"opendde", "opendde_assets"},
+        }
+
+
+def _rna_secondary_cases(scratch):
+    for label, overrides, backend, image in (
+        ("licensed-default", [], "nupack", False),
+        ("vienna-selected", ["rna_secondary.threshold=0.21", "rna_secondary.joint_weight=1.8",
+                             "loss.loss_terms.defect.backend=viennarna",
+                             "loss.loss_terms.defect.targets.duplex.strands=[A]",
+                             "loss.loss_terms.defect.targets.duplex.structure='........................'"],
+         "viennarna", True),
+        ("invalid-selected", ["loss.loss_terms.defect.backend=missing"], "missing", False),
+    ):
+        yield {
+            "id": f"rna-secondary-{label}", "task": "rna_secondary_to_joint",
+            "options": overrides, "rna_backend": backend, "rna_image": image,
+            "rejection": "Unknown RNA secondary backend" if backend == "missing" else None,
+        }
+    overlay = scratch / "rna-secondary-inactive.yaml"
+    overlay.write_text(
+        "loss:\n  loss_terms:\n    unused:\n      _type: rna_ensemble_defect\n"
+        "      backend: missing\nstages:\n  default:\n    active_loss_terms: [plddt]\n",
+    )
+    yield {
+        "id": "rna-secondary-inactive", "task": "release_protein", "options": [],
+        "overlay": overlay, "rna_backend": None, "rna_image": False,
+    }
+
+
+def _rhofold_cases():
+    for label, value, extra in (
+        ("disabled", "0", []),
+        ("enabled", "200", []),
+        ("interpolated", "${verification_relax_steps}", ["+verification_relax_steps=200"]),
+    ):
+        enabled = label != "disabled"
+        yield {
+            "id": f"rhofold-relax-{label}", "task": "container_rhofold_smoke",
+            "options": [f"evaluator.evaluator_terms.RhoFold.relax_steps={value}", *extra],
+            "software": {"rhofold", "openmm"} if enabled else {"rhofold"},
+            "relax": enabled,
+        }
 
 
 def _check_case(plan, case, catalog):
@@ -121,6 +176,23 @@ def _check_case(plan, case, catalog):
         redundant = set(plan["host_envs"]) & case["forbidden_host_recipes"]
         if redundant:
             problems.append(f"explicit OpenDDE root still schedules host recipes {sorted(redundant)}")
+        if ("opendde" in plan["downloadable_assets"]) != bool(case["opendde_sources"]):
+            problems.append("OpenDDE downloadable status differs from its managed source selection")
+    if "rna_backend" in case:
+        backend = case["rna_backend"]
+        equal("RNA secondary software", set(plan["software"]) & {"nupack", "viennarna"},
+              {backend} if backend else set())
+        equal("RNA secondary image feature", set(plan["image_software"]) & {"nupack", "viennarna"},
+              {backend} if case["rna_image"] else set())
+        equal("RNA secondary imports", set(plan["required_imports"]) & {"nupack", "RNA"},
+              {"nupack"} if backend == "nupack" else {"RNA"} if backend == "viennarna" else set())
+        equal("RNA secondary site input", set(plan["site_inputs"]) & {"nupack", "viennarna"},
+              {"nupack"} if backend == "nupack" else set())
+    if "relax" in case:
+        equal("OpenMM image feature", set(plan["image_software"]) & {"openmm"},
+              {"openmm"} if case["relax"] else set())
+        equal("OpenMM Python import", set(plan["required_imports"]) & {"simtk.openmm.app"},
+              {"simtk.openmm.app"} if case["relax"] else set())
     return problems
 
 
@@ -136,9 +208,11 @@ def collect(root):
     with tempfile.TemporaryDirectory(prefix="astrolabe-verify-options-") as temp:
         scratch = Path(temp)
         install_root = scratch / "uncreated"
-        for case in (*_af3_cases(scratch), *_protenix_cases(), *_opendde_cases(scratch)):
+        opendde_site_profiles = {}
+        for case in (*_af3_cases(scratch), *_protenix_cases(), *_opendde_cases(scratch),
+                     *_rna_secondary_cases(scratch), *_rhofold_cases()):
             argv = [sys.executable, "-B", "scripts/install.py", "--root", str(install_root), "--plan",
-                    "--command", "run", "--task", case["task"]]
+                    *case.get("installer_args", []), "--command", "run", "--task", case["task"]]
             if case["options"]:
                 argv.extend(("--overrides", " ".join(case["options"])))
             if "overlay" in case:
@@ -163,6 +237,9 @@ def collect(root):
                     required_env_keys=plan["required_env_keys"],
                     opendde_fasta_fields=sorted(plan["opendde_databases"]),
                 )
+                if case["id"].startswith("opendde-site-"):
+                    observed.update(site_profile=plan["site_profile"], sif=plan["sif"])
+                    opendde_site_profiles[case["id"]] = (plan["site_profile"], plan["sif"])
                 if case["id"] == "opendde-001":
                     preview_flags = ["--dry-run", "--skip-build", "--skip-submodules",
                                      "--skip-import-smoke", "--skip-doctor"]
@@ -187,4 +264,43 @@ def collect(root):
             })
             for problem in problems:
                 report["findings"].append({"id": case["id"], "message": problem})
+        if len(opendde_site_profiles) == 2:
+            profiles, images = map(set, zip(*opendde_site_profiles.values()))
+            if len(profiles) != 2 or len(images) != 1:
+                report["findings"].append({
+                    "id": "opendde-site-profiles",
+                    "message": "Changing the site assets must select a different profile and reuse the same image.",
+                })
+        preview_flags = [
+            sys.executable, "-B", "scripts/install.py", "--root", str(install_root),
+            "--dry-run", "--no-nv", "--skip-build", "--skip-submodules", "--skip-doctor",
+        ]
+        clone = scratch / "uncreated-clone-root"
+        opendde = scratch / "opendde-000.yaml"
+        for name, arguments, expected in (
+            ("rapidock-fresh-root", ["--skip-import-smoke", "--software", "rapidock"],
+             ["--only rapidock,rapidock_assets", "/rapidock_local.pt", "/rapidock_global.pt"]),
+            ("opendde-clone-root", ["--skip-import-smoke", "--clone-root", str(clone),
+                                    "--opendde-python", "/usr/bin/python3", "--task", "release_protein",
+                                    "--overlay", str(opendde)],
+             ["--only opendde_assets", str(clone / "opendde/checkpoint/opendde.pt")]),
+            ("opendde-explicit-python", ["--task", "release_protein", "--overlay",
+                                         str(scratch / "opendde-site.yaml"),
+                                         "--opendde-assets", str(scratch / "external-opendde")],
+             ["/usr/bin/python3 -c 'import opendde, torch'"]),
+        ):
+            preview = subprocess.run(
+                [*preview_flags, *arguments], cwd=root, capture_output=True, text=True, timeout=60, env=plan_env,
+            )
+            problems = [f"dry-run omitted {value!r}" for value in expected if value not in preview.stdout]
+            if preview.returncode or install_root.exists() or clone.exists():
+                problems.append(f"expected successful preview without writes: exit {preview.returncode}, {preview.stderr}")
+            if name == "opendde-explicit-python" and "--only opendde" in preview.stdout:
+                problems.append("explicit OpenDDE interpreter still schedules a managed environment")
+            report["checked"] += 1
+            report["cases"].append({
+                "id": name, "status": "findings" if problems else "passed",
+                "observed": {"exit": preview.returncode, "stdout": preview.stdout},
+            })
+            report["findings"].extend({"id": name, "message": problem} for problem in problems)
     return report

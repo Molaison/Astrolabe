@@ -1,5 +1,6 @@
 defaults:
   - base
+  - _self_
 
 task_name: comprehensive_test
 enable_pyrosetta: true
@@ -28,17 +29,17 @@ predocker:
     chemnet:
       _type: chemnet_placer
       _for: ACD
-  LigandMPNN: [
-    dimer_interface,
-    chemnet
-  ]
-
 mutator:
   selector_expression: "sse('H') and interface()"
-  mutation_num:
-    A: 10
-    B: 4
+  mutator_terms:
+    LigandMPNN:
+      _type: LigandMPNN
+      predocker: [dimer_interface, chemnet]
 
+evaluator:
+  evaluator_terms:
+    Alphafold3:
+      _type: Alphafold3
 
 # Complex loss configuration
 loss:
@@ -52,7 +53,12 @@ loss:
       _for: ACD
       select_expression: "alias2:1-10@3"
 
-  weighted_score_expression: >-
-    ACD.cross_contact_lis * 0.2 + 
-    ptm * 0.2 +  hotspot_dsasa +
-    iptm * 0.1
+stages:
+  default:
+    oligo: [ACD]
+    evaluator: Alphafold3
+    mutators: [LigandMPNN]
+    # The old B quota did not name a protomer in this smoke configuration.
+    mutation_num: 10
+    weighted_score_expression: >-
+      ACD.cross_contact_lis * 0.2 + ptm * 0.2 + hotspot_dsasa + iptm * 0.1

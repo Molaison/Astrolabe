@@ -27,6 +27,23 @@ class SoftwareSpec:
 
 
 SOFTWARE: dict[str, SoftwareSpec] = {
+    "nupack": SoftwareSpec(
+        "nupack", "NUPACK RNA secondary scoring runtime", "restricted-site",
+        "Supply an authorized NUPACK 4 installation with --nupack-site-packages.",
+        asset_urls=("https://docs.nupack.org/start/",),
+    ),
+    "viennarna": SoftwareSpec(
+        "viennarna", "ViennaRNA secondary scoring runtime", "bundled-build",
+        "Install the selected ViennaRNA Python wheel into the image.",
+        asset_urls=("https://pypi.org/project/ViennaRNA/2.7.2/",),
+        revision="2.7.2",
+    ),
+    "openmm": SoftwareSpec(
+        "openmm", "OpenMM Amber relaxation runtime", "bundled-build",
+        "Install the selected OpenMM Python wheel into the image.",
+        asset_urls=("https://pypi.org/project/OpenMM/8.2.0/",),
+        revision="8.2.0",
+    ),
     "gemmi": SoftwareSpec(
         "gemmi", "Coordinate reader for native selectors", "bundled-build",
         "Use the shared container wheel lock or the selectors extra in the site Python runtime.",

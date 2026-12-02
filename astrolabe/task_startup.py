@@ -1,8 +1,8 @@
 """Import-cheap common task checks, before any scientific runtime is loaded.
 
 Only selected input leaves are read. In particular, resolving the whole task
-would also resolve inactive model defaults. This module uses only the standard
-library and never parses structures, samples sequences, or changes the config.
+would also resolve inactive model defaults. Validation does not sample
+sequences or change the config.
 """
 from __future__ import annotations
 
@@ -73,7 +73,17 @@ def validate_task_config(cfg, *, raw, resolve_environment=True, require_inputs=F
             fail(".".join(map(str, keys)), str(exc))
             return _MISSING
         if deferred(node):
-            return _MISSING
+            if keys[0] not in {"seqs", "types"}:
+                return _MISSING
+            from omegaconf.errors import OmegaConfBaseException
+            try:
+                node = cfg
+                for key in keys:
+                    node = node[key]
+            except OmegaConfBaseException:
+                return _MISSING
+            if deferred(node):
+                return _MISSING
         if isinstance(node, str) and node == "???":
             fail(".".join(map(str, keys)), "mandatory value is missing")
             return _MISSING
@@ -209,7 +219,10 @@ def validate_task_config(cfg, *, raw, resolve_environment=True, require_inputs=F
 
     # Mirror only the basic literal/range/alias dispatch in Protomer.initialize.
     # PTM chemistry, file contents, CCD and SMILES parsing remain with consumers.
+    from astrolabe.core.sequence_ranges import parse_random_length_range
+
     aliases = {}
+    deferred_sequence_types = set()
     for proto in seqs:
         if not isinstance(proto, str) or re.fullmatch(r"[A-Za-z+]", proto) is None:
             fail(f"seqs.{proto}", "expected a single A-Z/a-z/+ protomer identifier")
@@ -224,6 +237,7 @@ def validate_task_config(cfg, *, raw, resolve_environment=True, require_inputs=F
             continue
         kind = _TYPE_ALIASES[kind.lower()]
         if statement is _MISSING:
+            deferred_sequence_types.add(kind)
             continue
         if not isinstance(statement, str) or not statement.strip():
             fail(f"seqs.{proto}", "expected a non-empty sequence statement string")
@@ -238,9 +252,10 @@ def validate_task_config(cfg, *, raw, resolve_environment=True, require_inputs=F
             if clean in aliases and aliases[clean] == kind:
                 pass
             elif segment and set(segment) <= set("0123456789-+"):
-                match = re.fullmatch(r"(\d+)-(\d+)", segment)
-                if match is None or int(match[2]) < int(match[1]):
-                    fail(f"seqs.{proto}", "invalid random length range; expected nonnegative min-max with min <= max")
+                try:
+                    parse_random_length_range(segment)
+                except ValueError as exc:
+                    fail(f"seqs.{proto}", str(exc))
             elif clean in files:
                 if kind != "p":
                     fail(f"seqs.{proto}", "structure-backed segments support only protein protomers")
@@ -251,7 +266,10 @@ def validate_task_config(cfg, *, raw, resolve_environment=True, require_inputs=F
             else:
                 literal = re.sub(r"[\[\(].+?[\]\)]", "?", clean)
                 alphabet = {"p": "ACDEFGHIKLMNPQRSTVWY?X", "r": "ACGU?", "d": "ACGT?"}[kind]
-                if not literal or any(base not in alphabet for base in literal):
+                may_reference_deferred_sequence = (
+                    kind in deferred_sequence_types and bool(clean) and ":" not in segment
+                )
+                if (not literal or any(base not in alphabet for base in literal)) and not may_reference_deferred_sequence:
                     fail(f"seqs.{proto}", "invalid sequence segment; expected literal, min-max, named-file or earlier segment alias")
             aliases[f"{proto}_{index}"] = kind
             aliases.update({name: kind for name in names if name})

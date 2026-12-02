@@ -50,6 +50,7 @@ class CommandRequirements:
     Software names refer to the install catalog. Commands and paths are
     runtime references, with the consuming option or component as the key.
     Manual entries describe dependencies the catalog cannot provision.
+    Unresolved entries tell setup which missing information blocks installation.
     Python extras extend the CPU Astrolabe package in the chosen interpreter.
     The public resolver sets core_only when no additional runtime is needed.
     """
@@ -61,6 +62,7 @@ class CommandRequirements:
     notes: tuple[str, ...] = ()
     core_only: bool = False
     python_extras: tuple[str, ...] = ()
+    unresolved: tuple[str, ...] = ()
 
 
 def core_requirements(namespace, consume_run_config) -> CommandRequirements:

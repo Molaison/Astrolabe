@@ -21,6 +21,8 @@ FEATURE_PACKAGES = {
     "prody": ("prody",),
     "anarcii": ("anarcii",),
     "abnumber": ("abnumber", "anarci"),
+    "viennarna": ("viennarna",),
+    "openmm": ("openmm",),
     "alphafold3": (
         "dm-haiku", "dm-tree", "einops", "gemmi", "jax-triton", "jaxtyping",
         "rdkit", "scikit-build-core", "typeguard", "zstandard",
@@ -51,7 +53,10 @@ FEATURE_PACKAGES = {
     "rhofold": ("dm-tree", "einops", "ml-collections", "python-box"),
     "meeko": ("gemmi", "meeko", "rdkit"),
 }
-SELECTOR_WHEEL_FEATURES = frozenset({"anarcii", "abnumber"})
+OPTIONAL_WHEEL_LOCKS = {
+    "requirements.selectors.lock": {"anarcii", "abnumber"},
+    "requirements.rna.lock": {"viennarna", "openmm"},
+}
 VENDOR_PACKAGES = {
     "alphafold2": "alphafold2",
     "boltz": "boltz",
@@ -123,16 +128,19 @@ def install_python(root, features, *, bootstrap):
                 or not conda_provenance.is_file() or conda_provenance.read_bytes() != conda_lock.read_bytes()):
             raise SystemExit("Parent image lacks the same shared runtime lock; build a new base")
         _check_accelerators(entries)
-    selector_wheels = SELECTOR_WHEEL_FEATURES.intersection(features)
     wheel_policy = ["--prefer-binary"]
-    if selector_wheels:
-        # Keep these wheels outside the shared lock so existing compatible
-        # parent images can add them without rebuilding their Python runtime.
-        selectors = _lock_entries(root / "container/requirements.selectors.lock")
-        if entries.keys() & selectors.keys():
-            raise SystemExit("Selector wheel lock overlaps the shared runtime lock")
-        entries.update(selectors)
-        wheel_policy.append("--only-binary=" + ",".join(selectors))
+    optional_wheels = set()
+    # Keep optional wheels outside the shared lock so compatible parent
+    # images can add them without rebuilding their Python runtime.
+    for filename, requested_features in OPTIONAL_WHEEL_LOCKS.items():
+        if requested_features.intersection(features):
+            wheels = _lock_entries(root / "container" / filename)
+            if entries.keys() & wheels.keys():
+                raise SystemExit(f"{filename} overlaps an existing runtime wheel lock")
+            entries.update(wheels)
+            optional_wheels.update(wheels)
+    if optional_wheels:
+        wheel_policy.append("--only-binary=" + ",".join(sorted(optional_wheels)))
     # Older compatible partial parents may never have selected TensorFlow.
     requested = list(FOUNDATION if bootstrap else ("termcolor",))
     for feature in features:
@@ -151,14 +159,16 @@ def install_python(root, features, *, bootstrap):
                 name = canonicalize_name(metadata["name"])
                 if not bootstrap and name in SHARED_ACCELERATORS:
                     raise SystemExit(f"Feature installation tried to replace shared package {name}")
-                if not bootstrap and selector_wheels:
+                if not bootstrap and (
+                    name in optional_wheels or OPTIONAL_WHEEL_LOCKS["requirements.selectors.lock"].intersection(features)
+                ):
                     try:
                         installed = version(name)
                     except PackageNotFoundError:
                         pass
                     else:
                         raise SystemExit(
-                            f"Selector feature installation would replace {name}=={installed} "
+                            f"Optional feature installation would replace {name}=={installed} "
                             f"with {metadata['version']}; use a compatible parent image"
                         )
                 entry = entries.get(name)

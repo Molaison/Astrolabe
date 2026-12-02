@@ -47,9 +47,9 @@ Available loss types are:
 | `rna_structure_probability` | Equilibrium probability of the exact target structure. | Probability, higher is better. |
 | `rna_ensemble_free_energy` | Partition-function ensemble free energy. | kcal/mol. This is not MFE or a target-specific score. |
 
-NUPACK is optional and must be installed under its applicable license. Astrolabe does not download it, accept its terms, or substitute another model when it is unavailable. The adapter uses its public Python utilities. [NUPACK installation](https://docs.nupack.org/start/) · [NUPACK utilities](https://docs.nupack.org/utilities/)
+When a selected loss uses NUPACK, setup lists it as a licensed site input. Follow the vendor's license and installation instructions and install the authorized package into a dedicated directory containing `nupack/`. Supply that directory as `--nupack-site-packages` or `GH_NUPACK_SITE_PACKAGES`. The generated runner mounts the directory read-only and checks that its Python runtime can import `nupack`. [NUPACK installation](https://docs.nupack.org/start/) · [NUPACK utilities](https://docs.nupack.org/utilities/)
 
-The explicit alternative `backend: viennarna` supports a single strand. Omit `sodium` and `magnesium`, and set `ensemble: vienna` or omit it. ViennaRNA and NUPACK use different thermodynamic models. Their values are not interchangeable validation evidence. [ViennaRNA Python API](https://www.tbi.univie.ac.at/RNA/ViennaRNA/doc/html/api/python.html)
+The explicit `backend: viennarna` supports a single strand and selects the ViennaRNA 2.7.2 wheel for the task image. Omit `sodium` and `magnesium`, and set `ensemble: vienna` or omit it. ViennaRNA and NUPACK use different thermodynamic models. [ViennaRNA Python API](https://www.tbi.univie.ac.at/RNA/ViennaRNA/doc/html/api/python.html)
 
 ## Configure the phase transition
 

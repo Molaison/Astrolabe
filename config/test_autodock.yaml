@@ -1,5 +1,6 @@
 defaults:
   - base
+  - _self_
 
 task_name: test_autodock
 
@@ -67,6 +68,7 @@ stages:
   default:
     mutation_num: 10
     oligo: ["ABC"]
+    evaluator: Alphafold3
     mutators: ["MCMC","LMPNN_wt_center"]
     mutator_weights: [ 0.3, 0.7 ]
     acceptance_threshold: "ABC.plddt > 0.8 and ABC.ptm > 0.8 and ABC.iptm > 0.6 and ABC.bb_buried_frac > 0.6 and ABC.sensor_rogs < 14 and ABC.bsa_equality > 0.6"

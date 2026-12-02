@@ -349,6 +349,9 @@ SOFTWARE_IMPORT_SMOKE_MODULES = {
     "prody": ("prody",),
     "biotite": ("biotite",),
     "gemmi": ("gemmi",),
+    "nupack": ("nupack",),
+    "viennarna": ("RNA",),
+    "openmm": ("simtk.openmm.app",),
 }
 SYSTEM_SMOKE_PROGRAMS = {"kalign": ("kalign",), "cxx": ("g++",)}
 RUNTIME_SUBMODULE_PATHS = (
@@ -2095,11 +2098,13 @@ def _opendde_extra_binds(extra_binds: Iterable[str]) -> list[tuple[Path, Path]]:
 
 def _opendde_host_path(
     target: Path, default_host: Path, extra_binds: list[tuple[Path, Path]],
+    *, preserve_symlinks: bool = False,
 ) -> tuple[Path, bool]:
     for source, destination in reversed(extra_binds):
         if target.is_relative_to(destination):
-            return (source / target.relative_to(destination)).resolve(), True
-    return default_host.resolve(), False
+            host = source / target.relative_to(destination)
+            return (host.absolute() if preserve_symlinks else host.resolve()), True
+    return (default_host if preserve_symlinks else default_host.resolve()), False
 
 
 def _resolve_opendde_databases(
@@ -2796,6 +2801,7 @@ def _run_selected_host_import_smoke(
     surfpro_python: Path | None,
     surfpro_repo: Path,
     hf_cache: Path,
+    explicit_opendde_pythons: Iterable[Path] = (),
 ) -> None:
     specs = {
         "dplm": (
@@ -2860,23 +2866,25 @@ def _run_selected_host_import_smoke(
     }
     selected_set = set(selected)
     for name, (python, python_paths, code) in specs.items():
-        if name not in selected_set:
-            continue
-        if python is None:
-            raise SystemExit(f"Selected host backend {name} has no Python executable.")
-        if not args.dry_run:
-            _require_path(python, label=f"{name} Python", executable=True)
-        cmd = [
-            "env",
-            "PYTHONNOUSERSITE=1",
-            f"PYTHONPATH={os.pathsep.join(str(path) for path in python_paths)}",
-            f"HF_HOME={hf_cache}",
-            f"HUGGINGFACE_HUB_CACHE={hf_cache / 'hub'}",
-            str(python),
-            "-c",
-            code,
-        ]
-        _run(cmd, cwd=REPO_ROOT, dry_run=args.dry_run)
+        interpreters = [python] if name in selected_set else []
+        if name == "opendde":
+            interpreters.extend(explicit_opendde_pythons)
+        for interpreter in dict.fromkeys(interpreters):
+            if interpreter is None:
+                raise SystemExit(f"Selected host backend {name} has no Python executable.")
+            if not args.dry_run:
+                _require_path(interpreter, label=f"{name} Python", executable=True)
+            cmd = [
+                "env",
+                "PYTHONNOUSERSITE=1",
+                f"PYTHONPATH={os.pathsep.join(str(path) for path in python_paths)}",
+                f"HF_HOME={hf_cache}",
+                f"HUGGINGFACE_HUB_CACHE={hf_cache / 'hub'}",
+                str(interpreter),
+                "-c",
+                code,
+            ]
+            _run(cmd, cwd=REPO_ROOT, dry_run=args.dry_run)
 
 
 def _hf_snapshot_path(cache: Path, software: str) -> Path:
@@ -4250,6 +4258,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--container-repo-root", default=DEFAULT_CONTAINER_REPO_ROOT)
     p.add_argument("--container-python", default=DEFAULT_CONTAINER_PYTHON)
+    p.add_argument(
+        "--nupack-site-packages",
+        help="Dedicated package directory for an authorized NUPACK 4 installation. "
+             "Defaults to GH_NUPACK_SITE_PACKAGES.",
+    )
     p.add_argument("--no-nv", action="store_true", help="Generate a CPU/non-GPU runner.")
     p.add_argument("--skip-build", action="store_true", help="Do not build SIF; generate config/runner only.")
     p.add_argument("--force", action="store_true", help="Force SIF rebuild.")
@@ -4638,6 +4651,8 @@ def main(argv: list[str] | None = None) -> int:
                         database["path"] = str(Path(os.path.expanduser(os.path.expandvars(path))).absolute())
                 _normalize_opendde_paths(plan.get("opendde_databases", {}), path_field="path")
                 _normalize_opendde_paths(plan.get("opendde_model_assets", {}), path_field="checkpoint")
+                for alias, model in plan["opendde_model_assets"].items():
+                    model["python_bin"] = plan["required_commands"].get(f"{alias}.python_bin")
                 return plan, requirements, rebound
 
             caller_directory = Path.cwd()
@@ -4679,6 +4694,9 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(str(exc)) from exc
     args.partial_runtime = from_config or bool(args.software) or bool(args.from_sif)
     command_deps = (selection or {}).get("command_requirements")
+    unresolved_command_inputs = command_deps["unresolved"] if command_deps else []
+    if unresolved_command_inputs and not args.plan:
+        raise SystemExit("\n".join(unresolved_command_inputs))
     if from_config and args.doctor_task:
         raise SystemExit("The effective run configuration already selects the final doctor checks; omit --doctor-task.")
     if not from_config and not args.doctor_task:
@@ -4689,6 +4707,14 @@ def main(argv: list[str] | None = None) -> int:
     site_software = set(args.site_software)
     if site_software - set(selected_software):
         raise SystemExit("--site-software must name software selected by this task or --software.")
+    nupack_packages = None
+    if "nupack" in selected_software:
+        nupack_packages, _ = _expand_arg_or_env(args.nupack_site_packages, "GH_NUPACK_SITE_PACKAGES")
+        site_software.add("nupack")
+        if not args.plan and not args.dry_run:
+            if nupack_packages is None:
+                raise SystemExit("NUPACK requires --nupack-site-packages or GH_NUPACK_SITE_PACKAGES.")
+            _require_path(nupack_packages / "nupack" / "__init__.py", label="authorized NUPACK 4 package")
     provided_env = dict(_parse_assignment(raw, "--env-default") for raw in args.env_default)
     hole_site_binary = hole_site_radius = None
     if "hole" in selected_software:
@@ -4750,6 +4776,37 @@ def main(argv: list[str] | None = None) -> int:
     args.image_software = sorted((set(selected_software) & IMAGE_SOFTWARE) - site_software)
     command_image = None
     host_command_only = command_deps is not None and not command_deps["configuration_count"] and not selected_software
+    root = _expand(args.root)
+    selected_set = set(selected_software)
+    clone_root = _expand(args.clone_root) if args.clone_root else root / "repos"
+    opendde_assets = clone_root / "opendde"
+    if "opendde" in selected_set:
+        supplied_assets, _ = _expand_arg_or_env(args.opendde_assets, "OPENDDE_ROOT_DIR")
+        if supplied_assets is not None:
+            opendde_assets = supplied_assets
+    opendde_extra_binds = _opendde_extra_binds(args.extra_bind)
+    opendde_databases = (selection or {}).get("opendde_databases", {})
+    _resolve_opendde_databases(opendde_databases, opendde_assets, extra_binds=opendde_extra_binds)
+    opendde_models = (selection or {}).get("opendde_model_assets", {})
+    opendde_asset_rel_paths = _managed_opendde_assets(opendde_models)
+    default_opendde_python = "opendde" in selected_set and (
+        not opendde_models or any(
+            model["python_bin"] is None or "${" in model["python_bin"]
+            for model in opendde_models.values()
+        )
+    )
+    explicit_opendde_pythons = {
+        f"{alias}.python_bin": model["python_bin"] for alias, model in opendde_models.items()
+        if model["python_bin"] and "${" not in model["python_bin"]
+    }
+    opendde_host_pythons = [
+        _opendde_host_path(Path(python), Path(python), opendde_extra_binds, preserve_symlinks=True)[0]
+        for python in explicit_opendde_pythons.values()
+    ]
+    if default_opendde_python:
+        opendde_python, _ = _expand_python_arg_or_env(args.opendde_python, "GH_OPENDDE_PYTHON")
+    else:
+        opendde_python = None
     if args.profile is None:
         args.profile = "local"
         if from_command and not host_command_only:
@@ -4765,6 +4822,8 @@ def main(argv: list[str] | None = None) -> int:
                 "turboab_databases": selection["turboab_databases"],
                 "opendde_databases": selection["opendde_databases"],
                 "opendde_model_assets": selection["opendde_model_assets"],
+                "opendde_managed_root": str(opendde_assets) if opendde_asset_rel_paths and "opendde" in selected_set else None,
+                "opendde_site_python": str(opendde_python) if opendde_python is not None else None,
                 "services": selection["attached_services"],
                 "command_inputs": [
                     command_deps["required_commands"], command_deps["required_paths"],
@@ -4773,6 +4832,7 @@ def main(argv: list[str] | None = None) -> int:
                     item for item in selection["backend_resources"] if _site_backend_resource(item)
                 ],
                 "bindings": args.extra_bind,
+                "nupack_site_packages": str(nupack_packages) if nupack_packages else None,
                 "hole": [hole_site_binary, hole_site_radius],
                 "env_defaults": args.env_default,
                 "runner_backend": args.runner_backend,
@@ -4782,17 +4842,23 @@ def main(argv: list[str] | None = None) -> int:
                 json.dumps(profile_selection, sort_keys=True).encode()
             ).hexdigest()[:12]
             args.profile = f"command-{profile_tag}"
-    root = _expand(args.root)
-    opendde_assets = None
-    if "opendde" in selected_software:
-        opendde_assets, _ = _expand_arg_or_env(args.opendde_assets, "OPENDDE_ROOT_DIR")
-    if opendde_assets is None:
-        opendde_assets = root / "repos" / "opendde"
-    opendde_extra_binds = _opendde_extra_binds(args.extra_bind)
-    opendde_databases = (selection or {}).get("opendde_databases", {})
-    _resolve_opendde_databases(opendde_databases, opendde_assets, extra_binds=opendde_extra_binds)
-    opendde_models = (selection or {}).get("opendde_model_assets", {})
-    opendde_asset_rel_paths = _managed_opendde_assets(opendde_models)
+    def check_selected(names: str) -> bool:
+        return not from_config or bool(selected_set.intersection(names.split()))
+
+    def site_path(names, raw, env_key):
+        return _expand_arg_or_env(raw, env_key) if check_selected(names) else (None, False)
+
+    def site_python(names, raw, env_key):
+        return _expand_python_arg_or_env(raw, env_key) if check_selected(names) else (None, False)
+
+    dplm_python, _ = site_python("dplm", args.dplm_python, "GH_DPLM_PYTHON")
+    esmfold2_python, _ = site_python("esmfold2", args.esmfold2_python, "GH_ESMFOLD2_PYTHON")
+    rapidock_python, _ = site_python("rapidock", args.rapidock_python, "GH_RAPIDOCK_PYTHON")
+    rpxdock_python, _ = site_python("rpxdock", args.rpxdock_python, "GH_RPXDOCK_PYTHON")
+    rapidock_repo, _ = site_path("rapidock", args.rapidock_repo, "GH_RAPIDOCK_REPO")
+    prepare_rapidock_source = (
+        rapidock_repo is None and args.setup_host_envs and "rapidock" not in site_software
+    )
     if selection is not None and "opendde" in selected_software:
         selection["components"]["opendde"]["sources"] = [
             OPENDDE_ASSETS[rel_path][0] for rel_path in opendde_asset_rel_paths
@@ -4808,11 +4874,30 @@ def main(argv: list[str] | None = None) -> int:
         selection["components"]["protenix"]["sources"] = [
             PROTENIX_ASSET_URLS[rel_path] for rel_path in protenix_asset_rel_paths
         ]
+    managed = [name for name in selected_software if name not in site_software]
+    skip_host_envs = set()
+    if args.partial_runtime:
+        skip_host_envs.update(
+            name for name, python in {
+                "dplm": dplm_python, "esmfold2": esmfold2_python, "opendde": opendde_python,
+                "rapidock": rapidock_python, "rpxdock": rpxdock_python,
+            }.items() if python is not None
+        )
+    if not default_opendde_python:
+        skip_host_envs.add("opendde")
+    if not opendde_asset_rel_paths or opendde_assets != clone_root / "opendde":
+        skip_host_envs.add("opendde_assets")
+    if not prepare_rapidock_source:
+        skip_host_envs.add("rapidock_assets")
+    host_env_only = tuple(
+        name for name in selected_host_envs(
+            name for name in managed if not (args.partial_runtime and name in IMAGE_SOFTWARE)
+        ) if name not in skip_host_envs
+    )
     if args.plan:
         for name in site_software:
             selection["components"][name]["install"] = "site"
         selection["image_software"] = args.image_software
-        managed = [name for name in selected_software if name not in site_software]
         selection["site_software"] = sorted(site_software)
         selection["site_profile"] = None if host_command_only else args.profile
         if host_command_only:
@@ -4821,19 +4906,23 @@ def main(argv: list[str] | None = None) -> int:
             _expand(args.root) / "images" / (command_image or f"Astrolabe_{args.profile}.sif")
         )
         selection["submodules"] = list(selected_submodules(managed))
-        selection["host_envs"] = (
-            list(selected_host_envs(name for name in managed if name not in IMAGE_SOFTWARE))
-            if args.setup_host_envs else []
-        )
+        selection["host_envs"] = list(host_env_only) if args.setup_host_envs else []
         selection["downloadable_assets"] = [
             name for name in selected_software
             if name in DOWNLOADABLE_ASSET_SOFTWARE or name == "af3-turboab"
+            if not unresolved_command_inputs or selection["components"][name]["sources"]
+            if name != "opendde" or opendde_asset_rel_paths
+            if name != "protenix" or protenix_asset_rel_paths
         ]
         selection["site_inputs"] = {
             name: SOFTWARE[name].asset_source for name in selected_software
             if SOFTWARE[name].asset_policy.startswith(("manual", "restricted"))
             or name in site_software
         }
+        if "nupack" in selected_set:
+            selection["components"]["nupack"]["site_packages"] = (
+                str(nupack_packages) if nupack_packages else None
+            )
         print(json.dumps(selection, indent=2))
         return 0
     if host_command_only:
@@ -4861,7 +4950,6 @@ def main(argv: list[str] | None = None) -> int:
             })
     # Once defaults/profiles are resolved, every plan has exact selection semantics.
     software_selection_explicit = True
-    selected_set = set(selected_software)
     accepted_licenses = {
         token.strip().lower()
         for raw in args.accept_license
@@ -5007,15 +5095,6 @@ def main(argv: list[str] | None = None) -> int:
             missing = set(args.image_software) - set(prebuilt_container_identity["build_features"])
             if missing:
                 raise SystemExit(f"Prebuilt SIF lacks {', '.join(sorted(missing))}; use --from-sif to add it.")
-    def check_selected(names: str) -> bool:
-        return not from_config or bool(selected_set.intersection(names.split()))
-
-    def site_path(names, raw, env_key):
-        return _expand_arg_or_env(raw, env_key) if check_selected(names) else (None, False)
-
-    def site_python(names, raw, env_key):
-        return _expand_python_arg_or_env(raw, env_key) if check_selected(names) else (None, False)
-
     af2_params, af2_from_env = site_path("alphafold2", args.af2_params, "GH_WEIGHT_AF2")
     af2_data_dir = _normalize_af2_data_dir(str(af2_params)) if af2_params else None
     if af2_data_dir is None and (
@@ -5087,15 +5166,7 @@ def main(argv: list[str] | None = None) -> int:
     ananas_bin = _expand(args.ananas_bin) if args.ananas_bin and check_selected("ananas") else None
     meeko_python, _meeko_from_env = site_python("meeko", args.meeko_python, "GH_MEEKO_PYTHON"
     )
-    dplm_python, _dplm_from_env = site_python("dplm", args.dplm_python, "GH_DPLM_PYTHON"
-    )
     nampnn_python, _nampnn_from_env = site_python("nampnn", args.nampnn_python, "GH_NAMPNN_PYTHON"
-    )
-    rpxdock_python, _rpxdock_from_env = site_python("rpxdock", args.rpxdock_python, "GH_RPXDOCK_PYTHON"
-    )
-    opendde_python, _opendde_from_env = site_python("opendde", args.opendde_python, "GH_OPENDDE_PYTHON"
-    )
-    esmfold2_python, _esmfold2_from_env = site_python("esmfold2", args.esmfold2_python, "GH_ESMFOLD2_PYTHON"
     )
     surfdesign_python, _surfdesign_python_from_env = site_python("surfdesign", args.surfdesign_python, "GH_SURFDESIGN_PYTHON"
     )
@@ -5116,13 +5187,6 @@ def main(argv: list[str] | None = None) -> int:
     surfpro_msms, _surfpro_msms_from_env = site_path("surfpro", args.surfpro_msms, "GH_SURFPRO_MSMS"
     )
     surfpro_pdb_to_xyzrn, _surfpro_pdb_to_xyzrn_from_env = site_path("surfpro", args.surfpro_pdb_to_xyzrn, "GH_SURFPRO_PDB_TO_XYZRN"
-    )
-    rapidock_python, _rapidock_from_env = site_python("rapidock", args.rapidock_python, "GH_RAPIDOCK_PYTHON"
-    )
-    rapidock_repo, _rapidock_repo_from_env = site_path("rapidock", args.rapidock_repo, "GH_RAPIDOCK_REPO"
-    )
-    prepare_rapidock_source = (
-        rapidock_repo is None and args.setup_host_envs and "rapidock" not in site_software
     )
     if rapidock_repo is None:
         repo_root = _expand(args.clone_root) if args.clone_root else root / "repos"
@@ -5399,24 +5463,6 @@ def main(argv: list[str] | None = None) -> int:
         else:
             args.fakeroot_bin_resolved = _ensure_fakeroot(root, dry_run=args.dry_run)
 
-    host_env_only = (
-        selected_host_envs(
-            name for name in selected_software
-            if name not in site_software and not (args.partial_runtime and name in IMAGE_SOFTWARE)
-        )
-        if software_selection_explicit
-        else None
-    )
-    if host_env_only is not None and args.partial_runtime:
-        existing_pythons = {
-            "dplm": dplm_python, "esmfold2": esmfold2_python, "opendde": opendde_python,
-            "rapidock": rapidock_python, "rpxdock": rpxdock_python,
-        }
-        host_env_only = tuple(name for name in host_env_only if not existing_pythons.get(name))
-    if host_env_only is not None and not opendde_asset_rel_paths:
-        host_env_only = tuple(name for name in host_env_only if name != "opendde_assets")
-    if host_env_only is not None and not prepare_rapidock_source:
-        host_env_only = tuple(name for name in host_env_only if name != "rapidock_assets")
     surface_env = {}
     if "surfdesign" in selected_set:
         surface_env.update(
@@ -5447,7 +5493,7 @@ def main(argv: list[str] | None = None) -> int:
         dplm_python = root / "envs" / "dplm" / "bin" / "python"
     if "rpxdock" in selected_set and rpxdock_python is None:
         rpxdock_python = root / "envs" / "rpxdock" / "bin" / "python"
-    if "opendde" in selected_set and opendde_python is None:
+    if default_opendde_python and opendde_python is None:
         opendde_python = root / "envs" / "opendde" / "bin" / "python"
     if "esmfold2" in selected_set and esmfold2_python is None:
         esmfold2_python = root / "envs" / "esmfold2" / "bin" / "python"
@@ -5526,7 +5572,7 @@ def main(argv: list[str] | None = None) -> int:
             selected=tuple(
                 name
                 for name in selected_software
-                if name not in {"surfdesign", "surfpro"}
+                if name not in {"surfdesign", "surfpro"} and (name != "opendde" or default_opendde_python)
             ),
             dplm_python=dplm_python,
             opendde_python=opendde_python,
@@ -5541,6 +5587,7 @@ def main(argv: list[str] | None = None) -> int:
             surfpro_python=surfpro_python,
             surfpro_repo=surfpro_repo,
             hf_cache=hf_cache,
+            explicit_opendde_pythons=opendde_host_pythons,
         )
 
     if full_needed:
@@ -5586,6 +5633,11 @@ def main(argv: list[str] | None = None) -> int:
     binds: list[str] = []
     env_defaults: dict[str, str] = {}
     env_prepends: list[tuple[str, str]] = []
+    if nupack_packages is not None:
+        _append_bind(binds, nupack_packages, "/opt/gh-site/nupack:ro")
+        env_prepends.append(("PYTHONPATH", "/opt/gh-site/nupack"))
+    elif "nupack" in selected_set:
+        print(f"Site dependency: {SOFTWARE['nupack'].asset_source}")
     runtime_cache = root / "cache" / "runtime"
     if not args.dry_run:
         runtime_cache = _ensure_runtime_cache(root)
@@ -5926,12 +5978,16 @@ def main(argv: list[str] | None = None) -> int:
         host_python=opendde_host_python,
         container_prefix="/envs/opendde",
         env_key="GH_OPENDDE_PYTHON",
-        required=selected_required("opendde"),
+        required=default_opendde_python,
         label="OpenDDE Python",
         dry_run=args.dry_run,
     )
     if selected_required("opendde"):
         env_defaults["GH_OPENDDE_REPO"] = f"{args.container_repo_root}/vendor/opendde"
+        _bind_command_inputs(
+            {"required_commands": explicit_opendde_pythons, "required_paths": {}},
+            binds, args.extra_bind,
+        )
 
     esmfold2_host_python = (
         esmfold2_python
@@ -6043,8 +6099,8 @@ def main(argv: list[str] | None = None) -> int:
         dry_run=args.dry_run,
     )
     if selected_required("rapidock"):
-        _require_path(rapidock_repo, label="RAPiDock repository")
         if not args.dry_run:
+            _require_path(rapidock_repo, label="RAPiDock repository")
             _require_path(rapidock_weights, label="RAPiDock checkpoint directory")
         _append_bind(binds, rapidock_repo, "/ext/rapidock")
         _append_bind(binds, rapidock_weights, "/models/rapidock")

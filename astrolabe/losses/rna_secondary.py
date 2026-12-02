@@ -27,9 +27,9 @@ from dataclasses import dataclass
 from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.losses.base import loss_registry
+from astrolabe.rna_secondary_backends import RNA_SECONDARY_MODULES, rna_secondary_backend
 
 
-_SETTINGS = ["backend", "material", "celsius", "sodium", "magnesium", "ensemble"]
 _METRICS = {"ensemble_defect", "structure_probability", "ensemble_free_energy"}
 
 
@@ -142,6 +142,7 @@ def calculate_rna_secondary(
     if temperature <= -273.15:
         raise ValueError("celsius must exceed absolute zero.")
 
+    backend = rna_secondary_backend(backend)
     if backend == "nupack":
         sodium = 1.0 if sodium is None else _finite_number(sodium, "sodium")
         magnesium = 0.0 if magnesium is None else _finite_number(magnesium, "magnesium")
@@ -150,18 +151,15 @@ def calculate_rna_secondary(
         ensemble = "stacking" if ensemble is None else ensemble
         if ensemble not in ("stacking", "dangle-stacking", "coaxial-stacking", "nostacking"):
             raise ValueError(f"Unsupported NUPACK ensemble {ensemble!r}.")
-        module_name = "nupack"
-    elif backend == "viennarna":
+    else:
         if len(strands) != 1:
             raise ValueError("The viennarna backend supports a single strand only.")
         if sodium is not None or magnesium is not None:
             raise ValueError("The viennarna backend does not support explicit sodium or magnesium settings.")
         if ensemble not in (None, "vienna"):
             raise ValueError("The viennarna backend requires its native ensemble, not a NUPACK ensemble.")
-        module_name = "RNA"
-    else:
-        raise ValueError(f"Unknown RNA secondary backend {backend!r}; choose 'nupack' or 'viennarna'.")
 
+    module_name = RNA_SECONDARY_MODULES[backend]
     try:
         module = importlib.import_module(module_name)
     except ImportError as exc:
@@ -227,25 +225,29 @@ def _weighted_score(targets, metric, **settings) -> float:
     ) / total
 
 
-@loss_registry.register(required_params=["targets"], optional_params=_SETTINGS)
+@loss_registry.register(required_params=["targets"],
+                        optional_params=["backend", "material", "celsius", "sodium", "magnesium", "ensemble"])
 def rna_ensemble_defect(eval_result, targets, backend="nupack", **settings):
     """Weighted normalized complex defect from current mutated RNA sequences."""
     return _weighted_score(targets, "ensemble_defect", backend=backend, **settings)
 
 
-@loss_registry.register(required_params=["targets"], optional_params=_SETTINGS[1:])
+@loss_registry.register(required_params=["targets"],
+                        optional_params=["material", "celsius", "sodium", "magnesium", "ensemble"])
 def nupack_ensemble_defect(eval_result, targets, **settings):
     """Explicit NUPACK-only alias of rna_ensemble_defect."""
     return _weighted_score(targets, "ensemble_defect", backend="nupack", **settings)
 
 
-@loss_registry.register(required_params=["targets"], optional_params=_SETTINGS)
+@loss_registry.register(required_params=["targets"],
+                        optional_params=["backend", "material", "celsius", "sodium", "magnesium", "ensemble"])
 def rna_structure_probability(eval_result, targets, backend="nupack", **settings):
     """Weighted target-structure probability, higher is better."""
     return _weighted_score(targets, "structure_probability", backend=backend, **settings)
 
 
-@loss_registry.register(required_params=["targets"], optional_params=_SETTINGS)
+@loss_registry.register(required_params=["targets"],
+                        optional_params=["backend", "material", "celsius", "sodium", "magnesium", "ensemble"])
 def rna_ensemble_free_energy(eval_result, targets, backend="nupack", **settings):
     """Weighted complex ensemble free energy in kcal/mol."""
     return _weighted_score(targets, "ensemble_free_energy", backend=backend, **settings)

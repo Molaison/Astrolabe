@@ -6885,10 +6885,12 @@ def _refold_requirements(ns, consume_run_config):
         name for backend in backends
         for name in get_backend(_backend_config_key(backend), component="evaluator").software
     )
+    resolution = (
+        "DB-selected source configurations determine backend options and assets. "
+        "Pass --config-yaml or use posthoc refold-run with an exported manifest."
+    )
     return cli_defs.CommandRequirements(
-        software=software, notes=notes,
-        manual=("DB-selected source configs may require additional site options. "
-                "Resolve those options from an explicit --config-yaml or a refold-export manifest.",),
+        software=software, notes=notes, manual=(resolution,), unresolved=(resolution,),
     )
 
 
@@ -8520,6 +8522,7 @@ def resolve_command_requirements(
             if not any((
                 results, requirements.software, requirements.python_extras,
                 requirements.required_commands, requirements.required_paths, requirements.manual,
+                requirements.unresolved,
             )):
                 requirements = replace(requirements, core_only=True)
             return tuple(results), requirements

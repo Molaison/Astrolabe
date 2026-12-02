@@ -43,8 +43,8 @@ what was rechecked after restoring the original code.
 |---|---|---|
 | Graph reachability, rejection, uniqueness and order of direct roots | [`resolve_software`](../../../astrolabe/software_catalog.py), [`graph.py`](../../../verification/setup_dependencies/graph.py) | All 512 directed graphs on three software names, including self-edges, times all eight root subsets. Two additional unknown-name checks. In the current catalog, every singleton root, every unordered pair, and every software profile. The walk oracle uses the maximum simple path length and checks for a closed walk from each reachable vertex. |
 | Ownership and recipes | [`BACKENDS`](../../../astrolabe/backend_catalog.py), [`IMAGE_SOFTWARE`](../../../astrolabe/environment_plan.py), [`install.py`](../../../scripts/install.py), [`env_setup.py --plan`](../../../scripts/installation/env_setup.py), [`third_party_envs.yaml`](../../../config/third_party_envs.yaml) | Every declared backend software reference, installer image and download ID, software-owned Git source path and host recipe reference, plus the host CLI plan over the declared recipes. |
-| Conditional options and plan side effects | [`options.py`](../../../verification/setup_dependencies/options.py), [`plan_environment`](../../../astrolabe/environment_plan.py), [`task_requirements`](../../../astrolabe/runtime_requirements.py) | Eight AF3 local or attached × ordinary pipeline × TurboAb cases, including the two expected rejections. Eight Protenix constraint × dynamic-site × literal or interpolated cases. Eight OpenDDE template × RNA search × default or explicit asset-root cases. Each executes the source installer with `--plan` and a fresh installation root. |
-| Command routing | [`commands.py`](../../../verification/setup_dependencies/commands.py), [`resolve_command_requirements`](../../../astrolabe/cli.py) | Enumerate the live parser leaves, aliases, and legacy rewrites and compare them with the independently recorded ownership list. The receipt distinguishes registration and argument parsing from the concrete installation-plan calls. |
+| Conditional options and plan side effects | [`options.py`](../../../verification/setup_dependencies/options.py), [`plan_environment`](../../../astrolabe/environment_plan.py), [`task_requirements`](../../../astrolabe/runtime_requirements.py) | Eight AF3 local or attached × ordinary pipeline × TurboAb cases, including the two expected rejections. Eight Protenix constraint × dynamic-site × literal or interpolated cases. Eight OpenDDE template × RNA search × default or explicit asset-root cases and two command profile controls for site roots. Four RNA secondary provider and loss activation cases. Three RhoFold relaxation cases, including an interpolated option. Each executes the source installer against a fresh installation root. The explicit OpenDDE control also checks the installer dry-run. |
+| Command routing | [`commands.py`](../../../verification/setup_dependencies/commands.py), [`resolve_command_requirements`](../../../astrolabe/cli.py) | Enumerate the live parser leaves, aliases, and legacy rewrites and compare them with the independently recorded ownership list. The receipt distinguishes argument parsing from concrete installation plans. DB-only refold checks that setup refuses to install unresolved model resources before writing. |
 | Config coverage | [`configurations.py`](../../../verification/setup_dependencies/configurations.py), [`_compose_run_task`](../../../astrolabe/cli.py), [`install.py --plan`](../../../scripts/install.py) | Every Git-tracked file under `config/` has a receipt. For a task that needs caller inputs, the verifier also checks declared aliases and dependency closure before startup input validation when composition permits. |
 | Example coverage | [`examples.py`](../../../verification/setup_dependencies/examples.py) and the configuration's documented opener | Every Git-tracked YAML in `examples/` has a receipt. Documented opener replays and caller-owned input layers have separate verdicts. Test fixtures, vendor settings and CI workflows are outside this inventory. |
 
@@ -64,14 +64,14 @@ before changing either product code or the expected case.
 For `bounded-closure`, start with the reported roots and follow the displayed
 edges until no new software is reached. For `bounded-cycle`, follow the edges
 until a reachable name repeats. For the OpenDDE explicit-root finding, select
-one alias with a site-supplied root. The plan lists `opendde_assets`, while the
-actual installer removes that host recipe after it determines that no managed
-OpenDDE files are needed.
+one alias with a site-supplied root and check that both the JSON and the
+installer dry-run omit `opendde_assets` when the task requires no managed files.
 
 The self-test creates a detached scratch worktree. It alters traversal, cycle
-rejection, host and image recipe selection, TurboAb, the channel-screen
-resolver, the active evaluator used by dependency planning, and a documented
-example. It checks for each named counterexample, restores the edited files,
+rejection, host and image recipe selection, TurboAb, RNA loss and RhoFold relaxation ownership,
+OpenDDE site input selection, the channel-screen and refold resolvers, the
+active evaluator used by dependency planning, and a documented example.
+It checks for each named counterexample, restores the edited files,
 and reruns the affected checks. See `_MUTATIONS` in
 [`verify.py`](../../../verification/setup_dependencies/verify.py) for the exact
 code anchors.

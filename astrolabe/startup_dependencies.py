@@ -18,7 +18,7 @@ import stat
 import shlex
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from astrolabe.evaluation_metric_reference import parse_score_expression
 
@@ -185,7 +185,7 @@ def dalphaball_required_by(cfg: dict) -> tuple[str, ...]:
     for stage_path, stage in contexts:
         active = stage.get("active_loss_terms")
         for alias, spec in terms.items():
-            if (spec is not None and spec.get("_type") in DALPHABALL_LOSSES
+            if (isinstance(spec, Mapping) and spec.get("_type") in DALPHABALL_LOSSES
                     and (active is None or alias in active)):
                 required.append(f"loss.loss_terms.{alias}._type ({spec['_type']})")
 
@@ -224,9 +224,12 @@ def check_startup_dependencies(cfg: dict, *, timeout: float = 5.0) -> Path | Non
     """
     from astrolabe.ph_protocol import propka_python_path
     from astrolabe.propka_runtime import probe_propka_python
+    from astrolabe.rna_secondary_backends import RNA_SECONDARY_MODULES, selected_rna_secondary_backends
+    from astrolabe.software_catalog import SOFTWARE
 
     wyman_paths = {}
-    for alias, term in ((cfg.get("loss") or {}).get("loss_terms") or {}).items():
+    terms = (cfg.get("loss") or {}).get("loss_terms") or {}
+    for alias, term in terms.items():
         if term and term.get("_type") == "ph_binding_endpoint" and term.get("metric") == "wyman":
             try:
                 path = propka_python_path(term.get("wyman_python"), check_executable=False)
@@ -238,6 +241,15 @@ def check_startup_dependencies(cfg: dict, *, timeout: float = 5.0) -> Path | Non
             probe_propka_python(path)
         except ValueError as exc:
             raise StartupDependencyError(f"Wyman ({', '.join(aliases)}): {exc}") from exc
+    for alias, backend in selected_rna_secondary_backends(terms):
+        module = RNA_SECONDARY_MODULES[backend]
+        try:
+            importlib.import_module(module)
+        except (ImportError, OSError) as exc:
+            raise StartupDependencyError(
+                f"loss.loss_terms.{alias}: cannot import {module!r} in {sys.executable}: "
+                f"{exc}. {SOFTWARE[backend].asset_source}"
+            ) from exc
     required = dalphaball_required_by(cfg)
     return probe_dalphaball(required, timeout=timeout) if required else None
 

@@ -53,6 +53,12 @@ def _literal_names(path, decorator):
 def _check_expression(expression, path, errors, *, qualified=None):
     if expression is None:
         return set()
+    if not isinstance(expression, (str, int, float)):
+        errors.append(f"{path}: expected an expression string or scalar")
+        return set()
+    if isinstance(expression, float) and not math.isfinite(expression):
+        errors.append(f"{path}: expected a finite expression scalar")
+        return set()
     try:
         parsed = parse_score_expression(str(expression))
     except SyntaxError as exc:
@@ -401,6 +407,14 @@ def validate_startup_config(
                 continue
             stage = cfg.stages[name]
             value = resolve(stage, f"stages.{name}")
+            if isinstance(value, dict) and not resolve_environment:
+                for key in _STAGE_EXPRESSIONS & value.keys():
+                    if isinstance(value[key], str) and "${" in value[key]:
+                        try:
+                            value[key] = stage[key]
+                        except OmegaConfBaseException as exc:
+                            errors.append(f"stages.{name}.{key}: {exc}")
+                            value[key] = None
             if (explicit_core_evaluator is not None and name == "default"
                     and not resolve_environment and isinstance(value, dict)):
                 # The initial evaluator and states are task intent. Resolve them

@@ -126,12 +126,7 @@ class CcdLiteralHandler(StatementHandlerBase):
 class ProteinRandomHandler(StatementHandlerBase):
     def handle(self, config: str) -> Tuple[str, Dict[int, str]]:
         """Handle random protein sequence generation."""
-        if not set(config).issubset(set("0123456789-")):
-            raise ValueError("Invalid random protein sequence format.")
-
-        start, end = map(int, config.split("-"))
-        if start < 0 or end < start:
-            raise ValueError("Invalid range for random protein sequence.")
+        start, end = parse_random_length_range(config)
         length = np.random.randint(start, end + 1)
         amino_acids_sampler = ResidueSampler(
             frequencies=aa_freq, exclude=global_config.exclude_AA
@@ -262,12 +257,7 @@ class RnaLiteralHandler(StatementHandlerBase):
 class RnaRandomHandler(StatementHandlerBase):
     def handle(self, config: str) -> Tuple[str, Dict[int, str]]:
         """Handle random RNA sequence generation."""
-        if not set(config).issubset(set("0123456789-")):
-            raise ValueError("Invalid random RNA sequence format.")
-
-        start, end = map(int, config.split("-"))
-        if start < 0 or end < start:
-            raise ValueError("Invalid range for random RNA sequence.")
+        start, end = parse_random_length_range(config)
         length = np.random.randint(start, end + 1)
         bases = "ACGU"
         sequence = "".join(np.random.choice(list(bases), size=length))
@@ -293,12 +283,7 @@ class DnaLiteralHandler(StatementHandlerBase):
 class DnaRandomHandler(StatementHandlerBase):
     def handle(self, config: str) -> Tuple[str, Dict[int, str]]:
         """Handle random DNA sequence generation."""
-        if not set(config).issubset(set("0123456789-")):
-            raise ValueError("Invalid random DNA sequence format.")
-
-        start, end = map(int, config.split("-"))
-        if start < 0 or end < start:
-            raise ValueError("Invalid range for random DNA sequence.")
+        start, end = parse_random_length_range(config)
         length = np.random.randint(start, end + 1)
         bases = "ACGT"
         sequence = "".join(np.random.choice(list(bases), size=length))
@@ -1294,7 +1279,7 @@ def get_standard_aa(
     )
 
 
-from astrolabe.core.sequence_ranges import parse_ranges
+from astrolabe.core.sequence_ranges import parse_random_length_range, parse_ranges
 
 
 def parse_predefined_statement(
