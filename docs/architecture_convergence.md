@@ -747,8 +747,10 @@ Astrolabe-izo.63 makes HOLE a startup dependency for active direct Loss terms
 and `channel_softplus_radius`. The installation plan lists each consumer and
 asset source. Strict Doctor and `run` check an executable and readable radius
 table using the same selection as the scan. Loss options take precedence over
-site settings, then `hole` on `PATH` and `GH_HOLE_RADIUS_FILE`. Active pore
-Selectors keep the coordinate-time checks above.
+site settings, then `hole` on `PATH` and `GH_HOLE_RADIUS_FILE`. Proposal-only
+runs without search or recovery skip these asset checks because they stop
+before computing the objective. Active pore Selectors keep the coordinate-time
+checks above.
 
 On f102, the four direct Loss terms completed on one 204-residue synthetic Gly
 trace using native HOLE 2.2.005. The process and radius staging events show that

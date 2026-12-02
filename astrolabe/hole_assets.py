@@ -50,6 +50,9 @@ def direct_hole_requirements(cfg, loss_terms, implicit_losses):
         return []
     if not OmegaConf.is_config(cfg):
         cfg = OmegaConf.create(cfg)
+    if (cfg.get("proposal_only", False)
+            and cfg.get("search") is None and cfg.get("recovery") is None):
+        return []
     requirements = []
     for alias, kind in declared.items():
         options = cfg["loss"]["loss_terms"][alias]
