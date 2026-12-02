@@ -42,6 +42,7 @@ from astrolabe.design.io import atomic_json
 from astrolabe.design.proposal_rejection import ProposalInfeasible
 from astrolabe.structure_processors import StructureProcessor, register_structure_processor
 from astrolabe.structure_processors.base import _current_step
+from astrolabe.structure_processors.delivery import StructureDelivery
 from astrolabe.predocker_config import alanine_preprocessing, docking_failure_policy
 from astrolabe.utils.extra_residues import resolve_ligand_resname_for_protomer
 
@@ -113,6 +114,8 @@ class DockingPenaltyError(RuntimeError):
 
 
 class AutoDockProcessorBase(StructureProcessor):
+    uses_docking_reference = False
+
     """Base class for AutoDock molecular docking implementations."""
 
     def __init__(self, **kwargs):
@@ -1931,7 +1934,7 @@ class AutoDockProcessorBase(StructureProcessor):
 
     def _get_fpocket_pocket_center(
         self, fpocket_dir: Path, pocket_rank: int
-    ) -> np.ndarray:
+    ) -> tuple[np.ndarray, Path]:
         pocket_file = (
             fpocket_dir / "pockets" / f"pocket{max(1, pocket_rank)}_atm.pdb"
         )
@@ -1940,7 +1943,7 @@ class AutoDockProcessorBase(StructureProcessor):
         coords = self._extract_atom_coordinates(str(pocket_file))
         if not coords:
             raise ValueError(f"No atoms found in {pocket_file}")
-        return np.mean(np.stack(coords, axis=0), axis=0)
+        return np.mean(np.stack(coords, axis=0), axis=0), pocket_file
 
     def convert_pdbqt_results_to_pdb(self, result_pdbqt_path: str) -> str:
         """Convert docking results from PDBQT to PDB format.
@@ -2001,10 +2004,40 @@ class AutoDockProcessorBase(StructureProcessor):
             self.alanine_chains,
         )
 
+    def _docking_reference(self):
+        uses_reference = self.binding_site_strategy in {
+            "aligned_reference_pocket", "reference_pocket_aligned",
+        } or self.rank_alpha_shape_occupancy
+        if self.uses_docking_reference and uses_reference and self.reference_structure_path:
+            return Path(self.reference_structure_path)
+        return None
+
+    def _structure_references(self, invocation):
+        reference = self._docking_reference()
+        if reference is None:
+            return ()
+        try:
+            return (invocation.reference("reference_file", "reference_structure_path", reference),)
+        except OSError:
+            # The native workflow owns policy when the declared reference is unreadable.
+            return ()
+
+    def _cache_dependencies(self, input_file):
+        reference = self._docking_reference()
+        if reference is None:
+            return None
+        try:
+            return file_reference(reference)
+        except OSError:
+            # Let the workflow retain its own unreadable-reference behavior.
+            return {"unreadable_reference": str(reference.absolute())}
+
 
 @register_structure_processor("autodock_gpu")
 class AutoDockGPUProcessor(AutoDockProcessorBase):
     """AutoDock-GPU implementation for molecular docking."""
+
+    uses_docking_reference = True
 
     # todo not implemented
     def _generate_grid_parameter_file(
@@ -2166,25 +2199,25 @@ class AutoDockVinaLigandPoseRescue(AutoDockProcessorBase):
     """AutoDock Vina implementation for molecular docking."""
 
     docking_failure_policy = None
+    uses_docking_reference = True
 
     def __init__(self, **kwargs):
         self.docking_failure_policy = docking_failure_policy("autodock_vina", kwargs)
         super().__init__(**kwargs)
 
-    def transform(self, structures: Mapping[str, str | Path]) -> dict[str, Path]:
+    def _transform_one(self, assembly, path):
         if self.docking_failure_policy is None:
-            return super().transform(structures)
-        return {
-            assembly: Path(self.run(path, assembly=assembly))
-            for assembly, path in structures.items()
-        }
+            return super()._transform_one(assembly, path)
+        return self._run_with_docking_receipt(path, assembly=assembly)
 
     def run(self, input_file, *, assembly=None):
         if self.docking_failure_policy is None:
             return super().run(input_file)
         if assembly is None:
             raise ValueError("Vina docking receipts require an assembly-keyed structure input")
+        return str(self._run_with_docking_receipt(input_file, assembly=assembly).path)
 
+    def _run_with_docking_receipt(self, input_file, *, assembly):
         source = Path(input_file).absolute()
         artifact = Path(super().run(str(source))).absolute()
         directory = Path(tempfile.mkdtemp(prefix="docking-", dir=self.debug_dir))
@@ -2192,9 +2225,11 @@ class AutoDockVinaLigandPoseRescue(AutoDockProcessorBase):
         alias = self._event_alias()
 
         def invalid(detail):
-            return ProposalInfeasible(
+            error = ProposalInfeasible(
                 "predocker_receipt_invalid", f"{alias}/{assembly}: {receipt}: {detail}",
             )
+            error.predocker_native_receipt = receipt
+            return error
 
         # The cache chooses a pose before publication. Bind this delivery to
         # that pose and this input, including when the bank supplied the pose.
@@ -2244,10 +2279,12 @@ class AutoDockVinaLigandPoseRescue(AutoDockProcessorBase):
             raise invalid("docking receipt does not match the selected outcome and input")
         if delivered["status"] == "soft_failure":
             failure = delivered["failure"]
-            raise ProposalInfeasible(
+            error = ProposalInfeasible(
                 "predocker_docking_failed",
                 f"{alias}/{assembly}: {receipt}: {failure['reason']}: {failure['message']}",
             )
+            error.predocker_native_receipt = receipt
+            raise error
         path = Path(delivered["coordinate"]["path"])
         try:
             if not path.is_file():
@@ -2261,7 +2298,8 @@ class AutoDockVinaLigandPoseRescue(AutoDockProcessorBase):
             validate_reference({key: delivered["coordinate"][key] for key in ("path", "sha256")})
         except (OSError, ValueError) as error:
             raise invalid(f"delivered coordinate content changed: {path}") from error
-        return str(path)
+        detail = "condition_false" if status == "skipped" else failure["reason"] if failure else None
+        return StructureDelivery(path, status, detail, receipt)
 
     def _publish_docking_receipt(self, path, payload):
         atomic_json(path, payload)
@@ -2269,19 +2307,6 @@ class AutoDockVinaLigandPoseRescue(AutoDockProcessorBase):
     def _write_penalty_metadata(self, **kwargs):
         if self.docking_failure_policy is None:
             super()._write_penalty_metadata(**kwargs)
-
-    def _cache_dependencies(self, input_file):
-        uses_reference = self.binding_site_strategy in {
-            "aligned_reference_pocket", "reference_pocket_aligned",
-        } or self.rank_alpha_shape_occupancy
-        if not uses_reference or not self.reference_structure_path:
-            return None
-        reference = Path(self.reference_structure_path)
-        try:
-            return file_reference(reference)
-        except OSError:
-            # Let the workflow retain its own unreadable-reference behavior.
-            return {"unreadable_reference": str(reference.absolute())}
 
     def _after_cache_hit(self, input_file, outcome):
         failure = outcome["failure"]
@@ -2929,9 +2954,10 @@ class LigandPocketAlignmentProcessor(AutoDockProcessorBase):
             input_file_path
         )
 
+        fallback_reason, pocket_file = None, None
         try:
             fpocket_dir = self._run_fpocket(protein_pdb_path, self.fpocket_executable)
-            pocket_center = self._get_fpocket_pocket_center(
+            pocket_center, pocket_file = self._get_fpocket_pocket_center(
                 fpocket_dir, self.pocket_rank
             )
             logging.info(
@@ -2947,11 +2973,31 @@ class LigandPocketAlignmentProcessor(AutoDockProcessorBase):
                 exc,
             )
             pocket_center = self._compute_structure_centroid(protein_pdb_path)
+            fallback_reason = str(exc)
 
         output_prefix = f"fpocket_align_{Path(input_file_path).stem}"
-        return self._align_ligand_to_target(
+        output = self._align_ligand_to_target(
             protein_pdb_path, ligand_pdb_path, pocket_center, output_prefix
         )
+        atomic_json(Path(output).with_suffix(".fpocket.json"), {
+            "pocket": str(pocket_file) if pocket_file is not None else None,
+            "rank": self.pocket_rank,
+            "center": pocket_center.tolist(),
+            "fallback_reason": fallback_reason,
+        })
+        return output
+
+    def _describe_delivery(self, output):
+        delivered = super()._describe_delivery(output)
+        if delivered.status != "success":
+            return delivered
+        evidence = output.with_suffix(".fpocket.json")
+        if evidence.is_file():
+            reason = json.loads(evidence.read_text(encoding="utf-8"))["fallback_reason"]
+            if reason is not None:
+                return StructureDelivery(output, "fallback", f"protein_centroid: {reason}", evidence)
+            return StructureDelivery(output, native_receipt=evidence)
+        return delivered
 
 
 @register_structure_processor("ligand_centroid_alignment")

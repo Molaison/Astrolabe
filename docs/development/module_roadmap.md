@@ -101,7 +101,7 @@ Beads 的 `Astrolabe-izo` 有 78 个子工单，76 个已关闭，`.54` 阻塞�
 | # | 要求 | 状态 | 实际入口与边界 |
 | --- | --- | --- | --- |
 | 32 | P0–P2 配置验证、变换隔离和实际 Mutator 输入 | 通过 | 实际结构输入回放覆盖同名文件、同路径换内容、条件、C2 和 Vina。Dimer 同名对照重读 Cα 的 x 为 3 → 13 → 3 Å。主线 `align` 对照走过实际 Mutator 准备入口。[结构准备回放](../../verification/predocker_state/README.md) · [原生路径台账](../architecture_convergence.md#predocker-unification-acceptance) |
-| 33 | P2/P3 每步产物提供可直接供下游消费的派生关系与状态 | 实现不完整 | 普通结构链仍返回 `dict[assembly, Path]`，部分旧 score-aware 路径仅换 `complex_paths`。Vina 显式 policy 及个别后处理有自己的回执，缺所有活动处理器统一导出可核对的输入、参考、步骤及产物状态。[Predocker 入口](../../astrolabe/structure_processors/base.py) · [消费者](../../astrolabe/mutators/structure_inputs.py) |
+| 33 | P2/P3 每步产物提供可直接供下游消费的派生关系与状态 | 交付已接通，部分原生路径待验 | 公开结果入口记录装配、输入角色、参考、坐标内容和状态。普通分数入口沿 `DerivedStructure` 传给 Mutator。CPU 实测覆盖逐步对齐、分数选参考、二聚体、对称、Vina、fpocket、HADDOCK3 接触短路以及错误与未知的交付边界。完整原生派发见 #36。[逐步交付](module_handoffs.md#predocker-delivery) |
 | 34 | L4/P3 显式 Vina policy 区分成功、回退、跳过和失败 | 通过 | policy 启用时发布坐标绑定回执。已损坏或未经授权的失败副本在实际 Mutator 消费前拒绝。回退只在显式授权时交付进入该 alias 的坐标。[交付合同及回放](loss.md#3-迁移将执行状态和原生观测交还生产者) |
 | 35 | L4 旧 Vina benchmark 迁离 `autodock_penalty` | 延期 | 现有基准 YAML 继续使用原惩罚分，迁移对应的 `Astrolabe-izo.17` 为 deferred。显式 Vina policy 可独立使用。[仍在用的基准](../../config/benchmark_ligand_v1_pocket_redesign.yaml) |
 | 36 | P4 每个后端通过实际变换和下游消费对照 | 缺验收 | 原生 Vina 和几个几何处理器有通过证据。AutoDock-GPU、PLACER、HADDOCK3 实际命令及能产出有效 pocket 的 fpocket 还缺这里要求的下游对照。[逐后端验收](../architecture_convergence.md#predocker-unification-acceptance) |

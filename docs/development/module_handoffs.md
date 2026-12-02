@@ -33,6 +33,13 @@ Posthoc filter、collect CSV 导出和 Raw 归档由 `Publication` 按目标 man
 
 `posthoc refold-export` 按 JSONL 目标加锁，在各自的目标目录内暂存任务清单和可选的诊断 CSV。两个文件关闭后，先发布 CSV，再原子替换 `posthoc refold-run` 直接读取的 JSONL。CSV 写入或发布失败时，已有 JSONL 仍可使用。若 CSV 已发布而 JSONL 替换失败，CSV 会记录本次导出的诊断，JSONL 仍指向上次提交的任务。重试成功后，两份文件均来自本次导出。
 
+<a id="predocker-delivery"></a>
+### Predocker 逐步交付
+
+`run_nested_predocker_on_structures_result` 按配置顺序为每个装配记录 `DerivedStructure`。旧的结构入口继续返回装配到坐标的映射。分数兼容入口在克隆的 `StandardScores.derived_structures` 追加记录，保留原评估路径、分数和调用来源。每条记录绑定处理器 alias、装配、输入角色、输入与输出的坐标版本，以及实际使用的装配参考或命名坐标。下一步从上一条交付取得坐标。Mutator 读取前检查装配、角色和当前文件内容。`primary` 和 `structure_start_reference` 各自运行配置的步骤和消费各自的交付。旧三字段记录仍以原路径交接，其来源验证状态为空。
+
+每个 alias 和输入角色发布独立的 `predocker/delivery-*/receipt.json`。`success`、`skipped` 和 `fallback` 都须提供可消费的坐标。条件未满足时保留进入该步骤的坐标，HADDOCK3 已有接触时交付原有复制件。回退坐标遵循各后端现有策略。Vina 显式 policy 继续用原回执核对当次选中的 pose 或授权回退。`error` 和 `unknown` 的失败行没有输出坐标，整次调用抛出原错误，后续 alias 不再执行。是否可以恢复或重发仍由实际执行和恢复 owner 判定。
+
 <a id="incremental-preparation"></a>
 ### 冷启动准备支持跨迭代增量复用
 

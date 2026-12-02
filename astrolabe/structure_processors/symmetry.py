@@ -40,6 +40,7 @@ from astrolabe.core.repeat_symmetry import (
     validate_compatible_atom_bundles,
 )
 from astrolabe.structure_processors import StructureProcessor, register_structure_processor
+from astrolabe.structure_processors.delivery import StructureDelivery
 
 
 def _case_suffix(input_file: str | Path) -> str:
@@ -967,6 +968,18 @@ class SymmetryRescueProcessor(StructureProcessor):
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         manifest.update(payload)
         _write_manifest(manifest_path, manifest)
+
+    def _describe_delivery(self, output):
+        if (self._last_operation or {}).get("status") == "skipped":
+            return super()._describe_delivery(output)
+        manifest_path = output.with_name("03_manifest.json")
+        if manifest_path.is_file():
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if "fallback_policy" in manifest:
+                detail = f"{manifest['fallback_policy']}: {manifest['fallback_reason']}"
+                return StructureDelivery(output, "fallback", detail, manifest_path)
+            return StructureDelivery(output, native_receipt=manifest_path)
+        return super()._describe_delivery(output)
 
     def _run_rpxdock_projection_with_fallback(self, input_file: str | Path) -> str:
         from astrolabe.structure_processors.wrappers.rpxdock import (

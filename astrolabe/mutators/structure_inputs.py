@@ -6,6 +6,7 @@ from typing import Any, Iterable
 from astrolabe.core import global_config
 from astrolabe.evaluators.utils import StandardScores
 from astrolabe.structure_processors.base import run_nested_predocker_on_scores
+from astrolabe.structure_processors.delivery import verify_score_structure_inputs
 
 SUPPLEMENTAL_STRUCTURE_START_REFERENCE = "structure_start_reference"
 SUPPLEMENTAL_STRUCTURE_SOURCES = {
@@ -64,6 +65,7 @@ def prepare_structure_input_scores(
     primary = _maybe_predock(
         predocker,
         evaluation_scores,
+        input_role="primary",
         predocker_runner=predocker_runner,
     )
     supplemental = tuple(
@@ -76,6 +78,7 @@ def prepare_structure_input_scores(
                     source,
                     mutator_name,
                 ),
+                input_role=source,
                 predocker_runner=predocker_runner,
             ),
         )
@@ -88,12 +91,17 @@ def _maybe_predock(
     predocker: Any,
     scores: StandardScores,
     *,
+    input_role: str,
     predocker_runner: Any | None = None,
 ) -> StandardScores:
     if predocker is None:
-        return scores
-    runner = run_nested_predocker_on_scores if predocker_runner is None else predocker_runner
-    return runner(predocker, scores)
+        prepared = scores
+    elif predocker_runner is None or predocker_runner is run_nested_predocker_on_scores:
+        prepared = run_nested_predocker_on_scores(predocker, scores, input_role=input_role)
+    else:
+        prepared = predocker_runner(predocker, scores)
+    verify_score_structure_inputs(prepared, input_role=input_role)
+    return prepared
 
 
 def _resolve_supplemental_structure_scores(

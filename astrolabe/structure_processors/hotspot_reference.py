@@ -4,6 +4,7 @@ import logging
 import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+import tempfile
 from typing import Any
 
 import numpy as np
@@ -19,6 +20,7 @@ from astrolabe.core.chain_resolution import resolve_single_chain_id
 from astrolabe.evaluators.utils import StandardScores
 from astrolabe.losses.confidence import binder_ptm
 from astrolabe.structure_processors import StructureProcessor, register_structure_processor
+from astrolabe.structure_processors.delivery import StructureDelivery
 
 
 def _as_plain_mapping(value: Any, *, field: str) -> dict[str, Any]:
@@ -119,16 +121,19 @@ class HotspotReferenceAlignmentProcessor(StructureProcessor):
         )
 
     def run_on_scores(self, evaluation_scores: StandardScores) -> StandardScores:
+        return self.transform_scores(evaluation_scores)
+
+    def _transform_results(self, invocation, *, scores=None):
+        if scores is None:
+            raise ValueError("hotspot_reference_align requires a bound evaluator score result")
         if self._condition is not None and not self.eval_condition():
-            logging.info(
-                "Condition for %s not met, skipping predocker.",
-                self.__class__.__name__,
-            )
-            return evaluation_scores
+            for assembly in invocation.paths:
+                invocation.skip(assembly, "condition_false")
+            return
 
         oligos = [
             name
-            for name in evaluation_scores.names
+            for name in scores.names
             if name in self.hotspot_scores and name in self.target_hotspots
         ]
         if len(oligos) < 2:
@@ -137,12 +142,12 @@ class HotspotReferenceAlignmentProcessor(StructureProcessor):
                 f"in the evaluator result; got {oligos!r}."
             )
 
-        reference_oligo, reason = self._select_reference(evaluation_scores, oligos)
+        reference_oligo, reason = self._select_reference(scores, oligos)
         self.last_reference_oligo = reference_oligo
         self.last_reference_reason = reason
 
-        aligned_paths = dict(evaluation_scores.complex_paths)
-        reference_path = Path(aligned_paths[reference_oligo])
+        reference_path = invocation.paths[reference_oligo]
+        reference = invocation.reference("assembly", reference_oligo, reference_path)
         reference_structure = self._load_structure(reference_path)
         reference_model = next(reference_structure.get_models())
         ref_spec = self.target_hotspots[reference_oligo]
@@ -153,10 +158,10 @@ class HotspotReferenceAlignmentProcessor(StructureProcessor):
         )
         ref_coords = self._hotspot_atom_coords(reference_model, ref_chain_id, ref_spec)
 
-        for oligo in oligos:
-            if oligo == reference_oligo:
-                continue
-            mobile_path = Path(aligned_paths[oligo])
+        directory = Path(tempfile.mkdtemp(prefix="hotspot-", dir=self.debug_dir))
+
+        def align(oligo):
+            mobile_path = invocation.paths[oligo]
             mobile_structure = self._load_structure(mobile_path)
             mobile_model = next(mobile_structure.get_models())
             mobile_spec = self.target_hotspots[oligo]
@@ -172,20 +177,24 @@ class HotspotReferenceAlignmentProcessor(StructureProcessor):
             )
             rotation, translation = self._superpose(mobile_coords, ref_coords)
             self._apply_transform(mobile_structure, rotation, translation)
-            aligned_paths[oligo] = self._write_aligned_structure(
-                mobile_structure,
-                oligo=oligo,
+            return StructureDelivery(
+                self._write_aligned_structure(mobile_structure, oligo=oligo, directory=directory),
+                detail=reason,
             )
 
-        updated = evaluation_scores.clone()
-        updated.complex_paths = aligned_paths
+        for oligo in invocation.paths:
+            if oligo == reference_oligo:
+                invocation.skip(oligo, "reference_frame")
+            elif oligo in oligos:
+                invocation.apply(oligo, lambda: align(oligo), references=(reference,))
+            else:
+                invocation.skip(oligo, "not_selected")
         logging.info(
             "hotspot_reference_align selected %s by %s; aligned %d complex(es).",
             reference_oligo,
             reason,
             len(oligos) - 1,
         )
-        return updated
 
     def _select_reference(
         self,
@@ -389,9 +398,9 @@ class HotspotReferenceAlignmentProcessor(StructureProcessor):
         for atom in structure.get_atoms():
             atom.coord = np.asarray(atom.coord, dtype=float) @ rotation + translation
 
-    def _write_aligned_structure(self, structure, *, oligo: str) -> Path:
+    def _write_aligned_structure(self, structure, *, oligo: str, directory: Path) -> Path:
         step = self._current_step()
-        out_path = self.debug_dir / (
+        out_path = directory / (
             f"hotspot_reference_align_step_{step:03d}_{_sanitize_filename_token(oligo)}.pdb"
         )
         io = PDBIO()

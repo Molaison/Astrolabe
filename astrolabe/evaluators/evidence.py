@@ -30,10 +30,52 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True)
+class StructureCoordinate:
+    path: Path
+    sha256: str
+
+    @classmethod
+    def read(cls, path: Path) -> StructureCoordinate:
+        from astrolabe.mutators.state_protocol import file_reference
+
+        reference = file_reference(path)
+        return cls(Path(reference["path"]), reference["sha256"])
+
+    def verify(self, path: Path) -> None:
+        if self.path != Path(path).absolute() or self != self.read(path):
+            raise ValueError(f"Derived structure coordinate changed or was replaced: {path}")
+
+
+@dataclass(frozen=True)
+class StructureReference:
+    role: str
+    name: str
+    coordinate: StructureCoordinate
+
+
+@dataclass(frozen=True)
 class DerivedStructure:
     source_path: Path
-    output_path: Path
+    output_path: Path | None
     operation: str
+    # The original three-field post-evaluation records have no delivery status.
+    assembly: str | None = field(default=None, kw_only=True)
+    input_role: str | None = field(default=None, kw_only=True)
+    status: str | None = field(default=None, kw_only=True)
+    input_coordinate: StructureCoordinate | None = field(default=None, kw_only=True)
+    output_coordinate: StructureCoordinate | None = field(default=None, kw_only=True)
+    references: tuple[StructureReference, ...] = field(default=(), kw_only=True)
+    detail: str | None = field(default=None, kw_only=True)
+    receipt: Path | None = field(default=None, kw_only=True)
+    native_receipt: Path | None = field(default=None, kw_only=True)
+
+    def verify_delivery(self, assembly: str, path: Path, *, input_role: str) -> None:
+        if (self.status not in {"success", "skipped", "fallback"}
+                or self.assembly != assembly or self.input_role != input_role
+                or self.input_coordinate is None or self.output_coordinate is None
+                or self.output_path is None or Path(self.output_path).absolute() != Path(path).absolute()):
+            raise ValueError(f"{self.operation}/{assembly}: no derived coordinate bound to {input_role!r}")
+        self.output_coordinate.verify(path)
 
 
 @dataclass(frozen=True)

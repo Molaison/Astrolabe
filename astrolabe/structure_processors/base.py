@@ -21,6 +21,9 @@ from astrolabe.predocker_config import (
 from astrolabe.mutators.state_protocol import (
     ScientificState, digest, fields, natural, file_reference, validate_reference,
 )
+from astrolabe.structure_processors.delivery import (
+    PredockerInvocation, PredockerResult, StructureDelivery, verify_score_structure_inputs,
+)
 
 _PROPOSAL_SCORE_CONTEXT = ContextVar("predocker_proposal_score_context", default=None)
 
@@ -138,12 +141,30 @@ def run_nested_predocker_on_structures(
     predocker_names, structures: Mapping[str, str | Path],
 ) -> dict[str, Path]:
     """Apply configured processors in order; both input and output are structures."""
+    return _transform_structure_chain(predocker_names, structures)[0]
+
+
+def run_nested_predocker_on_structures_result(
+    predocker_names, structures: Mapping[str, str | Path],
+) -> PredockerResult:
+    """Return each assembly's ordered deliveries from the public structure chain."""
+    return _transform_structure_chain(predocker_names, structures)[1]
+
+
+def _transform_structure_chain(predocker_names, structures):
     paths = {assembly: Path(path) for assembly, path in structures.items()}
     if isinstance(predocker_names, str):
         predocker_names = [predocker_names]
+    records = []
     for alias in predocker_names:
-        paths = global_config.predockers[alias].transform(paths)
-    return paths
+        try:
+            result = global_config.predockers[alias].transform_result(paths)
+        except Exception as error:
+            error.predocker_records = (*records, *getattr(error, "predocker_records", ()))
+            raise
+        paths = result.verified_paths(input_role="structures")
+        records.extend(result.records)
+    return paths, PredockerResult(tuple(records))
 
 
 def _current_stage_name() -> str | None:
@@ -163,22 +184,23 @@ def _current_step() -> int | None:
         return None
 
 
-def run_nested_predocker_on_scores(predocker_names, evaluation_scores):
+def run_nested_predocker_on_scores(predocker_names, evaluation_scores, *, input_role="primary"):
     """Compatibility projection; normal processors do not receive score arrays."""
     scores = evaluation_scores
+    verify_score_structure_inputs(scores, input_role=input_role)
     if isinstance(predocker_names, str):
         predocker_names = [predocker_names]
     for alias in predocker_names:
         predocker = global_config.predockers[alias]
-        # Keep the historical hotspot workflow and external score-aware adapters.
-        run_on_scores = getattr(predocker, "run_on_scores", None)
-        if callable(run_on_scores) and getattr(predocker, "requires_legacy_scores", True):
-            scores = run_on_scores(scores)
-            continue
-
-        updated_paths = predocker.transform(scores.complex_paths)
-        scores = scores.clone()
-        scores.complex_paths = updated_paths
+        try:
+            scores = predocker.transform_scores(scores, input_role=input_role)
+        except Exception as error:
+            if prior := scores.derived_structures:
+                error.predocker_records = (
+                    *(record for records in prior.values() for record in records),
+                    *getattr(error, "predocker_records", ()),
+                )
+            raise
     return scores
 
 
@@ -269,6 +291,7 @@ class StructureProcessor(ABC):
         self._cache_consumptions = {}
         self._cache_outcomes = {}
         self._last_operation = None
+        self._published_outputs = {}
         self._scientific_unknown = None
         self._known_scientific_failure = None
         self._condition = kwargs.get("_condition", None)
@@ -335,14 +358,88 @@ class StructureProcessor(ABC):
 
     def transform(self, structures: Mapping[str, str | Path]) -> dict[str, Path]:
         """Process each assembly independently, unless the operation needs the set."""
-        results = {}
-        for assembly, path in structures.items():
+        result = self._publish_transform(structures, "structures", self._transform_results)
+        return result.verified_paths(input_role="structures")
+
+    def transform_result(self, structures, *, input_role="structures") -> PredockerResult:
+        return self._publish_transform(structures, input_role, self._transform_paths)
+
+    def transform_scores(self, scores, *, input_role="primary"):
+        verify_score_structure_inputs(scores, input_role=input_role)
+        updated = scores
+
+        def transform(invocation):
+            nonlocal updated
+            run_on_scores = getattr(self, "run_on_scores", None)
+            if (type(self)._transform_results is StructureProcessor._transform_results
+                    and callable(run_on_scores) and getattr(self, "requires_legacy_scores", True)):
+                updated = run_on_scores(scores)
+                self._project_paths(invocation, updated.complex_paths)
+            else:
+                self._transform_paths(invocation, scores=scores)
+
+        result = self._publish_transform(scores.complex_paths, input_role, transform)
+        updated = updated.clone()
+        updated.complex_paths = result.verified_paths(input_role=input_role)
+        derived = {assembly: list(records) for assembly, records in (updated.derived_structures or {}).items()}
+        for record in result.records:
+            derived.setdefault(record.assembly, []).append(record)
+        updated.derived_structures = derived or None
+        return updated
+
+    def _publish_transform(self, structures, input_role, transform):
+        invocation = PredockerInvocation(
+            structures, alias=self._event_alias(), input_role=input_role,
+            step=_current_step(), output_dir=self.debug_dir,
+        )
+        try:
+            transform(invocation)
+        except Exception as error:
+            error.predocker_records = invocation.publish(error).records
+            raise
+        return invocation.publish()
+
+    @staticmethod
+    def _project_paths(invocation, paths):
+        # Compatibility with third-party path- or score-only processors.
+        if set(paths) != set(invocation.paths):
+            raise ValueError("Predocker result changed the input assembly keys")
+        for assembly, path in paths.items():
+            invocation.apply(assembly, lambda: StructureDelivery(Path(path)))
+
+    def _transform_paths(self, invocation, *, scores=None):
+        if type(self).transform is not StructureProcessor.transform:
+            self._project_paths(invocation, self.transform(invocation.paths))
+        else:
+            self._transform_results(invocation, scores=scores)
+
+    def _transform_results(self, invocation, *, scores=None):
+        for assembly, path in invocation.paths.items():
             processor = self
             runtime_clone = getattr(self, "runtime_clone", None)
             if callable(runtime_clone):
                 processor = runtime_clone(oligo=assembly)
-            results[assembly] = Path(processor.run(str(path)))
-        return results
+            record = invocation.apply(
+                assembly, lambda: processor._transform_one(assembly, path),
+                references=processor._structure_references(invocation),
+                published=processor._published_outputs,
+            )
+            if processor.cache_enabled and record.output_coordinate.path != record.input_coordinate.path:
+                processor._published_outputs[record.output_coordinate.path] = record.output_coordinate
+
+    def _structure_references(self, invocation):
+        return ()
+
+    def _transform_one(self, assembly, path):
+        return self._describe_delivery(Path(self.run(str(path))))
+
+    def _describe_delivery(self, output):
+        outcome = self._last_operation or {}
+        if outcome.get("status") == "skipped":
+            return StructureDelivery(output, "skipped", "condition_false")
+        if failure := outcome.get("failure"):
+            return StructureDelivery(output, "fallback", failure["reason"])
+        return StructureDelivery(output)
 
     def _event_alias(self) -> str:
         return str(getattr(self, "alias", None) or self.__class__.__name__)
@@ -623,6 +720,7 @@ class StructureProcessor(ABC):
         self._cache_candidate_bank.clear()
         self._cache_consumptions.clear()
         self._cache_outcomes.clear()
+        self._published_outputs.clear()
         logging.info(f"Cache cleared for {self.__class__.__name__}")
 
     def get_cache_stats(self) -> Dict[str, Any]:

@@ -19,6 +19,8 @@ from Bio.SVDSuperimposer import SVDSuperimposer
 from astrolabe.core import global_config
 from astrolabe.evaluators.utils import StandardScores
 from astrolabe.structure_processors import StructureProcessor, register_structure_processor
+from astrolabe.structure_processors.delivery import StructureDelivery
+from astrolabe.design.io import atomic_json
 
 logger = logging.getLogger(__name__)
 
@@ -334,19 +336,12 @@ class HADDOCK3NucleicDockingProcessor(StructureProcessor):
         )
         return digest.hexdigest()
 
-    def transform(self, structures):
-        return {
-            oligo: Path(self.run_for_oligo(str(path), oligo))
-            for oligo, path in structures.items()
-        }
+    def _transform_one(self, assembly, path):
+        return self._describe_delivery(Path(self.run_for_oligo(str(path), assembly)))
 
     def run_on_scores(self, evaluation_scores: StandardScores) -> StandardScores:
         """Compatibility for callers of the former score-shaped interface."""
-        if self._condition is not None and not self.eval_condition():
-            return evaluation_scores
-        updated = evaluation_scores.clone()
-        updated.complex_paths = self.transform(evaluation_scores.complex_paths)
-        return updated
+        return self.transform_scores(evaluation_scores)
 
     def run_for_oligo(self, input_file: str, oligo_name: str) -> str:
         self._runtime_oligo_name = str(oligo_name)
@@ -385,6 +380,9 @@ class HADDOCK3NucleicDockingProcessor(StructureProcessor):
                     Path(final_existing),
                     target_chains=target_chains,
                 )
+                atomic_json(Path(final_existing).with_suffix(".haddock3-contact.json"), {
+                    "contact_count": current.contact_count, "contact_cutoff": self.contact_cutoff,
+                })
                 return final_existing
 
         work_dir = self._prepare_work_dir(input_path)
@@ -461,6 +459,15 @@ class HADDOCK3NucleicDockingProcessor(StructureProcessor):
             target_chains=target_chains,
         )
         return str(final_path)
+
+    def _describe_delivery(self, output):
+        delivered = super()._describe_delivery(output)
+        if delivered.status != "success":
+            return delivered
+        evidence = output.with_suffix(".haddock3-contact.json")
+        if evidence.is_file():
+            return StructureDelivery(output, "skipped", "existing_contact", evidence)
+        return delivered
 
     def _copy_existing_contact(self, input_path: Path) -> str:
         suffix = input_path.suffix or ".pdb"
