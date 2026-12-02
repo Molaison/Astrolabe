@@ -10,10 +10,7 @@ from typing import Any, Dict, Iterable, Optional, Tuple
 import numpy as np
 from omegaconf import OmegaConf
 
-from astrolabe.losses.channel_hole import (
-    channel_hole_metrics_from_scan_rows,
-    load_channel_scan_summary,
-)
+from astrolabe.hole_scan import AmbiguousDirectScans, direct_step_metrics
 
 
 _AF3_DIR_RE = re.compile(r"^step_(\d{3})_(.+)$")
@@ -699,16 +696,16 @@ def derive_channel_hole(run_dir: Path) -> Dict[tuple[int, str], Dict[str, Any]]:
         m = _CHANNEL_HOLE_DIR_RE.match(step_dir.name)
         if not m:
             continue
-        scan_summary_path = step_dir / "scan_summary.tsv"
-        if not scan_summary_path.exists():
-            continue
         step = int(m.group(1))
         oligo = m.group(2)
         try:
-            rows = load_channel_scan_summary(scan_summary_path)
+            metrics = direct_step_metrics(step_dir)
+        except AmbiguousDirectScans as exc:
+            metrics = {"__parse_errors__": [str(exc)]}
         except Exception as exc:
-            raise ValueError(f"Cannot derive channel scan: {scan_summary_path}") from exc
-        out[(step, oligo)] = channel_hole_metrics_from_scan_rows(rows)
+            raise ValueError(f"Cannot derive channel scan for {step_dir}: {exc}") from exc
+        if metrics is not None:
+            out[(step, oligo)] = metrics
     return out
 
 

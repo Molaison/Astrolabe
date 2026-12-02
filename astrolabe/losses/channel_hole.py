@@ -891,46 +891,40 @@ def _channel_hole_metrics_by_oligo(
     hole_executable: str | None = None,
     hole_radius_file: str | None = None,
 ) -> dict[str, dict[str, Any]]:
+    from astrolabe.hole_scan import bound_direct_scan
+
     context = global_config.build_runtime_context()
     options = hole_asset_options(
         {"hole_executable": hole_executable, "hole_radius_file": hole_radius_file},
         {key: context.get_const(key, None) for key in ("hole_path", "hole_radius_file")},
     )
     assets = require_hole_assets("direct HOLE Loss", options)
-    hole_exec = assets["hole_executable"]
-    hole_radius = assets["hole_radius_file"]
-    alignment_chain_tokens = ()
     if alignment_chains is None:
-        alignment_chain_tokens = ()
+        chain_ids = []
     elif isinstance(alignment_chains, str):
-        alignment_chain_tokens = tuple(
-            token for token in re.split(r"[,\s]+", alignment_chains) if token
-        )
+        chain_ids = [token for token in re.split(r"[,\s]+", alignment_chains) if token]
     else:
-        alignment_chain_tokens = tuple(
-            str(token) for token in alignment_chains if str(token).strip()
-        )
+        chain_ids = [str(token) for token in alignment_chains if str(token).strip()]
 
     frame_source_norm = _normalize_frame_source(frame_source)
+    settings = {
+        "frame_source": frame_source_norm,
+        "lateral_step": float(lateral_step),
+        "end_radius": float(end_radius),
+        "effective_radius_cutoff": float(effective_radius_cutoff),
+        "radius_gate_path_len_threshold": float(radius_gate_path_len_threshold),
+        "softplus_target_min_radius": float(softplus_target_min_radius),
+        "softplus_temperature": float(softplus_temperature),
+    }
     out: dict[str, dict[str, Any]] = {}
+    records = getattr(eval_result, "evaluation_records", None) or ()
     for oligo_name, structure_path_like in eval_result.complex_paths.items():
-        structure_path = _as_path(structure_path_like).expanduser().resolve()
-        output_dir = _channel_hole_output_dir(oligo_name)
+        reference_structure = reference_spheres = None
+        scan_options = dict(settings)
         if frame_source_norm == FRAME_SOURCE_EXACT_CYCLIC:
-            out[oligo_name] = _compute_channel_hole_metrics_exact_cyclic_cached(
-                structure_sig=_file_signature(structure_path),
-                oligo_name=str(oligo_name),
-                output_root=str(output_dir),
-                lateral_step=float(lateral_step),
-                end_radius=float(end_radius),
-                effective_radius_cutoff=float(effective_radius_cutoff),
-                radius_gate_path_len_threshold=float(radius_gate_path_len_threshold),
-                softplus_target_min_radius=float(softplus_target_min_radius),
-                softplus_temperature=float(softplus_temperature),
-                hole_executable=hole_exec,
-                hole_radius_file=hole_radius,
-            )
+            scan_options["oligo_name"] = str(oligo_name)
         else:
+            scan_options["alignment_chains"] = chain_ids
             reference_structure = _resolve_path_param(
                 reference_structure_path,
                 oligo_name=oligo_name,
@@ -941,21 +935,20 @@ def _channel_hole_metrics_by_oligo(
                 oligo_name=oligo_name,
                 param_name="reference_spheres_path",
             )
-            out[oligo_name] = _compute_channel_hole_metrics_cached(
-                structure_sig=_file_signature(structure_path),
-                reference_structure_sig=_file_signature(reference_structure),
-                reference_spheres_sig=_file_signature(reference_spheres),
-                output_root=str(output_dir),
-                lateral_step=float(lateral_step),
-                end_radius=float(end_radius),
-                effective_radius_cutoff=float(effective_radius_cutoff),
-                radius_gate_path_len_threshold=float(radius_gate_path_len_threshold),
-                softplus_target_min_radius=float(softplus_target_min_radius),
-                softplus_temperature=float(softplus_temperature),
-                alignment_chains_key=alignment_chain_tokens,
-                hole_executable=hole_exec,
-                hole_radius_file=hole_radius,
-            )
+        executions = [
+            {"invocation_id": record.invocation_id,
+             "evaluator": record.backend_alias, "stage": record.execution_stage}
+            for record in records if record.input.oligomer == oligo_name
+        ]
+        out[oligo_name] = bound_direct_scan(
+            _channel_hole_output_dir(oligo_name),
+            structure_path=structure_path_like,
+            reference_structure_path=reference_structure,
+            reference_spheres_path=reference_spheres,
+            executions=executions,
+            settings=scan_options,
+            **assets,
+        )
     return out
 
 

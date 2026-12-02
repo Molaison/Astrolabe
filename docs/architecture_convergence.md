@@ -760,6 +760,21 @@ selected. The inactive direct Loss and Selector-only plans had no required
 startup HOLE assets. Receipts are in
 `/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-izo63-hole-direct.Y5bNqDro/`.
 
+Direct Loss scans publish under `channel_hole/step_<NNN>_<complex>/direct-scans/`.
+The binding records the evaluated coordinates and known evaluation request,
+the reference inputs, the selected tool and radius table, and the effective
+scan and reduction settings. Identical bindings share one scan. Each binding
+stages its own native inputs and publishes its aligned PDB, scan summary and
+spheres together. Failed native scans keep their partial logs in hidden
+directories outside the set of published scans. The reference-spheres and
+`exact_cyclic` frames retain the native HOLE random seed setting.
+
+Posthoc reports use the legacy step summary when it is the only published
+direct scan. For a single bound scan, they verify its receipt and use its
+recorded reduction settings. When multiple direct scans qualify for one step
+and complex, the report records the ambiguity and leaves the derived values
+unset. Each bound scan remains available through its own receipt.
+
 Native Trial now takes its objective configuration from `LossEngine` after stage
 setup. It includes active Loss definitions and the expression aliases they use.
 On f102, `run -t container_smoke --standalone` completed with the environment
