@@ -516,6 +516,20 @@ recycle。Mol-1 指向原 Molence 源码、解释器及 base/Constraint 权重�
 对应模型。这两项使用原模型资产的拒绝回执保存在
 `/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-af2-mol1-exact.653rIBBR`。
 
+#### 当前主线其余入口的 provider 拒绝
+
+在 f102 的 a13 SIF 上，用 `main@769cd74` 的真实 `astrolabe run` 分别请求
+`exact`。RhoFold、DRfold2、NUMonomer、Zfold、RNAbpFlow、BioEmu2 均以
+状态码 2 退出，并逐项报告缺少语义匹配的 provider。Sequence、Dummy、
+GeneratedStructure、RosettaCrystal 同样退出 2，各入口的工作范围没有
+神经模型推理。此处为 provider 启动复验。部分 smoke 配置另报缺少
+原生后端资产，相关日志保留全部诊断。
+
+另用已交付的 OpenDDE 2.0.0 GPU 批次的 `smoke-stock.yaml`、原解释器和
+权重路径请求 `exact`，退出码 2。原生启动错误明确指出当前 kit 固定 v1。
+两组启动结果见
+`/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-exact-provider-current.JKL5mITe`。
+
 #### 原模型前向可接入的优化位置
 
 | Evaluator | 原部署与候选优化的交界 |
@@ -739,6 +753,59 @@ checkpoint 和当前 Foundry 环境进入实际 RF3 worker。首个请求在模�
 
 两项 TY3 诊断的 Uplift 公开回执、配对坐标、worker trace 和 Structset 评分
 保存在 `/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-ty3-worker-numerics.SAGAkGwd`。
+
+#### Protenix v2 扩散阶段数值定位
+
+在同一张 TY3 H800 GPU 6，沿用冻结的 65 残基任务、权重、任务 seed 17、
+3 recycles、50 diffusion steps、1 sample 和实际 BF16。隔离探针 `a0c9b80`
+沿用前述一级确定性配方，并在 `exact` 每次前向前恢复相应的 stock Torch
+CPU RNG。`off` 和 `exact` 分别由 attempt
+`bd27c6214b9045ae8750152ec0223d78`、`30fa776279d64696b3bd43e5f3a0eb61`
+各交付两个请求。每次记录 68 个张量。两对的输入特征、Pairformer 输出、
+扩散入口张量、Python dropout 决策均逐值一致。首次观测到的差异出现在
+`sample_diffusion` 返回的坐标，早于置信度头。两对的 1,377 个坐标分量
+均不同，未刚体对齐的最大差为 0.32915、0.75341 Å。按残基编号对齐后的
+Cα RMSD 为 0.05、0.04 Å（各 65/65）。
+
+另将同一 `exact` 诊断的 `PTX_SAMPLER_GRAPH_MAXTOK` 设为 `1`，让 65-token
+输入走 kit 的 stock sampler 回退。attempt `7be64a566334436582221dfc8c945c62`
+在一个 PID 内加载一次模型，两个请求均报告 `applied` 并交付。扩散采样
+返回的坐标仍有差异，最大差为 0.13888、0.75341 Å，对齐后的 Cα RMSD 为
+0.03、0.04 Å。Structset 的整链 pLDDT（0–1）由 `off` 的
+0.51722703、0.54861066 变为 0.51725495、0.54888212，pTM 从
+0.33303851、0.32743901 变为 0.33308980、0.32757676。移开扩散 CUDA
+graph 未消除差异。
+
+用隔离探针 `fc7c262` 增加对 NumPy 全局 RNG 的记录和回放。新 `off`
+attempt `4b2d75676084475f94f56639221f2202` 复现原 `off` 的两个 CIF 的
+ATOM 记录和 Structset 评分。`exact` 在
+`501682ecec984a2aaa3e9e97e17a43c6` 中同时回放对应的 Torch CPU 和 NumPy
+状态，复用同一个 PID 和一次加载。模型就绪时 NumPy 与 CUDA 状态已和
+`off` 一致，Torch CPU 状态仍不同。回放后，两次前向前后对应的三组 RNG
+都一致。两个 `exact` 请求的阶段差异、Cα RMSD、pLDDT 和 pTM 与只回放
+Torch CPU 的对照相同。补齐 NumPy 状态仍未恢复坐标和置信度等价。
+另一路将 `PTX_LAZY_INIT` 设为 `0`，attempt
+`2db7d7ef129e48fabf5e7ae74691ba7e` 在 worker 就绪前因 `lazy_init`
+缺少 kit 的激活标记而拒绝。该路径没有交付结构。
+
+Eager 路径的隔离探针 `cd2e019` 在 `709e45f3bd5e48ba9b5b4b871e1a9820`
+（`off`）和 `a464703bb58548958412e8e37f986191`（`exact`）各观测两次
+请求。每个请求实际调用 denoiser 50 次，记录前两次的输入和模块输出。
+第一轮的噪声坐标、噪声标量、diffusion conditioning 和 atom attention
+encoder 输出逐值一致。最早观测到差异的是第一轮 token
+`diffusion_transformer` 输出，49,920 个分量中两次分别有 49,920 和
+49,917 个不同，最大绝对差分别是 0.46017、0.67500。第二轮进入 denoiser
+的坐标已不同。`exact` 两次均报告 `applied`，一次加载后使用同一 PID。
+
+在相同 eager 对照中仅设 `PTX_SAMPLER_FUSE=0`，attempt
+`1e4ef931133a46c1b531667771f35d8a` 仍以 `applied` 交付两个请求。
+两次请求中的逐阶段差异、Cα RMSD 和 Structset 的 pLDDT、pTM 均
+复现 `a464703bb58548958412e8e37f986191`。移开这条逐元素融合路径
+仍保留了首轮 token transformer 的输出差异。
+
+这些对照使用带张量记录的诊断代码。公开 Uplift 回执、逐阶段比较和
+Structset 评分位于
+`/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-protenix-forward.4sM0eqfb`。
 
 ### OpenDDE 1.1.1 served runner 的同卡验收
 
