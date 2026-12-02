@@ -40,6 +40,7 @@ setup(
         "prompt-toolkit>=3.0,<4",
         "PyYAML>=6,<7",
         "scipy>=1.11,<2",
+        "termcolor>=2,<4",
     ],
     extras_require={
         "selectors": ["gemmi>=0.7,<1", "biotite>=1.5,<2"],

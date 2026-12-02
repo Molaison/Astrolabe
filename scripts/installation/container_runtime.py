@@ -13,11 +13,13 @@ from tempfile import TemporaryDirectory
 FOUNDATION = (
     "absl-py", "biopython", "filelock", "hydra-core", "jax[cuda12]", "jsonschema",
     "matplotlib", "numpy", "omegaconf", "pandas", "prompt-toolkit", "pyyaml",
-    "rdkit", "scipy", "torch", "tqdm",
+    "rdkit", "scipy", "termcolor", "torch", "tqdm",
 )
 FEATURE_PACKAGES = {
     "gemmi": ("gemmi",),
     "biotite": ("biotite",),
+    "anarcii": ("anarcii",),
+    "abnumber": ("abnumber", "anarci"),
     "alphafold3": (
         "dm-haiku", "dm-tree", "einops", "gemmi", "jax-triton", "jaxtyping",
         "rdkit", "scikit-build-core", "typeguard", "zstandard",
@@ -48,6 +50,7 @@ FEATURE_PACKAGES = {
     "rhofold": ("dm-tree", "einops", "ml-collections", "python-box"),
     "meeko": ("gemmi", "meeko", "rdkit"),
 }
+SELECTOR_WHEEL_FEATURES = frozenset({"anarcii", "abnumber"})
 VENDOR_PACKAGES = {
     "alphafold2": "alphafold2",
     "boltz": "boltz",
@@ -119,7 +122,18 @@ def install_python(root, features, *, bootstrap):
                 or not conda_provenance.is_file() or conda_provenance.read_bytes() != conda_lock.read_bytes()):
             raise SystemExit("Parent image lacks the same shared runtime lock; build a new base")
         _check_accelerators(entries)
-    requested = list(FOUNDATION if bootstrap else ())
+    selector_wheels = SELECTOR_WHEEL_FEATURES.intersection(features)
+    wheel_policy = ["--prefer-binary"]
+    if selector_wheels:
+        # Keep these wheels outside the shared lock so existing compatible
+        # parent images can add them without rebuilding their Python runtime.
+        selectors = _lock_entries(root / "container/requirements.selectors.lock")
+        if entries.keys() & selectors.keys():
+            raise SystemExit("Selector wheel lock overlaps the shared runtime lock")
+        entries.update(selectors)
+        wheel_policy.append("--only-binary=" + ",".join(selectors))
+    # Older compatible partial parents may never have selected TensorFlow.
+    requested = list(FOUNDATION if bootstrap else ("termcolor",))
     for feature in features:
         requested.extend(FEATURE_PACKAGES.get(feature, ()))
     with TemporaryDirectory(prefix="astrolabe-runtime-") as tmp:
@@ -128,7 +142,7 @@ def install_python(root, features, *, bootstrap):
         constraints.write_text("".join(f"{entry[0]}\n" for entry in entries.values()))
         if requested:
             report = stage / "resolve.json"
-            _pip("install", "--dry-run", "--prefer-binary", "--no-build-isolation", "--report", report,
+            _pip("install", "--dry-run", *wheel_policy, "--no-build-isolation", "--report", report,
                  "-c", constraints, *dict.fromkeys(requested))
             requested_entries = []
             for item in json.loads(report.read_text())["install"]:
@@ -136,6 +150,16 @@ def install_python(root, features, *, bootstrap):
                 name = canonicalize_name(metadata["name"])
                 if not bootstrap and name in SHARED_ACCELERATORS:
                     raise SystemExit(f"Feature installation tried to replace shared package {name}")
+                if not bootstrap and selector_wheels:
+                    try:
+                        installed = version(name)
+                    except PackageNotFoundError:
+                        pass
+                    else:
+                        raise SystemExit(
+                            f"Selector feature installation would replace {name}=={installed} "
+                            f"with {metadata['version']}; use a compatible parent image"
+                        )
                 entry = entries.get(name)
                 if not entry or not entry[2] or Version(metadata["version"]) != Version(
                     next(iter(Requirement(entry[0]).specifier)).version
@@ -145,7 +169,7 @@ def install_python(root, features, *, bootstrap):
             if requested_entries:
                 install = stage / "install.lock"
                 install.write_text("\n".join(requested_entries) + "\n")
-                _pip("install", "--no-deps", "--require-hashes", "--no-build-isolation", "--prefer-binary", "-r", install)
+                _pip("install", "--no-deps", "--require-hashes", "--no-build-isolation", *wheel_policy, "-r", install)
         for feature in features:
             if feature in VENDOR_PACKAGES:
                 _pip("install", "--no-deps", "--no-build-isolation", "-e",

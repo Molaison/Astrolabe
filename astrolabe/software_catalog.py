@@ -36,25 +36,31 @@ SOFTWARE: dict[str, SoftwareSpec] = {
         "Use the shared container wheel lock or the selectors extra in the site Python runtime.",
     ),
     "anarcii": SoftwareSpec(
-        "anarcii", "ANARCII CDR numbering", "manual",
-        "No locked image recipe. Supply the existing Astrolabe antibody-selectors extra "
-        "in the Python runtime executing the Selector.",
+        "anarcii", "ANARCII CDR numbering", "bundled-build",
+        "Add the pinned ANARCII 2.0.8 wheel to the shared image or use the "
+        "antibody-selectors extra in the site Python runtime.",
+        asset_urls=("https://pypi.org/project/anarcii/2.0.8/",),
+        revision="2.0.8",
     ),
     "abnumber": SoftwareSpec(
-        "abnumber", "AbNumber CDR numbering", "manual",
-        "No locked image recipe. Supply AbNumber and its numbering engine in the "
-        "Python runtime executing the Selector.",
+        "abnumber", "AbNumber CDR numbering", "bundled-build",
+        "Add AbNumber 0.4.4 and legacy ANARCI 2026.2.13.2 to the shared image. "
+        "The selected HMMER installation must expose hmmscan on PATH.",
+        requires=("anarcii", "hmmer"),
+        asset_urls=("https://pypi.org/project/abnumber/0.4.4/", "https://pypi.org/project/ANARCI/2026.2.13.2/"),
+        revision="0.4.4",
     ),
     "tmol": SoftwareSpec(
         "tmol", "TMol interface-energy scoring", "manual",
-        "No locked image recipe. Supply TMol compatible with the Python and PyTorch "
-        "runtime executing the Selector.",
+        "Use a site Astrolabe runtime with a compatible in-process TMol build. "
+        "TMol 0.2.0 requires Torch >=2.11 and Biotite 1.6.0.",
     ),
     "hole": SoftwareSpec(
         "hole", "HOLE pore scan and verification of bound scan inputs", "manual-binary",
         "Supply the site HOLE executable and radius file through the Loss or Selector options "
         "hole_executable and hole_radius_file or the site YAML keys hole_path and hole_radius_file. "
-        "Fallbacks are hole on PATH and GH_HOLE_RADIUS_FILE.",
+        "Fallbacks are hole on PATH and GH_HOLE_RADIUS_FILE. For new scans, "
+        "the explicit host recipe hole2 provides bin/hole 2.3.1 and share/hole2/rad/simple.rad.",
     ),
     "mol1": SoftwareSpec(
         "mol1", "Molence Mol-1 automatic base/Constraint native evaluator", "manual",
@@ -79,8 +85,12 @@ SOFTWARE: dict[str, SoftwareSpec] = {
         revision="09682abfa7d20e0abcdeea0490b7a4b1c190aee3",
     ),
     "propka": SoftwareSpec(
-        "propka", "PROPKA 3.5.1 for Wyman endpoint integration", "manual",
-        "Supply a Python with PROPKA 3.5.1 and Biopython via GH_PROPKA_PYTHON or subprocess_envs.propka.python_bin.",
+        "propka", "PROPKA 3.5.1 for Wyman endpoint integration", "managed-host",
+        "Install the isolated propka host environment or supply its equivalent via "
+        "GH_PROPKA_PYTHON or subprocess_envs.propka.python_bin.",
+        host_envs=("propka",),
+        asset_urls=("https://pypi.org/project/propka/3.5.1/",),
+        revision="3.5.1",
     ),
     "bioemu2": SoftwareSpec(
         "bioemu2", "BioEmu2 native daemon / explicit subprocess evaluator", "manual",
@@ -115,8 +125,11 @@ SOFTWARE: dict[str, SoftwareSpec] = {
     ),
     "fpocket": SoftwareSpec(
         "fpocket", "Pocket detection used by small_molecule method fpocket",
-        "manual-binary", "Build fpocket upstream or expose the site executable via --extra-bind and predocker fpocket_path.",
+        "managed-host", "Install the isolated fpocket 4.2.2 host environment or expose "
+        "the site executable via GH_FPOCKET or the predocker fpocket_path.",
+        host_envs=("fpocket",),
         asset_urls=("https://github.com/Discngine/fpocket",),
+        revision="4.2.2",
     ),
     "chemnet_placer": SoftwareSpec(
         "chemnet_placer", "PLACER ligand placement",

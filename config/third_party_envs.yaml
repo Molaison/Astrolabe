@@ -223,6 +223,45 @@ envs:
         value: "{{PREFIX}}/bin/mk_prepare_ligand.py"
         env_var: GH_MK_PREPARE_LIGAND
 
+  # Wyman's native worker only needs these three packages. Use the versions
+  # qualified with the existing endpoint protocol in a dedicated interpreter.
+  - name: propka
+    manager: micromamba
+    python: "3.12.12"
+    channels: ["conda-forge"]
+    pip_env:
+      PYTHONNOUSERSITE: "1"
+      PYTHONPATH: ""
+    pip_upgrade: false
+    pip:
+      - "--only-binary=:all: --no-deps numpy==2.3.5 biopython==1.87 propka==3.5.1"
+    commands:
+      - "python -I '{{REPO_ROOT}}/astrolabe/losses/ph_binding_endpoint.py' --check-propka"
+    export:
+      subprocess_envs.propka.python_bin:
+        value: "{{PREFIX}}/bin/python"
+        env_var: GH_PROPKA_PYTHON
+
+  # Standalone executable and NetCDF libraries. Bind the complete prefix at
+  # the same path for SIF execution so the binary can load its libraries.
+  - name: fpocket
+    manager: micromamba
+    python: "3.11"
+    channels: ["conda-forge"]
+    conda:
+      - "fpocket=4.2.2=h7b35b64_0"
+    commands:
+      - "fpocket"
+
+  # Opt-in HOLE 2.3.1 pair. Older scan bindings may require a different
+  # executable or radii, so keep the pair a separate, explicit host selection.
+  - name: hole2
+    manager: micromamba
+    python: "3.11"
+    channels: ["conda-forge"]
+    conda:
+      - "hole2=2.3.1=hc8b2c43_1"
+
   # Optional: isolated OpenDDE runner env. The wrapper can use the main `gh`
   # interpreter when compatible deps are already installed; use this env only
   # when site-local dependency isolation is required.
@@ -252,7 +291,8 @@ envs:
         env_var: GH_OPENDDE_REPO
 
   # SurfDesign currently publishes an environment lock but no installable package.
-  # Point GH_SURFDESIGN_PYTHON at an environment prepared from the upstream lock.
+  # Point GH_SURFDESIGN_PYTHON at an environment prepared from the upstream lock
+  # with the PyMOL Python module pymol2 used by the daemon.
   - name: surfdesign
     manager: external
     python_bin: $GH_SURFDESIGN_PYTHON
