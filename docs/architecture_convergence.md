@@ -962,6 +962,26 @@ archived COMBS ARG table. `build` reproduced the archived single H–R pair
 from 343 reciprocal annotations, with 342 skipped for absent original PDBs.
 The CPU venv used neither PyArrow nor the model runtime packages.
 
+[Setup dependency verification](../.agents/skills/verify-setup-dependencies/SKILL.md)
+checks the declared software graph and replays the real planning entry points.
+The covered setup revision `a9a3904` has 61 software IDs and eight software
+profiles. All 5,997 graph selections passed. The verifier enumerated 90 public
+command routes and ran 58 plans across 41 routes. It recorded the consumer for
+all 160 tracked `config/` files and 211 tracked example YAML files. Of the
+87 configurations stopped by missing caller inputs, 84 still passed a
+dependency preview before startup input validation.
+
+The verifier retains two planner discrepancies. With a complete, explicit
+OpenDDE root, JSON lists `opendde_assets` but the install dry-run skips that
+recipe. DB-only Protenix refold advertises a download with no checkpoint or
+CCD sources. Explicitly supplying the Protenix v2 configuration exposes all
+three. The receipt also retains six configuration rejections and six example
+rejections from startup validation, including the RNA secondary-to-joint
+template and five multiring example inputs. The self-test caught all eight
+injected regressions in a temporary worktree, and all five checks restored their
+baseline findings after the edits were removed. Site assets, file transfers
+and model execution require separate verification.
+
 <a id="selector-environment-handoff"></a>
 ## Selector backend and installation handoff
 

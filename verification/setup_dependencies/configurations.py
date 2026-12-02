@@ -262,6 +262,11 @@ def _missing_layer_fields(expected: dict, actual: dict, prefix: str = "") -> lis
 def _evaluate_setup(root: Path, path: str, raw: dict, case: SetupCase, receipt: dict) -> list[dict]:
     from omegaconf import OmegaConf
 
+    from astrolabe import software_catalog
+    from astrolabe.environment_plan import plan_environment, selected_configuration
+    from astrolabe.runtime_requirements import task_requirements
+    from .graph import plan_findings
+
     findings = []
     cfg = None
     try:
@@ -283,6 +288,24 @@ def _evaluate_setup(root: Path, path: str, raw: dict, case: SetupCase, receipt: 
                 path, "setup-plan", receipt.get("output_error") or receipt["diagnostic"]
                 or f"setup plan exited {receipt['returncode']} without a JSON plan",
             ))
+        elif cfg is not None:
+            # Check dependency selection before startup input validation when
+            # composition succeeds. This never counts as a public setup plan.
+            try:
+                selected = selected_configuration(cfg)
+                provisional = plan_environment(
+                    selected, requirements=task_requirements(selected, inspect_installation=False),
+                )
+            except Exception as exc:
+                receipt["dependency_preview_error"] = f"{type(exc).__name__}: {exc}"
+            else:
+                receipt["dependency_preview"] = {
+                    "software": provisional["software"],
+                    "required_env_keys": provisional["required_env_keys"],
+                }
+                findings.extend(_alias_findings(path, cfg, provisional, receipt["declared_stage_aliases"]))
+                findings.extend(_finding(path, "dependency-closure", message)
+                                for message in plan_findings(provisional, software_catalog))
     elif not isinstance(plan.get("components"), dict) or not isinstance(plan.get("software"), list) or any(
         not isinstance(component, dict) or not isinstance(component.get("required_by"), list)
         for component in plan["components"].values()
@@ -292,6 +315,9 @@ def _evaluate_setup(root: Path, path: str, raw: dict, case: SetupCase, receipt: 
         findings.append(_finding(path, "paper-configuration", "paper run plan must consume one effective configuration"))
     elif cfg is not None and "declared_stage_aliases" in receipt:
         findings.extend(_alias_findings(path, cfg, plan, receipt["declared_stage_aliases"]))
+    if isinstance(plan, dict) and "plan-shape" not in {item["id"].rsplit("/", 1)[-1] for item in findings}:
+        findings.extend(_finding(path, "dependency-closure", message)
+                        for message in plan_findings(plan, software_catalog))
     if "composition_error" in receipt:
         if plan is not None:
             findings.append(_finding(path, "composition", receipt["composition_error"]))
@@ -430,5 +456,6 @@ def collect(root: Path) -> dict:
             "by_status": dict(sorted(Counter(case["status"] for case in cases).items())),
             "setup_plan_attempted": len(pending),
             "setup_plan_returned_json": sum("plan" in receipts[path] for path, *_ in pending),
+            "dependency_preview_without_inputs": sum("dependency_preview" in case for case in cases),
         },
     }
