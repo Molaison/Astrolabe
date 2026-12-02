@@ -600,47 +600,47 @@ def _load_worker(identity, device):
 
 
 def daemon_factory(settings: dict[str, Any]) -> _ESMFold2Worker:
+    from astrolabe.provider_runtime import validate_staged_esmfold2_provider
+
     loaded = []
+    identity = dict(settings["identity"])
+    if os.environ.get("ESMFOLD2_OPT", "").strip().lower() not in {"", "off"}:
+        validate_staged_esmfold2_provider(identity["requested_model_name"], identity)
+    request = settings.get("_provider_request") or {}
+    uses_kit = request.get("provider") == "anthropic" and request.get("mode") == "exact"
+    if uses_kit and identity.get("device") == "cpu":
+        raise ValueError("ESMFold2 exact requires a supported CUDA device, not an explicit CPU device")
+
+    _prepend_path(_path_with_optional_src(identity["transformers_repo_path"]))
+    _prepend_path(_path_with_optional_src(identity["esm_repo_path"]))
 
     def loader(raw_settings):
         import torch
-        from astrolabe.provider_runtime import load_with_model_provider, validate_staged_esmfold2_provider
 
-        identity = dict(raw_settings["identity"])
-        if os.environ.get("ESMFOLD2_OPT", "").strip().lower() not in {"", "off"}:
-            validate_staged_esmfold2_provider(identity["requested_model_name"], identity)
-        _prepend_path(_path_with_optional_src(identity["transformers_repo_path"]))
-        _prepend_path(_path_with_optional_src(identity["esm_repo_path"]))
         device = identity.get("device") or ("cuda" if torch.cuda.is_available() else "cpu")
-        request = raw_settings.get("_provider_request") or {}
-        uses_kit = request.get("provider") == "anthropic" and request.get("mode") == "exact"
-
-        def configure(kit, worker):
-            kit.stack.apply_to(worker.model, worker.builder, trigger="astrolabe_staged_worker")
-
-        if uses_kit and identity.get("device") == "cpu":
-            raise ValueError("ESMFold2 exact requires a supported CUDA device, not an explicit CPU device")
         device_scope = torch.cuda.device(device) if uses_kit and str(device).startswith("cuda:") else nullcontext()
         with device_scope:
-            worker, provider_report = load_with_model_provider(
-                "esmfold2", raw_settings, lambda: _load_worker(identity, device), configure,
-            )
-        object.__setattr__(worker, "provider_report", provider_report)
-        loaded.append(worker)
-        metadata = {"backend": "esmfold2", "device": worker.device,
-            "residency": raw_settings.get("residency", "resident_model"),
-            "weights_loaded": True}
-        if provider_report is not None:
-            metadata["execution_provider"] = provider_report
-        return worker.stages(), metadata
+            worker = _load_worker(identity, device)
+            if uses_kit:
+                from esmfold2_opt import stack
 
+                stack.apply_to(worker.model, worker.builder, trigger="astrolabe_staged_worker")
+        loaded.append(worker)
+        return worker.stages(), {
+            "backend": "esmfold2", "device": worker.device,
+            "residency": raw_settings.get("residency", "resident_model"), "weights_loaded": True,
+        }
+
+    # Arm the allocator policy before the shared load path restores CUDA RNG.
     kernel = DirectKernel(
         settings, loader,
-        torch_device=str(settings["identity"].get("device") or "auto"),
+        torch_device=str(identity.get("device") or "auto"), provider_owns_load=uses_kit,
         lifecycle={"backend": "esmfold2", "residency": settings.get("residency", "resident_model"),
                    "weights_loaded": True, "staging": "biohub_prepare_model_decode"},
     )
     worker = loaded[0]
+    if uses_kit:
+        object.__setattr__(worker, "provider_report", kernel.metadata["execution_provider"])
     object.__setattr__(worker, "_kernel", kernel)
     return worker
 
