@@ -1,12 +1,27 @@
 """Task input and cross-reference checks without model/runtime construction."""
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 import math
-from pathlib import Path
 import re
 
 from astrolabe.core.binding_site import parse_binding_site
 from astrolabe.core.chain_resolution import chain_to_protomer, resolve_selector_chain_ids
 from astrolabe.loss_config import loss_oligomers
+
+
+_TYPE_ALIASES = {
+    "p": "p", "prot": "p", "protein": "p", "r": "r", "rna": "r",
+    "d": "d", "dna": "d", "s": "s", "smiles": "s", "c": "c", "ccd": "c",
+}
+_ALPHABETS = {"p": "ACDEFGHIKLMNPQRSTVWY?X", "r": "ACGU?", "d": "ACGT?"}
+
+
+@dataclass
+class SegmentInventory:
+    # Like Protomer.initialize, each new binding replaces the previous alias.
+    # None denotes a type or length that a pending input has yet to determine.
+    by_alias: dict[str, tuple[str | None, int | None]] = field(default_factory=dict)
+    pending_kinds: set[str] = field(default_factory=set)
 
 
 def _unresolved(value):
@@ -30,9 +45,13 @@ def sequence_inventory(seqs, types, files, *, check_paths, fail):
     from astrolabe.core.sequence_ranges import parse_random_length_range, parse_ranges
     from astrolabe.core.structure_parser import create_structure_parser
 
-    bounds, segments, structures = {}, {}, {}
+    bounds, segments, structures = {}, SegmentInventory(), {}
 
-    def structure(alias, path):
+    for proto, value in types.items():
+        if not _unresolved(value) and (not isinstance(value, str) or value.lower() not in _TYPE_ALIASES):
+            fail(f"types.{proto}", "expected a supported protomer type (protein/RNA/DNA/SMILES/CCD)")
+
+    def structure(alias):
         filename = files.get(alias)
         if not check_paths or not isinstance(filename, str) or _unresolved(filename):
             return None
@@ -46,51 +65,73 @@ def sequence_inventory(seqs, types, files, *, check_paths, fail):
                 structures[alias] = {}
         return structures[alias]
 
+    def segment_length(token, kind, path):
+        if kind not in _ALPHABETS:
+            return None  # A pending type or a chemical literal has no residue bound here.
+        token = token.removeprefix("+")
+        clean = token.replace("+", "").split(":", 1)[0]
+        binding = segments.by_alias.get(clean)
+        if binding is not None and binding[0] in {None, kind}:
+            return binding[1]
+        if clean and binding is None and kind in segments.pending_kinds:
+            return None  # A pending earlier statement could supply this alias.
+        if token and set(token) <= set("0123456789-+"):
+            return parse_random_length_range(token)[1]
+        if clean in files:
+            if kind != "p":
+                raise ValueError("structure-backed segments support only protein protomers")
+            if ":" not in token or not token.split(":", 1)[1]:
+                raise ValueError("file segment requires alias:chain or alias:chain-range")
+            ranges = parse_ranges(token.split(":", 1)[1])
+            data = structure(clean)
+            if not data:
+                return None
+            length = 0
+            for chain, indices in ranges.items():
+                if chain not in data:
+                    fail(path, f"structure {clean!r} has no chain {chain!r}")
+                    continue
+                available, sequence = data[chain]
+                missing = set(indices) - set(available)
+                if missing:
+                    fail(path, f"residues {sorted(missing)} not found in structure {clean!r} chain {chain!r}")
+                length += len(indices) if indices else len(sequence)
+            return length
+        if ":" in token:
+            raise ValueError(f"undefined named-file alias {clean!r}")
+        literal = re.sub(r"[\[\(].+?[\]\)]", "?", clean)
+        if literal and all(base in _ALPHABETS[kind] for base in literal):
+            return len(literal)
+        raise ValueError("invalid sequence segment; expected literal, min-max, named-file or earlier segment alias")
+
     for proto, statement in seqs.items():
-        if not isinstance(statement, str) or _unresolved(statement):
+        path = f"seqs.{proto}"
+        if not isinstance(proto, str) or re.fullmatch(r"[A-Za-z+]", proto) is None:
+            fail(path, "expected a single A-Z/a-z/+ protomer identifier")
+        value = types.get(proto, "p")
+        kind = _TYPE_ALIASES.get(value.lower()) if isinstance(value, str) else None
+        if _unresolved(statement):
+            if kind != "s":
+                segments.pending_kinds.update({kind} if kind else _TYPE_ALIASES.values())
+                # An unknown statement can rebind any earlier explicit alias.
+                segments.by_alias = dict.fromkeys(segments.by_alias, (None, None))
             continue
-        kind = str(types.get(proto, "p")).lower()
-        if _unresolved(types.get(proto, "p")):
-            continue
-        if kind in {"s", "smiles", "c", "ccd"}:
+        if not isinstance(statement, str) or not statement.strip():
+            fail(path, "expected a non-empty sequence statement string")
             continue
         total = 0
         for i, token in enumerate(statement.split(), 1):
-            token, *aliases = token.split("@")
-            token = token.removeprefix("+")
-            clean = token.replace("+", "").split(":", 1)[0]
-            length = None
-            if clean in segments:
-                length = segments[clean]
-            elif re.fullmatch(r"[0-9]+(?:-[0-9]+)?", token):
-                try:
-                    _, length = parse_random_length_range(token)
-                except ValueError:
-                    pass  # The sequence grammar reports the invalid range.
-            elif clean in files and ":" in token:
-                path = f"seqs.{proto}"
-                try:
-                    ranges = parse_ranges(token.split(":", 1)[1])
-                    data = structure(clean, path)
-                    if data:
-                        length = 0
-                        for chain, indices in ranges.items():
-                            if chain not in data:
-                                fail(path, f"structure {clean!r} has no chain {chain!r}")
-                                continue
-                            available, sequence = data[chain]
-                            missing = set(indices) - set(available)
-                            if missing:
-                                fail(path, f"residues {sorted(missing)} not found in structure {clean!r} chain {chain!r}")
-                            length += len(indices) if indices else len(sequence)
-                except (ValueError, TypeError) as exc:
-                    fail(path, str(exc))
-            elif ":" not in token:
-                literal = re.sub(r"[\[\(].+?[\]\)]", "?", clean)
-                if literal and re.fullmatch("[A-Z?]+", literal):
-                    length = len(literal)
-            segments[f"{proto}_{i}"] = length
-            segments.update({alias: length for alias in aliases if alias})
+            aliases = []
+            if kind != "s":
+                token, *aliases = token.split("@")
+            try:
+                length = segment_length(token, kind, path)
+            except (ValueError, TypeError) as exc:
+                fail(path, str(exc))
+                length = None
+            for alias in (f"{proto}_{i}", *aliases):
+                if alias:
+                    segments.by_alias[alias] = (kind, length)
             total = total + length if total is not None and length is not None else None
         bounds[proto] = total
     return bounds, segments, structure
@@ -165,14 +206,14 @@ def validate_references(values, *, check_paths, fail):
         if start:
             for oligo, ref in start.references.items():
                 path = f"structure_start.references.{oligo}"
-                if set(oligo) - seqs.keys():
+                if "seqs" in values and set(oligo) - seqs.keys():
                     fail(path, "references unknown protomers")
                 if ref.structure_alias not in files:
                     fail(path + ".structure_alias", f"undefined named-file alias {ref.structure_alias!r}")
                     continue
                 if sorted(ref.chain_map.values()) != sorted(oligo):
                     fail(path + ".chain_map", "must map input chains to exactly the oligomer protomers")
-                data = structure(ref.structure_alias, path)
+                data = structure(ref.structure_alias)
                 if data is not None:
                     for chain, proto in ref.chain_map.items():
                         if chain not in data:
@@ -187,7 +228,7 @@ def validate_references(values, *, check_paths, fail):
         elif any(not isinstance(k, str) or not k.strip() or not isinstance(v, str) or not v.strip()
                  for k, v in ligand.items()):
             fail("ligand_resnames", "expected non-empty string keys and residue names")
-    return oligos, segments
+    return oligos, segments if "seqs" in values else None
 
 
 def validate_loss_references(options, *, path, oligos, segments, fail):
@@ -209,9 +250,10 @@ def validate_loss_references(options, *, path, oligos, segments, fail):
         alias, _, indices = piece.strip().partition(":")
         if not alias:
             continue
-        if alias not in segments:
+        if segments is not None and alias not in segments.by_alias and not segments.pending_kinds:
             fail(path + ".select_expression", f"unknown segment alias {alias!r}")
             continue
+        maximum = segments.by_alias.get(alias, (None, None))[1] if segments else None
         indices, _, weight = indices.partition("@")
         if weight:
             try:
@@ -227,5 +269,5 @@ def validate_loss_references(options, *, path, oligos, segments, fail):
                 fail(path + ".select_expression", f"invalid residue range {item!r}")
                 continue
             lo, hi = int(match[1]), int(match[2] or match[1])
-            if lo < 1 or hi < lo or segments[alias] is not None and hi > segments[alias]:
+            if lo < 1 or hi < lo or maximum is not None and hi > maximum:
                 fail(path + ".select_expression", f"residue range {item!r} outside segment {alias!r}")

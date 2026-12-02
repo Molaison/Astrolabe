@@ -86,6 +86,8 @@ class StructureStartConfig:
             )
 
         references_raw = raw.get("references")
+        if references_raw == "???":
+            raise ValueError("structure_start.references: mandatory value is missing")
         if not isinstance(references_raw, dict) or not references_raw:
             raise ValueError("structure_start.references must be a non-empty mapping.")
         references: dict[str, StructureStartReference] = {}

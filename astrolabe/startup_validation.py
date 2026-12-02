@@ -13,7 +13,7 @@ import sys
 from copy import deepcopy
 
 from omegaconf import OmegaConf
-from omegaconf.errors import InterpolationResolutionError, OmegaConfBaseException
+from omegaconf.errors import InterpolationResolutionError, MissingMandatoryValue, OmegaConfBaseException
 from astrolabe.backend_startup import validate_backend_settings
 from astrolabe.scoring_startup import validate_scoring_settings
 from astrolabe.component_config import merge_component_config
@@ -21,14 +21,10 @@ from astrolabe.evaluation_metric_reference import SCALAR_METRICS, parse_score_ex
 from astrolabe.loss_config import loss_needs_sample_evidence, loss_parameter_errors
 from astrolabe.mutator_config import MUTATOR_DEFAULTS, effective_mutator_fields, mutator_implementation
 from astrolabe.predocker_config import merge_predocker_config, predocker_implementation, validate_predocker_options
-from astrolabe.stage_config import resolve_mutation_num
+from astrolabe.stage_config import STAGE_EXPRESSIONS, resolve_mutation_num
 from astrolabe.task_startup import validate_task_config
 
 
-_STAGE_EXPRESSIONS = frozenset({
-    "weighted_score_expression", "acceptance_gate", "acceptance_threshold",
-    "early_stopping", "prefix_early_stopping", "_entrance",
-})
 _INHERITED_STAGE_EXPRESSIONS = {
     "weighted_score_expression", "early_stopping", "prefix_early_stopping",
 }
@@ -52,21 +48,21 @@ def _literal_names(path, decorator):
 
 def _check_expression(expression, path, errors, *, qualified=None):
     if expression is None:
-        return set()
-    if not isinstance(expression, (str, int, float)):
-        errors.append(f"{path}: expected an expression string or scalar")
-        return set()
-    if isinstance(expression, float) and not math.isfinite(expression):
-        errors.append(f"{path}: expected a finite expression scalar")
-        return set()
+        return None
+    if expression == "???":
+        errors.append(f"{path}: mandatory value is missing")
+        return None
     try:
-        parsed = parse_score_expression(str(expression))
+        parsed = parse_score_expression(expression)
     except SyntaxError as exc:
         errors.append(f"{path}: {exc.msg}")
-        return set()
+        return None
+    except ValueError as exc:
+        errors.append(f"{path}: {exc}")
+        return None
     if qualified is not None and parsed.references:
         qualified[path] = parsed.references
-    return set(parsed.names)
+    return parsed
 
 
 def _check_stage_metric_references(stages, expression_dependencies, qualified, errors):
@@ -89,8 +85,8 @@ def _check_stage_metric_references(stages, expression_dependencies, qualified, e
             return
         yield path, qualified.get(path, ())
         try:
-            parsed = parse_score_expression(str(expression))
-        except SyntaxError:
+            parsed = parse_score_expression(expression)
+        except (SyntaxError, ValueError):
             return  # Already diagnosed when reading the expression.
         pending = sorted(parsed.names | parsed.best_direct_terms, reverse=True)
         visited = set()
@@ -134,7 +130,7 @@ def _check_stage_metric_references(stages, expression_dependencies, qualified, e
             gate_scope = (gate["evaluator"], scope[1])
             if gate_scope != scope:
                 scopes.append(gate_scope)
-        for field in sorted(_STAGE_EXPRESSIONS - {"_entrance"}):
+        for field in sorted(STAGE_EXPRESSIONS - {"_entrance"}):
             path = f"stages.{name}.{field}"
             if field in _INHERITED_STAGE_EXPRESSIONS and field not in stage:
                 check(default.get(field), path, f"stages.default.{field}", scopes)
@@ -323,8 +319,6 @@ def validate_startup_config(
             if resolve_environment:
                 profiling = OmegaConf.to_container(profiling, resolve=True)
             else:
-                from omegaconf.errors import MissingMandatoryValue
-
                 # Resolve references that are available without requiring unused
                 # machine environment values during a config-only preview.
                 preview = OmegaConf.to_container(profiling, resolve=False)
@@ -408,7 +402,7 @@ def validate_startup_config(
             stage = cfg.stages[name]
             value = resolve(stage, f"stages.{name}")
             if isinstance(value, dict) and not resolve_environment:
-                for key in _STAGE_EXPRESSIONS & value.keys():
+                for key in STAGE_EXPRESSIONS & value.keys():
                     if isinstance(value[key], str) and "${" in value[key]:
                         try:
                             value[key] = stage[key]
@@ -432,6 +426,7 @@ def validate_startup_config(
         errors.append("stages.default: required default stage")
     selected = {"evaluator": set(), "mutator": set()}
     qualified_references = {}
+    stage_expressions = {}
     for name, stage in stages.items():
         if stage is None:
             continue
@@ -440,7 +435,7 @@ def validate_startup_config(
             continue
         for key in stage.keys() - _STAGE_FIELDS:
             errors.append(f"stages.{name}.{key}: unknown stage field")
-        if name != "default" and not stage.get("_entrance"):
+        if name != "default" and stage.get("_entrance") in (None, ""):
             errors.append(f"stages.{name}._entrance: required for nondefault stage")
         if name == "default":
             for key in ("evaluator", "mutators", "weighted_score_expression", "mutation_num"):
@@ -466,8 +461,8 @@ def validate_startup_config(
         gate = stage.get("transition_consistency_gate") or {}
         if isinstance(gate, dict) and gate.get("evaluator"):
             selected["evaluator"].add(str(gate["evaluator"]))
-        for key in _STAGE_EXPRESSIONS & stage.keys():
-            _check_expression(
+        for key in STAGE_EXPRESSIONS & stage.keys():
+            stage_expressions[name, key] = _check_expression(
                 stage[key], f"stages.{name}.{key}", errors, qualified=qualified_references,
             )
 
@@ -574,6 +569,9 @@ def validate_startup_config(
             if family == "loss" and not all_losses and alias not in active_loss_names:
                 continue
             path = f"{family}.{family}_terms.{alias}"
+            if term == "???":
+                errors.append(f"{path}: mandatory value is missing")
+                continue
             if not isinstance(term, dict):
                 errors.append(f"{path}: expected a mapping")
                 continue
@@ -748,10 +746,8 @@ def validate_startup_config(
     if explicit_core_evaluator is not None and default_evaluator_kind != explicit_core_evaluator:
         errors.append(f"stages.default.evaluator: explicit_core requires the {explicit_core_evaluator} evaluator")
 
-    from astrolabe.task_references import sequence_inventory, validate_loss_references
+    from astrolabe.task_references import validate_loss_references
     # Alias/complex membership needs no model or structure-coordinate runtime.
-    seqs = resolve(cfg.get("seqs", {}), "seqs") or {}
-    types = resolve(cfg.get("types", {}), "types") or {}
     files = resolve(cfg.get("named_files", {}), "named_files") or {}
     oligos = {
         oligo.lstrip("-~")
@@ -759,13 +755,10 @@ def validate_startup_config(
         if isinstance(stage.get("oligo"), (list, tuple))
         for oligo in stage["oligo"] if isinstance(oligo, str)
     }
-    if all(isinstance(v, dict) for v in (seqs, types, files)):
+    if isinstance(files, dict):
         def reference_error(path, message):
             errors.append(f"{path}: {message}")
         segments = reference_info.get("segments")
-        if segments is None:
-            _, segments, _ = sequence_inventory(seqs, types, files, check_paths=False,
-                                                fail=reference_error)
         for path, expression in active_alignments.items():
             try:
                 if oligos:
@@ -784,13 +777,19 @@ def validate_startup_config(
     dependencies = {}
     expression_values = {}
     if isinstance(expression_terms, dict):
+        parsed_terms = {}
         for name in expression_terms:
             try:
                 expression = resolve(cfg["loss"]["expression_terms"][name], f"loss.expression_terms.{name}")
                 expression_values[name] = expression
-                dependencies[name] = _check_expression(
+                parsed = _check_expression(
                     expression, f"loss.expression_terms.{name}", errors, qualified=qualified_references,
-                ) & expression_terms.keys()
+                )
+                if parsed is not None:
+                    parsed_terms[name] = parsed
+                    dependencies[name] = parsed.names & expression_terms.keys()
+            except MissingMandatoryValue:
+                errors.append(f"loss.expression_terms.{name}: mandatory value is missing")
             except (AttributeError, KeyError) as exc:
                 errors.append(f"loss.expression_terms.{name}: {exc}")
         visiting, visited = set(), set()
@@ -805,31 +804,56 @@ def validate_startup_config(
                 visit(dep)
             visiting.remove(name)
             visited.add(name)
-        requested_expressions = set()
-        for stage in stages.values():
-            if isinstance(stage, dict):
-                for key in _STAGE_EXPRESSIONS & stage.keys():
-                    if stage[key] is not None:
-                        requested_expressions.update(_check_expression(stage[key], f"stages.*.{key}", errors))
+        requested_expressions = set().union(*(
+            expr.names | expr.best_direct_terms for expr in stage_expressions.values() if expr
+        ))
         for name in requested_expressions & dependencies.keys():
             visit(name)
-        for stage_name, stage in stages.items():
-            if not isinstance(stage, dict) or stage.get("active_loss_terms") is None:
-                continue
-            required = set()
-            for key in _STAGE_EXPRESSIONS & stage.keys():
-                required.update(_check_expression(stage[key], f"stages.{stage_name}.{key}", errors))
-            pending = list(required & expression_terms.keys())
+
+        def expanded(expressions):
+            required, visited = set(), set()
+            pending = [expr for expr in expressions if expr is not None]
             while pending:
-                name = pending.pop()
-                for dep in dependencies.get(name, ()):
-                    if dep not in required:
-                        required.add(dep)
-                        pending.append(dep)
-                required.update(_check_expression(expression_values.get(name), f"loss.expression_terms.{name}", errors))
-            omitted = (required & (set(terms_by_family["loss"]) | loss_names)) - set(stage["active_loss_terms"])
-            if omitted:
-                errors.append(f"stages.{stage_name}.active_loss_terms: expression dependencies omitted {sorted(omitted)}")
+                expr = pending.pop()
+                names = expr.names | expr.best_direct_terms
+                required.update(names | expr.loss_attributes)
+                for name in (names & parsed_terms.keys()) - visited:
+                    visited.add(name)
+                    pending.append(parsed_terms[name])
+            return required - expression_terms.keys()
+
+        known_losses = terms_by_family["loss"].keys() | loss_names
+        sources = []
+        for name, stage in stages.items():
+            if not isinstance(stage, dict):
+                continue
+            active = stage.get("active_loss_terms")
+            if isinstance(active, list):
+                expressions = []
+                for key in STAGE_EXPRESSIONS - {"_entrance"}:
+                    owner = "default" if key in _INHERITED_STAGE_EXPRESSIONS and key not in stage else name
+                    expressions.append(stage_expressions.get((owner, key)))
+                omitted = (expanded(expressions) & known_losses) - set(active)
+                if omitted:
+                    errors.append(f"stages.{name}.active_loss_terms: expression dependencies omitted {sorted(omitted)}")
+
+            # StageManager probes every later entrance against its current source.
+            # A future target's oligomer-qualified variables can be absent there;
+            # find_entrance_stage explicitly skips that gate until they exist.
+            entrance = expanded([stage_expressions.get((name, "_entrance"))])
+            target_oligos = {o.lstrip("-~") for o in (stage.get("oligo") or ()) if isinstance(o, str)}
+            for source, supplied, source_oligos in sources:
+                if supplied is None or (entrance & target_oligos) - source_oligos:
+                    continue
+                omitted = (entrance & known_losses) - supplied
+                if omitted:
+                    errors.append(f"stages.{name}._entrance: stages.{source}.active_loss_terms omits {sorted(omitted)}")
+            if name == "default" or sources:
+                oligos_for_stage = stage.get("oligo")
+                if oligos_for_stage is None:
+                    oligos_for_stage = (default_stage or {}).get("oligo")
+                source_oligos = {o.lstrip("-~") for o in oligos_for_stage or () if isinstance(o, str)}
+                sources.append((name, set(active) if isinstance(active, list) else None, source_oligos))
     else:
         errors.append("loss.expression_terms: expected a mapping")
 
@@ -896,8 +920,8 @@ def validate_startup_config(
                             errors.append(f"initializer.{mode}.chain_map: expected non-empty mapping")
                         elif any(not str(chain).strip() or not (isinstance(entry, str) and entry.strip() or isinstance(entry, dict) and str(entry.get("protomer") or entry.get("target") or "").strip()) for chain, entry in chain_map.items()):
                             errors.append(f"initializer.{mode}.chain_map: invalid chain or protomer entry")
-                        if mode == "structure" and not sub.get("source"):
-                            errors.append("initializer.structure.source: required")
+                        if mode == "structure" and (not sub.get("source") or sub["source"] == "???"):
+                            errors.append("initializer.structure.source: mandatory value is missing")
                         if mode == "rfd3":
                             for key, minimum in (("n_batches", 1), ("sample_index", 0)):
                                 value = sub.get(key, minimum)
@@ -1018,7 +1042,7 @@ def validate_startup_config(
     except (ValueError, TypeError) as exc:
         errors.append(str(exc))
     if errors:
-        raise StartupValidationError("Startup configuration errors:\n- " + "\n- ".join(errors))
+        raise StartupValidationError("Startup configuration errors:\n- " + "\n- ".join(dict.fromkeys(errors)))
     from astrolabe.selectors.requirements import selected_selector_backends, selector_conditional_software
 
     selector_usage = {**raw, "stages": stages, "initializer": initializer}

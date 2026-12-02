@@ -9,7 +9,7 @@ from typing import Any, List, Optional
 from omegaconf import OmegaConf
 
 from astrolabe.core import global_config
-from astrolabe.stage_config import resolve_mutation_num
+from astrolabe.stage_config import STAGE_EXPRESSIONS, expression_text, resolve_mutation_num
 from astrolabe.losses.base import LossEngine
 from astrolabe.stage_transition import (
     TransitionConsistencyGateConfig,
@@ -55,7 +55,7 @@ def _extract_missing_var_names(exc: Exception) -> set[str]:
 def _extract_attribute_roots(expr: str | None) -> set[str]:
     if not expr:
         return set()
-    tree = ast.parse(expr, mode="eval")
+    tree = ast.parse(expression_text(expr), mode="eval")
     roots: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
@@ -87,6 +87,8 @@ class StageUnit:
     _has_prefix_early_stopping: bool = field(init=False, default=False)
 
     def __post_init__(self):
+        for name in STAGE_EXPRESSIONS:
+            setattr(self, name, expression_text(getattr(self, name)))
         if self.oligo is not None:
             self.negative_design_complexes = [
                 oligo[1:] for oligo in self.oligo if oligo.startswith("-")

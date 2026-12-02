@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from types import CodeType
 
+from astrolabe.stage_config import expression_text
+
 
 # Existing StandardScores report metrics: see score_snapshot.safe_metric_mean.
 SCALAR_METRICS = ("plddt", "ptm", "iptm")
@@ -131,8 +133,12 @@ class ScoreExpression:
         return eval(self.code, globals_, context)
 
 
+def parse_score_expression(expression: str | int | float) -> ScoreExpression:
+    return _parse_score_text(expression_text(expression))
+
+
 @lru_cache(maxsize=256)
-def parse_score_expression(expression: str) -> ScoreExpression:
+def _parse_score_text(expression: str) -> ScoreExpression:
     parser = _ExpressionParser()
     tree = parser.visit(ast.parse(expression, mode="eval"))
     return ScoreExpression(

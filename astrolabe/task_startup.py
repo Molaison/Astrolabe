@@ -12,18 +12,14 @@ import os
 from pathlib import Path
 import re
 
+from omegaconf.errors import (
+    InterpolationResolutionError, InterpolationToMissingValueError,
+    MissingMandatoryValue,
+)
 
-_TYPE_ALIASES = {
-    "p": "p", "prot": "p", "protein": "p", "r": "r", "rna": "r",
-    "d": "d", "dna": "d", "s": "s", "smiles": "s", "c": "c", "ccd": "c",
-}
 _BOOLEAN_FIELDS = (
     "debug", "enable_pyrosetta", "skip_complex_poses", "allow_mmcif_pdb_fallback",
     "use_metropolis_acceptance", "dynamic_binding_site_enabled",
-)
-_EXPRESSIONS = (
-    "weighted_score_expression", "acceptance_gate", "acceptance_threshold",
-    "early_stopping", "prefix_early_stopping", "_entrance",
 )
 _MISSING = object()
 _SEQUENCE_SEARCHES = frozenset({
@@ -41,8 +37,8 @@ def validate_task_config(cfg, *, raw, resolve_environment=True, require_inputs=F
     """Reject explicit common-field errors; omitted API-only fields stay omitted.
 
     ``raw`` is the caller's unresolved plain mapping. ``cfg`` retains the root
-    interpolation context. Dry-run leaves containing interpolations are deferred;
-    independent literal siblings are still checked. Error construction is supplied
+    interpolation context. Preview resolves sequence and type references, leaving
+    pending environment inputs deferred. Error construction is supplied
     by the caller so this module has no dependency on the startup coordinator.
 
     Missing entry-point inputs are returned for coordinator aggregation, rather
@@ -54,11 +50,18 @@ def validate_task_config(cfg, *, raw, resolve_environment=True, require_inputs=F
     def fail(path, message):
         errors.append(f"{path}: {message}")
 
+    def missing(keys):
+        message = f"{'.'.join(map(str, keys))}: mandatory value is missing"
+        if message not in required_errors:
+            required_errors.append(message)
+        return _MISSING
+
     def deferred(value):
         return not resolve_environment and isinstance(value, str) and "${" in value
 
     def read(*keys):
-        node = cfg if resolve_environment else raw
+        sequence_input = keys[0] in {"seqs", "types"}
+        node = cfg if resolve_environment or sequence_input else raw
         try:
             for key in keys:
                 if isinstance(node, Mapping):
@@ -69,24 +72,24 @@ def validate_task_config(cfg, *, raw, resolve_environment=True, require_inputs=F
                 elif not (isinstance(node, Sequence) and isinstance(key, int)):
                     return _MISSING
                 node = node[key]
+        except MissingMandatoryValue:
+            return missing(keys)
+        except InterpolationResolutionError as exc:
+            # oc.env wraps an absent variable in a resolver error. Missing
+            # site inputs can wait in a preview, but a cycle or typo cannot.
+            pending = isinstance(exc, InterpolationToMissingValueError) or str(exc).startswith(
+                'KeyError raised while resolving interpolation: "Environment variable '
+            )
+            if resolve_environment or not pending:
+                fail(".".join(map(str, keys)), str(exc))
+            return _MISSING
         except Exception as exc:
             fail(".".join(map(str, keys)), str(exc))
             return _MISSING
         if deferred(node):
-            if keys[0] not in {"seqs", "types"}:
-                return _MISSING
-            from omegaconf.errors import OmegaConfBaseException
-            try:
-                node = cfg
-                for key in keys:
-                    node = node[key]
-            except OmegaConfBaseException:
-                return _MISSING
-            if deferred(node):
-                return _MISSING
-        if isinstance(node, str) and node == "???":
-            fail(".".join(map(str, keys)), "mandatory value is missing")
             return _MISSING
+        if isinstance(node, str) and node == "???":
+            return missing(keys)
         return node
 
     def mapping(*keys, nullable=False):
@@ -205,74 +208,14 @@ def validate_task_config(cfg, *, raw, resolve_environment=True, require_inputs=F
         if sequence_driven and "seqs" not in raw:
             required_errors.append("seqs: required for a built-in sequence-driven workflow")
     seqs = mapping("seqs")
-    if "seqs" in raw and read("seqs") is not _MISSING and not seqs:
+    pending_seqs = "seqs" in raw and not seqs and read("seqs") is _MISSING
+    if "seqs" in raw and not pending_seqs and not seqs:
         fail("seqs", "expected a non-empty protomer-to-sequence mapping")
     types = mapping("types", nullable=True)
     files = mapping("named_files", nullable=True)
     homologies = mapping("homologies")
     for alias in files:
         path_value(read("named_files", alias), f"named_files.{alias}")
-    for proto in types:
-        kind = read("types", proto)
-        if kind is not _MISSING and (not isinstance(kind, str) or kind.lower() not in _TYPE_ALIASES):
-            fail(f"types.{proto}", "expected a supported protomer type (protein/RNA/DNA/SMILES/CCD)")
-
-    # Mirror only the basic literal/range/alias dispatch in Protomer.initialize.
-    # PTM chemistry, file contents, CCD and SMILES parsing remain with consumers.
-    from astrolabe.core.sequence_ranges import parse_random_length_range
-
-    aliases = {}
-    deferred_sequence_types = set()
-    for proto in seqs:
-        if not isinstance(proto, str) or re.fullmatch(r"[A-Za-z+]", proto) is None:
-            fail(f"seqs.{proto}", "expected a single A-Z/a-z/+ protomer identifier")
-        statement = read("seqs", proto)
-        kind = read("types", proto)
-        if kind is _MISSING:
-            # A deferred type must not accidentally be treated as protein.
-            if proto in types:
-                continue
-            kind = "p"
-        if not isinstance(kind, str) or kind.lower() not in _TYPE_ALIASES:
-            continue
-        kind = _TYPE_ALIASES[kind.lower()]
-        if statement is _MISSING:
-            deferred_sequence_types.add(kind)
-            continue
-        if not isinstance(statement, str) or not statement.strip():
-            fail(f"seqs.{proto}", "expected a non-empty sequence statement string")
-            continue
-        for index, token in enumerate(statement.split(), 1):
-            if kind in {"s", "c"}:
-                # The consumer deliberately accepts arbitrary chemical literals.
-                continue
-            segment, *names = token.split("@")
-            segment = segment.removeprefix("+")
-            clean = segment.replace("+", "").split(":", 1)[0]
-            if clean in aliases and aliases[clean] == kind:
-                pass
-            elif segment and set(segment) <= set("0123456789-+"):
-                try:
-                    parse_random_length_range(segment)
-                except ValueError as exc:
-                    fail(f"seqs.{proto}", str(exc))
-            elif clean in files:
-                if kind != "p":
-                    fail(f"seqs.{proto}", "structure-backed segments support only protein protomers")
-                elif ":" not in segment or not segment.split(":", 1)[1]:
-                    fail(f"seqs.{proto}", "file segment requires alias:chain or alias:chain-range")
-            elif ":" in segment:
-                fail(f"seqs.{proto}", f"undefined named-file alias {clean!r}")
-            else:
-                literal = re.sub(r"[\[\(].+?[\]\)]", "?", clean)
-                alphabet = {"p": "ACDEFGHIKLMNPQRSTVWY?X", "r": "ACGU?", "d": "ACGT?"}[kind]
-                may_reference_deferred_sequence = (
-                    kind in deferred_sequence_types and bool(clean) and ":" not in segment
-                )
-                if (not literal or any(base not in alphabet for base in literal)) and not may_reference_deferred_sequence:
-                    fail(f"seqs.{proto}", "invalid sequence segment; expected literal, min-max, named-file or earlier segment alias")
-            aliases[f"{proto}_{index}"] = kind
-            aliases.update({name: kind for name in names if name})
 
     def templates(value, path):
         if not is_list(value):
@@ -349,12 +292,6 @@ def validate_task_config(cfg, *, raw, resolve_environment=True, require_inputs=F
             fail(f"stages.{name}", "expected a mapping")
             continue
         prefix = f"stages.{name}"
-        for field in _EXPRESSIONS:
-            value = stage.get(field, _MISSING)
-            if value is not _MISSING and value is not None and not isinstance(value, (str, int, float)):
-                fail(f"{prefix}.{field}", "expected an expression string or scalar")
-            elif isinstance(value, float) and not math.isfinite(value):
-                fail(f"{prefix}.{field}", "expected a finite expression scalar")
         for field in ("oligo", "ignored_complexes", "negative_design_complexes", "mutators", "active_loss_terms"):
             value = stage.get(field, _MISSING)
             if value is _MISSING or value is None:
@@ -548,10 +485,17 @@ def validate_task_config(cfg, *, raw, resolve_environment=True, require_inputs=F
         from astrolabe.task_references import validate_references
         reference_values = {
             key: selected(key) if resolve_environment else raw[key] for key in (
-                "seqs", "types", "named_files", "stages", "binding_site",
+                "stages", "binding_site",
                 "structure_start", "ligand_resnames",
             ) if key in raw
         }
+        reference_values["named_files"] = {alias: read("named_files", alias) for alias in files}
+        if not pending_seqs:
+            reference_values["seqs"] = {proto: read("seqs", proto) for proto in seqs}
+        if "types" in raw and not types and read("types") is _MISSING:
+            reference_values["types"] = dict.fromkeys(seqs, _MISSING)
+        else:
+            reference_values["types"] = {proto: read("types", proto) for proto in types}
         inventory = validate_references(
             reference_values, check_paths=bool(resolve_environment and not raw.get("dry_run")),
             fail=fail)

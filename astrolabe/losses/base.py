@@ -37,6 +37,7 @@ from astrolabe.score_contributions import (
 from astrolabe.selectors.backends import HOLE
 from astrolabe.selectors.frozen_reference import frozen_references_active
 from astrolabe.selectors.spec import SAMPLE
+from astrolabe.stage_config import expression_text
 from astrolabe.selectors.utils import selector_backends
 from astrolabe.utils.log_events import event_span, summarize_event_items
 
@@ -98,7 +99,7 @@ def extract_best_namespace_terms(expr):
     """Extract leaf metric names referenced through the `best` namespace."""
     if not expr:
         return set()
-    tree = ast.parse(expr, mode="eval")
+    tree = ast.parse(expression_text(expr), mode="eval")
     chains: list[tuple[str, ...]] = []
 
     def _attribute_chain(node: ast.Attribute) -> tuple[str, ...] | None:
@@ -500,6 +501,7 @@ class LossEngine:
 
     def weighted_score(self, total_env, expression):
         """Calculate weighted score based on the configured expression."""
+        expression = expression_text(expression)
         if not expression:
             raise ValueError("No weighted score expression provided.")
 
