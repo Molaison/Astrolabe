@@ -1,4 +1,4 @@
-"""Sample pLDDT and declared PDE evidence attached to configured refinement Raw."""
+"""Native sample confidence attached to configured refinement Raw."""
 
 from contextlib import contextmanager
 from copy import copy
@@ -48,6 +48,7 @@ class ConfiguredSamplePlan:
     metrics: frozenset[str]
     retain_pde_matrix: bool
     required: tuple[tuple[str, SampleConfidenceQuery], ...]
+    retain_coordinates: bool = False
 
 
 @dataclass(frozen=True)
@@ -74,19 +75,28 @@ class ConfiguredSampleRaw:
     frozen_pde: tuple[FrozenPDEQuery, ...]
 
 
-CONFIGURED_SAMPLE_RAW_CODEC = DataclassCodec(
-    ConfiguredSampleRaw, "astrolabe.design.configured-sample-confidence/v1",
-    nested_types=(
-        CoreStateRecord, CoreSampleRecord, CoreMetricRecord, CoreAttachment, ConditionReceipt,
-        SampleKey, Axis, CoordinateLabel, FrozenPDEQuery, FrozenPDESample, SampleConfidenceQuery,
-        SelectorSpec,
-    ),
+_SAMPLE_RAW_TYPES = (
+    CoreStateRecord, CoreSampleRecord, CoreMetricRecord, CoreAttachment, ConditionReceipt,
+    SampleKey, Axis, CoordinateLabel, FrozenPDEQuery, FrozenPDESample, SampleConfidenceQuery,
+    SelectorSpec,
 )
+CONFIGURED_SAMPLE_RAW_CODEC, CONFIGURED_SAMPLE_RAW_V2_CODEC = (
+    DataclassCodec(ConfiguredSampleRaw, f"astrolabe.design.configured-sample-confidence/v{version}",
+                   nested_types=_SAMPLE_RAW_TYPES)
+    for version in (1, 2)
+)
+CONFIGURED_SAMPLE_RAW_CODECS = (CONFIGURED_SAMPLE_RAW_CODEC, CONFIGURED_SAMPLE_RAW_V2_CODEC)
 
 
 def configured_sample_metrics(kind):
+    if kind in {"chai1", "esmfold2", "mol1", "mol-1"}:
+        return frozenset({"plddt", "pae", "pde"})
+    if kind in {"alphafold2", "esmfold"}:
+        return frozenset({"plddt", "pae"})
     if kind == "alphafold3":
         return frozenset({"plddt", "pde"})
+    if kind in {"numonomer", "rhofold"}:
+        return frozenset({"plddt"})
     return frozenset()
 
 
@@ -131,12 +141,14 @@ def publish_sample_confidence(core, folds, folding, plan, data, *, scores=None):
         state = evidence.prediction
         samples = []
         state_queries = tuple(query for query in frozen if query.state == state.state)
+        retain_pae = any(query.metric == "pae" and query.state == state.state for _, query in plan.required)
         for sample in state.samples:
             context, digest, missing = None, None, None
+            path = Path(sample.structure) if sample.structure is not None else None
+            has_structure = path is not None and path.is_file()
             try:
-                if sample.structure is None:
+                if not has_structure:
                     raise ValueError("missing original sample coordinates")
-                path = Path(sample.structure)
                 if state_queries:
                     digest = sha256(path.read_bytes()).hexdigest()
                 context = _sample_context(state.state, path, evidence.input,
@@ -145,8 +157,10 @@ def publish_sample_confidence(core, folds, folding, plan, data, *, scores=None):
                 missing = str(error)
             metrics = []
             if context is not None:
-                for metric, rank in (("plddt", 1), ("pde", 2)):
-                    if metric not in plan.metrics or (metric == "pde" and not plan.retain_pde_matrix):
+                for metric, rank, retain in (
+                    ("plddt", 1, True), ("pae", 2, retain_pae), ("pde", 2, plan.retain_pde_matrix),
+                ):
+                    if metric not in plan.metrics or not retain:
                         continue
                     try:
                         metrics.append(retain_polymer_confidence(sample, metric, rank, context))
@@ -156,7 +170,8 @@ def publish_sample_confidence(core, folds, folding, plan, data, *, scores=None):
                         pass
             for query in state_queries:
                 frozen[query].append(_freeze_pde_row(sample, query, context, digest, missing))
-            samples.append(replace(sample, structure=sample.structure if metrics else None,
+            retain_structure = bool(metrics) or (plan.retain_coordinates and has_structure)
+            samples.append(replace(sample, structure=path if retain_structure else None,
                                    metrics=tuple(metrics)))
         retained.append(replace(state, samples=tuple(samples)))
     states = _snapshot_predictions(data, folds, tuple(retained), receipts)
@@ -165,7 +180,8 @@ def publish_sample_confidence(core, folds, folding, plan, data, *, scores=None):
         tuple(FrozenPDEQuery(query, tuple(rows)) for query, rows in frozen.items()),
     )
     envelope = core.scores if scores is None else scores
-    envelope.configured_sample_raw = data.put(raw, CONFIGURED_SAMPLE_RAW_CODEC)
+    codec = CONFIGURED_SAMPLE_RAW_V2_CODEC if plan.retain_coordinates else CONFIGURED_SAMPLE_RAW_CODEC
+    envelope.configured_sample_raw = data.put(raw, codec)
     return envelope
 
 
@@ -190,8 +206,12 @@ def read_configured_sample_confidence(scores, data, *, request_id, frozen_af3=No
     """Read the configured attachment under the source dispatch and sample identities."""
     reference = getattr(scores, "configured_sample_raw", None)
     if reference is None:
-        raise ValueError("Raw has no configured sample pLDDT/PDE evidence")
-    raw = data.get(reference, CONFIGURED_SAMPLE_RAW_CODEC)
+        raise ValueError("Raw has no configured sample confidence evidence (pLDDT/PDE/PAE)")
+    codec = next((codec for codec in CONFIGURED_SAMPLE_RAW_CODECS if codec.identity == reference.codec), None)
+    if codec is None:
+        raise ValueError(f"Unsupported configured sample Raw codec {reference.codec!r}")
+    raw = data.get(reference, codec)
+    legacy = codec is CONFIGURED_SAMPLE_RAW_CODEC
     folds = _load_folding_inputs(data, raw.folding)
     if (not request_id or raw.request_id != request_id
             or tuple(row.state for row in raw.states) != tuple(folds)
@@ -213,13 +233,19 @@ def read_configured_sample_confidence(scores, data, *, request_id, frozen_af3=No
         for sample in state.samples:
             if (not isinstance(sample.key.native_id, str) or not sample.key.native_id
                     or (sample.key.seed is not None and type(sample.key.seed) is not int)
-                    or bool(sample.metrics) != (sample.coordinates is not None)):
+                    or (sample.metrics and sample.coordinates is None)
+                    or (legacy and not sample.metrics and sample.coordinates is not None)):
                 raise ValueError(f"{state.state} {sample.key}: invalid configured sample evidence")
             for metric in sample.metrics:
-                if (metric.name in {"plddt", "residue_plddt"} and len(metric.axes) == 1
+                if (metric.name in {"plddt", "residue_plddt", "token_plddt"} and len(metric.axes) == 1
+                        and metric.axes[0].labels
                         and metric.unit in {"percent", "fraction"}):
                     continue
-                if (raw.retain_pde_matrix and metric.name in {"pde", "full_pde"}
+                pair_retained = (
+                    (raw.retain_pde_matrix and metric.name in {"pde", "full_pde", "token_pair_pde"})
+                    or (not legacy and metric.name in {"pae", "full_pae", "token_pair_pae"})
+                )
+                if (pair_retained
                         and len(metric.axes) == 2 and metric.unit == "angstrom"
                         and all(axis.labels for axis in metric.axes)):
                     continue
@@ -272,7 +298,7 @@ def configured_sample_score_view(scores, data, *, request_id, plan, frozen_af3=N
         )
     except ValueError as error:
         raise ValueError(f"Loss {plan.required[0][0]!r}: {error}") from error
-    requires_samples = raw.retain_pde_matrix or any(query.metric == "plddt" for _, query in plan.required)
+    requires_samples = raw.retain_pde_matrix or any(query.metric != "pde" for _, query in plan.required)
     view = bind_stored_sample_scores(copy(scores), raw.request_id, folds, raw.states, data) if requires_samples else scores
     try:
         with frozen_pde_score_context(None if raw.retain_pde_matrix else partial(_covered_pde, frozen)):

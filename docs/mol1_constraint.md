@@ -217,7 +217,7 @@ The backend catalog and interactive evaluator selector expose `Mol1`.
 | `binding_site` | Existing static/per-oligomer parsing and chain/protomer selectors; static config takes precedence over dynamic fallback as in Protenix. Pocket maps to SITE; contact maps the existing cross-product to CONTACT. `max_distance: 4.5`, `min_distance: 0` are required; arbitrary bounds (including the generic 6 Å default) are rejected. Contact/both needs positions on both chains. |
 | Unsupported | Nonprotein, PTM, templates, user CCD, covalent/cyclic topology and unknown configuration/constraint fields fail explicitly; active constraints never fall back to base. |
 | pLDDT | Whole-complex native 0–100 is divided by 100; native atom pLDDT is already 0–1. Real per-residue values average atom confidence through native token/residue identities, never repeated chain means. |
-| PDE / PAE | `StandardScores.pde` receives native contact-weighted `gpde` (distance error); `pae=None`. Native pTM/iPTM and chain-pair matrices retain their own semantics. |
+| PDE / PAE | `StandardScores.pde` receives native contact-weighted `gpde` (distance error) and `StandardScores.pae` is `None`. Core exposes `token_pair_pae` and `token_pair_pde` in Å when present in the sample's full JSON. Both axes use the checked native token identities. |
 | Sample order | Exact requested seed/sample sets are required. Canonical structure is first explicit seed, sample 0, not best-of-N. Native confidence-ranking filename remapping is disabled. Raw files remain under the alias-specific request directory. |
 
 Each seed has a `native_identity.json` built from **actual native atoms and full

@@ -133,7 +133,11 @@ Astrolabe-izo.73 用真实 PyRosetta 对 1BRS 构造的 C2 回放。原坐标先
 
 `scores_for(..., destination=...)` 的目标目录仍用于代表结构。逐样本坐标在独立的临时目录中，最后一个持有样本证据的结果或过滤、复制视图释放时清理。同一次读取在校验和绑定之间复用已解码的数组。旧无条件 `folding-input/v1` 和 native score envelope 继续使用兼容入口。缺 typed Raw 的回执拒绝显式 `sample_evidence=True`。归档调用方也可用 `bind_sample_loss_evidence()` 直接绑定原生证据，由调用方保证评分期间文件可读且内容固定。
 
-配置型 Raw 的 `configured-sample-confidence/v1` 附件随原请求原子提交。普通 AF3 使用已有的逐样本评估路径保留原生输入准备和兼容分数。`search.prediction_artifact: af3_frozen_confidence` 从同一份原生响应补充该附件，并核对两个 Raw 记录中的请求、折叠输入、复合物、选中样本和各样本的坐标。Astrolabe-izo.3 的无矩阵 PAE 计划和普通 AF3 的兼容归档各自沿用原合同。使用 `hipae_interface()` 的兼容运行仍按原 PAE 路径评分，未接入这个附件。配置型入口目前仅有 AF3 的带标签聚合物轴，RF3 的已交付原生标量仍可单独读取。配体原子的配置型 Raw 尚无显式 canonical atom ID 映射。适用的 PAE 合同见 [Loss](loss.md#default-confidence)。
+AF3 的 `configured-sample-confidence/v1` 随原请求原子提交。普通 AF3 使用已有的逐样本评估路径保留原生输入准备和兼容分数。`search.prediction_artifact: af3_frozen_confidence` 从同一份原生响应补充该附件，并核对两个 Raw 记录中的请求、折叠输入、复合物、选中样本和各样本的坐标。Astrolabe-izo.3 的无矩阵 PAE 计划和普通 AF3 的兼容归档各自沿用原合同。使用 `hipae_interface()` 的兼容运行仍按原 PAE 路径评分。适用的 PAE 合同见 [Loss](loss.md#default-confidence)。
+
+非 AF3 的 `configured-sample-confidence/v2` 在配置有活动的 `source: sample` 置信度 Loss 或显式留存 PDE 矩阵时签发。它从 `CoreEvaluation` 读取请求、样本、原始坐标和轴。Chai-1 的 pLDDT 使用原生原子到 token 的聚合索引，PAE/PDE 使用原生 token mask。两者都从同次 CIF writer 的 asym ID 和位置取标签，并按完整样本路径及实际写出的内容核对坐标。Mol-1 检查原生原子标识和 CIF B-factor 后发布带轴观测。只交付矩阵形状、摘要或代表结构时，逐位置查询需要的观测可能缺失。Refold 可通过原 Core 合同消费样本证据。
+
+`v2` 保存可核验的一维 pLDDT 和各样本已有的原始坐标。当活动项请求逐样本 `pae` 时，Raw 为相应复合物保留其有效矩阵和两条轴。PDE 沿用冻结覆盖与 `search.retain_pde_matrix` 的政策。原始坐标也可关联到缺置信度的样本。缺项时 Loss 报告对应的复合物和样本。同一请求可在留存的轴域内冷读新选区。配置型 Raw 的配体原子仍缺显式 canonical atom ID 映射。
 
 冻结 PDE 覆盖键包含复合物和有序的规范化 Selector。一条 `selector` 与两条相同的 `left`、`right` 表达同一查询。每份样本保存 `SampleKey`、原始坐标摘要、实际取值的两条物理轴标签，以及 Å 均值或不可用原因。Loss 别名、权重和 `normalize_factor` 可变化。变动任一侧的 Selector 或交换两个不同的侧会请求另一项覆盖。冻结值回答的是发布时坐标上解析出的查询。样本一律等权，任何必需样本的证据缺失都会使分项失败。
 

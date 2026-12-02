@@ -7,9 +7,11 @@ import tempfile
 import time
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from functools import wraps
 from pathlib import Path
 import re
+from threading import RLock
 from typing import Any
 
 import numpy as np
@@ -22,7 +24,7 @@ from astrolabe.core.folding_input import CoreInput, Ligand, ProteinChain
 from astrolabe.evaluators.runtime_stages import local_evaluator_guard
 from astrolabe.evaluators.base import Evaluator
 from astrolabe.evaluators.contract import (
-    Axis, CoreExecution, CoreInputField, EvaluatorContract, Metric, SampleKey,
+    Axis, CoordinateLabel, CoreExecution, CoreInputField, EvaluatorContract, Metric, SampleKey,
     SamplePrediction, StatePrediction, UnsupportedCondition,
 )
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
@@ -37,6 +39,7 @@ _CHAI1_MODULE = None
 _CHAI1_SUPPORTS_CONSTRAINTS: bool | None = None
 _CHAI1_MODULE_PATH: str | None = None
 _CCD_SMILES_CACHE: dict[tuple[str, str], str] = {}
+_CHAI_WRITER_LOCK = RLock()
 
 
 def _ccd_components_file() -> Path:
@@ -391,18 +394,108 @@ class _ChaiCoreRestraints(dict):
     """Projected native rows, distinct from any caller's legacy constraint_ir."""
 
 
-def _chai_core_samples(prepared, candidates, *, seed):
+@dataclass(frozen=True)
+class ChaiWrittenSample:
+    path: Path
+    coordinates: bytes
+    plddt_axis: Axis
+    pair_axis: Axis
+
+
+@dataclass(frozen=True)
+class ChaiCoreOutput:
+    candidates: Any
+    written_samples: tuple[ChaiWrittenSample, ...]
+
+
+def _chai_writer_axes(batch, chain_names):
+    """Use the same batch and asym IDs as the native confidence heads and CIF writer."""
+    token = Axis("token")
+    fields = ("token_asym_id", "token_residue_index", "token_exists_mask",
+              "atom_token_index", "atom_exists_mask")
+    if any(field not in batch for field in fields):
+        return token, token
+    asym, residue, token_exists, atom_to_token, atom_exists = (
+        np.asarray(batch[field])[0] for field in fields
+    )
+    # run_folding_on_context applies token_exists_mask independently to both
+    # pair dimensions. Its pLDDT is a bincount over unpadded atom_token_index.
+    pair_indices = np.flatnonzero(token_exists)
+    plddt_indices = np.unique(atom_to_token[atom_exists.astype(bool)])
+
+    def axis(indices):
+        labels = []
+        for index in indices:
+            chain = chain_names.get(int(asym[index]))
+            position = int(residue[index]) + 1  # same numbering as save_to_cif
+            if chain is None or position < 1:
+                return token
+            labels.append(CoordinateLabel(chain, position))
+        return Axis("token", tuple(labels)) if labels else token
+
+    pair_axis = axis(pair_indices)
+    plddt_axis = (
+        axis(plddt_indices)
+        if np.array_equal(plddt_indices, np.arange(len(plddt_indices)))
+        else token
+    )
+    return plddt_axis, pair_axis
+
+
+def run_chai_inference(module, *, capture_samples=False, **options):
+    """Capture labelled observations at the native writer, within one call."""
+    with _CHAI_WRITER_LOCK, patch_chai1_get_esm_embedding_context(module):
+        writer = getattr(module, "save_to_cif", None)
+        if not capture_samples or writer is None:
+            return module.run_inference(**options)
+        written = []
+        async_writer = getattr(writer, "chai1_opt_lever", None) == "tailasync"
+
+        @wraps(writer)
+        def save_to_cif(coords, output_batch, write_path, asym_entity_names, bfactors=None):
+            writer(coords=coords, output_batch=output_batch, write_path=write_path,
+                   asym_entity_names=asym_entity_names, bfactors=bfactors)
+            plddt, pair = _chai_writer_axes(output_batch, asym_entity_names)
+            path = Path(write_path).resolve()
+            written.append((path, None if async_writer else path.read_bytes(), plddt, pair))
+
+        module.save_to_cif = save_to_cif
+        try:
+            candidates = module.run_inference(**options)
+        finally:
+            module.save_to_cif = writer
+        if not written:
+            return candidates
+        # The tailasync provider joins all writes before returning candidates.
+        samples = tuple(
+            ChaiWrittenSample(path, path.read_bytes() if contents is None else contents, plddt, pair)
+            for path, contents, plddt, pair in written
+        )
+    return ChaiCoreOutput(candidates, samples)
+
+
+def _chai_core_samples(prepared, candidates, *, seed, written_samples=()):
     """StructureCandidates owns the joint ordering of paths, ranking and confidence."""
     paths = candidates.cif_paths
     if not (len(paths) == len(candidates.ranking_data) == len(candidates.plddt)
             == len(candidates.pae) == len(candidates.pde)):
         raise ValueError("Chai1 native candidate paths and confidence axes differ in size")
     samples = []
-    root = Path(prepared["output_dir"]).absolute()
+    root = Path(prepared["output_dir"]).resolve()
     token_axis, chain_axis = Axis("token"), Axis("chain")
-    for index, (raw_path, ranking) in enumerate(zip(paths, candidates.ranking_data, strict=True)):
-        path = Path(raw_path)
-        native_id = path.absolute().relative_to(root).as_posix()
+    written = {sample.path: sample for sample in written_samples}
+    resolved_paths = tuple(Path(path).resolve() for path in paths)
+    if len(set(resolved_paths)) != len(paths):
+        raise ValueError("Chai1 native sample coordinate paths are duplicated")
+    if written_samples and (len(written) != len(written_samples) or written.keys() != set(resolved_paths)):
+        raise ValueError("Chai1 writer receipt does not match the native sample paths")
+    for index, (path, ranking) in enumerate(zip(resolved_paths, candidates.ranking_data, strict=True)):
+        native_id = path.relative_to(root).as_posix()
+        observed = written.get(path)
+        if observed is not None and (not path.is_file() or path.read_bytes() != observed.coordinates):
+            raise ValueError(f"Chai1 {native_id}: coordinates differ from the native writer receipt")
+        plddt_axis = observed.plddt_axis if observed is not None else token_axis
+        pair_axis = observed.pair_axis if observed is not None else token_axis
         match = re.fullmatch(r"(?:trunk_(\d+)/)?pred\.model_idx_\d+\.cif", native_id)
         sample_seed = (int(seed) + int(match[1] or 0)) if match and seed is not None else None
         chain_ptm = np.asarray(ranking.ptm_scores.per_chain_ptm, dtype=float)
@@ -411,9 +504,9 @@ def _chai_core_samples(prepared, candidates, *, seed):
             Metric("ranking_score", np.asarray(ranking.aggregate_score).item(), "native"),
             Metric("ptm", np.asarray(ranking.ptm_scores.complex_ptm).item(), "fraction"),
             Metric("iptm", np.asarray(ranking.ptm_scores.interface_ptm).item(), "fraction"),
-            Metric("token_plddt", np.asarray(candidates.plddt[index]), "fraction", (token_axis,)),
-            Metric("pae", np.asarray(candidates.pae[index]), "angstrom", (token_axis, token_axis)),
-            Metric("pde", np.asarray(candidates.pde[index]), "angstrom", (token_axis, token_axis)),
+            Metric("token_plddt", np.asarray(candidates.plddt[index]), "fraction", (plddt_axis,)),
+            Metric("pae", np.asarray(candidates.pae[index]), "angstrom", (pair_axis, pair_axis)),
+            Metric("pde", np.asarray(candidates.pde[index]), "angstrom", (pair_axis, pair_axis)),
             Metric("chain_ptm", chain_ptm.reshape(chain_ptm.shape[-1:]), "fraction", (chain_axis,)),
             Metric("chain_pair_iptm", pair_iptm.reshape(pair_iptm.shape[-2:]), "fraction", (chain_axis, chain_axis)),
         )
@@ -577,13 +670,21 @@ class Chai1Evaluator(Evaluator):
             for key in ("cyclic_subchains", "cyclic_relative_patches"):
                 if values.get(key) is None:
                     values.pop(key, None)
-        output = self.run_function(prepared)
-        scores = self.prepare_output(output, inputs, runtime_config)
+        output = self.run_function(prepared, core=True)
+        candidates_by_state = {
+            state: result.candidates if isinstance(result, ChaiCoreOutput) else result
+            for state, result in output.items()
+        }
         predictions = []
-        for state, candidates in output.items():
-            samples = _chai_core_samples(prepared[state], candidates, seed=self.model_config.get("seed"))
+        for state, candidates in candidates_by_state.items():
+            result = output[state]
+            samples = _chai_core_samples(
+                prepared[state], candidates, seed=self.model_config.get("seed"),
+                written_samples=result.written_samples if isinstance(result, ChaiCoreOutput) else (),
+            )
             selected = np.argmax([rank.aggregate_score for rank in candidates.ranking_data])
             predictions.append(StatePrediction(state, samples, samples[selected].key))
+        scores = self.prepare_output(candidates_by_state, inputs, runtime_config)
         return scores, tuple(predictions)
     def __init__(self, model_config, output_dir, model_runner=None):
         self.output_dir = output_dir
@@ -603,7 +704,7 @@ class Chai1Evaluator(Evaluator):
         shutdown_model_handles(self.model_runner)
 
     @local_evaluator_guard("chai1", "model_runner")
-    def run_function(self, input_feat):
+    def run_function(self, input_feat, *, core=False):
         output = {}
         start = time.time()
         import torch
@@ -613,6 +714,10 @@ class Chai1Evaluator(Evaluator):
             model_kwargs["device"] = "cuda:0" if torch.cuda.is_available() else "cpu"
         if self.model_runner is not None:
             supports_constraints = getattr(self.model_runner, "supports_constraints", None)
+            run_inference = (
+                getattr(self.model_runner, "run_core_inference", self.model_runner.run_inference)
+                if core else self.model_runner.run_inference
+            )
             for oligo_name, cplx_input in input_feat.items():
                 if (
                     cplx_input.get("constraint_path") is not None
@@ -621,25 +726,23 @@ class Chai1Evaluator(Evaluator):
                     raise TypeError(
                         "The configured Chai1 model owner does not support `constraint_path`."
                     )
-                output[oligo_name] = self.model_runner.run_inference(
+                output[oligo_name] = run_inference(
                     **cplx_input,
                     **model_kwargs,
                 )
             return output
 
         chai1 = _load_chai1_module()
-        with patch_chai1_get_esm_embedding_context(chai1):
-            for oligo_name, cplx_input in input_feat.items():
-                if (
-                    cplx_input.get("constraint_path") is not None
-                    and not (_CHAI1_SUPPORTS_CONSTRAINTS is True)
-                ):
-                    raise TypeError(
-                        "This chai_lab installation does not support `constraint_path` "
-                        f"(chai1={_CHAI1_MODULE_PATH}). Use the vendored version under "
-                        f"{Path(__file__).resolve().parents[2] / 'vendor' / 'chai_lab'}."
-                    )
-                output[oligo_name] = chai1.run_inference(**cplx_input, **model_kwargs)
+        for oligo_name, cplx_input in input_feat.items():
+            if cplx_input.get("constraint_path") is not None and _CHAI1_SUPPORTS_CONSTRAINTS is not True:
+                raise TypeError(
+                    "This chai_lab installation does not support `constraint_path` "
+                    f"(chai1={_CHAI1_MODULE_PATH}). Use the vendored version under "
+                    f"{Path(__file__).resolve().parents[2] / 'vendor' / 'chai_lab'}."
+                )
+            output[oligo_name] = run_chai_inference(
+                chai1, capture_samples=core, **cplx_input, **model_kwargs,
+            )
         end = time.time()
         logging.info(f"Chai1 inference took {end - start:.2f} seconds")
         return output
@@ -656,6 +759,11 @@ class Chai1Evaluator(Evaluator):
                 / f"step_{step:03d}_{oligo_name}_input.fasta"
             )
             output_dir = self.output_dir / f"step_{step:03d}_{oligo_name}"
+            if core:
+                output_dir.parent.mkdir(parents=True, exist_ok=True)
+                # Native Chai requires an empty output directory. A second
+                # request at the same step must not reopen the first sample.
+                output_dir = Path(tempfile.mkdtemp(prefix=f"{output_dir.name}-core-", dir=output_dir.parent))
             msas_dir = (
                 global_config.out_dir
                 / "sequences"

@@ -130,6 +130,14 @@ def collect_sample(job, summary_path, full_path, cif_path, *, core=False):
     for (cid, position, _), residue in zip(atoms, cif["_atom_site.label_comp_id"]):
         if protein_letters_3to1.get(residue, "X") != sequences[cid][position - 1]:
             raise ValueError("Mol-1 output sequence differs from the explicit input chain")
+    if core:
+        # The native writer stores each atom's confidence as a B factor in
+        # percent (two decimals). The full JSON rounds the fraction to two
+        # decimals. Join by the explicit native atom names, not CIF row order.
+        cif_plddt = dict(zip(atoms, map(float, cif.get("_atom_site.B_iso_or_equiv", ())), strict=True))
+        structure_plddt = np.array([cif_plddt[tuple(atom)] for atom in native_atoms])
+        if not np.allclose(structure_plddt, atom_scores * 100, rtol=0, atol=0.50501):
+            raise ValueError("Mol-1 CIF atom confidence disagrees with this native sample's full data")
 
     def scalar(field, low, high=None):
         value = np.asarray(summary[field], dtype=float)
@@ -167,6 +175,7 @@ def collect_sample(job, summary_path, full_path, cif_path, *, core=False):
     if core:
         chain_axis = Axis("chain", tuple(CoordinateLabel(chain) for chain in sequences))
         atom_axis = Axis("atom", tuple(CoordinateLabel(*atom) for atom in native_atoms))
+        token_axis = Axis("token", tuple(CoordinateLabel(chain, pos) for chain, pos, _ in tokens))
         residue_axis = Axis("residue", tuple(CoordinateLabel(chain, pos)
                             for chain, seq in sequences.items() for pos in range(1, len(seq) + 1)))
         values["metrics"] = (
@@ -174,6 +183,8 @@ def collect_sample(job, summary_path, full_path, cif_path, *, core=False):
             Metric("gpde", values["pde"], "angstrom"),
             Metric("atom_plddt", atom_scores, "fraction", (atom_axis,)),
             Metric("residue_plddt", np.concatenate(tuple(per_chain.values())), "fraction", (residue_axis,)),
+            *(Metric(field, np.asarray(full[field], dtype=float), "angstrom", (token_axis, token_axis))
+              for field in ("token_pair_pae", "token_pair_pde") if full.get(field) is not None),
             *(Metric(field, value, "angstrom" if field == "chain_pair_gpde" else "fraction",
                      (chain_axis, chain_axis)) for field, value in pairs.items()),
         )

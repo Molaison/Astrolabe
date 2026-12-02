@@ -912,7 +912,6 @@ def _chai1_factory(settings: dict[str, Any]) -> Callable[[dict[str, Any]], Any]:
     def loader(raw_settings: dict[str, Any]):
         clean = _factory_settings(raw_settings)
         import astrolabe.evaluators.chai1 as chai_evaluator
-        from astrolabe.evaluators.x_masking import patch_chai1_get_esm_embedding_context
 
         module = chai_evaluator._load_chai1_module(preserve_provider_module=stock)
         if stock and not callable(getattr(module, "load_exported", None)):
@@ -939,8 +938,9 @@ def _chai1_factory(settings: dict[str, Any]) -> Callable[[dict[str, Any]], Any]:
                 if key not in parameters and options.get(key) is None:
                     options.pop(key, None)
             try:
-                with patch_chai1_get_esm_embedding_context(module):
-                    return module.run_inference(**options)
+                return chai_evaluator.run_chai_inference(
+                    module, capture_samples=request.get("capture_samples", False), **options,
+                )
             finally:
                 if component_cache is not None:
                     component_state.update(cached_components=len(component_cache),
@@ -1002,6 +1002,9 @@ class NativeChai1Runner:
 
     def run_inference(self, **kwargs):
         return self._client.request({"operation": "chai1", "kwargs": kwargs})
+
+    def run_core_inference(self, **kwargs):
+        return self._client.request({"operation": "chai1", "kwargs": kwargs, "capture_samples": True})
 
     def shutdown(self) -> None:
         self._client.shutdown()

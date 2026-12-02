@@ -51,11 +51,11 @@ _RESULT_KEYS = {
 
 def _worker_codecs():
     from .configured_frozen_af3 import CONFIGURED_FROZEN_AF3_CODECS
-    from .configured_sample_confidence import CONFIGURED_SAMPLE_RAW_CODEC
+    from .configured_sample_confidence import CONFIGURED_SAMPLE_RAW_CODECS
 
     return {codec.identity: codec for codec in (
         *REFINEMENT_REFERENCE_CODECS, *LEGACY_REFERENCE_CODECS,
-        *CONFIGURED_FROZEN_AF3_CODECS, CONFIGURED_SAMPLE_RAW_CODEC,
+        *CONFIGURED_FROZEN_AF3_CODECS, *CONFIGURED_SAMPLE_RAW_CODECS,
         design_codec, ArrayCodec(), JSONCodec(), _SCORE_RECEIPT_CODEC,
     )}
 

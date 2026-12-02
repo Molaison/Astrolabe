@@ -17,9 +17,9 @@ from astrolabe.selectors.utils import select
 
 
 _NATIVE_METRICS = {
-    "plddt": {"plddt", "residue_plddt"},
-    "pae": {"pae", "full_pae"},
-    "pde": {"pde", "full_pde"},
+    "plddt": {"plddt", "residue_plddt", "token_plddt"},
+    "pae": {"pae", "full_pae", "token_pair_pae"},
+    "pde": {"pde", "full_pde", "token_pair_pde"},
 }
 _FROZEN_PDE = ContextVar("configured_frozen_pde", default=None)
 

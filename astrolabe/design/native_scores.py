@@ -227,6 +227,13 @@ def _blob_record(blob: Blob) -> dict[str, str]:
 
 
 def _decode_score_reference(value: Any, name: str, data: DataStore | None = None) -> Blob:
+    tag = _SCORE_REFERENCE_TAGS[name]
+    if not isinstance(value, dict) or set(value) != {tag}:
+        raise UnsupportedNativeScoresState(f"{name} requires its registered Raw reference")
+    record = value[tag]
+    if not isinstance(record, dict) or set(record) != {"codec", "digest"}:
+        raise UnsupportedNativeScoresState(f"invalid {name} reference")
+    codec, digest = record["codec"], record["digest"]
     # The prediction codecs also import this envelope.
     if name == _FROZEN_AF3_FIELD:
         from .native_confidence_prediction import MATRIX_FREE_PREDICTION_RAW_CODEC
@@ -249,17 +256,10 @@ def _decode_score_reference(value: Any, name: str, data: DataStore | None = None
 
         expected_codec = MIXED_SUMMARY_CODEC
     else:
-        from .configured_sample_confidence import CONFIGURED_SAMPLE_RAW_CODEC
+        from .configured_sample_confidence import CONFIGURED_SAMPLE_RAW_CODECS
 
-        expected_codec = CONFIGURED_SAMPLE_RAW_CODEC
-    tag = _SCORE_REFERENCE_TAGS[name]
-    if not isinstance(value, dict) or set(value) != {tag}:
-        raise UnsupportedNativeScoresState(f"{name} requires its registered Raw reference")
-    record = value[tag]
-    if not isinstance(record, dict) or set(record) != {"codec", "digest"}:
-        raise UnsupportedNativeScoresState(f"invalid {name} reference")
-    codec, digest = record["codec"], record["digest"]
-    if codec != expected_codec.identity:
+        expected_codec = next((item for item in CONFIGURED_SAMPLE_RAW_CODECS if item.identity == codec), None)
+    if expected_codec is None or codec != expected_codec.identity:
         raise UnsupportedNativeScoresState(f"unexpected {name} codec {codec!r}")
     if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise UnsupportedNativeScoresState(f"invalid {name} digest")

@@ -73,7 +73,7 @@ Beads 的 `Astrolabe-izo` 有 78 个子工单，76 个已关闭，`.54` 阻塞�
 | --- | --- | --- | --- |
 | 13 | E0/E1 条件在真实 factory 校验，原生推理只接收支持的输入 | 通过 | Sequence 的可选条件留跳过回执，必需条件在派发前拒绝。AF3 FeatureMask、AF2 初猜及 RF3 `REPLACE` 各有实际原生交接证据。RF3 `ADD` 依已确认能力拒绝。[兼容矩阵](08_evaluator_score_execution.md#分后端支持拒绝和未验证) |
 | 14 | E2 区分 AF3 代表坐标和兼容分数的原生样本 | 通过 | 双 seed × 双样本归档中，代表 CIF 来自 18/0，旧置信度归约 seed 17。Core 发布四个独立身份及实际能核对的轴。[原生归档回放](../../verification/evaluator_unification/af3-native-archive-replay.log) |
-| 15 | E2 其他后端交付可供逐样本 Selector 使用的原生轴及配置型 Raw | 实现不完整 | Chai-1 目前给出 `Axis(\"token\")` 的 PAE/PDE，缺可供位置裁剪的标签。另有后端只提供代表结构或局部观测，配置型样本留存集中在已接通的 AF3 路线。[Chai 适配](../../astrolabe/evaluators/chai1.py) · [样本 Raw](../../astrolabe/design/configured_sample_confidence.py) |
+| 15 | E2 其他后端交付可供逐样本 Selector 使用的原生轴及配置型 Raw | 部分通过 | Chai-1 从原生 CIF writer 的 batch 发布 token 标签。显式的非 AF3 样本 Loss 可用配置型 Raw v2。Mol-1 的双链归档通过 CLI 冷读。仅有摘要或缺少原生位置映射的布局保留缺项。[逐样本交接与覆盖](09_selector.md#selector-loss-evidence) · [Chai 适配](../../astrolabe/evaluators/chai1.py) · [样本 Raw](../../astrolabe/design/configured_sample_confidence.py) |
 | 16 | E2 Refold 的直接 Evaluator 调用发布同等可消费的样本来源 | 部分完成 | AF3 和 Protenix 的 `refold-run` 发布同次响应的 Core 样本。冷读核对 2 份既有原生样本、8 份受控回放样本及其选中坐标，另验证旧回执、错轴、失败和无派发复用。两后端的原生多样本 Refold 和 Protenix 的物理轴仍待取证。[交付与验收](08_evaluator_score_execution.md#refold-core-samples) |
 | 17 | E3 后端按实际 prepare、execute、finalize 和设备完成点交付资源 | 实现不完整 | AF3 native pipeline 已拆段。RF3、Chai-1 等仍有整段原生调用，已有适配器的 `prepare_input` 与 `prepare_output` 不足以区分模型内部资源边界。[阶段合同](08_evaluator_score_execution.md#阶段的资源与数据生命周期) · [待拆分入口](10_evaluator_unification_remaining.md) |
 | 18 | E3 AF3 指定形状的设备完成、双 worker 和补位 | 通过 | `.26` 的固定 GPU/形状回放有四轮前向重叠、第三条轨迹补位、12 份代表坐标对照、51 笔租约释放。其他形状和后端另行取证。[AF3 验收](08_evaluator_score_execution.md#2026-12-02-审查续验) |

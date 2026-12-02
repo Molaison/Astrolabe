@@ -1090,7 +1090,14 @@ def _validate_configured_losses(run_module: Any, cfg: Any):
     states = stage.get("oligo") or ()
     frozen_plan = (frozen_queries, tuple(contact_plan), normalize_region_plan(region_plan, states),
                    normalize_mixed_plan(mixed_plan, states), normalize_mixed_summary_plan(summary_plan, states))
-    return frozen_plan, ConfiguredSamplePlan(sample_metrics, retain_pde_matrix, tuple(required_samples))
+    # Outside the existing AF3 route, capture the sample projection only for
+    # explicit sample Loss terms or an explicit PDE retention request.
+    non_af3 = evaluator_kind != "alphafold3"
+    if non_af3 and not (required_samples or retain_pde_matrix):
+        sample_metrics = frozenset()
+    return frozen_plan, ConfiguredSamplePlan(
+        sample_metrics, retain_pde_matrix, tuple(required_samples), retain_coordinates=non_af3,
+    )
 
 
 def _validate_static_preflight(run_module: Any, args: Any):
@@ -2090,9 +2097,9 @@ def _run_configured_refinement_locked(
         data.reuse_durable_closures = search.reuse_durable_closures
         if search.prediction_artifact == _FROZEN_AF3 or sample_plan.metrics:
             from .configured_frozen_af3 import CONFIGURED_FROZEN_AF3_CODECS
-            from .configured_sample_confidence import CONFIGURED_SAMPLE_RAW_CODEC
+            from .configured_sample_confidence import CONFIGURED_SAMPLE_RAW_CODECS
 
-            for codec in (*CONFIGURED_FROZEN_AF3_CODECS, CONFIGURED_SAMPLE_RAW_CODEC):
+            for codec in (*CONFIGURED_FROZEN_AF3_CODECS, *CONFIGURED_SAMPLE_RAW_CODECS):
                 data.register(codec)
         runtime = Runtime(
             root=runtime_root,
