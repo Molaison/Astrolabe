@@ -383,13 +383,20 @@ def _encode_value(
             }
     if is_dataclass(value):
         if type(value) in _evaluator_evidence_types().values():
+            members = fields(value)
+            if type(value).__name__ == "DerivedStructure" and all(
+                getattr(value, member.name) == member.default
+                for member in members if member.name not in _LEGACY_DERIVED_STRUCTURE_FIELDS
+            ):
+                members = tuple(member for member in members
+                                if member.name in _LEGACY_DERIVED_STRUCTURE_FIELDS)
             with _active_guard(value, active):
                 return {
                     "$evaluator_evidence": {
                         "type": type(value).__name__,
                         "fields": {
                             field.name: _encode_value(getattr(value, field.name), data, active)
-                            for field in fields(value)
+                            for field in members
                             if field.name != "scoped_scalars" or value.scoped_scalars
                         },
                     }
@@ -404,14 +411,20 @@ def _encode_value(
     )
 
 
-def _evaluator_evidence_types():
-    from astrolabe.evaluators.evidence import (
-        CandidateGroup, DerivedStructure, EvaluationRecord, InputObservation, ScopedScalar,
-    )
+_LEGACY_DERIVED_STRUCTURE_FIELDS = frozenset({"source_path", "output_path", "operation"})
 
-    return {cls.__name__: cls for cls in (
-        CandidateGroup, DerivedStructure, EvaluationRecord, InputObservation, ScopedScalar,
+
+def _evaluator_evidence_types():
+    from astrolabe.evaluators import evidence
+
+    types = {name: getattr(evidence, name) for name in (
+        "CandidateGroup", "DerivedStructure", "EvaluationRecord", "InputObservation", "ScopedScalar",
     )}
+    for name in ("StructureCoordinate", "StructureReference"):
+        value = getattr(evidence, name, None)
+        if value is not None:
+            types[name] = value
+    return types
 
 
 def _decode_nonfinite(value: Any) -> float:
@@ -585,6 +598,8 @@ def _decode_value(
         if kind == "EvaluationRecord":
             prior = expected - {"scoped_scalars"}
             allowed.extend((prior, prior - {"evaluator_alias", "scalar_scores"}))
+        elif kind == "DerivedStructure":
+            allowed.append(_LEGACY_DERIVED_STRUCTURE_FIELDS)
         if not isinstance(members, dict) or set(members) not in allowed:
             raise ValueError("evaluator evidence fields changed")
         return factory(**{

@@ -294,9 +294,11 @@ class DurableTrajectory:
 
         def produce():
             receipt, contexts = function()
-            paths = {path for call in receipt["proposal_calls"]
-                     for paths in call["structures"].values()
-                     for path in paths.values() if path}
+            paths = {
+                path for call in receipt["proposal_calls"]
+                for binding in call["structures"].values()
+                for role in ("source", "prepared") if (path := binding.get(role))
+            }
             return {
                 "batch": self.data.put((receipt, contexts), NUMERIC_TREE_CODEC),
                 "banks": self._bank_states(),

@@ -1,7 +1,7 @@
 from astrolabe.runtime_support import atomic_text_writer
 import logging
 import csv
-from dataclasses import dataclass, field, fields, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
@@ -54,7 +54,10 @@ def _copy_evidence(value):
         return [_copy_evidence(item) for item in value]
     if isinstance(value, tuple):
         return tuple(_copy_evidence(item) for item in value)
-    if isinstance(value, (CandidateGroup, DerivedStructure, EvaluationRecord, InputObservation)):
+    if isinstance(value, DerivedStructure):
+        # The derived artifact can carry nested coordinate/reference evidence.
+        return _copy_evidence(asdict(value))
+    if isinstance(value, (CandidateGroup, EvaluationRecord, InputObservation)):
         return {item.name: _copy_evidence(getattr(value, item.name))
                 for item in fields(value)}
     if value is None or isinstance(value, (str, bool, int, float, Path)):

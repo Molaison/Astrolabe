@@ -198,6 +198,9 @@ Runtime 在发出求值或补充提案批次前登记请求。完成回执携带
 已完成的求值和补货从回执交付。同一 Trial 内的 Decision 和直接阶段试进仍由原 owner
 执行，阶段回退保留已经接受的突变。换父、换阶段或证据变化继续按提案供给器的现有规则弃用未领取的抽样。
 坐标原地址参与缓存键，恢复会核对源坐标，保留原地址。损坏坐标导致拒绝时，已完成的运行保留原有终态回执。
+`StandardScores.derived_structures` 的三字段旧证据包可继续读取。第 33 条的派生交付
+提供状态、坐标和参考证据时，科学状态 codec 保留它们的类型，Decision 观测保留其字段。
+提案补货仍以每个 assembly 的 `source` 和 `prepared` 验证坐标。
 
 恢复范围包括 CPU Sequence／Dummy、定长共享 Segment、序列 Selector、同步 MCMC、
 XMix 和 ProteinMPNN。支持 ProteinMPNN 前置的 `all_alanine` 和 `align`，
