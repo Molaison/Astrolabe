@@ -54,7 +54,7 @@ Beads 的 `Astrolabe-izo` 有 78 个子工单，76 个已关闭，`.54` 阻塞�
 | 03 | 同一 typed Trial 可由多种策略调用 | 通过 | 正式 `DesignRun` CPU 示例跑通 trajectory、beam、population。已完成的 beam 可重新读取同一选择。[组合接口](../../astrolabe/design/composition.py) · [示例](../../examples/02_composable_sequence_search.py) |
 | 04 | 各家族的初始化、结构变换、选取、conditioning、packing 和提案可组成完整 typed 任务 | 实现不完整 | `PackRequest`、`ChooseArtifactRequest` 已有类型，完整配置示例的 `repeat_design` 及其通用操作 factory 无对应运行入口。现有核心和指定组合可执行。[目标用法](05_unified_framework_usage.md) · [运行 factory](../../astrolabe/configuration.py) |
 | 05 | 默认轨迹、直接组合、branch 和 collection 共用搜索驱动 | 通过 | Dummy/Sequence 的 `execution.json` 记录 `astrolabe.design.coordinator`。兼容入口和 branch/collection 从配置或 `ControlRun` 汇入 `drive()`。[入口矩阵](07_repository_control_audit.md) · [驱动](../../astrolabe/design/coordinator.py) |
-| 06 | 含普通提案批和 Predocker 的轨迹可跨进程恢复，保留父状态、RNG 和请求 | 部分完成 | 普通同步定长 `proposal_batch` 可显式使用持久恢复。CPU CLI 核对了 MCMC 同父续抽、接受与回退、已发未知拒绝重发，以及 ProteinMPNN 实际消费 `all_alanine` 和 `align` 的坐标与缓存。预取、动态 Predocker、变长、活 pose、跨阶段一致性 gate 及 GPU 预测仍待验收。[恢复合同和验收](../architecture_convergence.md#ordinary-trajectory-recovery) |
+| 06 | 含普通提案批和 Predocker 的轨迹可跨进程恢复，保留父状态、RNG 和请求 | CPU 范围扩展，仍有恢复边界 | 显式 `proposal_batch` 恢复覆盖同父继续抽取和 MCMC/XMix 无序 CPU 预取。Sequence 按序多派发的跨进程对照保留原评价和 Decision 顺序，已发未知保留原身份。ProteinMPNN 恢复验证绑定源坐标与缓存。GPU 求值、活 pose、变长和动态位点 Predocker 等仍待验收。[恢复合同和验收](../architecture_convergence.md#ordinary-trajectory-recovery) |
 
 ### 安装、常驻和优化
 

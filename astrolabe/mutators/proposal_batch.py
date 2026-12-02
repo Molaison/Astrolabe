@@ -6,7 +6,7 @@ import copy
 from collections import defaultdict
 from collections.abc import Mapping
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import asdict, replace
 import hashlib
 import json
 from pathlib import Path
@@ -1291,16 +1291,27 @@ class TrajectoryProposalSupply:
 
     def checkpoint(self, current_scores):
         """Retain the undispatched draws only while their parent is current."""
-        if self.scores is not current_scores or self.receipt is None:
-            return None
-        return {
+        pool = None if self.scores is not current_scores or self.receipt is None else {
             "parent": self.parent, "receipt": self.receipt,
             "selector_contexts": self.selector_contexts, "next_draw": self.next_draw,
             "input_files": self.input_files,
         }
+        if self.prefetch is None:
+            return pool
+        return {"pool": pool, "cpu_requests": tuple(asdict(request) for request in self.cpu_requests),
+                "pending": self.prefetch.checkpoint()}
 
-    def restore_checkpoint(self, state, current_scores):
+    def restore_checkpoint(self, state, current_scores, *, final=False):
         self._clear_pool()
+        if self.prefetch is not None and state is not None:
+            if state["pending"] is not None:
+                self.prefetch.restore(
+                    state["pending"], scores=current_scores,
+                    client=self.daemons.client("mcmc_proposal", _CPU_FACTORY),
+                    dispatch=_dispatch_cpu_proposal, final=final,
+                )
+            state, cpu_requests = state["pool"], state["cpu_requests"]
+            self.cpu_requests = tuple(FrozenCpuProposal(**request) for request in cpu_requests)
         if state is None:
             return
         self.parent = state["parent"]
@@ -1390,6 +1401,7 @@ class TrajectoryProposalSupply:
                 or self.next_draw >= len(self.receipt["draw_attempts"])):
             self._clear_pool()
             contexts = []
+            live_refill = False
 
             def claim_cpu_refill(requests):
                 results = self.prefetch.claim(step=step, parent=parent, scores=scores, requests=requests)
@@ -1404,23 +1416,33 @@ class TrajectoryProposalSupply:
                     **parent_receipt, "evaluator": stage_manager.execution_setting.evaluator,
                 }
             def refill():
+                nonlocal live_refill
+                live_refill = True
                 receipt = run_proposal_batch(
                     args, stage_manager, scores, proposal_runtime,
                     step=step, pool=self.daemons, selector_contexts=contexts,
                     draw_limit=None if reusable else 1,
                     claim_cpu_refill=claim_cpu_refill if self.prefetch is not None else None,
                 )
-                return receipt, tuple(contexts)
+                result = receipt, tuple(contexts)
+                if self.prefetch is not None:
+                    return (*result, tuple(asdict(request) for request in self.cpu_requests))
+                return result
 
             from astrolabe.design.native_flow import native_proposal_refill
 
             with observe_proposal_input_files() as input_files:
-                self.receipt, self.selector_contexts = native_proposal_refill(
+                result = native_proposal_refill(
                     refill, parent=parent, scores=scores, step=step
                 )
             self.input_files = (*parent_files, *input_files.values())
             if not self.inputs_current():
                 raise RuntimeError("An external proposal input changed while preparing the batch")
+            self.receipt, self.selector_contexts = result[:2]
+            if self.prefetch is not None:
+                self.cpu_requests = tuple(FrozenCpuProposal(**request) for request in result[2])
+                if not live_refill:
+                    self.prefetch.claim(step=step, parent=parent, scores=scores, requests=self.cpu_requests)
             self.parent = parent
             self.scores = scores
             input_digests = ({"input_digests": {request.alias: request.input_digest for request in self.cpu_requests}}

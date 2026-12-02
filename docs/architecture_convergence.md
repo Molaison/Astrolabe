@@ -202,11 +202,18 @@ Runtime 在发出求值或补充提案批次前登记请求。完成回执携带
 提供状态、坐标和参考证据时，科学状态 codec 保留它们的类型，Decision 观测保留其字段。
 提案补货仍以每个 assembly 的 `source` 和 `prepared` 验证坐标。
 
-恢复范围包括 CPU Sequence／Dummy、定长共享 Segment、序列 Selector、同步 MCMC、
-XMix 和 ProteinMPNN。支持 ProteinMPNN 前置的 `all_alanine` 和 `align`，
-以及 `plddt`、`sequence_residue_fraction` 和阶段表达式。普通路线的后台预取、
-带动态位点或 native sidecar 的 Predocker、活 pose、变长提案、transition-consistency
-gate 和 GPU 预测不在此协议范围。Predocker 派生交付及默认置信度仍由各自模块发布。
+恢复范围包括 CPU Sequence／Dummy、定长共享 Segment、序列 Selector、绑定到父坐标的
+Gemmi 坐标或距离 Selector、同步 MCMC、XMix 和 ProteinMPNN。支持 ProteinMPNN 前置的
+`all_alanine` 和 `align`，以及 `plddt`、`sequence_residue_fraction` 和阶段表达式。
+MCMC/XMix 无序 CPU 预取仍由原 worker 异步发送。每个槽在发送前和返回后分别记录状态，
+重启后以同父身份和原请求输入重新接上前台领取。完成槽交付原结果，保留原报告中的
+request ID。已发而缺终态的槽变为 `unknown`，后续 alias 仍可辨认为尚未发送。
+Sequence 与关闭 `write_structure` 的 Dummy 支持 `dispatch_count > 1`。提前评价的
+siblings 沿用候选消费顺序，独立保存原始评价、调用记录和实际输入文件状态；接受或换阶段时
+按原规则失效。只有实际领取的候选进入 Decision。已发而无终态的评价仍需原请求对账。
+补货回执同时记录实际观测的外部文件状态，恢复沿用记录时验证原路径。
+接受或换阶段后只结算原父槽的状态，候选不再有派发资格。带动态位点或 native sidecar 的
+Predocker、活 pose、变长提案、transition-consistency gate 和 GPU 预测留在现有入口。
 
 f102 CPU CLI 使用 `e0ae2f4` 基线，每组固定 seed 17 与每 Trial 一个共享位点预算。
 Sequence/Dummy/MCMC 对照各完成 1 次根评价、4 次 Trial、4 次阶段重评和 2 次 MCMC

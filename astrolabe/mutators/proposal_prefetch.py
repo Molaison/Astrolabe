@@ -2,7 +2,7 @@
 
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import Context
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import hashlib
 import pickle
 from pathlib import Path
@@ -45,16 +45,22 @@ class FrozenCpuProposal:
                         pickle.loads(self.body), proposal_request_id=proposal_request_id)
 
 
-def _execute(client, dispatch, requests, request_ids, stop_sending):
+def _execute(client, dispatch, requests, request_ids, stop_sending, journal=None, path=None):
     """Dispatch frozen inputs until the coordinator revokes further sends."""
     results, outcomes = {}, []
-    for request, proposal_id in zip(requests, request_ids, strict=True):
+    for index, (request, proposal_id) in enumerate(zip(requests, request_ids, strict=True)):
         if stop_sending.is_set():
+            if journal is not None:
+                discarded, error = journal.discarded(path, index)
+                return results, [*outcomes, *discarded], error
             outcomes.extend({"outcome": "not_sent"} for _ in requests[len(outcomes):])
             break
         previous_receipt = client.last_runtime_receipt
         try:
-            result = request.dispatch(client, dispatch, proposal_id)
+            if journal is None:
+                result = request.dispatch(client, dispatch, proposal_id)
+            else:
+                result = journal.execute(path, index, request, client, dispatch, proposal_id)
         except BaseException as error:
             unknown = bool(getattr(error, "outcome_unknown", False))
             details = {}
@@ -98,13 +104,19 @@ class ProposalPrefetch:
         self.publish = publish
         self.executor = None
         self.pending = None
+        self.journal = None
 
-    def start(self, *, path, parent, scores, parent_receipt, step, requests, client, dispatch):
+    def start(self, *, path, parent, scores, parent_receipt, step, requests, client, dispatch,
+              discard_reason=None):
         if self.pending is not None:
             raise RuntimeError("A speculative proposal batch is already outstanding")
         if not requests:
             return
-        request_ids = tuple(uuid.uuid4().hex for _ in requests)
+        if self.journal is None:
+            journal_path = None
+            request_ids = tuple(uuid.uuid4().hex for _ in requests)
+        else:
+            journal_path, request_ids = self.journal.plan(step, parent_receipt["parent_digest"], requests)
         receipt = {
             **parent_receipt, "status": "pending", "trigger_step": step - 1, "step": step,
             "requests": [{**request.receipt(proposal_id), "outcome": "pending"}
@@ -116,10 +128,35 @@ class ProposalPrefetch:
         # Request profiling is process-local. Do not inherit scientific
         # allocation, mutation telemetry, or model startup contexts.
         stop_sending = Event()
+        if discard_reason is not None:
+            stop_sending.set()
         future = self.executor.submit(
             Context().run, _execute, client, dispatch, requests, request_ids, stop_sending,
+            self.journal, journal_path,
         )
-        self.pending = _Pending(path, receipt, parent, scores, requests, stop_sending, future)
+        self.pending = _Pending(path, receipt, parent, scores, requests, stop_sending, future, discard_reason)
+
+    def checkpoint(self):
+        if (pending := self.pending) is None:
+            return None
+        return {
+            "path": pending.path, "parent": pending.parent, "step": pending.receipt["step"],
+            "parent_receipt": {key: value for key, value in pending.receipt.items()
+                               if key not in {"status", "trigger_step", "step", "requests"}},
+            "requests": tuple(asdict(request) for request in pending.requests),
+            "discard_reason": pending.discard_reason,
+        }
+
+    def restore(self, state, *, scores, client, dispatch, final=False):
+        if state is None:
+            return
+        self.start(
+            **{
+                **state, "requests": tuple(FrozenCpuProposal(**request) for request in state["requests"]),
+                "discard_reason": state["discard_reason"] or ("run_ended" if final else None),
+            },
+            scores=scores, client=client, dispatch=dispatch,
+        )
 
     def discard(self, reason):
         if self.pending is not None and self.pending.discard_reason is None:

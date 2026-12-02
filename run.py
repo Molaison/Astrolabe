@@ -2520,7 +2520,7 @@ def _evaluate_proposal_sibling(work_items):
     with observe_proposal_input_files() as input_files:
         try:
             results = [
-                _execute_evaluation_work_item(item, evaluate=_observe_evaluation)
+                _execute_evaluation_work_item(item, evaluate=_observe_evaluation).evaluation_result
                 for item in work_items
             ]
         except (OSError, ValueError, TypeError, KeyError) as error:
@@ -2533,6 +2533,7 @@ def _evaluate_proposal_sibling(work_items):
 def _evaluate_trajectory_proposal(
     args, supply, stage_manager, runtime_config, step, loss_computer,
 ):
+    from astrolabe.design.native_flow import native_proposal_lookahead
     from astrolabe.mutator_config import ProposalBatchConfig
     from astrolabe.proposal_input_files import file_stamp
 
@@ -2556,7 +2557,7 @@ def _evaluate_trajectory_proposal(
             )
             return _merge_evaluation_result_items([
                 _finalize_evaluation_result_item(
-                    args, EvaluationResultItem(work, result.evaluation_result), loss_computer,
+                    args, EvaluationResultItem(work, result), loss_computer,
                 )
                 for work, result in zip(work_items, results, strict=True)
             ])
@@ -2581,8 +2582,8 @@ def _evaluate_trajectory_proposal(
             work_items = _build_evaluation_work_items(
                 args, evaluator, sibling_runtime, sibling_step, oligos, loss_computer,
             )
-            prepared = native_call(
-                "prediction", _evaluate_proposal_sibling, [
+            prepared = native_proposal_lookahead(
+                _evaluate_proposal_sibling, [
                     replace(item, detail="same_parent_lookahead") for item in work_items
                 ],
             )

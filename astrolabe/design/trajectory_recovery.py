@@ -1,6 +1,7 @@
-"""Durable continuation of the ordinary synchronous proposal-batch Trial."""
+"""Durable continuation of the ordinary proposal-batch Trial."""
 from __future__ import annotations
 
+import builtins
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
 import logging
@@ -12,7 +13,7 @@ from omegaconf import OmegaConf
 
 from astrolabe.core import global_config
 from astrolabe.mutator_config import (
-    ProposalBatchConfig, is_sequence_proposal_selector, legacy_mutator_selectors,
+    ProposalBatchConfig, legacy_mutator_selectors,
     mutator_implementation, mutator_position_selector,
 )
 from astrolabe.predocker_config import referenced_predockers
@@ -20,6 +21,31 @@ from .store import design_codec
 
 
 JOURNAL_DIR = ".trajectory"
+_PROTEIN_MPNN_ALIASES = frozenset({
+    "proteinmpnn", "multistateproteinmpnn", "multistate_proteinmpnn",
+    "faraparttiedmultitargetligandmpnn", "far_apart_tied_multitarget_ligandmpnn",
+})
+
+
+def _portable_selector(selector):
+    from astrolabe.selectors.backends import NATIVE_COORDINATES, NATIVE_DISTANCES, SEQUENCE
+    from astrolabe.selectors.utils import is_parent_bound_selector, selector_backends
+
+    return is_parent_bound_selector(selector, default_identity="chain", mutation=True) and all(
+        backend in {SEQUENCE, NATIVE_COORDINATES, NATIVE_DISTANCES}
+        for _, backend in selector_backends(selector, default_identity="chain", mutation=True)
+    )
+
+
+def _uses_protein_mpnn(term):
+    kind = mutator_implementation(term)
+    return kind in _PROTEIN_MPNN_ALIASES or (
+        kind == "mpnn" and (
+            term.get("model_type") == "protein_mpnn"
+            or term.get("backend") == "proteinmpnn"
+            or term.get("multistate") == "tied"
+        )
+    )
 
 
 def selects_trajectory_recovery(cfg):
@@ -35,12 +61,12 @@ def selects_trajectory_recovery(cfg):
 
 def open_trajectory(cfg, run_module):
     from astrolabe.component_config import merge_component_config
-    from astrolabe.mutator_config import MUTATOR_DEFAULTS
+    from astrolabe.mutator_config import MUTATOR_DEFAULTS, effective_mutator_fields
 
     mutator = cfg.mutator
     terms = {
         alias: merge_component_config(mutator, MUTATOR_DEFAULTS.get(mutator_implementation(term), ()),
-                                      term, resolve=False)
+                                      OmegaConf.merge(term, effective_mutator_fields(term)), resolve=False)
         for alias, term in mutator.mutator_terms.items() if term is not None
     }
     recovery = validate_trajectory_recovery(
@@ -67,11 +93,9 @@ def validate_trajectory_recovery(cfg, stages, mutator_terms, evaluator_terms):
     if recovery.resume and (cfg.get("repeats", 1) != 1 or cfg.get("repeat_plan")):
         raise ValueError("ordinary trajectory recovery.resume requires one repeat")
     batch = (cfg.get("mutator") or {}).get("proposal_batch")
-    settings = ProposalBatchConfig.parse(batch) if batch is not None else None
-    if settings is None or settings.prefetch:
-        raise ValueError("ordinary trajectory recovery requires synchronous mutator.proposal_batch")
-    if settings.dispatch_count > 1:
-        raise ValueError("ordinary trajectory recovery requires mutator.proposal_batch.dispatch_count=1")
+    if batch is None:
+        raise ValueError("ordinary trajectory recovery requires mutator.proposal_batch")
+    ProposalBatchConfig.parse(batch)
     if cfg.get("explicit_core") is not None or cfg.get("search") is not None:
         raise ValueError("ordinary trajectory recovery requires the ordinary evaluation route")
     unsupported = (
@@ -114,17 +138,21 @@ def validate_trajectory_recovery(cfg, stages, mutator_terms, evaluator_terms):
     for alias in aliases:
         term = mutator_terms.get(alias) or {}
         kind = mutator_implementation(term)
-        if kind not in {"mcmc", "xmix", "proteinmpnn"} or (
+        protein_mpnn = _uses_protein_mpnn(term)
+        if (not protein_mpnn and kind not in {"mcmc", "xmix"}) or (
             kind == "mcmc" and term.get("mode", "substitution") != "substitution"
         ):
             raise ValueError(f"ordinary trajectory recovery does not support mutator {alias!r} ({kind})")
         selector, _ = mutator_position_selector(alias, kind, term, legacy_selectors)
         if term.get("supplemental_structures") or any(term.get(name) for name in (
             "membrane_selector", "membrane_label_selectors",
-        )) or not is_sequence_proposal_selector(selector):
-            raise ValueError(f"ordinary trajectory recovery cannot restore {alias!r} structure-dependent selection")
+        )) or not _portable_selector(selector):
+            raise ValueError(
+                f"ordinary trajectory recovery cannot restore {alias!r} Selector outside "
+                "the bound sequence and native-coordinate evidence"
+            )
         for processor in referenced_predockers((term.get("predocker"),)):
-            if kind != "proteinmpnn" or (predockers.get(processor) or {}).get("_type") not in {
+            if not protein_mpnn or (predockers.get(processor) or {}).get("_type") not in {
                 "all_alanine", "align",
             }:
                 raise ValueError(f"ordinary trajectory recovery cannot restore Predocker {processor!r} for {alias!r}")
@@ -156,7 +184,7 @@ def _scientific_contract(args, run_module):
     weight_paths = {}
     for alias in args.mutator.enabled_aliases:
         term = args.mutator.mutator_terms[alias]
-        if mutator_implementation(term) == "proteinmpnn":
+        if _uses_protein_mpnn(term):
             options = merge_component_config(args.mutator, ("LigandMPNN",), term, resolve=False)
             weight_paths[f"mutator/{alias}/weights"] = options.checkpoint_protein_mpnn
     files.update(weight_paths)
@@ -198,6 +226,8 @@ class DurableTrajectory:
             raise FileExistsError(f"Ordinary trajectory journal already exists: {self.root_dir}")
         reference_codecs = PORTABLE_NATIVE_REFERENCE_CODECS + LEGACY_REFERENCE_CODECS
         names = ("native_prediction", "native_proposal_batch")
+        if ProposalBatchConfig.parse(args.mutator.proposal_batch).dispatch_count > 1:
+            names += ("native_proposal_lookahead",)
         self.operations = {name: operation(
             name, TrajectoryCall, Blob, self._invoke,
             version="ordinary-trajectory/v1", model_identity=self.identity,
@@ -290,22 +320,75 @@ class DurableTrajectory:
             journal.invocations.extend(result["invocations"])
         return self._restore_scores(result["scores"])
 
+    def _snapshot_lookahead(self, prepared):
+        from .native_scores import snapshot_scores
+
+        results, input_files = prepared
+        payload = {"input_files": input_files}
+        if isinstance(results, Exception):
+            if type(results).__module__ != "builtins":
+                raise TypeError("Cannot persist an external Evaluator exception") from results
+            payload["error"] = (type(results).__name__, results.args)
+        else:
+            payload["scores"] = [snapshot_scores(item, self.data) for item in results]
+        return payload
+
+    def _restore_lookahead(self, payload):
+        if "error" in payload:
+            name, args = payload["error"]
+            error_class = getattr(builtins, name, None)
+            if not isinstance(error_class, type) or not issubclass(error_class, (OSError, ValueError, TypeError, KeyError)):
+                raise ValueError(f"Unsupported durable lookahead error class {name!r}")
+            results = error_class(*args)
+        else:
+            results = [self._restore_scores(blob) for blob in payload["scores"]]
+        return results, tuple(tuple(stamp) for stamp in payload["input_files"])
+
+    def proposal_lookahead(self, function, work_items):
+        from astrolabe.evaluators.evidence import observe_evaluation_inputs
+        from astrolabe.execution_audit import _json_value
+
+        journal = global_config.evaluation_journal
+        begin = len(journal.invocations)
+
+        def produce():
+            prepared = self._snapshot_lookahead(function(work_items))
+            return {"prepared": prepared, "invocations": _json_value(journal.invocations[begin:])}
+
+        result = self._record("native_proposal_lookahead", [
+            (item.step, item.stage, item.evaluator_alias, item.oligo_names, item.detail,
+             _json_value(observe_evaluation_inputs(item.inputs)))
+            for item in work_items
+        ], produce)
+        if len(journal.invocations) == begin:
+            journal.invocations.extend(result["invocations"])
+        return self._restore_lookahead(result["prepared"])
+
     def proposal_refill(self, function, parent, scores, step):
         from astrolabe.mutators.state_protocol import file_reference, validate_reference
+        from astrolabe.proposal_input_files import (
+            file_stamp, observe_proposal_input_file, observe_proposal_input_files,
+        )
         from .native_scores import snapshot_scores
         from .portable_native_state import NUMERIC_TREE_CODEC, read_numeric_tree
 
         def produce():
-            receipt, contexts = function()
+            with observe_proposal_input_files() as observed:
+                batch = function()
+            input_files = tuple(observed.values())
+            if any(file_stamp(stamp[0]) != stamp for stamp in input_files):
+                raise ContractConflict("An external proposal input changed while preparing the batch")
+            receipt = batch[0]
             paths = {
                 path for call in receipt["proposal_calls"]
                 for binding in call["structures"].values()
                 for role in ("source", "prepared") if (path := binding.get(role))
             }
             return {
-                "batch": self.data.put((receipt, contexts), NUMERIC_TREE_CODEC),
+                "batch": self.data.put(batch, NUMERIC_TREE_CODEC),
                 "banks": self._bank_states(),
                 "coordinates": [file_reference(path) for path in sorted(paths)],
+                "input_files": input_files,
             }
 
         result = self._record("native_proposal_batch", (
@@ -313,6 +396,11 @@ class DurableTrajectory:
         ), produce)
         for reference in result["coordinates"]:
             validate_reference(reference)
+        for expected in result.get("input_files", ()):
+            stamp = tuple(expected)
+            if file_stamp(stamp[0]) != stamp:
+                raise ContractConflict(f"External proposal input changed since the recorded refill: {stamp[0]}")
+            observe_proposal_input_file(stamp[0])
         self._restore_banks(result["banks"])
         return read_numeric_tree(self.data, result["batch"])
 
@@ -343,13 +431,16 @@ class DurableTrajectory:
                 "invocations", "transitions", "cache_reuses", "observation_errors",
             )}),
         }
+        if self.supply.evaluations:
+            state["lookahead"] = {str(step): self._snapshot_lookahead(prepared)
+                                  for step, prepared in self.supply.evaluations.items()}
         reference = self.data.put(state, design_codec)
         self.runtime.save(f"trajectory/state/{reference.identity.digest}", state)
         self._live = _project(self.current, translated, self.data, self.decisions,
                               self.stages, self.runtime.history, checkpoint=reference)
         return self._live
 
-    def _restore(self, parent):
+    def _restore(self, parent, *, final=False):
         from .portable_native_state import DECISION_STATE_CODEC, read_numeric_tree, restore_decision_state
         from .runtime import ContractConflict
 
@@ -376,7 +467,15 @@ class DurableTrajectory:
         else:
             global_config.update_const("decisions", decisions)
         self.decisions, self.current = decisions, current
-        self.supply.restore_checkpoint(read_numeric_tree(self.data, state["supply"]), current)
+        supply = read_numeric_tree(self.data, state["supply"])
+        if self.supply.prefetch is None:
+            self.supply.restore_checkpoint(supply, current)
+        else:
+            self.supply.restore_checkpoint(supply, current, final=final)
+        self.supply.evaluations.update({
+            int(step): self._restore_lookahead(prepared)
+            for step, prepared in state.get("lookahead", {}).items()
+        })
         self.runtime_config.clear()
         self.runtime_config.update(read_numeric_tree(self.data, state["runtime_config"]))
         for name, values in state["audit"].items():
@@ -412,6 +511,10 @@ class DurableTrajectory:
 
         self.loss, self.stages, self.runtime_config = loss, stages, runtime_config
         self.supply = global_config.proposal_supply
+        if self.supply.prefetch is not None:
+            from astrolabe.mutators.prefetch_journal import PrefetchJournal
+
+            self.supply.prefetch.journal = PrefetchJournal(self.root_dir / "prefetch")
         self.initial_loader, self.initialize, self.advance = initial_loader, initialize, advance
         self.decisions = self.current = None
         self.context = LegacyContext()
@@ -424,7 +527,8 @@ class DurableTrajectory:
         state = "failed"
         try:
             result = run(self.system, translation.candidate, self, policy, self.runtime)
-            self._restore(result.selected[0])
+            self._restore(result.selected[0], final=True)
+            self.supply.shutdown()
             self.decisions.dump_results(Path(self.args.out_dir), incremental=False)
             state = "completed"
             return self.current

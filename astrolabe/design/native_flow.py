@@ -56,6 +56,14 @@ def native_proposal_refill(function, *, parent, scores, step):
     return function() if refill is None else refill(function, parent, scores, step)
 
 
+def native_proposal_lookahead(function, work_items):
+    """Keep speculative raw evaluation separate from the decision that may use it."""
+    lookahead = getattr(_ACTIVE.get(), "proposal_lookahead", None)
+    if lookahead is None:
+        return native_call("prediction", function, work_items)
+    return lookahead(function, work_items)
+
+
 def native_phase(phase):
     """Keep standalone owner functions callable outside a design run."""
     if phase not in _BOUNDARIES:
