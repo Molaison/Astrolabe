@@ -379,28 +379,52 @@ Structset 已入库坐标，但没导入预测分数，因此不报告本轮 GPU
 `model_name: opendde_v2` 显式选择 [OpenDDE 2.0.0](https://github.com/aurekaresearch/OpenDDE/releases/tag/v2.0.0)
 （`19bd569566c62e19879f1fd7cf77b55490336b69`）和
 [manifest](https://github.com/aurekaresearch/OpenDDE/blob/v2.0.0/opendde/config/model_manifest.json)
-登记的通用 `opendde_v2.pt`，不改变 v1 的默认模式。官方 Hub revision
+登记的通用 `opendde_v2.pt`。官方 Hub revision
 `e37b53cd1a703bb96a51daa48981126721768369` 上的权重为 2,043,703,343 bytes。
 常驻路径保留现有输入投影，用原生 `build_predict_config` 建立
-`InferenceRunner`；同一实例通过 `run_jobs` 处理各请求。worker 启动时
-固定 `OPENDDE_KERNEL=0`，不启用上游可选插件。
+`InferenceRunner`，再由同一实例通过 `run_jobs` 处理各请求。worker 启动时
+固定 `OPENDDE_KERNEL=0`。
 
 f102 上通过 Uplift `direct --cpu` 调用真实 Astrolabe CLI。输入为单链
 `ACDEFGHIK`，两步不改序列，实际投影的 `modelSeeds` 均为 `[17]`。
 每次请求使用 FP32、1 recycle、3 diffusion steps、1 sample，不运行
 MSA/template 搜索。父进程设置 `OPENDDE_KERNEL=auto`，两次请求均成功，
 worker PID `2313649`、`loader_count=1`；交付 1 个 Uplift 任务的 2 个 CIF。
-Structset 受管入库确认 2 个结构，本次未从该批次导入预测分数。
+Structset 受管入库确认 2 个结构。后续导入的逐结构分数均为 pLDDT
+0.9020154572（0–1）、pTM 0.0350901484、iPTM 0、全局 PDE 0.0404310256 Å。
 
 证据目录为 `/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-opendde-v2.vIjZOtvY`。
 Uplift run ID `24cb25ecb7ce4e548b260c8c526bf2f8`，attempt ID
 `94d0df0ab29943a489fbb5922567c669`。复核 `smoke.yaml`、`run-status.json`、
 `run-catalog.json`、`model-request-trace.jsonl` 和 `structset-batch.json`。
-`doctor-v2_*.json` 和 `plan-v2_*.json` 显示 v2-only 不依赖 v1 checkout
-或权重；`doctor-v1_v2_mixed.json` 显示缺 v1 checkout 和默认权重时仍能
-独立检查 v2 权重。`negative-kernel-1.log` 记录显式启用被拒绝。
-本次只验收 CPU 的通用单链预测与依赖规划，不验收 GPU、OpenDDE-Kernel、
-v2 与 v1 的数值对照或重建 SIF。
+`doctor-v2_*.json` 和 `plan-v2_*.json` 显示 v2-only 任务检查 v2 解释器和
+权重。`doctor-v1_v2_mixed.json` 确认混合任务的 v2 解释器和权重，并报告
+缺失的 v1 checkout 和权重。
+`negative-kernel-1.log` 记录显式启用插件被拒绝。
+
+从本地 `main` `316ed28` 在 f102 RTX 3090 GPU 0 复跑 stock CUDA 路径。
+父进程沿用 a13 SIF，子进程使用 OpenDDE 2.0.0、CPython 3.12.12 和本机
+PyTorch 2.13.0+cu126。原 CPU 批次为 PyTorch 2.12.0+cpu。两步实际输入
+JSON 分别与 CPU 批次逐文件一致，沿用同一权重、seed、采样设置和 FP32。
+Uplift `local` 使用 `shared/no-wait`，准入时 24125 MiB 空闲，预留
+23552 MiB。重试前两次分别发现容器缺 CPython 3.11 的 JSON Schema
+扩展及 CCD 符号链接的目标挂载，均在推理前退出。修复这些依赖后，严格
+`doctor` 及推理均通过。
+
+成功的 attempt `ffa853b9699c4492b6eb208ffff042fe` 交付 1 个 Uplift 任务的
+2 个 CIF。两个请求在 `cuda:0` 复用 PID `2488458` 和一次模型加载。
+加载耗时 19.27 秒，首次和后续 `execute.run_seconds` 为 33.72、0.78 秒，
+各观测一次。两个 GPU CIF 仅请求 ID 不同。Structset 读到两份 GPU
+结构的 pLDDT 均为 0.9028030396（0–1）、pTM 0.0350400917、iPTM 0、
+全局 PDE 0.0637357175 Å。CPU 和 GPU 分数有差异，本轮验证范围为
+stock CPU 和 CUDA 路径的通用单链预测及常驻复用。
+
+GPU 证据和两档的 Structset 评分保存在
+`/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-opendde-v2-cu126.Jn0rcpi4`。
+GPU run ID `f5c8086233764f5f92680b235a20e2be`。复核
+`smoke-stock.yaml`、`runtime-stock-assets.json`、`run-attempt.json`、
+`run-catalog.json`、`model-request-trace.jsonl`、`gpu-structset.json`、
+`gpu-scores.json`、`cpu-scores.json` 和 `gpu-cif-requests.diff`。
 
 <a id="exact-provider-gpu-qualification"></a>
 ## 常驻 Evaluator 的 `exact` GPU 验收（2026-12-02）

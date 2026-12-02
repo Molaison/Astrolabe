@@ -244,22 +244,20 @@ The helper emits only the variable for the selected provider:
 
 Select `_type: opendde` and `model_name: opendde_v2` in the evaluator term.
 Use `execution_mode: daemon` and point `python_bin` to an isolated installation
-of `opendde==2.0.0` (Python 3.12–3.14; PyTorch `>=2.12,<2.16`). Do not
-select the Anthropic provider for OpenDDE v2: that integration targets OpenDDE
-1.1.1, not the 2.0.0 runner API. The default model and provider path for
-existing v1 cases are unchanged.
+of `opendde==2.0.0` (Python 3.12–3.14, PyTorch `>=2.12,<2.16`). Select the
+native provider for v2. The Anthropic provider targets the pinned 1.1.1 API.
 
 Set `opendde_root_dir` to a directory with `common/` and
 `checkpoint/opendde_v2.pt`, or set `load_checkpoint_path` to the same released
-checkpoint under its original filename at another location. This entry uses
-the general-purpose weights, not `opendde_v2_co.pt` or the v1 ABAG weights.
+checkpoint under its original filename at another location. This entry
+validates the released general-purpose `opendde_v2.pt`.
 See the [upstream 2.0.0 release](https://github.com/aurekaresearch/OpenDDE/releases/tag/v2.0.0)
 and the [model manifest](https://github.com/aurekaresearch/OpenDDE/blob/v2.0.0/opendde/config/model_manifest.json)
 for the checkpoint identity and the separate
 [OpenDDE-v2 Community License](https://github.com/aurekaresearch/OpenDDE/blob/v2.0.0/LICENSE-OpenDDE-v2.md).
-Task dependency planning lists `opendde-v2` as site-supplied software and
-does not select the v1 checkout or checkpoint for a v2-only task. A task
-that uses both versions with the native provider can set `python_bin` and
+For a v2-only task, dependency planning lists `opendde-v2` as site-supplied
+software and checks the v2 interpreter and checkpoint. A task that uses
+both versions with the native provider can set `python_bin` and
 `opendde_root_dir` separately for each term. For container execution, the
 site interpreter and data must be visible at their configured paths
 (`--extra-bind HOST:CONTAINER` in the source installer, if needed).
@@ -268,11 +266,9 @@ The worker checks the installed release and local assets, then builds one
 native 2.0.0 `InferenceRunner`. It uses `run_jobs()` with the request's output
 location and explicit `modelSeeds`. The public depth and count settings remain
 `recycles`, `diffusion_steps`, and `samples`. The worker starts with
-`OPENDDE_KERNEL=0`; it replaces unset or `auto` and rejects explicitly
-incompatible values instead of enabling OpenDDE-Kernel. This route does not
-expose v2's new constraint or design inputs.
-Subprocess execution, the v1 provider kit, and non-default FoldCP settings
-are rejected instead of falling back to another runner.
+`OPENDDE_KERNEL=0`. It maps an unset value or `auto` to `0` and rejects an
+explicit request to enable OpenDDE-Kernel. The v2 evaluator accepts structure
+prediction through the served runner with default FoldCP settings.
 
 ## Source verification
 
