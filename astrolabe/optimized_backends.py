@@ -245,11 +245,11 @@ _PROVIDER_RULES: dict[str, _ProviderRule] = {
             "opendde_opt",
             "enable",
             "OPENDDE_OPT",
-            "outside",
+            "exact",
             True,
-            "The vendor-pinned Astrolabe runner and the kit's stock OpenDDE 1.1.1 "
-            "runner are not the same source; their staged inference paths need "
-            "a validated source and result contract before exact can be used.",
+            "Arm the kit before loading the pinned OpenDDE 1.1.1 served runner. "
+            "The worker verifies the hook installed on that runner.",
+            owner="model_loader",
         ),
     ),
     "rf3": _ProviderRule(
@@ -630,7 +630,14 @@ def activate_provider(
                 # Arming is process-wide, but it is not proof that the model
                 # serving this daemon has had the levers applied.
                 bind_model(module)
-                provider_report = module.status()
+                if selection.spec.backend == "opendde":
+                    provider_report = module.stack.refresh()
+                    if not provider_report.get("kit_installs"):
+                        raise ActivationNotActiveError(
+                            "OpenDDE exact did not install its hook on the served runner"
+                        )
+                else:
+                    provider_report = module.status()
             _PROCESS_STATES[api.module] = "VERIFYING"
             if not isinstance(provider_report, Mapping):
                 raise ActivationNotActiveError(
@@ -757,6 +764,8 @@ def _qualified_activation_state(
                 "the activation state is unqualified"
             )
         _require_chai_byte_pin(report, api)
+    if selection.spec.backend == "opendde":
+        return "applied"
     return normalized_state or "applied"
 
 

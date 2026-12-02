@@ -460,3 +460,32 @@ CIF，与带 trace 的 `off` 对照仅写入时间不同，pLDDT 和 pTM 同值�
   在已登记的原生模型资产上走真实 `astrolabe run`，四项仍均只报 provider
   不兼容并以 2 退出。复验保留原 1.0.0 OpenDDE runner、原 AF3 权重和两项
   原 checkpoint，没有调度 GPU。
+
+### OpenDDE 1.1.1 served runner 的同卡验收
+
+Astrolabe 的 `anthropic` provider 用 OpenDDE 1.1.1 的
+`get_default_runner()` 加载 `opendde_v1`，再让常驻 runner 处理每次请求。
+`off` 是这条路径的 stock 对照，默认 native evaluator 仍走原 vendored
+分段推理。`exact` 在加载 checkpoint 前启用 kit，并在推理后检查 kit
+回执。配置见 [OpenDDE provider](../optimized_backends.md#opendde-111-served-runner)。
+
+f102 的同一张 RTX 3090 运行了 `off`（attempt
+`aee86b7328d5435ba733b59fbef38aa2`）和 `exact`（attempt
+`7414668e68114026a6178db3eb1df45a`）。每档交付两份结构，两个请求共用
+一个 PID 和一次模型加载。两档逐步核对的输入 JSON 相同，使用同一
+`opendde.pt`、seed 17、FP32、2 个 recycle、20 个扩散步，每个请求
+采样 1 份。`exact` 两次均报告 `partial=false`。例如，FPF TriMul 的
+加速分支在 20 token 下走 kit 声明的 stock 路径。
+
+| 步骤 | 同残基编号 Cα RMSD（Å） | pLDDT（0–1），`off` → `exact` | pTM，`off` → `exact` |
+|---|---:|---:|---:|
+| 0 | 0.00（20/20） | 0.773442 → 0.773515 | 0.185879 → 0.185880 |
+| 1 | 0.01（20/20） | 0.776686 → 0.776603 | 0.187019 → 0.187003 |
+
+步骤 0 的早期 `off` 单请求使用同一输入，和 `off` 双请求的步骤 0
+相差 0.00 Å（USalign 显示精度），pLDDT 为 0.773370。验收范围是
+这两对短链。加载、首请求和后续请求实测为 `off` 14.18、15.56、2.62 秒，
+`exact` 16.79、79.33、2.52 秒。首次 `off` 单请求此前已运行，后续对照
+共享编译缓存。这些时间记录各 worker 的加载和请求耗时。
+公开回执、输入配对、USalign 和 Structset 评分保存在
+`/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-opendde-served.VbM7sVeg`。

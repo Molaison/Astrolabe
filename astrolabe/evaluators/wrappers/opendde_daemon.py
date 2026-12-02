@@ -12,6 +12,7 @@ import time
 import traceback
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
+from importlib.metadata import distribution
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -90,6 +91,48 @@ def _runner_kwargs(
     }
 
 
+def _preprocess(batch, settings, input_json, out_dir):
+    return batch.preprocess_input(
+        input_json,
+        out_dir=out_dir,
+        use_msa=bool(settings.get("use_msa", False)),
+        use_template=bool(settings.get("use_template", False)),
+        use_rna_msa=bool(settings.get("use_rna_msa", False)),
+        hmmsearch_binary_path=settings.get("hmmsearch_binary_path"),
+        hmmbuild_binary_path=settings.get("hmmbuild_binary_path"),
+        seqres_database_path=settings.get("seqres_database_path"),
+        nhmmer_binary_path=settings.get("nhmmer_binary_path"),
+        hmmalign_binary_path=settings.get("hmmalign_binary_path"),
+        hmmbuild_rna_binary_path=settings.get("hmmbuild_rna_binary_path"),
+        ntrna_database_path=settings.get("ntrna_database_path"),
+        rfam_database_path=settings.get("rfam_database_path"),
+        rna_central_database_path=settings.get("rna_central_database_path"),
+        nhmmer_n_cpu=settings.get("nhmmer_n_cpu"),
+    )
+
+
+def _verify_local_assets(configs, checkpoint):
+    paths = [checkpoint, configs.data.ccd_components_file,
+             configs.data.ccd_components_rdkit_mol_file]
+    if configs.use_template:
+        paths.extend([configs.data.template.obsolete_pdbs_path,
+                      configs.data.template.release_dates_path])
+    for path in paths:
+        if not Path(path).expanduser().is_file():
+            raise FileNotFoundError(f"OpenDDE requires a local asset: {path}")
+
+
+def _validate_prediction_outputs(out_dir, name, seeds, num_samples):
+    for seed in seeds:
+        directory = Path(out_dir) / name / f"seed_{int(seed)}" / "predictions"
+        summaries = list(directory.glob(f"{name}_summary_confidence_sample_*.json"))
+        if len(summaries) != num_samples or any(
+            not path.with_name(path.name.replace("_summary_confidence", "")).with_suffix(".cif").is_file()
+            for path in summaries
+        ):
+            raise RuntimeError(f"OpenDDE missing outputs for {name} seed {seed}")
+
+
 @dataclass
 class _OpenDDESample:
     batches: Any
@@ -158,14 +201,7 @@ class OpenDDEHandler:
         expected = self.settings.get("load_checkpoint_path")
         if expected and Path(checkpoint).resolve() != Path(expected).expanduser().resolve():
             raise RuntimeError("OpenDDE checkpoint identity changed")
-        paths = [checkpoint, configs.data.ccd_components_file,
-                 configs.data.ccd_components_rdkit_mol_file]
-        if configs.use_template:
-            paths.extend([configs.data.template.obsolete_pdbs_path,
-                          configs.data.template.release_dates_path])
-        for path in paths:
-            if not Path(path).expanduser().is_file():
-                raise FileNotFoundError(f"OpenDDE requires a local asset: {path}")
+        _verify_local_assets(configs, checkpoint)
 
     @property
     def metadata(self):
@@ -339,15 +375,9 @@ class OpenDDEHandler:
         if self.runner.foldcp_config.enabled and self.inference.DIST_WRAPPER.rank != 0:
             return
         for job in jobs:
-            name = job["name"]
-            for seed in seeds:
-                directory = Path(self.runner.dump_dir) / name / f"seed_{int(seed)}" / "predictions"
-                summaries = sorted(directory.glob(f"{name}_summary_confidence_sample_*.json"))
-                if len(summaries) != int(self.settings.get("num_samples", 5)) or any(
-                    not path.with_name(path.name.replace("_summary_confidence", "")).with_suffix(".cif").is_file()
-                    for path in summaries
-                ):
-                    raise RuntimeError(f"OpenDDE missing outputs for {name} seed {seed}")
+            _validate_prediction_outputs(
+                self.runner.dump_dir, job["name"], seeds, int(self.settings.get("num_samples", 5)),
+            )
         error_dir = Path(self.runner.error_dir)
         if error_dir.exists() and any(error_dir.iterdir()):
             raise RuntimeError("OpenDDE reported inference errors")
@@ -399,23 +429,7 @@ class OpenDDEHandler:
         out_dir = str(Path(payload["out_dir"]).expanduser().resolve())
         metrics_jsonl = str(payload.get("foldcp_metrics_jsonl") or "")
         self._bind_output_dir(out_dir, metrics_jsonl)
-        preprocessed = self.batch_inference.preprocess_input(
-            input_json,
-            out_dir=out_dir,
-            use_msa=bool(self.settings.get("use_msa", False)),
-            use_template=bool(self.settings.get("use_template", False)),
-            use_rna_msa=bool(self.settings.get("use_rna_msa", False)),
-            hmmsearch_binary_path=self.settings.get("hmmsearch_binary_path"),
-            hmmbuild_binary_path=self.settings.get("hmmbuild_binary_path"),
-            seqres_database_path=self.settings.get("seqres_database_path"),
-            nhmmer_binary_path=self.settings.get("nhmmer_binary_path"),
-            hmmalign_binary_path=self.settings.get("hmmalign_binary_path"),
-            hmmbuild_rna_binary_path=self.settings.get("hmmbuild_rna_binary_path"),
-            ntrna_database_path=self.settings.get("ntrna_database_path"),
-            rfam_database_path=self.settings.get("rfam_database_path"),
-            rna_central_database_path=self.settings.get("rna_central_database_path"),
-            nhmmer_n_cpu=self.settings.get("nhmmer_n_cpu"),
-        )
+        preprocessed = _preprocess(self.batch_inference, self.settings, input_json, out_dir)
         configs = self.runner.configs
         configs.dump_dir = out_dir
         configs["input_json_path"] = preprocessed
@@ -427,6 +441,10 @@ class OpenDDEHandler:
 
 
 def create_handler(settings: Mapping[str, Any]):
+    from astrolabe.provider_runtime import PROVIDER_REQUEST_KEY
+
+    if (settings.get(PROVIDER_REQUEST_KEY) or {}).get("provider") == "anthropic":
+        raise ValueError("The OpenDDE Anthropic provider requires the 1.1.1 served runner")
     if os.environ.get("ASTROLABE_RESOURCE_SOCKET") and (
         int(settings.get("foldcp_size_cp", 1)) > 1
         or int(settings.get("foldcp_size_dp", 1)) > 1
@@ -435,6 +453,112 @@ def create_handler(settings: Mapping[str, Any]):
         raise ValueError("OpenDDE FoldCP device routing requires explicit multi-device admission")
 
     return OpenDDEHandler(settings)
+
+
+def create_served_handler(settings: Mapping[str, Any]):
+    """Keep the OpenDDE 1.1.1 runner and its normal inference entry resident."""
+    from astrolabe.model_execution import kernel_handler
+    from astrolabe.provider_runtime import PROVIDER_REQUEST_KEY
+
+    request = settings[PROVIDER_REQUEST_KEY]
+    exact = request["mode"] == "exact"
+    stock = distribution("opendde")
+    if stock.version != "1.1.1":
+        raise RuntimeError(f"OpenDDE served runner requires opendde==1.1.1, found {stock.version}")
+
+    initial_dump = tempfile.TemporaryDirectory(prefix="astrolabe-opendde-served-")
+    runner = None
+
+    def close():
+        try:
+            if runner is not None:
+                runner.close()
+        finally:
+            initial_dump.cleanup()
+
+    def load(options):
+        nonlocal runner
+        batch = importlib.import_module("runner.batch_inference")
+        inference = importlib.import_module("runner.inference")
+        opendde = importlib.import_module("opendde")
+        for module, member in (
+            (batch, "runner/batch_inference.py"),
+            (inference, "runner/inference.py"),
+            (opendde, "opendde/__init__.py"),
+        ):
+            if Path(module.__file__).resolve() != Path(stock.locate_file(member)).resolve():
+                raise RuntimeError(f"OpenDDE loaded {module.__file__} outside its installed stock package")
+
+        configs = batch.build_inference_config(model_name=options["model_name"], fill_required_with_null=True)
+        configs.load_checkpoint_path = options.get("load_checkpoint_path") or ""
+        configs.use_template = options["use_template"]
+        checkpoint = inference.resolve_checkpoint_path(configs)
+        _verify_local_assets(configs, checkpoint)
+        flags = _runner_kwargs(options, dump_dir=initial_dump.name)
+        flags["foldcp_metrics_jsonl"] = options["foldcp_metrics_jsonl"]
+        runner = batch.get_default_runner(**flags)
+        kit_stack = importlib.import_module("opendde_opt.stack") if exact else None
+
+        def infer(payload):
+            input_json = payload["input_json"]
+            out_dir = payload["out_dir"]
+            preprocessed = _preprocess(batch, options, input_json, out_dir)
+            with Path(preprocessed).open(encoding="utf-8") as handle:
+                jobs = batch.validate_inference_jobs(json.load(handle))
+            if any(not job.get("modelSeeds") for job in jobs):
+                raise ValueError("The OpenDDE served runner requires modelSeeds for every job")
+            configs = runner.configs
+            configs.dump_dir = out_dir
+            configs["input_json_path"] = preprocessed
+            runner.init_basics()
+            runner.init_dumper(
+                need_atom_confidence=configs.need_atom_confidence,
+                sorted_by_ranking_score=configs.sorted_by_ranking_score,
+            )
+            batch.infer_predict(runner, configs)
+            for job in jobs:
+                _validate_prediction_outputs(out_dir, job["name"], job["modelSeeds"], flags["n_sample"])
+            if kit_stack is not None:
+                from opendde_opt import alloc, stockknob
+
+                facts = {
+                    "n_gpu": 1,
+                    "rank": 0,
+                    "token_floors": alloc.token_floor(jobs),
+                    "stock_knobs": stockknob.knobs(),
+                }
+                report = kit_stack.refresh(predicted=True, facts=facts)
+                evidence = {key: report[key] for key in (
+                    "mode", "active", "partial", "levers_applied", "levers_inert_reasons",
+                    "levers_fallback", "levers_gated_off", "levers_uncounted", "lever_counts",
+                ) if key in report}
+                (Path(out_dir) / "opendde_execution_provider.json").write_text(
+                    json.dumps(evidence, indent=2, sort_keys=True) + "\n", encoding="utf-8",
+                )
+                if report.get("partial") or report.get("levers_unavailable"):
+                    reasons = report.get("levers_fallback") or report.get("levers_unavailable")
+                    raise RuntimeError(f"OpenDDE exact served runner reported partial activation: {reasons}")
+            return {"input_json": preprocessed, "out_dir": out_dir}
+
+        return infer, {
+            "backend": "opendde",
+            "residency": "resident_model",
+            "runner": "opendde-1.1.1-served",
+            "device": str(runner.device),
+            "checkpoint": str(checkpoint),
+            "explicit_seed_only": True,
+        }
+
+    try:
+        handle = kernel_handler(
+            dict(settings), load, torch_device="auto", provider_owns_load=True,
+            lifecycle={"backend": "opendde", "residency": "resident_model"},
+        )
+    except BaseException:
+        close()
+        raise
+    handle.close = close
+    return handle
 
 
 def main():

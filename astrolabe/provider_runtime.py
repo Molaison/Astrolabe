@@ -74,8 +74,29 @@ def _require_esmfold2_owned_mode(environment):
         raise ProviderConfigError("ESMFold2 exact cannot bypass stock pins with ESMFOLD2_OPT_FORCE")
 
 
+def uses_opendde_served_runner() -> bool:
+    from astrolabe.model_daemon import DaemonSpec
+
+    config = _provider_config(DaemonSpec(backend="opendde", factory="", settings={}))
+    return config is not None and config.provider == "anthropic"
+
+
+def _validate_opendde_served(config, options):
+    if config.mode not in {"off", "exact"}:
+        raise ProviderConfigError("The OpenDDE served runner supports provider modes 'off' and 'exact'")
+    if options.get("execution_mode", "daemon") != "daemon":
+        raise ProviderConfigError("The OpenDDE served runner requires daemon execution")
+    if options.get("model_name", "opendde_v1") != "opendde_v1":
+        raise ProviderConfigError("The OpenDDE served runner requires model_name='opendde_v1'")
+    if (options.get("foldcp_mode", "single") != "single"
+            or int(options.get("foldcp_size_dp", 1)) != 1
+            or int(options.get("foldcp_size_cp", 1)) != 1
+            or options.get("foldcp_devices")):
+        raise ProviderConfigError("The OpenDDE served runner requires single-device FoldCP settings")
+
+
 def validate_evaluator_provider(backend, options):
-    """Reject selected providers that the actual evaluator route cannot consume."""
+    """Reject unsupported providers and signal when OpenDDE uses the served route."""
     from astrolabe.model_daemon import DaemonSpec
 
     if backend == "esmfold2":
@@ -93,12 +114,15 @@ def validate_evaluator_provider(backend, options):
     if config.provider == "native":
         _validate_native_config(config, backend)
         return
-    if config.mode == "off":
+    if config.mode == "off" and backend != "opendde":
         return
     selection = build_kit_selection(
         backend, config.mode, config.model_variant, kit_root=config.kit_root, verify_source=False,
     )
     _require_daemon_capability(selection)
+    if backend == "opendde":
+        _validate_opendde_served(config, options)
+        return True
     execution = (options.get("execution_mode") or options.get("execution")
                  or os.environ.get("ASTROLABE_MODEL_EXECUTION", "daemon"))
     if backend == "rf3" and not options.get("python_bin") and execution == "in_process":
@@ -129,6 +153,8 @@ def prepare_provider_spec(spec: Any) -> Any:
         request = _native_request(backend)
         startup_env: dict[str, str] = {}
     else:
+        if backend == "opendde":
+            _validate_opendde_served(config, spec.settings)
         selection = build_kit_selection(
             backend,
             config.mode,
@@ -146,6 +172,20 @@ def prepare_provider_spec(spec: Any) -> Any:
                 raise ProviderConfigError(f"Select {backend} through {PROVIDER_ENV}, not {variable}")
             _require_exact_without_overrides(selection, {**os.environ, **(getattr(spec, "env", None) or {})})
             startup_env[variable] = ""
+        if backend == "opendde":
+            # The pinned served kit uses this stock LayerNorm in both modes.
+            configured_env = {**os.environ, **(getattr(spec, "env", None) or {})}
+            startup_env["LAYERNORM_TYPE"] = configured_env.get("LAYERNORM_TYPE") or "fast_layernorm"
+            knobs = {
+                flag: spec.settings.get(key, "auto")
+                for flag, key in (("triatt_kernel", "triangle_attention"),
+                                  ("trimul_kernel", "triangle_multiplicative"))
+                if spec.settings.get(key, "auto") != "auto"
+            }
+            startup_env["ODDE_STOCK_KNOBS"] = (
+                ",".join(f"{flag}={value}" for flag, value in knobs.items())
+                if selection.mode == "exact" else ""
+            )
         request = _selection_request(config, selection)
 
     settings = dict(getattr(spec, "settings", None) or {})
@@ -218,7 +258,9 @@ def activate_child_provider(spec: Any) -> dict[str, Any] | None:
         )
     _require_request_match(request, expected)
     _require_daemon_capability(selection)
-    if selection.mode != "off" and selection.activation_api.owner == "model_loader":
+    if selection.activation_api.owner == "model_loader" and (
+        selection.mode != "off" or backend == "opendde"
+    ):
         return None
     return _activate_selection(config, selection)
 
@@ -230,7 +272,9 @@ def load_with_model_provider(backend, settings, load, configure=None):
     A request for a kit never returns the unbound model after a refusal.
     """
     request = settings.get(PROVIDER_REQUEST_KEY)
-    if request is None or request.get("provider") != "anthropic" or request.get("mode") == "off":
+    if request is None or request.get("provider") != "anthropic":
+        return load(), None
+    if request.get("mode") == "off" and backend != "opendde":
         return load(), None
     config = _config_from_request(request)
     selection = build_kit_selection(
@@ -241,6 +285,8 @@ def load_with_model_provider(backend, settings, load, configure=None):
     _require_exact_without_overrides(selection, os.environ)
     if selection.activation_api.owner != "model_loader":
         raise ProviderConfigError(f"{backend} has no model-loader activation contract")
+    if selection.mode == "off":
+        return load(), _activate_selection(config, selection)
     loaded = []
 
     def bind_model(kit):

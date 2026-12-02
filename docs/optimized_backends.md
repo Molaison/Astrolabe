@@ -91,7 +91,7 @@ does not establish numerical equivalence, GPU fit, or throughput.
 | `protenix` | `exact`, explicit `fast`, `big` | The v2 kit patches the model inside the load lease, before construction. The loader retains the selected preset and LayerNorm backend. The old constraint checkpoint is not a compatible v2 model. |
 | `chai1` | `exact` | The daemon preserves the module patched by `chai1_opt.enable(...)` and uses the kit's resident component loader. Requires the unmodified stock wheel and an explicit inference seed. |
 | `esmfold2` | `exact` | The model loader arms the kit and configures the loaded model and builder before the first staged forward. This is ESMFold2 only; `esmfold` is a different model family. |
-| `opendde` | Native only for the current evaluator | The resident path uses the vendored `266ce4c` source and calls the staged model forward. The kit pins OpenDDE 1.1.1 and installs levers on its served runner; a managed 1.1.1 CLI success is not attestation for the vendored Astrolabe worker. |
+| `opendde` | `off`, `exact` | An explicit Anthropic selection serves the installed OpenDDE 1.1.1 `opendde_v1` model on one device. Both modes use the upstream resident runner. The default native route uses the vendored `266ce4c` staged forward. |
 | `rf3` | `exact` | The isolated RF3 worker arms the kit before importing the engine and requires the configured graph and FPF reports before the first fold. Use the patched interpreter and an unmodified checkout at the kit's Foundry pin; the worker refuses to replace another Foundry version. |
 
 ### Evaluator migration status
@@ -104,8 +104,9 @@ evaluator registry (20 backends; `mol1` and `mol-1` count as one).
 |---|---|---|
 | Exact structures delivered on H800; numerical parity open | ESMFold2, Protenix v2 | ESMFold2 reported a configured provider. The Protenix candidate reported an applied provider after binding the runner hooks. Both showed coordinate differences under the existing seed and precision settings. |
 | Same-input GPU parity for the pinned deployment | RF3 | Two corresponding stock and exact samples matched coordinates and confidence on the same RTX 3090. This deployment uses the kit's patched interpreter and Foundry `4010e3e2e`. |
+| Served GPU path verified; numerical differences measured | OpenDDE 1.1.1 | Both modes delivered two matched 20-residue requests on the same RTX 3090. Each worker loaded once. The paired Cα RMSDs were 0.00 and 0.01 Å at USalign's display precision, and both pairs showed confidence differences. |
 | Candidate exact structures delivered; numerical parity open | Chai-1 | The published kit refuses the allocator policy in-process. A local candidate exports it before probing CUDA and keeps the public result type serializable. Two stock and exact pairs on the same RTX 3090 showed coordinate and confidence differences. |
-| Published kit pins a different model or runner | licensed AF3, Boltz-1, ESMFold v1, vendored OpenDDE | The real Astrolabe CLI refused these four exact requests. The corresponding kits pin OF3-converted P2, Boltz-2, ESMFold2, and OpenDDE 1.1.1 respectively. |
+| Published kit pins a different model | licensed AF3, Boltz-1, ESMFold v1 | The real Astrolabe CLI refused these three exact requests. The corresponding kits pin OF3-converted P2, Boltz-2 and ESMFold2. |
 | No corresponding kit for this backend | AF2, Mol-1, RhoFold, DRfold2, NUMonomer, Zfold, RNAbpFlow, BioEmu2 | AF2 initial-guess is not the generic AF2 evaluator. BioEmu2 generates an ensemble; a predicted structure is not a substitute. |
 | No neural prediction | Sequence, Dummy, generated structures, Rosetta crystal scoring | Keep the existing evaluation; there is no learned forward to replace. |
 
@@ -177,6 +178,27 @@ The gate is visible in the pinned
 [`check_pins.py` byte comparison](https://github.com/anthropics/uplifting-biomolecular-modeling/blob/f4f62fa6592ae4938d49b1757bea0cfeff9f468e/chai1/stock/check_pins.py#L174)
 and
 [`stack.py` activation gate](https://github.com/anthropics/uplifting-biomolecular-modeling/blob/f4f62fa6592ae4938d49b1757bea0cfeff9f468e/chai1/opt/chai1_opt/stack.py#L738).
+
+### OpenDDE 1.1.1 served runner
+
+Set `ASTROLABE_MODEL_PROVIDERS` to
+`{"opendde":{"provider":"anthropic","mode":"exact","kit_root":"/path/to/uplifting-biomolecular-modeling"}}`.
+Set the evaluator's `python_bin` to an interpreter with the pinned OpenDDE
+1.1.1 stock package and the kit importable from the selected checkout. The
+worker uses Git to verify the checkout revision. Use
+`model_name: opendde_v1`, `execution_mode: daemon` and single-device FoldCP
+settings. `opendde_root_dir` supplies the checkpoint and common assets. An
+explicit checkpoint path, evaluator seed schedule, sampling, dtype and
+triangle-kernel choices pass through to the upstream runner.
+
+Select `mode: off` in the same `anthropic` entry for the stock 1.1.1 control.
+Both modes use the served runner and default to the kit's stock
+`LAYERNORM_TYPE=fast_layernorm` when the environment leaves it unset.
+The worker requires the exact hook to install on its resident runner and
+checks the kit's execution report after inference. The raw request directory's
+`opendde_execution_provider.json` records the kit's process-wide lever
+counters, fallbacks and input-dependent exclusions. Omitting the provider
+entry selects the original native staged evaluator.
 
 ## Environment names
 

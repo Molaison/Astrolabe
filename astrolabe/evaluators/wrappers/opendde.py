@@ -370,9 +370,9 @@ class OpenDDERunner:
             execution_mode=str(get("execution_mode", "daemon")).strip().lower(),
         )
 
-    def _env(self) -> dict[str, str]:
+    def _env(self, *, served: bool = False) -> dict[str, str]:
         env = {}
-        repo_str = os.pathsep.join((str(self.repo_path), str(_REPO_ROOT)))
+        repo_str = str(_REPO_ROOT) if served else os.pathsep.join((str(self.repo_path), str(_REPO_ROOT)))
         existing = os.environ.get("PYTHONPATH")
         env["PYTHONPATH"] = repo_str if not existing else f"{repo_str}{os.pathsep}{existing}"
         if self.opendde_root_dir is not None:
@@ -431,10 +431,8 @@ class OpenDDERunner:
         return cmd
 
     def run_inference(self, *, input_json: Path, out_dir: Path) -> Path:
-        from astrolabe.provider_runtime import validate_evaluator_provider
-
-        validate_evaluator_provider("opendde", {"execution_mode": self.execution_mode})
-        if not self.repo_path.exists():
+        served = self._uses_served_runner()
+        if not served and not self.repo_path.exists():
             raise FileNotFoundError(
                 f"Vendored OpenDDE repo not found: {self.repo_path}. Initialize vendor/opendde."
             )
@@ -462,6 +460,13 @@ class OpenDDERunner:
         )
         (out_dir / "opendde.stderr.log").write_text("", encoding="utf-8")
         return out_dir
+
+    def _uses_served_runner(self) -> bool:
+        from astrolabe.provider_runtime import validate_evaluator_provider
+
+        return bool(validate_evaluator_provider(
+            "opendde", {**self._daemon_settings(), "execution_mode": self.execution_mode},
+        ))
 
     def _run_subprocess(self, *, input_json: Path, out_dir: Path) -> None:
         if os.environ.get("ASTROLABE_RESOURCE_SOCKET") and (
@@ -530,6 +535,7 @@ class OpenDDERunner:
         }
 
     def prepare_shared_model(self):
+        served = self._uses_served_runner()
         if self.execution_mode != "daemon":
             return None
         from astrolabe.model_execution import NativeModelClient
@@ -538,21 +544,30 @@ class OpenDDERunner:
             if getattr(self, "_cleanup_pending", False):
                 raise RuntimeError("OpenDDE daemon cleanup is unresolved")
             settings = self._daemon_settings()
+            factory = "astrolabe.evaluators.wrappers.opendde_daemon:create_handler"
+            if served:
+                settings.pop("repo_path")
+                settings["foldcp_metrics_jsonl"] = (
+                    str(Path(self.foldcp_metrics_jsonl).resolve()) if self.foldcp_metrics_jsonl else ""
+                )
+                factory = "astrolabe.evaluators.wrappers.opendde_daemon:create_served_handler"
             if self._owned_daemon is not None and settings != self._owned_settings:
                 raise ValueError("OpenDDE configuration changed after model initialization")
             if self._owned_daemon is None:
                 self._owned_daemon = NativeModelClient(
                     backend="opendde",
-                    factory="astrolabe.evaluators.wrappers.opendde_daemon:create_handler",
+                    factory=factory,
                     settings=settings,
                     python_bin=self.python_bin,
-                    cwd=str(self.repo_path),
-                    env=self._env(),
+                    cwd=str(_REPO_ROOT if served else self.repo_path),
+                    env=self._env(served=served),
                     startup_timeout=300,
                     request_timeout=self.timeout_seconds,
                     shutdown_timeout=30,
                     max_pending=4,
-                    direct_payload=True,
+                    direct_payload=not served,
+                    poolable=not served,
+                    explicit_seed_only=served,
                 )
                 self._owned_settings = settings
             return self._owned_daemon

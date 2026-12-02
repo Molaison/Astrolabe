@@ -301,10 +301,11 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
             path = opendde_python_path(conf.get("python_bin", opendde_cfg.get("python_bin")))
             if path is not None:
                 required_commands[f"evaluator.evaluator_terms.{alias}.python_bin"] = str(path)
-        req_env_keys |= {
-            "weight_path.opendde",
-            "subprocess_envs.opendde.repo_path",
-        }
+        from astrolabe.provider_runtime import uses_opendde_served_runner
+
+        req_env_keys.add("weight_path.opendde")
+        if not uses_opendde_served_runner():
+            req_env_keys.add("subprocess_envs.opendde.repo_path")
         if not (
             opendde_cfg.get("load_checkpoint_path")
             or any(conf.get("load_checkpoint_path") for conf in opendde_terms_used)
@@ -647,10 +648,11 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
         _note_env(["subprocess_envs.mol1.repo_path", "subprocess_envs.mol1.python_bin"], "pinned Mol-1 native child source and interpreter")
     if any(t.lower() == "opendde" for t in evaluator_types_used):
         _note_env(["weight_path.opendde"], "required by OpenDDE OPENDDE_ROOT_DIR assets")
-        _note_env(
-            ["subprocess_envs.opendde.repo_path"],
-            "required by OpenDDE subprocess evaluator",
-        )
+        if "subprocess_envs.opendde.repo_path" in req_env_keys:
+            _note_env(
+                ["subprocess_envs.opendde.repo_path"],
+                "required by the native OpenDDE runner",
+            )
         _note_env(
             ["hmmer.hmmsearch", "hmmer.hmmbuild"],
             "required by OpenDDE template preprocessing",

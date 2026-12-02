@@ -389,6 +389,7 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
     if not isinstance(options, Mapping):
         return [f'{root}: expected a mapping of resolved backend settings']
     cfg = options
+    served_opendde = False
     from astrolabe.component_contracts import component_ownership_errors, normalize_evaluator_options
 
     if family == 'evaluator':
@@ -404,7 +405,7 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
             from astrolabe.provider_runtime import validate_evaluator_provider
 
             try:
-                validate_evaluator_provider(kind, cfg)
+                served_opendde = validate_evaluator_provider(kind, cfg)
             except OptimizedBackendError as error:
                 errors.append(f'{root}.provider: {error}')
     errors.extend(component_ownership_errors(family, kind, cfg, path=root,
@@ -700,6 +701,8 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
                     fail('assets', str(error))
         elif kind == 'opendde':
             for field, asset_kind in (('repo_path', 'dir'), ('opendde_root_dir', 'dir'), ('load_checkpoint_path', 'file')):
+                if field == 'repo_path' and served_opendde:
+                    continue
                 if value(field) not in _MISSING:
                     asset(field, kind=asset_kind)
             choice('execution_mode', {'daemon', 'subprocess'}, 'daemon')
