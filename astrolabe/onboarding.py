@@ -724,11 +724,15 @@ def _backend_installer_args(namespace: argparse.Namespace) -> tuple[str, ...]:
         ("--fpocket-bin", "fpocket_bin"),
         ("--hmmer-bin-dir", "hmmer_bin_dir"),
         ("--protenix-assets", "protenix_assets"),
-        ("--nupack-site-packages", "nupack_site_packages"),
     ):
         value = getattr(namespace, attribute, None)
         if value:
             values.extend([flag, str(value)])
+    nupack_packages = getattr(namespace, "nupack_site_packages", None)
+    if nupack_packages:
+        # The software route starts the installer in the checkout.
+        path = Path(os.path.expandvars(os.path.expanduser(nupack_packages))).resolve()
+        values.extend(["--nupack-site-packages", str(path)])
     for flag, attribute in (
         ("--container-builder", "container_builder"),
         ("--runner-backend", "runner_backend"),
