@@ -213,10 +213,10 @@ Select `mode: off` in the same `anthropic` entry for the stock 1.1.1 control.
 Both modes use the served runner and default to the kit's stock
 `LAYERNORM_TYPE=fast_layernorm` when the environment leaves it unset.
 The worker requires the exact hook to install on its resident runner and
-checks the kit's execution report after inference. The raw request directory's
-`opendde_execution_provider.json` records the kit's process-wide lever
-counters, fallbacks and input-dependent exclusions. Omitting the provider
-entry selects the original native staged evaluator.
+requires an active, complete kit report after each request. The raw request
+directory's `opendde_execution_provider.json` records the kit's process-wide
+lever counters, fallbacks, input-dependent exclusions and any refusal reason.
+Omitting the provider entry selects the original native staged evaluator.
 
 ## Environment names
 

@@ -529,12 +529,16 @@ def create_served_handler(settings: Mapping[str, Any]):
                 }
                 report = kit_stack.refresh(predicted=True, facts=facts)
                 evidence = {key: report[key] for key in (
-                    "mode", "active", "partial", "levers_applied", "levers_inert_reasons",
+                    "mode", "active", "apply_failed", "refused", "reason", "partial",
+                    "levers_applied", "levers_inert_reasons", "levers_unavailable",
                     "levers_fallback", "levers_gated_off", "levers_uncounted", "lever_counts",
                 ) if key in report}
                 (Path(out_dir) / "opendde_execution_provider.json").write_text(
                     json.dumps(evidence, indent=2, sort_keys=True) + "\n", encoding="utf-8",
                 )
+                if report.get("active") is not True or report.get("apply_failed") or report.get("refused"):
+                    reason = report.get("reason") or "kit did not report active=True"
+                    raise RuntimeError(f"OpenDDE exact served runner lost activation: {reason}")
                 if report.get("partial") or report.get("levers_unavailable"):
                     reasons = report.get("levers_fallback") or report.get("levers_unavailable")
                     raise RuntimeError(f"OpenDDE exact served runner reported partial activation: {reasons}")

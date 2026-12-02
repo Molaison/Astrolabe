@@ -574,3 +574,14 @@ JSON 同值，Cα RMSD 为 0.00 Å（20/20，USalign 显示精度），整链 pL
 第二步的两条候选序列已分化，1.0.0 为 C2F，1.1.1 为 A1G。这一步不纳入
 坐标或置信度等价比较。该对照记录版本和运行路径一并切换时的可观测差异，
 不足以将差异归因于某个 kernel。公开交付和评分位于同一复跑目录。
+
+补齐逐请求的 `exact` 激活检查后，使用原 `container_smoke` 模板、冻结输入和
+独立冷缓存，在 f102 的原 RTX 3090 复跑。`off`（`5bdcdb19f42c48dc859fffcc07a4a395`）
+和 `exact`（`98a403a5effb405a83bac78760e8c424`）各在一次模型加载后交付
+两份结构，两步的实际输入 JSON 均同值。两份 `exact` 回执均为
+`active=true`、`partial=false`，`stepgraph` 累计计数为 19、37。
+按步骤的 Cα RMSD 为 0.00、0.03 Å（各 20/20，USalign 显示精度），
+整链 pLDDT（0–1）为 0.773387→0.773483、0.776716→0.776603。
+加载、首请求和暖请求分别是 `off` 13.65、77.56、2.65 秒和 `exact`
+16.50、80.15、2.52 秒。原命令省略模板的启动失败记录与本次交付回执同存于
+`/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-opendde-served-attestation.vi3V2o5N`。
