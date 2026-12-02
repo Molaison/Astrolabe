@@ -269,6 +269,7 @@ def _check_explicit_core_af3_options(options, resolved, path, errors, *, resolve
 def validate_startup_config(
     cfg, *, check_dependencies=True, resolve_environment=True, require_inputs=False,
     preview_messages: list[str] | None = None,
+    record_backend_resource=None,
 ):
     """Validate selected configuration, leaving unused backend defaults unresolved.
 
@@ -279,7 +280,8 @@ def validate_startup_config(
     if not isinstance(cfg, Mapping):
         raise StartupValidationError("config: expected a mapping")
     validated = _VALIDATED_CONFIG.get()
-    if (preview_messages is None and validated is not None and validated[0] is cfg
+    if (preview_messages is None and record_backend_resource is None
+            and validated is not None and validated[0] is cfg
             and (validated[1] or not require_inputs)
             and validated[2] == _config_revision(cfg)):
         return {}
@@ -505,6 +507,7 @@ def validate_startup_config(
     if processor_module is not None:
         processor_names.update(processor_module.StructureProcessorRegistry.list_available())
     active_losses = {}
+    resource_literals = {}
     active_evaluators = []
     active_mutators = []
     active_alignments = {}
@@ -628,6 +631,9 @@ def validate_startup_config(
                     resolved = OmegaConf.to_container(merged_cfg, resolve=resolve_environment)
                 else:
                     resolved = resolve(selected_term_cfg, path)
+                if record_backend_resource is not None:
+                    option_node = selected_term_cfg if family == "loss" else merged_cfg
+                    resource_literals[path] = OmegaConf.to_container(option_node, resolve=False)
             except Exception as exc:
                 errors.append(f"{path}: {exc}")
                 continue
@@ -709,6 +715,7 @@ def validate_startup_config(
                 errors.extend(validate_scoring_settings(
                     family, kind, resolved, path=path,
                     check_paths=bool(resolve_environment and not raw.get("dry_run")),
+                    record_resource=record_backend_resource, resource_literals=resource_literals.get(path),
                 ))
             if family == "loss":
                 active_losses[alias] = resolved
@@ -935,22 +942,25 @@ def validate_startup_config(
 
     check_paths = bool(resolve_environment and not raw.get("dry_run"))
     for alias, kind, _unused, options in active_evaluators:
+        path = f"evaluator.evaluator_terms.{alias}"
         errors.extend(validate_backend_settings(
-            "evaluator", kind, options,
-            path=f"evaluator.evaluator_terms.{alias}", check_paths=check_paths,
+            "evaluator", kind, options, path=path, check_paths=check_paths,
             allow_unresolved=not resolve_environment,
+            record_resource=record_backend_resource, resource_literals=resource_literals.get(path),
         ))
     for alias, kind, options in active_mutators:
+        path = f"mutator.mutator_terms.{alias}"
         errors.extend(validate_backend_settings(
-            "mutator", kind, options,
-            path=f"mutator.mutator_terms.{alias}", check_paths=check_paths,
+            "mutator", kind, options, path=path, check_paths=check_paths,
             allow_unresolved=not resolve_environment,
+            record_resource=record_backend_resource, resource_literals=resource_literals.get(path),
         ))
     if isinstance(initializer, dict) and initializer.get("mode") == "rfd3" and isinstance(initializer.get("rfd3"), dict):
         errors.extend(validate_backend_settings(
             "initializer", "rfd3", initializer["rfd3"],
             path="initializer.rfd3", check_paths=check_paths,
             allow_unresolved=not resolve_environment,
+            record_resource=record_backend_resource,
         ))
 
     for key, minimum in (("steps", 0), ("repeats", 1)):

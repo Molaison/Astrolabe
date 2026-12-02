@@ -34,7 +34,8 @@ From: nvidia/cuda@sha256:6b3201183858bad08441837f5a5efc2c75290135cc25fcc87d9ff76
     }
     partial='{{ GH_PARTIAL_RUNTIME }}'
     reuse='{{ GH_REUSE_RUNTIME }}'
-    if [ "$reuse" = 0 ] || software_selected alphafold3 || software_selected usalign || software_selected hmmer; then
+    if [ "$reuse" = 0 ] || software_selected alphafold3 || software_selected usalign \
+        || software_selected hmmer || software_selected kalign || software_selected cxx; then
     mkdir -p /cache/apt/archives/partial
     apt-get update --quiet
     apt-get \
@@ -54,6 +55,12 @@ From: nvidia/cuda@sha256:6b3201183858bad08441837f5a5efc2c75290135cc25fcc87d9ff76
     fi
     if software_selected hmmer; then
         apt-get install --yes --quiet --no-install-recommends hmmer
+    fi
+    if software_selected kalign; then
+        apt-get install --yes --quiet --no-install-recommends kalign
+    fi
+    if software_selected cxx; then
+        apt-get install --yes --quiet --no-install-recommends g++
     fi
     rm -rf /var/lib/apt/lists/*
 

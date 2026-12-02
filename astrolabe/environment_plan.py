@@ -22,7 +22,7 @@ IMAGE_SOFTWARE = frozenset({
     "esm2-runtime", "esm2", "esmif", "esmfold", "esm3", "ligandmpnn", "nampnn",
     "dssp", "openbabel", "autodock-vina", "meeko", "hmmer", "usalign",
     "pyrosetta", "ananas", "rosetta", "gemmi", "biotite",
-    "anarcii", "abnumber",
+    "anarcii", "abnumber", "prody", "kalign", "cxx",
 })
 LICENSED_IMAGE_SOFTWARE = frozenset({"pyrosetta", "ananas", "rosetta"})
 # Software aliases are case-insensitive just as the owning model factories are.
@@ -32,16 +32,12 @@ _MODEL_SOFTWARE = {
     if backend.component in {"evaluator", "mutator"}
     for alias in (backend.name, *backend.aliases)
 }
-_MODEL_SOFTWARE.update({
-    ("mutator", "vdm_pair"): (),
-    ("mutator", "vdm_proton"): ("proton_pottsmpnn",),
-})
 _PROCESSOR_SOFTWARE = {
     "autodock_vina": ("autodock-vina",),
     "autodock_gpu": ("autodock-gpu",),
     "haddock3": ("haddock3",),
-    "ligand_centroid_alignment": ("openbabel",),
-    "ligand_fpocket_alignment": ("openbabel", "fpocket"),
+    "ligand_centroid_alignment": ("openbabel", "prody"),
+    "ligand_fpocket_alignment": ("openbabel", "fpocket", "prody"),
     "chemnet_placer": ("chemnet_placer",),
     "dimer_interface_placer": (),
     "all_alanine": (),
@@ -139,6 +135,8 @@ def selected_configuration(cfg, *, runner_commands: dict[str, str] | None = None
                 initializer[field] = cfg.initializer[field]
     if "enable_pyrosetta" in raw:
         raw["enable_pyrosetta"] = cfg.enable_pyrosetta
+    if "dynamic_binding_site_enabled" in raw:
+        raw["dynamic_binding_site_enabled"] = cfg.dynamic_binding_site_enabled
     expressions = (raw.get("loss") or {}).get("expression_terms")
     if isinstance(expressions, dict):
         for name in expressions:
@@ -195,10 +193,12 @@ def selected_configuration(cfg, *, runner_commands: dict[str, str] | None = None
                 key = "mol1" if kind.lower() == "mol-1" else kind.lower()
                 merged = merge_component_config(cfg[family], (key,), term, resolve=False)
                 fields = ["run_data_pipeline", "use_template", "use_rna_msa", "service_socket"]
+                if key == "protenix":
+                    fields.extend(("use_constraints", "dynamic_binding_site"))
                 if key == "opendde":
                     if "python_bin" in merged:
                         terms[alias]["python_bin"] = command_value(merged, family, alias, "python_bin")
-                    fields.extend(("model_name", "load_checkpoint_path"))
+                    fields.extend(("model_name", "load_checkpoint_path", "kalign_binary_path"))
                     for search_files in _OPENDDE_SEARCH_FILES.values():
                         fields.extend(search_files)
                     # Preserve the site's root as an environment requirement,
@@ -215,6 +215,10 @@ def selected_configuration(cfg, *, runner_commands: dict[str, str] | None = None
                 for field in fields:
                     if field in merged:
                         terms[alias][field] = planning_value(merged, field)
+                if key == "alphafold3" and "model_dir" in merged:
+                    terms[alias]["model_dir"] = OmegaConf.to_container(
+                        merged, resolve=False,
+                    )["model_dir"]
                 if key == "alphafold3" and "turboab" in merged:
                     turboab = planning_value(merged, "turboab")
                     terms[alias]["turboab"] = (
@@ -321,7 +325,7 @@ def plan_command_environment(task_plans, command):
     merged.update(_unique_list_fields(plans, (
         "attached_services", "required_env_keys", "required_env_repo_files",
         "required_repo_files", "required_imports", "required_hole_assets",
-        "selector_backends", "conditional_software",
+        "selector_backends", "conditional_software", "backend_resources",
     )))
     for field in ("turboab_databases", "opendde_databases", "opendde_model_assets"):
         merged[field] = _merge_consumer_resources(plans, field)
@@ -355,6 +359,13 @@ def _command_path(value):
     return _absolute_site_path(value) if isinstance(value, str) and "/" in value else value
 
 
+def _backend_resource(resource):
+    path = resource["path"]
+    if not resource["executable"] or "/" in path:
+        path = _absolute_site_path(path)
+    return {**resource, "path": path}
+
+
 def plan_environment(raw, *, requirements=None):
     from astrolabe.selectors.requirements import selector_conditional_software, selector_import_reasons
 
@@ -370,6 +381,10 @@ def plan_environment(raw, *, requirements=None):
         reasons = required.setdefault(name, [])
         if reason not in reasons:
             reasons.append(reason)
+
+    for name, reasons in requirements.get("required_software", {}).items():
+        for reason in reasons:
+            add(name, reason)
 
     for family, terms in (("evaluator", usage.evaluator_terms), ("mutator", usage.mutator_terms)):
         for alias, definition in terms.items():
@@ -391,6 +406,8 @@ def plan_environment(raw, *, requirements=None):
                     for flag, search_files in _OPENDDE_SEARCH_FILES.items():
                         if str(options.get(flag)).strip().lower() not in {"true", "1", "yes", "on"}:
                             continue
+                        if flag == "use_template" and options.get("kalign_binary_path") in (None, "", "kalign"):
+                            add("kalign", f"evaluator.evaluator_terms.{alias}.{flag}")
                         for field, filename in search_files.items():
                             opendde_databases[f"evaluator.evaluator_terms.{alias}.{field}"] = {
                                 "path": _absolute_site_path(options.get(field)),
@@ -450,6 +467,8 @@ def plan_environment(raw, *, requirements=None):
     for key in requirements["required_commands"]:
         if key.endswith(".datapipeline.jackhmmer_binary_path"):
             add("hmmer", key)
+        elif key.endswith(".tmscore_cpp.compiler"):
+            add("cxx", key)
     selector_backends = requirements["selector_backends"]
     selector_imports = selector_import_reasons(selector_backends)
     for module, reasons in selector_imports.items():
@@ -474,6 +493,9 @@ def plan_environment(raw, *, requirements=None):
         "required_repo_files": requirements["required_repo_files"],
         "required_imports": requirements["required_imports"],
         "required_hole_assets": requirements["required_hole_assets"],
+        "backend_resources": [
+            _backend_resource(resource) for resource in requirements.get("backend_resources", ())
+        ],
         "turboab_databases": turboab_databases,
         "opendde_databases": opendde_databases,
         "opendde_model_assets": opendde_model_assets,

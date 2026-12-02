@@ -258,7 +258,9 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
     )
 
     if af3_terms_used:
-        req_env_keys.add("weight_path.alphafold3")
+        selected_models = [conf.get("model_dir", af3_defaults.get("model_dir")) for conf in af3_terms_used]
+        if any(not path or "weight_path.alphafold3" in str(path) for path in selected_models):
+            req_env_keys.add("weight_path.alphafold3")
         if af3_data_pipeline_used:
             req_env_keys |= {
                 "hmmer.jackhmmer",

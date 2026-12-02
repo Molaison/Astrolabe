@@ -35,6 +35,10 @@ SOFTWARE: dict[str, SoftwareSpec] = {
         "biotite", "SASA and atom arrays for coordinate selectors and alanine preprocessing", "bundled-build",
         "Use the shared container wheel lock or the selectors extra in the site Python runtime.",
     ),
+    "prody": SoftwareSpec(
+        "prody", "Structure alignment and coordinate operations", "bundled-build",
+        "Install ProDy from the shared Python runtime lock.",
+    ),
     "anarcii": SoftwareSpec(
         "anarcii", "ANARCII CDR numbering", "bundled-build",
         "Add the pinned ANARCII 2.0.8 wheel to the shared image or use the "
@@ -125,6 +129,14 @@ SOFTWARE: dict[str, SoftwareSpec] = {
         "hmmer", "Sequence search executables selected by data-pipeline options",
         "system", "Install the Ubuntu HMMER package in the container or bind an existing compatible bin directory.",
     ),
+    "kalign": SoftwareSpec(
+        "kalign", "OpenDDE template sequence alignment", "system",
+        "Install the Ubuntu Kalign package in the selected image.",
+    ),
+    "cxx": SoftwareSpec(
+        "cxx", "C++ compiler for selected runtime compilation", "system",
+        "Install the Ubuntu C++ compiler in the selected image.",
+    ),
     "af3-turboab": SoftwareSpec(
         "af3-turboab", "VHH and IgG search databases for AF3-TurboAb",
         "public", "Reuse the configured FASTAs or fetch the pinned AF3-TurboAb archive.",
@@ -172,6 +184,7 @@ SOFTWARE: dict[str, SoftwareSpec] = {
         "LigandMPNN, ProteinMPNN, membrane and soluble mutators",
         "public",
         "Institute for Protein Design LigandMPNN checkpoint archive",
+        requires=("prody",),
         asset_urls=("https://files.ipd.uw.edu/pub/ligandmpnn/",),
     ),
     "protenix": SoftwareSpec(
@@ -333,7 +346,7 @@ SOFTWARE: dict[str, SoftwareSpec] = {
         "AutoDock Vina, Meeko and OpenBabel predocker",
         "container",
         "Install Vina and Meeko in the container or bind site copies.",
-        requires=("openbabel", "meeko"),
+        requires=("openbabel", "meeko", "prody"),
     ),
     "meeko": SoftwareSpec(
         "meeko", "Docking ligand/receptor preparation",
@@ -344,7 +357,7 @@ SOFTWARE: dict[str, SoftwareSpec] = {
         "AutoDock-GPU predocker",
         "manual-binary",
         "Supply licensed/site-compatible AutoDock-GPU and AutoGrid4 executables",
-        requires=("openbabel", "meeko"),
+        requires=("openbabel", "meeko", "prody"),
     ),
     "haddock3": SoftwareSpec(
         "haddock3",

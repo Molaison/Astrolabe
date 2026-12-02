@@ -493,6 +493,8 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
             if executable and (path_only or not bare) and '${' not in raw_path:
                 resource_path = target.absolute()
             record_resource({
+                "component": family,
+                "backend": kind,
                 "scope": root,
                 "field": field,
                 "path": raw_path if executable and bare and not path_only else str(resource_path),

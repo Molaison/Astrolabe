@@ -20,7 +20,8 @@ _AUTODOCK = {"autodock_vina", "autodock_gpu"}
 _HADDOCK = {"haddock3", "haddock3_nucleic", "HADDOCK3_nucleic"}
 
 
-def validate_scoring_settings(family, kind, options, *, path, check_paths) -> list[str]:
+def validate_scoring_settings(family, kind, options, *, path, check_paths,
+                              record_resource=None, resource_literals=None) -> list[str]:
     """Return field-qualified errors for common resolved loss/predocker values.
 
     ``check_paths`` is for definite local assets only; no model/framework is
@@ -31,6 +32,7 @@ def validate_scoring_settings(family, kind, options, *, path, check_paths) -> li
     errors = validate_backend_settings(
         family, "haddock3" if kind in _HADDOCK else kind, options,
         path=path, check_paths=check_paths,
+        record_resource=record_resource, resource_literals=resource_literals,
     )
 
     def fail(key, message):

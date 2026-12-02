@@ -18,6 +18,7 @@ FOUNDATION = (
 FEATURE_PACKAGES = {
     "gemmi": ("gemmi",),
     "biotite": ("biotite",),
+    "prody": ("prody",),
     "anarcii": ("anarcii",),
     "abnumber": ("abnumber", "anarci"),
     "alphafold3": (

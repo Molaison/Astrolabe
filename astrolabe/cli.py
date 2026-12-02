@@ -6050,6 +6050,16 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
             exists = pathlib.Path(path).exists()
             items.append(DoctorItem(key, path, exists, "site path" if exists else "missing site path"))
 
+        for asset in req.get("backend_resources", ()):
+            path = pathlib.Path(asset["path"])
+            key = f"{asset['scope']}.{asset['field']}"
+            kind = asset["kind"]
+            exists = path.is_file() if kind == "file" else path.is_dir() if kind == "dir" else path.exists()
+            if asset["executable"]:
+                exists = exists and os.access(path, os.X_OK)
+                kind = "executable"
+            items.append(DoctorItem(key, str(path), exists, kind if exists else f"missing {kind}"))
+
         from astrolabe.hole_assets import inspect_hole_asset
 
         for requirement in req.get("required_hole_assets", ()):

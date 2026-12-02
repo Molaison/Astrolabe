@@ -1986,6 +1986,14 @@ def _bind_command_inputs(dependencies: dict, binds: list[str], extra_binds: list
         destinations.append(path)
 
 
+def _site_backend_resource(asset):
+    path = asset["path"]
+    return (
+        "${" not in path and path != "???" and "${" not in asset["literal"]
+        and Path(path).is_absolute()
+    )
+
+
 def _prepare_turboab_databases(
     root: Path, databases: dict, *, clone_root: str | None, dry_run: bool,
 ) -> tuple[list[str], dict[str, str], list[Path]]:
@@ -4566,14 +4574,22 @@ def main(argv: list[str] | None = None) -> int:
             from astrolabe.startup_validation import validate_startup_config
 
             def plan_task(task):
-                validate_startup_config(task, check_dependencies=False, resolve_environment=False)
+                resources = []
+                validate_startup_config(
+                    task, check_dependencies=False, resolve_environment=False,
+                    record_backend_resource=resources.append,
+                )
                 rebound = {}
                 selected_config = selected_configuration(task, runner_commands=rebound)
                 requirements = task_requirements(selected_config, inspect_installation=False)
+                requirements["backend_resources"] = resources
                 requirements["required_commands"] = {
                     key: _command_path(command) for key, command in requirements["required_commands"].items()
                 } | rebound
                 plan = plan_environment(selected_config, requirements=requirements)
+                requirements["backend_resources"] = [
+                    item for item in plan["backend_resources"] if _site_backend_resource(item)
+                ]
                 plan["environment_paths"] = selected_environment_paths(task, requirements["required_env_keys"])
                 for database in plan["turboab_databases"].values():
                     path = database["path"]
@@ -4694,6 +4710,9 @@ def main(argv: list[str] | None = None) -> int:
                 "services": selection["attached_services"],
                 "command_inputs": [
                     command_deps["required_commands"], command_deps["required_paths"],
+                ],
+                "backend_resources": [
+                    item for item in selection["backend_resources"] if _site_backend_resource(item)
                 ],
                 "bindings": args.extra_bind,
                 "env_defaults": args.env_default,
@@ -6090,6 +6109,13 @@ def main(argv: list[str] | None = None) -> int:
         )
     if command_deps:
         _bind_command_inputs(command_deps, binds, args.extra_bind)
+    if selection is not None:
+        explicit = {
+            f"{index}.{asset['scope']}.{asset['field']}": asset["path"]
+            for index, asset in enumerate(selection["backend_resources"])
+            if _site_backend_resource(asset)
+        }
+        _bind_command_inputs({"required_paths": explicit, "required_commands": {}}, binds, args.extra_bind)
     binds.extend(args.extra_bind)
     for raw in args.env_default:
         key, value = _parse_assignment(raw, "--env-default")
