@@ -260,6 +260,12 @@ class SelectionContext:
     def _coordinate_model(self, name):
         return self._coordinate_snapshot(name).model
 
+    def _bio_coordinate_structure(self, name):
+        from astrolabe.core.repeat_symmetry import load_structure
+
+        source = self._coordinate_source(name)
+        return load_structure(self.structures[name], contents=source.contents)
+
     @cached_property
     def coordinates(self):
         from astrolabe.selectors.structure import CoordinateAnalysis

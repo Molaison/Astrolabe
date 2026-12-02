@@ -451,9 +451,8 @@ class MembraneOuterSurfacePositionSelector(PositionSelector):
 
     @staticmethod
     def _occurrence_structure(context, name):
-        path = context.structures.get(name)
-        if path is not None:
-            return load_structure(path)
+        if context.structures.get(name) is not None:
+            return context._bio_coordinate_structure(name)
         if context.source != SAMPLE:
             complex_poses = getattr(context.evaluation_result, "complex_poses", None)
             pose = (getattr(complex_poses, "poses", None) or {}).get(name)
@@ -504,6 +503,7 @@ class MembraneOuterSurfacePositionSelector(PositionSelector):
     def _compute_membrane_outer_surface_masks(self) -> Mapping[str, np.ndarray]:
         proto2masks: dict[str, list[np.ndarray]] = defaultdict(list)
         complex_paths = getattr(self.complex_poses, "complex_paths", None) or {}
+        load_bound_structure = getattr(self.complex_poses, "load_coordinate_structure", None)
         oligo_names = list(self.complex_poses.poses.keys())
         for oligo_name in complex_paths:
             if oligo_name not in oligo_names:
@@ -516,11 +516,12 @@ class MembraneOuterSurfacePositionSelector(PositionSelector):
                     raise ValueError(
                         f"No pose or structure path available for oligomer {oligo_name!r}."
                     )
-                structure_path = self._dump_pose_for_selector(str(oligo_name), pose)
-            per_proto = self._select_from_structure_path(
-                oligo_name=str(oligo_name),
-                structure_path=Path(structure_path),
-            )
+                structure = load_structure(self._dump_pose_for_selector(str(oligo_name), pose))
+            elif load_bound_structure is not None:
+                structure = load_bound_structure(oligo_name)
+            else:
+                structure = load_structure(structure_path)
+            per_proto = self._select_from_structure(str(oligo_name), structure)
             for proto, mask in per_proto.items():
                 proto2masks[proto].append(mask)
 
@@ -546,13 +547,7 @@ class MembraneOuterSurfacePositionSelector(PositionSelector):
         pose.dump_pdb(str(structure_path))
         return structure_path
 
-    def _select_from_structure_path(
-        self,
-        *,
-        oligo_name: str,
-        structure_path: Path,
-    ) -> Mapping[str, np.ndarray]:
-        structure = load_structure(structure_path)
+    def _select_from_structure(self, oligo_name: str, structure) -> Mapping[str, np.ndarray]:
         occurrences, positions_by_chain = self._select_occurrence_positions(structure, oligo_name)
         if positions_by_chain is None:
             # Preserve the historical zero mask for every protein when the

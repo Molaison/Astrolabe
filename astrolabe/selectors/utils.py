@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Mapping
+from copy import copy
 from functools import lru_cache
 import importlib
 import io
@@ -195,9 +196,11 @@ class _SelectionEvaluation:
                         SimpleNamespace(complex_paths=self.context.structures)
                     )
                 poses = self.legacy_poses
-            if poses is None:
-                poses = ComplexPoses({})
+            # The consumer's paths and loader belong to this selection.
+            poses = ComplexPoses({}) if poses is None else copy(poses)
             poses.complex_paths = dict(self.context.structures)
+            if registration.path_only:
+                poses.load_coordinate_structure = self.context._bio_coordinate_structure
             result = provider(poses, *args, **kwargs)
         sites = set()
         for chain in self.context.chains:

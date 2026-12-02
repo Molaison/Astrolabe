@@ -95,7 +95,7 @@ loss:
 
 对可跨 context 复用的代表坐标，内容相同可跳过 Gemmi 解析；内容改动时仍需读和解析整份 PDB/mmCIF 来确认各链的状态。Selector 只为原子内容、声明的链/序列或映射有变化的链重建原子表和几何索引。跨连接触和 SASA 按参与链重新核对依赖，任何参与链改变都会重算；最终选区、投影和 Loss 仍属于本轮。
 
-对 `.pdb`、`.ent`、`.cif` 和 `.mmcif`，每个 context 在首次读取坐标时绑定文件字节及解析后的来源路径，包括 `from_structures`、原始样本和没有生产者记录的结构。跨 context 准备缓存仍只用于符合前述来源条件的代表结构。HOLE 和 TMol 使用同一份绑定字节。HOLE 首先读取坐标时可以只使用 Bio 和原生工具，之后同一 context 的 Gemmi 选区按已绑定字节解析。TMol pose 和能量矩阵只在当前 context 内复用。其他后缀（如 `.cif.gz`）沿用后端原有的路径读取行为，不保证同路径替换后仍读到原内容。
+对 `.pdb`、`.ent`、`.cif` 和 `.mmcif`，每个 context 在首次读取坐标时绑定文件字节及解析后的来源路径，包括 `from_structures`、原始样本和没有生产者记录的结构。跨 context 准备缓存仍只用于符合前述来源条件的代表结构。HOLE、TMol 及 `select()` 的膜外表面选择器使用同一份绑定字节。HOLE 或膜外表面先读取坐标可只使用 Bio，之后同一 context 的 Gemmi 选区按已绑定字节解析。TMol pose 和能量矩阵只在当前 context 内复用。其他后缀（如 `.cif.gz`）沿用后端原有的路径读取行为，不保证同路径替换后仍读到原内容。
 
 在 1BRS 单独移动 D 链的 f102 CPU 回放中，A/B 原子表和索引、A↔B 距离及不含 D 的 SASA 均未重建；有关 D 的项目重算，Mutator 掩码与 Loss 分数和本轮全量重建逐位一致。计时、失败对照和复核入口见[代表坐标准备回放](../../verification/selector/preparation-replay.md)。这不是原生模型吞吐量。
 
@@ -211,6 +211,8 @@ Astrolabe-izo.65 起，在同路径替换输入坐标并禁执行后，原 conte
 `membrane()` 与 `membrane(region="outer")` 默认对物理链分别记录入选位置，再按 `complex`、`chain` 或 `segment` 做集合运算。新旧入口共用同一套几何：用已有的 Cₙ Cα 拟合轴，在膜厚范围内分轴向区间，取每区最大径向距离减去表面深度作下限。默认仍为膜厚 30 Å、表面深度 5 Å、区间宽 4 Å，径向原子为 Cα。旧 `membrane_outer_surface()` 和显式 `membrane(merge="any" / "all")` 保持原来的 chain-only 聚合。
 
 默认语义入口要求已声明的 Astrolabe 环状蛋白复合物（例如 `AA` 表示物理链 A、B 都属于设计链 A），以及一套与声明相符的坐标。可以由 evaluation 构建 context，也可以显式声明相同的物理链到 protomer 的映射。算法按坐标链出现顺序拟合过渡，因此要求实际物理标签与声明顺序一致；不按文件名推断成员，不重排坐标。每条链必须包含可对应到声明序列的标准氨基酸和 Cα，复合物至少两条蛋白链；同长度但序列不同、遗漏 Cα、成员或顺序不符都拒绝。仅用 `from_structures()` 推断链不声明环状成员。evaluation 可导出已有的 Pose；sample 不从 evaluation Pose 补坐标。
+
+Astrolabe-izo.71 在 f102 用 1BRS A 链构造两条各 108 位的 C2，分别以 PDB 和 mmCIF 验证。B-factor 先读取坐标后，原路径替换并删除，`membrane()` 在原 context 保留 A27/B27 位的完整掩码。新 context 读替换坐标后选 A21/B23 位。公开旧 merge 保持各自的原掩码，原评价的 Pose 路径映射保留。膜外表面先读取时，随后 B-factor 仍读同一份坐标。已复查无 Gemmi 的 Bio 路径、216 残基的原生 Rosetta Pose 回退、以及 `.cif.gz` 按后端原路径读取的兼容行为。回执参见 `/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-membrane-input-binding.JA5kyu8D/`。
 
 **f102 CPU 回放（基线 `5aefae7`）：** 固定原登记的 1BRS A 链 C2 PDB，两条链各 108 位。旧链模式在默认几何下选 58 个物理位置、在膜厚 20 Å / 深度 3 Å / 区间宽 5 Å / 径向原子 N 下选 34 个；新入口在两种设置上都逐位置相同。把同一 PDB 的 B 链四个位点沿径向移动，保持成员和序列不变。在这份非对称 C2 对照上：
 

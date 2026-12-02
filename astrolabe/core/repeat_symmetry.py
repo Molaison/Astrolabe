@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gzip
+from io import StringIO
 import math
 from collections import defaultdict
 from dataclasses import dataclass
@@ -301,25 +302,24 @@ def unique_protomer_chain_map(oligo_name: str) -> dict[str, str]:
     return mapping
 
 
-def load_structure(path: str | Path):
+def load_structure(path: str | Path, *, contents: bytes | None = None):
     from Bio.PDB import MMCIFParser, PDBParser  # type: ignore
 
     structure_path = Path(path)
     name = structure_path.name.lower()
-    is_cif = any(ext in name for ext in [".cif", ".mmcif"])
+    if contents is None:
+        is_cif = ".cif" in name or ".mmcif" in name
+    else:
+        is_cif = structure_path.suffix.lower() in {".cif", ".mmcif"}
     parser = MMCIFParser(QUIET=True) if is_cif else PDBParser(QUIET=True)
 
-    handle = None
-    try:
-        if name.endswith(".gz"):
-            handle = gzip.open(str(structure_path), "rt")
-            structure = parser.get_structure("repeat_symmetry", handle)
-        else:
-            structure = parser.get_structure("repeat_symmetry", str(structure_path))
-    finally:
-        if handle is not None:
-            handle.close()
-    return structure
+    if contents is not None:
+        with StringIO(contents.decode("utf-8"), newline=None) as handle:
+            return parser.get_structure("repeat_symmetry", handle)
+    if name.endswith(".gz"):
+        with gzip.open(str(structure_path), "rt") as handle:
+            return parser.get_structure("repeat_symmetry", handle)
+    return parser.get_structure("repeat_symmetry", str(structure_path))
 
 
 def save_structure(structure, output_path: str | Path, *, like_input: str | Path) -> None:
