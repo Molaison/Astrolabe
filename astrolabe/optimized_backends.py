@@ -465,18 +465,21 @@ def build_kit_selection(
         )
 
     source = data["source"]
+    runtime_revision = raw_spec.get("runtimeRevisions", {}).get(
+        requested_mode, source["revision"],
+    )
     root = None
     if verify_source:
         try:
             root = verify_source_checkout(
                 kit_root or ROOT / str(source["path"]),
-                str(source["revision"]),
+                str(runtime_revision),
             )
             _validate_kit_tree(root, kit)
         except (SourceUnavailableError, SourceRevisionMismatchError) as error:
             raise type(error)(
                 f"{backend_record.name} requires {kit} {requested_mode} "
-                f"at {source['revision']}: {error}"
+                f"at {runtime_revision}: {error}"
             ) from error
 
     spec = KitSpec(
@@ -512,7 +515,7 @@ def build_kit_selection(
         spec=spec,
         model_identity=identity,
         mode=requested_mode,
-        revision=str(source["revision"]),
+        revision=str(runtime_revision),
         env=env,
         activation_api=rule.activation_api,
         source_root=root,
@@ -826,6 +829,15 @@ def _validate_spec(name: str, spec: Mapping[str, Any]) -> None:
         isinstance(value, str) for value in install_args
     ):
         raise ValueError(f"Anthropic kit {name} has invalid installArgs")
+    revisions = spec.get("runtimeRevisions", {})
+    if not isinstance(revisions, dict) or any(
+        mode not in modes
+        or not isinstance(revision, str)
+        or len(revision) != 40
+        or any(character not in "0123456789abcdef" for character in revision)
+        for mode, revision in revisions.items()
+    ):
+        raise ValueError(f"Anthropic kit {name} has invalid runtimeRevisions")
 
 
 def _validate_kit_tree(root: Path, kit: str) -> None:

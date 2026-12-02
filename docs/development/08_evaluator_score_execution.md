@@ -443,7 +443,10 @@ CIF，与带 trace 的 `off` 对照仅写入时间不同，pLDDT 和 pTM 同值�
   两个请求共用 PID 3199876 和一次 daemon 加载。与隔离候选的 `off`
   配对，RMSD 为 0.81／0.08 Å，pLDDT 为 0.559599、0.546134。相对同一
   候选 `off`，`exact` 的两次 pLDDT 差值仍大于本次 `off` 复跑的差值。
-  发布版 kit 继续使用原 pin，两个 kit 修复保留在隔离候选。
+  Astrolabe 的 `exact` 选择器接受可从发布版复现的修复提交 `b9f19a8`，
+  `off` 选择器继续核对发布版 `f4f62fa`。用原 a13 SIF 验证了两个模式的
+  CLI 配置读取，并复现了发布版提交在 `exact` 选择器中的拒绝。GPU
+  的数值记录来自上面的同一 kit 修订和原 GPU 候选。
 - **ESMFold2 Full**。在原 TY3 H800 GPU 6 的归档上，以残基编号限制 USalign 的
   对应关系。两对 `off`／`exact` 均是 65/65 Cα、0.01 Å。`off` 两请求之间为
   0.00 Å，`exact` 两请求之间为 0.01 Å，均按 USalign 的显示精度。对应

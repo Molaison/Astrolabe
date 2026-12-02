@@ -35,6 +35,9 @@ kits:
     modes: ["off", exact, fast, big]
     installArgs: []
     weightsEnv: CHAI_DOWNLOADS_DIR
+    # Resident-worker fixes in patches/vendor/chai1_opt/worker-compat.mbox.
+    runtimeRevisions:
+      exact: b9f19a8114260172491d792428516664841d1915
   esm_if1:
     softwareIds: [esmif]
     role: replacement

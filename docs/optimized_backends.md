@@ -105,7 +105,7 @@ evaluator registry (20 backends; `mol1` and `mol-1` count as one).
 | Exact structures delivered on H800; numerical parity open | ESMFold2, Protenix v2 | ESMFold2 reported a configured provider. The Protenix candidate reported an applied provider after binding the runner hooks. Both showed coordinate differences under the existing seed and precision settings. |
 | Same-input GPU parity for the pinned deployment | RF3 | Two corresponding stock and exact samples matched coordinates and confidence on the same RTX 3090. This deployment uses the kit's patched interpreter and Foundry `4010e3e2e`. |
 | Served GPU path verified; numerical differences measured | OpenDDE 1.1.1 | Both modes delivered two matched 20-residue requests on the same RTX 3090. Each worker loaded once. The paired Cα RMSDs were 0.00 and 0.01 Å at USalign's display precision, and both pairs showed confidence differences. |
-| Candidate exact structures delivered; numerical parity open | Chai-1 | The published kit refuses the allocator policy in-process. A local candidate exports it before probing CUDA and keeps the public result type serializable. Two stock and exact pairs on the same RTX 3090 showed coordinate and confidence differences. |
+| Exact worker compatibility patch available; numerical parity open | Chai-1 | Explicit `exact` uses the allocator and result serialization fixes. Two stock and exact pairs from the patched kit on the same RTX 3090 showed coordinate and confidence differences. |
 | Published kit pins a different model | licensed AF3, Boltz-1, ESMFold v1 | The real Astrolabe CLI refused these three exact requests. The corresponding kits pin OF3-converted P2, Boltz-2 and ESMFold2. |
 | No corresponding kit for this backend | AF2, Mol-1, RhoFold, DRfold2, NUMonomer, Zfold, RNAbpFlow, BioEmu2 | AF2 initial-guess is not the generic AF2 evaluator. BioEmu2 generates an ensemble; a predicted structure is not a substitute. |
 | No neural prediction | Sequence, Dummy, generated structures, Rosetta crystal scoring | Keep the existing evaluation; there is no learned forward to replace. |
@@ -174,6 +174,24 @@ component loader with the native Astrolabe CPU-offload cache. The f102
 Astrolabe SIF has Chai 0.6.1 but the kit refused it because the installed files
 do not match the wheel. Using a stock wheel also cannot stand in for a task
 that requires capabilities exclusive to the constraints fork.
+
+For `mode: exact`, use a clean kit checkout at
+`b9f19a8114260172491d792428516664841d1915` as `kit_root`. From the published
+kit revision `f4f62fa6592ae4938d49b1757bea0cfeff9f468e`, apply the two commits
+in [worker-compat.mbox](../patches/vendor/chai1_opt/worker-compat.mbox) with
+their original committer identity and dates:
+
+```bash
+git -C "$kit_root" -c user.name=molaison_cluster -c user.email=sub2pro@foxmail.com \
+  -c commit.gpgSign=false am --committer-date-is-author-date \
+  "$astrolabe_root/patches/vendor/chai1_opt/worker-compat.mbox"
+```
+
+Install the kit from this checkout in the worker interpreter. The first
+commit exports the allocator before the Torch GPU probe. The second keeps
+the public `StructureCandidates` type name for daemon replies. Use the
+published revision for `mode: off`.
+
 The gate is visible in the pinned
 [`check_pins.py` byte comparison](https://github.com/anthropics/uplifting-biomolecular-modeling/blob/f4f62fa6592ae4938d49b1757bea0cfeff9f468e/chai1/stock/check_pins.py#L174)
 and

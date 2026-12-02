@@ -1,0 +1,80 @@
+From 4cbaad61d5c0d8f151e121216fd27fd8e3b56427 Mon Sep 17 00:00:00 2001
+From: molaison_cluster <sub2pro@foxmail.com>
+Date: Wed, 2 Dec 2026 10:07:36 +0800
+Subject: [PATCH 1/2] Export Chai allocator policy before probing CUDA
+
+---
+ chai1/opt/chai1_opt/stack.py | 14 +++++++++++---
+ 1 file changed, 11 insertions(+), 3 deletions(-)
+
+diff --git a/chai1/opt/chai1_opt/stack.py b/chai1/opt/chai1_opt/stack.py
+index ae2bb0db99cfbd4d6a3da6ec6883a71816335eb6..518a32244e7bf4abf728379e5aaa935d03d8214b 100644
+--- a/chai1/opt/chai1_opt/stack.py
++++ b/chai1/opt/chai1_opt/stack.py
+@@ -723,7 +723,7 @@ def strict_stack_refusal(rep: dict) -> Optional[str]:
+     return None
+ 
+ 
+-def gates(rep: dict, need_gpu: bool = True, use_torch: bool = False) -> Optional[str]:
++def gates(rep: dict, need_gpu: bool = True, use_torch: bool = False, *, install_allocator: bool = False) -> Optional[str]:
+     """Declared variables -> kit present -> stock pin -> the STACK record's strict switch -> the mode's capability on this box (a C compiler
+     for Triton-kernel modes) -> weights -> GPU (the core pin is activate's statement one, before this). Returns the first refusal (None = all
+     pass); fills the report's facts."""
+@@ -766,6 +766,12 @@ def gates(rep: dict, need_gpu: bool = True, use_torch: bool = False) -> Optional
+         for note in (weights_note(wid), weights_memo_note(wid)):
+             if note:
+                 rep.setdefault("notes", []).append(note)
++    if install_allocator and "alloc" in rep["optin"]:
++        try:
++            # The Torch GPU probe initializes CUDA while reading device properties.
++            rep["optin_applied"] = _alloc.export()
++        except _alloc.LeverUnavailable as exc:
++            return str(exc)
+     g = gpu_info(use_torch=use_torch)
+     rep["gpu"] = g
+     rep["stack_key"] = stack_key(cc=g.get("cc")) if g.get("visible") else None
+@@ -915,7 +921,7 @@ def activate(mode: str, *, strict: bool = False, trigger: Optional[str] = None,
+     if why:
+         return _refuse(rep, why, strict, dry_run)
+     km = modes.kit_mode(mode)
+-    why = gates(rep, need_gpu=True, use_torch=not dry_run)
++    why = gates(rep, need_gpu=True, use_torch=not dry_run, install_allocator=not dry_run)
+     if why:
+         return _refuse(rep, why, strict, dry_run)
+     rep["levers_not_applicable"] = [] if route == "driver" else [n for n in km.lever_names if n not in km.in_process]
+@@ -964,7 +970,9 @@ def activate(mode: str, *, strict: bool = False, trigger: Optional[str] = None,
+         if is_oom(e): raise                                       # noqa: E701
+         return _refuse(rep, f"the deterministic recipe (det={det}) failed: {e!r}", strict, dry_run)
+     try:
+-        rep["optin_applied"] = apply_optin_pre(optin, torch)               # tf32 / alloc: after the recipe, before the eager stack installs (its graph capture and first CUDA allocation read them)
++        rep.setdefault("optin_applied", {}).update(
++            apply_optin_pre(optin, torch, export_alloc=False)
++        )                                                               # tf32 after the recipe; the GPU gate already exported alloc
+     except _alloc.LeverUnavailable as e:
+         return _refuse(rep, str(e), strict, dry_run)
+     except Exception as e:  # noqa: BLE001
+
+From b9f19a8114260172491d792428516664841d1915 Mon Sep 17 00:00:00 2001
+From: molaison_cluster <sub2pro@foxmail.com>
+Date: Wed, 2 Dec 2026 10:12:33 +0800
+Subject: [PATCH 2/2] Publish the Chai tail writer result under its protocol
+ type name
+
+---
+ chai1/opt/chai1_opt/postproc.py | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/chai1/opt/chai1_opt/postproc.py b/chai1/opt/chai1_opt/postproc.py
+index 0e2c6a1af820dda1273c60840e60ea94fdc5c8cc..655c3f578d1f92c6d0371e3594d249b109b434a9 100644
+--- a/chai1/opt/chai1_opt/postproc.py
++++ b/chai1/opt/chai1_opt/postproc.py
+@@ -217,6 +217,9 @@ def _joined_candidates(C1, ts: _TailState):
+                 sup()
+ 
+     StructureCandidates.__module__ = Base.__module__
++    # The replacement is published at the upstream module's public name.
++    # Keep that identity when a resident worker serializes its result.
++    StructureCandidates.__qualname__ = Base.__qualname__
+     StructureCandidates.chai1_opt_lever = "tailasync"
+     return StructureCandidates
+ 
