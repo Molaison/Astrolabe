@@ -1375,21 +1375,15 @@ def _prediction_capture(mode, data, directory, request_id, frozen_plan, sample_p
 
         return {"capture": partial(capture_sample_confidence, request_id=request_id,
                                    plan=sample_plan, data=data)}
-    from .configured_frozen_af3 import capture_frozen_af3, configured_confidence_plan
+    from .configured_frozen_af3 import capture_frozen_af3
 
     required, contact_plan, region_plan, mixed_plan, summary_plan = frozen_plan
 
     def capture(evaluator, inputs, runtime_config):
-        if required:
-            plan = configured_confidence_plan(inputs, mixed=bool(mixed_plan or summary_plan))
-            for state, queries in required.items():
-                for query in queries:
-                    if query not in plan.get(state, ()):
-                        raise ValueError(f"{state}: {_FROZEN_AF3} does not cover {query}")
         return capture_frozen_af3(
             evaluator, inputs, runtime_config, data=data, directory=directory, request_id=request_id,
-            contact_plan=contact_plan, region_plan=region_plan, mixed_plan=mixed_plan,
-            summary_plan=summary_plan,
+            required_queries=required, contact_plan=contact_plan, region_plan=region_plan,
+            mixed_plan=mixed_plan, summary_plan=summary_plan,
             sample_plan=sample_plan,
             protein_ipsae2=any(len(fold.chains) > 1 for fold in inputs.values()),
         )
@@ -2469,6 +2463,18 @@ def _run_configured_refinement_locked(
                             },
                         },
                     )
+                if search.prediction_artifact == _FROZEN_AF3 and root_prediction_import is None:
+                    from .configured_frozen_af3 import validate_frozen_af3_inputs
+                    from .control_journal import _CHECKPOINT
+
+                    # Once control has admitted work, recovery owns its outcome.
+                    if not search.resume or runtime.load("control/state", _CHECKPOINT) is None:
+                        required, contacts, regions, mixed, summaries = frozen_plan
+                        inputs = run_module.construct_standard_input(list(assemblies), args.seed)
+                        validate_frozen_af3_inputs(
+                            inputs, required_queries=required, contact_plan=contacts,
+                            region_plan=regions, mixed_plan=mixed, summary_plan=summaries,
+                        )
                 spec = NativeRefinementSpec(
                     output=output,
                     seed=repeat.seed,
