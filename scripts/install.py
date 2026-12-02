@@ -346,7 +346,11 @@ SOFTWARE_IMPORT_SMOKE_MODULES = {
     "esm2-runtime": ("esm2",),
     "anarcii": ("anarcii",),
     "abnumber": ("abnumber", "anarci"),
+    "prody": ("prody",),
+    "biotite": ("biotite",),
+    "gemmi": ("gemmi",),
 }
+SYSTEM_SMOKE_PROGRAMS = {"kalign": ("kalign",), "cxx": ("g++",)}
 RUNTIME_SUBMODULE_PATHS = (
     "vendor/fakeroot",
     "vendor/abseil-cpp-source",
@@ -3743,6 +3747,11 @@ def _write_software_manifest(
                         not files
                         and spec.asset_policy in {"container", "bundled-build", "bundled-binary"}
                     )
+                    or (
+                        not files and name in {*SYSTEM_SMOKE_PROGRAMS, "hmmer"}
+                        and container_identity is not None
+                        and container_identity.get("import_smoke_passed") is True
+                    )
                     or (bool(files) and all(item["ready"] for item in files)),
                     "resources": files,
                 }
@@ -4145,12 +4154,16 @@ def _run_import_smoke(
     selected: Iterable[str] | None = None,
 ) -> None:
     modules = CONTAINER_IMPORT_SMOKE_MODULES
+    programs = []
     if selected is not None:
         resolved = ["astrolabe"]
         for name in selected:
             for module in SOFTWARE_IMPORT_SMOKE_MODULES.get(name, ()):
                 if module not in resolved:
                     resolved.append(module)
+            programs.extend(SYSTEM_SMOKE_PROGRAMS.get(name, ()))
+            if name == "hmmer":
+                programs.extend(args.hmmer_programs)
         modules = tuple(resolved)
     modules_literal = repr(modules)
     code = (
@@ -4175,6 +4188,12 @@ def _run_import_smoke(
             "; import runpy; "
             "runtime_check=runpy.run_path('/opt/Astrolabe/scripts/installation/container_runtime.py'); "
             "runtime_check['verify_runtime'](pathlib.Path('/opt/Astrolabe'))"
+        )
+    if programs:
+        code += (
+            f"; import shutil; missing=[program for program in {programs!r} if not shutil.which(program)]"
+            "; assert not missing, 'Selected executables missing: ' + ', '.join(missing)"
+            f"; print('container executables found:', ','.join({programs!r}))"
         )
     if selected is not None and "esmfold" in set(selected):
         code += (
@@ -6080,6 +6099,7 @@ def main(argv: list[str] | None = None) -> int:
         env_prepends.append(("LD_LIBRARY_PATH", "/host-libs/libgfortran3"))
         env_defaults["APPTAINERENV_LD_LIBRARY_PATH"] = "/host-libs/libgfortran3"
 
+    runtime_markers = {}
     if "fpocket" in selected_set:
         managed = root / "envs" / "fpocket"
         if fpocket_uses_default:
@@ -6092,6 +6112,7 @@ def main(argv: list[str] | None = None) -> int:
                     _require_path(binary, label=key, executable=True)
             else:
                 binary = _fpocket_host_binary(command, label=key)
+            runtime_markers.setdefault("fpocket", []).append(binary)
             prefix = binary.parent.parent
             if from_managed or (binary.parent.name == "bin" and (prefix / "conda-meta").is_dir()):
                 _append_bind(binds, prefix, f"{prefix}:ro")
@@ -6120,6 +6141,7 @@ def main(argv: list[str] | None = None) -> int:
             except ValueError as exc:
                 raise SystemExit(str(exc)) from exc
         if python.is_file():
+            runtime_markers["propka"] = [python]
             _bind_selected_site_environment(
                 {PROPKA_PYTHON_KEY: str(python.absolute())}, binds=binds,
                 env_defaults=env_defaults, overridden=set(),
@@ -6131,6 +6153,7 @@ def main(argv: list[str] | None = None) -> int:
             _require_path(prefix / "bin" / "hole", label="HOLE2", executable=True)
             _require_path(radius, label="HOLE2 radius table")
         _append_bind(binds, prefix, f"{prefix}:ro")
+        runtime_markers["hole"] = [prefix / "bin" / "hole", radius]
         _prepend_container_path(env_defaults, str(prefix / "bin"))
         env_defaults["GH_HOLE_RADIUS_FILE"] = str(radius)
     elif "hole" in selected_set:
@@ -6169,6 +6192,7 @@ def main(argv: list[str] | None = None) -> int:
             for program in args.hmmer_programs:
                 binary = _require_path(hmdir / program, label=f"HMMER {program}", executable=True)
                 _append_bind(binds, binary, f"{container_bindir}/{program}:ro")
+                runtime_markers.setdefault("hmmer", []).append(binary)
             # Apptainer prepends to the image's PATH, including its Python.
             _prepend_container_path(env_defaults, container_bindir)
         elif "hmmer" in site_software:
@@ -6247,6 +6271,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     if "af3-turboab" in selected_set:
         markers["af3-turboab"] = turboab_files
+    markers.update(runtime_markers)
     if not args.dry_run:
         deferred_prefetch = (
             selected_set & CONTAINER_PREFETCH_SOFTWARE
