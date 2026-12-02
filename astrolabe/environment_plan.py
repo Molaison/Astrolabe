@@ -351,6 +351,7 @@ def plan_command_environment(task_plans, command):
             "required_paths": {key: _absolute_site_path(value) for key, value in command.required_paths.items()},
             "manual": list(command.manual),
             "notes": list(command.notes),
+            "python_extras": list(command.python_extras),
             "core_only": command.core_only,
             "configuration_count": len(plans),
         },
@@ -364,6 +365,8 @@ def _command_path(value):
 
 def _backend_resource(resource):
     path = resource["path"]
+    if resource["literal"].startswith("${") and "${" in path:
+        path = resource["literal"]
     if not resource["executable"] or "/" in path:
         path = _absolute_site_path(path)
     return {**resource, "path": path}

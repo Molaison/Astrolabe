@@ -924,6 +924,15 @@ read the mounted IgG database, ran Jackhmmer and passed strict Doctor.
 An explicitly supplied VHH-only directory was rejected for the IgG task.
 The check reused an existing image and ran no GPU inference.
 
+Standalone commands declare their own Python extras, executables, site paths,
+and model configurations. `refine interface` and `posthoc refold-run` can
+select multiple configurations without launching the workflow. Software plans
+show which component requested each dependency and which host recipes will
+run. Configuration fields that point to explicit resources carry their
+consumer paths through to the generated runner's Doctor checks. OpenDDE v1
+selects template and RNA FASTAs independently. Protenix selects weights from
+the effective constraint options while retaining its required CCD files.
+
 The shared image owns a single locked Python/CUDA runtime. A partial image
 installs selected roots and their locked dependency closure. An incremental
 image adds missing software to an explicit read-only parent SIF; an image

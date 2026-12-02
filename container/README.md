@@ -33,12 +33,11 @@ python scripts/install.py --config /path/to/run.yaml --overlay /path/to/site.yam
 ./scripts/astrolabe setup --dry-run --command run --task release_protein
 ```
 
-Use `--command` with `run`, `paper run`, and the design, refine, and benchmark
-presets that compose a run configuration. Installer options go before
-`--command`. You can choose the generated site profile with `--site-name`.
-The successful install prints the runner to use for that command. Specialized
-workflows such as `refine interface` and `posthoc refold-run` have independent
-configuration and use the explicit site/software installation routes below.
+Use `--command` with the full Astrolabe invocation. Installer options go
+before `--command`. `refine interface` and `posthoc refold-run` resolve
+requirements from their selected cases or manifest rows. CPU commands use the
+CPU package and its selected extras. Model setup prints a runner for the
+generated site profile. You can choose its name with `--site-name`.
 
 `--config` uses the same layering as `astrolabe run --standalone`.
 `--task` and `--config` may be combined to layer a standalone file over a
@@ -90,10 +89,11 @@ versions are not claimed to match the managed image.
 | Selected tool | Installation routes |
 |---|---|
 | AF2, AF3, Boltz, Chai-1, Protenix, RhoFold, ESM and MPNN families | Install the selected shared-prefix code; supply authorized assets or use the catalog's supported prefetch. |
-| HMMER, USalign, DSSP, Open Babel, AutoDock Vina, Meeko | Install the selected image tool or supply the matching installer path. HMMER also recognizes the selected executables on PATH when they share a bin directory. |
-| AutoDock-GPU/AutoGrid4, HADDOCK3, fpocket | Use an existing executable or install upstream and bind it. The installer recognizes these selected tools on PATH; HADDOCK3 also accepts an explicit wheel. |
+| HMMER, Kalign, USalign, DSSP, Open Babel, AutoDock Vina, Meeko | Install the selected image tool. HMMER also recognizes selected executables on PATH when they share a bin directory. Supply site executables through the applicable path options. |
+| fpocket, PROPKA, HOLE2 | Prepare a selected isolated host environment or reuse configured site tools. New HOLE scans without site settings use the pinned executable and matching radius table. Saved scans retain their configured inputs. |
+| AutoDock-GPU/AutoGrid4, HADDOCK3 | Bind the site executables. HADDOCK3 also accepts an explicit wheel. |
 | DPLM, Biohub ESMFold2, OpenDDE, RPXDock, RAPiDock, SurfDesign/SurfPro and Mol-1 | Use the applicable `--setup-host-envs` recipe or provide an existing compatible interpreter, source and assets. RAPiDock remains disabled as a Predocker. |
-| RF3/RFD3, RFD4, BioEmu2, RNA evaluators, Proton-PottsMPNN, DynamicMPNN, CarbonDesign and PLACER | Supply the pinned or configured site runtime. Mount its Python, source and assets via the corresponding options or `--extra-bind`; keep paths in the task/environment pointed at the mounted locations. |
+| RF3/RFD3, RFD4, BioEmu2, RNA evaluators, Proton-PottsMPNN, DynamicMPNN, CarbonDesign, vdM Designer and PLACER | Supply the selected site runtime and assets. RF3 and RFD3 can fetch their own checkpoints and share one site Foundry runtime. `--extra-bind` can map assets into an existing site layout. |
 | PyRosetta, Rosetta CLI tools, AnAnaS, DAlphaBall | Keep the existing license gates for licensed build features. DAlphaBall is bundled; provide its compatible `libgfortran.so.3` directory if the loader needs it. |
 
 Use `--site-software NAME` when supplying a selected image-backed tool through

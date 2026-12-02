@@ -95,14 +95,28 @@ when `--dry-run` is omitted.
 To prepare the environment for a particular invocation, put its full
 Astrolabe argument list after `setup --command`. Installer arguments go
 before `--command`. The JSON plan reports direct software choices, named
-dependencies, selected host environments, and inputs supplied by the site.
+dependencies, selected host environments, Python extras, and inputs supplied
+by the site. Each software entry lists `requires` and `required_by`.
 The installer reuses the image for matching build features and gives different
 site bindings separate default profiles. Set `--site-name` to choose a profile
 explicitly.
 
 ```bash
 astrolabe setup --json --command run --task release_protein
+astrolabe setup --json --command posthoc refold-run \
+  --manifest refold.jsonl --out-root refold
 ```
+
+CPU commands reuse the calling Python when its dependencies are ready. Setup
+prepares an isolated `envs/cpu` under the installation root when packages are
+missing, prints the command that uses it, and leaves the calling Python alone.
+The `design vdm-library build` and `missing-originals` commands request the
+`vdm-library` extra. `inspect` and the demo use the base CPU package.
+
+Task-specific plans use the same input and output arguments as the target
+command. Setup resolves them without running the analysis or predicting a
+structure. An actual setup still needs any selected licensed weights, local
+databases, or custom runtimes shown in the plan.
 
 ## Choose a profile
 

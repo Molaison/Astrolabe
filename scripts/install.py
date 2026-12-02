@@ -3259,6 +3259,7 @@ def _preflight_selected_resources(
     dry_run: bool,
     skip_submodules: bool,
     allow_missing_af3: bool,
+    prepare_rapidock_source: bool,
     opendde_assets: Path,
     rapidock_repo: Path,
     rapidock_weights: Path,
@@ -3285,7 +3286,7 @@ def _preflight_selected_resources(
         for path in markers["alphafold3"]:
             _require_path(path, label="AF3 weights")
 
-    if "rapidock" in selected_set:
+    if "rapidock" in selected_set and not prepare_rapidock_source:
         _require_path(rapidock_repo, label="RAPiDock repository")
     if selected_set & {"rf3", "rfd3"}:
         _require_path(rf3_repo, label="Foundry RF3/RFD3 repository")
@@ -4557,9 +4558,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.list_software or args.list_software_json:
         print_catalog(as_json=bool(args.list_software_json))
         return 0
-    from astrolabe.environment_plan import IMAGE_SOFTWARE, LICENSED_IMAGE_SOFTWARE
-    from astrolabe.ph_protocol import PROPKA_PYTHON_KEY
-
     args.task_requirements = None
     selection = None
     runner_commands: dict[str, str] = {}
@@ -4582,6 +4580,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.plan and not from_config:
         raise SystemExit("--plan requires --command, --task or --config.")
     try:
+        from astrolabe.environment_plan import IMAGE_SOFTWARE, LICENSED_IMAGE_SOFTWARE
+        from astrolabe.ph_protocol import PROPKA_PYTHON_KEY
+
         if from_config:
             from omegaconf.errors import OmegaConfBaseException
             from hydra.errors import HydraException
@@ -4644,6 +4645,16 @@ def main(argv: list[str] | None = None) -> int:
                 args.software or (LEGACY_FULL_SOFTWARE if full_needed else ("core",))
             )
     except ImportError as exc:
+        if not args.plan and not args.dry_run and isinstance(exc, ModuleNotFoundError):
+            from astrolabe.onboarding import prepare_cpu_runtime
+
+            python = prepare_cpu_runtime(_expand(args.root), source=REPO_ROOT)
+            if python is not None and Path(sys.executable).absolute() != python:
+                source_argv = list(sys.argv[1:] if argv is None else argv)
+                return subprocess.run(
+                    [str(python), "-I", __file__, *source_argv],
+                    env={**os.environ, "ASTROLABE_SETUP_CPU_PYTHON": str(python)}, check=False,
+                ).returncode
         raise SystemExit(f"Task composition needs the AstroLabe CPU installation: {exc}") from exc
     except (ValueError, OSError) as exc:
         raise SystemExit(str(exc)) from exc
@@ -4813,7 +4824,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.dry_run:
             print(f"+ prepare CPU environment if needed under {_expand(args.root) / 'envs' / 'cpu'}")
         else:
-            python = prepare_cpu_runtime(_expand(args.root), source=REPO_ROOT)
+            python = prepare_cpu_runtime(
+                _expand(args.root), source=REPO_ROOT, extras=command_deps["python_extras"],
+            )
+            bootstrap_python = os.environ.get("ASTROLABE_SETUP_CPU_PYTHON")
+            if python is None and bootstrap_python == sys.executable:
+                python = Path(bootstrap_python)
             prepared_cpu_command(python, args.command)
         return 0
     if command_deps:
@@ -5086,8 +5102,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     rapidock_repo, _rapidock_repo_from_env = site_path("rapidock", args.rapidock_repo, "GH_RAPIDOCK_REPO"
     )
+    prepare_rapidock_source = (
+        rapidock_repo is None and args.setup_host_envs and "rapidock" not in site_software
+    )
     if rapidock_repo is None:
-        rapidock_repo = root / "repos" / "RAPiDock"
+        repo_root = _expand(args.clone_root) if args.clone_root else root / "repos"
+        rapidock_repo = repo_root / "RAPiDock"
     rapidock_weights, _rapidock_weights_from_env = site_path("rapidock", args.rapidock_weights, "GH_WEIGHT_RAPIDOCK"
     )
     if rapidock_weights is None:
@@ -5170,6 +5190,7 @@ def main(argv: list[str] | None = None) -> int:
         dry_run=args.dry_run,
         skip_submodules=args.skip_submodules,
         allow_missing_af3=args.allow_missing_af3,
+        prepare_rapidock_source=prepare_rapidock_source,
         opendde_assets=opendde_assets,
         rapidock_repo=rapidock_repo,
         rapidock_weights=rapidock_weights,
@@ -5375,6 +5396,8 @@ def main(argv: list[str] | None = None) -> int:
         host_env_only = tuple(name for name in host_env_only if not existing_pythons.get(name))
     if host_env_only is not None and not opendde_asset_rel_paths:
         host_env_only = tuple(name for name in host_env_only if name != "opendde_assets")
+    if host_env_only is not None and not prepare_rapidock_source:
+        host_env_only = tuple(name for name in host_env_only if name != "rapidock_assets")
     surface_env = {}
     if "surfdesign" in selected_set:
         surface_env.update(

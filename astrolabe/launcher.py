@@ -288,6 +288,10 @@ def main(argv=None):
     try:
         from astrolabe.cli import main as cli_main
     except ModuleNotFoundError as error:
+        if words[:1] == ["setup"] and "--debug" not in argv:
+            from astrolabe.onboarding import setup_from_bootstrap
+
+            return setup_from_bootstrap(words[1:])
         if "--debug" in argv:
             raise
         print(f"astrolabe: missing CLI dependency {error.name!r} in {sys.executable}", file=sys.stderr)
