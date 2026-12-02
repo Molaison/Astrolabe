@@ -30,7 +30,8 @@ class _CoordinateInput:
 
     @classmethod
     def capture(cls, source: str) -> _CoordinateInput:
-        path = pathlib.Path(source).expanduser()
+        # RAPiDock uses the filename to distinguish a structure from a sequence.
+        path = pathlib.Path(source).expanduser().resolve(strict=True)
         contents = path.read_bytes()
         return cls(path.name, contents, hashlib.sha256(contents).hexdigest())
 

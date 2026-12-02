@@ -96,8 +96,10 @@ observations are in
 The runner captures both coordinate files once per call. A v6 cache key uses
 the captured bytes and file suffix for each role. A native request stages those
 bytes under its retained request directory. The protein and peptide keep their
-filenames in separate directories. The daemon's output directory is separate
-from both inputs so its ranked-PDB scan only sees outputs.
+resolved target filenames in separate directories. A suffixless symbolic link
+to a PDB therefore reaches the daemon with the target's `.pdb` suffix.
+The daemon's output directory is separate from both inputs so its ranked-PDB
+scan only sees outputs.
 
 A verified cache hit does not stage files or send a request. A v6 bank
 records both staged coordinate references with the ordered candidates.
@@ -114,6 +116,10 @@ dispatch, including with response caching disabled. A cold hit for renamed
 copies and a v6 cursor restore each issued zero additional dock requests.
 The recorded paths, receipts and commands are in
 `/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-izo70-rapidock-inputs.mZ02nIqS`.
+The suffixless-link replay verified `.pdb` dispatch and zero additional docks
+on cold reads through the link or target for both relative and absolute links.
+Its receipts are in
+`/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-izo70-rapidock-links.5qgpRk3J`.
 
 ## Compatibility and recovery
 
