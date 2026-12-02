@@ -5965,10 +5965,12 @@ def main(argv: list[str] | None = None) -> int:
         env_key="GH_RAPIDOCK_PYTHON",
         required=selected_required("rapidock"),
         label="RAPiDock Python",
+        dry_run=args.dry_run,
     )
     if selected_required("rapidock"):
         _require_path(rapidock_repo, label="RAPiDock repository")
-        _require_path(rapidock_weights, label="RAPiDock checkpoint directory")
+        if not args.dry_run:
+            _require_path(rapidock_weights, label="RAPiDock checkpoint directory")
         _append_bind(binds, rapidock_repo, "/ext/rapidock")
         _append_bind(binds, rapidock_weights, "/models/rapidock")
         env_defaults["GH_RAPIDOCK_REPO"] = "/ext/rapidock"
@@ -5990,13 +5992,15 @@ def main(argv: list[str] | None = None) -> int:
         )
         env_defaults["GH_RF3_REPO"] = "/ext/rf3"
     if selected_required("rf3"):
-        _require_path(rf3_checkpoint, label="RF3 checkpoint")
         assert rf3_checkpoint is not None
+        if not args.dry_run:
+            _require_path(rf3_checkpoint, label="RF3 checkpoint")
         _append_bind(binds, rf3_checkpoint, "/models/rf3/model.pt")
         env_defaults["GH_WEIGHT_RF3"] = "/models/rf3/model.pt"
     if selected_required("rfd3"):
-        _require_path(rfd3_checkpoint, label="RFD3 checkpoint")
         assert rfd3_checkpoint is not None
+        if not args.dry_run:
+            _require_path(rfd3_checkpoint, label="RFD3 checkpoint")
         _append_bind(binds, rfd3_checkpoint, "/models/rfd3/model.pt")
         env_defaults["GH_WEIGHT_RFD3"] = "/models/rfd3/model.pt"
 
