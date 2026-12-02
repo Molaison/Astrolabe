@@ -1,6 +1,8 @@
 """Map selected trajectory components to installation owners without loading models."""
 from __future__ import annotations
 
+import os
+from pathlib import Path
 import re
 
 from astrolabe.af3_turboab_assets import DATABASE_ENV
@@ -11,7 +13,7 @@ from astrolabe.runtime_requirements import task_requirements
 from astrolabe.runtime_usage import (
     _used_evaluator_aliases, analyze_runtime_usage, selected_mutator_aliases,
 )
-from astrolabe.software_catalog import SOFTWARE, resolve_software, selected_submodules
+from astrolabe.software_catalog import SOFTWARE, resolve_software, selected_host_envs, selected_submodules
 
 # Build features with concrete recipes. Names absent here either use a host
 # environment, explicit site resources, or source/checkpoints already in-tree.
@@ -45,6 +47,37 @@ _PROCESSOR_SOFTWARE = {
     "align": (),
     "hotspot_reference_align": (),
 }
+_OPENDDE_SEARCH_FILES = {
+    "use_template": {
+        "seqres_database_path": "pdb_seqres_2022_09_28.fasta",
+    },
+    "use_rna_msa": {
+        "ntrna_database_path": "nt_rna_2023_02_23_clust_seq_id_90_cov_80_rep_seq.fasta",
+        "rfam_database_path": "rfam_14_9_clust_seq_id_90_cov_80_rep_seq.fasta",
+        "rna_central_database_path": "rnacentral_active_seq_id_90_cov_80_linclust.fasta",
+    },
+}
+
+
+def _absolute_site_path(value):
+    if isinstance(value, str) and value.strip() and "${" not in value and value != "???":
+        return str(Path(os.path.expandvars(value)).expanduser().absolute())
+    return value
+
+
+def selected_environment_paths(cfg, keys):
+    """Resolve only environment values used by this task, leaving missing paths visible."""
+    from omegaconf import OmegaConf
+    from omegaconf.errors import OmegaConfBaseException
+
+    paths = {}
+    for key in keys:
+        try:
+            value = OmegaConf.select(cfg, key)
+        except OmegaConfBaseException:
+            value = None
+        paths[key] = _absolute_site_path(value) if isinstance(value, str) else None
+    return paths
 
 
 def _uses_runner_env(expression, variable):
@@ -165,6 +198,8 @@ def selected_configuration(cfg, *, runner_commands: dict[str, str] | None = None
                     if "python_bin" in merged:
                         terms[alias]["python_bin"] = command_value(merged, family, alias, "python_bin")
                     fields.extend(("model_name", "load_checkpoint_path"))
+                    for search_files in _OPENDDE_SEARCH_FILES.values():
+                        fields.extend(search_files)
                     # Preserve the site's root as an environment requirement,
                     # but resolve an explicitly configured per-term root.
                     if "opendde_root_dir" in merged:
@@ -218,6 +253,7 @@ def plan_environment(raw, *, requirements=None):
         requirements = task_requirements(raw, inspect_installation=False)
     required = {}
     turboab_databases = {}
+    opendde_databases = {}
 
     def add(name, reason):
         reasons = required.setdefault(name, [])
@@ -232,8 +268,19 @@ def plan_environment(raw, *, requirements=None):
             names = _MODEL_SOFTWARE[family, kind]
             if family == "evaluator" and kind == "opendde":
                 defaults = (raw.get("evaluator") or {}).get("opendde") or {}
-                if definition.get("model_name", defaults.get("model_name")) == "opendde_v2":
+                options = {**defaults, **definition}
+                if options.get("model_name") == "opendde_v2":
                     names = ("opendde-v2",)
+                else:
+                    for flag, search_files in _OPENDDE_SEARCH_FILES.items():
+                        if str(options.get(flag)).strip().lower() not in {"true", "1", "yes", "on"}:
+                            continue
+                        for field, filename in search_files.items():
+                            opendde_databases[f"evaluator.evaluator_terms.{alias}.{field}"] = {
+                                "path": _absolute_site_path(options.get(field)),
+                                "opendde_root": _absolute_site_path(options.get("opendde_root_dir")),
+                                "relative_path": f"search_database/{filename}",
+                            }
             for name in names:
                 add(name, f"{family}.{family}_terms.{alias}")
             if family == "evaluator" and kind == "alphafold3" and definition.get("turboab") is not None:
@@ -302,12 +349,14 @@ def plan_environment(raw, *, requirements=None):
         add("pyrosetta", "selected losses, mutator options, hooks or enable_pyrosetta")
     for reason in requirements["required_dalphaball"]:
         add("dalphaball", reason)
-    selected = resolve_software(required)
+    roots = list(required)
+    selected = resolve_software(roots)
     for name in selected:
         for dependency in SOFTWARE[name].requires:
             add(dependency, f"software.{name}")
     return {
         "software": list(selected),
+        "software_roots": roots,
         "components": {
             name: {
                 "required_by": required[name],
@@ -315,17 +364,23 @@ def plan_environment(raw, *, requirements=None):
                 "recipe": SOFTWARE[name].asset_source,
                 "asset_policy": SOFTWARE[name].asset_policy,
                 "license_id": SOFTWARE[name].license_id,
+                "requires": list(SOFTWARE[name].requires),
                 "host_envs": list(SOFTWARE[name].host_envs),
                 "sources": list(SOFTWARE[name].asset_urls),
             }
             for name in selected
         },
+        "host_envs": list(selected_host_envs(selected)),
         "submodules": list(selected_submodules(selected)),
         "attached_services": requirements["attached_services"],
         "required_commands": requirements["required_commands"],
         "required_env_keys": requirements["required_env_keys"],
+        "required_env_repo_files": requirements["required_env_repo_files"],
+        "required_repo_files": requirements["required_repo_files"],
+        "required_imports": requirements["required_imports"],
         "required_hole_assets": requirements["required_hole_assets"],
         "turboab_databases": turboab_databases,
+        "opendde_databases": opendde_databases,
         "selector_backends": selector_backends,
         "conditional_software": conditional_software,
     }

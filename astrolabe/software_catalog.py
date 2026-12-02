@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from graphlib import CycleError, TopologicalSorter
 import json
 from typing import Iterable
 
@@ -474,13 +475,21 @@ def resolve_software(values: Iterable[str] | None) -> tuple[str, ...]:
                     raise ValueError(f"Unknown software selection {item!r}; choose from: {allowed}")
                 if item not in selected:
                     selected.append(item)
+    graph = {}
     index = 0
     while index < len(selected):
         name = selected[index]
+        graph[name] = SOFTWARE[name].requires
         for dependency in SOFTWARE[name].requires:
+            if dependency not in SOFTWARE:
+                raise ValueError(f"Software {name!r} requires unknown software {dependency!r}")
             if dependency not in selected:
                 selected.append(dependency)
         index += 1
+    try:
+        TopologicalSorter(graph).prepare()
+    except CycleError as exc:
+        raise ValueError("Cyclic software requirements: " + " -> ".join(exc.args[1])) from exc
     return tuple(selected)
 
 

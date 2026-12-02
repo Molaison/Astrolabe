@@ -630,8 +630,17 @@ def run_cpu_demo(out_dir: str | Path) -> dict[str, object]:
 
 def _backend_installer_args(namespace: argparse.Namespace) -> tuple[str, ...]:
     values: list[str] = []
+    host_envs = getattr(namespace, "setup_host_envs", None)
+    if host_envs is not None:
+        values.append("--setup-host-envs" if host_envs else "--no-setup-host-envs")
     for flag, attribute in (
-        ("--setup-host-envs", "setup_host_envs"),
+        ("--site-software", "site_software"),
+        ("--extra-bind", "extra_bind"),
+        ("--env-default", "env_default"),
+    ):
+        for value in getattr(namespace, attribute, ()):
+            values.extend([flag, value])
+    for flag, attribute in (
         ("--fakeroot", "fakeroot"),
         ("--skip-build", "skip_build"),
         ("--skip-import-smoke", "skip_import_smoke"),
@@ -814,7 +823,10 @@ def register_commands(subparsers: argparse._SubParsersAction) -> None:
             "at the generated runner. --command always leaves checkout activation explicit."
         ),
     )
-    setup_parser.add_argument("--setup-host-envs", action="store_true")
+    setup_parser.add_argument(
+        "--setup-host-envs", action=argparse.BooleanOptionalAction, default=None,
+        help="Prepare selected isolated host environments (default: on).",
+    )
     setup_parser.add_argument("--fakeroot", action="store_true")
     setup_parser.add_argument("--skip-build", action="store_true")
     setup_parser.add_argument("--skip-import-smoke", action="store_true")
@@ -826,6 +838,10 @@ def register_commands(subparsers: argparse._SubParsersAction) -> None:
     setup_parser.add_argument("--sif", help="Existing SIF path; normally pair with --skip-build.")
     setup_parser.add_argument("--container-build-cache")
     setup_parser.add_argument("--site-name", help="Name of the generated installer site profile.")
+    setup_parser.add_argument("--site-software", action="append", default=[], metavar="NAME",
+                              help="Use the selected component's existing site installation.")
+    setup_parser.add_argument("--extra-bind", action="append", default=[], metavar="HOST:CONTAINER")
+    setup_parser.add_argument("--env-default", action="append", default=[], metavar="KEY=VALUE")
     setup_parser.add_argument(
         "--container-builder",
         choices=("apptainer", "docker"),

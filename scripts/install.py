@@ -2080,6 +2080,43 @@ def _append_python_env_bind_and_env(
         _append_bind(binds, base_prefix, str(base_prefix))
 
 
+def _bind_selected_site_environment(
+    environment_paths: dict[str, str | None], *, binds: list[str],
+    env_defaults: dict[str, str], overridden: set[str],
+) -> None:
+    """Expose selected site settings that have no managed binding already."""
+    from omegaconf import OmegaConf
+
+    schema = OmegaConf.load(REPO_ROOT / "config" / "env_container.yaml")
+    paths = OmegaConf.to_container(schema, resolve=False)
+    for key, value in environment_paths.items():
+        if not value or not Path(value).is_absolute():
+            continue
+        entry = paths
+        for token in key.split("."):
+            entry = entry.get(token) if isinstance(entry, dict) else None
+        if not isinstance(entry, str) or not entry.startswith("${oc.env:"):
+            continue
+        env_key = entry.removeprefix("${oc.env:").removesuffix("}").split(",", 1)[0]
+        host = Path(value)
+        if env_key in env_defaults or env_key in overridden or not host.exists():
+            continue
+        prefix = host.parent.parent
+        if (
+            key.endswith(".python_bin") and host.parent.name == "bin"
+            and ((prefix / "pyvenv.cfg").is_file() or (prefix / "conda-meta").is_dir())
+        ):
+            _append_bind(binds, prefix, f"{prefix}:ro")
+            executable = host.resolve()
+            if not executable.is_relative_to(prefix):
+                base = executable.parent.parent
+                if str(base) not in {"/", "/usr", "/usr/local"}:
+                    _append_bind(binds, base, f"{base}:ro")
+        else:
+            _append_bind(binds, host, f"{host}:ro")
+        env_defaults[env_key] = str(host)
+
+
 def _append_molfile_to_params_bind(
     *,
     binds: list[str],
@@ -4095,7 +4132,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--setup-host-envs",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="Install selected host environments. Enabled by default for task or command configuration.",
+        help="Install selected host environments. Enabled by default.",
     )
     p.add_argument(
         "--host-env-profile",
@@ -4274,7 +4311,7 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit("Place run configuration options within --command, or use --task/--config.")
     from_config = from_command or args.task is not None or args.config is not None
     if args.setup_host_envs is None:
-        args.setup_host_envs = from_config
+        args.setup_host_envs = True
     full_needed = args.needed_softwares == "full"
     if (args.software and (full_needed or from_config)) or (from_config and full_needed):
         raise SystemExit("--command, --task/--config, --software and --needed-softwares full are alternative selection modes.")
@@ -4288,7 +4325,7 @@ def main(argv: list[str] | None = None) -> int:
             from hydra.errors import HydraException
 
             from astrolabe.cli import _compose_run_task, with_command_run_config
-            from astrolabe.environment_plan import plan_environment, selected_configuration
+            from astrolabe.environment_plan import plan_environment, selected_configuration, selected_environment_paths
             from astrolabe.runtime_requirements import task_requirements
             from astrolabe.startup_validation import validate_startup_config
 
@@ -4297,6 +4334,7 @@ def main(argv: list[str] | None = None) -> int:
                 selected_config = selected_configuration(task, runner_commands=runner_commands)
                 requirements = task_requirements(selected_config, inspect_installation=False)
                 plan = plan_environment(selected_config, requirements=requirements)
+                plan["environment_paths"] = selected_environment_paths(task, requirements["required_env_keys"])
                 for database in plan["turboab_databases"].values():
                     path = database["path"]
                     if isinstance(path, str) and path.strip() and "${" not in path and path != "???":
@@ -4376,6 +4414,22 @@ def main(argv: list[str] | None = None) -> int:
         for name in site_software:
             selection["components"][name]["install"] = "site"
         selection["image_software"] = args.image_software
+        managed = [name for name in selected_software if name not in site_software]
+        selection["site_software"] = sorted(site_software)
+        selection["submodules"] = list(selected_submodules(managed))
+        selection["host_envs"] = (
+            list(selected_host_envs(name for name in managed if name not in IMAGE_SOFTWARE))
+            if args.setup_host_envs else []
+        )
+        selection["downloadable_assets"] = [
+            name for name in selected_software
+            if name in DOWNLOADABLE_ASSET_SOFTWARE or name == "af3-turboab"
+        ]
+        selection["site_inputs"] = {
+            name: SOFTWARE[name].asset_source for name in selected_software
+            if SOFTWARE[name].asset_policy.startswith(("manual", "restricted"))
+            or name in site_software
+        }
         print(json.dumps(selection, indent=2))
         return 0
     # Once defaults/profiles are resolved, every plan has exact selection semantics.
@@ -4501,6 +4555,10 @@ def main(argv: list[str] | None = None) -> int:
         af3_weights, af3_from_env = None, False
     else:
         af3_weights, af3_from_env = _expand_arg_or_env(args.af3_weights, "GH_WEIGHT_AF3")
+        if af3_weights is None and selection is not None:
+            configured_af3 = selection["environment_paths"].get("weight_path.alphafold3")
+            if configured_af3 and "${" not in configured_af3 and configured_af3 != "???":
+                af3_weights = _expand(configured_af3)
     af3_required = "alphafold3" in selected_set and not args.allow_missing_af3
     if af3_weights is None and af3_required:
         raise SystemExit("--af3-weights is required unless --allow-missing-af3 is set.")
@@ -5671,6 +5729,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.partial_runtime and "usalign" in selected_set and usalign_bin is None:
         env_defaults["GH_USALIGN"] = "/usr/bin/USalign"
 
+    if selection is not None:
+        _bind_selected_site_environment(
+            selection["environment_paths"], binds=binds, env_defaults=env_defaults,
+            overridden={_parse_assignment(raw, "--env-default")[0] for raw in args.env_default},
+        )
     binds.extend(args.extra_bind)
     for raw in args.env_default:
         key, value = _parse_assignment(raw, "--env-default")

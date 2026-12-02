@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import shlex
 import subprocess
 import sys
@@ -712,7 +713,7 @@ def _validate_pinned_raw_snapshot(repo_root, name, spec):
     return errors
 
 
-def _validate_third_party_source_inventory(repo_root):
+def _validate_third_party_source_inventory(repo_root, *, source_paths=None):
     from omegaconf import OmegaConf
 
     repo_root = pathlib.Path(repo_root).resolve()
@@ -732,6 +733,10 @@ def _validate_third_party_source_inventory(repo_root):
     errors = []
 
     for name, spec in components.items():
+        if source_paths is not None and (
+            not isinstance(spec, dict) or spec.get("path") not in source_paths
+        ):
+            continue
         if not isinstance(spec, dict):
             errors.append(f"{name}: source spec must be a mapping")
             continue
@@ -792,17 +797,37 @@ def _validate_third_party_source_inventory(repo_root):
                     f"{name}: fork_pending entries must use source_mode=official_submodule_plus_patch"
                 )
 
-    missing_patch_groups = sorted(patch_groups - inventory_patch_groups)
+    if source_paths is None:
+        missing_patch_groups = sorted(patch_groups - inventory_patch_groups)
+        if missing_patch_groups:
+            errors.append(f"Patch groups missing from source inventory: {missing_patch_groups}")
+        expected_paths = set(gitmodule_urls)
+    else:
+        expected_paths = source_paths
     extra_patch_groups = sorted(inventory_patch_groups - patch_groups)
-    if missing_patch_groups:
-        errors.append(f"Patch groups missing from source inventory: {missing_patch_groups}")
     if extra_patch_groups:
         errors.append(f"Unknown patch groups in source inventory: {extra_patch_groups}")
-    missing_inventory_paths = sorted(set(gitmodule_urls) - inventory_paths)
+    missing_inventory_paths = sorted(expected_paths - inventory_paths)
     if missing_inventory_paths:
-        errors.append(f"Git submodules missing from source inventory: {missing_inventory_paths}")
+        errors.append(f"Vendor paths missing from source inventory: {missing_inventory_paths}")
     if errors:
         raise RuntimeError("Third-party source inventory validation failed:\n" + "\n".join(errors))
+
+
+def _environment_source_paths(selected):
+    """Read source paths from selected environment recipe values."""
+    vendor_reference = re.compile(r"\{\{REPO_ROOT\}\}/(vendor/[\w.-]+)")
+    pending = list(selected)
+    paths = set()
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+        elif isinstance(value, str):
+            paths.update(vendor_reference.findall(value))
+    return paths
 
 
 def _apply_env_substitutions(value, substitutions):
@@ -1777,6 +1802,10 @@ def main():
         help="Comma-separated env names to skip after --only/default selection.",
     )
     p.add_argument(
+        "--plan", action="store_true",
+        help="List selected host environments and their vendored sources as JSON, without installing.",
+    )
+    p.add_argument(
         "--clone-root",
         default=None,
         help="Where to place cloned repos referenced by the spec (default: <root-prefix>/repos).",
@@ -1850,12 +1879,15 @@ def main():
         args.jobs = 1
 
     # Bootstrap omegaconf if missing (allows running from system python).
-    _maybe_bootstrap_omegaconf(
-        args=args,
-        root_prefix=root_prefix,
-        bin_dir=bin_dir,
-        decisions_file_hint=args.decisions,
-    )
+    if args.plan:
+        _require_omegaconf()
+    else:
+        _maybe_bootstrap_omegaconf(
+            args=args,
+            root_prefix=root_prefix,
+            bin_dir=bin_dir,
+            decisions_file_hint=args.decisions,
+        )
 
     # Now omegaconf must be available.
     from omegaconf import OmegaConf
@@ -1875,8 +1907,18 @@ def main():
 
     if not selected:
         raise RuntimeError("No environments selected.")
-    if any(env_spec.get("manager") != "asset" or not env_spec.get("asset") for env_spec in selected):
-        _validate_third_party_source_inventory(REPO_ROOT)
+    source_paths = _environment_source_paths(selected)
+    if args.plan:
+        print(json.dumps({
+            "environments": [env_spec["name"] for env_spec in selected],
+            "vendor_sources": sorted(source_paths),
+        }, indent=2))
+        return
+    full_inventory = args.profile == "all" and args.only is None and args.exclude is None
+    if full_inventory or source_paths:
+        _validate_third_party_source_inventory(
+            REPO_ROOT, source_paths=None if full_inventory else source_paths,
+        )
 
     # micromamba selection/bootstrap
     micromamba = _detect_executable("micromamba")
