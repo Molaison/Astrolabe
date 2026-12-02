@@ -157,3 +157,20 @@ def selector_import_reasons(records):
         for module in record["required_imports"]:
             reasons.setdefault(module, []).append(reason)
     return reasons
+
+
+def selector_conditional_software(records):
+    reasons = {
+        "hole": (
+            "Checked when the Selector runs. Verifying a bound scan requires a readable "
+            "executable and radius file. A new scan also requires execute permission."
+        ),
+    }
+    return [
+        {
+            "name": name,
+            "reason": f"{selector_backend_reason(record)}. {reasons.get(name, 'Checked when the Selector runs.')}",
+        }
+        for record in records
+        for name in record.get("conditional_software", ())
+    ]

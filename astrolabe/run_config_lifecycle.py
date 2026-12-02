@@ -430,6 +430,9 @@ def build_persisted_run_config(args: Any, *, resolve: bool = False) -> Any:
         raw,
         replay_evaluator_types=replay_evaluator_types,
     )
+    for key in ("hole_path", "hole_radius_file"):
+        if key in raw and OmegaConf.select(args, key, throw_on_resolution_failure=False) is None:
+            raw.pop(key, None)
     if resolve:
         context = OmegaConf.merge(args, raw)
         raw = _resolve_retained_config(raw, context)

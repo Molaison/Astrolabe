@@ -980,7 +980,7 @@ def validate_startup_config(
         errors.append(str(exc))
     if errors:
         raise StartupValidationError("Startup configuration errors:\n- " + "\n- ".join(errors))
-    from astrolabe.selectors.requirements import selected_selector_backends
+    from astrolabe.selectors.requirements import selected_selector_backends, selector_conditional_software
 
     selector_usage = {**raw, "stages": stages, "initializer": initializer}
     try:
@@ -998,6 +998,11 @@ def validate_startup_config(
         })
         if require_inputs:
             check_core_runtime_dependencies()
-    if preview_messages is not None and evaluator_isolation_preview is not None:
-        preview_messages.append(evaluator_isolation_preview)
+    if preview_messages is not None:
+        if evaluator_isolation_preview is not None:
+            preview_messages.append(evaluator_isolation_preview)
+        preview_messages.extend(
+            f"CONDITIONAL {component['name']}  ({component['reason']})"
+            for component in selector_conditional_software(selector_backends)
+        )
     return active_losses

@@ -6033,11 +6033,15 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
                         }
                     )
 
+    from astrolabe.selectors.requirements import selector_conditional_software
+
+    conditional_software = selector_conditional_software((req or {}).get("selector_backends") or ())
     if ns.format == "json":
         payload = {
             "env": str(env_path),
             "task": task_name,
             "requirements": req,
+            "conditional_software": conditional_software,
             "ok": [it._asdict() for it in ok],
             "missing": [it._asdict() for it in missing],
             "interpolated": [it._asdict() for it in interpolated],
@@ -6072,6 +6076,8 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
             print(f"UNRESOLVED {it.key} = {it.value}  ({_doctor_hint(it)})")
         for it in missing:
             print(f"MISSING   {it.key} = {it.value}  ({_doctor_hint(it)})")
+        for component in conditional_software:
+            print(f"CONDITIONAL {component['name']}  ({component['reason']})")
         print(
             f"summary: ok={len(ok)} missing={len(missing)} unresolved={len(interpolated)}"
         )

@@ -545,7 +545,7 @@ def _write_channel_scan_summary(
 
 
 def _resolve_hole_executable(hole_executable: str | None) -> str:
-    configured = hole_executable or getattr(global_config, "hole_path", None)
+    configured = hole_executable or global_config.build_runtime_context().get_const("hole_path", None)
     if configured:
         name = str(configured)
         path = pathlib.Path(name).expanduser()
@@ -555,21 +555,23 @@ def _resolve_hole_executable(hole_executable: str | None) -> str:
     if discovered:
         return discovered
     raise FileNotFoundError(
-        "channel_hole requires a HOLE executable. Set `hole_executable` or `global_config.hole_path`."
+        "channel_hole requires a HOLE executable. Set `hole_executable`, "
+        "configure `hole_path` in the site YAML, or put `hole` on PATH."
     )
 
 
 def _resolve_hole_radius_file(hole_radius_file: str | None) -> str:
     if hole_radius_file:
         return str(pathlib.Path(str(hole_radius_file)).expanduser())
-    configured = getattr(global_config, "hole_radius_file", None)
+    configured = global_config.build_runtime_context().get_const("hole_radius_file", None)
     if configured:
         return str(pathlib.Path(str(configured)).expanduser())
     env_path = os.environ.get("GH_HOLE_RADIUS_FILE", "").strip()
     if env_path:
         return str(pathlib.Path(env_path).expanduser())
     raise FileNotFoundError(
-        "channel_hole requires a HOLE radius file. Set `hole_radius_file`, `global_config.hole_radius_file`, or GH_HOLE_RADIUS_FILE."
+        "channel_hole requires a HOLE radius file. Set `hole_radius_file` in the "
+        "Selector or site YAML, or set GH_HOLE_RADIUS_FILE."
     )
 
 

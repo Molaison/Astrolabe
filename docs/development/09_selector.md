@@ -188,7 +188,7 @@ bash "$evidence/replay.sh" "$replay/native" > "$replay/selection.json"
 
 扫描使用绑定时保存的坐标、参考与半径表副本，在独立目录运行；完成后才发布绑定和产物。孔壁、瓶颈、别名或不同 `top_n` 读取同一个有效绑定时共享 scan。结构被换成另一文件、同路径内容被替换、参考或有效设置变化时另扫。原有 step/复合物根目录的 `scan_summary.tsv`、aligned PDB、spheres 和原生日志不被选区读取、迁移、覆盖或删除；仍可从原有历史报表入口读取。由于同 step/复合物下可以有多份 selector scan，历史报表不会把新目录中任意一份赋给整个 step/复合物。
 
-显式指定的 HOLE 文件可读取时，复用已绑定扫描只核对文件身份。需要新扫描时，该文件必须可执行。使用 PATH 查找的请求仍按 PATH 选择工具。f102 用合成坐标和原生 HOLE 2.2.005 发布一次扫描，去掉同一份工具文件的执行权限后，公开 `select()` 仍返回同样的 204 个位置和一份扫描绑定。更换坐标后在启动工具前报出实际文件路径。证据见 `/tmp/astrolabe-audit-hole-cache.rPPi02SN/`。是否允许工具文件完全缺失时复用持久扫描由 Astrolabe-izo.4 跟踪。
+已绑定的扫描用原工具文件及半径表的可读内容核对绑定。需要新扫描时，HOLE 文件必须可执行。Selector 的 `hole_executable` 和 `hole_radius_file` 优先，随后使用站点 YAML 的 `hole_path` 和 `hole_radius_file`，最后分别查 `PATH` 和 `GH_HOLE_RADIUS_FILE`。f102 用合成坐标和原生 HOLE 2.2.005 发布一次扫描，去掉同一份工具文件的执行权限后，公开 `select()` 仍返回同样的 204 个位置和一份扫描绑定。更换坐标后在启动工具前报出实际文件路径。证据见 `/tmp/astrolabe-audit-hole-cache.rPPi02SN/`。公开依赖提示和检查时点见[环境准备](../architecture_convergence.md#selector-environment-handoff)。是否允许工具文件完全缺失时复用持久扫描由 Astrolabe-izo.62 跟踪。
 
 **f102 CPU 对照（基线 `aa91b35`）：** 用前节同一登记结构和 HOLE 2.2.005，保持原半径表、对齐和默认种子；原生日志显示种子设置为 0（由程序决定）。公开 `select()` 的基线冷跑产出 9 条 profile，但同 step/AB 再给平移 B 链配体 10 Å 的结构或不存在的路径，两种调用均原样返回首次位点（孔壁 58、瓶颈 9）。修复后：
 

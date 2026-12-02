@@ -41,6 +41,8 @@ constants_names = [
     "dssp_path",
     "usalign_path",
     "ananas_path",
+    "hole_path",
+    "hole_radius_file",
     "enable_pyrosetta",
     "skip_complex_poses",
     "allow_mmcif_pdb_fallback",

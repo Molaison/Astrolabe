@@ -169,7 +169,7 @@ def selected_configuration(cfg, *, runner_commands: dict[str, str] | None = None
 
 
 def plan_environment(raw, *, requirements=None):
-    from astrolabe.selectors.requirements import selector_backend_reason, selector_import_reasons
+    from astrolabe.selectors.requirements import selector_conditional_software, selector_import_reasons
 
     usage = analyze_runtime_usage(raw)
     if requirements is None:
@@ -221,9 +221,9 @@ def plan_environment(raw, *, requirements=None):
         if module in SOFTWARE:  # Other imports (e.g. SciPy) belong to the locked foundation.
             for reason in reasons:
                 add(module, reason)
-    for record in selector_backends:
-        for name in record["conditional_software"]:
-            add(name, f"{selector_backend_reason(record)}; needed if scan artifacts are unavailable")
+    conditional_software = selector_conditional_software(selector_backends)
+    for component in conditional_software:
+        add(component["name"], component["reason"])
     if requirements["pyrosetta_required_without_selectors"]:
         add("pyrosetta", "selected losses, mutator options, hooks or enable_pyrosetta")
     for reason in requirements["required_dalphaball"]:
@@ -249,4 +249,5 @@ def plan_environment(raw, *, requirements=None):
         "required_commands": requirements["required_commands"],
         "required_env_keys": requirements["required_env_keys"],
         "selector_backends": selector_backends,
+        "conditional_software": conditional_software,
     }

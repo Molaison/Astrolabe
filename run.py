@@ -424,6 +424,12 @@ def initialize_global_config(args) -> None:
         "user_ccd": user_ccd,
     }
 
+    for key in ("hole_path", "hole_radius_file"):
+        config_items[key] = (
+            OmegaConf.select(args, key, throw_on_resolution_failure=False)
+            if OmegaConf.is_config(args)
+            else getattr(args, key, None)
+        )
     for key, value in config_items.items():
         global_config.init_const(key, value)
     try:

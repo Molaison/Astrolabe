@@ -28,7 +28,7 @@
 
 - **配置与 Core** 先提供序列、共享 segment、复合物中的物理链和后端选择。Evaluator 发布原始结构、样本与观测；Predocker 只生成派生结构。Selector 与 Mutator 必须明确取的是哪一份输入，不能用相同文件名或相同序列猜来源。
 - **Loss、Stage 和 Trial** 是上述模块的下游验收点。Score 消费匹配的观测和选区，Loss 绑定分数、归约并计算目标，不改变候选；Evaluator 不负责接受。新路径走通后，用同一候选核对 Loss 分项，并用确定性输入核对正常接受、拒绝、stage 重评估与回退；不把阶段目标变化或不同样本归约成同一个分数。
-- **安装计划和实际运行分开验收。** 同一个配置引用的后端可能仍受运行时条件控制；在条件尚未求值时要准备哪些依赖仍是[待决口径](../architecture_convergence.md#selector-environment-handoff)，不能把静态选中和实跑过等同。
+- **安装计划和实际运行分开验收。** 计划、Doctor 与运行预演说明[条件工具及其消费端](../architecture_convergence.md#selector-environment-handoff)。等运行发布实际坐标后，再检查 HOLE 扫描是否命中及需要哪些站点文件。
 
 ## 怎样记录新增项
 
