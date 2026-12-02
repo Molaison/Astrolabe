@@ -104,7 +104,7 @@ evaluator registry (20 backends; `mol1` and `mol-1` count as one).
 |---|---|---|
 | Exact structures delivered on H800; numerical parity open | ESMFold2, Protenix v2 | ESMFold2 reported a configured provider. The Protenix candidate reported an applied provider after binding the runner hooks. Both showed coordinate differences under the existing seed and precision settings. |
 | Same-input GPU parity for the pinned deployment | RF3 | Two corresponding stock and exact samples matched coordinates and confidence on the same RTX 3090. This deployment uses the kit's patched interpreter and Foundry `4010e3e2e`. |
-| Resident exact qualification open | Chai-1 | The pinned Chai wheel completed `off`. Its in-process `exact` startup refused the allocator policy. |
+| Candidate exact structures delivered; numerical parity open | Chai-1 | The published kit refuses the allocator policy in-process. A local candidate exports it before probing CUDA and keeps the public result type serializable. Two stock and exact pairs on the same RTX 3090 showed coordinate and confidence differences. |
 | Published kit pins a different model or runner | licensed AF3, Boltz-1, ESMFold v1, vendored OpenDDE | The real Astrolabe CLI refused these four exact requests. The corresponding kits pin OF3-converted P2, Boltz-2, ESMFold2, and OpenDDE 1.1.1 respectively. |
 | No corresponding kit for this backend | AF2, Mol-1, RhoFold, DRfold2, NUMonomer, Zfold, RNAbpFlow, BioEmu2 | AF2 initial-guess is not the generic AF2 evaluator. BioEmu2 generates an ensemble; a predicted structure is not a substitute. |
 | No neural prediction | Sequence, Dummy, generated structures, Rosetta crystal scoring | Keep the existing evaluation; there is no learned forward to replace. |

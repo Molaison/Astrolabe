@@ -415,3 +415,42 @@ CIF，与带 trace 的 `off` 对照仅写入时间不同，pLDDT 和 pTM 同值�
 `boltz1_conf.ckpt` 分别复跑 `astrolabe run`。两次也都只报各自的 provider
 模型不匹配，退出码均为 2。实际部署路径的启动和参数检查记录在
 `/tmp/astrolabe-evaluator-exact.E64Mum/deployed-source-compatibility.u8fap2`。
+
+### Chai-1 启动修复与同条件数值复查
+
+本轮公开回执、配对坐标表和 Structset 评分保存在 f102 的
+`/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-exact-followup.uStxZG`。
+回读之前的 Uplift 运行确认 ESMFold2、Protenix v2、Chai-1 `off` 和 RF3 均已
+交付，原 Chai-1 `exact` 失败已终止。
+
+- **Chai-1**。隔离 kit 提交 `4cbaad6` 将 allocator 的导出移到 Torch 查询
+  GPU 属性之前，保持设备、原 wheel、权重和推理参数。RTX 3090 上的 attempt
+  `85298216a41247e1aa0112ff7fb815e6` 进入 `applied`，首个请求在发布响应时
+  失败。kit 的异步写入器用函数内定义的 `StructureCandidates` 替换了 stock
+  类型，`b9f19a8` 保留其公开限定名，供 daemon 序列化。两个修复在隔离
+  Astrolabe `46fa859` 上通过 GPU 交付，attempt `bce2db724a2d47a49685b8cede6ac351`
+  用同一个 PID 3127403、一次加载处理两个请求，两个请求均报告 `applied`。
+  同一候选、同一 GPU 上的 `off` attempt `651b383af4764073ac701cda0950df15`
+  也用一个进程处理两个请求。`off`／`exact` 的两对结构各对齐 20/20 Cα，
+  RMSD 为 0.81 和 0.01 Å，pLDDT（0–1）为 0.560804→0.557815、
+  0.545614→0.543793，pTM 也有差异。加载为 8.40／56.54 秒，首次和后续
+  `execute.run_seconds` 为 `off` 67.18／68.82 秒、`exact` 33.45／6.96 秒，
+  每档各一次。较早的 `off` 与本次 `off` 相差 0.95／0.03 Å，两次使用的
+  Astrolabe 提交有差异，尚未形成可用于验收的原生波动范围。
+- **ESMFold2 Full**。在原 TY3 H800 GPU 6 的归档上，以残基编号限制 USalign 的
+  对应关系。两对 `off`／`exact` 均是 65/65 Cα、0.01 Å。`off` 两请求之间为
+  0.00 Å，`exact` 两请求之间为 0.01 Å，均按 USalign 的显示精度。对应
+  pLDDT（0–1）从 `off` 的 0.460603、0.460669 变为 0.460244、0.460256。
+  原 GPU 4 的同卡对照为 0.14 Å，原生重跑为 0.09 Å。现有对照仍未确认坐标
+  和置信度等价。
+- **Protenix v2**。TY3 同一张 H800 GPU 6 以原输入、模板、权重和种子重新启动
+  `off`，attempt `5df2c85e23774e4cbd84545f00dbcdfd` 交付两次请求。与原 `off`
+  逐步骤配对，65/65 Cα 的 RMSD 分别为 4.28 和 1.23 Å，原 `off`／`exact`
+  对应值为 1.49 和 0.31 Å。原 `off` 与新 `off` 的 pLDDT（0–1）分别为
+  0.517603→0.520921、0.554096→0.553871。原 `off` 在同一轨迹的不同步骤
+  之间相差 10.43 Å，不能作为同一步重跑的波动。新的同一步对照确认在原
+  数值设置下，`off` 自身也会产生变化，一次重跑不足以界定等价范围。
+- **原 AF3、Boltz-1、ESMFold v1、OpenDDE**。用本地 `main` 的 `1be81d1`
+  在已登记的原生模型资产上走真实 `astrolabe run`，四项仍均只报 provider
+  不兼容并以 2 退出。复验保留原 1.0.0 OpenDDE runner、原 AF3 权重和两项
+  原 checkpoint，没有调度 GPU。
