@@ -180,13 +180,18 @@ bash "$evidence/replay.sh" "$replay/native" > "$replay/selection.json"
 
 选择器读取当前 `SelectionContext` 的坐标路径；在旧 evaluation 入口、没有指定文件时才可导出本次 Pose。路径不存在会报错，不找其他坐标；`source: sample` 不读取 evaluation Pose。每次取位核对已对齐 PDB 的物理链 ID 和聚合物残基数，按该链的序列位置生成掩码，不按 PDB 链出现顺序或 protomer 名猜物理副本。公开 `select()` 默认让集合运算按 `complex`、`chain` 或 `segment` 的通用规则处理这些掩码；显式旧选项 `merge="all"` 仍只允许 `chain`（先对同复合物的同 protomer 副本取并，再跨复合物取交）。
 
-每个绑定发布到 `raw_model_results/channel_hole/step_<NNN>_<complex>/selector-scans/<binding-id>/`。其中 `scan-binding.json` 区分三类证据：
+每个绑定发布到 `raw_model_results/channel_hole/step_<NNN>_<complex>/selector-scans/<binding-id>/`。`scan-binding.json` 记录以下证据：
 
 - **待测坐标**：解析后的源路径和文件内容标识；Pose 使用本次导出 PDB 的内容标识。
 - **参考**：参考结构和参考 spheres 分别记录源路径和内容标识；它们不能充当待测坐标。保留参考 spheres 文件名，因为 HOLE scan ID 由该名产生。
 - **有效设置**：参考系、对齐链、网格偏移、终止半径、有效半径截断、选取最佳通道的路径长度门槛，以及实际 HOLE 可执行文件和半径表的路径及内容标识。随机种子继续用原生 HOLE 默认设置；不指定新种子。
+- **发布的扫描产物（v2）**：对齐 PDB、扫描摘要，以及摘要内每条扫描的 spheres 文件。回执记录相对路径和内容标识。
 
 扫描使用绑定时保存的坐标、参考与半径表副本，在独立目录运行；完成后才发布绑定和产物。孔壁、瓶颈、别名或不同 `top_n` 读取同一个有效绑定时共享 scan。结构被换成另一文件、同路径内容被替换、参考或有效设置变化时另扫。原有 step/复合物根目录的 `scan_summary.tsv`、aligned PDB、spheres 和原生日志不被选区读取、迁移、覆盖或删除；仍可从原有历史报表入口读取。由于同 step/复合物下可以有多份 selector scan，历史报表不会把新目录中任意一份赋给整个 step/复合物。
+
+读取 v2 扫描时逐项核对其输入和发布产物。文件缺失、为空、内容变化或回执残缺均报告实际路径并拒绝使用，保留现场。v1 扫描继续按原绑定验证输入并复用原产物。v1 回执只有输入证据，没有可用于核对输出的内容标识。
+
+Astrolabe-izo.64 用 f102 的真实 HOLE 和合成 204 位点结构复验。只平移已发布的对齐 PDB，基线复用同一绑定并从 204 位点变为 0。v2 分别拒绝被替换的对齐 PDB、扫描摘要和选中 spheres 文件。恢复原文件、维持工具禁执行后，仍返回完整的 204 位点。原 v1 缓存也通过禁执行回放。回执见 `/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-hole-artifact-integrity.7NfzwXpt/`。
 
 已绑定的扫描用原工具文件及半径表的可读内容核对绑定。需要新扫描时，HOLE 文件必须可执行。Selector 的 `hole_executable` 和 `hole_radius_file` 优先，随后使用站点 YAML 的 `hole_path` 和 `hole_radius_file`，最后分别查 `PATH` 和 `GH_HOLE_RADIUS_FILE`。f102 用合成坐标和原生 HOLE 2.2.005 发布一次扫描，去掉同一份工具文件的执行权限后，公开 `select()` 仍返回同样的 204 个位置和一份扫描绑定。更换坐标后在启动工具前报出实际文件路径。证据见 `/tmp/astrolabe-audit-hole-cache.rPPi02SN/`。公开依赖提示和检查时点见[环境准备](../architecture_convergence.md#selector-environment-handoff)。是否允许工具文件完全缺失时复用持久扫描由 Astrolabe-izo.62 跟踪。
 

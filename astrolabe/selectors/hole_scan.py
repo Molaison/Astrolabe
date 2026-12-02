@@ -18,11 +18,51 @@ from astrolabe.losses.channel_hole import (
     _resolve_hole_executable,
     _resolve_hole_radius_file,
     compute_channel_hole_metrics_for_structure,
+    load_channel_scan_summary,
 )
+
+_MANIFEST = "scan-binding.json"
+_ALIGNED = "input__channel_hole_aligned.pdb"
+_SUMMARY = "scan_summary.tsv"
 
 
 def _digest(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
+
+
+def _render_receipt(binding):
+    return json.dumps(binding, sort_keys=True, indent=2, allow_nan=False) + "\n"
+
+
+def _scan_artifacts(directory, *, expected=None):
+    artifacts = {}
+
+    def record(relative_path):
+        path = directory / relative_path
+        try:
+            content = path.read_bytes()
+        except OSError as error:
+            raise ValueError(f"Cannot read HOLE scan artifact: {path}") from error
+        if not content:
+            raise ValueError(f"HOLE scan artifact is empty: {path}")
+        identity = _digest(content)
+        if expected is not None and expected.get(relative_path) != identity:
+            raise ValueError(f"HOLE scan artifact differs from the published receipt: {path}")
+        artifacts[relative_path] = identity
+
+    record(_SUMMARY)
+    record(_ALIGNED)
+    rows = load_channel_scan_summary(directory / _SUMMARY)
+    if not rows:
+        raise ValueError(f"HOLE scan summary contains no scans: {directory / _SUMMARY}")
+    for row in rows:
+        scan_id = row.get("scan_id")
+        if not scan_id or Path(scan_id).name != scan_id or scan_id == "..":
+            raise ValueError(f"Invalid HOLE scan ID {scan_id!r} in {directory / _SUMMARY}")
+        record(f"{scan_id}/{scan_id}_spheres.pdb")
+    if expected is not None and expected.keys() != artifacts.keys():
+        raise ValueError(f"HOLE scan artifact list differs from the published receipt: {directory}")
+    return artifacts
 
 
 def _read_input(path):
@@ -80,7 +120,7 @@ def bound_selector_scan(
     }
     binding = {
         # Increment this schema when the native input card or preparation changes.
-        "schema": 1,
+        "schema": 2,
         "coordinate": coordinate_evidence,
         "reference": {"structure": ref_structure_evidence, "spheres": ref_spheres_evidence},
         "settings": {
@@ -90,11 +130,17 @@ def bound_selector_scan(
             "random_seed": "native_default",
         },
     }
-    receipt = json.dumps(binding, sort_keys=True, indent=2, allow_nan=False) + "\n"
     root = step_dir / "selector-scans"
-    scan_dir = root / _digest(receipt.encode("utf-8"))
-    manifest = "scan-binding.json"
+    scan_dir = root / _digest(_render_receipt(binding).encode("utf-8"))
     if not scan_dir.exists():
+        # Older published scans bind inputs only. Keep their identity and
+        # selection results without manufacturing an output receipt for them.
+        legacy_receipt = _render_receipt({**binding, "schema": 1})
+        legacy_dir = root / _digest(legacy_receipt.encode("utf-8"))
+        if legacy_dir.exists():
+            if (legacy_dir / _MANIFEST).read_text(encoding="utf-8") != legacy_receipt:
+                raise ValueError(f"HOLE selector scan does not match its input binding: {legacy_dir}")
+            return legacy_dir, legacy_dir / _ALIGNED
         if runnable_path is None:
             raise PermissionError(f"New HOLE scan requires a runnable executable: {executable_path}")
         root.mkdir(parents=True, exist_ok=True)
@@ -128,7 +174,8 @@ def bound_selector_scan(
             )
             if _digest(executable_path.read_bytes()) != executable_evidence["sha256"]:
                 raise RuntimeError(f"HOLE executable changed during scan: {executable_path}")
-            (pending / manifest).write_text(receipt, encoding="utf-8")
+            receipt = {**binding, "artifacts": _scan_artifacts(pending)}
+            (pending / _MANIFEST).write_text(_render_receipt(receipt), encoding="utf-8")
             try:
                 pending.rename(scan_dir)
             except OSError as exc:
@@ -136,6 +183,15 @@ def bound_selector_scan(
                     raise
                 # Another process finished the same scan first. All consumers
                 # use the published result, not their private in-flight output.
-    if (scan_dir / manifest).read_text(encoding="utf-8") != receipt:
+    manifest_path = scan_dir / _MANIFEST
+    try:
+        stored = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ValueError(f"Cannot read HOLE scan receipt: {manifest_path}") from error
+    artifacts = stored.pop("artifacts", None) if isinstance(stored, dict) else None
+    if stored != binding:
         raise ValueError(f"HOLE selector scan does not match its input binding: {scan_dir}")
-    return scan_dir, scan_dir / "input__channel_hole_aligned.pdb"
+    if not isinstance(artifacts, dict):
+        raise ValueError(f"HOLE scan receipt is missing its artifact identities: {manifest_path}")
+    _scan_artifacts(scan_dir, expected=artifacts)
+    return scan_dir, scan_dir / _ALIGNED
