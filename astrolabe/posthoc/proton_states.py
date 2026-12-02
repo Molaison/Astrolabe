@@ -54,11 +54,8 @@ def _network_metrics(evidence, result, parameters):
     return values
 
 
-def run_from_config(*, config_path, inputs_path, output_dir, dry_run=False, network_scores=False):
-    from omegaconf import OmegaConf
-    config_path, inputs_path = Path(config_path).resolve(), Path(inputs_path).resolve()
-    output_dir = Path(output_dir).resolve()
-    manifest = json.loads(inputs_path.read_text())
+def _audit_items(inputs_path):
+    manifest = json.loads(Path(inputs_path).read_text())
     if manifest.get('schema') != 'astrolabe_proton_state_audit_v1':
         raise ValueError('Expected astrolabe_proton_state_audit_v1 manifest.')
     items = manifest.get('items')
@@ -70,11 +67,54 @@ def run_from_config(*, config_path, inputs_path, output_dir, dry_run=False, netw
         if not isinstance(name, str) or not name or name in names:
             raise ValueError('Audit item IDs must be nonempty and unique.')
         names.add(name)
-        source = Path(item['pdb_path'])
-        if not source.is_file() or _sha(source) != item['input_sha256']:
-            raise ValueError(f'Input identity/hash mismatch for {name}.')
         if not isinstance(item.get('histidine_positions'), list):
             raise ValueError(f'Explicit center positions required for {name}.')
+    return items
+
+
+def audit_runtime_requirements(*, config_path, inputs_path, dry_run=False, network_scores=False):
+    from omegaconf import OmegaConf
+    from omegaconf.errors import OmegaConfBaseException
+    from astrolabe.cli_command_definitions import CommandRequirements
+
+    items = _audit_items(inputs_path)
+    if dry_run:
+        return CommandRequirements()
+    cfg = OmegaConf.load(config_path)
+    software = ["pyrosetta"] if network_scores else []
+    if not any(item['histidine_positions'] for item in items):
+        return CommandRequirements(software=tuple(software))
+    software.append("proton_pottsmpnn")
+    runtime = cfg.mutator.ProtonPottsMPNN
+    raw = OmegaConf.to_container(runtime, resolve=False)
+
+    def fields(names):
+        values = {}
+        for name in names:
+            try:
+                value = runtime.get(name)
+            except OmegaConfBaseException:
+                value = raw.get(name)
+            if value:
+                values[f"proton-states.{name}"] = str(value)
+        return values
+
+    return CommandRequirements(
+        software=tuple(software),
+        required_commands=fields(("python_bin", "hbplus_bin")),
+        required_paths=fields(("repo_path", "checkpoint_path")),
+    )
+
+
+def run_from_config(*, config_path, inputs_path, output_dir, dry_run=False, network_scores=False):
+    from omegaconf import OmegaConf
+    config_path, inputs_path = Path(config_path).resolve(), Path(inputs_path).resolve()
+    output_dir = Path(output_dir).resolve()
+    items = _audit_items(inputs_path)
+    for item in items:
+        source = Path(item['pdb_path'])
+        if not source.is_file() or _sha(source) != item['input_sha256']:
+            raise ValueError(f"Input identity/hash mismatch for {item['item_id']}.")
     summary = dict(scope='fixed geometry Potts state audit; no probability, pKa, AF3, or geometry relaxation',
                    config_sha256=_sha(config_path), input_manifest_sha256=_sha(inputs_path),
                    dry_run=bool(dry_run), items=[], state_calls=0, AF3_calls=0)

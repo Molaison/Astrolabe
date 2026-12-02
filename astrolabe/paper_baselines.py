@@ -63,7 +63,7 @@ switchcraft.run(argparse.Namespace(config=config, num_designs=1, outpath=output,
 """
 
 
-def build_baseline_plan(method, *, inputs, tool_dir, out_dir, seed):
+def build_baseline_plan(method, *, inputs, tool_dir, out_dir, seed, describe_runtime=None):
     """Return commands, required assets, and planned config writes without executing.
 
     ``inputs`` is a launcher YAML referring to the method's native inputs. Paths
@@ -88,6 +88,7 @@ def build_baseline_plan(method, *, inputs, tool_dir, out_dir, seed):
     env = {"PYTHONHASHSEED": str(seed)}
     cwd = tool
     commands = []
+    child_interpreters = {}
 
     def value(key, mapping=cfg):
         if key not in mapping or mapping[key] in (None, "???"):
@@ -268,6 +269,11 @@ def build_baseline_plan(method, *, inputs, tool_dir, out_dir, seed):
                 configured_source = native_config.parent / configured_source
             if configured_source.resolve() != tool:
                 blockers.append("Native config rfdiffusion.source must equal --tool-dir")
+            if describe_runtime is not None:
+                for component in ("rfdiffusion", "proteinmpnn"):
+                    interpreter = (native.get(component) or {}).get("python")
+                    if interpreter:
+                        child_interpreters[component] = str(Path(str(interpreter)).expanduser().resolve())
         commands = [[python, adapter("run_rfdiffusion_proteinmpnn_msd.py"),
                      "--config", str(native_config), "--pair", str(value("pair")),
                      "--unit-id", str(value("unit_id")), "--seed", str(seed),
@@ -345,10 +351,11 @@ def build_baseline_plan(method, *, inputs, tool_dir, out_dir, seed):
             else:
                 notes.append("Uses official RFdiffusion2 aa configuration with the atomized-bb-False output branch identified in the retained candidate names. Other native sampling settings come from the pinned source.")
         mpnn = value("ligandmpnn")
+        child_interpreters["ligandmpnn"] = str(value("python", mpnn))
         mpnn_tool = Path(path("tool_dir", mpnn))
         required.append(mpnn_tool / "run.py")
         sequence = [sys.executable, adapter("fit_ligand_sequences.py"),
-                    "--backbone-manifest", str(manifest_path), "--python", str(value("python", mpnn)),
+                    "--backbone-manifest", str(manifest_path), "--python", child_interpreters["ligandmpnn"],
                     "--tool-dir", str(mpnn_tool), "--checkpoint", path("checkpoint", mpnn),
                     "--chains", str(value("chains_to_design", mpnn)),
                     "--out-dir", str(output / "sequences"), "--seed", str(seed)]
@@ -359,6 +366,8 @@ def build_baseline_plan(method, *, inputs, tool_dir, out_dir, seed):
         item = Path(str(asset)).expanduser()
         required.append((item if item.is_absolute() else inputs.parent / item).resolve())
     missing = sorted({str(item) for item in required if not item.exists()})
+    if describe_runtime is not None:
+        describe_runtime(commands, child_interpreters, tuple(dict.fromkeys([tool, *required])), blockers)
     if method not in SOURCE_PINS:
         notes.append("No complete upstream revision pin was recovered for this launcher; supply the source version used with your native inputs.")
     seed_support = ("native_not_exposed" if method in {

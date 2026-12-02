@@ -97,7 +97,7 @@ def _homology_payload(specification):
     return path, proteins
 
 
-def inspect_case(path, homology_path, proteins, target_chain=None, binder_chain=None):
+def inspect_case(path, homology_path, proteins, target_chain=None, binder_chain=None, *, record_hash=True):
     """Validate identity and homology for every case before issuing any AF3 call."""
     import numpy as np
     from astrolabe.protein_beam_inputs import preserve_fixed_target_homology
@@ -129,8 +129,11 @@ def inspect_case(path, homology_path, proteins, target_chain=None, binder_chain=
     specification = f'{homology_path}:{homology_chain}'
     protomer = SimpleNamespace(sequence=sequences[target], length=len(sequences[target]), mutable_mask=np.zeros(len(sequences[target]), dtype=bool))
     preserve_fixed_target_homology(SimpleNamespace(homologies={'B': specification}), protomer)
-    return dict(input=str(path), input_sha256=_sha(path), binder_chain=binder, target_chain=target,
-                binder_sequence=sequences[binder], target_sequence=sequences[target], homology=specification), model
+    info = dict(input=str(path), binder_chain=binder, target_chain=target,
+                binder_sequence=sequences[binder], target_sequence=sequences[target], homology=specification)
+    if record_hash:
+        info['input_sha256'] = _sha(path)
+    return info, model
 
 
 def _normalized_text(model, binder, target):
@@ -162,9 +165,7 @@ def _normalized_text(model, binder, target):
     return handle.getvalue()
 
 
-def _prepare(input_path, target_homology, output, target_chain, binder_chain, budget=None):
-    from omegaconf import OmegaConf, open_dict
-    from astrolabe.protein_beam import load_config, validate_config
+def _interface_inputs(input_path, target_homology, budget):
     if budget is not None and (type(budget) is not int or budget < 1):
         raise ValueError('Prediction budget must be a positive integer, including the root')
     path = Path(input_path).expanduser().resolve(strict=True)
@@ -176,29 +177,69 @@ def _prepare(input_path, target_homology, output, target_chain, binder_chain, bu
     if len({p.stem.casefold() for p in files}) != len(files):
         raise ValueError('Input filenames have colliding case identifiers')
     homology_path, proteins = _homology_payload(target_homology)
+    return path, files, homology_path, proteins
+
+
+def _case_config(name, info, output, budget):
+    from omegaconf import open_dict
+    from astrolabe.protein_beam import load_config, validate_config
+
     task_path = Path(__file__).resolve().parents[1] / 'config/interface.yaml'
+    cfg = load_config(task_path)
+    with open_dict(cfg):
+        cfg.task_name = name + '_interface'
+        cfg.out_dir = str(output / 'cases' / name)
+        cfg.seqs = {'A': info['binder_sequence'], 'B': '+' + info['target_sequence']}
+        cfg.homologies = {'B': info['homology']}
+        cfg.case_input.structure = str(output / 'prepared' / name / 'input.cif')
+        if budget is not None:
+            cfg.protein_beam.max_evaluations = budget
+            # An explicit budget drives search beyond the default single generation.
+            cfg.protein_beam.max_generations = None
+            cfg.protein_beam.af3_call_budget.max_total = budget
+            cfg.protein_beam.af3_call_budget.max_per_case = budget
+    validate_config(cfg)
+    return cfg
+
+
+def _service_socket(cfg, socket_path):
+    return socket_path or cfg.evaluator.alphafold3.get('service_socket')
+
+
+def _validate_resume_options(resume, retry_interrupted):
+    if retry_interrupted and not resume:
+        raise ValueError('--retry-interrupted requires --resume')
+
+
+def interface_run_configs(*, input_path, target_homology, output_root, socket_path=None,
+                          target_chain=None, binder_chain=None, resume=False,
+                          retry_interrupted=False, prepare_only=False, budget=None):
+    """Yield validated case configs without serializing or publishing prepared cases."""
+    from omegaconf import open_dict
+
+    _validate_resume_options(resume, retry_interrupted)
+    output = Path(output_root).expanduser().resolve()
+    _, files, homology_path, proteins = _interface_inputs(input_path, target_homology, budget)
+    for file in files:
+        info, _ = inspect_case(file, homology_path, proteins, target_chain, binder_chain, record_hash=False)
+        cfg = _case_config(file.stem, info, output, budget)
+        if not prepare_only:
+            with open_dict(cfg.evaluator.alphafold3):
+                cfg.evaluator.alphafold3.service_socket = _service_socket(cfg, socket_path)
+            yield cfg
+
+
+def _prepare(input_path, target_homology, output, target_chain, binder_chain, budget=None):
+    from omegaconf import OmegaConf
+
+    path, files, homology_path, proteins = _interface_inputs(input_path, target_homology, budget)
     cases, artifacts = [], {}
     for file in files:
         info, model = inspect_case(file, homology_path, proteins, target_chain, binder_chain)
         name = file.stem
         relative = f'prepared/{name}'
         text = _normalized_text(model, info['binder_chain'], info['target_chain'])
-        structure = output / relative / 'input.cif'
-        cfg = load_config(task_path)
-        with open_dict(cfg):
-            cfg.task_name = name + '_interface'
-            cfg.out_dir = str(output / 'cases' / name)
-            cfg.seqs = {'A': info['binder_sequence'], 'B': '+' + info['target_sequence']}
-            cfg.homologies = {'B': info['homology']}
-            cfg.case_input.structure = str(structure)
-            if budget is not None:
-                cfg.protein_beam.max_evaluations = budget
-                # An explicit budget drives the search beyond the default
-                # single generation, retaining barriers and feasibility gates.
-                cfg.protein_beam.max_generations = None
-                cfg.protein_beam.af3_call_budget.max_total = budget
-                cfg.protein_beam.af3_call_budget.max_per_case = budget
-        validate_config(cfg)
+        cfg = _case_config(name, info, output, budget)
         config = OmegaConf.to_yaml(cfg, resolve=False)
         artifacts[f'{relative}/input.cif'] = text
         artifacts[f'{relative}/config.yaml'] = config
@@ -219,8 +260,7 @@ def _run_interface_cpu(*, input_path, target_homology, output_root, gpu_environm
                        retry_interrupted=False, prepare_only=False, budget=None):
     """Prepare validated data inputs and run independent native beams in order."""
     from astrolabe.protein_beam import atomic_json, load_config, run_beam
-    if retry_interrupted and not resume:
-        raise ValueError('--retry-interrupted requires --resume')
+    _validate_resume_options(resume, retry_interrupted)
     output = Path(output_root).expanduser().resolve()
     plan, artifacts = _prepare(input_path, target_homology, output, target_chain, binder_chain, budget)
     output.mkdir(parents=True, exist_ok=True)
@@ -286,7 +326,7 @@ def _run_interface_cpu(*, input_path, target_homology, output_root, gpu_environm
                     continue
                 _check_interrupted_attempts(output / case['output'], retry_interrupted)
         unfinished_configs = [(case, cfg) for case, cfg, state in states if not _state_complete(state)]
-        selected_socket = socket_path or unfinished_configs[0][1].evaluator.alphafold3.get('service_socket')
+        selected_socket = _service_socket(unfinished_configs[0][1], socket_path)
         unfinished = bool(unfinished_configs)
         if unfinished and selected_socket and not Path(selected_socket).is_socket():
             raise ValueError('The explicitly selected AF3 service socket is unavailable')

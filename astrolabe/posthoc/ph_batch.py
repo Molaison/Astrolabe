@@ -4,6 +4,7 @@ from __future__ import annotations
 import csv
 import json
 import math
+import os
 from pathlib import Path
 import re
 import sys
@@ -13,7 +14,7 @@ import yaml
 
 from astrolabe.losses import ph_binding_endpoint as endpoint
 from astrolabe.posthoc.ph_batch_report import METRICS, normalized_score, resolve_normalization, write_html
-from astrolabe.ph_protocol import endpoint_rosetta_seed, parse_ph_window, propka_python_path
+from astrolabe.ph_protocol import PROPKA_PYTHON_ENV, endpoint_rosetta_seed, parse_ph_window, propka_python_path
 
 
 CANONICAL = frozenset(endpoint.AA3.values())
@@ -85,7 +86,7 @@ def _design(value, binder, batch_seed):
     return dict(value, seed=seed)
 
 
-def _propka_environment(config, directory):
+def _propka_environment(config, directory, *, allow_unconfigured=False):
     if "subprocess_envs" in config:
         _keys(config["subprocess_envs"], {"propka"}, label="subprocess_envs")
         profile = config["subprocess_envs"]["propka"]
@@ -95,10 +96,12 @@ def _propka_environment(config, directory):
         return _file_reference(profile["python_bin"], directory)
     if "wyman_python" in config:
         return _file_reference(config["wyman_python"], directory)
+    if allow_unconfigured and not os.environ.get(PROPKA_PYTHON_ENV):
+        return "${oc.env:" + PROPKA_PYTHON_ENV + "}"
     return propka_python_path(check_executable=False)
 
 
-def _load(path):
+def _load(path, *, allow_unconfigured=False):
     directory = path.absolute().parent
     config = yaml.safe_load(path.read_text())
     _keys(config, {"schema_version", "proton", "cases"},
@@ -110,7 +113,7 @@ def _load(path):
     proton = config["proton"]
     _keys(proton, {"python_bin", "repo_path", "checkpoint_path", "hbplus_bin"}, label="proton runtime")
     proton = {key: _file_reference(value, directory) for key, value in proton.items()}
-    wyman_python = _propka_environment(config, directory)
+    wyman_python = _propka_environment(config, directory, allow_unconfigured=allow_unconfigured)
     batch_seed = _integer(config["seed"], 1, 2**32 - 1, "seed") if "seed" in config else None
     if not isinstance(config["cases"], list) or not config["cases"]:
         raise ValueError("Expected a nonempty cases list")
@@ -163,6 +166,27 @@ def _load(path):
         cases.append(case)
     return dict(schema_version=1, proton=proton, wyman_python=wyman_python, cases=cases,
                 normalization=normalization, **({"seed": batch_seed} if batch_seed is not None else {}))
+
+
+def batch_runtime_requirements(config_path, *, dry_run=False):
+    from astrolabe.cli_command_definitions import CommandRequirements
+
+    config = _load(Path(config_path), allow_unconfigured=not dry_run)
+    if dry_run:
+        return CommandRequirements()
+    proton = config["proton"]
+    return CommandRequirements(
+        software=("proton_pottsmpnn", "propka", "pyrosetta"),
+        required_commands={
+            "ph-batch.proton.python_bin": proton["python_bin"],
+            "ph-batch.proton.hbplus_bin": proton["hbplus_bin"],
+            "ph-batch.propka.python_bin": config["wyman_python"],
+        },
+        required_paths={
+            "ph-batch.proton.repo_path": proton["repo_path"],
+            "ph-batch.proton.checkpoint_path": proton["checkpoint_path"],
+        },
+    )
 
 
 def _mask(case):

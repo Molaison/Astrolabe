@@ -83,17 +83,17 @@ def register_commands(subparsers) -> None:
     sub = parser.add_subparsers(dest="paper_command", required=True)
     listing = sub.add_parser("list", help="List executable manuscript protocols.")
     cli_defs.add_output_format_argument(listing)
-    cli_defs.set_handler(listing, _list, _cuda_preinitialize=False)
+    cli_defs.set_handler(listing, _list, requirements=cli_defs.core_requirements, _cuda_preinitialize=False)
 
     show = sub.add_parser("show", help="Print a protocol, sources and execution settings without loading models.")
     show.add_argument("protocol", choices=tuple(PROTOCOLS))
     show.add_argument("--config-env", default=None, help="Hydra environment group, e.g. env or env_container.")
-    cli_defs.set_handler(show, _show, _cuda_preinitialize=False)
+    cli_defs.set_handler(show, _show, requirements=cli_defs.core_requirements, _cuda_preinitialize=False)
 
     prepare = sub.add_parser("prepare-inputs", help="Extract bundled paper templates and chemical inputs.")
     prepare.add_argument("--bundle", choices=BUNDLES, default="all")
     prepare.add_argument("-o", "--out-dir", required=True, help="Destination for the paper input data root.")
-    cli_defs.set_handler(prepare, _prepare_inputs, _cuda_preinitialize=False)
+    cli_defs.set_handler(prepare, _prepare_inputs, requirements=cli_defs.core_requirements, _cuda_preinitialize=False)
 
     run = sub.add_parser(
         "run", help="Execute a paper design, beam search or fixed-sequence evaluation.",
@@ -132,12 +132,12 @@ def register_commands(subparsers) -> None:
     baseline.add_argument("-o", "--out-dir", default=None)
     baseline.add_argument("--seed", type=int, default=1)
     baseline.add_argument("--dry-run", action="store_true", help="Print native commands, seed support and missing assets; no writes or subprocesses.")
-    cli_defs.set_handler(baseline, _baseline, _cuda_preinitialize=False)
+    cli_defs.set_handler(baseline, _baseline, requirements=_baseline_requirements, _cuda_preinitialize=False)
 
     collect = sub.add_parser("collect", help="Join native scores.csv files to a planned design-unit manifest.")
     collect.add_argument("--planned", required=True, help="CSV: unit_id,method,group,run_dir; every planned unit has a row.")
     collect.add_argument("--output", required=True, help="Output evaluation-record CSV.")
-    cli_defs.set_handler(collect, _collect, _cuda_preinitialize=False)
+    cli_defs.set_handler(collect, _collect, requirements=cli_defs.core_requirements, _cuda_preinitialize=False)
 
     analyze = sub.add_parser("analyze", help="Calculate manuscript endpoints with planned denominators.")
     analyze_sub = analyze.add_subparsers(dest="analysis", required=True)
@@ -147,10 +147,10 @@ def register_commands(subparsers) -> None:
     scores.add_argument("--records", required=True)
     scores.add_argument("--column", action="append", default=[], metavar="METRIC=COLUMN", help="Explicit canonical metric to input CSV column mapping; repeatable.")
     scores.add_argument("-o", "--out-dir", required=True)
-    cli_defs.set_handler(scores, _analyze_scores, _cuda_preinitialize=False)
+    cli_defs.set_handler(scores, _analyze_scores, requirements=cli_defs.core_requirements, _cuda_preinitialize=False)
     ranking = analyze_sub.add_parser("ligand-rank", help="Seven-metric ligand ranks from fixed design representatives.")
     ranking.add_argument("--records", required=True, help="CSV with one fixed representative per design unit.")
-    cli_defs.set_handler(ranking, _analyze_ligand_rank, _cuda_preinitialize=False)
+    cli_defs.set_handler(ranking, _analyze_ligand_rank, requirements=cli_defs.core_requirements, _cuda_preinitialize=False)
     sensitivity = analyze_sub.add_parser("sensitivity", help="Target-balanced threshold curves and design-unit bootstrap intervals.")
     sensitivity.add_argument("--endpoint", choices=("protein-binder", "ligand-binder"), required=True)
     sensitivity.add_argument("--planned", required=True)
@@ -161,19 +161,19 @@ def register_commands(subparsers) -> None:
                              metavar=("METHOD_A", "METHOD_B"), help="Exact CSV method labels for the ligand rate difference A minus B.")
     sensitivity.add_argument("--bootstrap-samples", type=int, default=20000)
     sensitivity.add_argument("--seed", type=int, default=0)
-    cli_defs.set_handler(sensitivity, _analyze_sensitivity, _cuda_preinitialize=False)
+    cli_defs.set_handler(sensitivity, _analyze_sensitivity, requirements=cli_defs.core_requirements, _cuda_preinitialize=False)
     ddg = analyze_sub.add_parser("ddg", help="Signed target-2 minus target-1 ddG and median bootstrap intervals.")
     ddg.add_argument("--records", required=True, help="CSV of fixed paired design representatives, with condition and design class.")
     ddg.add_argument("--bootstrap-samples", type=int, default=5000)
     ddg.add_argument("--seed", type=int, default=0)
-    cli_defs.set_handler(ddg, _analyze_ddg, _cuda_preinitialize=False)
+    cli_defs.set_handler(ddg, _analyze_ddg, requirements=cli_defs.core_requirements, _cuda_preinitialize=False)
     agreement = analyze_sub.add_parser("agreement", help="Matched predictor binding modes, confidence and design-unit uncertainty.")
     agreement.add_argument("--manifest", required=True, help="CSV: one row per design and target side, with structures, sequences and confidence.")
     agreement.add_argument("--confidence-column", action="append", default=[], metavar="PREDICTOR=COLUMN")
     agreement.add_argument("--astrolabe-method", default="Astrolabe", help="Exact method label for distributional win probabilities.")
     agreement.add_argument("--bootstrap-samples", type=int, default=2000)
     agreement.add_argument("--seed", type=int, default=20260930)
-    cli_defs.set_handler(agreement, _analyze_agreement, _cuda_preinitialize=False)
+    cli_defs.set_handler(agreement, _analyze_agreement, requirements=cli_defs.core_requirements, _cuda_preinitialize=False)
     for analysis_parser in (ranking, sensitivity, ddg, agreement):
         analysis_parser.add_argument("--column", action="append", default=[], metavar="METRIC=COLUMN",
                                      help="Explicit canonical field to input CSV column mapping; repeatable.")
@@ -181,17 +181,17 @@ def register_commands(subparsers) -> None:
     twostate = analyze_sub.add_parser("two-state", help="5-seed x 5-sample apo/holo ensemble response analysis.")
     twostate.add_argument("--manifest", required=True, help="Per-sample structure/confidence manifest CSV.")
     twostate.add_argument("-o", "--out-dir", required=True)
-    cli_defs.set_handler(twostate, _analyze_twostate, _cuda_preinitialize=False)
+    cli_defs.set_handler(twostate, _analyze_twostate, requirements=cli_defs.core_requirements, _cuda_preinitialize=False)
     cre = analyze_sub.add_parser("cre", help="Reference-fitted all-atom Cre domain-centroid distance.")
     cre.add_argument("--reference", required=True)
     cre.add_argument("--structure", required=True)
     cre.add_argument("--reference-chain", default="B")
     cre.add_argument("--target-chain", default="B")
-    cli_defs.set_handler(cre, _analyze_cre, _cuda_preinitialize=False)
+    cli_defs.set_handler(cre, _analyze_cre, requirements=cli_defs.core_requirements, _cuda_preinitialize=False)
     rna = analyze_sub.add_parser("rna", help="RNA cyclic fit/connectivity or bivalent contacts/clashes.")
     rna.add_argument("--kind", choices=("oligomer", "bivalent"), required=True)
     rna.add_argument("--structure", required=True)
-    cli_defs.set_handler(rna, _analyze_rna, _cuda_preinitialize=False)
+    cli_defs.set_handler(rna, _analyze_rna, requirements=cli_defs.core_requirements, _cuda_preinitialize=False)
 
 
 def _list(ns):
@@ -437,14 +437,46 @@ def _collect(ns):
     return 0
 
 
+def _baseline_options(ns):
+    return {
+        "inputs": ns.inputs,
+        "tool_dir": ns.tool_dir or f"vendor/{ns.method}",
+        "out_dir": ns.out_dir or f"outputs/baselines/{ns.method}",
+        "seed": ns.seed,
+    }
+
+
+def _baseline_requirements(ns, consume_run_config):
+    from astrolabe.paper_baselines import build_baseline_plan
+
+    commands: dict[str, str] = {}
+    paths: dict[str, str] = {}
+    notes: list[str] = []
+
+    def describe_runtime(argv_list, child_interpreters, required_paths, blockers):
+        for index, argv in enumerate(argv_list, 1):
+            commands[f"paper.baseline.command.{index}.python"] = argv[0]
+        for component, interpreter in child_interpreters.items():
+            commands[f"paper.baseline.{component}.python"] = interpreter
+        for index, path in enumerate(required_paths, 1):
+            paths[f"paper.baseline.asset.{index}"] = str(path)
+        notes.extend(blockers)
+
+    build_baseline_plan(ns.method, **_baseline_options(ns), describe_runtime=describe_runtime)
+    if ns.dry_run:
+        return cli_defs.CommandRequirements(notes=tuple(notes))
+    return cli_defs.CommandRequirements(
+        required_commands=commands, required_paths=paths, notes=tuple(notes),
+        manual=(f"Provision paper baseline {ns.method!r} and its native dependencies "
+                "in the selected interpreter(s). Baseline runtimes are managed externally.",),
+    )
+
+
 def _baseline(ns):
     from astrolabe.paper_baselines import run_baseline
     import subprocess
     try:
-        result = run_baseline(ns.method, inputs=ns.inputs,
-                              tool_dir=ns.tool_dir or f"vendor/{ns.method}",
-                              out_dir=ns.out_dir or f"outputs/baselines/{ns.method}",
-                              seed=ns.seed, dry_run=ns.dry_run)
+        result = run_baseline(ns.method, **_baseline_options(ns), dry_run=ns.dry_run)
     except subprocess.CalledProcessError as exc:
         return exc.returncode
     print(json.dumps(result, indent=2))

@@ -21,7 +21,7 @@ import threading
 from typing import Any, Mapping, Sequence
 
 from astrolabe.backend_catalog import catalog_payload
-from astrolabe.cli_command_definitions import set_handler
+from astrolabe.cli_command_definitions import CommandRequirements, core_requirements, set_handler
 from astrolabe.model_daemon import (
     MAX_FRAME_BYTES,
     PROTOCOL,
@@ -428,7 +428,7 @@ def stop_daemon(*, directory: str | Path) -> dict[str, Any]:
     }
 
 
-def _load_launch_spec(path: str | Path) -> tuple[DaemonSpec, int, str | None]:
+def _load_launch_spec(path: str | Path, *, verify_identity=True) -> tuple[DaemonSpec, int, str | None]:
     spec_path = Path(path).expanduser().resolve()
     payload = _read_owner_json(spec_path)
     protocol = payload.get("protocol")
@@ -485,7 +485,7 @@ def _load_launch_spec(path: str | Path) -> tuple[DaemonSpec, int, str | None]:
         max_frame_bytes=max_frame_bytes,
     )
     expected_identity = str(payload.get("identity") or "") or None
-    if expected_identity is not None:
+    if verify_identity and expected_identity is not None:
         actual_identity = model_identity(spec, max_pending=max_pending)
         if actual_identity != expected_identity:
             raise DaemonCliError(
@@ -707,6 +707,18 @@ def _cmd_serve(namespace: argparse.Namespace) -> int:
     return serve_foreground(namespace.spec)
 
 
+def _serve_requirements(namespace, consume_run_config):
+    spec, _, _ = _load_launch_spec(namespace.spec, verify_identity=False)
+    return CommandRequirements(
+        required_commands={"daemon.serve.python_bin": spec.python_bin},
+        required_paths={"daemon.serve.cwd": spec.cwd} if spec.cwd else {},
+        manual=(
+            f"Provision factory {spec.factory!r} for backend {spec.backend!r} in the selected "
+            "interpreter using the factory's own runtime requirements. The spec accepts site callables.",
+        ),
+    )
+
+
 def register_commands(subparsers: argparse._SubParsersAction) -> None:
     """Register the ``astrolabe daemon`` management commands."""
 
@@ -727,7 +739,7 @@ def register_commands(subparsers: argparse._SubParsersAction) -> None:
     )
     backends.set_defaults(_cuda_preinitialize=False)
     backends.add_argument("--json", action="store_true")
-    set_handler(backends, _cmd_backends)
+    set_handler(backends, _cmd_backends, requirements=core_requirements)
 
     status = commands.add_parser(
         "status",
@@ -736,7 +748,7 @@ def register_commands(subparsers: argparse._SubParsersAction) -> None:
     status.set_defaults(_cuda_preinitialize=False)
     status.add_argument("--directory", type=Path)
     status.add_argument("--json", action="store_true")
-    set_handler(status, _cmd_status)
+    set_handler(status, _cmd_status, requirements=core_requirements)
 
     stop = commands.add_parser(
         "stop",
@@ -745,7 +757,7 @@ def register_commands(subparsers: argparse._SubParsersAction) -> None:
     stop.set_defaults(_cuda_preinitialize=False)
     stop.add_argument("--directory", type=Path, required=True)
     stop.add_argument("--json", action="store_true")
-    set_handler(stop, _cmd_stop)
+    set_handler(stop, _cmd_stop, requirements=core_requirements)
 
     serve = commands.add_parser(
         "serve",
@@ -757,7 +769,7 @@ def register_commands(subparsers: argparse._SubParsersAction) -> None:
     )
     serve.set_defaults(_cuda_preinitialize=False)
     serve.add_argument("--spec", type=Path, required=True)
-    set_handler(serve, _cmd_serve)
+    set_handler(serve, _cmd_serve, requirements=_serve_requirements)
 
 
 def _build_parser() -> argparse.ArgumentParser:

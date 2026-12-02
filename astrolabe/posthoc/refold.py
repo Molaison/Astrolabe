@@ -866,6 +866,71 @@ def _load_cfg_for_refold(src_config: Path) -> Any:
         raise RuntimeError(f"Failed to load src config: {src_config} ({e})") from e
 
 
+def _read_refold_manifest(path: Path) -> Iterator[dict[str, Any]]:
+    with Path(path).expanduser().resolve().open("r", encoding="utf-8") as stream:
+        for line in stream:
+            if line.strip():
+                yield json.loads(line)
+
+
+def _refold_evaluator_config(backend, selected_config, cfg):
+    key = _backend_config_key(backend)
+    alias = {"af3": "Alphafold3", "protenix": "Protenix"}[backend]
+    payload = {"evaluator_terms": {alias: {"_type": alias}}, key: selected_config}
+    if backend == "protenix":
+        weight_path = _load_optional_cfg_node(cfg, "weight_path")
+        if weight_path is not None:
+            payload["weight_path"] = weight_path
+    return payload
+
+
+def _refold_requirement_config(backends, config_path):
+    try:
+        cfg = _load_cfg_for_refold(config_path)
+    except RuntimeError as error:
+        raise ValueError(str(error)) from error
+    requirements = {"enable_pyrosetta": False, "evaluator": {"evaluator_terms": {}}}
+    for backend in sorted(backends):
+        selected_config = _load_eval_subcfg(cfg, _backend_config_key(backend))
+        payload = _refold_evaluator_config(backend, selected_config, cfg)
+        requirements["evaluator"]["evaluator_terms"].update(payload.pop("evaluator_terms"))
+        requirements["evaluator"].update(payload)
+    # Keep the source site's bindings for installation planning. The selected
+    # evaluator defaults above are the same resolved values passed to execution.
+    for key in ("weight_path", "hmmer", "protenix"):
+        if OmegaConf.is_config(cfg.get(key)):
+            requirements[key] = OmegaConf.to_container(cfg[key], resolve=False)
+    requirements.update(_load_refold_runtime_overrides(cfg))
+    return OmegaConf.create(requirements)
+
+
+def refold_run_configs(*, evaluators, manifest_jsonl=None, config_yaml=None, path_map=(), dry_run=False):
+    """Yield one evaluator-only config for each source settings file in a refold."""
+    requested = _requested_refold_backends(evaluators)
+    _parse_path_maps(path_map)
+    if manifest_jsonl is None:
+        # DB routing can select any requested evaluator until export has
+        # materialized its row-specific manifest. No DB handle is opened here.
+        if config_yaml is not None and not dry_run:
+            yield _refold_requirement_config(requested, Path(config_yaml).expanduser().resolve())
+        return
+    selected_by_config = {}
+    for item in _read_refold_manifest(manifest_jsonl):
+        entry = refold_plan.RefoldManifestItem.from_mapping(item)
+        # Resolve the grouping keys the execution plan also requires.
+        group_key = entry.group_key
+        needed = requested.intersection(entry.needed_backends(requested))
+        seqs = item.get("seqs")
+        if not isinstance(seqs, dict) or not seqs or not needed or dry_run:
+            continue
+        config_path = entry.target_config_path(config_yaml)
+        if config_path is None:
+            raise ValueError(f"Refold item {item.get('id') or group_key} has no source config")
+        selected_by_config.setdefault(config_path, set()).update(needed)
+    for config_path, backends in selected_by_config.items():
+        yield _refold_requirement_config(backends, config_path)
+
+
 def _ensure_scores_csv(
     *,
     run_dir: Path,
@@ -1518,13 +1583,7 @@ def run_refold(
     if relpath_base is not None:
         relpath_base = Path(relpath_base).expanduser().resolve()
 
-    todo: list[dict[str, Any]] = []
-    with manifest_jsonl.open("r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            todo.append(json.loads(line))
+    todo = list(_read_refold_manifest(manifest_jsonl))
 
     requested_backends = set(evaluator_backends)
     plan = refold_plan.build_refold_plan(
@@ -2038,18 +2097,7 @@ def run_refold(
                 )
                 evals = evaluator_cache.get(cache_key)
                 if evals is None:
-                    evaluator_payload = {
-                        "evaluator_terms": {
-                            "Protenix": {"_type": "Protenix"}
-                        },
-                        "protenix": payload.selected_config,
-                    }
-                    weight_path_cfg = _load_optional_cfg_node(
-                        payload.cfg,
-                        "weight_path",
-                    )
-                    if weight_path_cfg is not None:
-                        evaluator_payload["weight_path"] = weight_path_cfg
+                    evaluator_payload = _refold_evaluator_config("protenix", payload.selected_config, payload.cfg)
                     evals = construct_evaluators(
                         OmegaConf.create(evaluator_payload),
                         payload.dst_run_dir / "raw_model_results",
@@ -2094,12 +2142,7 @@ def run_refold(
                 evals = evaluator_cache.get(cache_key)
                 if evals is None:
                     evaluator_conf = OmegaConf.create(
-                        {
-                            "evaluator_terms": {
-                                "Alphafold3": {"_type": "Alphafold3"}
-                            },
-                            "alphafold3": payload.selected_config,
-                        }
+                        _refold_evaluator_config("af3", payload.selected_config, payload.cfg)
                     )
                     evals = construct_evaluators(
                         evaluator_conf,

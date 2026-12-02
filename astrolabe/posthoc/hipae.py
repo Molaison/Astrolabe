@@ -226,6 +226,29 @@ def _sampling_settings(args):
     }
 
 
+def _proposal_model_type(sampling):
+    return sampling["model"] if sampling else "protein_mpnn"
+
+
+def proposal_runtime_requirements(args):
+    from omegaconf import OmegaConf
+    from omegaconf.errors import OmegaConfBaseException
+    from astrolabe.cli_command_definitions import CommandRequirements
+    from astrolabe.configuration import load_composed_config
+
+    cfg = load_composed_config(args.config_yaml)
+    runner = cfg.mutator.LigandMPNN
+    field = f"checkpoint_{_proposal_model_type(_sampling_settings(args))}"
+    try:
+        checkpoint = runner[field]
+    except OmegaConfBaseException:
+        checkpoint = OmegaConf.to_container(runner, resolve=False)[field]
+    return CommandRequirements(
+        software=("ligandmpnn",),
+        required_paths={f"propose-proteinmpnn.{field}": str(checkpoint)},
+    )
+
+
 def _previous_states(starts, args, arms):
     path, round_number = args.parents, args.round
     max_mutations, lopae_top_k = args.max_mutations, args.lopae_top_k
@@ -313,7 +336,7 @@ def propose(args):
     cfg = load_composed_config(args.config_yaml)
     sampling = _sampling_settings(args)
     runner_cfg = cfg.mutator.LigandMPNN
-    runner_cfg.model_type = sampling["model"] if sampling else "protein_mpnn"
+    runner_cfg.model_type = _proposal_model_type(sampling)
     runner_cfg.temperature = args.temperature if args.temperature is not None else 0.1
     if args.ligand_side_chain_context is not None:
         runner_cfg.ligand_mpnn_use_side_chain_context = int(args.ligand_side_chain_context == "on")

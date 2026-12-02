@@ -189,6 +189,14 @@ def _source_root(repo, arm):
     return (repo / "vendor" / ("proton_pottsmpnn_legacy" if arm == "legacy" else "proton_pottsmpnn")).resolve()
 
 
+def parity_source_path(repo, arm, source_root=None):
+    if arm == "legacy" and source_root is not None:
+        raise ValueError("legacy uses the independent repo/vendor/proton_pottsmpnn_legacy tree; --source-root is only for pristine/clean")
+    if source_root is not None:
+        return Path(source_root).resolve()
+    return _source_root(Path(repo).resolve(), arm)
+
+
 def _module_provenance(root):
     result = {}
     for name, module in sorted(sys.modules.items()):
@@ -278,8 +286,8 @@ def main(argv=None):
     parser.add_argument("--source-root", type=Path,
                         help="Separate original upstream tree for pristine/clean; default vendor is patched.")
     args = parser.parse_args(argv)
-    if args.arm == "legacy" and args.source_root is not None:
-        raise ValueError("legacy uses the independent repo/vendor/proton_pottsmpnn_legacy tree; --source-root is only for pristine/clean")
+    repo = args.repo_root.resolve()
+    source = parity_source_path(repo, args.arm, args.source_root)
     # One process is one arm. Do not purge/reuse a previously imported engine.
     if any(n.split(".")[0] in ("mpnn", "foundry") for n in sys.modules):
         raise RuntimeError("Start a fresh process per arm; mpnn/foundry already imported")
@@ -300,8 +308,6 @@ def main(argv=None):
                            "Potts energies are not probabilities or pKa."}
     _write(report_path, report)
     try:
-        repo = args.repo_root.resolve()
-        source = args.source_root.resolve() if args.source_root is not None else _source_root(repo, args.arm)
         report["source_root"] = str(source)
         report["source_provenance"] = _validate_source(source, args.arm)
         report["checkpoint"] = {"path": str(args.checkpoint.resolve()), "sha256": _sha(args.checkpoint)}

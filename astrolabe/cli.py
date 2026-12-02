@@ -13,6 +13,7 @@ import glob
 import subprocess
 import importlib.util
 from collections import namedtuple
+from dataclasses import replace
 from functools import lru_cache
 from shutil import which
 from typing import Any, Iterable, List, Optional, Tuple
@@ -738,11 +739,8 @@ def _compose_run_task(ns: argparse.Namespace) -> Any:
     return cfg
 
 
-def _cmd_run(ns: argparse.Namespace, *, configure=None) -> int:
-    capture = getattr(ns, "_capture_run_config", None)
+def _run_finalization_requested(ns: argparse.Namespace) -> bool:
     if getattr(ns, "finalize_run", None) or getattr(ns, "finalize_output", None):
-        if capture is not None:
-            raise ValueError("Run finalization does not select a model environment.")
         if not getattr(ns, "finalize_run", None) or not getattr(ns, "finalize_output", None):
             raise ValueError("--finalize-run and --finalize-output must be supplied together")
         run_options = any(getattr(ns, field, None) for field in (
@@ -752,6 +750,15 @@ def _cmd_run(ns: argparse.Namespace, *, configure=None) -> int:
         repeat_options = any(getattr(ns, field, None) is not None for field in ("gpus", "repeats", "seed"))
         if run_options or repeat_options or not getattr(ns, "chdir", True):
             raise ValueError("Finalization cannot be mixed with run configuration or resource options")
+        return True
+    return False
+
+
+def _cmd_run(ns: argparse.Namespace, *, configure=None) -> int:
+    capture = getattr(ns, "_capture_run_config", None)
+    if _run_finalization_requested(ns):
+        if capture is not None:
+            raise ValueError("Run finalization does not select a model environment.")
         from astrolabe.design.refinement_finalization import finalize_run
         summary = finalize_run(ns.finalize_run, ns.finalize_output, dry_run=ns.dry_run)
         print(json.dumps({
@@ -860,6 +867,14 @@ def _cmd_design_vdm_library(ns: argparse.Namespace) -> int:
     return run(ns)
 
 
+def _vdm_library_requirements(ns, consume_run_config):
+    if ns.command == "inspect":
+        return cli_defs.CommandRequirements()
+    return cli_defs.CommandRequirements(
+        manual=("Install Polars in the CPU Python executing the vdM library preparation command.",),
+    )
+
+
 def _add_repeat_seed_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--repeats", type=int, metavar="N",
                         help="Number of repeats using the same config (default: configured repeats).")
@@ -933,6 +948,31 @@ def _cmd_experimental_candidate_batch(ns: argparse.Namespace) -> int:
     from astrolabe.experimental.candidate_batch_runner import run_from_namespace
 
     return run_from_namespace(ns, parser=getattr(ns, "_parser", None))
+
+
+def _candidate_batch_requirements(ns, consume_run_config):
+    from astrolabe.experimental.candidate_batch_runner import _config_from_namespace, _load_base_cfg
+
+    config = _config_from_namespace(ns)
+    if config.dry_run:
+        _load_base_cfg(config.config_yaml)
+        return cli_defs.CommandRequirements()
+    root = _repo_root()
+    if config.runner not in {root / "scripts" / "gh_dev", root / "scripts" / "astrolabe"}:
+        return cli_defs.CommandRequirements(
+            required_commands={"candidate-batch.runner": str(config.runner)},
+            manual=("Provision the runtime selected by the custom candidate runner.",),
+        )
+    os.chdir(root)
+    cfg = _compose_run_task(argparse.Namespace(
+        task=None, standalone=str(config.config_yaml), config_dir=None, chdir=False,
+        overrides=None, overrides_file=None, hydra_overrides=[], overlay=None,
+    ))
+    with open_dict(cfg):
+        cfg.steps = config.candidate_steps
+        cfg.out_dir = str(config.out_root)
+    consume_run_config(cfg)
+    return cli_defs.CommandRequirements()
 
 
 def _parse_len_range(raw: str) -> str:
@@ -3242,6 +3282,19 @@ def _cmd_refine_interface(ns):
                          target_chain=ns.target_chain, binder_chain=ns.binder_chain,
                          resume=ns.resume, retry_interrupted=ns.retry_interrupted,
                          prepare_only=ns.prepare_only, budget=getattr(ns, 'budget', None))
+
+
+def _refine_interface_requirements(ns, consume_run_config):
+    from astrolabe.interface import interface_run_configs
+
+    for cfg in interface_run_configs(
+        input_path=ns.input, target_homology=ns.target_homology, output_root=ns.out_dir,
+        socket_path=ns.service_socket, target_chain=ns.target_chain, binder_chain=ns.binder_chain,
+        resume=ns.resume, retry_interrupted=ns.retry_interrupted,
+        prepare_only=ns.prepare_only, budget=ns.budget,
+    ):
+        consume_run_config(cfg)
+    return cli_defs.CommandRequirements()
 
 
 def _cmd_refine_binder_v1_3(ns: argparse.Namespace) -> int:
@@ -6512,6 +6565,19 @@ def _cmd_posthoc_hipae(ns: argparse.Namespace) -> int:
     }[ns.posthoc_cmd](ns)
 
 
+def _hipae_requirements(ns, consume_run_config):
+    if ns.posthoc_cmd == "propose-proteinmpnn":
+        from astrolabe.posthoc.hipae import proposal_runtime_requirements
+
+        return proposal_runtime_requirements(ns)
+    if ns.posthoc_cmd == "compare-hipae":
+        return cli_defs.CommandRequirements(
+            required_commands={"compare-hipae.uplift": "uplift"},
+            manual=("Provide the Uplift CLI for reading the delivered refold catalogs.",),
+        )
+    return cli_defs.CommandRequirements()
+
+
 def _cmd_posthoc_report(ns: argparse.Namespace) -> int:
     from astrolabe.posthoc.report import generate_posthoc_report
 
@@ -6572,6 +6638,23 @@ def _cmd_posthoc_proton_parity(ns: argparse.Namespace) -> int:
         return subprocess.call([str(ns.python_bin), str(proton_parity.__file__), *args])
     return proton_parity.main(args)
 
+
+def _proton_parity_requirements(ns, consume_run_config):
+    from astrolabe.posthoc.proton_parity import parity_source_path
+
+    commands = {"proton-parity.hbplus": ns.hbplus}
+    if ns.python_bin:
+        commands["proton-parity.python_bin"] = ns.python_bin
+    paths = {
+        "proton-parity.repo_root": ns.repo_root,
+        "proton-parity.checkpoint": ns.checkpoint,
+        "proton-parity.source_root": str(parity_source_path(ns.repo_root, ns.arm, ns.source_root)),
+    }
+    return cli_defs.CommandRequirements(
+        software=("proton_pottsmpnn",), required_commands=commands, required_paths=paths,
+    )
+
+
 def _cmd_posthoc_proton_states(ns: argparse.Namespace) -> int:
     from astrolabe.posthoc.proton_states import run_from_config
 
@@ -6583,25 +6666,69 @@ def _cmd_posthoc_proton_states(ns: argparse.Namespace) -> int:
     return 0
 
 
+def _proton_states_requirements(ns, consume_run_config):
+    from astrolabe.posthoc.proton_states import audit_runtime_requirements
+
+    return audit_runtime_requirements(
+        config_path=ns.config, inputs_path=ns.inputs,
+        dry_run=ns.dry_run, network_scores=ns.network_scores,
+    )
+
+
+def _validate_ph_batch_options(ns):
+    if ns.from_results is not None:
+        if not ns.out_html or ns.out_dir or ns.dry_run:
+            raise ValueError("--from-results requires --out-html, without --out-dir or --dry-run")
+    elif not ns.out_dir or ns.out_html or ns.target:
+        raise ValueError("--input requires --out-dir; --out-html and --target are for re-export only")
+
+
+def _ph_batch_requirements(ns, consume_run_config):
+    _validate_ph_batch_options(ns)
+    if ns.from_results is not None:
+        return cli_defs.CommandRequirements()
+    from astrolabe.posthoc.ph_batch import batch_runtime_requirements
+
+    return batch_runtime_requirements(ns.input, dry_run=ns.dry_run)
+
+
 def _cmd_posthoc_ph_batch(ns: argparse.Namespace) -> int:
     try:
+        _validate_ph_batch_options(ns)
         if ns.from_results is not None:
             from astrolabe.posthoc.ph_batch_report import export_html
 
-            if not ns.out_html or ns.out_dir or ns.dry_run:
-                raise ValueError("--from-results requires --out-html, without --out-dir or --dry-run")
             result = export_html(ns.from_results, ns.out_html, target=ns.target)
         else:
             from astrolabe.posthoc.ph_batch import run
 
-            if not ns.out_dir or ns.out_html or ns.target:
-                raise ValueError("--input requires --out-dir; --out-html and --target are for re-export only")
             result = run(ns.input, ns.out_dir, dry_run=ns.dry_run)
     except (OSError, ValueError, YAMLError) as error:
         print(f"ph-batch: {error}", file=sys.stderr)
         return 2
     print(json.dumps(result, indent=2))
     return 0
+
+
+def _channel_screen_hole_options(ns):
+    return {
+        "hole_executable": getattr(ns, "hole_executable", None) or None,
+        "hole_radius_file": getattr(ns, "hole_radius_file", None) or os.environ.get("GH_HOLE_RADIUS_FILE") or None,
+    }
+
+
+def _channel_screen_requirements(ns, consume_run_config):
+    from astrolabe.cli_channel import parse_ligand_residue_selector
+
+    parse_ligand_residue_selector(ns.ligand_residue)
+    options = _channel_screen_hole_options(ns)
+    return cli_defs.CommandRequirements(
+        software=("pyrosetta", "hole"),
+        required_commands={"channel-screen.hole_executable": options["hole_executable"] or "hole"},
+        required_paths={
+            "channel-screen.hole_radius_file": options["hole_radius_file"] or "${oc.env:GH_HOLE_RADIUS_FILE}",
+        },
+    )
 
 
 def _cmd_posthoc_channel_screen(ns: argparse.Namespace) -> int:
@@ -6639,12 +6766,7 @@ def _cmd_posthoc_channel_screen(ns: argparse.Namespace) -> int:
         radius_gate_path_len_threshold=float(
             getattr(ns, "radius_gate_path_len_threshold", 40.0)
         ),
-        hole_executable=getattr(ns, "hole_executable", None) or None,
-        hole_radius_file=(
-            getattr(ns, "hole_radius_file", None)
-            or os.environ.get("GH_HOLE_RADIUS_FILE")
-            or None
-        ),
+        **_channel_screen_hole_options(ns),
     )
     if getattr(ns, "format", "text") == "json":
         print(json.dumps(summary, indent=2, sort_keys=True))
@@ -6707,16 +6829,54 @@ def _cmd_refold_export(ns: argparse.Namespace) -> int:
     return 0
 
 
+def _validate_refold_selector(ns):
+    if bool(getattr(ns, "preset", None)) == bool(getattr(ns, "filter_expr", None)):
+        raise ValueError("Exactly one of --preset or --filter-expr/--expr is required.")
+
+
+def _refold_requirements(ns, consume_run_config):
+    from astrolabe.posthoc.refold import refold_run_configs
+
+    manifest = getattr(ns, "manifest", None)
+    if manifest is None:
+        from astrolabe.posthoc.filtering import compile_filter_expression, load_preset
+
+        _validate_refold_selector(ns)
+        if ns.preset:
+            load_preset(pathlib.Path(ns.preset).expanduser())
+        else:
+            compile_filter_expression(ns.filter_expr)
+    backends = refold_backends.refold_backend_names(ns.evaluators)
+    for cfg in refold_run_configs(
+        evaluators=backends, manifest_jsonl=manifest, config_yaml=ns.config_yaml,
+        path_map=ns.path_map, dry_run=ns.dry_run,
+    ):
+        consume_run_config(cfg)
+    if manifest is not None or ns.dry_run:
+        return cli_defs.CommandRequirements()
+    notes = ("The DB selector controls which rows and evaluators actually require refolding.",)
+    if ns.config_yaml is not None:
+        return cli_defs.CommandRequirements(notes=notes)
+    # Setup must not open and migrate a live posthoc DB or create SQLite WAL sidecars.
+    from astrolabe.backend_catalog import get_backend
+    from astrolabe.posthoc.refold import _backend_config_key
+
+    software = tuple(
+        name for backend in backends
+        for name in get_backend(_backend_config_key(backend), component="evaluator").software
+    )
+    return cli_defs.CommandRequirements(
+        software=software, notes=notes,
+        manual=("DB-selected source configs may require additional site options. "
+                "Resolve those options from an explicit --config-yaml or a refold-export manifest.",),
+    )
+
+
 def _cmd_refold_from_db(ns: argparse.Namespace) -> int:
     from astrolabe.posthoc.refold import refold_from_db
 
-    if bool(getattr(ns, "preset", None)) == bool(getattr(ns, "filter_expr", None)):
-        print(
-            "Exactly one of --preset or --filter-expr/--expr is required.",
-            file=sys.stderr,
-        )
-        return 2
     try:
+        _validate_refold_selector(ns)
         evaluator_backends = refold_backends.refold_backend_names(ns.evaluators)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -6918,12 +7078,12 @@ def _build_parser() -> argparse.ArgumentParser:
     profile_report = profile_sub.add_parser("report", help="Write HTML, JSON and Perfetto timeline.")
     profile_report.add_argument("directory", help="Directory containing session.json.")
     profile_report.add_argument("--output", default=None, help="Report output directory.")
-    cli_defs.set_handler(profile_report, _cmd_profile_report)
+    cli_defs.set_handler(profile_report, _cmd_profile_report, requirements=cli_defs.core_requirements)
     profile_compare = profile_sub.add_parser("compare", help="Compare two diagnostic sessions.")
     profile_compare.add_argument("baseline")
     profile_compare.add_argument("candidate")
     profile_compare.add_argument("--output", default=None, help="Comparison output directory.")
-    cli_defs.set_handler(profile_compare, _cmd_profile_compare)
+    cli_defs.set_handler(profile_compare, _cmd_profile_compare, requirements=cli_defs.core_requirements)
 
     from astrolabe.paper import register_commands as register_paper_commands
     register_paper_commands(sub)
@@ -7036,7 +7196,7 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Include shell initialization commands so one `source`/`eval` is enough.",
     )
-    cli_defs.set_handler(completion_bash_p, _cmd_completion_bash)
+    cli_defs.set_handler(completion_bash_p, _cmd_completion_bash, requirements=cli_defs.core_requirements)
 
     completion_zsh_p = completion_sub.add_parser(
         "zsh",
@@ -7047,7 +7207,7 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Include shell initialization commands so one `source`/`eval` is enough.",
     )
-    cli_defs.set_handler(completion_zsh_p, _cmd_completion_zsh)
+    cli_defs.set_handler(completion_zsh_p, _cmd_completion_zsh, requirements=cli_defs.core_requirements)
 
     completion_exec_p = completion_sub.add_parser(
         "complete",
@@ -7070,7 +7230,7 @@ def _build_parser() -> argparse.ArgumentParser:
         nargs=argparse.REMAINDER,
         help=argparse.SUPPRESS,
     )
-    cli_defs.set_handler(completion_exec_p, _cmd_completion_complete)
+    cli_defs.set_handler(completion_exec_p, _cmd_completion_complete, requirements=cli_defs.core_requirements)
 
     experimental_p = sub.add_parser(
         "experimental",
@@ -7087,7 +7247,8 @@ def _build_parser() -> argparse.ArgumentParser:
     from astrolabe.experimental.candidate_batch_runner import add_candidate_batch_arguments
 
     add_candidate_batch_arguments(candidate_batch_p)
-    cli_defs.set_handler(candidate_batch_p, _cmd_experimental_candidate_batch, parser_ref=True)
+    cli_defs.set_handler(candidate_batch_p, _cmd_experimental_candidate_batch, parser_ref=True,
+                         requirements=_candidate_batch_requirements)
 
     bench_binder_p = sub.add_parser(
         "bench-binder-v1-4",
@@ -7130,7 +7291,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
     vdm_library = design_sub.add_parser("vdm-library", help="Inspect or build the shared COMBS residue-pair library.")
     vdm_library.set_defaults(_cuda_preinitialize=False)
-    add_vdm_library_arguments(vdm_library, register_leaf=lambda leaf: cli_defs.set_handler(leaf, _cmd_design_vdm_library))
+    add_vdm_library_arguments(vdm_library, register_leaf=lambda leaf: cli_defs.set_handler(
+        leaf, _cmd_design_vdm_library, requirements=_vdm_library_requirements,
+    ))
 
     design_ph_p = design_sub.add_parser(
         "ph-binder",
@@ -7404,7 +7567,7 @@ def _build_parser() -> argparse.ArgumentParser:
     interface_p.add_argument("--retry-interrupted", action="store_true", help="Explicit missing-result retry after prior owner has ended.")
     interface_p.add_argument("--prepare-only", action="store_true", help="Validate and prepare inputs without predictions.")
     interface_p.set_defaults(_cuda_preinitialize=False)
-    cli_defs.set_handler(interface_p, _cmd_refine_interface)
+    cli_defs.set_handler(interface_p, _cmd_refine_interface, requirements=_refine_interface_requirements)
 
     refine_binder_p = refine_sub.add_parser(
         "binder",
@@ -7633,7 +7796,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ph_batch_p.add_argument("--target", choices=("acid-on", "acid-off"),
                             help="Override the target for HTML re-export only; use manifest normalization for runs.")
     ph_batch_p.add_argument("--dry-run", action="store_true", help="Validate and print the manifest without running models.")
-    cli_defs.set_handler(ph_batch_p, _cmd_posthoc_ph_batch)
+    cli_defs.set_handler(ph_batch_p, _cmd_posthoc_ph_batch, requirements=_ph_batch_requirements)
 
     for name, help_text in (
         ("hipae-screen", "Screen scored complexes for high-PAE interface contacts."),
@@ -7685,7 +7848,7 @@ def _build_parser() -> argparse.ArgumentParser:
         if name == "summarize-hipae-rounds":
             command.add_argument("--rounds-dir", required=True)
             command.add_argument("--rounds", type=int, required=True)
-        cli_defs.set_handler(command, _cmd_posthoc_hipae)
+        cli_defs.set_handler(command, _cmd_posthoc_hipae, requirements=_hipae_requirements)
 
     proton_parity_p = posthoc_sub.add_parser("proton-parity", help="Compare pinned native Proton baselines on explicit CPU inputs.")
     for arg in ("repo-root", "checkpoint", "hbplus", "inputs", "output"):
@@ -7693,7 +7856,7 @@ def _build_parser() -> argparse.ArgumentParser:
     proton_parity_p.add_argument("--arm", required=True, choices=("pristine", "clean", "legacy"))
     proton_parity_p.add_argument("--python-bin", help="Optional pinned native Proton interpreter.")
     proton_parity_p.add_argument("--source-root", help="Separate original upstream tree for pristine/clean; patched release vendor is refused.")
-    cli_defs.set_handler(proton_parity_p, _cmd_posthoc_proton_parity)
+    cli_defs.set_handler(proton_parity_p, _cmd_posthoc_proton_parity, requirements=_proton_parity_requirements)
 
     proton_states_p = posthoc_sub.add_parser("proton-states", help="Audit explicit His states on retained Potts contexts.")
     proton_states_p.add_argument("--config", required=True, help="Resolved native run configuration.")
@@ -7701,7 +7864,7 @@ def _build_parser() -> argparse.ArgumentParser:
     proton_states_p.add_argument("--out-dir", required=True, help="New retained output directory.")
     proton_states_p.add_argument("--dry-run", action="store_true", help="Validate input identities without model loading.")
     proton_states_p.add_argument("--network-scores", action="store_true", help="Also compute unchanged ph_core N/G/R/U on retained normalized binder geometry; no AF3.")
-    cli_defs.set_handler(proton_states_p, _cmd_posthoc_proton_states)
+    cli_defs.set_handler(proton_states_p, _cmd_posthoc_proton_states, requirements=_proton_states_requirements)
 
 
     collect_p = posthoc_sub.add_parser(
@@ -7744,7 +7907,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Collect anyway when required metrics are missing/invalid; useful for exploratory scans.",
     )
     cli_defs.add_output_format_argument(collect_p)
-    cli_defs.set_handler(collect_p, _cmd_collect_scores)
+    cli_defs.set_handler(collect_p, _cmd_collect_scores, requirements=cli_defs.core_requirements)
 
     channel_screen_p = posthoc_sub.add_parser(
         "channel-screen",
@@ -7818,7 +7981,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Optional HOLE radius parameter file. Default also honors GH_HOLE_RADIUS_FILE.",
     )
     channel_screen_p.add_argument("--format", choices=["text", "json"], default="text", help="Output format.")
-    cli_defs.set_handler(channel_screen_p, _cmd_posthoc_channel_screen)
+    cli_defs.set_handler(channel_screen_p, _cmd_posthoc_channel_screen, requirements=_channel_screen_requirements)
 
     filt_p = posthoc_sub.add_parser(
         "filter",
@@ -7859,7 +8022,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Allow selectors with required metrics missing/invalid in the DB (default: fail and suggest refold when possible).",
     )
     cli_defs.add_output_format_argument(filt_p)
-    cli_defs.set_handler(filt_p, _cmd_filter_structures)
+    cli_defs.set_handler(filt_p, _cmd_filter_structures, requirements=cli_defs.core_requirements)
 
     prune_p = posthoc_sub.add_parser(
         "prune",
@@ -7895,7 +8058,7 @@ def _build_parser() -> argparse.ArgumentParser:
     prune_p.add_argument("--report-csv", default=None, help="Optional prune report CSV path.")
     prune_p.add_argument("--yes", action="store_true", help="Actually delete selected paths. Default is dry-run.")
     cli_defs.add_output_format_argument(prune_p)
-    cli_defs.set_handler(prune_p, _cmd_prune_outputs)
+    cli_defs.set_handler(prune_p, _cmd_prune_outputs, requirements=cli_defs.core_requirements)
 
     report_p = posthoc_sub.add_parser(
         "report",
@@ -7926,7 +8089,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Metric to include in the step-trend plot/CSV. Repeatable.",
     )
     cli_defs.add_output_format_argument(report_p)
-    cli_defs.set_handler(report_p, _cmd_posthoc_report)
+    cli_defs.set_handler(report_p, _cmd_posthoc_report, requirements=cli_defs.core_requirements)
 
     refold_p = posthoc_sub.add_parser(
         "refold",
@@ -7983,7 +8146,7 @@ def _build_parser() -> argparse.ArgumentParser:
     refold_p.add_argument("--workers", type=int, default=1, help="Number of refold worker processes over run groups (default: 1).")
     refold_p.add_argument("--dry-run", action="store_true", help="Prepare manifest and validate/count work without running models or collect-back.")
     cli_defs.add_output_format_argument(refold_p)
-    cli_defs.set_handler(refold_p, _cmd_refold_from_db)
+    cli_defs.set_handler(refold_p, _cmd_refold_from_db, requirements=_refold_requirements)
 
     refexp_p = posthoc_sub.add_parser(
         "refold-export",
@@ -8026,7 +8189,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     refexp_p.add_argument("--limit", type=int, default=None, help="Optional: only export first N records.")
     cli_defs.add_output_format_argument(refexp_p)
-    cli_defs.set_handler(refexp_p, _cmd_refold_export)
+    cli_defs.set_handler(refexp_p, _cmd_refold_export, requirements=cli_defs.core_requirements)
 
     refrun_p = posthoc_sub.add_parser(
         "refold-run",
@@ -8061,7 +8224,7 @@ def _build_parser() -> argparse.ArgumentParser:
     refrun_p.add_argument("--workers", type=int, default=1, help="Number of refold worker processes over run groups (default: 1).")
     refrun_p.add_argument("--dry-run", action="store_true", help="Validate and count work without running models.")
     cli_defs.add_output_format_argument(refrun_p)
-    cli_defs.set_handler(refrun_p, _cmd_refold_run)
+    cli_defs.set_handler(refrun_p, _cmd_refold_run, requirements=_refold_requirements)
 
     cfg_p = sub.add_parser("config", help="Config helpers (interactive).")
     cfg_p.set_defaults(_cuda_preinitialize=False)
@@ -8095,7 +8258,7 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Run immediately after prompting (default: print command only).",
     )
-    cli_defs.set_handler(wiz_p, _cmd_wizard)
+    cli_defs.set_handler(wiz_p, _cmd_wizard, requirements=cli_defs.core_requirements)
 
     scaffold_p = cfg_sub.add_parser(
         "scaffold",
@@ -8116,7 +8279,7 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Output overlay YAML path (default: ./d.<task>.overlay.yaml).",
     )
-    cli_defs.set_handler(scaffold_p, _cmd_scaffold)
+    cli_defs.set_handler(scaffold_p, _cmd_scaffold, requirements=cli_defs.core_requirements)
 
     compose_p = cfg_sub.add_parser(
         "compose",
@@ -8147,7 +8310,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     compose_p.add_argument("--overlay-out", default=None, help="Overlay output path.")
     compose_p.add_argument("--standalone-out", default=None, help="Standalone output path.")
-    cli_defs.set_handler(compose_p, _cmd_compose)
+    cli_defs.set_handler(compose_p, _cmd_compose, requirements=cli_defs.core_requirements)
 
     env_p = sub.add_parser("env", help="Environment helpers (doctor/wizard).")
     env_p.set_defaults(_cuda_preinitialize=False)
@@ -8193,7 +8356,7 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Exit 0 even if doctor finds missing deps (still writes the env file).",
     )
-    cli_defs.set_handler(env_wiz_p, _cmd_env_wizard)
+    cli_defs.set_handler(env_wiz_p, _cmd_env_wizard, requirements=cli_defs.core_requirements)
 
     doc_p = env_sub.add_parser(
         "doctor",
@@ -8236,7 +8399,7 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Fail if any required path is missing OR any interpolation remains unresolved; implies --resolve and --python-deps.",
     )
-    cli_defs.set_handler(doc_p, _cmd_doctor)
+    cli_defs.set_handler(doc_p, _cmd_doctor, requirements=cli_defs.core_requirements)
     _validate_handler_registrations(parser)
     return parser
 
@@ -8291,11 +8454,12 @@ def _rewrite_legacy_posthoc_refold_argv(
     return raw
 
 
-def with_command_run_config(argv: List[str], consume) -> Any:
-    """Use a CLI command's effective config in its input context without running it."""
+def _parse_command_for_requirements(argv: List[str]) -> argparse.Namespace:
     parser = _build_parser()
-    ns = parser.parse_args(_rewrite_legacy_posthoc_refold_argv(argv, parser))
-    handler = getattr(ns, "_handler", None)
+    return parser.parse_args(_rewrite_legacy_posthoc_refold_argv(argv, parser))
+
+
+def _consume_registered_run_config(ns, consume):
     if not getattr(ns, "_composes_run_config", False):
         raise ValueError(
             "This command does not expose a run configuration for setup. "
@@ -8304,10 +8468,46 @@ def with_command_run_config(argv: List[str], consume) -> Any:
     results = []
     ns._capture_run_config = lambda cfg: results.append(consume(cfg))
     with _redirect_stdout_to_stderr():
-        handler(ns)
+        ns._handler(ns)
     if not results:
         raise ValueError("This command invocation did not select a run configuration.")
     return results[0]
+
+
+def with_command_run_config(argv: List[str], consume) -> Any:
+    """Use a CLI command's effective config in its input context without running it."""
+    return _consume_registered_run_config(_parse_command_for_requirements(argv), consume)
+
+
+def resolve_command_requirements(
+    argv: List[str], consume_run_config,
+) -> tuple[tuple[Any, ...], cli_defs.CommandRequirements]:
+    """Plan a public command without invoking its execution path.
+
+    The callback runs once per effective workflow configuration, in that
+    configuration's input context. Standalone dependencies supplement the
+    callback results. Only the existing, registered run-config capture path
+    may enter a command handler.
+    """
+    ns = _parse_command_for_requirements(argv)
+    caller_directory = pathlib.Path.cwd()
+    try:
+        resolver = ns._requirements_resolver
+        if resolver is not None:
+            results = []
+            with _redirect_stdout_to_stderr():
+                requirements = resolver(ns, lambda cfg: results.append(consume_run_config(cfg)))
+            if not any((results, requirements.software, requirements.required_commands,
+                        requirements.required_paths, requirements.manual)):
+                requirements = replace(requirements, core_only=True)
+            return tuple(results), requirements
+        if getattr(ns, "_composes_run_config", False):
+            if (ns.cmd == "run" and _run_finalization_requested(ns)) or getattr(ns, "list_frameworks", False):
+                return (), cli_defs.CommandRequirements(core_only=True)
+            return (_consume_registered_run_config(ns, consume_run_config),), cli_defs.CommandRequirements()
+        raise ValueError(f"{ns._command_name}: no dependency resolver for setup.")
+    finally:
+        os.chdir(caller_directory)
 
 
 def main(argv=None):  # type: (Optional[List[str]]) -> None

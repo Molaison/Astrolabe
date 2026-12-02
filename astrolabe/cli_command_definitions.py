@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from typing import Any
 
 
@@ -42,14 +43,43 @@ CYCLIC_ENCODING_CHOICES = (
 )
 
 
+@dataclass(frozen=True)
+class CommandRequirements:
+    """Standalone requirements to combine with any selected run configurations.
+
+    Software names refer to the install catalog. Commands and paths are
+    runtime references, with the consuming option or component as the key.
+    Manual entries describe dependencies the catalog cannot provision.
+    The public resolver sets core_only when no additional runtime is needed.
+    """
+
+    software: tuple[str, ...] = ()
+    required_commands: dict[str, str] = field(default_factory=dict)
+    required_paths: dict[str, str] = field(default_factory=dict)
+    manual: tuple[str, ...] = ()
+    notes: tuple[str, ...] = ()
+    core_only: bool = False
+
+
+def core_requirements(namespace, consume_run_config) -> CommandRequirements:
+    """This leaf requires only the normal Astrolabe installation."""
+    return CommandRequirements()
+
+
 def set_handler(
     parser: argparse.ArgumentParser,
     handler: Callable[[argparse.Namespace], int],
     *,
     parser_ref: bool = False,
+    requirements: Callable[
+        [argparse.Namespace, Callable[[Any], None]], CommandRequirements
+    ] | None = None,
     **defaults: Any,
 ) -> None:
-    values = {**defaults, "_handler": handler, "_handler_registered": handler}
+    values = {
+        **defaults, "_handler": handler, "_handler_registered": handler,
+        "_requirements_resolver": requirements, "_command_name": parser.prog,
+    }
     if parser_ref:
         values["_parser"] = parser
     parser.set_defaults(**values)
