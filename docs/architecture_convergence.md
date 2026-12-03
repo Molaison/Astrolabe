@@ -1450,6 +1450,15 @@ table were `A_length` from 100 to 98 and `AB_length` from 101 to 99 on the
 candidate row. Both repaired tables matched exactly and reused the original
 generated coordinates with zero new model calls.
 
+The final #38 checklist has 48 entries, with 33 passed, 14 not applicable
+and one blocked. C1 covers early and normal teardown, and C2 covers one
+prefetched CPU batch. B3 is inapplicable because ordinary Mutator declares
+no optional execution capability. C7 still needs a public #06 Runtime
+receipt linking an explicit retry to its original attempt. The completed
+request replay and the issued-unknown fence both passed.
+`Astrolabe-izo.86` tracks the retry check. The checklist is
+`evidence/38/close-20261203/engineering-acceptance-4c19815-followup.tsv`.
+
 The integrated local `main` tree replayed `mpnn.backend: dynamicmpnn`
 with the same 91 editable rows, 3 native draws and 2 verified locks.
 Its separate Trial rollback replay kept the original parent invocation
