@@ -10,6 +10,7 @@ import numpy as np
 
 from astrolabe.core import global_config
 from astrolabe.design.continuation import complete
+from astrolabe.design.native_flow import native_call
 from astrolabe.design.proposal_rejection import ProposalInfeasible
 from astrolabe.design.runtime import outcome_is_unknown
 from astrolabe.design.types import key_for
@@ -105,6 +106,11 @@ class OrdinaryMutationProposals:
     def __init__(self, journal=None):
         self.cpu_client = None
         self.journal = journal
+
+    def _compute_request(self, binding, prepared, scores, mutator, produce):
+        if self.journal is None:
+            return produce()
+        return self.journal.ordinary_proposal(binding, prepared, scores, mutator, produce)
 
     def _request(self, alias, policy, payload):
         if self.cpu_client is None:
@@ -255,9 +261,8 @@ class OrdinaryMutationProposals:
                         infeasible = (error.reason, str(error))
                 return OrdinaryProposalComputation(output, tuple(native_requests), infeasible)
 
-            result = (
-                produce() if self.journal is None
-                else self.journal.ordinary_proposal(identity, prepared, input_scores, mutator, produce)
+            result = native_call(
+                "mutation", self._compute_request, identity, prepared, input_scores, mutator, produce,
             )
             if not isinstance(result, OrdinaryProposalComputation):
                 raise RequestOutcomeUnknown(f"Unverified ordinary Mutator computation for {identity!r}")

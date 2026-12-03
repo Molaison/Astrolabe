@@ -4,6 +4,19 @@
 
 `mutator.trajectory_mode: legacy` 显式选择兼容普通入口，和 `proposal_batch` 互斥。默认入口的 `mutation_proposals/<step>/<slot>.json` 关联已接受修订、执行阶段、实际工作序列、当前 alias 的共享 Segment 编辑、整段替换和各阶段原生请求。已发布的诊断 CSV 仍沿用原字段并由提案回执引用。正式接受与阶段结果查 `scores.csv` 和运行审计。启用持久恢复时，只有当前 Runtime 对该家族和准备数据的接线支持恢复，且已发请求身份可核对，才继续使用提案结果。
 
+### 普通提案请求与结果应用
+
+`BaseMutator._mutate_steps` 先准备当前 alias 的有效输入。`OrdinaryMutationProposals` 随后用 `native_call("mutation", ...)` 包住计算。主输入和 gate 参考输入各有自己的 `OrdinaryProposalBinding`。`OrdinaryProposalComputation` 交付原始输出、已有原生请求回执，以及可选的确定不可行原因。alias 队列应用和 `stack_pre_update` 留在该调用返回之后。显式 `legacy` 仍以整个 alias 调用进入原兼容路径。两条路径保持现有公开回执格式。
+
+| 持久化数据 | 现有协议及用途 |
+| --- | --- |
+| 有效请求 | `PreparedTrajectoryCall` 的输入身份绑定当时的 stage、执行阶段、父修订、alias、slot、主输入或参考输入、工作序列、待提交编辑和评价调用。恢复 owner 保留已准备的参数与实际结构来源，数值树使用 `NUMERIC_TREE_CODEC`，结构和评价引用使用所属 codec。 |
+| 计算结果与 RNG | Runtime 在同一个 `completed` 尝试保留结果和 `RNGReceipt`。完成重读恢复 `after` RNG 后交付原 `OrdinaryProposalComputation`，避免再次调用原生计算。原有下游采样和约束从这份结果与 RNG 继续，alias 队列只在应用成功后发布。 |
+| 计算期的科学状态 | 对计算过程中会变更科学游标的 owner，保存该阶段的 `ScientificState.to_dict()`，沿 `design_codec` 持久化，并由家族 `restore_state` 验证协议、版本和请求绑定。恢复 owner 在结果应用前重建这份状态。队列提交和接受产生的状态仍随原 Trial 检查点保存。只有具有对应投影的家族可声明此阶段支持恢复。 |
+| 联合生成 | 通过 `GeneratedStructureRecord` 和已有的生成文件 codec 保留原候选、生成候选、样本、已验证坐标与请求来源。重读时由同一记录提供坐标和序列给原 apply 与 Evaluator，公开生成索引仍沿用原格式。 |
+
+只有终态 `completed` 能交付原计算结果。已发出且缺可信终态的原生尝试继续由 Runtime 标记为未知。显式重试及其关联回执由恢复 owner 管理。
+
 <a id="mutator-responsibility"></a>
 ## 输入、输出和归属
 

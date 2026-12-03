@@ -2763,12 +2763,16 @@ def execute_mutation_step_continuation(
                 mutation_result = yield from mutator.mutate_continuation(
                     global_config.mutable_protomers, evaluation_result, runtime_config,
                 )
+            elif ordinary_proposals is not None:
+                # The prepared request is the native call. Its result is
+                # applied to the request-local queue after terminal delivery.
+                mutation_result = invoke(mutator, index)
             else:
                 mutation_result = native_call("mutation", invoke, mutator, index)
-                if isinstance(mutation_result, ProposalInfeasible):
-                    rejection = mutation_result
-                    span.finish(result="infeasible", reason=rejection.reason)
-                    break
+            if isinstance(mutation_result, ProposalInfeasible):
+                rejection = mutation_result
+                span.finish(result="infeasible", reason=rejection.reason)
+                break
             sequence_constraints.extend(stack_reference_constraints(mutator))
             if exceeded_stack_reference_budget(
                 sequence_constraints, lambda binder: str(global_config.protomers[binder].mutated_sequence),
