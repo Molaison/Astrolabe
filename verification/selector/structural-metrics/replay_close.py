@@ -2,6 +2,7 @@
 from collections.abc import Mapping
 import json
 import math
+import os
 from pathlib import Path
 import random
 import shutil
@@ -26,6 +27,13 @@ mode, repository, output, group = sys.argv[1:]
 repository, output = Path(repository), Path(output)
 output.mkdir(parents=True, exist_ok=True)
 candidate = mode == 'candidate'
+
+
+def retained_path(relative):
+    archive = os.environ.get('ASTROLABE_STRUCTURE_REPLAY_ARCHIVE')
+    if not archive:
+        raise ValueError('Set ASTROLABE_STRUCTURE_REPLAY_ARCHIVE to the retained structural-metric fixture directory')
+    return Path(archive) / relative
 
 
 def report(**fields):
@@ -386,7 +394,7 @@ if group == 'stages':
 if group == 'hole':
     from astrolabe.losses.channel_hole import _load_reference_spheres
 
-    prior = Path(__file__).resolve().parents[3] / 'evidence/30/hole-candidate-v2/channel_hole/step_001_AAA/direct-scans'
+    prior = retained_path('hole-candidate-v2/channel_hole/step_001_AAA/direct-scans')
     registered = [
         path for directory in prior.iterdir() if directory.is_dir()
         for path in (directory / 'AAA__exact_cyclic__dx+0_dy+0/AAA__exact_cyclic__dx+0_dy+0_spheres.pdb',)
@@ -395,7 +403,7 @@ if group == 'hole':
     if len(registered) != 1:
         raise ValueError(f"Prior HOLE reference did not resolve uniquely: {registered!r}")
     _load_reference_spheres(registered[0])
-    reference = Path(__file__).resolve().parents[3] / 'evidence/30/metrics-candidate-final/c3.pdb'
+    reference = retained_path('metrics-candidate-final/c3.pdb')
     path = pdb_copy(PDBParser(QUIET=True).get_structure('channel', reference), output / 'c3.pdb', 'ABC')
     install_protomers(path, 'AAA')
     data = score(path, 'AAA')
@@ -595,7 +603,7 @@ if group == 'boundaries':
         measurement(kind, score(broken_path, 'A'), label='missing coordinate for configured endpoint', whole={'selector': A})
 
 if group == 'odesign-native':
-    retained = Path(__file__).resolve().parents[3] / 'evidence/30/close-last'
+    retained = retained_path('close-last')
     native = retained / 'odesign-native' / 'TMscore'
     coords = retained / 'candidate-legacy-protocols'
     install_protomers(coords / 'moved.pdb', 'AB')

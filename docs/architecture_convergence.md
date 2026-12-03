@@ -1214,7 +1214,7 @@ typed Runtime 和配置型 `native_refinement` 的适用范围见 [Loss 合同](
 - 以 `aa91b35` 为基线，Loss 与 Predocker 准入新增[限定标量引用](development/module_handoffs.md#references)。f102 两次跨阶段 Dummy CPU 轨迹的限定/两段式对照均为初始 0.65、重评估 0.82、同分候选拒绝；合并的两份同复合物调用仍分别读取 0.65/0.82，Predocker 继续取最后接受的评估。配置与回执见 [CPU 验收记录](../verification/evaluator_unification/qualified-score-reference.md)。未接通 PAE/Rosetta 扩展指标或新预测。
 - 阶段预检沿评分表达式和分项别名查引用。只会在其他阶段发布的装配与 alias 在模型构造前拒绝，入口条件按前序阶段检查，Predocker 执行时仍核对绑定的评估。f102 的直接、间接、继承及入口配置对照和 Predocker 已接受评估回放见 `/tmp/astrolabe-stage-audit-fixes.c6mlYVfe/`。
 
-- L3 #30 以 `4f66946` 和九族 133 个注册名为分母，逐入口在真实 `LossEngine` 回放局部 Selector、整链限制和旧专用协议。九族覆盖 14 份实际旧 YAML 阶段回放，比较原指标、组合目标和判断状态。f102 即时 CPU 调用原有 PyRosetta、DAlphaBall、mkdssp、HOLE、AnAnaS 和 USalign，并以官方 ODesign TMscore 输出验证原生解析修复。[逐入口、配置及命令回执](../evidence/30/README.md)
+- L3 #30 以 `4f66946` 和九族 133 个注册名为分母，逐入口在真实 `LossEngine` 回放局部 Selector、整链限制和旧专用协议。九族覆盖 14 份实际旧 YAML 阶段回放，比较原指标、组合目标和判断状态。f102 即时 CPU 调用原有 PyRosetta、DAlphaBall、mkdssp、HOLE、AnAnaS 和 USalign，并以官方 ODesign TMscore 输出验证原生解析修复。[逐入口、配置及命令回执](../verification/selector/structural-metrics/README.md)
 
 后续验收包括 [双侧 TM-score 与原生 USalign](../verification/selector/tmscore-replay.md)、
 [Rosetta 限定标量](development/loss.md#rosetta-scalar-reference)及

@@ -18,6 +18,8 @@
 
 a13 AnAnaS 直接读取 C3 mmCIF 时走旧的缺失值。显式 Selector 把 mmCIF 的同列坐标写成原生 PDB 读入格式，整圈和局部结果分别为 0.038565 Å 与 0.019761 Å，两项均与同坐标的 PDB 对照相同。这个回放用了 PDB 可表示的标签和精度。
 
+合入前独立复跑的 18 条配体与 32 条对称回执复现了分数、阈值、gate 和早停。另一次原生 HOLE 重扫在主线与候选分别得到 3.89586 和 3.89593 Å，有效长度均为 4.5 Å，判断和失败类型相同。两次独立重扫的半径在原留存的 3.89612 Å 附近波动，HOLE 后端实现未改动。
+
 输入为仓库 `examples/input/9TP_cid.cif`、其保留对应的 PDB 转存，以及明确标记的 C3、D3、tandem、闭合和孔道坐标控制。少量旧 YAML 目标需要置信度时，两侧使用同一固定输入。全部为 f102 即时 CPU，包含已登记 a13 PyRosetta、宿主 mkdssp、HOLE、a13 AnAnaS、USalign 和官方 ODesign TMscore 的实测。新增预测和队列派发均为零。测试保留 `a508322` 的 RFD4 `pair_residues` 接口，新增的 RFD4 ROI 归约在 Loss owner 完成。
 
-复跑可从 `git archive 4f66946 astrolabe config examples/input setup.py` 恢复基线配方，再使用 `commands.jsonl` 各回放命令的 `PYTHONPATH`、平台和输入选项。[旧 YAML 引用索引](legacy-yaml.tsv) 与 [预登记注册快照](registry-baseline.jsonl) 保留原分母。数值对账对同单位有限浮点值使用绝对和相对容差各 `1e-6`，配置 gate 和布尔状态逐项比较。
+复跑可从 `git archive 4f66946 astrolabe config examples/input setup.py` 恢复基线配方。沿用 `commands.jsonl` 中的平台、输入选项和 `PYTHONPATH`，将脚本换为本目录下的 `replay_close.py`，给新回放指定独立输出目录。`hole`、`legacy-protocols` 等消费历史归档的场景使用 `ASTROLABE_STRUCTURE_REPLAY_ARCHIVE`，将其设为 f102 留存的 `/xcf26/zpzeng/.cache/astrolabe-implementation.R1G2gTsB/evidence/30`。容器须能读取该路径。[旧 YAML 引用索引](legacy-yaml.tsv) 与 [预登记注册快照](registry-baseline.jsonl) 保留原分母。数值对账对同单位有限浮点值使用绝对和相对容差各 `1e-6`，配置 gate 和布尔状态逐项比较。
