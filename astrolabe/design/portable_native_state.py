@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 import math
 from pathlib import Path
+import sys
 from typing import Any
 
 import numpy as np
@@ -40,6 +41,10 @@ DECISION_STATE_SCHEMA = "astrolabe.portable-native.decision-state/v1"
 NATIVE_STEP_STATE_SCHEMA = "astrolabe.portable-native.step-state/v1"
 SCIENTIFIC_CONTRACT_SCHEMA = "astrolabe.portable-native.run-contract/v1"
 NUMERIC_TREE_CODEC_ID = "astrolabe.portable-native.numeric-tree/v1"
+_TENSOR_DTYPES = {
+    "bool", "uint8", "int8", "int16", "int32", "int64",
+    "float16", "bfloat16", "float32", "float64",
+}
 
 
 class UnsupportedPortableNativeState(ValueError):
@@ -145,6 +150,19 @@ class NumericTreeCodec:
                     ).decode("ascii"),
                 }
             }
+        torch = sys.modules.get("torch")
+        if torch is not None and isinstance(value, torch.Tensor):
+            dtype = str(value.dtype).removeprefix("torch.")
+            if (type(value) is not torch.Tensor or dtype not in _TENSOR_DTYPES
+                    or value.device.type not in {"cpu", "cuda"}
+                    or value.layout != torch.strided or not value.is_contiguous()
+                    or value.requires_grad or value.is_neg()):
+                raise UnsupportedPortableNativeState(f"unsupported Torch tensor at {path}")
+            raw = value.reshape(-1).view(torch.uint8).cpu().numpy().tobytes()
+            return {"$tensor": {
+                "dtype": dtype, "device": str(value.device), "shape": list(value.shape),
+                "data": base64.b64encode(raw).decode("ascii"),
+            }}
         raise UnsupportedPortableNativeState(
             f"unsupported numeric-tree value at {path}: "
             f"{type(value).__module__}.{type(value).__qualname__}"
@@ -205,7 +223,32 @@ class NumericTreeCodec:
         if set(value) == {"$numpy_scalar"}:
             record = value["$numpy_scalar"]
             return self._decode_array(record, path=path, scalar=True)
+        if set(value) == {"$tensor"}:
+            return self._decode_tensor(value["$tensor"], path=path)
         raise ValueError(f"unknown numeric-tree envelope at {path}")
+
+    @staticmethod
+    def _decode_tensor(record, *, path):
+        import torch
+
+        try:
+            if set(record) != {"dtype", "device", "shape", "data"} or record["dtype"] not in _TENSOR_DTYPES:
+                raise ValueError("invalid tensor fields")
+            shape = record["shape"]
+            if not isinstance(shape, list) or any(type(size) is not int or size < 0 for size in shape):
+                raise ValueError("invalid tensor shape")
+            device = torch.device(record["device"])
+            if str(device) != record["device"] or not (
+                str(device) == "cpu" or (device.type == "cuda" and device.index is not None)
+            ):
+                raise ValueError("invalid tensor device")
+            dtype = getattr(torch, record["dtype"])
+            raw = base64.b64decode(record["data"], validate=True)
+            if len(raw) != math.prod(shape) * torch.empty((), dtype=dtype, device="cpu").element_size():
+                raise ValueError("invalid tensor payload length")
+            return torch.from_numpy(np.frombuffer(raw, dtype=np.uint8).copy()).view(dtype).reshape(shape).to(device)
+        except (AttributeError, IndexError, KeyError, RuntimeError, TypeError, ValueError) as error:
+            raise ValueError(f"invalid Torch tensor at {path}") from error
 
     def _decode_array(self, record: Any, *, path: str, scalar: bool) -> Any:
         if not isinstance(record, dict):

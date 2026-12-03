@@ -207,6 +207,13 @@ Runtime 在发出求值或补充提案批次前登记请求。完成回执携带
 恢复范围包括 CPU Sequence／Dummy、定长共享 Segment、序列 Selector、绑定到父坐标的
 Gemmi 坐标或距离 Selector、同步 MCMC、XMix 和 ProteinMPNN。支持 ProteinMPNN 前置的
 `all_alanine` 和 `align`，以及 `plddt`、`sequence_residue_fraction` 和阶段表达式。
+普通单次提案的 ProteinMPNN 回执可保存连续排列的数值 Torch 张量，保留 dtype、形状、
+设备和数值字节。梯度状态、稀疏布局和不连续排列会明确拒绝。
+独占 RFD4 联合生成适用于普通默认单次提案和显式非预取批次。两条路线都将序列候选、
+生成坐标和发布索引绑定到同一个 `GeneratedStructureRecord`。普通快照按
+`Decision.last_accepted` 保留已接受产物，批次还保留等待领取的生成产物。
+变长 RFD4 从同一个带长度界限的 Segment 声明重建链映射。当前恢复范围仍要求可编码的
+评分和启动配置。
 MCMC/XMix 无序 CPU 预取仍由原 worker 异步发送。每个槽由同一个 Runtime
 排他领取，发送前和返回后分别记录状态，
 重启后以同父身份和原请求输入重新接上前台领取。完成槽交付原结果，保留原报告中的
