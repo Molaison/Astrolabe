@@ -360,11 +360,14 @@ class VdmPairMutator(Mutator):
     )
 
     def mutate(self, protomer, evaluation_scores=None, runtime_config=None):
-        # Never leave a prior step's pair set usable after no-match or failure.
+        self.begin_mutation(runtime_config)
+        return super().mutate(protomer, evaluation_scores, runtime_config)
+
+    def begin_mutation(self, runtime_config):
+        """Clear the prior pair delivery before preparing either ordinary path."""
         if self.site_map_path is not None:
             self.last_mutation_telemetry = {"mutator": self.name, "oligos": {}}
         _clear_runtime_preview(runtime_config)
-        return super().mutate(protomer, evaluation_scores, runtime_config)
 
     def __init__(self, *, library_path, binder_chain=None, position_selector=None,
                  reference_sequence=None, max_total_mutations=None, max_edits=None,
@@ -791,9 +794,9 @@ class VdmPairMutator(Mutator):
         for name, features in mutation_input_features.items():
             # Keep an immutable-to-the-provider snapshot for output validation.
             features = copy.deepcopy(features)
-            self._check_site_source(features)
+            self._check_proposal_inputs(features)
             result = _compute_native_pair(features)
-            self._check_site_source(features)
+            self._check_proposal_inputs(features)
             self._validate_native_result(features, result)
             outputs[name] = {"result": copy.deepcopy(result), "features": features}
         return outputs
@@ -853,7 +856,8 @@ class VdmPairMutator(Mutator):
                 raise ValueError("vdm_pair daemon returned an infeasible status with a changed sequence.")
         self._validate_native_result(features, result)
 
-    def prepare_mutation_output(self, mutation_output, protomers, evaluation_scores, runtime_config):
+    def prepare_mutation_output(self, mutation_output, protomers, evaluation_scores, runtime_config, *,
+                                mutation_manager=None):
         if len(mutation_output) != 1:
             raise ValueError("vdm_pair output must contain exactly one joint proposal.")
         name, output = next(iter(mutation_output.items()))
@@ -912,12 +916,12 @@ class VdmPairMutator(Mutator):
             raise ValueError("vdm_pair joint proposal exceeds max_edits/native mutation budget; refusing truncation.")
         if any(to_aa in features["excluded_aas"] for _, _, to_aa in edits):
             raise ValueError("vdm_pair joint proposal introduces an excluded amino acid.")
-        manager = global_config.segment_manager
+        manager = global_config.segment_manager if mutation_manager is None else mutation_manager
         pending, records, claimed = [], [], set()
         for pos, old, new in edits:
             segment_name, site = _segment_site(proto, pos)
-            segment = global_config.segments[segment_name]
-            if manager.segments.get(segment_name) is not segment:
+            segment = manager.segments[segment_name]
+            if mutation_manager is None and global_config.segments[segment_name] is not segment:
                 raise ValueError("vdm_pair segment_manager identity mismatch.")
             key = (id(segment), site)
             if key in claimed or any(int(m[0]) == site for m in segment.mutations or []):
@@ -936,7 +940,7 @@ class VdmPairMutator(Mutator):
             raise ValueError("vdm_pair combined queue exceeds native global mutation budget.")
         projected = list(designed)
         for component, span in zip(proto.components, proto.components_slices):
-            segment = global_config.segments[component]
+            segment = manager.segments[component]
             for site, old, new, *_ in segment.mutations or []:
                 if not (0 <= site < len(segment.sequence)) or segment.sequence[site] != old:
                     raise ValueError("vdm_pair existing binder queue is stale or invalid.")

@@ -232,6 +232,7 @@ class NAMPNNRunner:
 
     def _request_daemon(self, payload) -> None:
         from astrolabe.model_daemon import DaemonSpec, OwnedModelDaemon
+        from astrolabe.model_execution import record_native_proposal_receipt
 
         with self._daemon_lock:
             if getattr(self, "_cleanup_pending", False):
@@ -255,11 +256,20 @@ class NAMPNNRunner:
                     max_pending=self.max_pending,
                 )
             daemon = self._owned_daemon
-        response = daemon.request({**payload, "_runtime_report": True})
+        request_id = uuid.uuid4().hex
+        response = daemon.request({**payload, "_runtime_report": True,
+                                   "_runtime_request_id": request_id})
         if isinstance(response, dict) and "metadata" in response:
             self.model_metadata = response["metadata"]
             self.last_runtime = response.get("runtime")
             self.lifecycle = self.model_metadata["runtime_lifecycle"]
+            if self.last_runtime and self.last_runtime.get("request_id") == request_id:
+                record_native_proposal_receipt({
+                    "request_id": request_id, "model_id": self.last_runtime.get("model_id"),
+                    "pid": daemon.pid, "device": self.model_metadata.get("device"),
+                    "stages": self.last_runtime.get("stages", ()),
+                    "samples": self.batch_size * self.number_of_batches,
+                })
 
     def shutdown(self) -> None:
         with self._daemon_lock:

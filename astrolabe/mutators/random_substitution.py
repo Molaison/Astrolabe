@@ -149,9 +149,12 @@ class RandomSubstitutionMutator(Mutator):
         protomers,
         evaluation_scores: StandardScores,
         runtime_config: Dict[str, Any],
+        *,
+        clear_segment_scores=True,
     ):
-        for name, segment in global_config.segments.items():
-            segment.clean_up()
+        if clear_segment_scores:
+            for segment in global_config.segments.values():
+                segment.clean_up()
         excluded_positions = prepare_exclude_sites(
             self.position_selector,
             evaluation_scores,
@@ -245,9 +248,10 @@ class RandomSubstitutionMutator(Mutator):
         # apply mutation based on the mutation_output
         return mutation_output
 
-    def _stage_ranked_mutations(self, mutations):
+    def _stage_ranked_mutations(self, mutations, *, mutation_manager=None):
         budget = self.n_mutations(maximum=self.max_mutations)
-        global_config.segment_manager.add_mutations(mutations, budget)
+        manager = global_config.segment_manager if mutation_manager is None else mutation_manager
+        manager.add_mutations(mutations, budget)
         return budget
 
 
@@ -381,9 +385,12 @@ class PoreBlockingSubstitutionMutator(RandomSubstitutionMutator):
         protomers,
         evaluation_scores: StandardScores,
         runtime_config: Dict[str, Any],
+        *,
+        clear_segment_scores=True,
     ):
-        for name, segment in global_config.segments.items():
-            segment.clean_up()
+        if clear_segment_scores:
+            for segment in global_config.segments.values():
+                segment.clean_up()
         step = self._current_step()
         if not self._is_active_step(step):
             self.last_mutation_telemetry = {
@@ -434,12 +441,13 @@ class PoreBlockingSubstitutionMutator(RandomSubstitutionMutator):
         self._stage_ranked_mutations(mutations)
         return mutation_output
 
-    def _stage_ranked_mutations(self, mutations):
+    def _stage_ranked_mutations(self, mutations, *, mutation_manager=None):
         metrics = self.last_mutation_telemetry.setdefault("metrics", {})
         if metrics.get("pore_blocker_active") is False:
             return 0
         budget = min(len(mutations), self.n_mutations(maximum=self.max_mutations))
         metrics["pore_blocker_candidate_mutations"] = len(mutations)
         metrics["pore_blocker_queued_mutations"] = budget
-        global_config.segment_manager.add_mutations(mutations, budget)
+        manager = global_config.segment_manager if mutation_manager is None else mutation_manager
+        manager.add_mutations(mutations, budget)
         return budget

@@ -15,6 +15,7 @@ from typing import Any, Dict, Iterable, Iterator, List, Sequence
 
 from astrolabe.mutators.runtime_stages import device_guard
 from astrolabe.model_daemon import RequestOutcomeUnknown
+from astrolabe.model_execution import record_native_proposal_receipt
 from astrolabe.stdio_daemon import json_line_request, positive_timeout, stop_owned_stdio_process
 
 
@@ -324,13 +325,16 @@ class DPLMRunner:
                 if name is None:
                     continue
                 results[name] = item.get("samples", []) or []
+            runtime = resp.get("runtime") or {}
+            receipt = {
+                "request_id": resp["id"], "model_id": runtime.get("model_id"),
+                "pid": self._proc.pid, "device": self.model_metadata.get("device"),
+                "stages": runtime.get("stages", ()), "seed": req["seed"],
+                "samples": {name: len(samples) for name, samples in results.items()},
+            }
+            record_native_proposal_receipt(receipt)
             if receipts is not None:
-                runtime = resp.get("runtime") or {}
-                receipts.append({
-                    "request_id": resp["id"], "model_id": runtime.get("model_id"),
-                    "pid": self._proc.pid, "device": self.model_metadata.get("device"),
-                    "stages": runtime.get("stages", ()), "seed": req["seed"],
-                })
+                receipts.append(receipt)
             return results
         except Exception as error:
             self._unknown = RequestOutcomeUnknown(

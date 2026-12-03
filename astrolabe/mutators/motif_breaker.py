@@ -125,12 +125,17 @@ class MotifBreakerMutator(Mutator):
         protomers,
         evaluation_scores,
         runtime_config,
+        *,
+        mutation_manager=None,
     ):
         targets: Dict[str, List[MotifTarget]] = mutation_output.get("motif_targets", {})
         planned_mutations: List[tuple[str, tuple[int, str, str, float, float]]] = []
         total_mutations_allowed = (
             None if self.max_mutations is None else int(self.max_mutations)
         )
+        if mutation_manager is not None:
+            total_mutations_allowed = self.n_mutations(maximum=total_mutations_allowed)
+        reserved = set()
         for proto_name, proto_targets in targets.items():
             protomer = protomers.get(proto_name)
             if protomer is None or protomer.type not in MutableTypes:
@@ -146,7 +151,21 @@ class MotifBreakerMutator(Mutator):
                     if remaining_budget <= 0:
                         break
                     if len(new_mutations) > remaining_budget:
+                        if mutation_manager is not None:
+                            continue
                         new_mutations = new_mutations[:remaining_budget]
+                if mutation_manager is not None:
+                    sites = set()
+                    for segment_name, edit in new_mutations:
+                        segment = mutation_manager.segments[segment_name]
+                        site = (id(segment), edit[0])
+                        if (segment.is_fixed or edit[0] in (segment.ptm_dict or {})
+                                or any(current[0] == edit[0] for current in segment.mutations or ())):
+                            break
+                        sites.add(site)
+                    if len(sites) != len(new_mutations) or sites & reserved:
+                        continue
+                    reserved.update(sites)
                 planned_mutations.extend(new_mutations)
                 if total_mutations_allowed is not None and len(planned_mutations) >= total_mutations_allowed:
                     break
@@ -156,11 +175,12 @@ class MotifBreakerMutator(Mutator):
                 if total_mutations_allowed is None
                 else min(len(planned_mutations), total_mutations_allowed)
             )
-            global_config.segment_manager.add_mutations(
+            manager = global_config.segment_manager if mutation_manager is None else mutation_manager
+            manager.add_mutations(
                 planned_mutations,
                 limit,
             )
-        return mutation_output
+        return mutation_output if mutation_manager is None else total_mutations_allowed
 
     def _collect_targets(
         self,

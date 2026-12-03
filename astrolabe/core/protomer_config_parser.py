@@ -1074,16 +1074,35 @@ class SegmentManager:
                 mutations.extend(segment_mutations)
         return mutations
 
-    def sampling_copy(self):
+    def sampling_copy(self, *, include_pending=False):
         """Retain Segment aliases and traversal order in a request-local graph."""
         local = SegmentManager()
         copied = {}
         for name, segment in self.segments.items():
             key = id(segment)
             if key not in copied:
-                copied[key] = Segment(segment.sequence, segment.ptm_dict, segment.is_fixed, segment.type)
+                clone = Segment(segment.sequence, segment.ptm_dict, segment.is_fixed, segment.type,
+                                length_bounds=segment.length_bounds)
+                if include_pending:
+                    clone.mutations = None if segment.mutations is None else list(segment.mutations)
+                    clone.pending_sequence = segment.pending_sequence
+                copied[key] = clone
             local.add_segment(name, copied[key])
         return local
+
+    def apply_proposal_queue(self, proposal):
+        """Publish the validated alias queue together, preserving Segment identity."""
+        if self.segments.keys() != proposal.segments.keys():
+            raise ValueError("Proposal Segment layout differs from the working parent")
+        updates = []
+        for key, segment in self.unique_segments.items():
+            updated = proposal.segments[self.primary_names[key]]
+            if segment.sequence != updated.sequence:
+                raise ValueError("Proposal was prepared from a different working Segment sequence")
+            updates.append((segment, updated.mutations, updated.pending_sequence))
+        for segment, mutations, pending in updates:
+            segment.mutations = mutations
+            segment.pending_sequence = pending
 
     def add_mutations(
         self,

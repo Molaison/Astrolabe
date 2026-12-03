@@ -11,9 +11,11 @@ import numpy as np
 from astrolabe.core import global_config
 from astrolabe.design.continuation import complete
 from astrolabe.design.proposal_rejection import ProposalInfeasible
+from astrolabe.design.runtime import outcome_is_unknown
+from astrolabe.design.types import key_for
 from astrolabe.model_daemon import RequestOutcomeUnknown
 from astrolabe.model_execution import NativeModelClient, capture_native_proposal_requests, kernel_handler
-from astrolabe.mutator_config import MPNN_PROPOSAL_TYPES
+from astrolabe.mutator_config import MPNN_PROPOSAL_TYPES, PROPOSAL_ADAPTERS
 from astrolabe.mutators.random_substitution import (
     PoreBlockingSubstitutionMutator, RandomSubstitutionMutator,
 )
@@ -39,6 +41,8 @@ class OrdinaryProposalBinding:
     phase: str
     working_sequences: tuple
     pending_segments: tuple
+    execution_stage: str | None
+    evaluation_invocations: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -119,18 +123,22 @@ class OrdinaryMutationProposals:
         return reply["result"], reply["random_state"]
 
     def mutate(self, mutator, protomers, scores, runtime, *, slot, stage, accepted_revision):
-        from astrolabe.mutators.ligandmpnn import LigandMPNNMutator
-
         manager = global_config.segment_manager
+        local = manager.sampling_copy(include_pending=True)
         requests = []
         phases = []
-        compute = apply = None
+        compute = prepare = None
         budget = None
+        kind = mutator.proposal_kind
+        if kind not in PROPOSAL_ADAPTERS:
+            raise ValueError(f"{mutator.alias!r} has no ordinary proposal adapter for {kind!r}")
         if type(mutator) in (RandomSubstitutionMutator, PoreBlockingSubstitutionMutator):
             policy = "mcmc"
 
+            def prepare(protomers, scores, runtime):
+                return mutator.prepare_mutation_input(protomers, scores, runtime, clear_segment_scores=False)
+
             def compute(features):
-                local = manager.sampling_copy()
                 mutator._project_probabilities(features, segments=local.segments)
                 propagate_evaluation_scores_to_protomers(scores, runtime, segments=local.segments)
                 edits, state = self._request(mutator.alias, policy, {
@@ -143,43 +151,77 @@ class OrdinaryMutationProposals:
 
             def apply(edits, _protomers, _scores, _runtime):
                 nonlocal budget
-                budget = mutator._stage_ranked_mutations(edits)
+                budget = mutator._stage_ranked_mutations(edits, mutation_manager=local)
 
         elif type(mutator) is XMixMutator:
             policy = "xmix"
 
             def compute(features):
-                nonlocal budget
-                budget = sum(len(entry["sampled_positions"]) for entry in features.values())
                 (output, telemetry), state = self._request(mutator.alias, policy, {
                     "features": features, "x_fraction": mutator.x_fraction,
                     "residue_set": mutator.residue_set, "random_state": random.getstate(),
                 })
                 random.setstate(state)
-                return output, telemetry
+                return output, telemetry, sum(len(entry["sampled_positions"]) for entry in features.values())
 
             def apply(output, protomers, scores, runtime):
-                sequences, mutator.last_mutation_telemetry = output
-                return mutator.prepare_mutation_output(sequences, protomers, scores, runtime)
+                nonlocal budget
+                sequences, mutator.last_mutation_telemetry, budget = output
+                return mutator.prepare_mutation_output(
+                    sequences, protomers, scores, runtime, mutation_manager=local,
+                )
 
-        else:
-            kind = getattr(mutator, "proposal_kind", None)
-            if (kind in MPNN_PROPOSAL_TYPES
-                    and type(mutator).prepare_mutation_output is LigandMPNNMutator.prepare_mutation_output):
-                policy = mutator.multistate
-            elif kind in {"esm2", "esmif", "esm3"}:
-                policy = kind
-            else:
-                return mutator.mutate(protomers, scores, runtime)
+        elif kind in MPNN_PROPOSAL_TYPES or kind in {"esm2", "esmif", "esm3"}:
+            policy = mutator.multistate if kind in MPNN_PROPOSAL_TYPES else kind
 
             def apply(output, _protomers, scores, runtime):
                 nonlocal budget
                 edits, budget = mutator._sample_mutation_output(
-                    output, scores, runtime, sampling_manager=manager.sampling_copy(),
+                    output, scores, runtime, sampling_manager=local,
                 )
-                manager.add_mutations(edits, budget)
+                local.add_mutations(edits, budget)
+
+        elif kind == "rfd4":
+            policy = kind
+            prepare = mutator.prepare_native_mutation
+            compute = mutator.generate_prepared
+
+            def apply(output, _protomers, _scores, runtime):
+                mutator._validate_boundary(runtime)
+                return mutator.apply_prepared_generation(output, local)
+
+        else:
+            policy = kind
+            if kind == "vdm_pair":
+                mutator.begin_mutation(runtime)
+
+                def prepare(protomers, scores, runtime):
+                    return mutator.prepare_mutation_input(
+                        protomers, scores, runtime, _pin_proposal_inputs=True,
+                    )
+
+            if kind == "dynamicmpnn" and mutator.runner.builtin_multichain:
+                from astrolabe.mutators.proposal_specialized import (
+                    compute_ordinary_dynamic, prepare_ordinary_dynamic,
+                )
+
+                def prepare(_protomers, scores, runtime):
+                    return prepare_ordinary_dynamic(mutator, scores, runtime)
+
+                compute = compute_ordinary_dynamic
+
+            def apply(output, protomers, scores, runtime):
+                nonlocal budget
+                result = mutator.prepare_mutation_output(
+                    output, protomers, scores, runtime, mutation_manager=local,
+                )
+                if kind in {"carbondesign", "dynamicmpnn", "motifbreaker"}:
+                    budget = result
+                    return None
+                return result
 
         working = {name: str(proto.sequence) for name, proto in global_config.protomers.items()}
+        gate = runtime.get("transition_consistency_gate_context")
         binding = OrdinaryProposalBinding(
             int(runtime["step"]), stage, accepted_revision, slot, mutator.alias,
             mutator.proposal_kind, "primary", tuple(working.items()),
@@ -188,11 +230,15 @@ class OrdinaryMutationProposals:
                  tuple((int(i), str(old), str(new)) for i, old, new, *_ in segment.mutations or ()))
                 for key, segment in manager.unique_segments.items()
             ),
+            gate.target_stage if gate is not None else stage,
         )
         pending = {key: len(segment.mutations or ()) for key, segment in manager.unique_segments.items()}
 
         def compute_prepared(phase, prepared, input_scores, compute_sync):
-            identity = replace(binding, phase=phase)
+            evaluations = tuple(dict.fromkeys(
+                row.invocation_id for row in getattr(input_scores, "evaluation_records", ()) or ()
+            ))
+            identity = replace(binding, phase=phase, evaluation_invocations=evaluations)
 
             def produce():
                 infeasible = None
@@ -201,8 +247,6 @@ class OrdinaryMutationProposals:
                     try:
                         output = compute_sync(prepared)
                     except ProposalInfeasible as error:
-                        from astrolabe.design.runtime import outcome_is_unknown
-
                         if outcome_is_unknown(error):
                             raise
                         infeasible = (error.reason, str(error))
@@ -215,7 +259,16 @@ class OrdinaryMutationProposals:
             if not isinstance(result, OrdinaryProposalComputation):
                 raise RequestOutcomeUnknown(f"Unverified ordinary Mutator computation for {identity!r}")
             requests.extend(result.requests)
-            phases.append({"phase": phase, "requests": list(result.requests)})
+            phase_record = {
+                "phase": phase, "requests": list(result.requests),
+                "proposal_id": key_for((TRAJECTORY_PROPOSAL_PROTOCOL, identity)).digest,
+                "evaluation_invocations": evaluations,
+            }
+            if kind == "dynamicmpnn" and mutator.runner.builtin_multichain:
+                phase_record["native_sampling"] = {
+                    assembly: output["native_sampling"] for assembly, output in (result.output or {}).items()
+                }
+            phases.append(phase_record)
             if result.infeasible is not None:
                 raise ProposalInfeasible(*result.infeasible)
             return result.output
@@ -224,10 +277,15 @@ class OrdinaryMutationProposals:
         try:
             result = complete(mutator._mutate_steps(
                 protomers, scores, runtime, cooperative=False, compute_sync=compute,
-                apply_output=apply, compute_prepared=compute_prepared,
+                apply_output=apply, compute_prepared=compute_prepared, prepare_input=prepare,
+                clear_segment_scores=False,
             ))
         except ProposalInfeasible as error:
+            if outcome_is_unknown(error):
+                raise
             rejection = error
+        else:
+            manager.apply_proposal_queue(local)
         directory = Path(global_config.out_dir) / "mutation_proposals" / f"{binding.step:06d}"
         directory.mkdir(parents=True, exist_ok=True)
         queued = [
@@ -242,6 +300,10 @@ class OrdinaryMutationProposals:
                 "alias": mutator.alias, "policy": policy, "budget": budget, "requests": requests,
                 "working_sequences": working, "queued_edits": queued,
                 "proposed_sequences": {name: proto.mutated_sequence for name, proto in protomers.items()},
+                "complete_segment_proposals": {
+                    manager.primary_names[key]: segment.pending_sequence
+                    for key, segment in manager.unique_segments.items() if segment.pending_sequence is not None
+                },
                 "binding": asdict(binding), "phases": phases,
                 "status": "completed" if rejection is None else "infeasible",
                 "reason": None if rejection is None else rejection.reason,

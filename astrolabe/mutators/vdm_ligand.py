@@ -496,9 +496,8 @@ class VdmLigandMutator(Mutator):
         raise ProposalInfeasible("vdm_ligand_sampling_limit",
                                  "vdm_ligand found no new compatible sequence within its sampling limit.")
 
-    def _queue_placements(self, features, placements, protomers):
+    def _queue_placements(self, features, placements, protomers, *, manager):
         proto = protomers[features["receptor"]]
-        manager = global_config.segment_manager
         if (not 1 <= len(placements) <= self.n_mutations()
                 or len({p["position"] for p in placements}) != len(placements)
                 or str(proto.sequence) != features["sequence"]
@@ -518,7 +517,9 @@ class VdmLigandMutator(Mutator):
         if any(mutation not in (manager.segments[name].mutations or ()) for name, mutation in mutations):
             raise ValueError("vdm_ligand segment manager did not retain the proposed substitutions.")
 
-    def prepare_mutation_output(self, mutation_output, protomers, evaluation_scores, runtime_config):
+    def prepare_mutation_output(self, mutation_output, protomers, evaluation_scores, runtime_config, *,
+                                mutation_manager=None):
+        manager = global_config.segment_manager if mutation_manager is None else mutation_manager
         if self.multi_site:
             features, pool, designed, selected, telemetry = mutation_output
             placements = [row[0] for row in selected]
@@ -529,7 +530,7 @@ class VdmLigandMutator(Mutator):
             telemetry["preview_path"] = write_ligand_preview(
                 pool.source, pool.model, features, selected, designed, preview,
             )
-            self._queue_placements(features, placements, protomers)
+            self._queue_placements(features, placements, protomers, manager=manager)
             reservations = features.get("batch_reservations")
             (pool.seen if reservations is None else reservations).add(designed)
             self.last_mutation_telemetry = {
@@ -540,7 +541,7 @@ class VdmLigandMutator(Mutator):
             logger.info("vdm_ligand proposal %s", json.dumps(self.last_mutation_telemetry, allow_nan=False))
             return {"vdm_ligand": self.last_mutation_telemetry}
         features, placement, rank, reused, geometry_seconds = mutation_output
-        self._queue_placements(features, [placement], protomers)
+        self._queue_placements(features, [placement], protomers, manager=manager)
         ranked = features["ranked"]
         self.last_mutation_telemetry = {
             "step": int(global_config.step), "parent_id": ranked[0] if ranked is not None else None,

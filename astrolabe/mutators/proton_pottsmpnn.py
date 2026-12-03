@@ -689,17 +689,20 @@ class ProtonPottsMPNNMutator(Mutator):
             if "max_mutations" in features and features["max_mutations"] != budget:
                 raise ValueError("Proton-PottsMPNN mutation budget changed after preparation.")
 
-    def _validate_output_contract(self, protomers, mutation_output):
+    def _validate_output_contract(self, protomers, mutation_output, *, segments):
+        def proposed_sequence(proto):
+            return "".join(segments[name].mutated_sequence for name in protomers[proto].components)
+
         for name, output in mutation_output.items():
             features = output["feature_dict"]
             designed = output["selected"]["canonical_sequence"]
-            if str(protomers[features["binder_protomer"]].mutated_sequence) != designed:
+            if proposed_sequence(features["binder_protomer"]) != designed:
                 raise ValueError("Proton-PottsMPNN physical queue differs from the full selected genotype.")
             for index, proto in enumerate(name):
                 chain = int_id_to_str_id(index + 1)
                 expected = (designed if chain == features["binder_chain"]
                             else features.get("chain_sequences", {}).get(chain))
-                if expected is not None and str(protomers[proto].mutated_sequence) != expected:
+                if expected is not None and proposed_sequence(proto) != expected:
                     raise ValueError("Proton-PottsMPNN physical queue changed the selected complex.")
 
     def prepare_mutation_input(
@@ -1109,7 +1112,7 @@ class ProtonPottsMPNNMutator(Mutator):
         return pending_mutations, pending_telemetry, network_pair_roles
 
     def prepare_mutation_output(
-        self, mutation_output, protomers, evaluation_scores, runtime_config
+        self, mutation_output, protomers, evaluation_scores, runtime_config, *, mutation_manager=None,
     ):
         pending_mutations, pending_telemetry, network_pair_roles = self._decode_joint_output(
             mutation_output, protomers, budget=self._mutation_budget(),
@@ -1117,12 +1120,12 @@ class ProtonPottsMPNNMutator(Mutator):
         self._validate_input_contract(protomers, {
             name: output["feature_dict"] for name, output in (mutation_output or {}).items()
         })
-        manager = global_config.segment_manager
+        manager = global_config.segment_manager if mutation_manager is None else mutation_manager
         snapshots = {key: (segment, copy.deepcopy(segment.mutations), segment.pending_sequence)
                      for key, segment in manager.unique_segments.items()}
         expected = {key: list(mutations or []) for key, (_, mutations, _) in snapshots.items()}
         for name, mutation in pending_mutations:
-            expected[id(global_config.segments[name])].append(mutation)
+            expected[id(manager.segments[name])].append(mutation)
         try:
             if pending_mutations:
                 manager.add_mutations(pending_mutations, len(pending_mutations))
@@ -1130,7 +1133,7 @@ class ProtonPottsMPNNMutator(Mutator):
                 if (list(segment.mutations or []) != expected[key]
                         or segment.pending_sequence != pending_sequence):
                     raise ValueError("Proton-PottsMPNN manager did not retain the complete joint queue.")
-            self._validate_output_contract(protomers, mutation_output or {})
+            self._validate_output_contract(protomers, mutation_output or {}, segments=manager.segments)
         except BaseException:
             for segment, mutations, pending_sequence in snapshots.values():
                 segment.mutations = mutations

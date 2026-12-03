@@ -51,16 +51,21 @@ def capture_native_proposal_requests(*, require_daemon=True):
 
 
 def _record_native_proposal_request(client, request_id, runtime=None):
-    capture = _PROPOSAL_REQUESTS.get()
-    if capture is None:
+    if _PROPOSAL_REQUESTS.get() is None:
         return
-    receipts, _ = capture
     runtime = runtime or {}
     lifecycle = client.metadata.get("runtime_lifecycle") or {}
-    receipts.append({
+    record_native_proposal_receipt({
         "request_id": request_id, "model_id": runtime.get("model_id") or lifecycle.get("model_id"),
         "pid": client.pid, "device": client.metadata.get("device"), "stages": runtime.get("stages", ()),
     })
+
+
+def record_native_proposal_receipt(receipt):
+    """Collect a validated receipt from a runner with its own transport."""
+    capture = _PROPOSAL_REQUESTS.get()
+    if capture is not None:
+        capture[0].append(receipt)
 
 
 class StartupScope:

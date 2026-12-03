@@ -723,12 +723,15 @@ class VdmProtonMutator(ProtonPottsMPNNMutator):
                                            else evidence["original_fixed_positions"])
         return normalized, audits
 
-    def prepare_mutation_output(self, mutation_output, protomers, evaluation_scores, runtime_config):
+    def prepare_mutation_output(self, mutation_output, protomers, evaluation_scores, runtime_config, *,
+                                mutation_manager=None):
         self._validate_input_contract(protomers, {
             name: output["feature_dict"] for name, output in (mutation_output or {}).items()
         })
         normalized, audits = self._decode_vdm_output(mutation_output, budget=self._mutation_budget())
-        super().prepare_mutation_output(normalized, protomers, evaluation_scores, runtime_config)
+        super().prepare_mutation_output(
+            normalized, protomers, evaluation_scores, runtime_config, mutation_manager=mutation_manager,
+        )
         role_runtime = {}
         for name, audit in audits.items():
             self.last_mutation_telemetry["oligos"][name]["vdm_proton"] = audit

@@ -271,6 +271,8 @@ class CarbonDesignMutator(Mutator):
         protomers,
         evaluation_scores,
         runtime_config,
+        *,
+        mutation_manager=None,
     ):
         excluded_positions = prepare_exclude_sites(
             self.position_selector,
@@ -303,11 +305,16 @@ class CarbonDesignMutator(Mutator):
                     proto_probs[:, pos, aa_idx] = 1.0
                 offset += proto_len
 
-        sample_mutations_by_aa_probs(
+        sampled = sample_mutations_by_aa_probs(
             evaluation_scores,
             mutation_output,
             self.aa_order,
             self.mutation_weight,
             mutation_alias=getattr(self, "alias", None),
             runtime_config=runtime_config,
+            sampling_manager=mutation_manager,
         )
+        if mutation_manager is not None:
+            edits, budget = sampled
+            mutation_manager.add_mutations(edits, budget)
+            return budget

@@ -217,6 +217,8 @@ class XMixMutator(Mutator):
         protomers,
         evaluation_scores,
         runtime_config,
+        *,
+        mutation_manager=None,
     ):
         planned_mutations: List[Tuple[str, Tuple[int, str, str, float, float]]] = []
 
@@ -250,7 +252,8 @@ class XMixMutator(Mutator):
                 )
 
         if planned_mutations:
-            global_config.segment_manager.add_mutations(
+            manager = global_config.segment_manager if mutation_manager is None else mutation_manager
+            manager.add_mutations(
                 planned_mutations,
                 len(planned_mutations),
             )

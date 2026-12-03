@@ -564,6 +564,10 @@ class RFD4Mutator(Mutator):
 
     def mutate_prepared(self, prepared, protomers, evaluation_scores, runtime_config):
         self._validate_boundary(runtime_config)
+        generation = self.generate_prepared(prepared)
+        return self.apply_prepared_generation(generation, global_config.segment_manager)
+
+    def generate_prepared(self, prepared):
         if prepared["request"] is None:
             return None
         if prepared["backend"] != self.backend.fingerprint():
@@ -577,7 +581,13 @@ class RFD4Mutator(Mutator):
                 if global_config.protomers[chain.protomer].sequence != chain.sequence:
                     raise ValueError("RFD4 prepared source sequence no longer matches working state")
             generated = self.backend.generate(request)
-        result, staged = self._decode_generated(request, generated)
+        return request, generated
+
+    def apply_prepared_generation(self, generation, manager):
+        if generation is None:
+            return None
+        request, generated = generation
+        result, staged = self._decode_generated(request, generated, segments=manager.segments)
         try:
             for segment, sequence, mutations in staged.values():
                 segment.clean_up()
@@ -586,7 +596,9 @@ class RFD4Mutator(Mutator):
                 else:
                     segment.mutations = mutations
             for chain in result.chains:
-                if global_config.protomers[chain.protomer].mutated_sequence != dict(generated.sequences)[chain.chain]:
+                proposed = "".join(manager.segments[name].mutated_sequence
+                                   for name in global_config.protomers[chain.protomer].components)
+                if proposed != dict(generated.sequences)[chain.chain]:
                     raise ValueError("RFD4 pending mutations do not exactly reproduce generated sequences")
             self._observe_hbond_attempt(request, generated)
         except Exception:
@@ -595,8 +607,9 @@ class RFD4Mutator(Mutator):
             raise
         return result
 
-    def _decode_generated(self, request, generated):
+    def _decode_generated(self, request, generated, *, segments=None):
         """Validate the native artifact and map full assignments without staging."""
+        segments = global_config.segments if segments is None else segments
         generated_sequences = dict(generated.sequences)
         if len(generated_sequences) != len(generated.sequences) or set(generated_sequences) != {chain.chain for chain in request.chains}:
             raise ValueError("RFD4 generated chain mapping is incomplete or duplicated")
@@ -617,7 +630,7 @@ class RFD4Mutator(Mutator):
                     proto = global_config.protomers[chain.protomer]
                     if len(proto.components) != 1:
                         raise ValueError("Variable binder topology changed after preparation")
-                    segment = global_config.segments[proto.components[0]]
+                    segment = segments[proto.components[0]]
                     staged[id(segment)] = (segment, sequence, [])
                 elif sequence != chain.sequence:
                     raise ValueError("Variable reconstruction changed a fixed ligand")
@@ -637,7 +650,7 @@ class RFD4Mutator(Mutator):
                 raise ValueError("RFD4 output must preserve canonical protein lengths")
             proto = global_config.protomers[chain.protomer]
             for component, region in zip(proto.components, proto.components_slices):
-                segment = global_config.segments[component]
+                segment = segments[component]
                 mutations = []
                 for position in range(region.start, region.stop):
                     before, after = chain.sequence[position], sequence[position]

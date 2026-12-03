@@ -56,13 +56,17 @@ class DynamicMPNNMutator(Mutator):
         )
 
     def prepare_mutation_output(
-        self, mutation_output, protomers, evaluation_scores, runtime_config
+        self, mutation_output, protomers, evaluation_scores, runtime_config, *, mutation_manager=None,
     ):
         self._feature_helper.mutation_weight = getattr(self, "mutation_weight", 1.0)
         self._feature_helper.alias = getattr(self, "alias", None)
-        self._feature_helper.prepare_mutation_output(
-            mutation_output, protomers, evaluation_scores, runtime_config
+        sampled = self._feature_helper._sample_mutation_output(
+            mutation_output, evaluation_scores, runtime_config, sampling_manager=mutation_manager,
         )
+        if mutation_manager is not None:
+            edits, budget = sampled
+            mutation_manager.add_mutations(edits, budget)
+            return budget
 
     def compute_mutation(self, mutation_input_features):
         primary_features = {

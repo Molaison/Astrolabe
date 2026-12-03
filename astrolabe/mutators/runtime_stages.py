@@ -107,7 +107,9 @@ def to_device(value, device):
 
 def protocol_infer(handler, payload):
     """Reuse kernel accounting from an existing JSONL/raw daemon protocol."""
-    response = handler({"operation": "infer", "payload": payload,
+    payload = dict(payload)
+    request_id = payload.pop("_runtime_request_id", None)
+    response = handler({"operation": "infer", "payload": payload, "runtime_request_id": request_id,
                         "random_state": model_execution.capture_random_state()})
     handler.last_runtime = response.get("runtime")
     if not response["ok"]:

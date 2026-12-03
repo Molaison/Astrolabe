@@ -366,10 +366,13 @@ class NAMPNNMutator(Mutator):
         protomers,
         evaluation_scores,
         runtime_config,
+        *,
+        mutation_manager=None,
     ):
         if not mutation_output:
             return None
 
+        manager = global_config.segment_manager if mutation_manager is None else mutation_manager
         proto_names = self._collect_proto_names(mutation_output)
         budgets = self._compute_mutation_budgets(proto_names)
         queued_from_probs = self._schedule_probabilistic_mutations(
@@ -377,12 +380,14 @@ class NAMPNNMutator(Mutator):
             evaluation_scores,
             budgets,
             runtime_config,
+            manager=manager,
         )
         queued_total = sum(queued_from_probs.values())
         queued_total += self._backfill_sequence_mutations(
             mutation_output,
             budgets,
             queued_from_probs,
+            manager=manager,
         )
         logger.info("Queued %d NAMPNN-driven mutations.", queued_total)
         return None
@@ -404,6 +409,8 @@ class NAMPNNMutator(Mutator):
         evaluation_scores: StandardScores,
         budgets: dict[str, int],
         runtime_config,
+        *,
+        manager,
     ) -> dict[str, int]:
         for proto, scores in aggregate_per_proto_scores(
             evaluation_scores,
@@ -423,7 +430,7 @@ class NAMPNNMutator(Mutator):
                     protomer.length,
                 )
                 continue
-            protomer.propagating_scores(scores_array)
+            protomer.propagating_scores(scores_array, segments=manager.segments)
         excluded_by_proto: dict[str, set[int]] = defaultdict(set)
         for proto, data in self._iter_proto_entries(mutation_output):
             excluded_by_proto[proto].update(set(data.get("excluded", set())))
@@ -447,9 +454,11 @@ class NAMPNNMutator(Mutator):
             )
             if tensor.shape[1] == 0:
                 continue
-            global_config.protomers[proto].propagating_probs(tensor.cpu().numpy())
+            global_config.protomers[proto].propagating_probs(
+                tensor.cpu().numpy(), segments=manager.segments,
+            )
 
-        candidate_mutations = list(global_config.segment_manager.collect_mutations())
+        candidate_mutations = manager.collect_mutations()
         if not candidate_mutations:
             return {}
         candidate_mutations = self._sort_and_shuffle_mutations(candidate_mutations)
@@ -458,14 +467,16 @@ class NAMPNNMutator(Mutator):
             return {}
 
         n_mutations = max(min(self.n_mutations(), len(candidate_mutations)), 0)
-        global_config.segment_manager.add_mutations(candidate_mutations, n_mutations)
-        return self._count_queued_by_proto()
+        manager.add_mutations(candidate_mutations, n_mutations)
+        return self._count_queued_by_proto(manager)
 
     def _backfill_sequence_mutations(
         self,
         mutation_output,
         budgets: dict[str, int],
         queued_from_probs: dict[str, int],
+        *,
+        manager,
     ) -> int:
         total = 0
         for proto, data in self._iter_proto_entries(mutation_output):
@@ -479,6 +490,7 @@ class NAMPNNMutator(Mutator):
                 designed_sequence=str(data.get("sequence", "")),
                 excluded_positions=set(data.get("excluded", set())),
                 budget=budget,
+                manager=manager,
             )
         return total
 
@@ -488,6 +500,8 @@ class NAMPNNMutator(Mutator):
         designed_sequence: str,
         excluded_positions: Set[int],
         budget: Optional[int],
+        *,
+        manager,
     ) -> int:
         protomer = global_config.protomers.get(proto)
         if protomer is None or protomer.type not in self.supported_types:
@@ -519,7 +533,7 @@ class NAMPNNMutator(Mutator):
                 break
         if not candidates:
             return 0
-        global_config.segment_manager.add_mutations(candidates, len(candidates))
+        manager.add_mutations(candidates, len(candidates))
         return len(candidates)
 
     def _iter_proto_entries(self, mutation_output):
@@ -531,12 +545,12 @@ class NAMPNNMutator(Mutator):
                 if isinstance(data, dict):
                     yield proto, data
 
-    def _count_queued_by_proto(self) -> dict[str, int]:
+    def _count_queued_by_proto(self, manager) -> dict[str, int]:
         counts: dict[str, int] = {}
         for proto_name, protomer in global_config.protomers.items():
             total = 0
             for segment_name in protomer.components:
-                segment = global_config.segments[segment_name]
+                segment = manager.segments[segment_name]
                 total += len(segment.mutations or [])
             if total:
                 counts[proto_name] = total

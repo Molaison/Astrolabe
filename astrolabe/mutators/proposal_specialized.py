@@ -162,7 +162,7 @@ def _dynamic_shared_targets(assemblies, axes, base, exclusions):
     }
 
 
-def _dynamic(request):
+def _prepare_dynamic(request):
     mutator, base = request.mutator, request.base
     input_owner = mutator.proposal_input_owner
     if input_owner.enforce_mutation_num:
@@ -178,6 +178,14 @@ def _dynamic(request):
                                       if not _eligible(base, proto, position, exclusions)),
         }
         axes[assembly] = axis
+    return prepared, axes, exclusions
+
+
+def _dynamic(request, *, prepared_input=None, seed_for=None, state_outputs=None):
+    mutator, base = request.mutator, request.base
+    prepared, axes, exclusions = (
+        _prepare_dynamic(request) if prepared_input is None else prepared_input
+    )
     if not prepared:
         return AliasProposal(mutator.alias, request.budget)
 
@@ -190,8 +198,11 @@ def _dynamic(request):
             targets_seen[group] = targets
         return targets
 
+    if seed_for is None:
+        def seed_for(group):
+            return _seed(request, *group)
     for group, output in mutator.compute_grouped_proposals(
-        prepared, axes, seed_for=lambda group: _seed(request, *group), targets_for=select_targets,
+        prepared, axes, seed_for=seed_for, targets_for=select_targets,
     ):
         probabilities = output["sampling_probs"]
         alphabet = tuple(output["native_alphabet"])
@@ -247,11 +258,26 @@ def _dynamic(request):
                    for linked in zip(*paired_sites, strict=True)):
                 raise ValueError(f"{mutator.alias!r}: DynamicMPNN tied different editable sites in one row")
 
-        for _, axis in pairs:
+        for assembly, axis in pairs:
             visible_axis, visible_matrix = axis, matrix
             if targets is not None:
                 visible_axis = [row for row, design in zip(axis, selected, strict=True) if design]
                 visible_matrix = matrix[selected]
+            if state_outputs is not None:
+                from astrolabe.mutators.utils import restype_str_to_int
+
+                # Ordinary sampling consumes the physical state layout, then
+                # combines occurrences and uses the historical entropy/RNG.
+                columns = [alphabet.index(aa) for aa in sorted(target, key=restype_str_to_int.__getitem__)]
+                physical = {entry: index for index, entry in enumerate(axes[assembly])}
+                rows_by_state = np.zeros((len(probabilities), len(physical), len(columns)),
+                                         dtype=probabilities.dtype)
+                for native_index, entry in enumerate(axis):
+                    if targets is None or selected[native_index]:
+                        rows_by_state[:, physical[entry]] = probabilities[:, native_index, columns]
+                state_outputs[assembly] = {
+                    "sampling_probs": rows_by_state, "feature_dict": prepared[assembly],
+                }
             for site, row in _project_rows(base, visible_axis, visible_matrix, exclusions).items():
                 group_rows[site].append(row)
         if "proposal_receipt" in output:
@@ -266,12 +292,39 @@ def _dynamic(request):
             "sample_count": output.get("native_sample_count"),
             "states": identity_by_assembly,
         }
-    return AliasProposal(
+    result = AliasProposal(
         mutator.alias, request.budget, distributions=_mean_rows(rows), requests=tuple(receipts),
         structures={name: _source(request.scores, name, features["pdb_path"])
                     for name, features in prepared.items()},
         entropy_cutoff=mutator.entropy_cutoff, native_sampling=sampling,
     )
+    if state_outputs is not None:
+        for summary in sampling.values():
+            for assembly in summary["states"]:
+                state_outputs[assembly]["native_sampling"] = summary
+    return result
+
+
+def prepare_ordinary_dynamic(mutator, scores, runtime):
+    """Use the joint model's validated coordinate axes in an ordinary alias."""
+    from astrolabe.core import global_config
+    from astrolabe.mutators.proposal_batch import _Base
+    from astrolabe.mutators.proposal_contract import ProposalRequest
+
+    base = _Base(global_config.protomers, global_config.segment_manager.sampling_copy())
+    request = ProposalRequest(
+        mutator, base, scores, runtime, mutator.n_mutations(), 1, 0, None, None,
+        int(runtime["step"]), 0,
+    )
+    return request, _prepare_dynamic(request)
+
+
+def compute_ordinary_dynamic(prepared):
+    request, features = prepared
+    state_outputs = {}
+    _dynamic(request, prepared_input=features, seed_for=lambda _: random.getrandbits(32),
+             state_outputs=state_outputs)
+    return state_outputs
 
 
 def _na(request):

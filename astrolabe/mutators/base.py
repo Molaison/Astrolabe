@@ -54,9 +54,12 @@ class Mutator:
         return (yield from self._mutate_steps(protomer, evaluation_scores, runtime_config, cooperative=True))
 
     def _mutate_steps(self, protomer, evaluation_scores, runtime_config, *, cooperative,
-                      compute_sync=None, apply_output=None, compute_prepared=None):
-        for name, segment in global_config.segments.items():
-            segment.clean_up()
+                      compute_sync=None, apply_output=None, compute_prepared=None, prepare_input=None,
+                      clear_segment_scores=True):
+        prepare_input = self.prepare_mutation_input if prepare_input is None else prepare_input
+        if clear_segment_scores:
+            for segment in global_config.segments.values():
+                segment.clean_up()
         sentinel = object()
         previous_alias = sentinel
         previous_record_flag = sentinel
@@ -73,7 +76,7 @@ class Mutator:
             runtime_config["record_mutator_selector_scores"] = True
         try:
             with span("proposal.prepare", part="input", backend=type(self).__name__) if cooperative else nullcontext():
-                input_feat = self.prepare_mutation_input(
+                input_feat = prepare_input(
                     protomer, evaluation_scores, runtime_config
                 )
         finally:
@@ -115,7 +118,7 @@ class Mutator:
                 runtime_config["record_mutator_selector_scores"] = False
             try:
                 with span("proposal.prepare", part="reference_input", backend=type(self).__name__) if cooperative else nullcontext():
-                    extra_input_feat = self.prepare_mutation_input(
+                    extra_input_feat = prepare_input(
                         protomer, transition_consistency_gate_context.reference_scores, runtime_config,
                     )
             finally:

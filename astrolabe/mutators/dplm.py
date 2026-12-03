@@ -558,6 +558,8 @@ class DPLMMutator(Mutator):
         protomers: Dict[str, Protomer],
         evaluation_scores,
         runtime_config,
+        *,
+        mutation_manager=None,
     ):
         planned_mutations: List[Tuple[str, Tuple[int, str, str, float, float]]] = []
 
@@ -613,7 +615,8 @@ class DPLMMutator(Mutator):
 
         mutation_limit = self.n_mutations(maximum=len(planned_mutations))
         if mutation_limit > 0:
-            global_config.segment_manager.add_mutations(
+            manager = global_config.segment_manager if mutation_manager is None else mutation_manager
+            manager.add_mutations(
                 planned_mutations,
                 mutation_limit,
             )
