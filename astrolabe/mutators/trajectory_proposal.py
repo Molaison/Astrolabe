@@ -281,7 +281,7 @@ class OrdinaryMutationProposals:
             result = complete(mutator._mutate_steps(
                 protomers, scores, runtime, cooperative=False, compute_sync=compute,
                 apply_output=apply, compute_prepared=compute_prepared, prepare_input=prepare,
-                clear_segment_scores=False,
+                clear_segment_scores=False, record_selector_scores=kind != "rfd4",
             ))
         except ProposalInfeasible as error:
             if outcome_is_unknown(error):

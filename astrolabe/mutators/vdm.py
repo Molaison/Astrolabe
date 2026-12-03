@@ -564,7 +564,8 @@ class VdmPairMutator(Mutator):
         if any(all_protomers[p].type != ProtomerTypes.PROTEIN for _, p in chains):
             raise ValueError("vdm_pair supports protein-only complexes.")
         excluded = prepare_exclude_sites(self.position_selector, active, protomers,
-            runtime_config=runtime_config, mutator_alias=getattr(self, "alias", self.name),
+            runtime_config={**runtime, "proposal_selector_protomers": all_protomers},
+            mutator_alias=getattr(self, "alias", self.name),
             fallback_to_all_mutable_if_selector_empty=False)
         masks = {p: _mutable_positions(all_protomers[p], excluded.get(p, []))
                  for _, p in chains if p in protomers}

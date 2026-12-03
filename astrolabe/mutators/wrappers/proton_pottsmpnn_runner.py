@@ -717,6 +717,19 @@ class ProtonPottsMPNNRunner:
             raise ValueError(f"Proton-PottsMPNN {name} must be a mapping.")
         return dict(value)
 
+    def snapshot_request_cursor(self):
+        with cpu_lock_scope(self._lock):
+            self._ensure_usable()
+            return self._request_index
+
+    def restore_request_cursor(self, request_index):
+        from astrolabe.mutators.state_protocol import natural
+
+        request_index = natural(request_index)
+        with cpu_lock_scope(self._lock):
+            self._ensure_usable()
+            self._request_index = request_index
+
     def design_sequences(self, **features: Any) -> dict[str, Any]:
         pdb_path = self._required_file(features.get("pdb_path"), "pdb_path")
         if pdb_path.suffix.lower() not in {".pdb", ".cif", ".mmcif"}:

@@ -1252,6 +1252,20 @@ native samples. The records identify the exact coordinates and native calls.
 The ordinary default preserves the runner's historical delivered sample axis,
 including its single returned sample row for the configured legacy batch count.
 
+The ordinary default now prepares each registered alias against its current
+working sequence and stages changes on a local copy of its shared Segments.
+The coordinator publishes the verified queue in stage alias order and keeps
+the existing pre-update and Decision commit points. Active transition gates
+bind the primary and reference inputs independently. State-conflict CSV rows
+compare sites for which both states report a probability distribution.
+NA-MPNN maps fixed residues using author identifiers from the prepared coordinate.
+The built-in DynamicMPNN joint factory supplies its verified physical axes to
+the ordinary sampler. The old ordinary entry could not call that factory
+without a joint request. The configured native sample count and the ordinary
+edit budget are reported separately. The optional ordinary request journal
+uses the existing trajectory Runtime; native or process-owned state beyond the
+recovery capability remains subject to startup validation.
+
 Two independent source reviews at `78ed7cd` found that the first proposal
 batch was disconnected from Trial, excluded non-editable chains from Selector
 context, and had no accepted-score binding for conditional Predockers. They

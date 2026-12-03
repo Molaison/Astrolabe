@@ -55,7 +55,7 @@ class Mutator:
 
     def _mutate_steps(self, protomer, evaluation_scores, runtime_config, *, cooperative,
                       compute_sync=None, apply_output=None, compute_prepared=None, prepare_input=None,
-                      clear_segment_scores=True):
+                      clear_segment_scores=True, record_selector_scores=True):
         prepare_input = self.prepare_mutation_input if prepare_input is None else prepare_input
         if clear_segment_scores:
             for segment in global_config.segments.values():
@@ -73,7 +73,7 @@ class Mutator:
                 or getattr(self, "name", None)
                 or type(self).__name__
             )
-            runtime_config["record_mutator_selector_scores"] = True
+            runtime_config["record_mutator_selector_scores"] = record_selector_scores
         try:
             with span("proposal.prepare", part="input", backend=type(self).__name__) if cooperative else nullcontext():
                 input_feat = prepare_input(

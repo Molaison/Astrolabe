@@ -689,6 +689,28 @@ class ProtonPottsMPNNMutator(Mutator):
             if "max_mutations" in features and features["max_mutations"] != budget:
                 raise ValueError("Proton-PottsMPNN mutation budget changed after preparation.")
 
+    def _request_state_identity(self, binding):
+        return {
+            "binding": binding, "implementation": self.name, "alias": self.alias,
+            "seed": self.runner.seed, "model": str(self.runner.checkpoint_path),
+        }
+
+    def export_state(self):
+        from astrolabe.mutators.state_protocol import ScientificState
+
+        return ScientificState.create("proton-request-cursor", self._request_state_identity({}), {
+            "request_index": self.runner.snapshot_request_cursor(),
+        }).to_dict()
+
+    def restore_state(self, state, *, binding=None):
+        from astrolabe.mutators.state_protocol import ScientificState, fields
+
+        values = ScientificState.validate(
+            state, "proton-request-cursor", self._request_state_identity({} if binding is None else binding),
+        )
+        fields(values, ("request_index",))
+        self.runner.restore_request_cursor(values["request_index"])
+
     def _validate_output_contract(self, protomers, mutation_output, *, segments):
         def proposed_sequence(proto):
             return "".join(segments[name].mutated_sequence for name in protomers[proto].components)

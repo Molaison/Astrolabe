@@ -244,7 +244,8 @@ class VdmLigandMutator(Mutator):
             raise ValueError("vdm_ligand requires a mutable receptor without PTMs or tied positions.")
         active = evaluation_scores.filter_by_oligomer(names)
         excluded = prepare_exclude_sites(
-            self.position_selector, active, protomers, runtime_config=runtime_config,
+            self.position_selector, active, protomers,
+            runtime_config={**(runtime_config or {}), "proposal_selector_protomers": global_config.protomers},
             mutator_alias=self.alias, fallback_to_all_mutable_if_selector_empty=False,
         )
         positions = _mutable_positions(proto, excluded.get(receptor, [])).nonzero()[0].tolist()
