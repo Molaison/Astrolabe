@@ -53,6 +53,10 @@ class BudgetExhausted(RuntimeError):
     pass
 
 
+class CallInProgress(RuntimeError):
+    """This Runtime already owns a live invocation of the same slot."""
+
+
 def exception_chain(error: BaseException):
     """Yield every explicit cause/context and ExceptionGroup member once."""
     pending = [error]
@@ -131,6 +135,7 @@ class Runtime:
         self._memory = {}
         self._connection = None
         self._journal_lock = RLock()
+        self._active_slots = set()
         self._lock_file = None
         self._work = None
         self._preflight = None
@@ -345,14 +350,12 @@ class Runtime:
         """Journal an explicitly seeded, single-writer transport from its worker thread.
 
         The operation owns its entire private RNG stream. The worker must
-        settle before the Runtime closes and cannot share a slot with another
-        worker. A revoked call may inspect its existing status without sending.
+        settle before Runtime closes. A revoked call may inspect its existing
+        status without sending.
         """
         from .continuation import complete
         if type(seed) is not int or seed < 0:
             raise ValueError("Detached transport requires a nonnegative explicit seed")
-        if operation.descriptor.alias in self.budgets:
-            raise ValueError("Detached transport does not support a shared boundary budget")
         return complete(self.call_continuation(
             named_round, operation, request, work_id=work_id,
             _detached={"transport_seed": seed}, _dispatch=dispatch,
@@ -370,6 +373,26 @@ class Runtime:
             raise ValueError("Call work_id must be a non-empty string")
         if call_work_id.startswith("/") or ".." in call_work_id.split("/"):
             raise ValueError("Call work_id must be a stable relative identity")
+        slot = key_for((call_work_id, named_round)).digest
+        with self._claim_slot(slot, f"{call_work_id}/{named_round}"):
+            return (yield from self._call_owned_slot(
+                slot, call_work_id, named_round, operation, request, _detached, _dispatch,
+            ))
+
+    @contextmanager
+    def _claim_slot(self, slot, label):
+        with self._journal_lock:
+            if slot in self._active_slots:
+                raise CallInProgress(f"Runtime call {label} is already active")
+            self._active_slots.add(slot)
+        try:
+            yield
+        finally:
+            with self._journal_lock:
+                self._active_slots.remove(slot)
+
+    def _call_owned_slot(self, slot, call_work_id, named_round, operation, request,
+                         _detached, _dispatch):
         descriptor = operation.descriptor
         registered = self.operations.get(descriptor.alias)
         if registered is not operation or descriptor.alias not in self._declared:
@@ -389,6 +412,8 @@ class Runtime:
         except BaseException:
             restore(preparation_rng)
             raise
+        if _detached is not None and prepared.paid_boundary in self.budgets:
+            raise ValueError("Detached transport does not support a shared boundary budget")
         after_preparation = capture()
         if any(key_for(value) != key_for(after_preparation.get(name))
                for name, value in preparation_rng.items()):
@@ -405,7 +430,6 @@ class Runtime:
                 not isinstance(reference, Blob) for reference in prepared.references):
             raise TypeError("Prepared references must be a tuple of immutable Blobs")
         key = CallKey(call_work_id, named_round, descriptor.identity, prepared.inputs.identity)
-        slot = key_for((call_work_id, named_round)).digest
         previous = self._read("attempt", slot)
         binding = key_for((key, request_ref, prepared.paid_boundary, prepared.references)).digest
         if previous is not None and previous["binding"] != binding:
@@ -513,6 +537,10 @@ class Runtime:
         return tuple(results)
 
     def reconcile(self, attempt):
+        with self._claim_slot(attempt, attempt):
+            return self._reconcile_owned(attempt)
+
+    def _reconcile_owned(self, attempt):
         row = self._read("attempt", attempt)
         if row is None:
             raise KeyError(attempt)
