@@ -77,6 +77,15 @@ def native_generated_proposal(result, segment_sequences, *, seed, attempt, index
         bind(result, segment_sequences, seed=seed, attempt=attempt, index_path=index_path)
 
 
+def native_generated_publication(result, destination, *, attempt):
+    from .generated_structure import publish_generated_structure
+
+    publication = getattr(_ACTIVE.get(), "generated_publication", None)
+    if publication is not None:
+        return publication(result, attempt=attempt)
+    return publish_generated_structure(result, destination, attempt=attempt)
+
+
 def native_phase(phase):
     """Keep standalone owner functions callable outside a design run."""
     if phase not in _BOUNDARIES:

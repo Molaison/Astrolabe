@@ -2774,13 +2774,13 @@ def execute_mutation_step_continuation(
                 sequence_constraints, lambda binder: str(global_config.protomers[binder].mutated_sequence),
             ) is not None:
                 raise ValueError("Mutation stack exceeds the original-parent reference mutation budget.")
-            from astrolabe.design.generated_structure import publish_generated_structure
+            from astrolabe.design.native_flow import native_generated_publication
             from astrolabe.mutators.rfd4_types import GenerationResult
 
             attempt = f"{step}:{runtime_config['current_mutator_alias']}"
             generated_index = None
             if isinstance(mutation_result, GenerationResult):
-                generated_index = publish_generated_structure(
+                generated_index = native_generated_publication(
                     mutation_result, pathlib.Path(global_config.out_dir) / "generated_structures",
                     attempt=attempt,
                 )

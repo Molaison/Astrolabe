@@ -105,8 +105,11 @@ def validate_trajectory_recovery(cfg, stages, mutator_terms, evaluator_terms):
         raise ValueError("ordinary trajectory recovery.resume requires one repeat")
     batch = _batch_settings(cfg["mutator"])
     if batch is None:
+        from astrolabe.mutator_config import ordinary_mutation_mode
         from astrolabe.mutators import trajectory_proposal
-        if not hasattr(trajectory_proposal, "OrdinaryProposalBinding"):
+
+        if (not hasattr(trajectory_proposal, "OrdinaryProposalBinding")
+                or ordinary_mutation_mode(cfg["mutator"]) != "auto"):
             raise ValueError("ordinary trajectory recovery requires the prepared ordinary Mutator owner")
     if cfg.get("explicit_core") is not None or cfg.get("search") is not None:
         raise ValueError("ordinary trajectory recovery requires the ordinary evaluation route")
@@ -133,6 +136,7 @@ def validate_trajectory_recovery(cfg, stages, mutator_terms, evaluator_terms):
             raise ValueError(f"ordinary trajectory recovery cannot restore Loss {alias!r}")
     evaluators = set()
     aliases = set()
+    stage_stacks = []
     for stage in stages.values():
         if stage is None:
             continue
@@ -140,7 +144,9 @@ def validate_trajectory_recovery(cfg, stages, mutator_terms, evaluator_terms):
         if gate := stage.get("transition_consistency_gate"):
             evaluators.add(gate.get("evaluator") or stage.get("evaluator") or default["evaluator"])
         names = stage.get("mutators") or default["mutators"]
-        aliases.update((names,) if isinstance(names, str) else names)
+        stack = (names,) if isinstance(names, str) else tuple(names)
+        stage_stacks.append(stack)
+        aliases.update(stack)
     for alias in evaluators:
         term = evaluator_terms.get(alias) or {}
         kind = str(term.get("_type", "")).lower()
@@ -163,8 +169,16 @@ def validate_trajectory_recovery(cfg, stages, mutator_terms, evaluator_terms):
         term = mutator_terms.get(alias) or {}
         kind = mutator_implementation(term)
         protein_mpnn = _uses_protein_mpnn(term)
-        explicit_joint = kind == "rfd4" and batch is not None and not batch.prefetch and aliases == {alias}
-        if (not protein_mpnn and not explicit_joint and kind not in {"mcmc", "xmix"}) or (
+        joint = (
+            kind == "rfd4" and aliases == {alias}
+            and all(stack == (alias,) for stack in stage_stacks)
+            and (batch is None or not batch.prefetch)
+        )
+        if joint and batch is None:
+            from astrolabe.mutators.rfd4 import RFD4Mutator
+
+            joint = callable(getattr(RFD4Mutator, "generate_prepared", None))
+        if (not protein_mpnn and not joint and kind not in {"mcmc", "xmix"}) or (
             kind == "mcmc" and term.get("mode", "substitution") != "substitution"
         ):
             raise ValueError(f"ordinary trajectory recovery does not support mutator {alias!r} ({kind})")
@@ -496,6 +510,7 @@ class DurableTrajectory:
         projection = self.data.put(prepared, NUMERIC_TREE_CODEC)
         evidence = snapshot_scores(scores, self.data)
         budget = current_mutation_count(alias=binding.alias, maximum=getattr(mutator, "max_mutations", None))
+        joint = binding.implementation == "rfd4"
 
         def compute():
             with observe_proposal_input_files() as observed:
@@ -503,14 +518,61 @@ class DurableTrajectory:
             files = tuple(dict.fromkeys((*input_files, *observed.values())))
             if any(file_stamp(stamp[0]) != stamp for stamp in files):
                 raise ContractConflict("An external proposal input changed during the ordinary proposal")
-            return {"result": self.data.put(asdict(value), NUMERIC_TREE_CODEC), "files": files}
+            generated = {}
+            cache_hit = None
+            if joint and value.output is not None:
+                attempt = f"{binding.step}:{binding.alias}"
+                generated[attempt], cache_hit = self._publish_ordinary_generation(
+                    mutator, prepared, value.output, attempt,
+                )
+            result = ({"output": None, "requests": value.requests, "infeasible": value.infeasible}
+                      if joint else asdict(value))
+            return {"result": self.data.put(result, NUMERIC_TREE_CODEC), "files": files,
+                    "generated": generated, "cache_hit": cache_hit}
 
         record = self._record("native_proposal", (asdict(binding), budget, projection, evidence, input_files),
                               compute, references=(projection, evidence))
         for expected in record["files"]:
             if file_stamp(expected[0]) != expected:
                 raise ContractConflict(f"External proposal input changed: {expected[0]}")
-        return OrdinaryProposalComputation(**read_numeric_tree(self.data, record["result"]))
+        result = read_numeric_tree(self.data, record["result"])
+        generated = record.get("generated", {})
+        if generated:
+            from astrolabe.mutators.rfd4 import _request_from_record
+            from astrolabe.mutators.rfd4_types import GeneratedStructure
+
+            (attempt, (index, _, _)), = generated.items()
+            native = self._verify_generated(generated)[attempt]
+            source = str(scores.complex_paths[native.assembly])
+            if Path(source).read_bytes() != bytes.fromhex(prepared["input_hex"]):
+                raise ContractConflict("RFD4 prepared source differs from its accepted coordinates")
+            request = _request_from_record(prepared["request"], source)
+            directory = Path(index).parent
+            result["output"] = (request, GeneratedStructure(
+                str(directory / "rfd4.generated.cif"), str(directory / "rfd4.annotated.cif"),
+                str(directory / "rfd4.backend.json"), native.sequences, native.request_digest,
+                native.structure_digest, record["cache_hit"],
+            ))
+            self._retained_generation.update(generated)
+        return OrdinaryProposalComputation(**result)
+
+    def _publish_ordinary_generation(self, mutator, prepared, output, attempt):
+        from astrolabe.mutators.rfd4 import _request_from_record
+        from .generated_structure import publish_generated_structure
+
+        request, generated = output
+        if request != _request_from_record(prepared["request"], request.structure_path):
+            raise ContractConflict("RFD4 result belongs to a different prepared request")
+        result, staged = mutator._decode_generated(request, generated)
+        sequences = {
+            name: staged[id(segment)][1] for name, segment in global_config.segments.items()
+            if id(segment) in staged
+        }
+        index = publish_generated_structure(
+            result, Path(global_config.out_dir) / "generated_structures", attempt=attempt,
+        )
+        return self._bind_generated(result, sequences, seed=request.seed, attempt=attempt,
+                                    index_path=index), generated.cache_hit
 
     def _snapshot_lookahead(self, prepared):
         from .native_scores import snapshot_scores
@@ -623,13 +685,18 @@ class DurableTrajectory:
 
     def bind_generated_proposal(self, result, segment_sequences, *, seed, attempt, index_path):
         """Keep the published coordinates and the actual candidate in the same refill receipt."""
+        if self._generated is None:
+            raise RuntimeError("Generated candidate is outside its durable proposal operation")
+        self._generated[attempt] = self._bind_generated(
+            result, segment_sequences, seed=seed, attempt=attempt, index_path=index_path,
+        )
+
+    def _bind_generated(self, result, segment_sequences, *, seed, attempt, index_path):
         from dataclasses import replace
         from .generated_structure import bind_generated_structure
         from .legacy import LegacyFileBytesCodec
         from .types import Dependency, Proposal, Sample, key_for, manifest
 
-        if self._generated is None:
-            raise RuntimeError("Generated candidate is outside its durable proposal operation")
         translated = self.context.capture_candidate(assemblies=self.stages.all_oligos, data=self.data)
         if translated.system != self.system:
             raise ContractConflict("Generated proposal no longer belongs to the declared topology")
@@ -650,12 +717,25 @@ class DurableTrajectory:
         proposal = Proposal(key_for((original.identity, proposed.identity, artifact.identity)), (original.identity,),
                             original.identity, proposed, (), protocol, (artifact,))
         index = self.data.put(index_path.read_bytes(), LegacyFileBytesCodec())
-        self._generated[attempt] = (str(index_path), proposal, index)
+        return str(index_path), proposal, index
+
+    def generated_publication(self, result, *, attempt):
+        generated = {attempt: self._retained_generation[attempt]}
+        native = self._verify_generated(generated)[attempt]
+        index = Path(generated[attempt][0])
+        if (native.assembly != result.assembly
+                or native.chains != result.chains or native.sequences != result.generated.sequences
+                or native.request_digest != result.generated.request_digest
+                or native.structure_digest != result.generated.structure_digest
+                or Path(result.generated.structure_path) != index.parent / "rfd4.generated.cif"):
+            raise ContractConflict("Applied RFD4 result differs from the durable joint proposal")
+        return index
 
     def _verify_generated(self, generated):
         from .generated_structure import read_generated_structures
         from .legacy import LegacyFileBytesCodec
 
+        records = {}
         for attempt, (index_path, proposal, index_content) in generated.items():
             record, = read_generated_structures(proposal, self.data)
             if record.sample.index != attempt:
@@ -671,6 +751,8 @@ class DurableTrajectory:
             ):
                 if (index.parent / name).read_bytes() != self.data.get(ref, codec):
                     raise ContractConflict(f"Generated proposal artifact changed: {name}")
+            records[attempt] = record
+        return records
 
     def _snapshot(self):
         from astrolabe.execution_audit import _json_value
@@ -709,11 +791,15 @@ class DurableTrajectory:
         if gate is not None:
             state["transition_gate"] = gate
         if self._retained_generation:
-            records = (self.supply.receipt or {}).get("candidates", ())
+            receipt = None if self.supply is None else self.supply.receipt
+            records = (receipt or {}).get("candidates", ())
             ready = {item["attempt"] for candidate in records for item in candidate["generated"].values()}
             self._retained_generation = {
                 attempt: value for attempt, value in self._retained_generation.items()
-                if value[1].candidate == translated.candidate or attempt in ready
+                if attempt in ready or (
+                    value[1].candidate == translated.candidate
+                    and (self.supply is not None or attempt.partition(":")[0] == str(self.decisions.last_accepted))
+                )
             }
             state["generated"] = self._retained_generation
         if self.supply is not None and self.supply.evaluations:
@@ -821,8 +907,11 @@ class DurableTrajectory:
         translation = self.context.capture_candidate(assemblies=stages.all_oligos, data=self.data)
         self.system = translation.system
         if any(domain.length_bounds is not None for domain in self.system.domains):
-            if self.supply is None or len(global_config.mutators) != 1:
-                raise ValueError("Ordinary variable-length recovery requires an exclusive joint-generation batch")
+            from astrolabe.mutators.rfd4 import RFD4Mutator
+
+            mutators = tuple(global_config.mutators.values())
+            if len(mutators) != 1 or not isinstance(mutators[0], RFD4Mutator):
+                raise ValueError("Ordinary variable-length recovery requires an exclusive RFD4 Mutator")
         policy = AcceptedSuccessorPolicy(rounds=max(0, int(self.args.steps) - 1), seed=int(self.args.seed))
         token = _ACTIVE.set(self)
         state = "failed"
