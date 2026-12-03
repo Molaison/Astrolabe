@@ -47,7 +47,9 @@ def get_transition_consistency_gate_output(runtime_config):
 
 
 def mutation_output_supports_sampling_probs(mutation_output) -> bool:
-    for oligo_output in (mutation_output or {}).values():
+    if not isinstance(mutation_output, Mapping):
+        return False
+    for oligo_output in mutation_output.values():
         if not isinstance(oligo_output, dict):
             continue
         if "sampling_probs" in oligo_output:

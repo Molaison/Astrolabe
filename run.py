@@ -2662,18 +2662,19 @@ def load_or_evaluate_initial(
 
 @timer("mutation step")
 def execute_mutation_step(mutators, evaluation_result, runtime_config: Dict, step: int, *,
-                          record_rejection=False, ordinary_proposals=None):
+                          record_rejection=False, ordinary_proposals=None, accepted_revision=None):
     """Existing synchronous entrypoint; same ordered mutation implementation."""
     from astrolabe.design.continuation import complete
     return complete(execute_mutation_step_continuation(
         mutators, evaluation_result, runtime_config, step, cooperative=False,
         record_rejection=record_rejection, ordinary_proposals=ordinary_proposals,
+        accepted_revision=accepted_revision,
     ))
 
 
 def execute_mutation_step_continuation(
     mutators, evaluation_result, runtime_config: Dict, step: int, *,
-    cooperative=True, record_rejection=False, ordinary_proposals=None,
+    cooperative=True, record_rejection=False, ordinary_proposals=None, accepted_revision=None,
 ):
     """Execute mutation for all mutators."""
     from astrolabe.profiling import event as profile_event
@@ -2683,11 +2684,12 @@ def execute_mutation_step_continuation(
     from astrolabe.design.runtime import outcome_is_unknown
     from astrolabe.mutation_budget import exceeded_stack_reference_budget, stack_reference_constraints
 
-    def invoke(mutator):
+    def invoke(mutator, slot):
         try:
             if ordinary_proposals is not None:
                 return ordinary_proposals.mutate(
                     mutator, global_config.mutable_protomers, evaluation_result, runtime_config,
+                    slot=slot, stage=_current_stage_name(), accepted_revision=accepted_revision,
                 )
             return mutator.mutate(global_config.mutable_protomers, evaluation_result, runtime_config)
         except ProposalInfeasible as error:
@@ -2696,7 +2698,7 @@ def execute_mutation_step_continuation(
             return error
 
     eligible = (
-        cooperative and len(mutators) == 1
+        cooperative and ordinary_proposals is None and len(mutators) == 1
         and type(mutators[0]) is LigandMPNNMutator
         and type(mutators[0].runner) is NativeSequenceRunner
         and mutators[0].runner.supports_cooperative_transport
@@ -2723,8 +2725,6 @@ def execute_mutation_step_continuation(
         raise ValueError("Proton-PottsMPNN mutation stacks require explicit pre-update.")
     secondary_structure_by_proto = extract_secondary_structure_by_proto(evaluation_result)
     runtime_config["mutator_selector_score_contexts"] = []
-    if ordinary_proposals is not None:
-        runtime_config["ordinary_mutation_proposal_slot"] = 0
     runtime_config.pop("mutator_stack_source_sequences", None)
     if pre_update:
         runtime_config["mutator_stack_source_sequences"] = {
@@ -2763,7 +2763,7 @@ def execute_mutation_step_continuation(
                     global_config.mutable_protomers, evaluation_result, runtime_config,
                 )
             else:
-                mutation_result = native_call("mutation", invoke, mutator)
+                mutation_result = native_call("mutation", invoke, mutator, index)
                 if isinstance(mutation_result, ProposalInfeasible):
                     rejection = mutation_result
                     span.finish(result="infeasible", reason=rejection.reason)
@@ -3338,6 +3338,7 @@ def _advance_optimization_state(
             rejection = execute_mutation_step(
                 stage_manager.current_mutators, mutation_input_scores, runtime_config, step,
                 record_rejection=True, ordinary_proposals=ordinary_proposals,
+                accepted_revision=decisions.last_accepted,
             )
         if rejection is not None:
             _finalize_mutator_stack_pre_update(runtime_config, accepted=False)

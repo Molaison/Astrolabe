@@ -40,10 +40,10 @@ _KERNEL_RANDOM_LOCK = threading.RLock()
 
 
 @contextmanager
-def capture_native_proposal_requests():
+def capture_native_proposal_requests(*, require_daemon=True):
     """Observe the native requests actually issued by one proposal adapter."""
     receipts = []
-    token = _PROPOSAL_REQUESTS.set(receipts)
+    token = _PROPOSAL_REQUESTS.set((receipts, require_daemon))
     try:
         yield receipts
     finally:
@@ -51,9 +51,10 @@ def capture_native_proposal_requests():
 
 
 def _record_native_proposal_request(client, request_id, runtime=None):
-    receipts = _PROPOSAL_REQUESTS.get()
-    if receipts is None:
+    capture = _PROPOSAL_REQUESTS.get()
+    if capture is None:
         return
+    receipts, _ = capture
     runtime = runtime or {}
     lifecycle = client.metadata.get("runtime_lifecycle") or {}
     receipts.append({
@@ -1566,7 +1567,8 @@ class NativeModelClient:
 
     def _request(self, payload):
         with self._request_lock:
-            if _PROPOSAL_REQUESTS.get() is not None and not getattr(self.owner, "socket_path", None):
+            capture = _PROPOSAL_REQUESTS.get()
+            if capture is not None and capture[1] and not getattr(self.owner, "socket_path", None):
                 raise ValueError("Unified mutator proposals require a native daemon owner")
             request_id = uuid.uuid4().hex
             payload = host_result(payload)

@@ -54,7 +54,7 @@ class Mutator:
         return (yield from self._mutate_steps(protomer, evaluation_scores, runtime_config, cooperative=True))
 
     def _mutate_steps(self, protomer, evaluation_scores, runtime_config, *, cooperative,
-                      compute_sync=None, apply_output=None):
+                      compute_sync=None, apply_output=None, compute_prepared=None):
         for name, segment in global_config.segments.items():
             segment.clean_up()
         sentinel = object()
@@ -90,7 +90,10 @@ class Mutator:
         compute_sync = self.compute_mutation if compute_sync is None else compute_sync
         apply_output = self.prepare_mutation_output if apply_output is None else apply_output
         if compute is None:
-            mutation_output = compute_sync(input_feat)
+            mutation_output = (
+                compute_sync(input_feat) if compute_prepared is None
+                else compute_prepared("primary", input_feat, evaluation_scores, compute_sync)
+            )
         else:
             mutation_output = yield from compute(input_feat)
         extra_output = None
@@ -124,7 +127,13 @@ class Mutator:
                             previous_record_flag
                         )
             if compute is None:
-                extra_output = compute_sync(extra_input_feat)
+                extra_output = (
+                    compute_sync(extra_input_feat) if compute_prepared is None
+                    else compute_prepared(
+                        "reference", extra_input_feat,
+                        transition_consistency_gate_context.reference_scores, compute_sync,
+                    )
+                )
             else:
                 extra_output = yield from compute(extra_input_feat)
 
