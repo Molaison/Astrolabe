@@ -15,6 +15,7 @@ from astrolabe.stage_transition import (
     TransitionConsistencyGateConfig,
     TransitionConsistencyGateContext,
     TransitionConsistencyGateResult,
+    build_transition_gate_artifact_root,
     compute_reference_consistency,
     snapshot_standard_scores,
     write_transition_gate_manifest,
@@ -227,15 +228,58 @@ class StageManager:
             )
         )
 
-    def restore_trajectory_stage(self, stage_name, last_stage, reference_scores):
-        """Restore a quiescent stage, including references from direct entry attempts."""
+    def snapshot_transition_gate(self, snapshot_scores):
+        """Capture the live gate and the separate execution cursor at a Trial boundary."""
+        gate = self.transition_consistency_gate_context
+        if gate is None:
+            return None
+        return {
+            "version": 1, "source_stage": gate.source_stage, "target_stage": gate.target_stage,
+            "evaluator": self.resolve_transition_consistency_gate_evaluator(gate.target_stage),
+            "activation_step": gate.activation_step, "artifact_root": gate.artifact_root,
+            "reference": snapshot_scores(gate.reference_scores),
+            "rollback": snapshot_scores(gate.rollback_scores),
+            "seed": None if gate.seed_scores is None else snapshot_scores(gate.seed_scores),
+            "input": snapshot_scores(self.current_transition_input_scores),
+            "attempts": self.transition_consistency_gate_attempts,
+        }
+
+    def restore_trajectory_stage(self, stage_name, last_stage, reference_scores, *,
+                                 transition_gate=None, restore_scores=None):
+        """Restore stage and, for an active gate, re-enter its existing target execution settings."""
         previous = self.stage_args[last_stage or "default"]
         if set(reference_scores) - self.stage_args.keys():
             raise ValueError("Checkpoint contains a reference for an unknown stage")
+        restored_gate = None
+        if transition_gate is not None:
+            state = transition_gate
+            target = state["target_stage"]
+            gate = self.get_transition_consistency_gate(target)
+            attempts, step = state["attempts"], state["activation_step"]
+            if (state["version"] != 1 or state["source_stage"] != stage_name or gate is None
+                    or target == stage_name
+                    or state["evaluator"] != self.resolve_transition_consistency_gate_evaluator(target)
+                    or type(attempts) is not int or not 0 <= attempts < gate.max_attempts
+                    or type(step) is not int or not 0 < step <= self.runtime_context.get_variable("step")):
+                raise ValueError("Checkpoint contains an inconsistent transition gate")
+            artifact_root = state["artifact_root"]
+            if artifact_root != build_transition_gate_artifact_root(
+                out_dir=self.runtime_context.get_const("out_dir"), step=step,
+                source_stage=stage_name, target_stage=target,
+            ):
+                raise ValueError("Checkpoint transition gate artifact root differs from its activation")
+            restored_gate = TransitionConsistencyGateContext(
+                gate.weight, gate.consistency_threshold, gate.max_attempts, gate.evaluator,
+                stage_name, target, restore_scores(state["reference"]), restore_scores(state["rollback"]),
+                artifact_root, step, None if state["seed"] is None else restore_scores(state["seed"]),
+            )
+            gate_input = restore_scores(state["input"])
         self.set_stage(stage_name)
         self.last_stage = last_stage
         self.last_setting = previous
         self.stage_entry_reference_scores = reference_scores
+        if restored_gate is not None:
+            self._set_transition_gate_execution(restored_gate, gate_input, attempts=attempts)
 
     def get_current_stage(self) -> str:
         """Get the name of the current stage."""
@@ -434,7 +478,7 @@ class StageManager:
                 gate_seed_scores,
                 output_dir=artifact_root / "seed",
             )
-        self.transition_consistency_gate_context = TransitionConsistencyGateContext(
+        context = TransitionConsistencyGateContext(
             weight=float(transition_gate.weight),
             consistency_threshold=float(transition_gate.consistency_threshold),
             max_attempts=int(transition_gate.max_attempts),
@@ -447,8 +491,12 @@ class StageManager:
             activation_step=activation_step,
             seed_scores=seed_scores,
         )
-        self.current_transition_input_scores = gate_seed_scores
-        self.transition_consistency_gate_attempts = 0
+        self._set_transition_gate_execution(context, gate_seed_scores, attempts=0)
+
+    def _set_transition_gate_execution(self, context, input_scores, *, attempts):
+        self.transition_consistency_gate_context = context
+        self.current_transition_input_scores = input_scores
+        self.transition_consistency_gate_attempts = attempts
         self._sync_design_complexes()
         self.loss_computer.setup(
             self.current_weighted_score_expression,

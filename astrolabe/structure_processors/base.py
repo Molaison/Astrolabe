@@ -193,7 +193,9 @@ def run_nested_predocker_on_scores(predocker_names, evaluation_scores, *, input_
     for alias in predocker_names:
         predocker = global_config.predockers[alias]
         try:
-            scores = predocker.transform_scores(scores, input_role=input_role)
+            from astrolabe.design.native_flow import native_predocker
+
+            scores = native_predocker(predocker, scores, input_role=input_role)
         except Exception as error:
             if prior := scores.derived_structures:
                 error.predocker_records = (
@@ -626,6 +628,36 @@ class StructureProcessor(ABC):
             "cache_enabled": self.cache_enabled,
             "bank_format": 2,
         }
+
+    def snapshot_trajectory_state(self, *, binding):
+        return {"bank": self.snapshot_bank_state(binding=binding).to_dict(),
+                "native": self._snapshot_trajectory_native(),
+                "published": [{"path": str(path), "sha256": coordinate.sha256}
+                              for path, coordinate in self._published_outputs.items()]}
+
+    def restore_trajectory_state(self, state, *, binding):
+        if "bank" not in state:
+            # Ordinary trajectory journals before native processor state.
+            self.restore_bank_state(state, binding=binding)
+            return
+        from astrolabe.evaluators.evidence import StructureCoordinate
+
+        paths = {Path(validate_reference(item)): item["sha256"] for item in state.get("published", ())}
+        self._restore_trajectory_native(state["native"])
+        self.restore_bank_state(state["bank"], binding=binding)
+        self._published_outputs = {path: StructureCoordinate(path, digest)
+                                   for path, digest in paths.items()}
+
+    def seed_trajectory_bank(self, seed):
+        """Initialize the private bank choice stream from the configured run seed."""
+        self._cache_rng.seed(f"trajectory:{seed}:{self._event_alias()}")
+
+    def _snapshot_trajectory_native(self):
+        return None
+
+    def _restore_trajectory_native(self, native):
+        if native is not None:
+            raise ValueError(f"{self._event_alias()}: no native Predocker state codec")
 
     def snapshot_bank_state(self, *, binding):
         """Project only this cache owner, NOT subclass/native/dynamic-site state.

@@ -608,7 +608,11 @@ class AlphaFold3Evaluator(Evaluator):
 
         per_proto_plddt = defaultdict(list)
         step = self._context.step
-        structure_path = structure_directory(self._context.out_dir, getattr(self, "alias", None))
+        if slot := runtime_config.get("_trajectory_coordinate_slot"):
+            structure_path = Path(slot)
+            structure_path.mkdir(parents=True, exist_ok=True)
+        else:
+            structure_path = structure_directory(self._context.out_dir, getattr(self, "alias", None))
 
         complex_dump_paths = {}
         soft_select_candidates = self._structure_start_soft_select_enabled(self._context)

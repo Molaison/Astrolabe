@@ -21,6 +21,7 @@ from astrolabe.evaluators.utils import StandardScores
 from astrolabe.structure_processors import StructureProcessor, register_structure_processor
 from astrolabe.structure_processors.delivery import StructureDelivery
 from astrolabe.design.io import atomic_json
+from astrolabe.mutators.state_protocol import file_reference, validate_reference
 
 logger = logging.getLogger(__name__)
 
@@ -355,6 +356,27 @@ class HADDOCK3NucleicDockingProcessor(StructureProcessor):
         self._publish_dynamic_binding_site_for_output(result)
         return result
 
+    def _snapshot_trajectory_native(self):
+        return {
+            "version": 1,
+            "bindings": [
+                (file_reference(path), spec)
+                for path, spec in self._last_binding_site_specs_by_path.items()
+            ],
+        }
+
+    def _restore_trajectory_native(self, native):
+        if native.get("version") != 1 or set(native) != {"version", "bindings"}:
+            raise ValueError("Unsupported HADDOCK3 dynamic binding-site state")
+        specs = {}
+        for reference, spec in native["bindings"]:
+            path = validate_reference(reference)
+            if (not isinstance(spec, dict) or
+                    set(spec) != {"binder", "target", "mode", "max_distance", "min_distance"}):
+                raise ValueError("Incomplete HADDOCK3 dynamic binding-site state")
+            specs[path] = spec
+        self._last_binding_site_specs_by_path = specs
+
     def _run_impl(self, input_file: str) -> str:
         input_path = Path(input_file).expanduser().resolve()
         if not input_path.exists():
@@ -449,7 +471,7 @@ class HADDOCK3NucleicDockingProcessor(StructureProcessor):
             )
 
         candidates.sort(key=lambda item: (-item[0], item[1], item[3]))
-        _, _, best, best_anchor = candidates[0]
+        count, distance, best, best_anchor = candidates[0]
         logger.info("Selected HADDOCK3 anchor chain %s for %s.", best_anchor, input_path.name)
         final_path = Path(self._get_output_path(f"haddock3_{input_path.stem}.pdb"))
         if best.resolve() != final_path.resolve():
@@ -458,6 +480,16 @@ class HADDOCK3NucleicDockingProcessor(StructureProcessor):
             final_path,
             target_chains=target_chains,
         )
+        atomic_json(final_path.with_suffix(".haddock3.json"), {
+            "schema": "astrolabe.haddock3-delivery/v1",
+            "input": file_reference(input_path),
+            "coordinate": file_reference(final_path),
+            "anchor_chain": best_anchor,
+            "contact_count": count,
+            "min_distance_angstrom": distance,
+            "contact_cutoff_angstrom": self.contact_cutoff,
+            "candidate_count": len(candidates),
+        })
         return str(final_path)
 
     def _describe_delivery(self, output):
@@ -467,6 +499,9 @@ class HADDOCK3NucleicDockingProcessor(StructureProcessor):
         evidence = output.with_suffix(".haddock3-contact.json")
         if evidence.is_file():
             return StructureDelivery(output, "skipped", "existing_contact", evidence)
+        evidence = output.with_suffix(".haddock3.json")
+        if evidence.is_file():
+            return StructureDelivery(output, native_receipt=evidence)
         return delivered
 
     def _copy_existing_contact(self, input_path: Path) -> str:

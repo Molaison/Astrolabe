@@ -64,6 +64,13 @@ def native_proposal_lookahead(function, work_items):
     return lookahead(function, work_items)
 
 
+def native_predocker(processor, scores, *, input_role):
+    transform = getattr(_ACTIVE.get(), "predocker", None)
+    if transform is None:
+        return processor.transform_scores(scores, input_role=input_role)
+    return transform(processor, scores, input_role)
+
+
 def native_phase(phase):
     """Keep standalone owner functions callable outside a design run."""
     if phase not in _BOUNDARIES:
