@@ -724,6 +724,9 @@ Mutator 提出下一 sequence/structure-backed proposal；它不决定最终是�
 6. 验证 alias wiring、selector、fixed positions、seed contract、missing resources
    和 mutation apply/rollback 边界。
 
+提案组合、三档 MPNN multistate、daemon 边界与 M0–M4 逐步验收见
+[Mutator 开发合同](development/mutator.md)。
+
 ### 4.11 Predocker
 
 Owner：`astrolabe/structure_processors/base.py`、具体 predocker 和 wrappers。配置通过
@@ -970,7 +973,7 @@ primary backend failed
 - [环化拓扑示例](cyclization_topology_examples.md)
 - [D-n 对称性](d_n_symmetry.md)
 - [发布检查](release_checklist.md)
-- [工程验收规则](development/11_engineering_acceptance_rules.md)
+- [工程验收规则](development/11_engineering_acceptance_rules.md)（配对[检查清单 TSV](development/11_engineering_acceptance_checklist.tsv)）
 - [变更记录](changelog.md)
 
 新功能的用户说明进入 user guide，owner/extension 说明进入本文；不要为每个 feature
@@ -996,10 +999,12 @@ primary backend failed
 
 ### 配置本项目的验收
 
-统一内核、扩展、运行时、CLI、科学证据和工程闭环的修改，先按
-[工程验收规则](development/11_engineering_acceptance_rules.md)选择适用 ID，
-再按下表选择具体验证层。清单中的阻塞项不能用“仅文档修改”“代码可运行”或
-其他无关检查替代。
+涉及统一内核形式合同（Gate A）、扩展与迁移（Gate B）、运行时与性能（Gate C）、
+CLI 产品化（Gate D）、科学证据与 `structset`（Gate E）、工程闭环与代理执行
+（Gate F–G）的修改，先按[工程验收规则](development/11_engineering_acceptance_rules.md)
+和[检查清单 TSV](development/11_engineering_acceptance_checklist.tsv)选出适用 ID，
+再按下表和 V0–V3 阶梯选择对应检查。阻塞项不得用“仅文档修改”“代码可运行”或无关
+检查替代；文档列出某项规则不表示既有代码已通过验证。
 
 验收按改动涉及的行为选取。开发者先确定本次适用行，交付时逐行给出结果。
 以下命令均在目标 checkout 根目录、同一已配置的开发环境执行。
@@ -1330,7 +1335,9 @@ git diff --check
 - dirty worktree 中无关改动和 runtime artifacts 得到保护。
 
 测试通过只是证据，不是定义本身；只有测试覆盖真实 requirement，输出合同也满足，
-修改才算完成。
+修改才算完成。适用 Gate A–G 条目判定与交付记录格式见
+[工程验收规则](development/11_engineering_acceptance_rules.md)与
+[检查清单 TSV](development/11_engineering_acceptance_checklist.tsv)。
 
 ## 状态与证据边界增量
 
