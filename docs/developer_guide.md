@@ -970,6 +970,7 @@ primary backend failed
 - [环化拓扑示例](cyclization_topology_examples.md)
 - [D-n 对称性](d_n_symmetry.md)
 - [发布检查](release_checklist.md)
+- [工程验收规则](development/11_engineering_acceptance_rules.md)
 - [变更记录](changelog.md)
 
 新功能的用户说明进入 user guide，owner/extension 说明进入本文；不要为每个 feature
@@ -994,6 +995,11 @@ primary backend failed
 ## 9. 最小验证阶梯
 
 ### 配置本项目的验收
+
+统一内核、扩展、运行时、CLI、科学证据和工程闭环的修改，先按
+[工程验收规则](development/11_engineering_acceptance_rules.md)选择适用 ID，
+再按下表选择具体验证层。清单中的阻塞项不能用“仅文档修改”“代码可运行”或
+其他无关检查替代。
 
 验收按改动涉及的行为选取。开发者先确定本次适用行，交付时逐行给出结果。
 以下命令均在目标 checkout 根目录、同一已配置的开发环境执行。
