@@ -34,6 +34,7 @@ from astrolabe.evaluators.wrappers.protenix import (
     from_af3_to_protenix,
     update_inference_configs,
 )
+from astrolabe.profiling import event, profiled
 
 _LOG = logging.getLogger(__name__)
 
@@ -346,6 +347,7 @@ class ProtenixEvaluator(Evaluator):
         config = getattr(state, "config", None)
         return bool(config is not None and getattr(config, "mode", None) == "soft_select")
 
+    @profiled("evaluator.protenix.prepare_input")
     def prepare_input(self, inputs, runtime_config, *, core=False):
         result = {}
         for oligo_name, cplx_input in inputs.items():
@@ -372,6 +374,14 @@ class ProtenixEvaluator(Evaluator):
                     native_input, configs=self.model_runner.configs, template_proofs=template_proofs,
                 )
             data, atom_array, stats = prepared
+            event(
+                "evaluator.protenix.prepared_input",
+                assembly=oligo_name,
+                physical_chains=list(physical_entities.values()),
+                atom_and_token_features_seconds=stats["crop"],
+                alignment_and_template_features_seconds=stats["featurizer"],
+                final_feature_metadata_seconds=stats["added_feature"],
+            )
             data["_astrolabe_physical_entities"] = physical_entities
             cyclic_chain_ids = {
                 str(chain_id)
