@@ -105,8 +105,11 @@ def validate_trajectory_recovery(cfg, stages, mutator_terms, evaluator_terms):
         raise ValueError("ordinary trajectory recovery.resume requires one repeat")
     batch = _batch_settings(cfg["mutator"])
     if batch is None:
-        from astrolabe.mutator_config import ordinary_mutation_mode
-        from astrolabe.mutators import trajectory_proposal
+        try:
+            from astrolabe.mutator_config import ordinary_mutation_mode
+            from astrolabe.mutators import trajectory_proposal
+        except ImportError as error:
+            raise ValueError("ordinary trajectory recovery requires the prepared ordinary Mutator owner") from error
 
         if (not hasattr(trajectory_proposal, "OrdinaryProposalBinding")
                 or ordinary_mutation_mode(cfg["mutator"]) != "auto"):
