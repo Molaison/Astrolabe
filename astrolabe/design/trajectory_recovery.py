@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import builtins
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from importlib.metadata import PackageNotFoundError, version
 import logging
@@ -143,7 +144,7 @@ def validate_trajectory_recovery(cfg, stages, mutator_terms, evaluator_terms):
     for alias in evaluators:
         term = evaluator_terms.get(alias) or {}
         kind = str(term.get("_type", "")).lower()
-        if kind not in {"sequence", "dummy"} | _NATIVE_EVALUATORS:
+        if kind not in {"sequence", "dummy", "generated_structure"} | _NATIVE_EVALUATORS:
             raise ValueError(f"ordinary trajectory recovery does not support evaluator {alias!r}")
         if kind in _NATIVE_EVALUATORS:
             from astrolabe.model_execution import execution_mode
@@ -162,7 +163,8 @@ def validate_trajectory_recovery(cfg, stages, mutator_terms, evaluator_terms):
         term = mutator_terms.get(alias) or {}
         kind = mutator_implementation(term)
         protein_mpnn = _uses_protein_mpnn(term)
-        if (not protein_mpnn and kind not in {"mcmc", "xmix"}) or (
+        explicit_joint = kind == "rfd4" and batch is not None and not batch.prefetch and aliases == {alias}
+        if (not protein_mpnn and not explicit_joint and kind not in {"mcmc", "xmix"}) or (
             kind == "mcmc" and term.get("mode", "substitution") != "substitution"
         ):
             raise ValueError(f"ordinary trajectory recovery does not support mutator {alias!r} ({kind})")
@@ -237,6 +239,17 @@ def _scientific_contract(args, run_module):
         if _uses_protein_mpnn(term):
             options = merge_component_config(args.mutator, ("LigandMPNN",), term, resolve=False)
             weight_paths[f"mutator/{alias}/weights"] = options.checkpoint_protein_mpnn
+        if mutator_implementation(term) == "rfd4":
+            options = merge_component_config(args.mutator, ("rfd4",), term)
+            for name in ("python_bin", "source_dir", "model_dir"):
+                weight_paths[f"mutator/{alias}/{name}"] = options[name]
+            if path := (options.get("feedback") or {}).get("fixed_plan_path"):
+                weight_paths[f"mutator/{alias}/fixed_plan"] = path
+    for alias in args.evaluator.enabled_aliases:
+        evaluator = args.evaluator.evaluator_terms[alias]
+        if str(evaluator["_type"]).lower() == "generated_structure":
+            for assembly, path in evaluator.initial_structures.items():
+                files[f"evaluator/{alias}/initial/{assembly}"] = path
     files.update(weight_paths)
     native_assets, native_weights, native_sources = _native_evaluator_assets(args)
     files.update(native_assets)
@@ -270,6 +283,7 @@ class DurableTrajectory:
 
     def __init__(self, args, run_module, recovery):
         from .legacy import LEGACY_REFERENCE_CODECS
+        from .generated_structure import GENERATED_STRUCTURE_REFERENCE_CODECS
         from .native_prediction import FOLDING_INPUT_CODEC
         from .native_core_prediction import CORE_CONDITIONS_CODEC, TYPED_FOLDING_INPUT_CODEC
         from .operations import Components, operation
@@ -284,7 +298,7 @@ class DurableTrajectory:
             raise ValueError("No ordinary trajectory journal in out_dir; legacy run receipts cannot authorize recovery")
         if not recovery.resume and self.root_dir.exists():
             raise FileExistsError(f"Ordinary trajectory journal already exists: {self.root_dir}")
-        reference_codecs = PORTABLE_NATIVE_REFERENCE_CODECS + LEGACY_REFERENCE_CODECS + (
+        reference_codecs = PORTABLE_NATIVE_REFERENCE_CODECS + LEGACY_REFERENCE_CODECS + GENERATED_STRUCTURE_REFERENCE_CODECS + (
             FOLDING_INPUT_CODEC, CORE_CONDITIONS_CODEC, TYPED_FOLDING_INPUT_CODEC,
         )
         names = ("native_prediction", "native_proposal_batch")
@@ -326,6 +340,7 @@ class DurableTrajectory:
             raise
         self._pending = None
         self._live = None
+        self._generated = None
 
     def close(self):
         self.runtime.close()
@@ -458,6 +473,18 @@ class DurableTrajectory:
         from .native_scores import snapshot_scores
         from .portable_native_state import NUMERIC_TREE_CODEC, read_numeric_tree
 
+        def coordinate_stamps(value):
+            if isinstance(value, Mapping):
+                for name, item in value.items():
+                    if name in {"pdb_path", "structure_path"} and isinstance(item, (str, Path)):
+                        yield file_stamp(item)
+                    else:
+                        yield from coordinate_stamps(item)
+            elif isinstance(value, (list, tuple)):
+                for item in value:
+                    yield from coordinate_stamps(item)
+
+        input_files = tuple(dict.fromkeys(coordinate_stamps(prepared)))
         projection = self.data.put(prepared, NUMERIC_TREE_CODEC)
         evidence = snapshot_scores(scores, self.data)
         budget = current_mutation_count(alias=binding.alias, maximum=getattr(mutator, "max_mutations", None))
@@ -465,12 +492,12 @@ class DurableTrajectory:
         def compute():
             with observe_proposal_input_files() as observed:
                 value = produce()
-            files = tuple(observed.values())
+            files = tuple(dict.fromkeys((*input_files, *observed.values())))
             if any(file_stamp(stamp[0]) != stamp for stamp in files):
                 raise ContractConflict("An external proposal input changed during the ordinary proposal")
             return {"result": self.data.put(asdict(value), NUMERIC_TREE_CODEC), "files": files}
 
-        record = self._record("native_proposal", (asdict(binding), budget, projection, evidence),
+        record = self._record("native_proposal", (asdict(binding), budget, projection, evidence, input_files),
                               compute, references=(projection, evidence))
         for expected in record["files"]:
             if file_stamp(expected[0]) != expected:
@@ -533,8 +560,13 @@ class DurableTrajectory:
             self.supply.prefetch.require_verified()
 
         def produce():
-            with observe_proposal_input_files() as observed:
-                batch = function()
+            self._generated = {}
+            try:
+                with observe_proposal_input_files() as observed:
+                    batch = function()
+                generated = self._generated
+            finally:
+                self._generated = None
             input_files = tuple(observed.values())
             if any(file_stamp(stamp[0]) != stamp for stamp in input_files):
                 raise ContractConflict("An external proposal input changed while preparing the batch")
@@ -549,6 +581,8 @@ class DurableTrajectory:
                 "banks": self._bank_states(),
                 "coordinates": [file_reference(path) for path in sorted(paths)],
                 "input_files": input_files,
+                "generated": generated,
+                "mutators": self._mutator_states(),
             }
 
         result = self._record("native_proposal_batch", (
@@ -562,7 +596,67 @@ class DurableTrajectory:
                 raise ContractConflict(f"External proposal input changed since the recorded refill: {stamp[0]}")
             observe_proposal_input_file(stamp[0])
         self._restore_banks(result["banks"])
+        self._restore_mutators(result.get("mutators", {}))
+        self._verify_generated(result.get("generated", {}))
         return read_numeric_tree(self.data, result["batch"])
+
+    def _mutator_states(self):
+        return {
+            alias: mutator.snapshot_state(binding=self.identity.digest).to_dict()
+            for alias, mutator in global_config.mutators.items()
+            if getattr(mutator, "proposal_kind", None) == "rfd4"
+        }
+
+    def _restore_mutators(self, states):
+        for alias, state in states.items():
+            global_config.mutators[alias].restore_state(state, binding=self.identity.digest)
+
+    def bind_generated_proposal(self, result, segment_sequences, *, seed, attempt, index_path):
+        """Keep the published coordinates and the actual candidate in the same refill receipt."""
+        from dataclasses import replace
+        from .generated_structure import bind_generated_structure
+        from .types import Dependency, Proposal, Sample, key_for, manifest
+
+        if self._generated is None:
+            raise RuntimeError("Generated candidate is outside its durable proposal operation")
+        translated = self.context.capture_candidate(assemblies=self.stages.all_oligos, data=self.data)
+        if translated.system != self.system:
+            raise ContractConflict("Generated proposal no longer belongs to the declared topology")
+        original = translated.candidate
+        variables = {variable.segment_name: variable.identity for variable in translated.variables}
+        sequences = {variables[name]: sequence for name, sequence in segment_sequences.items()}
+        proposed = self.system.edit(original, tuple(
+            replace(assignment, value=replace(assignment.value, tokens=tuple(sequences[assignment.variable])))
+            for assignment in original.assignments if assignment.variable in sequences
+        ), data=self.data)
+        protocol = key_for("astrolabe.ordinary-trajectory.generated/v1")
+        sample = Sample(protocol, result.assembly, int(seed), attempt)
+        request = key_for(result.generated.request_digest)
+        artifact = bind_generated_structure(
+            result, data=self.data, system=self.system, base=original, proposed=proposed, sample=sample,
+            inputs=manifest((Dependency("native-request", request),)),
+        )
+        proposal = Proposal(key_for((original.identity, proposed.identity, artifact.identity)), (original.identity,),
+                            original.identity, proposed, (), protocol, (artifact,))
+        self._generated[attempt] = (str(index_path), proposal)
+
+    def _verify_generated(self, generated):
+        from .generated_structure import read_generated_structures
+        from .legacy import LegacyFileBytesCodec
+
+        for attempt, (index_path, proposal) in generated.items():
+            record, = read_generated_structures(proposal, self.data)
+            if record.sample.index != attempt:
+                raise ContractConflict("Generated proposal attempt differs from its native sample")
+            index = Path(index_path)
+            codec = LegacyFileBytesCodec()
+            for name, ref in (
+                ("rfd4.generated.cif", record.generated_cif),
+                ("rfd4.annotated.cif", record.annotated_input),
+                ("rfd4.backend.json", record.metadata),
+            ):
+                if (index.parent / name).read_bytes() != self.data.get(ref, codec):
+                    raise ContractConflict(f"Generated proposal artifact changed: {name}")
 
     def _snapshot(self):
         from astrolabe.execution_audit import _json_value
@@ -574,6 +668,9 @@ class DurableTrajectory:
         if translated.system != self.system:
             raise ValueError("Ordinary trajectory changed its declared topology")
         journal = global_config.evaluation_journal
+        # The stage owner recreates its typed gate context at each Trial.
+        runtime_state = dict(self.runtime_config)
+        runtime_state.pop("transition_consistency_gate_context", None)
         state = {
             "candidate": translated.candidate,
             "step": global_config.step,
@@ -586,9 +683,10 @@ class DurableTrajectory:
             "decisions": self.data.put(snapshot_decision_state(self.decisions, self.data), DECISION_STATE_CODEC),
             "supply": self.data.put(None if self.supply is None else self.supply.checkpoint(self.current),
                                     NUMERIC_TREE_CODEC),
-            "runtime_config": self.data.put(self.runtime_config, NUMERIC_TREE_CODEC),
+            "runtime_config": self.data.put(runtime_state, NUMERIC_TREE_CODEC),
             "banks": self._bank_states(),
             "dynamic_binding_site": global_config.dynamic_binding_site,
+            "mutators": self._mutator_states(),
             "audit": _json_value({name: getattr(journal, name) for name in (
                 "invocations", "transitions", "cache_reuses", "observation_errors",
             )}),
@@ -625,6 +723,7 @@ class DurableTrajectory:
         self._restore_banks(state["banks"])
         if "dynamic_binding_site" in state:
             global_config.update_const("dynamic_binding_site", state["dynamic_binding_site"])
+        self._restore_mutators(state.get("mutators", {}))
         self.context.apply_candidate(parent.candidate, data=self.data)
         global_config.set_variable("step", state["step"])
         self.stages.restore_trajectory_stage(
@@ -690,10 +789,15 @@ class DurableTrajectory:
         self.initial_loader, self.initialize, self.advance = initial_loader, initialize, advance
         self.decisions = self.current = None
         self.context = LegacyContext()
+        for mutator in global_config.mutators.values():
+            declare = getattr(mutator, "declare_variable_topology", None)
+            if callable(declare):
+                declare()
         translation = self.context.capture_candidate(assemblies=stages.all_oligos, data=self.data)
         self.system = translation.system
         if any(domain.length_bounds is not None for domain in self.system.domains):
-            raise ValueError("ordinary trajectory recovery requires fixed Segment lengths")
+            if self.supply is None or len(global_config.mutators) != 1:
+                raise ValueError("Ordinary variable-length recovery requires an exclusive joint-generation batch")
         policy = AcceptedSuccessorPolicy(rounds=max(0, int(self.args.steps) - 1), seed=int(self.args.seed))
         token = _ACTIVE.set(self)
         state = "failed"

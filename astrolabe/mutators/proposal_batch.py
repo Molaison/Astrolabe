@@ -795,14 +795,17 @@ def _candidate_payload(base, draw, total):
 
 def _publish_native_generation(result, *, step, draw_index):
     from astrolabe.design.generated_structure import publish_generated_structure
+    from astrolabe.design.native_flow import native_generated_proposal
 
     samples = []
+    requests = iter(result.requests)
     for index, sample in enumerate(result.atomic_samples):
         if not sample.generated:
             samples.append(sample)
             continue
         structures = dict(sample.structures)
         records = {}
+        request = next(requests)
         for assembly, native in sample.generated.items():
             if native.assembly != assembly:
                 raise ValueError("native generation assembly differs from its atomic sample")
@@ -812,6 +815,9 @@ def _publish_native_generation(result, *, step, draw_index):
             )
             if index_path is None:
                 raise ValueError("native generation did not publish its sequence-bound coordinates")
+            native_generated_proposal(
+                native, sample.segment_sequences, seed=request["seed"], attempt=attempt, index_path=index_path,
+            )
             generated = native.generated
             sequences = {}
             by_chain = dict(generated.sequences)

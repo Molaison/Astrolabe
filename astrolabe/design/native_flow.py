@@ -71,6 +71,12 @@ def native_predocker(processor, scores, *, input_role):
     return transform(processor, scores, input_role)
 
 
+def native_generated_proposal(result, segment_sequences, *, seed, attempt, index_path):
+    bind = getattr(_ACTIVE.get(), "bind_generated_proposal", None)
+    if bind is not None:
+        bind(result, segment_sequences, seed=seed, attempt=attempt, index_path=index_path)
+
+
 def native_phase(phase):
     """Keep standalone owner functions callable outside a design run."""
     if phase not in _BOUNDARIES:
