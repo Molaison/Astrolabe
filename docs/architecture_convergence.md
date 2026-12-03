@@ -1383,13 +1383,19 @@ DynamicMPNN native receipts: `/tmp/astrolabe-dynamic-multichain.SctWdveU/`;
 runtime and dependency lock:
 `/xcf26/zpzeng/scientific-tool-runtimes/dynamicmpnn-1f3e326-a13-cpu-20261201/README.md`.
 
-The #38 ordinary CLI follow-up froze all 15 request fields from the successful
-p10 vdM producer, including the 47 effective mutable positions and seed
-`2026110310`. Each ordinary route generated the original two-edit pair and
-passed its live preview to one native Proton request. Both native replies
-added the same third edit, both candidate evaluations consumed the full sequence,
-and both Decision records rejected it under the same gate. The cached handoff
-and the earlier live controls with no native design have separate receipts.
+The #38 ordinary CLI follow-up used the archived p10 request from source
+`1c0f1a8` with seed `2026110310`. Production job `31124` stopped before
+dispatch because its runner bind was missing. Job `31130` ran the vdM
+producer through `--proposal-structure` and delivered the archived pair.
+The current Selector resolved to 35 mutable positions. The live follow-up
+froze the 47 archived positions and checked all 15 archived request fields
+before native dispatch. Each ordinary route generated the original two-edit
+pair and passed its live preview to one native Proton v6 request. Both
+native replies added the same third edit, both candidate evaluations
+consumed the full sequence, and both Decision records rejected it under
+the same gate. The archived-input comparison is recorded in
+`p10-frozen-comparison.json`. The cached handoff and the earlier live
+controls with no native design have separate receipts.
 
 A cut after the durable ordinary MCMC compute returned and before its apply
 reused the original completed request ID, issued no duplicate, and produced
