@@ -4,7 +4,6 @@
 mutator:
   proposal_batch: null
   # Ordinary Trial uses qualified adapters. Use legacy to replay the previous route explicitly.
-  trajectory_mode: auto
   selector_expression: null
   state_conflict_diagnostics:
     enabled: false
