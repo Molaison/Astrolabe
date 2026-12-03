@@ -212,6 +212,8 @@ def _native_evaluator_assets(args):
         ):
             raise ValueError(f"Cannot restore {alias!r} outside the verified native daemon owner")
         effective = OmegaConf.to_container(merged, resolve=True)
+        if effective.get("run_data_pipeline"):
+            raise ValueError(f"Cannot restore {alias!r} with external data-pipeline databases")
         component, files = _model_component_assets(f"evaluator:{alias}", kind, effective)
         if component.state != "hashed":
             raise ValueError(f"Cannot verify weights for ordinary trajectory evaluator {alias!r}")
@@ -241,8 +243,13 @@ def _scientific_contract(args, run_module):
             weight_paths[f"mutator/{alias}/weights"] = options.checkpoint_protein_mpnn
         if mutator_implementation(term) == "rfd4":
             options = merge_component_config(args.mutator, ("rfd4",), term)
-            for name in ("python_bin", "source_dir", "model_dir"):
-                weight_paths[f"mutator/{alias}/{name}"] = options[name]
+            weight_paths[f"mutator/{alias}/python_bin"] = options.python_bin
+            source = Path(options.source_dir)
+            for name in ("src", "configs"):
+                weight_paths[f"mutator/{alias}/{name}"] = source / name
+            model = Path(options.model_dir)
+            for name in ("config.json", "model.safetensors"):
+                weight_paths[f"mutator/{alias}/{name}"] = model / name
             if path := (options.get("feedback") or {}).get("fixed_plan_path"):
                 weight_paths[f"mutator/{alias}/fixed_plan"] = path
     for alias in args.evaluator.enabled_aliases:
@@ -341,6 +348,7 @@ class DurableTrajectory:
         self._pending = None
         self._live = None
         self._generated = None
+        self._retained_generation = {}
 
     def close(self):
         self.runtime.close()
@@ -597,7 +605,9 @@ class DurableTrajectory:
             observe_proposal_input_file(stamp[0])
         self._restore_banks(result["banks"])
         self._restore_mutators(result.get("mutators", {}))
-        self._verify_generated(result.get("generated", {}))
+        generated = result.get("generated", {})
+        self._verify_generated(generated)
+        self._retained_generation.update(generated)
         return read_numeric_tree(self.data, result["batch"])
 
     def _mutator_states(self):
@@ -615,6 +625,7 @@ class DurableTrajectory:
         """Keep the published coordinates and the actual candidate in the same refill receipt."""
         from dataclasses import replace
         from .generated_structure import bind_generated_structure
+        from .legacy import LegacyFileBytesCodec
         from .types import Dependency, Proposal, Sample, key_for, manifest
 
         if self._generated is None:
@@ -638,18 +649,21 @@ class DurableTrajectory:
         )
         proposal = Proposal(key_for((original.identity, proposed.identity, artifact.identity)), (original.identity,),
                             original.identity, proposed, (), protocol, (artifact,))
-        self._generated[attempt] = (str(index_path), proposal)
+        index = self.data.put(index_path.read_bytes(), LegacyFileBytesCodec())
+        self._generated[attempt] = (str(index_path), proposal, index)
 
     def _verify_generated(self, generated):
         from .generated_structure import read_generated_structures
         from .legacy import LegacyFileBytesCodec
 
-        for attempt, (index_path, proposal) in generated.items():
+        for attempt, (index_path, proposal, index_content) in generated.items():
             record, = read_generated_structures(proposal, self.data)
             if record.sample.index != attempt:
                 raise ContractConflict("Generated proposal attempt differs from its native sample")
             index = Path(index_path)
             codec = LegacyFileBytesCodec()
+            if index.read_bytes() != self.data.get(index_content, codec):
+                raise ContractConflict(f"Generated proposal index changed: {index}")
             for name, ref in (
                 ("rfd4.generated.cif", record.generated_cif),
                 ("rfd4.annotated.cif", record.annotated_input),
@@ -694,6 +708,14 @@ class DurableTrajectory:
         gate = self.stages.snapshot_transition_gate(lambda scores: snapshot_scores(scores, self.data))
         if gate is not None:
             state["transition_gate"] = gate
+        if self._retained_generation:
+            records = (self.supply.receipt or {}).get("candidates", ())
+            ready = {item["attempt"] for candidate in records for item in candidate["generated"].values()}
+            self._retained_generation = {
+                attempt: value for attempt, value in self._retained_generation.items()
+                if value[1].candidate == translated.candidate or attempt in ready
+            }
+            state["generated"] = self._retained_generation
         if self.supply is not None and self.supply.evaluations:
             state["lookahead"] = {str(step): self._snapshot_lookahead(prepared)
                                   for step, prepared in self.supply.evaluations.items()}
@@ -724,6 +746,9 @@ class DurableTrajectory:
         if "dynamic_binding_site" in state:
             global_config.update_const("dynamic_binding_site", state["dynamic_binding_site"])
         self._restore_mutators(state.get("mutators", {}))
+        generated = state.get("generated", {})
+        self._verify_generated(generated)
+        self._retained_generation = dict(generated)
         self.context.apply_candidate(parent.candidate, data=self.data)
         global_config.set_variable("step", state["step"])
         self.stages.restore_trajectory_stage(

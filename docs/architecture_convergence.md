@@ -183,8 +183,10 @@ The overlap default bounds unconsumed finalizations to `max_workers + 1`. Succes
 
 ### Ordinary trajectory recovery
 
-普通同步 `mutator.proposal_batch` 可通过 `astrolabe run` 显式选择
-`recovery.mode=durable` 和 `recovery.resume=false`。恢复时沿用原任务与覆盖项，
+普通 `mutator.proposal_batch` 可通过 `astrolabe run` 显式选择
+`recovery.mode=durable` 和 `recovery.resume=false`。在普通单次提案路线上，
+另设 `recovery.owner=trajectory`，由现有单次提案生产者提供已准备请求及回执。
+恢复时沿用原任务与覆盖项，
 设 `recovery.resume=true`，并把 `out_dir` 指向已有的具体运行目录，例如
 `OUT/TASK/001_run`。运行目录保留 `.trajectory/journal.sqlite`、配套数据和原坐标。
 恢复会核对有效配置、实现来源、命名输入及选用的 ProteinMPNN 权重。编排器默认仍为
@@ -205,15 +207,22 @@ Runtime 在发出求值或补充提案批次前登记请求。完成回执携带
 恢复范围包括 CPU Sequence／Dummy、定长共享 Segment、序列 Selector、绑定到父坐标的
 Gemmi 坐标或距离 Selector、同步 MCMC、XMix 和 ProteinMPNN。支持 ProteinMPNN 前置的
 `all_alanine` 和 `align`，以及 `plddt`、`sequence_residue_fraction` 和阶段表达式。
-MCMC/XMix 无序 CPU 预取仍由原 worker 异步发送。每个槽在发送前和返回后分别记录状态，
+MCMC/XMix 无序 CPU 预取仍由原 worker 异步发送。每个槽由同一个 Runtime
+排他领取，发送前和返回后分别记录状态，
 重启后以同父身份和原请求输入重新接上前台领取。完成槽交付原结果，保留原报告中的
 request ID。已发而缺终态的槽变为 `unknown`，后续 alias 仍可辨认为尚未发送。
 Sequence 与关闭 `write_structure` 的 Dummy 支持 `dispatch_count > 1`。提前评价的
 siblings 沿用候选消费顺序，独立保存原始评价、调用记录和实际输入文件状态；接受或换阶段时
 按原规则失效。只有实际领取的候选进入 Decision。已发而无终态的评价仍需原请求对账。
 补货回执同时记录实际观测的外部文件状态，恢复沿用记录时验证原路径。
-接受或换阶段后只结算原父槽的状态，候选不再有派发资格。带动态位点或 native sidecar 的
-Predocker、活 pose、变长提案、transition-consistency gate 和 GPU 预测留在现有入口。
+接受或换阶段后只结算原父槽的状态，候选不再有派发资格。普通单次提案的已准备输入、
+结果与调用后 RNG 可独立恢复，原采样和编辑应用负责消费完成结果。活 transition-consistency
+gate 随阶段记录保存引用、回退和 seed 分数，以及活动尝试次数。AF3 原生 daemon
+绑定实际折叠输入、模型文件和执行设备映射，提交有独立坐标地址的评价结果。
+独立 Predocker 调用保存派生交付、处理器 bank 和动态位点，联合 RFD4 refill 用
+`GeneratedStructureRecord` 绑定候选及生成坐标。上述两个原生扩展仍需要全轨迹验证。
+活 pose 依赖能够保留拓扑、约束和能量状态的 PyRosetta 原生 codec，已登记运行时在
+启动预检中保留该限制。
 
 f102 CPU CLI 使用 `e0ae2f4` 基线，每组固定 seed 17 与每 Trial 一个共享位点预算。
 Sequence/Dummy/MCMC 对照各完成 1 次根评价、4 次 Trial、4 次阶段重评和 2 次 MCMC
