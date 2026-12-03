@@ -1383,6 +1383,28 @@ DynamicMPNN native receipts: `/tmp/astrolabe-dynamic-multichain.SctWdveU/`;
 runtime and dependency lock:
 `/xcf26/zpzeng/scientific-tool-runtimes/dynamicmpnn-1f3e326-a13-cpu-20261201/README.md`.
 
+The #38 ordinary CLI follow-up froze all 15 request fields from the successful
+p10 vdM producer, including the 47 effective mutable positions and seed
+`2026110310`. Each ordinary route generated the original two-edit pair and
+passed its live preview to one native Proton request. Both native replies
+added the same third edit, both candidate evaluations consumed the full sequence,
+and both Decision records rejected it under the same gate. The cached handoff
+and the earlier live controls with no native design have separate receipts.
+
+A cut after the durable ordinary MCMC compute returned and before its apply
+reused the original completed request ID, issued no duplicate, and produced
+the same Decision records as the continuous run. Early and normal
+ProteinMPNN exits each recorded one load and teardown. The prefetch check
+covered the declared single outstanding CPU batch. Detailed commands and
+receipts are under `evidence/38/close-20261203/followup` in the integration
+evidence directory.
+
+Both completed 98-residue RFD4 runs were read from their original cache on
+f101 with shared LossEngine fix `7765d19`. The only changes in each Decision
+table were `A_length` from 100 to 98 and `AB_length` from 101 to 99 on the
+candidate row. Both repaired tables matched exactly and reused the original
+generated coordinates with zero new model calls.
+
 The integrated local `main` tree replayed `mpnn.backend: dynamicmpnn`
 with the same 91 editable rows, 3 native draws and 2 verified locks.
 Its separate Trial rollback replay kept the original parent invocation
