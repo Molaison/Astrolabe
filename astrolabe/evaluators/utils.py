@@ -1020,7 +1020,7 @@ class StandardScores:
             ]
         for key in (
             "post_eval_hook_reports", "derived_structures", "residue_order",
-            "sample_loss_evidence", "scoped_scalar_publications",
+            "sample_loss_evidence", "scoped_scalar_publications", "default_confidence_raws",
         ):
             value = getattr(self, key, None)
             if value is not None:
@@ -1045,6 +1045,8 @@ class StandardScores:
             clone.sample_loss_evidence = self.sample_loss_evidence
         if hasattr(self, "scoped_scalar_publications"):
             clone.scoped_scalar_publications = self.scoped_scalar_publications
+        if hasattr(self, "default_confidence_raws"):
+            clone.default_confidence_raws = self.default_confidence_raws
         return clone
 
 

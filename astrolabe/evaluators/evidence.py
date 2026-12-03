@@ -568,6 +568,7 @@ def merge_evidence_metadata(
     groups = []
     residue_axes = {}
     sample_evidence = {}
+    confidence_raws = {}
     for result in results:
         reports.update(result.post_eval_hook_reports or {})
         for oligo, artifacts in (result.derived_structures or {}).items():
@@ -577,7 +578,9 @@ def merge_evidence_metadata(
             # A later producer owns the state; do not carry an earlier request
             # across a replacement, including one with no sample evidence.
             sample_evidence.pop(assembly, None)
+            confidence_raws.pop(assembly, None)
         sample_evidence.update(getattr(result, "sample_loss_evidence", {}))
+        confidence_raws.update(getattr(result, "default_confidence_raws", {}))
         order = getattr(result, "residue_order", {})
         for metric in ("plddt", "pae", "pde"):
             for assembly in getattr(result, metric, None) or {}:
@@ -611,4 +614,6 @@ def merge_evidence_metadata(
         merged.residue_order = verified_order
     if sample_evidence:
         merged.sample_loss_evidence = sample_evidence
+    if confidence_raws:
+        merged.default_confidence_raws = confidence_raws
     return merged

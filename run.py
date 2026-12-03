@@ -2413,6 +2413,7 @@ def _observe_evaluation(
     detail: str,
     sample_loss: bool = False,
     capture=None,
+    confidence_data=None,
 ) -> Any:
     outgoing = snapshot_folding_inputs(inputs)
     # The factory assigns the configured alias. Take it from this dispatch,
@@ -2450,6 +2451,14 @@ def _observe_evaluation(
                 if publish_hipae_pae:
                     raise ValueError("Durable frozen prediction cannot supply live HiPAE matrices")
                 evaluation_result = capture(evaluator, outgoing, runtime_config)
+            elif confidence_data is not None and not (sample_loss or publish_hipae_pae):
+                from astrolabe.design.default_confidence import capture_trajectory_confidence
+
+                evaluation_result = capture_trajectory_confidence(
+                    evaluator, outgoing, runtime_config,
+                    request_id=invocation.invocation_id if invocation is not None else uuid4().hex,
+                    data=confidence_data,
+                )
             elif sample_loss:
                 evaluation_result = evaluator.evaluate_for_sample_loss(
                     EvaluationRequest(outgoing, runtime_config)

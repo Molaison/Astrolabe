@@ -37,7 +37,11 @@ _FROZEN_AF3_TAGS = {
     _FROZEN_AF3_SUMMARY_FIELD: "$frozen_af3_mixed_ipsae2_summary",
 }
 _SAMPLE_RAW_FIELD = "configured_sample_raw"
-_SCORE_REFERENCE_TAGS = {**_FROZEN_AF3_TAGS, _SAMPLE_RAW_FIELD: "$configured_sample_raw"}
+_DEFAULT_RAW_FIELD = "default_confidence_raws"
+_SCORE_REFERENCE_TAGS = {
+    **_FROZEN_AF3_TAGS, _SAMPLE_RAW_FIELD: "$configured_sample_raw",
+    _DEFAULT_RAW_FIELD: "$default_confidence_raw",
+}
 _SCORE_FIELDS_BY_TAG = {tag: name for name, tag in _SCORE_REFERENCE_TAGS.items()}
 
 
@@ -107,6 +111,8 @@ class NativeScoresFieldCodec:
         )
 
     def references(self, value: Any) -> tuple[Blob, ...]:
+        if isinstance(value, dict) and set(value) == {_SCORE_REFERENCE_TAGS[_DEFAULT_RAW_FIELD]}:
+            return tuple(dict.fromkeys(_decode_default_raws(value).values()))
         if isinstance(value, dict) and len(value) == 1:
             name = _SCORE_FIELDS_BY_TAG.get(next(iter(value)))
             if name is not None:
@@ -255,6 +261,10 @@ def _decode_score_reference(value: Any, name: str, data: DataStore | None = None
         from .native_mixed_ipsae2_summary import MIXED_SUMMARY_CODEC
 
         expected_codec = MIXED_SUMMARY_CODEC
+    elif name == _DEFAULT_RAW_FIELD:
+        from .default_confidence import DEFAULT_CONFIDENCE_RAW_CODEC
+
+        expected_codec = DEFAULT_CONFIDENCE_RAW_CODEC
     else:
         from .configured_sample_confidence import CONFIGURED_SAMPLE_RAW_CODECS
 
@@ -267,6 +277,14 @@ def _decode_score_reference(value: Any, name: str, data: DataStore | None = None
     if data is not None:
         data.get(reference, expected_codec)
     return reference
+
+
+def _decode_default_raws(value, data=None):
+    tag = _SCORE_REFERENCE_TAGS[_DEFAULT_RAW_FIELD]
+    if not isinstance(value, dict) or set(value) != {tag} or not isinstance(value[tag], dict):
+        raise UnsupportedNativeScoresState("invalid default confidence Raw references")
+    return {state: _decode_score_reference({tag: record}, _DEFAULT_RAW_FIELD, data)
+            for state, record in value[tag].items()}
 
 
 def _float_record(value: float) -> float | dict[str, str]:
@@ -736,7 +754,15 @@ def snapshot_scores(
                 )
             )
         for name, value in extensions:
-            if name in _SCORE_REFERENCE_TAGS:
+            if name == _DEFAULT_RAW_FIELD:
+                from .default_confidence import DEFAULT_CONFIDENCE_CODECS
+
+                for codec in DEFAULT_CONFIDENCE_CODECS:
+                    data.register(codec)
+                encoded = {_SCORE_REFERENCE_TAGS[name]: {
+                    state: _blob_record(reference) for state, reference in value.items()
+                }}
+            elif name in _SCORE_REFERENCE_TAGS:
                 if type(value) is not Blob or type(value.identity) is not Key:
                     raise UnsupportedNativeScoresState(f"{name} requires a Raw Blob")
                 # The field codec validates references at put. Persistence
@@ -907,6 +933,12 @@ def _restore_scores(
                 envelope.structures,
                 targets,
             )
+        elif row.name == _DEFAULT_RAW_FIELD:
+            from .default_confidence import DEFAULT_CONFIDENCE_CODECS
+
+            for codec in DEFAULT_CONFIDENCE_CODECS:
+                data.register(codec)
+            value = _decode_default_raws(encoded, data)
         elif row.name in _SCORE_REFERENCE_TAGS:
             value = _decode_score_reference(encoded, row.name, data)
         else:

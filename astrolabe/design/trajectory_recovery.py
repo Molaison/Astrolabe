@@ -328,6 +328,7 @@ class DurableTrajectory:
     fail_fast = True
 
     def __init__(self, args, run_module, recovery):
+        from .default_confidence import DEFAULT_CONFIDENCE_CODECS
         from .legacy import LEGACY_REFERENCE_CODECS
         from .generated_structure import GENERATED_STRUCTURE_REFERENCE_CODECS
         from .native_prediction import FOLDING_INPUT_CODEC
@@ -346,7 +347,7 @@ class DurableTrajectory:
             raise FileExistsError(f"Ordinary trajectory journal already exists: {self.root_dir}")
         reference_codecs = PORTABLE_NATIVE_REFERENCE_CODECS + LEGACY_REFERENCE_CODECS + GENERATED_STRUCTURE_REFERENCE_CODECS + (
             FOLDING_INPUT_CODEC, CORE_CONDITIONS_CODEC, TYPED_FOLDING_INPUT_CODEC,
-        )
+        ) + DEFAULT_CONFIDENCE_CODECS
         names = ("native_prediction", "native_proposal_batch")
         settings = _batch_settings(args.mutator)
         if settings is not None and settings.dispatch_count > 1:
@@ -481,6 +482,7 @@ class DurableTrajectory:
         from astrolabe.evaluators.evidence import observe_evaluation_inputs
         from astrolabe.execution_audit import _json_value
         from dataclasses import replace
+        from .default_confidence import DEFAULT_CONFIDENCE_RAW_CODEC, write_default_confidence_pointer
         from .native_core_prediction import TypedFoldingInputs, TYPED_FOLDING_INPUT_CODEC, store_core_conditions
         from .native_prediction import FOLDING_INPUT_CODEC
         from .native_scores import snapshot_scores
@@ -501,8 +503,11 @@ class DurableTrajectory:
             self.root_dir / "coordinates" / self.runtime._work / str(ordinal)
         ))
         begin = len(journal.invocations)
+        kind = str(self.args.evaluator.evaluator_terms[evaluator.alias]["_type"]).lower()
 
         def produce():
+            if kind in _NATIVE_EVALUATORS:
+                kwargs["confidence_data"] = self.data
             scores = function(evaluator, inputs, runtime_config, **kwargs)
             return {"scores": snapshot_scores(scores, self.data),
                     "invocations": _json_value(journal.invocations[begin:])}
@@ -514,7 +519,12 @@ class DurableTrajectory:
         ), produce, references=(folding,))
         if len(journal.invocations) == begin:
             journal.invocations.extend(result["invocations"])
-        return self._restore_scores(result["scores"])
+        scores = self._restore_scores(result["scores"])
+        # A pointer becomes visible only after Runtime commits the score and Raw closure.
+        for reference in dict.fromkeys(getattr(scores, "default_confidence_raws", {}).values()):
+            raw = self.data.get(reference, DEFAULT_CONFIDENCE_RAW_CODEC)
+            write_default_confidence_pointer(Path(self.args.out_dir), reference, raw, store="trajectory")
+        return scores
 
     def ordinary_proposal(self, binding, prepared, scores, mutator, produce):
         """Freeze one already prepared alias request, then hand its reply to the original apply."""

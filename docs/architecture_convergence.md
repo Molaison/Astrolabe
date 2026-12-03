@@ -262,6 +262,33 @@ Sequence/Dummy/MCMC 对照各完成 1 次根评价、4 次 Trial、4 次阶段�
 改已提交原坐标及旧目录各有拒绝对照。验收未运行结构预测。
 证据目录为 `/xcf26/zpzeng/.cache/astrolabe-implementation.R1G2gTsB/evidence/06`。
 
+旧 portable-native AF3 和 configured refinement 也各自完成了原配置冷读。
+portable-native 使用 Uplift `82299cd5b04d4b03b88041abeaea5255`，完成一次根评价、
+两次 Trial，随后原目录冷读新增模型调用 0 次。见 `evidence/06/close/gpu` 与
+`evidence/06/close/legacy-owners`。
+
+#### 普通 AF3 轨迹的逐样本 Raw 恢复
+
+普通可恢复轨迹用同一次 AF3 `CoreEvaluation` 交付旧分数和逐样本置信度 Raw。
+Runtime 将 Raw 引用、原生坐标和轴域与该次分数共同写入 `.trajectory/data`。只有
+该次预测提交后，才在 `.framework/default-confidence` 发布 `store: trajectory`
+指针。冷恢复时从原请求记录重新发布指针。公开
+`astrolabe.design.default_confidence.read_default_confidence` 可在独立进程核对请求、
+样本、坐标和查询覆盖。早期省略 `store` 的指针沿用 `.framework/data`。
+
+f102 的连续和切断恢复对照各交付 3 次 AF3 请求、6 个原生样本及 3 行 Decision。
+在第 1 步预测已提交、指针尚未发布时切断，冷启动交付同一请求和 Raw，并只派发
+后续一步。两臂的样本键、原生选样、坐标、PAE/PDE 两轴与冻结置信度逐项一致，
+代表坐标与所选原生样本匹配。Decision 同时复现 #06 原连续对照。在 Native 已发、
+Runtime 尚无完成记录时切断，冷启动返回 `OutcomeUnknown`，该请求未发布 Raw 指针，
+重新派发 0 次。
+
+当前接入覆盖使用 AF3 原生 daemon 和旧聚合分数的普通可恢复轨迹。Raw 携带样本的
+PAE/PDE 轴域和已冻结的默认指标。旧 AF3 归档及打分沿用现有读取口径。具名区域、其他
+Evaluator 的默认发布及新协议去除旧矩阵文件由 `Astrolabe-izo.79` 跟踪。
+组合验收见
+`/xcf26/zpzeng/.cache/astrolabe-implementation.R1G2gTsB/evidence/06-28-trajectory-raw/final`。
+
 ## Evidence levels
 
 Mol-1 is a narrow native-family adapter port (source `9e85ad16`, separate base/Constraint weights), not a legacy runtime merge. Auto selects from merged request constraints and dynamic hints, freezes both switchable assets, and replaces the current native client only after normal shutdown. Constraint-only legacy configuration remains supported. Real deterministic base → Constraint → base requests on the main integration tree matched their native atom coordinates/confidence exactly and stopped the previous process at each switch; 13 selection/input routes and 15 existing checks passed. Non-deterministic comparisons are retained as failures. Full recovery/service/performance qualification and daily promotion remain pending ([usage](mol1_constraint.md)).
