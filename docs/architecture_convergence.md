@@ -227,7 +227,9 @@ siblings 沿用候选消费顺序，独立保存原始评价、调用记录和�
 gate 随阶段记录保存引用、回退和 seed 分数，以及活动尝试次数。AF3 原生 daemon
 绑定实际折叠输入、模型文件和执行设备映射，提交有独立坐标地址的评价结果。
 独立 Predocker 调用保存派生交付、处理器 bank 和动态位点，联合 RFD4 refill 用
-`GeneratedStructureRecord` 绑定候选及生成坐标。上述两个原生扩展仍需要全轨迹验证。
+`GeneratedStructureRecord` 绑定候选及生成坐标。原生验收覆盖 AF3 GPU 短链，
+1URN 的 HADDOCK3 动态位点及单交付缓存，和使用 CFF 历史输入的定长、变长
+RFD4 普通轨迹。多 pose 的 Predocker 备选轮转仍待验收。
 活 pose 依赖能够保留拓扑、约束和能量状态的 PyRosetta 原生 codec，已登记运行时在
 启动预检中保留该限制。
 
