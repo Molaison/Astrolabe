@@ -628,11 +628,11 @@ def construct_chain_input(
                 id=chain_id,
                 sequence=sequence,
                 unpaired_msa=unpaired_msa or "",
-                modifications=[],
+                modifications=modifications,
             )
         case ProtomerTypes.DNA:
             return DnaChain(
-                id=chain_id, sequence=sequence, modifications=[]
+                id=chain_id, sequence=sequence, modifications=modifications,
             )
 
 def construct_mutated_protomer(protomers, mutated_sites):
