@@ -79,7 +79,7 @@ Beads 的 `Astrolabe-izo` 有 78 个子工单，76 个已关闭，`.54` 阻塞�
 | 18 | E3 AF3 指定形状的设备完成、双 worker 和补位 | 通过 | `.26` 的固定 GPU/形状回放有四轮前向重叠、第三条轨迹补位、12 份代表坐标对照、51 笔租约释放。其他形状和后端另行取证。[AF3 验收](08_evaluator_score_execution.md#2026-12-02-审查续验) |
 | 19 | E1 Zfold typed 二级结构进入所选权重并交付 Rosetta | 外部阻塞 | CPU 已投影两路输入。固定 `both` 模式需要 48 输入通道，已核对的两个上游发布包都只有 47 通道 LM 权重。真实前向与交付仍缺。[资产条件](10_evaluator_unification_remaining.md) |
 | 20 | 跨迭代只复用依赖仍有效的 AF3 与 Selector 准备产物 | 通过 | AF3 只复用不可变 MSA/template 中间项，重建突变影响的特征。Selector 只变 D 链时复用 A/B 索引及无关几何，结果对照当轮全量准备一致。[AF3 回放](../../verification/evaluator_unification/af3-incremental-preparation.md) · [Selector 回放](../../verification/selector/preparation-replay.md) |
-| 21 | RF3／Protenix 准备复用经过真实整段和更大输入对照 | 缺验收 | 同内容逐链 A3M 的冷暖权重前向已有记录，仍重建本次请求的下游特征。缺整段计时和更大输入的同条件对照。[准备与验证范围](10_evaluator_unification_remaining.md) |
+| 21 | RF3／Protenix 准备复用经过真实整段和更大输入对照 | 准备通过，Protenix 整段未通过 | RF3 8 对缓存开关和 8 对无缓存重复的原子坐标逐值一致。Protenix 在双链各 301 行 A3M 等输入上通过准备值和 RNG 对照。8 对无缓存重复也全部超过 0.001 Å，恢复的单链 A20 已定位到原生 CUDA `scatter_add_`。整段仍未取得精确等价和稳定提速证据。[配对与计时](../../verification/rf3_preparation/20261203_replay.md) · [原生算子对照](../../verification/rf3_preparation/20261203_protenix_attribution.md) |
 
 ### Selector 与 Loss
 

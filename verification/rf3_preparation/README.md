@@ -76,7 +76,8 @@ env -u ASTROLABE_RESOURCE_SOCKET -u LOCAL_MSA_DIRS \
 并行 Evaluator 任务已在含本实现的本地 `main@28718d4` 用固定 Foundry
 权重在一张 RTX 3090 上交付两份结构。配置为单条合成 20 残基蛋白，
 `homologies` 为空。该验收证明同一 worker 中实际的权重前向。
-有显式 A3M 时的缓存命中和 GPU 端到端性能仍待验证。
+后续的显式 A3M 原生前向证明了缓存命中和失效，端到端尚未取得稳定提速证据。
+[GPU 配对与计时](20261203_replay.md#耗时)。
 [Uplift 和 Structset 证据](../../docs/development/08_evaluator_score_execution.md#实施验收)。
 
 此前 [RF3 模板对照](../evaluator_unification/rf3-template-fixed-parity.log)
