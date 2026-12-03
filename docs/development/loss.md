@@ -196,6 +196,12 @@ loss:
 - `ligand_pocket_occupancy` 的 `pocket_selector` 指定建盒的蛋白位置。动态界面盒和 Cβ alpha shape 的 `selector` 与按接触距离求出的界面相交，配体原子分母和 alpha shape 半径规则保持原值。
 - 环形与点群评分的 `selector` 在装配各链上选择对应位置。化学闭合只汇总两个端点均落入 `selector` 的已配置键，并使用原闭合距离、阈值及归约。
 
+原生 Pose 的读出以物理链、作者残基号、插入码和组分名定位残基。配体原子另按坐标原子名定位。RFD4 原生读入使用 mmCIF `label_asym_id` 时，先从同一份坐标将选中的作者链和残基映射到标签链。SASA 在完整结合态和原方法的分离态分别计算，再读取选区。原生氢键计数按两侧端点选取。RFD4 极性满足度在选中界面原子上取分母，完整复合物内原有的氢键仍可满足选中的原子。结合诱导 BUNS 沿用两条配分和原分离向量，配体局部 BUNS 沿用原邻域，ROI 仅限制原生过滤器的读出。
+
+接触分子表面使用 Rosetta 原生两侧残基集合定义表面，保留其方向、距离权重、半径和原归一化。使用完整分子表面的形状互补、InterfaceAnalyzer 的分离重打包、以完整肽链定义端点的 plug 指标接受整链选择。对这些入口传入残基或原子 ROI 会在配置预检报错。`peptide_pore_occlusion`、`peptide_pore_occlusion_score` 和 `peptide_plug_score` 还接受 `selector`，只改变参与遮挡的肽链残基。孔道截面和 scaffoldability 仍取自完整目标链和肽链。HOLE 扫描保留整份孔道坐标和配置中的链配准。参考口袋盒、Cβ alpha shape 及 CA90 仍分别构形，蛋白选区改变建盒或构形的点，配体重原子分母保持原定义。
+
+AnAnaS 接收同一对应列的全原子坐标，继续调用命名 C/D 群的原生程序。显式 Selector 将选中的 PDB 或 mmCIF 坐标按原生 PDB 字段交给 AnAnaS，保留链标签和残基顺序，坐标使用 PDB 的 0.001 Å 精度。无法用原生 PDB 字段表达的链、残基或坐标会报错。未提供 Selector 时沿用旧的文件传参与缺失值。点群与 D 群配对沿用原链顺序及接触归约。tandem 和伪环在原重复段对应上筛选相同的列。每条曲线的 raw 和 norm 共用原始计算，原来的单位、边界、布尔阈值和配置名均可继续使用。
+
 ```yaml
 loss:
   loss_terms:

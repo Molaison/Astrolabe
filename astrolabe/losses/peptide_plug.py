@@ -156,6 +156,7 @@ def compute_peptide_plug_metrics_for_structure(
     pore_radius_max: float = DEFAULT_PORE_RADIUS_MAX,
     mouth_fraction: float = DEFAULT_MOUTH_FRACTION,
     tangent_scale: float = DEFAULT_TANGENT_SCALE,
+    occlusion_residue_labels=None,
 ) -> dict[str, float]:
     path = Path(structure_path).expanduser().resolve()
     structure = _parser_for_path(path).get_structure(path.stem, str(path))
@@ -202,10 +203,20 @@ def compute_peptide_plug_metrics_for_structure(
     )
 
     binder_radial, binder_axial = _radial_and_axial(binder_heavy, center, axis)
+    occluding_atoms = binder_heavy
+    if occlusion_residue_labels is not None:
+        selected = [
+            residue for residue in binder_residues
+            if (residue.id[1], residue.id[2].strip(), residue.resname) in occlusion_residue_labels
+        ]
+        if len(selected) != len(occlusion_residue_labels):
+            raise ValueError("Peptide occlusion Selector does not map onto the original peptide")
+        occluding_atoms = _heavy_atom_coords(selected)
+        _, binder_axial = _radial_and_axial(occluding_atoms, center, axis)
     within_channel = (binder_axial >= lower_axial) & (binder_axial <= upper_axial)
     if np.any(within_channel):
         pore_occlusion = _occlusion_ratio(
-            binder_heavy[within_channel],
+            occluding_atoms[within_channel],
             center,
             axis,
             pore_radius,
@@ -287,6 +298,7 @@ def _compute_cached(
     pore_radius_max: float,
     mouth_fraction: float,
     tangent_scale: float,
+    occlusion_residue_labels=None,
 ) -> dict[str, float]:
     return compute_peptide_plug_metrics_for_structure(
         path_signature[0],
@@ -300,6 +312,7 @@ def _compute_cached(
         pore_radius_max=pore_radius_max,
         mouth_fraction=mouth_fraction,
         tangent_scale=tangent_scale,
+        occlusion_residue_labels=occlusion_residue_labels,
     )
 
 
@@ -330,13 +343,42 @@ def _metrics_by_oligo(
     pore_radius_max: float = DEFAULT_PORE_RADIUS_MAX,
     mouth_fraction: float = DEFAULT_MOUTH_FRACTION,
     tangent_scale: float = DEFAULT_TANGENT_SCALE,
+    left=None,
+    right=None,
+    selector=None,
 ) -> dict[str, dict[str, float]]:
     target_chain_ids = _normalize_chain_ids(target_chains)
-    return {
-        str(oligo_name): _compute_cached(
+    scopes = left is not None or right is not None
+    if scopes and (left is None or right is None or binder_chain != "A" or target_chains is not None):
+        raise ValueError("Specify both whole-chain peptide plug Selectors or legacy chains")
+    scores = {}
+    for oligo_name, path_like in (getattr(eval_result, "complex_paths", {}) or {}).items():
+        binder = str(binder_chain)
+        targets = target_chain_ids
+        occlusion_residues = None
+        if scopes:
+            from astrolabe.selectors.measurement import CoordinateSelection, whole_chain_selector
+
+            groups = []
+            for spec in (left, right):
+                whole_chain_selector(spec)
+                region = CoordinateSelection.from_evaluation(eval_result, oligo_name, spec)
+                groups.append([chain.name for chain in region.context.model(oligo_name)
+                               if chain.name in region.polymer_residues()])
+            if len(groups[0]) != 1 or len(groups[1]) < 2 or set(groups[0]) & set(groups[1]):
+                raise ValueError("Peptide plug needs one binder and at least two distinct whole target chains")
+            binder, targets = groups[0][0], tuple(groups[1])
+        if selector is not None:
+            from astrolabe.selectors.measurement import CoordinateSelection
+
+            region = CoordinateSelection.from_evaluation(eval_result, oligo_name, selector).polymer_residues()
+            if region.keys() != {binder}:
+                raise ValueError("Peptide occlusion Selector must stay within the configured peptide chain")
+            occlusion_residues = frozenset(region[binder])
+        scores[str(oligo_name)] = _compute_cached(
             _file_signature(path_like),
-            str(binder_chain),
-            target_chain_ids,
+            binder,
+            targets,
             float(occlusion_target),
             float(grid_spacing),
             float(atom_radius),
@@ -345,9 +387,9 @@ def _metrics_by_oligo(
             float(pore_radius_max),
             float(mouth_fraction),
             float(tangent_scale),
+            occlusion_residues,
         )
-        for oligo_name, path_like in (getattr(eval_result, "complex_paths", {}) or {}).items()
-    }
+    return scores
 
 
 def _metric_loss(metric_name: str):
@@ -404,7 +446,9 @@ for _loss_name, _metric_name, _description in [
 ]:
     _registered_loss = loss_registry.register(
         name=_loss_name,
-        optional_params=_OPTIONAL_PARAMS,
+        optional_params=[*_OPTIONAL_PARAMS, "left", "right", *(
+            ["selector"] if _metric_name in {"pore_occlusion", "pore_occlusion_score", "plug_score"} else []
+        )],
         description=_description,
         supports_oligomer_specific=True,
     )(_metric_loss(_metric_name))

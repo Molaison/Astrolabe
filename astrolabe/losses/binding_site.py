@@ -12,6 +12,7 @@ from astrolabe.core.binding_site import BindingSiteSpec, ChainPositions, parse_b
 from astrolabe.core.chain_resolution import chain_ids_for_oligo, resolve_selector_chain_ids
 from astrolabe.losses.base import loss_registry
 from astrolabe.selectors.measurement import CoordinateSelection
+from astrolabe.selectors.selection import AtomName
 
 
 class BindingSiteLossError(RuntimeError):
@@ -109,6 +110,8 @@ def _min_distance_between_residue_sets(
     right: ChainPositions,
     *,
     atom_mode: str,
+    left_scope=None,
+    right_scope=None,
 ) -> float:
     structure = _load_biopython_structure(structure_path)
     model = next(structure.get_models())
@@ -122,6 +125,8 @@ def _min_distance_between_residue_sets(
 
     left_coords = []
     for residue in _iter_residues_for_positions(left_chain, left.positions):
+        if left_scope is not None and not left_scope.includes_residue(residue):
+            continue
         coords = _atom_coords(residue, atom_mode=atom_mode)
         if coords.size:
             left_coords.append(coords)
@@ -132,6 +137,8 @@ def _min_distance_between_residue_sets(
 
     right_coords = []
     for residue in _iter_residues_for_positions(right_chain, right.positions):
+        if right_scope is not None and not right_scope.includes_residue(residue):
+            continue
         coords = _atom_coords(residue, atom_mode=atom_mode)
         if coords.size:
             right_coords.append(coords)
@@ -258,6 +265,7 @@ def _chain_heavy_atom_coordinates(
     *,
     atom_mode: str,
     context: str,
+    selection=None,
 ) -> np.ndarray:
     atom_mode_l = _normalize_distance_atom_mode(atom_mode)
     wanted = set(str(chain_id) for chain_id in chain_ids)
@@ -268,8 +276,13 @@ def _chain_heavy_atom_coordinates(
         if str(chain.id) not in wanted:
             continue
         for residue in chain.get_residues():
+            selected_residue = selection is None or selection.includes_residue(residue)
             for atom in residue.get_atoms():
                 name = atom.get_name()
+                if not selected_residue and AtomName(
+                    residue.id[1], residue.id[2].strip(), residue.resname, name
+                ) not in selection.atoms.get(chain.id, ()):
+                    continue
                 if atom_mode_l == "ca" and name != "CA":
                     continue
                 if atom_mode_l == "cb" and name != "CB":
@@ -327,6 +340,8 @@ def _binding_site_allowed_min_dist_from_config(
     atom_mode: str,
     context_name: str,
     missing_value: float | None = None,
+    left=None,
+    right=None,
 ) -> dict[str, float]:
     out: dict[str, float] = {}
     for oligo_name, path_like in eval_result.complex_paths.items():
@@ -365,11 +380,9 @@ def _binding_site_allowed_min_dist_from_config(
                 _expand_chain_positions_or_raise(path, binder, role="binder")
                 for binder in binders
             ]
-            distances = [
-                _min_distance_between_residue_sets(path, target, binder, atom_mode=atom_mode)
-                for target in expanded_targets
-                for binder in expanded_binders
-            ]
+            distances = _scoped_binding_site_distances(
+                eval_result, oligo_name, path, expanded_binders, expanded_targets, atom_mode, left, right,
+            )
             if not distances:
                 raise BindingSiteLossError(f"No valid {context_name} distances available.")
             out[oligo_name] = min(distances)
@@ -378,16 +391,50 @@ def _binding_site_allowed_min_dist_from_config(
     return out
 
 
+def _scoped_binding_site_distances(evaluation, name, path, binders, targets, atom_mode, left, right):
+    if left is None and right is None:
+        return [
+            _min_distance_between_residue_sets(path, target, binder, atom_mode=atom_mode)
+            for target in targets for binder in binders
+        ]
+    if left is None or right is None:
+        raise ValueError("Binding site requires both left (binder) and right (target) Selectors")
+    binder_scope, target_scope = (
+        CoordinateSelection.from_evaluation(evaluation, name, spec) for spec in (left, right)
+    )
+
+    def overlap(scope, groups):
+        chosen = scope.polymer_residues()
+        if not chosen.keys() <= {site.chain for site in groups}:
+            raise ValueError("Binding-site Selector crosses the configured physical chain groups")
+        return [
+            site for site in groups
+            if any(number in site.positions for number, _, _ in chosen.get(site.chain, ()))
+        ]
+
+    binders, targets = overlap(binder_scope, binders), overlap(target_scope, targets)
+    if not binders or not targets:
+        raise ValueError("Selector must intersect the configured binding-site residues on both sides")
+    return [
+        _min_distance_between_residue_sets(
+            path, target, binder, atom_mode=atom_mode, left_scope=target_scope, right_scope=binder_scope,
+        )
+        for target in targets for binder in binders
+    ]
+
+
 @loss_registry.register(
     description="Min atom-atom distance (Å) between binding_site-selected residues and allowed residues on the opposite chain; when one side omits positions, that side expands to the whole chain."
 )
-def binding_site_allowed_min_dist(eval_result, atom_mode: str | None = None, use_ca: bool | None = None):
+def binding_site_allowed_min_dist(eval_result, atom_mode: str | None = None, use_ca: bool | None = None,
+                                  left=None, right=None):
     mode = _atom_mode_from_kwargs(atom_mode, use_ca)
     return _binding_site_allowed_min_dist_from_config(
         eval_result,
         binding_site_cfg=_get_static_binding_site_config(),
         atom_mode=mode,
         context_name="binding_site",
+        left=left, right=right,
     )
 
 
@@ -402,6 +449,8 @@ def dynamic_binding_site_allowed_min_dist(
     atom_mode: str | None = None,
     use_ca: bool | None = None,
     missing_value: float = math.inf,
+    left=None,
+    right=None,
 ):
     mode = _atom_mode_from_kwargs(atom_mode, use_ca)
     return _binding_site_allowed_min_dist_from_config(
@@ -410,6 +459,7 @@ def dynamic_binding_site_allowed_min_dist(
         atom_mode=mode,
         context_name="dynamic_binding_site",
         missing_value=float(missing_value),
+        left=left, right=right,
     )
 
 
@@ -433,14 +483,18 @@ def binder_target_min_dist(
     if left is not None or right is not None:
         if left is None or right is None or binder_chain != "A" or target_chains is not None:
             raise ValueError("Specify both left and right Selectors, or the legacy binder/target options")
-        normalized_mode = _normalize_distance_atom_mode(mode)
-        explicit_mode = "heavy" if normalized_mode == "all" else normalized_mode
         out = {}
-        for oligo_name in eval_result.complex_paths:
+        for oligo_name, path in eval_result.complex_paths.items():
             selection_left = CoordinateSelection.from_evaluation(eval_result, oligo_name, left)
             selection_right = CoordinateSelection.from_evaluation(eval_result, oligo_name, right)
-            left_coords = np.concatenate(tuple(selection_left.coordinates_by_chain(atom_mode=explicit_mode).values()))
-            right_coords = np.concatenate(tuple(selection_right.coordinates_by_chain(atom_mode=explicit_mode).values()))
+            if selection_left.chains & selection_right.chains:
+                raise ValueError("Binder–target distance needs disjoint physical chain groups")
+            left_coords, right_coords = (
+                _chain_heavy_atom_coordinates(
+                    _as_path(path), side.chains, atom_mode=mode, context=f"{label} Selector", selection=side,
+                )
+                for label, side in (("Left", selection_left), ("Right", selection_right))
+            )
             out[oligo_name] = _min_distance_between_coords(left_coords, right_coords)
         return out
 
@@ -487,7 +541,8 @@ def binder_target_min_dist(
 @loss_registry.register(
     description="Min atom-atom distance (Å) between the target-side binding site (or full target chain) and binder framework residues."
 )
-def binding_site_framework_min_dist(eval_result, atom_mode: str | None = None, use_ca: bool | None = None):
+def binding_site_framework_min_dist(eval_result, atom_mode: str | None = None, use_ca: bool | None = None,
+                                    left=None, right=None):
     mode = _atom_mode_from_kwargs(atom_mode, use_ca)
     out: dict[str, float] = {}
     for oligo_name, path_like in eval_result.complex_paths.items():
@@ -532,11 +587,9 @@ def binding_site_framework_min_dist(eval_result, atom_mode: str | None = None, u
                 framework_sets.append(
                     ChainPositions(chain=binder.chain, positions=tuple(framework_positions))
                 )
-            distances = [
-                _min_distance_between_residue_sets(path, target, framework, atom_mode=mode)
-                for target in expanded_targets
-                for framework in framework_sets
-            ]
+            distances = _scoped_binding_site_distances(
+                eval_result, oligo_name, path, framework_sets, expanded_targets, mode, left, right,
+            )
             if not distances:
                 raise BindingSiteLossError("No valid binding_site framework distances available.")
             out[oligo_name] = min(distances)

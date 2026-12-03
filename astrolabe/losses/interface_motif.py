@@ -4,6 +4,7 @@ from pathlib import Path
 import numpy as np
 
 from astrolabe.losses.base import loss_registry
+from astrolabe.selectors.measurement import CoordinateSelection
 
 
 def _model(path):
@@ -67,13 +68,13 @@ def reference_interface_positions(reference_complex, reference_binder_chain='A',
 @loss_registry.register(
     name='interface_motif_rmsd',
     required_params=['reference_complex', 'binder_chain'],
-    optional_params=['reference_binder_chain', 'reference_target_chains', 'contact_cutoff'],
+    optional_params=['reference_binder_chain', 'reference_target_chains', 'contact_cutoff', 'selector'],
     description='Frozen binder-interface N/CA/C/O RMSD after one joint motif fit (angstrom)',
     supports_oligomer_specific=True,
 )
 def interface_motif_rmsd(eval_result, reference_complex, binder_chain,
                          reference_binder_chain='A', reference_target_chains=None,
-                         contact_cutoff=4.5):
+                         contact_cutoff=4.5, selector=None):
     """Compare by chain sequence order; only the reference needs target chains."""
     from Bio.PDB import Superimposer
     from astrolabe.core.chain_resolution import resolve_selector_chain_ids
@@ -88,8 +89,16 @@ def interface_motif_rmsd(eval_result, reference_complex, binder_chain,
         prediction = _residues(_model(eval_result.complex_paths[name]), chains[0])
         if len(prediction) != len(reference):
             raise ValueError('Reference and predicted binder must have equal residue coverage.')
+        fit_positions = positions
+        if selector is not None:
+            region = CoordinateSelection.from_evaluation(eval_result, name, selector)
+            if region.polymer_residues().keys() != {chains[0]}:
+                raise ValueError("Interface motif Selector must stay within the predicted binder chain")
+            fit_positions = [index for index in positions if region.includes_residue(prediction[index])]
+            if not fit_positions:
+                raise ValueError("Interface motif Selector does not intersect the frozen motif")
         fixed, moving = [], []
-        for i in positions:
+        for i in fit_positions:
             ref, pred = reference[i], prediction[i]
             if ref.resname != pred.resname:
                 raise ValueError(f'Frozen interface amino acid changed at binder position {i+1}.')
@@ -107,17 +116,18 @@ def interface_motif_rmsd(eval_result, reference_complex, binder_chain,
 @loss_registry.register(
     name='interface_motif_rmsd_norm',
     required_params=['reference_complex', 'binder_chain'],
-    optional_params=['reference_binder_chain', 'reference_target_chains', 'contact_cutoff', 'best', 'worst'],
+    optional_params=['reference_binder_chain', 'reference_target_chains', 'contact_cutoff', 'best', 'worst', 'selector'],
     description='Normalized frozen binder-interface geometry score; higher is better',
     supports_oligomer_specific=True,
 )
 def interface_motif_rmsd_norm(eval_result, reference_complex, binder_chain,
                               reference_binder_chain='A', reference_target_chains=None,
-                              contact_cutoff=4.5, best=0.0, worst=2.0):
+                              contact_cutoff=4.5, best=0.0, worst=2.0, selector=None):
     best, worst = float(best), float(worst)
     if not np.isfinite([best, worst]).all() or best < 0 or worst <= best:
         raise ValueError('Normalization requires finite 0 <= best < worst (angstrom).')
     raw = interface_motif_rmsd(eval_result, reference_complex, binder_chain,
-                               reference_binder_chain, reference_target_chains, contact_cutoff)
+                               reference_binder_chain, reference_target_chains, contact_cutoff,
+                               selector=selector)
     return {name: float(np.clip((worst-value)/(worst-best), 0., 1.))
             for name, value in raw.items()}

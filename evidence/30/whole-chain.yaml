@@ -1,0 +1,16 @@
+types:
+  B: p
+seqs:
+  B: ACDEFGHIKLMNPQRSTVWY
+enable_pyrosetta: true
+skip_complex_poses: false
+loss:
+  loss_terms:
+    structural_scope:
+      _type: protomer_shape_complementarity
+      left: {source: evaluation, identity: complex, expression: 'positions(chain="A")'}
+      right: {source: evaluation, identity: complex, expression: 'positions(chain="B")'}
+stages:
+  default:
+    oligo: [AB]
+    weighted_score_expression: structural_scope

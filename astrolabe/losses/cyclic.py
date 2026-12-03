@@ -120,6 +120,8 @@ def calculate_circle_dual_cyclic_single(oligo, eval_result, target_radius, exclu
         positions = [tuple(coordinates[coordinates[:, 0] == chain, 1]) for chain in sorted(chains)]
         if len(chains) < 3 or any(selected != positions[0] for selected in positions[1:]):
             raise ValueError("Ring fit needs at least three chains with the same selected position correspondence")
+        if len(positions[0]) <= 2 * exclude_terminal_residues:
+            raise ValueError("Ring Selector has no positions after the configured terminal exclusion")
 
     # Compare distances between adjacent chains, including first-last.
 

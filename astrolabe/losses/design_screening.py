@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import re
 import subprocess
@@ -13,6 +14,8 @@ from typing import Iterable, Optional
 import numpy as np
 
 from astrolabe.losses.base import loss_registry
+from astrolabe.selectors.measurement import CoordinateSelection, pose_residue_indices, whole_chain_selector
+from astrolabe.selectors.selection import AtomName
 from astrolabe.utils.pyrosetta_init import ensure_pyrosetta_initialized
 
 
@@ -240,8 +243,8 @@ def _rmsd(P: np.ndarray, Q: np.ndarray) -> float:
 # ---------------------------------------------------------------------------
 
 
-_TM_RE = re.compile(r"TM-score\\s*=\\s*([0-9.]+)")
-_RMSD_RE = re.compile(r"RMSD\\s*of\\s*the\\s*common\\s*residues\\s*=\\s*([0-9.]+)")
+_TM_RE = re.compile(r"TM-score\s*=\s*([0-9.]+)")
+_RMSD_RE = re.compile(r"RMSD\s*of\s*the\s*common\s*residues\s*=\s*([0-9.]+)")
 
 
 def _ensure_odesign_tmscore_binary(tmscore_cpp: Path | None = None) -> Path:
@@ -501,6 +504,7 @@ _THREE_TO_ONE_MAP: dict[str, str] = {
 class _Atom:
     chain: str
     resseq: int
+    insertion: str
     resname: str
     atom: str
     element: str
@@ -523,6 +527,7 @@ def _iter_atoms(path: Path) -> list[_Atom]:
                         _Atom(
                             chain=str(chain.id),
                             resseq=resseq,
+                            insertion=res.id[2].strip(),
                             resname=resname,
                             atom=name,
                             element=element,
@@ -534,7 +539,7 @@ def _iter_atoms(path: Path) -> list[_Atom]:
 
 
 def _calculate_bindcraft_clash_score(
-    structure_path: Path, *, threshold: float = 2.4, only_ca: bool = False
+    structure_path: Path, *, threshold: float = 2.4, only_ca: bool = False, region=None,
 ) -> int:
     """
     BindCraft-aligned clash counting:
@@ -551,6 +556,11 @@ def _calculate_bindcraft_clash_score(
         if a.element == "H":
             continue
         if only_ca and a.atom != "CA":
+            continue
+        if region is not None and (
+            (a.resseq, a.insertion, a.resname) not in region.residues.get(a.chain, ())
+            and AtomName(a.resseq, a.insertion, a.resname, a.atom) not in region.atoms.get(a.chain, ())
+        ):
             continue
         filtered.append(a)
         coords.append(a.coord)
@@ -621,6 +631,7 @@ def _bindcraft_interface_aa_summary(
     binder_chain: str,
     target_chain: str,
     atom_distance_cutoff: float = 4.0,
+    selected_numbers: frozenset[int] | None = None,
 ) -> dict[str, float]:
     """
     BindCraft-aligned interface residue AA composition summary.
@@ -637,6 +648,8 @@ def _bindcraft_interface_aa_summary(
         target_chain=target_chain,
         atom_distance_cutoff=atom_distance_cutoff,
     )
+    if selected_numbers is not None:
+        iface = {number: aa for number, aa in iface.items() if number in selected_numbers}
     counts = {aa: 0 for aa in "ACDEFGHIKLMNPQRSTVWY"}
     for aa in iface.values():
         if aa in counts:
@@ -660,30 +673,34 @@ def _bindcraft_interface_aa_summary(
 
 @loss_registry.register(
     name="clash_pairs",
+    optional_params=["selector"],
     description="BindCraft-aligned heavy-atom inter-chain clash count (<=2.4Å)",
     supports_oligomer_specific=True,
 )
-def clash_pairs(eval_result):
+def clash_pairs(eval_result, selector=None):
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
         path = Path(eval_result.complex_paths[oligo_name])
+        region = None if selector is None else CoordinateSelection.from_evaluation(eval_result, oligo_name, selector)
         scores[oligo_name] = float(
-            _calculate_bindcraft_clash_score(path, threshold=2.4, only_ca=False)
+            _calculate_bindcraft_clash_score(path, threshold=2.4, only_ca=False, region=region)
         )
     return scores
 
 
 @loss_registry.register(
     name="clash_pairs_ca",
+    optional_params=["selector"],
     description="BindCraft-aligned Cα clash count (<=2.5Å)",
     supports_oligomer_specific=True,
 )
-def clash_pairs_ca(eval_result):
+def clash_pairs_ca(eval_result, selector=None):
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
         path = Path(eval_result.complex_paths[oligo_name])
+        region = None if selector is None else CoordinateSelection.from_evaluation(eval_result, oligo_name, selector)
         scores[oligo_name] = float(
-            _calculate_bindcraft_clash_score(path, threshold=2.5, only_ca=True)
+            _calculate_bindcraft_clash_score(path, threshold=2.5, only_ca=True, region=region)
         )
     return scores
 
@@ -912,6 +929,7 @@ def _bindcraft_ss_metrics(
     target_chain: str,
     dssp_path: str = "mkdssp",
     atom_distance_cutoff: float = 4.0,
+    region=None,
 ) -> dict[str, float]:
     try:
         from Bio.PDB import DSSP, PDBParser  # type: ignore
@@ -945,6 +963,8 @@ def _bindcraft_ss_metrics(
     for residue in chain:
         if not is_aa(residue, standard=True):
             continue
+        if region is not None and not region.includes_residue(residue):
+            continue
         residue_id = int(residue.id[1])
         if (str(binder_chain), residue_id) not in dssp:
             continue
@@ -968,6 +988,8 @@ def _bindcraft_ss_metrics(
 
     total_residues = int(sum(ss_counts.values()))
     total_interface_residues = int(sum(ss_interface_counts.values()))
+    if region is not None and not total_residues:
+        raise ValueError("BindCraft Selector has no native DSSP assignments")
 
     def _pct(total: int, helix: int, sheet: int) -> tuple[float, float, float]:
         helix_percentage = round((helix / total) * 100, 2) if total > 0 else 0
@@ -1000,12 +1022,17 @@ def _bindcraft_ss_metrics(
 
 
 def _bindcraft_ss_field(
-    eval_result, *, field: str, binder_chain: str, target_chain: str
+    eval_result, *, field: str, binder_chain: str, target_chain: str, selector=None,
 ) -> dict[str, float]:
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
         path = Path(eval_result.complex_paths[oligo_name])
-        vals = _bindcraft_ss_metrics(path, binder_chain=binder_chain, target_chain=target_chain)
+        region = None
+        if selector is not None:
+            region = CoordinateSelection.from_evaluation(eval_result, oligo_name, selector)
+            if region.polymer_residues().keys() != {binder_chain}:
+                raise ValueError("BindCraft DSSP Selector must stay within its binder chain")
+        vals = _bindcraft_ss_metrics(path, binder_chain=binder_chain, target_chain=target_chain, region=region)
         scores[oligo_name] = float(vals.get(field, 0.0))
     return scores
 
@@ -1014,20 +1041,22 @@ def _bindcraft_ss_field(
     name="bindcraft_binder_loop_pct",
     description="BindCraft-aligned binder loop% (DSSP; requires mkdssp)",
     required_params=["binder_chain", "target_chain"],
+    optional_params=["selector"],
     supports_oligomer_specific=True,
 )
-def bindcraft_binder_loop_pct(eval_result, binder_chain: str, target_chain: str):
-    return _bindcraft_ss_field(eval_result, field="bindcraft_binder_loop_pct", binder_chain=binder_chain, target_chain=target_chain)
+def bindcraft_binder_loop_pct(eval_result, binder_chain: str, target_chain: str, selector=None):
+    return _bindcraft_ss_field(eval_result, field="bindcraft_binder_loop_pct", binder_chain=binder_chain, target_chain=target_chain, selector=selector)
 
 
 @loss_registry.register(
     name="bindcraft_interface_loop_pct",
     description="BindCraft-aligned interface loop% (DSSP; requires mkdssp)",
     required_params=["binder_chain", "target_chain"],
+    optional_params=["selector"],
     supports_oligomer_specific=True,
 )
-def bindcraft_interface_loop_pct(eval_result, binder_chain: str, target_chain: str):
-    return _bindcraft_ss_field(eval_result, field="bindcraft_interface_loop_pct", binder_chain=binder_chain, target_chain=target_chain)
+def bindcraft_interface_loop_pct(eval_result, binder_chain: str, target_chain: str, selector=None):
+    return _bindcraft_ss_field(eval_result, field="bindcraft_interface_loop_pct", binder_chain=binder_chain, target_chain=target_chain, selector=selector)
 
 
 @loss_registry.register(
@@ -1155,6 +1184,8 @@ def _bindcraft_interface_scores(
     chain_a: str,
     chain_b: str,
     init_opts: str | None = None,
+    field: str | None = None,
+    regions=None,
 ) -> dict[str, float]:
     """
     Minimal subset of BindCraft `score_interface` outputs used for filtering.
@@ -1168,6 +1199,17 @@ def _bindcraft_interface_scores(
 
     pdb_path = _to_pdb_path(structure_path)
     pose = pyrosetta.pose_from_file(str(pdb_path))
+    selected = None if regions is None else [
+        pose_residue_indices(pose, region.polymer_residues()) for region in regions
+    ]
+    if selected is not None and field in {"bindcraft_interface_dSASA", "bindcraft_interface_delta_unsat_hbonds"}:
+        info = pose.pdb_info()
+        full_pair = {index for index in range(1, pose.total_residue() + 1)
+                     if info.chain(index) in {chain_a, chain_b}}
+        if (selected[0] | selected[1]) == full_pair:
+            # The legacy whole-interface readout may include contributions
+            # from additional chains in the original analyzer pose.
+            selected = None
 
     iam = InterfaceAnalyzerMover()
     iam.set_interface(f"{chain_a}_{chain_b}")
@@ -1186,6 +1228,13 @@ def _bindcraft_interface_scores(
     interface_interface_hbonds = float(interfacescore.interface_hbonds)
     interface_dG = float(iam.get_interface_dG())
     interface_dSASA = float(iam.get_interface_delta_sasa())
+    if selected is not None and field == "bindcraft_interface_dSASA":
+        native = iam.get_all_per_residue_data().dSASA
+        if len(native) != pose.total_residue() or not math.isclose(
+            sum(native), interface_dSASA, rel_tol=1e-8, abs_tol=1e-5,
+        ):
+            raise RuntimeError("Native per-residue dSASA does not sum to the full InterfaceAnalyzer dSASA")
+        interface_dSASA = sum(native[index] for index in sorted(selected[0] | selected[1]))
     interface_nres_raw = getattr(interfacescore, "interface_nres", 0)
     # PyRosetta exposes `interface_nres` as a vector1<unsigned long> with entries like:
     #   [total, chain1, chain2, ...]
@@ -1204,13 +1253,23 @@ def _bindcraft_interface_scores(
         'ignore_surface_res="false" use_ddG_style="true" dalphaball_sasa="1" probe_radius="1.1" '
         'burial_cutoff_apo="0.2" confidence="0" />'
     )
+    if selected is not None and field == "bindcraft_interface_delta_unsat_hbonds":
+        from astrolabe.losses.interaction import scoped_native_buns
+
+        buns_filter = scoped_native_buns(buns_filter, selected[0] | selected[1])
     try:
         interface_delta_unsat_hbonds = float(buns_filter.report_sm(pose))
     except Exception as exc:
+        if selected is not None and field == "bindcraft_interface_delta_unsat_hbonds":
+            raise
         logging.warning("BindCraft buried-unsat calculation failed: %s", exc)
         interface_delta_unsat_hbonds = 1e6
 
     chain_design = ChainSelector(chain_b)
+    if selected is not None and field == "bindcraft_binder_score":
+        chain_design = pyrosetta.rosetta.core.select.residue_selector.ResidueIndexSelector(
+            ",".join(map(str, sorted(selected[1]))),
+        )
     tem = pyrosetta.rosetta.core.simple_metrics.metrics.TotalEnergyMetric()
     tem.set_scorefunction(scorefxn)
     tem.set_residue_selector(chain_design)
@@ -1228,7 +1287,13 @@ def _bindcraft_interface_scores(
         surface_res = layer_sel.apply(binder_pose)
         exp_apol_count = 0
         total_count = 0
+        selected_binder = (
+            pose_residue_indices(binder_pose, regions[1].polymer_residues())
+            if regions is not None and field == "bindcraft_surface_hydrophobicity" else None
+        )
         for i in range(1, len(surface_res) + 1):
+            if selected_binder is not None and i not in selected_binder:
+                continue
             if surface_res[i] is True:
                 res = binder_pose.residue(i)
                 if res.is_apolar() is True or res.name() in {"PHE", "TRP", "TYR"}:
@@ -1253,21 +1318,50 @@ def _bindcraft_interface_scores(
 
 
 def _bindcraft_interface_field(
-    eval_result, *, field: str, chain_a: str, chain_b: str, init_opts: str
+    eval_result, *, field: str, chain_a: str, chain_b: str, init_opts: str, left=None, right=None,
 ) -> dict[str, float]:
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
+        scopes = None
+        if (left is not None or right is not None) and field in {
+            "bindcraft_interface_dSASA", "bindcraft_interface_delta_unsat_hbonds",
+            "bindcraft_binder_score", "bindcraft_surface_hydrophobicity",
+        }:
+            if left is None or right is None:
+                raise ValueError("BindCraft requires both left and right Selectors")
+            if field in {"bindcraft_binder_score", "bindcraft_surface_hydrophobicity"}:
+                whole_chain_selector(left)
+            scopes = tuple(CoordinateSelection.from_evaluation(eval_result, oligo_name, spec) for spec in (left, right))
+            if any(scope.polymer_residues().keys() != {chain}
+                   for scope, chain in zip(scopes, (chain_a, chain_b), strict=True)):
+                raise ValueError("BindCraft Selectors must stay within their configured chains")
+        else:
+            _require_interface_analyzer_chains(eval_result, oligo_name, chain_a, chain_b, left, right)
         path = Path(eval_result.complex_paths[oligo_name])
-        vals = _bindcraft_interface_scores(path, chain_a=chain_a, chain_b=chain_b, init_opts=init_opts)
+        vals = _bindcraft_interface_scores(
+            path, chain_a=chain_a, chain_b=chain_b, init_opts=init_opts, field=field, regions=scopes,
+        )
         scores[oligo_name] = float(vals.get(field, 0.0))
     return scores
+
+
+def _require_interface_analyzer_chains(evaluation, name, chain_a, chain_b, left, right):
+    if left is None and right is None:
+        return
+    if left is None or right is None:
+        raise ValueError("InterfaceAnalyzer requires both left and right whole-chain Selectors")
+    for spec, chain in ((left, chain_a), (right, chain_b)):
+        whole_chain_selector(spec)
+        selected = CoordinateSelection.from_evaluation(evaluation, name, spec)
+        if selected.chains != {chain}:
+            raise ValueError(f"InterfaceAnalyzer requires the complete configured chain {chain!r}")
 
 
 @loss_registry.register(
     name="physical_interface_score",
     description="Minimal physical interface score from InterfaceAnalyzerMover: normalized SC improvement minus normalized dG_separated increase.",
     required_params=["chain_a", "chain_b", "baseline_sc", "baseline_dg", "sc_scale", "dg_scale"],
-    optional_params=["pyrosetta_init"],
+    optional_params=["pyrosetta_init", "left", "right"],
     supports_oligomer_specific=True,
 )
 def physical_interface_score(
@@ -1279,6 +1373,8 @@ def physical_interface_score(
     sc_scale: float,
     dg_scale: float,
     pyrosetta_init: str | None = None,
+    left=None,
+    right=None,
 ) -> dict[str, float]:
     baseline_sc_f = float(baseline_sc)
     baseline_dg_f = float(baseline_dg)
@@ -1289,6 +1385,7 @@ def physical_interface_score(
 
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
+        _require_interface_analyzer_chains(eval_result, oligo_name, chain_a, chain_b, left, right)
         path = Path(eval_result.complex_paths[oligo_name])
         vals = physical_interface_scores(
             path,
@@ -1423,7 +1520,7 @@ def sap_score(
     name="bindcraft_interface_sc",
     description="BindCraft-style interface shape complementarity (InterfaceAnalyzerMover sc_value)",
     required_params=["chain_a", "chain_b"],
-    optional_params=["pyrosetta_init"],
+    optional_params=["pyrosetta_init", "left", "right"],
     supports_oligomer_specific=True,
 )
 def bindcraft_interface_sc(
@@ -1431,15 +1528,16 @@ def bindcraft_interface_sc(
     chain_a: str,
     chain_b: str,
     pyrosetta_init: str | None = None,
+    left=None, right=None,
 ):
-    return _bindcraft_interface_field(eval_result, field="bindcraft_interface_sc", chain_a=chain_a, chain_b=chain_b, init_opts=pyrosetta_init)
+    return _bindcraft_interface_field(eval_result, field="bindcraft_interface_sc", chain_a=chain_a, chain_b=chain_b, init_opts=pyrosetta_init, left=left, right=right)
 
 
 @loss_registry.register(
     name="bindcraft_interface_dG",
     description="BindCraft-style interface dG (InterfaceAnalyzerMover get_interface_dG)",
     required_params=["chain_a", "chain_b"],
-    optional_params=["pyrosetta_init"],
+    optional_params=["pyrosetta_init", "left", "right"],
     supports_oligomer_specific=True,
 )
 def bindcraft_interface_dG(
@@ -1447,15 +1545,16 @@ def bindcraft_interface_dG(
     chain_a: str,
     chain_b: str,
     pyrosetta_init: str | None = None,
+    left=None, right=None,
 ):
-    return _bindcraft_interface_field(eval_result, field="bindcraft_interface_dG", chain_a=chain_a, chain_b=chain_b, init_opts=pyrosetta_init)
+    return _bindcraft_interface_field(eval_result, field="bindcraft_interface_dG", chain_a=chain_a, chain_b=chain_b, init_opts=pyrosetta_init, left=left, right=right)
 
 
 @loss_registry.register(
     name="bindcraft_interface_dSASA",
     description="BindCraft-style interface dSASA (InterfaceAnalyzerMover get_interface_delta_sasa)",
     required_params=["chain_a", "chain_b"],
-    optional_params=["pyrosetta_init"],
+    optional_params=["pyrosetta_init", "left", "right"],
     supports_oligomer_specific=True,
 )
 def bindcraft_interface_dSASA(
@@ -1463,24 +1562,41 @@ def bindcraft_interface_dSASA(
     chain_a: str,
     chain_b: str,
     pyrosetta_init: str | None = None,
+    left=None, right=None,
 ):
-    return _bindcraft_interface_field(eval_result, field="bindcraft_interface_dSASA", chain_a=chain_a, chain_b=chain_b, init_opts=pyrosetta_init)
+    return _bindcraft_interface_field(eval_result, field="bindcraft_interface_dSASA", chain_a=chain_a, chain_b=chain_b, init_opts=pyrosetta_init, left=left, right=right)
 
 
 @loss_registry.register(
     name="bindcraft_interface_nres",
     description="BindCraft-aligned interface residue count on binder chain (hotspot-residue definition)",
     required_params=["chain_a", "chain_b"],
+    optional_params=["selector"],
     supports_oligomer_specific=True,
 )
-def bindcraft_interface_nres(eval_result, chain_a: str, chain_b: str):
+def bindcraft_interface_nres(eval_result, chain_a: str, chain_b: str, selector=None):
+    return _bindcraft_interface_composition(eval_result, chain_a, chain_b, selector, "bindcraft_interface_nres")
+
+
+def _bindcraft_interface_composition(evaluation, target_chain, binder_chain, selector, field):
     scores: dict[str, float] = {}
-    for oligo_name in eval_result.names:
-        path = Path(eval_result.complex_paths[oligo_name])
+    for oligo_name in evaluation.names:
+        path = Path(evaluation.complex_paths[oligo_name])
+        selected_numbers = None
+        if selector is not None:
+            scope = CoordinateSelection.from_evaluation(evaluation, oligo_name, selector)
+            selected = scope.polymer_residues()
+            if selected.keys() != {binder_chain}:
+                raise ValueError("BindCraft interface composition Selector must stay within its binder chain")
+            chain = next(entry for entry in scope.context.model(oligo_name) if entry.name == binder_chain)
+            selected_numbers = frozenset(number for number, _, _ in selected[binder_chain])
+            if any(residue.seqid.num in selected_numbers and residue.seqid.icode.strip() for residue in chain):
+                raise ValueError("BindCraft interface composition does not disambiguate author insertion codes")
         summary = _bindcraft_interface_aa_summary(
-            str(path), binder_chain=str(chain_b), target_chain=str(chain_a)
+            str(path), binder_chain=str(binder_chain), target_chain=str(target_chain),
+            selected_numbers=selected_numbers,
         )
-        scores[oligo_name] = float(summary.get("bindcraft_interface_nres", 0.0))
+        scores[oligo_name] = float(summary.get(field, 0.0))
     return scores
 
 
@@ -1488,7 +1604,7 @@ def bindcraft_interface_nres(eval_result, chain_a: str, chain_b: str):
     name="bindcraft_interface_interface_hbonds",
     description="BindCraft-style interface hbonds (InterfaceAnalyzerMover interface_hbonds)",
     required_params=["chain_a", "chain_b"],
-    optional_params=["pyrosetta_init"],
+    optional_params=["pyrosetta_init", "left", "right"],
     supports_oligomer_specific=True,
 )
 def bindcraft_interface_interface_hbonds(
@@ -1496,15 +1612,16 @@ def bindcraft_interface_interface_hbonds(
     chain_a: str,
     chain_b: str,
     pyrosetta_init: str | None = None,
+    left=None, right=None,
 ):
-    return _bindcraft_interface_field(eval_result, field="bindcraft_interface_interface_hbonds", chain_a=chain_a, chain_b=chain_b, init_opts=pyrosetta_init)
+    return _bindcraft_interface_field(eval_result, field="bindcraft_interface_interface_hbonds", chain_a=chain_a, chain_b=chain_b, init_opts=pyrosetta_init, left=left, right=right)
 
 
 @loss_registry.register(
     name="bindcraft_interface_delta_unsat_hbonds",
     description="BindCraft-style buried unsatisfied HBonds (RosettaScripts BuriedUnsatHbonds ddG-style)",
     required_params=["chain_a", "chain_b"],
-    optional_params=["pyrosetta_init"],
+    optional_params=["pyrosetta_init", "left", "right"],
     supports_oligomer_specific=True,
 )
 def bindcraft_interface_delta_unsat_hbonds(
@@ -1512,15 +1629,16 @@ def bindcraft_interface_delta_unsat_hbonds(
     chain_a: str,
     chain_b: str,
     pyrosetta_init: str | None = None,
+    left=None, right=None,
 ):
-    return _bindcraft_interface_field(eval_result, field="bindcraft_interface_delta_unsat_hbonds", chain_a=chain_a, chain_b=chain_b, init_opts=pyrosetta_init)
+    return _bindcraft_interface_field(eval_result, field="bindcraft_interface_delta_unsat_hbonds", chain_a=chain_a, chain_b=chain_b, init_opts=pyrosetta_init, left=left, right=right)
 
 
 @loss_registry.register(
     name="bindcraft_binder_score",
     description="BindCraft-style binder chain energy score (TotalEnergyMetric)",
     required_params=["chain_a", "chain_b"],
-    optional_params=["pyrosetta_init"],
+    optional_params=["pyrosetta_init", "left", "right"],
     supports_oligomer_specific=True,
 )
 def bindcraft_binder_score(
@@ -1528,15 +1646,16 @@ def bindcraft_binder_score(
     chain_a: str,
     chain_b: str,
     pyrosetta_init: str | None = None,
+    left=None, right=None,
 ):
-    return _bindcraft_interface_field(eval_result, field="bindcraft_binder_score", chain_a=chain_a, chain_b=chain_b, init_opts=pyrosetta_init)
+    return _bindcraft_interface_field(eval_result, field="bindcraft_binder_score", chain_a=chain_a, chain_b=chain_b, init_opts=pyrosetta_init, left=left, right=right)
 
 
 @loss_registry.register(
     name="bindcraft_surface_hydrophobicity",
     description="BindCraft-style binder surface hydrophobicity fraction (LayerSelector surface residues)",
     required_params=["chain_a", "chain_b"],
-    optional_params=["pyrosetta_init"],
+    optional_params=["pyrosetta_init", "left", "right"],
     supports_oligomer_specific=True,
 )
 def bindcraft_surface_hydrophobicity(
@@ -1544,25 +1663,22 @@ def bindcraft_surface_hydrophobicity(
     chain_a: str,
     chain_b: str,
     pyrosetta_init: str | None = None,
+    left=None, right=None,
 ):
-    return _bindcraft_interface_field(eval_result, field="bindcraft_surface_hydrophobicity", chain_a=chain_a, chain_b=chain_b, init_opts=pyrosetta_init)
+    return _bindcraft_interface_field(eval_result, field="bindcraft_surface_hydrophobicity", chain_a=chain_a, chain_b=chain_b, init_opts=pyrosetta_init, left=left, right=right)
 
 
 @loss_registry.register(
     name="bindcraft_interface_hydrophobicity",
     description="BindCraft-aligned interface hydrophobicity (percent hydrophobic AA among hotspot residues)",
     required_params=["chain_a", "chain_b"],
+    optional_params=["selector"],
     supports_oligomer_specific=True,
 )
-def bindcraft_interface_hydrophobicity(eval_result, chain_a: str, chain_b: str):
-    scores: dict[str, float] = {}
-    for oligo_name in eval_result.names:
-        path = Path(eval_result.complex_paths[oligo_name])
-        summary = _bindcraft_interface_aa_summary(
-            str(path), binder_chain=str(chain_b), target_chain=str(chain_a)
-        )
-        scores[oligo_name] = float(summary.get("bindcraft_interface_hydrophobicity", 0.0))
-    return scores
+def bindcraft_interface_hydrophobicity(eval_result, chain_a: str, chain_b: str, selector=None):
+    return _bindcraft_interface_composition(
+        eval_result, chain_a, chain_b, selector, "bindcraft_interface_hydrophobicity",
+    )
 
 
 for _aa in "ACDEFGHIKLMNPQRSTVWY":
@@ -1571,17 +1687,13 @@ for _aa in "ACDEFGHIKLMNPQRSTVWY":
         name=f"bindcraft_interface_aa_count_{_aa}",
         description=f"BindCraft-aligned interface AA count for {_aa} (hotspot residues)",
         required_params=["chain_a", "chain_b"],
+        optional_params=["selector"],
         supports_oligomer_specific=True,
     )
-    def _bindcraft_iface_aa_count(eval_result, chain_a: str, chain_b: str, _aa=_aa):  # noqa: B023
-        scores: dict[str, float] = {}
-        for oligo_name in eval_result.names:
-            path = Path(eval_result.complex_paths[oligo_name])
-            summary = _bindcraft_interface_aa_summary(
-                str(path), binder_chain=str(chain_b), target_chain=str(chain_a)
-            )
-            scores[oligo_name] = float(summary.get(f"bindcraft_interface_aa_count_{_aa}", 0.0))
-        return scores
+    def _bindcraft_iface_aa_count(eval_result, chain_a: str, chain_b: str, _aa=_aa, *, selector=None):  # noqa: B023
+        return _bindcraft_interface_composition(
+            eval_result, chain_a, chain_b, selector, f"bindcraft_interface_aa_count_{_aa}",
+        )
 
 
 # ---------------------------------------------------------------------------

@@ -953,14 +953,28 @@ def compute_single_chain_rog(eval_result, included_protomers):
 
 def _selected_chain_radii(eval_result, selector, selector_context, *, atom_mode):
     scores = {}
+    poses = getattr(getattr(eval_result, "complex_poses", None), "poses", None) or {}
     for name in eval_result.names:
         selection = CoordinateSelection.from_evaluation(
             eval_result, name, selector, context=selector_context,
         )
         selection.polymer_residues()
+        if atom_mode == "all" and name in poses:
+            pose = poses[name]
+            atoms = selection.pose_atoms(pose)
+            by_chain = {}
+            info = pose.pdb_info()
+            for index in sorted(atoms):
+                residue = pose.residue(index)
+                values = by_chain.setdefault(info.chain(index), [])
+                for atom in sorted(atoms[index]):
+                    xyz = residue.xyz(atom)
+                    values.append((xyz.x, xyz.y, xyz.z))
+            coordinates = [np.asarray(values, dtype=float) for values in by_chain.values()]
+        else:
+            coordinates = selection.coordinates_by_chain(atom_mode=atom_mode).values()
         radii = [
-            _radius_of_gyration_from_coords(coordinates)
-            for coordinates in selection.coordinates_by_chain(atom_mode=atom_mode).values()
+            _radius_of_gyration_from_coords(values) for values in coordinates
         ]
         scores[name] = float(np.mean(radii))
     return scores
@@ -1149,14 +1163,29 @@ def longest_secondary_structure_run_fraction(
     return result
 
 
-@loss_registry.register(required_params=["EHL_fractions"], description="Minimum DSSP fractions for helices, beta strands, and other structures", )
-def min_dssp_fractions(eval_result, EHL_fractions):
+@loss_registry.register(
+    required_params=["EHL_fractions"], optional_params=["selector"],
+    description="Minimum DSSP fractions for helices, beta strands, and other structures",
+)
+def min_dssp_fractions(eval_result, EHL_fractions, selector=None):
     """Compute minimum DSSP fraction for each oligo."""
     result = {}
     min_frac_helix, min_frac_beta, min_frac_other = EHL_fractions.split(",")
     for oligo_name, path in eval_result.complex_paths.items():
         # calculate dssp for each pose
         dssp_list = dssp_wrapper(str(path))
+        if selector is not None:
+            region = CoordinateSelection.from_evaluation(eval_result, oligo_name, selector)
+            wanted = region.polymer_residues()
+            parser = MMCIFParser(QUIET=True) if pathlib.Path(path).suffix.lower() in {".cif", ".mmcif"} else PDBParser(QUIET=True)
+            model = next(parser.get_structure(oligo_name, str(path)).get_models())
+            residues = [residue for residue in model.get_residues() if residue.id[0] == " " and is_aa(residue)]
+            if len(residues) != len(dssp_list):
+                raise ValueError(f"DSSP does not cover the complete original protein in {oligo_name!r}")
+            dssp_list = [symbol for residue, symbol in zip(residues, dssp_list, strict=True)
+                         if region.includes_residue(residue)]
+            if len(dssp_list) != sum(len(labels) for labels in wanted.values()):
+                raise ValueError(f"Selector sites are missing DSSP assignments in {oligo_name!r}")
         fraction_beta, fraction_helix, fraction_other = calculate_dssp_fractions(dssp_list)
         frac_delta = []
         if min_frac_helix is not None and min_frac_helix != "None":

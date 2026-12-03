@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import warnings
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 
@@ -268,25 +269,28 @@ def _oligomer_coord_sets(eval_result, oligo_name: str, selector=None) -> list[np
     structure = load_structure(Path(eval_result.complex_paths[oligo_name]))
     occurrences, coord_sets, _, _ = cyclic_oligomer_atom_bundles(structure, str(oligo_name))
     if selector is not None:
-        selected = CoordinateSelection.from_evaluation(eval_result, oligo_name, selector).polymer_residues()
         chain_ids = [occurrence.chain_id for occurrence in occurrences]
-        if set(chain_ids) != selected.keys():
-            raise ValueError("Point-group Selector must include every chain of the published orbit")
-        position_orders = []
-        for chain_id in chain_ids:
-            labels = selected[chain_id]
-            coordinate_labels = [
-                (residue.id[1], residue.id[2].strip(), residue.resname)
-                for residue in protein_residues(structure, chain_id)
-            ]
-            if not labels.keys() <= set(coordinate_labels):
-                raise ValueError(f"Point-group Selector does not map to fit residues of {chain_id!r}")
-            position_orders.append([index for index, label in enumerate(coordinate_labels) if label in labels])
-        indices = position_orders[0]
-        if len(indices) < 3 or any(positions != indices for positions in position_orders[1:]):
-            raise ValueError("Point-group Selector requires at least three corresponding positions on each chain")
+        selection = CoordinateSelection.from_evaluation(eval_result, oligo_name, selector)
+        indices = _orbit_indices(structure, chain_ids, selection)
         coord_sets = [coordinates[indices] for coordinates in coord_sets]
     return coord_sets
+
+
+def _orbit_indices(structure, chain_ids, selection):
+    selected = selection.polymer_residues()
+    if set(chain_ids) != selected.keys():
+        raise ValueError("Point-group Selector must include every chain of the published orbit")
+    position_orders = []
+    for chain_id in chain_ids:
+        residues = protein_residues(structure, chain_id)
+        indices = [index for index, residue in enumerate(residues) if selection.includes_residue(residue)]
+        if len(indices) != len(selected[chain_id]):
+            raise ValueError(f"Point-group Selector does not map to fit residues of {chain_id!r}")
+        position_orders.append(indices)
+    indices = position_orders[0]
+    if len(indices) < 3 or any(positions != indices for positions in position_orders[1:]):
+        raise ValueError("Point-group Selector requires at least three corresponding positions on each chain")
+    return indices
 
 
 def _assembly_radius(coord_sets: list[np.ndarray]) -> float:
@@ -411,6 +415,7 @@ def _dihedral_pair_contact_metrics(
     order: int | None,
     contact_cutoff: float,
     atom_mode: str,
+    selector=None,
 ) -> tuple[list[int], list[float]]:
     structure = load_structure(Path(eval_result.complex_paths[oligo_name]))
     occurrences, _coord_sets, _fit_bundles, _movable_bundles = cyclic_oligomer_atom_bundles(
@@ -422,6 +427,10 @@ def _dihedral_pair_contact_metrics(
         order,
         len(occurrences),
     )
+    indices = None
+    if selector is not None:
+        selection = CoordinateSelection.from_evaluation(eval_result, oligo_name, selector)
+        indices = _orbit_indices(structure, [item.chain_id for item in occurrences], selection)
     counts: list[int] = []
     min_distances: list[float] = []
     for idx in range(resolved_order):
@@ -429,6 +438,9 @@ def _dihedral_pair_contact_metrics(
         chain_b = occurrences[idx + resolved_order].chain_id
         residues_a = protein_residues(structure, chain_a)
         residues_b = protein_residues(structure, chain_b)
+        if indices is not None:
+            residues_a = [residues_a[index] for index in indices]
+            residues_b = [residues_b[index] for index in indices]
         counts.append(
             _residue_pair_contact_count(
                 residues_a,
@@ -463,20 +475,35 @@ def _single_repeat_protomer_name(oligo_name: str, included_protomer: str | None)
 
 
 def _internal_repeat_coord_sets(
-    eval_result, oligo_name: str, included_protomer: str | None
+    eval_result, oligo_name: str, included_protomer: str | None, selector=None,
 ) -> list[np.ndarray]:
     proto = _single_repeat_protomer_name(oligo_name, included_protomer)
     chain_map = unique_protomer_chain_map(str(oligo_name))
     structure = load_structure(Path(eval_result.complex_paths[oligo_name]))
     residues = protein_residues(structure, chain_map[proto])
     groups = build_internal_repeat_residue_groups(proto)
+    if selector is not None:
+        region = CoordinateSelection.from_evaluation(eval_result, oligo_name, selector)
+        if region.polymer_residues().keys() != {chain_map[proto]}:
+            raise ValueError("Repeat Selector must stay within the resolved repeat chain")
+        groups = _select_corresponding_groups([residues] * len(groups), groups, region)
     return [residue_ca_coordinates(residues, group) for group in groups]
 
 
+def _select_corresponding_groups(residue_sets, groups, selection):
+    masks = [
+        [selection.includes_residue(residues[index]) for index in group]
+        for residues, group in zip(residue_sets, groups, strict=True)
+    ]
+    if not masks or sum(masks[0]) < 3 or any(mask != masks[0] for mask in masks[1:]):
+        raise ValueError("Selector requires at least three corresponding positions in every repeat or shared core")
+    return [group[np.asarray(mask)] for group, mask in zip(groups, masks, strict=True)]
+
+
 def _pseudocycle_metrics(
-    eval_result, oligo_name: str, included_protomer: str | None
+    eval_result, oligo_name: str, included_protomer: str | None, selector=None,
 ) -> tuple[float, float]:
-    coord_sets = _internal_repeat_coord_sets(eval_result, oligo_name, included_protomer)
+    coord_sets = _internal_repeat_coord_sets(eval_result, oligo_name, included_protomer, selector)
     if len(coord_sets) < 2:
         return 0.0, 0.0
     target_rotation = 360.0 / float(len(coord_sets))
@@ -494,26 +521,26 @@ def _pseudocycle_metrics(
 
 @loss_registry.register(
     name="repeat_unit_rmsd_raw",
-    optional_params=["included_protomer"],
+    optional_params=["included_protomer", "selector"],
     description="Mean pairwise CA RMSD between internally repeated units after Kabsch alignment.",
     supports_oligomer_specific=True,
 )
-def repeat_unit_rmsd_raw(eval_result, included_protomer=None):
+def repeat_unit_rmsd_raw(eval_result, included_protomer=None, selector=None):
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
-        coord_sets = _internal_repeat_coord_sets(eval_result, oligo_name, included_protomer)
+        coord_sets = _internal_repeat_coord_sets(eval_result, oligo_name, included_protomer, selector)
         scores[oligo_name] = mean_pairwise_aligned_rmsd(coord_sets)
     return scores
 
 
 @loss_registry.register(
     name="repeat_unit_rmsd_norm",
-    optional_params=["included_protomer", "best", "worst"],
+    optional_params=["included_protomer", "best", "worst", "selector"],
     description="Normalized internal repeat quality in [0,1]; higher is better.",
     supports_oligomer_specific=True,
 )
-def repeat_unit_rmsd_norm(eval_result, included_protomer=None, best=0.0, worst=1.0):
-    raw = repeat_unit_rmsd_raw(eval_result, included_protomer=included_protomer)
+def repeat_unit_rmsd_norm(eval_result, included_protomer=None, best=0.0, worst=1.0, selector=None):
+    raw = repeat_unit_rmsd_raw(eval_result, included_protomer=included_protomer, selector=selector)
     return {
         oligo_name: _normalize_bounded_good(value, best=best, worst=worst)
         for oligo_name, value in raw.items()
@@ -522,21 +549,21 @@ def repeat_unit_rmsd_norm(eval_result, included_protomer=None, best=0.0, worst=1
 
 @loss_registry.register(
     name="pseudocycle_rotation_raw",
-    optional_params=["included_protomer"],
+    optional_params=["included_protomer", "selector"],
     description="Absolute deviation (degrees) from ideal 360/N repeat rotation for pseudocycles.",
     supports_oligomer_specific=True,
 )
-def pseudocycle_rotation_raw(eval_result, included_protomer=None):
+def pseudocycle_rotation_raw(eval_result, included_protomer=None, selector=None):
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
-        rotation_error, _ = _pseudocycle_metrics(eval_result, oligo_name, included_protomer)
+        rotation_error, _ = _pseudocycle_metrics(eval_result, oligo_name, included_protomer, selector)
         scores[oligo_name] = rotation_error
     return scores
 
 
 @loss_registry.register(
     name="pseudocycle_rotation_norm",
-    optional_params=["included_protomer", "best", "worst"],
+    optional_params=["included_protomer", "best", "worst", "selector"],
     description="Normalized pseudocycle rotation quality in [0,1]; higher is better.",
     supports_oligomer_specific=True,
 )
@@ -545,8 +572,9 @@ def pseudocycle_rotation_norm(
     included_protomer=None,
     best=0.0,
     worst=20.0,
+    selector=None,
 ):
-    raw = pseudocycle_rotation_raw(eval_result, included_protomer=included_protomer)
+    raw = pseudocycle_rotation_raw(eval_result, included_protomer=included_protomer, selector=selector)
     return {
         oligo_name: _normalize_bounded_good(value, best=best, worst=worst)
         for oligo_name, value in raw.items()
@@ -555,21 +583,21 @@ def pseudocycle_rotation_norm(
 
 @loss_registry.register(
     name="pseudocycle_rise_raw",
-    optional_params=["included_protomer"],
+    optional_params=["included_protomer", "selector"],
     description="Absolute screw-axis rise (Angstrom) for pseudocycle closure.",
     supports_oligomer_specific=True,
 )
-def pseudocycle_rise_raw(eval_result, included_protomer=None):
+def pseudocycle_rise_raw(eval_result, included_protomer=None, selector=None):
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
-        _, rise_error = _pseudocycle_metrics(eval_result, oligo_name, included_protomer)
+        _, rise_error = _pseudocycle_metrics(eval_result, oligo_name, included_protomer, selector)
         scores[oligo_name] = rise_error
     return scores
 
 
 @loss_registry.register(
     name="pseudocycle_rise_norm",
-    optional_params=["included_protomer", "best", "worst"],
+    optional_params=["included_protomer", "best", "worst", "selector"],
     description="Normalized pseudocycle rise quality in [0,1]; higher is better.",
     supports_oligomer_specific=True,
 )
@@ -578,8 +606,9 @@ def pseudocycle_rise_norm(
     included_protomer=None,
     best=0.0,
     worst=1.0,
+    selector=None,
 ):
-    raw = pseudocycle_rise_raw(eval_result, included_protomer=included_protomer)
+    raw = pseudocycle_rise_raw(eval_result, included_protomer=included_protomer, selector=selector)
     return {
         oligo_name: _normalize_bounded_good(value, best=best, worst=worst)
         for oligo_name, value in raw.items()
@@ -616,6 +645,7 @@ def _pseudocycle_closure_bad(
         "rotation_worst",
         "rise_best",
         "rise_worst",
+        "selector",
     ],
     description="Paper-style pseudocycle closure score where 0 is best.",
     supports_oligomer_specific=True,
@@ -627,14 +657,14 @@ def pseudocycle_closure_raw(
     rotation_worst=20.0,
     rise_best=0.0,
     rise_worst=1.0,
+    selector=None,
 ):
-    rot = pseudocycle_rotation_raw(eval_result, included_protomer=included_protomer)
-    rise = pseudocycle_rise_raw(eval_result, included_protomer=included_protomer)
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
+        rotation, rise = _pseudocycle_metrics(eval_result, oligo_name, included_protomer, selector)
         scores[oligo_name] = _pseudocycle_closure_bad(
-            rot[oligo_name],
-            rise[oligo_name],
+            rotation,
+            rise,
             rotation_best=float(rotation_best),
             rotation_worst=float(rotation_worst),
             rise_best=float(rise_best),
@@ -651,6 +681,7 @@ def pseudocycle_closure_raw(
         "rotation_worst",
         "rise_best",
         "rise_worst",
+        "selector",
     ],
     description="Normalized pseudocycle closure quality in [0,1]; higher is better.",
     supports_oligomer_specific=True,
@@ -662,6 +693,7 @@ def pseudocycle_closure_norm(
     rotation_worst=20.0,
     rise_best=0.0,
     rise_worst=1.0,
+    selector=None,
 ):
     raw = pseudocycle_closure_raw(
         eval_result,
@@ -670,6 +702,7 @@ def pseudocycle_closure_norm(
         rotation_worst=rotation_worst,
         rise_best=rise_best,
         rise_worst=rise_worst,
+        selector=selector,
     )
     return {oligo_name: float(1.0 - value) for oligo_name, value in raw.items()}
 
@@ -780,7 +813,7 @@ def point_group_symmetry_norm(
 
 @loss_registry.register(
     name="ananas_rmsd_raw",
-    optional_params=["point_group", "order", "ananas_path", "timeout_s", "missing_rmsd"],
+    optional_params=["point_group", "order", "ananas_path", "timeout_s", "missing_rmsd", "selector"],
     description="AnAnaS symmetry RMSD for a requested Cn/Dn point group.",
     supports_oligomer_specific=True,
 )
@@ -791,6 +824,7 @@ def ananas_rmsd_raw(
     ananas_path=None,
     timeout_s=30.0,
     missing_rmsd=math.inf,
+    selector=None,
 ):
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
@@ -799,19 +833,57 @@ def ananas_rmsd_raw(
             order,
             len(str(oligo_name)),
         )
-        scores[oligo_name] = ananas_rmsd_wrapper(
-            eval_result.complex_paths[oligo_name],
-            symmetry_group,
+        options = dict(
             ananas_path=ananas_path,
             timeout_s=float(timeout_s),
             missing_rmsd=missing_rmsd,
         )
+        path = Path(eval_result.complex_paths[oligo_name])
+        if selector is None:
+            scores[oligo_name] = ananas_rmsd_wrapper(path, symmetry_group, **options)
+            continue
+        structure = load_structure(path)
+        occurrences, *_ = cyclic_oligomer_atom_bundles(structure, str(oligo_name))
+        scope = CoordinateSelection.from_evaluation(eval_result, oligo_name, selector)
+        _orbit_indices(structure, [item.chain_id for item in occurrences], scope)
+        with TemporaryDirectory(prefix="astrolabe-ananas-") as temporary:
+            projected = Path(temporary) / f"{path.stem}.pdb"
+            _write_ananas_selection(scope, projected)
+            scores[oligo_name] = ananas_rmsd_wrapper(projected, symmetry_group, **options)
     return scores
+
+
+def _write_ananas_selection(scope, path):
+    import gemmi
+
+    model = scope.context.model(scope.assembly).clone()
+    for chain_index in range(len(model) - 1, -1, -1):
+        chain = model[chain_index]
+        labels = scope.residues.get(chain.name, ())
+        if labels and (len(chain.name) != 1 or not chain.name.isascii() or chain.name.isspace()):
+            raise ValueError(f"AnAnaS requires a single PDB chain character for {chain.name!r}")
+        for residue_index in range(len(chain) - 1, -1, -1):
+            residue = chain[residue_index]
+            label = (residue.seqid.num, residue.seqid.icode.strip(), residue.name)
+            if label not in labels:
+                del chain[residue_index]
+                continue
+            if not -999 <= residue.seqid.num <= 9999:
+                raise ValueError(f"AnAnaS cannot represent residue {residue.seqid} in native PDB input")
+            if any(not -999.999 <= coordinate <= 9999.999
+                   for atom in residue for coordinate in (atom.pos.x, atom.pos.y, atom.pos.z)):
+                raise ValueError("AnAnaS Selector coordinates lie outside the native PDB coordinate fields")
+        if not len(chain):
+            del model[chain_index]
+    projected = gemmi.Structure()
+    projected.name = scope.assembly
+    projected.add_model(model)
+    projected.write_pdb(str(path))
 
 
 @loss_registry.register(
     name="ananas_rmsd_norm",
-    optional_params=["point_group", "order", "ananas_path", "timeout_s", "best", "worst", "missing_rmsd"],
+    optional_params=["point_group", "order", "ananas_path", "timeout_s", "best", "worst", "missing_rmsd", "selector"],
     description="Normalized AnAnaS symmetry RMSD in [0,1]; higher is better.",
     supports_oligomer_specific=True,
 )
@@ -824,6 +896,7 @@ def ananas_rmsd_norm(
     best=0.0,
     worst=2.0,
     missing_rmsd=math.inf,
+    selector=None,
 ):
     raw = ananas_rmsd_raw(
         eval_result,
@@ -832,6 +905,7 @@ def ananas_rmsd_norm(
         ananas_path=ananas_path,
         timeout_s=timeout_s,
         missing_rmsd=missing_rmsd,
+        selector=selector,
     )
     return {
         oligo_name: _normalize_bounded_good(value, best=best, worst=worst)
@@ -841,14 +915,14 @@ def ananas_rmsd_norm(
 
 @loss_registry.register(
     name="dihedral_ring_sep_cv_raw",
-    optional_params=["order"],
+    optional_params=["order", "selector"],
     description="Dn adjacent-ring COM distance coefficient of variation.",
     supports_oligomer_specific=True,
 )
-def dihedral_ring_sep_cv_raw(eval_result, order=None):
+def dihedral_ring_sep_cv_raw(eval_result, order=None, selector=None):
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
-        coord_sets = _oligomer_coord_sets(eval_result, oligo_name)
+        coord_sets = _oligomer_coord_sets(eval_result, oligo_name, selector)
         group, resolved_order, canonical_sets, *_ = _point_group_projection(
             coord_sets,
             point_group="D",
@@ -868,14 +942,14 @@ def dihedral_ring_sep_cv_raw(eval_result, order=None):
 
 @loss_registry.register(
     name="dihedral_pair_sep_cv_raw",
-    optional_params=["order"],
+    optional_params=["order", "selector"],
     description="Dn C2-paired COM distance coefficient of variation.",
     supports_oligomer_specific=True,
 )
-def dihedral_pair_sep_cv_raw(eval_result, order=None):
+def dihedral_pair_sep_cv_raw(eval_result, order=None, selector=None):
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
-        coord_sets = _oligomer_coord_sets(eval_result, oligo_name)
+        coord_sets = _oligomer_coord_sets(eval_result, oligo_name, selector)
         _group, resolved_order, canonical_sets, *_ = _point_group_projection(
             coord_sets,
             point_group="D",
@@ -892,7 +966,7 @@ def dihedral_pair_sep_cv_raw(eval_result, order=None):
 
 @loss_registry.register(
     name="dihedral_pair_contact_count_raw",
-    optional_params=["order", "contact_cutoff", "atom_mode", "reduction"],
+    optional_params=["order", "contact_cutoff", "atom_mode", "reduction", "selector"],
     description="Residue-pair contact count across Dn C2-paired protomers on evaluator-predicted structures.",
     supports_oligomer_specific=True,
 )
@@ -902,6 +976,7 @@ def dihedral_pair_contact_count_raw(
     contact_cutoff=5.0,
     atom_mode="heavy",
     reduction="mean",
+    selector=None,
 ):
     scores: dict[str, float] = {}
     reduce_mode = str(reduction or "mean").strip().lower()
@@ -912,6 +987,7 @@ def dihedral_pair_contact_count_raw(
             order=order,
             contact_cutoff=float(contact_cutoff),
             atom_mode=atom_mode,
+            selector=selector,
         )
         if not counts:
             scores[oligo_name] = 0.0
@@ -928,7 +1004,7 @@ def dihedral_pair_contact_count_raw(
 
 @loss_registry.register(
     name="dihedral_pair_contact_count_norm",
-    optional_params=["order", "contact_cutoff", "atom_mode", "target", "reduction"],
+    optional_params=["order", "contact_cutoff", "atom_mode", "target", "reduction", "selector"],
     description="Normalized Dn C2-pair contact count in [0,1]; higher rewards paired-chain contact.",
     supports_oligomer_specific=True,
 )
@@ -939,6 +1015,7 @@ def dihedral_pair_contact_count_norm(
     atom_mode="heavy",
     target=12.0,
     reduction="mean",
+    selector=None,
 ):
     target = float(target)
     if target <= 0.0:
@@ -949,6 +1026,7 @@ def dihedral_pair_contact_count_norm(
         contact_cutoff=contact_cutoff,
         atom_mode=atom_mode,
         reduction=reduction,
+        selector=selector,
     )
     return {
         oligo_name: float(min(max(value / target, 0.0), 1.0))
@@ -958,7 +1036,7 @@ def dihedral_pair_contact_count_norm(
 
 @loss_registry.register(
     name="dihedral_pair_contact_fraction_raw",
-    optional_params=["order", "contact_cutoff", "atom_mode", "min_contacts"],
+    optional_params=["order", "contact_cutoff", "atom_mode", "min_contacts", "selector"],
     description="Fraction of Dn C2-paired protomer pairs with at least min_contacts residue contacts.",
     supports_oligomer_specific=True,
 )
@@ -968,6 +1046,7 @@ def dihedral_pair_contact_fraction_raw(
     contact_cutoff=5.0,
     atom_mode="heavy",
     min_contacts=1,
+    selector=None,
 ):
     threshold = int(min_contacts)
     if threshold < 1:
@@ -980,6 +1059,7 @@ def dihedral_pair_contact_fraction_raw(
             order=order,
             contact_cutoff=float(contact_cutoff),
             atom_mode=atom_mode,
+            selector=selector,
         )
         if not counts:
             scores[oligo_name] = 0.0
@@ -991,7 +1071,7 @@ def dihedral_pair_contact_fraction_raw(
 
 @loss_registry.register(
     name="dihedral_pair_contact_fraction_norm",
-    optional_params=["order", "contact_cutoff", "atom_mode", "min_contacts", "target"],
+    optional_params=["order", "contact_cutoff", "atom_mode", "min_contacts", "target", "selector"],
     description="Normalized Dn C2-pair interface coverage in [0,1]; higher means more paired interfaces are present.",
     supports_oligomer_specific=True,
 )
@@ -1002,6 +1082,7 @@ def dihedral_pair_contact_fraction_norm(
     atom_mode="heavy",
     min_contacts=1,
     target=1.0,
+    selector=None,
 ):
     target = float(target)
     if target <= 0.0:
@@ -1012,6 +1093,7 @@ def dihedral_pair_contact_fraction_norm(
         contact_cutoff=contact_cutoff,
         atom_mode=atom_mode,
         min_contacts=min_contacts,
+        selector=selector,
     )
     return {
         oligo_name: float(min(max(value / target, 0.0), 1.0))
@@ -1021,7 +1103,7 @@ def dihedral_pair_contact_fraction_norm(
 
 @loss_registry.register(
     name="dihedral_pair_min_distance_raw",
-    optional_params=["order", "atom_mode", "reduction"],
+    optional_params=["order", "atom_mode", "reduction", "selector"],
     description="Minimum atom distance across Dn C2-paired protomers on evaluator-predicted structures.",
     supports_oligomer_specific=True,
 )
@@ -1030,6 +1112,7 @@ def dihedral_pair_min_distance_raw(
     order=None,
     atom_mode="heavy",
     reduction="mean",
+    selector=None,
 ):
     scores: dict[str, float] = {}
     reduce_mode = str(reduction or "mean").strip().lower()
@@ -1040,6 +1123,7 @@ def dihedral_pair_min_distance_raw(
             order=order,
             contact_cutoff=5.0,
             atom_mode=atom_mode,
+            selector=selector,
         )
         finite = [float(v) for v in min_distances if math.isfinite(float(v))]
         if not finite:
@@ -1057,7 +1141,7 @@ def dihedral_pair_min_distance_raw(
 
 @loss_registry.register(
     name="dihedral_pair_min_distance_norm",
-    optional_params=["order", "atom_mode", "best", "worst", "reduction"],
+    optional_params=["order", "atom_mode", "best", "worst", "reduction", "selector"],
     description="Normalized Dn C2-pair atom-distance compactness in [0,1]; higher is closer contact.",
     supports_oligomer_specific=True,
 )
@@ -1068,12 +1152,14 @@ def dihedral_pair_min_distance_norm(
     best=3.5,
     worst=14.0,
     reduction="mean",
+    selector=None,
 ):
     raw = dihedral_pair_min_distance_raw(
         eval_result,
         order=order,
         atom_mode=atom_mode,
         reduction=reduction,
+        selector=selector,
     )
     return {
         oligo_name: _normalize_bounded_good(value, best=float(best), worst=float(worst))
@@ -1083,31 +1169,38 @@ def dihedral_pair_min_distance_norm(
 
 @loss_registry.register(
     name="protomer_rmsd_raw",
+    optional_params=["selector"],
     description="Mean pairwise CA RMSD across heterooligomer shared-core regions after Kabsch alignment.",
     supports_oligomer_specific=True,
 )
-def protomer_rmsd_raw(eval_result):
+def protomer_rmsd_raw(eval_result, selector=None):
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
         groups = build_shared_core_residue_groups(str(oligo_name))
         chain_map = unique_protomer_chain_map(str(oligo_name))
         structure = load_structure(Path(eval_result.complex_paths[oligo_name]))
-        coord_sets: list[np.ndarray] = []
-        for proto, residue_indices in groups.items():
-            residues = protein_residues(structure, chain_map[proto])
-            coord_sets.append(residue_ca_coordinates(residues, residue_indices))
+        chain_ids = [chain_map[proto] for proto in groups]
+        residue_sets = [protein_residues(structure, chain) for chain in chain_ids]
+        indices = list(groups.values())
+        if selector is not None:
+            region = CoordinateSelection.from_evaluation(eval_result, oligo_name, selector)
+            if region.polymer_residues().keys() != set(chain_ids):
+                raise ValueError("Shared-core Selector must include every chain in the configured correspondence")
+            indices = _select_corresponding_groups(residue_sets, indices, region)
+        coord_sets = [residue_ca_coordinates(residues, group)
+                      for residues, group in zip(residue_sets, indices, strict=True)]
         scores[oligo_name] = mean_pairwise_aligned_rmsd(coord_sets)
     return scores
 
 
 @loss_registry.register(
     name="protomer_rmsd_norm",
-    optional_params=["m", "s", "best", "worst"],
+    optional_params=["m", "s", "best", "worst", "selector"],
     description="Normalized shared-core protomer agreement in [0,1]; higher is better.",
     supports_oligomer_specific=True,
 )
-def protomer_rmsd_norm(eval_result, m=2.0, s=2.0, best=None, worst=None):
-    raw = protomer_rmsd_raw(eval_result)
+def protomer_rmsd_norm(eval_result, m=2.0, s=2.0, best=None, worst=None, selector=None):
+    raw = protomer_rmsd_raw(eval_result, selector=selector)
     if best is None and worst is None:
         return {
             oligo_name: _normalize_good(value, m=float(m), s=float(s))

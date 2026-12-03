@@ -31,12 +31,46 @@ _CONTACT_SURFACE_SCOPE = frozenset({
 })
 _PAIR_STRUCTURE_LOSSES = {
     "binder_target_min_dist": {"binder_chain", "target_chains"},
+    "binding_site_allowed_min_dist": (),
+    "dynamic_binding_site_allowed_min_dist": (),
+    "binding_site_framework_min_dist": (),
+    "com_distance": (),
     "contact_molecular_surface": _CONTACT_SURFACE_SCOPE,
     "contact_molecular_surface_norm": _CONTACT_SURFACE_SCOPE,
     "short_range_interface_pair_energy": (),
+    "interface_hbond_count": (),
+    "interface_polar_satisfaction": (),
+    "interface_shape_complementarity": (),
+    "interface_buried_unsatisfied_hbonds": (),
+    "protomer_shape_complementarity": {"protomer_a", "protomer_b", "included_protomers"},
+    "ligand_protein_hbond": (),
+    "interface_holes": (),
+    "bindcraft_interface_dSASA": (),
+    "bindcraft_interface_delta_unsat_hbonds": (),
+    "bindcraft_binder_score": (),
+    "bindcraft_surface_hydrophobicity": (),
 }
+_HOTSPOT_SASA_LOSSES = {"hotspot_dsasa", "hotspot_buried_ratio"}
+_PEPTIDE_PLUG_LOSSES = {
+    "peptide_pore_occlusion", "peptide_pore_occlusion_score", "peptide_terminal_same_side",
+    "peptide_terminal_mouth_score", "peptide_terminal_outward_score", "peptide_scaffoldability",
+    "peptide_plug_score", "peptide_terminal_distance",
+}
+_PEPTIDE_OCCLUSION_LOSSES = {"peptide_pore_occlusion", "peptide_pore_occlusion_score", "peptide_plug_score"}
+_BINDCRAFT_CONTACT_LOSSES = {
+    "bindcraft_interface_nres", "bindcraft_interface_hydrophobicity", "clash_pairs", "clash_pairs_ca",
+    *(f"bindcraft_interface_aa_count_{aa}" for aa in "ACDEFGHIKLMNPQRSTVWY"),
+}
+_CHAIN_ONLY_STRUCTURE_LOSSES = {
+    "interface_shape_complementarity", "protomer_shape_complementarity",
+    "ligand_shape_complementarity", "ligand_local_holes", "chain_holes_diff",
+    "physical_interface_score", "bindcraft_interface_sc", "bindcraft_interface_dG",
+    "bindcraft_interface_interface_hbonds",
+} | _PEPTIDE_PLUG_LOSSES
+_STRUCTURE_WHOLE_LEFT = {"bindcraft_binder_score", "bindcraft_surface_hydrophobicity"}
 STRUCTURE_SELECTOR_LOSSES = _PROTOMER_SCOPE_LOSSES | _PAIR_STRUCTURE_LOSSES.keys() | {
-    "interface_backbone_rmsd", "ligand_pocket_occupancy", "ligand_protein_interface_occupancy",
+    "interface_backbone_rmsd", "interface_motif_rmsd", "interface_motif_rmsd_norm",
+    "ligand_pocket_occupancy", "ligand_protein_interface_occupancy",
     "ligand_protein_interface_cb_alpha_shape_occupancy",
     "circle_dual_cyclic", "cyclic_radius_cv", "cyclic_plane_rms_norm",
     "cyclic_edge_cv", "cyclic_symmetry_composite", "separation_std",
@@ -44,7 +78,20 @@ STRUCTURE_SELECTOR_LOSSES = _PROTOMER_SCOPE_LOSSES | _PAIR_STRUCTURE_LOSSES.keys
     "cyclic_max_bond_error", "cyclic_all_bonds_within_error", "cyclic_closure_distance_score",
     "point_group_orbit_rmsd_raw", "point_group_orbit_rmsd_ratio", "point_group_rotation_raw",
     "point_group_symmetry_norm",
-}
+    "min_dssp_fractions", "ligand_delta_sasa_fraction", "ligand_buried_unsat_hbonds",
+    "bindcraft_binder_loop_pct", "bindcraft_interface_loop_pct",
+    "chain_buried_fraction", "buried_fraction_allala", "buried_contribution_diff",
+    "ligand_protein_interface_ca90",
+    "ligand_aligned_reference_pocket_box_occupancy",
+    "ligand_aligned_reference_pocket_cb_alpha_shape_occupancy",
+    "ananas_rmsd_raw", "ananas_rmsd_norm", "dihedral_ring_sep_cv_raw", "dihedral_pair_sep_cv_raw",
+    "dihedral_pair_contact_count_raw", "dihedral_pair_contact_count_norm",
+    "dihedral_pair_contact_fraction_raw", "dihedral_pair_contact_fraction_norm",
+    "dihedral_pair_min_distance_raw", "dihedral_pair_min_distance_norm",
+    "repeat_unit_rmsd_raw", "repeat_unit_rmsd_norm", "pseudocycle_rotation_raw",
+    "pseudocycle_rotation_norm", "pseudocycle_rise_raw", "pseudocycle_rise_norm",
+    "pseudocycle_closure_raw", "pseudocycle_closure_norm", "protomer_rmsd_raw", "protomer_rmsd_norm",
+} | _HOTSPOT_SASA_LOSSES | _CHAIN_ONLY_STRUCTURE_LOSSES | _BINDCRAFT_CONTACT_LOSSES
 
 
 def resolve_structure_loss_selectors(kind, options):
@@ -54,6 +101,9 @@ def resolve_structure_loss_selectors(kind, options):
     if kind in _PROTOMER_SCOPE_LOSSES:
         legacy_fields = ("included_protomers",)
         required_legacy = "included_protomers"
+    elif kind in _HOTSPOT_SASA_LOSSES:
+        legacy_fields = ("select_expression",)
+        required_legacy = "select_expression"
     elif kind == "ligand_pocket_occupancy":
         fields = ("pocket_selector",)
         legacy_fields = ("pocket_chain", "pocket_residues", "pocket_residues_by_chain")
@@ -61,17 +111,32 @@ def resolve_structure_loss_selectors(kind, options):
     elif kind in _PAIR_STRUCTURE_LOSSES:
         fields = ("left", "right")
         legacy_fields = _PAIR_STRUCTURE_LOSSES[kind]
+    elif kind in _PEPTIDE_PLUG_LOSSES:
+        fields = ("left", "right")
+        legacy_fields = ("binder_chain", "target_chains")
+    elif kind in _CHAIN_ONLY_STRUCTURE_LOSSES - {"ligand_shape_complementarity", "ligand_local_holes", "chain_holes_diff"}:
+        fields = ("left", "right")
     specs = {field: options[field] for field in fields if options.get(field) is not None}
+    peptide_region = {}
+    if kind in _PEPTIDE_OCCLUSION_LOSSES and options.get("selector") is not None:
+        selector = options["selector"]
+        if resolve_selector_spec(selector).source not in (None, EVALUATION):
+            raise ValueError("selector requires evaluation coordinates")
+        peptide_region["selector"] = selector
     if not specs:
         if required_legacy is not None and options.get(required_legacy) is None:
             raise ValueError(f"requires {required_legacy} or {fields[0]}")
-        return specs
+        return peptide_region
     if specs.keys() != set(fields) or any(options.get(field) is not None for field in legacy_fields):
         raise ValueError(f"specify {' and '.join(fields)} together, or the legacy scope fields")
     for field, spec in specs.items():
         if resolve_selector_spec(spec).source not in (None, EVALUATION):
             raise ValueError(f"{field} requires evaluation coordinates")
-    return specs
+        if kind in _CHAIN_ONLY_STRUCTURE_LOSSES or (kind in _STRUCTURE_WHOLE_LEFT and field == "left"):
+            from astrolabe.selectors.measurement import whole_chain_selector
+
+            whole_chain_selector(spec)
+    return specs | peptide_region
 
 
 def odesign_tmscore_cache():

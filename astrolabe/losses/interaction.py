@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
 
 import numpy as np
 from Bio.PDB import MMCIFParser, PDBParser
-from astrolabe.selectors.measurement import CoordinateSelection
+from astrolabe.selectors.measurement import CoordinateSelection, pose_residue_indices, whole_chain_selector
 
 _PYROSETTA_IMPORT_ERROR = None
 _PYROSETTA_IMPORT_ATTEMPTED = False
@@ -1257,6 +1257,7 @@ def _current_pocket_coords_from_structure_model(
     current_model,
     pocket_specs: Sequence[tuple[str, str, set[int]]],
     allow_length_mismatch: bool,
+    selection=None,
 ) -> np.ndarray:
     coords = []
     for ref_selector, cur_selector, positions in pocket_specs:
@@ -1273,7 +1274,9 @@ def _current_pocket_coords_from_structure_model(
             ordinal = reference_ordinal.get(pos)
             if ordinal is None or ordinal >= len(current_residues):
                 continue
-            coords.extend(_residue_heavy_atom_coordinates_biopdb(current_residues[ordinal]))
+            residue = current_residues[ordinal]
+            if selection is None or selection.includes_residue(residue):
+                coords.extend(_residue_heavy_atom_coordinates_biopdb(residue))
     return _require_nonempty_coords(
         np.asarray(coords, dtype=float),
         "ligand_aligned_reference_pocket_box_occupancy pocket",
@@ -1365,6 +1368,7 @@ def _current_pocket_cb_coords_from_structure_model(
     current_model,
     pocket_specs: Sequence[tuple[str, str, set[int]]],
     allow_length_mismatch: bool,
+    selection=None,
 ) -> np.ndarray:
     coords = []
     for ref_selector, cur_selector, positions in pocket_specs:
@@ -1382,9 +1386,12 @@ def _current_pocket_cb_coords_from_structure_model(
             ordinal = reference_ordinal.get(pos)
             if ordinal is None or ordinal >= len(current_residues):
                 continue
+            residue = current_residues[ordinal]
+            if selection is not None and not selection.includes_residue(residue):
+                continue
             coords.append(
                 _residue_cb_or_ca_coordinate_biopdb(
-                    current_residues[ordinal],
+                    residue,
                     context="ligand_aligned_reference_pocket_cb_alpha_shape_occupancy pocket",
                 )
             )
@@ -1919,11 +1926,27 @@ def _compute_contact_molecular_surface_between_chains(
 
 
 def _pose_residue_selector(pose, selected):
-    from astrolabe.selectors.measurement import pose_residue_indices
+    return _native_index_selector(pose_residue_indices(pose, selected))
 
-    indices = pose_residue_indices(pose, selected)
+
+def _native_index_selector(indices):
     indices = ",".join(str(index) for index in sorted(indices))
     return pyrosetta.rosetta.core.select.residue_selector.ResidueIndexSelector(indices)
+
+
+def _native_scope(evaluation, name, pose, spec, *, chains=None):
+    selected = CoordinateSelection.from_evaluation(evaluation, name, spec)
+    if chains is not None and not selected.chains <= set(chains):
+        raise ValueError(f"Selector includes chains outside its native group in {name!r}")
+    return selected, selected.pose_atoms(pose)
+
+
+def _whole_pose_chains(evaluation, name, pose, spec):
+    whole_chain_selector(spec)
+    selected, atoms = _native_scope(evaluation, name, pose, spec)
+    if set(atoms) != set(_residue_indices_for_chains(pose, selected.chains)):
+        raise ValueError(f"Selector does not cover its full native chains in {name!r}")
+    return sorted(selected.chains)
 
 
 def _chain_relative_residue_indices(pose, chain: str, residues: str) -> list[int]:
@@ -2018,6 +2041,19 @@ def _make_interface_buns_filter(*, ignore_surface_res: bool = False):
     return filt
 
 
+def scoped_native_buns(configured_filter, indices):
+    """Add a readout scope to the already configured underlying native filter."""
+    _require_pyrosetta()
+    configured = configured_filter
+    if hasattr(configured, "subfilter"):
+        configured = configured.subfilter()
+    native = configured.clone()
+    if not hasattr(native, "set_residue_selector"):
+        raise RuntimeError("The configured native BUNS filter does not expose residue selection")
+    native.set_residue_selector(_native_index_selector(indices))
+    return native
+
+
 def _compute_interface_buried_unsatisfied_hbonds(
     pose,
     binder_chains: Sequence[str],
@@ -2025,6 +2061,7 @@ def _compute_interface_buried_unsatisfied_hbonds(
     *,
     separation_distance: float = 1000.0,
     ignore_surface_res: bool = False,
+    selected_indices=None,
 ) -> float:
     _require_pyrosetta()
     binder_chain_ids = {str(chain) for chain in binder_chains}
@@ -2046,6 +2083,8 @@ def _compute_interface_buried_unsatisfied_hbonds(
         )
 
     buns_filter = _make_interface_buns_filter(ignore_surface_res=ignore_surface_res)
+    if selected_indices is not None:
+        buns_filter.set_residue_selector(_native_index_selector(selected_indices))
     bound_buns = float(buns_filter.report_sm(pose))
     if not math.isfinite(bound_buns):
         raise ValueError("Bound BUNS must be finite")
@@ -2332,6 +2371,7 @@ def calculate_ddg_loss(complex_poses, protomer, normalize_factor=5.0):
         # Back-compat alias used by some configs.
         "included_protomers",
         "strict",
+        "left", "right",
     ],
     supports_oligomer_specific=True,
 )
@@ -2341,6 +2381,8 @@ def protomer_shape_complementarity(
     protomer_b: str | None = None,
     included_protomers: str | None = None,
     strict: bool = False,
+    left=None,
+    right=None,
 ):
     _require_pyrosetta()
     complex_poses = getattr(eval_result, "complex_poses", None)
@@ -2353,9 +2395,15 @@ def protomer_shape_complementarity(
 
     scores = {}
     for oligo_name, pose in complex_poses.poses.items():
-        chain_a, chain_b = _resolve_chain_pair(
-            oligo_name, protomer_a, protomer_b
-        )
+        if left is None and right is None:
+            chain_a, chain_b = _resolve_chain_pair(oligo_name, protomer_a, protomer_b)
+        else:
+            if left is None or right is None or any((protomer_a, protomer_b, included_protomers)):
+                raise ValueError("Specify left and right whole-chain Selectors or the legacy protomer pair")
+            groups = [_whole_pose_chains(eval_result, oligo_name, pose, spec) for spec in (left, right)]
+            if any(len(group) != 1 for group in groups) or groups[0] == groups[1]:
+                raise ValueError("Shape complementarity requires two distinct, single-chain selections")
+            chain_a, chain_b = (group[0] for group in groups)
         if chain_a is None or chain_b is None or chain_a == chain_b:
             if strict:
                 raise ValueError("Missing/invalid shape complementarity chain pair")
@@ -2380,12 +2428,13 @@ def protomer_shape_complementarity(
 @loss_registry.register(
     name="ligand_shape_complementarity",
     description="Mean Rosetta shape complementarity between ligand chain(s) and protein chain(s)",
-    optional_params=["ligand_targets"],
+    optional_params=["ligand_targets", "selector"],
     supports_oligomer_specific=True,
 )
 def ligand_shape_complementarity(
     eval_result,
     ligand_targets: str | Sequence[str] | None = None,
+    selector=None,
 ):
     _require_pyrosetta()
     complex_poses = getattr(eval_result, "complex_poses", None)
@@ -2395,6 +2444,11 @@ def ligand_shape_complementarity(
     scores = {}
     for oligo_name, pose in complex_poses.poses.items():
         ligands, _ = _resolve_ligand_chains(oligo_name, ligand_targets)
+        if selector is not None:
+            chains = set(_whole_pose_chains(eval_result, oligo_name, pose, selector))
+            if not chains <= {chain for _, chain in ligands}:
+                raise ValueError("Ligand shape Selector must select complete ligand chains")
+            ligands = [(proto, chain) for proto, chain in ligands if chain in chains]
         protein_chains = _protein_chains_for_oligo(oligo_name)
         if not ligands or not protein_chains:
             scores[oligo_name] = 0.0
@@ -2449,7 +2503,6 @@ def contact_molecular_surface(
             protomer_a, protomer_b, protomer_a_residues, protomer_b_residues, included_protomers,
         )):
             raise ValueError("Specify both contact surface Selectors, or legacy chain/residue options")
-        pose_map = None
     pose_map = validate_load_poses(
         pose_map,
         getattr(eval_result, "complex_paths", None),
@@ -2563,6 +2616,7 @@ def contact_molecular_surface_norm(
         "included_protomers",
         "separation_distance",
         "ignore_surface_res",
+        "left", "right",
     ],
     supports_oligomer_specific=True,
 )
@@ -2573,6 +2627,8 @@ def interface_buried_unsatisfied_hbonds(
     included_protomers: str | None = None,
     separation_distance: float = 1000.0,
     ignore_surface_res: bool = False,
+    left=None,
+    right=None,
 ):
     _require_pyrosetta()
     complex_poses = getattr(eval_result, "complex_poses", None)
@@ -2589,12 +2645,21 @@ def interface_buried_unsatisfied_hbonds(
         chains_a, chains_b = _resolve_contact_chain_groups(
             oligo_name, protomer_a, protomer_b
         )
+        selected_indices = None
+        if left is not None or right is not None:
+            if left is None or right is None:
+                raise ValueError("Interface BUNS requires both left and right Selectors")
+            selected_indices = set()
+            for spec, chains in ((left, chains_a), (right, chains_b)):
+                selected, _ = _native_scope(eval_result, oligo_name, pose, spec, chains=chains)
+                selected_indices.update(pose_residue_indices(pose, selected.residue_labels(whole_ligand_residues=True)))
         scores[oligo_name] = _compute_interface_buried_unsatisfied_hbonds(
             pose,
             chains_a,
             chains_b,
             separation_distance=separation_distance,
             ignore_surface_res=ignore_surface_res,
+            selected_indices=selected_indices,
         )
     return scores
 
@@ -2684,13 +2749,15 @@ def _resolve_chain_pair(
 @loss_registry.register(
     name="ligand_protein_hbond",
     description="Saturated count of ligand–protein hydrogen bonds",
-    optional_params=["ligand_targets", "saturation_constant"],
+    optional_params=["ligand_targets", "saturation_constant", "left", "right"],
     supports_oligomer_specific=True,
 )
 def ligand_protein_hbond(
     eval_result,
     ligand_targets: str | Sequence[str] | None = None,
     saturation_constant: float = 4.0,
+    left=None,
+    right=None,
 ):
     _require_pyrosetta()
     complex_poses = getattr(eval_result, "complex_poses", None)
@@ -2698,8 +2765,21 @@ def ligand_protein_hbond(
         raise ValueError("Ligand hydrogen-bond loss requires complex poses.")
 
     scores = {}
+    if (left is None) != (right is None):
+        raise ValueError("Ligand–protein hydrogen bonds require both left (ligand) and right (protein)")
     for oligo_name, pose in complex_poses.poses.items():
         ligands, _ = _resolve_ligand_chains(oligo_name, ligand_targets)
+        ligand_atoms = protein_atoms = None
+        if left is not None:
+            from astrolabe.mutators.rfd4_feedback import _hbond_donor_atom
+
+            ligand_scope, ligand_atoms = _native_scope(
+                eval_result, oligo_name, pose, left, chains=[chain for _, chain in ligands],
+            )
+            _, protein_atoms = _native_scope(
+                eval_result, oligo_name, pose, right, chains=_protein_chains_for_oligo(oligo_name),
+            )
+            ligands = [(proto, chain) for proto, chain in ligands if chain in ligand_scope.chains]
         if not ligands:
             continue
         ligand_chains = [chain for _, chain in ligands]
@@ -2724,6 +2804,11 @@ def ligand_protein_hbond(
                 continue
             partner = acc if don_is_ligand else don
             if pose.residue(partner).is_protein():
+                if ligand_atoms is not None:
+                    donors, acceptors = (ligand_atoms, protein_atoms) if don_is_ligand else (protein_atoms, ligand_atoms)
+                    donor = _hbond_donor_atom(pose.residue(don), hbond.don_hatm())
+                    if donor not in donors.get(don, ()) or hbond.acc_atm() not in acceptors.get(acc, ()):
+                        continue
                 interaction_count += 1.0
 
         averaged = interaction_count / max(1, len(ligand_chains))
@@ -2732,7 +2817,7 @@ def ligand_protein_hbond(
 
 
 def compute_hotspot_delta_sasa(
-    eval_result, select_expression, normalized_by=20, sidechain_only=True
+    eval_result, select_expression, normalized_by=20, sidechain_only=True, *, selector=None,
 ):
     """
     Calculate the change in solvent accessible surface area (SASA) for hotspot residues in a protein complex.
@@ -2751,9 +2836,9 @@ def compute_hotspot_delta_sasa(
 
     complex_poses = eval_result.complex_poses
 
-    hotspot_weights = _normalized_hotspot_selector_values(
-        oligo_names,
-        select_expression,
+    hotspot_weights = (
+        _normalized_hotspot_selector_values(oligo_names, select_expression)
+        if selector is None else _physical_hotspot_weights(eval_result, selector, normalize=True)
     )
 
     delta_sasa = {}
@@ -2786,15 +2871,28 @@ def compute_hotspot_delta_sasa(
 
 
 @loss_registry.register(
-    required_params=["select_expression"],
-    optional_params=["normalize_factor"],
+    optional_params=["select_expression", "normalize_factor", "selector"],
     description="Hotspot delta SASA calculation",
 )
-def hotspot_dsasa(eval_result, select_expression, normalize_factor: int = 20):
+def hotspot_dsasa(eval_result, select_expression=None, normalize_factor: int = 20, selector=None):
     """Calculate hotspot delta SASA."""
     _require_pyrosetta()
 
-    return compute_hotspot_delta_sasa(eval_result, select_expression)
+    if (select_expression is None) == (selector is None):
+        raise ValueError("Specify one of select_expression and selector")
+    # The historical entry uses 20 regardless of normalize_factor.
+    return compute_hotspot_delta_sasa(eval_result, select_expression, selector=selector)
+
+
+def _physical_hotspot_weights(evaluation, spec, *, normalize=False):
+    result = {}
+    for name, pose in evaluation.complex_poses.poses.items():
+        selected = CoordinateSelection.from_evaluation(evaluation, name, spec).polymer_residues()
+        indices = pose_residue_indices(pose, selected)
+        weights = np.zeros(pose.total_residue(), dtype=float)
+        weights[np.asarray(sorted(indices)) - 1] = 1.0 / len(indices) if normalize else 1.0
+        result[name] = weights
+    return result
 
 
 def _hotspot_selector_values(
@@ -2900,19 +2998,24 @@ def _selected_bound_and_unbound_exposed_sasa(
 
 @loss_registry.register(
     name="hotspot_buried_ratio",
-    required_params=["select_expression"],
-    optional_params=["sidechain_only"],
+    optional_params=["select_expression", "sidechain_only", "selector"],
     description="Selected hotspot buried ratio defined as 1 - bound_exposed_sasa / unbound_exposed_sasa",
 )
 def hotspot_buried_ratio(
     eval_result,
-    select_expression,
+    select_expression=None,
     sidechain_only: bool = True,
+    selector=None,
 ):
     """Return selected hotspot buried ratio defined as 1 - bound/unbound exposure."""
     _require_pyrosetta()
 
-    selectors = _hotspot_selector_values(eval_result.names, select_expression)
+    if (select_expression is None) == (selector is None):
+        raise ValueError("Specify one of select_expression and selector")
+    selectors = (
+        _hotspot_selector_values(eval_result.names, select_expression)
+        if selector is None else _physical_hotspot_weights(eval_result, selector)
+    )
     buried_ratios = {}
     for oligo_name, pose in eval_result.complex_poses.poses.items():
         selector = selectors.get(oligo_name)
@@ -2936,10 +3039,11 @@ def hotspot_buried_ratio(
 
 @loss_registry.register(
     required_params=["buried_protomer"],
+    optional_params=["selector"],
     description="Calculate buried contribution difference for a specific protomer",
     supports_oligomer_specific=True,
 )
-def buried_contribution_diff(eval_result, buried_protomer: str):
+def buried_contribution_diff(eval_result, buried_protomer: str, selector=None):
     """Calculate buried contribution difference for specified protomer."""
     _require_pyrosetta()
     buried_chain = {}
@@ -2955,12 +3059,13 @@ def buried_contribution_diff(eval_result, buried_protomer: str):
             continue
         buried_chain[oligo_name] = chain_id
     return calculate_buried_contribution_diff(
-        eval_result.complex_poses.poses, buried_chain
+        eval_result.complex_poses.poses, buried_chain,
+        offsets=_buried_chain_offsets(eval_result, buried_chain, selector),
     )
 
 
 def calculate_buried_contribution_diff(
-    complex_poses=None, buried_chain=None, structure_files=None
+    complex_poses=None, buried_chain=None, structure_files=None, *, offsets=None,
 ):
     result = {}
     complex_poses = validate_load_poses(complex_poses, structure_files)
@@ -2972,12 +3077,9 @@ def calculate_buried_contribution_diff(
         if other:
             raise NotImplementedError("Only support triplet oligomer for now")
 
-        chainA_contribution = get_buried_contribution(
-            pose, chainA, buried_chain[oligo_name]
-        )
-        chainB_contribution = get_buried_contribution(
-            pose, chainB, buried_chain[oligo_name]
-        )
+        selected = None if offsets is None else offsets[oligo_name]
+        chainA_contribution = get_buried_contribution(pose, chainA, buried_chain[oligo_name], selected)
+        chainB_contribution = get_buried_contribution(pose, chainB, buried_chain[oligo_name], selected)
         contribution_diff_fraction = 1 - abs(
             chainA_contribution - chainB_contribution
         ) / (chainA_contribution + chainB_contribution)
@@ -3000,7 +3102,7 @@ def get_chain_sasa(pose, chain_id):
     return according_chain
 
 
-def get_buried_contribution(pose, chain_id, buried_chain: str):
+def get_buried_contribution(pose, chain_id, buried_chain: str, offsets=None):
     """Calculate the contribution of a buried chain to the total SASA."""
     according_buried_chain = get_chain_sasa(pose, buried_chain)
 
@@ -3008,15 +3110,19 @@ def get_buried_contribution(pose, chain_id, buried_chain: str):
     new_pose = remove_chain_from_pose(pose, chain_id)
 
     according_unbound_chain = get_chain_sasa(new_pose, buried_chain)
+    if offsets is not None:
+        according_buried_chain = according_buried_chain[offsets]
+        according_unbound_chain = according_unbound_chain[offsets]
     return np.sum(according_unbound_chain) - np.sum(according_buried_chain)
 
 
 @loss_registry.register(
     required_params=["buried_protomer"],
+    optional_params=["selector"],
     description="Calculate holes difference for a specific protomer",
     supports_oligomer_specific=True,
 )
-def chain_holes_diff(eval_result, buried_protomer: str):
+def chain_holes_diff(eval_result, buried_protomer: str, selector=None):
     """Calculate holes difference for specified protomer."""
     _require_pyrosetta()
     buried_chain = {}
@@ -3030,6 +3136,10 @@ def chain_holes_diff(eval_result, buried_protomer: str):
         )
         if chain_id is None:
             continue
+        if selector is not None:
+            pose = eval_result.complex_poses.poses[oligo_name]
+            if _whole_pose_chains(eval_result, oligo_name, pose, selector) != [chain_id]:
+                raise ValueError("Holes difference Selector must match the complete buried chain")
         buried_chain[oligo_name] = chain_id
     return calculate_holes_diff(eval_result.complex_poses.poses, buried_chain)
 
@@ -3052,13 +3162,14 @@ def calculate_holes_diff(complex_poses=None, buried_chain=None, structure_files=
 @loss_registry.register(
     name="ligand_delta_sasa_fraction",
     description="Fraction of ligand SASA buried upon binding",
-    optional_params=["ligand_targets", "epsilon"],
+    optional_params=["ligand_targets", "epsilon", "selector"],
     supports_oligomer_specific=True,
 )
 def ligand_delta_sasa_fraction(
     eval_result,
     ligand_targets: str | Sequence[str] | None = None,
     epsilon: float = 1e-3,
+    selector=None,
 ):
     _require_pyrosetta()
     complex_poses = getattr(eval_result, "complex_poses", None)
@@ -3068,6 +3179,12 @@ def ligand_delta_sasa_fraction(
     scores = {}
     for oligo_name, pose in complex_poses.poses.items():
         ligands, _ = _resolve_ligand_chains(oligo_name, ligand_targets)
+        selection = bound_atoms = None
+        if selector is not None:
+            selection, bound_atoms = _native_scope(
+                eval_result, oligo_name, pose, selector, chains=[chain for _, chain in ligands],
+            )
+            ligands = [(proto, chain) for proto, chain in ligands if chain in selection.chains]
         if not ligands:
             continue
         per_res_sasa = sasa_calculator(pose)
@@ -3081,6 +3198,11 @@ def ligand_delta_sasa_fraction(
             if ligand_pose is None or ligand_pose.total_residue() == 0:
                 continue
             ligand_unbound_sasa = sasa_calculator(ligand_pose).sum()
+            if selection is not None and not selection.covers_ligand_chain(chain_id):
+                chosen = {index: bound_atoms[index] for index in ligand_res if index in bound_atoms}
+                unbound_atoms = selection.pose_atoms(ligand_pose, chains={chain_id})
+                bound_sasa = _selected_ligand_sasa(pose, chosen)
+                ligand_unbound_sasa = _selected_ligand_sasa(ligand_pose, unbound_atoms)
             buried = max(0.0, ligand_unbound_sasa - bound_sasa)
             denom = max(ligand_unbound_sasa, epsilon)
             fractions.append(min(1.0, buried / denom))
@@ -3089,6 +3211,22 @@ def ligand_delta_sasa_fraction(
         else:
             scores[oligo_name] = 0.0
     return scores
+
+
+def _selected_ligand_sasa(pose, atom_indices):
+    """Use the PerResidueSasaMetric's native SASA algorithm with an atom readout."""
+    rosetta = pyrosetta.rosetta
+    calculator = rosetta.core.scoring.sasa.SasaCalc()
+    calculator.set_sasa_method_hp_mode(PerResidueSasaMetric().mode())
+    calculator.calculate(pose)
+    atom_sasa = calculator.get_atom_sasa()
+    values = [
+        float(atom_sasa(rosetta.core.id.AtomID(atom, residue)))
+        for residue, atoms in atom_indices.items() for atom in sorted(atoms)
+    ]
+    if not values or not np.isfinite(values).all() or min(values) < 0:
+        raise ValueError("Selected ligand atoms have no valid native SASA")
+    return sum(values)
 
 
 @loss_registry.register(
@@ -3214,6 +3352,7 @@ def protein_interface_ca_box(
     coverage_percent: float = 90.0,
     padding: float = 1.0,
     min_box_size: float = 5.0,
+    point_masks=None,
 ) -> dict[str, np.ndarray]:
     """PCA percentile box shared by CID docking and its CA90 endpoint.
 
@@ -3225,10 +3364,14 @@ def protein_interface_ca_box(
     if not len(coordinates_a) or not len(coordinates_b):
         raise ValueError("Interface CA box requires CA atoms in both protein chains")
     distances = np.linalg.norm(coordinates_a[:, None] - coordinates_b[None, :], axis=-1)
-    points = np.concatenate([
-        coordinates_a[np.min(distances, axis=1) <= interface_distance],
-        coordinates_b[np.min(distances, axis=0) <= interface_distance],
-    ])
+    mask_a = np.min(distances, axis=1) <= interface_distance
+    mask_b = np.min(distances, axis=0) <= interface_distance
+    if point_masks is not None:
+        mask_a &= point_masks[0]
+        mask_b &= point_masks[1]
+        if not np.any(mask_a) or not np.any(mask_b):
+            raise ValueError("CA90 Selector must intersect both native interface sides")
+    points = np.concatenate([coordinates_a[mask_a], coordinates_b[mask_b]])
     if len(points) < 2:
         raise ValueError("No protein-interface CA atoms found within distance cutoff")
     origin = points.mean(axis=0)
@@ -3257,6 +3400,7 @@ def protein_interface_ca_box(
     optional_params=[
         "interface_chains", "ligand_targets", "interface_distance",
         "coverage_percent", "padding", "min_box_size",
+        "selector",
     ],
     description="Ligand heavy-atom fraction inside the protein-interface C-alpha PCA percentile box",
     supports_oligomer_specific=True,
@@ -3269,6 +3413,7 @@ def ligand_protein_interface_ca90(
     coverage_percent: float = 90.0,
     padding: float = 1.0,
     min_box_size: float = 5.0,
+    selector=None,
 ):
     scores = {}
     for name in eval_result.names:
@@ -3281,14 +3426,22 @@ def ligand_protein_interface_ca90(
         )
         if len(chains) != 2:
             raise ValueError("ligand_protein_interface_ca90 requires exactly two protein chains")
-        ca_coordinates = [
-            np.asarray([residue["CA"].coord for residue in model[chain]
-                        if residue.id[0] == " " and "CA" in residue], dtype=float)
+        residues = [
+            [residue for residue in model[chain] if residue.id[0] == " " and "CA" in residue]
             for chain in chains
         ]
+        ca_coordinates = [np.asarray([residue["CA"].coord for residue in side], dtype=float)
+                          for side in residues]
+        masks = None
+        if selector is not None:
+            selected = CoordinateSelection.from_evaluation(eval_result, name, selector)
+            if selected.polymer_residues().keys() != set(chains):
+                raise ValueError("CA90 Selector requires positions on both configured interface chains")
+            masks = [[selected.includes_residue(residue) for residue in side] for side in residues]
         box = protein_interface_ca_box(
             *ca_coordinates, interface_distance=interface_distance,
             coverage_percent=coverage_percent, padding=padding, min_box_size=min_box_size,
+            point_masks=masks,
         )
         ligand_coordinates = _heavy_atom_coordinates_for_model_chains(model, ligand_chain_ids)
         if not len(ligand_coordinates):
@@ -3579,6 +3732,7 @@ def ligand_aligned_reference_pose_distance(
         "ligand_targets",
         "allow_length_mismatch",
         "min_box_size",
+        "selector",
     ],
     description=(
         "Fraction of ligand heavy atoms inside the AutoDock aligned_reference_pocket "
@@ -3598,6 +3752,7 @@ def ligand_aligned_reference_pocket_box_occupancy(
     ligand_targets: str | Sequence[str] | None = None,
     allow_length_mismatch: bool = False,
     min_box_size: float = AUTODOCK_MIN_BOX_SIZE,
+    selector=None,
 ):
     box_padding = (
         float(reference_box_padding)
@@ -3634,6 +3789,7 @@ def ligand_aligned_reference_pocket_box_occupancy(
             )
         ligand_chain_ids = [chain for _, chain in ligands]
 
+        selection = _reference_pocket_selection(eval_result, oligo_name, selector)
         if isinstance(complex_paths, dict) and oligo_name in complex_paths:
             current_model = _structure_model_from_file(complex_paths[oligo_name])
             pocket_coords = _current_pocket_coords_from_structure_model(
@@ -3641,6 +3797,7 @@ def ligand_aligned_reference_pocket_box_occupancy(
                 current_model=current_model,
                 pocket_specs=pocket_specs,
                 allow_length_mismatch=allow_length_mismatch,
+                selection=selection,
             )
             ligand_coords = _heavy_atom_coordinates_for_model_chains(
                 current_model,
@@ -3691,6 +3848,7 @@ def ligand_aligned_reference_pocket_box_occupancy(
         "alpha_tolerance",
         "ligand_targets",
         "allow_length_mismatch",
+        "selector",
     ],
     description=(
         "Fraction of ligand heavy atoms inside the alpha shape built from mapped "
@@ -3712,6 +3870,7 @@ def ligand_aligned_reference_pocket_cb_alpha_shape_occupancy(
     alpha_tolerance: float = 1e-8,
     ligand_targets: str | Sequence[str] | None = None,
     allow_length_mismatch: bool = False,
+    selector=None,
 ):
     reference_model = _structure_model_from_file(reference_structure_path)
     pocket_specs = _reference_pocket_specs(
@@ -3745,6 +3904,7 @@ def ligand_aligned_reference_pocket_cb_alpha_shape_occupancy(
             )
         ligand_chain_ids = [chain for _, chain in ligands]
 
+        selection = _reference_pocket_selection(eval_result, oligo_name, selector)
         if isinstance(complex_paths, dict) and oligo_name in complex_paths:
             current_model = _structure_model_from_file(complex_paths[oligo_name])
             pocket_cb_coords = _current_pocket_cb_coords_from_structure_model(
@@ -3752,6 +3912,7 @@ def ligand_aligned_reference_pocket_cb_alpha_shape_occupancy(
                 current_model=current_model,
                 pocket_specs=pocket_specs,
                 allow_length_mismatch=allow_length_mismatch,
+                selection=selection,
             )
             ligand_coords = _heavy_atom_coordinates_for_model_chains(
                 current_model,
@@ -3788,6 +3949,14 @@ def ligand_aligned_reference_pocket_cb_alpha_shape_occupancy(
             tolerance=alpha_tolerance,
         )
     return scores
+
+
+def _reference_pocket_selection(evaluation, name, selector):
+    if selector is None:
+        return None
+    selected = CoordinateSelection.from_evaluation(evaluation, name, selector)
+    selected.polymer_residues()
+    return selected
 
 
 @loss_registry.register(
@@ -3848,7 +4017,7 @@ def ligand_protein_iptm(
 @loss_registry.register(
     name="ligand_local_holes",
     description="Local Holes/packstat penalty in ligand environment",
-    optional_params=["ligand_targets", "neighbor_distance", "saturation_constant"],
+    optional_params=["ligand_targets", "neighbor_distance", "saturation_constant", "selector"],
     supports_oligomer_specific=True,
 )
 def ligand_local_holes(
@@ -3856,6 +4025,7 @@ def ligand_local_holes(
     ligand_targets: str | Sequence[str] | None = None,
     neighbor_distance: float = 8.0,
     saturation_constant: float = 10.0,
+    selector=None,
 ):
     _require_pyrosetta()
     complex_poses = getattr(eval_result, "complex_poses", None)
@@ -3866,6 +4036,11 @@ def ligand_local_holes(
     holes_filter = HolesFilter()
     for oligo_name, pose in complex_poses.poses.items():
         ligands, _ = _resolve_ligand_chains(oligo_name, ligand_targets)
+        if selector is not None:
+            chains = set(_whole_pose_chains(eval_result, oligo_name, pose, selector))
+            if not chains <= {chain for _, chain in ligands}:
+                raise ValueError("Ligand Holes Selector must select complete ligand chains")
+            ligands = [(proto, chain) for proto, chain in ligands if chain in chains]
         if not ligands:
             continue
 
@@ -3888,7 +4063,7 @@ def ligand_local_holes(
 @loss_registry.register(
     name="ligand_buried_unsat_hbonds",
     description="Buried unsatisfied polar groups in the ligand local environment",
-    optional_params=["ligand_targets", "neighbor_distance", "saturation_constant"],
+    optional_params=["ligand_targets", "neighbor_distance", "saturation_constant", "selector"],
     supports_oligomer_specific=True,
 )
 def ligand_buried_unsat_hbonds(
@@ -3896,6 +4071,7 @@ def ligand_buried_unsat_hbonds(
     ligand_targets: str | Sequence[str] | None = None,
     neighbor_distance: float = 8.0,
     saturation_constant: float = 6.0,
+    selector=None,
 ):
     _require_pyrosetta()
     complex_poses = getattr(eval_result, "complex_poses", None)
@@ -3903,27 +4079,39 @@ def ligand_buried_unsat_hbonds(
         raise ValueError("Ligand buried-unsat loss requires complex poses.")
 
     XmlObjects = pyrosetta.rosetta.protocols.rosetta_scripts.XmlObjects
-    buns_filter = XmlObjects.static_get_filter(
-        '<BuriedUnsatHbonds report_all_heavy_atom_unsats="true" '
-        'ignore_surface_res="false" use_ddG_style="true" '
-        'dalphaball_sasa="1" probe_radius="1.1" '
-        'burial_cutoff_apo="0.2" confidence="0" />'
-    )
+    filter_xml = ('<BuriedUnsatHbonds report_all_heavy_atom_unsats="true" '
+                  'ignore_surface_res="false" use_ddG_style="true" dalphaball_sasa="1" '
+                  'probe_radius="1.1" burial_cutoff_apo="0.2" confidence="0" />')
+    buns_filter = XmlObjects.static_get_filter(filter_xml)
 
     scores = {}
     for oligo_name, pose in complex_poses.poses.items():
         ligands, _ = _resolve_ligand_chains(oligo_name, ligand_targets)
+        labels = None
+        if selector is not None:
+            selection, _ = _native_scope(eval_result, oligo_name, pose, selector)
+            labels = selection.residue_labels(whole_ligand_residues=True)
         if not ligands:
             scores[oligo_name] = 0.0
             continue
 
         local_scores = []
+        measured = False
         for _proto, chain_id in ligands:
             sub_pose = _build_ligand_environment_pose(pose, chain_id, neighbor_distance)
             if sub_pose is None or sub_pose.total_residue() < 2:
                 continue
+            if labels is not None:
+                indices = _matching_native_residues(sub_pose, labels)
+                if not indices:
+                    local_scores.append(0.0)
+                    continue
+                measured = True
+                native_filter = scoped_native_buns(buns_filter, indices)
+            else:
+                native_filter = buns_filter
             try:
-                raw_score = max(0.0, float(buns_filter.report_sm(sub_pose)))
+                raw_score = max(0.0, float(native_filter.report_sm(sub_pose)))
             except RuntimeError as exc:  # pragma: no cover - PyRosetta runtime errors
                 raise RuntimeError(
                     f"Ligand buried-unsat calculation failed for {oligo_name} "
@@ -3931,12 +4119,23 @@ def ligand_buried_unsat_hbonds(
                 ) from exc
             local_scores.append(raw_score)
 
+        if labels is not None and not measured:
+            raise ValueError(f"Selector misses every native ligand environment in {oligo_name!r}")
         if local_scores:
             avg_raw = float(np.mean(local_scores))
             scores[oligo_name] = _saturating_fraction(avg_raw, saturation_constant)
         else:
             scores[oligo_name] = 0.0
     return scores
+
+
+def _matching_native_residues(pose, labels):
+    info = pose.pdb_info()
+    return [
+        index for index in range(1, pose.total_residue() + 1)
+        if (info.number(index), info.icode(index).strip(), pose.residue(index).name3().strip())
+        in labels.get(info.chain(index), ())
+    ]
 
 
 def validate_load_poses(complex_poses, structure_files):
@@ -4012,10 +4211,11 @@ def remove_chain_from_pose(pose, removed_chain):
 
 @loss_registry.register(
     required_params=["buried_protomer"],
+    optional_params=["selector"],
     description="Calculate buried fraction for a specific protomer",
     supports_oligomer_specific=True,
 )
-def chain_buried_fraction(eval_result, buried_protomer: str):
+def chain_buried_fraction(eval_result, buried_protomer: str, selector=None):
     """Calculate buried fraction for specified protomer."""
     _require_pyrosetta()
     buried_chain = {}
@@ -4030,11 +4230,41 @@ def chain_buried_fraction(eval_result, buried_protomer: str):
         if chain_id is None:
             continue
         buried_chain[oligo_name] = chain_id
-    return calculate_buried_fraction(eval_result.complex_poses.poses, buried_chain)
+    return calculate_buried_fraction(
+        eval_result.complex_poses.poses, buried_chain,
+        offsets=_buried_chain_offsets(eval_result, buried_chain, selector),
+    )
+
+
+def _buried_chain_offsets(evaluation, buried_chain, selector):
+    if selector is None:
+        return None
+    offsets = {}
+    for name, chain in buried_chain.items():
+        pose = evaluation.complex_poses.poses[name]
+        region = CoordinateSelection.from_evaluation(evaluation, name, selector)
+        chosen = region.residue_labels(whole_ligand_residues=True)
+        if chosen.keys() != {chain}:
+            raise ValueError(f"SASA Selector must stay within the buried chain in {name!r}")
+        indices = pose_residue_indices(pose, chosen)
+        offsets[name] = [
+            offset for offset, index in enumerate(_residue_indices_for_chains(pose, [chain]))
+            if index in indices
+        ]
+    return offsets
+
+
+def _chain_sasa_arrays(pose, unbound, chain, offsets):
+    bound_sasa = get_chain_sasa(pose, chain)
+    unbound_sasa = get_chain_sasa(unbound, chain)
+    assert len(unbound_sasa) == len(bound_sasa), "SASA calculation mismatch with residue count"
+    if offsets is not None:
+        return bound_sasa[offsets], unbound_sasa[offsets]
+    return bound_sasa, unbound_sasa
 
 
 def calculate_buried_fraction(
-    complex_poses=None, buried_chain=None, structure_files=None
+    complex_poses=None, buried_chain=None, structure_files=None, *, offsets=None,
 ):
 
     result = {}
@@ -4050,11 +4280,10 @@ def calculate_buried_fraction(
                 f"Buried chain {buried_chain[oligo_name]!r} not present in oligo {oligo_name!r}."
             )
 
-        bound_chain_sasa = get_chain_sasa(pose, buried_chain[oligo_name])
-        unbound_chain_sasa = get_chain_sasa(chains[chain_idx], buried_chain[oligo_name])
-        assert len(unbound_chain_sasa) == len(
-            bound_chain_sasa
-        ), "SASA calculation mismatch with residue count"
+        bound_chain_sasa, unbound_chain_sasa = _chain_sasa_arrays(
+            pose, chains[chain_idx], buried_chain[oligo_name],
+            None if offsets is None else offsets[oligo_name],
+        )
         buried_ratio = (np.sum(unbound_chain_sasa) - np.sum(bound_chain_sasa)) / np.sum(
             unbound_chain_sasa
         )
@@ -4064,10 +4293,11 @@ def calculate_buried_fraction(
 
 @loss_registry.register(
     required_params=["buried_protomer"],
+    optional_params=["selector"],
     description="Calculate buried fraction using all-alanine reference",
     supports_oligomer_specific=True,
 )
-def buried_fraction_allala(eval_result, buried_protomer: str):
+def buried_fraction_allala(eval_result, buried_protomer: str, selector=None):
     """Calculate buried fraction using backbone-only reference."""
     _require_pyrosetta()
     buried_chain = {}
@@ -4083,12 +4313,13 @@ def buried_fraction_allala(eval_result, buried_protomer: str):
             continue
         buried_chain[oligo_name] = chain_id
     return calculate_buried_fraction_allala(
-        eval_result.complex_poses.poses, buried_chain
+        eval_result.complex_poses.poses, buried_chain,
+        offsets=_buried_chain_offsets(eval_result, buried_chain, selector),
     )
 
 
 def calculate_buried_fraction_allala(
-    complex_poses=None, buried_chain=None, structure_files=None
+    complex_poses=None, buried_chain=None, structure_files=None, *, offsets=None,
 ):
 
     result = {}
@@ -4106,11 +4337,10 @@ def calculate_buried_fraction_allala(
                 f"Buried chain {buried_chain[oligo_name]!r} not present in oligo {oligo_name!r}."
             )
 
-        bound_chain_sasa = get_chain_sasa(new_pose, buried_chain[oligo_name])
-        unbound_chain_sasa = get_chain_sasa(chains[chain_idx], buried_chain[oligo_name])
-        assert len(unbound_chain_sasa) == len(
-            bound_chain_sasa
-        ), "SASA calculation mismatch with residue count"
+        bound_chain_sasa, unbound_chain_sasa = _chain_sasa_arrays(
+            new_pose, chains[chain_idx], buried_chain[oligo_name],
+            None if offsets is None else offsets[oligo_name],
+        )
         buried_ratio = (np.sum(unbound_chain_sasa) - np.sum(bound_chain_sasa)) / np.sum(
             unbound_chain_sasa
         )
@@ -4160,14 +4390,18 @@ def get_residue_center(res):
 
 @loss_registry.register(
     required_params=["buried_protomer"],
+    optional_params=["left", "right"],
     description="Calculate center of mass distance for a specific protomer",
     supports_oligomer_specific=True,
 )
-def com_distance(eval_result, buried_protomer: str):
+def com_distance(eval_result, buried_protomer: str, left=None, right=None):
     """Calculate center of mass distance for specified protomer."""
     _require_pyrosetta()
+    if (left is None) != (right is None):
+        raise ValueError("COM distance requires both left and right Selectors")
 
     buried_chain = {}
+    selected = None if left is None else {}
     for oligo_name in eval_result.names:
         chain_id = resolve_single_chain_id(
             oligo_name,
@@ -4177,10 +4411,20 @@ def com_distance(eval_result, buried_protomer: str):
         if chain_id is None:
             continue
         buried_chain[oligo_name] = chain_id
-    return calculate_com_diff(eval_result.complex_poses.poses, buried_chain)
+        if selected is not None:
+            pose = eval_result.complex_poses.poses[oligo_name]
+            selected[oligo_name] = []
+            for spec, chains in ((left, {chain_id}), (right, _chain_ids_from_pose(pose) - {chain_id})):
+                region = CoordinateSelection.from_evaluation(eval_result, oligo_name, spec)
+                if not region.chains <= chains:
+                    raise ValueError("COM Selector crosses the configured physical chain groups")
+                selected[oligo_name].append(
+                    pose_residue_indices(pose, region.residue_labels(whole_ligand_residues=True))
+                )
+    return calculate_com_diff(eval_result.complex_poses.poses, buried_chain, selected=selected)
 
 
-def calculate_com_diff(complex_poses=None, buried_chain=None, structure_files=None):
+def calculate_com_diff(complex_poses=None, buried_chain=None, structure_files=None, *, selected=None):
     # todo specified for triplet
 
     result = {}
@@ -4196,10 +4440,13 @@ def calculate_com_diff(complex_poses=None, buried_chain=None, structure_files=No
 
         for i in range(1, pose.size() + 1):
             chain_id = pose.pdb_info().chain(i)
+            in_buried_group = chain_id in buried_chain[oligo_name]
+            if selected is not None and i not in selected[oligo_name][0 if in_buried_group else 1]:
+                continue
             res = pose.residue(i)
 
             center = get_residue_center(res)
-            if chain_id in buried_chain[oligo_name]:
+            if in_buried_group:
                 group1_coords.append(center)
             else:
                 group2_coords.append(center)
