@@ -17,7 +17,9 @@ from astrolabe.mutator_config import (
     ProposalBatchConfig, legacy_mutator_selectors,
     mutator_implementation, mutator_position_selector,
 )
-from astrolabe.predocker_config import referenced_predockers
+from astrolabe.predocker_config import (
+    merge_predocker_config, predocker_implementation, referenced_predockers, vina_trajectory_assets,
+)
 from .runtime import ContractConflict
 from .store import design_codec
 
@@ -29,7 +31,7 @@ _PROTEIN_MPNN_ALIASES = frozenset({
 })
 _NATIVE_EVALUATORS = frozenset({"alphafold3"})
 _COORDINATE_PREDOCKERS = frozenset({"all_alanine", "align"})
-_NATIVE_PREDOCKERS = frozenset({"haddock3"})
+_NATIVE_PREDOCKERS = frozenset({"haddock3", "autodock_vina"})
 
 
 def _portable_selector(selector):
@@ -166,7 +168,8 @@ def validate_trajectory_recovery(cfg, stages, mutator_terms, evaluator_terms):
             raise ValueError("ordinary trajectory recovery owns Dummy's coordinate output paths")
         if term.get("write_structure") and cfg.get("skip_complex_poses") is not True:
             raise ValueError("ordinary trajectory recovery of Dummy coordinates requires skip_complex_poses=true")
-    predockers = (cfg.get("predocker") or {}).get("predocker_terms") or {}
+    predocker_config = cfg.get("predocker") or {}
+    predockers = predocker_config.get("predocker_terms") or {}
     legacy_selectors = legacy_mutator_selectors(cfg["mutator"].get("selector_expression"), aliases)
     for alias in aliases:
         term = mutator_terms.get(alias) or {}
@@ -194,10 +197,23 @@ def validate_trajectory_recovery(cfg, stages, mutator_terms, evaluator_terms):
                 "the bound sequence and native-coordinate evidence"
             )
         for processor in referenced_predockers((term.get("predocker"),)):
-            kind = str((predockers.get(processor) or {}).get("_type", "")).lower()
+            predocker_term = predockers.get(processor) or {}
+            kind = predocker_implementation(str(predocker_term.get("_type", "")), predocker_term)
             supported = _COORDINATE_PREDOCKERS if batch is not None else _COORDINATE_PREDOCKERS | _NATIVE_PREDOCKERS
             if not protein_mpnn or kind not in supported:
                 raise ValueError(f"ordinary trajectory recovery cannot restore Predocker {processor!r} for {alias!r}")
+            if kind == "autodock_vina":
+                options = merge_predocker_config(predocker_config, predocker_term)
+                if (not options.get("cache_enabled", True) or not options.get("rank_vina_order")
+                        or options.get("rank_alpha_shape_occupancy")
+                        or options.get("binding_site_strategy") not in {
+                            "aligned_reference_pocket", "reference_pocket_aligned",
+                        } or options.get("docking_failure_policy") != "fallback_to_input"):
+                    raise ValueError(
+                        f"ordinary trajectory recovery requires rank-first Vina with a cached aligned "
+                        f"reference and fallback_to_input for Predocker {processor!r}"
+                    )
+                vina_trajectory_assets(options)
     return recovery
 
 
@@ -274,6 +290,12 @@ def _scientific_contract(args, run_module):
         if str(evaluator["_type"]).lower() == "generated_structure":
             for assembly, path in evaluator.initial_structures.items():
                 files[f"evaluator/{alias}/initial/{assembly}"] = path
+    predocker_config = args.predocker or {}
+    for alias in predocker_config.get("enabled_aliases") or ():
+        term = predocker_config["predocker_terms"][alias]
+        if predocker_implementation(str(term["_type"]), term) == "autodock_vina":
+            assets = vina_trajectory_assets(merge_predocker_config(predocker_config, term))
+            files.update({f"predocker/{alias}/{role}": path for role, path in assets.items()})
     files.update(weight_paths)
     native_assets, native_weights, native_sources = _native_evaluator_assets(args)
     files.update(native_assets)
@@ -416,7 +438,11 @@ class DurableTrajectory:
 
         parent = snapshot_scores(scores, self.data)
         site = global_config.dynamic_binding_site
-        asset = file_reference(processor.haddock3_bin) if hasattr(processor, "haddock3_bin") else None
+        if hasattr(processor, "trajectory_assets"):
+            asset = {role: file_reference(path) for role, path in processor.trajectory_assets().items()}
+            asset["native_cpu_count"] = processor.num_cpu_cores
+        else:
+            asset = file_reference(processor.haddock3_bin) if hasattr(processor, "haddock3_bin") else None
 
         def transform():
             result = processor.transform_scores(scores, input_role=input_role)

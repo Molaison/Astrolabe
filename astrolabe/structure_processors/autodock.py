@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -2203,7 +2204,35 @@ class AutoDockVinaLigandPoseRescue(AutoDockProcessorBase):
 
     def __init__(self, **kwargs):
         self.docking_failure_policy = docking_failure_policy("autodock_vina", kwargs)
+        self.vina_seed = kwargs.get("vina_seed")
+        if self.vina_seed is not None and (type(self.vina_seed) is not int or not 1 <= self.vina_seed < 2**31):
+            raise ValueError("vina_seed must be an integer in [1, 2147483647]")
         super().__init__(**kwargs)
+
+    def seed_trajectory_bank(self, seed):
+        super().seed_trajectory_bank(seed)
+        self.rng = np.random.default_rng(random.Random(
+            f"trajectory-vina:{seed}:{self._event_alias()}"
+        ).getrandbits(128))
+
+    def trajectory_assets(self):
+        from astrolabe.predocker_config import vina_trajectory_assets
+
+        return vina_trajectory_assets({
+            "vina_path": self.autodock_vina_executable, "obabel_path": self.obabel_executable,
+            "reference_structure_path": self.reference_structure_path,
+        })
+
+    def _snapshot_trajectory_native(self):
+        return {"version": 1, "numpy_rng": self.rng.bit_generator.state}
+
+    def _restore_trajectory_native(self, native):
+        if (not isinstance(native, dict) or native.get("version") != 1
+                or set(native) != {"version", "numpy_rng"}):
+            raise ValueError("Unsupported Vina trajectory RNG state")
+        restored = np.random.PCG64(0)
+        restored.state = native["numpy_rng"]
+        self.rng = np.random.Generator(restored)
 
     def _transform_one(self, assembly, path, *, on_dispatch):
         if self.docking_failure_policy is None:
@@ -2477,6 +2506,8 @@ class AutoDockVinaLigandPoseRescue(AutoDockProcessorBase):
             "--num_modes",
             str(num_modes if num_modes is not None else self.num_docking_modes),
         ]
+        if self.vina_seed is not None:
+            vina_cmd.extend(("--seed", str(self.vina_seed)))
 
         logging.info("Starting AutoDock Vina docking...")
         logging.info(f"Command: {' '.join(vina_cmd)}")

@@ -229,9 +229,15 @@ gate 随阶段记录保存引用、回退和 seed 分数，以及活动尝试次
 独立 Predocker 调用保存派生交付、处理器 bank 和动态位点，联合 RFD4 refill 用
 `GeneratedStructureRecord` 绑定候选及生成坐标。原生验收覆盖 AF3 GPU 短链，
 1URN 的 HADDOCK3 动态位点及单交付缓存，和使用 CFF 历史输入的定长、变长
-RFD4 普通轨迹。多 pose 的 Predocker 备选轮转仍待验收。
+RFD4 普通轨迹。普通 ProteinMPNN 也能恢复使用已缓存对齐参考、Vina 原生排名和
+`fallback_to_input` 的 Vina 处理器。处理器保留每个 pose 的坐标、bank 游标及
+NumPy 生成器的状态，恢复后继续用既有 bank 选择 RNG。显式 `vina_seed` 会传给
+原生可执行文件。科学合同绑定有效的 Vina 和 Open Babel 可执行文件、对齐参考，
+以及通过 `BABEL_LIBDIR` 显式指定的插件。
 活 pose 依赖能够保留拓扑、约束和能量状态的 PyRosetta 原生 codec，已登记运行时在
-启动预检中保留该限制。
+启动预检中保留该限制。启用前须以原运行修订的 PyRosetta 序列化构建实际保存并冷读
+已计分 Pose，验证原子与残基身份、折叠树和链映射、约束类型和参数，以及无需重新计分
+即可读取的能量状态和分项值。
 
 f102 CPU CLI 使用 `e0ae2f4` 基线，每组固定 seed 17 与每 Trial 一个共享位点预算。
 Sequence/Dummy/MCMC 对照各完成 1 次根评价、4 次 Trial、4 次阶段重评和 2 次 MCMC

@@ -1,6 +1,8 @@
 """Shared Predocker dispatch and default precedence for startup and runtime."""
 from collections.abc import Mapping
 import os
+from pathlib import Path
+import shutil
 
 SMALL_MOLECULE_METHODS = {
     "autodock_vina": "autodock_vina",
@@ -46,6 +48,28 @@ def merge_predocker_config(section, term, *, resolve=True):
     else:
         keys = (kind,)
     return merge_component_config(section, keys, term, resolve=resolve)
+
+
+def vina_trajectory_assets(options):
+    """Resolve the files a supported ordinary Vina trajectory will consume."""
+    assets = {}
+    for field in ("vina_path", "obabel_path"):
+        command = str(options.get(field) or "")
+        executable = shutil.which(command)
+        if executable is None:
+            raise ValueError(f"ordinary Vina recovery requires an executable {field}: {command!r}")
+        assets[field] = Path(executable).resolve(strict=True)
+    reference = options.get("reference_structure_path")
+    if not reference or not Path(reference).is_file():
+        raise ValueError("ordinary Vina recovery requires the readable aligned reference structure")
+    assets["reference_structure_path"] = Path(reference).resolve(strict=True)
+    if plugins := os.environ.get("BABEL_LIBDIR"):
+        directory = Path(plugins).resolve(strict=True)
+        modules = sorted(directory.glob("*.so"))
+        if not modules:
+            raise ValueError(f"ordinary Vina recovery cannot find Open Babel plugins in {directory}")
+        assets.update({f"obabel_plugin/{path.name}": path.resolve(strict=True) for path in modules})
+    return assets
 
 
 def fpocket_command(options):
