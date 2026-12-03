@@ -551,12 +551,19 @@ class LossEngine:
             protomers = self.runtime_context.protomers or {}
         except RuntimeError:
             protomers = {}
+        segments = self.runtime_context.get_const("segments", {}) or {}
+        lengths = {}
         for name, protomer in protomers.items():
             try:
-                length_value = int(getattr(protomer, "length", len(protomer.sequence)))
+                pending_length = any(
+                    getattr(segments.get(component), "pending_sequence", None) is not None
+                    for component in getattr(protomer, "components", ())
+                )
+                lengths[name] = (len(protomer.mutated_sequence) if pending_length
+                                 else int(getattr(protomer, "length", len(protomer.sequence))))
             except Exception:
-                length_value = 0
-            symbols[f"{name}_length"] = length_value
+                lengths[name] = None
+            symbols[f"{name}_length"] = lengths[name] or 0
 
         try:
             stage_manager = self.runtime_context.stage_manager
@@ -567,18 +574,8 @@ class LossEngine:
             if callable(all_oligos):
                 all_oligos = all_oligos()
             for oligo in all_oligos or []:
-                length = 0
-                for proto_name in oligo:
-                    proto_obj = protomers.get(proto_name)
-                    if proto_obj is None:
-                        length = 0
-                        break
-                    try:
-                        length += int(getattr(proto_obj, "length", len(proto_obj.sequence)))
-                    except Exception:
-                        length = 0
-                        break
-                symbols[f"{oligo}_length"] = length
+                parts = tuple(lengths.get(name) for name in oligo)
+                symbols[f"{oligo}_length"] = sum(parts) if None not in parts else 0
 
         try:
             step_value = self.runtime_context.step or 0
