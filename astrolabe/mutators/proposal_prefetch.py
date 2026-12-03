@@ -49,10 +49,8 @@ def _execute(client, dispatch, requests, request_ids, stop_sending, journal=None
     """Dispatch frozen inputs until the coordinator revokes further sends."""
     results, outcomes = {}, []
     for index, (request, proposal_id) in enumerate(zip(requests, request_ids, strict=True)):
-        if stop_sending.is_set():
-            if journal is not None:
-                discarded, error = journal.discarded(path, index)
-                return results, [*outcomes, *discarded], error
+        send = not stop_sending.is_set()
+        if not send and journal is None:
             outcomes.extend({"outcome": "not_sent"} for _ in requests[len(outcomes):])
             break
         previous_receipt = client.last_runtime_receipt
@@ -60,7 +58,7 @@ def _execute(client, dispatch, requests, request_ids, stop_sending, journal=None
             if journal is None:
                 result = request.dispatch(client, dispatch, proposal_id)
             else:
-                result = journal.execute(path, index, request, client, dispatch, proposal_id)
+                result = journal.execute(path, index, request, client, dispatch, proposal_id, send=send)
         except BaseException as error:
             unknown = bool(getattr(error, "outcome_unknown", False))
             details = {}
@@ -81,6 +79,9 @@ def _execute(client, dispatch, requests, request_ids, stop_sending, journal=None
                              "error_type": type(error).__name__, "error": str(error)})
             outcomes.extend({"outcome": "not_sent"} for _ in requests[len(outcomes):])
             return results, outcomes, error
+        if result is None:
+            outcomes.append({"outcome": "not_sent"})
+            continue
         results[request.alias] = result
         receipt = result.requests[-1]
         outcomes.append({**receipt, "runtime_request_id": receipt["request_id"], "outcome": "completed"})
@@ -176,6 +177,12 @@ class ProposalPrefetch:
         elif requests != pending.requests:
             self.discard("input_changed")
         return self._settle()
+
+    def require_verified(self):
+        """Surface a detached failure before a foreground operation is issued."""
+        pending = self.pending
+        if pending is not None and pending.future.result()[2] is not None:
+            self._settle()
 
     def _settle(self):
         pending = self.pending

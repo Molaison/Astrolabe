@@ -17,6 +17,7 @@ from astrolabe.mutator_config import (
     mutator_implementation, mutator_position_selector,
 )
 from astrolabe.predocker_config import referenced_predockers
+from .runtime import ContractConflict
 from .store import design_codec
 
 
@@ -226,19 +227,29 @@ class DurableTrajectory:
             raise FileExistsError(f"Ordinary trajectory journal already exists: {self.root_dir}")
         reference_codecs = PORTABLE_NATIVE_REFERENCE_CODECS + LEGACY_REFERENCE_CODECS
         names = ("native_prediction", "native_proposal_batch")
-        if ProposalBatchConfig.parse(args.mutator.proposal_batch).dispatch_count > 1:
+        settings = ProposalBatchConfig.parse(args.mutator.proposal_batch)
+        if settings.dispatch_count > 1:
             names += ("native_proposal_lookahead",)
         self.operations = {name: operation(
             name, TrajectoryCall, Blob, self._invoke,
             version="ordinary-trajectory/v1", model_identity=self.identity,
             result_codec=design_codec, paid_boundary=name, reference_codecs=reference_codecs,
         ) for name in names}
+        self.prefetch_journal = None
+        if settings.prefetch:
+            from astrolabe.mutators.prefetch_journal import PrefetchJournal
+
+            self.prefetch_journal = PrefetchJournal(self.identity)
+            adapter = self.prefetch_journal.operation
+            self.operations[adapter.descriptor.alias] = adapter
         self.parts = Components(self.operations)
-        self.requirements = self.parts.requirements(names)
+        self.requirements = self.parts.requirements(tuple(self.operations))
         self.runtime = Runtime(
             self.parts, root=self.root_dir, scientific_contract=self.identity,
             require_existing=recovery.resume,
         )
+        if self.prefetch_journal is not None:
+            self.prefetch_journal.runtime = self.runtime
         self.data = self.runtime.data
         try:
             self.previously_completed = self.runtime.load("run/manifest") is not None
@@ -372,6 +383,9 @@ class DurableTrajectory:
         from .native_scores import snapshot_scores
         from .portable_native_state import NUMERIC_TREE_CODEC, read_numeric_tree
 
+        if self.supply.prefetch is not None:
+            self.supply.prefetch.require_verified()
+
         def produce():
             with observe_proposal_input_files() as observed:
                 batch = function()
@@ -442,7 +456,6 @@ class DurableTrajectory:
 
     def _restore(self, parent, *, final=False):
         from .portable_native_state import DECISION_STATE_CODEC, read_numeric_tree, restore_decision_state
-        from .runtime import ContractConflict
 
         if parent == self._live:
             return
@@ -512,9 +525,7 @@ class DurableTrajectory:
         self.loss, self.stages, self.runtime_config = loss, stages, runtime_config
         self.supply = global_config.proposal_supply
         if self.supply.prefetch is not None:
-            from astrolabe.mutators.prefetch_journal import PrefetchJournal
-
-            self.supply.prefetch.journal = PrefetchJournal(self.root_dir / "prefetch")
+            self.supply.prefetch.journal = self.prefetch_journal
         self.initial_loader, self.initialize, self.advance = initial_loader, initialize, advance
         self.decisions = self.current = None
         self.context = LegacyContext()

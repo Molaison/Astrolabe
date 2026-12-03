@@ -12,6 +12,7 @@ import fcntl
 import json
 from pathlib import Path
 import sqlite3
+from threading import RLock
 
 from astrolabe.profiling import profiled
 
@@ -37,6 +38,8 @@ class ContractConflict(ValueError):
 
 
 class OutcomeUnknown(RuntimeError):
+    outcome_unknown = True
+
     def __init__(self, attempt: str):
         self.attempt = attempt
         super().__init__(f"Attempt {attempt} has no verified terminal outcome; automatic replay is blocked")
@@ -127,6 +130,7 @@ class Runtime:
         self.history = History(key_for(()), ())
         self._memory = {}
         self._connection = None
+        self._journal_lock = RLock()
         self._lock_file = None
         self._work = None
         self._preflight = None
@@ -138,7 +142,7 @@ class Runtime:
                 self.root.mkdir(parents=True, exist_ok=True)
                 self._lock_file = (self.root / "owner.lock").open("a+b")
                 fcntl.flock(self._lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                self._connection = sqlite3.connect(str(self.root / "journal.sqlite"))
+                self._connection = sqlite3.connect(str(self.root / "journal.sqlite"), check_same_thread=False)
                 self._connection.execute("PRAGMA synchronous=FULL")
                 # Reuse the rollback journal's allocation instead of unlinking
                 # and recreating it for every durable checkpoint. FULL still
@@ -171,6 +175,10 @@ class Runtime:
 
     @profiled("runtime.read")
     def _read(self, kind, name):
+        with self._journal_lock:
+            return self._read_record(kind, name)
+
+    def _read_record(self, kind, name):
         if self._connection is None:
             return deepcopy(self._memory.get((kind, name)))
         row = self._connection.execute("SELECT value FROM records WHERE kind=? AND name=?", (kind, name)).fetchone()
@@ -178,6 +186,10 @@ class Runtime:
 
     @profiled("runtime.write")
     def _write(self, kind, name, value):
+        with self._journal_lock:
+            self._write_record(kind, name, value)
+
+    def _write_record(self, kind, name, value):
         if self._closed:
             raise RuntimeError("Runtime is closed")
         payload = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
@@ -188,14 +200,16 @@ class Runtime:
                 self._connection.execute("INSERT OR REPLACE INTO records VALUES (?,?,?)", (kind, name, payload))
 
     def _records(self, kind):
-        if self._connection is None:
-            return {name: deepcopy(value) for (k, name), value in self._memory.items() if k == kind}
-        return {name: json.loads(value) for name, value in
-                self._connection.execute("SELECT name,value FROM records WHERE kind=?", (kind,))}
+        with self._journal_lock:
+            if self._connection is None:
+                return {name: deepcopy(value) for (k, name), value in self._memory.items() if k == kind}
+            return {name: json.loads(value) for name, value in
+                    self._connection.execute("SELECT name,value FROM records WHERE kind=?", (kind,))}
 
     def _durable(self, *references):
         if self.root is not None:
-            self.data.persist(tuple(ref for ref in references if ref is not None))
+            with self._journal_lock:
+                self.data.persist(tuple(ref for ref in references if ref is not None))
 
     @profiled("runtime.save")
     def save(self, name, value, codec=design_codec):
@@ -327,9 +341,27 @@ class Runtime:
         from .continuation import complete
         return complete(self.call_continuation(named_round, operation, request, work_id=work_id))
 
-    def call_continuation(self, named_round, operation, request, *, work_id=None):
+    def call_detached(self, named_round, operation, request, *, work_id, seed, dispatch=True):
+        """Journal an explicitly seeded, single-writer transport from its worker thread.
+
+        The operation owns its entire private RNG stream. The worker must
+        settle before the Runtime closes and cannot share a slot with another
+        worker. A revoked call may inspect its existing status without sending.
+        """
+        from .continuation import complete
+        if type(seed) is not int or seed < 0:
+            raise ValueError("Detached transport requires a nonnegative explicit seed")
+        if operation.descriptor.alias in self.budgets:
+            raise ValueError("Detached transport does not support a shared boundary budget")
+        return complete(self.call_continuation(
+            named_round, operation, request, work_id=work_id,
+            _detached={"transport_seed": seed}, _dispatch=dispatch,
+        ))
+
+    def call_continuation(self, named_round, operation, request, *, work_id=None,
+                          _detached=None, _dispatch=True):
         """Same durable begin/finalize lifecycle, suspended only by its live owner."""
-        if self._work is None:
+        if self._work is None and _detached is None:
             raise RuntimeError("Runtime.call requires a bound work entry")
         if not named_round or named_round.startswith("/") or ".." in named_round.split("/"):
             raise ValueError("Calls require a stable relative named_round")
@@ -342,16 +374,25 @@ class Runtime:
         registered = self.operations.get(descriptor.alias)
         if registered is not operation or descriptor.alias not in self._declared:
             raise ValueError(f"Undeclared operation {descriptor.alias!r}")
-        preparation_rng = capture_random_state()
+        def capture():
+            return capture_random_state() if _detached is None else _detached
+
+        def restore(state):
+            if _detached is None:
+                restore_random_state(state)
+            elif _detached != state:
+                raise ContractConflict("Detached transport seed changed")
+
+        preparation_rng = capture()
         try:
             prepared = operation.prepare(request)
         except BaseException:
-            restore_random_state(preparation_rng)
+            restore(preparation_rng)
             raise
-        after_preparation = capture_random_state()
+        after_preparation = capture()
         if any(key_for(value) != key_for(after_preparation.get(name))
                for name, value in preparation_rng.items()):
-            restore_random_state(preparation_rng)
+            restore(preparation_rng)
             raise ValueError("Operation preparation consumed RNG; use a named scientific operation")
         for requirement in prepared.requirements:
             component = self.operations.get(requirement.component)
@@ -374,7 +415,7 @@ class Runtime:
         if previous is not None:
             if previous["status"] == "completed":
                 receipt = self.data.get(_blob(previous["rng"]), design_codec)
-                restore_random_state(self.data.get(receipt.after, design_codec))
+                restore(self.data.get(receipt.after, design_codec))
                 result = self.data.get(_blob(previous["result"]), descriptor.result_codec)
                 self._validate_result(operation, prepared, result)
                 return self._deliver(operation, result)
@@ -385,15 +426,17 @@ class Runtime:
                 raise OutcomeUnknown(slot)
             if previous["status"] == "failed":
                 receipt = self.data.get(_blob(previous["rng"]), design_codec)
-                restore_random_state(self.data.get(receipt.after, design_codec))
+                restore(self.data.get(receipt.after, design_codec))
                 raise RecordedFailure(previous.get("error", f"Attempt {slot} failed"))
-        else:
+        if not _dispatch:
+            return None
+        if previous is None:
             boundary = prepared.paid_boundary
             if boundary in self.budgets:
                 used = sum(row["boundary"] == boundary for row in self._records("attempt").values())
                 if used >= self.budgets[boundary]:
                     raise BudgetExhausted(f"{boundary}: operation budget exhausted")
-            before = self.data.put(capture_random_state(), design_codec)
+            before = self.data.put(capture(), design_codec)
             key_ref = self.data.put(key, design_codec)
             inputs_ref = self.data.put(prepared.inputs, design_codec)
             self._durable(request_ref, key_ref, inputs_ref, before, *prepared.references)
@@ -404,7 +447,7 @@ class Runtime:
             self._write("attempt", slot, previous)
         # A reserved-but-unissued call may resume; issued work never auto-replays.
         before = _blob(previous["before"])
-        restore_random_state(self.data.get(before, design_codec))
+        restore(self.data.get(before, design_codec))
         previous["status"] = "issued"
         self._write("attempt", slot, previous)
         returned = False
@@ -417,7 +460,7 @@ class Runtime:
             returned = True
             reference = self.data.put(result, descriptor.result_codec)
             self._validate_result(operation, prepared, result)
-            after = self.data.put(capture_random_state(), design_codec)
+            after = self.data.put(capture(), design_codec)
             receipt_ref = self.data.put(RNGReceipt(before, after, self.scientific_contract), design_codec)
             self._durable(reference, receipt_ref)
         except BaseException as error:
@@ -438,7 +481,7 @@ class Runtime:
                     unknown = not terminal
                 previous.update(status="unknown" if unknown else "failed",
                                 error=f"{type(error).__name__}: {error}")
-                after = self.data.put(capture_random_state(), design_codec)
+                after = self.data.put(capture(), design_codec)
                 receipt_ref = self.data.put(RNGReceipt(before, after, self.scientific_contract), design_codec)
                 self._durable(receipt_ref)
                 previous["rng"] = _blob_record(receipt_ref)
