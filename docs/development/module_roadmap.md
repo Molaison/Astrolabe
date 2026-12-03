@@ -54,7 +54,7 @@ Beads 的 `Astrolabe-izo` 有 78 个子工单，76 个已关闭，`.54` 阻塞�
 | 03 | 同一 typed Trial 可由多种策略调用 | 通过 | 正式 `DesignRun` CPU 示例跑通 trajectory、beam、population。已完成的 beam 可重新读取同一选择。[组合接口](../../astrolabe/design/composition.py) · [示例](../../examples/02_composable_sequence_search.py) |
 | 04 | 各家族的初始化、结构变换、选取、conditioning、packing 和提案可组成完整 typed 任务 | 实现不完整 | `PackRequest`、`ChooseArtifactRequest` 已有类型，完整配置示例的 `repeat_design` 及其通用操作 factory 无对应运行入口。现有核心和指定组合可执行。[目标用法](05_unified_framework_usage.md) · [运行 factory](../../astrolabe/configuration.py) |
 | 05 | 默认轨迹、直接组合、branch 和 collection 共用搜索驱动 | 通过 | Dummy/Sequence 的 `execution.json` 记录 `astrolabe.design.coordinator`。兼容入口和 branch/collection 从配置或 `ControlRun` 汇入 `drive()`。[入口矩阵](07_repository_control_audit.md) · [驱动](../../astrolabe/design/coordinator.py) |
-| 06 | 含普通提案批和 Predocker 的轨迹可跨进程恢复，保留父状态、RNG 和请求 | 普通及原生恢复扩展，仍有能力边界 | MCMC/XMix CPU 预取及 Sequence 有序评价共用 Runtime。普通 ProteinMPNN、活阶段 gate、AF3 GPU、HADDOCK3 动态位点与缓存、按原生排名建立的 Vina 多 pose 缓存、定长和变长 RFD4 均有跨进程对照。活 Pose 等待同修订的原生序列化构建。[恢复合同和验收](../architecture_convergence.md#ordinary-trajectory-recovery) |
+| 06 | 含普通提案批和 Predocker 的轨迹可跨进程恢复，保留父状态、RNG 和请求 | 15/16，活 Pose 阻塞 | MCMC/XMix CPU 预取及 Sequence 有序评价共用 Runtime。普通 ProteinMPNN、活阶段 gate、AF3 GPU、HADDOCK3 动态位点与缓存、按原生排名建立的 Vina 多 pose 缓存、定长和变长 RFD4 均有跨进程对照。活 Pose 等待同修订的原生序列化构建。[恢复合同和验收](../architecture_convergence.md#ordinary-trajectory-recovery) |
 
 ### 安装、常驻和优化
 
@@ -75,11 +75,11 @@ Beads 的 `Astrolabe-izo` 有 78 个子工单，76 个已关闭，`.54` 阻塞�
 | 14 | E2 区分 AF3 代表坐标和兼容分数的原生样本 | 通过 | 双 seed × 双样本归档中，代表 CIF 来自 18/0，旧置信度归约 seed 17。Core 发布四个独立身份及实际能核对的轴。[原生归档回放](../../verification/evaluator_unification/af3-native-archive-replay.log) |
 | 15 | E2 其他后端交付可供逐样本 Selector 使用的原生轴及配置型 Raw | 部分完成 | Chai-1 捕获原生 CIF writer 的 token 标签。Protenix 用输入 entity、原生 atom/token 特征及逐样本坐标核对 rank。OpenDDE 已验收布局以原生 CIF serial 和全量 atom-to-token 连接指标。显式非 AF3 样本 Loss 使用配置型 Raw v2。Mol-1 双链归档通过 CLI 冷读。仅有摘要或缺少原生位置映射的布局保留缺项。[逐样本交接与覆盖](09_selector.md#selector-loss-evidence) · [样本 Raw](../../astrolabe/design/configured_sample_confidence.py) |
 | 16 | E2 Refold 的直接 Evaluator 调用发布同等可消费的样本来源 | 部分完成 | AF3 和 Protenix 的 `refold-run` 发布同次响应的 Core 样本。冷读核对 2 份既有原生样本、8 份受控回放样本及其选中坐标，另验证旧回执、错轴、失败和无派发复用。两后端的原生多样本 Refold 待取证，Protenix 的原生物理轴需在该入口复验。[交付与验收](08_evaluator_score_execution.md#refold-core-samples) |
-| 17 | E3 后端按实际 prepare、execute、finalize 和设备完成点交付资源 | 实现不完整 | AF3 native pipeline 已拆段。RF3、Chai-1 等仍有整段原生调用，已有适配器的 `prepare_input` 与 `prepare_output` 不足以区分模型内部资源边界。[阶段合同](08_evaluator_score_execution.md#阶段的资源与数据生命周期) · [待拆分入口](10_evaluator_unification_remaining.md) |
+| 17 | E3 后端按实际 prepare、execute、finalize 和设备完成点交付资源 | 未闭合 | AF3 native pipeline 已拆段。RF3、Chai、Boltz、RhoFold、Mol-1 和 OpenDDE 的候选阶段实现及适用原生回执由 `Astrolabe-izo.79` 跟踪，逐变体确认设备边界和数值。[阶段合同](08_evaluator_score_execution.md#阶段的资源与数据生命周期) · [待拆分入口](10_evaluator_unification_remaining.md) |
 | 18 | E3 AF3 指定形状的设备完成、双 worker 和补位 | 通过 | `.26` 的固定 GPU/形状回放有四轮前向重叠、第三条轨迹补位、12 份代表坐标对照、51 笔租约释放。其他形状和后端另行取证。[AF3 验收](08_evaluator_score_execution.md#2026-12-02-审查续验) |
 | 19 | E1 Zfold typed 二级结构进入所选权重并交付 Rosetta | 外部阻塞 | CPU 已投影两路输入。固定 `both` 模式需要 48 输入通道，已核对的两个上游发布包都只有 47 通道 LM 权重。真实前向与交付仍缺。[资产条件](10_evaluator_unification_remaining.md) |
 | 20 | 跨迭代只复用依赖仍有效的 AF3 与 Selector 准备产物 | 通过 | AF3 只复用不可变 MSA/template 中间项，重建突变影响的特征。Selector 只变 D 链时复用 A/B 索引及无关几何，结果对照当轮全量准备一致。[AF3 回放](../../verification/evaluator_unification/af3-incremental-preparation.md) · [Selector 回放](../../verification/selector/preparation-replay.md) |
-| 21 | RF3／Protenix 准备复用经过真实整段和更大输入对照 | 准备通过，Protenix 整段未通过 | RF3 8 对缓存开关和 8 对无缓存重复的原子坐标逐值一致。Protenix 在双链各 301 行 A3M 等输入上通过准备值和 RNG 对照。8 对无缓存重复也全部超过 0.001 Å，恢复的单链 A20 已定位到原生 CUDA `scatter_add_`。整段仍未取得精确等价和稳定提速证据。[配对与计时](../../verification/rf3_preparation/20261203_replay.md) · [原生算子对照](../../verification/rf3_preparation/20261203_protenix_attribution.md) |
+| 21 | RF3／Protenix 准备复用经过真实整段和更大输入对照 | 准备通过，Protenix 整段未通过 | RF3 8 对缓存开关和 8 对无缓存重复的原子坐标逐值一致。Protenix 在双链各 301 行 A3M 等输入上通过准备值和 RNG 对照。8 对无缓存重复也全部超过 0.001 Å，恢复的单链 A20 已定位到原生 CUDA `scatter_add_`。整段精确等价和端到端提速证据由 `Astrolabe-izo.79` 跟踪。[配对与计时](../../verification/rf3_preparation/20261203_replay.md) · [原生算子对照](../../verification/rf3_preparation/20261203_protenix_attribution.md) |
 
 ### Selector 与 Loss
 
@@ -91,7 +91,7 @@ Beads 的 `Astrolabe-izo` 有 78 个子工单，76 个已关闭，`.54` 阻塞�
 | 25 | S3 跨请求冻结参考并显式映射到被测样本 | 通过 | 公开 `freeze_reference` 绑定请求、装配、样本和原坐标。5 个样本 Loss 消费显式配对。10 个场景核对聚合物、配体、方向轴、缺失、歧义、错来源和坐标改写，typed Raw 冷读新增模型求值为 0。[冻结参考合同](09_selector.md#跨请求冻结参考与原子配对astrolabe-izo18) |
 | 26 | L0 保留旧 iPAE 口径并拒绝同名覆盖 | 通过 | `LossRegistry` 拒绝重名，分别注册接触 `ipae_min` 和区块 `interchain_pae_block_min`。三链复合物、双样本的真实 LossEngine 对照区分两者并核对 gate。[L0 对照](loss.md#ipae-l0) |
 | 27 | L2 显式 AF3 冻结评分、覆盖检查和冷恢复 | 通过 | typed 和配置型 AF3 在 Raw 前发布冻结查询。任务 alias 显式选权重目录时，已修复被覆盖的站点默认路径仍阻止启动的问题。原配置受控回放得 0.70，冷导入改分项权重得 1.60，新增 0 次求值。实际选中的权重目录缺失会在派发前拒绝，已签发但无 Raw 的请求继续保留 unknown。[冻结协议](loss.md#default-confidence) · [Raw 回放](../../verification/evaluator_unification/izo29-raw-requery/README.md) |
-| 28 | L2 普通轨迹自动交付自身可用的默认逐样本置信度及无 PAE 矩阵协议 | 实现不完整 | `search.prediction_artifact: af3_frozen_confidence` 覆盖明确的配置型 AF3 路线，普通轨迹仍按选中的 legacy/显式样本 Loss 分派及出分。未达到其他模型与普通轨迹的默认交付范围。[默认产出合同](loss.md#默认产出) · [普通评估入口](../../run.py) |
+| 28 | L2 普通轨迹自动交付自身可用的默认逐样本置信度及无 PAE 矩阵协议 | 候选部分验收，尚未合入 | 主线的 `search.prediction_artifact: af3_frozen_confidence` 覆盖明确的配置型 AF3 路线。普通和隔离入口的统一 Raw 候选已有 30/40 实跑冷读，完整家族矩阵与 Protenix 配对差异由 `Astrolabe-izo.79` 跟踪。[默认产出合同](loss.md#默认产出) · [普通评估入口](../../run.py) |
 | 29 | L2 混合 IPSAE2 覆盖剩余输入和归约边界 | 通过 | 同一 AF3 请求的两个原生样本对照 IPSAE2 0.1.13 的 16 个方向，包含 DNA、修饰核苷酸和混合归约，实测 `d0=3.08126 Å`。旧串行与隔离 Raw 均经公开冷恢复。独立根仅改目标权重由 0.83844 变为 0.90023，四种超覆盖请求在派发前拒绝。无帧缺项用真实样本的蛋白计分域做零参考帧控制。[验收](../../verification/evaluator_unification/20261203-mixed-ipsae2.md) |
 | 30 | L3 更广结构指标复用同一选择及指标方法 | 通过 | 9 族 133 个有效 `_type` 逐入口核对，105 个通过局部 Selector，14 个通过整链限制及非法粒度拒绝，13 个复现既有协议，1 个修复 ODesign 原生 TM-score 读出。14 个旧 YAML 阶段保留分项、目标和判断，整链专用方法保留其原生作用范围。[逐入口和回执](../../verification/selector/structural-metrics/README.md) |
 | 31 | L4 Loss 与 Predocker 读取指定发布者的限定标量 | 通过 | CPU 轨迹在两个阶段分别读取指定 Dummy alias 的 0.65 和 0.82，下一步同分拒绝。Rosetta 则按指定 reference state 或 replicate 发布已核验的标量。[共享解析对照](../../verification/evaluator_unification/qualified-score-reference.md) · [Rosetta 合同](loss.md#rosetta-scalar-reference) |
@@ -106,7 +106,7 @@ Beads 的 `Astrolabe-izo` 有 78 个子工单，76 个已关闭，`.54` 阻塞�
 | 35 | L4 旧 Vina benchmark 迁离 `autodock_penalty` | 待决定失败语义 | 7 个分支各对照旧策略、提前拒绝和显式回退。软失败后，旧策略继续评价并读 100 惩罚，提前拒绝会改变调用数，显式回退可能改变接受结果。原基准保留现用目标，候选作为独立 overlay。[软失败对照](loss.md#vina-benchmark-的迁移取决于失败时的搜索语义) |
 | 36 | P4 每个后端通过实际变换和下游消费对照 | 缺验收 | 原生 Vina 和几个几何处理器有通过证据。AutoDock-GPU、PLACER、HADDOCK3 实际命令及能产出有效 pocket 的 fpocket 还缺这里要求的下游对照。[逐后端验收](../architecture_convergence.md#predocker-unification-acceptance) |
 | 37 | M0–M3 提案批使用统一 daemon 请求、预算和序列–结构 handoff | 通过 | 公开 `--proposal-only` 与普通 Trial 有 CPU、原生家族及已记录的 RFD4 GPU 实测。无序顺序对照和有序 stack 能核对实际下游候选。重构资格按长度范围管理。[提案批家族实测](../architecture_convergence.md#all-mutator-proposal-adapters) |
-| 38 | M4／框架全量迁移完成后退役仍使用旧共享状态的提案入口 | 部分默认迁移，旧入口仍在用 | 普通 MCMC、PoreBlocker、XMix、ESM2、ESM-IF1、ESM3 和已验收的 daemon MPNN 接入请求局部提案。保留旧抽样顺序、预算、接受和阶段结果，旧 YAML 仍可打开。其他家族及特殊执行条件仍需逐条比较普通轨迹。[Mutator 迁移验收](mutator.md#mutator-downstream-acceptance) · [框架退役范围](03_unified_framework.md#完整能力迁移与退役) |
+| 38 | M4／框架全量迁移完成后退役仍使用旧共享状态的提案入口 | 默认路径通过，旧入口仍在用 | 22 对普通 CLI 对照保留抽样、预算、接受和阶段结果。新增原生复验覆盖 DynamicMPNN、NA-MPNN、DPLM、CarbonDesign、MotifBreaker、Proton、vdM 及 RFD4，包括动态候选、固定链、pre-update、状态诊断和阶段 gate。仍可显式选择 `trajectory_mode: legacy`，完整退役待剩余框架调用方迁移。[Mutator 迁移验收](mutator.md#mutator-downstream-acceptance) · [框架退役范围](03_unified_framework.md#完整能力迁移与退役) |
 | 39 | M2 三档 MPNN 使用本档真实输入和样本口径 | 通过 | 同两份结构和 ProteinMPNN 资产的 CPU 对照中，`probability` 各状态消费两批共六样本，`tied` 一次原生调用交付六份联合样本，`logits` 两次条件打分且无原生抽样。其他 MPNN 按各自支持范围拒绝切档。[三档实测](../architecture_convergence.md#mutator-daemon-audit-follow-up) |
 | 40 | M3 同父供给、预取和换父停发保持 Trial 顺序 | 通过 | CPU 开关对照每组派发四次，候选、顺序和接受一致。历史记录含接受后停发、已发未知不重发及阶段回退。已验收预取限无序 sequence-only MCMC/XMix。[预取回放](../../verification/trial/proposal-prefetch.md) |
 
