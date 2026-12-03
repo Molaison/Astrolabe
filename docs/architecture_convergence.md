@@ -234,10 +234,22 @@ RFD4 普通轨迹。普通 ProteinMPNN 也能恢复使用已缓存对齐参考�
 NumPy 生成器的状态，恢复后继续用既有 bank 选择 RNG。显式 `vina_seed` 会传给
 原生可执行文件。科学合同绑定有效的 Vina 和 Open Babel 可执行文件、对齐参考，
 以及通过 `BABEL_LIBDIR` 显式指定的插件。
-活 pose 依赖能够保留拓扑、约束和能量状态的 PyRosetta 原生 codec，已登记运行时在
-启动预检中保留该限制。启用前须以原运行修订的 PyRosetta 序列化构建实际保存并冷读
-已计分 Pose，验证原子与残基身份、折叠树和链映射、约束类型和参数，以及无需重新计分
-即可读取的能量状态和分项值。
+
+场景 07 在 f102 CPU 用 #33 的 A/B/C 夹具实测。Vina 和 Open Babel 发布了 5 个
+配体坐标各异的 pose，原生排名首位为 pose 0。NumPy RNG 在连续和冷恢复两臂都按
+`3、4、3、3` 从 bank 领取，首次领取后切断的对照与连续运行的 5 行 Decision 一致。
+连续臂调用 Vina 一次，切断臂在重启前调用一次，冷恢复新增调用 0 次。独立的已发未知
+对照也在冷恢复时新增调用 0 次。同路径修改对齐参考时，Runtime 在派发前拒绝，
+还原参考后完成冷读。回执见 `evidence/06/close/vina/comparison.json` 和
+`evidence/06/close/vina/reference-bound`。
+
+场景 09 的两件 a13 镜像均为 PyRosetta `5e498f1409`，登记的 `2025.43` 对照和
+这两件镜像对已计分、带约束的双链 Pose 均在 `__cereal_getstate__` 抛出
+`NotImplementedError`，提示需要 `--serialization` 构建。启动预检继续拦截活 Pose
+恢复。启用前须用原修订的 PyRosetta 序列化构建和匹配数据库实际保存并冷读已计分
+Pose，核对原子与残基身份、折叠树和链映射、约束的类型和参数，以及未经重新计分的
+权重、能量状态、总能量和分项值。探针与门槛见
+`evidence/06/close/pose-capability/README.md`，后续由 `Astrolabe-izo.85` 跟踪。
 
 f102 CPU CLI 使用 `e0ae2f4` 基线，每组固定 seed 17 与每 Trial 一个共享位点预算。
 Sequence/Dummy/MCMC 对照各完成 1 次根评价、4 次 Trial、4 次阶段重评和 2 次 MCMC

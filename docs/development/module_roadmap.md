@@ -54,7 +54,7 @@ Beads 的 `Astrolabe-izo` 有 78 个子工单，76 个已关闭，`.54` 阻塞�
 | 03 | 同一 typed Trial 可由多种策略调用 | 通过 | 正式 `DesignRun` CPU 示例跑通 trajectory、beam、population。已完成的 beam 可重新读取同一选择。[组合接口](../../astrolabe/design/composition.py) · [示例](../../examples/02_composable_sequence_search.py) |
 | 04 | 各家族的初始化、结构变换、选取、conditioning、packing 和提案可组成完整 typed 任务 | 实现不完整 | `PackRequest`、`ChooseArtifactRequest` 已有类型，完整配置示例的 `repeat_design` 及其通用操作 factory 无对应运行入口。现有核心和指定组合可执行。[目标用法](05_unified_framework_usage.md) · [运行 factory](../../astrolabe/configuration.py) |
 | 05 | 默认轨迹、直接组合、branch 和 collection 共用搜索驱动 | 通过 | Dummy/Sequence 的 `execution.json` 记录 `astrolabe.design.coordinator`。兼容入口和 branch/collection 从配置或 `ControlRun` 汇入 `drive()`。[入口矩阵](07_repository_control_audit.md) · [驱动](../../astrolabe/design/coordinator.py) |
-| 06 | 含普通提案批和 Predocker 的轨迹可跨进程恢复，保留父状态、RNG 和请求 | 15/16，活 Pose 阻塞 | MCMC/XMix CPU 预取及 Sequence 有序评价共用 Runtime。普通 ProteinMPNN、活阶段 gate、AF3 GPU、HADDOCK3 动态位点与缓存、按原生排名建立的 Vina 多 pose 缓存、定长和变长 RFD4 均有跨进程对照。活 Pose 等待同修订的原生序列化构建。[恢复合同和验收](../architecture_convergence.md#ordinary-trajectory-recovery) |
+| 06 | 含普通提案批和 Predocker 的轨迹可跨进程恢复，保留父状态、RNG 和请求 | 15/16，活 Pose 阻塞 | MCMC/XMix CPU 预取及 Sequence 有序评价共用 Runtime。普通 ProteinMPNN、活阶段 gate、AF3 GPU、HADDOCK3 动态位点与缓存、按原生排名建立的 Vina 多 pose 缓存、定长和变长 RFD4 均有跨进程对照。Vina 场景 07 冷恢复沿用原 bank，领取顺序与连续运行一致，零新增 Vina 调用。活 Pose 场景 09 等待同修订的原生序列化构建与往返验收，由 `Astrolabe-izo.85` 跟踪。[恢复合同和验收](../architecture_convergence.md#ordinary-trajectory-recovery) |
 
 ### 安装、常驻和优化
 
