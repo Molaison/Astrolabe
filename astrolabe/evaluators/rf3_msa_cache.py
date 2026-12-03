@@ -41,6 +41,7 @@ class _CachedMSARows:
     def __init__(self, transform, polymer_types):
         self.transform = transform
         self.polymer_types = polymer_types
+        self.reuse_enabled = os.environ.get("ASTROLABE_PREPARATION_REUSE") != "off"
         self.entries = OrderedDict()
         self.size = 0
 
@@ -70,6 +71,8 @@ class _CachedMSARows:
 
     @profiled("rf3.msa_rows")
     def _load_rows(self, data):
+        from atomworks.ml.transforms.msa import msa as native_msa
+
         transform = self.transform
         if not transform.use_paths_in_chain_info or transform.msa_cache_dir is not None:
             return self._native_forward(data, reason="unsupported_source")
@@ -77,7 +80,15 @@ class _CachedMSARows:
         atoms = data["atom_array"]
         chain_info = data["chain_info"]
         polymer_chains = np.unique(atoms.chain_id[np.isin(atoms.chain_type, self.polymer_types)])
+        if not self.reuse_enabled:
+            result = self._native_forward(data, reason="reuse_disabled")
+            self._observe(polymer_chains, {}, {}, result["polymer_msas_by_chain_id"], result)
+            return result
+
         encoding = locale.getpreferredencoding(False)
+        # The resident entries follow the actual loader and parser, including
+        # their encoding tables. A replaced native parser cannot reuse old rows.
+        loader = (type(transform).forward, native_msa.load_msa_data_from_path)
         sources = {}
         hits = {}
         misses = {}
@@ -96,6 +107,7 @@ class _CachedMSARows:
                 continue
             contents, version = snapshot
             key = (
+                loader,
                 info["chain_type"],
                 info["processed_entity_canonical_sequence"],
                 info["processed_entity_non_canonical_sequence"],
@@ -137,19 +149,24 @@ class _CachedMSARows:
             for chain_id in polymer_chains
             if chain_id in hits or chain_id in loaded
         }
-        if child_environment():
-            event(
-                "rf3.msa_rows.delivery",
-                polymer_chains=list(map(str, polymer_chains)),
-                cache_hits=list(map(str, hits)),
-                cache_misses=list(map(str, misses)),
-                native_chains=list(map(str, loaded)),
-                row_shapes={
-                    str(chain): {name: list(array.shape) for name, array in rows.items()}
-                    for chain, rows in data["polymer_msas_by_chain_id"].items()
-                },
-            )
+        self._observe(polymer_chains, hits, misses, loaded, data)
         return data
+
+    def _observe(self, polymer_chains, hits, misses, loaded, data):
+        if not child_environment():
+            return
+        event(
+            "rf3.msa_rows.delivery",
+            reuse_enabled=self.reuse_enabled,
+            polymer_chains=list(map(str, polymer_chains)),
+            cache_hits=list(map(str, hits)),
+            cache_misses=list(map(str, misses)),
+            native_chains=list(map(str, loaded)),
+            row_shapes={
+                str(chain): {name: list(array.shape) for name, array in rows.items()}
+                for chain, rows in data["polymer_msas_by_chain_id"].items()
+            },
+        )
 
 
 def reuse_rf3_msa_rows(pipeline):
