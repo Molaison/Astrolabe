@@ -124,12 +124,13 @@ class NAMPNNRunner:
             "extra_args": dict(self.extra_args),
         }
         logger.info("Running NA-MPNN design for %s", structure_path.name)
+        receipt = None
         if proposal_seed is not None:
             self._request_proposal(payload)
         elif self.execution_mode == "subprocess":
             self._run_subprocess(payload)
         else:
-            self._request_daemon(payload)
+            receipt = self._request_daemon(payload)
 
         expected_fasta = job_dir / "seqs" / f"{self._structure_basename(structure_path)}.fa"
         fasta_files = [expected_fasta]
@@ -153,6 +154,15 @@ class NAMPNNRunner:
         best_entry["job_dir"] = job_dir
         best_entry["fasta_path"] = best_fasta_path
         best_entry["probabilities"] = self._load_specificity_matrix(job_dir, structure_path)
+        if receipt is not None:
+            from astrolabe.model_execution import record_native_proposal_receipt
+
+            entries = [entry for entry in self._parse_fasta(best_fasta_path)
+                       if "id" in entry["metadata"] and "overall_confidence" in entry["metadata"]]
+            record_native_proposal_receipt({
+                **receipt, "native_fasta_ids": [int(entry["metadata"]["id"]) for entry in entries],
+                "fasta_path": str(best_fasta_path),
+            })
         return best_entry
 
     @guarded_device("na_mpnn")
@@ -230,9 +240,8 @@ class NAMPNNRunner:
             "extra_args": dict(self.extra_args),
         }
 
-    def _request_daemon(self, payload) -> None:
+    def _request_daemon(self, payload):
         from astrolabe.model_daemon import DaemonSpec, OwnedModelDaemon
-        from astrolabe.model_execution import record_native_proposal_receipt
 
         with self._daemon_lock:
             if getattr(self, "_cleanup_pending", False):
@@ -264,12 +273,12 @@ class NAMPNNRunner:
             self.last_runtime = response.get("runtime")
             self.lifecycle = self.model_metadata["runtime_lifecycle"]
             if self.last_runtime and self.last_runtime.get("request_id") == request_id:
-                record_native_proposal_receipt({
+                return {
                     "request_id": request_id, "model_id": self.last_runtime.get("model_id"),
                     "pid": daemon.pid, "device": self.model_metadata.get("device"),
                     "stages": self.last_runtime.get("stages", ()),
-                    "samples": self.batch_size * self.number_of_batches,
-                })
+                }
+        return None
 
     def shutdown(self) -> None:
         with self._daemon_lock:

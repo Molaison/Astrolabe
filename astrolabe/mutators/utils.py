@@ -103,6 +103,12 @@ def _state_conflict_output_dir(runtime_config) -> Path:
     return Path(global_config.out_dir) / "mutator_state_conflicts"
 
 
+def state_conflict_output_path(runtime_config) -> Path:
+    step = _runtime_get(runtime_config, "step", getattr(global_config, "step", 0) or 0)
+    alias = _runtime_get(runtime_config, "current_mutator_alias", "unknown")
+    return _state_conflict_output_dir(runtime_config) / f"step_{int(step):03d}_{str(alias)}.csv"
+
+
 def _collect_state_proto_probabilities(
     evaluation_scores,
     mutation_output,
@@ -195,9 +201,9 @@ def _mean_distribution(values: np.ndarray) -> np.ndarray:
     if arr.ndim != 2:
         raise ValueError(f"Expected per-state probability matrix with shape (L,A), got {arr.shape}.")
     denom = arr.sum(axis=-1, keepdims=True)
-    if np.any(denom <= 0):
-        raise ValueError("State conflict diagnostics encountered non-positive probability row sum.")
-    return arr / denom
+    if not np.isfinite(arr).all() or np.any(arr < 0):
+        raise ValueError("State conflict diagnostics require finite, nonnegative probabilities.")
+    return np.divide(arr, denom, out=np.zeros_like(arr), where=denom > 0)
 
 
 def _js_divergence(p: np.ndarray, q: np.ndarray) -> np.ndarray:
@@ -255,8 +261,10 @@ def write_state_conflict_diagnostics(
                         f"State conflict diagnostics shape mismatch for protomer {proto_name!r}: "
                         f"{oligo_a} {probs_a.shape} vs {oligo_b} {probs_b.shape}."
                     )
-                jsd = _js_divergence(probs_a, probs_b)
-                for pos in range(probs_a.shape[0]):
+                comparable = (probs_a.sum(axis=-1) > 0) & (probs_b.sum(axis=-1) > 0)
+                positions = np.flatnonzero(comparable)
+                jsd = _js_divergence(probs_a[positions], probs_b[positions])
+                for pos, divergence in zip(positions, jsd, strict=True):
                     top_a_idx = int(np.argmax(probs_a[pos]))
                     top_b_idx = int(np.argmax(probs_b[pos]))
                     current_aa = sequence[pos] if pos < len(sequence) else ""
@@ -271,7 +279,7 @@ def write_state_conflict_diagnostics(
                             "current_aa": current_aa,
                             "oligo_a": oligo_a,
                             "oligo_b": oligo_b,
-                            "js_divergence": f"{float(jsd[pos]):.8g}",
+                            "js_divergence": f"{float(divergence):.8g}",
                             "top_aa_a": aa_order[top_a_idx],
                             "top_prob_a": f"{float(probs_a[pos, top_a_idx]):.8g}",
                             "top_aa_b": aa_order[top_b_idx],
@@ -286,9 +294,8 @@ def write_state_conflict_diagnostics(
                         }
                     )
 
-    output_dir = _state_conflict_output_dir(runtime_config)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    output_path = output_dir / f"step_{int(step):03d}_{str(mutator_alias)}.csv"
+    output_path = state_conflict_output_path(runtime_config)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
     fieldnames = [
         "step",
         "stage",

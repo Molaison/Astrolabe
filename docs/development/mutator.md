@@ -1,8 +1,8 @@
 # Mutator 开发合同
 
-**普通 Trial 省略 `proposal_batch` 时，MCMC、PoreBlocker、XMix、ESM2、ESM-IF1、ESM3 和已接入的 daemon MPNN 通过请求局部数据生成提案。** 它们沿用原 alias 顺序、随机流和阶段预算，接受与换阶段仍由原 Trial 提交。显式 `proposal_batch` 继续按既定批次规则组合候选。逐家族的原生验收和环境限制见[实施验收台账](../architecture_convergence.md#all-mutator-proposal-adapters)。
+**普通 Trial 省略 `proposal_batch` 时，各启用家族在本次 alias 的 Segment 队列中准备和核对编辑。** 协调器按配置顺序发布队列，`stack_pre_update` 在下一 alias 准备前物化。默认路由复用原生计算、本地兼容 owner、状态冲突诊断和 transition-consistency gate 的主输入与参考输入。接受与换阶段由原 Trial 提交。显式 `proposal_batch` 继续按原批次规则组合候选。逐家族的原生验收和环境限制见[实施验收台账](../architecture_convergence.md#all-mutator-proposal-adapters)。
 
-`mutator.trajectory_mode: legacy` 可在普通轨迹中显式选择原路由。`auto` 是默认值，按实际 Mutator 和执行方式选路。开启前置物化、当前阶段使用 transition-consistency gate、或 MPNN 使用状态冲突诊断、本地模型 owner 时，相关调用经过旧路由。显式批配置与 `trajectory_mode: legacy` 冲突。默认路由回执见 `mutation_proposals/<step>/<slot>.json`，包括实际工作序列、共享 Segment 编辑、预算及 daemon 请求。正式接受与阶段结果仍查 `scores.csv` 和运行审计。
+`mutator.trajectory_mode: legacy` 显式选择兼容普通入口，和 `proposal_batch` 互斥。默认入口的 `mutation_proposals/<step>/<slot>.json` 关联已接受修订、执行阶段、实际工作序列、当前 alias 的共享 Segment 编辑、整段替换和各阶段原生请求。已发布的诊断 CSV 仍沿用原字段并由提案回执引用。正式接受与阶段结果查 `scores.csv` 和运行审计。启用持久恢复时，只有当前 Runtime 对该家族和准备数据的接线支持恢复，且已发请求身份可核对，才继续使用提案结果。
 
 <a id="mutator-responsibility"></a>
 ## 输入、输出和归属

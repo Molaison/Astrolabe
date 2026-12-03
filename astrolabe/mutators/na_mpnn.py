@@ -132,6 +132,8 @@ class NAMPNNMutator(Mutator):
         evaluation_scores: StandardScores,
         runtime_config,
     ) -> Dict[str, Dict[str, object]]:
+        from astrolabe.mutators.proposal_specialized import coordinate_chains
+
         if self.predocker is not None:
             evaluation_scores = run_nested_predocker_on_scores(
                 self.predocker,
@@ -142,7 +144,9 @@ class NAMPNNMutator(Mutator):
             self.position_selector,
             evaluation_scores,
             protomers,
-            runtime_config=runtime_config,
+            runtime_config={
+                **(runtime_config or {}), "proposal_selector_protomers": global_config.protomers,
+            },
             mutator_alias=getattr(self, "alias", self.name),
         )
         ignored = set(global_config.ignored_complexes or [])
@@ -156,38 +160,32 @@ class NAMPNNMutator(Mutator):
             if complex_path is None:
                 raise ValueError(f"NAMPNN requires structure_path for oligomer {oligo_name!r}.")
 
-            proto_list: list[str] = []
-            designable_proto_list: list[str] = []
+            participants = {name: global_config.protomers[name] for name in oligo_name}
+            if any(proto.type not in self.supported_types for proto in participants.values()):
+                raise ValueError("NAMPNN only supports protein/RNA/DNA protomers.")
+            if len(participants) != len(oligo_name):
+                raise ValueError("NAMPNN requires distinct protomers for its physical chain axes.")
+            axis = coordinate_chains(
+                oligo_name, complex_path, self.supported_types, alias=self.alias,
+                protomers=participants, sequences={name: proto.sequence for name, proto in participants.items()},
+            )
             fixed_residues: list[str] = []
             excluded_by_proto: dict[str, set[int]] = {}
-
-            for proto in oligo_name:
-                proto_obj = protomers.get(proto)
-                if proto_obj is None:
-                    raise ValueError(f"Unknown protomer {proto!r} referenced by oligomer {oligo_name!r}.")
-                if proto_obj.type not in self.supported_types:
-                    raise ValueError(
-                        "NAMPNN only supports protein/RNA/DNA protomers. "
-                        f"Found unsupported protomer {proto!r} (type={proto_obj.type}) "
-                        f"in oligomer {oligo_name!r}."
-                    )
-
-                proto_list.append(proto)
-                excluded = set(int(pos) for pos in (excluded_positions.get(proto, []) or []))
-                excluded_by_proto[proto] = excluded
-
-                mutable_mask = self._mutable_mask(proto_obj)
-                designable = []
-                for idx in range(proto_obj.length):
-                    can_design = bool(mutable_mask[idx]) and idx not in excluded
-                    if can_design:
-                        designable.append(idx)
-                    else:
-                        fixed_residues.append(f"{proto}{idx + 1}")
-                if designable:
-                    designable_proto_list.append(proto)
-
-            if not proto_list or not designable_proto_list:
+            mutable_by_proto = {name: self._mutable_mask(proto) for name, proto in participants.items()}
+            chains, design_chains = {}, {}
+            for chain, proto, position, residue, _ in axis:
+                chains[chain] = proto
+                if proto not in excluded_by_proto:
+                    excluded_by_proto[proto] = set(excluded_positions.get(proto, ()))
+                excluded = excluded_by_proto[proto]
+                if (proto in protomers and mutable_by_proto[proto][position] and position not in excluded
+                        and not (self.runner.design_na_only and participants[proto].type == ProtomerTypes.PROTEIN)):
+                    design_chains[chain] = proto
+                else:
+                    fixed_residues.append(residue)
+                    excluded.add(position)
+            designable_proto_list = list(design_chains.values())
+            if not designable_proto_list:
                 continue
 
             designed_types = {protomers[proto].type for proto in designable_proto_list}
@@ -203,10 +201,12 @@ class NAMPNNMutator(Mutator):
 
             mutation_input_features[oligo_name] = {
                 "structure_path": complex_path,
-                "protos": proto_list,
-                "chains_to_design": ",".join(designable_proto_list),
+                "protos": list(chains.values()),
+                "designed_protos": designable_proto_list,
+                "chains": chains,
+                "chains_to_design": ",".join(design_chains),
                 "fixed_residues": fixed_residues,
-                "parse_these_chains_only": "".join(proto_list),
+                "parse_these_chains_only": "".join(chains),
                 "excluded": excluded_by_proto,
             }
 
@@ -325,8 +325,9 @@ class NAMPNNMutator(Mutator):
             probability_map = self._extract_probability_map(
                 design_result.get("probabilities"),
                 job["protos"],
+                chain_to_proto=job["chains"],
             )
-            designed_protos = self._normalize_proto_list(job.get("chains_to_design"))
+            designed_protos = job["designed_protos"]
             designed_protos = [proto for proto in job["protos"] if proto in designed_protos]
             if not designed_protos:
                 designed_protos = list(job["protos"])
@@ -769,6 +770,8 @@ class NAMPNNMutator(Mutator):
         self,
         probability_bundle,
         protos: Sequence[str],
+        *,
+        chain_to_proto=None,
     ) -> dict[str, torch.Tensor]:
         if probability_bundle is None:
             return {}
@@ -799,7 +802,9 @@ class NAMPNNMutator(Mutator):
         for row_idx, encoded in enumerate(encoded_residues):
             if not encoded:
                 continue
-            row_indices_by_proto[encoded[0]].append(row_idx)
+            proto = encoded[0] if chain_to_proto is None else chain_to_proto.get(encoded[0])
+            if proto is not None:
+                row_indices_by_proto[proto].append(row_idx)
 
         if not row_indices_by_proto and predicted_ppm.ndim == 2:
             offset = 0

@@ -19,7 +19,10 @@ from astrolabe.mutator_config import MPNN_PROPOSAL_TYPES, PROPOSAL_ADAPTERS
 from astrolabe.mutators.random_substitution import (
     PoreBlockingSubstitutionMutator, RandomSubstitutionMutator,
 )
-from astrolabe.mutators.utils import propagate_evaluation_scores_to_protomers
+from astrolabe.mutators.utils import (
+    propagate_evaluation_scores_to_protomers, state_conflict_diagnostics_enabled,
+    state_conflict_output_path,
+)
 from astrolabe.mutators.x_mix import XMixMutator
 from astrolabe.runtime_support import atomic_text_writer
 
@@ -286,6 +289,11 @@ class OrdinaryMutationProposals:
             rejection = error
         else:
             manager.apply_proposal_queue(local)
+        diagnostic = None
+        if rejection is None and state_conflict_diagnostics_enabled(runtime):
+            path = state_conflict_output_path(runtime)
+            if path.is_file():
+                diagnostic = str(path)
         directory = Path(global_config.out_dir) / "mutation_proposals" / f"{binding.step:06d}"
         directory.mkdir(parents=True, exist_ok=True)
         queued = [
@@ -305,6 +313,7 @@ class OrdinaryMutationProposals:
                     for key, segment in manager.unique_segments.items() if segment.pending_sequence is not None
                 },
                 "binding": asdict(binding), "phases": phases,
+                "state_conflict_diagnostics": diagnostic,
                 "status": "completed" if rejection is None else "infeasible",
                 "reason": None if rejection is None else rejection.reason,
             }, stream, indent=2, allow_nan=False)

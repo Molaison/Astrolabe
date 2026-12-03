@@ -29,6 +29,13 @@ _NAMES_BY_TYPE = {
 
 
 def _coordinate_chains(request, assembly, path, types):
+    return coordinate_chains(
+        assembly, path, types, alias=request.mutator.alias,
+        protomers=request.base.protomers, sequences=request.base.sequences,
+    )
+
+
+def coordinate_chains(assembly, path, types, *, alias, protomers, sequences):
     """Read author IDs and parent identities; never replace coordinates/sequence."""
     path = Path(path)
     suffix = path.suffix.lower()
@@ -37,26 +44,25 @@ def _coordinate_chains(request, assembly, path, types):
     elif suffix in {".cif", ".mmcif"}:
         parser = MMCIFParser(QUIET=True)
     else:
-        raise ValueError(f"{request.mutator.alias!r}: expected a PDB or mmCIF structure")
+        raise ValueError(f"{alias!r}: expected a PDB or mmCIF structure")
     models = list(parser.get_structure(assembly, str(path)))
     if len(models) != 1:
-        raise ValueError(f"{request.mutator.alias!r}: {assembly!r} must have exactly one coordinate model")
+        raise ValueError(f"{alias!r}: {assembly!r} must have exactly one coordinate model")
     model = models[0]
-    base = request.base
     rows = []
     for index, proto in enumerate(assembly):
-        kind = base.protomers[proto].type
+        kind = protomers[proto].type
         if kind not in types:
             continue
         chain = int_id_to_str_id(index + 1)
         if len(chain) != 1 or not model.has_id(chain):
-            raise ValueError(f"{request.mutator.alias!r}: missing one-character author chain {chain!r} for {assembly!r}")
+            raise ValueError(f"{alias!r}: missing one-character author chain {chain!r} for {assembly!r}")
         names = _NAMES_BY_TYPE[kind]
         residues = [(f"{chain}{res.id[1]}{res.id[2].strip()}", names[res.resname.strip()])
                     for res in model[chain] if res.resname.strip() in names]
-        if "".join(aa for _, aa in residues) != base.sequences[proto]:
+        if "".join(aa for _, aa in residues) != sequences[proto]:
             raise ValueError(
-                f"{request.mutator.alias!r}: coordinates for {assembly!r} author chain "
+                f"{alias!r}: coordinates for {assembly!r} author chain "
                 f"{chain!r} do not encode the working sequence of {proto!r}"
             )
         rows.extend((chain, proto, position, residue_id, aa)
