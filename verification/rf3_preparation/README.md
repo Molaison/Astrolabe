@@ -1,9 +1,14 @@
 # Astrolabe-izo.25 · RF3 原生 MSA 准备
 
+[#21 续跑及逐请求验收](20261203_replay.md) 保存原输入恢复、受管坐标、
+原生准备与 RNG 对照。设置 `ASTROLABE_PREPARATION_REUSE=off` 可在同一
+RF3 或 Protenix owner 中关闭 Astrolabe 的逐链复用，保留原生准备入口
+和阶段日志。该设置在 owner 创建时读取。
+
 RF3 的 in-process runner 和 daemon 共用 `resident_engine_kernel`。它在
 `RF3InferenceEngine.run()` 前为当前 Foundry pipeline 的 `LoadPolymerMSAs`
 启用常驻复用。条目按链类型、canonical 和 non-canonical query、A3M
-完整字节、原生行数限制和文本编码取用。文件读取期间检测到替换或修改时走
+完整字节、原生 loader／parser、行数限制和文本编码取用。文件读取期间检测到替换或修改时走
 原生 loader，原生解析期间文件版本发生变化的结果不入缓存。显式纯文本 A3M
 以外的输入和已有原生磁盘缓存继续由原生 loader 处理。
 
@@ -82,8 +87,12 @@ env -u ASTROLABE_RESOURCE_SOCKET -u LOCAL_MSA_DIRS \
 
 从 `main@28718d4` 开始，Protenix Evaluator 对原生解析后、按顺序交付给
 `MSACore.sequences_to_array()` 的同内容链对齐做有界复用。条目同时绑定
-链类型和原生编码器。同一条链的 query、对齐行或顺序随请求变化时，
-该链重新编码。Protenix 的 `protenix_from_dict_to_feature()` 仍每次调用
+链类型和原生编码器。编码器收到的对齐行或顺序改变时，该链重新编码。
+#21 在同一 owner 内同时复用原生 `RawMsa.from_a3m()`，
+条目绑定实际 query、聚合物类型、包括 header 的 A3M 全文、深度限制、去重
+参数和本进程的 v2.0.0 解析器。命中返回列表或数组的副本。CCD、模板、
+全局配对、token 映射和随机参考坐标使用当前请求。
+Protenix 的 `protenix_from_dict_to_feature()` 仍每次调用
 `SampleDictToFeatures.get_feature_dict()` 和适用的
 `InferenceMSAFeaturizer.make_msa_feature()`，使用当前 atom/token 及
 entity 映射，再将 `input_feature_dict` 交给模型。
