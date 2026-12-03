@@ -166,12 +166,13 @@ class NAMPNNMutator(Mutator):
             if len(participants) != len(oligo_name):
                 raise ValueError("NAMPNN requires distinct protomers for its physical chain axes.")
             axis = coordinate_chains(
-                oligo_name, complex_path, self.supported_types, alias=self.alias,
+                oligo_name, complex_path, self.supported_types, alias=getattr(self, "alias", self.name),
                 protomers=participants, sequences={name: proto.sequence for name, proto in participants.items()},
             )
             fixed_residues: list[str] = []
             excluded_by_proto: dict[str, set[int]] = {}
             mutable_by_proto = {name: self._mutable_mask(proto) for name, proto in participants.items()}
+            design_na_only = getattr(self.runner, "design_na_only", False)
             chains, design_chains = {}, {}
             for chain, proto, position, residue, _ in axis:
                 chains[chain] = proto
@@ -179,7 +180,7 @@ class NAMPNNMutator(Mutator):
                     excluded_by_proto[proto] = set(excluded_positions.get(proto, ()))
                 excluded = excluded_by_proto[proto]
                 if (proto in protomers and mutable_by_proto[proto][position] and position not in excluded
-                        and not (self.runner.design_na_only and participants[proto].type == ProtomerTypes.PROTEIN)):
+                        and not (design_na_only and participants[proto].type == ProtomerTypes.PROTEIN)):
                     design_chains[chain] = proto
                 else:
                     fixed_residues.append(residue)

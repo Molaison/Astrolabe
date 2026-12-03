@@ -76,11 +76,14 @@ class MotifBreakerMutator(Mutator):
     ) -> Dict[str, Any]:
         targets: Dict[str, List[MotifTarget]] = {p: [] for p in protomers.keys()}
         secstruct_map = _proto_secstruct_map(evaluation_scores.complex_poses)
+        selector_protomers = (runtime_config or {}).get("proposal_selector_protomers")
+        if selector_protomers is None:
+            selector_protomers = global_config.build_runtime_context().get_const("protomers", protomers)
         if self.helix_selector not in (None, "None"):
             helix_masks = construct_position_selector(
                 self.helix_selector,
                 evaluation_scores,
-                protomers,
+                selector_protomers,
             )
             helix_context_masks = self._context_masks_from_ss(
                 protomers,
@@ -100,7 +103,7 @@ class MotifBreakerMutator(Mutator):
             loop_masks = construct_position_selector(
                 self.loop_selector,
                 evaluation_scores,
-                protomers,
+                selector_protomers,
             )
             self._collect_targets(
                 targets,
@@ -197,8 +200,8 @@ class MotifBreakerMutator(Mutator):
         if motif_len == 0:
             return
         for proto_name, mask in selector_masks.items():
-            protomer = protomers[proto_name]
-            if protomer.type not in MutableTypes:
+            protomer = protomers.get(proto_name)
+            if protomer is None or protomer.type not in MutableTypes:
                 continue
             mutable_mask = protomer.mutable_mask
             context_mask = context_masks.get(
