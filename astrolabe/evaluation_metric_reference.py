@@ -394,7 +394,8 @@ def score_function(name):
             accepted = (INTEGER, NONE)
         elif owner == "np" and parameter.name == "ord":
             accepted = (*SCALAR, STRING, NONE)
-        elif owner == "np" and parameter.name in {"a_min", "a_max", "initial"}:
+        elif (owner == "np" and parameter.name in {"a_min", "a_max", "initial"}
+              or name == "np.clip" and parameter.name in {"min", "max"}):
             accepted = (*SCALAR, SEQUENCE, NONE)
         elif parameter.name in {"keepdims", "equal_nan", "endpoint", "retstep", "subok"}:
             accepted = (BOOLEAN,)

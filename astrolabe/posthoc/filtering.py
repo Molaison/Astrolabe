@@ -200,7 +200,7 @@ def _filter_function(name):
             for parameter in spec.signature.parameters.values()
             if parameter.kind != Parameter.KEYWORD_ONLY
         ]), parameter_types=spec.parameter_types, minimum_args=spec.minimum_args,
-        single_argument_types=spec.single_argument_types, sequence_element_types=spec.sequence_element_types,
+        single_argument_types=spec.single_argument_types, parameter_element_types=spec.parameter_element_types,
     )
 
 

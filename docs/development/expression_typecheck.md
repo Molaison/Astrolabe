@@ -59,6 +59,9 @@ Posthoc retains its syntax whitelist, dotted and backtick metric references,
 `exists` and `missing`. Its metric schema comes from the database, so static
 checking does not invent types for unknown row values. Required unknown metrics
 fail the existing database preflight. Optional missing metrics remain valid.
+The filter adapter forwards `FunctionSpec.parameter_element_types` for its
+`abs`, `min`, `max` and `round` contracts. Its existing syntax and positional
+argument restrictions still apply.
 
 ## Cache and runtime boundaries
 
@@ -80,6 +83,10 @@ including the one-argument and three-argument forms of positional-only
 where. NumPy ufunc contracts retain their output and keyword arguments.
 An existing runtime callable without signature metadata or a declared schema
 remains dynamic instead of becoming an unknown-function error.
+For NumPy versions exposing `np.clip`'s `min` and `max` keyword aliases, those
+bounds accept the same scalar, sequence and null types as `a_min` and `a_max`.
+This alias handling applies only to `np.clip`; other parameter contracts and
+the installed NumPy callable's signature remain authoritative.
 
 Runtime owners validate numerical domains, array shapes, missing observations
 and values that cannot be determined statically. Unspecified NumPy return types
