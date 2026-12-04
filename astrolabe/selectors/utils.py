@@ -308,7 +308,7 @@ def construct_position_selector(expression, evaluation_result, protomers):
         evaluation_result, protomers, include_unobserved=True,
         preparation=build_runtime_context().selector_preparation,
     )
-    masks = select(spec.expression, context, identity=spec.identity, ligand_atoms=False).by_protomer(context)
+    masks = select(spec.expression, context, identity=spec.identity, ligand_atoms=False).by_design_template(context)
     for name, protomer in protomers.items():
         masks.setdefault(name, np.zeros(protomer.length, dtype=bool))
     return masks

@@ -4,7 +4,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 
-IDENTITIES = frozenset({"complex", "chain", "segment"})
+# ``chain`` retains the historical design-template synchronization view. It is
+# not the physical protomer identity; new declarations should use protomer or
+# segment explicitly.
+IDENTITIES = frozenset({"complex", "protomer", "segment", "chain"})
 EVALUATION = "evaluation"
 SAMPLE = "sample"
 
@@ -41,7 +44,7 @@ def resolve_selector_spec(spec, *, default_identity=None, mutation=False):
     else:
         expression, identity = spec, default_identity
     if not isinstance(identity, str) or identity not in IDENTITIES:
-        raise ValueError("Selector requires explicit identity: complex, chain, or segment")
+        raise ValueError("Selector requires explicit identity: complex, protomer, or segment (legacy: chain)")
     if mutation and identity == "complex":
         raise ValueError("Mutator selectors require chain or segment identity")
     return SelectorSpec(selector_expression(expression), identity, source)

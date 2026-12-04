@@ -40,7 +40,7 @@ from .portable_native_state import (
 )
 from .runtime import ContractConflict
 from .store import ArrayCodec, DataStore, JSONCodec
-from .types import Artifact, Candidate, Key, Polymer, key_for
+from .types import Artifact, Candidate, Key, SequenceEntity, key_for
 
 
 PORTABLE_NATIVE_MATH_SCHEMA = "astrolabe.portable-native.shared-decisions/v1"
@@ -115,7 +115,7 @@ def _candidate_sequence(candidate: Candidate, variable: str) -> str:
         for assignment in candidate.assignments
         if assignment.variable == variable
     ]
-    if len(matches) != 1 or not isinstance(matches[0], Polymer):
+    if len(matches) != 1 or not isinstance(matches[0], SequenceEntity):
         raise ContractConflict(
             f"candidate does not contain one polymer variable {variable!r}"
         )
@@ -141,7 +141,7 @@ def _validate_nonpolymer_assignments_unchanged(
             "mutation proposal changed non-polymer assignment coverage"
         )
     for variable, value in base_values.items():
-        if isinstance(value, Polymer):
+        if isinstance(value, SequenceEntity):
             continue
         if proposed_values[variable] != value:
             raise ContractConflict(
@@ -194,7 +194,7 @@ def _native_mutation_segments(
             polymer_occurrence_names = tuple(
                 name
                 for name in all_occurrence_names
-                if isinstance(assignment_kinds.get(name), Polymer)
+                if isinstance(assignment_kinds.get(name), SequenceEntity)
             )
         if not polymer_occurrence_names:
             raise UnsupportedPortableNativeMath(

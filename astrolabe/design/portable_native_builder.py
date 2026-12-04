@@ -55,7 +55,7 @@ from .portable_native_state import (
 )
 from .runtime import ContractConflict, Runtime
 from .store import DataclassCodec, DataStore, JSONCodec, design_codec
-from .types import Blob, Candidate, Key, Polymer, SamplingPolicy, key_for
+from .types import Blob, Candidate, Key, SequenceEntity, SamplingPolicy, key_for
 
 
 PROFILE_SCHEMA = "astrolabe.portable-native.profile/v1"
@@ -2300,7 +2300,7 @@ def build_portable_native_recipe(
         dict.fromkeys(
             occurrence.variable
             for occurrence in translation.system.occurrences
-            if isinstance(assignments.get(occurrence.variable), Polymer)
+            if isinstance(assignments.get(occurrence.variable), SequenceEntity)
         )
     )
     if (

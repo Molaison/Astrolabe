@@ -15,6 +15,8 @@ from pathlib import Path
 import math
 from typing import Any, Generic, Literal, Protocol, TypeVar
 
+from astrolabe.core.identity import ProtomerRef, SegmentRef
+
 
 I = TypeVar("I")
 O = TypeVar("O")
@@ -34,7 +36,12 @@ class Blob:
 
 
 @dataclass(frozen=True)
-class Polymer:
+class SequenceEntity:
+    """A tagged protein/dna/rna leaf value, never a physical copy.
+
+    The tag is the molecular type; there is no additional ``polymer`` level.
+    Sequence edits change this value, not the owning Segment's identity.
+    """
     kind: Literal["protein", "rna", "dna"]
     tokens: tuple[str, ...]
     modifications: tuple[tuple[int, str], ...]
@@ -44,15 +51,29 @@ class Polymer:
 class Chemical:
     graph: Blob
 
+    @property
+    def kind(self) -> Literal["chemical"]:
+        return "chemical"
+
 
 @dataclass(frozen=True)
 class Assignment:
     variable: str
-    value: Polymer | Chemical
+    value: SequenceEntity | Chemical
+
+    @property
+    def segment(self) -> SegmentRef:
+        return SegmentRef(self.variable)
 
 
 @dataclass(frozen=True)
-class Occurrence:
+class SegmentPlacement:
+    """One shared interval placed on one concrete protomer.
+
+    The v1 fields are the durable boundary format. ``assembly`` is a complex,
+    ``chain`` its physical copy label, and ``variable`` the stable segment ID.
+    ``component`` is retained provenance, not another identity level.
+    """
     identity: Key
     state: str
     assembly: str
@@ -61,9 +82,39 @@ class Occurrence:
     variable: str
     index_map: Blob
 
+    @property
+    def segment(self) -> SegmentRef:
+        return SegmentRef(self.variable)
+
+    @property
+    def protomer(self) -> ProtomerRef:
+        return ProtomerRef(self.assembly, self.chain)
+
 
 @dataclass(frozen=True)
-class Domain:
+class Segment:
+    identity: SegmentRef
+
+
+@dataclass(frozen=True)
+class Protomer:
+    """A concrete molecular copy, scoped to exactly one complex."""
+
+    identity: ProtomerRef
+    placements: tuple[SegmentPlacement, ...]
+
+
+@dataclass(frozen=True)
+class Complex:
+    """Stable ordered assembly of physical molecular copies."""
+
+    identity: str
+    protomers: tuple[Protomer, ...]
+
+
+@dataclass(frozen=True)
+class EditSpace:
+    """Allowed edits on a Segment; a mathematical domain, not a molecule."""
     variable: str
     fixed_tokens: tuple[int, ...]
     fixed_atoms: tuple[str, ...]
@@ -74,11 +125,42 @@ class Domain:
 
 @dataclass(frozen=True)
 class System:
+    """A collection of complexes sharing stable Segment definitions.
+
+    Existing serialized variables/occurrences/domains remain the single wire
+    representation. The graph below is derived from those records, never an
+    independently mutable or independently serialized second topology.
+    """
     identity: Key
     variables: tuple[str, ...]
-    occurrences: tuple[Occurrence, ...]
+    occurrences: tuple[SegmentPlacement, ...]
     topology: Blob
-    domains: tuple[Domain, ...]
+    domains: tuple[EditSpace, ...]
+
+    @property
+    def segments(self) -> tuple[Segment, ...]:
+        return tuple(Segment(SegmentRef(name)) for name in self.variables)
+
+    @property
+    def complexes(self) -> tuple[Complex, ...]:
+        grouped: dict[str, dict[ProtomerRef, list[SegmentPlacement]]] = {}
+        for placement in self.occurrences:
+            grouped.setdefault(placement.assembly, {}).setdefault(placement.protomer, []).append(placement)
+        return tuple(
+            Complex(name, tuple(Protomer(ref, tuple(placements)) for ref, placements in copies.items()))
+            for name, copies in grouped.items()
+        )
+
+    def complex(self, identity: str) -> Complex:
+        for complex in self.complexes:
+            if complex.identity == identity:
+                return complex
+        raise ValueError(f"Unknown complex {identity!r}")
+
+    def placements_for(self, identity: str) -> tuple[SegmentPlacement, ...]:
+        """Resolve a Complex without reordering its historical wire records."""
+        complex = self.complex(identity)
+        return tuple(item for item in self.occurrences if item.assembly == complex.identity)
 
     def edit(
         self,
@@ -157,7 +239,7 @@ class System:
             if type(old.value) is not type(new.value):
                 raise ValueError(f"variable {variable!r} cannot change molecule kind")
 
-            if isinstance(new.value, Polymer):
+            if isinstance(new.value, SequenceEntity):
                 _validate_polymer(variable, new.value)
                 if old.value.kind != new.value.kind:
                     raise ValueError(f"variable {variable!r} cannot change polymer kind")
@@ -182,7 +264,7 @@ class System:
                     if old.value.modifications != new.value.modifications:
                         raise ValueError(
                             f"variable {variable!r} cannot change modification "
-                            "topology without an explicit Domain"
+                            "topology without an explicit EditSpace"
                         )
                     continue
                 modification_map = dict(new.value.modifications)
@@ -224,7 +306,7 @@ class System:
                 if old.value.graph != new.value.graph:
                     raise ValueError(
                         f"variable {variable!r} cannot change chemical graph "
-                        "topology without an explicit Domain"
+                        "topology without an explicit EditSpace"
                     )
                 continue
             if old.value.graph != new.value.graph:
@@ -266,6 +348,12 @@ class Candidate:
     system: Key
     assignments: tuple[Assignment, ...]
 
+    def entity(self, segment: SegmentRef) -> SequenceEntity | Chemical:
+        for assignment in self.assignments:
+            if assignment.segment == segment:
+                return assignment.value
+        raise ValueError(f"Candidate has no assignment for segment {segment.name!r}")
+
 
 @dataclass(frozen=True)
 class Dependency:
@@ -291,7 +379,7 @@ class Sample:
 class Artifact:
     identity: Key
     candidate: Key
-    occurrences: tuple[Occurrence, ...]
+    occurrences: tuple[SegmentPlacement, ...]
     sample: Sample
     content: Blob
     derived_from: tuple[Key, ...]
@@ -313,6 +401,10 @@ class Subject:
     occurrences: tuple[Key, ...]
     artifact: Key | None
     sample: Sample | None
+
+    @property
+    def complex(self) -> str | None:
+        return self.assembly
 
 
 @dataclass(frozen=True)
@@ -868,9 +960,9 @@ def manifest(dependencies: tuple[Dependency, ...]) -> InputManifest:
 
 def make_system(
     variables: tuple[str, ...],
-    occurrences: tuple[Occurrence, ...],
+    occurrences: tuple[SegmentPlacement, ...],
     topology: Blob,
-    domains: tuple[Domain, ...] = (),
+    domains: tuple[EditSpace, ...] = (),
 ) -> System:
     """Construct and validate a system with a content-derived identity."""
 
@@ -889,8 +981,8 @@ def make_system(
 
     occurrence_ids: set[str] = set()
     for occurrence in occurrences:
-        if not isinstance(occurrence, Occurrence):
-            raise TypeError("occurrences must contain Occurrence values")
+        if not isinstance(occurrence, SegmentPlacement):
+            raise TypeError("occurrences must contain SegmentPlacement values")
         if occurrence.identity.digest in occurrence_ids:
             raise ValueError(
                 f"duplicate occurrence identity {occurrence.identity.digest!r}"
@@ -916,8 +1008,8 @@ def make_system(
 
     domain_variables: set[str] = set()
     for domain in domains:
-        if not isinstance(domain, Domain):
-            raise TypeError("domains must contain Domain values")
+        if not isinstance(domain, EditSpace):
+            raise TypeError("domains must contain EditSpace values")
         if domain.variable not in variables:
             raise ValueError(
                 f"domain references unknown variable {domain.variable!r}"
@@ -991,9 +1083,9 @@ def make_candidate(
 
 def _system_identity(
     variables: tuple[str, ...],
-    occurrences: tuple[Occurrence, ...],
+    occurrences: tuple[SegmentPlacement, ...],
     topology: Blob,
-    domains: tuple[Domain, ...],
+    domains: tuple[EditSpace, ...],
 ) -> Key:
     return key_for(
         (
@@ -1059,7 +1151,7 @@ def _validated_assignments(
         domain = domain_map.get(variable)
         if domain is None:
             continue
-        if isinstance(assignment.value, Polymer):
+        if isinstance(assignment.value, SequenceEntity):
             if domain.length_bounds is not None:
                 _validate_bounded_polymer(variable, assignment.value, domain)
             for index in domain.fixed_tokens:
@@ -1081,7 +1173,7 @@ def _validated_assignments(
     return tuple(by_variable[variable] for variable in system.variables)
 
 
-def _validate_bounded_polymer(variable: str, value: Polymer, domain: Domain) -> None:
+def _validate_bounded_polymer(variable: str, value: SequenceEntity, domain: EditSpace) -> None:
     if (value.kind != "protein" or value.modifications
             or any(token not in frozenset("ACDEFGHIKLMNPQRSTVWY") for token in value.tokens)):
         raise ValueError(f"bounded variable {variable!r} requires an unmodified canonical protein")
@@ -1092,15 +1184,15 @@ def _validate_bounded_polymer(variable: str, value: Polymer, domain: Domain) -> 
 
 def _normalize_assignment(assignment: Assignment) -> Assignment:
     value = assignment.value
-    if isinstance(value, Polymer):
+    if isinstance(value, SequenceEntity):
         modifications = tuple(sorted(value.modifications))
         if modifications != value.modifications:
-            value = Polymer(value.kind, value.tokens, modifications)
+            value = SequenceEntity(value.kind, value.tokens, modifications)
     return Assignment(assignment.variable, value)
 
 
-def _validate_assignment_value(variable: str, value: Polymer | Chemical) -> None:
-    if isinstance(value, Polymer):
+def _validate_assignment_value(variable: str, value: SequenceEntity | Chemical) -> None:
+    if isinstance(value, SequenceEntity):
         _validate_polymer(variable, value)
         return
     if isinstance(value, Chemical):
@@ -1112,7 +1204,7 @@ def _validate_assignment_value(variable: str, value: Polymer | Chemical) -> None
     )
 
 
-def _validate_polymer(variable: str, value: Polymer) -> None:
+def _validate_polymer(variable: str, value: SequenceEntity) -> None:
     if value.kind not in {"protein", "rna", "dna"}:
         raise ValueError(f"unknown polymer kind {value.kind!r} for {variable!r}")
     if not isinstance(value.tokens, tuple) or any(
@@ -1187,6 +1279,27 @@ def _read_allowed_tokens(reference: Blob, data: Any) -> dict[int, frozenset[str]
     return result
 
 
+def serialized_type_tag(value_type: type) -> str:
+    """One v1 translation for both content identities and durable decoding.
+
+    These are wire names, not additional runtime types. Renaming a scientific
+    class must not silently rename a paid request or invalidate its receipts.
+    """
+    wire_names = {
+        SequenceEntity: "Polymer",
+        SegmentPlacement: "Occurrence",
+        EditSpace: "Domain",
+    }
+    return f"{value_type.__module__}.{wire_names.get(value_type, value_type.__qualname__)}"
+
+
+# Existing Python imports are compatibility aliases to the *same* class. All
+# first-party producers/consumers use the canonical names above.
+Polymer = SequenceEntity
+Occurrence = SegmentPlacement
+Domain = EditSpace
+
+
 def _canonical_value(value: Any, *, path: str) -> Any:
     if value is None or isinstance(value, (str, bool, int)):
         return value
@@ -1199,7 +1312,7 @@ def _canonical_value(value: Any, *, path: str) -> Any:
     if isinstance(value, Path):
         return {"$path": value.as_posix()}
     if is_dataclass(value) and not isinstance(value, type):
-        type_name = f"{type(value).__module__}.{type(value).__qualname__}"
+        type_name = serialized_type_tag(type(value))
         return {
             "$dataclass": type_name,
             "fields": {
@@ -1258,6 +1371,7 @@ __all__ = [
     "Candidate",
     "Capability",
     "Chemical",
+    "Complex",
     "ChooseArtifactRequest",
     "Codec",
     "ComponentDescriptor",
@@ -1266,6 +1380,7 @@ __all__ = [
     "Continuation",
     "Dependency",
     "DataStore",
+    "EditSpace",
     "Domain",
     "Evidence",
     "EvidenceUse",
@@ -1279,11 +1394,15 @@ __all__ = [
     "MeasureRequest",
     "Measurement",
     "MeasurementView",
+    "SegmentPlacement",
     "Occurrence",
     "Operation",
     "PackRequest",
     "PackedStates",
+    "SequenceEntity",
     "Polymer",
+    "Protomer",
+    "Segment",
     "PredictRequest",
     "Preflight",
     "Proposal",

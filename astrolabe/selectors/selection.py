@@ -12,12 +12,13 @@ from typing import TYPE_CHECKING, Literal
 import numpy as np
 
 from astrolabe.selectors.spec import EVALUATION, IDENTITIES
+from astrolabe.core.identity import ProtomerRef, ResidueIdentity, SegmentRef, molecule_kind
 
 if TYPE_CHECKING:
     from astrolabe.evaluators.evidence import InputObservation
     from astrolabe.selectors.preparation import CoordinatePreparation, CoordinateSource
 
-Identity = Literal["complex", "chain", "segment"]
+Identity = Literal["complex", "protomer", "segment", "chain"]
 _INPUT_CHAIN_TYPES = {"p": "ProteinChain", "r": "RnaChain", "d": "DnaChain", "s": "Ligand", "c": "Ligand"}
 
 
@@ -37,6 +38,10 @@ class Site:
     chain: str
     position: int | AtomName  # 1-based polymer position or local ligand atom
 
+    @property
+    def protomer_ref(self) -> ProtomerRef:
+        return ProtomerRef(self.complex, self.chain)
+
 
 @dataclass(frozen=True)
 class SegmentSpan:
@@ -53,6 +58,14 @@ class Chain:
     sequence: str | None  # None for a non-polymer component
     segments: tuple[SegmentSpan, ...] = ()
     polymer_type: str = "p"
+
+    @property
+    def identity(self) -> ProtomerRef:
+        return ProtomerRef(self.complex, self.name)
+
+    @property
+    def kind(self):
+        return molecule_kind(self.polymer_type)
 
     @property
     def key(self) -> tuple[str, str]:
@@ -174,9 +187,9 @@ class SelectionContext:
                         f"Selector chain {(complex_name, chain_name)!r} has a different type from the dispatched input"
                     )
             spans = tuple(
-                SegmentSpan(segment, span.start + 1, span.stop)
+                SegmentSpan(segment.name, span.start + 1, span.stop)
                 for segment, span in zip(
-                    getattr(protomer, "component_ids", ()),
+                    getattr(protomer, "segment_refs", ()),
                     getattr(protomer, "components_slices", ()),
                     strict=True,
                 )
@@ -287,9 +300,20 @@ class SelectionContext:
                     sites.update(self.coordinates.atoms(chain).sites)
         return sites
 
+    def residue_identity(self, site: Site) -> ResidueIdentity:
+        """Resolve a coordinate-local residue onto the shared Segment graph."""
+        chain = self.by_chain[site.complex, site.chain]
+        if type(site.position) is not int:
+            raise ValueError("Chemical atoms require an explicit atom map, not a residue interval")
+        matches = [span for span in chain.segments if span.start <= site.position <= span.stop]
+        if len(matches) != 1 or not isinstance(matches[0].identity, str):
+            raise ValueError(f"No stable segment identity for {site!r}")
+        span = matches[0]
+        return ResidueIdentity(chain.identity, site.position, SegmentRef(span.identity), site.position - span.start + 1)
+
     def project(self, identity: Identity, universe: set[Site]) -> dict[Site, tuple | Site]:
         if identity not in IDENTITIES:
-            raise ValueError("selector identity must be 'complex', 'chain', or 'segment'")
+            raise ValueError("selector identity must be complex, protomer, segment, or legacy chain")
         projected = {}
         if self.ligand_atom_ids and any(isinstance(site.position, AtomName) for site in universe):
             canonical_ids = set()
@@ -302,6 +326,8 @@ class SelectionContext:
                 canonical_ids.add(key)
         if identity == "complex":
             return {site: site for site in universe}
+        if identity == "protomer":
+            return {site: ("protomer", site.protomer_ref, site.position) for site in universe}
         segment_positions = {}
         if identity == "segment":
             for chain in self.chains:
@@ -330,6 +356,36 @@ class Selection:
     identity: Identity
     sites: frozenset[Site]
 
+    def measurement_selection(self, axis, subject, context: SelectionContext, data):
+        """Project selected identities onto an explicitly bound residue axis."""
+        from astrolabe.design.store import ArrayCodec, JSONCodec
+        from astrolabe.design.types import Selection as AxisSelection
+
+        if axis.index_map.codec != JSONCodec().identity:
+            raise ValueError("Selection requires a canonical residue identity axis")
+        mapping = data.get(axis.index_map, JSONCodec())
+        if mapping.get("schema") != "astrolabe.legacy.ordered-residue-map/v2":
+            raise ValueError("Selection requires a canonical residue identity axis")
+        if any(site.complex != subject.complex for site in self.sites):
+            raise ValueError("Selection includes sites outside the score subject's complex")
+        labels = mapping["labels"]
+        entries = mapping["entries"]
+        if len(labels) != len(entries) or len(set(labels)) != len(labels):
+            raise ValueError("Score axis has inconsistent residue identities")
+        for label, entry in zip(labels, entries, strict=True):
+            ref = entry["identity"]
+            site = Site(ref["complex"], ref["protomer"], ref["position"])
+            chain = context.by_chain.get((site.complex, site.chain))
+            if (site.complex != subject.complex or chain is None or chain.sequence is None
+                    or context.residue_identity(site).label != label
+                    or chain.sequence[site.position - 1] != entry["token"]):
+                raise ValueError("Score axis belongs to a different input Segment mapping or sequence")
+        selected = {context.residue_identity(site).label for site in self.sites}
+        if selected - set(labels):
+            raise ValueError("Selected residues are absent from the score axis")
+        mask = np.asarray([label in selected for label in labels], dtype=bool)
+        return AxisSelection(subject, axis.name, axis.index_map, data.put(mask, ArrayCodec()))
+
     def by_chain(self, context: SelectionContext) -> dict[tuple[str, str], np.ndarray]:
         masks = {
             chain.key: np.zeros(len(chain.sequence), dtype=bool)
@@ -341,8 +397,26 @@ class Selection:
         return masks
 
     def by_protomer(self, context: SelectionContext) -> dict[str, np.ndarray]:
+        """v1 alias: these masks address design templates, not physical copies."""
+        return self.by_design_template(context)
+
+    def by_design_template(self, context: SelectionContext) -> dict[str, np.ndarray]:
         if self.identity == "complex":
             raise ValueError("Mutator protomer masks cannot represent complex-local identity")
+        if self.identity == "protomer":
+            # A shared sequence cannot be edited on just one physical copy.
+            # Reject that projection instead of silently changing its siblings.
+            selected = self.sites
+            decisions = {}
+            for site in context.universe():
+                residue = context.residue_identity(site)
+                key = residue.segment, residue.segment_position
+                value = site in selected
+                if decisions.setdefault(key, value) != value:
+                    raise ValueError(
+                        f"Mutator selection differs across copies of segment {residue.segment.name!r}; "
+                        "use identity: segment to request synchronized edits"
+                    )
         masks = {}
         for key, mask in self.by_chain(context).items():
             proto = context.by_chain[key].protomer

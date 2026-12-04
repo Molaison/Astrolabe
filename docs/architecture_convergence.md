@@ -1720,3 +1720,38 @@ in-memory migration of external historical protein recipes in
 migration guards and explicit rejection fixtures/assertions; migration and
 historical-boundary documentation. Only the historical finalization boundary
 accepts an old selector at runtime. All new-run legacy selectors still fail.
+
+
+<a id="scientific-identity-hierarchy"></a>
+## Scientific identity hierarchy (Astrolabe-8pm.2.1)
+
+2026-12-04, branch `codex/arch-six-domain`, base `7aa2924`. The canonical graph
+is protein/dna/rna/chemical → segment → concrete protomer → complex → system.
+The [type graph and term-by-term mapping](repository_mental_model.md#分子身份层级与兼容边界)
+define the retained config and wire boundary. Runtime Segment registration,
+structure-derived sequence parsing, dispatched copy references, typed Candidate
+edits, score-axis publication, Selector projection, shared proposal sites and
+MPNN synchronization now agree on stable Segment names and scoped physical
+copy references. `System.complexes` groups the sole stored placement topology;
+publication preserves the original placement order. The v1 class tags translate
+through one function shared by content identity and durable encoding.
+
+The [bounded CPU replay and exact commands](../verification/domain_identity/acceptance.md)
+record a public CLI dry-run, an actual sequence-evaluation trajectory with a
+shared-site proposal and rejection, a proposal-only receipt, and typed
+configuration → evaluator → score/axis → selection → Mutator → candidate-edit
+consumption. The coordinate input is an explicitly constructed CA-only fixture;
+the per-residue values are measured sequence alanine indicators, never fabricated
+prediction confidence. The replay also rejects partial-copy edits, stale
+Segment bindings, stale sequence-to-score bindings, unmapped axes and unsupported
+SequenceEvaluator chemistry, and retains an optional-condition skip receipt.
+
+Native prediction, all-family Mutator numerics, live generated-coordinate
+publication, GPU/cluster behavior, feature/compile-cache reuse and arbitrary
+cross-version recovery remain **unverified** by this CPU change. Those boundaries
+remain with their existing component owners and require a real selected-backend
+request with original assets and samples before broader qualification. Historical
+aggregate template scores remain explicitly unmapped; this migration cannot
+recover absent physical-copy or sample attribution. Beads stays open. This
+worktree remains active for the operator's integration; no merge or push is
+performed by this task.

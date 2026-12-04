@@ -11,7 +11,7 @@ from astrolabe.mutators.rfd4_types import ChainSpec, GenerationResult
 
 from .legacy import LegacyFileBytesCodec, _decode_chemical, resolve_legacy_index_map
 from .store import DataclassCodec
-from .types import Artifact, Blob, Chemical, Dependency, Key, Polymer, Sample, key_for, manifest
+from .types import Artifact, Blob, Chemical, Dependency, Key, SequenceEntity, Sample, key_for, manifest
 
 
 @dataclass(frozen=True)
@@ -43,7 +43,6 @@ def _validate_sequences(chains, sequences, occurrences, candidate, data, *, sour
     if (len(expected) != len(chains) or len(sequences) != len(chains)
             or {chain.chain for chain in chains} != set(expected)):
         raise ValueError("Generated structure chain mapping is incomplete or duplicated")
-    assignments = {assignment.variable: assignment.value for assignment in candidate.assignments}
     chain_to_proto = {chain.chain: chain.protomer for chain in chains}
     chain_specs = {chain.chain: chain for chain in chains}
     pieces = {chain: [] for chain in expected}
@@ -51,7 +50,7 @@ def _validate_sequences(chains, sequences, occurrences, candidate, data, *, sour
         if occurrence.chain not in pieces:
             raise ValueError("Generated structure occurrence references an unexpected chain")
         index = resolve_legacy_index_map(occurrence, candidate, data)
-        value = assignments.get(occurrence.variable)
+        value = candidate.entity(occurrence.segment)
         spec = chain_specs[occurrence.chain]
         if isinstance(value, Chemical):
             chemical = _decode_chemical(data, value.graph)
@@ -61,7 +60,7 @@ def _validate_sequences(chains, sequences, occurrences, candidate, data, *, sour
                     or expected[occurrence.chain] != spec.sequence):
                 raise ValueError("Generated structure ligand must retain its fixed CCD identity and assignment")
             length, tokens = 1, chemical["value"]
-        elif (isinstance(value, Polymer) and value.kind == "protein"
+        elif (isinstance(value, SequenceEntity) and value.kind == "protein"
                 and not value.modifications and spec.kind == "protein"
                 and all(token in frozenset("ACDEFGHIKLMNPQRSTVWY") for token in value.tokens)):
             length, tokens = len(value.tokens), "".join(value.tokens)
@@ -109,8 +108,10 @@ def bind_generated_structure(result, *, data, system, base, proposed, sample, in
         raise ValueError("Generated structure belongs to another System")
     if system.edit(base, proposed.assignments, data=data) != proposed:
         raise ValueError("Generated structure candidate identity differs from its assignments")
-    occurrences = tuple(occurrence for occurrence in system.occurrences
-                        if occurrence.assembly == result.assembly)
+    complex = system.complex(result.assembly)
+    occurrences = system.placements_for(complex.identity)
+    if {protomer.identity.chain for protomer in complex.protomers} != {chain.chain for chain in result.chains}:
+        raise ValueError("Generated structure physical protomers differ from the declared complex")
     _validate_sequences(result.chains, result.generated.sequences, occurrences, base, data, source=True)
     _validate_sequences(result.chains, result.generated.sequences, occurrences, proposed, data)
     structure, annotated, metadata = _read_files(result)

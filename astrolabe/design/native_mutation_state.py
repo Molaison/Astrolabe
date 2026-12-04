@@ -23,7 +23,7 @@ from .types import (
     Candidate,
     Dependency,
     Key,
-    Polymer,
+    SequenceEntity,
     Sample,
     System,
     key_for,
@@ -580,7 +580,7 @@ def _assignment_sequence(candidate: Candidate, variable: str) -> str:
         for assignment in candidate.assignments
         if assignment.variable == variable
     ]
-    if len(matches) != 1 or not isinstance(matches[0], Polymer):
+    if len(matches) != 1 or not isinstance(matches[0], SequenceEntity):
         raise UnsupportedMutationContext(
             f"candidate does not contain one polymer variable {variable!r}"
         )

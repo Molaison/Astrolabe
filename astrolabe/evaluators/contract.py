@@ -23,6 +23,7 @@ from astrolabe.core.evaluation_conditions import (
     RF3GroundTruthConformer,
 )
 from astrolabe.core.folding_input import CoreInput, DnaChain, Ligand, ProteinChain, RnaChain
+from astrolabe.core.identity import ProtomerRef
 
 if TYPE_CHECKING:
     from astrolabe.evaluators.utils import StandardScores
@@ -194,12 +195,30 @@ class CoordinateLabel:
     residue_index: int | None = None
     atom_name: str | None = None
 
+    def resolve(self, complex: str, context):
+        """Resolve native axes in their complex scope, without guessing order."""
+        from astrolabe.core.evaluation_conditions import ResidueRef
+
+        if self.atom_name is not None:
+            raise ValueError("Atom axes require an explicit chemical atom mapping")
+        if self.residue_index is None:
+            ref = ProtomerRef(complex, self.chain_id)
+            if (complex, self.chain_id) not in context.by_chain:
+                raise ValueError(f"Unknown protomer {ref!r}")
+            return ref
+        return ResidueRef(self.chain_id, self.residue_index).resolve(complex, context)
+
 
 @dataclass(frozen=True, slots=True)
 class Axis:
     kind: str
     # Labels are absent when the native order is known but the mapping is not.
     labels: tuple[CoordinateLabel, ...] | None = None
+
+    def resolve(self, complex: str, context) -> tuple:
+        if self.labels is None:
+            raise ValueError("An unmapped native axis has no scientific identities")
+        return tuple(label.resolve(complex, context) for label in self.labels)
 
 
 @dataclass(frozen=True, slots=True)

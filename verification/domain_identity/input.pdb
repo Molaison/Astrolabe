@@ -1,0 +1,6 @@
+REMARK   Constructed CA-only identity fixture, not a predicted structure.
+ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00 10.00           C
+ATOM      2  CA  ASP A   2       3.800   0.000   0.000  1.00 20.00           C
+ATOM      3  CA  LYS A   3       7.600   0.000   0.000  1.00 30.00           C
+TER
+END

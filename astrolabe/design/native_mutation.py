@@ -449,13 +449,13 @@ class NativeMutationOperation(FunctionOperation[ProposeRequest, Proposals]):
         base: Candidate,
         proposed: Candidate,
     ) -> None:
-        from .types import Polymer
+        from .types import SequenceEntity
 
         def nonpolymer(candidate: Candidate) -> dict[str, Any]:
             return {
                 assignment.variable: assignment.value
                 for assignment in candidate.assignments
-                if not isinstance(assignment.value, Polymer)
+                if not isinstance(assignment.value, SequenceEntity)
             }
 
         if nonpolymer(base) != nonpolymer(proposed):

@@ -9,11 +9,85 @@
 
 | 对象或操作 | 谁负责、下游能依赖什么 |
 |---|---|
-| **设计对象**：共享 Segment、设计链、复合物中的物理链/残基/原子 | Core 定义各级身份及其映射。一段共享序列可投影到多条物理链；共享序列不表示共享坐标、样本或测量。Selector 负责按明确的层级和结构来源选出对象，不决定模型如何评分或序列如何修改。 |
+| **设计对象**：protein/dna/rna/chemical → segment → protomer → complex → system | Core 定义稳定 Segment 和具体 Protomer 的引用；System 收集多个 Complex。共享 Segment 可以出现在多个具体分子副本中；共享序列不表示共享坐标、样本或测量。Selector 负责按明确层级和结构来源选出对象，不决定模型如何评分或序列如何修改。 |
 | **工作候选**：初始输入，或基于某份父状态的编辑、概率或联合序列–结构提案 | Initializer/Mutator 提供起点或提案，Predocker 产生有来源的派生结构。本次工作序列、派生结构和父状态分别可寻址；产生候选、修改工作副本、提交新父状态是三件事。 |
 | **观测与测量**：某次模型调用的结构、置信度、原生统计，以及从声明输入计算的指标 | Evaluator 和其他证据生产者发布自己的观测；Score 计算可从明确证据得出的指标。发布时区分作用域、对象/轴、单位、方法与样本归约；文件路径是交付地址，不是证据身份。Loss 将测量绑定到阶段目标，不负责补造缺失观测。 |
 | **搜索与提交**：何时产生/评估候选、比较谁、何时提交 | Trial/Stage/Search policy 拥有预算、随机和接受语义；提交 owner 持久化接受的修订、拒绝尝试和阶段重评估。相同序列可对应多次独立评估；同一次评估返回也不等于接受。 |
 | **执行与恢复**：模型常驻、GPU/CPU 放置、等待、缓存、回执 | 执行 owner 交付请求的实际结果或执行状态，并按原请求对账；调度器不选择科学结果。访问缓存、切换执行方式或恢复时，须能区分可用结果、尚未提交和执行下落不明。已验证的证据可重新消费；是否重发执行请求是另一个决定。 |
+
+### 分子身份层级与兼容边界
+
+`core/identity.py` owns `SegmentRef(name)`, `ProtomerRef(complex, chain)` and
+`ResidueIdentity(protomer, position, segment, segment_position)`. Both residue
+positions are 1-based; the legacy index-map payload remains 0-based half-open.
+`design/types.py` owns the immutable graph:
+
+```text
+System.complexes -> Complex.protomers -> Protomer.placements
+                                             |
+                            SegmentPlacement.segment -> SegmentRef
+System.segments ------------------------------+
+Candidate.assignments -> Assignment.segment -> SegmentRef
+                       Assignment.value -> SequenceEntity(kind=protein|dna|rna)
+                                           or Chemical(kind=chemical)
+```
+
+A Segment identifies an interval independently of its current sequence and
+coordinates. An allowed bounded-length reconstruction retains its Segment
+name and changes its interval mapping; it does not create a new molecular
+copy. A Chemical is a leaf graph, not an assembly level. Its placement has one
+logical molecular site; the letters in a CCD ID or SMILES are not residues.
+A Protomer is one concrete molecular copy. A Complex is a stable ordered
+assembly of those copies. A System is a collection of Complexes (a single
+complex is the one-element case). `System.complexes` is derived from the sole
+stored placement topology, not a second topology to update independently.
+
+| Existing term | Explicit decision and runtime consumer |
+|---|---|
+| `polymer` | No hierarchy level. `SequenceEntity.kind` is the tagged protein/dna/rna leaf value; Chemical is the fourth leaf. Native "polymer" predicates may still group those three sequence kinds. |
+| `segment` / typed `variable` | Stable shared interval name. The mutable parser's Segment receives `SegmentRef` on its first manager registration. Aliases, selector spans, typed assignments, proposal sites and MPNN synchronization use that same name. `variable` remains the v1 wire field. |
+| `occurrence` | A Segment placement on a concrete copy, **not** a whole Protomer. Canonical class `SegmentPlacement`; its old fields identify the complex, chain, shared Segment and interval map. |
+| `protomer` | Canonical `design.Protomer.identity` is `ProtomerRef(complex, physical_chain)`. The old parser `Protomer` and configuration `seqs.A` remain mutable **design templates** at the legacy boundary, not an alternative scientific type graph. |
+| `chain` | Coordinate/transport label inside a Complex. In config `AAB`, native chains A/B are separate copies of template A; chain C is a copy of template B. A bare chain letter is never globally unique. |
+| `component` | In the old parser, a template-local Segment slot, possibly an alias of another slot's Segment. It is not an extra containment level. `AtomName.component` remains a chemical residue/CCD identifier. |
+| `assembly`, `oligomer` / `oligo` | Complex identity at the one legacy configuration bridge. Existing concatenated-template syntax, score keys, native chain labels and durable fields remain readable. There is no new Assembly/Oligomer class. Arbitrary named-complex config syntax is not introduced. |
+| `domain` | Not a biological hierarchy level. The old typed mutation domain is now `EditSpace`, retaining fixed tokens/atoms, allowed values and length bounds. Biological domains can be named Segments; no extra Domain entity is created. |
+| `complex` | Stable assembly of concrete Protomers; `Subject.complex` projects its v1 `assembly` field. Candidate publication and StandardScores evidence group placements through this graph. |
+| `system` | Multiple declared Complexes sharing Segment definitions and one Candidate assignment, never a synonym for one native model input. |
+
+`translate_legacy_state()` is the explicit mutable-config → immutable-graph
+boundary. Sequence, Segment and Chemical constraints retain their existing
+owners. `serialized_type_tag()` is the sole wire-name translation shared by
+content identity and `DataclassCodec`: SequenceEntity/SegmentPlacement/EditSpace
+retain the v1 Polymer/Occurrence/Domain tags. Their old Python imports are
+aliases to the same classes; first-party scientific consumers use the canonical
+names. No historic paid request is renamed just to change vocabulary. This
+codec compatibility is not a claim of arbitrary cross-version run recovery.
+
+For selectors, `identity: protomer` addresses a physical copy using `complex`
+and `chain` filters; `identity: segment` synchronizes the shared interval.
+The old `identity: chain`, `protomer=` filter and `protomer:A` token retain their
+documented **template synchronization** behavior at compatibility entry points.
+They must not be interpreted as concrete-copy references. A physical-copy
+mutation selection that differs between copies of a shared Segment fails;
+callers must explicitly request Segment synchronization or use independent
+Segments. `identity: complex` still cannot be projected into a mutable template
+mask. Chemical atoms need an explicit atom map, not inferred residue positions.
+
+Verified residue score axes now publish v2 ordered maps with canonical JSON
+address labels, input tokens and placement provenance. Explicit residue-shaped
+ScoreContributions, and verified confidence arrays, use that producer. Selector
+`measurement_selection()` checks the declared Complex, Segment mapping and
+input sequence before creating a typed measurement mask. Measurement
+materialization subsets both labels and identity entries. Unmapped native axes
+and historical aggregate per-template scores stay explicitly unmapped; equal
+sequence strings or equal array lengths cannot establish copy/sample identity.
+The optional `CoordinateLabel.resolve()` accepts issued-input residue indices;
+author-numbered coordinates must first use their explicit label-to-site map,
+as the sample-confidence consumer does.
+
+CPU evidence and remaining scientific boundaries are recorded in the
+[implementation ledger](architecture_convergence.md#scientific-identity-hierarchy).
 
 ### 设计新接口时先定位变化
 

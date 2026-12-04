@@ -38,7 +38,7 @@ from .types import (
     Candidate,
     Chemical,
     Key,
-    Polymer,
+    SequenceEntity,
     System,
 )
 
@@ -98,7 +98,7 @@ _MEMBER_CODEC = DataclassCodec(
         NativeProposal,
         Candidate,
         Assignment,
-        Polymer,
+        SequenceEntity,
         Chemical,
         System,
         Blob,
@@ -114,7 +114,7 @@ _PROPOSAL_CODEC = DataclassCodec(
         NativeProposal,
         Candidate,
         Assignment,
-        Polymer,
+        SequenceEntity,
         Chemical,
         System,
         Blob,

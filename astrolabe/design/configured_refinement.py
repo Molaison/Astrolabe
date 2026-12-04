@@ -27,7 +27,7 @@ from astrolabe.design.refinement_execution import refinement_model_sharing
 from astrolabe.design.repeats import RepeatRun
 from astrolabe.design.owner import SCIENTIFIC_OWNER
 from astrolabe.design.store import DataclassCodec, design_codec
-from astrolabe.design.types import Blob, Candidate, Chemical, Key, Polymer, key_for
+from astrolabe.design.types import Blob, Candidate, Chemical, Key, SequenceEntity, key_for
 from astrolabe.runtime_requirements import task_requirements
 
 
@@ -1241,7 +1241,7 @@ def _candidate_state(candidate: Candidate) -> dict[str, Any]:
     assignments: dict[str, Any] = {}
     for assignment in candidate.assignments:
         value = assignment.value
-        if isinstance(value, Polymer):
+        if isinstance(value, SequenceEntity):
             assignments[assignment.variable] = {
                 "kind": value.kind,
                 "sequence": "".join(value.tokens),

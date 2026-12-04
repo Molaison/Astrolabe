@@ -29,6 +29,7 @@ from typing import Any, Literal
 from astrolabe.core import global_config
 from astrolabe.core.chain_resolution import chain_ids_for_oligo
 from astrolabe.core.folding_input import Template
+from astrolabe.core.identity import ResidueIdentity, SegmentRef
 
 # Temporary shared owner seam until the main thread moves this lock to a small
 # ``design.owner`` module.  Using the Runtime RLock directly prevents lock-order
@@ -42,12 +43,12 @@ from .types import (
     Candidate,
     Chemical,
     Dependency,
-    Domain,
+    EditSpace,
     Evidence,
     Key,
     Measurement,
-    Occurrence,
-    Polymer,
+    SegmentPlacement,
+    SequenceEntity,
     Sample,
     Subject,
     System,
@@ -725,6 +726,8 @@ def _deduplicated_variables(
         if manager is not None:
             primary = getattr(manager, "primary_names", {}).get(id(segment))
         identity = str(primary or first_name)
+        if getattr(segment, "identity", None) != SegmentRef(identity):
+            raise UnsupportedLegacyState(f"Segment {identity!r} has inconsistent registered identity")
         if identity in used_identities:
             raise UnsupportedLegacyState(
                 f"two distinct legacy segments claim variable identity {identity!r}"
@@ -780,7 +783,7 @@ def _validate_variable_topology(protomers, segments, variables, assemblies) -> b
     return True
 
 
-def resolve_legacy_index_map(occurrence: Occurrence, candidate: Candidate, data: DataStore) -> dict[str, Any]:
+def resolve_legacy_index_map(occurrence: SegmentPlacement, candidate: Candidate, data: DataStore) -> dict[str, Any]:
     """Resolve a logical occurrence against this candidate, never accepted globals."""
     payload = data.get(occurrence.index_map, _INDEX_MAP_CODEC)
     if payload.get("schema") != "astrolabe.legacy.index-map/v2":
@@ -792,7 +795,7 @@ def resolve_legacy_index_map(occurrence: Occurrence, candidate: Candidate, data:
             return value
         if not isinstance(value, dict) or set(value) != {"variables"}:
             raise ValueError("invalid logical occurrence offset")
-        return sum(len(assignments[name].tokens) if isinstance(assignments[name], Polymer) else 1
+        return sum(len(assignments[name].tokens) if isinstance(assignments[name], SequenceEntity) else 1
                    for name in value["variables"])
 
     resolved = dict(payload)
@@ -831,7 +834,7 @@ def translate_legacy_state(
     }
 
     assignments: list[Assignment] = []
-    domains: list[Domain] = []
+    domains: list[EditSpace] = []
     for variable in variables:
         segment = segments[variable.segment_name]
         if variable.kind == "chemical":
@@ -846,12 +849,12 @@ def translate_legacy_state(
         )
         assignment = Assignment(
             variable.identity,
-            Polymer(variable.kind, tuple(str(segment.sequence)), modifications),
+            SequenceEntity(variable.kind, tuple(str(segment.sequence)), modifications),
         )
         assignments.append(assignment)
         if bool(getattr(segment, "is_fixed", False)) or getattr(segment, "length_bounds", None) is not None:
             domains.append(
-                Domain(
+                EditSpace(
                     variable=variable.identity,
                     fixed_tokens=(tuple(range(len(assignment.value.tokens)))
                                   if segment.is_fixed else ()),
@@ -862,7 +865,7 @@ def translate_legacy_state(
             )
 
     assembly_payloads: list[dict[str, Any]] = []
-    occurrences: list[Occurrence] = []
+    occurrences: list[SegmentPlacement] = []
     legacy_assemblies: list[LegacyAssembly] = []
     for assembly_name in assembly_names:
         chain_ids = chain_ids_for_oligo(assembly_name)
@@ -926,7 +929,7 @@ def translate_legacy_state(
                         index_map,
                     )
                 )
-                occurrence = Occurrence(
+                occurrence = SegmentPlacement(
                     identity=occurrence_identity,
                     state=state,
                     assembly=assembly_name,
@@ -1177,7 +1180,7 @@ class LegacyContext:
                 segment.ptm_dict = {}
                 segment.is_fixed = bool(payload.get("is_fixed", True))
             else:
-                if not isinstance(new.value, Polymer):
+                if not isinstance(new.value, SequenceEntity):
                     raise UnsupportedLegacyState(
                         f"polymer variable {variable_id!r} cannot accept chemical state"
                     )
@@ -1394,7 +1397,7 @@ def project_assembly_dependencies(
         assignment.variable: _assignment_stamp(assignment)
         for assignment in candidate.assignments
     }
-    grouped: dict[str, list[Occurrence]] = {}
+    grouped: dict[str, list[SegmentPlacement]] = {}
     for occurrence in system.occurrences:
         if selected is not None and occurrence.assembly not in selected:
             continue
@@ -1727,14 +1730,14 @@ def _verified_oligo_axes(
         shape = tuple(int(size) for size in np.asarray(value).shape)
     except Exception:
         return None
-    if not shape:
+    if len(shape) not in (1, 2):
         return None
 
     assignments = {
         assignment.variable: assignment.value
         for assignment in candidate.assignments
     }
-    ordered: list[tuple[int, int, Occurrence, dict[str, Any]]] = []
+    ordered: list[tuple[int, int, SegmentPlacement, dict[str, Any]]] = []
     for occurrence in system.occurrences:
         if occurrence.assembly != assembly:
             continue
@@ -1755,17 +1758,32 @@ def _verified_oligo_axes(
 
     entries: list[dict[str, Any]] = []
     expected = 0
+    copy_offsets: dict[Any, int] = {}
     for start, stop, occurrence, payload in ordered:
         assignment = assignments.get(occurrence.variable)
+        copy_range = payload.get("protomer_range")
         if (
             start != expected
             or stop <= start
-            or not isinstance(assignment, Polymer)
+            or not isinstance(assignment, SequenceEntity)
             or stop - start != len(assignment.tokens)
+            or payload.get("assembly") != occurrence.assembly
+            or payload.get("chain") != occurrence.chain
+            or payload.get("variable") != occurrence.variable
+            or payload.get("variable_range") != [0, len(assignment.tokens)]
+            or not isinstance(copy_range, list) or len(copy_range) != 2
+            or any(type(index) is not int for index in copy_range)
+            or copy_range[0] != copy_offsets.get(occurrence.protomer, 0)
+            or copy_range[1] - copy_range[0] != len(assignment.tokens)
         ):
             return None
+        copy_offsets[occurrence.protomer] = copy_range[1]
         modifications = dict(assignment.modifications)
         for position, token in enumerate(assignment.tokens):
+            residue = ResidueIdentity(
+                occurrence.protomer, payload["protomer_range"][0] + position + 1,
+                occurrence.segment, position + 1,
+            )
             entry = {
                 "assembly_index": start + position,
                 "occurrence": occurrence.identity.digest,
@@ -1773,6 +1791,8 @@ def _verified_oligo_axes(
                 "variable": occurrence.variable,
                 "variable_index": position,
                 "token": token,
+                "identity": residue.record(),
+                "label": residue.label,
             }
             if position in modifications:
                 entry["modification"] = modifications[position]
@@ -1785,13 +1805,15 @@ def _verified_oligo_axes(
 
     index_map = data.put(
         {
-            "schema": "astrolabe.legacy.ordered-residue-map/v1",
+            "schema": "astrolabe.legacy.ordered-residue-map/v2",
             "label": label,
-            "shape": list(shape),
+            "source_shape": list(shape),
+            "size": len(entries),
             "meaning": "verified ordered residue token and occurrence map",
             "entries": entries,
+            "labels": [entry["label"] for entry in entries],
         },
-        _INDEX_MAP_CODEC,
+        _JSON,
     )
     if len(shape) == 1:
         return (Axis(name="residue", kind="residue", index_map=index_map),)
@@ -1863,10 +1885,10 @@ def standard_scores_to_evidence(
             "Artifact conversion before producing Evidence"
         )
 
-    occurrences_by_assembly: dict[str, tuple[Occurrence, ...]] = {}
-    for occurrence in system.occurrences:
-        occurrences_by_assembly.setdefault(occurrence.assembly, [])
-        occurrences_by_assembly[occurrence.assembly] += (occurrence,)
+    occurrences_by_assembly = {
+        complex.identity: system.placements_for(complex.identity)
+        for complex in system.complexes
+    }
 
     names = tuple(str(name) for name in scores.names)
     unknown = [name for name in names if name not in occurrences_by_assembly]
@@ -2144,6 +2166,15 @@ def standard_scores_to_evidence(
         else:
             subject = aggregate_subject("global")
             provenance = f"ScoreContribution[{contribution.source}]: global"
+        if contribution.scope == "oligo" and contribution.shape == "residue":
+            axes = _verified_oligo_axes(
+                data, system, candidate, str(contribution.entity), contribution.value,
+                label=f"contribution:{contribution.metric_name}",
+            )
+            if axes is None:
+                raise UnsupportedLegacyState("Residue contribution needs a complete declared Segment mapping")
+        else:
+            axes = _legacy_axes(data, contribution.value, label=f"contribution:{contribution.metric_name}")
         measurements.append(
             _make_measurement(
                 data,
@@ -2157,11 +2188,7 @@ def standard_scores_to_evidence(
                 units="unitless",
                 value=contribution.value,
                 subject=subject,
-                axes=_legacy_axes(
-                    data,
-                    contribution.value,
-                    label=f"contribution:{contribution.metric_name}",
-                ),
+                axes=axes,
                 provenance=provenance,
             )
         )

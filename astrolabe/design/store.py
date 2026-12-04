@@ -461,10 +461,12 @@ class DataclassCodec(Generic[T]):
 
 
 def _type_tag(value_type: type[Any]) -> str:
-    return f"{value_type.__module__}.{value_type.__qualname__}"
+    return design_types.serialized_type_tag(value_type)
 
 
 def _design_dataclass_types() -> tuple[type[Any], ...]:
+    from astrolabe.core.identity import ProtomerRef, ResidueIdentity, SegmentRef
+
     result: list[type[Any]] = []
     for name in getattr(design_types, "__all__", ()):
         value = getattr(design_types, name, None)
@@ -474,7 +476,7 @@ def _design_dataclass_types() -> tuple[type[Any], ...]:
             and value.__module__ == design_types.__name__
         ):
             result.append(value)
-    return tuple(result)
+    return tuple(dict.fromkeys((*result, ProtomerRef, ResidueIdentity, SegmentRef)))
 
 
 def _file_identity(status: os.stat_result) -> tuple[int, ...]:

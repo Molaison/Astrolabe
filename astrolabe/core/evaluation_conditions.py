@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import ClassVar, Literal
 
 from astrolabe.core.cyclization import CyclicRelativePatch
+from astrolabe.core.identity import ResidueIdentity
 
 
 class CoreFeature(str, Enum):
@@ -36,6 +37,14 @@ class ResidueRef:
     def __post_init__(self):
         if not self.chain_id or type(self.residue_index) is not int or self.residue_index < 1:
             raise ValueError("Residue reference requires a chain ID and a 1-based residue index")
+
+    def resolve(self, complex: str, context) -> ResidueIdentity:
+        """Bind a structure-local reference to a declared physical copy."""
+        from astrolabe.selectors.selection import Site
+
+        if isinstance(self, AtomRef):
+            raise ValueError("Atom references require an explicit chemical atom mapping")
+        return context.residue_identity(Site(complex, self.chain_id, self.residue_index))
 
 
 @dataclass(frozen=True, slots=True)

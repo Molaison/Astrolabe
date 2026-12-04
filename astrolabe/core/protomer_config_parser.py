@@ -12,6 +12,7 @@ import numpy as np
 from omegaconf import DictConfig
 
 from astrolabe.core import global_config
+from astrolabe.core.identity import SegmentRef, molecule_kind
 from astrolabe.core.msa_utils import parse_homology_arg, mask_msa_fixpos
 from astrolabe.core.nonstandard_residues import resolve_nonstandard_alias
 from astrolabe.core.structure_parser import create_structure_parser
@@ -312,6 +313,11 @@ class Segment:
     mutations: List[Tuple[int, str, str, float, float]] = None
     length_bounds: tuple[int, int] | None = None
     pending_sequence: str | None = None
+    identity: SegmentRef | None = None
+
+    @property
+    def kind(self):
+        return molecule_kind(self.type.value)
 
     def stage_sequence(self, sequence: str) -> None:
         """Stage one complete bounded proposal without changing accepted layout."""
@@ -551,6 +557,11 @@ def clean_statement(s: str) -> str:
 
 
 class Protomer:
+    """Legacy mutable design template; physical copies use ``ProtomerRef``.
+
+    The config key (e.g. A in AAB) stays a template name at this boundary.
+    Repeating it creates separate concrete protomers in the typed System.
+    """
     def __init__(self, name, config: str, type, homologies=None) -> None:
         self.name = name
         self.type = ProtomerTypes.from_alias(type)
@@ -620,6 +631,17 @@ class Protomer:
             for name, segment in global_config.segments.items()
             if name in self.components
         )
+
+    @property
+    def segment_refs(self) -> tuple[SegmentRef, ...]:
+        refs = tuple(global_config.segments[name].identity for name in self.components)
+        if any(ref is None for ref in refs):
+            raise ValueError(f"Unregistered segment in design template {self.name!r}")
+        return refs
+
+    @property
+    def kind(self):
+        return molecule_kind(self.type.value)
 
     @property
     def ptm_dict(self) -> Dict[int, str]:
@@ -1054,11 +1076,14 @@ class SegmentManager:
         """Add a segment to the manager."""
         if name in self.segments:
             raise ValueError(f"Segment '{name}' already exists.")
-        self.segments[name] = segment
         segment_id = id(segment)
         if segment_id not in self.unique_segments:
+            if segment.identity is not None and segment.identity != SegmentRef(name):
+                raise ValueError(f"Segment {name!r} already has stable identity {segment.identity.name!r}")
+            segment.identity = SegmentRef(name)
             self.unique_segments[segment_id] = segment
             self.primary_names[segment_id] = name
+        self.segments[name] = segment
 
     def collect_mutations(self) -> List[(Tuple[str, Tuple[int, str, str, float, float]])]:
         """Collect mutations from all segments."""

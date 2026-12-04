@@ -1,0 +1,42 @@
+# Model-free identity acceptance: shared structure-derived interval, two
+# different complexes, repeated copies and three sequence molecule kinds.
+task_name: domain_identity
+seed: 37
+steps: 2
+enable_pyrosetta: false
+named_files:
+  source: verification/domain_identity/input.pdb
+seqs:
+  A: source:A1-3@shared
+  B: shared +GG
+  C: ACGU
+  D: ACGT
+types:
+  A: protein
+  B: protein
+  C: rna
+  D: dna
+evaluator:
+  evaluator_terms:
+    sequence:
+      _type: sequence
+mutator:
+  mutator_terms:
+    substitutions:
+      _type: MCMC
+      position_selector:
+        identity: segment
+        expression: segment('A_1', '1')
+loss:
+  loss_terms:
+    alanine:
+      _type: sequence_residue_fraction
+      included_protomers: A
+      residues: A
+stages:
+  default:
+    oligo: [AAB, ACD]
+    evaluator: sequence
+    mutators: [substitutions]
+    mutation_num: 1
+    weighted_score_expression: alanine

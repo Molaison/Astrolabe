@@ -87,6 +87,10 @@ def _subset_axis_map(
         if key not in {"labels", "subject_keys", "source_index_map"}
     }
     subset["labels"] = list(selected)
+    if "entries" in source_map:
+        subset["entries"] = [source_map["entries"][index] for index in np.flatnonzero(mask)]
+        if source_map.get("schema") == "astrolabe.legacy.ordered-residue-map/v2":
+            subset["size"] = len(selected)
     if "subject_keys" in source_map:
         subject_keys = source_map["subject_keys"]
         subset["subject_keys"] = [

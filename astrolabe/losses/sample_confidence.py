@@ -72,6 +72,10 @@ def _axis_indices(axis, size, context, polymer_labels, selected):
     state = context.chains[0].complex
     ligand_labels = _ligand_sites_by_label(context, ligand_sites)
     ligand_chains = {site.chain for site in ligand_sites}
+
+    def identity(site):
+        return site if isinstance(site.position, AtomName) else context.residue_identity(site)
+
     indices = {}
     for index, label in enumerate(axis.labels):
         chain = context.by_chain.get((state, label.chain_id))
@@ -92,10 +96,11 @@ def _axis_indices(axis, size, context, polymer_labels, selected):
             site = polymer_labels.get((label.chain_id, label.residue_index))
             if site is None or label.atom_name is not None:
                 raise ValueError(f"unmapped polymer {axis.kind} axis label {label}")
-        if site in indices:
+        resolved = identity(site)
+        if resolved in indices:
             raise ValueError(f"ambiguous {axis.kind} axis: multiple entries for {site}")
-        indices[site] = index
-    missing = selected - indices.keys()
+        indices[resolved] = index
+    missing = {site for site in selected if identity(site) not in indices}
     if missing:
         example = min(missing, key=lambda site: (site.chain, str(site.position)))
         raise ValueError(f"{len(missing)} selected site(s) missing from {axis.kind} axis, including {example}")
@@ -108,7 +113,7 @@ def _axis_indices(axis, size, context, polymer_labels, selected):
     # Keep the native array unchanged. Gather each axis in physical label
     # order so different native layouts (or a renamed ligand atom) don't
     # change the order in which the same selected objects are reduced.
-    return np.asarray([indices[site] for site in sorted(selected, key=physical_order)], dtype=int)
+    return np.asarray([indices[identity(site)] for site in sorted(selected, key=physical_order)], dtype=int)
 
 
 def _select_sample_sites(spec, context, side):

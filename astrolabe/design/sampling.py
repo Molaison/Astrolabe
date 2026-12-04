@@ -23,7 +23,7 @@ from .types import (
     Dependency,
     FuseRequest,
     IndependentDistribution,
-    Polymer,
+    SequenceEntity,
     Proposal,
     Proposals,
     SampleIndependentRequest,
@@ -680,7 +680,7 @@ def _assignments_for_row(
     for site, token in zip(sites, row, strict=True):
         variable = site["variable"]
         assignment = assignments.get(variable)
-        if assignment is None or not isinstance(assignment.value, Polymer):
+        if assignment is None or not isinstance(assignment.value, SequenceEntity):
             raise ValueError(
                 f"sampling variable {variable!r} must be a polymer assignment"
             )
@@ -696,7 +696,7 @@ def _assignments_for_row(
     return tuple(
         Assignment(
             variable,
-            Polymer(
+            SequenceEntity(
                 kind=assignments[variable].value.kind,
                 tokens=tuple(tokens),
                 modifications=assignments[variable].value.modifications,

@@ -149,7 +149,11 @@ class _Base:
             modified = proto.ptm_dict if mutable else {}
             for component, span in zip(proto.components, proto.components_slices, strict=True):
                 segment = manager.segments[component]
-                canonical = manager.primary_names[id(segment)]
+                if segment.identity is None:
+                    raise ValueError(f"Proposal has an unregistered Segment {component!r}")
+                canonical = segment.identity.name
+                if manager.primary_names[id(segment)] != canonical:
+                    raise ValueError(f"Proposal has a stale Segment identity for {component!r}")
                 components.append(canonical)
                 if segment.mutations or segment.pending_sequence is not None:
                     raise ValueError("proposal batch requires a base without pending edits")

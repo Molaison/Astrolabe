@@ -117,6 +117,11 @@ class RandomSubstitutionMutator(Mutator):
     def _project_probabilities(self, mutation_input_features, *, segments=None):
         excluded_positions = mutation_input_features.get("excluded_pos_per_proto", {})
 
+        identities = mutation_input_features["segments_per_template"]
+        for name, refs in identities.items():
+            if name not in global_config.protomers or refs != global_config.protomers[name].segment_refs:
+                raise ValueError(f"Mutator input has a stale Segment mapping for {name!r}")
+
         for name, protomer in global_config.protomers.items():
             if protomer.type not in self.enabled_types:
                 continue
@@ -165,6 +170,7 @@ class RandomSubstitutionMutator(Mutator):
 
         return {
             "excluded_pos_per_proto": excluded_positions,
+            "segments_per_template": {name: proto.segment_refs for name, proto in protomers.items()},
         }
 
     @staticmethod
@@ -403,6 +409,7 @@ class PoreBlockingSubstitutionMutator(RandomSubstitutionMutator):
             return {
                 "excluded_pos_per_proto": self._exclude_all_positions(protomers),
                 "pore_blocker_active": False,
+                "segments_per_template": {name: proto.segment_refs for name, proto in protomers.items()},
             }
 
         if not (runtime_config or {}).get("defer_pore_proposal_activation"):
@@ -417,6 +424,7 @@ class PoreBlockingSubstitutionMutator(RandomSubstitutionMutator):
         return {
             "excluded_pos_per_proto": excluded_positions,
             "pore_blocker_active": True,
+            "segments_per_template": {name: proto.segment_refs for name, proto in protomers.items()},
         }
 
     def record_proposal_activation(self, step):

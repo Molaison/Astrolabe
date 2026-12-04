@@ -6,6 +6,7 @@ from typing import Any, Mapping, Sequence
 
 from astrolabe.core.cyclization import CyclicRelativePatch
 from astrolabe.core.evaluation_conditions import Condition
+from astrolabe.core.identity import ProtomerRef
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -73,6 +74,11 @@ class Input:
     # Mol-1 accepts the official site/contact/exclusion mapping, not topology.
     constraint_ir: Mapping[str, Any] | None = None
     conditions: tuple[Condition, ...] = ()
+
+    @property
+    def protomer_refs(self) -> tuple[ProtomerRef, ...]:
+        """Physical molecular copies; native chain labels remain unchanged."""
+        return tuple(ProtomerRef(self.name, chain.id) for chain in self.chains)
 
     @property
     def protein_chains(self) -> list[ProteinChain]:

@@ -10,6 +10,7 @@ import numpy as np
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
 
 from astrolabe.core import global_config
+from astrolabe.core.identity import SegmentRef
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.evaluators.utils import StandardScores
 from astrolabe.mutators.base import Mutator
@@ -871,13 +872,13 @@ class GroupedLigandMPNNMutator(LigandMPNNMutator):
                 groups.append(group)
         return groups
 
-    def _sync_protomers(self, oligo_name: str) -> set[str]:
+    def _sync_protomers(self, oligo_name: str) -> set[SegmentRef]:
         protomers = getattr(global_config, "protomers", {})
         try:
             segments = global_config.segments
         except RuntimeError:
             segments = {}
-        sync: set[str] = set()
+        sync: set[SegmentRef] = set()
         for proto_name in str(oligo_name):
             protomer = protomers.get(proto_name)
             if protomer is None:
@@ -887,16 +888,17 @@ class GroupedLigandMPNNMutator(LigandMPNNMutator):
             if int(getattr(protomer, "mutable_length", 0) or 0) <= 0:
                 continue
 
-            component_keys: list[str] = []
+            component_keys: list[SegmentRef] = []
             for component_name in getattr(protomer, "components", []) or []:
                 segment = segments.get(component_name)
                 if segment is None or getattr(segment, "is_fixed", False):
                     continue
-                component_keys.append(f"segment:{id(segment)}")
+                if segment.identity is None:
+                    raise ValueError(f"Unregistered Segment {component_name!r} in multistate Mutator input")
+                component_keys.append(segment.identity)
             if not component_keys:
-                for component_id in getattr(protomer, "component_ids", []) or []:
-                    component_keys.append(f"segment:{component_id}")
-            sync.update(component_keys or [f"protomer:{proto_name}"])
+                raise ValueError(f"Mutable design template {proto_name!r} has no declared mutable Segment")
+            sync.update(component_keys)
         return sync
 
     @staticmethod
