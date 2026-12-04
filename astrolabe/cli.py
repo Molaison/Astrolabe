@@ -747,7 +747,9 @@ def _run_finalization_requested(ns: argparse.Namespace) -> bool:
             "task", "standalone", "overlay", "overrides", "overrides_file",
             "hydra_overrides", "config_dir", "print_config", "autoselect_gpu", "proposal_only",
         ))
-        repeat_options = any(getattr(ns, field, None) is not None for field in ("gpus", "repeats", "seed"))
+        repeat_options = any(getattr(ns, field, None) is not None for field in (
+            "gpus", "repeats", "seed", "workers_per_gpu",
+        ))
         if run_options or repeat_options or not getattr(ns, "chdir", True):
             raise ValueError("Finalization cannot be mixed with run configuration or resource options")
         return True
@@ -811,6 +813,15 @@ def _cmd_run(ns: argparse.Namespace, *, configure=None) -> int:
     gpus = getattr(ns, "gpus", None)
     repeats = getattr(ns, "repeats", None)
     seed = getattr(ns, "seed", None)
+    workers_per_gpu = getattr(ns, "workers_per_gpu", None)
+    from astrolabe.runtime.repeat_workers import repeat_worker_count
+
+    if workers_per_gpu is not None:
+        with open_dict(cfg):
+            OmegaConf.update(cfg, "repeat_plan.workers_per_gpu", workers_per_gpu, force_add=True)
+    worker_count = repeat_worker_count(cfg)
+    if gpus is None and (workers_per_gpu is not None or worker_count > 1):
+        raise ValueError("--workers-per-gpu / repeat_plan.workers_per_gpu requires --gpus.")
     autoselect_gpu = bool(getattr(ns, "autoselect_gpu", False))
     if gpus is not None or repeats is not None or seed is not None:
         from astrolabe.design.repeats import plan_cli_repeats
@@ -834,10 +845,18 @@ def _cmd_run(ns: argparse.Namespace, *, configure=None) -> int:
         for message in preview_messages:
             print(f"[astrolabe] {message}", file=sys.stderr)
     if planned_repeats is not None:
+        worker_by_repeat = {}
+        if gpus is not None:
+            from astrolabe.runtime.repeat_workers import plan_gpu_repeat_workers
+
+            workers = plan_gpu_repeat_workers(planned_repeats, gpus, worker_count)
+            worker_by_repeat = {repeat.index: worker.identity
+                                for worker in workers for repeat in worker.repeats}
         for repeat in planned_repeats:
             gpu = f", GPU {gpus[repeat.index % len(gpus)]}" if gpus is not None else ""
+            worker = f", worker {worker_by_repeat[repeat.index]}" if gpus is not None else ""
             print(
-                f"[astrolabe] Repeat {repeat.number}/{repeat.total}: seed {repeat.seed}{gpu}",
+                f"[astrolabe] Repeat {repeat.number}/{repeat.total}: seed {repeat.seed}{gpu}{worker}",
                 file=sys.stderr,
             )
     if ns.print_config or ns.dry_run:
@@ -7142,7 +7161,12 @@ def _build_parser() -> argparse.ArgumentParser:
     run_p.add_argument(
         "--gpus",
         metavar="GPU[,GPU...]",
-        help="Local GPU indices from nvidia-smi or GPU UUIDs, one repeat at a time per GPU.",
+        help="Local GPU indices from nvidia-smi or GPU UUIDs (default: one repeat worker per GPU).",
+    )
+    run_p.add_argument(
+        "--workers-per-gpu", type=int, metavar="N",
+        help="Maximum repeat child processes per GPU (positive integer, default: 1). "
+             "Sharing requires resource admission; does not increase VRAM or compute budgets.",
     )
     _add_repeat_seed_arguments(run_p)
     run_p.add_argument(
