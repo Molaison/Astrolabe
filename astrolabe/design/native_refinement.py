@@ -468,6 +468,7 @@ class NativeRefinementOwner:
             key=proposed.label,
             value=value,
             valid=True,
+            particle_parent_id=job.particle_parent_id,
         )
         return BranchTerminal(job=job, status="completed", value=result)
 

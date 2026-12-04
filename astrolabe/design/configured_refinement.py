@@ -47,6 +47,10 @@ _SEARCH_KEYS = frozenset(
         "prediction_rng",
         "prediction_artifact",
         "retain_pde_matrix",
+        "inverse_temperature",
+        "resampling",
+        "selection_rule",
+        "exploration_constant",
     }
 )
 _WEIGHTED_SCORE_MEASUREMENTS = frozenset({None, "", "score", "loss", "weighted_score"})
@@ -74,6 +78,7 @@ _RAW_SCRATCH_FIELDS = (
     "_raw_model_results_dir_marker",
 )
 _ASSET_MANIFEST_SCHEMA = "astrolabe.configured-refinement.assets/v1"
+# Component aliases in this set have no externally selected model assets.
 _WEIGHTLESS_COMPONENT_TYPES = frozenset(
     {
         "dummy",
@@ -81,6 +86,7 @@ _WEIGHTLESS_COMPONENT_TYPES = frozenset(
         "mcmc",
         "motifbreaker",
         "pore_blocker_mcmc",
+        "sequence",
         "xmix",
     }
 )
@@ -122,6 +128,7 @@ _UNSUPPORTED_STAGE_FIELDS = (
 
 @dataclass(frozen=True)
 class _SearchSettings:
+    algorithm: SearchAlgorithm
     width: int
     proposals_per_parent: int
     max_evaluations: int
@@ -141,6 +148,10 @@ class _SearchSettings:
     async_mutator: bool = False
     score_queue_size: int = 0
     max_generations: int | None = None
+    inverse_temperature: float | None = None
+    resampling: str | None = None
+    selection_rule: str | None = None
+    exploration_constant: float | None = None
 
 
 @dataclass(frozen=True)
@@ -219,8 +230,11 @@ def _search_settings(cfg: Any) -> _SearchSettings:
     search = cfg.get("search")
     if not isinstance(search, Mapping):
         raise TypeError("cfg.search must be a mapping")
-    if validate_execution_selection(cfg) != SearchAlgorithm.BEAM:
-        raise ValueError("configured refinement requires search.algorithm='beam'")
+    algorithm = validate_execution_selection(cfg)
+    if algorithm not in {
+        SearchAlgorithm.BEAM, SearchAlgorithm.FEYNMAN_KAC, SearchAlgorithm.MCTS,
+    }:
+        raise ValueError("configured refinement requires beam, feynman_kac or mcts")
     return _search_setting_values(cfg, search)
 
 
@@ -229,6 +243,44 @@ def _search_setting_values(cfg: Any, search: Mapping[str, Any]) -> _SearchSettin
     unknown = set(str(key) for key in search) - _SEARCH_KEYS
     if unknown:
         raise ValueError(f"cfg.search has unsupported fields: {sorted(unknown)!r}")
+    algorithm = SearchAlgorithm(str(search.get("algorithm", "beam")))
+    if algorithm not in {
+        SearchAlgorithm.BEAM, SearchAlgorithm.FEYNMAN_KAC, SearchAlgorithm.MCTS,
+    }:
+        raise ValueError("configured refinement requires beam, feynman_kac or mcts")
+    if algorithm == SearchAlgorithm.FEYNMAN_KAC:
+        inverse_temperature = search.get("inverse_temperature", 1.0)
+        resampling = search.get("resampling", "systematic")
+        if (type(inverse_temperature) not in (int, float)
+                or not math.isfinite(float(inverse_temperature))
+                or inverse_temperature <= 0.0):
+            raise ValueError("search.inverse_temperature must be positive and finite")
+        if resampling != "systematic":
+            raise ValueError("search.resampling must be 'systematic'")
+        if search.get("selection_rule") is not None or search.get("exploration_constant") is not None:
+            raise ValueError("Feynman-Kac does not accept MCTS selection settings")
+        inverse_temperature = float(inverse_temperature)
+        selection_rule = exploration_constant = None
+    elif algorithm == SearchAlgorithm.MCTS:
+        selection_rule = search.get("selection_rule", "uct")
+        exploration_constant = search.get("exploration_constant", math.sqrt(2.0))
+        if selection_rule != "uct":
+            raise ValueError("search.selection_rule must be 'uct'")
+        if (type(exploration_constant) not in (int, float)
+                or not math.isfinite(float(exploration_constant))
+                or exploration_constant <= 0.0):
+            raise ValueError("search.exploration_constant must be positive and finite")
+        if search.get("inverse_temperature") is not None or search.get("resampling") is not None:
+            raise ValueError("MCTS does not accept Feynman-Kac selection settings")
+        inverse_temperature = resampling = None
+        selection_rule = str(selection_rule)
+        exploration_constant = float(exploration_constant)
+    else:
+        if any(search.get(key) is not None for key in (
+            "inverse_temperature", "resampling", "selection_rule", "exploration_constant",
+        )):
+            raise ValueError("beam does not accept Feynman-Kac or MCTS selection settings")
+        inverse_temperature = resampling = selection_rule = exploration_constant = None
 
     raw_measurement = search.get("measurement")
     measurement = (
@@ -308,6 +360,14 @@ def _search_setting_values(cfg: Any, search: Mapping[str, Any]) -> _SearchSettin
         raise ValueError("search.prediction_rng must be fixed_request or continuation")
     if mode == "isolated" and prediction_rng != "fixed_request":
         raise ValueError("Isolated prediction requires search.prediction_rng='fixed_request'")
+    if algorithm == SearchAlgorithm.MCTS and (
+        mode != "serial" or workers != 1 or in_flight != 1 or batch != 1
+        or score_queue_size != 0 or execution.get("async_mutator", False)
+    ):
+        raise ValueError(
+            "MCTS requires serial execution, one worker/in-flight item, "
+            "proposal_batch_size=1 and no Score queue or async mutator"
+        )
     prediction_artifact = search.get("prediction_artifact")
     if prediction_artifact not in (None, _FROZEN_AF3):
         raise ValueError(f"search.prediction_artifact must be null or {_FROZEN_AF3!r}")
@@ -315,6 +375,7 @@ def _search_setting_values(cfg: Any, search: Mapping[str, Any]) -> _SearchSettin
     if type(retain_pde_matrix) is not bool:
         raise ValueError("search.retain_pde_matrix must be boolean")
     return _SearchSettings(
+        algorithm=algorithm,
         width=width,
         proposals_per_parent=per_parent,
         max_evaluations=max_evaluations,
@@ -334,6 +395,10 @@ def _search_setting_values(cfg: Any, search: Mapping[str, Any]) -> _SearchSettin
         async_mutator=execution.get("async_mutator", False),
         score_queue_size=score_queue_size,
         max_generations=max_generations,
+        inverse_temperature=inverse_temperature,
+        resampling=resampling,
+        selection_rule=selection_rule,
+        exploration_constant=exploration_constant,
     )
 
 
@@ -1436,7 +1501,7 @@ def _canonical_config(cfg: Any, repeat: RepeatRun, search: _SearchSettings) -> A
         value.repeat_index = repeat.index
         value.out_dir = str(Path(repeat.output).expanduser())
         value.search = {
-            "algorithm": "beam",
+            "algorithm": search.algorithm.value,
             "width": search.width,
             "proposals_per_parent": search.proposals_per_parent,
             "max_evaluations": search.max_evaluations,
@@ -1461,6 +1526,12 @@ def _canonical_config(cfg: Any, repeat: RepeatRun, search: _SearchSettings) -> A
             value.search.prediction_artifact = search.prediction_artifact
         if search.retain_pde_matrix:
             value.search.retain_pde_matrix = True
+        if search.inverse_temperature is not None:
+            value.search.inverse_temperature = search.inverse_temperature
+            value.search.resampling = search.resampling
+        if search.selection_rule is not None:
+            value.search.selection_rule = search.selection_rule
+            value.search.exploration_constant = search.exploration_constant
     return value
 
 
@@ -2414,6 +2485,7 @@ def _run_configured_refinement_locked(
             )
 
         policy = BranchingPolicy(
+            algorithm=search.algorithm.value,
             width=search.width,
             proposals_per_parent=search.proposals_per_parent,
             max_evaluations=search.max_evaluations,
@@ -2438,6 +2510,10 @@ def _run_configured_refinement_locked(
             # Exhausting that budget is a normal stop with a final beam.
             max_generations=search.max_generations,
             cap_error=False,
+            inverse_temperature=search.inverse_temperature,
+            resampling=search.resampling,
+            selection_rule=search.selection_rule,
+            exploration_constant=search.exploration_constant,
         )
 
         journal_path = output / "01_evaluations.jsonl"
@@ -2467,10 +2543,8 @@ def _run_configured_refinement_locked(
 
             try:
                 if not search.resume:
-                    event(
-                        "search_started",
-                        {
-                            "algorithm": "beam",
+                    started = {
+                            "algorithm": search.algorithm.value,
                             "seed": repeat.seed,
                             "width": search.width,
                             "proposals_per_parent": search.proposals_per_parent,
@@ -2493,7 +2567,16 @@ def _run_configured_refinement_locked(
                                     else "legacy-continuation"
                                 ),
                             },
-                        },
+                        }
+                    if search.inverse_temperature is not None:
+                        started["inverse_temperature"] = search.inverse_temperature
+                        started["resampling"] = search.resampling
+                    if search.selection_rule is not None:
+                        started["selection_rule"] = search.selection_rule
+                        started["exploration_constant"] = search.exploration_constant
+                    event(
+                        "search_started",
+                        started,
                     )
                 if search.prediction_artifact == _FROZEN_AF3 and root_prediction_import is None:
                     from .configured_frozen_af3 import validate_frozen_af3_inputs
@@ -2589,12 +2672,11 @@ def _run_configured_refinement_locked(
                     )
                 summary = {
                     "out_dir": str(output),
-                    "routing": {
-                        "algorithm": "beam",
-                    },
+                    "routing": {"algorithm": search.algorithm.value},
                     "seed": repeat.seed,
                     "repeats": 1,
                     "search": {
+                        "algorithm": search.algorithm.value,
                         "width": search.width,
                         "proposals_per_parent": search.proposals_per_parent,
                         "max_evaluations": search.max_evaluations,
@@ -2622,10 +2704,69 @@ def _run_configured_refinement_locked(
                         "evaluator": evaluator_alias,
                         "load_order": ["mutator", "evaluator"],
                     },
-                    "beam": beam,
                     "evaluations": evaluations,
                 }
-                _write_json(output / "03_final_beam.json", summary)
+                if search.algorithm == SearchAlgorithm.BEAM:
+                    summary["beam"] = beam
+                    summary_path = "03_final_beam.json"
+                elif search.algorithm == SearchAlgorithm.FEYNMAN_KAC:
+                    population = state.feynman_kac
+                    summary["feynman_kac"] = {
+                        "inverse_temperature": search.inverse_temperature,
+                        "resampling": search.resampling,
+                        "particles": [
+                            {
+                                "particle_id": item.id,
+                                "member_id": item.member_id,
+                                "score": next(record.score for record in state.records if record.id == item.member_id),
+                                "weight": item.weight,
+                                "ancestor_id": item.ancestor_id,
+                            }
+                            for item in population.particles
+                        ],
+                        "weighted_particles": [
+                            {
+                                "particle_id": item.id,
+                                "member_id": item.member_id,
+                                "weight": item.weight,
+                                "ancestor_id": item.ancestor_id,
+                            }
+                            for item in population.weighted_particles
+                        ],
+                        "resampling_ancestry": list(population.resampling_ancestry),
+                    }
+                    summary["selected"] = beam
+                    summary_path = "03_final_feynman_kac.json"
+                else:
+                    tree = state.mcts
+                    summary["mcts"] = {
+                        "selection_rule": search.selection_rule,
+                        "exploration_constant": search.exploration_constant,
+                        "nodes": [
+                            {
+                                "member_id": node.member_id,
+                                "parent_id": node.parent_id,
+                                "children": list(node.children),
+                                "visits": node.visits,
+                                "value_sum": node.value_sum,
+                                "mean_value": (
+                                    node.value_sum / node.visits if node.visits else None
+                                ),
+                                "expansion_attempts": node.expansion_attempts,
+                            }
+                            for node in tree.nodes
+                        ],
+                    }
+                    summary["selected"] = beam
+                    summary_path = "03_final_mcts.json"
+                if search.algorithm != SearchAlgorithm.BEAM:
+                    summary["search"].update({
+                        "inverse_temperature": search.inverse_temperature,
+                        "resampling": search.resampling,
+                        "selection_rule": search.selection_rule,
+                        "exploration_constant": search.exploration_constant,
+                    })
+                _write_json(output / summary_path, summary)
                 if "search_completed" not in prior_events:
                     event(
                         "search_completed",

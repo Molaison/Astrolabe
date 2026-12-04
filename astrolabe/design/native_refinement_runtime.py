@@ -612,6 +612,7 @@ class DurableNativeRefinementOwner:
             key=proposed.label,
             value=value,
             valid=True,
+            particle_parent_id=job.particle_parent_id,
         )
 
     def _reject_proposal(self, request: DurableProposalRequest, reason: str) -> BranchProposal:
@@ -634,6 +635,7 @@ class DurableNativeRefinementOwner:
             job.id, job.parent.id, parent.label,
             self.data.put(record, _PROPOSAL_CODEC),
             valid=False, reasons=(reason,),
+            particle_parent_id=job.particle_parent_id,
         )
         # A rejection is a completed operation, never a successful candidate.
         # Its receipt also closes the validate-before-result-commit window.

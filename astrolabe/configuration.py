@@ -1,12 +1,13 @@
 """Explicit search algorithms and fixed, lazy scientific dispatch.
 
 ``search.algorithm`` is the only public search selector. Domain-specific beam
-variants retain their existing scientific adapters; none is FK or MCTS.
+variants retain their existing scientific adapters.
 """
 from __future__ import annotations
 
 from enum import Enum
 import json
+import math
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -44,6 +45,12 @@ _PROTEIN_BEAM_EXECUTION_KEYS = frozenset({
     "width",
 })
 _MISSING = object()
+_COMMON_NATIVE_SEARCH_KEYS = frozenset({
+    "algorithm", "width", "proposals_per_parent", "max_evaluations",
+    "max_generations", "proposal_cap", "measurement", "resume",
+    "summary_format", "proposal_batch_size", "execution",
+    "prediction_rng", "prediction_artifact", "retain_pde_matrix",
+})
 
 
 def load_composed_config(path: str | Path) -> Any:
@@ -210,14 +217,6 @@ def validate_execution_selection(cfg: Any) -> SearchAlgorithm | None:
         )
     beam_search = _mapping_field(cfg, "beam_search")
     if algorithm is not None:
-        if algorithm in (SearchAlgorithm.FEYNMAN_KAC, SearchAlgorithm.MCTS):
-            raise ValueError(
-                f"search.algorithm='{algorithm.value}' is unavailable: no "
-                "implementation is installed in Astrolabe. Select sequential "
-                "or an explicit beam variant, or implement this algorithm "
-                "through the shared coordinator before selecting it. "
-                "No model was initialized and no fallback will run."
-            )
         if beam_search:
             raise ValueError(
                 "Legacy beam_search cannot be combined with explicit "
@@ -232,6 +231,57 @@ def validate_execution_selection(cfg: Any) -> SearchAlgorithm | None:
                 f"algorithm {algorithm.value!r}; use search.algorithm='protein_beam'"
             )
         search = cfg.get("search")
+        if algorithm in (SearchAlgorithm.FEYNMAN_KAC, SearchAlgorithm.MCTS):
+            extras = {
+                SearchAlgorithm.FEYNMAN_KAC: {"inverse_temperature", "resampling"},
+                SearchAlgorithm.MCTS: {"selection_rule", "exploration_constant"},
+            }[algorithm]
+            unknown = set(search) - _COMMON_NATIVE_SEARCH_KEYS - extras
+            if unknown:
+                raise ValueError(
+                    f"search.algorithm='{algorithm.value}' does not accept fields "
+                    f"{sorted(unknown)!r}"
+                )
+            for name in ("width", "proposals_per_parent", "max_evaluations", "proposal_cap"):
+                value = search.get(name)
+                if value is not None and (type(value) is not int or value < 1):
+                    raise ValueError(f"search.{name} must be a positive integer")
+            generations = search.get("max_generations")
+            if generations is not None and (type(generations) is not int or generations < 0):
+                raise ValueError("search.max_generations must be null or a non-negative integer")
+            if algorithm == SearchAlgorithm.FEYNMAN_KAC:
+                temperature = search.get("inverse_temperature", 1.0)
+                if (type(temperature) not in (int, float)
+                        or not math.isfinite(float(temperature))
+                        or temperature <= 0.0):
+                    raise ValueError("search.inverse_temperature must be positive and finite")
+                if search.get("resampling", "systematic") != "systematic":
+                    raise ValueError("search.resampling must be 'systematic'")
+            else:
+                exploration = search.get("exploration_constant", 1.4142135623730951)
+                if search.get("selection_rule", "uct") != "uct":
+                    raise ValueError("search.selection_rule must be 'uct'")
+                if (type(exploration) not in (int, float)
+                        or not math.isfinite(float(exploration))
+                        or exploration <= 0.0):
+                    raise ValueError("search.exploration_constant must be positive and finite")
+                execution = search.get("execution", {})
+                if not isinstance(execution, Mapping):
+                    raise TypeError("search.execution must be a mapping for MCTS")
+                if execution.get("mode", "serial") != "serial":
+                    raise ValueError("MCTS requires search.execution.mode='serial'")
+                if search.get("proposal_batch_size", 1) != 1:
+                    raise ValueError("MCTS requires search.proposal_batch_size=1")
+                if execution.get("workers", 1) != 1 or execution.get("in_flight", 1) != 1:
+                    raise ValueError("MCTS requires one worker and one in-flight evaluation")
+                if execution.get("score_queue_size", 0) != 0:
+                    raise ValueError("MCTS does not support a separate Score queue")
+        if algorithm is not SearchAlgorithm.SEQUENTIAL and cfg.get("use_metropolis_acceptance", False):
+            raise ValueError(
+                f"search.algorithm='{algorithm.value}' uses its declared "
+                "search rule, not Metropolis acceptance. Set "
+                "use_metropolis_acceptance=false or select sequential."
+            )
         if algorithm == SearchAlgorithm.SEQUENTIAL:
             unknown = set(search) - {"algorithm"}
             if unknown:
@@ -240,15 +290,13 @@ def validate_execution_selection(cfg: Any) -> SearchAlgorithm | None:
                     f"remove beam-only fields {sorted(unknown)!r}. Configure "
                     "sequential steps/stages/acceptance at their normal locations."
                 )
-        elif cfg.get("use_metropolis_acceptance", False):
-            raise ValueError(
-                f"search.algorithm='{algorithm.value}' uses beam selection, "
-                "not Metropolis acceptance. Set use_metropolis_acceptance=false "
-                "or select search.algorithm='sequential'."
-            )
         measurement = search.get("measurement")
         if (
-            algorithm == SearchAlgorithm.BEAM
+            algorithm in (
+                SearchAlgorithm.BEAM,
+                SearchAlgorithm.FEYNMAN_KAC,
+                SearchAlgorithm.MCTS,
+            )
             and isinstance(measurement, str)
             and measurement.strip().lower() in _LEGACY_RNA_MEASUREMENTS
         ):
@@ -305,6 +353,10 @@ def dispatch_selected_search(cfg: Any, repeat: Any) -> bool:
                 f"got {search.get('summary_format')!r}"
             )
     if algorithm is SearchAlgorithm.BEAM:
+        from astrolabe.design.configured_refinement import run_configured_refinement
+
+        result = run_configured_refinement(cfg, repeat)
+    elif algorithm in (SearchAlgorithm.FEYNMAN_KAC, SearchAlgorithm.MCTS):
         from astrolabe.design.configured_refinement import run_configured_refinement
 
         result = run_configured_refinement(cfg, repeat)
