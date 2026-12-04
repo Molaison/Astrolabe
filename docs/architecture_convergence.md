@@ -567,17 +567,31 @@ boundary and the missing path.
 the existing `KeyError` catch contract. Unknown codec and invalid content
 errors remain separate. Restore that original data from a verified
 backup and resume the original directory. An issued-but-unknown request keeps
-its original fence even if no result file exists. The implementation cannot
-certify a general Evaluator re-evaluation as the original result, including
-its native RNG state and downstream accepted baseline. In-place
-re-evaluation is therefore explicitly unsupported. A separate evaluation
-requires a separate output directory, `recovery.resume=false` and provenance
-that identifies the original boundary. It is a new run, not continuation of
-the original attempt. No missing-data exception authorizes dispatch.
+its original fence even if no result file exists.
 
-CPU commands, observed state/request counts, Gate statuses and unverified
-native boundaries are recorded in
-[the recovery acceptance record](../verification/runtime_recovery/trajectory-acceptance.md).
+The fix round adds the default-off `recovery.reevaluate_missing` authorization
+to this same owner. `EvaluatorContract.deterministic_recovery` declares exact
+output/RNG replay without external side effects. The registry validates that
+capability before constructing components; SequenceEvaluator opts in. Other
+backends, including native model backends, reject the explicit policy with an
+unsupported reason. Missing input, RNG or accepted-boundary checkpoints still
+reject continuation.
+
+For a missing completed Evaluator result, explicit authorization permits
+`Runtime.recover_completed` to use the existing call lifecycle once. The original
+attempt, status, binding, inputs and RNG stay unchanged. A separate recovery
+attempt links to it with `result_source=explicit_reevaluation`, missing-data
+provenance and zero additional scientific budget charge. Recovery restores
+the original before-state and verifies the original terminal RNG. Its result
+envelope, public execution receipt and evaluation audit identify the new
+response. The evaluation invocation ID contains `reevaluation-of-<original>`.
+A lost recovery result never creates a second recovery attempt; an
+issued/unknown recovery attempt retains the same zero-resend fence.
+
+The [CPU replay instructions](../verification/runtime_recovery/trajectory-acceptance.md)
+define the real interrupted/recovery comparisons and negative controls.
+Run logs, decoded states, exact commands and Gate statuses belong in that
+execution's uncommitted output directory. No run evidence is versioned here.
 
 普通 `mutator.proposal_batch` 可通过 `astrolabe run` 显式选择
 `recovery.mode=durable` 和 `recovery.resume=false`。在普通单次提案路线上，

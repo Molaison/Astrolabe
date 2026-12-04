@@ -329,6 +329,9 @@ def _write_execution_summary(args, runtime, *, state, recovery="process_lifetime
             attempt.update(id=identity, work=item.key.work_id, call=item.key.named_round, status=item.status)
         if row["status"] == "failed" and "error" in row:
             attempt["error"] = row["error"]
+        if "recovery" in row:
+            attempt.update(recovery=row["recovery"], result_source="explicit_reevaluation",
+                           budget_charge=row["budget_charge"])
         attempts.append(attempt)
     checkpoint = runtime.load("run/state")
     history = checkpoint["history"] if checkpoint is not None else runtime.history

@@ -1,4 +1,4 @@
-"""Durable typed calls, with conservative recovery and no inference replay.
+"""Durable typed calls, with fenced uncertainty and explicit completed-call recovery.
 
 Runtime is a scientific journal, not a device scheduler. An operation may use
 the existing model owners/PipelineExecutor underneath its invocation boundary.
@@ -40,15 +40,19 @@ class ContractConflict(ValueError):
 class RecoveryDataUnavailable(ContractConflict):
     """A committed boundary cannot be consumed without its original evidence."""
 
-    def __init__(self, boundary: str, error: FileNotFoundError | BlobUnavailable):
+    def __init__(self, boundary: str, error: FileNotFoundError | BlobUnavailable, *,
+                 attempt: str | None = None, result_missing: bool = False):
         self.boundary = boundary
-        missing = error.path if isinstance(error, BlobUnavailable) else error.filename
+        self.attempt = attempt
+        self.result_missing = result_missing
+        self.missing = error.path if isinstance(error, BlobUnavailable) else error.filename
         super().__init__(
-            f"Recovery data is missing at {boundary}: {missing or error}. "
+            f"Recovery data is missing at {boundary}: {self.missing or error}. "
             "Automatic replay is blocked. Restore the missing original data from a verified "
-            "backup and resume the same run. In-place Evaluator re-evaluation is not "
-            "supported: its result and RNG cannot be certified as the original attempt. "
-            "For a new evaluation, preserve this run and start a separate out_dir with "
+            "backup and resume the same run. For a missing completed trajectory Evaluator "
+            "result, ++recovery.reevaluate_missing=true explicitly permits one linked new "
+            "attempt only when the evaluator declares deterministic_recovery; it does not "
+            "recover the original response. Otherwise preserve this run and use a separate out_dir with "
             "recovery.resume=false, recording this boundary as its provenance."
         )
 
@@ -379,6 +383,13 @@ class Runtime:
         from .continuation import complete
         return complete(self.call_continuation(named_round, operation, request, work_id=work_id))
 
+    def recover_completed(self, named_round, operation, request, *, provenance):
+        """One explicitly authorized replacement, using the existing call lifecycle."""
+        from .continuation import complete
+        return complete(self.call_continuation(
+            named_round, operation, request, _recovery=provenance,
+        ))
+
     def call_detached(self, named_round, operation, request, *, work_id, seed, dispatch=True):
         """Journal an explicitly seeded, single-writer transport from its worker thread.
 
@@ -395,7 +406,7 @@ class Runtime:
         ))
 
     def call_continuation(self, named_round, operation, request, *, work_id=None,
-                          _detached=None, _dispatch=True):
+                          _detached=None, _dispatch=True, _recovery=None):
         """Same durable begin/finalize lifecycle, suspended only by its live owner."""
         if self._work is None and _detached is None:
             raise RuntimeError("Runtime.call requires a bound work entry")
@@ -410,6 +421,7 @@ class Runtime:
         with self._claim_slot(slot, f"{call_work_id}/{named_round}"):
             return (yield from self._call_owned_slot(
                 slot, call_work_id, named_round, operation, request, _detached, _dispatch,
+                _recovery,
             ))
 
     @contextmanager
@@ -425,7 +437,7 @@ class Runtime:
                 self._active_slots.remove(slot)
 
     def _call_owned_slot(self, slot, call_work_id, named_round, operation, request,
-                         _detached, _dispatch):
+                         _detached, _dispatch, recovery):
         descriptor = operation.descriptor
         registered = self.operations.get(descriptor.alias)
         if registered is not operation or descriptor.alias not in self._declared:
@@ -469,14 +481,38 @@ class Runtime:
             raise ContractConflict(
                 f"Inputs or component changed at {call_work_id}/{named_round}"
             )
+        expected_rng = None
+        if recovery is not None:
+            if (previous is None or previous["status"] != "completed"
+                    or recovery["original_attempt"] != slot):
+                raise ContractConflict("Only a verified completed attempt permits explicit recovery")
+            expected_rng = self._terminal_rng(previous)
+            for reference in (request_ref, _blob(previous["key"]), _blob(previous["inputs"]),
+                              *prepared.references):
+                self.data.get(reference)
+            recovery_slot = key_for((slot, "completed-result-recovery/v1")).digest
+            replacement = self._read("attempt", recovery_slot)
+            if replacement is None:
+                replacement = dict(previous, status="reserved", result=None, rng=None,
+                                   recovery=dict(recovery), budget_charge=0)
+                self._write("attempt", recovery_slot, replacement)
+            elif replacement["binding"] != binding or replacement["recovery"] != recovery:
+                raise ContractConflict("Recovery attempt differs from its original request")
+            slot, previous = recovery_slot, replacement
         if previous is not None:
             if previous["status"] == "completed":
                 try:
                     restore(self._terminal_rng(previous))
+                except (BlobUnavailable, FileNotFoundError) as error:
+                    raise RecoveryDataUnavailable(
+                        f"attempt {slot} ({call_work_id}/{named_round})", error,
+                    ) from error
+                try:
                     result = self.data.get(_blob(previous["result"]), descriptor.result_codec)
                 except (BlobUnavailable, FileNotFoundError) as error:
                     raise RecoveryDataUnavailable(
                         f"attempt {slot} ({call_work_id}/{named_round})", error,
+                        attempt=slot, result_missing=True,
                     ) from error
                 self._validate_result(operation, prepared, result)
                 return self._deliver(operation, result)
@@ -495,7 +531,8 @@ class Runtime:
         if previous is None:
             boundary = prepared.paid_boundary
             if boundary in self.budgets:
-                used = sum(row["boundary"] == boundary for row in self._records("attempt").values())
+                used = sum(row["boundary"] == boundary and row.get("budget_charge", 1)
+                           for row in self._records("attempt").values())
                 if used >= self.budgets[boundary]:
                     raise BudgetExhausted(f"{boundary}: operation budget exhausted")
             before = self.data.put(capture(), design_codec)
@@ -522,6 +559,8 @@ class Runtime:
             returned = True
             reference = self.data.put(result, descriptor.result_codec)
             self._validate_result(operation, prepared, result)
+            if expected_rng is not None and capture() != expected_rng:
+                raise ContractConflict("Recovery evaluation changed the original terminal RNG state")
             after = self.data.put(capture(), design_codec)
             receipt_ref = self.data.put(RNGReceipt(before, after, self.scientific_contract), design_codec)
             self._durable(reference, receipt_ref)

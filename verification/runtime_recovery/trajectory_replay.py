@@ -1,7 +1,7 @@
 """Bounded CPU CLI crash/recovery acceptance with actual Sequence scores.
 
 The child cuts the real journal, not a substitute Evaluator or search loop.
-All damaged data is moved aside and restored after the rejection check.
+All damaged data is moved aside and retained until the recovery checks finish.
 """
 from __future__ import annotations
 
@@ -44,8 +44,9 @@ def child(cut, command):
                 os._exit(86)
         if (kind == "attempt" and value["component"] == "native_prediction"
                 and runtime._work != "root"
-                and value["status"] == ("issued" if cut == "issued" else "completed")
-                and cut in {"issued", "result"}):
+                and value["status"] == ("issued" if cut.endswith("issued") else "completed")
+                and cut in {"issued", "result", "recovery-issued", "recovery-result"}
+                and (not cut.startswith("recovery-") or "recovery" in value)):
             os._exit(86)
 
     Runtime._write = write
@@ -158,13 +159,18 @@ def replay(output, old_baseline=None):
     OmegaConf.save(staged, staged_task)
     findings = {}
 
-    def command(case, *, resume=False, cut=None, ordinary=False, numeric_stage=False):
+    def command(case, *, resume=False, cut=None, ordinary=False, numeric_stage=False,
+                reevaluate=False, backend=None):
         target = output / case
         target = target / "mutator_composition/001_run" if resume else target
         arguments = ["run", "--standalone", str(staged_task if numeric_stage else task), "--no-chdir", "--",
                      f"out_dir={target}", f"raw_model_results_dir={output / (case + '-raw')}",
                      "ananas_path=null", "mutator.proposal_batch.mode=pool",
                      "++recovery.mode=durable", f"++recovery.resume={str(resume).lower()}"]
+        if reevaluate:
+            arguments.append("++recovery.reevaluate_missing=true")
+        if backend is not None:
+            arguments.append(f"evaluator.evaluator_terms.Sequence._type={backend}")
         if ordinary:
             arguments.extend(["mutator.proposal_batch=null", "++recovery.owner=trajectory",
                               "stages.default.acceptance_gate=step == 1"])
@@ -227,17 +233,70 @@ def replay(output, old_baseline=None):
         code = execute(output, "missing-resume", command("missing-cut", resume=True), None)
         log = (output / "missing-resume.log").read_text()
         require("Recovery data is missing" in log and attempt in log
-                and "recovery.resume=false" in log, "Missing-result diagnostic lacks recovery action")
+                and "++recovery.reevaluate_missing=true" in log,
+                "Missing-result diagnostic lacks explicit recovery action")
         require(records(damaged) == rows, "Missing result changed the original journal")
         require(trace_count(output / "missing-resume-requests.jsonl") == 0, "Missing result resent a proposal")
         require(evaluator_count(output / "missing-resume.log") == 0, "Missing result reran evaluation")
         findings["missing_result"] = {"exit": code, "original_attempt": attempt,
                                       "journal_unchanged": True, "new_requests": 0,
                                       "actionable_rejection": True}
+        execute(output, "reevaluate-resume", command("missing-cut", resume=True, reevaluate=True), 0)
+        findings["explicit_reevaluation"] = compare(run_dir("pool-full"), damaged)
+        after = records(damaged)
+        require(after["attempt", attempt] == row, "Recovery changed the original attempt")
+        linked = [(name, item) for (kind, name), item in after.items()
+                  if kind == "attempt" and item.get("recovery", {}).get("original_attempt") == attempt]
+        require(len(linked) == 1, "Recovery did not create exactly one linked attempt")
+        new_id, replacement = linked[0]
+        require(new_id != attempt and replacement["status"] == "completed",
+                "Recovery attempt is not a separate completed attempt")
+        for field in ("key", "request", "inputs", "before", "boundary", "binding", "references"):
+            require(replacement[field] == row[field], f"Recovery changed original {field}")
+        data = store(damaged)
+        original_rng = data.get(reference(row["rng"]))
+        new_rng = data.get(reference(replacement["rng"]))
+        require(data.get(original_rng.before) == data.get(new_rng.before)
+                and data.get(original_rng.after) == data.get(new_rng.after), "Recovery changed RNG words")
+        require(replacement["budget_charge"] == 0, "Recovery consumed a new scientific sample")
+        payload = data.get(data.get(reference(replacement["result"])))
+        require(payload["result_source"] == "explicit_reevaluation"
+                and replacement["result"] != row["result"] and not path.exists(),
+                "Recovery impersonated or restored the original response")
+        with (damaged / "execution.json").open() as stream:
+            execution = json.load(stream)
+        published = next(item for item in execution["attempts"] if item["id"] == new_id)
+        require(published["recovery"]["original_attempt"] == attempt
+                and published["result_source"] == "explicit_reevaluation",
+                "Public execution receipt lost recovery provenance")
+        with (damaged / "execution_audit.json").open() as stream:
+            audit = json.load(stream)
+        recovered = [item for item in audit["invocations"] if "recovery" in item]
+        require(len(recovered) == 1 and f"::reevaluation-of-{attempt}::" in recovered[0]["invocation_id"]
+                and recovered[0]["recovery"]["result_source"] == "explicit_reevaluation",
+                "Evaluation audit reused the original invocation identity")
+        findings["explicit_reevaluation"].update(
+            original_attempt=attempt, recovery_attempt=new_id, original_retained=True,
+            same_input_seed_budget=True, result_source="explicit_reevaluation",
+            original_response_restored=False,
+            evaluations=evaluator_count(output / "reevaluate-resume.log"),
+            proposal_requests=trace_count(output / "reevaluate-resume-requests.jsonl"))
+        execute(output, "reevaluated-terminal", command("missing-cut", resume=True), 0)
+        require(evaluator_count(output / "reevaluated-terminal.log") == 0
+                and records(damaged) == after, "Terminal recovery repeated the explicit evaluation")
     finally:
         backup.rename(path)
-    execute(output, "restored-resume", command("missing-cut", resume=True), 0)
-    findings["restored_original"] = compare(run_dir("pool-full"), damaged)
+
+    for backend in ("dummy", "alphafold3"):
+        name = f"unsupported-{backend}"
+        execute(output, name, command(name, reevaluate=True, backend=backend), 2)
+        log = (output / f"{name}.log").read_text()
+        require("deterministic recovery is unsupported" in log and backend in log,
+                f"{backend} lacks a concrete recovery capability diagnostic")
+        require(evaluator_count(output / f"{name}.log") == 0
+                and trace_count(output / f"{name}-requests.jsonl") == 0,
+                f"{backend} dispatched despite unsupported recovery")
+        findings[name] = {"exit": 2, "new_evaluations": 0, "new_requests": 0}
 
     execute(output, "unknown-cut", command("unknown-cut", cut="issued"), 86)
     unknown = run_dir("unknown-cut")
@@ -254,6 +313,49 @@ def replay(output, old_baseline=None):
     require(trace_count(output / "unknown-resume-requests.jsonl") == 0, "Unknown resent a proposal")
     require(evaluator_count(output / "unknown-resume.log") == 0, "Unknown reran evaluation")
     findings["unknown"] = {"exit": code, "unknown_calls": 1, "new_attempts": 0, "new_requests": 0}
+    execute(output, "unknown-policy", command("unknown-cut", resume=True, reevaluate=True), 1)
+    require(records(unknown) == after and evaluator_count(output / "unknown-policy.log") == 0
+            and trace_count(output / "unknown-policy-requests.jsonl") == 0,
+            "Explicit policy crossed the unknown fence")
+    findings["unknown"]["explicit_policy_still_fenced"] = True
+
+    for cut in ("recovery-issued", "recovery-result"):
+        execute(output, f"{cut}-initial", command(cut, cut="result"), 86)
+        interrupted = run_dir(cut)
+        initial_rows = records(interrupted)
+        old_id, old = next((name, item) for (kind, name), item in initial_rows.items()
+                           if kind == "attempt" and item["component"] == "native_prediction"
+                           and item["status"] == "completed"
+                           and store(interrupted).get(reference(item["key"])).work_id != "root")
+        original_path = store(interrupted)._path_for(reference(old["result"]))
+        original_backup = output / f"{cut}-original.blob"
+        original_path.rename(original_backup)
+        replacement_path = replacement_backup = None
+        try:
+            execute(output, f"{cut}-cut", command(cut, resume=True, cut=cut, reevaluate=True), 86)
+            cut_rows = records(interrupted)
+            new_id, replacement = next((name, item) for (kind, name), item in cut_rows.items()
+                                       if kind == "attempt" and "recovery" in item)
+            if cut == "recovery-result":
+                replacement_path = store(interrupted)._path_for(reference(replacement["result"]))
+                replacement_backup = output / f"{cut}-replacement.blob"
+                replacement_path.rename(replacement_backup)
+            code = execute(output, f"{cut}-resume", command(cut, resume=True, reevaluate=True), None)
+            resumed = records(interrupted)
+            require(resumed["attempt", old_id] == old and len(resumed) == len(cut_rows),
+                    "Interrupted recovery replaced old evidence or created a second retry")
+            require(evaluator_count(output / f"{cut}-resume.log") == 0
+                    and trace_count(output / f"{cut}-resume-requests.jsonl") == 0,
+                    "Interrupted recovery resent work")
+            if cut == "recovery-issued":
+                require(resumed["attempt", new_id]["status"] == "unknown",
+                        "Issued recovery did not retain its unknown fence")
+            findings[cut] = {"exit": code, "new_evaluations": 0, "second_retries": 0,
+                             "original_attempt": old_id, "recovery_attempt": new_id}
+        finally:
+            original_backup.rename(original_path)
+            if replacement_backup is not None:
+                replacement_backup.rename(replacement_path)
     write_json(output / "receipt.json", findings)
     print(json.dumps(findings, indent=2), flush=True)
 
@@ -262,7 +364,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
     child_parser = sub.add_parser("child")
-    child_parser.add_argument("cut", choices=("boundary", "result", "issued"))
+    child_parser.add_argument("cut", choices=("boundary", "result", "issued",
+                                              "recovery-issued", "recovery-result"))
     child_parser.add_argument("command", nargs=argparse.REMAINDER)
     replay_parser = sub.add_parser("run")
     replay_parser.add_argument("output", type=Path)

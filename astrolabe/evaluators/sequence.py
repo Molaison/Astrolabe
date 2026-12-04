@@ -11,6 +11,7 @@ class SequenceEvaluator(Evaluator):
     core_contract = EvaluatorContract(
         frozenset(), CoreExecution.CONTROL,
         frozenset({CoreInputField.PROTEIN, CoreInputField.RNA, CoreInputField.DNA}),
+        deterministic_recovery=True,
     )
 
     def debug_cache_identity(self):
