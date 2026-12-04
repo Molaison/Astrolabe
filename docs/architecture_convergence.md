@@ -3131,3 +3131,26 @@ and unresolved references inside the mapping and an unrelated section.
 No `parent_bound` declaration or consumer changed.
 No native structure backend, GPU, unit or hash test was run. Beads remain open;
 the assigned worktree is ready for integration, not merged or pushed.
+
+## Posthoc refold CLI retirement (2026-12-04)
+
+Baseline `a0e00a3c846a24788e8abdf24616b87a5c652467`, `Astrolabe-8pm.8.3`.
+`astrolabe/cli.py` removes the nested argv rewrite and the high-level `posthoc refold`
+parser/handler. The shared parser rejects that retired command with exit 2 and names
+`posthoc refold-export` and `posthoc refold-run`; setup uses the same rejection.
+Real filter diagnostics, setup dependency verification, CLI smoke callers and guides
+now use those commands. Collection back into the source DB is explicit.
+The canonical options/defaults and `refold-prepare` / `refold-predict` aliases are retained.
+No prediction, DB, manifest, receipt, journal or sample-reader implementation changes.
+
+Immediate CPU evidence is under `/tmp/astrolabe-b2/posthoc-evidence/`: `baseline/`,
+`candidate-final/`, `preset/`, and `setup-refold-{config,preview}.json`.
+Public CLI checks cover help, old-command rejection without output creation, a
+nonempty manifest export, one-item dry-run without model execution, setup preflight,
+and Bash/Zsh completion. Both expression and preset diagnostics produce executable
+canonical commands; the preset case includes paths with spaces. The two focused
+setup checks each inspect 86 command/plan entries and report no findings.
+Acceptance IDs and exact commands are in `acceptance.json` beside those logs.
+No unit/hash test, native model, GPU, Slurm queue, archived-journal replay or
+clean-environment install was run. The assigned branch stays active for its
+integrator; no merge or push is performed by this worker.

@@ -16,7 +16,7 @@ from tempfile import TemporaryDirectory
 
 
 # Independent ownership inventory at bfad591. One argparse leaf can have
-# multiple spellings. A legacy rewrite instead precedes argparse entirely.
+# multiple spellings.
 CORE = """
 profile report
 profile compare
@@ -101,7 +101,6 @@ RESOLVERS = {
     "posthoc proton-parity": "cli._proton_parity_requirements",
     "posthoc proton-states": "cli._proton_states_requirements",
     "posthoc channel-screen": "cli._channel_screen_requirements",
-    "posthoc refold": "cli._refold_requirements",
     "posthoc refold-run": "cli._refold_requirements",
 }
 
@@ -113,13 +112,6 @@ ALIASES = {
     "design cid": "design cid-generate",
     "posthoc refold-prepare": "posthoc refold-export",
     "posthoc refold-predict": "posthoc refold-run",
-}
-
-REWRITES = {
-    "posthoc refold export": "posthoc refold-export",
-    "posthoc refold prepare": "posthoc refold-export",
-    "posthoc refold run": "posthoc refold-run",
-    "posthoc refold predict": "posthoc refold-run",
 }
 
 OWNERS = dict.fromkeys(CORE, "cli_command_definitions.core_requirements")
@@ -177,42 +169,31 @@ def _owner(defaults):
     return None
 
 
-def _register_routes(cli, root):
+def _register_routes(cli):
     leaves = dict(_leaves(cli._build_parser()))
-    rewritten = {" ".join(source): " ".join(target) for source, target in cli.LEGACY_COMMAND_REWRITES}
     source_routes = {name: leaf.prog.removeprefix("astrolabe ") for name, leaf in leaves.items()}
     expected = {name: name for name in OWNERS}
     expected.update(ALIASES)
     findings = []
     records = []
-    if source_routes != expected or rewritten != REWRITES:
+    if source_routes != expected:
         findings.append({
             "id": "commands.public-route-inventory",
-            "message": "The public argparse leaves, aliases or legacy rewrite routes changed.",
+            "message": "The public argparse leaves or aliases changed.",
             "routes": _map_differences(expected, source_routes),
-            "legacy_rewrites": _map_differences(REWRITES, rewritten),
         })
-    for name, canonical in sorted((source_routes | rewritten).items()):
-        leaf = leaves.get(canonical, leaves.get(name))
-        kind = "leaf"
-        if name in rewritten:
-            kind = "legacy rewrite"
-        elif name != canonical:
-            kind = "argparse alias"
+    for name, canonical in sorted(source_routes.items()):
+        leaf = leaves[name]
         record = {
             "route": name,
             "canonical": canonical,
-            "kind": kind,
+            "kind": "leaf" if name == canonical else "argparse alias",
             "checks": ["registration", "argument parsing"],
             "expected_owner": OWNERS.get(canonical),
         }
         records.append(record)
         report_id = f"commands.registration.{name.replace(' ', '-')}"
-        if leaf is None:
-            findings.append({"id": report_id, "message": "Legacy rewrite target has no argparse leaf.", **record})
-            continue
-        prefix = ["--debug", "--config-dir", str(root / "config")] if name in rewritten else []
-        arguments = [*prefix, *name.split(), *_minimal_arguments(leaf)]
+        arguments = [*name.split(), *_minimal_arguments(leaf)]
         record["arguments"] = arguments
         stderr = StringIO()
         try:
@@ -525,15 +506,13 @@ def _plan_cases(root, fixtures, leaves):
                    installer_args=("--nupack-site-packages", "nupack-site"))
 
     refold_src = _fixture(fixtures, "refold-config.yaml", {"evaluator": {"protenix": {"model_name": "protenix-v2"}}})
-    refold_db = ("--db", "untouched.sqlite", "--expr", "true", "--evaluators", "protenix")
-    yield PlanCase("refold-db-preview", "posthoc refold", (*refold_db, "--dry-run"))
-    yield PlanCase("posthoc-refold-db-protenix-assets", "posthoc refold", refold_db, ("protenix",), manual=True)
-    yield PlanCase("refold-db-config", "posthoc refold", (*refold_db, "--config-yaml", refold_src), ("protenix",), 1)
     manifest = _fixture(fixtures, "refold.jsonl", {
         "task": "verification", "run": "1", "seqs": {"A": "AAAA"}, "needed_evaluators": ["protenix"],
         "src_config": refold_src,
     })
     refold_run = ("--manifest", manifest, "--out-root", "refold-output")
+    yield PlanCase("refold-run-config", "posthoc refold-run", (*refold_run, "--config-yaml", refold_src),
+                   ("protenix",), 1)
     portable = _fixture(fixtures, "refold-portable.yaml", {
         "weight_path": {"protenix": "${oc.env:GH_WEIGHT_PROTENIX,/models/protenix/release_model/protenix-v2.pt}"},
         "protenix": {
@@ -591,13 +570,9 @@ def _plan_cases(root, fixtures, leaves):
     refold_export = ("--db", "untouched.sqlite", "--expr", "true", "--out-manifest", "exported.jsonl")
     for action in ("run", "predict"):
         yield PlanCase(f"posthoc-refold-{action}", f"posthoc refold-{action}", refold_run, ("protenix",), 1)
-        yield PlanCase(f"legacy-posthoc-refold-{action}", f"posthoc refold {action}", refold_run, ("protenix",), 1,
-                       global_args=(f"--config-dir={root / 'config'}",))
     yield PlanCase("refold-run-preview", "posthoc refold-run", (*refold_run, "--dry-run"))
     for action in ("export", "prepare"):
         yield PlanCase(f"posthoc-refold-{action}", f"posthoc refold-{action}", refold_export)
-        yield PlanCase(f"legacy-posthoc-refold-{action}", f"posthoc refold {action}", refold_export,
-                       global_args=("--debug", "--config-dir", str(root / "config")))
 
 
 def _plan_record(case, directory, root):
@@ -687,25 +662,7 @@ def _plan_record(case, directory, root):
             "LigandMPNN_itf": "checkpoint_protein_mpnn", "LigandMPNN_noitf": "checkpoint_soluble_mpnn",
         }:
             record["issue"] = "The archived tied MPNN plan did not retain its configured checkpoint choices."
-    elif case.id == "posthoc-refold-db-protenix-assets":
-        assets = record["protenix_assets"]
-        if assets["advertised_downloadable"] or assets["sources"] or not any(
-            "--config-yaml" in item and "manifest" in item for item in record["unresolved"]
-        ):
-            record["issue"] = (
-                "DB-only refold must report unresolved source settings with an actionable input "
-                "and omit the unselected Protenix assets."
-            )
-        else:
-            install = subprocess.run(
-                [arg for arg in argv if arg != "--json"], cwd=cwd, env=environment,
-                text=True, capture_output=True, timeout=45,
-            )
-            record["unresolved_install"] = {"exit": install.returncode, "stderr": install.stderr}
-            if (not install.returncode or "--config-yaml" not in install.stderr
-                    or any(path != home for path in cwd.iterdir())):
-                record["issue"] = "Setup with unresolved refold configuration must stop before writing."
-    elif case.id in {"refold-db-config", "refold-portable-managed-assets"}:
+    elif case.id in {"refold-run-config", "refold-portable-managed-assets"}:
         assets = record["protenix_assets"]
         required = {"weight_path.protenix", "protenix.ccd_components_file", "protenix.ccd_components_rdkit_mol_file"}
         if not required.issubset(assets["required_env_keys"]) or len(assets["sources"]) != 3:
@@ -730,7 +687,7 @@ def collect(root: Path, *, focus=None) -> dict:
     if source != root / "astrolabe/cli.py":
         raise ValueError(f"Command verifier imported {source}, expected the CLI under {root}.")
     try:
-        leaves, routes, findings = _register_routes(cli, root)
+        leaves, routes, findings = _register_routes(cli)
     except (RuntimeError, ValueError) as exc:
         return {"checked": 1, "findings": [{"id": "commands.public-route-inventory", "message": str(exc)}]}
     with TemporaryDirectory(prefix="astrolabe-setup-commands-") as scratch:

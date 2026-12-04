@@ -286,7 +286,7 @@ def test_filter_structures_preset_missing_metric_suggests_selector_driven_refold
         ],
     )
 
-    with pytest.raises(MissingRequiredMetricsError, match=r"gh posthoc refold --db"):
+    with pytest.raises(MissingRequiredMetricsError, match=r"astrolabe posthoc refold-export --db"):
         filter_structures(
             db_path=db_path,
             preset_path=preset_path,

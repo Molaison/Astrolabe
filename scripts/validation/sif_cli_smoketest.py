@@ -106,11 +106,7 @@ def _command_manifest() -> dict[str, Any]:
             visit(child, (*path, canonical))
 
     visit(root, ())
-    legacy = [
-        {"path": list(source), "canonical": list(target)}
-        for source, target in cli.LEGACY_COMMAND_REWRITES
-    ]
-    return {"nodes": nodes, "aliases": aliases, "legacy_aliases": legacy}
+    return {"nodes": nodes, "aliases": aliases}
 
 
 def _completion_errors(manifest: dict[str, Any]) -> list[str]:
@@ -169,7 +165,6 @@ def _inside() -> tuple[dict[str, Any], int]:
 
     help_paths = [node["path"] for node in manifest["nodes"]]
     help_paths.extend(alias["path"] for alias in manifest["aliases"])
-    help_paths.extend(alias["path"] for alias in manifest["legacy_aliases"])
     results = [_invoke([gh, *path, "--help"]) for path in help_paths]
     for result in results:
         if result["returncode"] != 0:
@@ -225,7 +220,6 @@ def _inside() -> tuple[dict[str, Any], int]:
         "canonical_nodes": len(manifest["nodes"]),
         "canonical_leaves": len(leaf_nodes),
         "parser_aliases": len(manifest["aliases"]),
-        "legacy_aliases": len(manifest["legacy_aliases"]),
         "fixed_choice_values": sum(
             len(option["choices"])
             for node in manifest["nodes"]
@@ -279,8 +273,7 @@ def _outer(args: argparse.Namespace) -> int:
     print(
         "commands: "
         f"leaves={report['canonical_leaves']} "
-        f"parser_aliases={report['parser_aliases']} "
-        f"legacy_aliases={report['legacy_aliases']}"
+        f"parser_aliases={report['parser_aliases']}"
     )
     print(f"report: {report_path}")
     for failure in report["failures"]:

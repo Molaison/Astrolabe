@@ -957,13 +957,15 @@ Owner：`astrolabe/posthoc/` 与对应 `astrolabe posthoc ...` handler。稳定�
 run dirs
   -> collect: scores/config/structures -> SQLite (+ optional CSV)
   -> filter: expression/preset -> selected rows + report + structures/DB
-  -> refold: selector + source config + sequences -> manifest/new run outputs
-       -> collect back into the same DB
+  -> refold-export: selector + source config + sequences -> manifest
+  -> refold-run: manifest -> new run outputs
+  -> collect: refold outputs -> the same DB
   -> filter/report
 ```
 
-普通工作流使用高层 `astrolabe posthoc refold`；`refold-export` / `refold-run` 是已有
-manifest 的低层调试与恢复入口，不是第二套规范流程。
+规范入口是 `astrolabe posthoc refold-export` 与 `astrolabe posthoc refold-run`。
+导出后可先用 `refold-run --dry-run` 预览；执行预测后显式 `collect` 回原数据库。
+旧的 `posthoc refold` 返回迁移错误，不再提供命令改写或自动 collect-back。
 
 扩展 posthoc：
 

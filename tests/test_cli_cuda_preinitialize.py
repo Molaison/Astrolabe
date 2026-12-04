@@ -95,20 +95,3 @@ def test_parsed_dry_run_suppresses_cuda(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(cli, "_cmd_run", lambda _ns: 0)
 
     assert _run_main(["run", "--task", "demo", "--dry-run"]) == 0
-
-
-_REFOLD_EXPORT = ["--db", "x", "--filter-expr", "x", "--out-manifest", "m"]
-
-
-def test_legacy_rewrite_does_not_move_root_option_after_leaf() -> None:
-    parser = cli._build_parser()
-    argv = [
-        "posthoc",
-        "refold",
-        "export",
-        *_REFOLD_EXPORT,
-        "--autoselect-gpu",
-    ]
-
-    with pytest.raises(SystemExit):
-        parser.parse_args(cli._rewrite_legacy_posthoc_refold_argv(argv, parser))
