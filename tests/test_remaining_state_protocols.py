@@ -125,33 +125,29 @@ def test_m09_cleanup_failure_retains_last_handle_and_fences_use(which):
     assert getattr(runner, handle) is None and getattr(runner, settings) is None
 
 
-def test_m09_rf3_wait_failure_retains_process_and_fences_replacement():
-    from astrolabe.evaluators.wrappers.rf3 import RF3RunnerService
-    runner = RF3RunnerService.__new__(RF3RunnerService)
+def test_m09_rf3_wait_failure_retains_process_and_fences_replacement(monkeypatch):
+    from astrolabe.evaluators.wrappers import rf3 as module
+    runner = module.RF3RunnerService.__new__(module.RF3RunnerService)
     runner._lock = threading.Lock()
+    state = {"fail": True, "calls": 0}
+    proc = SimpleNamespace(pid=999999)
 
-    class Process:
-        dead = False
-        terminated = False
-
-        def poll(self):
-            return 0 if self.dead else None
-
-        def terminate(self):
-            self.terminated = True
-
-        def wait(self, timeout):
+    def stop_owned(target):
+        assert target is proc
+        state["calls"] += 1
+        if state["fail"]:
             raise OSError("wait fault")
 
-    proc = runner._proc = Process()
+    monkeypatch.setattr(module, "stop_owned_stdio_process", stop_owned)
+    runner._proc = proc
     with pytest.raises(OSError, match="wait fault"):
         runner.shutdown()
-    assert proc.terminated and runner._proc is proc
+    assert state["calls"] == 1 and runner._proc is proc
     with pytest.raises(RuntimeError, match="unresolved"):
         runner._ensure_daemon()
-    proc.dead = True
+    state["fail"] = False
     runner.shutdown()
-    assert runner._proc is None
+    assert state["calls"] == 2 and runner._proc is None
 
 
 @pytest.mark.parametrize("failure", ["write", "already_dead"])

@@ -220,9 +220,10 @@ class RF3RunnerService:
         return cached
 
     def _ensure_daemon(self) -> subprocess.Popen:
-        if self._unknown is not None:
-            raise self._unknown
-        if self._cleanup_pending:
+        unknown = getattr(self, "_unknown", None)
+        if unknown is not None:
+            raise unknown
+        if getattr(self, "_cleanup_pending", False):
             raise RuntimeError("RF3 daemon cleanup is unresolved")
         if self.python_bin is None:
             raise ValueError("RF3 daemon requires `python_bin`.")

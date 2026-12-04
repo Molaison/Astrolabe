@@ -52,13 +52,6 @@ def _sanitize_name(raw: str) -> str:
     return out or "compose"
 
 
-def _ast_literal(node: Any) -> Any:
-    try:
-        return ast.literal_eval(node)
-    except (TypeError, ValueError, SyntaxError):
-        return None
-
-
 @lru_cache(maxsize=1)
 def _loss_index_from_source() -> dict[str, dict]:
     """
@@ -66,97 +59,17 @@ def _loss_index_from_source() -> dict[str, dict]:
 
     Returns mapping: loss_type -> {description, required_params, optional_params, supports_oligomer_specific}
     """
-    losses_dir = _repo_root() / "astrolabe" / "losses"
-    out: dict[str, dict] = {}
-    if not losses_dir.exists():
-        return out
+    from astrolabe.loss_metadata import loss_index
 
-    skip = {"__init__.py", "base.py", "utils.py"}
-    for path in sorted(losses_dir.glob("*.py")):
-        if path.name in skip:
-            continue
-        src = path.read_text(encoding="utf-8", errors="replace")
-        tree = ast.parse(src, filename=str(path))
-
-        for node in tree.body:
-            if not isinstance(node, ast.FunctionDef):
-                continue
-            dec_call = None
-            for dec in node.decorator_list:
-                if not isinstance(dec, ast.Call):
-                    continue
-                fn = dec.func
-                if not (isinstance(fn, ast.Attribute) and fn.attr == "register"):
-                    continue
-                if not (isinstance(fn.value, ast.Name) and fn.value.id == "loss_registry"):
-                    continue
-                dec_call = dec
-                break
-            if dec_call is None:
-                continue
-
-            meta: dict[str, Any] = {
-                "description": "",
-                "required_params": [],
-                "optional_params": [],
-                "supports_oligomer_specific": False,
-            }
-            explicit_params = False
-            name = None
-            for kw in dec_call.keywords:
-                if not kw.arg:
-                    continue
-                if kw.arg == "name":
-                    v = _ast_literal(kw.value)
-                    if isinstance(v, str) and v.strip():
-                        name = v.strip()
-                elif kw.arg == "description":
-                    v = _ast_literal(kw.value)
-                    if isinstance(v, str):
-                        meta["description"] = v
-                elif kw.arg == "supports_oligomer_specific":
-                    v = _ast_literal(kw.value)
-                    if isinstance(v, bool):
-                        meta["supports_oligomer_specific"] = v
-                elif kw.arg in {"params", "required_params", "optional_params"}:
-                    v = _ast_literal(kw.value)
-                    if isinstance(v, (list, tuple)) and all(isinstance(x, str) for x in v):
-                        if kw.arg == "required_params":
-                            meta["required_params"] = list(v)
-                            explicit_params = True
-                        elif kw.arg == "optional_params":
-                            meta["optional_params"] = list(v)
-                            explicit_params = True
-                        else:
-                            # "params" isn't enough to split req/opt; treat as optional list.
-                            meta["optional_params"] = list(v)
-                            explicit_params = True
-
-            loss_name = name or node.name
-            if not explicit_params:
-                # Match LossRegistry.register() auto-inference rules.
-                exclude = {"eval_result", "runtime_config", "oligo2complex"}
-                args = [a.arg for a in (node.args.args or []) if a.arg not in exclude and a.arg != "self"]
-                # positional defaults apply to last N args
-                n_pos = len(args)
-                n_def = len(node.args.defaults or [])
-                req = args[: max(0, n_pos - n_def)]
-                opt = args[max(0, n_pos - n_def) :]
-                # kw-only
-                kwonly = [a.arg for a in (node.args.kwonlyargs or []) if a.arg not in exclude and a.arg != "self"]
-                kw_defs = list(node.args.kw_defaults or [])
-                for i, k in enumerate(kwonly):
-                    d = kw_defs[i] if i < len(kw_defs) else None
-                    if d is None:
-                        req.append(k)
-                    else:
-                        opt.append(k)
-                meta["required_params"] = req
-                meta["optional_params"] = opt
-
-            out[str(loss_name)] = meta
-
-    return out
+    return {
+        name: {
+            "description": spec.description,
+            "required_params": list(spec.required_params),
+            "optional_params": list(spec.optional_params),
+            "supports_oligomer_specific": bool(spec.supports_oligomer_specific),
+        }
+        for name, spec in loss_index().items()
+    }
 
 
 def _scan_missing_keys_for_scaffold(cfg_obj: Any) -> List[str]:

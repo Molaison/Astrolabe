@@ -152,47 +152,7 @@ from astrolabe.core.nonstandard_residues import (
 )
 
 
-PYROSETTA_LOSS_TYPES = {
-    "autodock",
-    "binding_site_buried_ratio",
-    "bindcraft_binder_score",
-    "bindcraft_hotspot_rmsd",
-    "bindcraft_binder_rmsd",
-    "bindcraft_binder_loop_pct",
-    "bindcraft_interface_dG",
-    "bindcraft_interface_dSASA",
-    "bindcraft_interface_delta_unsat_hbonds",
-    "bindcraft_interface_interface_hbonds",
-    "bindcraft_interface_nres",
-    "bindcraft_interface_plddt_norm",
-    "bindcraft_interface_sc",
-    "bindcraft_ss_plddt_norm",
-    "bindcraft_surface_hydrophobicity",
-    "chain_pair_holes_diff",
-    "chain_holes_diff",
-    "contact_molecular_surface",
-    "hotspot_buried_ratio",
-    "hotspot_delta_sasa",
-    "hotspot_dsasa",
-    "hotspot_sasa",
-    "interface_buried_unsatisfied_hbonds",
-    "ligand_contact",
-    "ligand_delta_sasa_fraction",
-    "ligand_delta_sasa_ratio",
-    "ligand_exposed_sasa",
-    "ligand_pocket_occupancy",
-    "ligand_reference_pose_rmsd",
-    "ligand_unsat_polar",
-    "ligand_unsat_polars",
-    "one_sidechain_in",
-    "one_sidechain_in_distance",
-    "pairwise_interface_contacts",
-    "physical_interface_score",
-    "protomer_shape_complementarity",
-    "sap_score",
-    "shape_complementarity",
-    "target_ligand_contact",
-}
+from astrolabe.loss_metadata import PYROSETTA_LOSS_TYPES
 
 
 logger = logging.getLogger(__name__)

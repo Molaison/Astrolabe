@@ -185,3 +185,20 @@ assert not {"astrolabe.losses", "torch", "pyrosetta", "jax"} & sys.modules.keys(
 """
     result = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_run_and_cli_interactive_share_loss_metadata_single_source():
+    from astrolabe.app import _load_run_module
+    from astrolabe.cli_interactive import _loss_index_from_source
+    from astrolabe.loss_metadata import PYROSETTA_LOSS_TYPES, loss_index
+
+    run_module = _load_run_module()
+    assert run_module.PYROSETTA_LOSS_TYPES is PYROSETTA_LOSS_TYPES
+
+    cli_index = _loss_index_from_source()
+    canonical = loss_index()
+    assert set(cli_index.keys()) == set(canonical.keys())
+    for name, spec in canonical.items():
+        assert cli_index[name]["required_params"] == list(spec.required_params)
+        assert cli_index[name]["optional_params"] == list(spec.optional_params)
+        assert cli_index[name]["supports_oligomer_specific"] is bool(spec.supports_oligomer_specific)
