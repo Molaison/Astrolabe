@@ -17,6 +17,21 @@
 
 随机序列、XMix、AA set 等同类初始采样应归并为一个序列采样后端的参数模式，而非重复的 Initializer 类别。当前 `sequence_sampling` 已是单一注册机制，`random`、`aa_set`、`mask_mix`、`pssm` 仍是现有参数族，旧 `x_mix` 映射到 `aa_set` 加 `x_fraction`；进一步合并须保留各自的固定数量/逐位置概率、字母表、PSSM 和 RNG 消费语义。DPLM 已能用于初态或 Mutator，现有实现仍需核查两条入口的配置、模型 owner 和样本交接，不能仅凭名称认定完全统一。
 
+### Initializer 实际入口与生成能力盘点（2026-12-05）
+
+**用户要求，设计待实施：**为生成模型建立可扩展的共同父类及能力合同，区分骨架、序列及序列–结构联合生成的能力；模型可按实际支持在 Initializer、Mutator、Predocker 等角色复用。类别描述能力，不以当前文件夹或调用阶段限定模型；同一模型可有多项能力。下表是当前主线源码盘点，不代表接口或跨角色能力已经实现。结构集合引用与选取见[引用合同](module_handoffs.md#references)。
+
+| 当前入口或方式 | 实际输入和输出 | 合并、跨角色复用及限制 |
+| --- | --- | --- |
+| `sequence_sampling` 的 `random`、`aa_set`、`x_mix`/`all_a`、`mask_mix`、`pssm` | 从数值长度的可变蛋白 Segment 构造起点；random 使用解析时已消耗 RNG 的值；`aa_set` 支持字母表和逐 Segment 覆盖，`x_fraction` 逐位点采样 X；`mask_mix` 按 protomer 确定 mask 数；`pssm` 按逐位点权重采样。 | 已在同一个 [`SequenceSamplingInitializer`](../../astrolabe/initializers/builtin.py) 和 `sequence_sampling` 注册入口下；历史 `all_a`、`x_mix` 已归一化成 `aa_set` 参数。适合进一步作为序列采样能力的模式而非新模型；重排抽样或合并算法不得改变既有 RNG、mask 数、约束或共享 Segment 语义。[配置](../../astrolabe/initializers/config.py) · [执行](../../run.py)。 |
+| `from_mutator` | 读取 [`structure_references`](../../astrolabe/structure_references.py) 指向的既有结构，调用所选 Mutator 的 `design_initial_sequences()`，按链映射提交初始序列。 | 这是结构读取与序列设计的组合，不是新模型。当前登记支持的 LigandMPNN／Grouped 及 canonical MPNN 的 probability/logits 路径可作为复用起点；tied 变体不支持该初始化。不能因此把任意 Mutator 都当成能从骨架初始化。 |
+| `generator: dplm` | 使用 DPLM native runner 对可变蛋白 Segment 生成一个有 seed 的样本 bank，按配置质量筛选并选择首个通过样本；当前不产生坐标。 | 同模型也作为 Mutator，适合共用序列生成接口及模型 owner。当前初始化可借用 Mutator alias 配置，但 [`_apply_dplm_initializer`](../../run.py) 构造并关闭自己的 `DPLMRunner`，不能声称两角色已经共用常驻实例；初始生成与后续提案的 seed、样本选择和条件须分别保留。 |
+| `generator: rfd3` | [`RFD3Initializer`](../../astrolabe/initializers/rfd3.py) 使用 RFD3 生成结构、按 `sample_index` 选择，并可选接一个后置序列设计 Mutator。 | 作为骨架生成能力接共同父合同；当前未选后置 Mutator 时，`StructureSequenceInitializer.apply()` 也读取该原生结构中的序列并检查固定残基，因此不能在迁移时丢弃该序列或改成重新设计。把 RFD3 接入其他角色需核对具体条件与原生输出，尚未验收。 |
+| typed `structure_archive` | [`structure_archive`](../../astrolabe/initializers/typed_archive.py) 为固定蛋白的既有坐标、链映射及候选发布初始化证据，当前用于 `repeat_design`。 | 这是已有结构导入而非新模型；可复用统一结构产物与 alias 引用，但不应为了凑成生成器而伪造一次推理。当前条件为固定蛋白及明确链映射。 |
+| RFD4（跨角色候选，不是当前 Initializer 注册项） | 当前 [`RFD4Mutator`](../../astrolabe/mutators/rfd4.py) 基于已接受结构请求序列–结构联合生成；其 [`GeneratedStructureRecord`](../../astrolabe/design/generated_structure.py) 将候选、样本、序列和坐标绑定。 | 适合作为联合生成能力供 Initializer、Mutator 或结构处理角色调用，但当前 `prepare_generation()` 依赖已接受的 evaluator 结构。无父结构的起始骨架以及 Predocker 角色需要真实原生能力和输入合同验收，不能因模型名称或 `inpaint` 配置就宣称现有入口已支持。同一生成请求不得因跨角色消费而重复生成，也不得拆配联合样本；独立请求仍可按其配置独立生成。 |
+
+**能力分层建议，待设计：**共同父合同声明模型/权重与资源 owner、输入要求、原生产物和可审计请求；骨架生成、序列生成、联合序列–结构生成提供各自明确的操作和结果类型。角色适配负责初态构造、提案或结构交付，不在父类中增加第二套搜索、预算、接受或 RNG owner。RFD3 可按骨架生成用途分类，但保留实际已交付的原生序列；RFD4 的序列和结构为同一原生样本；DPLM 不得伪造结构。是否使用具体继承层级或可组合能力仍需在实际 producer/consumer 合同上设计，不以类名或草图替代验收。
+
 | 模块 | 要完成的工作 | 能交给下游的条件 |
 | --- | --- | --- |
 | **配置与 Core** | 先落实[配置归属](../repository_mental_model.md#configuration-and-mutation-ownership)、候选/样本的身份与公共引用，区分静态声明和实际运行时绑定。 | 同一有效配置在运行、预检和保存处解释一致；共享设计位置能映射到物理链副本，但不会借此对齐不同预测样本。 |

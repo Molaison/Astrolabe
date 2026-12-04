@@ -15,6 +15,8 @@
 | **搜索与提交**：何时产生/评估候选、比较谁、何时提交 | Trial/Stage/Search policy 拥有预算、随机和接受语义；提交 owner 持久化接受的修订、拒绝尝试和阶段重评估。相同序列可对应多次独立评估；同一次评估返回也不等于接受。 |
 | **执行与恢复**：模型常驻、GPU/CPU 放置、等待、缓存、回执 | 执行 owner 交付请求的实际结果或执行状态，并按原请求对账；调度器不选择科学结果。访问缓存、切换执行方式或恢复时，须能区分可用结果、尚未提交和执行下落不明。已验证的证据可重新消费；是否重发执行请求是另一个决定。 |
 
+**生成模型扩展方向（2026-12-05，待实施）：**建立生成模型共同父类及骨架、序列、序列–结构联合生成的能力合同，使模型按已验证能力复用于 Initializer、Mutator 或结构处理角色；角色不复制模型 owner、搜索或预算。联合序列–结构不得拆配，结构生产者和样本通过统一 alias 引用；不同产物类型及来源仍保持独立。当前 RFD3、DPLM、RFD4 入口和跨角色待办见[Initializer 盘点](development/module_roadmap.md#initializer-实际入口与生成能力盘点2026-12-05)，结构集合的选取规则见[引用合同](development/module_handoffs.md#references)。
+
 ### 分子身份层级与兼容边界
 
 `core/identity.py` owns `SegmentRef(name)`, `ProtomerRef(complex, chain)` and
