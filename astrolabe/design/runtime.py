@@ -24,7 +24,7 @@ from astrolabe.model_daemon import (
 )
 from .operations import INVOKE
 from .owner import SCIENTIFIC_OWNER
-from .store import ArrayCodec, DataStore, JSONCodec, design_codec
+from .store import ArrayCodec, BlobUnavailable, DataStore, JSONCodec, design_codec
 from .types import (
     Attempt, Blob, CallKey, History, Key, Preflight, Reconciliation, RNGReceipt,
     key_for,
@@ -35,6 +35,22 @@ _SCIENTIFIC_OWNER = SCIENTIFIC_OWNER
 
 class ContractConflict(ValueError):
     """A recorded call/work was reentered with a different scientific input."""
+
+
+class RecoveryDataUnavailable(ContractConflict):
+    """A committed boundary cannot be consumed without its original evidence."""
+
+    def __init__(self, boundary: str, error: FileNotFoundError | BlobUnavailable):
+        self.boundary = boundary
+        missing = error.path if isinstance(error, BlobUnavailable) else error.filename
+        super().__init__(
+            f"Recovery data is missing at {boundary}: {missing or error}. "
+            "Automatic replay is blocked. Restore the missing original data from a verified "
+            "backup and resume the same run. In-place Evaluator re-evaluation is not "
+            "supported: its result and RNG cannot be certified as the original attempt. "
+            "For a new evaluation, preserve this run and start a separate out_dir with "
+            "recovery.resume=false, recording this boundary as its provenance."
+        )
 
 
 class OutcomeUnknown(RuntimeError):
@@ -233,7 +249,10 @@ class Runtime:
 
     def load(self, name, codec=design_codec):
         record = self._read("checkpoint", name)
-        return self.data.get(_blob(record), codec) if record else None
+        try:
+            return self.data.get(_blob(record), codec) if record else None
+        except (BlobUnavailable, FileNotFoundError) as error:
+            raise RecoveryDataUnavailable(f"checkpoint {name}", error) from error
 
     def _capture_rng(self):
         return self.data.put(capture_random_state(), design_codec)
@@ -260,8 +279,11 @@ class Runtime:
         envelope = self.load(name)
         if envelope is None:
             return None
-        self._restore_rng(envelope["rng"])
-        return self.data.get(envelope["result"], codec)
+        try:
+            self._restore_rng(envelope["rng"])
+            return self.data.get(envelope["result"], codec)
+        except (BlobUnavailable, FileNotFoundError) as error:
+            raise RecoveryDataUnavailable(f"completion {name}", error) from error
 
     def peek_completion(self, name, codec=design_codec):
         """Read a completed projection without changing the active RNG stream."""
@@ -449,8 +471,13 @@ class Runtime:
             )
         if previous is not None:
             if previous["status"] == "completed":
-                restore(self._terminal_rng(previous))
-                result = self.data.get(_blob(previous["result"]), descriptor.result_codec)
+                try:
+                    restore(self._terminal_rng(previous))
+                    result = self.data.get(_blob(previous["result"]), descriptor.result_codec)
+                except (BlobUnavailable, FileNotFoundError) as error:
+                    raise RecoveryDataUnavailable(
+                        f"attempt {slot} ({call_work_id}/{named_round})", error,
+                    ) from error
                 self._validate_result(operation, prepared, result)
                 return self._deliver(operation, result)
             if previous["status"] in ("issued", "unknown"):

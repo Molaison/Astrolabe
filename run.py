@@ -3455,7 +3455,10 @@ def _run_pipeline(cfg, *, explicit_core=None) -> None:
             logging.info("Starting Astrolabe design pipeline")
 
             # Initialize components
-            loss_computer, stage_manager, inputs = initialize_pipeline_components(args)
+            loss_computer, stage_manager, inputs = (
+                initialize_pipeline_components(args) if trajectory is None
+                else trajectory.prepare_pipeline(sys.modules[__name__])
+            )
             supply = None
             if getattr(args.mutator, "proposal_batch", None) is not None and not cfg.get("proposal_only", False):
                 from astrolabe.mutator_config import ProposalBatchConfig
