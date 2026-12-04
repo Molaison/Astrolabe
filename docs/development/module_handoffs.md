@@ -59,6 +59,10 @@ delivery JSON 外壳只保留 `protocol` 和 `records`，状态、操作、角�
 <a id="references"></a>
 ## 层级引用：先定位结果，再解释它
 
+**2026-12-05 用户决定，实施待完成：**Evaluator、Predocker 和 Mutator 均可作为结构生产者；统一引用应使用组件类别、配置 alias 和结构输出定位产物，例如 `evaluator.af3.structures`、`predocker.vina.structures`、`mutator.rfd4.structures`。Mutator 可显式声明使用所选 Evaluator、Predocker 或其他 Mutator 产生的结构；未显式指定时保留原有默认行为。这些字符串表达目标关系，不表示当前解析器已支持该语法，也未决定多结构选取或完整引用字段。
+
+结构的模型/方法、来源请求、候选或工作分支、复合物与样本身份及适用状态必须随结构交接；派生结构不是新的预测，也不自动获得源预测置信度。原始结构、派生结构和序列–结构联合生成结果须区分，联合生成的坐标和序列不得拆配。引用缺失、尚未生成、失效或多义时按明确合同处理，不猜最新结果。实现时复用下述已有引用解析和证据 owner，先迁移并验证实际 producer 和 consumer；不同候选、复合物及样本的选取规则仍待决定。
+
 | 目标写法 | 查找的对象 | 当前边界 |
 | --- | --- | --- |
 | `<oligomer>.<evaluator_alias>.<metric>`，例 `AB.Af3.plddt` | 从交给消费者的评估中，按复合物和 Evaluator **配置 alias** 定位唯一调用，再读取随该结果发布的标量。 | [LossEngine](../../astrolabe/losses/base.py) 和 [Predocker `_condition`](../../astrolabe/structure_processors/base.py) 共用标量解析器。原生标量可带字面量限定符，例如 `AB.Rx.interaction_energy(reference_state="minus2", replicate=0)`，可用取值由 [Rosetta 发布合同](loss.md#rosetta-scalar-reference) 定义。Predocker 仍使用最后接受或显式绑定的基础评估。带轴观测、未声明的归约和 `best` 历史值不属于此引用。 |

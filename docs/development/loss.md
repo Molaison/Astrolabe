@@ -381,6 +381,8 @@ f102 CPU 合成回放使用两份 alias，每份两种状态，每个状态各�
 
 #### Vina benchmark 的迁移取决于失败时的搜索语义
 
+**2026-12-05 用户决定，实施待完成：**`benchmark_ligand_v1_pocket_redesign` 的 Vina 软失败采用显式 `fallback_to_input`：继续使用进入 Vina 的原始坐标进行提案和评价，并将结果标为回退而不是对接成功；迁移时从新目标中移除 `autodock_penalty`。这会改变失败分数，并可能改变接受结果和后续调用，不得声称与旧惩罚轨迹等价；历史配置、运行和结果保持原始口径。当前模板尚未改动。
+
 [隔离候选 overlay](../../examples/benchmark_ligand_v1_pocket_redesign_delivery_candidate.yaml) 保留 benchmark 的输入、阶段以及 `ligand_burial < 0.7` 条件。它启用 `reject` 并移除目标中的惩罚项。两份配置都经过公开 CLI 组合。坐标和观测受控回放使用同一个 Decision 入口。父分数为 1.9 时，旧软失败仍把坐标交给 Mutator，并对评价结果加 100 惩罚，子分数为 −97.9。`reject` 在准备坐标前结束该提案，不产生子分数。使用显式 `fallback_to_input` 的对照则交付 Vina 输入坐标，移除数值惩罚后得到 2.1，并接受该候选。
 
 旧损坏 JSON 同样映射为 100。旧 JSON 缺失时惩罚为 0。显式回执无效时拒绝把坐标交给 Mutator。更换这一策略前须确定软失败时应该继续执行序列提案和评估、在准备前结束提案，还是允许未对接坐标参与无惩罚的接受判断。benchmark 模板本身不指定历史蛋白序列、配体和初始坐标，受控回放的绝对分数只用于区分这些决定。
