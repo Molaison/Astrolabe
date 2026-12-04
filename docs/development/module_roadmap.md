@@ -19,11 +19,11 @@
 
 当前普通轨迹在 [`run.py`](../../run.py) 先领取或产生 Mutator 提案，再调用当前 Evaluator，之后经 Loss 和 Decision 决定是否接受；候选接受和阶段试进是两个提交边界。被接受或阶段变化时已有候选供给器失效逻辑，具体可复用条件见[候选供给](module_handoffs.md#proposal-supply)。因此若尚未明确候选如何得到结构、评分和对应样本，就不能准确决定池中候选的评价、反馈降权或接受语义。
 
-实际 [`EvaluatorRegistry`](../../astrolabe/evaluators/registry.py) 的工厂在 [`evaluators/utils.py`](../../astrolabe/evaluators/utils.py) 登记，除 AF3、RF3、AF2、ESMFold、Chai、Boltz、Protenix、BioEmu、RNA 等后端外，还包含无需结构预测的 `sequence`、测试用 `dummy`、转交当前生成坐标的 `generated_structure` 和 Rosetta 结构测量。它们当前共享 Evaluator 角色，不代表输出相同或用户已经决定它们是否保留：[`SequenceEvaluator`](../../astrolabe/evaluators/sequence.py) 不做结构预测；[`GeneratedStructureEvaluator`](../../astrolabe/evaluators/generated_structure.py) 校验并交付已有坐标而不推理；[`DummyEvaluator`](../../astrolabe/evaluators/dummy.py) 的固定分数是测试控制，不是预测证据。
+实际 [`EvaluatorRegistry`](../../astrolabe/evaluators/registry.py) 的工厂在 [`evaluators/utils.py`](../../astrolabe/evaluators/utils.py) 登记，除 AF3、RF3、AF2、ESMFold、Chai、Boltz、Protenix、BioEmu、RNA 等后端外，还包含无需结构预测的 `sequence`、测试用 `dummy`、转交当前生成坐标的 `generated_structure` 和 Rosetta 结构测量。它们当前共享 Evaluator 角色，不代表输出相同：[`SequenceEvaluator`](../../astrolabe/evaluators/sequence.py) 不做结构预测；[`GeneratedStructureEvaluator`](../../astrolabe/evaluators/generated_structure.py) 校验并交付已有坐标而不推理；[`DummyEvaluator`](../../astrolabe/evaluators/dummy.py) 的固定分数是测试控制，不是预测证据。用户已决定移除前两类 Evaluator，其他入口尚待逐项审视。
 
 共享路径尚非所有运行都走同一入口：[`Evaluator.evaluate_core()`](../../astrolabe/evaluators/base.py) 核对请求、输入能力和条件，必需不支持则拒绝、可选不支持则记录跳过；当前 [`run.py::_observe_evaluation`](../../run.py) 根据逐样本 Loss、输入条件等走 `evaluate_for_sample_loss`、`evaluate_core` 或旧 `evaluate`。数值由 [`Scores`](../../astrolabe/evaluators/scores.py) 分 scope 保存，结构在 artifacts；原始样本与派生结构不能凭序列或位置猜测配对。近历史 `217d9112` 统一分 scope 评分存储，`2f7cc9e2` 等继续修正坐标和样本来源；这些提交及[现状台账](08_evaluator_score_execution.md)不证明所有后端或入口完成统一。[未完成事项](10_evaluator_unification_remaining.md)将缺实现、缺原生验收和外部权重阻塞分开记录。
 
-下一轮按后端实际输入、是否推理、输出结构/样本/数值、约束消费、配置与旧入口逐项盘点；先问用户 Evaluator 是否继续作为包括不推理结构交付在内的工作流角色，或将其与结构/数值生产者角色拆开。无论选择哪种，候选、具体样本、产物来源、Loss 与接受决策不可混用；精确方案及迁移规则待用户决定。
+用户随后选择保留广义 Evaluator 工作流角色，同时要求移除 `sequence` 与 `generated_structure` Evaluator、统一对外接口和引用，并允许多个 Evaluator 的同名分数合并。按后端实际输入、是否推理、输出结构/样本/数值、约束消费、配置与旧入口继续逐项盘点。候选、具体样本、产物来源、Loss 与接受决策不可混用；同名分数合并算法及必要身份记录范围待用户决定。见[Evaluator 决定与迁移入口](08_evaluator_score_execution.md#evaluator-global-review-20261205)。
 
 **2026-12-05 用户决定，实施待完成：**Initializer、Mutator、Predocker 是组件参与工作流的角色，不应按角色人为拆成不可复用的生成模型。RFD3、RFD4 等结构生成模型和 DPLM 等序列生成模型应按实际能力接入可支持的初始生成、候选修改或结构处理角色；同一原生模型与资源 owner 应复用，不能为不同角色复制模型或假定它们输入、输出和科学语义相同。RFD4 用作骨架初始化或结构处理仍需按原生能力及各角色消费者验收，不代表当前入口已支持。
 

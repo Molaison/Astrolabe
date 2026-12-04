@@ -5,7 +5,20 @@
 <a id="evaluator-global-review-20261205"></a>
 ## 全局审视：Evaluator、Mutator、Score/Loss 的边界（2026-12-05）
 
-用户要求先根据当前代码、文档和历史分析并记录，不改代码。此前建议 Evaluator 可作为工作流角色，但用户尚未选择保留广义 Evaluator 还是将不推理的结构转交拆出；不要把建议记成已确认决定。本节基于 `main@a81c4c46` 的只读盘点，不代表运行验收。
+用户要求先根据当前代码、文档和历史分析并记录，不改代码。用户随后选择广义的 Evaluator 工作流角色，同时明确移除 `sequence` 和 `generated_structure` 两个 Evaluator 入口；新决定和待定细节见下文。本节现状表基于 `main@a81c4c46` 的只读盘点，不代表运行验收。
+
+### 用户决定：Evaluator 统一与移除伪入口（2026-12-05，待实施）
+
+1. **移除 `sequence` 和 `generated_structure` Evaluator。** 不保留兼容旧入口或换名的等价伪 Evaluator；退役配置直接报错并提示新写法。移除它们不等于删除 RFD4 等生成的真实结构，结构由统一的生产者 alias 引用；也不等于自动增加一次结构预测。纯序列阶段如何直接运行原有 Loss、已有生成坐标如何作为显式结构输入，须迁移并在真实消费者核对，不把这两项当前尚不可用的目标说成已实现。
+2. **统一 Evaluator 的对外入口，不遗留多套分歧接口或 legacy。** 当前 `evaluate`、`evaluate_core`、`evaluate_for_sample_loss` 及特殊捕获分支须逐调用方梳理迁移到一套公共请求/结果合同；后端内部适配可以不同，但不可为了共用接口丢弃条件、样本、轴、数值或真实能力。退役入口直接报错并提示迁移；已运行的科学资产和检查点不因此删除。
+3. **同一阶段允许指定多个 Evaluator。** 同名分数字段默认合并，仍可用显式限定引用（如现有 `<oligomer>.<alias>.<metric>`）访问各自产出；统一引用也覆盖 Mutator、Predocker、Initializer 及 named files。合并的运算、缺失/不兼容指标、多个样本的归约、执行依赖及故障行为尚待确认；不能将现有 `Scores.merge` 的后者覆盖默认为已满足“合并”。
+4. **结构测量默认仅消费 Evaluator 直接预测的结构。** 要消费 Mutator、Predocker、Initializer、named files 或其他结构时，由结构表达式显式指定；不把路径可读、同序列或同名结果当来源证据。无预测结构时哪些结构测量应报错或可选跳过，按所需能力和实际配置明确处理，不能偷偷选择别的坐标或触发预测。
+5. **用户认为上轮提到的记录没有必要。** 上轮讨论的对象是运行器附加输入观测与 evaluation records 的机制；用户希望去掉不必要的记录，但该意见是否涵盖支持 alias、样本配对与恢复所需的最小身份，尚须用户澄清。当前 [`EvaluationRecord`](../../astrolabe/evaluators/evidence.py) 是 `Scores` 中的结构化字段，不一定是单独文件；它保存 alias、输入与标量，现有 [`LossEngine`](../../astrolabe/losses/base.py)、Selector 和候选供给器有消费者。因此可以设计把必需身份与数值收敛到统一结果 owner、移除重复记录，但不能不迁消费者就直接删字段。先审计已有字段和消费者，不先新增平行回执，也不未经确认删除已有运行证据或破坏已决定的限定引用。
+6. **接通统一结构与数值引用。** 沿[引用合同](module_handoffs.md#references)复用现有 owner，唯一含义才支持简写，歧义时 fail fast 列出可用完整引用；上面的 Evaluator 限定写法不能替代其他生产者的目标引用。
+
+**本轮迁移入口盘点（只读，非完整工作量承诺）：**[`config/rna_secondary_to_joint.yaml`](../../config/rna_secondary_to_joint.yaml) 的初始阶段用 `sequence` 运行 RNA 二级结构 Loss，再切换 AF3；[`config/profiling_cpu_example.yaml`](../../config/profiling_cpu_example.yaml) 用 `sequence` 运行序列组成 Loss。这两条没有预测结构，不能迁移成隐式 AF3，也不能简单移除纯序列评分能力。[`config/rfd4_mol1_partial.yaml`](../../config/rfd4_mol1_partial.yaml) 声明但未启用 `generated_structure` 作为初始结构入口；应通过已确认的 named-files 结构引用衔接。当前 [`run.py::_propose_from_initial`](../../run.py) 的非批次 `--proposal-only` 要求 `generated_structure`；[`mutator_config.py`](../../astrolabe/mutator_config.py) 的提前派发和 RFD4 限制、[`trajectory_recovery.py`](../../astrolabe/design/trajectory_recovery.py) 的恢复分支、[`refold_receipts.py`](../../astrolabe/posthoc/refold_receipts.py) 的后处理控制类型、CLI/doctor/环境清单均依赖这两个名字，需要分别迁移或退役，不能只删除 factory。 [`design/generated_structure.py`](../../astrolabe/design/generated_structure.py) 包含真实生成结构与候选的绑定/校验，不是同名 Evaluator 本身；其各项内容是否必要，应按新接口的消费和恢复需要审计，不能按名称整文件删除。
+
+**合并与限定引用的待定示例：**若同一候选的 `AB.Af3.plddt=0.8`、`AB.Rf3.plddt=0.6`，用户要求各限定值仍可读取，未限定的默认合并不能未经选择假定是 `0.7`、数组 `[0.8, 0.6]` 或后者覆盖。若定义了明确的聚合视图，其未限定名称代表该聚合，不应冒充某个单独生产者的简写；其余简写仍遵循唯一含义规则。单位、对象、分数定义、缺失与样本归约都要先核对。涉及多个模型的平均是新科学口径，不能按完成顺序或不同原生样本数悄悄决定权重。
 
 | 环节 | 当前真实入口与输入 | 输出或消费 | 边界和缺口 |
 | --- | --- | --- | --- |
@@ -16,7 +29,7 @@
 | **Mutator 消费** | 普通主循环从最后接受的评估或显式 transition context 准备 Mutator 输入；[`mutation_structure_input`](../../astrolabe/mutators/structure_inputs.py) 在需要时运行 Predocker，核对派生交付。提案批有自己的 `structure_refs` 和工作分支。 | Mutator 可消费对应序列、结构和现有选择器所需观测，之后形成候选；生成结构不可与其他候选的序列拼接。 | 现有引用和新目标引用不等价：跨 Initializer/Mutator/Predocker/Evaluator/`named_files` 的统一 alias 及简写消歧仍待实施；派生结构不能被重标为新的预测，旧预测分数不能自动当作派生坐标的观测。 |
 | **Score / Loss 与接受** | [`LossEngine.compute_loss`](../../astrolabe/losses/base.py) 消费 `Scores` 和配置的指标/表达式；[`evaluation_metric_reference.py`](../../astrolabe/evaluation_metric_reference.py) 目前解析限定的 Evaluator 标量。普通执行的可复用目标中仍有 Loss 函数直接计算测量。 | Loss 得到目标值及分项，Decision/Trial 决定接受，Stage 另管阶段进入。 | 目标架构要将原生观测、独立测量、目标表达式与接受决策分开，不表示这些方法已经全部迁出 Loss。现有数值引用不能覆盖任意 Mutator 数值或任意跨生产者 identity；[统一引用合同](module_handoffs.md#references)待实现。 |
 
-**角色例子与拟审视事项：**[`sequence`](../../astrolabe/evaluators/sequence.py) 不推理且不交付结构；[`generated_structure`](../../astrolabe/evaluators/generated_structure.py) 校验并交付当前已有坐标，不产生预测置信度；[`dummy`](../../astrolabe/evaluators/dummy.py) 是测试控制；[`rosetta_crystal`](../../astrolabe/evaluators/rosetta_crystal.py) 执行参考结构测量；AF3 等执行预测。当前类别共享 registry，是否继续统一为工作流角色、把已有结构直接作为来源、或退役部分旧入口尚待用户选择。无论角色命名如何，RFD4 结构不隐式触发 AF3，只有配置明确要求另一次预测才执行。
+**角色现状：**[`sequence`](../../astrolabe/evaluators/sequence.py) 不推理且不交付结构；[`generated_structure`](../../astrolabe/evaluators/generated_structure.py) 校验并交付当前已有坐标，不产生预测置信度；[`dummy`](../../astrolabe/evaluators/dummy.py) 是测试控制；[`rosetta_crystal`](../../astrolabe/evaluators/rosetta_crystal.py) 执行参考结构测量；AF3 等执行预测。当前类别共享 registry；用户已决定移除前两个 Evaluator，其他入口是否合并或退役仍待逐项审视。无论角色命名如何，RFD4 结构不隐式触发 AF3，只有配置明确要求另一次预测才执行。
 
 **拟迁移/验收顺序（非实施授权）：**先沿现有 registry、stage 配置、Core request、后端 adapter、`Scores`、Mutator 与 Loss 列出逐后端输入输出与依赖；明确旧入口到新路径的映射，被决定退役的旧入口直接报错并给出新写法，不能等价映射的科学行为须明确说明并由用户决定。按用户决定统一结构与数值引用，保留真实 producer、候选、样本及单位；补齐入口间所需的 fail-fast 和结果状态，不补算缺失观测。用同候选固定 seed、模型/权重与后端对照正常预测、已有结构、两别名同指标、样本错配、缺失条件和结果，分别核对迁移后有效配置、模型调用次数、Loss 分项和接受结果。CPU/归档、原生模型/GPU、恢复及旧轨迹数值证据分别列出，不以只读审查声称通过。新增证据只保留真实必要内容，不引入无必要逐步文件。
 
