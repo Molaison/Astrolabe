@@ -10,7 +10,7 @@
 - 移除普通 Mutator 逐步生成的 `mutation_proposals/<step>/<slot>.json`。先核查真实消费者与恢复边界，必要信息由已有权威记录承载，不为替代它而默认新增另一套逐步文件。当前实现仍生成该文件；历史运行记录不因这个决定删除。
 - MPNN 使用统一的 `_type: mpnn`，通过 `backend: nemo`、`membranempnn`、`ligandmpnn`、`solublempnn` 或 `proteinmpnn` 选择对应后端。旧入口直接报错并提示新写法，不静默转译。保留原生模型、膜条件、权重、样本和约束的差异，不把名称统一解释为科学方法等价。现状是 NeMO 已支持 `_type: mpnn` 加 `backend: nemo`，MembraneMPNN 仍是独立 `_type`，soluble 模型仍通过 `model_type` 选择；五后端统一尚未实施和验收。
 - 引导式 MembraneMPNN 通过同一 `membranempnn` 后端的额外参数表达，与原生膜标签用法共用后端入口。保留原生膜条件和引导式的参考、组成筛选及完整样本语义；未启用引导时不得引入组成筛选或额外采样。
-- 双目标及多状态方式并入通用 MPNN 配置，由同一个模式参数选择 Far apart 原生联合推理，或对各状态分别推理并按共享 identity 合并概率。归档 soluble 权重的 Far apart 路径也在保留范围；不同模式的采样、条件和输出不等价，迁移时保留原有方法并逐后端验收，未支持的组合在派发前明确拒绝。现有 logits 模式的去留尚待决定；本段描述目标而不是已实现能力。
+- 双目标及多状态方式并入通用 MPNN 配置，由同一个模式参数选择 Far apart 原生联合推理、对各状态分别推理并按共享 identity 合并概率，或按共享 identity 合并条件 logits 后采样。归档 soluble 权重的 Far apart 路径也在保留范围；三种模式的采样、条件和输出不等价，迁移时保留原有方法并逐后端验收，未支持的组合在派发前明确拒绝。本段描述目标而不是已实现能力。
 
 ### 普通提案请求与结果应用
 
