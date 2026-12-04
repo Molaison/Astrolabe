@@ -3115,5 +3115,10 @@ input constraints. Ordered proposal composition consumes preceding edits;
 pool composition prepares independent same-parent proposals and delegates
 merging and ranking to the existing supply owner. Candidate-dependent sites
 and automatic pool choices remain unavailable; unsupported searches and
-missing components fail before output. These descriptions establish no
-native-model, concurrency, numerical-equivalence or performance evidence.
+missing components fail before output. Planning and execution share
+`configuration.selects_proposal_only`; the proposal-only plan describes
+initialization, one default-stage initial evaluation or validated cache reuse,
+one bounded batch or single proposal and its receipt followed by return. It omits
+trajectory stages, proposal evaluation and candidate acceptance.
+These descriptions establish no native-model, concurrency,
+numerical-equivalence or performance evidence.

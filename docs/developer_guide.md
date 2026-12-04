@@ -323,6 +323,10 @@ PyRosetta、Torch/JAX 或其他可选 backend 的 import 拖垮。
 推理参数合同显示为后端实际消费的字段名，包括嵌套字段。
 `proposal_batch.mode: sequential` 或 `stack` 按阶段顺序传递编辑；`pool` 和
 `unordered` 从同一父状态独立准备提案，再由 supply owner 合并与抽样。
+`proposal_only: true` 或 `--proposal-only` 的计划与 `run.py` 共用
+`selects_proposal_only` 选择函数，只描述初始化、默认阶段的初评估、一次有界
+提案及 `proposals.json` 回执；未配置 proposal batch 时描述单次提案和
+`proposal.json`。回执写出后返回，不进入优化轮次、评估提案或接受候选。
 Feynman-Kac、MCTS、缺失必需字段和无效组件在计划输出前报错。RNA 计划和执行
 共用固定 AF3 seed、起始序列、初始化方式和 reference selection 的静态约束。
 

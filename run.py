@@ -60,6 +60,7 @@ from astrolabe.runtime_support import CloseReport, ResourceOwner, ordered_cpu_ov
 from astrolabe.argparser import parse_arguments
 from astrolabe.configuration import (
     dispatch_selected_search,
+    selects_proposal_only,
     validate_execution_selection,
 )
 from astrolabe.core import global_config
@@ -3456,8 +3457,9 @@ def _run_pipeline(cfg, *, explicit_core=None) -> None:
 
             # Initialize components
             loss_computer, stage_manager, inputs = initialize_pipeline_components(args)
+            proposal_only = selects_proposal_only(cfg)
             supply = None
-            if getattr(args.mutator, "proposal_batch", None) is not None and not cfg.get("proposal_only", False):
+            if getattr(args.mutator, "proposal_batch", None) is not None and not proposal_only:
                 from astrolabe.mutator_config import ProposalBatchConfig
                 from astrolabe.mutators.proposal_batch import TrajectoryProposalSupply
 
@@ -3468,7 +3470,7 @@ def _run_pipeline(cfg, *, explicit_core=None) -> None:
                     # ResourceOwner closes in registration order. The supply
                     # must join its dispatcher before its lazy CPU client.
                     global_config.get_const("resource_owner").add(supply, "mutator.proposal_prefetch")
-            elif not cfg.get("proposal_only", False):
+            elif not proposal_only:
                 from astrolabe.mutator_config import ordinary_mutation_mode
 
                 if ordinary_mutation_mode(args.mutator) == "auto":
@@ -3505,7 +3507,7 @@ def _run_pipeline(cfg, *, explicit_core=None) -> None:
                     capture=capture,
                 )
 
-            if cfg.get("proposal_only", False):
+            if proposal_only:
                 _propose_from_initial(args, stage_manager, runtime_config, initial_loader)
             else:
                 with supply.running() if supply is not None else nullcontext():

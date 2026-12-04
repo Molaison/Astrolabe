@@ -169,6 +169,11 @@ def _has_protein_beam_execution(cfg: Any) -> bool:
     )
 
 
+def selects_proposal_only(cfg: Any) -> bool:
+    """Select the pipeline's bounded proposal route from effective config."""
+    return bool(cfg.get("proposal_only", False))
+
+
 def validate_execution_selection(cfg: Any) -> SearchAlgorithm | None:
     """Validate trajectory/search routing before planning or model execution."""
 
@@ -286,6 +291,7 @@ __all__ = [
     "SearchAlgorithm",
     "dispatch_selected_search",
     "load_composed_config",
+    "selects_proposal_only",
     "selected_search_target",
     "validate_execution_selection",
 ]

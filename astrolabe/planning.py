@@ -14,7 +14,9 @@ from omegaconf.errors import OmegaConfBaseException
 
 from astrolabe.component_config import merge_component_config
 from astrolabe.component_contracts import INFERENCE_FIELDS
-from astrolabe.configuration import SearchAlgorithm, validate_execution_selection
+from astrolabe.configuration import (
+    SearchAlgorithm, selects_proposal_only, validate_execution_selection,
+)
 from astrolabe.mutator_config import (
     MUTATOR_DEFAULTS, ProposalBatchConfig, effective_mutator_fields,
     mutator_implementation,
@@ -206,9 +208,14 @@ def _repeat_facts(cfg, repeat):
             self.current_setting = self.stage_args[stage_name]
 
     algorithm = validate_execution_selection(cfg)
-    facts = [PlanFact("search.algorithm / validate_execution_selection",
-                      f"Search selects {(algorithm or SearchAlgorithm.SEQUENTIAL).value}.")]
-    facts.extend(_search_facts(cfg, algorithm, repeat))
+    proposal_only = selects_proposal_only(cfg)
+    if proposal_only:
+        facts = [PlanFact("proposal_only / selects_proposal_only / run._run_pipeline",
+                          "Select the proposal-only route using stages.default.")]
+    else:
+        facts = [PlanFact("search.algorithm / validate_execution_selection",
+                          f"Search selects {(algorithm or SearchAlgorithm.SEQUENTIAL).value}.")]
+        facts.extend(_search_facts(cfg, algorithm, repeat))
     if algorithm != SearchAlgorithm.RNA_BEAM:
         initializer = cfg.get("initializer")
         if not initializer or not initializer.get("kind"):
@@ -218,7 +225,7 @@ def _repeat_facts(cfg, repeat):
         if initializer.get("kind") == "from_mutator":
             facts.append(PlanFact("initializer.mutator / mutator.mutator_terms",
                                   f"The initialization Mutator is {_component(cfg, 'mutator', initializer['mutator'])}."))
-    if cfg.get("root_prediction_receipt") is not None:
+    if not proposal_only and cfg.get("root_prediction_receipt") is not None:
         facts.append(PlanFact("root_prediction_receipt / configured_refinement._prepare_root_prediction_import",
                               f"The configured root prediction receipt is {_value(cfg.root_prediction_receipt)}; the execution owner validates it before importing the root."))
     facts.append(PlanFact("seqs / types",
@@ -234,7 +241,8 @@ def _repeat_facts(cfg, repeat):
             raise ValueError("Plan unavailable: stages.default is required; configure its mutators, evaluator, mutation_num and weighted_score_expression.")
         manager = StagePlanView(OmegaConf.to_container(stages, resolve=True, throw_on_missing=True),
                                 loss_computer=None, runtime_context=context)
-    for name in manager.stage_names if manager is not None else ():
+    stage_names = (["default"] if proposal_only else manager.stage_names) if manager is not None else ()
+    for name in stage_names:
         manager.set_stage(name)
         prefix = f"Stage {name}"
         aliases = list(manager.current_mutator_weights)
@@ -252,12 +260,15 @@ def _repeat_facts(cfg, repeat):
                               f"The mutation_num policy is {_value(manager._resolve_stage_mutation_value())}; "
                               "the eligible selected sites and realized sequence differences are unavailable until each proposal."))
         evaluator = manager.resolve_stage_evaluator(manager.execution_setting)
+        evaluation_subject = f"Initial evaluation in stage {name}" if proposal_only else prefix
         facts.append(PlanFact(f"stages.{name} / evaluator.evaluator_terms",
-                              f"{prefix} evaluates complexes {_value(manager.current_oligo)} with {_component(cfg, 'evaluator', evaluator)}."))
+                              f"{evaluation_subject} evaluates complexes {_value(manager.current_oligo)} with {_component(cfg, 'evaluator', evaluator)}."))
         facts.append(PlanFact(f"stages.{name}.weighted_score_expression / loss / StageManager",
-                              f"{prefix} computes Loss expression {_value(manager.current_weighted_score_expression)}; "
+                              f"{evaluation_subject} computes Loss expression {_value(manager.current_weighted_score_expression)}; "
                               f"active_loss_terms={_value(manager.current_active_loss_terms)}. "
                               f"Configured Loss definitions and expression aliases are {_value(_loss_configuration(cfg, manager.current_active_loss_terms))}."))
+        if proposal_only:
+            continue
         facts.append(PlanFact(f"stages.{name} / StageManager",
                               f"{prefix} enters when _entrance={_value(manager.execution_setting._entrance)}; "
                               f"acceptance_gate={_value(manager.current_acceptance_gate)}, acceptance_threshold={_value(manager.current_acceptance_threshold)}, "
@@ -268,23 +279,38 @@ def _repeat_facts(cfg, repeat):
             facts.append(PlanFact(f"stages.{name}.transition_consistency_gate / StageManager",
                                   f"{prefix} applies transition consistency gate {_value(asdict(gate))}."))
 
+    if proposal_only:
+        facts.append(PlanFact("run._propose_from_initial / load_or_evaluate_initial",
+                              "Load the initial evaluation once, reusing an eligible validated debug cache or performing one initial evaluation."))
     if settings is not None:
+        draw_scope = "in one bounded batch" if proposal_only else "per refill"
         facts.append(PlanFact("mutator.proposal_batch / ProposalBatchConfig.parse",
-                              f"Draw up to {settings.count} composed proposals per refill with mode={settings.mode}, selection={settings.selection}, "
+                              f"Draw up to {settings.count} composed proposals {draw_scope} with mode={settings.mode}, selection={settings.selection}, "
                               f"rank_by={_value(settings.rank_by)}, rank_temperature={settings.rank_temperature}, dispatch_count={settings.dispatch_count}, "
                               f"prefetch={_value(settings.prefetch)}; draws and native sample counts are separate budgets."))
+        if proposal_only:
+            facts.append(PlanFact("proposal_batch.run_proposal_batch",
+                                  "Duplicate or infeasible draws can reduce the returned candidate count."))
         if settings.selection == "ranked_pool":
             facts.append(PlanFact("proposal_batch.run_proposal_batch / proposal_composition.ranked_pool_draw",
                                   "Merge compatible offered edits and indivisible samples under the stage-wide mutation budget. "
                                   f"Lower {settings.rank_by} values receive higher sampling weight at rank_temperature={settings.rank_temperature}; "
                                   + ("pool mode also preserves proposal supply mass. " if settings.mode == "pool" else "")
-                                  + "This ranks proposal supply before evaluation; the stage Loss governs candidate acceptance."))
+                                  + ("This ranks proposal supply for the output batch." if proposal_only else
+                                     "This ranks proposal supply before evaluation; the stage Loss governs candidate acceptance.")))
         if settings.selection == "auto":
             facts.append(PlanFact("proposal_batch.run_proposal_batch",
                                   "Automatic pool selection is unavailable until live Mutator capabilities and stage weights are known; the runtime owner resolves it before drawing."))
+    elif proposal_only:
+        facts.append(PlanFact("run._propose_from_initial",
+                              "Attempt one proposal with the ordered Mutator stack; this route requires the generated_structure evaluator."))
     else:
         facts.append(PlanFact("mutator.proposal_batch / run._run_pipeline",
                               "No proposal_batch pool is configured; proposal supply follows the selected search and Mutator owners. Native samples are not extra search evaluations."))
+    if proposal_only:
+        receipt = "proposals.json" if settings is not None else "proposal.json"
+        facts.append(PlanFact("run._propose_from_initial / run._run_pipeline",
+                              f"Write the {receipt} receipt in the run directory, then return without optimization rounds, proposal evaluation or candidate acceptance."))
     facts.append(PlanFact("out_dir / task_name / argparser.create_run_directory",
                           f"The configured output destination is {_value(cfg.get('out_dir'))}, task_name={_value(cfg.get('task_name'))}; "
                           "the final allocated run directory is unavailable before execution unless fixed by the repeat plan."))
