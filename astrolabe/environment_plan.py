@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 
 from astrolabe.af3_turboab_assets import DATABASE_ENV
-from astrolabe.backend_catalog import BACKENDS
+from astrolabe.backend_catalog import BACKENDS, get_backend, normalize_initializer_mode
 from astrolabe.ph_protocol import PROPKA_PYTHON_KEY
 from astrolabe.predocker_config import predocker_implementation
 from astrolabe.runtime_requirements import task_requirements
@@ -33,16 +33,10 @@ _MODEL_SOFTWARE = {
     for alias in (backend.name, *backend.aliases)
 }
 _PROCESSOR_SOFTWARE = {
-    "autodock_vina": ("autodock-vina",),
-    "autodock_gpu": ("autodock-gpu",),
-    "haddock3": ("haddock3",),
-    "ligand_centroid_alignment": ("openbabel", "prody"),
-    "ligand_fpocket_alignment": ("openbabel", "fpocket", "prody"),
-    "chemnet_placer": ("chemnet_placer",),
-    "dimer_interface_placer": (),
-    "all_alanine": (),
-    "align": (),
-    "hotspot_reference_align": (),
+    alias: backend.software
+    for backend in BACKENDS
+    if backend.component == "processor"
+    for alias in backend.aliases
 }
 _OPENDDE_SEARCH_FILES = {
     "use_template": {
@@ -458,12 +452,11 @@ def plan_environment(raw, *, requirements=None):
 
     for alias, definition in usage.predocker_terms.items():
         kind = predocker_implementation(str(definition.get("_type") or ""), definition)
-        if kind == "symmetry_canonicalizer":
-            names = ("rpxdock",) if str(definition.get("backend") or "").lower() == "rpxdock" else ()
-        elif kind not in _PROCESSOR_SOFTWARE:
+        if kind not in _PROCESSOR_SOFTWARE:
             raise ValueError(f"predocker.predocker_terms.{alias}: no software recipe for {kind!r}")
-        else:
-            names = _PROCESSOR_SOFTWARE[kind]
+        names = _PROCESSOR_SOFTWARE[kind]
+        if kind == "symmetry_canonicalizer" and str(definition.get("backend") or "").lower() == "rpxdock":
+            names = (*names, "rpxdock")
         for name in names:
             add(name, f"predocker.predocker_terms.{alias} ({kind})")
 
@@ -478,9 +471,10 @@ def plan_environment(raw, *, requirements=None):
         }
 
     initializer = raw.get("initializer") or {}
-    mode = str(initializer.get("generator") or "").lower()
-    if mode in {"dplm", "rfd3", "rfd-3"}:
-        add("rfd3" if mode == "rfd-3" else mode, "initializer.generator")
+    mode = normalize_initializer_mode(initializer.get("generator") or initializer.get("mode"))
+    if mode in {"dplm", "rfd3"}:
+        for name in get_backend(mode, component="initializer").software:
+            add(name, "initializer.generator")
     tool_paths = {
         "rosetta": {"molfile_to_params"},
         "ananas": {"ananas_path"},

@@ -4201,7 +4201,6 @@ def _load_pose_cached(
 
 @lru_cache(maxsize=4)
 def remove_chain_from_pose(pose, removed_chain):
-    print("get_chain_removed called")
     new_pose = pose.clone()
     for i in range(new_pose.total_residue(), 0, -1):
         if new_pose.pdb_info().chain(i) == removed_chain:
@@ -4351,7 +4350,6 @@ def calculate_buried_fraction_allala(
 @lru_cache(maxsize=4)
 def mutate_pose_to_all_ala(pose):
     _require_pyrosetta()
-    print("get_allala_pose called")
     new_pose = pose.clone()
     for i in range(1, new_pose.size() + 1):
         if pose.residue(i).is_protein():  # 仅对蛋白质残基处理
@@ -4363,7 +4361,6 @@ def mutate_pose_to_all_ala(pose):
 
 @lru_cache(maxsize=4)
 def split_pose_by_chain(pose):
-    print("get_chain_poses called")
     chains = pose.split_by_chain()
     chain_id_to_index = {}
     for i in range(1, len(chains) + 1):  # split_by_chain 是 1-based
@@ -4573,7 +4570,6 @@ def get_hotspot_interaction_number(eval_result, protomer):
                 ):
                     _, res_neighbor = zip(*grp)
                     num_interactions = sum(len(i) for i in res_neighbor)
-                    print(res, res_neighbor)
                     proto_hotspot_num_interactions[chain2proto[chain]][res].append(
                         num_interactions
                     )

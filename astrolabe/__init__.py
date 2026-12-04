@@ -1,8 +1,4 @@
-import os
-import sys
 from pathlib import Path
-
-sys.path.append(os.path.dirname(__file__))
 
 # Keep in sync with the `version` in setup.py; `astrolabe --version` and the installed
 # distribution metadata must agree.

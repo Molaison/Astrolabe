@@ -5,6 +5,7 @@ from omegaconf import OmegaConf
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
+from astrolabe.backend_catalog import normalize_initializer_mode
 from astrolabe.evaluation_metric_reference import parse_score_expression
 from astrolabe.predocker_config import referenced_predockers
 
@@ -261,7 +262,8 @@ def _used_mutator_aliases(task_cfg: Mapping[str, Any]) -> list[str]:
             note_many(default_mutators)
     initializer = task_cfg.get("initializer") or {}
     if isinstance(initializer, Mapping):
-        if initializer.get("generator") == "dplm" and initializer.get("dplm_alias"):
+        mode = normalize_initializer_mode(initializer.get("generator") or initializer.get("mode"))
+        if mode == "dplm" and initializer.get("dplm_alias"):
             note_many([str(initializer["dplm_alias"])])
         if initializer.get("mutator"):
             note_many([str(initializer["mutator"])])

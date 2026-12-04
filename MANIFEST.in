@@ -19,6 +19,7 @@ include CITATION.cff
 include pyproject.toml
 include setup.py
 recursive-include astrolabe *.py *.json *.yaml *.yml *.toml *.txt *.j2 *.jinja *.md
+include astrolabe/assets/DAlphaBall.gcc
 recursive-include config *.json *.yaml *.yml *.toml *.txt
 recursive-include examples *.py *.json *.yaml *.yml *.toml *.md
 recursive-include examples/paper *.csv *.tsv *.cif *.pdb

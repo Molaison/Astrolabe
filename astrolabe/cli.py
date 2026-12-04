@@ -7,16 +7,11 @@ import os
 import pathlib
 import re
 import shlex
-import sys
-import ast
-import glob
 import subprocess
-import importlib.util
-from collections import namedtuple
+import sys
 from dataclasses import replace
-from functools import lru_cache
 from shutil import which
-from typing import Any, Iterable, List, Optional, Tuple
+from typing import Any, List, Optional, Tuple
 
 from omegaconf import DictConfig, OmegaConf, open_dict
 from omegaconf.errors import OmegaConfBaseException
@@ -24,16 +19,47 @@ from hydra.errors import HydraException, MissingConfigException
 from yaml import YAMLError
 
 from astrolabe import cli_command_definitions as cli_defs
+from astrolabe import cli_path_options as path_options
 from astrolabe import design_preset_builder
 from astrolabe import runtime_requirements
+from astrolabe.cli_interactive import _compose_validate_basic, _sanitize_name
+from astrolabe.dev_wrapper import default_local_env_path_for_config_dir
+from astrolabe.doctor import _cmd_doctor
 from astrolabe.evaluator_startup import EvaluatorInitializationError
+<<<<<<< HEAD
 from astrolabe.dev_wrapper import (
     default_local_env_path_for_config_dir,
     write_astrolabe_python_hint,
     write_astrolabe_python_hint_for_config_dir,
+||||||| b276461b
+from astrolabe.dev_wrapper import (
+    default_local_env_path,
+    default_local_env_path_for_config_dir,
+    write_astrolabe_python_hint,
+    write_astrolabe_python_hint_for_config_dir,
+=======
+# Keep the original helper imports available to callers of astrolabe.cli.
+from astrolabe.hydra_compose import (
+    _apply_override_config_file,
+    _compose_hydra_config,
+    _default_config_dir,
+    _ensure_sys_path_has_repo_root,
+    _get_by_dotted_key,
+    _has_dotted_key,
+    _list_available_tasks,
+    _load_run_config_file,
+    _normalize_dotlist_overrides,
+    _normalize_env_local_overrides,
+    _normalize_remainder_overrides,
+    _read_overrides_file,
+    _repo_root,
+    _resolve_template_config,
+    _set_by_dotted_key,
+    _split_overrides_string,
+    _strip_defaults_key,
+>>>>>>> codex/arch-opt-integration
 )
 from astrolabe.posthoc import refold_backends
-from astrolabe.structure_processors.wrappers import default_rapidock_daemon_script_path
 
 _VALID_CYCLIZE_BOND_ORDERS = frozenset({"single", "double", "triple", "aromatic"})
 _CLOSURE_PROFILE_PRESETS = {
@@ -78,357 +104,8 @@ def _redirect_stdout_to_stderr():
         os.close(saved_stdout_fd)
 
 
-def _sanitize_name(raw: str) -> str:
-    s = (raw or "").strip().lower().replace(" ", "_")
-    allowed = set("abcdefghijklmnopqrstuvwxyz0123456789_-.")
-    out = "".join([c for c in s if c in allowed])
-    return out or "compose"
-
-
-def _repo_root() -> pathlib.Path:
-    return pathlib.Path(__file__).resolve().parents[1]
-
-
-def _ensure_sys_path_has_repo_root(_config_dir: pathlib.Path | None = None) -> pathlib.Path:
-    repo_root = _repo_root()
-    if _config_dir is not None:
-        repo_root = pathlib.Path(_config_dir).resolve().parent
-    repo_root_str = str(repo_root)
-    if repo_root_str not in sys.path:
-        sys.path.insert(0, repo_root_str)
-
-    # Vendored deps: allow importing pure-Python parts without requiring
-    # `pip install -e vendor/...`.
-    af2_root = repo_root / "vendor" / "alphafold2"
-    af2_root_str = str(af2_root)
-    if af2_root.exists() and af2_root_str not in sys.path:
-        sys.path.insert(0, af2_root_str)
-
-    # This is used by the AlphaFold3 evaluator path; non-AF3 evaluators should
-    # avoid importing AF3 modules unless strictly necessary.
-    af3_src = repo_root / "vendor" / "alphafold3" / "src"
-    af3_src_str = str(af3_src)
-    # A source checkout does not contain AF3's generated CCD/extension files.
-    # Preserve an installed (possibly editable) package; source-only use remains
-    # available when no package is installed or through explicit PYTHONPATH.
-    if (af3_src.exists() and af3_src_str not in sys.path
-            and importlib.util.find_spec("alphafold3") is None):
-        sys.path.insert(0, af3_src_str)
-    return repo_root
-
-
-def _default_config_dir() -> pathlib.Path:
-    return _repo_root() / "config"
-
-
-def _list_available_tasks(config_dir: pathlib.Path) -> List[str]:
-    if not config_dir.exists():
-        return []
-    tasks = []  # type: List[str]
-    for path in sorted(config_dir.glob("*.yaml")):
-        if path.name in {"env.yaml"}:
-            continue
-        tasks.append(path.stem)
-    return tasks
-
-
-def _resolve_template_config(config_dir: pathlib.Path, task: Optional[str]) -> str:
-    if task:
-        config_path = config_dir / f"{task}.yaml"
-        if not config_path.exists():
-            tasks = _list_available_tasks(config_dir)
-            hint = f" Available tasks: {', '.join(tasks)}" if tasks else ""
-            raise FileNotFoundError(
-                f"Task template not found: {config_path}.{hint}"
-            )
-        return task
-
-    base_path = config_dir / "base.yaml"
-    if not base_path.exists():
-        raise FileNotFoundError(f"Base template not found: {base_path}")
-    return "base"
-
-
-def _read_overrides_file(path: Optional[str]) -> List[str]:
-    if not path:
-        return []
-    override_path = pathlib.Path(path)
-    lines = []  # type: List[str]
-    for raw_line in override_path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        lines.append(line)
-    return lines
-
-
-def _split_overrides_string(value: Optional[str]) -> List[str]:
-    if not value:
-        return []
-    return [token for token in shlex.split(value) if token]
-
-
-def _normalize_remainder_overrides(values):  # type: (List[str]) -> List[str]
-    if not values:
-        return []
-    if values and values[0] == "--":
-        values = values[1:]
-    return [v for v in values if v]
-
-
-def _compose_hydra_config(
-    *,
-    config_dir: pathlib.Path,
-    config_name: str,
-    overrides: List[str],
-) -> Any:
-    import hydra
-    from hydra.core.global_hydra import GlobalHydra
-
-    # Local env overlays are intentionally partial; if a newer repo schema adds
-    # keys under `env.yaml`, promote matching overrides to Hydra `+key=value`
-    # so sparse env_local files do not block forward-compatible config updates.
-    overrides = _normalize_env_local_overrides(config_dir, overrides)
-
-    # Hydra keeps global state; clear it to allow repeated calls in the same process.
-    if GlobalHydra.instance().is_initialized():
-        GlobalHydra.instance().clear()
-    hydra.initialize_config_dir(
-        version_base=None,
-        config_dir=str(config_dir),
-        job_name="astrolabe",
-    )
-    try:
-        return hydra.compose(config_name=config_name, overrides=overrides)
-    except MissingConfigException as exc:
-        # A fresh distribution has no site-local file. Preserve explicit env
-        # choices and all configured checkouts; only the absent default changes.
-        if exc.missing_cfg_file != "env/env_local" or any(
-            token.lstrip("+").startswith("env=") for token in overrides
-        ):
-            raise
-        print(
-            "No site-local environment: using env=env. Configure model paths "
-            "before inference (see README installation).",
-            file=sys.stderr,
-        )
-        return hydra.compose(config_name=config_name, overrides=["env=env", *overrides])
-
-
-def _apply_override_config_file(cfg, override_config_path):  # type: (Any, Optional[str]) -> Any
-    if not override_config_path:
-        return cfg
-    override_cfg = _load_run_config_file(pathlib.Path(override_config_path))
-    from astrolabe.config_merge import merge_configs
-    return merge_configs(cfg, override_cfg)
-
-
-def _load_run_config_file(path: pathlib.Path) -> DictConfig:
-    if path.suffix.lower() == ".toml":
-        import tomllib
-
-        with path.open("rb") as stream:
-            return OmegaConf.create(tomllib.load(stream))
-    return OmegaConf.load(path)
-
-
-def _strip_defaults_key(cfg: Any) -> Any:
-    # Standalone configs often include Hydra-style `defaults:`. In `astrolabe run --standalone`
-    # mode we treat that file as an overlay on top of the repo template, so `defaults`
-    # is ignored (the template already defines the base config composition).
-    if not isinstance(cfg, (dict, DictConfig)):
-        return cfg
-    if "defaults" not in cfg:
-        return cfg
-
-    cfg_copy = OmegaConf.create(OmegaConf.to_container(cfg, resolve=False))
-    with open_dict(cfg_copy):
-        if "defaults" in cfg_copy:
-            del cfg_copy["defaults"]
-    return cfg_copy
-
-
-def _get_by_dotted_key(obj: Any, dotted_key: str) -> Any:
-    cur = obj
-    for part in str(dotted_key).split("."):
-        if not part:
-            continue
-        if not isinstance(cur, dict) or part not in cur:
-            return None
-        cur = cur[part]
-    return cur
-
-
-def _has_dotted_key(obj: Any, dotted_key: str) -> bool:
-    cur = obj
-    for part in str(dotted_key).split("."):
-        if not part:
-            continue
-        if not isinstance(cur, dict) or part not in cur:
-            return False
-        cur = cur[part]
-    return True
-
-
-def _normalize_env_local_overrides(config_dir: pathlib.Path, overrides: List[str]) -> List[str]:
-    env_schema_path = config_dir / "env.yaml"
-    env_local_path = config_dir / "env" / "env_local.yaml"
-    if not env_schema_path.exists() or not env_local_path.exists() or not overrides:
-        return overrides
-
-    env_schema = OmegaConf.to_container(OmegaConf.load(env_schema_path), resolve=False)
-    env_local = OmegaConf.to_container(OmegaConf.load(env_local_path), resolve=False)
-    normalized: List[str] = []
-    for override in overrides:
-        if override.startswith(("+", "~")) or "=" not in override:
-            normalized.append(override)
-            continue
-        key, _value = override.split("=", 1)
-        if _has_dotted_key(env_schema, key) and not _has_dotted_key(env_local, key):
-            normalized.append(f"+{override}")
-        else:
-            normalized.append(override)
-    return normalized
-
-
-def _set_by_dotted_key(obj: dict, dotted_key: str, value: Any) -> None:
-    parts = [p for p in str(dotted_key).split(".") if p]
-    if not parts:
-        return
-    cur = obj
-    for part in parts[:-1]:
-        nxt = cur.get(part)
-        if not isinstance(nxt, dict):
-            nxt = {}
-            cur[part] = nxt
-        cur = nxt
-    cur[parts[-1]] = value
-
-
-def _ast_literal(node: Any) -> Any:
-    try:
-        return ast.literal_eval(node)
-    except (TypeError, ValueError, SyntaxError):
-        return None
-
-
-@lru_cache(maxsize=1)
-def _loss_index_from_source() -> dict[str, dict]:
-    """
-    Fast loss registry snapshot without importing `astrolabe.losses` (which is slow).
-
-    Returns mapping: loss_type -> {description, required_params, optional_params, supports_oligomer_specific}
-    """
-    losses_dir = _repo_root() / "astrolabe" / "losses"
-    out: dict[str, dict] = {}
-    if not losses_dir.exists():
-        return out
-
-    skip = {"__init__.py", "base.py", "utils.py"}
-    for path in sorted(losses_dir.glob("*.py")):
-        if path.name in skip:
-            continue
-        src = path.read_text(encoding="utf-8", errors="replace")
-        tree = ast.parse(src, filename=str(path))
-
-        for node in tree.body:
-            if not isinstance(node, ast.FunctionDef):
-                continue
-            dec_call = None
-            for dec in node.decorator_list:
-                if not isinstance(dec, ast.Call):
-                    continue
-                fn = dec.func
-                if not (isinstance(fn, ast.Attribute) and fn.attr == "register"):
-                    continue
-                if not (isinstance(fn.value, ast.Name) and fn.value.id == "loss_registry"):
-                    continue
-                dec_call = dec
-                break
-            if dec_call is None:
-                continue
-
-            meta: dict[str, Any] = {
-                "description": "",
-                "required_params": [],
-                "optional_params": [],
-                "supports_oligomer_specific": False,
-            }
-            explicit_params = False
-            name = None
-            for kw in dec_call.keywords:
-                if not kw.arg:
-                    continue
-                if kw.arg == "name":
-                    v = _ast_literal(kw.value)
-                    if isinstance(v, str) and v.strip():
-                        name = v.strip()
-                elif kw.arg == "description":
-                    v = _ast_literal(kw.value)
-                    if isinstance(v, str):
-                        meta["description"] = v
-                elif kw.arg == "supports_oligomer_specific":
-                    v = _ast_literal(kw.value)
-                    if isinstance(v, bool):
-                        meta["supports_oligomer_specific"] = v
-                elif kw.arg in {"params", "required_params", "optional_params"}:
-                    v = _ast_literal(kw.value)
-                    if isinstance(v, (list, tuple)) and all(isinstance(x, str) for x in v):
-                        if kw.arg == "required_params":
-                            meta["required_params"] = list(v)
-                            explicit_params = True
-                        elif kw.arg == "optional_params":
-                            meta["optional_params"] = list(v)
-                            explicit_params = True
-                        else:
-                            # "params" isn't enough to split req/opt; treat as optional list.
-                            meta["optional_params"] = list(v)
-                            explicit_params = True
-
-            loss_name = name or node.name
-            if not explicit_params:
-                # Match LossRegistry.register() auto-inference rules.
-                exclude = {"eval_result", "runtime_config", "oligo2complex"}
-                args = [a.arg for a in (node.args.args or []) if a.arg not in exclude and a.arg != "self"]
-                # positional defaults apply to last N args
-                n_pos = len(args)
-                n_def = len(node.args.defaults or [])
-                req = args[: max(0, n_pos - n_def)]
-                opt = args[max(0, n_pos - n_def) :]
-                # kw-only
-                kwonly = [a.arg for a in (node.args.kwonlyargs or []) if a.arg not in exclude and a.arg != "self"]
-                kw_defs = list(node.args.kw_defaults or [])
-                for i, k in enumerate(kwonly):
-                    d = kw_defs[i] if i < len(kw_defs) else None
-                    if d is None:
-                        req.append(k)
-                    else:
-                        opt.append(k)
-                meta["required_params"] = req
-                meta["optional_params"] = opt
-
-            out[str(loss_name)] = meta
-
-    return out
-
-
 def _task_requirements(task_cfg: Any) -> dict:
     return runtime_requirements.task_requirements(task_cfg)
-
-
-def _normalize_dotlist_overrides(overrides: List[str]) -> List[str]:
-    out: List[str] = []
-    for item in overrides:
-        if not item:
-            continue
-        if item.startswith("+++"):
-            item = item[3:]
-        elif item.startswith("++"):
-            item = item[2:]
-        elif item.startswith("+"):
-            item = item[1:]
-        out.append(item)
-    return out
 
 
 def _run_from_config(cfg: Any, *, autoselect_gpu: bool, planned_repeats=None, gpus=None) -> int:
@@ -507,163 +184,6 @@ def _maybe_autoselect_cuda_visible_devices(*, enabled: bool) -> None:
         f"[astrolabe] Auto-selected CUDA_VISIBLE_DEVICES={best_gpu_idx} "
         f"(free={best_free_mib} MiB via nvidia-smi)."
     )
-
-
-DoctorItem = namedtuple("DoctorItem", ["key", "value", "exists", "kind"])
-
-
-def _iter_string_leaves(
-    obj, prefix=""
-):  # type: (Any, str) -> Iterable[Tuple[str, str]]
-    if isinstance(obj, dict):
-        for k, v in obj.items():
-            key = f"{prefix}.{k}" if prefix else str(k)
-            yield from _iter_string_leaves(v, key)
-    elif isinstance(obj, list):
-        for i, v in enumerate(obj):
-            key = f"{prefix}[{i}]"
-            yield from _iter_string_leaves(v, key)
-    elif isinstance(obj, str):
-        yield (prefix, obj)
-
-
-def _looks_like_path(value: str) -> bool:
-    if not value:
-        return False
-    if value.startswith("${"):
-        return True
-    if value.startswith(("/", "./", "../")):
-        return True
-    if value.startswith("~"):
-        return True
-    return False
-
-
-def _doctor_scan_env(env_path, resolve):  # type: (pathlib.Path, bool) -> List[DoctorItem]
-    from astrolabe.ph_protocol import PROPKA_PYTHON_KEY
-
-    cfg = OmegaConf.load(str(env_path))
-    as_obj = OmegaConf.to_container(cfg, resolve=resolve)
-    items = []  # type: List[DoctorItem]
-
-    for key, value in _iter_string_leaves(as_obj):
-        if key != PROPKA_PYTHON_KEY and not _looks_like_path(value):
-            continue
-        if "${" in value:
-            items.append(DoctorItem(key=key, value=value, exists=None, kind="unknown"))
-            continue
-        path = _resolve_existing_env_path(value, env_path=env_path)
-        if path is None:
-            items.append(DoctorItem(key=key, value=value, exists=False, kind="unknown"))
-            continue
-        if path.exists():
-            kind = "dir" if path.is_dir() else "file" if path.is_file() else "path"
-            items.append(DoctorItem(key=key, value=value, exists=True, kind=kind))
-        else:
-            items.append(DoctorItem(key=key, value=value, exists=False, kind="unknown"))
-
-    return items
-
-
-def _probe_rapidock_imports(*, python_bin: str, repo_path: str) -> None:
-    cmd = [
-        str(python_bin),
-        "-c",
-        (
-            "import sys; "
-            "sys.path.insert(0, sys.argv[1]); "
-            "import RAPiDock, MDAnalysis, torch_geometric, e3nn, esm, PeptideBuilder"
-        ),
-        str(repo_path),
-    ]
-    proc = subprocess.run(
-        cmd,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or "").strip()
-        raise RuntimeError(
-            f"RAPiDock subprocess import probe failed with exit code {proc.returncode}: {detail}"
-        )
-
-
-def _probe_meeko_imports(*, python_bin: str, pythonpath: str | None = None) -> None:
-    cmd = [
-        str(python_bin),
-        "-c",
-        "import meeko, rdkit, gemmi",
-    ]
-    env = None
-    if pythonpath:
-        env = os.environ.copy()
-        existing = env.get("PYTHONPATH", "")
-        env["PYTHONPATH"] = str(pythonpath) if not existing else str(pythonpath) + os.pathsep + existing
-    proc = subprocess.run(
-        cmd,
-        check=False,
-        capture_output=True,
-        text=True,
-        env=env,
-    )
-    if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or "").strip()
-        raise RuntimeError(
-            f"Meeko subprocess import probe failed with exit code {proc.returncode}: {detail}"
-        )
-
-
-def _probe_rapidock_daemon(
-    *, python_bin: str, repo_path: str, model_dir: str, ckpt: str
-) -> None:
-    daemon_path = default_rapidock_daemon_script_path()
-    if not daemon_path.exists():
-        raise FileNotFoundError(f"RAPiDock daemon script not found: {daemon_path}")
-
-    proc = subprocess.Popen(
-        [
-            str(python_bin),
-            "-u",
-            str(daemon_path),
-            "--repo-path",
-            str(pathlib.Path(repo_path).expanduser()),
-            "--model-dir",
-            str(model_dir),
-            "--ckpt",
-            str(ckpt),
-        ],
-        cwd=str(pathlib.Path(repo_path).expanduser()),
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        bufsize=1,
-    )
-    try:
-        assert proc.stdin is not None
-        assert proc.stdout is not None
-        proc.stdin.write(json.dumps({"type": "ping", "id": "doctor"}) + "\n")
-        proc.stdin.flush()
-        line = proc.stdout.readline()
-        if not line:
-            stderr = ""
-            if proc.stderr is not None:
-                stderr = proc.stderr.read().strip()
-            raise RuntimeError(
-                f"RAPiDock daemon ping failed to return output. stderr={stderr}"
-            )
-        response = json.loads(line)
-        if response.get("type") != "pong" or response.get("id") != "doctor":
-            raise RuntimeError(f"Unexpected RAPiDock daemon ping response: {response}")
-        proc.stdin.write(json.dumps({"type": "shutdown"}) + "\n")
-        proc.stdin.flush()
-        proc.stdout.readline()
-    finally:
-        try:
-            proc.terminate()
-        except Exception:
-            pass
 
 
 def _compose_run_task(ns: argparse.Namespace) -> Any:
@@ -915,12 +435,12 @@ def _add_repeat_seed_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _add_ph_binder_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--protocol", required=True, help="YAML with placement and/or Proton redesign, plus pH endpoints when used.")
+    parser.add_argument(path_options.PROTOCOL, required=True, help="YAML with placement and/or Proton redesign, plus pH endpoints when used.")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--task", help="Task template name in the Astrolabe config directory.")
-    source.add_argument("--standalone", help="Existing run YAML path.")
-    parser.add_argument("--overlay", help="YAML overlay applied before the pH protocol.")
-    parser.add_argument("--config-dir", help="Astrolabe task template directory.")
+    source.add_argument(path_options.STANDALONE, help="Existing run YAML path.")
+    parser.add_argument(path_options.OVERLAY, help="YAML overlay applied before the pH protocol.")
+    parser.add_argument(path_options.CONFIG_DIR, help="Astrolabe task template directory.")
     _add_repeat_seed_arguments(parser)
     parser.add_argument("--chdir", action=argparse.BooleanOptionalAction, default=True,
                         help="Resolve standalone task paths relative to its directory (default: true).")
@@ -2654,8 +2174,8 @@ def _add_common_one_shot_run_args(
         help="Run name (creates out_dir/<task-name>/###_run).",
     )
     parser.add_argument(
-        "-o",
-        "--out-dir",
+        path_options.SHORT_PATH,
+        path_options.OUT_DIR,
         required=out_dir_required,
         help="Output root directory (task subdir is created under it).",
     )
@@ -2705,7 +2225,7 @@ def _add_protein_binder_arguments(parser: argparse.ArgumentParser) -> None:
         len_help='Binder length range, e.g. "80-120" or "100".',
     )
     parser.add_argument("--target-seq", default=None, help="Target protein sequence (fixed; '+' auto-added). If omitted, inferred from --target-homology when possible.")
-    parser.add_argument("--target-homology", default=None, help="Optional target homology (AF3 JSON path + chain, or .a3m). If set and --target-seq omitted, infer sequence from it.")
+    parser.add_argument(path_options.TARGET_HOMOLOGY, default=None, help="Optional target homology (AF3 JSON path + chain, or .a3m). If set and --target-seq omitted, infer sequence from it.")
     parser.add_argument("--target-structure", default=None, help="Optional target structure (.pdb/.cif[.gz]). When set with --target-chain, infer sequence and embed as template homology.")
     parser.add_argument("--target-chain", default=None, help="Target chain ID in --target-structure.")
     parser.add_argument("--evaluator", default=None, help="Override stage evaluator alias (e.g. Alphafold3, Protenix).")
@@ -2719,7 +2239,7 @@ def _add_idr_binder_arguments(parser: argparse.ArgumentParser) -> None:
         len_help='Binder length range, e.g. "80-120" or "100".',
     )
     parser.add_argument("--target-seq", default=None, help="IDR target protein sequence (fixed; '+' auto-added). If omitted, inferred from --target-homology when possible.")
-    parser.add_argument("--target-homology", default=None, help="Optional target homology (AF3 JSON path + chain, or .a3m). If set and --target-seq omitted, infer sequence from it.")
+    parser.add_argument(path_options.TARGET_HOMOLOGY, default=None, help="Optional target homology (AF3 JSON path + chain, or .a3m). If set and --target-seq omitted, infer sequence from it.")
     parser.add_argument("--target-structure", default=None, help="Optional target structure (.pdb/.cif[.gz]). When set with --target-chain, infer sequence and embed as template homology.")
     parser.add_argument("--target-chain", default=None, help="Target chain ID in --target-structure.")
     parser.add_argument("--evaluator", default=None, help="Override stage evaluator alias (e.g. Alphafold3, Protenix).")
@@ -2738,7 +2258,7 @@ def _add_peptide_binder_arguments(parser: argparse.ArgumentParser) -> None:
         ),
     )
     parser.add_argument("--target-seq", default=None, help="Target protein sequence (fixed; '+' auto-added). If omitted, inferred from --target-homology when possible.")
-    parser.add_argument("--target-homology", default=None, help="Optional target homology (AF3 JSON path + chain, or .a3m). If set and --target-seq omitted, infer sequence from it.")
+    parser.add_argument(path_options.TARGET_HOMOLOGY, default=None, help="Optional target homology (AF3 JSON path + chain, or .a3m). If set and --target-seq omitted, infer sequence from it.")
     parser.add_argument("--target-structure", default=None, help="Optional target structure (.pdb/.cif[.gz]). When set with --target-chain, infer sequence and embed as template homology.")
     parser.add_argument("--target-chain", default=None, help="Target chain ID in --target-structure.")
     parser.add_argument("--binding-site-target", default=None, help="Optional epitope spec on target chain, e.g. 'B:64-68'. When set, inject binding_site constraints into the run config.")
@@ -2773,7 +2293,7 @@ def _add_aptamer_arguments(parser: argparse.ArgumentParser) -> None:
     )
     cli_defs.add_aptamer_type_argument(parser)
     parser.add_argument("--target-seq", default=None, help="Target protein sequence (fixed; '+' auto-added). If omitted, inferred from --target-homology when possible.")
-    parser.add_argument("--target-homology", default=None, help="Optional target homology (AF3 JSON path + chain, or .a3m). If set and --target-seq omitted, infer sequence from it.")
+    parser.add_argument(path_options.TARGET_HOMOLOGY, default=None, help="Optional target homology (AF3 JSON path + chain, or .a3m). If set and --target-seq omitted, infer sequence from it.")
     parser.add_argument("--target-structure", default=None, help="Optional target structure (.pdb/.cif[.gz]). When set with --target-chain, infer sequence and embed as template homology.")
     parser.add_argument("--target-chain", default=None, help="Target chain ID in --target-structure.")
     parser.add_argument("--evaluator", default=None, help="Override stage evaluator alias (e.g. Alphafold3, Protenix).")
@@ -2797,7 +2317,7 @@ def _add_antibody_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--cdr-lengths", default=None, help="Optional loop length overrides, e.g. 'H1:7-11,H2:6-10,L1:8-13'. Supports partial overrides; requires --framework or --framework-pdb.")
     parser.add_argument("--list-frameworks", action="store_true", help="Print built-in antibody/scFv framework preset names (+aliases) and exit.")
     parser.add_argument("--target-seq", default=None, help="Target protein sequence (fixed; '+' auto-added). If omitted, inferred from --target-homology when possible.")
-    parser.add_argument("--target-homology", default=None, help="Optional target homology (AF3 JSON path + chain, or .a3m). If set and --target-seq omitted, infer sequence from it.")
+    parser.add_argument(path_options.TARGET_HOMOLOGY, default=None, help="Optional target homology (AF3 JSON path + chain, or .a3m). If set and --target-seq omitted, infer sequence from it.")
     parser.add_argument("--target-structure", default=None, help="Optional target structure (.pdb/.cif[.gz]). When set with --target-chain, infer sequence and embed as template homology.")
     parser.add_argument("--target-chain", default=None, help="Target chain ID in --target-structure.")
     parser.add_argument("--binding-site-target", default=None, help="Optional epitope spec on target chain, e.g. 'B:64-68'. When set, inject binding_site constraints.")
@@ -2811,7 +2331,7 @@ def _add_antibody_arguments(parser: argparse.ArgumentParser) -> None:
 
 def _add_refine_ligand_common_args(parser: argparse.ArgumentParser) -> None:
     _add_common_one_shot_run_args(parser)
-    parser.add_argument("--structure", required=True, help="Input structure (.pdb/.cif[.gz]).")
+    parser.add_argument(path_options.STRUCTURE, required=True, help="Input structure (.pdb/.cif[.gz]).")
     parser.add_argument("--protein-chain", required=True, help="Chain ID of the protein in the input structure.")
     parser.add_argument("--ligand", required=True, help="Ligand identifier: CCD code (e.g. FAD) or SMILES.")
     ligand_type_action = parser.add_argument("--ligand-type", default="ccd", help="Ligand type: ccd|smiles (default: ccd; CCD keeps standard residue naming from the CCD definition).")
@@ -2828,7 +2348,7 @@ def _add_refine_ligand_common_args(parser: argparse.ArgumentParser) -> None:
 
 def _add_refine_channel_common_args(parser: argparse.ArgumentParser) -> None:
     _add_common_one_shot_run_args(parser)
-    parser.add_argument("--structure", required=True, help="Input structure (.pdb/.cif[.gz]) that contains the protein and ligand.")
+    parser.add_argument(path_options.STRUCTURE, required=True, help="Input structure (.pdb/.cif[.gz]) that contains the protein and ligand.")
     parser.add_argument("--protein-chain", required=True, help="Protein chain ID in --structure.")
     parser.add_argument(
         "--ligand-residue",
@@ -2836,22 +2356,22 @@ def _add_refine_channel_common_args(parser: argparse.ArgumentParser) -> None:
         help="Ligand residue selector from --structure: '<chain>:<resname>:<resseq>[:<icode>]'.",
     )
     parser.add_argument(
-        "--mutable-positions",
+        path_options.MUTABLE_POSITIONS,
         required=True,
         help="Path to mutable positions file for the protein chain.",
     )
     parser.add_argument(
-        "--spheres",
+        path_options.SPHERES,
         required=True,
         help="Reference spheres PDB used for HOLE rescanning.",
     )
     parser.add_argument(
-        "--msa",
+        path_options.MSA,
         default=None,
         help="Optional protein MSA (.a3m) for the mutable chain.",
     )
     parser.add_argument(
-        "--ligand-conformer",
+        path_options.LIGAND_CONFORMER,
         default=None,
         help="Optional ligand conformer override path. Default uses the ligand residue from --structure.",
     )
@@ -2878,7 +2398,7 @@ def _add_refine_oligomer_common_args(parser: argparse.ArgumentParser) -> None:
     _add_common_one_shot_run_args(parser)
     parser.add_argument("--seq", default=None, help="Starting protein sequence for protomer A (mutable).")
     parser.add_argument("--protein-len", default=None, help='Alternative: random length range for protomer A, e.g. "150-150" or "120-160".')
-    parser.add_argument("--structure", default=None, help="Alternative: input structure (.pdb/.cif[.gz]) to extract chain sequence.")
+    parser.add_argument(path_options.STRUCTURE, default=None, help="Alternative: input structure (.pdb/.cif[.gz]) to extract chain sequence.")
     parser.add_argument("--chain", default=None, help="Chain ID to extract as protomer A (required with --structure).")
     parser.add_argument("--oligo", default=None, help='Comma-separated oligomer strings, e.g. "AA,AAA" or "AAAAA".')
     parser.add_argument("--copies", type=int, default=None, help="Shorthand for a single homo-oligomer: repeats of 'A' (e.g. 5 -> AAAAA).")
@@ -4255,1292 +3775,7 @@ def _cmd_refine_heterooligomer_v1(ns: argparse.Namespace) -> int:
 def _cmd_wizard(ns: argparse.Namespace) -> int:
     from astrolabe.cli_interactive import _cmd_wizard as _impl
 
-    return _impl(ns)
-
-
-def _scan_missing_keys_for_scaffold(cfg_obj: Any) -> List[str]:
-    missing_keys: List[str] = []
-
-    def _scan(node: Any, prefix: str = "") -> None:
-        if isinstance(node, dict):
-            for k, v in node.items():
-                key = str(k)
-                next_prefix = f"{prefix}.{key}" if prefix else key
-                _scan(v, next_prefix)
-            return
-        if isinstance(node, list):
-            for i, v in enumerate(node):
-                next_prefix = f"{prefix}[{i}]"
-                _scan(v, next_prefix)
-            return
-        if isinstance(node, str) and node.strip() == "???":
-            if prefix:
-                missing_keys.append(prefix)
-            return
-
-    _scan(cfg_obj)
-    return [k for k in missing_keys if k]
-
-
-def _parse_scalar_value(raw: str) -> Any:
-    s = raw.strip()
-    if not s:
-        return ""
-    low = s.lower()
-    if low in {"null", "none"}:
-        return None
-    if low in {"true", "false"}:
-        return low == "true"
-    # int/float best-effort
-    try:
-        if low.startswith("0") and len(low) > 1 and low[1].isdigit():
-            return s  # keep leading-zero strings as strings
-        return int(s)
-    except ValueError:
-        pass
-    try:
-        return float(s)
-    except ValueError:
-        pass
-    return s
-
-
-def _classify_scaffold_key_kind(key: str) -> str:
-    if key == "out_dir":
-        return "dir_may_create"
-    if key.startswith("seqs."):
-        return "sequence"
-    if key.startswith("homologies."):
-        return "file_or_null"
-    if key.endswith(".json") or key.endswith(".jsonl"):
-        return "file"
-    return "string"
-
-
-def _validate_scaffold_value(key: str, value: Any) -> tuple[bool, str]:
-    kind = _classify_scaffold_key_kind(key)
-    if kind == "string":
-        if value is None:
-            return False, "null_not_allowed"
-        if str(value).strip() == "":
-            return False, "empty"
-        return True, "ok"
-
-    if kind == "sequence":
-        if value is None:
-            return False, "null_not_allowed"
-        s = str(value).strip()
-        if not s:
-            return False, "empty"
-        if s.startswith("+"):
-            s = s[1:]
-        # Allow common AA alphabet + X
-        allowed = set("ACDEFGHIKLMNPQRSTVWYXBZUOJ")  # permissive
-        bad = [c for c in s.upper() if c not in allowed]
-        if bad:
-            return False, "bad_chars:%s" % "".join(sorted(set(bad))[:12])
-        return True, "ok"
-
-    if kind == "dir_may_create":
-        if value is None:
-            return False, "null_not_allowed"
-        s = str(value).strip()
-        if not s:
-            return False, "empty"
-        p = pathlib.Path(_expand_user_vars(s))
-        if p.exists() and not p.is_dir():
-            return False, "exists_not_dir"
-        # allow non-existing (will be created by pipeline)
-        return True, "ok"
-
-    if kind == "file_or_null":
-        if value is None:
-            return True, "ok"
-        s = str(value).strip()
-        if not s:
-            return False, "empty"
-        p = pathlib.Path(_expand_user_vars(s))
-        if not p.exists():
-            return False, "missing"
-        if not p.is_file():
-            return False, "not_a_file"
-        return True, "ok"
-
-    return True, "ok"
-
-
-def _prompt_line(
-    prompt_text: str,
-    *,
-    default: str = "",
-    path_kind: Optional[str] = None,
-) -> str:
-    """
-    Read one line, best-effort with path completion + fuzzy matching.
-
-    `path_kind`: "file" | "dir" | "path" | None
-    """
-    from prompt_toolkit import prompt as pt_prompt  # type: ignore
-    from prompt_toolkit.completion import FuzzyCompleter, PathCompleter  # type: ignore
-    from prompt_toolkit.key_binding import KeyBindings  # type: ignore
-
-    completer = None
-    if path_kind in {"file", "dir", "path"}:
-        completer = FuzzyCompleter(
-            PathCompleter(
-                expanduser=True,
-                only_directories=(path_kind == "dir"),
-            )
-        )
-
-    kb = KeyBindings()
-
-    @kb.add("enter")
-    def _enter(event):  # pragma: no cover - interactive
-        buf = event.current_buffer
-        # If a completion menu is active, accept the current completion but do not submit.
-        if buf.complete_state and buf.complete_state.current_completion:
-            buf.apply_completion(buf.complete_state.current_completion)
-            return
-        buf.validate_and_handle()
-
-    return pt_prompt(
-        prompt_text,
-        default=default or "",
-        completer=completer,
-        complete_while_typing=False,
-        key_bindings=kb,
-    ).strip()
-
-
-def _prompt_choice_from_list(
-    prompt_text: str,
-    options: List[str],
-    *,
-    default: Optional[str] = None,
-    allow_empty: bool = False,
-) -> str:
-    opts = [o for o in options if o]
-    opt_map = {str(i + 1): o for i, o in enumerate(opts)}
-    # When we show a narrowed "Matches:" list, allow choosing by 1-based index within that list.
-    last_match_map: Optional[dict[str, str]] = None
-    from prompt_toolkit import prompt as pt_prompt  # type: ignore
-    from prompt_toolkit.completion import FuzzyCompleter, WordCompleter  # type: ignore
-    from prompt_toolkit.key_binding import KeyBindings  # type: ignore
-    while True:
-        kb = KeyBindings()
-
-        @kb.add("enter")
-        def _enter(event):  # pragma: no cover - interactive
-            buf = event.current_buffer
-            if buf.complete_state and buf.complete_state.current_completion:
-                buf.apply_completion(buf.complete_state.current_completion)
-                return
-            buf.validate_and_handle()
-
-        completer = FuzzyCompleter(
-            WordCompleter(opts + list(opt_map.keys()), ignore_case=True)
-        )
-        raw = pt_prompt(
-            prompt_text,
-            default=(default or ""),
-            completer=completer,
-            complete_while_typing=False,
-            key_bindings=kb,
-        ).strip()
-        if not raw:
-            if allow_empty:
-                return ""
-            if default is not None:
-                return default
-            continue
-
-        # If user is picking from the most recently displayed narrowed match list, interpret
-        # numbers against that list (not the global numbering of all options).
-        if raw.isdigit() and last_match_map and raw in last_match_map:
-            return last_match_map[raw]
-        # Any non-numeric input invalidates the previous match list context.
-        if not raw.isdigit():
-            last_match_map = None
-
-        if raw in {":back", "b", "back"}:
-            if allow_empty:
-                return ""
-            continue
-        if raw in opt_map:
-            return opt_map[raw]
-        low = raw.lower()
-        matches = [o for o in opts if low in o.lower()]
-        if len(matches) == 1:
-            return matches[0]
-        if matches:
-            print("Matches:")
-            matches = matches[:30]
-            last_match_map = {str(i + 1): o for i, o in enumerate(matches)}
-            for i, o in enumerate(matches, start=1):
-                print(f"{i:02d} {o}")
-            continue
-        print("ERR: no match")
-
-
-def _prompt_words(prompt_text: str, words: List[str], *, default: str = "") -> str:
-    """
-    Prompt with fuzzy word completion (Tab to complete).
-    """
-    from prompt_toolkit import prompt as pt_prompt  # type: ignore
-    from prompt_toolkit.completion import FuzzyCompleter, WordCompleter  # type: ignore
-    from prompt_toolkit.key_binding import KeyBindings  # type: ignore
-
-    kb = KeyBindings()
-
-    @kb.add("enter")
-    def _enter(event):  # pragma: no cover - interactive
-        buf = event.current_buffer
-        if buf.complete_state and buf.complete_state.current_completion:
-            buf.apply_completion(buf.complete_state.current_completion)
-            return
-        buf.validate_and_handle()
-
-    completer = FuzzyCompleter(WordCompleter([w for w in words if w], ignore_case=True))
-    return pt_prompt(
-        prompt_text,
-        default=default or "",
-        completer=completer,
-        complete_while_typing=False,
-        key_bindings=kb,
-    ).strip()
-
-
-def _prompt_expr_line(prompt_text: str, *, default: str, words: List[str]) -> str:
-    """
-    Prompt for a free-form expression string with word completion (Tab).
-
-    Uses prompt_toolkit when available; falls back to input().
-    """
-    from prompt_toolkit import prompt as pt_prompt  # type: ignore
-    from prompt_toolkit.completion import FuzzyCompleter, WordCompleter  # type: ignore
-    from prompt_toolkit.key_binding import KeyBindings  # type: ignore
-
-    kb = KeyBindings()
-
-    @kb.add("enter")
-    def _enter(event):  # pragma: no cover - interactive
-        buf = event.current_buffer
-        if buf.complete_state and buf.complete_state.current_completion:
-            buf.apply_completion(buf.complete_state.current_completion)
-            return
-        buf.validate_and_handle()
-
-    uniq: List[str] = []
-    seen = set()
-    for w in words:
-        ww = str(w)
-        if not ww or ww in seen:
-            continue
-        uniq.append(ww)
-        seen.add(ww)
-
-    completer = FuzzyCompleter(WordCompleter(uniq, ignore_case=True))
-    return pt_prompt(
-        prompt_text,
-        default=default or "",
-        completer=completer,
-        complete_while_typing=False,
-        complete_in_thread=True,
-        key_bindings=kb,
-    ).strip()
-
-
-def _prompt_multi_select_from_list(prompt_text: str, options: List[str]) -> List[str]:
-    """
-    Multi-select via text input with completion.
-
-    Input forms:
-    - numbers: "1 3 4"
-    - names: "MCMC, LigandMPNN"
-    - mixed
-    Empty / :back / b / back => []
-    """
-    opts = [o for o in options if o]
-    if not opts:
-        return []
-    opt_map = {str(i + 1): o for i, o in enumerate(opts)}
-    raw = _prompt_words(prompt_text, opts + list(opt_map.keys()), default="").strip()
-    if raw in {"", ":back", "b", "back"}:
-        return []
-    toks = [t.strip() for t in raw.replace(",", " ").split() if t.strip()]
-    picked: List[str] = []
-    for t in toks:
-        if t in opt_map:
-            picked.append(opt_map[t])
-            continue
-        matches = [o for o in opts if t.lower() == o.lower()]
-        if matches:
-            picked.append(matches[0])
-            continue
-        matches = [o for o in opts if t.lower() in o.lower()]
-        if len(matches) == 1:
-            picked.append(matches[0])
-            continue
-    # de-dupe keep order
-    seen = set()
-    out: List[str] = []
-    for x in picked:
-        if x not in seen:
-            out.append(x)
-            seen.add(x)
-    return out
-
-
-def _compose_build_oligo_from_parts(parts: List[str]) -> str:
-    # Allow input like ["A","+","B"] or ["A+B"] etc -> "AB"
-    joined = "".join([p for p in parts if p and p != "+"]).strip()
-    if "+" in joined:
-        joined = "".join([x.strip() for x in joined.split("+") if x.strip()])
-    return joined
-
-
-def _compose_prompt_oligo_list(overlay_obj: dict, *, default: Optional[List[str]] = None) -> List[str]:
-    seqs = overlay_obj.get("seqs")
-    protos: List[str] = []
-    if isinstance(seqs, dict):
-        protos = sorted([str(k) for k in seqs.keys() if str(k)])
-    if not protos:
-        protos = list("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
-
-    cur = default or []
-    cur_s = ", ".join(cur) if cur else ""
-    raw = _prompt_words(
-        "oligo (comma-sep; ':build' interactive) [%s]: " % cur_s if cur_s else "oligo (comma-sep; ':build' interactive): ",
-        [":build", ":back"] + protos,
-        default=cur_s,
-    ).strip()
-    if raw in {"", ":back", "b", "back"}:
-        return cur
-    if raw == ":build":
-        built: List[str] = []
-        while True:
-            parts: List[str] = []
-            while True:
-                p = _prompt_words("add protomer (+ allowed; enter to finish oligomer): ", protos + ["+"], default="").strip()
-                if p in {"", ":back", "b", "back"}:
-                    break
-                parts.append(p)
-            ol = _compose_build_oligo_from_parts(parts)
-            if ol:
-                built.append(ol)
-            more = input("add another oligomer? [y/N]: ").strip().lower()
-            if more not in {"y", "yes"}:
-                break
-        return built or cur
-
-    # Try literal list
-    try:
-        v = ast.literal_eval(raw)
-        if isinstance(v, str):
-            return [_compose_build_oligo_from_parts([v])]
-        if isinstance(v, list):
-            out = []
-            for it in v:
-                if it is None:
-                    continue
-                out.append(_compose_build_oligo_from_parts([str(it)]))
-            return [x for x in out if x]
-    except (ValueError, SyntaxError):
-        pass
-
-    # Comma/space list
-    items = [x.strip() for x in raw.replace(" ", ",").split(",") if x.strip()]
-    return [_compose_build_oligo_from_parts([x]) for x in items if _compose_build_oligo_from_parts([x])]
-
-
-def _compose_expression_words(overlay_obj: dict, stage_conf: dict) -> List[str]:
-    # Loss aliases (user-defined)
-    loss_terms = _get_by_dotted_key(overlay_obj, "loss.loss_terms") or {}
-    loss_aliases: List[str] = sorted([str(k) for k in loss_terms.keys()]) if isinstance(loss_terms, dict) else []
-
-    # Standard evaluator score keys (common)
-    score_keys = [
-        "plddt",
-        "ptm",
-        "iptm",
-        "pae",
-        "pde",
-    ]
-
-    # Handy functions/constants for expressions
-    funcs = ["min", "max", "abs", "sum", "len", "float", "int"]
-    literals = ["true", "false", "null", "None"]
-    ops = ["and", "or", "not"]
-
-    # Oligomer prefixes (AB., ACD., ...) + expanded tokens like AB.plddt
-    oligos = stage_conf.get("oligo")
-    prefixes: List[str] = []
-    expanded: List[str] = []
-    if isinstance(oligos, list):
-        for o in oligos:
-            oo = str(o).strip()
-            if not oo:
-                continue
-            prefixes.append(oo)
-            prefixes.append(oo + ".")
-            for k in score_keys:
-                expanded.append(f"{oo}.{k}")
-            for k in loss_aliases:
-                expanded.append(f"{oo}.{k}")
-
-    return expanded + prefixes + score_keys + loss_aliases + funcs + ops + literals
-
-
-def _compose_default_config_tree(config_dir: pathlib.Path) -> dict:
-    base_path = config_dir / "base.yaml"
-    if not base_path.exists():
-        return {}
-    cfg = _compose_hydra_config(
-        config_dir=config_dir.resolve(), config_name="base", overrides=["env=env"]
-    )
-    obj = OmegaConf.to_container(cfg, resolve=False)
-    return obj if isinstance(obj, dict) else {}
-
-
-def _flatten_dict_keys(obj: Any, *, prefix: str = "", max_depth: int = 2) -> List[str]:
-    out: List[str] = []
-
-    def _walk(node: Any, pfx: str, depth: int) -> None:
-        if depth > max_depth:
-            return
-        if isinstance(node, dict):
-            for k, v in node.items():
-                kk = str(k)
-                np = f"{pfx}.{kk}" if pfx else kk
-                out.append(np)
-                _walk(v, np, depth + 1)
-
-    _walk(obj, prefix, 1)
-    # de-dupe keep order
-    seen = set()
-    dedup: List[str] = []
-    for k in out:
-        if k not in seen:
-            dedup.append(k)
-            seen.add(k)
-    return dedup
-
-
-def _ensure_dict_at(obj: dict, dotted_key: str) -> dict:
-    """
-    Ensure a dict exists at dotted_key and return the live reference.
-
-    Important: do NOT use `... or {}` when retrieving nested dicts; that creates a
-    detached dict when the real value is an empty dict.
-    """
-    cur = _get_by_dotted_key(obj, dotted_key)
-    if isinstance(cur, dict):
-        return cur
-    _set_by_dotted_key(obj, dotted_key, {})
-    cur2 = _get_by_dotted_key(obj, dotted_key)
-    return cur2 if isinstance(cur2, dict) else {}
-
-
-def _ensure_list_at(obj: dict, dotted_key: str) -> list:
-    """
-    Ensure a list exists at dotted_key and return the live reference.
-    """
-    cur = _get_by_dotted_key(obj, dotted_key)
-    if isinstance(cur, list):
-        return cur
-    _set_by_dotted_key(obj, dotted_key, [])
-    cur2 = _get_by_dotted_key(obj, dotted_key)
-    return cur2 if isinstance(cur2, list) else []
-
-
-def _compose_write_yaml(path: pathlib.Path, obj: dict, *, with_header: bool = True) -> None:
-    header = "# @package _global_\n\n" if with_header else ""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(header + OmegaConf.to_yaml(OmegaConf.create(obj), resolve=False), encoding="utf-8")
-    os.replace(str(tmp), str(path))
-
-
-def _compose_get_section_status(overlay_obj: dict) -> dict:
-    loss_terms = _get_by_dotted_key(overlay_obj, "loss.loss_terms") or {}
-    eval_terms = _get_by_dotted_key(overlay_obj, "evaluator.evaluator_terms") or {}
-    mut_terms = _get_by_dotted_key(overlay_obj, "mutator.mutator_terms") or {}
-    stages = _get_by_dotted_key(overlay_obj, "stages") or {}
-    pred_terms = _get_by_dotted_key(overlay_obj, "predocker.predocker_terms") or {}
-    return {
-        "basic": any(k in overlay_obj for k in ["task_name", "out_dir", "steps", "seed"]),
-        "evaluator": bool(isinstance(eval_terms, dict) and eval_terms),
-        "mutator": bool(isinstance(mut_terms, dict) and mut_terms),
-        "loss": bool(isinstance(loss_terms, dict) and loss_terms),
-        "predocker": bool(isinstance(pred_terms, dict) and pred_terms),
-        "stages": bool(isinstance(stages, dict) and stages),
-    }
-
-
-def _compose_validate_basic(overlay_obj: dict) -> List[str]:
-    errs: List[str] = []
-    for dotted in ["loss.loss_terms", "evaluator.evaluator_terms", "mutator.mutator_terms", "predocker.predocker_terms", "stages"]:
-        v = _get_by_dotted_key(overlay_obj, dotted)
-        if v is None:
-            continue
-        if not isinstance(v, dict):
-            errs.append(f"{dotted}: expected dict, got {type(v).__name__}")
-
-    eval_terms = _get_by_dotted_key(overlay_obj, "evaluator.evaluator_terms") or {}
-    if isinstance(eval_terms, dict):
-        for alias, conf in eval_terms.items():
-            if not isinstance(conf, dict):
-                errs.append(f"evaluator.evaluator_terms.{alias}: expected dict")
-                continue
-            if "_type" not in conf:
-                errs.append(f"evaluator.evaluator_terms.{alias} missing _type")
-
-    mut_terms = _get_by_dotted_key(overlay_obj, "mutator.mutator_terms") or {}
-    if isinstance(mut_terms, dict):
-        for alias, conf in mut_terms.items():
-            if not isinstance(conf, dict):
-                errs.append(f"mutator.mutator_terms.{alias}: expected dict")
-                continue
-            if "_type" not in conf:
-                errs.append(f"mutator.mutator_terms.{alias} missing _type")
-
-    # This is a partial overlay. Reference names and required initializer
-    # fields can come from its base; validate the complete run at the shared
-    # construction boundary after composition.
-    initializer = overlay_obj.get("initializer")
-    if initializer is not None and not isinstance(initializer, dict):
-        errs.append("initializer: expected mapping")
-    elif isinstance(initializer, dict) and initializer.get("kind") is not None:
-        from astrolabe.initializers.config import KINDS
-        if initializer["kind"] not in KINDS:
-            errs.append(f"initializer.kind: expected one of {KINDS}")
-        if initializer.get("mode") is not None:
-            errs.append("Ambiguous initializer.kind with legacy mode")
-
-    loss_terms = _get_by_dotted_key(overlay_obj, "loss.loss_terms") or {}
-    if isinstance(loss_terms, dict):
-        for alias, conf in loss_terms.items():
-            if not isinstance(conf, dict):
-                errs.append(f"loss.loss_terms.{alias}: expected dict")
-                continue
-            if "_type" not in conf:
-                errs.append(f"loss.loss_terms.{alias} missing _type")
-
-    pred_terms = _get_by_dotted_key(overlay_obj, "predocker.predocker_terms") or {}
-    if isinstance(pred_terms, dict):
-        for alias, conf in pred_terms.items():
-            if not isinstance(conf, dict):
-                errs.append(f"predocker.predocker_terms.{alias}: expected dict")
-                continue
-            if "_type" not in conf:
-                errs.append(f"predocker.predocker_terms.{alias} missing _type")
-
-    stages = _get_by_dotted_key(overlay_obj, "stages") or {}
-    if isinstance(stages, dict):
-        eval_aliases = set(eval_terms.keys()) if isinstance(eval_terms, dict) else set()
-        mut_aliases = set(mut_terms.keys()) if isinstance(mut_terms, dict) else set()
-        for stage_name, conf in stages.items():
-            if not isinstance(conf, dict):
-                errs.append(f"stages.{stage_name}: expected dict")
-                continue
-            ev = conf.get("evaluator")
-            if ev and eval_aliases and str(ev) not in eval_aliases:
-                errs.append(f"stages.{stage_name}.evaluator references unknown alias: {ev}")
-            gate = conf.get("transition_consistency_gate")
-            if isinstance(gate, dict):
-                gate_ev = gate.get("evaluator")
-                if gate_ev and eval_aliases and str(gate_ev) not in eval_aliases:
-                    errs.append(
-                        f"stages.{stage_name}.transition_consistency_gate.evaluator references unknown alias: {gate_ev}"
-                    )
-            muts = conf.get("mutators")
-            if muts and isinstance(muts, list) and mut_aliases:
-                for m in muts:
-                    if str(m) not in mut_aliases:
-                        errs.append(f"stages.{stage_name}.mutators references unknown alias: {m}")
-            w = conf.get("mutator_weights")
-            if isinstance(muts, list) and isinstance(w, list) and len(muts) != len(w):
-                errs.append(f"stages.{stage_name}.mutator_weights length != mutators length")
-            if "extra_template" in conf:
-                errs.append(
-                    f"stages.{stage_name}.extra_template is not supported; use transition_consistency_gate instead"
-                )
-            if gate is None:
-                continue
-            if stage_name == "default":
-                errs.append("stages.default.transition_consistency_gate is not allowed")
-                continue
-            try:
-                from astrolabe.stage_transition import (
-                    TransitionConsistencyGateConfig,
-                )
-
-                TransitionConsistencyGateConfig.from_raw(gate, stage_name=stage_name)
-            except ValueError as exc:
-                message = str(exc).rstrip(".")
-                prefix = f"Stage '{stage_name}' "
-                if message.startswith(prefix):
-                    message = f"stages.{stage_name}." + message[len(prefix):]
-                errs.append(message)
-    return errs
-
-
-def _compose_section_basic(overlay_obj: dict) -> None:
-    key_hints = {
-        "task_name": "string",
-        "out_dir": "dir_may_create",
-        "steps": "int",
-        "stages.default.mutation_num": "nonnegative integer|percentage|all",
-        "seed": "int|null",
-        "initializer.kind": "string(sequence_sampling|from_mutator|generator)",
-        "initializer.sampling.aa_set": "string|list",
-        "initializer.sampling.pssm.path": "file",
-        "initializer.dplm_alias": "string|null",
-        "initializer.mutator": "string|null",
-        "initializer.structure": "structure reference name",
-        "initializer.generator": "string(dplm|rfd3)",
-        "initializer.rfd3.specification": "mapping|null",
-        "initializer.rfd3.motif_map": "mapping",
-        "enable_pyrosetta": "bool",
-        "skip_complex_poses": "bool",
-        "allow_mmcif_pdb_fallback": "bool",
-    }
-    keys = list(key_hints.keys()) + ["<custom dotted key>"]
-    while True:
-        print("basic: pick key to set (:back to menu)")
-        for i, k in enumerate(keys, start=1):
-            print(f"{i:02d} {k}")
-        raw = input("basic> ").strip()
-        if raw in {"", "b", "back", ":back", ":q", ":quit", ":exit"}:
-            return
-        if raw in {":?", ":help"}:
-            print("Enter number/key; or 'foo.bar=123'. Commands: :back")
-            continue
-        if "=" in raw and not raw.startswith("="):
-            k, vraw = raw.split("=", 1)
-            k = k.strip()
-            val = _parse_scalar_value(vraw)
-            _set_by_dotted_key(overlay_obj, k, val)
-            continue
-
-        choice = raw
-        if not choice:
-            continue
-        if choice.isdigit() and 1 <= int(choice) <= len(keys):
-            choice = keys[int(choice) - 1]
-        if choice == "<custom dotted key>":
-            dk = input("dotted key: ").strip()
-            if not dk:
-                continue
-            cur = _get_by_dotted_key(overlay_obj, dk)
-            rawv = input(f"{dk} = ").strip()
-            if not rawv and cur is not None:
-                rawv = str(cur)
-            _set_by_dotted_key(overlay_obj, dk, _parse_scalar_value(rawv))
-            continue
-        if choice not in key_hints:
-            print("ERR: unknown key")
-            continue
-        hint = key_hints[choice]
-        cur = _get_by_dotted_key(overlay_obj, choice)
-        cur_s = "" if cur is None else str(cur)
-        pk = "dir" if hint == "dir_may_create" else None
-        rawv = _prompt_line(f"{choice} ({hint}) [{cur_s}]: " if cur_s else f"{choice} ({hint}): ", default=cur_s, path_kind=pk)
-        if rawv == ":back":
-            continue
-        if not rawv and cur_s:
-            rawv = cur_s
-        _set_by_dotted_key(overlay_obj, choice, _parse_scalar_value(rawv))
-
-
-def _compose_section_evaluator(overlay_obj: dict, config_dir: pathlib.Path) -> None:
-    evaluator_types = [
-        "Alphafold3",
-        "Alphafold2",
-        "ESMFold",
-        "Chai1",
-        "Boltz",
-        "OpenDDE",
-        "Mol1",
-        "Protenix",
-        "Dummy",
-    ]
-    eval_terms = _ensure_dict_at(overlay_obj, "evaluator.evaluator_terms")
-
-    base_tree = _compose_default_config_tree(config_dir)
-
-    def _default_keys_for_type(t: str) -> List[str]:
-        key = (t or "").strip().lower()
-        # match evaluator/utils.py normalization
-        mapping = {
-            "alphafold3": "alphafold3",
-            "alphafold2": "alphafold2",
-            "chai1": "chai1",
-            "boltz": "boltz",
-            "protenix": "protenix",
-            "mol1": "mol1",
-            "mol-1": "mol1",
-        }
-        sub = mapping.get(key)
-        if not sub:
-            return []
-        node = ((base_tree.get("evaluator") or {}) if isinstance(base_tree, dict) else {}).get(sub)
-        return _flatten_dict_keys(node, prefix="", max_depth=2) if node is not None else []
-
-    def _edit_alias(alias: str) -> None:
-        conf = eval_terms.get(alias) or {}
-        if not isinstance(conf, dict):
-            conf = {}
-        t = str(conf.get("_type") or "").strip()
-        default_keys = _default_keys_for_type(t)
-        while True:
-            print(json.dumps(conf, indent=2, sort_keys=True))
-            raw = _prompt_words(
-                "edit> field (Tab) or key=value (:back to stop): ",
-                [":back", ":show", ":del"]
-                + [k.split(".", 1)[0] for k in default_keys]
-                + list(conf.keys()),
-                default="",
-            ).strip()
-            if raw in {"", "b", "back", ":back"}:
-                break
-            if raw in {":show"}:
-                continue
-            if raw.startswith(":del"):
-                dk = _prompt_choice_from_list(
-                    "delete key: ",
-                    sorted([k for k in conf.keys() if k != "_type"]),
-                    allow_empty=True,
-                )
-                if dk:
-                    conf.pop(dk, None)
-                continue
-            if "=" in raw:
-                k, v = raw.split("=", 1)
-                kk = k.strip()
-                if kk == "_type":
-                    print("ERR: _type locked; delete+re-add instead")
-                    continue
-                conf[kk] = _parse_scalar_value(v)
-                continue
-
-            field = raw.strip()
-            if not field or field == "_type":
-                continue
-            cur = conf.get(field)
-            cur_s = "" if cur is None else str(cur)
-            hint = ""
-            # pull hint from base defaults if present
-            base_node = ((base_tree.get("evaluator") or {}) if isinstance(base_tree, dict) else {}).get((t or "").lower())
-            if isinstance(base_node, dict) and field in base_node:
-                hint = f" (default type={type(base_node[field]).__name__})"
-            v = _prompt_line(f"{field}{hint} [{cur_s}]: " if cur_s else f"{field}{hint}: ", default=cur_s)
-            if v.strip() == "":
-                continue
-            try:
-                conf[field] = ast.literal_eval(v)
-            except (ValueError, SyntaxError):
-                conf[field] = _parse_scalar_value(v)
-        eval_terms[alias] = conf
-
-    while True:
-        print("evaluator: [a]dd [e]dit [d]elete :back")
-        if eval_terms:
-            for k in sorted(eval_terms.keys()):
-                t = (eval_terms.get(k) or {}).get("_type") if isinstance(eval_terms.get(k), dict) else None
-                print(f"- {k} (_type={t})")
-        cmd = input("evaluator> ").strip()
-        if cmd in {"", "b", "back", ":back", ":q", ":quit", ":exit"}:
-            return
-        if cmd in {"a", "add"}:
-            t = _prompt_choice_from_list("type (Tab to complete): ", evaluator_types, allow_empty=True)
-            if not t:
-                continue
-            alias_default = t
-            alias = input(f"alias [{alias_default}]: ").strip() or alias_default
-            if not alias:
-                continue
-            eval_terms[alias] = {"_type": t}
-            # Immediately allow setting type-specific fields (press Enter to skip).
-            _edit_alias(alias)
-            continue
-        if cmd in {"d", "del", "delete"}:
-            if not eval_terms:
-                continue
-            alias = _prompt_choice_from_list("delete alias: ", sorted(list(eval_terms.keys())), allow_empty=True)
-            if not alias:
-                continue
-            eval_terms.pop(alias, None)
-            continue
-        if cmd in {"e", "edit"}:
-            if not eval_terms:
-                continue
-            alias = _prompt_choice_from_list("edit alias: ", sorted(list(eval_terms.keys())), allow_empty=True)
-            if not alias:
-                continue
-            _edit_alias(alias)
-            continue
-        if cmd in {":?", ":help"}:
-            print("Add/edit evaluator_terms entries used by stages.evaluator.")
-            continue
-
-
-def _compose_section_mutator(overlay_obj: dict, config_dir: pathlib.Path) -> None:
-    mutator_types = [
-        "MCMC",
-        "LigandMPNN",
-        "CarbonDesign",
-        "ESMIF",
-        "ESM2",
-        "ESM3",
-        "MotifBreaker",
-        "DPLM",
-        "SurfDesign",
-        "SurfPro",
-    ]
-    mut_terms = _ensure_dict_at(overlay_obj, "mutator.mutator_terms")
-
-    base_tree = _compose_default_config_tree(config_dir)
-
-    def _default_keys_for_type(t: str) -> List[str]:
-        key = (t or "").strip()
-        # mutator section keys in base.yaml use exact casing for common ones
-        node = ((base_tree.get("mutator") or {}) if isinstance(base_tree, dict) else {}).get(key)
-        return _flatten_dict_keys(node, prefix="", max_depth=2) if node is not None else []
-
-    def _edit_alias(alias: str) -> None:
-        conf = mut_terms.get(alias) or {}
-        if not isinstance(conf, dict):
-            conf = {}
-        t = str(conf.get("_type") or "").strip()
-        default_keys = _default_keys_for_type(t)
-        while True:
-            print(json.dumps(conf, indent=2, sort_keys=True))
-            raw = _prompt_words(
-                "edit> field (Tab) or key=value (:back to stop): ",
-                [":back", ":show", ":del"]
-                + [k.split(".", 1)[0] for k in default_keys]
-                + list(conf.keys()),
-                default="",
-            ).strip()
-            if raw in {"", "b", "back", ":back"}:
-                break
-            if raw in {":show"}:
-                continue
-            if raw.startswith(":del"):
-                dk = _prompt_choice_from_list(
-                    "delete key: ",
-                    sorted([k for k in conf.keys() if k != "_type"]),
-                    allow_empty=True,
-                )
-                if dk:
-                    conf.pop(dk, None)
-                continue
-            if "=" in raw:
-                k, v = raw.split("=", 1)
-                kk = k.strip()
-                if kk == "_type":
-                    print("ERR: _type locked; delete+re-add instead")
-                    continue
-                conf[kk] = _parse_scalar_value(v)
-                continue
-
-            field = raw.strip()
-            if not field or field == "_type":
-                continue
-            cur = conf.get(field)
-            cur_s = "" if cur is None else str(cur)
-            hint = ""
-            base_node = ((base_tree.get("mutator") or {}) if isinstance(base_tree, dict) else {}).get(t)
-            if isinstance(base_node, dict) and field in base_node:
-                hint = f" (default type={type(base_node[field]).__name__})"
-            v = _prompt_line(f"{field}{hint} [{cur_s}]: " if cur_s else f"{field}{hint}: ", default=cur_s)
-            if v.strip() == "":
-                continue
-            try:
-                conf[field] = ast.literal_eval(v)
-            except (ValueError, SyntaxError):
-                conf[field] = _parse_scalar_value(v)
-        mut_terms[alias] = conf
-
-    while True:
-        print("mutator: [a]dd [e]dit [d]elete :back")
-        if mut_terms:
-            for k in sorted(mut_terms.keys()):
-                t = (mut_terms.get(k) or {}).get("_type") if isinstance(mut_terms.get(k), dict) else None
-                print(f"- {k} (_type={t})")
-        cmd = input("mutator> ").strip()
-        if cmd in {"", "b", "back", ":back", ":q", ":quit", ":exit"}:
-            return
-        if cmd in {"a", "add"}:
-            t = _prompt_choice_from_list("type (Tab to complete): ", mutator_types, allow_empty=True)
-            if not t:
-                continue
-            alias_default = t
-            alias = input(f"alias [{alias_default}]: ").strip() or alias_default
-            if not alias:
-                continue
-            mut_terms[alias] = {"_type": t}
-            # Immediately allow setting type-specific fields (press Enter to skip).
-            _edit_alias(alias)
-            continue
-        if cmd in {"d", "del", "delete"}:
-            if not mut_terms:
-                continue
-            alias = _prompt_choice_from_list("delete alias: ", sorted(list(mut_terms.keys())), allow_empty=True)
-            if not alias:
-                continue
-            mut_terms.pop(alias, None)
-            continue
-        if cmd in {"e", "edit"}:
-            if not mut_terms:
-                continue
-            alias = _prompt_choice_from_list("edit alias: ", sorted(list(mut_terms.keys())), allow_empty=True)
-            if not alias:
-                continue
-            _edit_alias(alias)
-            continue
-        if cmd in {":?", ":help"}:
-            print("Add/edit mutator_terms entries used by stages.mutators (mutator.names is ignored).")
-            continue
-
-
-def _compose_section_loss(overlay_obj: dict) -> None:
-    # NOTE: do NOT import `astrolabe.losses` here (slow). Use source index instead.
-    loss_index = _loss_index_from_source()
-    loss_types = sorted(list(loss_index.keys()))
-    loss_terms = _ensure_dict_at(overlay_obj, "loss.loss_terms")
-
-    while True:
-        print("loss: [a]dd [e]dit [d]elete :back")
-        if loss_terms:
-            for k in sorted(loss_terms.keys()):
-                t = (loss_terms.get(k) or {}).get("_type") if isinstance(loss_terms.get(k), dict) else None
-                print(f"- {k} (_type={t})")
-        cmd = input("loss> ").strip()
-        if cmd in {"", "b", "back", ":back", ":q", ":quit", ":exit"}:
-            return
-        if cmd in {"a", "add"}:
-            lt = _prompt_choice_from_list("loss type (Tab to complete): ", loss_types, allow_empty=True)
-            if not lt:
-                continue
-            meta = loss_index.get(lt) or {}
-            desc = str(meta.get("description") or "").strip()
-            if desc:
-                print(f"desc: {desc}")
-            req_params = list(meta.get("required_params") or [])
-            opt_params = list(meta.get("optional_params") or [])
-            alias_default = lt
-            alias = input(f"alias [{alias_default}]: ").strip() or alias_default
-            if not alias:
-                continue
-            if alias in loss_terms:
-                print("ERR: alias exists")
-                continue
-            conf: dict = {"_type": lt}
-            raw_for = input("_for (oligo, comma-sep; blank skip): ").strip()
-            if raw_for:
-                conf["_for"] = [x.strip() for x in raw_for.split(",") if x.strip()]
-            for p in req_params:
-                cur = conf.get(p)
-                cur_s = "" if cur is None else str(cur)
-                v = _prompt_line(f"{p} (required) [{cur_s}]: " if cur_s else f"{p} (required): ", default=cur_s)
-                conf[p] = _parse_scalar_value(v)
-            for p in opt_params:
-                cur = conf.get(p)
-                cur_s = "" if cur is None else str(cur)
-                v = _prompt_line(f"{p} (optional) [{cur_s}] (blank skip): ", default=cur_s)
-                if v.strip() == "" and cur is None:
-                    continue
-                if v.strip() == "":
-                    continue
-                conf[p] = _parse_scalar_value(v)
-            loss_terms[alias] = conf
-            continue
-        if cmd in {"d", "del", "delete"}:
-            if not loss_terms:
-                continue
-            alias = _prompt_choice_from_list("delete alias: ", sorted(list(loss_terms.keys())), allow_empty=True)
-            if not alias:
-                continue
-            loss_terms.pop(alias, None)
-            continue
-        if cmd in {"e", "edit"}:
-            if not loss_terms:
-                continue
-            alias = _prompt_choice_from_list("edit alias: ", sorted(list(loss_terms.keys())), allow_empty=True)
-            if not alias:
-                continue
-            conf = loss_terms.get(alias) or {}
-            if not isinstance(conf, dict):
-                conf = {}
-            print(json.dumps(conf, indent=2, sort_keys=True))
-            raw = input("set 'key=value' (under loss.loss_terms.<alias>), blank stops: ").strip()
-            while raw:
-                if "=" in raw:
-                    k, v = raw.split("=", 1)
-                    conf[k.strip()] = _parse_scalar_value(v)
-                raw = input("... ").strip()
-            loss_terms[alias] = conf
-            continue
-        if cmd in {":?", ":help"}:
-            print("Losses live under loss.loss_terms; stage expressions reference aliases.")
-            continue
-
-
-def _compose_section_predocker(overlay_obj: dict) -> None:
-    from astrolabe.predocker_config import SMALL_MOLECULE_METHODS, public_predocker_types
-    from astrolabe.structure_processors.base import _PREDOCKER_TYPE_TO_MODULE  # type: ignore
-    from astrolabe.structure_expressions import parse_structure_expression
-
-    pred_terms = _ensure_dict_at(overlay_obj, "predocker.predocker_terms")
-
-    types = public_predocker_types(_PREDOCKER_TYPE_TO_MODULE)
-
-    def _edit_alias(alias: str) -> None:
-        conf = pred_terms.get(alias) or {}
-        if not isinstance(conf, dict):
-            conf = {}
-        print(json.dumps(conf, indent=2, sort_keys=True))
-        raw = input("set 'key=value' (under predocker.predocker_terms.<alias>), blank stops: ").strip()
-        while raw:
-            if "=" in raw:
-                k, v = raw.split("=", 1)
-                kk = k.strip()
-                if kk == "_type":
-                    print("ERR: _type locked; delete+re-add instead")
-                else:
-                    conf[kk] = _parse_scalar_value(v)
-            raw = input("... ").strip()
-        pred_terms[alias] = conf
-
-    while True:
-        print("predocker: [a]dd [e]dit [d]elete :back")
-        if pred_terms:
-            for k in sorted(pred_terms.keys()):
-                t = (pred_terms.get(k) or {}).get("_type") if isinstance(pred_terms.get(k), dict) else None
-                print(f"- {k} (_type={t})")
-        cmd = input("predocker> ").strip()
-        if cmd in {"", "b", "back", ":back", ":q", ":quit", ":exit"}:
-            return
-        if cmd in {"a", "add"}:
-            t = _prompt_choice_from_list("type (Tab to complete): ", types, allow_empty=True)
-            if not t:
-                continue
-            config = {"_type": t}
-            if t == "small_molecule":
-                method = _prompt_choice_from_list("method: ", list(SMALL_MOLECULE_METHODS), allow_empty=True)
-                if not method:
-                    continue
-                config["method"] = method
-            elif t == "align":
-                expression = input("expression (e.g. align(AB,AC,by={B,C})): ").strip()
-                if not expression:
-                    continue
-                try:
-                    parse_structure_expression(expression)
-                except ValueError as exc:
-                    print(f"ERR: {exc}")
-                    continue
-                config["expression"] = expression
-            alias_default = t
-            alias = input(f"alias [{alias_default}]: ").strip() or alias_default
-            if not alias:
-                continue
-            pred_terms[alias] = config
-            # Immediately allow setting fields like exhaustiveness (press Enter to skip).
-            _edit_alias(alias)
-            continue
-        if cmd in {"d", "del", "delete"}:
-            if not pred_terms:
-                continue
-            alias = _prompt_choice_from_list("delete alias: ", sorted(list(pred_terms.keys())), allow_empty=True)
-            if not alias:
-                continue
-            pred_terms.pop(alias, None)
-            continue
-        if cmd in {"e", "edit"}:
-            if not pred_terms:
-                continue
-            alias = _prompt_choice_from_list("edit alias: ", sorted(list(pred_terms.keys())), allow_empty=True)
-            if not alias:
-                continue
-            _edit_alias(alias)
-            continue
-        if cmd in {":?", ":help"}:
-            print("Predockers are optional; mutator terms can reference predocker aliases.")
-            continue
-
-
-def _compose_section_stages(overlay_obj: dict) -> None:
-    stages = _ensure_dict_at(overlay_obj, "stages")
-
-    eval_terms = _get_by_dotted_key(overlay_obj, "evaluator.evaluator_terms") or {}
-    mut_terms = _get_by_dotted_key(overlay_obj, "mutator.mutator_terms") or {}
-
-    eval_aliases = sorted(list(eval_terms.keys())) if isinstance(eval_terms, dict) else []
-    mut_aliases = sorted(list(mut_terms.keys())) if isinstance(mut_terms, dict) else []
-
-    def _edit_stage(name: str) -> None:
-        conf = stages.get(name) or {}
-        if not isinstance(conf, dict):
-            conf = {}
-        print(f"edit stage: {name} (enter/b/back to stop)")
-        fields = [
-            "evaluator",
-            "oligo",
-            "mutators",
-            "mutator_weights",
-            "weighted_score_expression",
-            "acceptance_threshold",
-            "early_stopping",
-            "_entrance",
-            "mutation_num",
-        ]
-        while True:
-            print(json.dumps(conf, indent=2, sort_keys=True))
-            raw = _prompt_words(
-                "stage> field (Tab) or key=value: ",
-                fields
-                + [":show", ":del", ":back"]
-                + eval_aliases
-                + mut_aliases,
-                default="",
-            ).strip()
-            if raw in {"", "b", "back", ":back", ":q", ":quit", ":exit"}:
-                break
-            if raw in {":show"}:
-                continue
-            if raw.startswith(":del"):
-                _, *rest = raw.split(" ", 1)
-                tgt = rest[0].strip() if rest else ""
-                if not tgt:
-                    tgt = _prompt_choice_from_list("delete field: ", fields, allow_empty=True)
-                if tgt and tgt in conf:
-                    conf.pop(tgt, None)
-                continue
-            if "=" in raw:
-                k, v = raw.split("=", 1)
-                kk = k.strip()
-                vv = v.strip()
-                if kk in {"oligo", "mutators", "mutator_weights"}:
-                    try:
-                        conf[kk] = ast.literal_eval(vv)
-                    except (ValueError, SyntaxError):
-                        conf[kk] = [x.strip() for x in vv.split(",") if x.strip()]
-                else:
-                    conf[kk] = vv if kk.endswith("expression") or kk.endswith("threshold") or kk.endswith("stopping") or kk == "_entrance" else _parse_scalar_value(vv)
-                continue
-
-            field = raw
-            if field == "evaluator":
-                if eval_aliases:
-                    ev = _prompt_choice_from_list("evaluator alias (Tab): ", eval_aliases, allow_empty=True)
-                    if ev:
-                        conf["evaluator"] = ev
-                else:
-                    ev = input("evaluator alias: ").strip()
-                    if ev:
-                        conf["evaluator"] = ev
-                continue
-            if field == "mutators":
-                if mut_aliases:
-                    muts = _prompt_multi_select_from_list("mutators (Tab; comma/space): ", mut_aliases)
-                    if muts:
-                        conf["mutators"] = muts
-                else:
-                    vv = input("mutators (comma): ").strip()
-                    if vv:
-                        conf["mutators"] = [x.strip() for x in vv.split(",") if x.strip()]
-                continue
-            if field == "oligo":
-                cur_list = conf.get("oligo") if isinstance(conf.get("oligo"), list) else None
-                ols = _compose_prompt_oligo_list(overlay_obj, default=cur_list or [])
-                if ols:
-                    conf["oligo"] = ols
-                continue
-            if field == "mutator_weights":
-                muts = conf.get("mutators") if isinstance(conf.get("mutators"), list) else []
-                if muts:
-                    weights: List[float] = []
-                    for m in muts:
-                        w = _prompt_line(f"weight for {m} [1.0]: ", default="1.0")
-                        weights.append(float(w))
-                    conf["mutator_weights"] = weights
-                else:
-                    vv = input("mutator_weights (python list or comma): ").strip()
-                    if vv:
-                        try:
-                            conf["mutator_weights"] = ast.literal_eval(vv)
-                        except (ValueError, SyntaxError):
-                            conf["mutator_weights"] = [float(x) for x in vv.split(",") if x.strip()]
-                continue
-            if field in {"weighted_score_expression", "acceptance_threshold", "early_stopping", "_entrance"}:
-                cur = str(conf.get(field) or "")
-                words = _compose_expression_words(overlay_obj, conf)
-                v = _prompt_expr_line(f"{field}: ", default=cur, words=words)
-                if v.strip() == "":
-                    conf[field] = None
-                else:
-                    conf[field] = v
-                continue
-            if field in {"mutation_num"}:
-                cur = conf.get("mutation_num")
-                cur_s = "" if cur is None else str(cur)
-                v = _prompt_line(f"mutation_num [{cur_s}]: " if cur_s else "mutation_num: ", default=cur_s)
-                conf["mutation_num"] = _parse_scalar_value(v)
-                continue
-
-            print("ERR: unknown field")
-        stages[name] = conf
-
-    while True:
-        print("stages: [a]dd [e]dit [d]elete :back")
-        if stages:
-            for k in sorted(stages.keys()):
-                ev = (stages.get(k) or {}).get("evaluator") if isinstance(stages.get(k), dict) else None
-                print(f"- {k} (evaluator={ev})")
-        cmd = _prompt_words(
-            "stages> ",
-            ["add", "a", "edit", "e", "delete", "del", "d", ":back", "back", "b"]
-            + sorted(list(stages.keys())),
-            default="",
-        ).strip()
-        if cmd in {"", "b", "back", ":back", ":q", ":quit", ":exit"}:
-            return
-        if cmd in {"a", "add"}:
-            name = input("stage name [default]: ").strip() or "default"
-            if name in stages:
-                print("ERR: exists")
-                continue
-            stages[name] = {}
-            _edit_stage(name)
-            continue
-        if cmd in {"e", "edit"}:
-            if not stages:
-                stages["default"] = {}
-            name = _prompt_choice_from_list(
-                "stage name: ", sorted(list(stages.keys())), default="default", allow_empty=True
-            ) or "default"
-            _edit_stage(name)
-            continue
-        if cmd in {"d", "del", "delete"}:
-            if not stages:
-                continue
-            name = _prompt_choice_from_list(
-                "delete stage: ", sorted(list(stages.keys())), allow_empty=True
-            )
-            if not name:
-                continue
-            stages.pop(name, None)
-            continue
-        if cmd in {":?", ":help"}:
-            if eval_aliases:
-                print("Known evaluator aliases: " + ", ".join(eval_aliases))
-            if mut_aliases:
-                print("Known mutator aliases: " + ", ".join(mut_aliases))
-            continue
+    return _impl(ns, run_task=_cmd_run)
 
 
 def _cmd_compose(ns: argparse.Namespace) -> int:
@@ -5549,744 +3784,16 @@ def _cmd_compose(ns: argparse.Namespace) -> int:
     return _impl(ns)
 
 
-def _interactive_scaffold_prompt(key: str, current: Optional[Any]) -> Any:
-    kind = _classify_scaffold_key_kind(key)
-    cur_s = "" if current is None else str(current)
-
-    while True:
-        if cur_s:
-            prompt = f"{key} ({kind}) [{cur_s}]: "
-        else:
-            prompt = f"{key} ({kind}): "
-        raw = _prompt_line(prompt, default=cur_s, path_kind="dir" if kind == "dir_may_create" else "file" if kind == "file_or_null" else None)
-        if not raw:
-            print("ERR: empty")
-            continue
-
-        if raw in {":q", ":quit", ":exit"}:
-            raise SystemExit(1)
-        if raw in {":?", ":help"}:
-            print("Commands: :back previous | :q quit | !<cmd> use stdout | :which <exe> | :glob <pattern>")
-            continue
-        if raw == ":back":
-            return ":back"
-        if raw.startswith(":which "):
-            exe = raw.split(" ", 1)[1].strip()
-            p = which(exe) or ""
-            print(p if p else f"ERR: not found in PATH: {exe}")
-            if p:
-                cur_s = p
-            continue
-        if raw.startswith(":glob "):
-            pat = raw.split(" ", 1)[1].strip()
-            matches = sorted(glob.glob(_expand_user_vars(pat)))
-            if not matches:
-                print(f"ERR: no matches: {pat}")
-                continue
-            if len(matches) == 1:
-                cur_s = matches[0]
-                print(cur_s)
-                continue
-            for i, m in enumerate(matches[:50], start=1):
-                print(f"{i:02d} {m}")
-            choice = input("pick number: ").strip()
-            try:
-                idx = int(choice)
-                cur_s = matches[idx - 1]
-                print(cur_s)
-            except (ValueError, IndexError):
-                print("ERR: bad choice")
-            continue
-        if raw.startswith("!"):
-            cmd = raw[1:].strip()
-            if not cmd:
-                print("ERR: empty shell cmd")
-                continue
-            res = subprocess.run(cmd, shell=True, capture_output=True, text=True)
-            if res.returncode != 0:
-                print(f"ERR: cmd failed rc={res.returncode}")
-                if res.stderr:
-                    print(res.stderr.strip().splitlines()[-1])
-                continue
-            out = (res.stdout or "").strip().splitlines()
-            if not out:
-                print("ERR: cmd stdout empty")
-                continue
-            raw = out[-1].strip()
-
-        val = _parse_scalar_value(raw)
-        ok, reason = _validate_scaffold_value(key, val)
-        if ok:
-            return val
-        print(f"ERR: {reason}")
-
-
 def _cmd_scaffold(ns: argparse.Namespace) -> int:
     from astrolabe.cli_interactive import _cmd_scaffold as _impl
 
     return _impl(ns)
 
 
-def _classify_env_key_kind(key: str) -> str:
-    if key.startswith("weight_path."):
-        # Most weights are directories, but some are single checkpoint files.
-        if key in {
-            "weight_path.protenix",
-            "weight_path.protenix_constraint",
-            "weight_path.mol1_base",
-            "weight_path.mol1_constraint",
-        }:
-            return "file"
-        return "dir"
-    if key.endswith(".python_bin"):
-        return "file"
-    if key.endswith(".repo_path") or key.endswith("repo_path"):
-        return "dir"
-    if key.isupper() and key.endswith("_PATH"):
-        return "path"
-    if key.endswith("_file") or key.endswith("_ckpt") or key.endswith("_config") or key.endswith("_features"):
-        return "file"
-    if key.endswith("_path") or key in {"dssp_path", "usalign_path", "obabel_path", "molfile_to_params"}:
-        return "file"
-    return "path"
-
-
-def _get_doctor_env_value(env_obj: Any, key: str) -> Any:
-    value = _get_by_dotted_key(env_obj, key)
-    if value is None and "." not in str(key) and str(key).isupper():
-        return os.environ.get(str(key))
-    return value
-
-
-def _expand_user_vars(raw: str) -> str:
-    return os.path.expanduser(os.path.expandvars(raw))
-
-
-def _candidate_env_paths(
-    value: str, *, env_path: pathlib.Path | None = None, preserve_final_symlink: bool = False,
-) -> list[pathlib.Path]:
-    expanded = _expand_user_vars(value)
-    raw_path = pathlib.Path(expanded)
-    if raw_path.is_absolute():
-        return [raw_path]
-
-    def resolve_candidate(path: pathlib.Path) -> pathlib.Path:
-        return (path.parent.resolve() / path.name) if preserve_final_symlink else path.resolve()
-
-    candidates: list[pathlib.Path] = []
-    if env_path is not None:
-        candidates.append(resolve_candidate(env_path.expanduser().resolve().parent / raw_path))
-    repo_candidate = resolve_candidate(_repo_root() / raw_path)
-    if repo_candidate not in candidates:
-        candidates.append(repo_candidate)
-    cwd_candidate = resolve_candidate(pathlib.Path.cwd() / raw_path)
-    if cwd_candidate not in candidates:
-        candidates.append(cwd_candidate)
-    return candidates
-
-
-def _resolve_existing_env_path(
-    value: str, *, env_path: pathlib.Path | None = None, preserve_final_symlink: bool = False,
-) -> pathlib.Path | None:
-    for candidate in _candidate_env_paths(value, env_path=env_path, preserve_final_symlink=preserve_final_symlink):
-        if candidate.exists():
-            return candidate
-    return None
-
-
-def _extract_oc_env_name(value: str) -> str | None:
-    match = re.search(r"\$\{oc\.env:([^,}]+)", str(value or ""))
-    if not match:
-        return None
-    return match.group(1).strip() or None
-
-
-def _validate_path_value(
-    key: str,
-    value: str,
-    *,
-    env_path: pathlib.Path | None = None,
-) -> tuple[bool, str]:
-    kind = _classify_env_key_kind(key)
-    if not value:
-        return False, "empty"
-    if "${" in value:
-        return True, "interpolated"
-
-    first_existing = _resolve_existing_env_path(value, env_path=env_path)
-    if first_existing is None:
-        return False, "missing"
-    path = first_existing
-    if kind == "file" and not path.is_file():
-        return False, "not_a_file"
-    if kind == "dir" and not path.is_dir():
-        return False, "not_a_dir"
-    if kind == "file" and (key.endswith("_path") or key.endswith(".python_bin")):
-        # Best-effort executable check.
-        if not os.access(str(path), os.X_OK):
-            return False, "not_executable"
-    return True, "ok"
-
-
-def _doctor_env_repo_file_items(
-    req: dict,
-    env_obj: Any,
-    *,
-    env_path: pathlib.Path,
-) -> List[DoctorItem]:
-    items: List[DoctorItem] = []
-    for spec in req.get("required_env_repo_files", []) or []:
-        if not isinstance(spec, dict):
-            continue
-        base_key = str(spec.get("base_env_key") or "").strip()
-        repo_rel = str(spec.get("path") or "").strip()
-        label = str(spec.get("label") or pathlib.Path(repo_rel).name or "repo_file")
-        if not repo_rel:
-            continue
-
-        item_key = f"repo_file::{label}"
-        if not base_key:
-            # Selected backends may supply their own asset path instead of
-            # using a site environment key.
-            if "${" in repo_rel:
-                items.append(DoctorItem(key=item_key, value=repo_rel, exists=None, kind="unknown"))
-            else:
-                path = pathlib.Path(_expand_user_vars(repo_rel))
-                items.append(DoctorItem(key=item_key, value=str(path), exists=path.is_file(), kind="file"))
-            continue
-        base_value = _get_doctor_env_value(env_obj, base_key)
-        if base_value is None:
-            items.append(
-                DoctorItem(
-                    key=item_key,
-                    value=f"{base_key}/{repo_rel}",
-                    exists=False,
-                    kind="missing_base",
-                )
-            )
-            continue
-        if not isinstance(base_value, str):
-            items.append(
-                DoctorItem(
-                    key=item_key,
-                    value=f"{base_value}/{repo_rel}",
-                    exists=False,
-                    kind="not_a_path",
-                )
-            )
-            continue
-        if "${" in base_value or "${" in repo_rel:
-            items.append(
-                DoctorItem(
-                    key=item_key,
-                    value=f"{base_value}/{repo_rel}",
-                    exists=None,
-                    kind="unknown",
-                )
-            )
-            continue
-
-        rel_path = pathlib.Path(_expand_user_vars(repo_rel))
-        if rel_path.is_absolute():
-            path = rel_path
-        else:
-            repo_path = _resolve_existing_env_path(base_value, env_path=env_path)
-            if repo_path is None:
-                repo_path = _candidate_env_paths(base_value, env_path=env_path)[0]
-            path = (repo_path / rel_path).resolve()
-        items.append(
-            DoctorItem(
-                key=item_key,
-                value=str(path),
-                exists=path.exists(),
-                kind="file" if path.exists() and path.is_file() else "unknown",
-            )
-        )
-    return items
-
-
-def _interactive_env_prompt(
-    key: str,
-    current: Optional[str],
-    *,
-    env_path: pathlib.Path | None = None,
-) -> str:
-    kind = _classify_env_key_kind(key)
-    cur = "" if current is None else str(current)
-    while True:
-        hint = f" ({kind})" if kind else ""
-        if cur:
-            prompt = f"{key}{hint} [{cur}]: "
-        else:
-            prompt = f"{key}{hint}: "
-        raw = _prompt_line(prompt, default=cur, path_kind=kind if kind in {"file", "dir", "path"} else "path")
-        if not raw:
-            print("ERR: empty")
-            continue
-
-        if raw in {":q", ":quit", ":exit"}:
-            raise SystemExit(1)
-        if raw == ":back":
-            return ":back"
-        if raw in {":?", ":help"}:
-            print("Commands: :back previous | :q quit | !<cmd> use stdout as value | :which <exe> | :glob <pattern>")
-            continue
-        if raw.startswith(":which "):
-            exe = raw.split(" ", 1)[1].strip()
-            p = which(exe) or ""
-            print(p if p else f"ERR: not found in PATH: {exe}")
-            if p:
-                cur = p
-            continue
-        if raw.startswith(":glob "):
-            pat = raw.split(" ", 1)[1].strip()
-            matches = sorted(glob.glob(_expand_user_vars(pat)))
-            if not matches:
-                print(f"ERR: no matches: {pat}")
-                continue
-            if len(matches) == 1:
-                cur = matches[0]
-                print(cur)
-                continue
-            for i, m in enumerate(matches[:50], start=1):
-                print(f"{i:02d} {m}")
-            choice = input("pick number: ").strip()
-            try:
-                idx = int(choice)
-                cur = matches[idx - 1]
-                print(cur)
-            except (ValueError, IndexError):
-                print("ERR: bad choice")
-            continue
-        if raw.startswith("!"):
-            cmd = raw[1:].strip()
-            if not cmd:
-                print("ERR: empty shell cmd")
-                continue
-            res = subprocess.run(cmd, shell=True, capture_output=True, text=True)
-            if res.returncode != 0:
-                print(f"ERR: cmd failed rc={res.returncode}")
-                if res.stderr:
-                    print(res.stderr.strip().splitlines()[-1])
-                continue
-            out = (res.stdout or "").strip().splitlines()
-            if not out:
-                print("ERR: cmd stdout empty")
-                continue
-            raw = out[-1].strip()
-
-        # UX: if a file is required but user hits enter on an existing directory,
-        # treat it as "drill into this dir" instead of a hard error / advancing.
-        if kind == "file" and "${" not in raw:
-            expanded = _expand_user_vars(raw)
-            p = pathlib.Path(expanded)
-            if p.exists() and p.is_dir():
-                cur = str(p.resolve())
-                if not cur.endswith(os.sep):
-                    cur += os.sep
-                print(cur)
-                continue
-
-        ok, reason = _validate_path_value(key, raw, env_path=env_path)
-        if ok:
-            return raw
-        print(f"ERR: {reason} -> {raw}")
-
-
 def _cmd_env_wizard(ns: argparse.Namespace) -> int:
     from astrolabe.cli_interactive import _cmd_env_wizard as _impl
 
     return _impl(ns)
-
-
-def _cmd_doctor(ns: argparse.Namespace) -> int:
-    import importlib
-
-    config_dir = pathlib.Path(ns.config_dir).resolve() if ns.config_dir else _default_config_dir()
-    if ns.env:
-        env_path = pathlib.Path(ns.env).resolve()
-    else:
-        env_path = default_local_env_path_for_config_dir(config_dir)
-        if not env_path.exists():
-            fallback_env_path = config_dir / "env.yaml"
-            if fallback_env_path.exists():
-                env_path = fallback_env_path.resolve()
-    if not env_path.exists():
-        raise FileNotFoundError(f"env.yaml not found: {env_path}")
-
-    resolve = bool(getattr(ns, "resolve", False) or getattr(ns, "strict", False))
-    task_name = getattr(ns, "task", None)
-    python_deps = bool(getattr(ns, "python_deps", False) or getattr(ns, "strict", False))
-
-    req = getattr(ns, "task_requirements", None)
-    rapidock_ckpt = "rapidock_global.pt"
-    if task_name:
-        from astrolabe.environment_plan import selected_configuration
-
-        task_cfg = _compose_hydra_config(
-            config_dir=config_dir, config_name=_resolve_template_config(config_dir, task_name), overrides=[],
-        )
-        # Doctor also accepts task templates that omit the base environment group.
-        with open_dict(task_cfg):
-            task_cfg = _apply_override_config_file(task_cfg, env_path)
-        if task_cfg.get("explicit_core") is not None:
-            from astrolabe.startup_validation import validate_startup_config
-
-            validate_startup_config(task_cfg, check_dependencies=False, resolve_environment=False)
-        task_cfg = selected_configuration(task_cfg)
-        req = _task_requirements(task_cfg)
-        rapidock_cfg = ((task_cfg.get("predocker") or {}).get("RAPiDock") or {})
-        if isinstance(rapidock_cfg, dict):
-            rapidock_ckpt = str(rapidock_cfg.get("ckpt") or rapidock_ckpt)
-
-    items: List[DoctorItem] = []
-    if req is None:
-        items = _doctor_scan_env(env_path, resolve=resolve)
-    else:
-        env_cfg = OmegaConf.load(str(env_path))
-        env_obj = OmegaConf.to_container(env_cfg, resolve=False)
-        if resolve:
-            keys = set(req.get("required_env_keys") or ())
-            keys.update(
-                spec["base_env_key"] for spec in req.get("required_env_repo_files") or ()
-                if spec["base_env_key"]
-            )
-            if "subprocess_envs.meeko.python_bin" in keys:
-                keys.add("subprocess_envs.meeko.pythonpath")
-            for key in sorted(keys):
-                try:
-                    value = OmegaConf.select(env_cfg, key)
-                except OmegaConfBaseException:
-                    # Preserve the unresolved expression so --strict names the
-                    # missing dependency, rather than resolving unrelated keys.
-                    continue
-                if value is not None:
-                    _set_by_dotted_key(env_obj, key, value)
-        for key in req.get("required_env_keys", []) or []:
-            value = _get_doctor_env_value(env_obj, key)
-            if value is None:
-                items.append(DoctorItem(key=key, value=None, exists=False, kind="missing"))
-                continue
-            if not isinstance(value, str):
-                items.append(DoctorItem(key=key, value=str(value), exists=True, kind="value"))
-                continue
-            if "${" in value:
-                items.append(DoctorItem(key=key, value=value, exists=None, kind="unknown"))
-                continue
-            ok, reason = _validate_path_value(key, value, env_path=env_path)
-            resolved = _resolve_existing_env_path(value, env_path=env_path)
-            if ok and resolved is not None:
-                kind = "dir" if resolved.is_dir() else "file" if resolved.is_file() else "path"
-                items.append(DoctorItem(key=key, value=value, exists=True, kind=kind))
-            else:
-                items.append(DoctorItem(key=key, value=value, exists=False, kind=reason))
-
-        # Derived checks: LigandMPNN checkpoint files
-        if "weight_path.ligandmpnn" in set(req.get("required_env_keys") or []):
-            base = _get_by_dotted_key(env_obj, "weight_path.ligandmpnn")
-            if isinstance(base, str) and "${" not in base:
-                base_p = pathlib.Path(_expand_user_vars(base))
-                ckpts = [
-                    "global_label_membrane_mpnn_v_48_020.pt",
-                    "ligandmpnn_v_32_020_25.pt",
-                    "per_residue_label_membrane_mpnn_v_48_020.pt",
-                    "proteinmpnn_v_48_020.pt",
-                    "solublempnn_v_48_020.pt",
-                ]
-                for fn in ckpts:
-                    p = base_p / fn
-                    items.append(
-                        DoctorItem(
-                            key=f"weight_path.ligandmpnn::{fn}",
-                            value=str(p),
-                            exists=p.exists(),
-                            kind="file" if p.exists() else "unknown",
-                        )
-                    )
-
-        if "weight_path.rapidock" in set(req.get("required_env_keys") or []):
-            base = _get_by_dotted_key(env_obj, "weight_path.rapidock")
-            if isinstance(base, str) and "${" not in base:
-                base_p = pathlib.Path(_expand_user_vars(base))
-                for fn in ("model_parameters.yml", rapidock_ckpt):
-                    p = base_p / fn
-                    items.append(
-                        DoctorItem(
-                            key=f"weight_path.rapidock::{fn}",
-                            value=str(p),
-                            exists=p.exists(),
-                            kind="file" if p.exists() else "unknown",
-                        )
-                    )
-
-        if resolve and req.get("required_dalphaball"):
-            from astrolabe.startup_dependencies import StartupDependencyError, probe_dalphaball
-
-            try:
-                binary = probe_dalphaball(req["required_dalphaball"])
-                items.append(DoctorItem("dalphaball", str(binary), True, "protocol probe passed"))
-            except StartupDependencyError as exc:
-                items.append(DoctorItem("dalphaball", str(exc), False, "protocol probe failed"))
-
-        for key, command in req.get("required_commands", {}).items():
-            command = runtime_requirements.resolve_required_command(key, command, env_cfg, resolve=resolve)
-            if not isinstance(command, str) or "${" in command:
-                items.append(DoctorItem(key, str(command), None, "unresolved executable"))
-                continue
-            executable = which(command)
-            items.append(DoctorItem(key=key, value=command, exists=executable is not None,
-                                    kind="executable" if executable else "not executable"))
-
-        for key, path in req.get("required_paths", {}).items():
-            if isinstance(path, str) and "${" in path and resolve:
-                try:
-                    path = OmegaConf.merge(env_cfg, {"_required_path": path})._required_path
-                except OmegaConfBaseException:
-                    pass
-            if not isinstance(path, str) or "${" in path:
-                items.append(DoctorItem(key, str(path), None, "unresolved site path"))
-                continue
-            exists = pathlib.Path(path).exists()
-            items.append(DoctorItem(key, path, exists, "site path" if exists else "missing site path"))
-
-        for asset in req.get("backend_resources", ()):
-            path = pathlib.Path(asset["path"])
-            key = f"{asset['scope']}.{asset['field']}"
-            kind = asset["kind"]
-            exists = path.is_file() if kind == "file" else path.is_dir() if kind == "dir" else path.exists()
-            if asset["executable"]:
-                exists = exists and os.access(path, os.X_OK)
-                kind = "executable"
-            items.append(DoctorItem(key, str(path), exists, kind if exists else f"missing {kind}"))
-
-        from astrolabe.hole_assets import inspect_hole_asset
-
-        for requirement in req.get("required_hole_assets", ()):
-            for field, asset in requirement["assets"].items():
-                value, exists, kind = inspect_hole_asset(field, asset)
-                items.append(DoctorItem(f"{requirement['consumer']}.{field}", value, exists, kind))
-
-        for service in req.get("attached_services", ()):
-            from astrolabe.evaluators.inference_service import probe_socket
-
-            key = f"evaluator.evaluator_terms.{service['alias']}.service_socket"
-            endpoint = service["socket"]
-            if "${" in endpoint:
-                items.append(DoctorItem(key, endpoint, None, "unresolved endpoint"))
-                continue
-            try:
-                probe_socket(endpoint)
-            except OSError as exc:
-                items.append(DoctorItem(key, endpoint, False, str(exc)))
-            else:
-                items.append(DoctorItem(key, endpoint, True, "reachable Unix socket"))
-
-        # Repo-local artifacts (e.g. AF3 pickles)
-        for p_str in req.get("required_repo_files", []) or []:
-            p = pathlib.Path(p_str)
-            if getattr(ns, "task_requirements", None) and p.name in {
-                "ccd.pickle", "chemical_component_sets.pickle",
-            }:
-                spec = importlib.util.find_spec("alphafold3")
-                if spec and spec.submodule_search_locations:
-                    p = pathlib.Path(next(iter(spec.submodule_search_locations))) / "constants/converters" / p.name
-            items.append(
-                DoctorItem(
-                    key=f"repo_file::{p.name}",
-                    value=str(p),
-                    exists=p.exists(),
-                    kind="file" if p.exists() else "unknown",
-                )
-            )
-        items.extend(
-            _doctor_env_repo_file_items(req, env_obj, env_path=env_path)
-        )
-
-    if resolve:
-        from astrolabe.ph_protocol import PROPKA_PYTHON_KEY
-        from astrolabe.propka_runtime import probe_propka_python
-
-        for index, item in enumerate(items):
-            if item.key == PROPKA_PYTHON_KEY and item.exists is True:
-                python = _resolve_existing_env_path(
-                    item.value, env_path=env_path, preserve_final_symlink=True,
-                ) or item.value
-                try:
-                    path = probe_propka_python(python)
-                except ValueError as exc:
-                    items[index] = DoctorItem(item.key, item.value, False, str(exc))
-                else:
-                    items[index] = DoctorItem(item.key, path, True, "PROPKA 3.5.1 worker imports passed")
-
-    items_sorted = sorted(items, key=lambda it: str(it.key))
-
-    missing = [it for it in items_sorted if it.exists is False]
-    interpolated = [it for it in items_sorted if it.exists is None]
-    ok = [it for it in items_sorted if it.exists is True]
-
-    py_missing = []
-    py_ok = []
-    if python_deps:
-        dep_mods = ["absl", "pyrosetta", "prody", "meeko"]
-        if req is not None:
-            dep_mods = [m for m in req.get("required_imports", []) or []]
-        from astrolabe.selectors.requirements import selector_import_reasons
-        from astrolabe.startup_dependencies import selector_module_error
-
-        selector_reasons = selector_import_reasons((req or {}).get("selector_backends") or ())
-        for mod in dep_mods:
-            if mod in selector_reasons:
-                error = selector_module_error(mod, selector_reasons[mod])
-                if error:
-                    py_missing.append({"type": "module", "name": mod, "error": error})
-                    continue
-                if mod != "pyrosetta" or not req.get("pyrosetta_required_without_selectors"):
-                    py_ok.append({"type": "module", "name": mod})
-                    continue
-            if mod.startswith("__"):
-                py_missing.append({"type": "config", "name": mod})
-                continue
-            try:
-                importlib.import_module(mod)
-                py_ok.append({"type": "import", "name": mod})
-            except Exception as exc:
-                py_missing.append({"type": "import", "name": mod, "error": str(exc)})
-
-        if req is not None and "rapidock" in {
-            str(t).lower() for t in (req.get("predocker_types") or [])
-        }:
-            rapidock_python = _get_by_dotted_key(env_obj, "subprocess_envs.rapidock.python_bin")
-            rapidock_repo = _get_by_dotted_key(env_obj, "subprocess_envs.rapidock.repo_path")
-            rapidock_model_dir = _get_by_dotted_key(env_obj, "weight_path.rapidock")
-            if (
-                isinstance(rapidock_python, str)
-                and isinstance(rapidock_repo, str)
-                and isinstance(rapidock_model_dir, str)
-                and "${" not in rapidock_python
-                and "${" not in rapidock_repo
-                and "${" not in rapidock_model_dir
-            ):
-                try:
-                    _probe_rapidock_imports(
-                        python_bin=str(_expand_user_vars(rapidock_python)),
-                        repo_path=str(_expand_user_vars(rapidock_repo)),
-                    )
-                    py_ok.append({"type": "rapidock_subprocess", "name": "imports"})
-                except Exception as exc:
-                    py_missing.append(
-                        {
-                            "type": "rapidock_subprocess",
-                            "name": "imports",
-                            "error": str(exc),
-                        }
-                    )
-                try:
-                    _probe_rapidock_daemon(
-                        python_bin=str(_expand_user_vars(rapidock_python)),
-                        repo_path=str(_expand_user_vars(rapidock_repo)),
-                        model_dir=str(_expand_user_vars(rapidock_model_dir)),
-                        ckpt=rapidock_ckpt,
-                    )
-                    py_ok.append({"type": "rapidock_daemon", "name": "ping"})
-                except Exception as exc:
-                    py_missing.append(
-                        {
-                            "type": "rapidock_daemon",
-                            "name": "ping",
-                            "error": str(exc),
-                        }
-                    )
-
-        if req is not None and any(
-            str(t).lower() in {"autodock_gpu", "autodock_vina"}
-            for t in (req.get("predocker_types") or [])
-        ):
-            meeko_python = _get_by_dotted_key(env_obj, "subprocess_envs.meeko.python_bin")
-            meeko_pythonpath = _get_by_dotted_key(env_obj, "subprocess_envs.meeko.pythonpath")
-            if isinstance(meeko_python, str) and "${" not in meeko_python:
-                try:
-                    _probe_meeko_imports(
-                        python_bin=str(_expand_user_vars(meeko_python)),
-                        pythonpath=str(_expand_user_vars(meeko_pythonpath))
-                        if isinstance(meeko_pythonpath, str) and "${" not in meeko_pythonpath
-                        else None,
-                    )
-                    py_ok.append({"type": "meeko_subprocess", "name": "imports"})
-                except Exception as exc:
-                    py_missing.append(
-                        {
-                            "type": "meeko_subprocess",
-                            "name": "imports",
-                            "error": str(exc),
-                        }
-                    )
-
-    from astrolabe.selectors.requirements import selector_conditional_software
-
-    conditional_software = selector_conditional_software((req or {}).get("selector_backends") or ())
-    if ns.format == "json":
-        payload = {
-            "env": str(env_path),
-            "task": task_name,
-            "requirements": req,
-            "conditional_software": conditional_software,
-            "ok": [it._asdict() for it in ok],
-            "missing": [it._asdict() for it in missing],
-            "interpolated": [it._asdict() for it in interpolated],
-            "python_deps": {"ok": py_ok, "missing": py_missing},
-        }
-        print(json.dumps(payload, indent=2, sort_keys=True))
-    else:
-        reason_map = {}
-        if isinstance(req, dict):
-            reason_map = dict(req.get("env_key_reasons") or {})
-
-        def _doctor_hint(item: DoctorItem) -> str:
-            env_var = _extract_oc_env_name(str(item.value or ""))
-            if item.exists is None:
-                base_hint = "set env vars or use --resolve"
-                if env_var:
-                    base_hint = f"set env var {env_var} (shell or .env) or use --resolve"
-            elif resolve and item.key == PROPKA_PYTHON_KEY and item.kind.startswith(f"{PROPKA_PYTHON_KEY}:"):
-                base_hint = item.kind.removeprefix(f"{PROPKA_PYTHON_KEY}: ")
-            else:
-                base_hint = "mount or edit env.yaml"
-            reason = reason_map.get(str(item.key))
-            if reason:
-                return f"{base_hint}; {reason}"
-            return base_hint
-
-        print(f"env: {env_path}")
-        if task_name:
-            print(f"task: {task_name}")
-        for it in ok:
-            if ns.show_ok:
-                print(f"OK        {it.key} = {it.value}")
-        for it in interpolated:
-            print(f"UNRESOLVED {it.key} = {it.value}  ({_doctor_hint(it)})")
-        for it in missing:
-            print(f"MISSING   {it.key} = {it.value}  ({_doctor_hint(it)})")
-        for component in conditional_software:
-            print(f"CONDITIONAL {component['name']}  ({component['reason']})")
-        print(
-            f"summary: ok={len(ok)} missing={len(missing)} unresolved={len(interpolated)}"
-        )
-        if python_deps:
-            for it in py_ok:
-                if ns.show_ok:
-                    kind = "module found" if it["type"] == "module" else "import"
-                    print(f"PY OK    {kind} {it['name']}")
-            for it in py_missing:
-                if it["type"] == "config":
-                    print("PY MISS  config: enable_pyrosetta=false but task requires PyRosetta-based terms")
-                else:
-                    kind = "module" if it["type"] == "module" else "import"
-                    print(f"PY MISS  {kind} {it['name']}  ({it.get('error')})")
-
-    strict = bool(getattr(ns, "strict", False))
-    if (missing or (strict and interpolated) or py_missing) and not ns.soft_fail:
-        return 2
-    return 0
 
 
 def _cmd_collect_scores(ns: argparse.Namespace) -> int:
@@ -6990,7 +4497,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--debug", action="store_true", help="Show the full traceback for input/configuration errors.")
     parser.set_defaults(_cuda_preinitialize=True)
     parser.add_argument(
-        "--config-dir",
+        path_options.CONFIG_DIR,
         default=None,
         help="Hydra config directory (default: <repo>/config).",
     )
@@ -7052,13 +4559,13 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Template name under config/<task>.yaml. Optional when using --standalone.",
     )
     run_p.add_argument(
-        "--standalone",
+        path_options.STANDALONE,
         default=None,
         help="Standalone YAML or TOML layered on top of the repo template; its defaults list is ignored.",
     )
     run_p.add_argument(
-        "-o",
-        "--overlay",
+        path_options.SHORT_PATH,
+        path_options.OVERLAY,
         default=None,
         help="YAML or TOML overlay layered after --task/--standalone composition.",
     )
@@ -7075,7 +4582,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help='Hydra overrides as a single string, e.g. \'a=b c=[1,2]\'.',
     )
     run_p.add_argument(
-        "--overrides-file",
+        path_options.OVERRIDES_FILE,
         default=None,
         help="Text file with one Hydra override per line (recommended).",
     )
@@ -7283,7 +4790,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     design_multidomain_p.add_argument("--target-seq", default=None, help="Full target protein sequence on chain B (fixed; '+' auto-added).")
     design_multidomain_p.add_argument(
-        "--target-homology",
+        path_options.TARGET_HOMOLOGY,
         default=None,
         help="Full target homology source (AF3 JSON path + chain, or .a3m). The command derives domain-split MSA/templates from this source.",
     )
@@ -7350,7 +4857,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Shared-hotspot no-AF3 multi-target binder preset (binder A against targets B/C).",
     )
     design_multitarget_p.add_argument("--task-name", required=True, help="Run name (creates out_dir/<task-name>/###_run).")
-    design_multitarget_p.add_argument("--out-dir", required=True, help="Output root directory (task subdir is created under it).")
+    design_multitarget_p.add_argument(path_options.OUT_DIR, required=True, help="Output root directory (task subdir is created under it).")
     design_multitarget_p.add_argument(
         "--variant",
         required=True,
@@ -7416,7 +4923,7 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     design_dna_apt_p.add_argument("--target-seq", default=None, help="Target protein sequence (fixed; '+' auto-added). If omitted, inferred from --target-homology when possible.")
-    design_dna_apt_p.add_argument("--target-homology", default=None, help="Optional target homology (AF3 JSON path + chain, or .a3m). If set and --target-seq omitted, infer sequence from it.")
+    design_dna_apt_p.add_argument(path_options.TARGET_HOMOLOGY, default=None, help="Optional target homology (AF3 JSON path + chain, or .a3m). If set and --target-seq omitted, infer sequence from it.")
     design_dna_apt_p.add_argument("--target-structure", default=None, help="Optional target structure (.pdb/.cif[.gz]). When set with --target-chain, infer sequence and embed as template homology.")
     design_dna_apt_p.add_argument("--target-chain", default=None, help="Target chain ID in --target-structure.")
     design_dna_apt_p.add_argument("--evaluator", default=None, help="Override stage evaluator alias (e.g. Alphafold3, Protenix).")
@@ -7497,12 +5004,12 @@ def _build_parser() -> argparse.ArgumentParser:
 
     interface_p = refine_sub.add_parser(
         "interface", help="Optimize binder interfaces from one complex or a directory (LigandMPNN + AF3 beam).")
-    interface_p.add_argument("--input", "--structure", required=True, help="Complex PDB/CIF or directory of complexes.")
-    interface_p.add_argument("--target-homology", required=True, help="AF3 JSON with target MSA/templates; optional :chain suffix.")
-    interface_p.add_argument("--out-dir", "--out", required=True, help="Output directory; each input gets an independent beam.")
+    interface_p.add_argument(path_options.INPUT, path_options.STRUCTURE, required=True, help="Complex PDB/CIF or directory of complexes.")
+    interface_p.add_argument(path_options.TARGET_HOMOLOGY, required=True, help="AF3 JSON with target MSA/templates; optional :chain suffix.")
+    interface_p.add_argument(path_options.OUT_DIR, path_options.OUT, required=True, help="Output directory; each input gets an independent beam.")
     interface_p.add_argument("--budget", type=_interface_prediction_budget, default=None, metavar="N",
                              help="Maximum AF3 calls per input, including its root. Sets search and quota limits together; allows multiple generations. Omit to keep task defaults; early stopping may use fewer calls.")
-    interface_p.add_argument("--service-socket", default=None, help="Reuse an existing AF3 owner/pool; default starts and drains a private owner automatically.")
+    interface_p.add_argument(path_options.SERVICE_SOCKET, default=None, help="Reuse an existing AF3 owner/pool; default starts and drains a private owner automatically.")
     interface_p.add_argument("--target-chain", default=None, help="Override automatic target chain identification.")
     interface_p.add_argument("--binder-chain", default=None, help="Override automatic binder chain identification.")
     interface_p.add_argument("--resume", action="store_true", help="Verify and continue existing output, preserving completed work.")
@@ -7516,14 +5023,14 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Refine an existing complex (supports multi-chain binders).",
     )
     _add_common_one_shot_run_args(refine_binder_p)
-    refine_binder_p.add_argument("--structure", required=True, help="Input complex structure (.pdb/.cif[.gz]).")
+    refine_binder_p.add_argument(path_options.STRUCTURE, required=True, help="Input complex structure (.pdb/.cif[.gz]).")
     refine_binder_p.add_argument("--target-chain", required=True, help="Chain ID of target in the input structure.")
     refine_binder_p.add_argument(
         "--binder-chains",
         required=True,
         help="Comma-separated binder chain IDs in the input structure (order preserved).",
     )
-    refine_binder_p.add_argument("--target-homology", default=None, help="Optional target homology (AF3 JSON path + chain, or .a3m).")
+    refine_binder_p.add_argument(path_options.TARGET_HOMOLOGY, default=None, help="Optional target homology (AF3 JSON path + chain, or .a3m).")
     refine_binder_p.add_argument(
         "--target-template-from-structure",
         action="store_true",
@@ -7641,7 +5148,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="One-shot: de novo design of a pseudo-cycle from tied internal repeat units.",
     )
     bench_pseudocycle_p.add_argument("--task-name", required=True, help="Run name (creates out_dir/<task-name>/###_run).")
-    bench_pseudocycle_p.add_argument("--out-dir", required=True, help="Output root directory (task subdir is created under it).")
+    bench_pseudocycle_p.add_argument(path_options.OUT_DIR, required=True, help="Output root directory (task subdir is created under it).")
     bench_pseudocycle_p.add_argument("--unit-len", required=True, help='Repeat-unit length range, e.g. "40-40".')
     bench_pseudocycle_p.add_argument("--copies", type=int, required=True, help="Number of internal repeat copies.")
     bench_pseudocycle_p.add_argument("--symmetry-predocker", action="store_true", help="Attach symmetry_canonicalizer to predocker-capable mutators.")
@@ -7666,7 +5173,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="One-shot: de novo design of a linear/helical tandem repeat from tied internal units.",
     )
     bench_tandem_p.add_argument("--task-name", required=True, help="Run name (creates out_dir/<task-name>/###_run).")
-    bench_tandem_p.add_argument("--out-dir", required=True, help="Output root directory (task subdir is created under it).")
+    bench_tandem_p.add_argument(path_options.OUT_DIR, required=True, help="Output root directory (task subdir is created under it).")
     bench_tandem_p.add_argument("--unit-len", required=True, help='Repeat-unit length range, e.g. "40-40".')
     bench_tandem_p.add_argument("--copies", type=int, required=True, help="Number of internal repeat copies.")
     bench_tandem_p.add_argument("--symmetry-predocker", action="store_true", help="Attach symmetry_canonicalizer to predocker-capable mutators.")
@@ -7697,9 +5204,9 @@ def _build_parser() -> argparse.ArgumentParser:
         help="One-shot: split monomer into shared core vs interface segments and refine as a heterooligomer.",
     )
     refine_hetero_p.add_argument("--task-name", required=True, help="Run name (creates out_dir/<task-name>/###_run).")
-    refine_hetero_p.add_argument("--out-dir", required=True, help="Output root directory (task subdir is created under it).")
+    refine_hetero_p.add_argument(path_options.OUT_DIR, required=True, help="Output root directory (task subdir is created under it).")
     refine_hetero_p.add_argument("--seq", default=None, help="Starting monomer sequence for all protomer copies.")
-    refine_hetero_p.add_argument("--structure", default=None, help="Alternative: input structure (.pdb/.cif[.gz]) to extract monomer chain sequence.")
+    refine_hetero_p.add_argument(path_options.STRUCTURE, default=None, help="Alternative: input structure (.pdb/.cif[.gz]) to extract monomer chain sequence.")
     refine_hetero_p.add_argument("--chain", default=None, help="Chain ID to extract when using --structure.")
     refine_hetero_p.add_argument("--copies", type=int, required=True, help="Number of heterooligomer protomers to generate.")
     refine_hetero_p.add_argument("--interface", required=True, help='Residue ranges (1-indexed) that should stay protomer-specific, e.g. "10-20,35-40".')
@@ -7741,10 +5248,10 @@ def _build_parser() -> argparse.ArgumentParser:
     ph_batch_p = posthoc_sub.add_parser(
         "ph-batch", help="Score or design protein complexes and report three independent pH descriptors.")
     ph_batch_input = ph_batch_p.add_mutually_exclusive_group(required=True)
-    ph_batch_input.add_argument("--input", help="Native JSON/YAML batch manifest.")
-    ph_batch_input.add_argument("--from-results", help="Completed ph_batch directory to re-export without models.")
-    ph_batch_p.add_argument("--out-dir", help="Parent of a new ph_batch result directory.")
-    ph_batch_p.add_argument("--out-html", help="New HTML path when re-exporting --from-results.")
+    ph_batch_input.add_argument(path_options.INPUT, help="Native JSON/YAML batch manifest.")
+    ph_batch_input.add_argument(path_options.FROM_RESULTS, help="Completed ph_batch directory to re-export without models.")
+    ph_batch_p.add_argument(path_options.OUT_DIR, help="Parent of a new ph_batch result directory.")
+    ph_batch_p.add_argument(path_options.OUT_HTML, help="New HTML path when re-exporting --from-results.")
     ph_batch_p.add_argument("--target", choices=("acid-on", "acid-off"),
                             help="Override the target for HTML re-export only; use manifest normalization for runs.")
     ph_batch_p.add_argument("--dry-run", action="store_true", help="Validate and print the manifest without running models.")
@@ -7758,12 +5265,12 @@ def _build_parser() -> argparse.ArgumentParser:
         ("summarize-hipae-rounds", "Verify and summarize paired HiPAE optimization trajectories."),
     ):
         command = posthoc_sub.add_parser(name, help=help_text)
-        command.add_argument("--manifest", required=True)
-        command.add_argument("--out-dir", required=True)
+        command.add_argument(path_options.MANIFEST, required=True)
+        command.add_argument(path_options.OUT_DIR, required=True)
         if name == "hipae-screen":
             command.add_argument("--per-target", type=int, default=5)
         if name == "propose-proteinmpnn":
-            command.add_argument("--config-yaml", required=True)
+            command.add_argument(path_options.CONFIG_YAML, required=True)
             command.add_argument("--only-id", action="append", default=[])
             command.add_argument("--max-draws", type=int,
                                  help="Maximum draws per filled-budget arm, including replacements")
@@ -7811,9 +5318,9 @@ def _build_parser() -> argparse.ArgumentParser:
     cli_defs.set_handler(proton_parity_p, _cmd_posthoc_proton_parity, requirements=_proton_parity_requirements)
 
     proton_states_p = posthoc_sub.add_parser("proton-states", help="Audit explicit His states on retained Potts contexts.")
-    proton_states_p.add_argument("--config", required=True, help="Resolved native run configuration.")
+    proton_states_p.add_argument(path_options.CONFIG, required=True, help="Resolved native run configuration.")
     proton_states_p.add_argument("--inputs", required=True, help="Explicit state-audit input manifest.")
-    proton_states_p.add_argument("--out-dir", required=True, help="New retained output directory.")
+    proton_states_p.add_argument(path_options.OUT_DIR, required=True, help="New retained output directory.")
     proton_states_p.add_argument("--dry-run", action="store_true", help="Validate input identities without model loading.")
     proton_states_p.add_argument("--network-scores", action="store_true", help="Also compute unchanged ph_core N/G/R/U on retained normalized binder geometry; no AF3.")
     cli_defs.set_handler(proton_states_p, _cmd_posthoc_proton_states, requirements=_proton_states_requirements)
@@ -7866,7 +5373,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Directly mutate mutable residues to fixed amino acids and rescore HOLE.",
     )
     channel_screen_p.add_argument(
-        "--structure",
+        path_options.STRUCTURE,
         required=True,
         help="Input structure (.pdb/.cif[.gz]) containing the protein and ligand.",
     )
@@ -7881,17 +5388,17 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Ligand residue selector from --structure: '<chain>:<resname>:<resseq>[:<icode>]'.",
     )
     channel_screen_p.add_argument(
-        "--mutable-positions",
+        path_options.MUTABLE_POSITIONS,
         required=True,
         help="Path to mutable positions file for the protein chain.",
     )
     channel_screen_p.add_argument(
-        "--spheres",
+        path_options.SPHERES,
         required=True,
         help="Reference spheres PDB used for HOLE rescanning.",
     )
     channel_screen_p.add_argument(
-        "--out-dir",
+        path_options.OUT_DIR,
         default=None,
         help="Output root. Default writes '<structure_stem>__channel_screen' next to --structure.",
     )
@@ -8043,6 +5550,117 @@ def _build_parser() -> argparse.ArgumentParser:
     cli_defs.add_output_format_argument(report_p)
     cli_defs.set_handler(report_p, _cmd_posthoc_report, requirements=cli_defs.core_requirements)
 
+        description=(
+    refold_p = posthoc_sub.add_parser(
+        "refold",
+        help="Selector-driven second-pass prediction that writes results back into the same DB.",
+        description=(
+            "Use the same selector semantics as `posthoc filter`, then rerun predictors, collect the "
+            "refold outputs back into the same SQLite DB, and continue filtering on that DB.\n"
+            "Exactly one of `--preset` or `--filter-expr/--expr` is required.\n"
+            "If --dst is omitted, a refold work directory is auto-generated next to the SQLite DB."
+        ),
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    refold_p.set_defaults(_cuda_preinitialize=True)
+    refold_p.add_argument("--db", required=True, help="SQLite DB path produced by posthoc collect.")
+    refold_selector = refold_p.add_mutually_exclusive_group(required=False)
+    refold_selector.add_argument("--preset", required=False, help="Filter preset YAML path used to choose rows for refold.")
+    refold_selector.add_argument(
+        "--filter-expr",
+        "--expr",
+        dest="filter_expr",
+        required=False,
+        help="DSL filter expression used to choose rows for refold.",
+    )
+    refold_p.add_argument("--dst", "--dest", dest="dst", required=False, help="Working directory for manifest/report/refold outputs (default: auto-generated next to the DB).")
+    refold_p.add_argument("--prefer-oligo", default="AB", help="Which oligo to select from the DB (default: AB).")
+    cli_defs.add_run_selection_argument(
+        refold_p,
+        help="How to choose records per logical run before refold: all passing rows, or only the representative row from the last stage.",
+    )
+    refold_p.add_argument(
+        "--evaluators",
+        default="af3,protenix",
+        help=f"Comma-separated evaluators (default af3,protenix): {','.join(refold_backends.REFOLD_BACKEND_CHOICES)}.",
+    )
+    refold_p.add_argument("--collect-workers", type=int, default=0, help="Worker threads for the automatic collect-back step (default: CPU/2).")
+    refold_p.add_argument(
+        "--path-map",
+        action="append",
+        default=[],
+        help="Optional path mapping applied at read time: FROM=TO (repeatable).",
+    )
+    refold_p.add_argument(
+        "--relpath-base",
+        default=None,
+        help="If config homology paths are relative, join them under this base before export/run.",
+    )
+    refold_p.add_argument(
+        "--keep-protenix-structures",
+        action="store_true",
+        help="Keep Protenix temporary structures (default: delete to save space).",
+    )
+    refold_p.add_argument("--limit", type=int, default=None, help="Optional: only refold the first N selected records.")
+    refold_p.add_argument("--config-yaml", default=None, help="Optional external YAML/config.yaml to reuse for evaluator settings instead of each source run config.")
+    refold_p.add_argument("--workers", type=int, default=1, help="Number of refold worker processes over run groups (default: 1).")
+    refold_p.add_argument("--dry-run", action="store_true", help="Prepare manifest and validate/count work without running models or collect-back.")
+    cli_defs.add_output_format_argument(refold_p)
+    cli_defs.set_handler(refold_p, _cmd_refold_from_db, requirements=_refold_requirements)
+            "Use the same selector semantics as `posthoc filter`, then rerun predictors, collect the "
+            "refold outputs back into the same SQLite DB, and continue filtering on that DB.\n"
+            "Exactly one of `--preset` or `--filter-expr/--expr` is required.\n"
+            "If --dst is omitted, a refold work directory is auto-generated next to the SQLite DB."
+        ),
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    refold_p.set_defaults(_cuda_preinitialize=True)
+    refold_p.add_argument("--db", required=True, help="SQLite DB path produced by posthoc collect.")
+    refold_selector = refold_p.add_mutually_exclusive_group(required=False)
+    refold_selector.add_argument("--preset", required=False, help="Filter preset YAML path used to choose rows for refold.")
+    refold_selector.add_argument(
+        "--filter-expr",
+        "--expr",
+        dest="filter_expr",
+        required=False,
+        help="DSL filter expression used to choose rows for refold.",
+    )
+    refold_p.add_argument("--dst", "--dest", dest="dst", required=False, help="Working directory for manifest/report/refold outputs (default: auto-generated next to the DB).")
+    refold_p.add_argument("--prefer-oligo", default="AB", help="Which oligo to select from the DB (default: AB).")
+    cli_defs.add_run_selection_argument(
+        refold_p,
+        help="How to choose records per logical run before refold: all passing rows, or only the representative row from the last stage.",
+    )
+    refold_p.add_argument(
+        "--evaluators",
+        default="af3,protenix",
+        help=f"Comma-separated evaluators (default af3,protenix): {','.join(refold_backends.REFOLD_BACKEND_CHOICES)}.",
+    )
+    refold_p.add_argument("--collect-workers", type=int, default=0, help="Worker threads for the automatic collect-back step (default: CPU/2).")
+    refold_p.add_argument(
+        "--path-map",
+        action="append",
+        default=[],
+        help="Optional path mapping applied at read time: FROM=TO (repeatable).",
+    )
+    refold_p.add_argument(
+        "--relpath-base",
+        default=None,
+        help="If config homology paths are relative, join them under this base before export/run.",
+    )
+    refold_p.add_argument(
+        "--keep-protenix-structures",
+        action="store_true",
+        help="Keep Protenix temporary structures (default: delete to save space).",
+    )
+    refold_p.add_argument("--limit", type=int, default=None, help="Optional: only refold the first N selected records.")
+    refold_p.add_argument(path_options.CONFIG_YAML, default=None, help="Optional external YAML/config.yaml to reuse for evaluator settings instead of each source run config.")
+    refold_p.add_argument("--workers", type=int, default=1, help="Number of refold worker processes over run groups (default: 1).")
+    refold_p.add_argument("--dry-run", action="store_true", help="Prepare manifest and validate/count work without running models or collect-back.")
+    cli_defs.add_output_format_argument(refold_p)
+    cli_defs.set_handler(refold_p, _cmd_refold_from_db, requirements=_refold_requirements)
+
+>>>>>>> codex/arch-opt-integration
     refexp_p = posthoc_sub.add_parser(
         "refold-export",
         aliases=["refold-prepare"],
@@ -8096,7 +5714,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Run second-pass prediction from an exported refold manifest.",
     )
     refrun_p.set_defaults(_cuda_preinitialize=True)
-    refrun_p.add_argument("--manifest", required=True, help="Manifest JSONL produced by `astrolabe posthoc refold-export`.")
+    refrun_p.add_argument(path_options.MANIFEST, required=True, help="Manifest JSONL produced by `astrolabe posthoc refold-export`.")
     refrun_p.add_argument("--out-root", required=True, help="Destination output root for refold run folders.")
     refrun_p.add_argument(
         "--evaluators",
@@ -8119,7 +5737,7 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Keep Protenix temporary structures (default: delete to save space).",
     )
-    refrun_p.add_argument("--config-yaml", default=None, help="Optional external YAML/config.yaml to reuse for evaluator settings instead of each manifest item src_config.")
+    refrun_p.add_argument(path_options.CONFIG_YAML, default=None, help="Optional external YAML/config.yaml to reuse for evaluator settings instead of each manifest item src_config.")
     refrun_p.add_argument("--workers", type=int, default=1, help="Number of refold worker processes over run groups (default: 1).")
     refrun_p.add_argument("--dry-run", action="store_true", help="Validate and count work without running models.")
     cli_defs.add_output_format_argument(refrun_p)
@@ -8140,7 +5758,7 @@ def _build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawTextHelpFormatter,
     )
     wiz_p.add_argument("--task", default=None, help="Optional template name under config/<task>.yaml for the final printed `astrolabe run` command.")
-    wiz_p.add_argument("--standalone", default=None, help="Path to a standalone config YAML to inspect and fill.")
+    wiz_p.add_argument(path_options.STANDALONE, default=None, help="Path to a standalone config YAML to inspect and fill.")
     wiz_p.add_argument("--overrides", default=None, help="Extra Hydra overrides as a single string.")
     wiz_p.add_argument(
         "--print-config",
@@ -8174,7 +5792,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Template name under config/<task>.yaml (scans for '???' and prompts).",
     )
     scaffold_p.add_argument(
-        "--out",
+        path_options.OUT,
         default=None,
         help="Output overlay YAML path (default: ./d.<task>.overlay.yaml).",
     )
@@ -8236,7 +5854,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Input env.yaml path (default: config/env/env_local.yaml).",
     )
     env_wiz_p.add_argument(
-        "--out",
+        path_options.OUT,
         default=None,
         help="Output env.yaml path (default: overwrite --env).",
     )

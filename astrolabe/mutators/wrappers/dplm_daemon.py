@@ -10,11 +10,10 @@ Protocol (one JSON object per line):
 from __future__ import annotations
 
 import argparse
-import json
 import pathlib
 import random
 import sys
-from typing import Any, Dict, List, Optional
+from typing import List, Optional
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 if str(_REPO_ROOT) not in sys.path:
@@ -23,6 +22,7 @@ if str(_REPO_ROOT) not in sys.path:
 from astrolabe.mutators.wrappers.dplm_infer import _resolve_model_name
 from astrolabe.model_execution import KernelStages, host_result
 from astrolabe.mutators.runtime_stages import mutator_kernel_handler, protocol_infer, device_resource
+from astrolabe.stdio_daemon import json_line_stdout, serve_json_lines
 
 
 def _ensure_byprot_on_path() -> None:
@@ -113,11 +113,6 @@ def _run_generation(
     return [_clean_sequence(seq) for seq in decoded]
 
 
-def _write(obj: Dict[str, Any]) -> None:
-    sys.stdout.write(json.dumps(obj) + "\n")
-    sys.stdout.flush()
-
-
 def create_handler(settings):
     def load(config):
         _ensure_byprot_on_path()
@@ -178,35 +173,21 @@ def create_handler(settings):
 
 def main() -> int:
     args = _parse_args()
-    handler = create_handler(vars(args))
+    with json_line_stdout() as protocol:
+        handler = create_handler(vars(args))
 
-    for raw in sys.stdin:
-        line = raw.strip()
-        if not line:
-            continue
-        try:
-            msg = json.loads(line)
-        except json.JSONDecodeError as exc:
-            _write({"type": "error", "message": f"invalid json: {exc}"})
-            continue
+        def dispatch(message):
+            request_type = message.get("type")
+            if request_type != "infer":
+                return {"type": "error", "message": f"unknown type: {request_type}"}
+            _seed_everything(message.get("seed"))
+            results = protocol_infer(handler, message)
+            metadata = handler({"operation": "describe"})["metadata"]
+            return {"type": "result", "results": results,
+                    "metadata": metadata, "runtime": handler.last_runtime}
 
-        mtype = msg.get("type")
-        if mtype == "shutdown":
-            _write({"type": "ok", "message": "bye"})
-            return 0
-        if mtype != "infer":
-            _write({"type": "error", "message": f"unknown type: {mtype}"})
-            continue
-
-        req_id = msg.get("id")
-        _seed_everything(msg.get("seed"))
-
-        results = protocol_infer(handler, msg)
-        metadata = handler({"operation": "describe"})["metadata"]
-        _write({"type": "result", "id": req_id, "results": results,
-                "metadata": metadata, "runtime": handler.last_runtime})
-
-    return 0
+        return serve_json_lines(dispatch, output=protocol, redirect_stdout_to_stderr=False,
+                                legacy_controls=True, raise_handler_errors=True)
 
 
 if __name__ == "__main__":

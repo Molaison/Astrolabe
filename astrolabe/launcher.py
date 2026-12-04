@@ -1,6 +1,6 @@
 """Installed CLI bootstrap; machine runtime configuration is separate from cases.
 
-Only the standard library is imported before selecting the installed runtime.
+Only the standard library and the data-only path flags are imported at bootstrap.
 Native Python installations need no profile. Container installations can put a
 command-scoped profile in config/env/runtime_local.json (not in a case YAML).
 """
@@ -11,6 +11,8 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+
+from astrolabe import cli_path_options as path_options
 
 
 _CPU_POSTHOC = {("posthoc", "ph-batch"), ("posthoc", "membrane-composition")}
@@ -26,9 +28,9 @@ def command_words(argv):
     i = 0
     while i < len(argv):
         word = argv[i]
-        if word in ("--debug", "--autoselect-gpu") or word.startswith("--config-dir="):
+        if word in ("--debug", "--autoselect-gpu") or word.startswith(path_options.CONFIG_DIR + "="):
             i += 1
-        elif word == "--config-dir" and i + 1 < len(argv):
+        elif word == path_options.CONFIG_DIR and i + 1 < len(argv):
             i += 2
         else:
             return argv[i:]
@@ -115,7 +117,7 @@ def _input_mounts(argv, cwd):
         chdir = True
         for i, argument in enumerate(argv):
             key, equal, value = argument.partition("=")
-            if key == "--standalone":
+            if key == path_options.STANDALONE:
                 standalone = value if equal else (argv[i + 1] if i + 1 < len(argv) else None)
             elif argument in ("--chdir", "--no-chdir"):
                 chdir = argument == "--chdir"
@@ -123,35 +125,27 @@ def _input_mounts(argv, cwd):
             path = cwd / Path(standalone).expanduser()
             if path.is_file():
                 run_cwd = path.resolve().parent
-    path_options = {
-        "--input", "--structure", "--target-homology", "--out-dir", "--out",
-        "--service-socket", "--config-dir", "--standalone", "--overlay",
-        "-o", "--overrides-file", "--mutable-positions", "--spheres", "--msa",
-        "--ligand-conformer", "--manifest", "--config-yaml", "--from-results", "--out-html", "--protocol",
-    }
     membrane_audit = words[:2] == ["posthoc", "membrane-composition"]
+    options = path_options.PATH_OPTIONS
     if membrane_audit:
-        path_options.update(("--native-input", "--stats", "--proposal", "--config", "--targets"))
+        options = options | path_options.MEMBRANE_PATH_OPTIONS
     for i, argument in enumerate(argv):
         key, equal, value = argument.partition("=")
-        if membrane_audit and key == "--selected-structures":
+        if membrane_audit and key == path_options.SELECTED_STRUCTURES:
             values = [value] if equal else []
             for item in argv[i + 1:]:
                 if item.startswith("-"):
                     break
                 values.append(item)
-        elif key in path_options or key.lstrip("+") in {
-            "out_dir", "raw_model_results_dir", "profiling.output_dir",
-            "evaluator.alphafold3.jax_compilation_cache_dir",
-        }:
+        elif key in options or key.lstrip("+") in path_options.HYDRA_PATH_OVERRIDE_KEYS:
             values = [value] if equal else argv[i + 1:i + 2]
         else:
             continue
-        base = cwd if key in ("--standalone", "--config-dir", "--protocol") else run_cwd
+        base = cwd if key in (path_options.STANDALONE, path_options.CONFIG_DIR, path_options.PROTOCOL) else run_cwd
         for value in values:
             if not value or value.startswith("-"):
                 continue
-            if key == "--target-homology" and not (base / Path(value).expanduser()).exists():
+            if key == path_options.TARGET_HOMOLOGY and not (base / Path(value).expanduser()).exists():
                 # The native homology parser also accepts file.json:chain.
                 value = value.rsplit(":", 1)[0]
             for resolve in (True, False):
@@ -183,7 +177,11 @@ def runtime_command(root, argv, profile, environment=None, cwd=None):
     containment = ["--contain", "--ipc"] if profile.get("host_pid_namespace") else ["--containall"]
     command = [engine, "exec", *containment, "--cleanenv", "--no-home", "--no-mount", "cwd", "--pwd", str(cwd)]
     words = command_words(argv)
-    cpu_only = tuple(words[:2]) in _CPU_POSTHOC or any(a in ("--prepare-only", "--dry-run", "--help", "-h", "--service-socket") or a.startswith("--service-socket=") for a in argv)
+    cpu_only = tuple(words[:2]) in _CPU_POSTHOC or any(
+        arg in ("--prepare-only", "--dry-run", "--help", "-h", path_options.SERVICE_SOCKET)
+        or arg.startswith(path_options.SERVICE_SOCKET + "=")
+        for arg in argv
+    )
     values = dict(profile.get("env", {}))
     if cpu_only:
         values.update(CUDA_VISIBLE_DEVICES="", JAX_PLATFORMS="cpu")
