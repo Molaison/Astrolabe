@@ -2710,7 +2710,7 @@ edit, subagent or Beads state change is part of this delivery.
 
 | Gate | Status | Evidence and scope |
 | --- | --- | --- |
-| A2 | PASS | R6: actual public hotspot/PAE/report consumers, source/sample/axis/structure boundaries, generated-structure entry and cold archive reads |
+| A2 | FAIL | R6 covers its exact inputs; final review reproduced provenance rebinding and historical sample contamination at aed13be. Superseded by R9–R10 below |
 | A5 | BLOCKED | R6 replacement and cold reuse pass; selective per-consumer dependency caching remains outside this fix, with its original owner |
 | B1 | PASS | Pre-edit branches/worktrees and three existing Beads tasks inspected; existing Score, Loss and codec owners reused |
 | B5 | PASS | Legacy field replacement and scoped codec delegate to the existing owner; old metadata restores as unknown rather than gaining an axis/publication |
@@ -2724,12 +2724,12 @@ edit, subagent or Beads state change is part of this delivery.
 | F3 | PASS | R8 owned diff and staged whitespace check; runtime, tests, vendor and other task changes excluded |
 | F4 | BLOCKED | Affected contract, mental model and ledger corrected; inherited flat-dataclass test migration remains for the integrator, with unit tests prohibited in this task |
 | F5 | PASS | R6/R7 verify actual values, rejection, stage and restore behavior, beyond file existence or exit codes |
-| F6 | PASS | All three reported regressions and the listed sibling paths fixed/checked; prior false PASS claims explicitly withdrawn |
+| F6 | FAIL | R6 missed post-restore invocation binding and effective-publication sample counting. Its unknown-artifact case cleared origins after binding, masking the defect. Superseded below |
 | G1 | PASS | Implemented code and executed public CPU/SIF consumers plus real CLI/generated-structure path |
-| G2 | PASS | Explicit hotspot/sidecar/unit sibling cases listed above and retained in R6's receipt |
-| G3 | PASS | All three failures retained at a399a6a; corrected counterexamples pass without model fallback or invented inference |
+| G2 | FAIL | The listed exact cases remain recorded, but the source-binding sibling audit was incomplete. Superseded by the explicit final audit below |
+| G3 | FAIL | Original fixes remain valid for their inputs; missing artifact rebinding and historical native counts still failed at aed13be. Superseded below |
 | G5 | PASS | Existing completed archive read only; no unknown-work retry, new prediction or production attempt modification |
-| G6 | PASS | This receipt distinguishes literal confidence, measured coordinates, CLI behavior and the unverified boundaries below |
+| G6 | FAIL | Literal/coordinate distinctions remain valid, but blanket provenance and sibling closure overstated R6. Superseded by R9–R12 below |
 
 A1/A3/A4/A6, B2–B4, C1–C6, D1–D5, E1/E2/E4/E6–E9 and G4 are N/A:
 no new backend/config/CLI/device/scheduling, benchmark, delivered design
@@ -2738,4 +2738,156 @@ cluster behavior, native numerical equivalence, throughput and complete crash
 recovery remain unverified. A cold read with preserved original sidecar paths
 does not qualify exporting sidecars into a new directory. Unit tests and hash
 checks were neither written nor run; the old cache/native/test boundaries do
-not represent remaining instances of these three consumer regressions.
+not qualify the post-restore binding and historical-sample cases documented below.
+
+<a id="scoped-score-final-binding-fixes"></a>
+### Final source-binding fixes — 2026-12-04
+
+Source parent: `aed13be1a4aa9e0ea054f9abeb658ca113cfe871`, same active
+`codex/arch-six-scores` worktree `/tmp/astrolabe-six/scores`. The two reported
+defects and a sibling attachment defect are fixed in the existing owners;
+no backend, registry, preset, task or public command was added. Existing
+Beads `Astrolabe-8pm.5.1` and `Astrolabe-8pm.5.2` remain OPEN. Branch/worktree
+inventory and the mental model's `b537b8a` baseline comparison were inspected.
+
+`Scores.bind_producer` now leaves `artifacts.origins` untouched, including a
+missing entry and an explicit `ScoreOrigin()` with unknown identity. Binding
+the score view cannot attest where retained coordinates came from. The mixed
+source branch of `attach_evaluation_records` uses `dataclasses.replace`,
+retaining an already-known request/publication/definition when it supplies a
+missing producer. Its bulk path and candidate path use the corrected binding.
+
+Hotspot's single-vector eligibility filters native pLDDT observations in all
+scopes (including scalar summaries without structure artifacts) and
+sample artifacts against the effective **metric** origin's known producer and
+request, before counting distinct native sample identities. A later unrelated
+metric may update the assembly origin without changing the pLDDT publication.
+Known conflicts are excluded; unknown source fields remain conservative. No
+native publication ID or residue labels are invented, and multiple samples of
+the current request still reject the unlabelled vector.
+
+**R9 — exact source-parent reproduction, SIF CPU, exit 1 (expected failure).**
+The existing `scripts/validation/scoped_scores_cpu.py` workflow was extended
+before the source fix. The baseline receipt
+`.score-acceptance/source-binding/before/binding-review.json` records all
+observed failures rather than stopping at the first one.
+
+| Input / consumer | Observed at aed13be | Corrected result in R10 |
+| --- | --- | --- |
+| Real 9TP coordinates, literal scalar PAE 2.0 and full 172×172 sidecar; snapshot → new DataStore → restore; then attach new invocation | cold read 0 matrices, after attachment 1 | 0 before and after; missing/unknown structure origins unchanged |
+| Same unknown structure; direct bind, candidate attachment, clone/filter and a second cold restore | wrongly accepted 1 matrix | 0 throughout, for absent and explicit unknown artifact origins |
+| Genuinely known matching structure/score origin, cold restore then unrelated observational invocation | 1 matrix, PAE minimum 2.0 Å | 1 matrix, `pae_min(A,B)=2.0`; original request retained |
+| Old request's 2 samples plus current request's 1 unlabelled `[0.9,0.1]` vector, merge → hotspot A:2 | verified-axis error | 0.1, also clone/filter and cold restore |
+| Another producer's 2 historical samples with the same request string | verified-axis error | 0.1; native-only and artifact-only histories checked separately |
+| Mixed origins, A has known request/publication but no producer; attach later invocation | original request replaced, publication erased | both retained while producer is supplied |
+
+The baseline finished the retained generated-structure, Loss/stage and prior
+review scenarios before the new counterexamples failed. Its full log remains
+at `.score-acceptance/source-binding/before.log`. The previous workflow's
+post-bind manual `artifacts.origins = {}` reset was removed; that reset had
+hidden the actual binding defect. The old R6 broad PASS rows above are
+withdrawn; their exact earlier numerical results remain historical evidence.
+
+**R10 — corrected complete SIF CPU workflow, exit 0.** Execute from `/tmp` on
+f102 with existing Python 3.11.14, NumPy 1.26.4, Biopython 1.86, OmegaConf 2.3.0:
+
+```bash
+/xcf26/zpzeng/.gh_container/envs/_gh_apptainer/bin/apptainer exec --cleanenv \
+  --bind /tmp:/tmp --bind /xcf26:/xcf26 \
+  --env PYTHONPATH=/tmp/astrolabe-six/scores:/xcf26/zpzeng/.gh_container/envs/astrolabe-startup-deps-20261106 \
+  --env OMP_NUM_THREADS=1 --env OPENBLAS_NUM_THREADS=1 \
+  /xcf26/zpzeng/.gh_container/images/Astrolabe_a13_schema_runtime_20261118.sif \
+  /alphafold3_venv/bin/python \
+  /tmp/astrolabe-six/scores/scripts/validation/scoped_scores_cpu.py \
+  --output /tmp/astrolabe-six/scores/.score-acceptance/source-binding/final-v2 \
+  --review-archive /tmp/astrolabe-scores-independent.ZeR9mC/refold
+```
+
+R9 used the same command with output `source-binding/before`. The initial
+corrected replay used `source-binding/after`; `source-binding/final` also checks
+an explicit conflicting known structural request and a later unrelated pTM
+publication. The final `final-v2` replay adds scalar-only native sample
+coverage without structure artifacts: current multiple samples reject and
+historical summaries do not suppress a new single-sample vector. All 37
+source-binding observations pass. Logs are
+`source-binding/{before,after,final,final-v2}.log`; the final
+`receipt.json` and `binding-review.json` live in `source-binding/final-v2/`. These
+are repeated engineering executions, not additional scientific samples.
+The receipt's commit identifies the source parent; R10 includes the working
+tree source changes committed with this delivery.
+
+The retained `GeneratedStructureEvaluator.evaluate_core` path reads committed
+`examples/input/9TP_cid.cif`, protein A85/B87 and CCD 9TP on C, request seed
+`[17]`, native key `initial` with no invented native seed. Its measured
+B-factor mean remains 83.85216735253756, with >80 accepted and >90 rejected.
+Stage snapshot and fresh-store restore preserve that Loss value, 172-site and
+172×172 coordinate distances, axes and original sample identity. The completed
+refold archive is read under its recorded af3 request without new inference.
+Literal PAE/pLDDT values in the counterexamples are not model predictions.
+
+The sibling audit covers both `bind_producer` callers in `Evaluator`
+(`evaluate` and `evaluate_core`), the completed refold reader, both branches
+and candidate updates in `attach_evaluation_records`, and
+`bind_sample_loss_evidence` → `bind_predictions`. It also covers construction,
+clone/filter, merge, scoped snapshot/restore and both hotspot native-sample
+collections. `Scores.confidence.read(sample=...)` retains explicit optional
+producer/request filters and rejects ambiguous request/producer matches; it
+does not use hotspot's heuristic. Native sample Loss separately checks
+request/sample and the original artifact coordinates; this task does not
+qualify cross-producer collisions under identical request/sample/coordinates.
+No new defect was observed in the retained generated-structure or completed
+archive consumers. This audit does not
+qualify unexecuted native backend inference or legacy checkpoint migration.
+
+**R11 — retained host CPU public consumers and real sequence CLI, exit 0.**
+From `/tmp`, using the existing host Python 3.11.10 and the declared source/
+startup-dependency PYTHONPATH, OMP/OPENBLAS=1:
+
+```bash
+bash /tmp/astrolabe-six/scores/.score-acceptance/review-fixes/review-counterexamples.sh
+env PYTHONPATH=/tmp/astrolabe-six/scores:/xcf26/zpzeng/.gh_container/envs/astrolabe-startup-deps-20261106 \
+  OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+  /xcf26/zpzeng/miniconda/envs/alphafold3/bin/python -m astrolabe.cli run \
+  -t profiling_cpu_example --seed 17 \
+  --overrides 'task_name=score_contract_eval_only out_dir=/tmp/astrolabe-six/scores/.score-acceptance/source-binding/sequence steps=0 profiling.enabled=false raw_model_results_dir=/tmp/astrolabe-six/scores/.score-acceptance/source-binding/sequence-raw'
+```
+
+Logs: `.score-acceptance/source-binding/public-api.log` and `sequence.log`.
+Sequence output remains one accepted initial row with unchanged 20-residue
+sequence and `A.fraction=weighted_score=0.1`, with saved configuration and
+provenance in `sequence/score_contract_eval_only/001_run/`.
+
+**R12 — owned diff.** `git diff --check` and `git diff --cached --check` pass.
+Only the three source owners, existing CPU validation workflow, this ledger,
+mental model and affected Score contract are committed. Runtime outputs are
+ignored. Same branch retained; no main merge, push, vendor edit, subagent,
+unit/hash test, package installation, queue submission or Beads state change.
+
+| Gate | Status | Evidence / remaining boundary |
+| --- | --- | --- |
+| A2 | PASS | R10: exact public Loss consumers, known/unknown structure provenance, current source/sample isolation, real generated-structure entry and fresh-store reads |
+| A5 | BLOCKED | R10 replacement/value reuse pass; inherited selective per-consumer dependency cache remains outside this fix with its existing owner |
+| B1 | PASS | Existing branch/worktree/task and owner inventory; no alternate implementation added |
+| B5 | PASS | Existing compatibility and codec paths retained; missing origins survive later binding |
+| C7 | BLOCKED | Completed archive/cold reads pass; native interrupted/unknown-dispatch recovery not executed |
+| D6 | PASS | R9/R10 receipts retain source parent, exact commands, input, environment, and score/sample/structure identities; R11 saved config/provenance |
+| D7 | PASS | R10/R11 run from /tmp with declared existing environments, bundled input and retained archive |
+| E3 | PASS | Literal confidence, real coordinate measurements, completed archive and sequence CLI remain separate |
+| E5 | PASS | R9 comparison names exact baseline, inputs and public consumers; no new inference/performance/scientific claim |
+| F1 | PASS | Existing Scores owner, evidence attachment and Loss consumer; no duplicated storage or execution |
+| F2 | PASS | Existing score branch stays active for integration; other worktrees and main retained |
+| F3 | PASS | R12 whitespace and owned staged diff; runtime artifacts and foreign edits excluded |
+| F4 | BLOCKED | Contract/mental model/ledger corrected; inherited flat-dataclass unit-suite migration stays with integrator, unit edits/runs prohibited |
+| F5 | PASS | R9 fails before source fix, R10/R11 observe actual values, rejection, stage and cold restore |
+| F6 | PASS | Two requested defects and mixed-origin sibling fixed; misleading reset and broad R6 PASS claims corrected; old cache/native/test gaps retained |
+| G1 | PASS | Implemented fixes plus complete CPU/SIF and host consumer runs |
+| G2 | PASS | Explicit binding, attachment, native-sample, clone/filter/merge and codec audit above |
+| G3 | PASS | R9 failures retained; R10 passes exact inputs without inference fallback or synthetic native scores |
+| G5 | PASS | Only completed archive read; no unknown request retried or new prediction submitted |
+| G6 | PASS | Results, commands, original failures and unverified boundaries recorded explicitly |
+
+A1/A3/A4/A6, B2–B4, C1–C6, D1–D5, E1/E2/E4/E6–E9 and G4 are N/A: no new
+backend/config/public CLI/device/scheduler, scientific benchmark or delivered
+design collection. Native model/GPU/cluster inference, native numerical
+equivalence, performance, full crash recovery, exporting PAE sidecars to new
+directories and old checkpoint/unit-suite migration remain unverified.

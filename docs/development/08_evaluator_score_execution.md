@@ -49,8 +49,12 @@ percent provenance；已声明 fraction 的生产者不再次缩放，不按数�
 轴时，旧 `residue_order` 不得覆盖。缺标签、重复标签或选中位置缺失直接拒绝。
 hotspot 首先消费同次发布、覆盖所选链副本的 protomer 残基观测；整体摘要或
 无标签 assembly 数组不能屏蔽这些观测。缺少此投影时，assembly 残基数组须有
-canonical 轴。唯一例外为单链、单条、无标签的旧数组，且不能绑定多个原生
-样本；沿用其既有位置语义，但不发布新的残基标签或样本身份。
+canonical 轴。唯一例外为单链、单条、无标签的旧数组，且其当前有效发布不能
+绑定多个原生样本。样本数按该指标的 origin 筛选 native 观测和 artifact，
+不按合并后的 assembly origin 或所有历史记录计数；已知 producer/request
+不匹配的历史样本不参与判断。origin 缺少 producer 或 request 时，对尚不能
+排除的记录保留多样本拒绝，不猜测其属于另一发布。沿用旧数组的位置语义，
+但不发布新的残基标签或样本身份。
 派生 PAE 消费者按两条轴分别投影到结构中的物理残基顺序。同次发布的 PAE
 摘要可与完整的当前 sidecar 共存：核对 score/结构发布来源、原生与交付结构
 内容、矩阵完整性和残基覆盖，再将 sidecar 聚合得到的标签重排到物理结构顺序。
@@ -59,7 +63,9 @@ canonical 轴。唯一例外为单链、单条、无标签的旧数组，且不�
 新发布的 `ScoreOrigin.publication_id` 仅标识一个 Scores 发布容器，不是 request、
 SampleKey 或 residue 轴；clone/filter/merge 和持久化保留它。结构来源单独保存在
 `artifacts.origins`，避免新摘要重新给旧结构绑定来源。旧记录缺少这些字段时
-保留未知值，不能通过恢复或合并补造发布来源。
+保留未知值，不能通过恢复、合并、`bind_producer` 或附加 invocation 补造
+结构来源。`bind_producer` 只绑定评分视图；`attach_evaluation_records` 在
+混合来源分支补 producer 时也须保留已有 request、publication 和 definition。
 逐样本 Loss 从 canonical scope 取指标，并核对其原始 artifact 与 sample
 坐标一致；现有选择、等样本归约和接受策略由原 owner 保持。
 

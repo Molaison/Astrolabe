@@ -224,11 +224,22 @@ def _resolve_plddt_arrays_for_selector(eval_result, *, oligo_name: str, selector
         if len(records) == len(ordered_chain_ids) == 1:
             observation = records[0].metric
             array = np.asarray(observation.values)
+
+            def in_current_source(producer, request_id):
+                # Native history survives merge. Only identities compatible
+                # with the effective metric publication can make it ambiguous.
+                # Unknown source fields remain conservative, not proof that
+                # historical samples belong to a different publication.
+                return ((origin.producer is None or producer == origin.producer)
+                        and (origin.request_id is None or request_id == origin.request_id))
+
             native_samples = {(record.producer, record.request_id, record.sample)
-                              for record in eval_result.per_residue.native
-                              if record.subject == oligo_name and record.metric.name in eval_result.confidence.native_names["plddt"]}
+                              for owner in eval_result.scopes.values() for record in owner.native
+                              if record.subject == oligo_name and record.metric.name in eval_result.confidence.native_names["plddt"]
+                              and in_current_source(record.producer, record.request_id)}
             native_samples.update((artifact.producer, artifact.request_id, artifact.sample)
-                                  for artifact in eval_result.artifacts.samples if artifact.assembly == oligo_name)
+                                  for artifact in eval_result.artifacts.samples if artifact.assembly == oligo_name
+                                  and in_current_source(artifact.producer, artifact.request_id))
             if (array.ndim == 1 and all(axis.labels is None and axis.kind in {"unmapped_position", "summary_component"}
                                        for axis in observation.axes)
                     and len(native_samples) <= 1

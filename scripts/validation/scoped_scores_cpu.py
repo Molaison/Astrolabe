@@ -340,7 +340,6 @@ def second_review_counterexamples(output, source, positions):
     old_artifact_boundary.bind_producer("af3", "known-request")
     # Represent a pre-provenance snapshot: a known current metric request does
     # not retroactively attest the retained structure's unknown publication.
-    old_artifact_boundary.artifacts.origins = {}
     unrelated = Scores(names=["A"], plddt={"A": [0.7]})
     if len(_resolve_residue_level_pae_matrices(Scores.merge([current, unrelated]), oligo_name="ABC")) != 1:
         raise RuntimeError("Unrelated assembly publication suppressed the current sidecar")
@@ -399,6 +398,156 @@ def second_review_counterexamples(output, source, positions):
     direct.residue_pair.publish("pae", "ABC", [np.full((172, 172), 3.)], unit="angstrom", axes=(axis, axis))
     sidecar["direct_matrix_priority"] = measured("direct PAE priority", pae_min(direct, chain_a="A", chain_b="B")["ABC"], 3.)
     receipt["pae_sidecar"] = sidecar
+    return receipt
+
+
+def binding_review_counterexamples(output, source, positions, fold):
+    """Replay source binding through cold storage and actual Loss consumers.
+
+    PAE and pLDDT are literal counterexamples on retained 9TP coordinates,
+    not native prediction results. Keep every observed failure in the receipt.
+    """
+    from astrolabe.evaluators.contract import SampleKey, SamplePrediction, StatePrediction
+    from astrolabe.evaluators.evidence import attach_evaluation_records, observe_evaluation_inputs
+    from astrolabe.losses.confidence import _resolve_residue_level_pae_matrices, pae_min, target_hotspot_plddt
+
+    outcomes = {}
+
+    def observe(label, expected, operation):
+        try:
+            actual = operation()
+        except ValueError as error:
+            actual = str(error)
+        outcomes[label] = {"expected": expected, "observed": actual, "status": "PASS" if actual == expected else "FAIL"}
+
+    def attach(scores, invocation_id, inputs):
+        return attach_evaluation_records(
+            scores, observe_evaluation_inputs(inputs), invocation_id=invocation_id,
+            step=0, committed_stage="binding-review", execution_stage="binding-review",
+            backend_alias="literal", evaluator_alias="literal",
+        )
+
+    def cold(scores, label, *, preserve_paths=False):
+        data = DataStore(output / (label + "-store"))
+        blob = snapshot_scores(scores, data)
+        data.persist((blob,))
+        return restore_scores(blob, DataStore(data.root), output / (label + "-restored"), preserve_paths=preserve_paths)
+
+    sidecar = output / "binding-sidecar"
+    sidecar.mkdir()
+    structure = sidecar / "step_000_ABC_model.cif"
+    structure.write_bytes(source.read_bytes())
+    (sidecar / "step_000_ABC_confidences.json").write_text(json.dumps({
+        "token_res_ids": [label.residue_index for label in positions],
+        "token_chain_ids": [label.chain_id for label in positions],
+        "pae": np.full((172, 172), 2.).tolist(),
+    }))
+    inputs = {"ABC": fold}
+    matrices = lambda scores: len(_resolve_residue_level_pae_matrices(scores, oligo_name="ABC"))
+    for label, origins in (("missing", {}), ("explicit_unknown", {"ABC": ScoreOrigin()})):
+        scores = Scores(names=["ABC"], pae={"ABC": [2.]}, complex_paths={"ABC": structure}, origins={})
+        scores.artifacts.origins = origins
+        restored = cold(scores, "unknown-" + label, preserve_paths=True)
+        observe(label + "_cold_matrices", 0, lambda: matrices(restored))
+        direct = restored.clone()
+        direct.bind_producer("literal", "new-observational-request")
+        observe(label + "_direct_bind_matrices", 0, lambda: matrices(direct))
+        observe(label + "_direct_origin_retained", True, lambda: direct.artifacts.origins == origins)
+        # Candidates are annotated through the same public attachment path.
+        restored.candidate_scores = [restored.clone()]
+        attach(restored, "new-observational-request", inputs)
+        observe(label + "_attached_matrices", 0, lambda: matrices(restored))
+        observe(label + "_attached_origin_retained", True, lambda: restored.artifacts.origins == origins)
+        observe(label + "_candidate_matrices", 0, lambda: matrices(restored.candidate_scores[0]))
+        observe(label + "_clone_filter_matrices", 0, lambda: matrices(restored.clone().filter_by_oligomer(["ABC"])))
+        again = cold(restored, "rebound-" + label, preserve_paths=True)
+        observe(label + "_rebound_cold_matrices", 0, lambda: matrices(again))
+
+    known_origin = ScoreOrigin("literal", "known-structural-request", publication_id="known-publication")
+    known = Scores(names=["ABC"], pae={"ABC": [2.]}, complex_paths={"ABC": structure}, origins={"ABC": known_origin})
+    known.artifacts.origins = {"ABC": known_origin}
+    known = cold(known, "known-sidecar", preserve_paths=True)
+    attach(known, "other-observational-invocation", inputs)
+    observe("known_origin_matrices", 1, lambda: matrices(known))
+    observe("known_origin_pae_min", 2., lambda: pae_min(known, chain_a="A", chain_b="B")["ABC"])
+    observe("known_request_retained", "known-structural-request", lambda: known.origins["ABC"].request_id)
+    conflict = known.clone()
+    conflict.artifacts.origins["ABC"] = ScoreOrigin(
+        "literal", "different-structural-request", publication_id=known_origin.publication_id,
+    )
+    conflict.bind_producer("literal", "known-structural-request")
+    observe("known_conflicting_request_matrices", 0, lambda: matrices(conflict))
+
+    def vector(producer, request, count):
+        scores = Scores(names=["A"], plddt={"A": [np.array([0.9, 0.1])]})
+        scores.bind_producer(producer, request)
+        native = tuple(SamplePrediction(SampleKey(str(index), 17), source, (
+            Metric("plddt", np.array([0.9, 0.1]), "fraction", (Axis("unmapped_position"),)),
+        )) for index in range(count))
+        scores.bind_predictions((StatePrediction("A", native, native[0].key),), producer=producer, request_id=request)
+        return scores
+
+    current = vector("literal", "current-request", 1)
+    for label, producer, request in (
+        ("old_request", "literal", "old-request"),
+        ("other_producer", "other-producer", "current-request"),
+    ):
+        merged = Scores.merge([vector(producer, request, 2), current])
+        for variant, scores in (
+            ("merged", merged), ("clone_filter", merged.clone().filter_by_oligomer(["A"])),
+            ("cold", cold(merged, label)),
+        ):
+            observe(label + "_" + variant + "_A2", 0.1, lambda: target_hotspot_plddt(scores, "A:2")["A"])
+        for source_kind in ("native_only", "artifacts_only"):
+            isolated = merged.clone()
+            if source_kind == "native_only":
+                isolated.artifacts.samples = ()
+            else:
+                isolated.per_residue.native = ()
+            observe(label + "_" + source_kind + "_A2", 0.1, lambda: target_hotspot_plddt(isolated, "A:2")["A"])
+    unrelated = Scores(names=["A"], ptm={"A": [0.7]})
+    unrelated.bind_producer("another-producer", "later-ptm-request")
+    native = tuple(SamplePrediction(SampleKey(str(index), 17), source, ()) for index in range(2))
+    unrelated.bind_predictions((StatePrediction("A", native, native[0].key),),
+                               producer="another-producer", request_id="later-ptm-request")
+    effective = Scores.merge([current, unrelated])
+    observe("metric_origin_over_assembly_origin_A2", 0.1, lambda: target_hotspot_plddt(effective, "A:2")["A"])
+    observe("metric_origin_cold_A2", 0.1, lambda: target_hotspot_plddt(cold(effective, "metric-origin"), "A:2")["A"])
+    multiple = Scores.merge([vector("other-producer", "old-request", 1), vector("literal", "current-request", 2)])
+    def rejects_current_multiple(scores):
+        try:
+            target_hotspot_plddt(scores, "A:2")
+        except ValueError:
+            return True
+        return False
+    observe("current_multiple_still_rejected", True, lambda: rejects_current_multiple(multiple))
+    # Scalar native confidence can carry samples without structure artifacts.
+    # The ambiguity check must include those overall records as well.
+    summary = current.clone()
+    native = tuple(SamplePrediction(SampleKey(str(index), 17), None, (
+        Metric("complex_plddt", 0.5, "fraction"),
+    )) for index in range(2))
+    summary.bind_predictions((StatePrediction("A", native, native[0].key),),
+                             producer="literal", request_id="current-request")
+    observe("current_overall_native_multiple_rejected", True, lambda: rejects_current_multiple(summary))
+    summary = Scores.merge([summary, vector("literal", "newer-request", 1)])
+    observe("historical_overall_native_A2", 0.1, lambda: target_hotspot_plddt(summary, "A:2")["A"])
+
+    # Exercise attachment's mixed-origin branch, which cannot bulk-bind.
+    mixed = Scores(names=["A", "B"], origins={
+        "A": ScoreOrigin(None, "original-request", publication_id="original-publication"),
+        "B": ScoreOrigin("other-producer", "other-request"),
+    })
+    mixed_inputs = {name: Input(name=name, chains=[ProteinChain(id="A", sequence="AA", ptms=[])], rng_seeds=[17]) for name in mixed.names}
+    attach(mixed, "later-invocation", mixed_inputs)
+    observe("mixed_request_retained", "original-request", lambda: mixed.origins["A"].request_id)
+    observe("mixed_publication_retained", "original-publication", lambda: mixed.origins["A"].publication_id)
+    receipt = {"kind": "literal binding counterexamples; retained 9TP coordinates; no inference", "outcomes": outcomes}
+    receipt["status"] = "FAIL" if any(row["status"] == "FAIL" for row in outcomes.values()) else "PASS"
+    (output / "binding-review.json").write_text(json.dumps(receipt, indent=2) + "\n")
+    print(json.dumps(receipt, indent=2))
+    if receipt["status"] != "PASS":
+        raise RuntimeError("Source binding counterexamples failed; see binding-review.json")
     return receipt
 
 
@@ -541,6 +690,8 @@ def main():
         raise RuntimeError("Missing confidence was confused with a numerical zero")
 
     review = review_counterexamples(output, options.review_archive, source, positions) if options.review_archive else None
+    if review is not None:
+        review["source_binding"] = binding_review_counterexamples(output, source, positions, fold)
 
     receipt = {
         "status": "PASS", "input": str(source), "input_chains": {chain.id: len(chain.sequence) if isinstance(chain, ProteinChain) else chain.ccd_ids for chain in chains},

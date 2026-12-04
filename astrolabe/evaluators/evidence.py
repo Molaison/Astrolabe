@@ -527,7 +527,11 @@ def attach_evaluation_records(
             if origin is None or origin.producer is None:
                 from astrolabe.evaluators.scores import ScoreOrigin
 
-                obj.origins[name] = ScoreOrigin(producer, str(invocation_id))
+                previous = origin or ScoreOrigin()
+                request_id = previous.request_id
+                if request_id is None:
+                    request_id = str(invocation_id)
+                obj.origins[name] = replace(previous, producer=producer, request_id=request_id)
     return result
 
 

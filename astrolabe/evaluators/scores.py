@@ -472,8 +472,9 @@ class Scores:
             elif previous is not None:
                 origin = dataclasses.replace(previous, producer=producer, request_id=request_id)
             self.origins[name] = origin
-            if name in self.artifacts.structures:
-                self.artifacts.origins[name] = retain_declared(self.artifacts.origins.get(name), origin)
+            # Binding an evaluation view does not attest coordinate provenance.
+            # In particular, old snapshots must retain missing/unknown artifact
+            # origins; a later invocation cannot make their sidecars current.
             for owner in self.scopes.values():
                 for metric, mapping in owner.metrics.items():
                     if mapping is not None and name in mapping:
