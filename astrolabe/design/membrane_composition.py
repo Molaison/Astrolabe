@@ -116,4 +116,3 @@ def sampling_entropy(probabilities):
         "entropy_p90_nats": float(entropy.reshape(-1).quantile(0.9)),
         "predictive_perplexity": math.exp(mean),
     }
-
