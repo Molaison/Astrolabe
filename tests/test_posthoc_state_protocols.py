@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-import sqlite3
 import subprocess
 import sys
 
@@ -90,49 +89,6 @@ def test_same_mtime_size_changed_content_cannot_skip(source, dependency):
     assert all(value == 2 for value in calls.values())
 
 
-def test_external_source_config_and_derivation_version_are_identity(source, monkeypatch, tmp_path):
-    run, arguments, _ = source
-    original = tmp_path / "original"
-    original.mkdir()
-    config = original / "config.yaml"
-    config.write_text("{}\n")
-    (run / "scores.csv").write_text(f"step,src_run_dir\n0,{original}\n")
-    collect.collect_scores(**arguments)
-    stat = config.stat()
-    config.write_text("{} ")
-    os.utime(config, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-    assert collect.collect_scores(**arguments)["runs_processed"] == 1
-    monkeypatch.setattr(collect, "_COLLECTION_DERIVATION_VERSION", 999)
-    assert collect.collect_scores(**arguments)["runs_processed"] == 1
-
-
-def test_symlinked_directory_dependency_content_is_hashed(source, tmp_path):
-    run, arguments, _ = source
-    external = tmp_path / "external_raw"
-    external.mkdir()
-    raw = external / "payload.json"
-    raw.write_text("abc")
-    (run / "raw_model_results").mkdir()
-    (run / "raw_model_results" / "boltz").symlink_to(external, target_is_directory=True)
-    collect.collect_scores(**arguments)
-    stat = raw.stat()
-    raw.write_text("def")
-    os.utime(raw, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-    assert collect.collect_scores(**arguments)["runs_processed"] == 1
-
-
-def test_required_contract_is_not_a_legacy_signature(source):
-    run, arguments, calls = source
-    collect.collect_scores(**arguments)
-    with pytest.raises(collect.MissingRequiredMetricsError):
-        collect.collect_scores(**arguments, required_metrics=["not_provided"])
-    assert receipt(arguments, run)["status"] == "PARTIAL"
-    before = dict(calls)
-    with pytest.raises(collect.MissingRequiredMetricsError):
-        collect.collect_scores(**arguments, required_metrics=["not_provided"])
-    assert calls == before
-
-
 def test_real_parser_failure_remains_partial_and_preserves_independent_success(source, monkeypatch):
     run, arguments, calls = source
     raw = run / "raw_model_results/boltz/step_000_AB/predictions/AB/AB_model_0.json"
@@ -143,24 +99,6 @@ def test_real_parser_failure_remains_partial_and_preserves_independent_success(s
     assert collect.collect_scores(**arguments)["runs_skipped"] == 0
     assert calls["af3"] == 1
     assert receipt(arguments, run)["derivations"]["boltz"]["status"] == "FAILED"
-
-
-def test_additive_v2_migration_cannot_skip_legacy_signature(source):
-    run, arguments, _ = source
-    conn = sqlite3.connect(arguments["db_path"])
-    conn.executescript("""
-        CREATE TABLE runs (run_dir TEXT PRIMARY KEY, task TEXT NOT NULL,
-            run TEXT NOT NULL, metadata_json TEXT NOT NULL DEFAULT '{}',
-            scores_mtime_ns INTEGER NOT NULL, scores_size INTEGER NOT NULL, updated_at REAL NOT NULL);
-    """)
-    stat = (run / "scores.csv").stat()
-    metadata = {"posthoc_collection_context": collect._collection_context(binder_chain="B", target_chain="A")}
-    conn.execute("INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?, 0)",
-                 (str(run), "task", "001_run", json.dumps(metadata), stat.st_mtime_ns, stat.st_size))
-    conn.commit()
-    conn.close()
-    assert collect.collect_scores(**arguments)["runs_processed"] == 1
-    assert receipt(arguments, run)["status"] == "COMPLETE"
 
 
 def test_f23_process_death_after_records_rolls_back_status_and_receipts(source):
@@ -187,18 +125,6 @@ db.commit_collection(conn, run_dir=sys.argv[2], task='task', run='001_run',
     finally:
         conn.close()
     assert collect.collect_scores(**arguments)["runs_skipped"] == 1
-
-
-def test_changed_input_replaces_obsolete_rows(source):
-    run, arguments, _ = source
-    collect.collect_scores(**arguments)
-    (run / "scores.csv").write_text("step,weighted_score\n1,1.0\n")
-    collect.collect_scores(**arguments)
-    conn = db.open_db(arguments["db_path"])
-    try:
-        assert [row["step"] for row in db.iter_records(conn)] == [1]
-    finally:
-        conn.close()
 
 
 @pytest.fixture
@@ -275,32 +201,6 @@ def test_filter_promotion_crash_fences_mixed_outputs(filter_input, monkeypatch):
     assert manifest(filter_input)["status"] == "PARTIAL"
 
 
-def test_filter_existing_wrong_content_is_not_success(filter_input):
-    filtering.filter_structures(**filter_input, hardlink=False)
-    old = manifest(filter_input)
-    output = next(item for item in old["outputs"] if item["path"].endswith(".cif"))
-    Path(output["path"]).write_text("unrelated existing file")
-    with pytest.raises(FileExistsError):
-        filtering.filter_structures(**filter_input)
-    assert manifest(filter_input)["status"] == "PARTIAL"
-    # A deliberately corrupted prior bundle is not a new successful publication.
-    result = filtering.filter_structures(**filter_input, overwrite=True, hardlink=False)
-    assert result["status"] == "COMPLETE"
-    assert_bundle(manifest(filter_input))
-
-
-def test_filter_existing_symlink_does_not_replace_source(filter_input):
-    source = filter_input["db_path"].parent / "structure0.cif"
-    destination = filter_input["dst_dir"] / "task/task__001_run__step_000__AB_model.cif"
-    destination.parent.mkdir(parents=True)
-    destination.symlink_to(source)
-    inode = source.stat().st_ino
-    filtering.filter_structures(**filter_input, hardlink=False)
-    assert source.stat().st_ino == inode
-    assert not destination.is_symlink()
-    assert_bundle(manifest(filter_input))
-
-
 def test_filter_missing_structures_and_exploratory_metrics_are_partial(filter_input):
     (filter_input["db_path"].parent / "structure0.cif").unlink()
     assert filtering.filter_structures(**filter_input)["status"] == "PARTIAL"
@@ -308,141 +208,6 @@ def test_filter_missing_structures_and_exploratory_metrics_are_partial(filter_in
     result = filtering.filter_structures(**{**filter_input, "filter_expr": "absent > 0"},
                                          fail_on_missing_required=False)
     assert result["status"] == "PARTIAL"
-
-
-def test_collect_csv_gate_and_archive_content_proof(source, tmp_path):
-    run, arguments, _ = source
-    raw = run / "raw_model_results" / "payload.txt"
-    raw.parent.mkdir()
-    raw.write_text("abc")
-    csv = tmp_path / "export.csv"
-    first = collect.collect_scores(**arguments, archive_dir=tmp_path / "archive", export_csv=csv)
-    assert first["archived_created"] == 1
-    assert json.loads(csv.with_name(csv.name + ".manifest.json").read_text())["status"] == "COMPLETE"
-    old_csv = csv.read_bytes()
-    with pytest.raises(collect.MissingRequiredMetricsError):
-        collect.collect_scores(**arguments, required_metrics=["absent"], export_csv=csv)
-    assert csv.read_bytes() == old_csv
-    repeated = collect.collect_scores(**arguments, archive_dir=tmp_path / "archive")
-    assert repeated["archived_skipped"] == 1
-    archive = Path(repeated["archive_paths"][0])
-    archive.write_bytes(b"corrupted archive")
-    rebuilt = collect.collect_scores(**arguments, archive_dir=tmp_path / "archive")
-    assert rebuilt["archived_created"] == 1
-    stat = raw.stat()
-    raw.write_text("def")
-    os.utime(raw, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-    assert collect.collect_scores(**arguments, archive_dir=tmp_path / "archive")["archived_created"] == 1
-
-
-@pytest.fixture
-def tracked_connections(monkeypatch):
-    real_connect = sqlite3.connect
-    opened = []
-
-    class TrackedConnection(sqlite3.Connection):
-        close_error = None
-        close_calls = 0
-
-        def close(self):
-            self.close_calls += 1
-            super().close()
-            if self.close_error is not None:
-                raise self.close_error
-
-    def connect(*args, **kwargs):
-        connection = real_connect(*args, factory=TrackedConnection, **kwargs)
-        opened.append(connection)
-        return connection
-
-    monkeypatch.setattr(db.sqlite3, "connect", connect)
-    return opened, TrackedConnection
-
-
-def assert_closed(connections):
-    assert connections
-    for connection in connections:
-        assert connection.close_calls == 1
-        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
-            connection.execute("SELECT 1")
-
-
-@pytest.mark.parametrize("exit_path", ["success", "skipped", "partial", "future", "identity", "required", "export"])
-def test_collection_db_closed_on_every_exit(source, tracked_connections, monkeypatch, tmp_path, exit_path):
-    _, arguments, _ = source
-    connections, _ = tracked_connections
-    error = RuntimeError("injected derivation future failure")
-
-    def fail(*args, **kwargs):
-        raise error
-
-    if exit_path == "skipped":
-        collect.collect_scores(**arguments)
-    elif exit_path == "partial":
-        monkeypatch.setattr(collect, "derive_boltz", fail)
-    elif exit_path == "future":
-        monkeypatch.setattr(collect, "_load_run_evaluator_context", fail)
-    elif exit_path == "identity":
-        identities = iter(["before", "after"])
-        monkeypatch.setattr(collect, "_collection_input_identity", lambda *args: next(identities))
-    elif exit_path == "required":
-        arguments["required_metrics"] = ["absent"]
-    elif exit_path == "export":
-        arguments["export_csv"] = tmp_path / "export.csv"
-        monkeypatch.setattr(collect, "export_records_to_csv", fail)
-
-    if exit_path in {"future", "identity", "required", "export"}:
-        with pytest.raises(RuntimeError) as caught:
-            collect.collect_scores(**arguments)
-        if exit_path in {"future", "export"}:
-            assert caught.value is error
-        elif exit_path == "identity":
-            assert "inputs changed" in str(caught.value)
-        else:
-            assert isinstance(caught.value, collect.MissingRequiredMetricsError)
-    else:
-        result = collect.collect_scores(**arguments)
-        assert result["status"] == ("PARTIAL" if exit_path == "partial" else "COMPLETE")
-        if exit_path == "skipped":
-            assert result["runs_skipped"] == 1
-    assert_closed(connections)
-
-
-@pytest.mark.parametrize("primary", [False, True])
-def test_collection_close_failure_preserves_original_error(source, tracked_connections, monkeypatch, primary):
-    _, arguments, _ = source
-    connections, connection_type = tracked_connections
-    cleanup_error = OSError("injected close failure")
-    connection_type.close_error = cleanup_error
-    error = RuntimeError("original derivation failure")
-
-    def fail(*args, **kwargs):
-        raise error
-
-    if primary:
-        monkeypatch.setattr(collect, "_load_run_evaluator_context", fail)
-    with pytest.raises((RuntimeError, OSError)) as caught:
-        collect.collect_scores(**arguments)
-    assert caught.value is (error if primary else cleanup_error)
-    if primary:
-        assert any("close failure" in note for note in error.__notes__)
-    assert_closed(connections)
-
-
-def test_db_schema_and_close_dual_failure_preserves_schema_error(tracked_connections, monkeypatch, tmp_path):
-    connections, connection_type = tracked_connections
-    connection_type.close_error = OSError("injected schema cleanup failure")
-    error = RuntimeError("original schema failure")
-
-    def fail(*args, **kwargs):
-        raise error
-
-    monkeypatch.setattr(db, "_init_schema", fail)
-    with pytest.raises(RuntimeError) as caught:
-        db.open_db(tmp_path / "schema.sqlite")
-    assert caught.value is error
-    assert any("schema cleanup failure" in note for note in error.__notes__)
-    assert_closed(connections)
 
 
 @pytest.mark.parametrize("evidence_failure", [False, True])

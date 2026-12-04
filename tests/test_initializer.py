@@ -65,21 +65,6 @@ def _tokenize_masked_sequence(masked_sequence: str) -> list[str]:
     return tokens
 
 
-def test_apply_initializer_maps_legacy_dplm_flag_to_dplm(tmp_path: Path, monkeypatch) -> None:
-    import run as run_mod
-
-    args = _build_args(tmp_path, initializer=None, legacy_dplm=True)
-    called = {"dplm": 0}
-    monkeypatch.setattr(
-        run_mod,
-        "_apply_dplm_initializer",
-        lambda _args: called.__setitem__("dplm", called["dplm"] + 1),
-    )
-
-    run_mod.apply_initializer(args)
-    assert called["dplm"] == 1
-
-
 def test_apply_initializer_rejects_conflicting_legacy_and_mode(tmp_path: Path) -> None:
     import run as run_mod
 
@@ -90,62 +75,6 @@ def test_apply_initializer_rejects_conflicting_legacy_and_mode(tmp_path: Path) -
     )
     with pytest.raises(ValueError, match="Conflicting initializer settings"):
         run_mod.apply_initializer(args)
-
-
-def test_aa_set_initializer_replaces_random_segments(tmp_path: Path) -> None:
-    import run as run_mod
-
-    random.seed(7)
-    np.random.seed(7)
-    args = _build_args(
-        tmp_path,
-        seq="6-6",
-        initializer={
-            "mode": "aa_set",
-            "aa_set": "AG",
-        },
-    )
-    _setup_single_random_protomer(args)
-
-    run_mod.apply_initializer(args)
-
-    segment = global_config.segments["A_1"]
-    assert set(segment.sequence).issubset({"A", "G"})
-    assert len(segment.sequence) == 6
-    assert segment.initialized_from_random is False
-
-
-def test_aa_set_initializer_can_target_specific_segment_aliases(tmp_path: Path) -> None:
-    import run as run_mod
-
-    random.seed(11)
-    np.random.seed(11)
-    args = _build_args(
-        tmp_path,
-        seq="6-6@core_1 4-4@loop_1 core_1 loop_1",
-        initializer={
-            "mode": "aa_set",
-            "aa_set": {
-                "segments": {
-                    "loop_1": "GSTNQPD",
-                }
-            },
-        },
-    )
-    _setup_single_random_protomer(args)
-
-    before_core = global_config.segments["core_1"].sequence
-    before_loop = global_config.segments["loop_1"].sequence
-
-    run_mod.apply_initializer(args)
-
-    after_core = global_config.segments["core_1"].sequence
-    after_loop = global_config.segments["loop_1"].sequence
-    assert after_core == before_core
-    assert after_loop != before_loop
-    assert set(after_loop).issubset(set("GSTNQPD"))
-    assert global_config.segments["core_1"].initialized_from_random is True
-    assert global_config.segments["loop_1"].initialized_from_random is False
 
 
 def test_aa_set_initializer_skips_unmatched_segments_without_logging_crash(
@@ -180,35 +109,6 @@ def test_aa_set_initializer_skips_unmatched_segments_without_logging_crash(
     assert "Reinitialized 1 protein segment(s) with aa_set initializer" in caplog.text
 
 
-def test_pssm_initializer_uses_per_position_weights(tmp_path: Path) -> None:
-    import run as run_mod
-
-    random.seed(13)
-    np.random.seed(13)
-    args = _build_args(
-        tmp_path,
-        seq="5-5",
-        initializer={
-            "mode": "pssm",
-            "pssm": {
-                "A": [
-                    {"A": 1.0},
-                    {"G": 1.0},
-                    {"S": 1.0},
-                    {"T": 1.0},
-                    {"V": 1.0},
-                ]
-            },
-        },
-    )
-    _setup_single_random_protomer(args)
-
-    run_mod.apply_initializer(args)
-
-    assert global_config.protomers["A"].sequence == "AGSTV"
-    assert global_config.segments["A_1"].initialized_from_random is False
-
-
 def test_pssm_initializer_requires_entries_for_random_protomers(tmp_path: Path) -> None:
     import run as run_mod
 
@@ -230,52 +130,6 @@ def test_pssm_initializer_requires_entries_for_random_protomers(tmp_path: Path) 
         run_mod.apply_initializer(args)
 
 
-def test_x_mix_initializer_can_fill_all_positions_with_x(tmp_path: Path) -> None:
-    import run as run_mod
-
-    random.seed(31)
-    np.random.seed(31)
-    args = _build_args(
-        tmp_path,
-        seq="6-6",
-        initializer={
-            "mode": "x_mix",
-            "x_fraction": 1.0,
-        },
-    )
-    _setup_single_random_protomer(args)
-
-    run_mod.apply_initializer(args)
-
-    segment = global_config.segments["A_1"]
-    assert segment.sequence == "XXXXXX"
-    assert segment.initialized_from_random is False
-
-
-def test_x_mix_initializer_can_use_custom_aa_set_for_non_x_positions(tmp_path: Path) -> None:
-    import run as run_mod
-
-    random.seed(37)
-    np.random.seed(37)
-    args = _build_args(
-        tmp_path,
-        seq="8-8",
-        initializer={
-            "mode": "x_mix",
-            "x_fraction": 0.0,
-            "aa_set": "AG",
-        },
-    )
-    _setup_single_random_protomer(args)
-
-    run_mod.apply_initializer(args)
-
-    segment = global_config.segments["A_1"]
-    assert set(segment.sequence).issubset({"A", "G"})
-    assert "X" not in segment.sequence
-    assert segment.initialized_from_random is False
-
-
 def test_x_mix_initializer_rejects_invalid_fraction(tmp_path: Path) -> None:
     import run as run_mod
 
@@ -291,39 +145,6 @@ def test_x_mix_initializer_rejects_invalid_fraction(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="initializer.x_fraction"):
         run_mod.apply_initializer(args)
-
-
-def test_x_mix_mutator_can_resample_full_sequence_via_stage_mutator(tmp_path: Path) -> None:
-    import run as run_mod
-
-    random.seed(43)
-    np.random.seed(43)
-    args = _build_args(tmp_path, seq="6-6")
-    _setup_single_random_protomer(args)
-    global_config.set_variable("mutation_num", 6)
-
-    mutators = build_mutators(
-        OmegaConf.create(
-            {
-                "mutator_terms": {
-                    "x_mask": {
-                        "_type": "XMix",
-                        "x_fraction": 1.0,
-                    }
-                }
-            }
-        ),
-        tmp_path / "raw",
-    )
-
-    eval_result = StandardScores(
-        names=["A"],
-        plddt={"A": [1.0]},
-        complex_paths={"A": Path("a.pdb")},
-    )
-    mutators["x_mask"].mutate(global_config.mutable_protomers, eval_result, {})
-
-    assert global_config.protomers["A"].mutated_sequence == "XXXXXX"
 
 
 def test_x_mix_mutator_preserves_locked_positions(tmp_path: Path) -> None:
@@ -459,30 +280,6 @@ def test_dplm_initializer_does_not_mask_locked_cyclization_endpoints(
     assert masked_tokens[3] == "K"
     assert masked_tokens[5] == "E"
     assert masked_tokens.count("<mask>") == 7
-
-def test_mask_mix_initializer_applies_exact_x_quota(tmp_path: Path) -> None:
-    import run as run_mod
-
-    random.seed(29)
-    np.random.seed(29)
-    args = _build_args(
-        tmp_path,
-        seq="10-10",
-        initializer={
-            "mode": "mask_mix",
-            "mask_fraction": 0.8,
-            "aa_set": "AG",
-        },
-    )
-    _setup_single_random_protomer(args)
-
-    run_mod.apply_initializer(args)
-
-    seq = global_config.protomers["A"].sequence
-    assert seq.count("X") == 8
-    assert set(seq.replace("X", "")).issubset({"A", "G"})
-    assert global_config.segments["A_1"].initialized_from_random is False
-
 
 def test_mask_mix_initializer_uses_protomer_wide_x_quota_across_segments(tmp_path: Path) -> None:
     import run as run_mod

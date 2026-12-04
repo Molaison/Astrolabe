@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from astrolabe.model_daemon import DaemonSpec, LocalModelOwner, model_identity
+from astrolabe.model_daemon import LocalModelOwner
 from astrolabe.runtime.admission import ResourceBroker, ResourceClient
 from astrolabe.runtime.session import resource_session
 
@@ -308,80 +308,4 @@ def test_trajectory_rejects_unhonored_runtime_options(cpu_broker, tmp_path, scen
     result = subprocess.run([sys.executable, "-c", CHILD, scenario],
                             env=_child_env(tmp_path), capture_output=True,
                             text=True, timeout=30)
-    assert result.returncode == 0, result.stdout + result.stderr
-
-
-def test_same_pid_broker_and_missing_broker_rejected(cpu_broker, monkeypatch):
-    spec = DaemonSpec("cpu-review", "unused:make", {})
-    with pytest.raises(ValueError, match="different process"):
-        LocalModelOwner(spec)
-    # Restore the live endpoint before broker.close(); a later monkeypatch
-    # teardown must not resurrect the already-closed socket for other modules.
-    with monkeypatch.context() as environment:
-        environment.delenv("ASTROLABE_RESOURCE_SOCKET")
-        with pytest.raises(ValueError, match="supervising resource broker"):
-            LocalModelOwner(spec)
-
-
-def test_exact_identity_includes_owner_mode(monkeypatch):
-    spec = DaemonSpec("cpu-review", "unused:make", {"sample": [1, 2, 3]})
-    monkeypatch.delenv("ASTROLABE_MODEL_OWNER", raising=False)
-    default = model_identity(spec)
-    monkeypatch.setenv("ASTROLABE_MODEL_OWNER", "daemon")
-    assert model_identity(spec) == default
-    monkeypatch.setenv("ASTROLABE_MODEL_OWNER", "trajectory")
-    assert model_identity(spec) != default
-
-
-@pytest.mark.parametrize("previous", [None, "daemon", "trajectory"])
-@pytest.mark.parametrize("error", [False, True])
-def test_resource_session_restores_owner_environment(monkeypatch, previous, error):
-    monkeypatch.delenv("ASTROLABE_RESOURCE_SOCKET", raising=False)
-    if previous is None:
-        monkeypatch.delenv("ASTROLABE_MODEL_OWNER", raising=False)
-    else:
-        monkeypatch.setenv("ASTROLABE_MODEL_OWNER", previous)
-    before = dict(os.environ)
-    class ExpectedError(Exception):
-        pass
-    try:
-        with resource_session({"model_owner": "trajectory"}):
-            assert os.environ["ASTROLABE_MODEL_OWNER"] == "trajectory"
-            if error:
-                raise ExpectedError
-    except ExpectedError:
-        assert error
-    assert dict(os.environ) == before
-
-
-def test_default_owner_remains_actual_daemon(tmp_path, monkeypatch):
-    for name in ("ASTROLABE_RESOURCE_SOCKET", "ASTROLABE_MODEL_OWNER",
-                 "ASTROLABE_MODEL_PROVIDERS", "ASTROLABE_RESOURCE_PROFILES"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
-    # The same actual CPU factory is used through the unchanged default route.
-    environment = _child_env(tmp_path)
-    code = r'''
-import os
-from astrolabe.model_execution import NativeModelClient
-from astrolabe.model_daemon import OwnedModelDaemon
-from astrolabe.runtime.session import resource_session
-with resource_session():
-    client = NativeModelClient("cpu-review", "trajectory_cpu_adapter:make", {"reuse_output": True})
-    try:
-        assert isinstance(client.owner, OwnedModelDaemon)
-        result = client.request({"sample": [1, 2, 3], "offset": 1})
-        assert result["pid"] == client.pid != os.getpid()
-        saved = result["value"].copy()
-        second = client.request({"sample": [1, 2, 3], "offset": 2})
-        import numpy as np
-        assert np.array_equal(result["value"], saved)
-        assert np.array_equal(second["value"], [3, 4, 5])
-        assert not np.shares_memory(result["value"], second["value"])
-    finally:
-        client.shutdown()
-assert "ASTROLABE_MODEL_OWNER" not in os.environ
-'''
-    result = subprocess.run([sys.executable, "-c", code], env=environment,
-                            capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr

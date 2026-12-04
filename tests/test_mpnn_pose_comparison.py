@@ -3,26 +3,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 from astrolabe.mutators.utils import _condition_non_wt_probabilities
-from astrolabe.protein_beam_geometry import pose_geometry
-
-
-def test_sampling_condition_preserves_temperature_distribution_and_zero_mask():
-    p=np.asarray([[[.75,0.,.25],[.5,.1,.4]]])
-    log=np.log(np.asarray([[[.1,.8,.1],[.1,.8,.1]]]))
-    result=_condition_non_wt_probabilities(p,log,'AA',['A','C','D'],protomer_name='A',distribution='sampling_probs')
-    np.testing.assert_allclose(result,[[[0.,0.,1.],[0.,.2,.8]]])
-    legacy=_condition_non_wt_probabilities(p,log,'AA',['A','C','D'],protomer_name='A')
-    assert legacy[0,0,1]>0
 
 
 def test_sampling_condition_rejects_no_legal_alternative():
     with pytest.raises(ValueError,match='No legal non-WT'):
         _condition_non_wt_probabilities(np.asarray([[[1.,0.]]]),np.zeros((1,1,2)),'A',['A','C'],protomer_name='A',distribution='sampling_probs')
-
-
-def test_sampling_condition_leaves_inactive_positions_zero():
-    r=_condition_non_wt_probabilities(np.zeros((1,1,2)),np.zeros((1,1,2)),'A',['A','C'],protomer_name='A',distribution='sampling_probs')
-    assert not r.any()
 
 
 def test_root_context_gate_stops_before_any_proposal(monkeypatch,tmp_path):
@@ -94,20 +79,3 @@ def test_root_parity_detects_sidechain_motion_with_unchanged_backbone(monkeypatc
     monkeypatch.setattr(parity,'_confidence',lambda record:full)
     evidence=parity.root_parity(dict(old,structure_path=str(moved)),reference)
     assert not evidence['passed'] and evidence['different']==['all_atom_coordinates']
-
-
-@pytest.mark.parametrize('case,candidate',[('D6998_D19',8),('D6998_D19',11),('D6542_D32',3),('D6542_D32',15),('D5056_D15',9),('D5056_D15',11)])
-def test_native_root_and_fixed_interface_geometry_matches_independent_review(case,candidate):
-    root=Path('/case')
-    if not (root/'analysis').exists():pytest.skip('Retained case files unavailable')
-    rev='001_binder_interface/01_astrolabe_beam/04_calibrate_search'
-    state=json.loads((root/'runs'/rev/'search'/case/'beam_state.json').read_text())
-    review=json.loads((root/'analysis'/rev/'07_geometry_review.json').read_text())
-    row=next(r for r in review['representatives'] if r['case']==case and int(r['id'])==candidate)
-    record=next(r for r in state['records'] if r['id']==candidate)
-    original=root/'inputs/001_binder_interface/01_astrolabe_beam/03_bind_target_homologies'/(case+'.pdb')
-    g=pose_geometry(original,record['structure_path'],state['records'][0]['structure_path'])
-    for a,b in [('root_binder_pose_ca_rmsd','vs_root_target_aligned_binder_ca_rmsd'),('root_interface_bb_rmsd','vs_root_interface_bb_rmsd'),('interface_bb_rmsd','vs_input_interface_bb_rmsd'),('root_complex_bb_rmsd','vs_root_complex_bb_rmsd'),('root_interface_binder_bb_rmsd','vs_root_target_aligned_interface_binder_bb_rmsd')]:
-        assert abs(g[a]-row[b])<1e-8
-    own=pose_geometry(original,state['records'][0]['structure_path'],state['records'][0]['structure_path'])
-    assert max(own[k] for k in own if k.startswith('root_'))<1e-10

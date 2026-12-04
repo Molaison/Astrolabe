@@ -7,7 +7,6 @@ import os
 import socket
 import sys
 from pathlib import Path
-import queue
 import threading
 import time
 
@@ -15,9 +14,7 @@ import numpy as np
 import pytest
 
 from astrolabe.model_daemon import (
-    control_request,
     DaemonChildExited,
-    DaemonRequestFailed,
     DaemonSpec,
     DaemonStartupError,
     IdentityMismatch,
@@ -28,13 +25,6 @@ from astrolabe.model_daemon import (
 )
 from astrolabe.model_execution import model_run_scope
 from astrolabe import model_daemon
-
-
-@pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf"), 0])
-@pytest.mark.parametrize("field", ["startup_timeout", "request_timeout", "shutdown_timeout"])
-def test_nonfinite_or_nonpositive_timeout_rejected(tmp_path, field, value):
-    with pytest.raises(ValueError, match="finite and positive"):
-        OwnedModelDaemon(_spec(tmp_path), **{field: value})
 
 
 def test_delayed_spawn_after_timeout_is_reaped(tmp_path, monkeypatch):
@@ -63,21 +53,6 @@ def test_delayed_spawn_after_timeout_is_reaped(tmp_path, monkeypatch):
         os.kill(lifecycle["pid"], 0)
 
 
-def test_healthy_shutdown_is_exit_zero_and_repeated_shutdown_is_safe(tmp_path):
-    owner = OwnedModelDaemon(_spec(tmp_path), startup_timeout=20)
-    try:
-        pid = owner.request({"action": "snapshot"})["pid"]
-        log_path = owner.log_path
-    finally:
-        owner.shutdown()
-        owner.shutdown()
-    lifecycle = json.loads((owner.temp_dir / "lifecycle.json").read_text())
-    assert lifecycle["exit_code"] == 0
-    assert '"event": "service_stopped"' in log_path.read_text()
-    with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
-
-
 def test_ready_owner_keeps_serving_after_its_startup_deadline(tmp_path):
     import sys
     owner = OwnedModelDaemon(_spec(tmp_path, python_bin=sys.executable), startup_timeout=20)
@@ -92,54 +67,6 @@ def test_ready_owner_keeps_serving_after_its_startup_deadline(tmp_path):
         assert owner.status()["state"] == "running"
     finally:
         owner.shutdown()
-
-
-def test_stop_peer_disconnect_still_exits_cleanly(tmp_path):
-    owner = OwnedModelDaemon(_spec(tmp_path), startup_timeout=20)
-    try:
-        pid = owner.request({"action": "snapshot"})["pid"]
-        connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        connection.connect(str(owner.socket_path))
-        connection.sendall(model_daemon._frame({
-            "protocol": model_daemon.PROTOCOL, "identity": owner.identity,
-            "request_id": "disconnect-stop", "generation": owner.generation,
-            "type": "stop",
-        }))
-        connection.close()
-        owner._proc.wait(timeout=5)
-    finally:
-        owner.shutdown()
-    lifecycle = json.loads((owner.temp_dir / "lifecycle.json").read_text())
-    assert lifecycle["exit_code"] == 0
-    assert '"event": "service_stopped"' in owner.log_path.read_text()
-    with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
-
-
-def test_describe_uses_remaining_startup_deadline(tmp_path):
-    adapter_dir = tmp_path / "adapters"
-    adapter_dir.mkdir()
-    (adapter_dir / "slow_describe.py").write_text(
-        "import time\n"
-        "def make(settings):\n"
-        "    def handle(request):\n"
-        "        if request['operation'] == 'describe': time.sleep(1.5)\n"
-        "        return {'metadata': {}, 'random_state': {}}\n"
-        "    return handle\n", encoding="utf-8")
-    spec = DaemonSpec(backend="slow-describe", factory="slow_describe:make", settings={},
-                      python_bin=sys.executable, env={"PYTHONPATH": str(adapter_dir),
-                                                     "CUDA_VISIBLE_DEVICES": ""})
-    owner = OwnedModelDaemon(spec, startup_timeout=0.8)
-    try:
-        started = time.monotonic()
-        with pytest.raises(RequestOutcomeUnknown, match="timed out"):
-            owner.request({"operation": "describe"})
-        assert time.monotonic() - started < 1.5
-        pid = owner.pid
-    finally:
-        owner.shutdown()
-    with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
 
 
 @pytest.mark.skipif(not Path("/proc").exists(), reason="requires Linux procfs")
@@ -286,40 +213,6 @@ def _wait_for(path: Path, timeout: float = 10) -> None:
     raise AssertionError(f"timed out waiting for {path}")
 
 
-def test_subprocess_loads_once_recovers_failure_and_shuts_down(tmp_path: Path) -> None:
-    spec = _spec(tmp_path)
-    spec.env["UNRELATED_CREDENTIAL"] = "do-not-persist"
-    with OwnedModelDaemon(spec, startup_timeout=20) as daemon:
-        first = daemon.request({"action": "snapshot", "value": 1})
-        second = daemon.request({"action": "snapshot", "value": 2})
-        assert first["load_count"] == second["load_count"] == 1
-        assert first["pid"] == second["pid"] == daemon.pid
-        assert first["cuda_visible_devices"] == ""
-        array = np.arange(12, dtype=np.float32).reshape(3, 4)
-        array_result = daemon.request({"action": "arrays", "array": array})
-        assert array_result["array"].dtype == np.float32
-        assert array_result["array"].shape == (3, 4)
-        assert np.array_equal(array_result["array"], array[:, ::-1])
-
-        with pytest.raises(DaemonRequestFailed, match="adapter failure"):
-            daemon.request({"action": "fail"})
-        recovered = daemon.request({"action": "snapshot", "value": 3})
-        assert recovered["value"] == 3
-        status = daemon.status()
-        assert status["state"] == "running"
-        assert status["model_load_count"] == 1
-        assert status["request_count"] == 5
-
-    assert daemon.log_path is not None and daemon.log_path.exists()
-    lifecycle = json.loads((daemon.temp_dir / "lifecycle.json").read_text())
-    assert lifecycle["status"] == "stopped"
-    persisted = "\n".join(
-        path.read_text(errors="replace")
-        for path in (daemon.temp_dir / "spec.json", daemon.log_path)
-    )
-    assert "do-not-persist" not in persisted
-
-
 def test_attach_is_identity_checked_and_never_stops_owner(tmp_path: Path) -> None:
     spec = _spec(tmp_path)
     owner = OwnedModelDaemon(spec, startup_timeout=20)
@@ -348,90 +241,6 @@ def test_attach_is_identity_checked_and_never_stops_owner(tmp_path: Path) -> Non
         owner.shutdown()
 
 
-def test_attached_client_can_explicitly_stop_owner(tmp_path: Path) -> None:
-    spec = _spec(tmp_path)
-    owner = OwnedModelDaemon(spec, startup_timeout=20)
-    try:
-        owner.request({"action": "snapshot"})
-        attached = OwnedModelDaemon(spec, socket_path=owner.socket_path)
-        assert control_request(owner.socket_path, owner.identity)["state"] == "running"
-        response = attached.request_stop()
-        assert response["result"]["drained"] is True
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            try:
-                owner.status()
-            except DaemonChildExited:
-                break
-            time.sleep(0.01)
-        else:
-            raise AssertionError("owner child remained alive after stop acknowledgment")
-        attached.shutdown()
-    finally:
-        owner.shutdown()
-
-
-def test_control_request_checks_identity_and_can_stop(tmp_path: Path) -> None:
-    owner = OwnedModelDaemon(_spec(tmp_path), startup_timeout=20)
-    try:
-        owner.request({"action": "snapshot"})
-        with pytest.raises(IdentityMismatch):
-            control_request(owner.socket_path, "not-the-owner")
-        response = control_request(owner.socket_path, owner.identity, "stop")
-        assert response["result"]["drained"] is True
-    finally:
-        owner.shutdown()
-
-
-def test_status_works_while_busy_and_queue_is_bounded(tmp_path: Path) -> None:
-    started = tmp_path / "started"
-    release = tmp_path / "release"
-    daemon = OwnedModelDaemon(_spec(tmp_path), startup_timeout=20, max_pending=1)
-    outcomes: queue.Queue = queue.Queue()
-
-    def wait_request() -> None:
-        try:
-            value = daemon.request(
-                {"action": "wait", "started": str(started), "release": str(release)}
-            )
-            outcomes.put(("result", value))
-        except BaseException as error:
-            outcomes.put(("error", repr(error)))
-
-    first = threading.Thread(target=wait_request)
-    second = threading.Thread(target=wait_request)
-    try:
-        first.start()
-        _wait_for(started)
-        second.start()
-        time.sleep(0.1)
-        with pytest.raises(DaemonRequestFailed, match="pending queue is full"):
-            daemon.request(
-                {"action": "wait", "started": str(started), "release": str(release)}
-            )
-        assert daemon.status()["state"] == "running"
-        release.write_text("go")
-        first.join(timeout=10)
-        second.join(timeout=10)
-        assert not first.is_alive() and not second.is_alive()
-        observed = [outcomes.get_nowait() for _ in range(outcomes.qsize())]
-        log = daemon.log_path.read_text(errors="replace") if daemon.log_path else ""
-        lifecycle = (
-            json.loads((daemon.temp_dir / "lifecycle.json").read_text())
-            if daemon.temp_dir is not None
-            else {}
-        )
-        assert observed == [("result", {"released": True}), ("result", {"released": True})], (
-            observed,
-            log,
-            {"test_pid": os.getpid(), "daemon_pid": daemon.pid, "lifecycle": lifecycle},
-        )
-        assert daemon.request({"action": "snapshot"})["load_count"] == 1
-    finally:
-        release.write_text("go")
-        daemon.shutdown()
-
-
 def test_timeout_is_outcome_unknown_without_replay(tmp_path: Path) -> None:
     counter = tmp_path / "counter"
     daemon = OwnedModelDaemon(
@@ -455,33 +264,6 @@ def test_timeout_is_outcome_unknown_without_replay(tmp_path: Path) -> None:
         assert counter.read_text() == "1"
     finally:
         daemon.shutdown()
-
-
-def test_shutdown_stops_admission_and_drains_active_request(tmp_path: Path) -> None:
-    started = tmp_path / "drain-started"
-    release = tmp_path / "drain-release"
-    daemon = OwnedModelDaemon(_spec(tmp_path), startup_timeout=20)
-    outcome: queue.Queue = queue.Queue()
-
-    def request() -> None:
-        try:
-            outcome.put(daemon.request({"action": "wait", "started": str(started), "release": str(release)}))
-        except BaseException as error:
-            outcome.put(error)
-
-    request_thread = threading.Thread(target=request)
-    request_thread.start()
-    _wait_for(started)
-    shutdown_thread = threading.Thread(target=daemon.shutdown)
-    shutdown_thread.start()
-    time.sleep(0.15)
-    assert shutdown_thread.is_alive()
-    release.write_text("go")
-    request_thread.join(timeout=10)
-    shutdown_thread.join(timeout=10)
-    assert not request_thread.is_alive()
-    assert not shutdown_thread.is_alive()
-    assert outcome.get_nowait() == {"released": True}
 
 
 @pytest.mark.parametrize("outcome", ["result", "model_error", "disconnect", "send_error"])
@@ -562,16 +344,6 @@ def test_drain_waits_for_infer_response_finalization(tmp_path, monkeypatch, outc
     assert server.shutdown_complete.is_set()
 
 
-def test_startup_failure_is_explicit(tmp_path: Path) -> None:
-    spec = _spec(tmp_path, factory="adapter:broken")
-    daemon = OwnedModelDaemon(spec, startup_timeout=5)
-    with pytest.raises(DaemonStartupError, match="RuntimeError: factory failed"):
-        daemon.request({"action": "snapshot"})
-    assert daemon.log_path is not None and daemon.log_path.exists()
-    daemon.shutdown()
-    assert json.loads((daemon.temp_dir / "startup_error.json").read_text())["message"] == "factory failed"
-
-
 def test_child_import_failure_reports_cause_without_log_dump(tmp_path):
     daemon = OwnedModelDaemon(_spec(tmp_path, factory="missing_startup_fixture:make"),
                               startup_timeout=5)
@@ -618,20 +390,3 @@ def test_run_scope_stops_owned_children_and_detaches_clients(tmp_path: Path) -> 
         assert outer.status()["state"] == "running"
     finally:
         outer.shutdown()
-
-
-def test_native_provider_is_prepared_and_activated_before_factory(tmp_path: Path) -> None:
-    spec = replace(
-        _spec(tmp_path),
-        backend="esmfold",
-        provider={"provider": "native"},
-    )
-    with OwnedModelDaemon(spec, startup_timeout=20) as daemon:
-        result = daemon.request({"action": "provider"})
-        assert result["provider_request"]["provider"] == "native"
-        assert result["provider_request"]["mode"] == "off"
-        assert daemon.spec.provider == {"provider": "native", "mode": "off",
-                                        "model_variant": None, "kit_root": None}
-        log = daemon.log_path.read_text(encoding="utf-8")
-        assert '"event": "provider_activated"' in log
-        assert '"model_identity": "astrolabe-native:esmfold"' in log

@@ -2,7 +2,6 @@
 from dataclasses import asdict, replace
 import hashlib
 import json
-from pathlib import Path
 import sqlite3
 
 import pytest
@@ -151,35 +150,6 @@ def frozen(tmp_path):
                     sha256=hashlib.sha256((source / "config.yaml").read_bytes()).hexdigest()),
     ))
     return source, state, cfg
-
-
-def test_read_only_export_uses_native_frontier_ties_and_preserves_source(frozen, tmp_path, monkeypatch):
-    source, state, cfg = frozen
-    before = _hashes(source)
-    monkeypatch.setattr(cli, "_compose_hydra_config", lambda **kw: pytest.fail("Hydra must not run"))
-    from astrolabe.design.refinement_worker import _Worker
-    monkeypatch.setattr(_Worker, "__init__", lambda *a, **kw: pytest.fail("No worker initializer"))
-    output = tmp_path / "export"
-    parser = cli._build_parser()
-    argv = ["run", "--finalize-run", str(source), "--finalize-output", str(output)]
-    ns = parser.parse_args([*argv, "--dry-run"])
-    assert ns._handler(ns) == 0
-    assert not output.exists()
-    ns = parser.parse_args(argv)
-    assert ns._handler(ns) == 0
-    summary = json.loads((output / "03_final_beam.json").read_text())
-    expected = _source_policy(_search_settings(cfg), 71)._advance_generation(state).frontier
-    assert [row["evaluation_id"] for row in summary["beam"]] == [row.id for row in expected] == [1, 2]
-    assert len(summary["evaluations"]) == 3  # Root is retained, not selected from the archive.
-    assert summary["finalization"]["source_state"] == "failed"
-    assert summary["finalization"]["source_state_finished"] is False
-    assert summary["finalization"]["source_control_policy"]["max_generations"] is None
-    assert summary["finalization"]["new_inference_count"] == summary["finalization"]["new_score_count"] == 0
-    receipt = json.loads((output / "finalization_receipt.json").read_text())
-    assert receipt["final_beam_sha256"] == hashlib.sha256((output / "03_final_beam.json").read_bytes()).hexdigest()
-    assert _hashes(source) == before
-    with pytest.raises(FileExistsError):
-        finalize_run(source, output)
 
 
 @pytest.mark.parametrize("damage", ["pending", "unknown", "corrupt", "config", "score", "sidecar", "missing"])

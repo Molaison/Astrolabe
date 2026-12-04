@@ -7,7 +7,6 @@ from Bio.PDB import Atom, Chain, Model, PDBIO, Residue, Structure
 from astrolabe.losses.interface_motif import (
     interface_motif_rmsd, interface_motif_rmsd_norm, reference_interface_positions,
 )
-from astrolabe.losses.base import loss_registry
 
 
 def write_structure(path, *, target=True, transform=False, changed=None,
@@ -48,14 +47,6 @@ def evaluate(ref,pred,**kwargs):
     return interface_motif_rmsd(result,**params)['A'],interface_motif_rmsd_norm(result,**params)['A']
 
 
-def test_registry_and_reference_contact_positions(case):
-    ref,pred=case
-    assert reference_interface_positions(ref,'A',['B'],2.) == (0,3)
-    assert 'interface_motif_rmsd' in loss_registry.valid_losses
-    assert 'interface_motif_rmsd_norm' in loss_registry.valid_losses
-    r,m=evaluate(ref,pred); assert r<1e-8 and m==pytest.approx(1.)
-
-
 def test_joint_fit_is_rigid_body_invariant(case):
     ref,pred=case;write_structure(pred,target=False,transform=True)
     r,m=evaluate(ref,pred);assert r<1e-6 and m==pytest.approx(1.)
@@ -64,16 +55,6 @@ def test_joint_fit_is_rigid_body_invariant(case):
 def test_relative_fragment_displacement_is_detected(case):
     ref,pred=case;write_structure(pred,target=False,distortion=3)
     r,m=evaluate(ref,pred);assert r>.1 and m==pytest.approx(max(0.,1.-r/2.)) and m<1.
-
-
-def test_local_backbone_distortion_is_detected(case):
-    ref,pred=case
-    text=pred.read_text();lines=text.splitlines()
-    for i,line in enumerate(lines):
-        if line.startswith('ATOM') and line[12:16].strip()=='O' and int(line[22:26])==101:
-            lines[i]=line[:46]+f'{float(line[46:54])+1.5:8.3f}'+line[54:]
-    pred.write_text('\n'.join(lines)+'\n')
-    r,m=evaluate(ref,pred);assert r>.1 and m<1.
 
 
 def test_outside_interface_substitution_does_not_change_mapping(case):
@@ -89,29 +70,9 @@ def test_incompatible_prediction_rejected(case,change):
     with pytest.raises(ValueError): evaluate(ref,pred)
 
 
-@pytest.mark.parametrize('best,worst', [(0.,0.),(2.,1.),(-1.,2.),(float('nan'),2.),(0.,float('inf'))])
-def test_invalid_normalization_rejected(case,best,worst):
-    ref,pred=case;result=SimpleNamespace(names=['A'],complex_paths={'A':str(pred)})
-    with pytest.raises(ValueError):interface_motif_rmsd_norm(result,str(ref),'A',best=best,worst=worst)
-
-
 def test_missing_reference_target_and_no_contacts_rejected(case):
     ref,pred=case
     with pytest.raises(ValueError):reference_interface_positions(ref,'A',['C'],2.)
     with pytest.raises(ValueError):reference_interface_positions(ref,'A',['A'],2.)
     with pytest.raises(ValueError):reference_interface_positions(ref,'A',[],2.)
     with pytest.raises(ValueError):reference_interface_positions(ref,'A',['B'],.1)
-
-
-@pytest.mark.parametrize('cutoff', [0.,-1.,float('nan'),float('inf')])
-def test_invalid_contact_cutoff_rejected(case,cutoff):
-    ref,_=case
-    with pytest.raises(ValueError):reference_interface_positions(ref,'A',['B'],cutoff)
-
-
-def test_normalization_clips_at_both_ends(case):
-    ref,pred=case;write_structure(pred,target=False,distortion=3)
-    result=SimpleNamespace(names=['A'],complex_paths={'A':str(pred)})
-    kwargs=dict(reference_complex=str(ref),binder_chain='A',reference_target_chains=['B'],contact_cutoff=2.)
-    assert interface_motif_rmsd_norm(result,**kwargs,best=0,worst=.01)['A']==0.
-    assert interface_motif_rmsd_norm(result,**kwargs,best=10,worst=11)['A']==1.

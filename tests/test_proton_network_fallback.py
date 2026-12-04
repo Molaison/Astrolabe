@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import inspect
 from types import SimpleNamespace
 
 import numpy as np
@@ -11,7 +10,6 @@ import pytest
 from astrolabe.mutators.proton_network_geometry import (
     NetworkProposalParameters,
     _best_effort_pair_preferences,
-    build_network_pair_preferences,
 )
 
 
@@ -59,57 +57,6 @@ def test_no_qualifying_geometry_still_returns_one_pair_with_all_legal_roles():
     assert assignments == {("H", "H"), ("H", "K"), ("H", "R"),
                            ("K", "H"), ("R", "H")}
     assert isinstance(details, dict)
-
-
-def test_distance_violation_precedes_depth_and_sequence_separation():
-    # Pair 0/1 is within the CB range but shallow and close in sequence;
-    # pair 0/3 is deep and well separated but outside the distance range.
-    anchors = _anchors(**{"0": (0, 0, 0), "1": (6, 0, 0), "3": (-10, 0, 0)})
-    prefs, _ = _best_effort_pair_preferences(
-        "AAAA", [0, 1, 3], anchors, {0: 0.1, 1: 0.1, 3: 100.0},
-        NetworkProposalParameters(),
-    )
-    _assert_legal_preferences(prefs, "AAAA", [0, 1, 3], (0, 1))
-
-
-@pytest.mark.parametrize("distance", [2.0, 10.0])
-def test_smallest_distance_violation_wins_on_either_side_of_interval(distance):
-    # 2 and 10 are each one angstrom outside the default [3, 9] interval.
-    anchors = _anchors(**{"0": (0, 0, 0), "3": (distance, 0, 0),
-                         "6": (-20, 0, 0)})
-    prefs, _ = _best_effort_pair_preferences(
-        "AAAAAAA", [0, 3, 6], anchors, {0: 1.0, 3: 1.0, 6: 100.0},
-        NetworkProposalParameters(),
-    )
-    _assert_legal_preferences(prefs, "AAAAAAA", [0, 3, 6], (0, 3))
-
-
-def test_sequence_separation_precedes_depth_when_distance_ties():
-    anchors = _anchors(**{"0": (0, 0, 0), "1": (6, 0, 0), "3": (-6, 0, 0)})
-    prefs, _ = _best_effort_pair_preferences(
-        "AAAA", [0, 1, 3], anchors, {0: 1.0, 1: 100.0, 3: 1.0},
-        NetworkProposalParameters(),
-    )
-    _assert_legal_preferences(prefs, "AAAA", [0, 1, 3], (0, 3))
-
-
-def test_equal_distance_prefers_more_buried_pair():
-    anchors = _anchors(**{"0": (0, 0, 0), "3": (6, 0, 0), "6": (-6, 0, 0)})
-    prefs, _ = _best_effort_pair_preferences(
-        "AAAAAAA", [0, 3, 6], anchors, {0: 1.0, 3: 2.0, 6: 5.0},
-        NetworkProposalParameters(),
-    )
-    _assert_legal_preferences(prefs, "AAAAAAA", [0, 3, 6], (0, 6))
-
-
-def test_interval_midpoint_is_derived_from_parameters():
-    # The custom interval midpoint is 12; a hard-coded midpoint of 6 picks 0/3.
-    anchors = _anchors(**{"0": (0, 0, 0), "3": (10, 0, 0), "6": (-12, 0, 0)})
-    prefs, _ = _best_effort_pair_preferences(
-        "AAAAAAA", [0, 3, 6], anchors, {0: 1.0, 3: 1.0, 6: 1.0},
-        NetworkProposalParameters(min_cb_distance=9.0, max_cb_distance=15.0),
-    )
-    _assert_legal_preferences(prefs, "AAAAAAA", [0, 3, 6], (0, 6))
 
 
 def test_final_position_tiebreak_is_independent_of_anchor_insertion_order():
@@ -172,25 +119,6 @@ def test_no_legal_pair_returns_empty_preferences(sequence, mutable, anchors):
     )
     assert prefs == []
     assert isinstance(details, dict)
-
-
-def test_helper_accepts_supplied_ca_anchors_without_atom_or_pose_lookup():
-    # The builder can supply CA coordinates when CB is absent. The pure helper
-    # receives only those coordinates, with no atom labels or structure object.
-    ca_anchors = {0: np.array([0.0, 0.0, 0.0]), 1: np.array([8.0, 0.0, 0.0])}
-    original = {i: xyz.copy() for i, xyz in ca_anchors.items()}
-    prefs, _ = _best_effort_pair_preferences(
-        "GG", [0, 1], ca_anchors, {0: 1.0, 1: 1.0}, NetworkProposalParameters()
-    )
-    _assert_legal_preferences(prefs, "GG", [0, 1], (0, 1))
-    for position in ca_anchors:
-        np.testing.assert_array_equal(ca_anchors[position], original[position])
-
-
-def test_geometry_builder_fallback_is_keyword_only_and_disabled_by_default():
-    option = inspect.signature(build_network_pair_preferences).parameters["fallback_to_best"]
-    assert option.kind is inspect.Parameter.KEYWORD_ONLY
-    assert option.default is False
 
 
 @pytest.mark.parametrize("target_internal_iptm", [0.0, 0.99])

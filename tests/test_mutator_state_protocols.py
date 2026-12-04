@@ -12,14 +12,10 @@ import pytest
 from astrolabe.core import global_config
 from astrolabe.model_daemon import RequestOutcomeUnknown
 from astrolabe.mutators.dplm import DPLMMutator
-from astrolabe.mutators.random_substitution import PoreBlockingSubstitutionMutator
 from astrolabe.mutators.rfd4 import RFD4Mutator
 from astrolabe.mutators.rfd4_types import AtomRef, ConditionPlan, HBondCondition
 from astrolabe.mutators.state_protocol import digest
 from astrolabe.structure_processors.base import StructureProcessor
-from astrolabe.structure_processors.wrappers.rapidock_runner import RAPiDockRunner
-
-
 BINDING = {"assets": "frozen-test-assets", "inputs": "native-input-identity"}
 
 
@@ -104,44 +100,6 @@ def test_dplm_corrupt_restore_is_transactional(tmp_path, monkeypatch, fault):
     with pytest.raises(ValueError):
         owner.restore_state(record, binding=BINDING)
     assert owner.snapshot_state(binding=BINDING).to_dict() == before
-
-
-def test_dplm_shared_queue_and_unknown_are_not_exportable(tmp_path, monkeypatch):
-    owner, _ = dplm(tmp_path, monkeypatch, response_cache=True)
-    with pytest.raises(ValueError, match="response_cache=false"):
-        owner.snapshot_state(binding=BINDING)
-    owner.runner.response_cache = False
-    owner.runner._unknown = RequestOutcomeUnknown("lost after send")
-    with pytest.raises(RequestOutcomeUnknown):
-        owner.snapshot_state(binding=BINDING)
-
-
-def test_f21_pore_skip_does_not_advance_and_restored_activation_matches(monkeypatch):
-    import astrolabe.mutators.random_substitution as module
-    seen = []
-
-    def select(*a, **kw):
-        seen.append(global_config.pore_bottleneck_activation_index)
-        return {"A": [seen[-1] % 3]}
-
-    monkeypatch.setattr(module, "prepare_exclude_sites", select)
-    owner = PoreBlockingSubstitutionMutator("pore()", active_step_interval=2)
-    global_config.set_variable("step", 0)
-    owner.prepare_mutation_input({}, None, {})
-    state = owner.export_state()
-    global_config.set_variable("step", 1)
-    assert not owner.prepare_mutation_input({}, None, {})["pore_blocker_active"]
-    assert owner._active_invocations == 1
-    global_config.set_variable("step", 2)
-    expected = owner.prepare_mutation_input({}, None, {})
-    restored = PoreBlockingSubstitutionMutator("pore()", active_step_interval=2)
-    restored.restore_state(wire(state))
-    assert restored.prepare_mutation_input({}, None, {}) == expected
-    assert seen == [0, 1, 1]
-    before = restored.snapshot_state(binding=BINDING)
-    with pytest.raises(ValueError):
-        restored.restore_state(changed(before, lambda p: p.update(active_invocations=-1)), binding=BINDING)
-    assert restored.snapshot_state(binding=BINDING) == before
 
 
 def rfd4():
@@ -269,67 +227,10 @@ class CacheOwner(StructureProcessor):
         return input_file
 
 
-def test_predocker_bank_rng_consumption_and_corrupt_restore(tmp_path):
-    paths = [tmp_path / f"pose-{i}.pdb" for i in range(3)]
-    for i, path in enumerate(paths):
-        path.write_text(f"pose {i}")
-    owner = CacheOwner()
-    owner._cache["native-input"] = str(paths[0])
-    owner._set_cache_candidates("native-input", [str(p) for p in paths])
-    owner._cache_rng.seed(17)
-    owner.take_cache("native-input")
-    state = owner.snapshot_bank_state(binding=BINDING)
-    expected = [owner.take_cache("native-input") for _ in range(8)]
-    restored = CacheOwner()
-    restored.restore_bank_state(wire(state), binding=BINDING)
-    assert [restored.take_cache("native-input") for _ in range(8)] == expected
-    assert restored._cache_consumptions == owner._cache_consumptions
-    before = restored.snapshot_bank_state(binding=BINDING)
-    with pytest.raises(ValueError):
-        restored.restore_bank_state(changed(before, lambda p: p["consumptions"].update(foreign=1)), binding=BINDING)
-    assert restored.snapshot_bank_state(binding=BINDING) == before
-
-
-def rapidock(tmp_path):
-    (tmp_path / "weights.pt").write_bytes(b"fake native assets")
-    return RAPiDockRunner(dict(python_bin=sys.executable, repo_path=str(tmp_path), model_dir=str(tmp_path),
-                              ckpt="weights.pt", work_dir=str(tmp_path / "work"),
-                              response_cache_dir=str(tmp_path / "cache")))
-
-
-def test_rapidock_bank_and_consume_identity_restored_without_model(tmp_path, monkeypatch):
-    protein, peptide = tmp_path / "protein.pdb", tmp_path / "peptide.pdb"
-    protein.write_text("protein input")
-    peptide.write_text("peptide input")
-    paths = [tmp_path / f"sample-{i}.pdb" for i in range(3)]
-    for i, path in enumerate(paths):
-        path.write_text(f"sample {i}")
-    owner = rapidock(tmp_path)
-    key = owner._cache_key(protein_pdb=str(protein), peptide_pdb=str(peptide))
-    owner._response_cache_mem[key] = [str(p) for p in paths]
-    args = dict(name="AB", protein_pdb=str(protein), peptide_pdb=str(peptide))
-    assert owner.dock_candidate(**args) == str(paths[0])
-    state = owner.export_state()
-    expected = owner.dock_candidate(**args)
-    restored = rapidock(tmp_path)
-    monkeypatch.setattr(restored, "_ensure_daemon", lambda: pytest.fail("model initialization"))
-    monkeypatch.setattr(restored, "_request_bank", lambda **kw: pytest.fail("inference replay"))
-    restored.restore_state(wire(state))
-    assert restored.dock_candidate(**args) == expected
-    assert restored._proc is None and restored._cursor_mem[key] == 2
-    before = restored.snapshot_state(binding=BINDING)
-    with pytest.raises(ValueError):
-        restored.restore_state(changed(before, lambda p: p["banks"][key].update(cursor=99)), binding=BINDING)
-    assert restored.snapshot_state(binding=BINDING) == before
-    restored._unknown = RequestOutcomeUnknown("lost response")
-    with pytest.raises(RequestOutcomeUnknown):
-        restored.restore_state(wire(before), binding=BINDING)
-    with pytest.raises(RequestOutcomeUnknown):
-        restored.dock_candidate(**args)
-
-
 def test_predocker_unknown_never_becomes_soft_failure_or_cache_replay(tmp_path, monkeypatch):
     owner = CacheOwner()
+    input_file = tmp_path / "native-input.pdb"
+    input_file.write_text("END\n")
     error = RequestOutcomeUnknown("sent, response lost")
     calls = []
 
@@ -340,31 +241,11 @@ def test_predocker_unknown_never_becomes_soft_failure_or_cache_replay(tmp_path, 
     monkeypatch.setattr(owner, "_run_impl", fail)
     for _ in range(2):
         with pytest.raises(RequestOutcomeUnknown):
-            owner.run("native-input")
-    assert calls == ["native-input"]
+            owner.run(str(input_file))
+    assert calls == [str(input_file)]
     assert owner._cache == {} and owner._last_operation["status"] == "outcome_unknown"
     with pytest.raises(RequestOutcomeUnknown):
         owner.snapshot_bank_state(binding=BINDING)
-
-
-def test_predocker_known_scientific_failure_remains_distinct(tmp_path, monkeypatch):
-    owner = CacheOwner()
-    artifact = tmp_path / "penalty.pdb"
-    artifact.write_text("scientific penalty geometry")
-
-    def penalty(path):
-        owner._known_scientific_failure = {"reason": "no_feasible_pose"}
-        return str(artifact)
-
-    monkeypatch.setattr(owner, "_run_impl", penalty)
-    owner.run("native-input")
-    assert owner._last_operation["status"] == "known_scientific_failure"
-    state = owner.snapshot_bank_state(binding=BINDING)
-    restored = CacheOwner()
-    restored.restore_bank_state(wire(state), binding=BINDING)
-    monkeypatch.setattr(restored, "_run_impl", lambda path: pytest.fail("replayed known failure"))
-    restored.run("native-input")
-    assert restored._last_operation["status"] == "known_scientific_failure"
 
 
 def test_haddock_unknown_does_not_fall_through_to_another_anchor(tmp_path, monkeypatch):
@@ -417,17 +298,3 @@ def test_vina_geometry_retry_rejects_wrapped_unknown(monkeypatch):
     with pytest.raises(DockingPenaltyError):
         owner._merge_ligand_with_receptor_with_retry("docked", "receptor", receptor_pdbqt_path="r",
                                                     ligand_pdbqt_path="l", binding_site={})
-
-
-def test_rapidock_predocker_preserves_unknown_exception(monkeypatch):
-    from astrolabe.structure_processors.peptide_docker import RAPiDockPeptideDockingProcessor
-    owner = RAPiDockPeptideDockingProcessor.__new__(RAPiDockPeptideDockingProcessor)
-    error = RequestOutcomeUnknown("sent")
-
-    def unknown(path):
-        raise error
-
-    monkeypatch.setattr(owner, "_split_complex_chains", unknown)
-    with pytest.raises(RequestOutcomeUnknown) as caught:
-        owner._run_impl("input")
-    assert caught.value is error

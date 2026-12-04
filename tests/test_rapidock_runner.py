@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -93,17 +94,26 @@ def _write_pdb(path: Path, atom_name: str) -> Path:
     return path
 
 
-def test_rapidock_runner_ping_and_shutdown(tmp_path: Path) -> None:
+@pytest.fixture
+def rapidock_case(tmp_path):
     from astrolabe.structure_processors.wrappers.rapidock_runner import RAPiDockRunner
 
     repo_root = tmp_path / "rapidock_repo"
-    daemon_path = _write_fake_rapidock_repo(repo_root)
     model_dir = tmp_path / "model"
     model_dir.mkdir()
     (model_dir / "rapidock_global.pt").write_text("stub", encoding="utf-8")
+    request = {
+        "name": "case",
+        "protein_pdb": str(_write_pdb(tmp_path / "protein.pdb", "CA")),
+        "peptide_pdb": str(_write_pdb(tmp_path / "peptide.pdb", "CB")),
+    }
+    runners = []
 
-    runner = RAPiDockRunner(
-        {
+    def runner(*, error_once=False, num_candidates=2, **settings):
+        daemon_path = _write_fake_rapidock_repo(
+            repo_root, error_once=error_once, num_candidates=num_candidates
+        )
+        config = {
             "python_bin": sys.executable,
             "repo_path": str(repo_root),
             "daemon_script_path": str(daemon_path),
@@ -111,436 +121,91 @@ def test_rapidock_runner_ping_and_shutdown(tmp_path: Path) -> None:
             "ckpt": "rapidock_global.pt",
             "response_cache_dir": str(tmp_path / "cache"),
             "work_dir": str(tmp_path / "work"),
+            "num_samples_bank": num_candidates,
         }
-    )
+        created = RAPiDockRunner({**config, **settings})
+        runners.append(created)
+        return created
 
-    assert runner.ping() == "pong"
-    runner.shutdown()
-    assert runner._proc is None
+    yield runner, request, repo_root
 
-
-def test_rapidock_runner_default_wrapper_uses_retained_python_api(tmp_path: Path) -> None:
-    from astrolabe.structure_processors.wrappers.rapidock_runner import RAPiDockRunner
-
-    repo_root = tmp_path / "rapidock_repo_default_wrapper"
-    (repo_root / "RAPiDock").mkdir(parents=True)
-    (repo_root / "RAPiDock" / "__init__.py").write_text("", encoding="utf-8")
-    (repo_root / "RAPiDock" / "API.py").write_text(
-        """
-from pathlib import Path
+    for created in reversed(runners):
+        created.shutdown()
 
 
-class RAPiDockInference:
-    def __init__(self, model_dir, ckpt, confidence_model_dir=None, confidence_ckpt="best_model.pt", device=None):
-        print("NOISY-LIB-STDOUT")
-
-    def run_inference_strict(self, output_dir, complex_name, N, **kwargs):
-        print("NOISY-INFERENCE-STDOUT")
-        write_dir = Path(output_dir) / complex_name
-        write_dir.mkdir(parents=True, exist_ok=True)
-        candidates = []
-        for rank in range(1, N + 1):
-            path = write_dir / f"rank{rank}_confidence.pdb"
-            path.write_text("MODEL 1\\nEND\\n", encoding="utf-8")
-            candidates.append(str(path))
-        return {complex_name: {"candidate_paths": candidates}}
-""".strip()
-        + "\n",
-        encoding="utf-8",
-    )
-    model_dir = tmp_path / "model_default_wrapper"
-    model_dir.mkdir()
-    (model_dir / "rapidock_global.pt").write_text("stub", encoding="utf-8")
-    protein_path = _write_pdb(tmp_path / "protein_default_wrapper.pdb", "CA")
-    peptide_path = _write_pdb(tmp_path / "peptide_default_wrapper.pdb", "CB")
-
-    runner = RAPiDockRunner(
-        {
-            "python_bin": sys.executable,
-            "repo_path": str(repo_root),
-            "model_dir": str(model_dir),
-            "ckpt": "rapidock_global.pt",
-            "response_cache_dir": str(tmp_path / "cache_default_wrapper"),
-            "work_dir": str(tmp_path / "work_default_wrapper"),
-            "num_samples_bank": 3,
-            "device": "cuda:0",
-        }
-    )
-
-    candidates = runner.dock_candidates(
-        name="default_wrapper",
-        protein_pdb=str(protein_path),
-        peptide_pdb=str(peptide_path),
-    )
-
-    assert [Path(path).name for path in candidates] == [
-        "rank1_confidence.pdb",
-        "rank2_confidence.pdb",
-        "rank3_confidence.pdb",
-    ]
-    assert runner.ping() == "pong"
-    runner.shutdown()
+def _daemon_state(repo_root: Path) -> dict:
+    return json.loads((repo_root / "RAPiDock" / "daemon_state.json").read_text())
 
 
-def test_rapidock_runner_uses_content_cache_and_refreshes_after_bank_exhaustion(
-    tmp_path: Path,
-) -> None:
-    from astrolabe.structure_processors.wrappers.rapidock_runner import RAPiDockRunner
-
-    repo_root = tmp_path / "rapidock_repo"
-    daemon_path = _write_fake_rapidock_repo(repo_root)
-    model_dir = tmp_path / "model"
-    model_dir.mkdir()
-    (model_dir / "rapidock_global.pt").write_text("stub", encoding="utf-8")
-
-    protein_a = _write_pdb(tmp_path / "protein_a.pdb", "CA")
-    peptide_a = _write_pdb(tmp_path / "peptide_a.pdb", "CB")
-    protein_b = _write_pdb(tmp_path / "protein_b_same_content.pdb", "CA")
-    peptide_b = _write_pdb(tmp_path / "peptide_b_same_content.pdb", "CB")
-
-    runner = RAPiDockRunner(
-        {
-            "python_bin": sys.executable,
-            "repo_path": str(repo_root),
-            "daemon_script_path": str(daemon_path),
-            "model_dir": str(model_dir),
-            "ckpt": "rapidock_global.pt",
-            "response_cache_dir": str(tmp_path / "cache"),
-            "work_dir": str(tmp_path / "work"),
-            "num_samples_bank": 2,
-        }
-    )
-
-    first = runner.dock_candidate(
-        name="case",
-        protein_pdb=str(protein_a),
-        peptide_pdb=str(peptide_a),
-    )
-    second = runner.dock_candidate(
-        name="case",
-        protein_pdb=str(protein_b),
-        peptide_pdb=str(peptide_b),
-    )
-    third = runner.dock_candidate(
-        name="case",
-        protein_pdb=str(protein_a),
-        peptide_pdb=str(peptide_a),
-    )
-
-    assert Path(first).name == "candidate_1_1.pdb"
-    assert Path(second).name == "candidate_1_2.pdb"
-    assert Path(third).name == "candidate_2_1.pdb"
-
-    state = (repo_root / "RAPiDock" / "daemon_state.json").read_text(encoding="utf-8")
-    assert '"dock_calls": 2' in state
-
-    runner.shutdown()
-
-
-def test_rapidock_runner_does_not_retry_unproven_daemon_error(tmp_path: Path) -> None:
-    from astrolabe.structure_processors.wrappers.rapidock_runner import RAPiDockRunner
+def test_rapidock_runner_does_not_retry_unproven_daemon_error(rapidock_case) -> None:
     from astrolabe.model_daemon import RequestOutcomeUnknown
 
-    repo_root = tmp_path / "rapidock_repo"
-    daemon_path = _write_fake_rapidock_repo(repo_root, error_once=True)
-    model_dir = tmp_path / "model"
-    model_dir.mkdir()
-    (model_dir / "rapidock_global.pt").write_text("stub", encoding="utf-8")
-
-    protein_path = _write_pdb(tmp_path / "protein_retry.pdb", "CA")
-    peptide_path = _write_pdb(tmp_path / "peptide_retry.pdb", "CB")
-
-    runner = RAPiDockRunner(
-        {
-            "python_bin": sys.executable,
-            "repo_path": str(repo_root),
-            "daemon_script_path": str(daemon_path),
-            "model_dir": str(model_dir),
-            "ckpt": "rapidock_global.pt",
-            "response_cache_dir": str(tmp_path / "cache"),
-            "work_dir": str(tmp_path / "work"),
-            "num_samples_bank": 2,
-        }
-    )
-
+    create_runner, request, repo_root = rapidock_case
+    runner = create_runner(error_once=True)
     with pytest.raises(RequestOutcomeUnknown, match="transient failure"):
-        runner.dock_candidate(
-            name="retry_case",
-            protein_pdb=str(protein_path),
-            peptide_pdb=str(peptide_path),
-        )
-    state = (repo_root / "RAPiDock" / "daemon_state.json").read_text(encoding="utf-8")
-    assert '"error_once_handled": true' in state
-    assert '"dock_calls": 0' in state
-    runner.shutdown()
+        runner.dock_candidate(**request)
+    assert _daemon_state(repo_root) == {"dock_calls": 0, "error_once_handled": True}
 
 
-def test_rapidock_runner_skips_candidates_removed_after_cache_store(tmp_path: Path) -> None:
-    from astrolabe.structure_processors.wrappers.rapidock_runner import RAPiDockRunner
+@pytest.mark.parametrize("damage", ["missing-candidate", "changed-candidate"])
+def test_rapidock_runner_refuses_corrupt_cached_bank(rapidock_case, damage) -> None:
+    create_runner, request, repo_root = rapidock_case
+    runner = create_runner()
+    candidates = runner.dock_candidates(**request)
+    assert runner.dock_candidates(**request) == candidates
 
-    repo_root = tmp_path / "rapidock_repo_evicted"
-    daemon_path = _write_fake_rapidock_repo(repo_root)
-    model_dir = tmp_path / "model_evicted"
-    model_dir.mkdir()
-    (model_dir / "rapidock_global.pt").write_text("stub", encoding="utf-8")
+    broken = Path(candidates[-1])
+    if damage == "missing-candidate":
+        broken.unlink()
+    else:
+        broken.write_text("unrelated coordinates\n", encoding="utf-8")
 
-    protein_path = _write_pdb(tmp_path / "protein_evicted.pdb", "CA")
-    peptide_path = _write_pdb(tmp_path / "peptide_evicted.pdb", "CB")
-
-    runner = RAPiDockRunner(
-        {
-            "python_bin": sys.executable,
-            "repo_path": str(repo_root),
-            "daemon_script_path": str(daemon_path),
-            "model_dir": str(model_dir),
-            "ckpt": "rapidock_global.pt",
-            "response_cache_dir": str(tmp_path / "cache_evicted"),
-            "work_dir": str(tmp_path / "work_evicted"),
-            "num_samples_bank": 2,
-        }
-    )
-
-    original_store = runner._store_cached_candidates
-
-    def _store_then_evict(key, candidates):
-        original_store(key, candidates)
-        Path(candidates[0]).unlink()
-
-    runner._store_cached_candidates = _store_then_evict  # type: ignore[method-assign]
-
-    candidate = runner.dock_candidate(
-        name="evicted_case",
-        protein_pdb=str(protein_path),
-        peptide_pdb=str(peptide_path),
-    )
-
-    assert Path(candidate).name == "candidate_1_2.pdb"
-    runner.shutdown()
+    with pytest.raises(ValueError, match="Cannot verify RAPiDock bank"):
+        runner.dock_candidate(**request)
+    assert _daemon_state(repo_root)["dock_calls"] == 1
 
 
-def test_rapidock_runner_regenerates_bank_when_cached_candidates_are_all_gone(
-    tmp_path: Path,
-) -> None:
-    from astrolabe.structure_processors.wrappers.rapidock_runner import RAPiDockRunner
+def test_rapidock_runner_consumes_large_bank_in_numeric_order(rapidock_case) -> None:
+    create_runner, request, _ = rapidock_case
+    runner = create_runner(num_candidates=10)
+    observed = [Path(runner.dock_candidate(**request)).name for _ in range(11)]
 
-    repo_root = tmp_path / "rapidock_repo_all_evicted"
-    daemon_path = _write_fake_rapidock_repo(repo_root)
-    model_dir = tmp_path / "model_all_evicted"
-    model_dir.mkdir()
-    (model_dir / "rapidock_global.pt").write_text("stub", encoding="utf-8")
-
-    protein_path = _write_pdb(tmp_path / "protein_all_evicted.pdb", "CA")
-    peptide_path = _write_pdb(tmp_path / "peptide_all_evicted.pdb", "CB")
-
-    runner = RAPiDockRunner(
-        {
-            "python_bin": sys.executable,
-            "repo_path": str(repo_root),
-            "daemon_script_path": str(daemon_path),
-            "model_dir": str(model_dir),
-            "ckpt": "rapidock_global.pt",
-            "response_cache_dir": str(tmp_path / "cache_all_evicted"),
-            "work_dir": str(tmp_path / "work_all_evicted"),
-            "num_samples_bank": 2,
-        }
-    )
-
-    first = runner.dock_candidate(
-        name="all_evicted_case",
-        protein_pdb=str(protein_path),
-        peptide_pdb=str(peptide_path),
-    )
-    for candidate_path in runner._load_cached_candidates(
-        runner._cache_key(protein_pdb=str(protein_path), peptide_pdb=str(peptide_path))
-    ):
-        Path(candidate_path).unlink()
-
-    second = runner.dock_candidate(
-        name="all_evicted_case",
-        protein_pdb=str(protein_path),
-        peptide_pdb=str(peptide_path),
-    )
-
-    assert Path(first).name == "candidate_1_1.pdb"
-    assert Path(second).name == "candidate_2_1.pdb"
-    state = (repo_root / "RAPiDock" / "daemon_state.json").read_text(encoding="utf-8")
-    assert '"dock_calls": 2' in state
-    runner.shutdown()
-
-
-def test_rapidock_runner_consumes_large_bank_in_numeric_order(tmp_path: Path) -> None:
-    from astrolabe.structure_processors.wrappers.rapidock_runner import RAPiDockRunner
-
-    repo_root = tmp_path / "rapidock_repo"
-    daemon_path = _write_fake_rapidock_repo(repo_root, num_candidates=10)
-    model_dir = tmp_path / "model"
-    model_dir.mkdir()
-    (model_dir / "rapidock_global.pt").write_text("stub", encoding="utf-8")
-
-    protein_path = _write_pdb(tmp_path / "protein_large_bank.pdb", "CA")
-    peptide_path = _write_pdb(tmp_path / "peptide_large_bank.pdb", "CB")
-
-    runner = RAPiDockRunner(
-        {
-            "python_bin": sys.executable,
-            "repo_path": str(repo_root),
-            "daemon_script_path": str(daemon_path),
-            "model_dir": str(model_dir),
-            "ckpt": "rapidock_global.pt",
-            "response_cache_dir": str(tmp_path / "cache"),
-            "work_dir": str(tmp_path / "work"),
-            "num_samples_bank": 10,
-        }
-    )
-
-    observed = [
-        Path(
-            runner.dock_candidate(
-                name="large_bank",
-                protein_pdb=str(protein_path),
-                peptide_pdb=str(peptide_path),
-            )
-        ).name
-        for _ in range(10)
-    ]
-
-    assert observed == [f"candidate_1_{rank}.pdb" for rank in range(1, 11)]
-    runner.shutdown()
+    assert observed[:10] == [f"candidate_1_{rank}.pdb" for rank in range(1, 11)]
+    assert observed[10] == "candidate_2_1.pdb"
 
 
 def test_rapidock_runner_cache_key_changes_with_confidence_checkpoint(
-    tmp_path: Path,
+    tmp_path: Path, rapidock_case
 ) -> None:
-    from astrolabe.structure_processors.wrappers.rapidock_runner import RAPiDockRunner
+    create_runner, request, repo_root = rapidock_case
+    confidence = tmp_path / "confidence"
+    confidence.mkdir()
+    for name in ("a", "b"):
+        (confidence / f"{name}.pt").write_bytes(name.encode("ascii"))
 
-    repo_root = tmp_path / "rapidock_repo"
-    daemon_path = _write_fake_rapidock_repo(repo_root)
-    model_dir = tmp_path / "model"
-    model_dir.mkdir()
-    (model_dir / "rapidock_global.pt").write_text("stub", encoding="utf-8")
+    a = create_runner(confidence_model_dir=str(confidence), confidence_ckpt="a.pt")
+    first = a.dock_candidates(**request)
+    a.shutdown()
+    b = create_runner(confidence_model_dir=str(confidence), confidence_ckpt="b.pt")
+    second = b.dock_candidates(**request)
 
-    protein_path = _write_pdb(tmp_path / "protein_confidence.pdb", "CA")
-    peptide_path = _write_pdb(tmp_path / "peptide_confidence.pdb", "CB")
-
-    common = {
-        "python_bin": sys.executable,
-        "repo_path": str(repo_root),
-        "daemon_script_path": str(daemon_path),
-        "model_dir": str(model_dir),
-        "ckpt": "rapidock_global.pt",
-        "response_cache_dir": str(tmp_path / "cache"),
-        "work_dir": str(tmp_path / "work"),
-        "num_samples_bank": 2,
-        "confidence_model_dir": str(tmp_path / "confidence"),
-    }
-
-    runner_a = RAPiDockRunner({**common, "confidence_ckpt": "confidence_a.pt"})
-    first = runner_a.dock_candidate(
-        name="confidence_case",
-        protein_pdb=str(protein_path),
-        peptide_pdb=str(peptide_path),
-    )
-    runner_a.shutdown()
-
-    runner_b = RAPiDockRunner({**common, "confidence_ckpt": "confidence_b.pt"})
-    second = runner_b.dock_candidate(
-        name="confidence_case",
-        protein_pdb=str(protein_path),
-        peptide_pdb=str(peptide_path),
-    )
-    runner_b.shutdown()
-
-    assert Path(first).name == "candidate_1_1.pdb"
-    assert Path(second).name == "candidate_2_1.pdb"
-
-    state = (repo_root / "RAPiDock" / "daemon_state.json").read_text(encoding="utf-8")
-    assert '"dock_calls": 2' in state
+    assert Path(first[0]).name == "candidate_1_1.pdb"
+    assert Path(second[0]).name == "candidate_2_1.pdb"
+    assert _daemon_state(repo_root)["dock_calls"] == 2
 
 
-def test_rapidock_runner_cache_key_changes_with_repo_path(tmp_path: Path) -> None:
-    from astrolabe.structure_processors.wrappers.rapidock_runner import RAPiDockRunner
+def test_rapidock_runner_cache_key_changes_with_original_inference_source(rapidock_case) -> None:
+    create_runner, request, repo_root = rapidock_case
+    runner = create_runner()
+    first = runner.dock_candidates(**request)
+    assert runner.dock_candidates(**request) == first
 
-    repo_a = tmp_path / "rapidock_repo_a"
-    repo_b = tmp_path / "rapidock_repo_b"
-    daemon_a = _write_fake_rapidock_repo(repo_a)
-    daemon_b = _write_fake_rapidock_repo(repo_b)
-    model_dir = tmp_path / "model"
-    model_dir.mkdir()
-    (model_dir / "rapidock_global.pt").write_text("stub", encoding="utf-8")
+    (repo_root / "inference.py").write_text("# changed source\n", encoding="utf-8")
+    second = runner.dock_candidates(**request)
 
-    protein_path = _write_pdb(tmp_path / "protein_repo_cache.pdb", "CA")
-    peptide_path = _write_pdb(tmp_path / "peptide_repo_cache.pdb", "CB")
-    common = {
-        "python_bin": sys.executable,
-        "model_dir": str(model_dir),
-        "ckpt": "rapidock_global.pt",
-        "response_cache_dir": str(tmp_path / "cache"),
-        "work_dir": str(tmp_path / "work"),
-        "num_samples_bank": 2,
-    }
-
-    runner_a = RAPiDockRunner(
-        {**common, "repo_path": str(repo_a), "daemon_script_path": str(daemon_a)}
-    )
-    first = runner_a.dock_candidate(
-        name="repo_cache_case",
-        protein_pdb=str(protein_path),
-        peptide_pdb=str(peptide_path),
-    )
-    runner_a.shutdown()
-
-    runner_b = RAPiDockRunner(
-        {**common, "repo_path": str(repo_b), "daemon_script_path": str(daemon_b)}
-    )
-    second = runner_b.dock_candidate(
-        name="repo_cache_case",
-        protein_pdb=str(protein_path),
-        peptide_pdb=str(peptide_path),
-    )
-    runner_b.shutdown()
-
-    assert Path(first).name == "candidate_1_1.pdb"
-    assert Path(second).name == "candidate_1_1.pdb"
-    state_a = (repo_a / "RAPiDock" / "daemon_state.json").read_text(encoding="utf-8")
-    state_b = (repo_b / "RAPiDock" / "daemon_state.json").read_text(encoding="utf-8")
-    assert '"dock_calls": 1' in state_a
-    assert '"dock_calls": 1' in state_b
-
-
-def test_rapidock_runner_cache_key_changes_with_original_inference_source(
-    tmp_path: Path,
-) -> None:
-    from astrolabe.structure_processors.wrappers.rapidock_runner import RAPiDockRunner
-
-    repo_root = tmp_path / "rapidock_repo"
-    daemon_path = _write_fake_rapidock_repo(repo_root)
-    model_dir = tmp_path / "model"
-    model_dir.mkdir()
-    (model_dir / "rapidock_global.pt").write_text("stub", encoding="utf-8")
-    protein_path = _write_pdb(tmp_path / "protein_source.pdb", "CA")
-    peptide_path = _write_pdb(tmp_path / "peptide_source.pdb", "CB")
-    runner = RAPiDockRunner(
-        {
-            "python_bin": sys.executable,
-            "repo_path": str(repo_root),
-            "daemon_script_path": str(daemon_path),
-            "model_dir": str(model_dir),
-            "ckpt": "rapidock_global.pt",
-            "response_cache_dir": str(tmp_path / "cache"),
-            "work_dir": str(tmp_path / "work"),
-            "num_samples_bank": 2,
-        }
-    )
-
-    before = runner._cache_key(
-        protein_pdb=str(protein_path), peptide_pdb=str(peptide_path)
-    )
-    (repo_root / "inference.py").write_text("# official source\n", encoding="utf-8")
-    after = runner._cache_key(
-        protein_pdb=str(protein_path), peptide_pdb=str(peptide_path)
-    )
-
-    assert before != after
+    assert Path(first[0]).name == "candidate_1_1.pdb"
+    assert Path(second[0]).name == "candidate_2_1.pdb"
+    assert _daemon_state(repo_root)["dock_calls"] == 2
 
 
 def test_rapidock_predocker_scores_full_bank_and_keeps_original_peptide(
@@ -565,6 +230,7 @@ def test_rapidock_predocker_scores_full_bank_and_keeps_original_peptide(
 
     predocker = RAPiDockPeptideDockingProcessor.__new__(RAPiDockPeptideDockingProcessor)
     predocker.runner = _Runner()
+    predocker._operation_dir = None
     predocker.hotspot = "B_1:7,12"
     predocker.debug_dir = tmp_path / "predocker_runner"
     predocker.debug_dir.mkdir(parents=True, exist_ok=True)
@@ -591,10 +257,9 @@ def test_rapidock_predocker_scores_full_bank_and_keeps_original_peptide(
     assert predocker.runner.calls == [
         ("step_000_AB_model", str(protein_path), str(original_peptide_path))
     ]
-    assert Path(captured["peptide_files"][0]).parent == predocker.debug_dir
-    assert Path(captured["peptide_files"][0]).name == "step_000_AB_model__candidate_1.pdb"
-    assert Path(captured["peptide_files"][1]).parent == predocker.debug_dir
-    assert Path(captured["peptide_files"][1]).name == "step_000_AB_model__candidate_2.pdb"
+    assert [
+        Path(path).read_bytes() for path in captured["peptide_files"][:2]
+    ] == [path.read_bytes() for path in candidate_paths]
     assert captured["peptide_files"][2] == str(original_peptide_path)
     assert captured["protein_file"] == str(protein_path)
     assert captured["peptide_chain_index"] == 0

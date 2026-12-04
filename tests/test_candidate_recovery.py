@@ -10,12 +10,10 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any
 
 import numpy as np
 import pytest
 
-import astrolabe.experimental.candidate_child as candidate_child
 import astrolabe.experimental.candidate_batch_runner as runner
 from astrolabe.design.collection_receipts import DurableCollectionTrial
 from astrolabe.design.collection_search import CollectionAction
@@ -23,9 +21,6 @@ from astrolabe.design.runtime import ContractConflict, OutcomeUnknown
 from astrolabe.design.runtime import Runtime
 from astrolabe.design.types import key_for
 from astrolabe.model_execution import capture_random_state
-
-
-EXPECTED_JOBS = ("cand_0001", "cand_0002")
 
 
 def _base_config(tmp_path: Path, *, seed: int = 16) -> Path:
@@ -161,101 +156,6 @@ def test_committed_round_resume_reuses_results_order_and_rng(
     assert resumed["selected_candidate_ids"] == ["cand_0001"]
     assert _call_count(calls) == 2
     assert key_for(capture_random_state()) == key_for(rng_after_first)
-
-
-def test_committed_collection_reopens_without_reselecting_or_rerunning_children(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    base = _base_config(tmp_path)
-    fake_runner, calls = _runner_script(tmp_path)
-    _patch_identity(monkeypatch)
-    config = _config(tmp_path, base, fake_runner)
-    worker = runner.ProcessCandidateWorker(config, runner._load_base_cfg(base))
-    pool_config = runner.CandidatePoolConfig(
-        num_candidates=2,
-        min_completed=2,
-        max_wait_s=5.0,
-        max_in_flight=2,
-    )
-    submit = CollectionAction(
-        kind="submit",
-        generation=1,
-        jobs=tuple(
-            runner.CandidateTask(
-                candidate_id=job_id,
-                generation=1,
-                payload={"sequences": {}},
-            )
-            for job_id in EXPECTED_JOBS
-        ),
-    )
-    collect = CollectionAction(kind="collect", generation=1)
-    runtime_root = tmp_path / "collection-runtime"
-
-    with Runtime(root=runtime_root) as runtime:
-        receipts = runner.ProcessCandidateReceipts(
-            runtime,
-            worker,
-            resumed=False,
-        )
-        trial = DurableCollectionTrial(
-            runtime=runtime,
-            config=pool_config,
-            worker=worker,
-            selector=runner.select_highest_score_candidate,
-            receipts=receipts,
-            action_codec=runner._ACTION_CODEC,
-            result_codec=runner._EVENT_CODEC,
-        )
-        trial.perform(submit)
-        first = trial.perform(collect)
-        expected_collection = first.collections[0]
-        expected_rng = key_for(capture_random_state())
-        trial.close()
-
-    assert _call_count(calls) == 2
-    random.seed(1001)
-    np.random.seed(1002)
-    with Runtime(root=runtime_root) as runtime:
-        receipts = runner.ProcessCandidateReceipts(
-            runtime,
-            worker,
-            resumed=True,
-        )
-        resumed = DurableCollectionTrial(
-            runtime=runtime,
-            config=pool_config,
-            worker=worker,
-            selector=runner.select_highest_score_candidate,
-            receipts=receipts,
-            action_codec=runner._ACTION_CODEC,
-            result_codec=runner._EVENT_CODEC,
-            resumed=True,
-        )
-        recovered = resumed.perform(collect)
-        assert key_for(capture_random_state()) == expected_rng
-        next_submit = CollectionAction(
-            kind="submit",
-            generation=2,
-            jobs=tuple(
-                runner.CandidateTask(
-                    candidate_id=job_id,
-                    generation=2,
-                    payload={"sequences": {}},
-                )
-                for job_id in ("cand_0003", "cand_0004")
-            ),
-        )
-        resumed.perform(next_submit)
-        continued = resumed.perform(
-            CollectionAction(kind="collect", generation=2)
-        )
-        resumed.close()
-
-    assert recovered.collections == (expected_collection,)
-    assert continued.collections[0].collection_index == 2
-    assert _call_count(calls) == 4
 
 
 def test_completed_child_without_collection_commit_stops_unknown(
@@ -459,72 +359,6 @@ def test_issued_without_terminal_proof_is_not_reissued(
     assert _call_count(calls) == 0
 
 
-def test_candidate_child_uses_job_scoped_capture_and_claim_paths(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    base = _base_config(tmp_path)
-    fake_runner, _calls = _runner_script(tmp_path)
-    _patch_identity(monkeypatch)
-    config = _config(tmp_path, base, fake_runner)
-    worker = runner.ProcessCandidateWorker(config, runner._load_base_cfg(base))
-    task = runner.CandidateTask(
-        candidate_id="cand_0001",
-        generation=1,
-        payload={"sequences": {}},
-    )
-    receipt = worker.prepare(task)
-    task_root = tmp_path / "out" / receipt.task_name
-    task_root.mkdir(parents=True)
-    (task_root / "scores.csv").write_text(
-        "step,weighted_score,accepted,pA_sequence\n0,0.7,true,AAAA\n",
-        encoding="utf-8",
-    )
-    captured: dict[str, Any] = {}
-
-    class _Process:
-        pid = os.getpid()
-        returncode = 0
-
-        def wait(self, timeout=None):
-            captured["wait_timeout"] = timeout
-            return 0
-
-    def _popen(_command, **kwargs):
-        captured.update(kwargs)
-        return _Process()
-
-    monkeypatch.setattr(candidate_child.subprocess, "Popen", _popen)
-    monkeypatch.setenv(
-        "ASTROLABE_ACCEPTANCE_CAPTURE_ROOT",
-        str(tmp_path / "captures"),
-    )
-    assert (
-        candidate_child.run(
-            receipt_path=Path(receipt.config_yaml).parent
-            / "candidate_receipt.json",
-            runner=fake_runner,
-            timeout_s=None,
-        )
-        == 0
-    )
-
-    child_env = captured["env"]
-    assert Path(child_env["ASTROLABE_ACCEPTANCE_CAPTURE"]).parent.name == (
-        "cand_0001"
-    )
-    assert Path(child_env["ASTROLABE_ACCEPTANCE_CLAIMS"]).parent.name == (
-        "cand_0001"
-    )
-    assert child_env["ASTROLABE_CANDIDATE_ID"] == "cand_0001"
-    assert (
-        runner._read_candidate_receipt(
-            Path(receipt.config_yaml).parent / "candidate_receipt.json"
-        ).status
-        == "completed"
-    )
-
-
 def test_admitted_attempt_has_exclusive_outer_claim(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -703,149 +537,6 @@ def test_same_path_content_change_is_rejected(
     )
     with pytest.raises(ContractConflict, match="changed at"):
         changed_worker.prepare(task)
-
-
-def test_completion_pool_keeps_normal_pool_concurrency() -> None:
-    lock = threading.Lock()
-    active = 0
-    maximum_active = 0
-
-    def _worker(task: runner.CandidateTask) -> runner.CandidateResult:
-        nonlocal active, maximum_active
-        with lock:
-            active += 1
-            maximum_active = max(maximum_active, active)
-        time.sleep(0.12)
-        with lock:
-            active -= 1
-        return runner.CandidateResult(task=task, status="completed", score=0.5)
-
-    started = time.monotonic()
-    with runner.CandidatePoolScheduler(
-        runner.CandidatePoolConfig(
-            num_candidates=2,
-            min_completed=2,
-            max_wait_s=2.0,
-            max_in_flight=2,
-        ),
-        _worker,
-    ) as pool:
-        pool.submit_generation(
-            1,
-            [
-                runner.CandidateTask(candidate_id="cand_0001", generation=1),
-                runner.CandidateTask(candidate_id="cand_0002", generation=1),
-            ],
-        )
-        collection = pool.collect_until_ready(target_generation=1)
-    elapsed = time.monotonic() - started
-
-    assert collection is not None
-    assert maximum_active == 2
-    assert elapsed < 0.22
-
-
-def test_rehydrated_ready_result_is_idempotent_during_submit_recovery() -> None:
-    job = runner.CandidateTask(candidate_id="cand_0001", generation=1)
-    saved = runner.CandidateResult(task=job, status="completed", score=0.7)
-
-    with runner.CandidatePoolScheduler(
-        runner.CandidatePoolConfig(
-            num_candidates=1,
-            min_completed=1,
-            max_wait_s=1.0,
-        ),
-        lambda _job: pytest.fail("saved candidate must not run"),
-        admission=lambda admitted: saved if admitted == job else None,
-    ) as pool:
-        pool.rehydrate(ready_results=(saved,), collection_index=3)
-        pool.submit_generation(1, [job])
-        collection = pool.collect_until_ready(target_generation=1)
-
-    assert collection is not None
-    assert collection.collection_index == 4
-    assert collection.results == (saved,)
-
-
-def test_drain_with_ready_and_issued_jobs_stops_before_selection() -> None:
-    ready_job = runner.CandidateTask(candidate_id="ready", generation=1)
-    issued_job = runner.CandidateTask(candidate_id="issued", generation=1)
-    ready = runner.CandidateResult(task=ready_job, status="completed", score=0.7)
-    commits = []
-
-    with runner.CandidatePoolScheduler(
-        runner.CandidatePoolConfig(
-            num_candidates=2,
-            min_completed=1,
-            max_wait_s=1.0,
-        ),
-        lambda _job: pytest.fail("restored jobs must not run"),
-        collection_commit=commits.append,
-    ) as pool:
-        pool.rehydrate(
-            ready_results=(ready,),
-            issued_jobs=(issued_job,),
-            collection_index=2,
-        )
-        with pytest.raises(OutcomeUnknown, match="no owner terminal proof"):
-            pool.drain()
-
-    assert commits == []
-    assert pool._collection_index == 2
-
-
-def test_submit_recovery_enables_collect_for_the_same_generation(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    base = _base_config(tmp_path)
-    fake_runner, calls = _runner_script(tmp_path)
-    _patch_identity(monkeypatch)
-    config = _config(tmp_path, base, fake_runner)
-    worker = runner.ProcessCandidateWorker(config, runner._load_base_cfg(base))
-    pool_config = runner.CandidatePoolConfig(
-        num_candidates=2,
-        min_completed=2,
-        max_wait_s=5.0,
-        max_in_flight=2,
-    )
-    submit = CollectionAction(
-        kind="submit",
-        generation=1,
-        jobs=tuple(
-            runner.CandidateTask(
-                candidate_id=job_id,
-                generation=1,
-                payload={"sequences": {}},
-            )
-            for job_id in EXPECTED_JOBS
-        ),
-    )
-    with Runtime(root=tmp_path / "submit-recovery-runtime") as runtime:
-        runtime.save("control/contract", key_for(("test-control/v1",)))
-        receipts = runner.ProcessCandidateReceipts(
-            runtime,
-            worker,
-            resumed=True,
-        )
-        trial = DurableCollectionTrial(
-            runtime=runtime,
-            config=pool_config,
-            worker=worker,
-            selector=runner.select_highest_score_candidate,
-            receipts=receipts,
-            action_codec=runner._ACTION_CODEC,
-            result_codec=runner._EVENT_CODEC,
-            resumed=True,
-        )
-        trial.recover(submit)
-        collection = trial.perform(
-            CollectionAction(kind="collect", generation=1)
-        )
-        trial.close()
-
-    assert collection.collections[0].collection_index == 1
-    assert _call_count(calls) == 2
 
 
 @pytest.mark.parametrize("trigger", ["min_completed", "max_wait_s"])

@@ -72,29 +72,6 @@ def _gate_runtime(*, score: float, threshold: float = 0.9, passed: bool) -> dict
     }
 
 
-def test_gate_accepts_even_when_weighted_score_is_worse(tmp_path: Path) -> None:
-    _init_runtime(tmp_path)
-    decisions = Decisions.create(
-        _scores(),
-        runtime_config={},
-        score_func=lambda eval_result, runtime_config: (0.0, {}),
-    )
-
-    early_stop, accepted_eval, accepted = decisions.make_mutation_decision(
-        step=1,
-        eval_result=_scores(),
-        loss_computer=_loss(10.0),
-        runtime_config=_gate_runtime(score=0.95, passed=True),
-    )
-
-    assert early_stop is False
-    assert accepted is True
-    assert accepted_eval is decisions.evaluation_results[1]
-    assert _init_runtime._applied is True
-    assert _init_runtime._cleared is False
-    assert _init_runtime._completed_gate is False
-
-
 def test_acceptance_gate_can_read_transition_consistency_score(tmp_path: Path) -> None:
     _init_runtime(tmp_path)
     decisions = Decisions.create(

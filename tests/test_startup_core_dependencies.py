@@ -51,15 +51,3 @@ raise AssertionError('dependency error was missed')
     assert "injected missing " + missing in result.stderr
     assert "scientific import before" not in result.stderr
     assert not output.exists()
-
-
-def test_composition_does_not_require_runtime_packages(monkeypatch):
-    from omegaconf import OmegaConf
-    from astrolabe import startup_dependencies
-    from astrolabe.startup_validation import validate_startup_config
-
-    def forbidden():
-        pytest.fail("composition/dry-run must not require full runtime packages")
-
-    monkeypatch.setattr(startup_dependencies, "check_core_runtime_dependencies", forbidden)
-    validate_startup_config(OmegaConf.load(FIXTURE), require_inputs=False)

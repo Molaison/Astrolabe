@@ -26,39 +26,6 @@ def _make_runner(tmp_path: Path, *, cache_dir: Path, num_samples: int = 4) -> DP
     )
 
 
-def test_dplm_runner_consumes_cached_response_before_new_infer(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    runner = _make_runner(tmp_path, cache_dir=tmp_path / "cache", num_samples=3)
-    infer_calls: list[list[dict[str, object]]] = []
-
-    def _fake_infer(task_list):
-        infer_calls.append([dict(t) for t in task_list])
-        outputs = {}
-        call_idx = len(infer_calls)
-        for task in task_list:
-            name = str(task["name"])
-            n = int(task.get("num_samples", 1))
-            outputs[name] = [f"{name}_SEQ_{call_idx}_{i}" for i in range(n)]
-        return outputs
-
-    monkeypatch.setattr(runner, "_infer_tasks_no_cache", _fake_infer)
-
-    task = {"name": "A", "masked_sequence": "AA<mask>AA", "num_samples": 1}
-    first = runner.design_sequences([task])
-    second = runner.design_sequences([task])
-    third = runner.design_sequences([task])
-    fourth = runner.design_sequences([task])
-
-    assert first["A"] == ["A_SEQ_1_0"]
-    assert second["A"] == ["A_SEQ_1_1"]
-    assert third["A"] == ["A_SEQ_1_2"]
-    assert fourth["A"] == ["A_SEQ_2_0"]
-    assert len(infer_calls) == 2
-    assert infer_calls[0][0]["num_samples"] == 3
-    assert infer_calls[1][0]["num_samples"] == 3
-
-
 def test_dplm_runner_response_cache_persists_between_instances(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

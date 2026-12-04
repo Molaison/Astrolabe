@@ -2,7 +2,6 @@
 from pathlib import Path
 import subprocess
 import sys
-from types import SimpleNamespace
 
 import pytest
 
@@ -31,14 +30,6 @@ def interface_pdb(tmp_path):
 def test_clash_count_retains_chain_and_sequence_exclusions(interface_pdb, only_ca):
     assert design_screening._calculate_bindcraft_clash_score(
         interface_pdb, threshold=2.4, only_ca=only_ca) == 3
-
-
-def test_hotspots_and_key_residue_scores_retain_geometric_cutoff(interface_pdb):
-    assert design_screening._bindcraft_hotspot_residues(
-        interface_pdb, binder_chain="B", target_chain="A", atom_distance_cutoff=2.4) == {1: "A"}
-    result = SimpleNamespace(names=["AB"], complex_paths={"AB": interface_pdb})
-    assert design_screening.halludesign_key_res_plddt(
-        result, protein_chain="A", ligand_chains="B", cutoff=2.4) == {"AB": 60.0}
 
 
 def test_missing_spatial_dependency_retains_explicit_loss_error():

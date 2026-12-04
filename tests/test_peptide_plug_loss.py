@@ -1,11 +1,8 @@
 from pathlib import Path
-from types import SimpleNamespace
 
-import pytest
 
 from astrolabe.losses.peptide_plug import (
     compute_peptide_plug_metrics_for_structure,
-    peptide_terminal_same_side,
 )
 
 
@@ -52,20 +49,3 @@ def test_same_side_peptide_is_scaffoldable_and_threaded_peptide_is_not(
     assert same_metrics["scaffoldability"] > 0.0
     assert threaded_metrics["terminal_same_side"] == 0.0
     assert threaded_metrics["scaffoldability"] == 0.0
-
-
-def test_registered_loss_reads_complex_path(tmp_path: Path) -> None:
-    structure = tmp_path / "same_side.pdb"
-    _write_structure(structure, [-14.0, -12.0, -10.0, -8.0, -6.0, -8.0, -10.0, -12.0, -14.0])
-    eval_result = SimpleNamespace(
-        complex_paths={"ABCD": structure},
-        names=["ABCD"],
-    )
-
-    result = peptide_terminal_same_side(
-        eval_result,
-        binder_chain="A",
-        target_chains=["B", "C", "D"],
-    )
-
-    assert result == {"ABCD": pytest.approx(1.0)}

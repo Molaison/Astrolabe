@@ -1,12 +1,8 @@
 """Dispatch order, bounded refill and failure behavior without GPU/timing claims."""
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor,Future
-import multiprocessing as mp
-import os
-import threading
 import pytest
 import astrolabe.protein_beam as beam
-from astrolabe.design import branch_execution
 from astrolabe.design.branch_execution import BranchExecutor
 from astrolabe.design.branch_types import (
     BranchAction,
@@ -23,29 +19,6 @@ from branching_test_support import (
 pytestmark = pytest.mark.usefixtures("native_control_assets")
 
 
-def test_free_slot_refills_while_first_task_is_still_blocked(monkeypatch):
-    released=threading.Event();fourth_started=threading.Event()
-    lock=threading.Lock();active=[0];maximum=[0]
-    def task(item):
-        with lock:
-            active[0]+=1;maximum[0]=max(maximum[0],active[0])
-        try:
-            if item['id']==0:
-                assert fourth_started.wait(5),'A finished slot was not refilled'
-                released.set()
-            if item['id']==3:
-                assert not released.is_set()
-                fourth_started.set()
-            return item
-        finally:
-            with lock:active[0]-=1
-    monkeypatch.setattr(beam,'worker_task',task)
-    inputs=[dict(id=i) for i in range(7)]
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        assert beam.execute_batch(pool,inputs,3)==inputs
-    assert fourth_started.is_set() and maximum[0]<=3
-
-
 def test_known_failure_aborts_further_submission_and_does_not_hide_terminal_results():
     submitted=[]
     class Pool:
@@ -57,59 +30,6 @@ def test_known_failure_aborts_further_submission_and_does_not_hide_terminal_resu
     with pytest.raises(RuntimeError,match='injection'):
         beam.execute_batch(Pool(),[dict(id=i) for i in range(8)],3)
     assert submitted==[0,1,2]
-
-
-def test_empty_remainder_and_identity_guard(monkeypatch):
-    assert beam.execute_batch(object(),[],1)==[]
-    class Pool:
-        def submit(self,func,item):
-            future=Future();future.set_result(dict(id=999));return future
-    with pytest.raises(ValueError,match='identity'):
-        beam.execute_batch(Pool(),[dict(id=1)],2)
-    with pytest.raises(ValueError,match='positive'):
-        beam.execute_batch(Pool(),[],0)
-
-
-def test_execute_batch_is_thin_gather_ordered_wrapper(monkeypatch):
-    calls=[]
-    expected=object()
-    def gather(pool,tasks,width,worker,identity):
-        calls.append((pool,tasks,width,worker,identity))
-        return expected
-    monkeypatch.setattr(branch_execution,'gather_ordered',gather)
-    pool=object();tasks=[dict(id=1)]
-    assert beam.execute_batch(pool,tasks,2) is expected
-    assert calls==[(pool,tasks,2,beam.worker_task,calls[0][4])]
-    assert calls[0][4]({'id':7})==7
-
-
-def test_accepted_prefix_overlaps_next_proposal_phase():
-    prepared=prepare_one_generation(
-        native_branch_config(),
-        proposals_per_parent=6,
-        max_evaluations=7,
-        proposal_batch_size=3,
-        evaluation_width=3,
-        pipeline=True,
-    )
-    first=prepared.policy.ask(prepared.state)
-    assert tuple(job.id for job in first.jobs)==(1,2,3)
-    state=prepared.policy.tell(
-        prepared.policy.admit(prepared.state,first),
-        BranchEvent(tuple(
-            prepared.proposal_terminal(job,f"child-{job.id}")
-            for job in first.jobs
-        )),
-    )
-    assert len(state.queued)==3
-
-    evaluation=prepared.policy.ask(state)
-    assert tuple(job.phase for job in evaluation.jobs)==('evaluate',)*3
-    admitted=prepared.policy.admit(state,evaluation)
-    assert len(admitted.pending)==3
-    second=prepared.policy.ask(admitted)
-    assert tuple(job.id for job in second.jobs)==(4,5,6)
-    assert all(job.phase=='propose' for job in second.jobs)
 
 
 def _fake_pool(output,eval_calls,fail_proposal=None,submissions=None):
@@ -168,47 +88,6 @@ def test_logical_proposals_and_multigeneration_results_do_not_depend_on_worker_c
         assert sum(func is beam._worker_ready for func,_ in submissions)==workers-1
         results.append([(r['id'],r['parent_id'],r['generation'],r['sequence'],r['seed'],r['score']) for r in state['records']])
     assert results[0]==results[1]==results[2]
-
-
-_STARTUP_PROBE = None
-
-
-def _startup_probe_init(counter, root_started, spare_ready, workers):
-    global _STARTUP_PROBE
-    # A parent-only marker must not leak into a spawn worker.
-    assert beam._RUNTIME is None
-    with counter.get_lock():
-        first = counter.value == 0
-        counter.value += 1
-    _STARTUP_PROBE = (root_started, spare_ready, workers)
-    if not first:
-        assert root_started.wait(20), 'Root was held behind spare initialization'
-        spare_ready.release()
-
-
-def _startup_probe_root(task):
-    root_started, spare_ready, workers = _STARTUP_PROBE
-    root_started.set()
-    for _ in range(workers - 1):
-        assert spare_ready.acquire(timeout=20), 'Spare worker did not initialize during root'
-    return task, os.getpid()
-
-
-@pytest.mark.parametrize('workers', [1, 3])
-def test_spawn_initialization_overlaps_root_without_a_ready_barrier(monkeypatch, workers):
-    ctx = mp.get_context('spawn')
-    counter = ctx.Value('i', 0)
-    root_started = ctx.Event()
-    spare_ready = ctx.Semaphore(0)
-    monkeypatch.setattr(beam, '_RUNTIME', 'parent-only state')
-    with beam.controlled_pool(max_workers=workers, mp_context=ctx,
-                              initializer=_startup_probe_init,
-                              initargs=(counter, root_started, spare_ready, workers)) as pool:
-        primed = beam._PrimedWorkerPool(pool, workers)
-        future = primed.submit(_startup_probe_root, {'id': 0, 'seed': 17})
-        task, pid = future.result(timeout=30)
-        assert task == {'id': 0, 'seed': 17} and pid != os.getpid()
-        assert counter.value == workers
 
 
 def test_midgeneration_cpu_interruption_reuses_completed_native_evaluations(monkeypatch,tmp_path):

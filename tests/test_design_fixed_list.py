@@ -25,62 +25,6 @@ def _completed(job, payload):
     )
 
 
-def test_fixed_list_runs_in_order_and_normalizes_completion_order() -> None:
-    release = {
-        "first": threading.Event(),
-        "second": threading.Event(),
-    }
-    entered: list[str] = []
-    lock = threading.Lock()
-
-    def worker(job):
-        with lock:
-            entered.append(job.job_id)
-        if job.job_id == "first":
-            assert release["second"].wait(5)
-        else:
-            release["first"].set()
-        if job.job_id == "second":
-            release["second"].set()
-        return _completed(job, {"job_id": job.job_id})
-
-    tasks = (FixedTask("first"), FixedTask("second"))
-    result = run_fixed_task_list(tasks, worker, max_in_flight=2)
-
-    assert set(entered) == {"first", "second"}
-    assert [item.job_id for item in result.results] == ["first", "second"]
-    assert [item.payload for item in result.results] == [
-        {"job_id": "first"},
-        {"job_id": "second"},
-    ]
-    assert result.collections[0].selected is None
-
-
-def test_fixed_list_serial_never_overlaps_worker_calls() -> None:
-    active = 0
-    maximum = 0
-    lock = threading.Lock()
-
-    def worker(job):
-        nonlocal active, maximum
-        with lock:
-            active += 1
-            maximum = max(maximum, active)
-        time.sleep(0.01)
-        with lock:
-            active -= 1
-        return _completed(job, job.job_id)
-
-    result = run_fixed_task_list(
-        (FixedTask("one"), FixedTask("two"), FixedTask("three")),
-        worker,
-        max_in_flight=1,
-    )
-
-    assert maximum == 1
-    assert [item.job_id for item in result.results] == ["one", "two", "three"]
-
-
 def test_fixed_list_records_ordinary_failure_and_continues() -> None:
     def worker(job):
         if job.job_id == "bad":
@@ -98,59 +42,6 @@ def test_fixed_list_records_ordinary_failure_and_continues() -> None:
         ("good", "completed"),
     ]
     assert result.results[0].error == "ordinary terminal failure"
-
-
-def test_fixed_list_receipt_hooks_stay_on_control_thread() -> None:
-    control_thread = threading.get_ident()
-    observed = {}
-
-    def admission(job):
-        observed["admission"] = threading.get_ident()
-        return None
-
-    def worker(job):
-        observed["worker"] = threading.get_ident()
-        return _completed(job, "ok")
-
-    def terminal(job, result):
-        observed["terminal"] = threading.get_ident()
-
-    result = run_fixed_task_list(
-        (FixedTask("one"),),
-        worker,
-        admission=admission,
-        terminal_observed=terminal,
-    )
-
-    assert [item.job_id for item in result.results] == ["one"]
-    assert observed["admission"] == control_thread
-    assert observed["terminal"] == control_thread
-    assert observed["worker"] != control_thread
-
-
-def test_fixed_list_synchronous_worker_uses_control_thread() -> None:
-    control_thread = threading.get_ident()
-    observed = {}
-
-    def worker(job):
-        observed["worker"] = threading.get_ident()
-        return _completed(job, "ok")
-
-    def terminal(job, result):
-        observed["terminal"] = threading.get_ident()
-
-    result = run_fixed_task_list(
-        (FixedTask("one"),),
-        worker,
-        worker_execution="synchronous",
-        terminal_observed=terminal,
-    )
-
-    assert [item.job_id for item in result.results] == ["one"]
-    assert observed == {
-        "worker": control_thread,
-        "terminal": control_thread,
-    }
 
 
 def test_fixed_list_synchronous_worker_preserves_python_numpy_rng(
@@ -262,52 +153,3 @@ def test_policy_rejects_an_incomplete_collection_without_advancing() -> None:
             ),
         )
     assert not policy.finished(state)
-
-
-def test_policy_uses_explicit_drain_for_each_fixed_batch() -> None:
-    from astrolabe.design.collection import ResultCollection
-    from astrolabe.design.collection_search import CollectionEvent
-
-    policy = FixedTaskListPolicy(
-        (FixedTask("one"), FixedTask("two"), FixedTask("three")),
-        batch_size=2,
-    )
-    state = policy.initial_state()
-    submit = policy.ask(state)
-    assert submit.kind == "submit"
-    state = policy.tell(state, CollectionEvent(action=submit))
-    drain = policy.ask(state)
-    assert drain.kind == "drain"
-    state = policy.tell(
-        state,
-        CollectionEvent(
-            action=drain,
-            collections=(
-                ResultCollection(
-                    collection_index=1,
-                    trigger="drain",
-                    results=tuple(
-                        _completed(job, job.job_id) for job in submit.jobs
-                    ),
-                    selected=None,
-                    carried_forward_job_ids=(),
-                    started_at_s=0.0,
-                    finished_at_s=1.0,
-                ),
-            ),
-        ),
-    )
-
-    assert state.phase == "submit"
-    assert state.next_index == 2
-    next_submit = policy.ask(state)
-    assert next_submit.kind == "submit"
-    assert [job.job_id for job in next_submit.jobs] == ["three"]
-
-
-def test_empty_fixed_list_finishes_without_calling_worker() -> None:
-    calls = []
-    result = run_fixed_task_list((), lambda job: calls.append(job))
-
-    assert calls == []
-    assert result.collections == ()

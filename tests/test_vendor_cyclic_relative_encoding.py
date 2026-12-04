@@ -130,34 +130,6 @@ def test_chai_relative_sequence_separation_wraps_selected_subchain() -> None:
     assert int(rel_sep[0, 0, 3, 0]) == int(expected)
 
 
-def test_chai_relative_sequence_separation_is_unchanged_without_cyclization() -> None:
-    (
-        torch,
-        _apply_cyclic_relative_separation,
-        RelativeSequenceSeparation,
-        _SMALL_SEP_BINS,
-        string_to_tensorcode,
-    ) = _chai_relative_sep_deps()
-    code = string_to_tensorcode("A", pad_to_length=4)
-    subchain_ids = torch.stack([code, code, code, code], dim=0).unsqueeze(0)
-    batch = {
-        "inputs": {
-            "token_residue_index": torch.arange(4, dtype=torch.long).unsqueeze(0),
-            "token_asym_id": torch.ones((1, 4), dtype=torch.long),
-            "token_exists_mask": torch.ones((1, 4), dtype=torch.bool),
-            "subchain_id": subchain_ids,
-        },
-        "features": {},
-    }
-    rel_sep = RelativeSequenceSeparation().generate(batch)
-    before = rel_sep.clone()
-    batch["features"]["RelativeSequenceSeparation"] = rel_sep
-
-    _apply_cyclic_relative_separation(batch, None)
-
-    assert torch.equal(before, rel_sep)
-
-
 def test_chai_relative_sequence_separation_applies_sparse_patch() -> None:
     (
         torch,

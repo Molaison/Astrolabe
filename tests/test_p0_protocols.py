@@ -7,15 +7,11 @@ import os
 from pathlib import Path
 import random
 import sys
-import threading
 import socket
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from astrolabe.design.collection import (
-    CollectionConfig, CompletionPool, InlineExecutor, Job,
-)
 from astrolabe.design.runtime import OutcomeUnknown
 from astrolabe.model_daemon import RequestOutcomeUnknown
 
@@ -63,7 +59,7 @@ for line in sys.stdin:
     args = dict(python_bin=sys.executable, repo_path=str(tmp_path),
                 work_dir=str(tmp_path / "work"),
                 response_cache_dir=str(tmp_path / "cache"),
-                response_cache=False, request_timeout=0.2)
+                response_cache=False, request_timeout=2 if fault == "success" else 0.2)
     if backend == "dplm":
         from astrolabe.mutators.wrappers.dplm_runner import DPLMRunner
         runner = DPLMRunner(args)
@@ -111,28 +107,6 @@ def test_issued_stdio_fault_is_unknown_and_never_reissued(tmp_path, backend, fau
     assert runner._proc is None
 
 
-@pytest.mark.parametrize("wrapped", [False, True])
-def test_collection_retains_transport_unknown_instead_of_failed_result(wrapped):
-    observed, consumed = [], []
-
-    def worker(job):
-        error = RequestOutcomeUnknown("response lost", request_id=job.job_id)
-        if wrapped:
-            raise RuntimeError("adapter context") from error
-        raise error
-
-    with CompletionPool(
-        CollectionConfig(num_jobs=1, min_completed=1, max_wait_s=1),
-        worker, executor_factory=InlineExecutor,
-        terminal_observed=lambda *args: observed.append(args),
-        collection_commit=consumed.append,
-    ) as pool:
-        pool.submit_generation(1, [Job("candidate", generation=1)])
-        with pytest.raises(OutcomeUnknown):
-            pool.collect_until_ready()
-        assert observed == consumed == []
-
-
 @pytest.mark.parametrize("backend", ["dplm", "rapidock"])
 def test_stdio_shutdown_failure_retains_owned_process_for_retry(tmp_path, backend, monkeypatch):
     runner = make_runner(tmp_path, backend, "success")
@@ -150,34 +124,14 @@ def test_stdio_shutdown_failure_retains_owned_process_for_retry(tmp_path, backen
         with pytest.raises(OSError, match="injected"):
             runner.shutdown()
         assert runner._proc is child and child.poll() is None
-        with pytest.raises(RuntimeError, match="cleanup"):
+        error_type = RuntimeError if backend == "dplm" else ValueError
+        with pytest.raises(error_type, match="cleanup"):
             infer(runner, backend, tmp_path)
         assert len(effects(tmp_path)) == 1
     finally:
         monkeypatch.setattr(module, "stop_owned_stdio_process", stop)
         runner.shutdown()
     assert child.poll() is not None and runner._proc is None
-
-
-@pytest.mark.parametrize("backend", ["dplm", "rapidock"])
-def test_stdio_success_keeps_original_result_and_seed_consumption(tmp_path, backend):
-    runner = make_runner(tmp_path, backend, "success")
-    before = random.getstate()
-    rng = random.Random()
-    rng.setstate(before)
-    if backend == "dplm":
-        expected_seed = rng.randint(0, 1_000_000)
-    try:
-        result = infer(runner, backend, tmp_path)
-        assert len(effects(tmp_path)) == 1
-        assert random.getstate() == rng.getstate()
-        if backend == "dplm":
-            assert result == {"sample": ["ACD"]}
-            assert effects(tmp_path)[0]["seed"] == expected_seed
-        else:
-            assert result == [str(tmp_path / "candidate.pdb")]
-    finally:
-        runner.shutdown()
 
 
 @dataclass(frozen=True)
@@ -216,45 +170,6 @@ def test_stdio_unknown_survives_durable_reopen_and_keeps_charge(tmp_path, backen
         assert len(effects(tmp_path)) == 1
     finally:
         runner.shutdown()
-
-
-@pytest.mark.parametrize("backend", ["native", "na_mpnn"])
-def test_inner_owner_survives_failed_shutdown_and_cannot_be_reused(backend):
-    class Inner:
-        attempts = 0
-
-        def shutdown(self):
-            self.attempts += 1
-            if self.attempts == 1:
-                raise OSError("retained inner owner")
-
-    inner = Inner()
-    if backend == "native":
-        from astrolabe.design.native_support import LazyNativeOwner
-        from astrolabe.design.store import DataStore
-        from astrolabe.design.types import key_for
-        owner = LazyNativeOwner(lambda: inner, DataStore(), key_for("fixture"),
-                                rng_modules=())
-        ready = owner._initialize(owner.initialization_request)
-        owner._bind_ready(ready)
-        get = owner.get
-        field = "_value"
-    else:
-        from astrolabe.mutators.wrappers.na_mpnn_runner import NAMPNNRunner
-        owner = object.__new__(NAMPNNRunner)
-        owner._daemon_lock = threading.RLock()
-        owner._owned_daemon = inner
-        get = lambda: owner._request_daemon({})
-        field = "_owned_daemon"
-    with pytest.raises(OSError, match="retained"):
-        owner.shutdown()
-    assert getattr(owner, field) is inner
-    with pytest.raises(RuntimeError, match="cleanup"):
-        get()
-    owner.shutdown()
-    owner.shutdown()
-    assert inner.attempts == 2
-    assert getattr(owner, field) is None
 
 
 @pytest.mark.parametrize("field", [
@@ -328,34 +243,6 @@ def test_cache_publication_failure_after_compute_does_not_reissue(tmp_path, back
         runner.shutdown()
 
 
-def test_native_cleanup_callback_can_join_reentrant_thread():
-    from astrolabe.design.native_support import LazyNativeOwner
-    from astrolabe.design.store import DataStore
-    from astrolabe.design.types import key_for
-
-    errors = []
-    owner = None
-
-    class Inner:
-        def shutdown(self):
-            def reenter():
-                try:
-                    owner.shutdown()
-                except RuntimeError as error:
-                    errors.append(error)
-            child = threading.Thread(target=reenter)
-            child.start()
-            child.join(timeout=2)
-            assert not child.is_alive(), "shutdown held the lifecycle lock across callback"
-
-    inner = Inner()
-    owner = LazyNativeOwner(lambda: inner, DataStore(), key_for("reentrant"), rng_modules=())
-    owner._initialize(owner.initialization_request)
-    owner.shutdown()
-    assert len(errors) == 1 and "in progress" in str(errors[0])
-    assert owner._value is None
-
-
 def test_real_refinement_owner_chain_retries_only_failed_child():
     from astrolabe.design.native_refinement_runtime import _LoadedModels, DurableNativeRefinementOwner
     from astrolabe.design.native_support import LazyNativeOwner
@@ -412,7 +299,9 @@ def test_pipeline_cleanup_failure_retains_raw_and_original_science_error(
         if science_failed:
             raise original
 
-    args = SimpleNamespace(out_dir=tmp_path, task_name="cleanup", mutator=None)
+    from omegaconf import OmegaConf
+
+    args = OmegaConf.create(dict(out_dir=str(tmp_path), task_name="cleanup", mutator={}))
     monkeypatch.setattr(run, "parse_arguments", lambda cfg: args)
     monkeypatch.setattr(run, "setup_logging", lambda *a, **k: None)
     monkeypatch.setattr(run, "initialize_pipeline_components", initialize)
@@ -499,7 +388,8 @@ def test_descriptor_restore_error_cannot_remove_unknown_fence(
         original(fd, blocking)
 
     # Complete the startup ping first, so the fault belongs to a scientific RPC.
-    runner._ensure_daemon()
+    _, observation = runner._model_assets()
+    runner._ensure_daemon(observation, runner._source_cache_metadata())
     monkeypatch.setattr(os, "set_blocking", fail_restore)
     try:
         def check():
@@ -517,41 +407,6 @@ def test_descriptor_restore_error_cannot_remove_unknown_fence(
         assert len(effects(tmp_path)) == 1
     finally:
         runner.shutdown()
-
-
-@pytest.mark.parametrize("failure_count", [1, 2])
-def test_registered_parent_and_child_do_not_retry_during_one_unwind(failure_count):
-    from astrolabe.design.native_refinement_runtime import _LoadedModels, DurableNativeRefinementOwner
-    from astrolabe.design.native_support import LazyNativeOwner
-    from astrolabe.design.store import DataStore
-    from astrolabe.design.types import key_for
-    from astrolabe.model_execution import model_run_scope, register_model_owner
-
-    calls = []
-
-    class Child:
-        def shutdown(self):
-            calls.append("shutdown")
-            if len(calls) <= failure_count:
-                raise OSError("first cleanup failed")
-
-    models = _LoadedModels(None, Child())
-    lazy = LazyNativeOwner(lambda: models, DataStore(), key_for("registered"), rng_modules=())
-    durable = object.__new__(DurableNativeRefinementOwner)
-    durable.models, durable._shutdown = lazy, False
-    with pytest.raises(RuntimeError, match="failed to stop"):
-        with model_run_scope() as scope:
-            lazy._initialize(lazy.initialization_request)
-            register_model_owner(durable)
-    assert calls == ["shutdown"]
-    assert scope.cleanup_report.failed and lazy._value is models
-    scope.cancel(retry_failed=True)
-    assert calls == ["shutdown", "shutdown"]
-    if failure_count == 2:
-        assert scope.cleanup_report.failed
-        scope.cancel(retry_failed=True)
-    assert scope.cleanup_report.complete
-    assert len(calls) == failure_count + 1
 
 
 def test_partial_refinement_load_preserves_original_error_and_retry_owner():

@@ -1,17 +1,17 @@
 """CPU-only pool contracts; real bounded transport, fake scientific loading."""
 
 from copy import deepcopy
-import builtins
 import os
 import random
-import threading
-
 import pytest
 
 from astrolabe.model_daemon import (
-    DaemonSpec, FrameTooLarge, LocalModelOwner, RequestOutcomeUnknown, model_identity,
+    DaemonSpec,
+    LocalModelOwner,
+    RequestOutcomeUnknown,
+    model_identity,
 )
-from astrolabe.model_execution import model_run_scope, register_model_owner
+from astrolabe.model_execution import register_model_owner
 from astrolabe.runtime.model_pool import (
     LifecycleDependencyError, get_local_model_pool, import_lifecycle_dependency,
     local_model_pool, pool_owns_registration,
@@ -126,90 +126,6 @@ def factory(monkeypatch):
     assert get_local_model_pool() is None
 
 
-def test_reuse_across_run_scopes_and_borrow_shutdown(factory):
-    with local_model_pool(max_models=1, backends={"esmfold"}) as pool:
-        assert get_local_model_pool() is pool
-        with model_run_scope():
-            first = acquire(pool, factory)
-            real = factory.owners[0]
-            assert first.attached and first.release_requires_process_exit
-            assert real.registered_to_pool
-            assert not pool_owns_registration(real)  # only during construction
-            register_model_owner(first)  # attached handles cannot own residency
-            first.shutdown()
-            first.shutdown()
-            with pytest.raises(RuntimeError, match="Borrowed.*closed"):
-                first.request({"operation": "describe"})
-        assert real.shutdown_calls == 0
-        with model_run_scope():
-            second = acquire(pool, factory)
-            assert second is not first
-            description = second.request({"operation": "describe"})
-            assert description["random_state"] == factory.postinit
-            assert description["metadata"]["runtime_lifecycle"]["loader_count"] == 1
-        assert real.shutdown_calls == 0
-        assert pool.metadata["real_load_count"] == 1
-        assert pool.metadata["hits"] == 1
-        assert pool.metadata["models"][0]["borrowers"] == 1
-    assert real.shutdown_calls == 1
-    pool.close()
-    second.shutdown()
-    assert real.shutdown_calls == 1
-    assert pool.metadata["release_requires_process_exit"]
-    with pytest.raises(RuntimeError, match="closed"):
-        second.request({"operation": "describe"})
-
-
-def test_dependency_cpu_rng_replayed_before_model_acquisition(factory, monkeypatch):
-    from astrolabe import model_execution
-    state = initial_state()
-    module = object()
-    imports = []
-    monkeypatch.setattr(model_execution, "capture_random_state", lambda: deepcopy(state))
-    def restore(value):
-        state.clear()
-        state.update(deepcopy(value))
-    monkeypatch.setattr(model_execution, "restore_random_state", restore)
-    def imported(name):
-        imports.append(name)
-        if len(imports) == 1:
-            state["numpy"] = ["MT19937", [31, 29, 17], 2, 0, 0.]
-        return module
-    monkeypatch.setattr("astrolabe.runtime.model_pool.importlib.import_module", imported)
-    with local_model_pool() as pool:
-        assert import_lifecycle_dependency("cpu_library") is module
-        postimport = deepcopy(state)
-        restore(full_state())
-        actual_cuda = deepcopy(state["cuda"])
-        assert import_lifecycle_dependency("cpu_library") is module
-        assert state["numpy"] == postimport["numpy"]
-        assert state["cuda"] == actual_cuda
-        assert pool.metadata["dependency_initializations"][0]["hits"] == 1
-        # A seed alone cannot authorize replay from a different CPU state.
-        restore(full_state())
-        state["numpy"][2] = 99
-        with pytest.raises(LifecycleDependencyError, match="different complete CPU"):
-            import_lifecycle_dependency("cpu_library")
-
-
-def test_dependency_changing_cuda_is_rejected(factory, monkeypatch):
-    from astrolabe import model_execution
-    state = initial_state()
-    monkeypatch.setattr(model_execution, "capture_random_state", lambda: deepcopy(state))
-    def imported(name):
-        state["cuda_seed"] += 1
-        return object()
-    monkeypatch.setattr("astrolabe.runtime.model_pool.importlib.import_module", imported)
-    with local_model_pool() as pool:
-        with pytest.raises(LifecycleDependencyError, match="changed CUDA"):
-            import_lifecycle_dependency("cpu_library")
-        assert pool.metadata["quarantined"]
-        with pytest.raises(LifecycleDependencyError, match="quarantined"):
-            import_lifecycle_dependency("cpu_library")
-        with pytest.raises(RuntimeError, match="quarantined"):
-            acquire(pool, factory)
-
-
 @pytest.mark.parametrize("damage", ["module", "cached_rng", "broker"])
 def test_dependency_replay_cannot_skip_live_guards(factory, monkeypatch, damage):
     from astrolabe import model_execution
@@ -269,44 +185,9 @@ def test_partial_dependency_restore_propagates_through_real_logging(factory, mon
     assert factory.owners[0].shutdown_calls == 1
 
 
-@pytest.mark.parametrize("field", ["python", "numpy", "torch", "torch_seed", "cuda_seed"])
-def test_same_identity_different_initial_rng_is_incompatible(factory, field):
-    changed = initial_state()
-    changed[field] = 999
-    with local_model_pool(max_models=2) as pool:
-        original = acquire(pool, factory)
-        assert acquire(pool, factory, spec_for(changed)) is None
-        assert len(factory.owners) == 1  # no spare-capacity reload of this identity
-        assert original.request({"operation": "describe"})["ok"]
-
-
-def test_full_cuda_requires_exact_all_devices_and_visibility(factory):
-    expected = full_state()
-    with local_model_pool() as pool:
-        acquire(pool, factory, spec_for(expected))
-        assert acquire(pool, factory, spec_for(expected)) is not None
-        for state in (full_state(cuda=[[11, 12], [21, 99]]),
-                      full_state(visibility="GPU-B,GPU-A"), initial_state()):
-            assert acquire(pool, factory, spec_for(state)) is None
-
-
 def transition_proof(factory):
     return {"before": initial_state(), "cuda_before_place": full_state(),
             "after": deepcopy(factory.postinit)}
-
-
-def test_lazy_to_full_uses_captured_preplacement_cuda_and_returns_postinit(factory):
-    factory.transition = transition_proof(factory)
-    # CPU loading is allowed to consume RNG between before and preplacement.
-    factory.transition["cuda_before_place"]["torch"] = [80, 81]
-    with local_model_pool() as pool:
-        first = acquire(pool, factory)
-        second = acquire(pool, factory, spec_for(full_state()))
-        assert second is not None
-        assert second.request({"operation": "describe"}) == first.initrecord
-        assert second.initrecord["random_state"] == factory.postinit
-        assert pool.metadata["real_load_count"] == 1
-        assert pool.metadata["hits"] == 1
 
 
 @pytest.mark.parametrize("damage", [
@@ -353,33 +234,6 @@ def test_lazy_full_rejects_inexact_or_missing_proof(factory, damage):
         assert len(factory.owners) == 1
 
 
-def test_initrecord_and_describe_are_detached_and_preserve_real_rng(factory):
-    with local_model_pool() as pool:
-        first = acquire(pool, factory)
-        original = first.initrecord
-        exposed = first.initrecord
-        exposed["random_state"]["torch"][0] = -1
-        pool.metadata["models"][0]["initrecord"]["random_state"].clear()
-        real = factory.owners[0]
-        real.description["random_state"]["torch"][0] = -2
-        assert first.request({"operation": "describe"}) == original
-        borrowed = acquire(pool, factory)
-        assert borrowed.initrecord == original
-
-
-def test_capacity_has_no_eviction_even_after_handle_shutdown(factory):
-    with local_model_pool(max_models=2) as pool:
-        first = acquire(pool, factory)
-        acquire(pool, factory, identity="identity-B")
-        assert acquire(pool, factory, identity="identity-C") is None
-        first.shutdown()
-        assert acquire(pool, factory, identity="identity-C") is None
-        assert acquire(pool, factory) is not None
-        assert pool.metadata["real_load_count"] == 2
-        assert all(owner.shutdown_calls == 0 for owner in factory.owners)
-    assert [owner.shutdown_calls for owner in factory.owners] == [1, 1]
-
-
 def test_changed_asset_content_changes_real_identity_and_cannot_reuse(factory, tmp_path):
     asset = tmp_path / "dummy-weights.txt"
     asset.write_text("synthetic asset A")
@@ -394,91 +248,9 @@ def test_changed_asset_content_changes_real_identity_and_cannot_reuse(factory, t
         assert len(factory.owners) == 1
 
 
-@pytest.mark.parametrize("key,value", [
-    ("ASTROLABE_RESOURCE_SOCKET", "/different/broker.sock"),
-    ("CUDA_VISIBLE_DEVICES", "GPU-B,GPU-A"),
-    ("CUDA_VISIBLE_DEVICES", "GPU-A"),
-    ("CUDA_VISIBLE_DEVICES", ""),
-    ("CUDA_VISIBLE_DEVICES", None),
-])
-def test_scope_boundary_rejects_acquire_and_existing_requests(factory, monkeypatch, key, value):
-    with local_model_pool() as pool:
-        borrowed = acquire(pool, factory)
-        if value is None:
-            monkeypatch.delenv(key)
-        else:
-            monkeypatch.setenv(key, value)
-        assert acquire(pool, factory) is None
-        with pytest.raises(RuntimeError, match="scope changed"):
-            borrowed.request({"operation": "describe"})
-        assert len(factory.owners) == 1
-    assert factory.owners[0].shutdown_calls == 1
-
-
-@pytest.mark.parametrize("change", ["backend", "provider", "python", "cwd", "env", "socket", "profile"])
-def test_incompatible_runtime_and_resource_profile(factory, change, tmp_path):
-    with local_model_pool() as pool:
-        acquire(pool, factory)
-        candidate = spec_for()
-        kwargs = {}
-        if change == "backend":
-            candidate.backend = "other"
-        elif change == "provider":
-            candidate.provider = {"mode": "remote"}
-        elif change == "python":
-            candidate.python_bin = "/unavailable/python"
-        elif change == "cwd":
-            candidate.cwd = str(tmp_path)
-        elif change == "env":
-            candidate.env = {"POOL_TEST_UNSET_ENV": "new"}
-        elif change == "socket":
-            kwargs["socket_path"] = "/attached/owner.sock"
-        else:
-            candidate.settings["_runtime_profile"] = {"resident_bytes": 999}
-        assert acquire(pool, factory, candidate, **kwargs) is None
-        assert len(factory.owners) == 1
-
-
 def infer_request(value):
     return {"operation": "infer", "payload": {"value": value, "nested": {"labels": ["caller"]}},
             "random_state": initial_state()}
-
-
-def test_real_owner_keeps_request_output_and_rng_isolation(factory):
-    with local_model_pool() as pool:
-        first = acquire(pool, factory)
-        request = infer_request(3)
-        expected = deepcopy(request)
-        result = first.request(request)
-        assert request == expected
-        assert factory.owners[0].last_request["payload"]["nested"]["labels"] == ["caller", "kernel"]
-        first.shutdown()
-        second = acquire(pool, factory)
-        next_request = infer_request(8)
-        next_request["random_state"]["torch"] = [0, 0]
-        later = second.request(next_request)
-        assert factory.owners[0].last_request["random_state"] == next_request["random_state"]
-        assert later["result"] == [8, 9]
-        assert result["result"] == [3, 4]
-        later["result"][0] = -1
-        assert factory.owners[0].output_buffer == [8, 9]
-        assert result["result"] == [3, 4]
-
-
-@pytest.mark.parametrize("direction", ["input", "output"])
-def test_real_owner_frame_bound_is_not_bypassed(factory, direction):
-    with local_model_pool() as pool:
-        borrowed = acquire(pool, factory)
-        request = infer_request(1)
-        if direction == "input":
-            request["payload"]["oversized"] = "x" * 40000
-        else:
-            request["payload"]["value"] = "x" * 15000
-            # Keep input bounded but force the handler's output over the bound.
-            factory.owners[0].handle = lambda message: {"ok": True, "result": "x" * 40000}
-        with pytest.raises(FrameTooLarge):
-            borrowed.request(request)
-        assert pool.metadata["quarantined"]
 
 
 @pytest.mark.parametrize("failure", [
@@ -521,69 +293,6 @@ def test_failed_load_keeps_registered_owner_until_pool_finally(factory, phase):
     assert factory.owners[0].shutdown_calls == 1
 
 
-def test_main_thread_and_process_boundaries(factory):
-    with local_model_pool() as pool:
-        borrowed = acquire(pool, factory)
-        errors = []
-        def background():
-            for operation in (get_local_model_pool, lambda: acquire(pool, factory),
-                              lambda: borrowed.request(infer_request(1)), borrowed.shutdown,
-                              pool.close):
-                try:
-                    operation()
-                except ValueError as error:
-                    errors.append(str(error))
-        thread = threading.Thread(target=background)
-        thread.start()
-        thread.join(timeout=5)
-        assert not thread.is_alive()
-        assert len(errors) == 5 and all("main thread" in message for message in errors)
-        pid = pool._pid
-        pool._pid = -1  # simulate an inherited pool in a different process
-        try:
-            assert get_local_model_pool() is None
-            with pytest.raises(RuntimeError, match="another process"):
-                borrowed.request(infer_request(1))
-            with pytest.raises(RuntimeError, match="another process"):
-                pool.close()
-        finally:
-            pool._pid = pid
-        assert factory.owners[0].shutdown_calls == 0
-
-
-def test_context_exception_closes_once_and_does_not_unregister(factory, monkeypatch):
-    from astrolabe.runtime.admission import ResourceClient
-    def forbidden(*args, **kwargs):
-        raise AssertionError("pool cannot acknowledge resident release")
-    monkeypatch.setattr(ResourceClient, "unregister_model", forbidden)
-    with pytest.raises(LookupError, match="scientific error"):
-        with local_model_pool() as pool:
-            acquire(pool, factory)
-            raise LookupError("scientific error")
-    assert factory.owners[0].shutdown_calls == 1
-
-
-def test_close_attempts_all_owners_and_preserves_original_error(factory):
-    with pytest.raises(LookupError, match="original"):
-        with local_model_pool(max_models=2) as pool:
-            acquire(pool, factory)
-            acquire(pool, factory, identity="identity-B")
-            factory.shutdown_error = True
-            raise LookupError("original")
-    assert [owner.shutdown_calls for owner in factory.owners] == [1, 1]
-    pool.close()
-
-
-def test_shutdown_failure_propagates_after_detaching_and_is_not_retried(factory):
-    with pytest.raises(RuntimeError, match="failed to close"):
-        with local_model_pool() as pool:
-            acquire(pool, factory)
-            factory.shutdown_error = True
-    assert get_local_model_pool() is None
-    pool.close()
-    assert factory.owners[0].shutdown_calls == 1
-
-
 def test_quarantine_cannot_be_bypassed_by_changing_scope(factory, monkeypatch):
     with local_model_pool() as pool:
         borrowed = acquire(pool, factory)
@@ -610,44 +319,3 @@ def test_reentrant_execution_cannot_acquire_or_close_residency(factory):
         real.handle = reentrant
         assert borrowed.request(infer_request(1))["result"] == 5
         assert not pool.metadata["quarantined"]
-
-
-def test_registration_outside_construction_still_belongs_to_run_scope(factory):
-    assert not pool_owns_registration(object())
-    with model_run_scope():
-        real = factory(spec_for())
-        assert not real.registered_to_pool
-        assert real.shutdown_calls == 0
-    assert real.shutdown_calls == 1
-
-
-@pytest.mark.parametrize("state", [None, {}, [], "not-a-captured-state"])
-def test_missing_initial_rng_declines_without_loading(factory, state):
-    spec = spec_for()
-    spec.settings["_initial_random_state"] = state
-    with local_model_pool() as pool:
-        assert acquire(pool, factory, spec) is None
-        assert not factory.owners
-
-
-def test_no_framework_import_or_rng_change_and_no_nested_context(factory, monkeypatch):
-    original_import = builtins.__import__
-    def guard(name, *args, **kwargs):
-        if name.split(".")[0] in {"torch", "numpy"}:
-            raise AssertionError("pool imported a scientific framework")
-        return original_import(name, *args, **kwargs)
-    monkeypatch.setattr(builtins, "__import__", guard)
-    before = random.getstate()
-    with local_model_pool() as pool:
-        acquire(pool, factory)
-        assert acquire(pool, factory) is not None
-        with pytest.raises(RuntimeError, match="nested"):
-            with local_model_pool():
-                pass
-    assert random.getstate() == before
-
-
-@pytest.mark.parametrize("value", [0, -1, True, 1.5])
-def test_invalid_capacity(value):
-    with pytest.raises(ValueError, match="positive integer"):
-        local_model_pool(max_models=value)

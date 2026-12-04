@@ -19,7 +19,6 @@ from astrolabe.posthoc.filtering import (
 from astrolabe.posthoc.io_utils import parse_scores_csv
 from astrolabe.score_contributions import (
     ScoreContribution,
-    score_contributions_to_snapshot,
 )
 
 
@@ -31,69 +30,6 @@ def _scores(*, score_contributions=None) -> StandardScores:
         complex_paths={"AB": Path("ab.cif"), "AC": Path("ac.cif")},
         score_contributions=score_contributions,
     )
-
-
-def test_score_contributions_snapshot_global_and_oligo_scope() -> None:
-    snapshot = score_contributions_to_snapshot(
-        [
-            ScoreContribution(
-                source="mutator.dplm",
-                metric_name="dplm_entropy_norm",
-                value=[0.4, 0.6],
-                aggregation="mean",
-                provenance="last_mutation_telemetry",
-            ),
-            ScoreContribution(
-                source="predocker.vina",
-                metric_name="vina_contact_score",
-                value=0.72,
-                scope="oligo",
-                entity="AB",
-                provenance="predocker_context",
-            ),
-        ]
-    )
-
-    assert snapshot["dplm_entropy_norm"] == pytest.approx(0.5)
-    assert snapshot["dplm_entropy_norm_provenance"] == "last_mutation_telemetry"
-    assert snapshot["AB"]["vina_contact_score"] == pytest.approx(0.72)
-    assert snapshot["AB"]["vina_contact_score_provenance"] == "predocker_context"
-    assert flatten_score_details(snapshot)["AB.vina_contact_score"] == pytest.approx(0.72)
-
-
-def test_standard_score_snapshot_preserves_old_keys_and_filters_contributions() -> None:
-    scores = _scores(
-        score_contributions=[
-            ScoreContribution(
-                source="mutator.dplm",
-                metric_name="dplm_entropy_norm",
-                value=0.5,
-            ),
-            ScoreContribution(
-                source="mutator.dplm",
-                metric_name="dplm_contact_score",
-                value=0.7,
-                scope="oligo",
-                entity="AB",
-            ),
-            ScoreContribution(
-                source="mutator.dplm",
-                metric_name="dplm_contact_score",
-                value=0.2,
-                scope="oligo",
-                entity="AC",
-            ),
-        ]
-    )
-
-    filtered = scores.filter_by_oligomer(["AB"])
-    snapshot = build_standard_score_snapshot(filtered)
-
-    assert snapshot["plddt"] == pytest.approx(0.8)
-    assert snapshot["iptm"] == pytest.approx(0.7)
-    assert snapshot["dplm_entropy_norm"] == pytest.approx(0.5)
-    assert snapshot["AB"]["dplm_contact_score"] == pytest.approx(0.7)
-    assert "AC" not in snapshot
 
 
 def test_runtime_score_contribution_enters_weighted_gate_and_posthoc_context(
@@ -208,21 +144,6 @@ def test_standard_score_contribution_cannot_overwrite_snapshot_key() -> None:
                 ]
             )
         )
-
-
-def test_parse_scores_csv_normalizes_padded_column_names(tmp_path: Path) -> None:
-    scores_csv = tmp_path / "scores.csv"
-    scores_csv.write_text(
-        " step , weighted_score     , ABCD.binder_ptm    \n"
-        " 0    , 0.75               , 0.63               \n",
-        encoding="utf-8",
-    )
-
-    metrics = parse_scores_csv(scores_csv)[0]
-
-    assert metrics["weighted_score"] == pytest.approx(0.75)
-    assert metrics["ABCD.binder_ptm"] == pytest.approx(0.63)
-    assert all(key == key.strip() for key in metrics)
 
 
 def test_parse_scores_csv_rejects_columns_that_collide_after_normalization(

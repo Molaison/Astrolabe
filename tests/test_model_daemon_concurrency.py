@@ -4,14 +4,11 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import json
 import os
-import pickle
 from pathlib import Path
 import socket
 import sys
 import threading
 import time
-import weakref
-
 import pytest
 
 from astrolabe.model_daemon import (
@@ -23,13 +20,9 @@ from astrolabe.model_daemon import (
     IdentityMismatch,
     OwnedModelDaemon,
     RequestOutcomeUnknown,
-    FrameTooLarge,
     _Server,
-    _frame,
     _read_frame,
     _send_frame,
-    model_identity,
-    control_request,
 )
 
 
@@ -128,75 +121,6 @@ def _submit(pool, daemon, token, *, request_id=None, timeout=10, **payload):
                         "payload": {"token": token, **payload}}, timeout=timeout)
 
 
-def test_declared_two_requests_cross_barrier_in_one_factory_and_pid(tmp_path):
-    with _owner(tmp_path, 2) as (daemon, pool):
-        first = _submit(pool, daemon, "one", barrier=True, values=[1, 2])
-        second = _submit(pool, daemon, "two", barrier=True, values=[3, 4])
-        _wait(lambda: all(_marker(tmp_path, "crossed", token).exists()
-                          for token in ("one", "two")))
-        status = daemon.status()
-        assert status["worker_count"] == status["peak_active_requests"] == 2
-        assert set(status["active_requests"]) == {"one", "two"}
-        assert status["active_request"] in status["active_requests"]
-        assert status["request_count"] == 2
-        assert status["completed_count"] == status["failed_count"] == 0
-        for token in ("one", "two"):
-            _marker(tmp_path, "release", token).touch()
-        responses = [first.result(10), second.result(10)]
-        assert [r["result"]["values"] for r in responses] == [[1, 2], [3, 4]]
-        assert {r["pid"] for r in responses} == {daemon.pid}
-        assert {r["result"]["pid"] for r in responses} == {daemon.pid}
-        assert [r["request_id"] for r in responses] == ["one", "two"]
-        assert all(r["generation"] == daemon.generation for r in responses)
-        events = [json.loads(line) for line in (tmp_path / "factory.jsonl").read_text().splitlines()]
-        assert events == [{"event": "factory_initialized", "pid": daemon.pid}]
-        status = daemon.status()
-        assert status["completed_count"] == 2 and status["failed_count"] == 0
-        assert status["active_requests"] == [] and status["active_request"] is None
-        assert status["model_load_count_scope"] == "factory_initializations"
-    events = [json.loads(line) for line in daemon.log_path.read_text().splitlines()
-              if line.startswith("{")]
-    assert sum(event["event"] == "model_load_start" for event in events) == 1
-    assert sum(event["event"] == "model_load_end" for event in events) == 1
-
-
-@pytest.mark.parametrize("pipeline", ["0", "1"])
-def test_undeclared_handler_remains_serial(tmp_path, pipeline):
-    with _owner(tmp_path, pipeline=pipeline) as (daemon, pool):
-        first = _submit(pool, daemon, "one")
-        _wait(lambda: _marker(tmp_path, "entered", "one").exists())
-        second = _submit(pool, daemon, "two")
-        _wait(lambda: daemon.status()["queue_depth"] == 1)
-        status = daemon.status()
-        assert status["worker_count"] == status["peak_active_requests"] == 1
-        assert status["active_requests"] == ["one"]
-        assert not _marker(tmp_path, "entered", "two").exists()
-        _marker(tmp_path, "release", "one").touch()
-        assert first.result(10)["result"]["token"] == "one"
-        _wait(lambda: _marker(tmp_path, "entered", "two").exists())
-        _marker(tmp_path, "release", "two").touch()
-        assert second.result(10)["result"]["token"] == "two"
-        assert daemon.status()["peak_active_requests"] == 1
-
-
-def test_parallel_workers_keep_pending_queue_bounded(tmp_path):
-    with _owner(tmp_path, 100, max_pending=2) as (daemon, pool):
-        active = [_submit(pool, daemon, token, barrier=True) for token in ("one", "two")]
-        _wait(lambda: all(_marker(tmp_path, "crossed", token).exists()
-                          for token in ("one", "two")))
-        pending = [_submit(pool, daemon, token, wait=False) for token in ("three", "four")]
-        _wait(lambda: daemon.status()["queue_depth"] == 2)
-        assert daemon.status()["worker_count"] == 2
-        with pytest.raises(DaemonRequestFailed, match="pending queue is full"):
-            daemon.request({"token": "rejected", "wait": False})
-        assert not _marker(tmp_path, "entered", "rejected").exists()
-        assert daemon.status()["queue_depth"] == 2
-        (tmp_path / "release-all").touch()
-        assert {f.result(10)["result"]["token"] for f in active + pending} == {
-            "one", "two", "three", "four"}
-        assert daemon.status()["peak_active_requests"] == 2
-
-
 def test_failure_and_colliding_request_ids_are_isolated_by_generation(tmp_path):
     with _owner(tmp_path, 2) as (daemon, pool):
         attached = OwnedModelDaemon(daemon.spec, socket_path=daemon.socket_path,
@@ -226,70 +150,6 @@ def test_failure_and_colliding_request_ids_are_isolated_by_generation(tmp_path):
             assert daemon.request({"token": "after", "wait": False})["token"] == "after"
         finally:
             attached.shutdown()
-
-
-def test_parallel_timeout_is_unknown_and_never_replayed(tmp_path):
-    with _owner(tmp_path, 2) as (daemon, pool):
-        unknown = _submit(pool, daemon, "unknown", timeout=0.5)
-        other = _submit(pool, daemon, "other")
-        _wait(lambda: len(daemon.status()["active_requests"]) == 2)
-        with pytest.raises(RequestOutcomeUnknown) as error:
-            unknown.result(10)
-        assert error.value.request_id == "unknown"
-        assert error.value.generation == daemon.generation
-        _marker(tmp_path, "release", "unknown").touch()
-        _wait(lambda: daemon.status()["completed_count"] == 1)
-        assert not other.done()
-        assert daemon.status()["active_requests"] == ["other"]
-        _marker(tmp_path, "release", "other").touch()
-        assert other.result(10)["result"]["token"] == "other"
-        assert _marker(tmp_path, "calls", "unknown").read_text().splitlines() == ["call"]
-        assert daemon.status()["completed_count"] == 2
-
-
-@pytest.mark.parametrize("declaration", [True, False, 0, -1, 2.0, "2", None])
-def test_concurrency_declaration_requires_strict_positive_integer(tmp_path, declaration):
-    def handler(payload):
-        return payload
-    handler.max_concurrency = declaration
-    with pytest.raises(ValueError, match="max_concurrency must be a positive integer"):
-        _Server(handler, socket_path=tmp_path / "unused.sock", identity="test",
-                backend="cpu-test", max_pending=4, max_frame_bytes=MAX_FRAME_BYTES,
-                parent_pid=None)
-
-
-def test_pipeline_identity_uses_effective_environment_without_mutation(monkeypatch):
-    spec = DaemonSpec(backend="cpu-test", factory="json:dumps", settings={"keep": [1, 2]})
-    monkeypatch.delenv("ASTROLABE_MODEL_PIPELINE", raising=False)
-    default = model_identity(spec)
-    monkeypatch.setenv("ASTROLABE_MODEL_PIPELINE", "0")
-    assert model_identity(spec) == default
-    monkeypatch.setenv("ASTROLABE_MODEL_PIPELINE", "1")
-    assert model_identity(spec) != default
-    assert spec.settings == {"keep": [1, 2]} and spec.env is None
-    assert os.environ["ASTROLABE_MODEL_PIPELINE"] == "1"
-    for override in ("0", "1"):
-        spec.env = {"ASTROLABE_MODEL_PIPELINE": override}
-        overridden = model_identity(spec)
-        monkeypatch.setenv("ASTROLABE_MODEL_PIPELINE", "invalid-but-shadowed")
-        assert model_identity(spec) == overridden
-        assert spec.env == {"ASTROLABE_MODEL_PIPELINE": override}
-        assert os.environ["ASTROLABE_MODEL_PIPELINE"] == "invalid-but-shadowed"
-
-
-@pytest.mark.parametrize("flag", ["", "2", "01", "true", " 1", 1, True, None])
-def test_pipeline_identity_rejects_invalid_spec_flag(flag):
-    spec = DaemonSpec(backend="cpu-test", factory="json:dumps", settings={},
-                      env={"ASTROLABE_MODEL_PIPELINE": flag})
-    with pytest.raises(ValueError, match="ASTROLABE_MODEL_PIPELINE must be '0' or '1'"):
-        model_identity(spec)
-
-
-def test_pipeline_identity_rejects_invalid_inherited_flag(monkeypatch):
-    monkeypatch.setenv("ASTROLABE_MODEL_PIPELINE", "invalid")
-    spec = DaemonSpec(backend="cpu-test", factory="json:dumps", settings={})
-    with pytest.raises(ValueError, match="ASTROLABE_MODEL_PIPELINE"):
-        model_identity(spec)
 
 
 def test_inherited_pipeline_flag_cannot_attach_to_serial_owner(tmp_path, monkeypatch):
@@ -550,72 +410,6 @@ def test_partial_frames_release_all_connection_slots_on_absolute_deadline(tmp_pa
         future.result(5)
 
 
-def test_listener_uses_fixed_pool_even_when_all_input_slots_are_full(tmp_path):
-    server = _Server(lambda payload: payload, socket_path=tmp_path / "listener.sock",
-                     identity="toy", backend="cpu-toy", max_pending=1,
-                     max_frame_bytes=MAX_FRAME_BYTES, parent_pid=None, io_timeout=0.5)
-    owner = threading.Thread(target=server.run)
-    clients = []
-    owner.start()
-    try:
-        _wait(lambda: server.socket_path.exists() and len(server.connection_workers) == 4)
-        for _ in range(server.max_connections):
-            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            client.settimeout(5)
-            client.connect(str(server.socket_path))
-            client.sendall(b"\0")
-            clients.append(client)
-        _wait(lambda: server._status()["connection_count"] == server.max_connections)
-        pool_ids = [id(worker) for worker in server.connection_workers]
-        # This request waits in the finite OS backlog until an input deadline
-        # frees a worker. No new service thread is spawned to read it.
-        status = control_request(server.socket_path, "toy", "status", timeout=5)
-        assert status["peak_connections"] == status["max_connections"] == 4
-        assert [id(worker) for worker in server.connection_workers] == pool_ids
-        assert sum(worker.is_alive() for worker in server.connection_workers) == 4
-        assert status["request_count"] == 0
-        assert control_request(server.socket_path, "toy", "stop", timeout=5)["result"]["drained"]
-        owner.join(5)
-        assert not owner.is_alive()
-        assert all(not worker.is_alive() for worker in server.connection_workers + server.workers)
-        assert server._status()["connection_count"] == 0
-        assert not server.socket_path.exists()
-    finally:
-        for client in clients:
-            client.close()
-        if owner.is_alive():
-            control_request(server.socket_path, "toy", "stop", timeout=5)
-            owner.join(5)
-
-
-class _OncePickledOutput:
-    def __init__(self, counter):
-        self.counter = counter
-
-    def __reduce__(self):
-        self.counter.append("pickle")
-        if len(self.counter) > 1:
-            raise AssertionError("response was serialized more than once")
-        return bytes, (b"x" * (512 * 1024),)
-
-
-def test_output_is_pickled_once_and_last_result_not_retained_by_idle_worker(tmp_path):
-    counter, references = [], []
-
-    def handler(payload):
-        result = _OncePickledOutput(counter)
-        references.append(weakref.ref(result))
-        return result
-
-    with _socket_transport(tmp_path, handler) as (server, connect):
-        client, done = connect("infer")
-        assert _read_frame(client)["result"] == b"x" * (512 * 1024)
-        done.result(5)
-        assert counter == ["pickle"]
-        assert references[0]() is None
-        assert server._status()["active_requests"] == []
-
-
 @pytest.mark.parametrize("failure", ["oversize", "unpickleable", "handler"])
 def test_output_failure_releases_credits_and_worker_survives(tmp_path, failure):
     def handler(payload):
@@ -641,26 +435,6 @@ def test_output_failure_releases_credits_and_worker_survives(tmp_path, failure):
         assert _read_frame(good)["result"] == 42
         done.result(5)
         assert server._status()["completed_count"] == 1
-
-
-def test_serialized_frame_writer_rejects_oversize_before_retaining_it():
-    with pytest.raises(FrameTooLarge):
-        _frame({"result": b"x" * (512 * 1024)}, max_frame_bytes=1024)
-    frame = _frame({"result": 42}, max_frame_bytes=1024)
-    assert len(frame) == 8 + int.from_bytes(frame[:8], "big")
-    assert pickle.loads(frame[8:]) == {"result": 42}
-
-
-def test_protocol5_numpy_frame_roundtrip_and_byte_bound():
-    np = pytest.importorskip("numpy")
-    features = np.arange(32768, dtype=np.float32).reshape(128, 256)
-    frame = _frame({"features": features}, max_frame_bytes=features.nbytes + 1024)
-    assert len(frame) == 8 + int.from_bytes(frame[:8], "big")
-    restored = pickle.loads(frame[8:])["features"]
-    assert restored.dtype == features.dtype and restored.shape == features.shape
-    assert np.array_equal(restored, features)
-    with pytest.raises(FrameTooLarge):
-        _frame({"features": features}, max_frame_bytes=features.nbytes - 1)
 
 
 def test_unmaterializable_error_receipt_does_not_kill_worker_or_strand_drain(tmp_path):

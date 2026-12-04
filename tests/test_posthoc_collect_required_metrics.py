@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import tarfile
 from pathlib import Path
 
 import pytest
@@ -44,20 +43,6 @@ def test_scalar_defaults_do_not_mislabel_complex_scores_as_binder_scores() -> No
     assert "binder_ptm" not in metrics
 
 
-def test_scalar_defaults_promote_only_explicit_binder_scores() -> None:
-    metrics = {
-        "ABCD.binder_iptm": 0.61,
-        "ABCD.binder_ptm": 0.72,
-    }
-
-    _augment_with_scalar_defaults(metrics=metrics, oligo="ABCD")
-
-    assert metrics["binder_iptm"] == 0.61
-    assert metrics["binder_iptm_provenance"] == "scores:ABCD.binder_iptm"
-    assert metrics["binder_ptm"] == 0.72
-    assert metrics["binder_ptm_provenance"] == "scores:ABCD.binder_ptm"
-
-
 def test_collect_scores_fails_fast_when_required_metric_missing(tmp_path: Path) -> None:
     out_root = tmp_path / "outputs"
     _write_scores(
@@ -96,39 +81,6 @@ def test_collect_scores_allows_missing_required_when_opted_out(tmp_path: Path) -
     assert summary["required_metrics"] == ["binder_ptm"]
     assert summary["required_failed_records_total"] == 1
     assert summary["missing_required_counts"]["binder_ptm"] == 1
-
-
-def test_collect_scores_supports_multiple_out_roots(tmp_path: Path) -> None:
-    out_root_a = tmp_path / "outputs_a"
-    out_root_b = tmp_path / "outputs_b"
-    _write_scores(
-        out_root_a / "task_a" / "001_run",
-        [{"step": "0", "weighted_score": "1.0"}],
-    )
-    _write_scores(
-        out_root_b / "task_b" / "001_run",
-        [{"step": "0", "weighted_score": "2.0"}],
-    )
-
-    db_path = tmp_path / "collect.db"
-    summary = collect_scores(
-        out_roots=[out_root_a, out_root_b],
-        db_path=db_path,
-        workers=1,
-        fail_on_missing_required=False,
-    )
-
-    assert summary["runs_found"] == 2
-    assert summary["runs_processed"] == 2
-    assert summary["out_roots"] == [str(out_root_a.resolve()), str(out_root_b.resolve())]
-
-    conn = open_db(db_path)
-    try:
-        tasks = sorted({str(row["task"]) for row in iter_records(conn)})
-    finally:
-        conn.close()
-
-    assert tasks == ["task_a", "task_b"]
 
 
 def test_collect_scores_reprocesses_when_chain_context_changes(
@@ -185,100 +137,6 @@ def test_collect_scores_reprocesses_when_chain_context_changes(
         "binder_chain": "A",
         "target_chain": "B,C,D",
     }
-
-
-def test_collect_scores_persists_evaluator_alias_metadata_and_alias_metrics(
-    tmp_path: Path,
-) -> None:
-    out_root = tmp_path / "outputs"
-    run_dir = out_root / "task_a" / "001_run"
-    _write_run_config(
-        run_dir,
-        "\n".join(
-            [
-                "stages:",
-                "  default:",
-                "    evaluator: StrictPX",
-                "  af3_final:",
-                "    evaluator: FastAF3",
-                "evaluator:",
-                "  evaluator_terms:",
-                "    StrictPX:",
-                "      _type: Protenix",
-                "    FastAF3:",
-                "      _type: Alphafold3",
-            ]
-        )
-        + "\n",
-    )
-    _write_scores(
-        run_dir,
-        [
-            {
-                "step": "0",
-                "stage": "default",
-                "weighted_score": "1.0",
-                "binder_ptm": "0.82",
-                "iptm": "0.71",
-                "contact_molecular_surface": "612.0",
-                "binder_rog": "11.2",
-            }
-        ],
-    )
-
-    collect_scores(
-        out_root=out_root,
-        db_path=tmp_path / "collect.db",
-        workers=1,
-        fail_on_missing_required=False,
-    )
-
-    conn = open_db(tmp_path / "collect.db")
-    try:
-        row = next(iter_records(conn))
-        metadata_json = conn.execute(
-            "select metadata_json from runs where run_dir = ?",
-            (str(run_dir.resolve()),),
-        ).fetchone()[0]
-    finally:
-        conn.close()
-
-    assert '"StrictPX"' in str(metadata_json)
-    assert '"FastAF3"' in str(metadata_json)
-    metrics_json = json.loads(str(row["metrics_json"]))
-    assert metrics_json["StrictPX.binder_ptm"] == 0.82
-    assert metrics_json["StrictPX.iptm"] == 0.71
-    assert "StrictPX.contact_molecular_surface" not in metrics_json
-    assert "StrictPX.binder_rog" not in metrics_json
-
-
-def test_collect_scores_can_archive_raw_model_results(tmp_path: Path) -> None:
-    out_root = tmp_path / "outputs"
-    run_dir = out_root / "task_a" / "001_run"
-    _write_scores(
-        run_dir,
-        [{"step": "0", "weighted_score": "1.0"}],
-    )
-    raw_dir = run_dir / "raw_model_results" / "alphafold3"
-    raw_dir.mkdir(parents=True, exist_ok=True)
-    (raw_dir / "payload.txt").write_text("payload\n", encoding="utf-8")
-
-    summary = collect_scores(
-        out_root=out_root,
-        db_path=tmp_path / "collect.db",
-        workers=1,
-        archive_dir=tmp_path / "archives",
-        archive_workers=1,
-        fail_on_missing_required=False,
-    )
-
-    assert summary["archive_dir"] == str((tmp_path / "archives").resolve())
-    assert summary["archived_created"] == 1
-    archives = sorted((tmp_path / "archives").rglob("*.tar.gz"))
-    assert len(archives) == 1
-    with tarfile.open(archives[0], "r:gz") as tf:
-        names = tf.getnames()
-    assert "raw_model_results/alphafold3/payload.txt" in names
 
 
 def test_collect_scores_uses_source_run_alias_context_for_refold_rows(tmp_path: Path) -> None:

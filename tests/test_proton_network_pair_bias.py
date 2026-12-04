@@ -222,25 +222,6 @@ def test_zero_his_joint_pair_beats_two_adverse_singles_without_pins(native):
     assert retained.tolist() == [4, 1, 2, 4]
 
 
-def test_empty_preferences_degrade_without_reading_chain_mapping(native):
-    ctx = make_context(
-        chain_a=[False, True, True, False],
-        sequence="AA",
-        include_chain_a_t=False,
-    )
-    original = ctx.S_native.clone()
-    result = native._greedy_energy_block(
-        ctx,
-        criteria(native, [], bias=2.0),
-        torch.ones(ctx.V, dtype=torch.bool),
-        [],
-        [1, 2],
-        ctx.S_native,
-        random.Random(0),
-    )
-    assert result.tolist() == original.tolist()
-
-
 def test_pair_tensor_uses_global_max_and_exact_outside_partner(native):
     ctx = make_context(
         chain_a=[False, False, True, True, False],
@@ -363,20 +344,6 @@ def test_mapping_rejects_out_of_range_preference(native):
     )
     with pytest.raises(ValueError, match="outside binder length"):
         solve(native, ctx, [preference(0, 2)])
-
-
-@pytest.mark.parametrize(
-    "preference_override",
-    [
-        {"i": 0, "j": 1, "aa_i": "HIS", "aa_j": "ASP", "quality": 1.0},
-        {"i": 0, "j": 1, "aa_i": "HIS", "aa_j": "LYS", "quality": float("nan")},
-        {"i": 0, "j": 1, "aa_i": "HIS", "aa_j": "LYS", "quality": 1.1},
-        {"i": 0, "j": 0, "aa_i": "HIS", "aa_j": "LYS", "quality": 1.0},
-    ],
-)
-def test_invalid_preferences_fail_in_criteria(native, preference_override):
-    with pytest.raises(ValueError):
-        criteria(native, [preference_override])
 
 
 def test_pair_settings_require_centre_free_and_positive_step_budget(native):

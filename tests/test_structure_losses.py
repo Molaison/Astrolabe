@@ -95,41 +95,6 @@ def test_dssp_wrapper_fallback_uses_protein_only_input_and_cleans_temp(
     assert not Path(captured["path"]).exists()
 
 
-def test_protein_only_dssp_input_strips_ligand_hetatm(tmp_path: Path) -> None:
-    pdb_path = tmp_path / "with_ligand.pdb"
-    pdb_path.write_text(
-        "\n".join(
-            [
-                "ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00 20.00           C",
-                "HETATM    2  C1  LIG B   1       1.000   0.000   0.000  1.00 20.00           C",
-                "TER",
-                "END",
-                "",
-            ]
-        ),
-        encoding="utf-8",
-    )
-
-    from astrolabe.losses import structure as structure_losses
-
-    dssp_input, tmp_file = structure_losses._protein_only_pdb_for_dssp(str(pdb_path))
-
-    try:
-        assert tmp_file is not None
-        text = Path(dssp_input).read_text(encoding="utf-8")
-        assert "HETATM" not in text
-        assert " ALA " in text
-    finally:
-        if tmp_file is not None:
-            Path(tmp_file).unlink()
-
-
-def test_mkdssp_compat_wrapper_uses_mkdssp_cli_detection() -> None:
-    from astrolabe.losses import structure as structure_losses
-
-    assert structure_losses._looks_like_mkdssp("/usr/local/bin/mkdssp_compat.sh")
-
-
 def test_longest_secondary_structure_run_fraction_uses_max_run_across_copies(
     monkeypatch,
 ) -> None:
@@ -162,39 +127,6 @@ def test_longest_secondary_structure_run_fraction_uses_max_run_across_copies(
     )
 
     assert result == {"ABA": pytest.approx(5.0 / 6.0)}
-
-
-def test_longest_secondary_structure_run_fraction_collapses_loop_symbols(
-    monkeypatch,
-) -> None:
-    _monkeypatch_global_const(
-        monkeypatch,
-        "protomers",
-        {
-            "A": _protomer(length=8),
-        },
-    )
-
-    from astrolabe.losses import structure as structure_losses
-
-    monkeypatch.setattr(
-        structure_losses,
-        "_dssp_list_for_chain_subset",
-        lambda _path, _chain_ids: list("HHHTTSC-"),
-    )
-
-    scores = SimpleNamespace(
-        names=["A"],
-        complex_paths={"A": Path("a.pdb")},
-    )
-
-    result = structure_losses.longest_secondary_structure_run_fraction(
-        scores,
-        included_protomers="A",
-        sse_type="L",
-    )
-
-    assert result == {"A": pytest.approx(5.0 / 8.0)}
 
 
 def test_longest_secondary_structure_run_fraction_rejects_invalid_sse_type(

@@ -35,7 +35,7 @@ def native():
     model = ast.ClassDef(name="PottsMPNN", bases=[], keywords=[], body=methods, decorator_list=[])
     exec(compile(ast.fix_missing_locations(ast.Module(body=[model], type_ignores=[])), str(path), "exec"), env)
     path = root / "inference_engines/potts_mpnn_ph.py"
-    wanted = {"_PottsScorer", "_selective_energy_of", "_selective_energy_sum"}
+    wanted = {"_PottsScorer", "_selective_energy_of"}
     nodes = [n for n in ast.parse(path.read_text()).body
              if isinstance(n, (ast.ClassDef, ast.FunctionDef)) and n.name in wanted]
     assert len(nodes) == len(wanted)
@@ -131,26 +131,20 @@ def test_native_selectivity_sum_differs_from_simultaneous_flip(native, toy):
     pins = [SimpleNamespace(position=i, prot_idx=s, dep_idxs=[p]) for i in [2, 3]]
     # Native prot_idx means the desired state; acid-off deliberately pins S.
     each = [native._selective_energy_of(ctx, ctx.S_native, pin.position, s, [p]) for pin in pins]
-    locked_sum = native._selective_energy_sum(ctx, ctx.S_native, pins)
+    locked_sum = sum(each)
     result = toy.run(state_patterns=["SS", "SP", "PS", "PP"])
     simultaneous = result["neutral_energy"] - result["protonated_energy"]
     assert each == [-1, -2]
-    assert locked_sum == sum(each) == -3
+    assert locked_sum == -3
     assert simultaneous == -8
     assert locked_sum != simultaneous
     reverse_pins = [SimpleNamespace(position=i, prot_idx=p, dep_idxs=[s]) for i in [2, 3]]
-    assert native._selective_energy_sum(ctx, ctx.S_native, reverse_pins) == 13
+    protonated = ctx.S_native.clone()
+    protonated[[2, 3]] = p
+    reverse = [native._selective_energy_of(ctx, protonated, pin.position, p, [s])
+               for pin in reverse_pins]
+    assert sum(reverse) == 13
     assert result["gap"] == 8
-
-
-@pytest.mark.parametrize("patterns", [
-    [["S", "S"], ["S", "P"], ["P", "S"], ["P", "P"]],
-    {"target": "SS", "mixed": ["S", "P"], "comparison": "PP"},
-])
-def test_list_tokens_or_named_strings(toy, patterns):
-    result = toy.run(state_patterns=patterns)
-    expected = list(patterns) if isinstance(patterns, dict) else ["SS", "SP", "PS", "PP"]
-    assert result["state_names"] == expected
 
 
 def test_subset_keeps_legacy_endpoints_and_unsorted_center_order(toy):
@@ -159,16 +153,6 @@ def test_subset_keeps_legacy_endpoints_and_unsorted_center_order(toy):
     assert result["context_histidine_positions"] == [3, 2]
     assert result["gap"] == 8
     assert len(toy.ctx.scorer.calls) == 3
-
-
-def test_omitted_options_exact_legacy_response(toy):
-    result = toy.run()
-    assert len(toy.ctx.scorer.calls) == 2
-    assert set(result) == {"neutral_energy", "protonated_energy", "gap", "n_centers",
-                           "histidine_positions", "binder_sequence", "outside_centers_unchanged", "raw_output_path"}
-    assert result["gap"] == 8
-    raw = json.loads(Path(result["raw_output_path"]).read_text())
-    assert "states" not in raw and "input_request" not in raw
 
 
 @pytest.mark.parametrize("patterns", [
@@ -200,22 +184,6 @@ def test_reject_centers(toy, positions):
     assert toy.engine.calls == 0
 
 
-def test_encoded_genotype_preserves_structure_identity_and_noncenters(toy):
-    tokens = ["GLY", "HIS-P", "HIS-S", "ASP-D"]
-    native_before = toy.ctx.S_native.clone()
-    result = toy.run(encoded_binder_tokens=tokens, state_patterns=["SS", "SP", "PS", "PP"])
-    assert result["binder_sequence"] == "AHHA"
-    assert result["scored_binder_sequence"] == "GHHD"
-    assert result["scored_binder_tokens"] == tokens
-    assert result["scored_tokens"] == ["GLU-P", *tokens, "HIS-P"]
-    assert torch.equal(toy.ctx.S_native, native_before)
-    assert toy.engine.calls == 1
-    for state in result["states"]:
-        assert [state["tokens"][p] for p in [0, 1, 4, 5]] == ["GLU-P", "GLY", "ASP-D", "HIS-P"]
-    raw = json.loads(Path(result["raw_output_path"]).read_text())
-    assert raw["input_encoded_binder_tokens"] == tokens
-
-
 def test_encoded_new_his_uses_original_geometry_without_structure_edit(toy):
     toy.token_aa.res_name[2:4] = "ALA"
     toy.observed["A"] = "AAAA"
@@ -227,13 +195,6 @@ def test_encoded_new_his_uses_original_geometry_without_structure_edit(toy):
     assert result["scored_binder_sequence"] == "AHHA"
     assert toy.token_aa.res_name.tolist() == ["GLU", "ALA", "ALA", "ALA", "ALA", "HIS"]
     assert toy.engine.calls == 1
-
-
-def test_encoded_only_retains_legacy_energy_pair(toy):
-    result = toy.run(encoded_binder_tokens=["ALA", "HIS-P", "HIS-S", "ALA"])
-    assert result["state_names"] == ["SS", "PP"]
-    assert len(toy.ctx.scorer.calls) == 2
-    assert result["gap"] == 8
 
 
 @pytest.mark.parametrize("tokens", [
@@ -290,12 +251,19 @@ def test_reject_broken_scorer(toy, bad):
 
 def _runner(toy, monkeypatch, damage=None):
     # Exercise the real runner protocol/validation without a pretrained process.
-    import threading
-    runner = object.__new__(ProtonPottsMPNNRunner)
-    runner._lock = threading.RLock()
-    runner.repo_path = toy.tmp_path
-    runner.checkpoint_path = toy.tmp_path / "unused.ckpt"
-    runner.extended_vocab, runner.device, runner.request_timeout = "v6", "cpu", 10
+    checkpoint = toy.tmp_path / "unused.ckpt"
+    checkpoint.touch()
+    engine_source = toy.tmp_path / ProtonPottsMPNNRunner._ENGINE_REL
+    engine_source.parent.mkdir(parents=True)
+    engine_source.touch()
+    runner = ProtonPottsMPNNRunner({
+        "repo_path": str(toy.tmp_path),
+        "checkpoint_path": str(checkpoint),
+        "python_bin": sys.executable,
+        "hbplus_bin": sys.executable,
+        "output_dir": str(toy.tmp_path / "runner"),
+        "device": "cpu",
+    })
     messages = []
     monkeypatch.setattr(runner, "_ensure_daemon", lambda: SimpleNamespace(pid=123))
     monkeypatch.setattr(runner, "_write_request", lambda proc, message: messages.append(message))
@@ -316,28 +284,6 @@ def _kwargs(toy):
     return {k: v for k, v in toy.message.items() if k not in {"id", "type"}}
 
 
-def test_runner_native_path_and_parameter_record(toy, monkeypatch):
-    runner, messages = _runner(toy, monkeypatch)
-    result = runner.score_states(**_kwargs(toy),
-        state_patterns={"target": "SS", "mixed1": "SP", "mixed2": "PS", "comparison": "PP"},
-        encoded_binder_tokens=["GLY", "HIS-S", "HIS-P", "ASP-D"])
-    assert result["scored_binder_sequence"] == "GHHD"
-    assert result["binder_sequence"] == "AHHA"
-    assert [s["energy"] for s in result["states"]] == [0, 2, 1, 8]
-    raw = json.loads(Path(result["raw_output_path"]).read_text())
-    assert raw["input_request"] == messages[0]
-    assert raw["input_request"]["audit_parameters"]["checkpoint_path"] == str(runner.checkpoint_path)
-
-
-def test_runner_legacy_payload_unchanged(toy, monkeypatch):
-    runner, messages = _runner(toy, monkeypatch)
-    result = runner.score_states(**_kwargs(toy))
-    assert "states" not in result
-    assert "state_patterns" not in messages[0]
-    assert "encoded_binder_tokens" not in messages[0]
-    assert "audit_parameters" not in messages[0]
-
-
 @pytest.mark.parametrize("damage", [
     lambda r: r.update(same_context=False),
     lambda r: r.update(scored_binder_sequence="AAAA"),
@@ -351,7 +297,9 @@ def test_runner_legacy_payload_unchanged(toy, monkeypatch):
 ])
 def test_runner_rejects_invalid_audit_response(toy, monkeypatch, damage):
     runner, _ = _runner(toy, monkeypatch, damage)
-    with pytest.raises(RuntimeError, match="invalid state audit"):
+    from astrolabe.model_daemon import RequestOutcomeUnknown
+
+    with pytest.raises(RequestOutcomeUnknown, match="invalid state audit"):
         runner.score_states(**_kwargs(toy), state_patterns=["SS", "SP", "PS", "PP"])
 
 

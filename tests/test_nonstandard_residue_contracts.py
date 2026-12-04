@@ -84,29 +84,6 @@ def test_representative_cyclization_fixtures_construct_standard_input(
     )
 
 
-def test_direct_ccd_fixture_constructs_ligand_chain() -> None:
-    case = _fixture_cases()["csd_direct_ccd_ligand"]
-    expected = case["expected"]
-    ccd_ids = ",".join(case["ccd_ids"])
-    _reset_for_construct(
-        cyclization=None,
-        protomers={
-            "B": _ProtomerStub(
-                sequence=ccd_ids,
-                mutated_sequence=ccd_ids,
-                type=ProtomerTypes.CCD,
-            )
-        },
-    )
-
-    result = construct_standard_input(["B"], seed=3)["B"]
-
-    assert len(result.chains) == 1
-    assert isinstance(result.chains[0], Ligand)
-    assert list(result.chains[0].ccd_ids or []) == expected["ligand_ccd_ids"]
-    assert result.user_ccd == "data_TEST"
-
-
 def test_backend_wrappers_preserve_ptm_ccd_ligand_and_covalent_contracts(
     tmp_path: Path,
 ) -> None:

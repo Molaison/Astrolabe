@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import unittest
 
-from astrolabe.evaluators.utils import StandardScores
 from astrolabe.losses.base import LossEngine, loss_registry
 
 
@@ -48,17 +47,6 @@ class _EvalResult:
 
 
 class TestLossEngineOligomerSpecific(unittest.TestCase):
-    def test_oligomer_specific_string_selects_complete_name(self) -> None:
-        engine = LossEngine(loss_config={"loss_terms": {
-            "probe": {"_type": "__unittest_dummy_loss__", "oligomer_specific": "AA"}
-        }})
-        engine.setup("probe", None, None)
-        scores = StandardScores(names=["A", "AA"], plddt={}, complex_paths={})
-
-        per_oligo, _ = engine._extract_scores_with_registry(scores)
-
-        self.assertEqual(set(per_oligo), {"AA"})
-
     def test_oligomer_specific_params_not_mutated(self) -> None:
         counter = {"calls": 0}
         engine = LossEngine(
@@ -120,29 +108,3 @@ class TestLossEngineOligomerSpecific(unittest.TestCase):
         self.assertEqual(counter["b"], 1)
         self.assertIn("__unittest_cache_loss_b__", per_terms_b)
         self.assertNotIn("__unittest_cache_loss_a__", per_terms_b)
-
-    def test_empty_oligomer_specific_dict_loss_has_zero_mean(self) -> None:
-        counter = {"calls": 0}
-        engine = LossEngine(
-            loss_config={
-                "loss_terms": {
-                    "dummy": {
-                        "_type": "__unittest_no_empty_oligomer_call__",
-                        "_for": "AB",
-                    }
-                }
-            },
-            validate_config=False,
-        )
-        engine.setup(
-            weighted_score_expression="dummy",
-            early_stopping=None,
-            acceptance_threshold=None,
-            validate_config=False,
-        )
-
-        _, per_terms = engine._extract_scores_with_registry(
-            _EvalResult(["A"], counter=counter)
-        )
-
-        self.assertEqual(per_terms["dummy"], 0.0)

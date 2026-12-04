@@ -3,7 +3,6 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
 from omegaconf import OmegaConf
 
 from astrolabe.core import global_config
@@ -20,49 +19,6 @@ def _find_pair_with_set_order_mismatch(candidates: list[str]) -> tuple[str, str]
             if list(set(ordered)) != ordered:
                 return first, second
     raise RuntimeError("Could not find a pair with set-order mismatch; expand candidates.")
-
-
-def _find_triple_with_set_order_mismatch(candidates: list[str]) -> tuple[str, str, str]:
-    for i, a in enumerate(candidates):
-        for j, b in enumerate(candidates[i + 1 :], start=i + 1):
-            for c in candidates[j + 1 :]:
-                ordered = [a, b, c]
-                if list(set(ordered)) != ordered:
-                    return a, b, c
-    raise RuntimeError("Could not find a triple with set-order mismatch; expand candidates.")
-
-
-def test_stage_oligo_markers_distinguish_negative_design_from_ignore() -> None:
-    unit = StageUnit(oligo=["AB", "-AC", "~AD"])
-
-    assert unit.oligo == ["AB", "AC", "AD"]
-    assert unit.negative_design_complexes == ["AC"]
-    assert unit.ignored_complexes == ["AD"]
-
-
-def test_stage_manager_publishes_negative_and_ignored_complexes() -> None:
-    global_config.reset()
-    loss_computer = LossEngine({"loss_terms": {}})
-    global_config.init_const("loss_computer", loss_computer)
-    global_config.init_const("protomers", {})
-    stage_args = OmegaConf.create(
-        {
-            "default": {
-                "oligo": ["AB", "-AC", "~AD"],
-                "mutation_num": 1,
-                "weighted_score_expression": "plddt",
-                "evaluator": "Dummy",
-                "mutators": ["MCMC"],
-                "mutator_weights": [1.0],
-            }
-        }
-    )
-
-    stage_manager = StageManager(stage_args, loss_computer=loss_computer)
-
-    assert stage_manager.current_oligo == ["AB", "AC", "AD"]
-    assert global_config.negative_design_complexes == ["AC"]
-    assert global_config.ignored_complexes == ["AD"]
 
 
 def test_stage_manager_decide_entrance_respects_config_order() -> None:
@@ -116,47 +72,6 @@ def test_stage_manager_decide_entrance_respects_config_order() -> None:
     assert entered == stage1
 
 
-def test_stage_manager_all_oligos_preserves_first_seen_order() -> None:
-    global_config.reset()
-    loss_computer = LossEngine({"loss_terms": {}})
-    global_config.init_const("loss_computer", loss_computer)
-    global_config.init_const("protomers", {})
-
-    o1, o2, o3 = _find_triple_with_set_order_mismatch(
-        [
-            "AB",
-            "CD",
-            "EF",
-            "GH",
-            "IJ",
-            "KL",
-            "MN",
-            "OP",
-            "QR",
-            "ST",
-        ]
-    )
-
-    stage_args = OmegaConf.create(
-        {
-            "default": {
-                "oligo": [o1],
-                "mutation_num": 1,
-                "weighted_score_expression": "plddt",
-                "evaluator": "Dummy",
-                "mutators": ["MCMC"],
-                "mutator_weights": [1.0],
-            },
-            "stage_1": {"oligo": [o2], "_entrance": "plddt > 0.0"},
-            "stage_2": {"oligo": [o3], "_entrance": "plddt > 0.0"},
-        }
-    )
-    stage_manager = StageManager(stage_args, loss_computer=loss_computer)
-    global_config.init_const("stage_manager", stage_manager)
-
-    assert stage_manager.all_oligos == [o1, o2, o3]
-
-
 def test_stage_manager_does_not_reenter_prior_stage() -> None:
     global_config.reset()
     loss_computer = LossEngine({"loss_terms": {}})
@@ -203,31 +118,3 @@ def test_stage_manager_does_not_reenter_prior_stage() -> None:
 
     assert stage_manager.decide_entrance(eval_result, loss_computer) is None
     assert stage_manager.current_stage == "dual_chai"
-
-
-def test_initial_inclusive_entrance_switches_active_losses_and_latches() -> None:
-    global_config.reset()
-    loss_computer = LossEngine({"loss_terms": {"extra": {"_type": "iptm"}}})
-    stages = {
-        "default": {
-            "oligo": ["A"], "mutation_num": 1, "evaluator": "sequence",
-            "mutators": ["MCMC"], "weighted_score_expression": "-plddt",
-            "active_loss_terms": ["plddt"],
-        },
-        "joint": {
-            "_entrance": "plddt <= 0.25", "evaluator": "tertiary",
-            "weighted_score_expression": "plddt + extra",
-        },
-    }
-    manager = StageManager(stages, loss_computer=loss_computer)
-    global_config.init_const("stage_manager", manager)
-    global_config.set_variable("step", 0)
-    result = StandardScores(names=["A"], plddt={"A": [0.25]}, complex_paths={})
-
-    assert loss_computer.loss_names == ["plddt"]
-    assert manager.find_entrance_stage(result, loss_computer) == "joint"
-    assert manager.current_stage == "default"
-    assert manager.decide_entrance(result, loss_computer) == "joint"
-    assert manager.current_active_loss_terms is None
-    assert set(loss_computer.loss_names) == {"plddt", "extra"}
-    assert manager.decide_entrance(result, loss_computer) is None

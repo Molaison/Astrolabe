@@ -34,4 +34,3 @@ def test_protenix_bond_constraint_rejects_ambiguous_chain_entity_mapping(
 
     with pytest.raises(ValueError, match=r"exactly one entity|got 2 entities"):
         _ = from_af3_to_protenix(inp, "AL")
-

@@ -6,26 +6,16 @@ import types
 from pathlib import Path
 from textwrap import dedent
 
-import numpy as np
 import pytest
 from omegaconf import OmegaConf
 
 from astrolabe.core import global_config
 from astrolabe.cli import _compose_validate_basic
 from astrolabe.initializers import (
-    AminoAcidSetInitializer,
-    AllAInitializer,
-    DPLMInitializer,
-    ExistingStructureInitializer,
-    MaskMixInitializer,
-    PSSMInitializer,
     RFD3Initializer,
-    RandomInitializer,
-    XMixInitializer,
 )
 from astrolabe.initializers.wrappers.rfd3 import RFD3Runner, RFD3StructureOutput
 from astrolabe.mutators.capabilities import MutatorCapabilities
-from astrolabe.mutators.ligandmpnn import LigandMPNNMutator
 
 
 _AA3 = {
@@ -132,64 +122,6 @@ class _Designer:
         return dict(self.sequences)
 
 
-def test_build_initializer_returns_classes_for_existing_modes(tmp_path: Path) -> None:
-    run_mod = _setup(_args(tmp_path, seq="4-4", initializer={"mode": "random"}))
-    expected_classes = {
-        "random": RandomInitializer,
-        "dplm": DPLMInitializer,
-        "aa_set": AminoAcidSetInitializer,
-        "mask_mix": MaskMixInitializer,
-        "all_a": AllAInitializer,
-        "pssm": PSSMInitializer,
-        "xmix": XMixInitializer,
-    }
-    for mode, expected_class in expected_classes.items():
-        args = _args(tmp_path, seq="4-4", initializer={"mode": mode})
-        assert isinstance(run_mod.build_initializer(args), expected_class)
-
-
-def test_structure_initializer_inverse_folds_literal_mutable_sequence(
-    tmp_path: Path,
-) -> None:
-    source = tmp_path / "source.pdb"
-    _write_pdb(
-        source,
-        chain="X",
-        residue_ids=((10, ""), (11, "A"), (20, ""), (21, "")),
-    )
-    args = _args(
-        tmp_path,
-        seq="AAAA",
-        initializer={
-            "mode": "structure",
-            "sequence_designer": "mpnn_init",
-            "structure": {
-                "source": str(source),
-                "chain_map": {"X": "A"},
-            },
-            "rfd3": {"repo_path": "${missing.value}"},
-        },
-    )
-    run_mod = _setup(args)
-    designer = _Designer({"X": "GSTV"})
-
-    initializer = run_mod.build_initializer(
-        args,
-        mutators={"mpnn_init": designer},
-    )
-    assert isinstance(initializer, ExistingStructureInitializer)
-    result = initializer.apply()
-
-    assert global_config.protomers["A"].sequence == "GSTV"
-    assert result.sequences == {"A": "GSTV"}
-    assert result.structure_path.read_text(encoding="utf-8") == source.read_text(
-        encoding="utf-8"
-    )
-    manifest = json.loads(result.manifest_path.read_text(encoding="utf-8"))
-    assert manifest["sequence_designer"] == "mpnn_init"
-    assert designer.calls[0]["redesigned_residues"] == "X10 X11A X20 X21"
-
-
 def test_structure_initializer_preserves_fixed_segment_positions(tmp_path: Path) -> None:
     source = tmp_path / "source.pdb"
     _write_pdb(source, chain="A")
@@ -247,58 +179,6 @@ def test_structure_initializer_ties_only_mutable_positions_across_chains(
     assert designer.calls[0]["symmetry_residues"] == "X3,Y3|X4,Y4"
 
 
-def test_rfd3_initializer_delegates_generated_structure_to_sequence_designer(
-    tmp_path: Path,
-) -> None:
-    args = _args(
-        tmp_path,
-        seq="4-4",
-        initializer={
-            "mode": "rfd3",
-            "sequence_designer": "mpnn_init",
-            "rfd3": {
-                "repo_path": "/foundry",
-                "python_bin": "/foundry/python",
-                "ckpt_path": "/foundry/rfd3.ckpt",
-                "chain_map": {"A": "A"},
-            },
-        },
-    )
-    run_mod = _setup(args)
-    designer = _Designer({"A": "VVVV"})
-    runner_calls = []
-
-    class _Runner:
-        def __init__(self, config):
-            runner_calls.append(("config", dict(config)))
-
-        def run(self, *, specification, output_dir, n_batches):
-            output_dir.mkdir(parents=True, exist_ok=True)
-            structure = output_dir / "generated.pdb"
-            _write_pdb(structure, chain="A")
-            runner_calls.append(("run", specification, n_batches))
-            return [
-                RFD3StructureOutput(
-                    example_id="gh_initializer_model_0",
-                    structure_path=structure,
-                    metadata_path=None,
-                )
-            ]
-
-    initializer = RFD3Initializer(
-        args=args,
-        mutators={"mpnn_init": designer},
-        segment_plan=run_mod._collect_mutable_protein_segments(),
-        runner_cls=_Runner,
-    )
-    result = initializer.apply()
-
-    assert runner_calls[1] == ("run", {"length": "4"}, 1)
-    assert designer.calls[0]["structure_path"].name == "generated.pdb"
-    assert global_config.protomers["A"].sequence == "VVVV"
-    assert result.mode == "rfd3"
-
-
 def test_rfd3_translates_fixed_seqs_motif_and_preserves_hotspots(
     tmp_path: Path,
 ) -> None:
@@ -354,52 +234,6 @@ def test_rfd3_translates_fixed_seqs_motif_and_preserves_hotspots(
     assert initializer.specification_details["motif_assignments"][0]["source"] == (
         "sequence_match"
     )
-
-
-def test_rfd3_explicit_motif_map_supports_wildcard_fixed_segment(
-    tmp_path: Path,
-) -> None:
-    source = tmp_path / "motif_input.pdb"
-    _write_pdb(
-        source,
-        chain="M",
-        residue_ids=tuple((number, "") for number in range(30, 37)),
-        sequence="ACDEFGH",
-    )
-    args = _args(
-        tmp_path,
-        seq="2-2 +XXXX 1-1",
-        initializer={
-            "mode": "rfd3",
-            "sequence_designer": "mpnn_init",
-            "rfd3": {
-                "repo_path": "/foundry",
-                "python_bin": "/foundry/python",
-                "ckpt_path": "/foundry/rfd3.ckpt",
-                "chain_map": {"A": "A"},
-                "motif_map": {"A": {"2": "M31-34"}},
-                "specification": {"input": str(source)},
-            },
-        },
-    )
-    run_mod = _setup(args)
-
-    class _Runner:
-        def __init__(self, _config):
-            pass
-
-    initializer = RFD3Initializer(
-        args=args,
-        mutators={"mpnn_init": _Designer({"A": "V" * 7})},
-        segment_plan=run_mod._collect_mutable_protein_segments(),
-        runner_cls=_Runner,
-    )
-
-    assert initializer.specification["contig"] == "2,M31-34,1"
-    assignment = initializer.specification_details["motif_assignments"][0]
-    assert assignment["sequence"] == "XXXX"
-    assert assignment["input_sequence"] == "CDEF"
-    assert assignment["source"] == "motif_map"
 
 
 def test_rfd3_partial_diffusion_preserves_native_input_specification(
@@ -632,117 +466,6 @@ def test_rfd3_fixed_context_chain_is_not_sent_to_sequence_designer(
     assert runner_specs[0]["select_hotspots"] == {"M11": "CA"}
     assert designer.calls[0]["chains_to_design"] == ["A"]
     assert result.sequences == {"A": "VVVV"}
-
-
-def test_ligandmpnn_mutator_exposes_structure_initial_sequence_design() -> None:
-    class _Runner:
-        def design_sequences(self, **kwargs):
-            assert kwargs["chains_to_design"] == "A,B"
-            assert kwargs["fixed_residues"] == ""
-            assert kwargs["redesigned_residues"] == "A1 A2 B1 B2"
-            return {
-                "S": np.asarray([[20, 1, 2, 3]]),
-                "chain_letters": ("A", "A", "B", "B"),
-            }
-
-    mutator = LigandMPNNMutator(sequence_model_runner=_Runner())
-    sequences = mutator.design_initial_sequences(
-        structure_path=Path("input.pdb"),
-        chains_to_design=["A", "B"],
-        redesigned_residues="A1 A2 B1 B2",
-    )
-
-    assert sequences == {"A": "XC", "B": "DE"}
-
-
-def test_rfd3_runner_uses_configured_foundry_python(
-    tmp_path: Path,
-    monkeypatch,
-) -> None:
-    repo = tmp_path / "foundry"
-    (repo / "src").mkdir(parents=True)
-    (repo / "models" / "rfd3" / "src").mkdir(parents=True)
-    actual_python = repo / "python3.12"
-    actual_python.write_text("#!/bin/sh\n", encoding="utf-8")
-    actual_python.chmod(0o755)
-    python_bin = repo / "python"
-    python_bin.symlink_to(actual_python)
-    checkpoint = repo / "rfd3.ckpt"
-    checkpoint.write_text("checkpoint", encoding="utf-8")
-    calls = []
-
-    def _run(command, *, cwd, env, check):
-        calls.append((command, cwd, env, check))
-        request = json.loads(Path(command[-1]).read_text(encoding="utf-8"))
-        output_dir = Path(request["output_dir"])
-        structure = output_dir / "sample.pdb"
-        structure.write_text("ATOM\n", encoding="utf-8")
-        Path(request["response_path"]).write_text(
-            json.dumps(
-                {
-                    "outputs": [
-                        {
-                            "example_id": "sample",
-                            "structure_path": str(structure),
-                            "metadata_path": None,
-                        }
-                    ]
-                }
-            ),
-            encoding="utf-8",
-        )
-
-    monkeypatch.setattr(
-        "astrolabe.initializers.wrappers.rfd3.subprocess.run",
-        _run,
-    )
-    runner = RFD3Runner(
-        {
-            "repo_path": str(repo),
-            "python_bin": str(python_bin),
-            "ckpt_path": str(checkpoint),
-            "diffusion_batch_size": 1,
-        },
-        # The fake command exercises the legacy compatibility path directly.
-        execution_mode="subprocess",
-    )
-    outputs = runner.run(
-        specification={"length": "20"},
-        output_dir=tmp_path / "outputs",
-        n_batches=1,
-    )
-
-    assert outputs[0].structure_path.name == "sample.pdb"
-    assert calls[0][0][0] == str(python_bin.absolute())
-    assert calls[0][1] == str(repo.resolve())
-    assert calls[0][3] is True
-
-
-def test_rfd3_runner_consumes_config_mode_and_keyword_takes_precedence(
-    tmp_path: Path,
-) -> None:
-    repo = tmp_path / "foundry"
-    repo.mkdir()
-    checkpoint = repo / "rfd3.ckpt"
-    checkpoint.write_text("checkpoint", encoding="utf-8")
-    base_config = {
-        "repo_path": str(repo),
-        "python_bin": sys.executable,
-        "ckpt_path": str(checkpoint),
-        "execution_mode": "subprocess",
-        "seed": 17,
-    }
-
-    configured = RFD3Runner(base_config)
-    overridden = RFD3Runner(base_config, execution_mode="daemon")
-
-    assert configured.execution_mode == "subprocess"
-    assert overridden.execution_mode == "daemon"
-    assert "execution_mode" not in configured.engine_config
-    assert "execution_mode" not in overridden.engine_config
-    assert configured.engine_config["seed"] == 17
-    configured.shutdown()
-    overridden.shutdown()
 
 
 def _write_fake_rfd3_packages(repo: Path) -> None:

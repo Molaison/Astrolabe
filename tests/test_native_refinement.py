@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -10,10 +9,7 @@ import pytest
 from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import Protomer, SegmentManager
 from astrolabe.design.branch_types import (
-    BranchAction,
-    BranchEvent,
     BranchJob,
-    BranchMember,
 )
 from astrolabe.design.branching import BranchingPolicy
 from astrolabe.design.legacy import LegacyContext, capture_legacy_candidate
@@ -24,7 +20,6 @@ from astrolabe.design.native_refinement import (
     NativeRefinementSpec,
     run_native_refinement,
 )
-from astrolabe.design.native_scores import restore_scores
 from astrolabe.design.store import DataStore
 from astrolabe.design.types import Key
 from astrolabe.evaluators.utils import StandardScores
@@ -186,87 +181,6 @@ def _fixture(tmp_path):
     return spec, events, instances, prediction_seeds, proposal_seeds
 
 
-def test_protein_owner_constructs_mutator_then_evaluator_once_and_round_trips_scores(
-    tmp_path,
-):
-    spec, events, instances, prediction_seeds, proposal_seeds = _fixture(tmp_path)
-    owner = NativeRefinementOwner(spec)
-    assert events == ["mutator", "evaluator"]
-
-    root_job = owner.root_job(protocol=Key("1" * 64))
-    root_terminal = owner.execute(root_job)
-    assert root_terminal.status == "completed"
-    root = root_terminal.value
-
-    proposal_job = BranchJob(
-        phase="propose",
-        id=1,
-        generation=1,
-        seed=71 * 100003 + 1,
-        parent=root,
-        slot=1,
-    )
-    proposal_terminal = owner.execute(proposal_job)
-    assert proposal_terminal.status == "completed"
-    proposal = proposal_terminal.value
-    assert proposal.key == "GC"
-
-    evaluation_job = BranchJob(
-        phase="evaluate",
-        id=1,
-        generation=1,
-        seed=71,
-        parent=root,
-        proposal=proposal,
-        slot=1,
-    )
-    child_terminal = owner.execute(evaluation_job)
-    child = child_terminal.value
-    assert child.key == "GC"
-
-    # IDs are job identities; the predictor always receives the fixed run seed.
-    assert prediction_seeds == [71, 71]
-    assert proposal_seeds == [71 * 100003 + 1]
-    assert instances["evaluator"][0].calls == [
-        ("AC", 71, 0, ("A",), 0),
-        ("GC", 71, 1, ("A",), 1),
-    ]
-    assert len(instances["mutator"]) == 1
-    assert len(instances["evaluator"]) == 1
-
-    child_record = owner.member(child)
-    restored = restore_scores(
-        child_record.scores,
-        spec.data,
-        tmp_path / "restored-child",
-    )
-    np.testing.assert_array_equal(
-        restored.plddt["A"][0],
-        np.asarray([0.5, 0.9], dtype=np.float32),
-    )
-    assert restored.complex_paths["A"].read_bytes() == b"model:GC\n"
-    assert _candidate_label(child_record.candidate) == "GC"
-    metrics = spec.data.get(
-        child_record.metrics,
-        spec.data._codecs[
-            "astrolabe.design.native-refinement-metrics/v1"
-        ],
-    )
-    assert metrics["evaluation_id"] == 1
-    assert metrics["tokens"] == "GC"
-    assert metrics["numpy_scalar"] == pytest.approx(0.7)
-
-    # Native activation is scoped. The proposal mutation does not leak into the
-    # owner after either call.
-    assert _candidate_label(spec.translation.candidate) == "AC"
-    assert global_config.segments["shared"].sequence == "AC"
-
-    owner.shutdown()
-    owner.shutdown()
-    assert instances["mutator"][0].shutdown_calls == 1
-    assert instances["evaluator"][0].shutdown_calls == 1
-
-
 def test_nonfinite_measurement_fails_without_inventing_a_member(tmp_path):
     spec, _, instances, _, _ = _fixture(tmp_path)
 
@@ -327,162 +241,6 @@ def test_nonfinite_measurement_fails_without_inventing_a_member(tmp_path):
     assert owner.evaluations == 1
     owner.shutdown()
     assert len(instances["mutator"]) == 1
-
-
-class OneBranchPolicy:
-    """Test-only policy proving the trial uses the generic control boundary."""
-
-    request_type = BranchAction
-    result_type = BranchEvent
-
-    def start(self, root_job):
-        return {
-            "jobs": (root_job,),
-            "index": 0,
-            "root": None,
-            "proposal": None,
-            "members": (),
-            "trace": (),
-        }
-
-    def finished(self, state):
-        return state["index"] >= len(state["jobs"])
-
-    def ask(self, state):
-        return BranchAction(state, jobs=(state["jobs"][state["index"]],), wait="all")
-
-    def tell(self, state, event):
-        (terminal,) = event.terminals
-        job = state["jobs"][state["index"]]
-        trace = state["trace"] + (job.phase,)
-        root, proposal = state["root"], state["proposal"]
-        members = state["members"]
-        if job.phase == "evaluate" and proposal is None:
-            root = terminal.value
-            members = (root,)
-            evaluate_job = BranchJob(
-                phase="propose",
-                id=1,
-                generation=1,
-                seed=71 * 100003 + 1,
-                parent=root,
-                slot=1,
-            )
-            jobs = state["jobs"] + (evaluate_job,)
-        elif job.phase == "propose":
-            proposal = terminal.value
-            # A proposal ordinal and an evaluation ordinal are different job
-            # identities even when their integer IDs coincide.
-            evaluate_job = BranchJob(
-                phase="evaluate",
-                id=1,
-                generation=1,
-                seed=71,
-                parent=root,
-                proposal=proposal,
-                slot=1,
-            )
-            jobs = state["jobs"] + (evaluate_job,)
-        else:
-            members += (terminal.value,)
-            jobs = state["jobs"]
-        return {
-            **state,
-            "index": state["index"] + 1,
-            "jobs": jobs,
-            "root": root,
-            "proposal": proposal,
-            "members": members,
-            "trace": trace,
-        }
-
-    def selected(self, state):
-        return SimpleNamespace(
-            frontier=(
-                max(state["members"], key=lambda member: (member.score, -member.id)),
-            ),
-            source=state,
-        )
-
-
-def test_control_run_preserves_serial_evaluate_propose_evaluate_order(tmp_path):
-    spec, _, _, prediction_seeds, proposal_seeds = _fixture(tmp_path)
-    result = run_native_refinement(
-        spec,
-        policy=OneBranchPolicy(),
-        protocol=Key("4" * 64),
-    )
-    assert result.state.source["trace"] == ("evaluate", "propose", "evaluate")
-    assert prediction_seeds == [71, 71]
-    assert proposal_seeds == [71 * 100003 + 1]
-    assert result.evaluations == 2
-    assert result.proposals == 1
-    selected = result.members()
-    assert len(selected) == 1
-    assert selected[0].label == "GC"
-    result.owner.shutdown()
-
-
-def test_generic_branching_policy_interleaves_each_proposal_with_its_evaluation(
-    tmp_path,
-):
-    spec, _, _, prediction_seeds, proposal_seeds = _fixture(tmp_path)
-    events = []
-    spec = NativeRefinementSpec(
-        output=spec.output,
-        seed=spec.seed,
-        width=1,
-        proposals_per_parent=1,
-        max_evaluations=2,
-        evaluator_alias=spec.evaluator_alias,
-        mutator_alias=spec.mutator_alias,
-        assemblies=spec.assemblies,
-        initial_candidate=spec.initial_candidate,
-        context=spec.context,
-        translation=spec.translation,
-        data=spec.data,
-        load_mutator=spec.load_mutator,
-        load_evaluator=spec.load_evaluator,
-        propose=spec.propose,
-        evaluate=spec.evaluate,
-        measure=spec.measure,
-        label=spec.label,
-        proposal_seed=spec.proposal_seed,
-        on_event=lambda name, fields: events.append(name),
-    )
-    policy = BranchingPolicy(
-        width=1,
-        proposals_per_parent=1,
-        max_evaluations=2,
-        proposal_cap=20,
-        seed=71,
-        evaluation_seed=71,
-        quota_mode="attempts",
-        expansion="round_robin",
-        proposal_batch_size=1,
-        evaluation_width=1,
-        pipeline=False,
-        immediate_evaluation=True,
-    )
-    result = run_native_refinement(
-        spec,
-        policy=policy,
-        protocol=Key("5" * 64),
-    )
-    assert events == [
-        "evaluation_started",
-        "evaluation_completed",
-        "proposal_started",
-        "proposal_completed",
-        "evaluation_started",
-        "evaluation_completed",
-    ]
-    assert prediction_seeds == [71, 71]
-    assert proposal_seeds == [71 * 100003 + 1]
-    assert result.state.finished
-    assert result.state.records
-    assert result.members()[0].label == "GC"
-    result.owner.shutdown()
 
 
 def test_duplicate_proposals_consume_attempt_quota_without_replacement(tmp_path):

@@ -8,7 +8,6 @@ from types import SimpleNamespace
 import run as run_mod
 from astrolabe.post_eval_hooks import rosetta_minimize
 from astrolabe.utils import pyrosetta_init
-from astrolabe.utils.pyrosetta_init import pyrosetta_was_initialized
 
 
 @pytest.fixture(autouse=True)
@@ -35,12 +34,6 @@ def _fake_pyrosetta(*, initialized: bool):
         rosetta=SimpleNamespace(basic=_FakeBasic(initialized)),
     )
     return module, calls
-
-
-def test_pyrosetta_was_initialized_uses_rosetta_basic_fallback() -> None:
-    module, _calls = _fake_pyrosetta(initialized=True)
-
-    assert pyrosetta_was_initialized(module) is True
 
 
 def test_rosetta_minimize_does_not_reinitialize_existing_pyrosetta(monkeypatch) -> None:

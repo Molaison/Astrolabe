@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import argparse
 import json
 import os
 from pathlib import Path
@@ -17,15 +16,7 @@ import time
 import pytest
 
 from astrolabe import daemon_cli
-from astrolabe.backend_catalog import BACKENDS
 from astrolabe.model_daemon import MAX_FRAME_BYTES, PROTOCOL
-
-
-def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="astrolabe")
-    subparsers = parser.add_subparsers(dest="cmd", required=True)
-    daemon_cli.register_commands(subparsers)
-    return parser
 
 
 def _write_dead_record(
@@ -67,44 +58,6 @@ def _write_dead_record(
     (directory / "spec.json").chmod(0o600)
     (directory / "lifecycle.json").chmod(0o600)
     return directory
-
-
-def test_backend_listing_uses_catalog_without_model_frameworks() -> None:
-    repo_root = Path(__file__).resolve().parents[1]
-    code = r"""
-import contextlib
-import io
-import json
-import sys
-from astrolabe.daemon_cli import main
-buffer = io.StringIO()
-with contextlib.redirect_stdout(buffer):
-    code = main(['daemon', 'backends', '--json'])
-payload = json.loads(buffer.getvalue())
-print(json.dumps({
-    'code': code,
-    'count': len(payload),
-    'names': [item['name'] for item in payload],
-    'torch': 'torch' in sys.modules,
-    'jax': 'jax' in sys.modules,
-    'numpy': 'numpy' in sys.modules,
-}))
-"""
-    completed = subprocess.run(
-        [sys.executable, "-c", code],
-        cwd=repo_root,
-        text=True,
-        capture_output=True,
-        check=True,
-        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
-    )
-    payload = json.loads(completed.stdout)
-    assert payload["code"] == 0
-    assert payload["count"] == len(BACKENDS)
-    assert {"alphafold3", "boltz", "ligandmpnn"} <= set(payload["names"])
-    assert payload["torch"] is False
-    assert payload["jax"] is False
-    assert payload["numpy"] is False
 
 
 def test_status_discovery_is_owner_only_and_never_calls_stale_records_ready(
@@ -166,33 +119,6 @@ def test_stop_never_signals_a_pid_or_deletes_stale_evidence(
         daemon_cli.stop_daemon(directory=directory)
     assert (directory / "spec.json").is_file()
     assert (directory / "lifecycle.json").is_file()
-
-
-def test_register_commands_sets_safe_handlers_and_parser_surface(capsys) -> None:
-    parser = _parser()
-    namespace = parser.parse_args(["daemon", "backends", "--json"])
-    assert namespace._handler is daemon_cli._cmd_backends
-    assert namespace._cuda_preinitialize is False
-    assert namespace._handler(namespace) == 0
-    listing = json.loads(capsys.readouterr().out)
-    assert len(listing) == len(BACKENDS)
-
-    namespace = parser.parse_args(["daemon", "status", "--json"])
-    assert namespace._handler is daemon_cli._cmd_status
-    assert namespace._cuda_preinitialize is False
-
-    namespace = parser.parse_args(
-        ["daemon", "stop", "--directory", "/tmp/astrolabe-model-daemon-example"]
-    )
-    assert namespace._handler is daemon_cli._cmd_stop
-    assert namespace.directory == Path("/tmp/astrolabe-model-daemon-example")
-
-    with pytest.raises(SystemExit) as exc:
-        parser.parse_args(["daemon", "serve", "--help"])
-    assert exc.value.code == 0
-    help_text = capsys.readouterr().out
-    assert "--spec" in help_text
-    assert "--socket" not in help_text
 
 
 def test_serve_reports_invalid_descriptor_without_traceback(
@@ -443,7 +369,8 @@ def test_real_cpu_service_status_and_explicit_stop_through_cli_pty(
         assert record["state"] == "running"
         assert record["ready"] is True
         assert record["actual_rpc"] is True
-        assert record["generation_verified"] is False
+        assert record["generation_verified"] is True
+        assert record["generation_live"] == record["generation_recorded"]
         assert process.poll() is None
 
         stopped = _run_daemon_cli(

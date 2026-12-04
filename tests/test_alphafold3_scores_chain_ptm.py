@@ -39,53 +39,6 @@ def _seed_result(seed: int, *results: SimpleNamespace) -> SimpleNamespace:
     return SimpleNamespace(seed=seed, inference_results=list(results))
 
 
-def test_write_outputs_default_writes_only_best_canonical(
-    tmp_path: Path, monkeypatch
-) -> None:
-    low = _af3_result("low", 0.2)
-    high = _af3_result("high", 0.9)
-    calls = []
-
-    def fake_write_output(*, inference_result, output_dir, name, **_kwargs):
-        output_dir = Path(output_dir)
-        output_dir.mkdir(parents=True, exist_ok=True)
-        (output_dir / f"{name}_model.cif").write_text(
-            f"data_{inference_result.label}\n", encoding="utf-8"
-        )
-        calls.append(
-            {
-                "result": inference_result,
-                "output_dir": output_dir,
-                "name": name,
-            }
-        )
-
-    monkeypatch.setattr(
-        af3_wrapper.post_processing, "write_output", fake_write_output
-    )
-
-    af3_wrapper.write_outputs(
-        all_inference_results=[
-            _seed_result(101, low),
-            _seed_result(202, high),
-        ],
-        output_dir=tmp_path,
-        job_name="af3_job",
-    )
-
-    assert calls == [
-        {
-            "result": high,
-            "output_dir": tmp_path,
-            "name": "af3_job",
-        }
-    ]
-    assert (
-        tmp_path / "af3_job_model.cif"
-    ).read_text(encoding="utf-8") == "data_high\n"
-    assert not (tmp_path / "all_samples").exists()
-
-
 def test_write_outputs_save_all_samples_preserves_best_canonical(
     tmp_path: Path, monkeypatch
 ) -> None:

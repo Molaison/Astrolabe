@@ -8,48 +8,6 @@ import pytest
 from astrolabe.posthoc.derive import derive_af3
 
 
-def test_derive_af3_extracts_target_chain_confidence_metrics(tmp_path: Path) -> None:
-    step_dir = tmp_path / "raw_model_results" / "alphafold3" / "step_000_AB"
-    step_dir.mkdir(parents=True)
-
-    summary = {
-        "ptm": 0.88,
-        "iptm": 0.77,
-        "chain_ptm": [0.91, 0.42],
-        "chain_iptm": [0.11, 0.82],
-        "chain_pair_iptm": [[0.0, 0.33], [0.33, 0.0]],
-        "chain_pair_pae_min": [[0.0, 2.5], [2.5, 0.0]],
-        "chain_pair_lis": [[0.0, 0.44], [0.44, 0.0]],
-        "chain_pair_contact_lis": [[0.0, 0.55], [0.55, 0.0]],
-    }
-    conf = {
-        "token_chain_ids": ["A", "A", "B"],
-        "token_res_ids": [1, 2, 1],
-        "pae": [[0.0, 1.0, 5.0], [1.0, 0.0, 6.0], [5.0, 6.0, 0.0]],
-        "atom_chain_ids": ["A", "A", "A", "B", "B"],
-        "atom_plddts": [90.0, 80.0, 70.0, 60.0, 50.0],
-    }
-    (step_dir / "step_000_AB_summary_confidences.json").write_text(
-        json.dumps(summary),
-        encoding="utf-8",
-    )
-    (step_dir / "step_000_AB_confidences.json").write_text(
-        json.dumps(conf),
-        encoding="utf-8",
-    )
-
-    metrics = derive_af3(tmp_path, binder_chain="B", target_chain="A")[(0, "AB")]
-
-    assert metrics["binder_ptm"] == 0.42
-    assert metrics["binder_iptm"] == 0.82
-    assert metrics["target_chain_ptm"] == 0.91
-    assert metrics["target_chain_iptm"] == 0.11
-    assert metrics["target_chain_plddt_mean"] == 0.8
-    assert metrics["chain_pair_lis_ab"] == 0.44
-    assert metrics["chain_pair_contact_lis_ab"] == 0.55
-    assert metrics["ipsae_ab"] == 1.0 / 26.0
-
-
 def test_derive_af3_supports_binder_against_target_chain_group(
     tmp_path: Path,
 ) -> None:

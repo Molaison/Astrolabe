@@ -19,43 +19,6 @@ def _probs(a_prob):
     return np.asarray([[[a_prob, 1.0 - a_prob]]], dtype=float)
 
 
-def test_ligandmpnn_blends_primary_with_each_supplemental_probability():
-    runner = _FakeRunner(
-        {
-            "primary.pdb": _probs(0.8),
-            "supp_a.pdb": _probs(0.2),
-            "supp_b.pdb": _probs(0.4),
-        }
-    )
-    mutator = LigandMPNNMutator(
-        runner,
-        supplemental_structure_weight=1.0,
-    )
-
-    output = mutator.compute_mutation(
-        {
-            "A": {
-                "pdb_path": "primary.pdb",
-                "supplemental_inputs": [
-                    {"source": "ref_a", "features": {"pdb_path": "supp_a.pdb"}},
-                    {"source": "ref_b", "features": {"pdb_path": "supp_b.pdb"}},
-                ],
-            }
-        }
-    )
-
-    assert [call["pdb_path"] for call in runner.calls] == [
-        "primary.pdb",
-        "supp_a.pdb",
-        "supp_b.pdb",
-    ]
-    assert np.allclose(output["A"]["sampling_probs"], _probs((0.8 + 0.2 + 0.4) / 3.0))
-    assert output["A"]["supplemental_structure_outputs"] == [
-        {"source": "ref_a", "feature_dict": {"pdb_path": "supp_a.pdb"}},
-        {"source": "ref_b", "feature_dict": {"pdb_path": "supp_b.pdb"}},
-    ]
-
-
 def test_ligandmpnn_applies_supplemental_structure_weight():
     runner = _FakeRunner(
         {

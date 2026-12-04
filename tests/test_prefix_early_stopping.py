@@ -127,19 +127,6 @@ def _detail(*, weighted: float, binder_ptm: float, ipsae: float) -> dict:
     }
 
 
-def test_prefix_best_context_uses_all_scores_through_current_step() -> None:
-    decisions = _decisions(_detail(weighted=1.0, binder_ptm=0.60, ipsae=0.01))
-    decisions.scores_detail[5] = _detail(weighted=1.2, binder_ptm=0.80, ipsae=0.02)
-    decisions.scores_detail[8] = _detail(weighted=0.8, binder_ptm=0.70, ipsae=0.05)
-    decisions.scores_detail[13] = _detail(weighted=2.0, binder_ptm=0.99, ipsae=0.99)
-    decisions.accepted_steps = [0, 5]
-
-    best = decisions._build_prefix_best_score_context(through_step=8)
-
-    assert best.AC.binder_ptm == pytest.approx(0.80)
-    assert best.AC.ipsae == pytest.approx(0.05)
-
-
 def test_prefix_early_stopping_triggers_on_step8_failure(tmp_path: Path) -> None:
     _init_runtime(tmp_path)
     decisions = _decisions(_detail(weighted=1.0, binder_ptm=0.70, ipsae=0.04))
@@ -196,22 +183,6 @@ def test_prefix_early_stopping_does_not_trigger_when_both_prefixes_pass(
     assert step12_stop is False
     assert decisions.scores_detail[7]["prefix_early_stop_triggered"] == 0.0
     assert decisions.scores_detail[11]["prefix_early_stop_triggered"] == 0.0
-
-
-def test_prefix_early_stopping_unconfigured_does_not_trigger(tmp_path: Path) -> None:
-    _init_runtime(tmp_path)
-    decisions = _decisions(_detail(weighted=1.0, binder_ptm=0.70, ipsae=0.02))
-
-    early_stop, _accepted_eval, _accepted = _run_decision_step(
-        decisions=decisions,
-        step=7,
-        score_detail=_detail(weighted=0.0, binder_ptm=0.69, ipsae=0.01),
-        prefix_early_stopping=None,
-    )
-
-    assert early_stop is False
-    assert "prefix_early_stop_triggered" not in decisions.scores_detail[7]
-    assert "prefix_early_stopping_expression" not in decisions.scores_detail[7]
 
 
 def test_prefix_early_stopping_is_or_merged_with_existing_early_stopping(

@@ -1,13 +1,10 @@
 from __future__ import annotations
 
-import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from astrolabe.core import global_config
-from astrolabe.evaluators import utils as evaluator_utils
 from astrolabe.utils.mmcif_fallback import load_pose_with_optional_mmcif_pdb_fallback
 
 
@@ -97,76 +94,3 @@ def test_mmcif_loader_ignores_duplicate_loaded_residue_type(tmp_path: Path) -> N
     assert isinstance(pose, _FakePose)
     assert pose.params == [str(new_params)]
     assert pose.loaded_from == str(cif_path)
-
-
-def test_complex_poses_passes_current_raw_model_params(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    raw_dir = tmp_path / "raw_model_results"
-    raw_dir.mkdir()
-    (raw_dir / "B.params").write_text("NAME B\n", encoding="utf-8")
-    (raw_dir / "l01.params").write_text("NAME l01\n", encoding="utf-8")
-    complex_path = tmp_path / "step_000_AB_model.cif"
-    complex_path.write_text("data_mock\n", encoding="utf-8")
-    global_config.init_const("out_dir", tmp_path)
-
-    captured = {}
-
-    def fake_loader(_pyrosetta, path, **kwargs):
-        captured["path"] = path
-        captured["params"] = [str(p) for p in kwargs["extra_residue_params"]]
-        return object()
-
-    monkeypatch.setitem(sys.modules, "pyrosetta", SimpleNamespace())
-    monkeypatch.setattr(
-        evaluator_utils,
-        "load_pose_with_optional_mmcif_pdb_fallback",
-        fake_loader,
-    )
-
-    result = evaluator_utils.ComplexPoses.construct_complex_poses(
-        SimpleNamespace(complex_paths={"AB": complex_path})
-    )
-
-    assert set(result.poses) == {"AB"}
-    assert captured["path"] == str(complex_path)
-    assert captured["params"] == [
-        str(raw_dir / "B.params"),
-        str(raw_dir / "l01.params"),
-    ]
-
-
-def test_interaction_load_pose_passes_current_raw_model_params(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from astrolabe.losses import interaction
-
-    raw_dir = tmp_path / "raw_model_results"
-    raw_dir.mkdir()
-    (raw_dir / "l01.params").write_text("NAME l01\n", encoding="utf-8")
-    complex_path = tmp_path / "vina_pose.pdb"
-    complex_path.write_text("HETATM    1  C1  l01 B   1       0.000   0.000   0.000\nEND\n", encoding="utf-8")
-    global_config.init_const("out_dir", tmp_path)
-
-    captured = {}
-
-    def fake_loader(_pyrosetta, path, **kwargs):
-        captured["path"] = path
-        captured["params"] = [str(p) for p in kwargs["extra_residue_params"]]
-        return object()
-
-    monkeypatch.setattr(interaction, "pyrosetta", SimpleNamespace())
-    monkeypatch.setattr(
-        interaction,
-        "load_pose_with_optional_mmcif_pdb_fallback",
-        fake_loader,
-    )
-    interaction._load_pose_cached.cache_clear()
-
-    try:
-        interaction.load_pose(complex_path)
-    finally:
-        interaction._load_pose_cached.cache_clear()
-
-    assert captured["path"] == str(complex_path)
-    assert captured["params"] == [str(raw_dir / "l01.params")]

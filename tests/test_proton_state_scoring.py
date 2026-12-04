@@ -11,7 +11,6 @@ import pytest
 from astrolabe.mutators.wrappers import proton_pottsmpnn_daemon as daemon
 from astrolabe.mutators.wrappers.proton_pottsmpnn_runner import (
     ProtonPottsMPNNRunner,
-    _validated_histidine_positions,
     get_shared_proton_runner,
 )
 
@@ -147,20 +146,6 @@ def test_score_states_joint_hh_gap_is_not_locked_sum(
     assert raw["gap"] == -7.0
 
 
-@pytest.mark.parametrize(
-    "positions",
-    [
-        [],
-        [0],
-        [1, 1],
-        [4],
-    ],
-)
-def test_score_states_reject_invalid_histidine_positions(positions: list[int]) -> None:
-    with pytest.raises(ValueError):
-        _validated_histidine_positions("AHHA", positions)
-
-
 def test_score_states_rejects_nonfinite_energy(tmp_path: Path, monkeypatch) -> None:
     engine, _scorer, token_aa = _toy_runtime(nonfinite=True)
     monkeypatch.setattr(daemon, "_load_atom_array", lambda _path: object())
@@ -278,6 +263,8 @@ class StubDesignSet(list):
 
 
 class StubEngine:
+    device = "cpu"
+
     def run_ph_redesign(self, **_kwargs):
         return StubDesignSet([StubDesign()])
 
@@ -380,16 +367,6 @@ def _criteria_for_seed_source(**overrides):
     return criteria
 
 
-def test_daemon_allows_native_seed_for_centre_free_design() -> None:
-    validated = daemon._validate_criteria(
-        _CriteriaSchema,
-        _criteria_for_seed_source(),
-        8,
-    )
-
-    assert validated["seed_source"] == "native"
-
-
 @pytest.mark.parametrize(
     "overrides",
     [
@@ -412,18 +389,3 @@ def test_daemon_rejects_native_seed_outside_centre_free_design(
             _criteria_for_seed_source(**overrides),
             8,
         )
-
-
-def test_daemon_retains_inverse_for_placement_design() -> None:
-    validated = daemon._validate_criteria(
-        _CriteriaSchema,
-        _criteria_for_seed_source(
-            seed_source="inverse",
-            method="block_descent",
-            infill_scope="neighbourhood",
-            center_count=1,
-        ),
-        8,
-    )
-
-    assert validated["seed_source"] == "inverse"

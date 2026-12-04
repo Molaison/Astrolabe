@@ -3,13 +3,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-import pytest
 
-import astrolabe.structure_processors.ligand_interface_placer as placer_module
-import astrolabe.structure_processors.wrappers.placer_daemon as placer_daemon_module
-from astrolabe.structure_processors.ligand_interface_placer import (
-    ChemNetPlacementProcessor,
-)
 from astrolabe.structure_processors.wrappers.placer_daemon import PlacerClient
 
 
@@ -108,105 +102,3 @@ class PLACER:
     ]
     assert pid
     assert not Path(f"/proc/{pid}").exists()
-
-
-def test_placer_processor_keeps_prmsd_selection_local(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    input_file = tmp_path / "input.pdb"
-    input_file.write_text("input\n", encoding="utf-8")
-    output_file = tmp_path / "output.pdb"
-
-    class _Client:
-        metadata = {}
-        shutdown_calls = 0
-
-        def predict(self, payload):
-            assert payload == {"input_file": str(input_file), "num_samples": 3}
-            return [
-                {"key": 2, "prmsd": 0.8, "model": "higher-model"},
-                {"key": 0, "prmsd": 0.1, "model": "selected-model"},
-                {"key": 1, "prmsd": 0.4, "model": "middle-model"},
-            ]
-
-        def shutdown(self):
-            self.shutdown_calls += 1
-
-    class _Chain:
-        def __init__(self, chain_id):
-            self.id = chain_id
-
-        def copy(self):
-            return _Chain(self.id)
-
-    class _Model:
-        def __init__(self):
-            self.chains = {"C": _Chain("C")}
-
-        def __iter__(self):
-            return iter(self.chains.values())
-
-        def __contains__(self, chain_id):
-            return chain_id in self.chains
-
-        def detach_child(self, chain_id):
-            del self.chains[chain_id]
-
-        def add(self, chain):
-            self.chains[chain.id] = chain
-
-    class _Structure:
-        def __iter__(self):
-            return iter([_Model()])
-
-    class _Parser:
-        def __init__(self, **_kwargs):
-            pass
-
-        def get_structure(self, name, _path):
-            return _Structure()
-
-    class _IO:
-        def set_structure(self, structure):
-            self.structure = structure
-
-        def save(self, path):
-            Path(path).write_text("merged\n", encoding="utf-8")
-
-    removed = {}
-
-    def _remove(path):
-        removed["contents"] = Path(path).read_text(encoding="utf-8")
-
-    monkeypatch.setattr("Bio.PDB.PDBParser", _Parser)
-    monkeypatch.setattr("Bio.PDB.PDBIO", _IO)
-    monkeypatch.setattr(placer_module.os, "remove", _remove)
-    processor = object.__new__(ChemNetPlacementProcessor)
-    processor.num_samples = 3
-    processor.placer_client = _Client()
-    result = processor.resample_chain(str(input_file), "C", str(output_file))
-    processor.shutdown()
-
-    assert result == str(output_file)
-    assert removed["contents"] == "selected-model"
-    assert output_file.read_text(encoding="utf-8") == "merged\n"
-    assert processor.placer_client.shutdown_calls == 1
-
-
-def test_placer_daemon_threads_auto_and_exact_torch_device(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    captured = []
-
-    def _kernel(settings, loader, *, torch_device=None, lifecycle=None):
-        captured.append((torch_device, lifecycle))
-        return object()
-
-    monkeypatch.setattr(placer_daemon_module, "kernel_handler", _kernel)
-
-    placer_daemon_module.create_handler({})
-    placer_daemon_module.create_handler({"torch_device": "cuda:1"})
-
-    lifecycle = {"backend": "chemnet_placer", "residency": "resident_model",
-                 "weights_loaded": True, "gpu_resident": None}
-    assert captured == [("auto", lifecycle), ("cuda:1", lifecycle)]

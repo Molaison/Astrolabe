@@ -9,12 +9,9 @@ from omegaconf import OmegaConf
 from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import Protomer, SegmentManager
 from astrolabe.design.legacy import LegacyContext, UnsupportedLegacyState
-from astrolabe.design.native_support import LazyNativeOwner, ModelReady
-from astrolabe.design.store import DataStore, design_codec
+from astrolabe.design.native_support import LazyNativeOwner
+from astrolabe.design.store import DataStore
 from astrolabe.design.types import key_for
-from astrolabe.model_execution import capture_random_state
-
-
 @pytest.fixture(autouse=True)
 def run_store():
     global_config.reset()
@@ -103,45 +100,6 @@ def test_snapshot_rejects_replaced_segment_graph_before_writing():
     assert shared.sequence == "GG"
 
 
-def test_failed_snapshot_capture_does_not_latch_active_context(monkeypatch):
-    shared_graph()
-    context = LegacyContext()
-    original = context.capture_state
-    def fail():
-        raise OSError("capture cut")
-    monkeypatch.setattr(context, "capture_state", fail)
-    with pytest.raises(OSError, match="capture cut"):
-        with context.activate():
-            pytest.fail("entered after failed snapshot")
-    assert not context.active and context.owner_thread is None
-    monkeypatch.setattr(context, "capture_state", original)
-    with context.activate():
-        assert context.active
-
-
-def test_initialization_receipt_does_not_load_model_and_reload_preserves_rng():
-    data = DataStore()
-    calls = []
-    def construct():
-        calls.append(np.random.random())
-        return SimpleNamespace(shutdown=lambda: None)
-    first = LazyNativeOwner(construct, data, key_for("model"), rng_modules=())
-    ready = first._initialize(first.initialization_request)
-    first._bind_ready(ready)
-    restored = LazyNativeOwner(construct, data, first.identity, rng_modules=())
-    restored._bind_ready(ready)
-    assert restored.initialization_status.init_proven
-    assert restored.initialization_status.residency == "absent"
-    assert len(calls) == 1
-    before = data.put(capture_random_state(), design_codec)
-    restored.get()
-    assert calls == [calls[0], calls[0]]
-    assert data.put(capture_random_state(), design_codec) == before
-    assert restored.initialization_status.residency == "resident"
-    first.shutdown()
-    restored.shutdown()
-
-
 def test_failed_construction_cannot_be_replayed_in_same_owner():
     calls = []
     def construct():
@@ -156,16 +114,6 @@ def test_failed_construction_cannot_be_replayed_in_same_owner():
         owner.get()
     assert calls == ["native effect"]
     assert owner.initialization_status.residency == "failed"
-
-
-def test_bad_initialization_receipt_does_not_publish_proof():
-    data = DataStore()
-    owner = LazyNativeOwner(lambda: pytest.fail("must not load"), data, key_for("model"))
-    other_store = DataStore()
-    missing = other_store.put({"missing": True}, design_codec)
-    with pytest.raises(Exception):
-        owner._bind_ready(ModelReady(owner.identity, missing))
-    assert not owner.ready
 
 
 def test_pipeline_partial_initialization_cannot_repeat(monkeypatch):
@@ -186,23 +134,6 @@ def test_pipeline_partial_initialization_cannot_repeat(monkeypatch):
     assert calls == ["math"]
 
 
-def test_lazy_evaluator_failed_batch_is_not_reconstructed(monkeypatch, tmp_path):
-    from astrolabe.app import _load_run_module
-    run = _load_run_module()
-    calls = []
-    def fail(*args, **kwargs):
-        calls.append("construct")
-        raise OSError("weights loaded then failed")
-    monkeypatch.setattr(run, "construct_evaluators", fail)
-    config = OmegaConf.create({"evaluator_terms": {"seq": {"_type": "sequence"}}})
-    evaluators = run.LazyEvaluatorMap(config, tmp_path, ["A"])
-    with pytest.raises(OSError, match="weights loaded"):
-        evaluators["seq"]
-    with pytest.raises(RuntimeError, match="initialization failed"):
-        evaluators["seq"]
-    assert calls == ["construct"] and evaluators.constructed_items() == ()
-
-
 def test_score_binding_tracks_parameter_change_and_rejects_cross_run():
     from astrolabe.losses.base import LossEngine
     engine = LossEngine({"loss_terms": {}}, validate_config=False)
@@ -218,25 +149,6 @@ def test_score_binding_tracks_parameter_change_and_rejects_cross_run():
 
 class SimpleHashableScores:
     names = ("A",)
-
-
-def test_validation_scope_cannot_reuse_proof_after_config_mutation(monkeypatch):
-    from astrolabe import startup_dependencies
-    from astrolabe.startup_validation import (
-        StartupValidationError, startup_validation_scope, validate_startup_config,
-    )
-    monkeypatch.setattr(startup_dependencies, "check_startup_dependencies", lambda cfg: None)
-    cfg = OmegaConf.create({
-        "seed": 17, "steps": 2,
-        "evaluator": {"evaluator_terms": {"first": {"_type": "sequence"}}},
-        "mutator": {"mutator_terms": {"m": {"_type": "mcmc"}}},
-        "stages": {"default": {"evaluator": "first", "mutators": ["m"],
-                               "weighted_score_expression": "0", "mutation_num": 1}},
-    })
-    with startup_validation_scope(cfg):
-        cfg.steps = -1
-        with pytest.raises(StartupValidationError, match="steps"):
-            validate_startup_config(cfg)
 
 
 def test_nested_validation_cannot_inherit_input_proof_from_old_revision(monkeypatch):

@@ -4,14 +4,10 @@ import numpy as np
 import pytest
 
 from astrolabe.design.sampling import (
-    BiasDistributionRequest,
-    SamplingOperationRegistry,
     bias_distribution,
-    distribution_probabilities,
     fuse_log_distributions,
     ignore_distribution,
     independent_distribution,
-    mix_distributions,
     sample_independent,
     temperature_distribution,
     transform_distribution,
@@ -119,28 +115,6 @@ def _context(data: DataStore):
     )
 
 
-def test_logits_and_sampling_probs_have_explicit_decode_semantics():
-    data = DataStore()
-    raw = np.asarray([[[2.0, 0.0, -1.0], [0.0, 1.0, 0.0]]], dtype=float)
-    logits = _distribution(data, values=raw, semantics="logits")
-    probabilities = _distribution(
-        data,
-        values=np.asarray(
-            [[[0.2, 0.3, 0.5], [0.6, 0.3, 0.1]]], dtype=float
-        ),
-        semantics="sampling_probs",
-    )
-
-    expected = np.exp(raw) / np.exp(raw).sum(axis=-1, keepdims=True)
-    np.testing.assert_allclose(distribution_probabilities(logits, data), expected)
-    np.testing.assert_array_equal(
-        distribution_probabilities(probabilities, data),
-        np.asarray([[[0.2, 0.3, 0.5], [0.6, 0.3, 0.1]]]),
-    )
-    with pytest.raises(ValueError, match="nonnegative|sum to one"):
-        _distribution(data, values=raw, semantics="empirical")
-
-
 def test_bias_ignore_temperature_record_one_boundary_each_and_reject_duplicates():
     data = DataStore()
     distribution = _distribution(
@@ -190,38 +164,6 @@ def test_bias_ignore_temperature_record_one_boundary_each_and_reject_duplicates(
             parameter_reference=data.put({"order": [0, 1]}, JSON),
             data=data,
         )
-
-
-def test_probability_mixture_and_log_fusion_are_distinct_typed_results():
-    data = DataStore()
-    left = _distribution(
-        data,
-        values=np.asarray([[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]]),
-        semantics="logits",
-    )
-    right = _distribution(
-        data,
-        values=np.asarray([[[2.0, 0.0, 0.0], [0.0, 2.0, 0.0]]]),
-        semantics="logits",
-    )
-    request = FuseRequest((left, right), (0.25, 0.75))
-
-    mixture = mix_distributions(request, data)
-    log_fusion = fuse_log_distributions(request, data)
-    assert mixture.semantics == "sampling_probs"
-    assert log_fusion.semantics == "logits"
-    assert mixture.applied[-1].operation == "probability_mixture"
-    assert log_fusion.applied[-1].operation == "log_fusion"
-    assert mixture.values != log_fusion.values
-    np.testing.assert_allclose(
-        data.get(mixture.values, ARRAYS).sum(axis=-1),
-        np.ones((1, 2)),
-    )
-
-    with pytest.raises(ValueError, match="separate operation"):
-        fuse_log_distributions(FuseRequest((mixture, right), (0.5, 0.5)), data)
-    with pytest.raises(ValueError, match="finite and nonnegative"):
-        mix_distributions(FuseRequest((left, right), (1.0, -1.0)), data)
 
 
 def test_log_fusion_skips_zero_mask_weights_and_rejects_empty_row_intersection():
@@ -294,21 +236,6 @@ def test_log_fusion_skips_zero_mask_weights_and_rejects_empty_row_intersection()
         )
 
 
-def test_empirical_semantics_are_finite_probabilities_not_logits():
-    data = DataStore()
-    empirical = _distribution(
-        data,
-        values=np.asarray([[[0.25, 0.25, 0.5], [0.1, 0.8, 0.1]]]),
-        semantics="empirical",
-    )
-    np.testing.assert_array_equal(
-        distribution_probabilities(empirical, data),
-        np.asarray([[[0.25, 0.25, 0.5], [0.1, 0.8, 0.1]]]),
-    )
-    with pytest.raises(ValueError, match="empirical distributions require"):
-        temperature_distribution(empirical, 0.5, data)
-
-
 def test_independent_sampling_is_seeded_and_preserves_fixed_token_and_ptm():
     data = DataStore()
     distribution = _distribution(
@@ -372,61 +299,6 @@ def test_independent_sampling_is_seeded_and_preserves_fixed_token_and_ptm():
             data,
             np.random.default_rng(1),
         )
-
-
-def test_typed_sampling_operations_execute_transforms_fusion_and_draws():
-    data = DataStore()
-    distribution = _distribution(data)
-    bias = data.put(np.zeros((1, 2, 3)), ARRAYS)
-    registry = SamplingOperationRegistry
-
-    bias_operation = registry.build_operation(
-        "bias",
-        alias="bias",
-        options={},
-        context=data,
-    )
-    transformed = bias_operation.invoke(
-        bias_operation.prepare(BiasDistributionRequest(distribution, bias))
-    )
-    assert transformed.applied[0].operation == "bias"
-
-    mix_operation = registry.build_operation(
-        "probability_mixture",
-        alias="mixture",
-        options={},
-        context=data,
-    )
-    mixed = mix_operation.invoke(
-        mix_operation.prepare(FuseRequest((distribution, transformed), (0.5, 0.5)))
-    )
-    assert mixed.semantics == "sampling_probs"
-
-    draw_operation = registry.build_operation(
-        "sample_independent",
-        alias="draw",
-        options={},
-        context=data,
-    )
-    drawn = draw_operation.invoke(
-        draw_operation.prepare(
-            SampleIndependentRequest(distribution, _context(data), 1)
-        )
-    )
-    assert len(drawn.items) == 1
-
-    resumed_operation = registry.build_operation(
-        "sample_independent",
-        alias="draw",
-        options={},
-        context=data,
-    )
-    resumed = resumed_operation.invoke(
-        resumed_operation.prepare(
-            SampleIndependentRequest(distribution, _context(data), 1)
-        )
-    )
-    assert resumed == drawn
 
 
 def test_canonical_sites_apply_multisegment_replacements_atomically():

@@ -41,4 +41,3 @@ def test_boltz_featurize_data_skips_work_when_no_inputs(tmp_path: Path, monkeypa
     )
 
     assert runner.featurize_data(data=[], out_dir=tmp_path) == []
-

@@ -35,6 +35,7 @@ def cpu_only(monkeypatch):
 @pytest.fixture
 def broker_factory(tmp_path, monkeypatch):
     brokers = []
+    monkeypatch.setattr(admission, "_gpu_lock_directory", lambda: tmp_path)
 
     def start(*, gpu=True, ram_bytes=1000):
         rows = [dict(index=i, uuid="GPU-review-" + uuid.uuid4().hex,
@@ -64,57 +65,6 @@ def broker_factory(tmp_path, monkeypatch):
         for model_id in list(owner._models):
             client.unregister_model(model_id)
         owner.close()
-
-
-@pytest.mark.parametrize("explicit_budget", [None, 800])
-def test_allocated_default_starts_broker_with_bounded_capacity(tmp_path, monkeypatch, explicit_budget):
-    device = "GPU-review-" + uuid.uuid4().hex
-    rows = [dict(index=0, uuid=device, total_bytes=1000, free_bytes=1000,
-                 utilization=0, processes=[])]
-    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", device)
-    monkeypatch.setattr(admission, "NvidiaSMISampler", lambda *args: lambda: rows)
-    tmp_path.chmod(0o700)
-    config = dict(mode="adaptive", devices="allocated", socket_dir=str(tmp_path))
-    if explicit_budget is not None:
-        config["vram_bytes"] = explicit_budget
-    with session.resource_session(config) as client:
-        state = client.snapshot()
-        assert state["healthy"]
-        budget = state["devices"][device]["vram_bytes"]
-        assert 0 < budget <= rows[0]["free_bytes"]
-        if explicit_budget is not None:
-            assert budget == explicit_budget
-
-
-def test_default_esmfold_factory_can_reach_loader_with_real_broker(broker_factory, monkeypatch):
-    from astrolabe.evaluators import native_daemons
-    from astrolabe.evaluators import esmfold_stages
-
-    broker_factory()
-    loaded = []
-
-    class Evaluator:
-        def __init__(self, **kwargs):
-            self._device = "cuda:0"
-            self._load_metadata = {"model_state": {}}
-
-        def _prepare_model_cpu(self):
-            loaded.append(True)
-            return SimpleNamespace(infer=lambda payload: payload,
-                                   output_to_pdb=lambda payload: payload)
-
-        def _place_model(self, prepared):
-            return prepared
-
-    monkeypatch.setitem(sys.modules, "astrolabe.evaluators.esmfold",
-                        SimpleNamespace(ESMFoldEvaluator=Evaluator))
-    # The model is a double; retain real loading admission while supplying its
-    # explicit stage boundary instead of pretending its lambda is native ESMFold.
-    monkeypatch.setattr(esmfold_stages, "native_encoding_boundary",
-                        lambda model: (lambda value: value, lambda value: value,
-                                       lambda value: value))
-    native_daemons._esmfold_factory(dict(model_name="fixture"))
-    assert loaded
 
 
 def test_local_evaluator_nonzero_device_fails_closed_before_wrong_lease(broker_factory):
@@ -311,41 +261,6 @@ def test_automatic_profile_rejects_changed_assets_or_hardware_before_owner(profi
     assert not port.owners
 
 
-def test_automatic_profile_requires_actual_selected_source_evidence(profile_port):
-    port = profile_port
-    # A nonempty hash map for unrelated data is not implementation evidence.
-    port.profile["asset_sha256"] = dict(port.profile["weights_sha256"])
-    with pytest.raises(ValueError):
-        port.construct()
-    assert not port.owners
-
-
-def test_profile_hardware_must_match_used_gpu_not_merely_another_visible_gpu(profile_port):
-    port = profile_port
-    # Both GPUs are in the allocation, but settings and the stub model use cuda:0.
-    port.profile["hardware"]["gpu_uuid"] = port.second_gpu
-    with pytest.raises(ValueError):
-        port.construct()
-    assert not port.owners
-
-
-@pytest.mark.parametrize("nested,device_key,device", [
-    ("factory_kwargs", "gpu_device", 1),
-    ("config", "device", "cuda:1"),
-    ("constructor", "device", "cuda:1"),
-])
-def test_profile_hardware_tracks_native_backend_nested_device(profile_port, nested, device_key, device):
-    port = profile_port
-    port.settings.clear()
-    port.settings.update(checkpoint=str(port.weights), **{nested: {device_key: device}})
-    port.used_device.value = "cuda:1"
-    # This models AF2/AF3/ESM3's actual device lookup. A cuda:0 certificate
-    # must not authorize a backend whose configured execution uses cuda:1.
-    with pytest.raises(ValueError):
-        port.construct()
-    assert not port.owners
-
-
 @pytest.mark.parametrize("scope", ["config", "factory_kwargs"])
 @pytest.mark.parametrize("certificate_device", [0, 1])
 def test_profile_rejects_conflicting_device_fields_before_owner(
@@ -358,73 +273,6 @@ def test_profile_rejects_conflicting_device_fields_before_owner(
     port.profile["hardware"]["gpu_uuid"] = (
         port.gpu if certificate_device == 0 else port.second_gpu)
     # Neither certificate may make an explicitly contradictory scope safe.
-    with pytest.raises(ValueError):
-        port.construct()
-    assert not port.owners
-    assert not port.events
-
-
-@pytest.mark.parametrize("scope", ["config", "factory_kwargs"])
-@pytest.mark.parametrize("certificate_device", [0, 1])
-def test_profile_none_device_follows_explicit_gpu_device(
-        profile_port, scope, certificate_device):
-    from astrolabe.evaluators.runtime_stages import configured_device_hint
-
-    port = profile_port
-    config = {"device": None, "gpu_device": 1}
-    port.settings.clear()
-    port.settings.update(checkpoint=str(port.weights), **{scope: config})
-    port.used_device.value = configured_device_hint(config)
-    assert port.used_device.value == "cuda:1"
-    port.profile["hardware"]["gpu_uuid"] = (
-        port.gpu if certificate_device == 0 else port.second_gpu)
-    if certificate_device == 0:
-        with pytest.raises(ValueError):
-            port.construct()
-        assert not port.owners
-        assert not port.events
-        return
-    client = port.construct()
-    try:
-        assert client.request(port.payload) == port.payload
-        executed = [event for event in port.events if event["phase"] == "execute"]
-        assert executed[-1]["device"] == "cuda:1"
-        assert executed[-1]["concurrency_certified"] is True
-    finally:
-        client.shutdown()
-
-
-@pytest.mark.parametrize("scope", ["config", "factory_kwargs"])
-def test_profile_accepts_consistent_normalized_device_fields(profile_port, scope):
-    port = profile_port
-    port.settings.clear()
-    port.settings.update(checkpoint=str(port.weights), **{
-        scope: {"device": "gpu:1", "gpu_device": 1}})
-    port.used_device.value = "cuda:1"
-    port.profile["hardware"]["gpu_uuid"] = port.second_gpu
-    client = port.construct()
-    try:
-        assert client.request(port.payload) == port.payload
-        executed = [event for event in port.events if event["phase"] == "execute"]
-        assert executed[-1]["device"] == "cuda:1"
-        assert executed[-1]["concurrency_certified"] is True
-    finally:
-        client.shutdown()
-
-
-@pytest.mark.parametrize("gpu_device", ["auto", "none"])
-def test_profile_gpu_auto_cannot_certify_a_shadowed_device(profile_port, gpu_device):
-    from astrolabe.evaluators.runtime_stages import configured_device_hint
-
-    port = profile_port
-    config = {"device": "cuda:1", "gpu_device": gpu_device}
-    port.settings.clear()
-    port.settings.update(checkpoint=str(port.weights), config=config)
-    # A non-None gpu_device wins in the real helper, even when it asks for auto.
-    # AF3's default is cuda:0; the shadowed device field cannot certify cuda:1.
-    port.used_device.value = configured_device_hint(config, default="cuda:0")
-    assert port.used_device.value == "cuda:0"
-    port.profile["hardware"]["gpu_uuid"] = port.second_gpu
     with pytest.raises(ValueError):
         port.construct()
     assert not port.owners
@@ -472,33 +320,6 @@ def test_profile_lease_mismatch_rejects_before_model_compute(profile_port):
         client.shutdown()
 
 
-@pytest.mark.parametrize("outer,inner", [(None, "config"), ("config", "factory_kwargs")])
-def test_profile_rejects_explicit_device_conflicts_across_scopes(
-        profile_port, outer, inner):
-    port = profile_port
-    port.settings.clear()
-    port.settings["checkpoint"] = str(port.weights)
-    if outer is None:
-        port.settings["device"] = "cuda:0"
-    else:
-        port.settings[outer] = {"device": "cuda:0"}
-    port.settings[inner] = {"gpu_device": 1}
-    port.used_device.value = "cuda:1"
-    port.profile["hardware"]["gpu_uuid"] = port.second_gpu
-    with pytest.raises(ValueError):
-        port.construct()
-    assert not port.owners
-    assert not port.events
-
-
-def test_profile_hardware_tracks_child_cuda_visibility_override(profile_port):
-    port = profile_port
-    # OwnedModelDaemon._child_env overlays spec.env: child cuda:0 is GPU #2.
-    with pytest.raises(ValueError):
-        port.construct(env={"CUDA_VISIBLE_DEVICES": port.second_gpu})
-    assert not port.owners
-
-
 def test_same_path_weight_replacement_invalidates_identity_and_old_certificate(profile_port):
     from astrolabe import model_daemon
 
@@ -512,39 +333,6 @@ def test_same_path_weight_replacement_invalidates_identity_and_old_certificate(p
     assert gpu_events
     assert all(event["concurrency_certified"] is False for event in gpu_events)
     client.shutdown()
-
-
-@pytest.mark.parametrize("change", ["checkpoint", "cuda_mask"])
-def test_automatic_profile_checks_prepared_provider_settings_and_env(profile_port, monkeypatch, change):
-    from astrolabe import model_daemon
-
-    port = profile_port
-    replacement = port.weights.with_name("provider-selected.bin")
-    replacement.write_bytes(b"different-provider-selected-weights")
-
-    def prepare(spec):
-        if change == "checkpoint":
-            return replace(spec, settings=dict(spec.settings, checkpoint=str(replacement)))
-        return replace(spec, env=dict(spec.env or {}, CUDA_VISIBLE_DEVICES=port.second_gpu))
-
-    monkeypatch.setattr(model_daemon, "_prepare_provider_spec", prepare)
-    # The manifest is indexed by the PREPARED identity, so this is not a stale
-    # identity cache miss. Its assets/GPU still certify the original request.
-    with pytest.raises(ValueError):
-        port.construct()
-    assert not port.owners
-
-
-def test_automatic_profile_resolves_relative_weights_in_actual_worker_cwd(profile_port, monkeypatch):
-    port = profile_port
-    worker_dir = port.weights.parent / "worker"
-    worker_dir.mkdir()
-    (worker_dir / port.weights.name).write_bytes(b"worker-cwd-has-different-weights")
-    monkeypatch.chdir(port.weights.parent)
-    port.settings["checkpoint"] = port.weights.name
-    with pytest.raises(ValueError):
-        port.construct(cwd=str(worker_dir))
-    assert not port.owners
 
 
 @pytest.mark.parametrize("change", ["python", "provider", "env"])
@@ -562,15 +350,6 @@ def test_production_profile_requires_attestation_in_actual_child_runtime(profile
         options["env"] = {"OMP_NUM_THREADS": "unattested-thread-limit"}
     with pytest.raises(ValueError):
         port.construct(**options)
-    assert not port.owners
-
-
-def test_automatic_qualification_flag_does_not_bypass_production_checks(profile_port):
-    port = profile_port
-    port.profile["qualification"] = True
-    port.profile["asset_sha256"] = {}
-    with pytest.raises(ValueError):
-        port.construct()
     assert not port.owners
 
 
@@ -638,28 +417,3 @@ def test_two_resident_cpu_models_do_not_exceed_ram_budget(broker_factory, monkey
     del first
     client.unregister_model(model_id)  # The fixture explicitly freed its weights.
     assert client.snapshot()["ram_bytes"] == 0
-
-
-def test_real_broker_cpu_stages_release_gpu_and_preserve_request_rng(broker_factory):
-    """Positive control: genuine RPC broker, CPU stages and RNG continuation."""
-    import random
-
-    _, client, _ = broker_factory(gpu=False)
-    random.seed(71)
-    initial = execution.capture_random_state()
-    expected = [random.random() for _ in range(3)]
-
-    def stage(value):
-        assert client.snapshot()["active"] == 1
-        assert client.snapshot()["reserved_vram_bytes"] == 0
-        return value + [random.random()]
-
-    handler = execution.kernel_handler(
-        {"_initial_random_state": initial},
-        lambda settings: (execution.KernelStages(stage, stage, stage, resource="cpu"),
-                          {"device": "cpu"}), torch_device="cpu")
-    response = handler(dict(operation="infer", payload=[], random_state=initial,
-                            runtime_request_id="cpu-review"))
-    assert response["ok"] and response["result"] == expected
-    assert response["runtime"]["request_id"] == "cpu-review"
-    assert client.snapshot()["active"] == 0

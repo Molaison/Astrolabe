@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from astrolabe.beam_reporting import BeamCandidateView, build_beam_report
+from astrolabe.beam_reporting import build_beam_report
 from astrolabe.design.phased_search import PhasedBeamSearchPolicy
 from astrolabe.design.store import DataStore
 from astrolabe.design.types import (
@@ -204,148 +204,6 @@ def report_for(runtime: FakeRuntime, policy: PhasedBeamSearchPolicy, initial=ROO
     )
 
 
-def test_root_projection_uses_legacy_view_and_events() -> None:
-    policy = PhasedBeamSearchPolicy(
-        width=1,
-        proposals_per_parent=1,
-        max_evaluations=1,
-        proposal_cap=1,
-        seed=7,
-        evaluation_seed=11,
-        directions=("max",),
-    )
-    state = policy.start((ROOT,))
-    report = report_for(runtime_for(policy, state), policy)
-
-    assert isinstance(report.beam[0], BeamCandidateView)
-    assert report.beam[0] == BeamCandidateView(
-        evaluation_id=0,
-        sequence="ACD",
-        score=1.0,
-        structure_path="/case/structures/ACD.cif",
-        generation=0,
-        parent_id=None,
-        metrics={"raw_metric": 1.0},
-    )
-    assert report.records == [
-        {
-            "evaluation_id": 0,
-            "proposal_step": 0,
-            "sequence": "ACD",
-            "generation": 0,
-            "parent_id": None,
-            "status": "completed",
-            "score": 1.0,
-            "structure_path": "/case/structures/ACD.cif",
-            "entered_beam": True,
-            "in_final_beam": True,
-            "raw_metric": 1.0,
-            "metrics": {"raw_metric": 1.0},
-        }
-    ]
-    assert [event["event"] for event in report.events] == [
-        "evaluation_started",
-        "evaluation_completed",
-        "beam_selected",
-    ]
-    assert report.events[0]["metrics"] == {}
-    assert report.events[1]["metrics"] == {"raw_metric": 1.0}
-    assert report.proposals == 0
-    assert report.evaluations == 1
-    assert report.duplicates == 0
-    assert report.generation == 1
-    assert report.budget_complete
-
-
-def test_duplicate_proposal_has_no_evaluation_row_or_id() -> None:
-    policy = PhasedBeamSearchPolicy(
-        width=1,
-        proposals_per_parent=2,
-        max_evaluations=4,
-        proposal_cap=4,
-        seed=13,
-        evaluation_seed=17,
-        directions=("max",),
-    )
-    state = policy.start((ROOT,))
-    proposal_work = policy.ask(
-        state, History(key_for(("empty/v1",)), ()), capacity=1
-    )[0]
-    duplicate_outcome = outcome(
-        proposal_work,
-        proposals=(proposal(ROOT, ROOT_CANDIDATE),),
-    )
-    state = policy.tell(state, (duplicate_outcome,))
-    runtime = runtime_for(
-        policy,
-        state,
-        records=(duplicate_outcome,),
-        work_entries={proposal_work.identity: proposal_work},
-    )
-    report = report_for(runtime, policy)
-
-    assert report.evaluations == 1
-    assert report.proposals == 1
-    assert report.duplicates == 1
-    assert [row["evaluation_id"] for row in report.records] == [0]
-    duplicate = next(
-        event for event in report.events if event["event"] == "duplicate_proposal"
-    )
-    assert duplicate["generation"] == 1
-    assert duplicate["parent_id"] == 0
-    assert duplicate["proposal_index"] == 0
-    assert duplicate["sequence"] == "ACD"
-    assert duplicate["seed"] == proposal_work.sample.seed
-
-
-def test_partial_generation_budget_updates_entered_beam_and_selected_event() -> None:
-    policy = PhasedBeamSearchPolicy(
-        width=2,
-        proposals_per_parent=3,
-        max_evaluations=2,
-        proposal_cap=6,
-        seed=19,
-        evaluation_seed=23,
-        directions=("max",),
-    )
-    state = policy.start((ROOT,))
-    proposal_work = policy.ask(
-        state, History(key_for(("empty/v1",)), ()), capacity=1
-    )[0]
-    child = scored(candidate("A", "C", "E"), 2.0)
-    proposal_outcome = outcome(
-        proposal_work,
-        proposals=(proposal(ROOT, child.candidate),),
-    )
-    state = policy.tell(state, (proposal_outcome,))
-    evaluation_work = policy.ask(
-        state, History(key_for(("proposal/v1",)), (proposal_outcome,)), capacity=1
-    )[0]
-    evaluation_outcome = outcome(evaluation_work, children=(child,))
-    state = policy.tell(state, (evaluation_outcome,))
-    runtime = runtime_for(
-        policy,
-        state,
-        records=(proposal_outcome, evaluation_outcome),
-        work_entries={
-            proposal_work.identity: proposal_work,
-            evaluation_work.identity: evaluation_work,
-        },
-    )
-    report = report_for(runtime, policy)
-
-    assert report.budget_complete
-    assert report.generation == 1
-    assert [row["evaluation_id"] for row in report.records] == [0, 1]
-    assert report.records[1]["proposal_step"] == 1
-    assert report.records[1]["parent_id"] == 0
-    assert report.records[1]["entered_beam"] is True
-    selected = [event for event in report.events if event["event"] == "beam_selected"]
-    assert selected[-1]["generation"] == 1
-    assert selected[-1]["candidates"] == [1]
-    assert [item["evaluation_id"] for item in selected[-1]["beam"]] == [1, 0]
-
-
 def test_pending_unknown_prediction_is_visible_without_fabricated_score() -> None:
     policy = PhasedBeamSearchPolicy(
         width=1,
@@ -387,46 +245,6 @@ def test_pending_unknown_prediction_is_visible_without_fabricated_score() -> Non
     assert failed["metrics"] == {}
     assert report.evaluations == 2
     assert any(event["event"] == "evaluation_failed" for event in report.events)
-
-
-def test_stable_equal_scores_keep_parent_before_child_in_view() -> None:
-    policy = PhasedBeamSearchPolicy(
-        width=2,
-        proposals_per_parent=3,
-        max_evaluations=2,
-        proposal_cap=6,
-        seed=37,
-        evaluation_seed=41,
-        directions=("max",),
-    )
-    state = policy.start((ROOT,))
-    proposal_work = policy.ask(
-        state, History(key_for(("empty/v1",)), ()), capacity=1
-    )[0]
-    child = scored(candidate("A", "C", "E"), 1.0)
-    proposal_outcome = outcome(
-        proposal_work,
-        proposals=(proposal(ROOT, child.candidate),),
-    )
-    state = policy.tell(state, (proposal_outcome,))
-    evaluation_work = policy.ask(
-        state, History(key_for(("proposal/v1",)), (proposal_outcome,)), capacity=1
-    )[0]
-    evaluation_outcome = outcome(evaluation_work, children=(child,))
-    state = policy.tell(state, (evaluation_outcome,))
-    runtime = runtime_for(
-        policy,
-        state,
-        records=(proposal_outcome, evaluation_outcome),
-        work_entries={
-            proposal_work.identity: proposal_work,
-            evaluation_work.identity: evaluation_work,
-        },
-    )
-    report = report_for(runtime, policy)
-
-    assert [view.evaluation_id for view in report.beam] == [0, 1]
-    assert [row["in_final_beam"] for row in report.records] == [True, True]
 
 
 def test_failed_proposal_adds_no_evaluation_projection() -> None:

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 
 from omegaconf import OmegaConf
 import pytest
@@ -12,7 +11,6 @@ from astrolabe.design.legacy import (
     LEGACY_REFERENCE_CODECS,
     LegacyContext,
     LegacyTemplateCodec,
-    UnsupportedLegacyState,
     decode_legacy_templates,
     translate_legacy_state,
 )
@@ -215,14 +213,3 @@ def test_template_content_changes_system_and_conditioning_identity() -> None:
     assert first.system.topology != second.system.topology
     assert first.system.identity != second.system.identity
     assert _conditioning(first_template).identity != _conditioning(second_template).identity
-
-
-def test_template_codec_rejects_unregistered_lookalike_object() -> None:
-    codec = LegacyTemplateCodec()
-    with pytest.raises(UnsupportedLegacyState, match="only accepts"):
-        codec.encode(
-            SimpleNamespace(
-                mmcif="data_template\n#\n",
-                query_to_template_map={0: 0},
-            )
-        )

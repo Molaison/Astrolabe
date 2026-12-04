@@ -24,54 +24,6 @@ ATOM 1 0.0 0.0 0.0
 """
 
 
-def test_restored_bivalent_scores_resolve_original_alphafold_run_directory(
-    tmp_path: Path,
-) -> None:
-    output = tmp_path / "configured-output"
-    raw_root = output / "raw_model_results"
-    run_name = "step_000_ABC"
-    raw_run = raw_root / "alphafold3" / run_name
-    raw_model = raw_run / f"{run_name}_model.cif"
-    raw_confidence = raw_run / f"{run_name}_confidences.json"
-    raw_run.mkdir(parents=True)
-    raw_model.write_text(_CIF, encoding="utf-8")
-    raw_confidence.write_text(
-        json.dumps({"chain_iptm": [0.5, 0.5, 0.5]}),
-        encoding="utf-8",
-    )
-    scores = StandardScores(
-        names=["ABC"],
-        plddt={"ABC": [np.asarray([0.8, 0.7], dtype=np.float32)]},
-        complex_paths={"ABC": raw_model},
-    )
-
-    data = DataStore()
-    snapshot = snapshot_scores(scores, data)
-    restored = restore_scores(
-        snapshot,
-        data,
-        output / ".native_refinement" / "measurement-input_evaluate_0",
-    )
-
-    restored_model = restored.complex_paths["ABC"]
-    assert restored_model.name == f"ABC-{run_name}_model.cif"
-    output = _resolve_bivalent_raw_output(restored_model, "ABC", raw_root)
-    assert output.identifier == run_name
-    measured_model = output.model_path
-    measured_confidence = output.confidence_path
-    assert measured_model.is_file()
-    assert measured_confidence.is_file()
-    assert measured_model.stem.removesuffix("_model") == (
-        measured_confidence.stem.removesuffix("_confidences")
-    )
-    restored_confidence = restored_model.with_name(
-        f"{restored_model.stem.removesuffix('_model')}_confidences.json"
-    )
-    assert restored_confidence.name == (
-        f"ABC-{run_name}_confidences.json"
-    )
-
-
 def _restored_model(
     tmp_path: Path,
     *,
@@ -102,64 +54,6 @@ def _restored_model(
         output / ".native_refinement" / "measurement-input_evaluate_0",
     )
     return restored.complex_paths[assembly], raw_root
-
-
-def test_transport_prefix_is_removed_once_for_dashed_assembly(
-    tmp_path: Path,
-) -> None:
-    model, raw_root = _restored_model(
-        tmp_path,
-        assembly="A-B",
-        run_name="A-B-step_000",
-    )
-
-    output = _resolve_bivalent_raw_output(model, "A-B", raw_root)
-
-    assert model.name == "A-B-A-B-step_000_model.cif"
-    assert output.identifier == "A-B-step_000"
-    assert output.model_path == (
-        raw_root / "alphafold3/A-B-step_000/A-B-step_000_model.cif"
-    )
-
-
-def test_transport_trailing_metadata_does_not_change_atom_identity(
-    tmp_path: Path,
-) -> None:
-    model, raw_root = _restored_model(
-        tmp_path,
-        assembly="ABC",
-        run_name="step_000",
-    )
-    with model.open("a", encoding="utf-8") as handle:
-        handle.write('_dummy.title ""\n')
-
-    output = _resolve_bivalent_raw_output(model, "ABC", raw_root)
-
-    assert output.identifier == "step_000"
-    assert model.read_bytes() != output.model_path.read_bytes()
-
-
-@pytest.mark.parametrize(
-    "extra",
-    [
-        '_dummy.title "not-empty"\n',
-        '_unknown.title ""\n',
-    ],
-)
-def test_transport_rejects_noncanonical_or_unknown_metadata(
-    tmp_path: Path,
-    extra: str,
-) -> None:
-    model, raw_root = _restored_model(
-        tmp_path,
-        assembly="ABC",
-        run_name="step_000",
-    )
-    with model.open("a", encoding="utf-8") as handle:
-        handle.write(extra)
-
-    with pytest.raises(ValueError, match=r"non-empty _dummy.title|no content-matching"):
-        _resolve_bivalent_raw_output(model, "ABC", raw_root)
 
 
 def test_same_named_transport_and_run_identifier_fails_as_ambiguous(

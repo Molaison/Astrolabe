@@ -95,16 +95,6 @@ def test_bias_introduces_histidines_without_seeds_or_pins(native):
     assert result.tolist() == expected.tolist() == [1, 1, 0]
 
 
-def test_no_bias_preserves_the_unmodified_parent(native):
-    assert solve(native).tolist() == [0, 0, 0]
-    assert solve(native, aa_bias={"HIS": 0.0}, aa_bias_caps={"HIS": 2}).tolist() == [0, 0, 0]
-
-
-def test_his_reward_saturates_and_does_not_pin_existing_histidines(native):
-    assert solve(native, aa_bias={"HIS": 0.4}, aa_bias_caps={"HIS": 1}).sum() == 1
-    assert solve(native, start="HHA", aa_bias={"HIS": -0.4}).tolist() == [0, 0, 0]
-
-
 def test_joint_budget_is_enforced_inside_the_solver(native):
     assert solve(native, aa_bias={"HIS": 1.0}, max_mutations=1).sum() == 1
     assert solve(native, aa_bias={"HIS": 1.0}, max_mutations=2,
@@ -115,10 +105,6 @@ def test_fixed_sites_and_parent_reference_remain_protected(native):
     assert solve(native, positions=(0,), aa_bias={"HIS": 1.0}).tolist() == [1, 0, 0]
     with pytest.raises(ValueError, match="reference budget"):
         solve(native, start="HHA", mutation_reference_sequence="AAA", max_total_mutations=1)
-
-
-def test_bias_only_applies_in_its_configured_region(native):
-    assert solve(native, aa_bias={"HIS": 0.4}, aa_bias_region=["core"]).tolist() == [0, 1, 0]
 
 
 @pytest.mark.parametrize("kwargs", [

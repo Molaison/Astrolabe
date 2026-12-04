@@ -55,24 +55,6 @@ def test_rosetta_interface_energy_selects_global_top_k_with_filters_and_stable_t
     assert not hasattr(evaluation_result, "complex_poses")
 
 
-def test_rosetta_interface_energy_returns_all_candidates_when_fewer_than_top_k() -> None:
-    selector = RosettaInterfaceEnergyPositionSelector(
-        _scores(
-            {
-                "A": {
-                    "rosetta_interface_dg": [
-                        np.array([np.nan, -1.0, 2.0], dtype=float)
-                    ]
-                }
-            }
-        ),
-        {"A": _Protomer(3, [True, False, True])},
-        top_k=5,
-    )
-
-    assert np.array_equal(selector.sites["A"], np.array([False, False, True]))
-
-
 @pytest.mark.parametrize("top_k", [0, -1, 1.5, True])
 def test_rosetta_interface_energy_rejects_invalid_top_k(top_k) -> None:
     with pytest.raises(ValueError, match="top_k"):

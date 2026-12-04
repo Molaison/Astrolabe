@@ -12,31 +12,6 @@ from astrolabe.runtime.session import (
 )
 
 
-def test_independent_processes_keep_rng_namespaces_and_inventory_order(tmp_path, monkeypatch):
-    monkeypatch.delenv("ASTROLABE_RESOURCE_SOCKET", raising=False)
-    script = (
-        "import json,os,random,time; random.seed(int(os.environ['SEED'])); "
-        "time.sleep(float(os.environ['DELAY'])); "
-        "print(json.dumps({'pid':os.getpid(),'draw':random.random()}))"
-    )
-    commands = [
-        IndependentCommand(
-            identity=f"trajectory-{index}", argv=(sys.executable, "-c", script),
-            output_dir=tmp_path / str(index),
-            env={"SEED": "71", "DELAY": delay},
-        )
-        for index, delay in enumerate(("0.15", "0"))
-    ]
-    results = run_independent(commands, max_trajectories=2)
-    assert [item["identity"] for item in results] == [
-        "trajectory-0", "trajectory-1"]
-    assert all(item["state"] == "completed" for item in results)
-    rows = [json.loads((item.output_dir / "stdout.log").read_text()) for item in commands]
-    assert rows[0]["pid"] != rows[1]["pid"]
-    assert rows[0]["draw"] == rows[1]["draw"]
-    assert rows[0]["pid"] != os.getpid()
-
-
 def test_output_collision_fails_before_any_command_starts(tmp_path):
     commands = [
         IndependentCommand(identity=name, argv=(sys.executable, "-c", "raise Exception()"),

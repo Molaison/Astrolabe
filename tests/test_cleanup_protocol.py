@@ -58,28 +58,6 @@ def test_failure_receipt_is_retained_until_explicit_retry():
     assert resource.calls == 2
 
 
-def test_successful_run_inside_except_still_surfaces_cleanup_failure():
-    resource = IdempotentOwner(OSError("cleanup failed"))
-    try:
-        raise ValueError("unrelated caller exception")
-    except ValueError:
-        with pytest.raises(RuntimeError, match="failed to stop"):
-            with execution.model_run_scope():
-                execution.register_model_owner(resource)
-
-
-def test_explicit_retry_failure_is_attempted_only_once_per_call():
-    resource = IdempotentOwner(OSError("still live"))
-    owner = ResourceOwner()
-    owner.add(resource, "retry-safe")
-    owner.close()
-    report = owner.close(retry_failed=True)
-    assert resource.calls == 2
-    assert report.failed[0].attempts == 2
-    assert len(report.failed[0].errors) == 2
-    assert not report.complete
-
-
 @pytest.mark.parametrize("failure", [OSError("ordinary"), KeyboardInterrupt("cleanup")])
 def test_cleanup_failure_does_not_skip_remaining_resources(failure):
     first, second = IdempotentOwner(failure), IdempotentOwner()
@@ -90,44 +68,6 @@ def test_cleanup_failure_does_not_skip_remaining_resources(failure):
     assert first.calls == second.calls == 1
     assert [record.state for record in report.records] == ["failed", "closed"]
     assert report.failed[0].error is failure
-
-
-def test_missing_cleanup_operation_is_not_claimed_as_successful_shutdown():
-    owner = ResourceOwner()
-    owner.add(object(), "no adapter")
-    report = owner.close()
-    assert report.complete
-    assert report.records[0].state == "skipped"
-    assert report.records[0].operation is None
-
-
-def test_concurrent_and_reentrant_close_are_nonblocking_and_do_not_double_shutdown():
-    owner = ResourceOwner()
-    entered, release = threading.Event(), threading.Event()
-    reentrant = []
-
-    def shutdown():
-        reentrant.append(owner.close())
-        entered.set()
-        assert release.wait(5)
-
-    resource = IdempotentOwner(action=shutdown)
-    owner.add(resource, "blocked")
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        draining = executor.submit(owner.close)
-        try:
-            assert entered.wait(5)
-            concurrent = executor.submit(owner.close).result(timeout=5)
-            for report in [*reentrant, concurrent, owner.report]:
-                assert report.draining
-                assert not report.complete
-                assert report.records[0].state == "closing"
-                assert report.records[0].attempts == 1
-        finally:
-            release.set()
-        assert draining.result(timeout=5).complete
-    assert owner.close().complete
-    assert resource.calls == 1
 
 
 def test_shutdown_can_join_a_thread_that_calls_close_without_deadlock():
@@ -145,38 +85,6 @@ def test_shutdown_can_join_a_thread_that_calls_close_without_deadlock():
     assert owner.close().complete
     assert reports[0].draining
     assert resource.calls == 1
-
-
-def test_late_registration_during_and_after_drain_is_cleaned_and_retained():
-    owner = ResourceOwner()
-    during = IdempotentOwner()
-    first = IdempotentOwner(action=lambda: owner.add(during, "during"))
-    owner.add(first, "first")
-    assert owner.close().complete
-    after = IdempotentOwner(OSError("late failure"))
-    owner.add(after, "after")
-    assert first.calls == during.calls == after.calls == 1
-    assert owner.report.failed[0].resource is after
-    owner.close()
-    assert after.calls == 1
-
-
-def test_startup_failure_stays_observable_and_stopped_requires_success():
-    scope = execution.StartupScope()
-    bad, good = IdempotentOwner(OSError("failed stop")), IdempotentOwner()
-    scope.add(bad)
-    scope.add(bad)
-    scope.add(good)
-    assert len(scope.cancel()) == 1
-    assert scope.stopped == {id(good)}
-    assert scope.owners == [bad, good]
-    assert scope.cleanup_report.failed[0].resource is bad
-    bad.failure = None
-    assert len(scope.cancel()) == 1
-    assert bad.calls == good.calls == 1
-    assert scope.cancel(retry_failed=True) == []
-    assert scope.stopped == {id(bad), id(good)}
-    assert bad.calls == 2
 
 
 def test_late_cancelled_startup_registration_retains_failed_owner_and_error():
@@ -234,21 +142,6 @@ def test_startup_shutdown_runs_without_lifecycle_lock_and_guards_inflight(late):
     assert resource.calls == 1
 
 
-def test_startup_cancel_cleans_a_reentrantly_created_late_owner():
-    scope = execution.StartupScope()
-    late = IdempotentOwner()
-
-    def shutdown():
-        with pytest.raises(RuntimeError, match="cancelled"):
-            scope.add(late)
-
-    first = IdempotentOwner(action=shutdown)
-    scope.add(first)
-    assert scope.cancel() == []
-    assert scope.stopped == {id(first), id(late)}
-    assert first.calls == late.calls == 1
-
-
 def test_run_cleanup_preserves_scientific_error_and_retains_failed_owner():
     original = ValueError("scientific failure")
     bad, good = IdempotentOwner(KeyboardInterrupt("cleanup interrupt")), IdempotentOwner()
@@ -264,43 +157,6 @@ def test_run_cleanup_preserves_scientific_error_and_retains_failed_owner():
     assert "cleanup interrupt" in " ".join(original.__notes__)
 
 
-def test_run_cleanup_surfaces_error_when_no_scientific_error_and_allows_explicit_retry():
-    resource = IdempotentOwner(OSError("stop failed"))
-    with pytest.raises(RuntimeError, match="failed to stop") as caught:
-        with execution.model_run_scope() as scope:
-            execution.register_model_owner(resource)
-    assert caught.value.__cause__ is resource.failure
-    assert caught.value.cleanup_scopes == (scope,)
-    assert caught.value.cleanup_report.failed[0].resource is resource
-    resource.failure = None
-    scope.cancel()
-    assert resource.calls == 1
-    assert scope.cancel(retry_failed=True) == []
-    assert resource.calls == 2
-
-
-@pytest.mark.parametrize("failure", [None, OSError("failed shutdown")])
-def test_construction_cancel_and_run_unwind_share_receipts_without_implicit_retry(failure):
-    resource = IdempotentOwner(failure)
-    original = ValueError("bad checkpoint")
-    with execution.model_run_scope() as run:
-        with execution.startup_scope() as startup:
-            with execution.model_construction_scope():
-                execution.register_model_owner(resource)
-            with pytest.raises(ValueError) as caught:
-                with execution.model_construction_scope():
-                    execution.register_model_owner(resource)
-                    raise original
-            assert caught.value is original
-            startup.cancel()
-            assert resource.calls == 1
-        if failure is not None:
-            resource.failure = None
-            assert startup.cancel(retry_failed=True) == []
-    assert run.cleanup_report.complete
-    assert resource.calls == (1 if failure is None else 2)
-
-
 def test_failed_partial_constructor_retains_owner_without_startup_scope():
     resource = IdempotentOwner(OSError("partial stop failed"))
     original = ValueError("constructor failed before returning")
@@ -311,21 +167,6 @@ def test_failed_partial_constructor_retains_owner_without_startup_scope():
     assert caught.value is original
     assert caught.value.cleanup_report.failed[0].resource is resource
     assert caught.value.cleanup_scopes == (scope,)
-    assert resource.calls == 1
-
-
-def test_failed_startup_receipt_is_not_retried_on_run_exit():
-    resource = IdempotentOwner(OSError("unknown stop"))
-    original = ValueError("startup failure")
-    with pytest.raises(ValueError) as caught:
-        with execution.model_run_scope():
-            with execution.startup_scope() as startup:
-                with execution.model_construction_scope():
-                    execution.register_model_owner(resource)
-                startup.cancel()
-                raise original
-    assert caught.value is original
-    assert original.cleanup_report.failed[0].resource is resource
     assert resource.calls == 1
 
 

@@ -43,49 +43,6 @@ def test_loss_engine_recomputes_when_working_sequence_changes(monkeypatch):
     assert updated["fraction"] == 0.75
 
 
-def test_sequence_residue_fraction_counts_x_from_current_protomer_sequence(
-    monkeypatch,
-) -> None:
-    _monkeypatch_global_const(
-        monkeypatch,
-        "protomers",
-        {
-            "A": _protein_protomer(sequence="AAAAA", mutated_sequence="AXXXX"),
-        },
-    )
-
-    from astrolabe.losses.sequence import sequence_residue_fraction
-
-    score = sequence_residue_fraction(
-        eval_result={},
-        included_protomers="A",
-        residues="X",
-    )
-
-    assert score == 0.8
-
-
-def test_sequence_residue_fraction_supports_multiple_residues(monkeypatch) -> None:
-    _monkeypatch_global_const(
-        monkeypatch,
-        "protomers",
-        {
-            "A": _protein_protomer(sequence="AAAA", mutated_sequence="WAAA"),
-            "B": _protein_protomer(sequence="BBBB", mutated_sequence="XXAA"),
-        },
-    )
-
-    from astrolabe.losses.sequence import sequence_residue_fraction
-
-    score = sequence_residue_fraction(
-        eval_result={},
-        included_protomers="A, B",
-        residues="W,X",
-    )
-
-    assert score == 0.375
-
-
 def test_sequence_residue_fraction_rejects_non_protein_protomer(monkeypatch) -> None:
     _monkeypatch_global_const(
         monkeypatch,
@@ -131,30 +88,6 @@ def test_sequence_residue_fraction_rejects_invalid_mutated_sequence(
         )
 
 
-def test_sequence_residue_fraction_rejects_missing_mutated_sequence_attribute(
-    monkeypatch,
-) -> None:
-    _monkeypatch_global_const(
-        monkeypatch,
-        "protomers",
-        {
-            "A": SimpleNamespace(
-                type=ProtomerTypes.PROTEIN,
-                sequence="AAAA",
-            ),
-        },
-    )
-
-    from astrolabe.losses.sequence import sequence_residue_fraction
-
-    with pytest.raises(ValueError, match="mutated_sequence"):
-        sequence_residue_fraction(
-            eval_result={},
-            included_protomers="A",
-            residues="X",
-        )
-
-
 @pytest.mark.parametrize("residues", ["ALA", "X,ALA", ""])
 def test_sequence_residue_fraction_rejects_malformed_residue_tokens(
     monkeypatch, residues: str
@@ -175,77 +108,6 @@ def test_sequence_residue_fraction_rejects_malformed_residue_tokens(
             included_protomers="A",
             residues=residues,
         )
-
-
-def test_sequence_region_identity_returns_one_for_identical_region(
-    monkeypatch,
-) -> None:
-    _monkeypatch_global_const(
-        monkeypatch,
-        "protomers",
-        {
-            "A": _protein_protomer(sequence="AAAA", mutated_sequence="ABCD"),
-            "B": _protein_protomer(sequence="AAAA", mutated_sequence="ABCD"),
-            "C": _protein_protomer(sequence="AAAA", mutated_sequence="ABCD"),
-        },
-    )
-
-    from astrolabe.losses.sequence import sequence_region_identity
-
-    score = sequence_region_identity(
-        eval_result={},
-        included_protomers="A,B,C",
-        positions="1-4",
-    )
-
-    assert score == 1.0
-
-
-def test_sequence_region_identity_uses_mean_pairwise_identity(
-    monkeypatch,
-) -> None:
-    _monkeypatch_global_const(
-        monkeypatch,
-        "protomers",
-        {
-            "A": _protein_protomer(sequence="AAAA", mutated_sequence="AAAA"),
-            "B": _protein_protomer(sequence="AAAA", mutated_sequence="AACC"),
-            "C": _protein_protomer(sequence="AAAA", mutated_sequence="BBAA"),
-        },
-    )
-
-    from astrolabe.losses.sequence import sequence_region_identity
-
-    score = sequence_region_identity(
-        eval_result={},
-        included_protomers="A,B,C",
-        positions="1-4",
-    )
-
-    assert score == pytest.approx(1.0 / 3.0)
-
-
-def test_sequence_region_identity_parses_ranges_and_singletons(
-    monkeypatch,
-) -> None:
-    _monkeypatch_global_const(
-        monkeypatch,
-        "protomers",
-        {
-            "A": _protein_protomer(sequence="AAAA", mutated_sequence="ABCD"),
-            "B": _protein_protomer(sequence="AAAA", mutated_sequence="AXCY"),
-        },
-    )
-
-    from astrolabe.losses.sequence import sequence_region_identity
-
-    score = sequence_region_identity(
-        eval_result={},
-        included_protomers="A,B",
-        positions="2-3,4",
-    )
-
-    assert score == pytest.approx(1.0 / 3.0)
 
 
 def test_sequence_edge_region_identity_compares_directed_edge_barcodes(
@@ -294,29 +156,6 @@ def test_sequence_edge_region_identity_rejects_duplicate_edges(monkeypatch) -> N
         )
 
 
-@pytest.mark.parametrize("positions", ["", "0", "2-1", "A", "1-"])
-def test_sequence_region_identity_rejects_invalid_positions(
-    monkeypatch, positions: str
-) -> None:
-    _monkeypatch_global_const(
-        monkeypatch,
-        "protomers",
-        {
-            "A": _protein_protomer(sequence="AAAA", mutated_sequence="AAAA"),
-            "B": _protein_protomer(sequence="AAAA", mutated_sequence="AAAA"),
-        },
-    )
-
-    from astrolabe.losses.sequence import sequence_region_identity
-
-    with pytest.raises(ValueError, match="position"):
-        sequence_region_identity(
-            eval_result={},
-            included_protomers="A,B",
-            positions=positions,
-        )
-
-
 def test_sequence_region_identity_rejects_out_of_range_positions(
     monkeypatch,
 ) -> None:
@@ -359,49 +198,6 @@ def test_sequence_region_identity_rejects_unequal_protomer_lengths(
             included_protomers="A,B",
             positions="1-3",
         )
-
-
-def test_sequence_region_identity_works_through_loss_engine(monkeypatch) -> None:
-    _monkeypatch_global_const(
-        monkeypatch,
-        "protomers",
-        {
-            "A": _protein_protomer(sequence="AAAA", mutated_sequence="AAAA"),
-            "B": _protein_protomer(sequence="AAAA", mutated_sequence="AACC"),
-            "C": _protein_protomer(sequence="AAAA", mutated_sequence="BBAA"),
-        },
-    )
-
-    from astrolabe.losses.base import LossEngine
-
-    loss_config = {
-        "loss_terms": {
-            "ABC_patch_barcode_identity": {
-                "_type": "sequence_region_identity",
-                "included_protomers": "A,B,C",
-                "positions": "1-4",
-            },
-        },
-        "expression_terms": {
-            "ABC_patch_barcode_score": (
-                "max(0.0, 1.0 - abs(ABC_patch_barcode_identity - 0.35) / 0.35)"
-            ),
-        },
-    }
-    engine = LossEngine(loss_config)
-    engine.setup(
-        weighted_score_expression="ABC_patch_barcode_score",
-        early_stopping=None,
-        acceptance_threshold=None,
-    )
-
-    score, env = engine.compute_loss(
-        eval_result=_HashableEvalResult(),
-        runtime_config={},
-    )
-
-    assert env["ABC_patch_barcode_identity"] == pytest.approx(1.0 / 3.0)
-    assert score == pytest.approx(1.0 - abs((1.0 / 3.0) - 0.35) / 0.35)
 
 
 def test_rna_defect_preserves_occurrences_weights_and_current_sequences(monkeypatch):

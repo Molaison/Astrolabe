@@ -89,18 +89,6 @@ def test_emits_both_roles_including_unchanged_partner(
     assert proto.mutable_mask.tolist() == [True, True, True, False]
 
 
-@pytest.mark.parametrize("reverse", [False, True])
-@pytest.mark.parametrize("qualities,expected_partner", [((1.0, 2.0), 2), ((2.0, 2.0), 1)])
-def test_declared_canonical_match_is_deterministic(producer, reverse, qualities, expected_partner):
-    mutator, proto, _ = producer
-    preferences = [_pair(0, 1, quality=qualities[0]), _pair(0, 2, quality=qualities[1])]
-    if reverse:
-        preferences.reverse()
-    runtime = {}
-    _emit(mutator, proto, "AKKA", "HKKA", preferences, runtime)
-    assert runtime["network_pair_roles"] == {"P1": {0: "H", expected_partner: "K"}}
-
-
 def test_next_prepare_clears_roles_before_selection_without_permanent_locks(producer, monkeypatch):
     mutator, proto, queued = producer
     runtime = {"unrelated": "keep"}

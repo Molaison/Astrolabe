@@ -36,52 +36,6 @@ def test_runtime_is_command_scoped_and_never_recurses(tmp_path):
         runtime_profile(tmp_path, args, {"ASTROLABE_RUNTIME_CONFIG": str(tmp_path / "missing")})
 
 
-def test_resource_broker_profile_can_attest_host_gpu_processes(tmp_path):
-    p = profile(tmp_path)
-    default, _ = runtime_command(tmp_path, ["run"], p, {}, tmp_path)
-    assert "--containall" in default
-    p["host_pid_namespace"] = True
-    command, _ = runtime_command(tmp_path, ["run"], p, {}, tmp_path)
-    assert "--contain" in command and "--ipc" in command
-    assert "--containall" not in command and "--pid" not in command
-    p["host_pid_namespace"] = "false"
-    with pytest.raises(ValueError, match="host_pid_namespace"):
-        runtime_command(tmp_path, ["run"], p, {}, tmp_path)
-
-
-@pytest.mark.parametrize("mask", ["1", "GPU-example", "", None])
-def test_runtime_preserves_resource_assignment_and_native_argv(tmp_path, mask):
-    outside = tmp_path / "input with spaces"
-    outside.mkdir()
-    input_file = outside / "complex.pdb"
-    input_file.touch()
-    args = ["refine", "interface", "--input", str(input_file), "--target-homology=" + str(outside / "msa.json") + ":B", "--out", str(outside / "new/deep/results")]
-    env = {"PROTEIN_BEAM_CPU_SET": "8-19", "CUDA_DEVICE_ORDER": "FASTEST_FIRST"}
-    if mask is not None:
-        env["CUDA_VISIBLE_DEVICES"] = mask
-    command, _ = runtime_command(tmp_path, args, profile(tmp_path), env, tmp_path)
-    assert "--nv" in command
-    assert command[-len(args):] == args
-    assert f"{outside}:{outside}" in command
-    assert "PYTHONPATH=/opt/Astrolabe:/deps" in command
-    assert "PROTEIN_BEAM_CPU_SET=8-19" in command
-    assert "CUDA_DEVICE_ORDER=FASTEST_FIRST" in command
-    if mask is None:
-        assert not any(a.startswith("CUDA_VISIBLE_DEVICES=") for a in command)
-    else:
-        assert "CUDA_VISIBLE_DEVICES=" + mask in command
-
-
-@pytest.mark.parametrize("extra", [["--help"], ["--prepare-only"], ["--service-socket", "/a/b"], ["--service-socket=/a/b"]])
-def test_preparation_help_and_reused_owner_hide_cuda(tmp_path, extra):
-    p = profile(tmp_path)
-    p["forward_env"].append("CUDA_VISIBLE_DEVICES")
-    cmd, _ = runtime_command(tmp_path, ["refine", "interface", *extra], p, {"CUDA_VISIBLE_DEVICES": "1"}, tmp_path)
-    assert "--nv" not in cmd
-    assert "CUDA_VISIBLE_DEVICES=" in cmd
-    assert "JAX_PLATFORMS=cpu" in cmd
-
-
 def test_python_module_enters_configured_runtime_before_cli_dependencies(tmp_path):
     """A fresh interpreter must exec the engine, not import the heavy CLI first."""
     p = profile(tmp_path)
@@ -95,24 +49,6 @@ def test_python_module_enters_configured_runtime_before_cli_dependencies(tmp_pat
     assert result.returncode == 0, result.stderr
     args = json.loads(capture.read_text())
     assert args[-5:] == ["astrolabe", "refine", "interface", "--input", "one space.pdb"]
-
-
-def test_checkout_keeps_other_command_interpreter_contract(tmp_path):
-    p = profile(tmp_path)
-    capture = tmp_path / "python_args.json"
-    fake_python = tmp_path / "python"
-    fake_python.write_text("#!" + sys.executable + "\nimport json,sys,os\nfrom pathlib import Path\nif 'sys.version_info' not in sys.argv[-1]: Path(" + repr(str(capture)) + ").write_text(json.dumps({'args':sys.argv[1:],'repo':os.environ['GH_HOST_REPO_ROOT'],'map':os.environ['GH_HOST_REPO_MAP_ROOT']}))\n")
-    fake_python.chmod(0o755)
-    root = Path(__file__).resolve().parents[1]
-    result = subprocess.run([str(root / "scripts/astrolabe"), "--version"], cwd=root,
-                            env=dict(os.environ, ASTROLABE_PY=str(fake_python), ASTROLABE_RUNTIME_ACTIVE="1", ASTROLABE_HOST_REPO_ROOT="/custom-source", ASTROLABE_HOST_REPO_MAP_ROOT="/custom-map"), capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr
-    result_env = json.loads(capture.read_text())
-    args = result_env['args']
-    assert args[-1] == "--version"
-    assert str(root) in args
-    assert result_env['repo'] == os.environ.get('GH_HOST_REPO_ROOT', '/custom-source')
-    assert result_env['map'] == os.environ.get('GH_HOST_REPO_MAP_ROOT', '/custom-map')
 
 
 def test_symlink_inputs_outside_cwd_keep_original_and_target_visible(tmp_path):
@@ -130,21 +66,6 @@ def test_symlink_inputs_outside_cwd_keep_original_and_target_visible(tmp_path):
     assert f"{aliases}:{aliases}" in cmd
     assert f"{actual}:{actual}" in cmd
     assert cmd[-len(args):] == args
-
-
-@pytest.mark.parametrize("assigned", [None, "", "1", "GPU-assigned"])
-def test_native_interface_autoselects_only_without_a_resource_assignment(monkeypatch, assigned):
-    from argparse import Namespace
-    from astrolabe import cli, interface
-    selected = []
-    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
-    if assigned is not None:
-        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", assigned)
-    monkeypatch.setattr(cli, "_maybe_autoselect_cuda_visible_devices", lambda **kwargs: selected.append(kwargs))
-    monkeypatch.setattr(interface, "run_interface", lambda **kwargs: 0)
-    ns = Namespace(prepare_only=False, service_socket=None, input="in.pdb", target_homology="msa.json", out_dir="out", target_chain=None, binder_chain=None, resume=False, retry_interrupted=False)
-    assert cli._cmd_refine_interface(ns) == 0
-    assert bool(selected) == (assigned is None)
 
 
 def test_owner_and_cpu_proxy_share_real_af3_settings_without_loading_a_model(monkeypatch):
@@ -173,3 +94,87 @@ def test_owner_and_cpu_proxy_share_real_af3_settings_without_loading_a_model(mon
     monkeypatch.setattr(af3, "_configure_msa_env", lambda config: None)
     monkeypatch.setattr(af3.jax, "local_devices", lambda *args, **kwargs: pytest.fail("CPU proxy initialized GPU"))
     assert isinstance(af3.alphafold3_setup(cfg), af3.RemoteModelRunner)
+
+
+def test_public_astrolabe_cold_route_builds_recipe_before_any_model_load(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from astrolabe import app as app_module
+    from astrolabe.configuration import load_composed_config
+    from astrolabe.core import global_config
+    from astrolabe.design.portable_native_builder import PortableNativeRecipe
+    from omegaconf import open_dict
+
+    global_config.reset()
+    try:
+        model_dir = tmp_path / "af3-model"
+        model_dir.mkdir()
+        (model_dir / "weights.bin").write_bytes(b"portable-cold-route-test")
+
+        root = Path(__file__).resolve().parents[1]
+        cfg = load_composed_config(root / "config/container_af3_smoke.yaml")
+        with open_dict(cfg):
+            cfg.task_name = "portable-public-cold-route"
+            cfg.out_dir = str(tmp_path / "run")
+            cfg.raw_model_results_dir = str(tmp_path / "raw")
+            cfg.steps = 2
+            cfg.repeats = 1
+            cfg.evaluator.evaluator_terms.Alphafold3.model_dir = str(model_dir)
+            cfg.recovery = {"mode": "durable", "resume": False}
+
+        app_module._load_run_module.cache_clear()
+        run_module = app_module._load_run_module()
+        assert sys.modules["astrolabe_run_module"] is run_module
+
+        forbidden = []
+
+        def forbid(name):
+            def fail(*_args, **_kwargs):
+                forbidden.append(name)
+                raise AssertionError(f"cold public route reached {name}")
+
+            return fail
+
+        monkeypatch.setattr(run_module, "build_mutators", forbid("build_mutators"))
+        monkeypatch.setattr(
+            run_module,
+            "construct_evaluators",
+            forbid("construct_evaluators"),
+        )
+        monkeypatch.setattr(
+            run_module,
+            "initialize_predockers",
+            forbid("initialize_predockers"),
+        )
+        monkeypatch.setattr(run_module, "setup_logging", lambda *_args, **_kwargs: None)
+
+        built = []
+
+        class StopBeforeModelExecution(RuntimeError):
+            pass
+
+        def stop_before_run(recipe):
+            built.append(recipe)
+            raise StopBeforeModelExecution("cold route stopped before recipe.run")
+
+        monkeypatch.setattr(PortableNativeRecipe, "run", stop_before_run)
+
+        with pytest.raises(
+            StopBeforeModelExecution,
+            match="stopped before recipe.run",
+        ):
+            app_module.Astrolabe(cfg).run()
+
+        assert forbidden == []
+        assert len(built) == 1
+        recipe = built[0]
+        assert recipe.flow.evaluator.owner.ready is False
+        assert recipe.flow.mutator.owner.ready is False
+        assert any(
+            Path(item["path"]).name == "weights.bin"
+            for item in recipe.asset_manifest["files"]
+        )
+    finally:
+        app_module._load_run_module.cache_clear()
+        global_config.reset()

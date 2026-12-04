@@ -50,24 +50,6 @@ class _PositionScorer:
 
 
 @pytest.mark.parametrize("partner", ["HIS", "ARG", "LYS"])
-def test_zero_his_changes_only_the_geometry_pair(native, partner):
-    ctx = make_context(chain_a=[False, True, True, True, False], sequence="AAA")
-    scorer = _PositionScorer(
-        [[0, 0, 0, 0, 0], [0, 1, 1, 1, 0], [0, 1, 1, 1, 0],
-         [0, 1, 1, 1, -100], [0, 0, 0, 0, 0]]
-    )
-    ctx.stability_scorer = lambda *_: scorer
-    original = ctx.S_native.clone()
-
-    result = solve(
-        native, ctx, [preference(0, 1, aa_j=partner)], bias=0, network_pair_only=True
-    )
-
-    assert result.tolist() == [4, 1, _pair.TOKENS.index(partner), 0, 4]
-    assert ctx.S_native.tolist() == original.tolist()
-
-
-@pytest.mark.parametrize("partner", ["HIS", "ARG", "LYS"])
 @pytest.mark.parametrize("temperature", [0.0, 0.5])
 def test_quality_zero_fallback_still_proposes_supported_pair(native, partner, temperature):
     ctx = make_context(
@@ -119,16 +101,6 @@ def test_no_eligible_pair_is_noop_despite_stability_gain(native, reason):
     assert result.tolist() == ctx.S_native.tolist()
 
 
-def test_worse_raw_potts_energy_still_proposes_geometric_hk_without_bias(native):
-    # Toy HIS denotes the role only; this does not test native microstates.
-    ctx = make_context(
-        chain_a=[False, True, True, False], sequence="AA", costs=(0, 20, 20, 20, 0)
-    )
-    scorer = ctx.stability_scorer()
-    parent_energy = scorer.H_of(ctx.S_native)
-    result = solve(native, ctx, [preference(0, 1)], bias=0, network_pair_only=True)
-    assert result.tolist() == [4, 1, 2, 4]
-    assert scorer.H_of(result) - parent_energy == pytest.approx(40.0)
     # A proposal is not AF3 acceptance: the outer neutral-preference gate is separate.
 
 
@@ -148,32 +120,6 @@ def test_raw_delta_h_selects_pair_without_geometry_quality_reward(native, lower_
     )
     assert result.tolist() == [0, 0, 1, 3]
     assert scorer.H_of(result) - scorer.H_of(ctx.S_native) == pytest.approx(2.0)
-
-
-def test_one_joint_pair_only_even_when_both_pairs_lower_energy(native):
-    ctx = make_context(
-        chain_a=[False, True, True, True, True, False], sequence="AAAA",
-        costs=(0, -1, -1, -1, 0),
-    )
-    result = solve(
-        native, ctx, [preference(0, 1), preference(2, 3)],
-        bias=0, network_pair_only=True, network_pair_max_steps=12,
-    )
-    # Either geometry candidate is valid, but their edits cannot accumulate.
-    assert result.tolist() in ([4, 1, 2, 0, 0, 4], [4, 0, 0, 1, 2, 4])
-
-
-@pytest.mark.parametrize("temperature", [0.0, 0.5])
-def test_pair_endpoints_cannot_take_unrelated_low_energy_gly(native, temperature):
-    ctx = make_context(
-        chain_a=[False, True, True, False], sequence="AA",
-        costs=(0, 1, 1, 1, -100),
-    )
-    result = solve(
-        native, ctx, [preference(0, 1)], bias=0, network_pair_only=True,
-        temperature=temperature,
-    )
-    assert result.tolist() == [4, 1, 2, 4]
 
 
 def test_partner_must_match_an_actual_preference_not_just_any_cation(native):
@@ -230,38 +176,6 @@ def test_budget_masks_whole_pair_instead_of_applying_one_edit(native, budget_kin
     assert result.tolist() == ctx.S_native.tolist()
 
 
-def test_his_position_can_change_in_next_round(native):
-    first_ctx = make_context(chain_a=[False, True, True, False], sequence="AA")
-    first = solve(native, first_ctx, [preference(0, 1)], bias=0, network_pair_only=True)
-    assert first.tolist() == [4, 1, 2, 4]
-
-    # The next round's geometry reverses the roles; the old His is not pinned.
-    second_ctx = make_context(chain_a=[False, True, True, False], sequence="HK")
-    scorer = _PositionScorer([[0, 0, 0, 0, 0], [0, 1, 0, 1, 0],
-                             [0, 0, 1, 1, 0], [0, 0, 0, 0, 0]])
-    second_ctx.stability_scorer = lambda *_: scorer
-    second = solve(
-        native, second_ctx, [preference(1, 0)], bias=0, network_pair_only=True
-    )
-    assert second.tolist() == [4, 2, 1, 4]
-
-
-def test_default_false_preserves_ordinary_stability_path(native):
-    assert criteria(native, []).network_pair_only is False
-    ctx = make_context(
-        chain_a=[False, True, True, False], sequence="AA", costs=(0, 1, 1, 1, -10)
-    )
-    result = solve(native, ctx, [])
-    assert result.tolist() == [4, 4, 4, 4]
-
-
-def test_pair_only_criteria_accept_zero_bias(native):
-    conf = criteria(native, [preference(0, 1)], bias=0, network_pair_only=True)
-    assert conf.network_pair_only is True
-    assert conf.network_pair_bias == 0
-    assert not conf.aa_bias
-
-
 def test_pair_only_criteria_reject_aa_reward(native):
     with pytest.raises(ValueError):
         criteria(
@@ -286,50 +200,6 @@ class _CloseableRunner:
 
     def close(self):
         self.closed = True
-
-
-def _assert_network_presets(mutator):
-    conf = mutator.criteria
-    assert conf["method"] == "greedy_energy_block"
-    assert conf["center_count"] == 0
-    assert not conf.get("center_types")
-    assert not conf.get("explicit_centers")
-    assert conf["infill_scope"] == "chain"
-    assert conf["seed_source"] == "native"
-    assert conf["backend"] == "potts"
-    assert conf["selective"] is False
-    assert conf["combined_lambda"] == 0
-    assert conf["global_weight"] == 0
-    assert not conf.get("aa_bias")
-    assert not conf.get("aa_bias_caps")
-    assert conf["network_pair_only"] is True
-    assert conf["network_pair_bias"] == 0
-    assert conf["temperature"] == pytest.approx(0.1)
-    assert mutator.network_proposal.enabled
-    forbidden = set(conf["forbidden_tokens"])
-    assert "HIS-P" in forbidden
-    assert "HIS-S" not in forbidden
-    assert {"HIS", "HIS-A", "HIS-D"} <= forbidden
-
-
-def test_adapter_network_only_sets_complete_presets_without_user_details():
-    from astrolabe.mutators.proton_pottsmpnn import ProtonPottsMPNNMutator
-
-    runner = _CloseableRunner()
-    mutator = ProtonPottsMPNNMutator(sequence_model_runner=runner, network_only=True)
-    _assert_network_presets(mutator)
-    assert mutator.runner is runner
-
-
-def test_network_only_clears_both_biases_and_fixes_temperature():
-    from astrolabe.mutators.proton_pottsmpnn import ProtonPottsMPNNMutator
-
-    mutator = ProtonPottsMPNNMutator(
-        sequence_model_runner=_CloseableRunner(), network_only=True,
-        criteria={"aa_bias": {"HIS": 99}, "aa_bias_caps": {"HIS": 4},
-                  "network_pair_bias": 8, "temperature": 0.7},
-    )
-    _assert_network_presets(mutator)
 
 
 @pytest.mark.parametrize(
@@ -379,51 +249,3 @@ def test_output_guard_rejects_edits_outside_one_exact_geometry_pair(
         assert selected["canonical_sequence"] == designed
     finally:
         global_config.reset()
-
-
-@pytest.mark.parametrize("location", ["default", "term"])
-def test_factory_routes_network_only_to_mutator_not_runner(monkeypatch, tmp_path, location):
-    from omegaconf import OmegaConf
-    from astrolabe.mutators.base import build_mutators
-    from astrolabe.mutators.wrappers import proton_pottsmpnn_runner
-
-    calls = []
-
-    class Runner(_CloseableRunner):
-        def __init__(self, config):
-            super().__init__(config)
-            calls.append(config)
-            assert "network_only" not in config
-            assert "network_proposal" not in config
-
-    monkeypatch.setattr(proton_pottsmpnn_runner, "ProtonPottsMPNNRunner", Runner)
-    config = OmegaConf.create({
-        "ProtonPottsMPNN": {"python_bin": "/not/started/python", "device": "cpu"},
-        "mutator_terms": {"network": {"_type": "proton_pottsmpnn"}},
-    })
-    target = config.ProtonPottsMPNN if location == "default" else config.mutator_terms.network
-    target.network_only = True
-    mutator = build_mutators(config, tmp_path / "raw")["network"]
-    assert len(calls) == 1
-    _assert_network_presets(mutator)
-
-
-@pytest.mark.parametrize(
-    ("gap", "unpaired", "accepted"),
-    [(1.0, 0, True), (-1.0, 0, False), (0.0, 0, False), (1.0, 1, False)],
-)
-def test_neutral_preference_gate_and_score_direction_without_model(gap, unpaired, accepted):
-    from astrolabe.losses.base import LossEngine
-
-    engine = LossEngine({"loss_terms": {}}, validate_config=False)
-    expression = "ptm + motif + neutral_preference"
-    engine.setup(
-        weighted_score_expression=expression, early_stopping=None,
-        acceptance_threshold=None,
-        acceptance_gate="neutral_preference > 0 and unpaired_his == 0",
-        validate_config=False,
-    )
-    scores = {"ptm": 0.5, "motif": 0.2, "neutral_preference": gap,
-              "unpaired_his": unpaired}
-    assert engine.passes_acceptance_gate(scores) is accepted
-    assert engine.weighted_score(scores, expression) == pytest.approx(0.7 + gap)

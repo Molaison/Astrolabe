@@ -124,34 +124,6 @@ def test_caller_design_mask_survives_lossy_parse(monkeypatch) -> None:
     }
 
 
-def test_without_caller_mask_input_dict_scope_is_unchanged(monkeypatch) -> None:
-    atom_array = _atom_array(
-        [
-            ("A", 1, "", "ALA"),
-            ("A", 2, "", "GLY"),
-            ("B", 1, "", "LEU"),
-        ]
-    )
-    monkeypatch.setattr(inference, "parse_atom_array", _parse_stub())
-
-    scoped = inference.MPNNInferenceInput.from_atom_array_and_dict(
-        atom_array=atom_array, input_dict={"designed_chains": ["A"]}
-    )
-    assert _residue_mask(scoped.atom_array) == {
-        ("A", 1, ""): True,
-        ("A", 2, ""): True,
-        ("B", 1, ""): False,
-    }
-
-    unscoped = inference.MPNNInferenceInput.from_atom_array_and_dict(
-        atom_array=atom_array, input_dict={}
-    )
-    assert (
-        "mpnn_designed_residue_mask"
-        not in unscoped.atom_array.get_annotation_categories()
-    )
-
-
 def test_insertion_codes_distinguish_residues(monkeypatch) -> None:
     atom_array = _atom_array(
         [

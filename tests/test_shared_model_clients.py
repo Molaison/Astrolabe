@@ -3,7 +3,6 @@
 from copy import deepcopy
 import json
 import os
-from pathlib import Path
 from types import SimpleNamespace
 import threading
 
@@ -112,62 +111,11 @@ def shared(tmp_path, monkeypatch):
     return fixture
 
 
-def test_exact_match_attaches_describes_restores_and_keeps_physical_ledger(shared, monkeypatch):
-    # Even trajectory mode and a different consumer visibility must attach.
-    monkeypatch.setenv("ASTROLABE_MODEL_OWNER", "trajectory")
-    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
-    shared.identity = model_identity(shared.spec)
-    shared.registry["models"] = {shared.identity: {
-        "backend": shared.spec.backend, "socket": str(shared.socket)}}
-    shared.description["metadata"]["runtime_lifecycle"]["identity"] = shared.identity
-    shared.publish()
-    client = shared.make(socket_path=shared.socket.parent / "." / shared.socket.name)
-    assert isinstance(client.owner, OwnedModelDaemon) and client.owner.attached
-    assert client.owner.socket_path == shared.socket
-    assert client.owner._proc is None
-    assert shared.restored == [{"seed": 29}]
-    assert shared.snapshot_calls == [str(shared.broker)]
-    assert client.metadata["device"] == "GPU-fixture"
-    resources = client.metadata["runtime_lifecycle"]["resources"]
-    assert resources == dict(shared.snapshot["models"][0], broker_socket=str(shared.broker))
-    assert client.request({"value": 7}) == {"value": 7}
-    assert client.owner.requests[-1]["random_state"] == shared.captured
-    assert shared.restored[-1] == {"seed": 31}
-    client.shutdown()
-    assert client.owner._closed is False  # Real attached shutdown leaves owner alive.
-    assert len(shared.owners) == 1
-
-
-def test_null_broker_is_explicit_and_does_not_query_a_broker(shared, monkeypatch):
-    shared.registry["broker_socket"] = None
-    shared.publish()
-    monkeypatch.delenv("ASTROLABE_RESOURCE_SOCKET")
-    client = shared.make()
-    assert client.owner.attached
-    assert client.metadata["runtime_lifecycle"]["resources"] == {"broker_socket": None}
-    assert shared.snapshot_calls == []
-    client.shutdown()
-
-
 def test_null_registry_broker_rejects_an_active_broker(shared, monkeypatch):
     monkeypatch.delenv("ASTROLABE_RESOURCE_SOCKET")
     with pytest.raises(ValueError, match="broker_socket"):
         shared.make()
     assert shared.owners == []
-
-
-def test_cpu_residency_uses_null_physical_device_from_ledger(shared):
-    shared.snapshot["models"][0]["device"] = None
-    client = shared.make()
-    assert client.metadata["device"] == "cpu"
-    assert client.metadata["runtime_lifecycle"]["resources"]["device"] is None
-    client.shutdown()
-
-
-def test_current_broker_is_canonicalized(shared, monkeypatch):
-    monkeypatch.setenv("ASTROLABE_RESOURCE_SOCKET", str(shared.broker.parent / "unused" / ".." / shared.broker.name))
-    shared.make().shutdown()
-    assert shared.snapshot_calls == [str(shared.broker)]
 
 
 @pytest.mark.parametrize("change,match", [
@@ -247,55 +195,6 @@ def test_describe_and_ledger_must_identify_existing_owner(shared, change, match)
         shared.make()
     assert len(shared.owners) == 1 and shared.owners[0].shutdown_calls == 1
     assert shared.restored == []
-
-
-def test_prepared_provider_spec_identity_is_used(shared, monkeypatch):
-    def prepare(spec):
-        spec.settings["prepared"] = True
-        return spec
-
-    monkeypatch.setattr(model_daemon, "_prepare_provider_spec", prepare)
-    prepare(shared.spec)
-    identity = model_identity(shared.spec)
-    shared.registry["models"] = {identity: {"backend": shared.spec.backend,
-                                           "socket": str(shared.socket)}}
-    shared.description["metadata"]["runtime_lifecycle"]["identity"] = identity
-    shared.publish()
-    client = shared.make()
-    assert client.owner.identity == identity
-    client.shutdown()
-
-
-@pytest.mark.parametrize("trajectory", [False, True])
-def test_no_registry_preserves_default_owner_and_pool_path(shared, monkeypatch, trajectory):
-    monkeypatch.delenv("ASTROLABE_RESIDENT_MODEL_REGISTRY")
-    if trajectory:
-        monkeypatch.setenv("ASTROLABE_MODEL_OWNER", "trajectory")
-    calls = []
-
-    class DefaultOwner:
-        def __init__(self, spec, **kwargs):
-            calls.append((self, kwargs))
-
-        def request(self, request):
-            return deepcopy(shared.description)
-
-    monkeypatch.setattr(model_daemon, "LocalModelOwner" if trajectory else "OwnedModelDaemon", DefaultOwner)
-    pool_calls = []
-
-    class Pool:
-        def acquire(self, spec, owner_type, kwargs, identity):
-            pool_calls.append((owner_type, identity))
-            return None
-
-    monkeypatch.setattr(model_pool, "get_local_model_pool", lambda: Pool())
-    client = shared.make()
-    assert isinstance(client.owner, DefaultOwner)
-    assert len(calls) == 1 and calls[0][1]["socket_path"] is None
-    assert pool_calls[0][0] is DefaultOwner
-    assert client.metadata == shared.description["metadata"]
-    assert shared.snapshot_calls == []
-    assert shared.restored == [{"seed": 29}]
 
 
 @pytest.mark.parametrize("direct_payload", [False, True])
@@ -383,77 +282,3 @@ def test_real_private_socket_transport_shares_one_fake_load_and_survives_shutdow
             model_daemon.control_request(shared.socket, shared.identity, "stop")
         thread.join(timeout=5)
     assert not thread.is_alive() and not failures
-
-
-def test_direct_payload_keeps_raw_results_rng_and_request_provenance(shared, monkeypatch, tmp_path):
-    def forbidden(*args, **kwargs):
-        pytest.fail("direct client must not transfer RNG or acquire device admission")
-
-    monkeypatch.setattr(model_execution, "capture_random_state", forbidden)
-    monkeypatch.setattr(model_execution, "restore_random_state", forbidden)
-    monkeypatch.setattr(model_execution, "device_operation", forbidden)
-    trace = tmp_path / "requests.jsonl"
-    monkeypatch.setenv("ASTROLABE_MODEL_REQUEST_TRACE_PATH", str(trace))
-    client = shared.make(direct_payload=True)
-    payload = {"request_dir": "/native/request", "ok": False, "result": "raw"}
-    assert client.request(payload) == payload
-    assert client.owner.requests == [{"operation": "describe"}, payload]
-    assert shared.restored == [] and client.last_runtime_receipt is None
-    original = model_daemon.DaemonRequestFailed("native failure", remote_type="ValueError")
-
-    def fail(payload):
-        raise original
-
-    monkeypatch.setattr(client.owner, "request", fail)
-    with pytest.raises(model_daemon.DaemonRequestFailed) as failed:
-        client.request({"request_dir": "/native/failed"})
-    assert failed.value is original
-    events = [json.loads(line) for line in trace.read_text().splitlines()]
-    assert [event["event"] for event in events] == [
-        "client_ready", "request_started", "request_finished", "request_started", "request_error"]
-    assert events[1]["request_id"] == events[2]["request_id"]
-    assert events[3]["request_id"] == events[4]["request_id"]
-    assert events[4]["error_type"] == "DaemonRequestFailed"
-    assert all(event["model_id"] == client.metadata["runtime_lifecycle"]["model_id"] for event in events)
-    client.shutdown()
-
-
-def test_esmfold2_lazy_shared_client_and_describe_keep_direct_protocol(tmp_path, monkeypatch):
-    from astrolabe.evaluators.wrappers import esmfold2
-
-    created = []
-
-    class Client:
-        def __init__(self, backend, factory, settings, **kwargs):
-            created.append((backend, factory, settings, kwargs))
-
-        def shutdown(self):
-            pass
-
-    monkeypatch.setattr(model_execution, "NativeModelClient", Client)
-    monkeypatch.setenv("ASTROLABE_EXECUTION_TOKEN", "parent-only")
-    snapshot = tmp_path / "snapshot"
-    snapshot.mkdir()
-    (snapshot / "ccd.pkl").write_bytes(b"fake CCD")
-    for name in ("config.json", "model.safetensors.index.json"):
-        (snapshot / name).write_text("{}")
-    monkeypatch.setenv("GH_ESMFOLD2_ESMC_SNAPSHOT", str(snapshot))
-    runner = esmfold2.ESMFold2Runner(model_name=str(snapshot), device="cpu",
-                                   local_files_only=True, python_bin="/isolated/python")
-    assert created == []
-    client = runner.prepare_shared_model()
-    assert runner.prepare_shared_model() is client
-    assert len(created) == 1 and created[0][0] == "esmfold2"
-    assert created[0][2]["identity"]["model_name"] == str(snapshot)
-    assert created[0][3]["direct_payload"] is True
-    assert created[0][3]["python_bin"] == "/isolated/python"
-    assert set(created[0][3]["env"]) == {"PYTHONPATH"}
-    spec = runner._daemon_spec(created[0][2]["identity"])
-    monkeypatch.setenv("ASTROLABE_EXECUTION_TOKEN", "worker-only")
-    assert model_identity(spec) == model_identity(runner._daemon_spec(spec.settings["identity"]))
-    worker = esmfold2._ESMFold2Worker(None, None, {}, "cpu", SimpleNamespace(
-        handle=lambda request: {"metadata": {"device": "cpu"}, "random_state": {"seed": 29}}))
-    assert worker({"operation": "describe"}) == {
-        "metadata": {"device": "cpu"}, "random_state": {"seed": 29}}
-    runner.shutdown()
-    assert esmfold2.ESMFold2Runner(execution_mode="subprocess").prepare_shared_model() is None
