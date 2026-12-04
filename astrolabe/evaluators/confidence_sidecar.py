@@ -44,7 +44,10 @@ def resolve_af3_confidence_path(
                 candidate = parent / filename
                 return candidate if candidate.is_file() else None
             if alias_structure:
-                raw_root = parent.parent.parent.parent / "raw_model_results"
+                # Honour the actual run-owned raw root when it is outside the
+                # output tree. Keep the evaluator alias and prediction identity.
+                if raw_root is None:
+                    raw_root = parent.parent.parent.parent / "raw_model_results"
                 candidate = raw_root / "evaluators" / parent.name / "alphafold3" / identifier / filename
                 return candidate if candidate.is_file() else None
             if parent.name == "structures":
