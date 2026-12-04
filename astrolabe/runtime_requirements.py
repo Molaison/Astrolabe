@@ -1,20 +1,20 @@
 from __future__ import annotations
 
-import ast
 import importlib.util
 import os
 import shutil
 import sys
-from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
 
+from astrolabe.backend_catalog import get_backend, normalize_initializer_mode
 from astrolabe.component_contracts import (
     PROTENIX_CONSTRAINT_CHECKPOINT_KEY, PROTENIX_CONSTRAINT_CHECKPOINT_REFERENCE,
     af3_service_socket, opendde_python_path, protenix_uses_constraint_checkpoint,
 )
 from astrolabe.hole_assets import DIRECT_HOLE_LOSSES, direct_hole_requirements
 from astrolabe.loss_config import BINDCRAFT_DSSP_LOSSES, DSSP_LOSSES, TMSCORE_LOSSES, odesign_tmscore_cache
+from astrolabe.loss_metadata import pyrosetta_loss_types
 from astrolabe.ph_protocol import PROPKA_PYTHON_KEY, PROPKA_PYTHON_REFERENCE, propka_python_path
 from astrolabe.predocker_config import AUTODOCK_METHODS, fpocket_command, predocker_implementation
 from astrolabe.runtime_usage import analyze_runtime_usage
@@ -22,87 +22,6 @@ from astrolabe.runtime_usage import analyze_runtime_usage
 
 def _repo_root() -> Path:
     return Path(__file__).resolve().parents[1]
-
-
-def _source_segment(lines: list[bytes], node: ast.FunctionDef) -> str:
-    """Read AST UTF-8 byte offsets from source split once on CR/LF.
-
-    bytes.splitlines preserves the parser's line boundaries (unlike str's,
-    which also splits form feeds and other Unicode separators).
-    """
-    first, last = node.lineno - 1, node.end_lineno - 1
-    if first == last:
-        return lines[first][node.col_offset:node.end_col_offset].decode("utf-8")
-    return b"".join([
-        lines[first][node.col_offset:],
-        *lines[first + 1:last],
-        lines[last][:node.end_col_offset],
-    ]).decode("utf-8")
-
-
-@lru_cache(maxsize=1)
-def _pyrosetta_loss_types_from_source() -> set[str]:
-    """
-    Infer which loss names are PyRosetta-based without importing PyRosetta.
-    Heuristic: losses declared in modules that import/use PyRosetta.
-    """
-    losses_dir = _repo_root() / "astrolabe" / "losses"
-    if not losses_dir.exists():
-        return set()
-
-    out: set[str] = set()
-    skip = {"__init__.py", "base.py", "utils.py"}
-    for path in sorted(losses_dir.glob("*.py")):
-        if path.name in skip:
-            continue
-        src = path.read_text(encoding="utf-8", errors="replace")
-        if "pyrosetta" not in src and ".rosetta." not in src:
-            continue
-        tree = ast.parse(src, filename=str(path))
-        lines = src.encode("utf-8").splitlines(keepends=True)
-        for node in tree.body:
-            if not isinstance(node, ast.FunctionDef):
-                continue
-            for dec in node.decorator_list:
-                if not isinstance(dec, ast.Call):
-                    continue
-                fn = dec.func
-                if not (isinstance(fn, ast.Attribute) and fn.attr == "register"):
-                    continue
-                if not (isinstance(fn.value, ast.Name) and fn.value.id == "loss_registry"):
-                    continue
-                loss_name = None
-                for kw in dec.keywords:
-                    if kw.arg == "name":
-                        v = _ast_literal(kw.value)
-                        if isinstance(v, str) and v.strip():
-                            loss_name = v.strip()
-                node_src = _source_segment(lines, node)
-                arg_names = [a.arg for a in list(node.args.args) + list(node.args.kwonlyargs)]
-                uses_pyrosetta = (
-                    path.name in {"interaction.py", "ph_sensitive.py", "ph_core.py", "ph_binding_endpoint.py"}
-                    or "pyrosetta_init" in arg_names
-                    or "_ensure_pyrosetta" in node_src
-                    or "_bindcraft_interface_field" in node_src
-                    or "_sap_score_single" in node_src
-                    or "_align_chain" in node_src
-                    or "_chain_rmsd" in node_src
-                    or "_bindcraft_binder_alone_score_single" in node_src
-                    or "pyrosetta." in node_src
-                    or "pr.rosetta" in node_src
-                )
-                if not uses_pyrosetta:
-                    break
-                out.add(loss_name or node.name)
-                break
-    return out
-
-
-def _ast_literal(node: Any) -> Any:
-    try:
-        return ast.literal_eval(node)
-    except (TypeError, ValueError, SyntaxError):
-        return None
 
 
 def resolve_required_command(key: str, command: str, config: Any, *, resolve: bool):
@@ -182,10 +101,8 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
         task_cfg.get("dynamic_binding_site_enabled") if isinstance(task_cfg, dict) else None
     )
     initializer_cfg = task_cfg.get("initializer") if isinstance(task_cfg, dict) else {}
-    initializer_mode = (
-        str((initializer_cfg or {}).get("generator") or "").strip().lower()
-        if isinstance(initializer_cfg, dict)
-        else ""
+    initializer_mode = normalize_initializer_mode(
+        initializer_cfg.get("generator") if isinstance(initializer_cfg, dict) else None,
     )
 
     from astrolabe.startup_dependencies import dalphaball_required_by
@@ -207,14 +124,11 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
             required_commands[scope] = (
                 python if "${" in python else propka_python_path(python, check_executable=False)
             )
+    pyro_losses = pyrosetta_loss_types()
     tool_loss_types = TMSCORE_LOSSES | DIRECT_HOLE_LOSSES | DSSP_LOSSES | BINDCRAFT_DSSP_LOSSES | {
         "odesign_tmscore", "ananas_rmsd_raw", "ananas_rmsd_norm",
-        "ph_core_network", "interface_shape_complementarity", "interface_hbond_count",
-        "interface_polar_satisfaction", "short_range_interface_pair_energy",
     }
-    loss_types = usage.loss_types | (
-        usage.implicit_loss_names & (_pyrosetta_loss_types_from_source() | tool_loss_types)
-    )
+    loss_types = usage.loss_types | (usage.implicit_loss_names & (pyro_losses | tool_loss_types))
     evaluator_types_used = usage.evaluator_types
     mutator_types_used = usage.mutator_types
     predocker_types_used = usage.predocker_types
@@ -226,11 +140,12 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
             implementation in AUTODOCK_METHODS and conf.get("all_alanine")
         ):
             req_imports.add("biotite")
-            require_software("biotite", f"predocker.predocker_terms.{alias} (all_alanine)")
+            for name in get_backend("all_alanine", component="processor").software:
+                require_software(name, f"predocker.predocker_terms.{alias} (all_alanine)")
         if implementation == "ligand_fpocket_alignment":
             required_commands[f"predocker.predocker_terms.{alias}.fpocket_path"] = fpocket_command(conf)
 
-    if initializer_mode in {"rfd3", "rfd-3"}:
+    if initializer_mode == "rfd3":
         req_env_keys |= {
             "weight_path.rfd3",
             "rfd3.repo_path",
@@ -737,12 +652,7 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
     if loss_types & {"ananas_rmsd_raw", "ananas_rmsd_norm"}:
         req_env_keys.add("ananas_path")
 
-    # PyRosetta requirement inference
-    pyro_losses = _pyrosetta_loss_types_from_source() | {
-        "interface_shape_complementarity", "interface_hbond_count",
-        "interface_polar_satisfaction", "short_range_interface_pair_energy",
-    }
-    needs_pyrosetta = any(t in pyro_losses for t in loss_types)
+    needs_pyrosetta = bool(loss_types & pyro_losses)
     for conf in mutator_terms_used.values():
         if str(conf.get("_type") or "").lower() in {"proton_pottsmpnn", "proton-pottsmpnn", "vdm_proton"}:
             if any(_as_bool(conf.get(flag, proton_defaults.get(flag)), default=False)
@@ -847,7 +757,7 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
         )
     if any(t.lower() == "rhofold" for t in evaluator_types_used):
         _note_env(["rhofold.checkpoint"], "required by RhoFold evaluator")
-    if initializer_mode in {"rfd3", "rfd-3"}:
+    if initializer_mode == "rfd3":
         _note_env(
             [
                 "rfd3.repo_path",

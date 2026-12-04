@@ -104,7 +104,7 @@ BACKENDS = (
             "Standalone runtime only; RAPiDock is temporarily disabled as a predocker."),
     Backend("small_molecule", "processor", ("small_molecule",), (), "custom",
             "Method selects an existing docking, geometry or PLACER implementation."),
-    Backend("chemnet_placer", "processor", ("chemnet_placer",), (), "daemon",
+    Backend("chemnet_placer", "processor", ("chemnet_placer",), ("chemnet_placer",), "daemon",
             "The owner retains a manually installed PLACER model; inputs are request-scoped."),
     Backend("autodock_gpu", "processor", ("autodock_gpu",), ("autodock-gpu",), "tool",
             "Uses AutoDock-GPU, AutoGrid, Open Babel and Meeko."),
@@ -115,9 +115,11 @@ BACKENDS = (
     Backend("symmetry_canonicalizer", "processor", ("symmetry_canonicalizer",), (), "custom",
             "RPXDock software is selected by backend: rpxdock."),
     Backend("ligand_fpocket_alignment", "processor", ("ligand_fpocket_alignment",),
-            ("openbabel", "fpocket"), "tool", "Locates a ligand placement pocket with fpocket."),
+            ("openbabel", "fpocket", "prody"), "tool",
+            "Uses ProDy to split the inputs, Open Babel to convert mmCIF, and fpocket to locate the pocket."),
     Backend("ligand_centroid_alignment", "processor", ("ligand_centroid_alignment",),
-            ("openbabel",), "tool", "Uses Open Babel for ligand processing."),
+            ("openbabel", "prody"), "tool",
+            "Uses ProDy to split the inputs and Open Babel to convert mmCIF."),
     Backend("all_alanine", "processor", ("all_alanine",),
             ("biotite",), "local", "Uses Biotite to rewrite selected amino acids."),
     Backend("geometry", "processor",
@@ -140,6 +142,15 @@ BACKENDS = (
     Backend("ph_core_network", "loss", ("ph_core_network",), ("pyrosetta",), "custom",
             "Only metric: release can request the shared Proton scorer."),
 )
+
+
+def normalize_initializer_mode(value: object) -> str:
+    """Normalize a mode's spelling, without interpreting an initializer config."""
+    # Use the existing config migration table, not a second set of aliases.
+    from astrolabe.initializers.config import _ALIASES
+
+    mode = str(value or "").strip().lower()
+    return _ALIASES.get(mode, mode)
 
 
 def get_backend(name: str, *, component: str | None = None) -> Backend:

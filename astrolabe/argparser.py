@@ -7,6 +7,7 @@ from typing import Any
 from filelock import FileLock
 from omegaconf import DictConfig, OmegaConf, open_dict
 
+from astrolabe.backend_catalog import normalize_initializer_mode
 from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import register_files
 from astrolabe import run_config_lifecycle
@@ -228,7 +229,11 @@ def parse_arguments(
     # and stages reference those aliases under `stages.*.mutators`.
     required_aliases = _collect_stage_mutator_aliases(getattr(args, "stages", None))
     initializer_cfg = getattr(args, "initializer", None)
-    for field in ("mutator", "dplm_alias"):
+    initializer_mode = normalize_initializer_mode(
+        getattr(initializer_cfg, "generator", None) or getattr(initializer_cfg, "mode", None)
+    )
+    alias_fields = ("mutator", "dplm_alias") if initializer_mode == "dplm" else ("mutator",)
+    for field in alias_fields:
         initializer_alias = str(getattr(initializer_cfg, field, "") or "").strip()
         if initializer_alias and initializer_alias not in required_aliases:
             required_aliases.append(initializer_alias)

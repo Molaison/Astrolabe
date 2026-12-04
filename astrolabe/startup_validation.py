@@ -14,11 +14,13 @@ from copy import deepcopy
 
 from omegaconf import OmegaConf
 from omegaconf.errors import InterpolationResolutionError, MissingMandatoryValue, OmegaConfBaseException
+from astrolabe.backend_catalog import normalize_initializer_mode
 from astrolabe.backend_startup import validate_backend_settings
 from astrolabe.scoring_startup import validate_scoring_settings
 from astrolabe.component_config import merge_component_config
 from astrolabe.evaluation_metric_reference import SCALAR_METRICS, parse_score_expression
 from astrolabe.loss_config import loss_needs_sample_evidence, loss_parameter_errors
+from astrolabe.loss_metadata import loss_index
 from astrolabe.mutator_config import MUTATOR_DEFAULTS, effective_mutator_fields, mutator_implementation
 from astrolabe.predocker_config import merge_predocker_config, predocker_implementation, validate_predocker_options
 from astrolabe.stage_config import STAGE_EXPRESSIONS, resolve_mutation_num
@@ -144,31 +146,6 @@ def _check_stage_metric_references(stages, expression_dependencies, qualified, e
             previous_scopes.append(scope)
 
 
-@lru_cache(maxsize=1)
-def _source_loss_optional():
-    optional = {}
-    for path in (Path(__file__).parent / "losses").glob("*.py"):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            for dec in node.decorator_list:
-                if not isinstance(dec, ast.Call) or not isinstance(dec.func, ast.Attribute) or dec.func.attr != "register":
-                    continue
-                values = {}
-                for kw in dec.keywords:
-                    try:
-                        values[kw.arg] = ast.literal_eval(kw.value)
-                    except (ValueError, TypeError):
-                        pass
-                if not {"params", "required_params", "optional_params"} & values.keys():
-                    positional = node.args.posonlyargs + node.args.args
-                    defaulted = {arg.arg for arg in positional[len(positional) - len(node.args.defaults):]} if node.args.defaults else set()
-                    defaulted.update(arg.arg for arg, default in zip(node.args.kwonlyargs, node.args.kw_defaults) if default is not None)
-                    values["optional_params"] = tuple(defaulted - {"eval_result", "runtime_config", "oligo2complex"})
-                optional[str(values.get("name", node.name))] = set(values.get("optional_params", ()))
-    return optional
-
-
 class StartupValidationError(ValueError):
     """One or more actionable startup errors."""
 
@@ -197,54 +174,12 @@ def startup_validation_scope(cfg, *, require_inputs=False):
 
 
 @lru_cache(maxsize=1)
-def _source_specs():
-    """Read registration metadata without importing PyRosetta/model frameworks."""
-    root = Path(__file__).parent
-    specs = {"evaluator": {}, "loss": {}}
-    for family, paths in (
-        ("evaluator", [root / "evaluators" / "utils.py"]),
-        ("loss", sorted((root / "losses").glob("*.py"))),
-    ):
-        for path in paths:
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-            for node in ast.walk(tree):
-                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    continue
-                for decorator in node.decorator_list:
-                    if not isinstance(decorator, ast.Call):
-                        continue
-                    func = decorator.func
-                    if family == "evaluator":
-                        if not isinstance(func, ast.Name) or func.id != "register_evaluator_factory":
-                            continue
-                        name = ast.literal_eval(decorator.args[0])
-                        required = ()
-                    else:
-                        if not (
-                            isinstance(func, ast.Attribute) and func.attr == "register"
-                            and isinstance(func.value, ast.Name) and func.value.id == "loss_registry"
-                        ):
-                            continue
-                        options = {}
-                        for keyword in decorator.keywords:
-                            try:
-                                options[keyword.arg] = ast.literal_eval(keyword.value)
-                            except (ValueError, TypeError):
-                                pass
-                        name = options.get("name", node.name)
-                        required = options.get("required_params", ())
-                        if not {"params", "required_params", "optional_params"} & options.keys():
-                            positional = node.args.posonlyargs + node.args.args
-                            required_names = {arg.arg for arg in positional[:len(positional) - len(node.args.defaults)]}
-                            required_names.update(arg.arg for arg, default in zip(node.args.kwonlyargs, node.args.kw_defaults) if default is None)
-                            required = tuple(required_names - {"eval_result", "runtime_config", "oligo2complex"})
-                    key = str(name).lower() if family == "evaluator" else str(name)
-                    specs[family][key] = tuple(required)
-    # The catalog is also used by the runtime factories and does not import model dependencies.
+def _source_evaluator_names():
     from astrolabe.rna_backend_catalog import RNA_BACKENDS
 
-    specs["evaluator"].update(dict.fromkeys(RNA_BACKENDS, ()))
-    return specs
+    path = Path(__file__).parent / "evaluators" / "utils.py"
+    names = _literal_names(path, "register_evaluator_factory")
+    return frozenset(names.union(RNA_BACKENDS))
 
 
 def _check_explicit_core_af3_options(options, resolved, path, errors, *, resolve_environment):
@@ -516,12 +451,12 @@ def validate_startup_config(
                 if terms_by_family["predocker"].get(alias) is None:
                     errors.append(f"predocker.predocker_terms.{alias}: selected alias is undefined or disabled")
 
-    source_specs = _source_specs()
-    evaluator_names = set(source_specs["evaluator"])
+    evaluator_names = set(_source_evaluator_names())
     registry_module = sys.modules.get("astrolabe.evaluators.registry")
     if registry_module is not None:
         evaluator_names.update(registry_module.EvaluatorRegistry.list_available())
-    loss_names = set(source_specs["loss"])
+    source_losses = loss_index()
+    loss_names = set(source_losses)
     losses_module = sys.modules.get("astrolabe.losses.base")
     if losses_module is not None:
         loss_names.update(losses_module.loss_registry.valid_losses)
@@ -758,14 +693,13 @@ def validate_startup_config(
                 active_losses[alias] = resolved
                 if kind not in loss_names:
                     errors.append(f"{path}._type: unknown loss {kind!r}")
-                metadata = None
+                metadata = source_losses.get(kind)
                 if losses_module is not None and kind in losses_module.loss_registry.valid_losses:
                     metadata = losses_module.loss_registry.get_metadata(kind)
-                required = set(metadata.required_params or ()) if metadata is not None else set(source_specs["loss"].get(kind, ()))
-                optional = set(metadata.optional_params or ()) if metadata is not None else _source_loss_optional().get(kind, set())
-                if metadata is not None or kind in source_specs["loss"]:
+                if metadata is not None:
                     errors.extend(loss_parameter_errors(
-                        resolved, path=path, kind=kind, required=required, optional=optional,
+                        resolved, path=path, kind=kind, required=metadata.required_params,
+                        optional=metadata.optional_params,
                     ))
 
     if explicit_core_evaluator is not None and default_evaluator_kind != explicit_core_evaluator:
@@ -883,8 +817,10 @@ def validate_startup_config(
         errors.append("loss.expression_terms: expected a mapping")
 
     initializer = raw.get("initializer") or {}
+    initializer_mode = ""
     try:
         initializer = resolve(cfg["initializer"], "initializer") or {}
+        initializer_mode = normalize_initializer_mode(initializer.get("generator"))
         alias = initializer.get("mutator")
         if alias:
             if alias not in selected["mutator"]:
@@ -901,14 +837,14 @@ def validate_startup_config(
                             f"initializer.mutator: {kind!r}{variant} "
                             "does not declare initialization from structure"
                         )
-        if initializer.get("generator") == "dplm":
+        if initializer_mode == "dplm":
             from astrolabe.initializers.config import dplm_runner_configuration
             dplm_runner_configuration(cfg, resolve=False)
         dplm_alias = initializer.get("dplm_alias")
         if dplm_alias and (dplm_alias not in selected["mutator"] or
                            str((terms_by_family["mutator"].get(dplm_alias) or {}).get("_type", "")).lower() != "dplm"):
             errors.append(f"initializer.dplm_alias: unavailable DPLM mutator {dplm_alias!r}")
-        if initializer.get("generator") == "rfd3":
+        if initializer_mode == "rfd3":
             options = initializer.get("rfd3") or {}
             if not isinstance(options.get("chain_map"), dict) or not options["chain_map"]:
                 errors.append("initializer.rfd3.chain_map must be non-empty")
@@ -990,7 +926,7 @@ def validate_startup_config(
             allow_unresolved=not resolve_environment,
             record_resource=record_backend_resource, resource_literals=resource_literals.get(path),
         ))
-    if isinstance(initializer, dict) and initializer.get("generator") == "rfd3" and isinstance(initializer.get("rfd3"), dict):
+    if initializer_mode == "rfd3" and isinstance(initializer.get("rfd3"), dict):
         errors.extend(validate_backend_settings(
             "initializer", "rfd3", initializer["rfd3"],
             path="initializer.rfd3", check_paths=check_paths,
