@@ -2753,8 +2753,6 @@ def test_checkout_activation_uses_container_config_and_generated_runner(
     env_local.write_text("old host config\n", encoding="utf-8")
     hint = config_env / ".astrolabe_python_path"
     hint.write_text("/old/host/python\n", encoding="utf-8")
-    legacy_hint = config_env / ".gh_python_path"
-    legacy_hint.write_text("/legacy/host/python\n", encoding="utf-8")
     runner = tmp_path / "container" / "runner.py"
     runner.parent.mkdir()
     runner.write_text("#!/usr/bin/env python3\n", encoding="utf-8")

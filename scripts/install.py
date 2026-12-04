@@ -3,8 +3,8 @@
 Server-side bootstrap for the container runtime.
 
 Run this after logging into the target server. It builds/reuses the SIF,
-    prepares selected downloadable assets, writes a declarative site profile, and
-generates the GH_PY runner from that profile.
+prepares selected downloadable assets, writes a declarative site profile, and
+generates the ASTROLABE_PY runner from that profile.
 """
 
 from __future__ import annotations
@@ -6738,7 +6738,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.activate_checkout:
         print("Bootstrap complete. Use: ./scripts/astrolabe ...")
     else:
-        print(f"Bootstrap complete. Use: GH_PY={runner} scripts/astrolabe ...")
+        print(f"Bootstrap complete. Use: ASTROLABE_PY={runner} scripts/astrolabe ...")
     return 0
 
 

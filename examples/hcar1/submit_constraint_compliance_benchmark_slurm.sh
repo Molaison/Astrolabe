@@ -2,7 +2,7 @@
 set -euo pipefail
 
 REPO_ROOT="${REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
-PYTHON_BIN="${GH_PY:-${HOME}/.gh_envs/envs/gh/bin/python}"
+PYTHON_BIN="${ASTROLABE_PY:-python3}"
 OUT_DIR="${OUT_DIR:-${REPO_ROOT}/outputs/hcar1_constraint_compliance_benchmark}"
 HCAR1_HOMOLOGY="${HCAR1_HOMOLOGY:?set HCAR1_HOMOLOGY to AF3 JSON path plus chain, e.g. /path/to/af3_unique_chains_part_1_data.json:A}"
 CONFIG_ENV="${CONFIG_ENV:-${GH_CONFIG_ENV:-env}}"

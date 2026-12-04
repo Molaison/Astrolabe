@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a weighted model smoke through the generated container GH_PY runner."""
+"""Run a weighted model smoke through the generated container ASTROLABE_PY runner."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ def _verify_outputs(run_dir: Path) -> dict[str, object]:
 def main(argv: list[str] | None = None) -> int:
     repo_root = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--runner", required=True, help="Generated GH_PY container runner.")
+    parser.add_argument("--runner", required=True, help="Generated ASTROLABE_PY container runner.")
     parser.add_argument("--config-name", required=True, help="Config template under config/.")
     parser.add_argument("--out-dir", default=None)
     parser.add_argument("--task-name", default=None)
@@ -47,7 +47,7 @@ def main(argv: list[str] | None = None) -> int:
     run_dir = out_dir / task_name / "001_run"
 
     env = os.environ.copy()
-    env["GH_PY"] = str(runner)
+    env["ASTROLABE_PY"] = str(runner)
     env.setdefault("NVIDIA_VISIBLE_DEVICES", "all")
     command = [
         str(repo_root / "scripts" / "gh_dev"),

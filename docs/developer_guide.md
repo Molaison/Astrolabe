@@ -23,7 +23,7 @@
 - 本开发树安装后的 console entry point 是 `astrolabe=astrolabe.launcher:main`。
   launcher 处理运行环境后调用 `astrolabe.cli.main`。
 - 开发 checkout 使用 `./scripts/astrolabe`；`scripts/gh_dev` 仅委托到该入口。
-- 内部 `GH_*`、环境组 `gh`、`~/.gh_envs`、`.gh_python_path` 不随公共 CLI 重命名；bootstrap 固定为 `scripts/install.py`。
+- 内部模型环境变量 `GH_*`、环境组 `gh` 和 `~/.gh_envs` 不随公共 CLI 重命名。解释器覆盖使用 `ASTROLABE_PY`，安装器写 `.astrolabe_python_path`；bootstrap 固定为 `scripts/install.py`。
 
 本文中的“Astrolabe pipeline”指：
 

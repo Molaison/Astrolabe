@@ -31,9 +31,9 @@ scripts/containers/slurm_submit.sh --partition gpu --gpus 1 --cpus 8 --mem 32G -
 
 ## 4) Python/环境选择
 
-`./scripts/astrolabe` 默认用 `$HOME/.gh_envs/envs/gh/bin/python`，也可以在提交命令里显式指定：
+`./scripts/astrolabe` 默认使用安装器登记的 Python 环境，也可以在提交命令里显式指定：
 
 ```bash
 scripts/containers/slurm_submit.sh --partition gpu --gpus 1 --cpus 8 --mem 32G --time 04:00:00 -- \
-  GH_PY=/path/to/python ./scripts/astrolabe run --task benchmark_binder_v1_4 --dry-run
+  ASTROLABE_PY=/path/to/python ./scripts/astrolabe run --task benchmark_binder_v1_4 --dry-run
 ```

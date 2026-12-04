@@ -13,7 +13,7 @@ parser、runtime 和真实运行记录验证的工作流；命令一律以
 - Python 导入使用 `astrolabe`，安装后的 CLI 使用 `astrolabe`。
 - checkout 内的 canonical launcher 是 `./scripts/astrolabe`。
 - `./scripts/gh_dev` 只保留为旧 bootstrap/checkout owner 的委托兼容包装器，不是安装别名。
-- `GH_*`、`~/.gh_envs`、`.gh_python_path` 仍是兼容合同；`scripts/install.py` 是 canonical bootstrap；不要把它们改写成尚未实现的新名字。
+- `GH_*` 模型环境变量和 `~/.gh_envs` 环境目录仍由现有第三方环境配置使用；解释器覆盖只使用 `ASTROLABE_PY`，安装器写 `.astrolabe_python_path`。
 
 ## 0. 名称边界与一页式路线
 
@@ -143,7 +143,7 @@ python3 scripts/install.py --list-software
 
 容器 runner 的源码身份要特别注意：直接调用生成的 runner 时，默认使用 SIF 内
 冻结源码。通过 bootstrap 的 `--activate-checkout` 激活当前 checkout 后，
-`./scripts/astrolabe ...` 会自动绑定当前 checkout，无需再设置 `GH_PY`、
+`./scripts/astrolabe ...` 会自动绑定当前 checkout，无需再设置 `ASTROLABE_PY`、
 `GH_HOST_REPO_ROOT` 或模型路径。只有读取 checkout 外的输入/输出目录时才需要在
 安装 profile 中配置 `--extra-bind`。容器 import smoke、doctor 和真实小任务都
 通过后，才可把它当可运行环境。

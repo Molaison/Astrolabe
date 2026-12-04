@@ -22,7 +22,7 @@ From the repository root, run:
 python scripts/validation/verify_runtime_recovery.py --self-test
 ```
 
-`just verify-recovery` runs the same command through `GH_PY`.
+`just verify-recovery` runs the same command through the checkout interpreter selected by `ASTROLABE_PY` or the repository resolver.
 The runner downloads TLA+ 1.7.4's TLC 2.19 JAR and verifies its SHA256.
 For an offline run, provide that same JAR with `--jar` or `TLA2TOOLS_JAR`.
 Use `--output` with a new directory to retain logs and `result.json`.

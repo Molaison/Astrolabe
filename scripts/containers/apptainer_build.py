@@ -1741,7 +1741,7 @@ def main(argv=None):
     p.add_argument(
         "--write-runner",
         default=None,
-        help="Write a GH_PY-compatible Python runner for the built/existing SIF.",
+        help="Write an ASTROLABE_PY-compatible Python runner for the built/existing SIF.",
     )
     p.add_argument(
         "--runner-backend",

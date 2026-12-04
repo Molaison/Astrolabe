@@ -25,10 +25,6 @@ def default_astrolabe_python_hint_path(repo_root: str | Path) -> Path:
     return default_astrolabe_python_hint_path_for_config_dir(Path(repo_root) / "config")
 
 
-def _legacy_gh_python_hint_path_for_config_dir(config_dir: str | Path) -> Path:
-    return _config_env_dir(config_dir) / ".gh_python_path"
-
-
 def _strip_inline_comment(value: str) -> str:
     if "#" not in value:
         return value.rstrip("\n")
@@ -105,21 +101,15 @@ def _iter_standard_astrolabe_python_candidates(home: Path | None = None) -> Iter
 
 def resolve_default_astrolabe_python(repo_root: str | Path) -> str | None:
     root = Path(repo_root)
-    config_dir = root / "config"
-    for hint_path in (
-        default_astrolabe_python_hint_path(root),
-        _legacy_gh_python_hint_path_for_config_dir(config_dir),
-    ):
-        if hint_path.exists():
-            valid = _executable_path(hint_path.read_text(encoding="utf-8").strip())
-            if valid:
-                return valid
+    hint_path = default_astrolabe_python_hint_path(root)
+    if hint_path.exists():
+        valid = _executable_path(hint_path.read_text(encoding="utf-8").strip())
+        if valid:
+            return valid
 
     env_local_path = default_local_env_path(root)
-    for keys in (
-        ["subprocess_envs", "astrolabe", "python_bin"],
-        ["subprocess_envs", "gh", "python_bin"],
-    ):
+    for keys in (["subprocess_envs", "astrolabe", "python_bin"],
+                 ["subprocess_envs", "gh", "python_bin"]):
         valid = _executable_path(_read_nested_yaml_scalar(env_local_path, keys))
         if valid:
             return valid
@@ -159,32 +149,4 @@ def write_astrolabe_python_hint_for_config_dir(
     hint_path = default_astrolabe_python_hint_path_for_config_dir(config_dir)
     hint_path.parent.mkdir(parents=True, exist_ok=True)
     hint_path.write_text(value + "\n", encoding="utf-8")
-    return hint_path
-
-
-# Compatibility aliases for existing bootstrap/configuration callers.
-def default_gh_python_hint_path_for_config_dir(config_dir: str | Path) -> Path:
-    return _legacy_gh_python_hint_path_for_config_dir(config_dir)
-
-
-def default_gh_python_hint_path(repo_root: str | Path) -> Path:
-    return default_gh_python_hint_path_for_config_dir(Path(repo_root) / "config")
-
-
-def resolve_default_gh_python(repo_root: str | Path) -> str | None:
-    return resolve_default_astrolabe_python(repo_root)
-
-
-def write_gh_python_hint(repo_root: str | Path, python_bin: str | None) -> Path | None:
-    return write_gh_python_hint_for_config_dir(Path(repo_root) / "config", python_bin)
-
-
-def write_gh_python_hint_for_config_dir(
-    config_dir: str | Path, python_bin: str | None
-) -> Path | None:
-    if not python_bin or not str(python_bin).strip():
-        return None
-    hint_path = default_gh_python_hint_path_for_config_dir(config_dir)
-    hint_path.parent.mkdir(parents=True, exist_ok=True)
-    hint_path.write_text(str(python_bin).strip() + "\n", encoding="utf-8")
     return hint_path

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate the consolidated container runtime through its generated GH_PY runner."""
+"""Validate the consolidated container runtime through its generated ASTROLABE_PY runner."""
 
 from __future__ import annotations
 
@@ -129,7 +129,7 @@ def _inner_code(*, expect_pyrosetta: bool) -> str:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--runner", required=True, help="Generated GH_PY container runner.")
+    parser.add_argument("--runner", required=True, help="Generated ASTROLABE_PY container runner.")
     parser.add_argument("--report", required=True, help="JSON report path.")
     pyrosetta = parser.add_mutually_exclusive_group()
     pyrosetta.add_argument(

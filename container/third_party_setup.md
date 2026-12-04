@@ -1,7 +1,7 @@
 # Third-party resources and container runtime
 
 The default new-server path is `scripts/install.py`: build/reuse the SIF,
-download public assets, write a site profile, and generate the `GH_PY` runner on
+download public assets, write a site profile, and generate the `ASTROLABE_PY` runner on
 the target server. The AF3 SIF installs repo-required in-process Python
 dependencies from vendored source; do not patch a finished bootstrap with manual
 `pip install` unless you are debugging a new dependency.

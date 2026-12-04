@@ -1999,13 +1999,13 @@ def main():
         _json_dump_atomic(out_path, ctx["decisions"])
         sprint("Wrote decisions: %s" % out_path)
 
-    gh_python_hint = None
+    astrolabe_python_hint = None
     for res in results:
         if str(res.get("env") or "") == "gh" and res.get("prefix"):
-            gh_python_hint = str(pathlib.Path(str(res["prefix"])) / "bin" / "python")
+            astrolabe_python_hint = str(pathlib.Path(str(res["prefix"])) / "bin" / "python")
             break
 
-    _write_gh_python_hint(REPO_ROOT, gh_python_hint)
+    _write_gh_python_hint(REPO_ROOT, astrolabe_python_hint)
 
     if args.write_env_yaml:
         env_yaml_path = _expand_path(args.write_env_yaml)

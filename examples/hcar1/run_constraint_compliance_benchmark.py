@@ -5,6 +5,7 @@ import argparse
 import csv
 import os
 import subprocess
+import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -30,9 +31,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--python",
-        default=os.environ.get(
-            "GH_PY", str(Path.home() / ".gh_envs" / "envs" / "gh" / "bin" / "python")
-        ),
+        default=os.environ.get("ASTROLABE_PY", sys.executable),
         help="Python executable used for `-m astrolabe.cli run`.",
     )
     parser.add_argument(

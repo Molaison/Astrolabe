@@ -335,7 +335,7 @@ subprocess_envs:
     repo_path: /home/user/repos/byprot_dplm
 ```
 
-The values above can be generated automatically if your env spec includes `export:` mappings (see `config/third_party_envs.yaml`). `scripts/installation/env_setup.py` also writes `config/env/.gh_python_path` for `scripts/astrolabe` and the legacy `scripts/gh_dev` wrapper when the `gh` env is available.
+The values above can be generated automatically if your env spec includes `export:` mappings (see `config/third_party_envs.yaml`). `scripts/installation/env_setup.py` also writes `config/env/.astrolabe_python_path` for `scripts/astrolabe` and the legacy `scripts/gh_dev` wrapper when the `gh` env is available.
 
 Non-interactive (CI / batch):
 
@@ -680,7 +680,7 @@ The maintained container smoke configs are:
 Example:
 
 ```bash
-GH_PY=~/.gh_envs/tools/gh_h100_container_python.py \
+ASTROLABE_PY=~/.astrolabe/tools/gh_h100_container_python.py \
   scripts/astrolabe env doctor --task container_smoke --env config/env_container.yaml --resolve
 ```
 

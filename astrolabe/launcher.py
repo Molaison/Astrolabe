@@ -305,7 +305,12 @@ def checkout_main(root, argv):
     try:
         _dispatch_runtime(root, argv)
         from astrolabe.dev_wrapper import resolve_default_astrolabe_python
-        python = os.getenv("ASTROLABE_PY") or os.getenv("GH_PY") or resolve_default_astrolabe_python(root) or sys.executable
+        if os.getenv("GH_PY"):
+            print(
+                "astrolabe: GH_PY is no longer supported; set ASTROLABE_PY instead.",
+                file=sys.stderr,
+            )
+        python = os.getenv("ASTROLABE_PY") or resolve_default_astrolabe_python(root) or sys.executable
         if not Path(python).is_absolute() or not os.access(python, os.X_OK):
             raise ValueError(f"Astrolabe interpreter must be an executable absolute path: {python}")
         result = subprocess.run([python, "-c", "import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)"])

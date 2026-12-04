@@ -47,7 +47,7 @@ def test_gh_dev_auto_resolved_runtime_binds_current_checkout(monkeypatch, tmp_pa
     from astrolabe import dev_wrapper, launcher
 
     for key in (
-        "GH_PY", "ASTROLABE_PY", "GH_HOST_REPO_ROOT", "GH_HOST_REPO_MAP_ROOT",
+        "ASTROLABE_PY", "GH_HOST_REPO_ROOT", "GH_HOST_REPO_MAP_ROOT",
         "ASTROLABE_HOST_REPO_ROOT", "ASTROLABE_HOST_REPO_MAP_ROOT",
     ):
         monkeypatch.delenv(key, raising=False)
@@ -555,7 +555,7 @@ def test_container_model_smoketest_uses_generated_runner_and_verifies_outputs(
     )
 
     assert rc == 0
-    assert captured["env"]["GH_PY"] == str(runner.resolve())
+    assert captured["env"]["ASTROLABE_PY"] == str(runner.resolve())
     assert captured["env"]["NVIDIA_VISIBLE_DEVICES"] == "all"
     assert captured["command"][1:4] == ["run", "--task", "container_af2_smoke"]
     report = json.loads((out_dir / "smoke_report.json").read_text(encoding="utf-8"))
