@@ -65,6 +65,8 @@ BACKENDS = (
             "Native joint Potts proposals and fixed-context state scoring; not positional probabilities."),
     Backend("dynamicmpnn", "mutator", ("dynamicmpnn",), ("dynamicmpnn",), "daemon",
             "Pinned resident two-state factory or explicit compatible custom factory; source and checkpoint are explicit."),
+    Backend("nemo", "mutator", ("nemo",), (), "daemon",
+            "Site-provided NeMO source, interpreter and checkpoint; global membrane tag and a single native joint sequence."),
     Backend("vdm_pair", "mutator", ("vdm_pair",), ("vdm_pair",), "daemon",
             "Local geometry and CPU proposal batches use a v1/v2 pair library and optional site map. "
             "A shared Proton scorer is selected by ProtonPottsMPNN.runtime_key."),

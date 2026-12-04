@@ -1373,11 +1373,58 @@ The coverage is intentionally partial: other scientific adapters, cross-alias
 MPNN weight sharing, background supply, transition gates, durable recovery, GPU
 performance and multi-candidate structure stacks were not qualified.
 
+<a id="nemo-mutator-acceptance"></a>
+### Native NeMO Mutator restoration
+
+The detached BL1 worktree at `1b6cfa2` was captured in `467b5c0` before
+the 2026-12-03 cleanup removed it. It was not an ancestor of the checked
+`main` baseline `7aa2924`; the archive records the removal, not a decision
+that NeMO failed qualification. The baseline public CLI rejected both
+`_type: nemo` and `mpnn.backend=nemo`. This reinstates the native backend
+on the current registry, selector, stage budget and queue. The archived BL1
+composition controller, pocket-specific stack and RF3 edits are not restored
+by switching the backend. Unsupported historical settings are rejected.
+
+The [NeMO configuration contract](development/mutator.md#nemo-mutator) separates
+`membrane_protein` (one global tag) from `position_selector` (the native fixed
+mask). One external Python worker loads the site-provided checkpoint. Load and
+inference use its own GPU lease when a broker is active. The Mutator consumes
+the first intact native sample in temperature order; the stage owner keeps
+its existing acceptance rules.
+
+**Engineering acceptance (f102, 2026-12-04).** Evidence root:
+`/tmp/astrolabe-nemo.qlXILq/evidence/`. Public CLI uses the existing a13 SIF
+with read-only bindings for the supplied NeMO source and weight
+`1.0_0.20_0.20_162_v5_mpnn_encoder_TMP_mask_first_1D.pt`; its worker uses the
+supplied Python 3.8.0/Torch 1.13.0. The proposal case is a six-residue backbone
+(`parent.pdb`, chain A; sequence positions 2–3 correspond to A24/A25), seed 37,
+stage allocation 2. The ordinary run supplies coordinates with the Dummy
+evaluator and is a control-flow check, not a folding or design-quality benchmark.
+
+| Gate IDs | Status | Command, result and evidence relative to the root |
+| --- | --- | --- |
+| A3, B2, E1, E5, F5, G1 | PASS | `run --standalone proposal.yaml --proposal-only`: CPU tag 1, `CX`, 8 draws per temperature at 0.1/0.2/0.3. 24/24 ordered samples matched the original `nemo_run.py` on the same normalized backbone and fixed JSONL, with identical native mask. The CPU max absolute deltas were 4.17e-6 for sampling probabilities and 3.81e-6 for log probabilities; no general numerical tolerance is asserted. The published proposal changed only positions 2 and 3. See `cpu-run/nemo_cli_boundary/001_run/proposal.json`, `cpu-parity.log` and `native-cli-reference.log`. |
+| B1, B3, B5, F1 | PASS | Compared `7aa2924`, `1b6cfa2`, `467b5c0` and their shared base `35c8afd`. No archived controller enters the new Trial. The legacy alias with explicit tag 0 passes `run --dry-run` (`alias-soluble-preview.log`). |
+| B4, C6, G2, G3 | PASS | Public preview rejects tag 2, per-position tags, archived guided mode, a missing checkpoint and proposal_batch (`bad-tag.log`, `per-site-guidance.log`, `old-composition.log`, `no-asset.log`, `batch.log`). On the real proposal entry, two editable sites with budget 1 produce `native_design_mask_exceeds_budget`; both an empty selector and budget zero preserve the parent. All three skip the worker (`{budget,empty,zero}-final-run/`). |
+| C1 | PASS | Ordinary `run --standalone proposal.yaml --overlay ordinary-overlay.yaml` with `steps=3`, seed 37, one sample and the S/F residue-fraction control consumes two native requests in one PID, load count 1. After the first candidate is accepted, request 2 uses the changed working sequence and returns zero edits. See `resident.log` and the two public `resident-run/nemo_cli_boundary/001_run/mutation_proposals/<step>/00.json` receipts. |
+| C3, G4 | PASS | Same public proposal entry on f102 RTX 3090 GPU 0, tag 0, one draw, seed 37, `resident_serial` and no-wait admission. Worker PID and GPU UUID agree with load, register and infer events; only the selected sites change. `gpu-run/nemo_cli_boundary/001_run/proposal.json`, `gpu-admission.jsonl`. No other GPU allocation or concurrency qualified. |
+| D1, D2, D6, D7, F4 | PASS | `run` and `setup --dry-run --json --command run --standalone proposal.yaml --proposal-only`: selected NeMO requires exactly the supplied source, native Python and checkpoint, with no managed downloads. Existing LigandMPNN still selects only its soluble checkpoint in the sibling control. `setup-final.json`, `sibling-setup.json`, saved proposal and worker receipt. |
+| D5 | BLOCKED | A clean source worktree and an external case directory ran with declared borrowed assets. A fresh third-party environment installation is not qualified; the source, checkpoint and environment are site-provided. |
+| F2, F3, F6, G6 | PASS | Short-lived integration branch, explicit staged code/docs only, `git diff --check`. Archived composition/stack, proposal batches, typed search and durable recovery remain outside this entry. No production launch or entry change. |
+
+The first SIF attempt lacked source/env/weight mounts (`cpu.log`). The first
+mounted cold CPU attempt hit a 95-second shell timeout (`cpu-mounted.log`);
+the final attempt used the same model/weight and finished. These are not new
+scientific observations. No unit or hash tests, multi-GPU, cluster, throughput,
+structural prediction or scientific acceptance runs were performed.
+
 ### All Mutator proposal adapters
 
 This extends the `aa91b35` proposal-only and ordinary Trial paths without
 changing legacy execution for a run that omits `mutator.proposal_batch`.
-All 24 enabled built-in registered names resolve to a proposal adapter.
+At this cut, all 24 enabled built-in registered names resolved to a proposal
+adapter. The later NeMO restoration above supports ordinary and single-proposal
+paths only.
 SurfDesign and SurfPro are disabled at startup and not advertised by the
 registry; neither a historical type name nor `mpnn.backend` can activate them.
 The `mpnn.backend` discriminator resolves the same active implementation in

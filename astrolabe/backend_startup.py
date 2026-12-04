@@ -32,7 +32,7 @@ _MPNN_CHECKPOINTS = {
 _MISSING = (None, '', 'None', 'null', '???')
 _OWN_PYTHON_ASSET = frozenset({
     'bioemu2', 'esmfold2', 'mol1', 'mol-1', 'rfd4', 'vdm_ligand', 'surfdesign',
-    'surfpro', 'dplm', 'proton_pottsmpnn', 'proton-pottsmpnn', 'vdm_proton',
+    'surfpro', 'dplm', 'nemo', 'proton_pottsmpnn', 'proton-pottsmpnn', 'vdm_proton',
 })
 
 
@@ -256,6 +256,12 @@ def _validate_common_options(family, kind, cfg, root, *, allow_unresolved=False)
             enum('enforce_mutation_distribution', {'raw_log_probs', 'sampling_probs'})
             numeric('supplemental_structure_weight', integer=False)
             numeric('entropy_cutoff', integer=False, nullable=True)
+        elif normalized == 'nemo':
+            from astrolabe.nemo_assets import option_errors
+
+            errors.extend(f'{root}.{error}' for error in option_errors(
+                cfg, allow_unresolved=allow_unresolved,
+            ))
         elif normalized == 'dplm':
             for field in ('max_iter', 'num_samples'):
                 numeric(field, 1)
@@ -465,6 +471,7 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
         return lookup(cfg, field)
 
     recorded_fields = set()
+    backend_kind = kind
 
     def asset(field, *, required=False, kind='file', explicit_only=False,
               base=None, executable=False, path_only=False, default=None):
@@ -492,7 +499,7 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
                 resource_path = target.absolute()
             record_resource({
                 "component": family,
-                "backend": kind,
+                "backend": backend_kind,
                 "scope": root,
                 "field": field,
                 "path": raw_path if executable and bare and not path_only else str(resource_path),
@@ -904,6 +911,17 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
                 fail('model_type', f"this ProteinMPNN family requires {' or '.join(allowed)}")
             else:
                 asset(_MPNN_CHECKPOINTS[subtype], required=True)
+        elif normalized_kind == 'nemo':
+            from astrolabe.nemo_assets import runtime_layout
+
+            runtime = asset('runtime_dir', required=True, kind='dir')
+            asset('python_bin', required=True, executable=True, path_only=True)
+            asset('checkpoint', required=True)
+            if runtime is not None and check_paths and runtime.is_dir():
+                try:
+                    runtime_layout(runtime)
+                except ValueError as error:
+                    fail('runtime_dir', str(error))
         elif normalized_kind == 'dynamicmpnn':
             mode = cfg.get('execution_mode') or 'daemon'
             if mode == 'daemon' and not isinstance(value('backend_factory'), str):
