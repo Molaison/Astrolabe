@@ -4,6 +4,8 @@
 
 `mutator.trajectory_mode: legacy` 显式选择兼容普通入口，和 `proposal_batch` 互斥。默认入口的 `mutation_proposals/<step>/<slot>.json` 关联已接受修订、执行阶段、实际工作序列、当前 alias 的共享 Segment 编辑、整段替换和各阶段原生请求。已发布的诊断 CSV 仍沿用原字段并由提案回执引用。正式接受与阶段结果查 `scores.csv` 和运行审计。启用持久恢复时，只有当前 Runtime 对该家族和准备数据的接线支持恢复，且已发请求身份可核对，才继续使用提案结果。
 
+**2026-12-05 用户决定：**以最终退役 `mutator.trajectory_mode: legacy` 为目标，而非长期维护两条普通 Mutator 入口。退役前先核查实际调用方、配置和依赖，迁移仍需支持的能力，并完成对应行为和恢复边界的对照；尚未满足条件时保留现有入口。这项决定不授权立即删除入口，也不决定历史结果读取或旧 checkpoint 跨版本恢复的范围。
+
 ### 普通提案请求与结果应用
 
 `BaseMutator._mutate_steps` 先准备当前 alias 的有效输入。`OrdinaryMutationProposals` 随后用 `native_call("mutation", ...)` 包住计算。主输入和 gate 参考输入各有自己的 `OrdinaryProposalBinding`。`OrdinaryProposalComputation` 交付原始输出、已有原生请求回执，以及可选的确定不可行原因。alias 队列应用和 `stack_pre_update` 留在该调用返回之后。显式 `legacy` 仍以整个 alias 调用进入原兼容路径。两条路径保持现有公开回执格式。
