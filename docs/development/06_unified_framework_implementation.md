@@ -283,7 +283,7 @@ steps，PAE 与 PDE 写出开启；RF3 stock Foundry（`4010e3e2e`）是 3 / 50�
 用关闭 PDE 写出的对照在模型派发前拒绝必需 PDE，并未填 0。
 本轮不认证其他 Boltz/Foundry 版本、复杂多链、混合聚合物、压缩布局或性能。
 
-现用 Uplift 仍用旧 `branching/owner=native_refinement` 识别 beam，
+当时的 Uplift 仍用旧 `branching/owner=native_refinement` 识别 beam，
 因而在原生退出 0 后误找 `scores.csv`。隔离的 Uplift adapter 识别
 `routing.algorithm: beam`，对原两次尝试执行
 `uplift collect OUT --revalidate --results all --keep-worker-attempts`，
@@ -291,6 +291,15 @@ steps，PAE 与 PDE 写出开启；RF3 stock Foundry（`4010e3e2e`）是 3 / 50�
 `batch show NAME --tasks`、`scores list NAME --by-structure` 均走公开入口。
 补丁与原诊断保存在 `axes/uplift-beam-route.patch`、
 `axes/*-attempt1.json`。未修改全局 Uplift 或切换生产入口。
+
+**Uplift 后续修复（2026-12-05）。** `custom_scripts` 本地 `main@a658a46`
+的正式入口已能交付新版 `beam`；不再需要上述隔离收集器。新版 CPU
+beam 首次运行直接交付；原先因回执被拒的 attempt 用正式
+`collect --revalidate` 原地回收，旧 beam 和普通 `scores.csv` 路径也通过。
+Boltz-1 和 RF3 在原科学设置下重新执行后，由同一个正式 CLI 回收各自的原
+attempt；回收没有新增模型请求，Structset 的目标值和代表坐标解析均通过。
+新增回执位于 `/tmp/uplift-beam-compat.zeeMI7/`，验收记录见
+`custom_scripts/docs/uplift-validation.md#astrolabe-native-beam-routing`。
 
 | 验收条款 | 状态与实际范围 |
 | --- | --- |
