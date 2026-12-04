@@ -2,6 +2,27 @@
 
 本页登记以 `34f498b` 为起点的 Evaluator 统一改动留下的实现和验收缺口。已通过的原生 CPU 准备、AF3 归档重放、单卡单并发和 GPU 运行在[实施台账](08_evaluator_score_execution.md#实施验收)记录。它们不证明同卡多 worker、所有后端的权重前向或所有 Core 条件已经通过。后端支持与拒绝的现状见[逐后端矩阵](08_evaluator_score_execution.md#分后端支持拒绝和未验证)，这里不重复已经关闭的事项。
 
+<a id="beam-evaluator-open-work"></a>
+## 用户确认需要克服：Beam 的 Evaluator 流水线（2026-12-05，均待实施或待验收）
+
+本清单由用户要求从[实际源码分析](08_evaluator_score_execution.md#evaluator-pipeline-review)明确落为待解决问题；不表示已授权修改代码，也不覆盖下方既有缺口。**目标：候选 1 的 GPU 前向期间，CPU 可准备候选 2、3、4；一张 GPU 在安全准入下可并发多个请求，完成后持续补位；Beam 保持原有评价预算、候选身份和选代语义。** 下表的 owner 是应扩展的现有代码位置，不是新增组件。状态是当前主线盘点，相关历史证据只覆盖各自注明的模型、环境和输入。
+
+| 待克服的问题 / 现有 owner | 完成条件与依赖 | 状态 |
+| --- | --- | --- |
+| **统一 Evaluator 公共入口，退役伪 Evaluator。** [`evaluators/base.py`](../../astrolabe/evaluators/base.py)、[`evaluators/utils.py`](../../astrolabe/evaluators/utils.py)、[`run.py`](../../run.py) 仍有 `evaluate`、Core、sample Loss 等分歧，`sequence`、`generated_structure` 仍被配置和调用。 | 所有实际消费者迁到一个公共请求/结果合同；被退役旧入口直接报错并提示新写法。纯序列 Loss 不隐式预测；RFD4 及其他真实生成结构能经显式 alias 交接；保留候选–序列–结构绑定。清查 `--proposal-only`、恢复、posthoc、CLI/环境规划及现有配置，不按同名删除真实生成结构 owner。 | 待实施；逐后端/消费者验收待做。 |
+| **多个 Evaluator、分数平均与引用。** [`StageUnit`](../../astrolabe/stage_manager.py) 当前只选一个 alias，[`Scores.merge`](../../astrolabe/evaluators/scores.py) 对同指标是后发布覆盖。 | 同候选可按配置运行多个 alias；可比同名分数先各自样本归约、再按 Evaluator 等权平均；配置阶段可能发生归约即警告；缺少预期来源时合并值不可用，限定值仍可用。显式结构来源与数值统一引用、唯一简写/歧义报错接通实际 Mutator/Score/Loss；除显式结构表达式外，结构测量只读 Evaluator 直接预测结构。预期来源具体声明和不兼容指标诊断仍待定。 | 用户主要规则已定；接口、来源口径和验证待完成。 |
+| **CPU 预处理无法可靠跨候选提前并行。** AF3 [`prepare_input`](../../astrolabe/evaluators/alphafold3.py) 使用实例 `self.kwargs`，[`featurisation_environment`](../../astrolabe/af3_featurisation_settings.py) 有进程内锁。 | 冻结候选、结构/条件、模型配置与 seed；隔离候选的可变状态、环境和 RNG，复用适配的隔离 worker，避免每候选加载 GPU 权重。真实验证候选 2–4 的 CPU 准备与候选 1 的 GPU 前向区间重叠，且输入不串线；适当限制 CPU/RAM。实例交叉覆盖目前是源码推断，不是已复现缺陷。 | 待实施；AF3 及其他后端分别核对。 |
+| **GPU 容量预留与纯 CPU 准备捆绑。** [`EvaluatorStages` / `run_evaluator`](../../astrolabe/model_execution.py) 在 prepare 前取得贯穿 finalize 的容量租约。 | 将真正不触碰设备的准备与上传/设备阶段按后端事实拆开；纯 CPU 阶段不无谓占 GPU 执行槽或请求工作区。GPU 真实完成才释放计算槽，权重/输入/原始输出等显存按实际存活期保留和计量；未经拆分的后端按真实资源保守执行。 | 待实施；原生边界和内存生命周期待验证。 |
+| **CPU 准备、GPU 前向和 CPU Score 容量耦合。** [`configured_refinement`](../../astrolabe/design/configured_refinement.py) 要求 `in_flight <= workers`；[`parallel_refinement`](../../astrolabe/design/parallel_refinement.py) 两个 worker 池共用 `workers` 设置。 | 扩展既有搜索/资源 owner，分别控制 CPU 准备、每设备 GPU 请求和 CPU Score；就绪后及时补位。候选数和待处理字节数均有上限，队列满时对上游反压；不引入第二套预算/搜索循环。 | 待实施；有效配置、资源/队列对照待做。 |
+| **单 GPU 多请求与共享准入未形成通用能力。** [`runtime/admission.py`](../../astrolabe/runtime/admission.py) 有物理 GPU 容量与围栏；[`runtime/evaluation.py`](../../astrolabe/runtime/evaluation.py) 当前拒绝 request-local AF3 owner 与 broker 组合。 | 在已授权主机/设备和资源预算内，分别核对同 owner 多请求与多 owner 权重副本的隔离、RNG、实际显存与完成点；扩展现有资源 owner，支持经过资格验证的同卡补位/动态并发，不绕过 broker 或干扰其他作业。AF3 指定设备/形状的历史双进程资格不能外推其他后端。 | AF3 固定条件有历史证据；通用实现及其他后端待验收。 |
+| **乱序执行容易被有序交付或缓冲上限卡住。** [`BranchExecutor`](../../astrolabe/design/branch_execution.py) 有序交付，`_ScoreHandoff` 单独发布预测/Score credit。 | 区分设备完成/资源补位与按策略顺序提交；结果乱序也须绑定原 candidate/alias/请求，保持 Beam 选择、tie-break、预算和比较上下文。检查早序候选慢或 unknown、后续完成、缓冲满和反压，既避免无界缓存，也不因顺序要求无谓闲置已释放 GPU。 | 待实施/待验收；不得改变科学策略。 |
+| **已确认失败、unknown 和重试未统一到候选级。** [`refinement_worker`](../../astrolabe/design/refinement_worker.py) 的 issued 后异常保守为 unknown；[`Runtime`](../../astrolabe/design/runtime.py) 对 failed slot 不自动再发。 | 已发出终态未知请求由原 owner 对账，不自动重投；已批准且无依赖的其他工作可继续，必需未知结果未解决前不提交依赖它的候选/选代。确认失败后的技术重试必须关联原 attempt、保留失败证据和相同科学条件；预测 Raw 已确认且私有 CPU Score 安全可重做时不得重推模型。Evaluator 失败不算候选科学拒绝。**默认是否重试、上限及哪些终态错误可重试仍待用户决定。** | 状态围栏局部已有；候选级隔离、可核对终态及重试待设计/验收。 |
+| **必需/可选多 Evaluator 的依赖传播。** 当前 typed `required` 是输入条件，不等于整个 Evaluator 可选。 | 默认必需；允许显式配置独立可选 Evaluator，且仅无必需下游依赖时可在其确认失败后继续。可选不等于从已定义的预期平均分母中偷偷删除；执行失败、指标缺失、unknown 和可选跳过均分开呈现。 | 用户规则已定；实现及真实失败路径待验收。 |
+| **非必要文件与恢复证据的边界。** 当前 [`execution_audit.json`](../../astrolabe/execution_audit.py) 是观察文件、不是精确恢复引擎；已有 Raw/状态由各自 owner 管理。 | 审核实际消费者，把非必要额外 JSON 列为退役候选；必要身份和恢复状态复用既有 owner，不按候选新增平行记录文件，不删除已有运行产物、检查点或未知请求证据。 | 待逐项审计，不能因压缩文件丢失可恢复性。 |
+| **端到端正确性与吞吐未证明。** 历史 AF3 同卡双进程只在指定 GPU、权重和形状有范围有限的证据。 | 用同一批 Beam 候选、seed、权重、后端和选代策略，对照串行、CPU 预取、预取+同 GPU 多请求。验证候选身份、逐样本输出、最终 Beam 成员、真实 CPU/GPU 时间重叠、GPU 空档、稳态与端到端吞吐、RAM/显存/队列峰值；再对照失败、unknown、CPU Score 恢复和队列满。逐后端区分未支持、未验证和通过；测试不得排队。 | 待实际运行；不以已启动 worker 或现有单条件结果代替。 |
+
+**依赖顺序：**先定预期来源与重试策略、梳理实际后端/消费者 → 隔离请求及拆清真实 CPU/GPU 边界 → 在现有 Beam 和资源 owner 接入有界并行与补位 → 接通错误对账和恢复 → 按固定科学条件比较正确性与端到端吞吐。上述可在不依赖用户待答问题的部分并行设计，但此清单不是开始改代码或提交模型任务的授权。
+
 ## 尚未完成的实现和验收
 
 | 优先级 | 项目与当前状态 | 完成条件 |

@@ -6,6 +6,14 @@ The [module roadmap](development/module_roadmap.md) links the current developmen
 contracts, handoff checks, and open decisions. This ledger records acceptance
 evidence separately from those contracts.
 
+**2026-12-05 · Open, design only:** The user requires Beam candidates to overlap
+CPU preparation, GPU inference and CPU scoring, and to use multiple concurrent
+requests on one GPU when safe. The [Evaluator open-work checklist](development/10_evaluator_unification_remaining.md#beam-evaluator-open-work)
+records the actual owners, known gaps, retry/unknown fences, and closure criteria;
+the [pipeline analysis](development/08_evaluator_score_execution.md#evaluator-pipeline-review)
+distinguishes existing AF3 evidence from unimplemented or unverified capabilities.
+No implementation, GPU run, or new performance qualification is claimed here.
+
 | Area | Implemented | Limit |
 |---|---|---|
 | Registered state | RuntimeState owns constants/variables; RuntimeContext binds a store; facade has no per-field mirrors. | Legacy globals and native backend state are not independent concurrent trajectories. |
