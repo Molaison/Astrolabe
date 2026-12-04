@@ -25,6 +25,7 @@ from astrolabe.model_daemon import RequestOutcomeUnknown
 from astrolabe.runtime import ResourceClient
 from astrolabe.runtime.admission import _epoch
 from astrolabe.runtime.cpu_scope import cpu_lock_scope, yield_cpu_slot
+from astrolabe.stdio_daemon import stop_owned_stdio_process
 
 from .proton_pottsmpnn_daemon import (
     _validated_encoded_binder_tokens,
@@ -542,6 +543,7 @@ class ProtonPottsMPNNRunner:
                 stderr=None,
                 text=True,
                 bufsize=1,
+                start_new_session=True,
             )
             with self._state_lock:
                 self._proc = proc
@@ -698,14 +700,7 @@ class ProtonPottsMPNNRunner:
     @staticmethod
     def _stop_owned_child(proc: subprocess.Popen[str]) -> None:
         with yield_cpu_slot(cleanup=True):
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=10.0)
-                    return
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-            proc.wait(timeout=10.0)
+            stop_owned_stdio_process(proc)
 
     @staticmethod
     def _plain_mapping(value: Any, name: str) -> dict[str, Any]:
@@ -1072,7 +1067,6 @@ class ProtonPottsMPNNRunner:
                 raise error
             if proc is not None:
                 error = None
-                graceful = False
                 if previous is _RunnerState.READY:
                     try:
                         if proc.poll() is not None:
@@ -1094,24 +1088,20 @@ class ProtonPottsMPNNRunner:
                                 "Proton-PottsMPNN daemon shutdown returned code "
                                 f"{return_code}."
                             )
-                        graceful = True
                     except BaseException as shutdown_error:
                         error = shutdown_error
-                if not graceful:
-                    try:
-                        self._stop_owned_child(proc)
-                    except BaseException as cleanup_error:
-                        if error is None:
-                            if self._unknown is not None:
-                                cleanup_error.add_note(f"Original request failure: {self._unknown!r}")
-                            raise
-                        error.add_note(f"Proton cleanup failed: {cleanup_error!r}")
+                # A graceful ACK and a reaped leader do not prove that its
+                # vendor subprocesses have exited.
+                try:
+                    self._stop_owned_child(proc)
+                except BaseException as cleanup_error:
+                    if error is None:
+                        if self._unknown is not None:
+                            cleanup_error.add_note(f"Original request failure: {self._unknown!r}")
+                        raise
+                    error.add_note(f"Proton cleanup failed: {cleanup_error!r}")
                 if error is not None:
                     raise error
-                for name in ("stdin", "stdout"):
-                    stream = getattr(proc, name, None)
-                    if stream is not None:
-                        stream.close()
             with self._state_lock:
                 self._proc = None
                 self._state = _RunnerState.CLOSED

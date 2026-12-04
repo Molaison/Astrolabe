@@ -17,12 +17,16 @@ from typing import Any
 import numpy as np
 from omegaconf import OmegaConf
 
+from astrolabe.model_daemon import RequestOutcomeUnknown
+from astrolabe.stdio_daemon import json_line_request, positive_timeout, stop_owned_stdio_process
+
 _REQUEST_ONLY_META_KEYS = frozenset(
     {
         "template_selection",
         "ground_truth_conformer_selection",
         "fixed_ligands",
         "add_missing_atoms",
+        "request_timeout",
     }
 )
 
@@ -162,6 +166,7 @@ class RF3RunnerService:
             self.base_config.get("python_bin"),
             label="python_bin",
         )
+        self.request_timeout = positive_timeout(self.base_config.get("request_timeout"), default=600.0)
         from astrolabe.model_daemon import DaemonSpec
         from astrolabe.provider_runtime import PROVIDER_REQUEST_KEY, prepare_provider_spec
 
@@ -181,6 +186,8 @@ class RF3RunnerService:
         self._engine_cache: dict[str, _CachedEngine] = {}
         self._lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
+        self._unknown: RequestOutcomeUnknown | None = None
+        self._cleanup_pending = False
         if self.python_bin is not None:
             atexit.register(self.shutdown)
 
@@ -213,12 +220,18 @@ class RF3RunnerService:
         return cached
 
     def _ensure_daemon(self) -> subprocess.Popen:
-        if getattr(self, "_cleanup_pending", False):
+        if self._unknown is not None:
+            raise self._unknown
+        if self._cleanup_pending:
             raise RuntimeError("RF3 daemon cleanup is unresolved")
         if self.python_bin is None:
             raise ValueError("RF3 daemon requires `python_bin`.")
-        if self._proc is not None and self._proc.poll() is None:
-            return self._proc
+        if self._proc is not None:
+            if self._proc.poll() is None:
+                return self._proc
+            # A dead leader can still own live descendants. Drain that group
+            # before replacing its last handle.
+            self._stop_daemon()
 
         cmd = [
             str(self.python_bin),
@@ -234,33 +247,10 @@ class RF3RunnerService:
             text=True,
             bufsize=1,
             env={**os.environ, **self._provider_env},
+            start_new_session=True,
         )
         self._proc = proc
         return proc
-
-    def _daemon_request(self, payload: dict[str, Any]) -> dict[str, Any]:
-        started = time.perf_counter()
-        proc = self._ensure_daemon()
-        assert proc.stdin is not None
-        assert proc.stdout is not None
-        proc.stdin.write(json.dumps(payload) + "\n")
-        proc.stdin.flush()
-        line = proc.stdout.readline()
-        if not line:
-            raise RuntimeError("RF3 daemon exited unexpectedly.")
-        response = json.loads(line)
-        lifecycle = response.get("runtime_lifecycle")
-        if lifecycle is not None:
-            from astrolabe.model_execution import _request_evidence
-
-            _request_evidence(
-                "request_finished",
-                SimpleNamespace(pid=proc.pid, identity=lifecycle["identity"]),
-                {"runtime_lifecycle": lifecycle, "execution_provider": response.get("execution_provider")},
-                request_id=payload["id"], ok=response.get("status") == "success",
-                round_trip_seconds=time.perf_counter() - started, runtime={"lifecycle": lifecycle},
-            )
-        return response
 
     @staticmethod
     def _run_kwargs(engine: Any, request: RF3RunnerRequest) -> dict[str, Any]:
@@ -318,68 +308,92 @@ class RF3RunnerService:
 
     def _submit_via_daemon(self, request: RF3RunnerRequest) -> RF3RunnerResponse:
         effective_config = _engine_config(self._build_effective_config(request.rf3_overrides))
-        response = self._daemon_request(
-            {
-                "type": "infer",
-                "id": request.request_id,
-                "config": effective_config,
-                "prepared_input_path": str(request.prepared_input_path),
-                "output_dir": str(request.output_dir),
-                "template_selection": list(request.template_selection),
-                "ground_truth_conformer_selection": list(
-                    request.ground_truth_conformer_selection
-                ),
-                **({"ground_truth_conformer_replace": request.ground_truth_conformer_replace}
-                   if request.ground_truth_conformer_replace else {}),
-                "add_missing_atoms": bool(request.rf3_overrides.get("add_missing_atoms", True)),
-                **({"execution_provider": self._exact_provider} if self._exact_provider is not None else {}),
-            }
-        )
-        if response.get("type") != "result" or response.get("id") != request.request_id:
-            raise RuntimeError(f"Unexpected RF3 daemon response: {response}")
-        if response.get("status") != "success":
-            error = str(response.get("error") or "unknown error")
-            return RF3RunnerResponse(
-                status="failed",
-                request_id=request.request_id,
-                output_dir=Path(request.output_dir),
-                predicted_structure_path=None,
-                summary_confidence_path=None,
-                summary_confidences=None,
-                confidences_path=None,
-                ranking_scores_path=None,
-                error=error,
-            )
-        execution_provider = response.get("execution_provider")
-        if self._exact_provider is not None:
-            from astrolabe.provider_runtime import assert_provider_attestation
+        payload = {
+            "type": "infer",
+            "id": request.request_id,
+            "config": effective_config,
+            "prepared_input_path": str(request.prepared_input_path),
+            "output_dir": str(request.output_dir),
+            "template_selection": list(request.template_selection),
+            "ground_truth_conformer_selection": list(request.ground_truth_conformer_selection),
+            **({"ground_truth_conformer_replace": request.ground_truth_conformer_replace}
+               if request.ground_truth_conformer_replace else {}),
+            "add_missing_atoms": bool(request.rf3_overrides.get("add_missing_atoms", True)),
+            **({"execution_provider": self._exact_provider} if self._exact_provider is not None else {}),
+        }
+        started = time.perf_counter()
+        proc = self._ensure_daemon()
+        try:
+            response = json_line_request(proc, payload, timeout=self.request_timeout)
+        except RequestOutcomeUnknown as error:
+            self._unknown = error
+            raise
 
-            assert_provider_attestation(self._exact_provider, execution_provider)
-            (Path(request.output_dir) / "rf3_execution_provider.json").write_text(
-                json.dumps(execution_provider, indent=2) + "\n", encoding="utf-8",
+        try:
+            status = response.get("status")
+            if response.get("type") != "result" or status not in ("success", "failed"):
+                raise ValueError(f"Unexpected RF3 daemon response: {response}")
+            execution_provider = response.get("execution_provider")
+            lifecycle = response.get("runtime_lifecycle")
+            if lifecycle is not None:
+                from astrolabe.model_execution import _request_evidence
+
+                _request_evidence(
+                    "request_finished",
+                    SimpleNamespace(pid=proc.pid, identity=lifecycle["identity"]),
+                    {"runtime_lifecycle": lifecycle, "execution_provider": execution_provider},
+                    request_id=request.request_id, ok=status == "success",
+                    round_trip_seconds=time.perf_counter() - started, runtime={"lifecycle": lifecycle},
+                )
+            if status == "failed":
+                error = response.get("error")
+                if not isinstance(error, str) or not error:
+                    raise ValueError("RF3 daemon failure reply lacks an error message")
+                return RF3RunnerResponse(
+                    status="failed",
+                    request_id=request.request_id,
+                    output_dir=Path(request.output_dir),
+                    predicted_structure_path=None,
+                    summary_confidence_path=None,
+                    summary_confidences=None,
+                    confidences_path=None,
+                    ranking_scores_path=None,
+                    error=error,
+                )
+            if self._exact_provider is not None:
+                from astrolabe.provider_runtime import assert_provider_attestation
+
+                assert_provider_attestation(self._exact_provider, execution_provider)
+                (Path(request.output_dir) / "rf3_execution_provider.json").write_text(
+                    json.dumps(execution_provider, indent=2) + "\n", encoding="utf-8",
+                )
+            result = self._build_response(request, execution_provider=execution_provider)
+            if result.predicted_structure_path is None:
+                raise FileNotFoundError("RF3 daemon reported success without a predicted structure")
+            return result
+        except Exception as error:
+            self._unknown = RequestOutcomeUnknown(
+                f"RF3 request outcome unknown; not replayed: {error}",
+                request_id=request.request_id, generation=str(proc.pid),
             )
-        return self._build_response(request, execution_provider=execution_provider)
+            raise self._unknown from error
+
+    def _stop_daemon(self) -> None:
+        proc = self._proc
+        if proc is None:
+            return
+        self._cleanup_pending = True
+        stop_owned_stdio_process(proc)
+        self._proc = None
+        self._cleanup_pending = False
 
     def shutdown(self) -> None:
         with self._lock:
-            proc = self._proc
-            if proc is None:
-                return
-            self._cleanup_pending = True
-            # Do not wait for an unbounded readline shutdown acknowledgement.
-            # Retain the owned handle unless bounded exit/reap succeeds.
-            if proc.poll() is None:
-                proc.terminate()
-                if proc.poll() is None:
-                    try:
-                        proc.wait(timeout=30)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        proc.wait(timeout=5)
-            self._proc = None
-            self._cleanup_pending = False
+            self._stop_daemon()
 
     def submit(self, request: RF3RunnerRequest) -> RF3RunnerResponse:
+        if self._unknown is not None:
+            raise self._unknown
         output_dir = Path(request.output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
         try:
@@ -400,6 +414,8 @@ class RF3RunnerService:
                 else:
                     cached.kernel(kwargs)
             return self._build_response(request)
+        except RequestOutcomeUnknown:
+            raise
         except Exception as exc:
             return RF3RunnerResponse(
                 status="failed",
