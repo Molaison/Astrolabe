@@ -224,7 +224,10 @@ def main() -> int:
                     from astrolabe.evaluators.wrappers.rf3_conformer import prepare_replaced_conformers
 
                     prepare_replaced_conformers(run_kwargs, replace_selections)
-                cached["kernel"](run_kwargs)
+                from astrolabe.evaluators.rf3_samples import capture_rf3_confidence
+
+                with capture_rf3_confidence(cached["engine"].run, message.get("capture_confidence", False)):
+                    cached["kernel"](run_kwargs)
             evidence = {}
             if os.environ.get("ASTROLABE_MODEL_REQUEST_TRACE_PATH"):
                 evidence["runtime_lifecycle"] = cached["kernel"].metadata["runtime_lifecycle"]

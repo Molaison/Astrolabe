@@ -88,8 +88,20 @@ CONFIGURED_SAMPLE_RAW_CODEC, CONFIGURED_SAMPLE_RAW_V2_CODEC = (
 CONFIGURED_SAMPLE_RAW_CODECS = (CONFIGURED_SAMPLE_RAW_CODEC, CONFIGURED_SAMPLE_RAW_V2_CODEC)
 
 
-def configured_sample_metrics(kind):
-    if kind in {"chai1", "esmfold2", "mol1", "mol-1", "opendde", "protenix"}:
+def configured_sample_metrics(kind, *, options=None):
+    if kind == "boltz":
+        # V1 records physical token labels alongside its native CIF writer.
+        # Matrix writers are independent; an omitted NPZ is not evidence.
+        options = options or {}
+        if options.get("output_format", "mmcif") != "mmcif":
+            return frozenset()
+        metrics = {"plddt"}
+        if options.get("write_full_pae", True):
+            metrics.add("pae")
+        if options.get("write_full_pde", False):
+            metrics.add("pde")
+        return frozenset(metrics)
+    if kind in {"chai1", "esmfold2", "mol1", "mol-1", "opendde", "protenix", "rf3"}:
         return frozenset({"plddt", "pae", "pde"})
     if kind in {"alphafold2", "esmfold"}:
         return frozenset({"plddt", "pae"})

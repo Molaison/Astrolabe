@@ -980,7 +980,7 @@ def _coerce_chain_pair_scores(summary_confidences: dict[str, Any] | None) -> dic
     return chain_pair_scores or None
 
 
-def _rf3_sample_metrics(summary, confidences):
+def _rf3_sample_metrics(summary, confidences, structure=None, polymer_chains=()):
     for name, unit in (
         ("ptm", "fraction"), ("iptm", "fraction"), ("ranking_score", "unitless"),
         ("overall_plddt", "percent"), ("overall_pae", "angstrom"), ("overall_pde", "angstrom"),
@@ -991,7 +991,17 @@ def _rf3_sample_metrics(summary, confidences):
     for name in ("chain_pair_pae", "chain_pair_pae_min", "chain_pair_pde", "chain_pair_pde_min"):
         if summary.get(name) is not None:
             yield Metric(name, np.asarray(summary[name], dtype=float), "angstrom", (chain, chain))
-    # Foundry's full sidecar uses simplified token indexes, not residue numbers.
+    if structure is not None and "native_atoms" in confidences:
+        from astrolabe.evaluators.rf3_samples import rf3_native_sample_metrics
+
+        try:
+            native = rf3_native_sample_metrics(structure, confidences, polymer_chains)
+        except (OSError, KeyError, ValueError) as error:
+            logging.getLogger(__name__).warning("RF3 %s sample axes unavailable: %s", structure, error)
+        else:
+            yield from native
+            return
+    # Older Foundry sidecars expose global token indices without residue IDs.
     token = Axis("token")
     if confidences.get("pae") is not None:
         yield Metric("pae", np.asarray(confidences["pae"], dtype=float), "angstrom", (token, token))
@@ -1002,7 +1012,7 @@ def _rf3_sample_metrics(summary, confidences):
         )
 
 
-def _rf3_archive_predictions(state, response):
+def _rf3_archive_predictions(state, response, polymer_chains=()):
     selected_structure = Path(response.predicted_structure_path)
     if response.ranking_scores_path is None:
         # Older transports only exposed a single, already-selected artifact.
@@ -1017,7 +1027,7 @@ def _rf3_archive_predictions(state, response):
         )
         sample = SamplePrediction(
             key, selected_structure if selected_structure.is_file() else None,
-            tuple(_rf3_sample_metrics(summary or {}, confidences)),
+            tuple(_rf3_sample_metrics(summary or {}, confidences, selected_structure, polymer_chains)),
         )
         return StatePrediction(state, (sample,), key)
 
@@ -1052,7 +1062,8 @@ def _rf3_archive_predictions(state, response):
             json.loads(confidence_path.read_text(encoding="utf-8"))
             if confidence_path.is_file() else {}
         )
-        samples.append(SamplePrediction(key, structure, tuple(_rf3_sample_metrics(summary, confidences))))
+        metrics = tuple(_rf3_sample_metrics(summary, confidences, structure, polymer_chains))
+        samples.append(SamplePrediction(key, structure, metrics))
 
     # The vendor dumps row order before max(...), which uses the first tied row.
     # Mixed missing/explicit ranks aren't enough to reconstruct this selection.
@@ -1205,7 +1216,10 @@ class RoseTTAFold3Evaluator(Evaluator):
         with span("evaluator.prepare_output", backend=backend):
             scores = self._prepare_output(outputs, inputs, archive=archive)
             predictions = tuple(
-                _rf3_archive_predictions(state, response)
+                _rf3_archive_predictions(state, response, {
+                    chain.id for chain in (*inputs[state].protein_chains,
+                                           *inputs[state].rna_chains, *inputs[state].dna_chains)
+                })
                 for state, response in outputs.items()
             )
         return scores, predictions
@@ -1342,6 +1356,7 @@ class RoseTTAFold3Evaluator(Evaluator):
                 ),
                 rf3_overrides=request_overrides,
                 ground_truth_conformer_replace=tuple(replace_selections),
+                capture_confidence=archive is not None,
             )
         return requests
 

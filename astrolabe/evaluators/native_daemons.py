@@ -392,8 +392,10 @@ def _boltz_factory(settings: dict[str, Any]) -> Callable[[dict[str, Any]], Any]:
     })
 
     def predict(payload: Mapping[str, Any]) -> Any:
+        runner = owner["runner"]
         try:
-            owner["runner"].run_inference(payload["data"], payload["out_dir"])
+            run = runner.run_core_inference if payload.get("capture_samples") else runner.run_inference
+            run(payload["data"], payload["out_dir"])
         finally:
             if getattr(owner["runner"], "model_module", None) is not None:
                 model_state.update(weights_loaded=True, model_load_count=1)
@@ -503,6 +505,11 @@ class NativeBoltz1Runner:
     def run_inference(self, data, out_dir):
         return self._client.request(
             {"operation": "run_inference", "data": data, "out_dir": Path(out_dir)}
+        )
+
+    def run_core_inference(self, data, out_dir):
+        return self._client.request(
+            {"operation": "run_inference", "data": data, "out_dir": Path(out_dir), "capture_samples": True}
         )
 
     def shutdown(self) -> None:

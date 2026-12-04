@@ -956,9 +956,18 @@ def _validate_configured_losses(run_module: Any, cfg: Any):
     ).get("mode", "serial") == "isolated"
     search = _plain_mapping(cfg.get("search"))
     frozen = search.get("prediction_artifact") == _FROZEN_AF3
-    evaluator_terms = _plain_mapping(_plain_mapping(cfg.get("evaluator")).get("evaluator_terms"))
-    evaluator_kind = str(_plain_mapping(evaluator_terms.get(stage.get("evaluator"))).get("_type", "")).strip().lower()
-    sample_metrics = configured_sample_metrics(evaluator_kind)
+    evaluator_section = cfg.get("evaluator") or {}
+    evaluator_terms = evaluator_section.get("evaluator_terms") or {}
+    evaluator_term = evaluator_terms.get(stage.get("evaluator")) or {}
+    evaluator_kind = str(evaluator_term.get("_type", "")).strip().lower()
+    sample_options = None
+    if evaluator_kind == "boltz":
+        from astrolabe.component_config import merge_component_config
+
+        sample_options = merge_component_config(
+            evaluator_section, ("boltz",), evaluator_term, family="evaluator", resolve=False,
+        )
+    sample_metrics = configured_sample_metrics(evaluator_kind, options=sample_options)
     if sample_metrics and run_module._selects_hipae(cfg):
         sample_metrics = frozenset()
     retain_pde_matrix = search.get("retain_pde_matrix", False)

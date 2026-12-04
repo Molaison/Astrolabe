@@ -35,7 +35,7 @@ class _BoltzCorePocket(dict):
     """Projected protein pocket, before assigning Boltz input-chain IDs."""
 
 
-def _boltz_core_sample(score_path, score):
+def _boltz_core_sample(score_path, score, physical_chains):
     stem = score_path.stem
     if not re.fullmatch(r"confidence_.+_model_\d+", stem):
         return None
@@ -49,9 +49,9 @@ def _boltz_core_sample(score_path, score):
     ]
     if "confidence_score" in score:
         metrics.append(Metric("ranking_score", float(score["confidence_score"]), "native"))
-    # The writer uses the same record ID and confidence rank for every file;
-    # token labels are not stored in the NPZ files.
-    token_axis = Axis("token")
+    from astrolabe.evaluators.boltz_samples import boltz1_sample_axis
+
+    token_axis = boltz1_sample_axis(path, physical_chains)
     for field, axes, unit in (("plddt", (token_axis,), "fraction"),
                               ("pae", (token_axis, token_axis), "angstrom"),
                               ("pde", (token_axis, token_axis), "angstrom")):
@@ -186,7 +186,10 @@ class BoltzEvaluator(Evaluator):
     @local_evaluator_guard("boltz1", "model_runner")
     def run_function(self, input_feat):
         for oligo_name, cplx_input in input_feat.items():
-            self.model_runner.run_inference(cplx_input["data"], cplx_input["out_dir"])
+            run = self.model_runner.run_inference
+            if cplx_input.get("core", False):
+                run = getattr(self.model_runner, "run_core_inference", run)
+            run(cplx_input["data"], cplx_input["out_dir"])
         return input_feat
 
     def prepare_input(self, inputs, runtime_config, *, core=False):
@@ -210,6 +213,7 @@ class BoltzEvaluator(Evaluator):
             data = self.model_runner.featurize_data(sequence_dir / yaml_file, out_dir)
             result[oligo_name]["out_dir"] = out_dir
             result[oligo_name]["data"] = data
+            result[oligo_name]["core"] = core
         input_feat = result
         return result
 
@@ -234,7 +238,7 @@ class BoltzEvaluator(Evaluator):
             scores = [json.loads(path.read_text()) for path in score_paths]
             if core:
                 samples = tuple(sample for path, score in zip(score_paths, scores, strict=True)
-                                if (sample := _boltz_core_sample(path, score)) is not None)
+                                if (sample := _boltz_core_sample(path, score, chain2input_chain)) is not None)
                 selected = next((sample.key for sample in samples if sample.structure == pathlib.Path(best_model)), None)
                 if samples:
                     predictions.append(StatePrediction(oligo_name, samples, selected))

@@ -733,10 +733,15 @@ class Boltz1Runner:
     def run_inference(self, data, out_dir):
         self.run_prediction(data, out_dir)
 
+    def run_core_inference(self, data, out_dir):
+        self.run_prediction(data, out_dir, capture_samples=True)
+
     def run_prediction(
         self,
         data,
         out_dir,
+        *,
+        capture_samples=False,
     ):
         # Load processed data
         processed_dir = out_dir / "processed"
@@ -767,7 +772,12 @@ class Boltz1Runner:
                 raise ValueError(msg)
         self.load_model_once()
         # Create prediction writer
-        pred_writer = BoltzWriter(
+        writer = BoltzWriter
+        if capture_samples:
+            from astrolabe.evaluators.boltz_samples import Boltz1SampleWriter
+
+            writer = Boltz1SampleWriter
+        pred_writer = writer(
             data_dir=processed.targets_dir,
             output_dir=out_dir / "predictions",
             output_format=self.output_format,
