@@ -696,6 +696,7 @@ class LigandMPNN:
                         "native_sample_count": int(sampling_probs_stack.shape[0]),
                         "native_input_sequence": native_seq,
                         "native_residue_ids": tuple(encoded_residues),
+                        "effective_bias": feature_dict["bias"][0].cpu(),
                     }
                 output_dict["_runtime_chain_letters"] = chain_letters_list
                 outputs_by_path[str(pdb)] = output_dict

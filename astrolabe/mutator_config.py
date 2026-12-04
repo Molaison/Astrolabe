@@ -28,7 +28,7 @@ MUTATOR_DEFAULTS = {
     "proton_pottsmpnn": ("ProtonPottsMPNN",), "proton-pottsmpnn": ("ProtonPottsMPNN",),
     "vdm_pair": ("VDMPair",), "vdm_proton": ("ProtonPottsMPNN",),
     "dynamicmpnn": ("DynamicMPNN",), "carbondesign": ("CarbonDesign",),
-    "nemo": ("NeMO",),
+    "nemo": ("NeMO",), "membranempnn": ("LigandMPNN", "MembraneMPNN"),
     "dplm": ("DPLM",), "nampnn": ("NAMPNN",),
 }
 
@@ -52,6 +52,7 @@ PROPOSAL_ADAPTERS = {
     "vdm_pair": "vdm_pair",
     "vdm_ligand": "vdm_ligand",
     "nemo": "native_sequence",
+    "membranempnn": "native_sequence",
 }
 MPNN_BACKENDS = {
     "ligandmpnn": "mpnn",
@@ -248,15 +249,21 @@ def validate_proposal_batch(cfg, stages, terms, evaluator_terms, *,
     mutator = cfg.get("mutator") or {}
     ordinary_mutation_mode(mutator)
     raw = mutator.get("proposal_batch") if isinstance(mutator, Mapping) else None
-    nemo_aliases = {
-        alias for alias, term in (effective_mutators or {}).items()
-        if mutator_implementation(term) == "nemo"
+    exclusive = {
+        "nemo": "NeMO",
+        "membranempnn": "MembraneMPNN",
     }
-    if nemo_aliases:
+    exclusive_aliases = {
+        alias: exclusive[kind]
+        for alias, term in (effective_mutators or {}).items()
+        if (kind := mutator_implementation(term)) in exclusive
+    }
+    if exclusive_aliases:
+        methods = ", ".join(sorted(set(exclusive_aliases.values())))
         if raw is not None or cfg.get("search") is not None or cfg.get("recovery") is not None:
-            raise ValueError("NeMO supports ordinary runs and single proposals, not proposal_batch, typed search or durable recovery")
-        if (cfg.get("initializer") or {}).get("sequence_designer") in nemo_aliases:
-            raise ValueError("NeMO does not initialize sequences; it needs a bound parent sequence and backbone")
+            raise ValueError(f"{methods} supports ordinary runs and single proposals, not proposal_batch, typed search or durable recovery")
+        if (cfg.get("initializer") or {}).get("sequence_designer") in exclusive_aliases:
+            raise ValueError(f"{methods} needs a bound parent sequence and backbone; it cannot initialize sequences")
         default = stages.get("default") or {}
         for stage, options in stages.items():
             if not isinstance(options, Mapping):
@@ -264,10 +271,11 @@ def validate_proposal_batch(cfg, stages, terms, evaluator_terms, *,
             effective = {**default, **{key: value for key, value in options.items() if value is not None}}
             aliases = effective.get("mutators") or []
             aliases = [aliases] if isinstance(aliases, str) else aliases
-            if not nemo_aliases.intersection(aliases):
+            selected = [exclusive_aliases[alias] for alias in aliases if alias in exclusive_aliases]
+            if not selected:
                 continue
             if len(aliases) != 1 or effective.get("transition_consistency_gate"):
-                raise ValueError(f"stages.{stage}: NeMO requires an exclusive stage without probability blending")
+                raise ValueError(f"stages.{stage}: {selected[0]} requires an exclusive stage without probability blending")
     if raw is None:
         for alias, term in (effective_mutators or {}).items():
             if mutator_implementation(term) == "vdm_pair" and (term.get("parameters") or {}).get("sample_bank"):

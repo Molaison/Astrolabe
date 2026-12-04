@@ -25,28 +25,6 @@ def _read_json(path):
     return json.loads(Path(path).read_text())
 
 
-def _reference_membrane_depths(structure_path, reference_path, *, chain, reference_chain):
-    """Fit full chains in the declared residue order and return aligned Cα z."""
-    import numpy as np
-
-    from astrolabe.core.repeat_symmetry import (
-        apply_transform, kabsch_transform, load_structure, protein_residues,
-    )
-
-    current = protein_residues(load_structure(structure_path), chain)
-    reference = protein_residues(load_structure(reference_path), reference_chain)
-    if len(current) != len(reference) or len(current) < 3:
-        raise ValueError("Membrane reference fitting requires full-length corresponding chains.")
-    source = np.asarray([residue["CA"].coord for residue in current], dtype=float)
-    target = np.asarray([residue["CA"].coord for residue in reference], dtype=float)
-    if not (np.isfinite(source).all() and np.isfinite(target).all()):
-        raise ValueError("Membrane reference fitting requires finite coordinates.")
-    if any(np.linalg.matrix_rank(coords - coords.mean(axis=0)) < 2 for coords in (source, target)):
-        raise ValueError("Membrane reference fitting requires non-collinear Cα coordinates.")
-    rotation, translation = kabsch_transform(source, target)
-    return apply_transform(source, rotation, translation)[:, 2]
-
-
 def audit(input_path, stats_path, proposal_path, structure_path, config_path, indices, targets=None,
           *, bias_update="capped", include_replay_inputs=False, surface_only=False, selected_structures=None,
           project_fixed_targets=False, require_presence=()):
@@ -152,6 +130,7 @@ def audit(input_path, stats_path, proposal_path, structure_path, config_path, in
         raise ValueError("Retained bias profiles and configured weights disagree with the native input.")
     composition_masks = masks
     if surface_only:
+        from astrolabe.selectors.membrane import reference_membrane_depths
         from astrolabe.selectors.surface import protein_chain_surface
 
         expected = "protein_surface(core_cutoff=4.0, surface_cutoff=2.0, use_sc_neighbors=True)"
@@ -163,7 +142,7 @@ def audit(input_path, stats_path, proposal_path, structure_path, config_path, in
             surface = torch.as_tensor(protein_chain_surface(
                 model, "A", core_cutoff=4.0, surface_cutoff=2.0, use_sc_neighbors=True,
             ))
-            depths = torch.as_tensor(_reference_membrane_depths(
+            depths = torch.as_tensor(reference_membrane_depths(
                 path, membrane["reference_path"], chain="A", reference_chain=membrane.get("reference_chain", "A"),
             ))
             if surface.shape != mutable.shape or depths.shape != mutable.shape:

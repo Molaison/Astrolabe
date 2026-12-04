@@ -424,24 +424,26 @@ def _validate_nonstandard_backend_compat(args, stage_manager) -> None:
         if alias:
             used_aliases.add(str(alias))
 
-    non_af3: list[str] = []
+    ligand_only = all(entry.get("kind") == "ligand" for entry in aliases.values())
+    unsupported: list[str] = []
     for alias in sorted(used_aliases):
         conf = evaluator_terms.get(alias)
         if conf is None:
-            non_af3.append(f"{alias}=<undefined>")
+            unsupported.append(f"{alias}=<undefined>")
             continue
         try:
             typ = str(conf.get("_type") or "").strip().lower()
         except Exception:
             typ = str(getattr(conf, "_type", "") or "").strip().lower()
-        if typ != "alphafold3":
-            non_af3.append(f"{alias}={typ or '<unknown>'}")
-    if non_af3:
+        # The archive reader validates single-CCD ligand identity against the
+        # supplied coordinates; it does not ask a non-AF3 model to encode CCD.
+        if typ != "alphafold3" and not (ligand_only and typ == "generated_structure"):
+            unsupported.append(f"{alias}={typ or '<unknown>'}")
+    if unsupported:
         raise ValueError(
-            "nonstandard_residues is configured, but stage evaluators are not AF3. "
-            "Current evaluators: "
-            + ", ".join(non_af3)
-            + ". Nonstandard residues currently require evaluator _type=Alphafold3 only."
+            "nonstandard_residues is not supported by these stage evaluators: "
+            + ", ".join(unsupported)
+            + ". Use AlphaFold3 for native input, or generated_structure for ligand-only coordinate replay."
         )
 
 

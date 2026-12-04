@@ -409,6 +409,7 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
             "mpnn",
             "ligandmpnn",
             "grouped_ligandmpnn",
+            "membranempnn",
             "proteinmpnn",
             "multistateproteinmpnn",
             "multistate_proteinmpnn",
@@ -419,6 +420,9 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
     ):
         req_env_keys.add("weight_path.ligandmpnn")
         req_imports.add("prody")
+
+    if any(t.lower() == "membranempnn" for t in mutator_types_used):
+        req_imports.update({"pyrosetta", "scipy"})
 
     dplm_defaults = (task_cfg.get("mutator") or {}).get("DPLM") or {}
     dplm_options = [
@@ -776,7 +780,7 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
             "required by RFD3 initializer subprocess",
         )
     if any(
-        t.lower() in {"mpnn", "ligandmpnn", "grouped_ligandmpnn"}
+        t.lower() in {"mpnn", "ligandmpnn", "grouped_ligandmpnn", "membranempnn"}
         for t in mutator_types_used
     ):
         _note_env(["weight_path.ligandmpnn"], "required by MPNN mutator checkpoints")

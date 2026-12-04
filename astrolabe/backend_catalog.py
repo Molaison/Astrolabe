@@ -58,7 +58,7 @@ BACKENDS = (
     Backend("ligandmpnn", "mutator",
             ("mpnn", "ligandmpnn", "grouped_ligandmpnn", "ProteinMPNN", "MultistateProteinMPNN",
              "multistate_proteinmpnn", "FarApartTiedMultitargetLigandMPNN",
-             "far_apart_tied_multitarget_ligandmpnn"),
+             "far_apart_tied_multitarget_ligandmpnn", "membranempnn"),
             ("ligandmpnn",), "daemon", "The owner retains the selected MPNN model subtype."),
     Backend("proton_pottsmpnn", "mutator",
             ("proton_pottsmpnn", "Proton-PottsMPNN"), ("proton_pottsmpnn",), "daemon",

@@ -19,7 +19,7 @@ from astrolabe.mutator_config import PROTEIN_MPNN_MODEL_TYPES
 
 
 _RNA = frozenset({'drfold2', 'numonomer', 'zfold', 'rnabpflow'})
-_MPNN = frozenset({'mpnn', 'ligandmpnn', 'grouped_ligandmpnn', 'ProteinMPNN',
+_MPNN = frozenset({'mpnn', 'ligandmpnn', 'grouped_ligandmpnn', 'ProteinMPNN', 'membranempnn',
                   'MultistateProteinMPNN', 'multistate_proteinmpnn',
                   'FarApartTiedMultitargetLigandMPNN', 'far_apart_tied_multitarget_ligandmpnn'})
 _MPNN_CHECKPOINTS = {
@@ -256,6 +256,10 @@ def _validate_common_options(family, kind, cfg, root, *, allow_unresolved=False)
             enum('enforce_mutation_distribution', {'raw_log_probs', 'sampling_probs'})
             numeric('supplemental_structure_weight', integer=False)
             numeric('entropy_cutoff', integer=False, nullable=True)
+            if normalized == 'membranempnn':
+                numeric('batch_size', 1)
+                numeric('membrane_rounds', 1)
+                text('membrane_reference_chain')
         elif normalized == 'nemo':
             from astrolabe.nemo_assets import option_errors
 
@@ -892,6 +896,34 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
                     if value(field) not in _MISSING:
                         asset(field)
         elif normalized_kind in {name.lower() for name in _MPNN}:
+            if normalized_kind == 'membranempnn':
+                asset('membrane_reference', required=True)
+                choice('model_type', {'per_residue_label_membrane_mpnn'}, 'per_residue_label_membrane_mpnn')
+                choice('bias_mode', {'additive'}, 'additive')
+                # These inputs would change/replace the request constructed from
+                # the parent, position selector and fixed five-layer recipe.
+                for field in (
+                    'bias_AA_per_residue', 'bias_AA_per_residue_multi', 'chains_to_design',
+                    'design_pattern', 'design_pattern_range', 'fixed_residues', 'fixed_residues_multi',
+                    'global_transmembrane_label', 'homo_oligomer', 'parse_these_chains_only',
+                    'pdb_path', 'pdb_path_multi', 'redesigned_residues', 'redesigned_residues_multi',
+                    'symmetry_residues', 'symmetry_weights', 'transmembrane_buried',
+                    'transmembrane_interface', 'zero_indexed',
+                ):
+                    raw = value(field)
+                    if raw not in _MISSING and raw not in (False, {}, []) and not (
+                        allow_unresolved and isinstance(raw, str) and '${' in raw
+                    ):
+                        fail(field, 'is owned by the guided five-layer recipe or is not supported')
+                for field in (
+                    'composition_mode', 'enforce_mutation_num', 'enforce_mutation_distribution',
+                    'entropy_cutoff', 'fallback_to_all_mutable_if_selector_empty',
+                    'map_sequence_positions_to_pdb_residues', 'membrane_selector', 'membrane_label',
+                    'membrane_label_selectors', 'multistate', 'predocker', 'supplemental_structures',
+                    'supplemental_structure_weight',
+                ):
+                    if field in cfg:
+                        fail(field, 'is not a guided MembraneMPNN option')
             if normalized_kind == 'mpnn':
                 choice('multistate', {'probability', 'logits', 'tied'}, 'probability')
                 if value('multistate') == 'tied' and str(value('model_type')).lower() != 'protein_mpnn':
