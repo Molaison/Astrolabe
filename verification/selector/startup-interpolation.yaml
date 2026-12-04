@@ -1,0 +1,8 @@
+selector:
+  expression: 'positions("2-3", protomer="A") and not positions(3)'
+mutator:
+  mutator_terms:
+    MCMC:
+      position_selector:
+        identity: chain
+        expression: ${selector.expression}

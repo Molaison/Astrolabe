@@ -11,8 +11,9 @@ sibling-supply and recovery readers. Public `chain` still means a design
 protomer position. No new collection type, identity option, proposal field,
 receipt version or `design/types.py` change was introduced.
 
-Removed: the unused top-level `selector` namespace from base, ligand example
-and all 13 expanded fixtures; the old registry expression-environment builder
+Removed: the retired `selector.selector_terms` entries and their empty top-level
+`selector` wrappers from base, ligand example and all 13 expanded fixtures;
+the old registry expression-environment builder
 and its two unused enumerators; duplicate registration `name`; unused native
 Pose/path-only declarations; the unread expression string in Mutator score
 contexts and its construction argument. Remaining score-context keys are
@@ -94,7 +95,7 @@ No mock evaluator or fabricated confidence values were supplied.
 | --- | --- | --- |
 | Public config, including clean `/tmp` working directory | Exit 0; effective config contains the requested expression/identity and no `selector_terms`; no output/raw directory created | `dry-run.log`, `final-clean-dry-run.log`, `preflight-no-output.log` |
 | Config family inventory | Base and ligand example have no top-level `selector`; all 13 expanded fixtures lack it; the ligand example still calls registered `ligand_unsat()` | `config-inventory.log` |
-| Stale namespace, unknown namespace field, unknown spec metadata, complex Mutator identity | All four public dry runs exit 2 with the relevant configuration path; none create run output | `negative-exits.tsv`, `{stale,unknown,unused-spec,complex}.log` |
+| Original `e518aca` checks: stale namespace, unknown namespace field, unknown spec metadata, complex Mutator identity | All four public dry runs exited 2 with the relevant configuration path; none created run output. The top-level namespace rejection is superseded by the correction below | `negative-exits.tsv`, `{stale,unknown,unused-spec,complex}.log` |
 | Public `select()` replay | Intersection on AB.A2/AC.A2: complex empty; chain both physical A2 copies; segment additionally AB.B1. Reversed input gives the same memberships. Ligand map/no-map cases also printed | `identity-replay.log` |
 | Real chain selector → MCMC → decision | Two CSV rows (root + proposal); only A2 changes, C→A; proposal rejected under the existing objective/acceptance settings | `trajectory.log`, `trajectory/daily_task_control/001_run/{config.yaml,scores.csv}` |
 | Segment selector → sibling supply → Trial | Four CSV rows; all three attempts rejected. One supply, draw indices 0/1/2, parent revision 0 throughout; every realized edit is A2. Three draw positions contain two distinct candidates and one duplicate | `verified-batch.log`, `verified-batch/daily_task_control/001_run/proposal_steps/`, `observed-public-results.log` |
@@ -105,6 +106,10 @@ No mock evaluator or fabricated confidence values were supplied.
 | Final registration shape | 31 leaves, 29 true declarations; seven retained metadata fields; removed helpers absent; native file leaves retain their explicit backend requirements without old Pose/path flags | `final-registry.log` |
 
 ## Acceptance ledger
+
+This table records the original consumer audit. The independent-review correction
+and its applicable acceptance evidence follow below; the original rejection of
+arbitrary top-level `selector` fields is not a retained contract.
 
 | ID | Status | Command / entry and observation | Evidence / limit |
 | --- | --- | --- | --- |
@@ -140,3 +145,89 @@ The acceptance TSV's existing seven-column/unique-ID check also passed (46 rows;
 - The ligand example still emits its pre-existing Hydra `_self_` warning; this change does not alter that example's composition order.
 - Cold **terminal** resume is covered; interrupted/in-flight native recovery is not. Loss axis/native geometry/PyRosetta/HOLE algorithms and GPU backends were source-audited where relevant but not newly run. Existing parent-bound declarations are retained promises, not numerical backend reproducibility claims.
 - No unit tests, hash tests, subagents, pushes, main integration or Beads closure were performed.
+
+## Independent-review regression: interpolation sources (2026-12-04)
+
+Baseline `e518aca` rejected any top-level `selector` key, including a valid
+OmegaConf interpolation source. The correction belongs solely to
+`startup_validation.py::validate_startup_config`: reject the presence of the
+retired `selector.selector_terms` path, including an empty mapping, while leaving
+other top-level `selector` values available to actual consumers. No registry,
+`parent_bound` declaration, sibling-supply or recovery code changed.
+
+Both checked-in overlays use the existing 20-residue Sequence/MCMC fixture,
+seed 17, two steps, one repeat and the unchanged one-edit stage budget.
+[`startup-interpolation.yaml`](startup-interpolation.yaml) supplies
+`selector.expression: 'positions("2-3", protomer="A") and not positions(3)'` and
+the active `MCMC.position_selector` has `identity: chain` and
+`expression: ${selector.expression}`.
+[`startup-retired-terms.yaml`](startup-retired-terms.yaml) differs only by adding
+`selector.selector_terms: {}`. The active Mutator's merged selector is resolved
+and parsed by `selected_selector_backends()` during startup; this is a real
+consumer configuration, not an unused string in an otherwise empty config.
+
+Actual environment: f102.hn.org, existing host interpreter
+`/xcf26/zpzeng/miniconda/envs/alphafold3/bin/python` (Python 3.11).
+The public module entry selects this worktree without changing the installed
+launcher. No container, model, GPU, queue or subagent is used for these dry runs.
+Raw logs are retained under
+`/tmp/astrolabe-six/selector/.codex-tasks/selector-regression/`, outside the commit.
+Exact command form, executed before and after the code change:
+
+```bash
+cd /tmp/astrolabe-six/selector
+TASK_PY=/xcf26/zpzeng/miniconda/envs/alphafold3/bin/python
+TASK_EVIDENCE="$PWD/.codex-tasks/selector-regression"
+# Before the correction TASK_PHASE=baseline; afterwards TASK_PHASE=fixed.
+TASK_PHASE=fixed
+"$TASK_PY" -B -m astrolabe run \
+  --standalone tests/fixtures/daily_task_config/valid_protein.yaml \
+  --overlay verification/selector/startup-interpolation.yaml \
+  --no-chdir --print-config --dry-run -- \
+  "out_dir=$TASK_EVIDENCE/$TASK_PHASE-valid-out" \
+  "raw_model_results_dir=$TASK_EVIDENCE/$TASK_PHASE-valid-raw" \
+  > "$TASK_EVIDENCE/$TASK_PHASE-valid.log" 2>&1
+"$TASK_PY" -B -m astrolabe run \
+  --standalone tests/fixtures/daily_task_config/valid_protein.yaml \
+  --overlay verification/selector/startup-retired-terms.yaml \
+  --no-chdir --print-config --dry-run -- \
+  "out_dir=$TASK_EVIDENCE/$TASK_PHASE-retired-out" \
+  "raw_model_results_dir=$TASK_EVIDENCE/$TASK_PHASE-retired-raw" \
+  > "$TASK_EVIDENCE/$TASK_PHASE-retired.log" 2>&1
+git diff --check
+```
+
+| Input | Baseline `e518aca` | Corrected behavior | Evidence under the regression directory |
+| --- | --- | --- | --- |
+| Active MCMC interpolates top-level `selector.expression` | Exit 2, blanket `selector: obsolete namespace` error | Exit 0; printed config retains both the expression and the active Mutator interpolation | `baseline-valid.log`, `fixed-valid.log`, `exit-codes.tsv` |
+| Same input plus `selector.selector_terms: {}` | Exit 2 | Exit 2, `selector.selector_terms: obsolete namespace` | `baseline-retired.log`, `fixed-retired.log`, `exit-codes.tsv` |
+| Output paths for all four invocations | No run/output directory created | No run/output directory created | `no-output.log` |
+
+The rejected command reaches startup validation from `cli.py::_cmd_run` and
+fails there; `_run_from_config` is reached only after the dry-run branch returns.
+The successful control returns the composed config. These observations establish
+configuration acceptance/rejection before model initialization, not model
+execution or a newly qualified MCMC trajectory.
+
+The same-class source search covered `astrolabe`, `config`, `scripts`, `docs`,
+`verification` and `tests`, excluding vendor code. Searches for `selector_terms`,
+obsolete-namespace messages, top-level `selector` claims and mapping
+membership/get/pop/index uses found one blanket source rejection, now narrowed.
+Both affected implementation-ledger paragraphs and the Selector consumer document
+now distinguish the retired path from interpolation sources. Consumer-local Loss
+selectors and Mutator expression/identity validation remain in their owners.
+
+| Applicable ID | Status | Command / entry and observed result | Evidence / boundary |
+| --- | --- | --- | --- |
+| B1 / F1 | PASS | `git log`, `git worktree list`, `bd show Astrolabe-8pm.5.3`, `bd show Astrolabe-8pm.5.4`, scoped `rg` and source inspection; reuse the existing startup validator and active Mutator consumer | Existing owner and original open Beads records; no new execution path |
+| B5 / C6 / D1 / D2 | PASS | Both public `run --print-config --dry-run` commands above; valid interpolation exits 0, retired path exits 2 before model initialization | Checked-in overlays, `fixed-valid.log`, `fixed-retired.log`, `no-output.log`; no new CLI/default |
+| F2 / F3 | PASS | `git status --short --branch`, scoped `git diff`, `git diff --check`; retain the assigned branch/worktree and stage only the six correction files | `codex/arch-six-selector`; ignored raw logs, no main integration or push |
+| F4 | PASS | Consumer documentation and both implementation-ledger paragraphs match the public CLI result | `09_selector.md`, `architecture_convergence.md`, both overlays and this record |
+| F5 / G1 / G3 | PASS | Reproduced the valid input's exit 2 at `e518aca`; identical public command exits 0 after the correction, while the retired-path control remains exit 2 | All four before/after logs and `exit-codes.tsv`; no unit tests or hash checks |
+| F6 / G2 | PASS | Scoped `rg` audit of retired-path messages and top-level selector mapping access; the sole blanket rejection and corresponding documentation corrected | Source diff and updated consumer/ledger paragraphs; `parent_bound` unchanged |
+| G6 | PASS | Commands, exact inputs, environment, outcomes and qualification boundary recorded here | This correction establishes public startup behavior only |
+| A1–A6 / B2–B4 / C1–C5 / C7 / D3–D7 / E1–E9 / G4–G5 | N/A | No component/proposal/scoring/search algorithm, backend capability, runtime, installation, output schema, scientific result or uncertain work changes | No native-model/GPU, numerical-equivalence, performance or production qualification claimed |
+
+The broader original consumer review and its recorded limits remain as documented
+above. This correction does not rerun its native or trajectory evidence. Beads
+remain open; no subagents, unit tests, hash checks, vendor edits or push occurred.

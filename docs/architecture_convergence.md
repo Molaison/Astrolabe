@@ -1447,9 +1447,10 @@ the Selector. The resolver considers the Mutators and explicit confidence Losses
 the same merged term/type defaults and legacy `mutator.selector_expression` alias
 lookup as construction. A position selector supplied by the merged term takes
 precedence. The derived `mutator.selectors` map is not a second public selector
-namespace. The unused top-level `selector` namespace, including
-`selector.selector_terms`, is removed from base/example configs and generated
-fixtures and rejected at startup. Callable leaves come from `SelectorRegistry`.
+namespace. The retired `selector.selector_terms` namespace is removed from
+base/example configs and generated fixtures and rejected at startup. Other
+top-level `selector` values may supply OmegaConf interpolations to actual
+consumers. Callable leaves come from `SelectorRegistry`.
 
 | Sequence/MCMC control (PyRosetta global flag off) | `86c4f76` plan | New plan |
 | --- | --- | --- |
@@ -3015,8 +3016,10 @@ The [consumer table](development/09_selector.md#selector-consumers) makes public
 Loss axes, score summaries and Beam proposal validation keep their respective
 consumers; no collection layer or direct Selector-based search retention was added.
 
-The unused `selector` config namespace is removed from base/example/13 expanded
-fixtures and rejected at startup. Unused registry environment helpers, duplicate
+The unused `selector.selector_terms` config namespace is removed from
+base/example/13 expanded fixtures and rejected at startup. Other top-level
+`selector` values remain valid as OmegaConf interpolation sources for real
+consumers. Unused registry environment helpers, duplicate
 registration name, native Pose/path declarations and unread expression strings
 in Mutator score contexts are removed. The two actual `parent_bound` readers
 remain: same-parent sibling supply and the stricter portable-recovery preflight.
@@ -3026,5 +3029,10 @@ Immediate CPU public CLI evidence covers stale-key rejection, real A2-only
 chain/segment MCMC proposals, same-parent reuse on rejection, invalidation on
 accepted-parent change and same-code cold terminal recovery without new
 evaluation. See [commands, results, acceptance IDs and limits](../verification/selector/consumer-paths.md).
+The independent-review correction narrows startup rejection to
+`selector.selector_terms`; the same public `run --dry-run` accepts a top-level
+`selector.expression` interpolated by active MCMC and rejects the retired path
+before model initialization. The linked record retains both regression inputs
+and before/after commands. No `parent_bound` declaration or consumer changed.
 No native structure backend, GPU, unit or hash test was run. Beads remain open;
 the assigned worktree is ready for integration, not merged or pushed.

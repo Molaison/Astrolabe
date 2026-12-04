@@ -296,9 +296,10 @@ def validate_startup_config(
     raw = OmegaConf.to_container(cfg, resolve=False) if OmegaConf.is_config(cfg) else dict(cfg)
     if not isinstance(raw, dict):
         raise StartupValidationError("config: expected a mapping")
-    if "selector" in raw:
+    selector = raw.get("selector")
+    if isinstance(selector, Mapping) and "selector_terms" in selector:
         errors.append(
-            "selector: obsolete namespace (including selector.selector_terms); "
+            "selector.selector_terms: obsolete namespace; "
             "configure position_selector on the Mutator or selector/left/right on the Loss. "
             "Callable leaves are registered in SelectorRegistry, not config aliases"
         )
