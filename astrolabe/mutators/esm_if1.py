@@ -14,7 +14,7 @@ from esm2.inverse_folding.util import get_atom_coords_residuewise, CoordBatchCon
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
 from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import ProtomerTypes
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.model_execution import (
     host_result,
     ExecutionMode,
@@ -208,7 +208,7 @@ class ESMIF1Mutator(Mutator):
     def prepare_mutation_input(
         self,
         protomer,
-        evaluation_scores: StandardScores,
+        evaluation_scores: Scores,
         runtime_config: Dict[str, Any],
     ):
 

@@ -873,7 +873,7 @@ def proton_state_gap(eval_result, chains, proton_config, local_residues=None, re
     if selector is not None and local_residues is not None:
         raise ValueError("Use either selector or local_residues for a Proton state gap")
     return {name: _finite(_proton_sequence(
-        eval_result.complex_paths[name], chains=chains, proton_config=proton_config,
+        eval_result.artifacts.structures[name], chains=chains, proton_config=proton_config,
         local_residues=(_scored_centers(selector, selector_context, name, chains)
                         if selector is not None else local_residues),
         residue_types=residue_types,
@@ -918,7 +918,7 @@ def ph_binding_endpoint(eval_result, metric, binder_chains, target_chains, local
     for name in eval_result.names:
         keys = (fixed_keys if selector is None else
                 _scored_centers(selector, selector_context, name, set(binder + target)))
-        path = Path(eval_result.complex_paths[name]).resolve(strict=True)
+        path = Path(eval_result.artifacts.structures[name]).resolve(strict=True)
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         kind = metric if metric in {"proton", "wyman"} else "rosetta"
         request = dict(kind=kind, path=str(path),

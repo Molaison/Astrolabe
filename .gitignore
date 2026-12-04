@@ -49,6 +49,7 @@ config/env.merged*.yaml
 build/
 dist/
 .pytest_cache/
+/.score-acceptance/
 # Local search index and retained private research artifacts are not releases.
 /.zvec-grep/
 /archive/

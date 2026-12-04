@@ -24,6 +24,7 @@ from astrolabe.evaluation_metric_reference import (
     EvaluatorMetricReferenceError, parse_score_expression,
 )
 from astrolabe.evaluators.evidence import resolve_evaluation_scalar
+from astrolabe.evaluators.scores import Scores
 from astrolabe.loss_config import (
     INTRINSIC_PARAMS, PAIR_PAE_LOSSES, SAMPLE_SELECTOR_LOSSES, TMSCORE_LOSSES,
     loss_needs_sample_evidence, loss_oligomers, loss_parameter_errors,
@@ -392,8 +393,10 @@ class LossEngine:
         stage_manager = self.runtime_context.stage_manager
         return getattr(stage_manager, "current_stage", None), self.runtime_context.step
 
-    def compute_loss(self, eval_result, runtime_config):
+    def compute_loss(self, eval_result: Scores, runtime_config):
         """Compute loss and record one aggregate execution unit."""
+        if not isinstance(eval_result, Scores):
+            raise TypeError("LossEngine requires the canonical scoped Scores contract")
         stage, step = self._event_context()
         with event_span(
             logger=logger,
@@ -442,7 +445,9 @@ class LossEngine:
         total_env.update(expr_values)
         return self.weighted_score(total_env, self.weighted_score_expression), total_env
 
-    def eval_score(self, eval_result, score_expression) -> float:
+    def eval_score(self, eval_result: Scores, score_expression) -> float:
+        if not isinstance(eval_result, Scores):
+            raise TypeError("Stage score expressions require the canonical scoped Scores contract")
         per_oligo_scores, per_terms_score = self._extract_scores_with_registry(
             eval_result
         )

@@ -86,7 +86,7 @@ def interface_motif_rmsd(eval_result, reference_complex, binder_chain,
         chains = resolve_selector_chain_ids(name, binder_chain)
         if len(chains) != 1:
             raise ValueError('binder_chain must resolve to exactly one prediction chain.')
-        prediction = _residues(_model(eval_result.complex_paths[name]), chains[0])
+        prediction = _residues(_model(eval_result.artifacts.structures[name]), chains[0])
         if len(prediction) != len(reference):
             raise ValueError('Reference and predicted binder must have equal residue coverage.')
         fit_positions = positions

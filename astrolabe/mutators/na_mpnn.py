@@ -9,7 +9,7 @@ import torch
 
 from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import ProtomerTypes, get_aa_order
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.mutators.base import Mutator
 from astrolabe.mutators.capabilities import PROTEIN_RNA_DNA, MutatorCapabilities
 from astrolabe.mutators.utils import (
@@ -129,7 +129,7 @@ class NAMPNNMutator(Mutator):
     def prepare_mutation_input(
         self,
         protomers,
-        evaluation_scores: StandardScores,
+        evaluation_scores: Scores,
         runtime_config,
     ) -> Dict[str, Dict[str, object]]:
         from astrolabe.mutators.proposal_specialized import coordinate_chains
@@ -408,7 +408,7 @@ class NAMPNNMutator(Mutator):
     def _schedule_probabilistic_mutations(
         self,
         mutation_output,
-        evaluation_scores: StandardScores,
+        evaluation_scores: Scores,
         budgets: dict[str, int],
         runtime_config,
         *,

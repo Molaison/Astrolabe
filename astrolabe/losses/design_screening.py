@@ -80,7 +80,7 @@ def _mean_bfactor(path: Path, *, chain_ids: Optional[set[str]] = None) -> float:
     supports_oligomer_specific=True,
 )
 def bfactor_mean(eval_result):
-    return {name: _mean_bfactor(Path(eval_result.complex_paths[name])) for name in eval_result.names}
+    return {name: _mean_bfactor(Path(eval_result.artifacts.structures[name])) for name in eval_result.names}
 
 
 @loss_registry.register(
@@ -91,7 +91,7 @@ def bfactor_mean(eval_result):
 def bfactor_mean_norm(eval_result):
     scores = {}
     for name in eval_result.names:
-        mean = _mean_bfactor(Path(eval_result.complex_paths[name]))
+        mean = _mean_bfactor(Path(eval_result.artifacts.structures[name]))
         scores[name] = float(mean / 100.0) if mean > 1.5 else float(mean)
     return scores
 
@@ -102,8 +102,8 @@ def bfactor_mean_norm(eval_result):
     supports_oligomer_specific=True,
 )
 def plddt_mean_norm(eval_result):
-    # StandardScores.plddt is assumed to already be in [0,1] in this codebase.
-    return {name: float(np.mean(eval_result['plddt'][name])) for name in eval_result.names}
+    # Scores.plddt is assumed to already be in [0,1] in this codebase.
+    return {name: eval_result.confidence.mean('plddt', name) for name in eval_result.names}
 
 
 @loss_registry.register(
@@ -112,7 +112,7 @@ def plddt_mean_norm(eval_result):
     supports_oligomer_specific=True,
 )
 def plddt_mean(eval_result):
-    return {name: float(np.mean(eval_result['plddt'][name])) for name in eval_result.names}
+    return {name: eval_result.confidence.mean('plddt', name) for name in eval_result.names}
 
 
 # BindCraft uses average binder-chain pLDDT >= 0.8 (as B-factor-derived proxy in many pipelines).
@@ -125,7 +125,7 @@ def plddt_mean(eval_result):
 def bindcraft_binder_plddt_norm(eval_result, binder_chain: str):
     scores = {}
     for name in eval_result.names:
-        mean = _mean_bfactor(Path(eval_result.complex_paths[name]), chain_ids={str(binder_chain)})
+        mean = _mean_bfactor(Path(eval_result.artifacts.structures[name]), chain_ids={str(binder_chain)})
         scores[name] = float(mean / 100.0) if mean > 1.5 else float(mean)
     return scores
 
@@ -141,7 +141,7 @@ def bindcraft_binder_plddt_norm(eval_result, binder_chain: str):
     supports_oligomer_specific=True,
 )
 def halludesign_plddt(eval_result):
-    return {name: _mean_bfactor(Path(eval_result.complex_paths[name])) for name in eval_result.names}
+    return {name: _mean_bfactor(Path(eval_result.artifacts.structures[name])) for name in eval_result.names}
 
 
 @loss_registry.register(
@@ -150,7 +150,7 @@ def halludesign_plddt(eval_result):
     supports_oligomer_specific=True,
 )
 def halludesign_plddt_chain_A(eval_result):
-    return {name: _mean_bfactor(Path(eval_result.complex_paths[name]), chain_ids={"A"}) for name in eval_result.names}
+    return {name: _mean_bfactor(Path(eval_result.artifacts.structures[name]), chain_ids={"A"}) for name in eval_result.names}
 
 
 @loss_registry.register(
@@ -159,7 +159,7 @@ def halludesign_plddt_chain_A(eval_result):
     supports_oligomer_specific=True,
 )
 def halludesign_plddt_chain_B(eval_result):
-    return {name: _mean_bfactor(Path(eval_result.complex_paths[name]), chain_ids={"B"}) for name in eval_result.names}
+    return {name: _mean_bfactor(Path(eval_result.artifacts.structures[name]), chain_ids={"B"}) for name in eval_result.names}
 
 
 @loss_registry.register(
@@ -178,7 +178,7 @@ def halludesign_key_res_plddt(
     cKDTree = _require_ckdtree()
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
-        path = Path(eval_result.complex_paths[oligo_name])
+        path = Path(eval_result.artifacts.structures[oligo_name])
         pdb_path = _to_pdb_path(path)
         st = _load_biopython_structure(pdb_path)
 
@@ -311,7 +311,7 @@ def odesign_tmscore(
     bin_path = Path(tmscore_bin) if tmscore_bin else _ensure_odesign_tmscore_binary(Path(tmscore_cpp) if tmscore_cpp else None)
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
-        pred = _to_pdb_path(Path(eval_result.complex_paths[oligo_name]))
+        pred = _to_pdb_path(Path(eval_result.artifacts.structures[oligo_name]))
         ref_pdb = _to_pdb_path(ref)
         tm, _ = _run_odesign_tmscore(pred, ref_pdb, tmscore_bin=bin_path)
         scores[oligo_name] = float(tm)
@@ -433,7 +433,7 @@ def complex_rmsd(eval_result, reference_complex: str):
     ref = Path(reference_complex)
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
-        pred = Path(eval_result.complex_paths[oligo_name])
+        pred = Path(eval_result.artifacts.structures[oligo_name])
         v = _pxdesign_align_and_calculate_rmsd(pred, ref)
         scores[oligo_name] = float(v) if v is not None else 1e6
     return scores
@@ -465,7 +465,7 @@ def binder_bound_unbound_binder_rmsd(eval_result, binder_unbound_structure: str,
     binder_unbound = Path(binder_unbound_structure)
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
-        pred = Path(eval_result.complex_paths[oligo_name])
+        pred = Path(eval_result.artifacts.structures[oligo_name])
         v = _pxdesign_binder_align_and_calculate_rmsd(binder_unbound, pred, chain_id=str(binder_chain))
         scores[oligo_name] = float(v) if v is not None else 1e6
     return scores
@@ -680,7 +680,7 @@ def _bindcraft_interface_aa_summary(
 def clash_pairs(eval_result, selector=None):
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
-        path = Path(eval_result.complex_paths[oligo_name])
+        path = Path(eval_result.artifacts.structures[oligo_name])
         region = None if selector is None else CoordinateSelection.from_evaluation(eval_result, oligo_name, selector)
         scores[oligo_name] = float(
             _calculate_bindcraft_clash_score(path, threshold=2.4, only_ca=False, region=region)
@@ -697,7 +697,7 @@ def clash_pairs(eval_result, selector=None):
 def clash_pairs_ca(eval_result, selector=None):
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
-        path = Path(eval_result.complex_paths[oligo_name])
+        path = Path(eval_result.artifacts.structures[oligo_name])
         region = None if selector is None else CoordinateSelection.from_evaluation(eval_result, oligo_name, selector)
         scores[oligo_name] = float(
             _calculate_bindcraft_clash_score(path, threshold=2.5, only_ca=True, region=region)
@@ -847,7 +847,7 @@ def bindcraft_hotspot_rmsd(
     traj = Path(bindcraft_trajectory_pdb)
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
-        pred = Path(eval_result.complex_paths[oligo_name])
+        pred = Path(eval_result.artifacts.structures[oligo_name])
         scores[oligo_name] = _bindcraft_unaligned_rmsd(
             reference_pdb=traj,
             align_pdb=pred,
@@ -908,7 +908,7 @@ def bindcraft_target_rmsd(
     start = Path(bindcraft_starting_pdb)
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
-        pred = Path(eval_result.complex_paths[oligo_name])
+        pred = Path(eval_result.artifacts.structures[oligo_name])
         scores[oligo_name] = _bindcraft_target_pdb_rmsd(
             trajectory_pdb=pred,
             starting_pdb=start,
@@ -1026,7 +1026,7 @@ def _bindcraft_ss_field(
 ) -> dict[str, float]:
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
-        path = Path(eval_result.complex_paths[oligo_name])
+        path = Path(eval_result.artifacts.structures[oligo_name])
         region = None
         if selector is not None:
             region = CoordinateSelection.from_evaluation(eval_result, oligo_name, selector)
@@ -1091,15 +1091,17 @@ def _chain_pair_row_mean(
     key: str,
     row: int = 0,
 ) -> float:
-    chain_pair_scores = getattr(eval_result, "chain_pair_scores", None) or {}
+    chain_pair_scores = eval_result.overall.chain_pair_metrics or {}
     mats = (chain_pair_scores.get(oligo_name) or {}).get(key)
     if not mats:
-        return 0.0
+        raise ValueError(f"No {key} observations for {oligo_name!r}")
     averaged = np.mean(np.stack(mats), axis=0)
     if averaged.ndim != 2 or averaged.shape[0] <= row:
-        return 0.0
+        raise ValueError(f"Invalid {key} chain-pair matrix for {oligo_name!r}")
     vals = [float(x) for x in averaged[row, 1:].tolist()]
-    return float(sum(vals) / len(vals)) if vals else 0.0
+    if not vals:
+        raise ValueError(f"No cross-chain {key} values for {oligo_name!r}")
+    return float(sum(vals) / len(vals))
 
 
 @loss_registry.register(
@@ -1337,7 +1339,7 @@ def _bindcraft_interface_field(
                 raise ValueError("BindCraft Selectors must stay within their configured chains")
         else:
             _require_interface_analyzer_chains(eval_result, oligo_name, chain_a, chain_b, left, right)
-        path = Path(eval_result.complex_paths[oligo_name])
+        path = Path(eval_result.artifacts.structures[oligo_name])
         vals = _bindcraft_interface_scores(
             path, chain_a=chain_a, chain_b=chain_b, init_opts=init_opts, field=field, regions=scopes,
         )
@@ -1386,7 +1388,7 @@ def physical_interface_score(
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
         _require_interface_analyzer_chains(eval_result, oligo_name, chain_a, chain_b, left, right)
-        path = Path(eval_result.complex_paths[oligo_name])
+        path = Path(eval_result.artifacts.structures[oligo_name])
         vals = physical_interface_scores(
             path,
             chain_a=chain_a,
@@ -1501,7 +1503,7 @@ def sap_score(
 ) -> dict[str, float]:
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
-        path = Path(eval_result.complex_paths[oligo_name])
+        path = Path(eval_result.artifacts.structures[oligo_name])
         try:
             val = _sap_score_single(
                 path,
@@ -1751,11 +1753,11 @@ def _ipae_from_pae_matrix(pae: np.ndarray, *, chain_a_idx: np.ndarray, chain_b_i
 def ipae_mean(eval_result, chain_a: str, chain_b: str):
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
-        mats = _stack_pae_matrices(getattr(eval_result, "pae", {}).get(oligo_name))
+        mats = _stack_pae_matrices((eval_result.residue_pair.metrics.get("pae") or {}).get(oligo_name))
         if not mats:
             scores[oligo_name] = 0.0
             continue
-        path = Path(eval_result.complex_paths[oligo_name])
+        path = Path(eval_result.artifacts.structures[oligo_name])
         a_idx = _chain_residue_indices(path, str(chain_a))
         b_idx = _chain_residue_indices(path, str(chain_b))
         vals = [_ipae_from_pae_matrix(m, chain_a_idx=a_idx, chain_b_idx=b_idx)[0] for m in mats]
@@ -1772,11 +1774,11 @@ def ipae_mean(eval_result, chain_a: str, chain_b: str):
 def ipae_min(eval_result, chain_a: str, chain_b: str):
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
-        mats = _stack_pae_matrices(getattr(eval_result, "pae", {}).get(oligo_name))
+        mats = _stack_pae_matrices((eval_result.residue_pair.metrics.get("pae") or {}).get(oligo_name))
         if not mats:
             scores[oligo_name] = 0.0
             continue
-        path = Path(eval_result.complex_paths[oligo_name])
+        path = Path(eval_result.artifacts.structures[oligo_name])
         a_idx = _chain_residue_indices(path, str(chain_a))
         b_idx = _chain_residue_indices(path, str(chain_b))
         vals = [_ipae_from_pae_matrix(m, chain_a_idx=a_idx, chain_b_idx=b_idx)[1] for m in mats]

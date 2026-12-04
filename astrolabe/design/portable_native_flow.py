@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import coordinator
-from .legacy import LEGACY_REFERENCE_CODECS, standard_scores_to_evidence
+from .legacy import LEGACY_REFERENCE_CODECS, scores_to_evidence
 from .native_scores import (
     NATIVE_SCORES_ENVELOPE_CODEC,
     NATIVE_SCORES_REFERENCE_CODECS,
@@ -142,7 +142,7 @@ def validate_static_nonpose_support(support: PortableNativeSupport) -> Key:
 class PortableNativeMath:
     """Explicit adapter to the current native measurement/decision math.
 
-    Callbacks receive restored ``StandardScores`` and the active immutable
+    Callbacks receive restored ``Scores`` and the active immutable
     before-state. They may create a new decision state, but must not retain a
     model, process resource, or mutable reference outside its returned DTO.
     """
@@ -500,12 +500,11 @@ class PortableNativeFlow:
             )
         )
         scores = restore_scores(state.current_scores, self.data, destination)
-        translated = standard_scores_to_evidence(
+        translated = scores_to_evidence(
             scores,
             self.system,
             state.candidate,
             self.data,
-            samples=source_snapshot.sample,
             state="portable-native/measured",
             producer_label="portable-native.measured",
         )

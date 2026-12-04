@@ -12,7 +12,7 @@ import numpy as np
 
 from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import Protomer, ProtomerTypes
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.mutators.base import Mutator
 from astrolabe.mutators.state_protocol import ScientificState, digest, fields, natural, file_reference
 from astrolabe.mutators.capabilities import PROTEIN_ONLY, MutatorCapabilities
@@ -455,7 +455,7 @@ class DPLMMutator(Mutator):
     def prepare_mutation_input(
         self,
         protomers: Dict[str, Protomer],
-        evaluation_scores: StandardScores,
+        evaluation_scores: Scores,
         runtime_config: Dict[str, Any],
     ):
         excluded_positions = prepare_exclude_sites(

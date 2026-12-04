@@ -582,11 +582,13 @@ def worker_task(task):
         prediction_end = time.time()
         # Missing/invalid inputs must not become valid zero-valued ipSAE or Sc.
         from astrolabe.losses.confidence import _resolve_residue_level_pae_matrices
-        # AF3's StandardScores.pae may hold a chain-level vector. Resolve the
+        # AF3's Scores.pae may hold a chain-level vector. Resolve the
         # complete residue PAE from the native confidence sidecar, as native losses do.
         matrices = _resolve_residue_level_pae_matrices(scores, oligo_name="AB")
         validate_pae_matrices(matrices, sum(p.length for p in gc.protomers.values()))
-        scores.pae["AB"] = matrices
+        from astrolabe.evaluators.contract import Axis
+        scores.residue_pair.publish("pae", "AB", matrices, unit="angstrom",
+                                    axes=(Axis("unmapped_position"), Axis("unmapped_position")))
         from astrolabe.protein_beam_geometry import verify_prediction_sequences
         verify_prediction_sequences(scores.complex_paths['AB'],task['sequence'],gc.protomers['B'].sequence)
         scores.complex_poses = ComplexPoses.construct_complex_poses(scores)

@@ -308,7 +308,7 @@ class RnaEvaluator(Evaluator):
     def prepare_output(self, output, inputs, runtime_config=None):
         import numpy as np
 
-        from astrolabe.evaluators.utils import StandardScores
+        from astrolabe.evaluators.scores import Scores
 
         structures, confidence, per_proto = {}, {}, {}
         for name, item in output.items():
@@ -325,7 +325,7 @@ class RnaEvaluator(Evaluator):
                 lengths = [len(chain["sequence"]) for chain in chains]
                 if values.shape != (sum(lengths),) or not np.isfinite(values).all():
                     raise ValueError(f"{self.backend} returned invalid per-residue confidence")
-                # StandardScores stores a full assembly array per sample.
+                # Scores stores a full assembly array per sample.
                 confidence[name] = [values]
                 if len(chains) == 1:
                     per_proto[name] = [values]
@@ -350,7 +350,7 @@ class RnaEvaluator(Evaluator):
             (root / "astrolabe_prediction.json").write_text(
                 json.dumps(receipt, indent=2) + "\n", encoding="utf-8"
             )
-        return StandardScores(
+        return Scores(
             names=list(output), plddt=confidence, complex_paths=structures,
             per_proto_scores=per_proto or None,
         )

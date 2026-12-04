@@ -96,8 +96,8 @@ def interface_holes(eval_result, protomer_a, protomer_b, interface_distance=10.0
 
     if (left is None) != (right is None):
         raise ValueError("Interface Holes requires both left and right Selectors")
-    poses = getattr(getattr(eval_result, "complex_poses", None), "poses", None)
-    poses = validate_load_poses(poses, getattr(eval_result, "complex_paths", None))
+    poses = getattr(eval_result.artifacts.poses, "poses", None)
+    poses = validate_load_poses(poses, eval_result.artifacts.structures)
     values = {}
     for oligo, pose in poses.items():
         a, b = _resolve_contact_chain_groups(oligo, protomer_a, protomer_b)

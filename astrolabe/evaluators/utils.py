@@ -1,27 +1,16 @@
 from __future__ import annotations
 
-import dataclasses
 import logging
 import pathlib
 import sys
 import typing
 from dataclasses import dataclass
-from typing import List
-
-import numpy as np
 from omegaconf import OmegaConf
 
 from astrolabe.core import global_config
 from astrolabe.runtime_support import ResourceOwner
 from astrolabe.evaluators.registry import EvaluatorRegistry, register_evaluator_factory
 from astrolabe.evaluators.sequence import SequenceEvaluator
-from astrolabe.evaluators.evidence import (
-    CandidateGroup, DerivedStructure, EvaluationRecord, SampleLossEvidence, ScopedScalar, filter_candidate_groups,
-)
-from astrolabe.score_contributions import (
-    filter_score_contributions,
-    normalize_score_contributions,
-)
 from astrolabe.utils.mmcif_fallback import (
     ensure_centered_pdb_fallback,
     load_pose_with_optional_mmcif_pdb_fallback,
@@ -742,312 +731,17 @@ def _build_rosetta_crystal_evaluator(
     )
 
 
-@dataclasses.dataclass
-class StandardScores:
-    # Optional native-envelope extension. Its absence means no verified axis.
-    residue_order: typing.ClassVar[dict[str, tuple[tuple[str, int], ...]]]
-    # Process-local evidence; intentionally not a numerical or serialized field.
-    sample_loss_evidence: typing.ClassVar[dict[str, SampleLossEvidence]]
-    # Producer publications acquire a configured alias when attached to a dispatch.
-    scoped_scalar_publications: typing.ClassVar[dict[str, tuple[ScopedScalar, ...]]]
-    names: list[str]
-    # Oligomer-keyed metrics. Values are always lists after __post_init__ normalization.
-    plddt: dict[str, list[np.ndarray] | list[float]]
-    complex_paths: dict[str, pathlib.Path]
-    # Protomer-keyed per-residue metrics (e.g., per-chain pLDDT).
-    # Values are always lists after __post_init__ normalization.
-    per_proto_scores: dict[str, list[np.ndarray]] | None = None
-    # Protomer-keyed, named per-residue metrics. Example:
-    # {"A": {"plddt": [array], "sap": [array], "buried_unsat": [array]}}.
-    per_proto_score_terms: dict[str, dict[str, list[np.ndarray]]] | None = None
-    ptm: dict[str, list[float]] | None = None
-    pae: dict[str, list[np.ndarray]] | None = None
-    pde: dict[str, list[np.ndarray]] | None = None
-    iptm: dict[str, list[float]] | None = None
-    # Oligomer-keyed chain-pair metrics, e.g. {"AB": {"chain_pair_iptm": [mat, ...]}}.
-    # Values are always lists after __post_init__ normalization.
-    chain_pair_scores: dict[str, dict[str, list[np.ndarray]]] | None = None
-    complex_poses: dict[str, typing.Any] | None = None
-    score_contributions: typing.Any | None = None
-    # These fields are carried explicitly, never by the legacy score merge.
-    candidate_scores: list[StandardScores] | None = dataclasses.field(
-        default=None, metadata={"evidence": True}, repr=False, compare=False, kw_only=True
-    )
-    post_eval_hook_reports: dict[str, typing.Any] | None = dataclasses.field(
-        default=None, metadata={"evidence": True}, repr=False, compare=False, kw_only=True
-    )
-    derived_structures: dict[str, list[DerivedStructure]] | None = dataclasses.field(
-        default=None, metadata={"evidence": True}, repr=False, compare=False, kw_only=True
-    )
-    evaluation_records: tuple[EvaluationRecord, ...] | None = dataclasses.field(
-        default=None, metadata={"evidence": True}, repr=False, compare=False, kw_only=True
-    )
-    candidate_groups: tuple[CandidateGroup, ...] | None = dataclasses.field(
-        default=None, metadata={"evidence": True}, repr=False, compare=False, kw_only=True
-    )
+# Deprecated import boundary: there is no legacy score storage owner.
+from astrolabe.evaluators.scores import Scores
 
-    @classmethod
-    def score_field_names(cls) -> set[str]:
-        """Fields used by the legacy score merge, including names and paths."""
-        return {field.name for field in dataclasses.fields(cls)
-                if not field.metadata.get("evidence", False)}
 
-    def to_evidence(self, system, candidate, data, **provenance):
-        """Freeze scores with explicit candidate/sample and occurrence subjects.
+def __getattr__(name):
+    if name == "StandardScores":
+        import warnings
 
-        Live pose objects need their owning artifact codec first. Ambiguous
-        legacy per-protomer aggregates retain their original limited scope.
-        """
-        from astrolabe.design.legacy import standard_scores_to_evidence
-
-        return standard_scores_to_evidence(self, system, candidate, data, **provenance)
-
-    @staticmethod
-    def _wrap_dict_values_in_list(
-        data: dict[str, typing.Any] | None,
-    ) -> dict[str, list[typing.Any]] | None:
-        if data is None:
-            return None
-        return {k: (v if isinstance(v, list) else [v]) for k, v in data.items()}
-
-    @staticmethod
-    def _wrap_nested_dict_values_in_list(
-        data: dict[str, dict[str, typing.Any]] | dict[str, typing.Any] | None,
-        *,
-        list_metric_key: str,
-    ) -> dict[str, dict[str, list[typing.Any]]] | None:
-        if data is None:
-            return None
-        out: dict[str, dict[str, list[typing.Any]]] = {}
-        for outer_key, outer_val in data.items():
-            if outer_val is None:
-                continue
-            if isinstance(outer_val, dict):
-                out[outer_key] = {
-                    k: (v if isinstance(v, list) else [v])
-                    for k, v in outer_val.items()
-                }
-                continue
-            if isinstance(outer_val, list):
-                out[outer_key] = {list_metric_key: outer_val}
-                continue
-            out[outer_key] = {list_metric_key: [outer_val]}
-        return out
-
-    @staticmethod
-    def _maybe_scale_unit_interval_list(
-        values: list[typing.Any],
-        *,
-        scale_factor: float = 100.0,
-        max_unscaled_threshold: float = 2.0,
-    ) -> list[typing.Any]:
-        """Best-effort normalize [0,100]-style scores to [0,1].
-
-        Many backends report pLDDT as either [0,1] or [0,100]. Downstream losses
-        assume [0,1], so we normalise values that look like percentages.
-        """
-        if not values:
-            return values
-
-        scaled: list[typing.Any] = []
-        for v in values:
-            if v is None:
-                scaled.append(v)
-                continue
-
-            try:
-                if isinstance(v, np.ndarray):
-                    max_val = float(np.nanmax(v))
-                else:
-                    max_val = float(np.nanmax(np.asarray(v, dtype=float)))
-            except Exception:
-                scaled.append(v)
-                continue
-
-            if max_val <= max_unscaled_threshold:
-                scaled.append(v)
-                continue
-
-            if isinstance(v, np.ndarray):
-                scaled.append(np.asarray(v, dtype=float) / float(scale_factor))
-            elif isinstance(v, (int, float, np.number)):
-                scaled.append(float(v) / float(scale_factor))
-            else:
-                scaled.append(np.asarray(v, dtype=float) / float(scale_factor))
-        return scaled
-
-    def __post_init__(self) -> None:
-        # Normalise common fields so downstream code can treat them as list-valued.
-        self.plddt = typing.cast(
-            dict[str, list[np.ndarray] | list[float]],
-            self._wrap_dict_values_in_list(self.plddt),
-        )
-        self.plddt = typing.cast(
-            dict[str, list[np.ndarray] | list[float]],
-            {
-                k: self._maybe_scale_unit_interval_list(v)
-                for k, v in (self.plddt or {}).items()
-            },
-        )
-        self.ptm = typing.cast(
-            dict[str, list[float]] | None,
-            self._wrap_dict_values_in_list(self.ptm),
-        )
-        self.iptm = typing.cast(
-            dict[str, list[float]] | None,
-            self._wrap_dict_values_in_list(self.iptm),
-        )
-        self.pae = typing.cast(
-            dict[str, list[np.ndarray]] | None,
-            self._wrap_dict_values_in_list(self.pae),
-        )
-        self.pde = typing.cast(
-            dict[str, list[np.ndarray]] | None,
-            self._wrap_dict_values_in_list(self.pde),
-        )
-        self.per_proto_scores = typing.cast(
-            dict[str, list[np.ndarray]] | None,
-            self._wrap_dict_values_in_list(self.per_proto_scores),
-        )
-        if self.per_proto_scores is not None:
-            self.per_proto_scores = typing.cast(
-                dict[str, list[np.ndarray]],
-                {
-                    k: self._maybe_scale_unit_interval_list(v)
-                    for k, v in (self.per_proto_scores or {}).items()
-                },
-            )
-        self.per_proto_score_terms = typing.cast(
-            dict[str, dict[str, list[np.ndarray]]] | None,
-            self._wrap_nested_dict_values_in_list(
-                self.per_proto_score_terms,
-                list_metric_key="score",
-            ),
-        )
-        if self.per_proto_score_terms is not None:
-            normalized_terms: dict[str, dict[str, list[np.ndarray]]] = {}
-            for proto, metric_map in self.per_proto_score_terms.items():
-                normalized_terms[proto] = {}
-                for metric_name, values in metric_map.items():
-                    if str(metric_name) == "plddt":
-                        values = self._maybe_scale_unit_interval_list(values)
-                    normalized_terms[proto][metric_name] = values
-            self.per_proto_score_terms = normalized_terms
-        self.chain_pair_scores = typing.cast(
-            dict[str, dict[str, list[np.ndarray]]] | None,
-            self._wrap_nested_dict_values_in_list(
-                self.chain_pair_scores,
-                list_metric_key="chain_pair_iptm",
-            ),
-        )
-        if self.score_contributions is not None:
-            self.score_contributions = normalize_score_contributions(
-                self.score_contributions
-            )
-
-    def __getitem__(self, item):
-        return getattr(self, item)
-
-    def __hash__(self):
-        return id(self)
-
-    def filter_by_oligomer(self, oligomers: List[str]) -> StandardScores:
-        """Filter scores by specified oligomers.
-
-        Notes:
-            - Most fields in StandardScores are keyed by oligomer name (e.g. "AB").
-            - `per_proto_scores` is keyed by protomer name (e.g. "A", "B") and must
-              be filtered by the set of protomers present in the selected oligomers.
-        """
-        allowed_oligos = set(oligomers or [])
-        filtered_names = [name for name in self.names if name in allowed_oligos]
-        allowed_protos = set("".join(filtered_names))
-
-        filtered_scores: dict[str, typing.Any] = {"names": filtered_names}
-
-        for key in self.score_field_names() - {"names"}:
-            value = getattr(self, key, None)
-            if value is None:
-                filtered_scores[key] = None
-                continue
-            if key == "score_contributions":
-                filtered_scores[key] = filter_score_contributions(
-                    value,
-                    allowed_oligos=allowed_oligos,
-                    allowed_protomers=allowed_protos,
-                )
-                continue
-
-            if key in {"per_proto_scores", "per_proto_score_terms"} and isinstance(value, dict):
-                filtered_scores[key] = {
-                    proto: scores
-                    for proto, scores in value.items()
-                    if proto in allowed_protos
-                }
-                continue
-
-            if key == "complex_poses" and hasattr(value, "poses"):
-                filtered_poses = {
-                    oligo: pose
-                    for oligo, pose in value.poses.items()
-                    if oligo in allowed_oligos
-                }
-                if dataclasses.is_dataclass(value):
-                    filtered_scores[key] = dataclasses.replace(
-                        value,
-                        poses=filtered_poses,
-                    )
-                else:
-                    filtered_scores[key] = type(value)(poses=filtered_poses)
-                continue
-
-            if isinstance(value, dict):
-                filtered_scores[key] = {
-                    k: v for k, v in value.items() if k in allowed_oligos
-                }
-            elif isinstance(value, list):
-                filtered_scores[key] = [
-                    v for v, name in zip(value, self.names) if name in allowed_oligos
-                ]
-            else:
-                filtered_scores[key] = value
-
-        result = StandardScores(**filtered_scores)
-        if self.candidate_scores is not None:
-            result.candidate_scores = [
-                candidate.filter_by_oligomer(filtered_names)
-                for candidate in self.candidate_scores
-            ]
-        for key in (
-            "post_eval_hook_reports", "derived_structures", "residue_order",
-            "sample_loss_evidence", "scoped_scalar_publications", "default_confidence_raws",
-        ):
-            value = getattr(self, key, None)
-            if value is not None:
-                setattr(result, key, {k: v for k, v in value.items() if k in allowed_oligos})
-        if self.evaluation_records is not None:
-            result.evaluation_records = tuple(
-                record for record in self.evaluation_records
-                if record.input.oligomer in allowed_oligos
-            )
-        if self.candidate_groups is not None:
-            result.candidate_groups = filter_candidate_groups(self.candidate_groups, allowed_oligos)
-        return result
-
-    def clone(self) -> StandardScores:
-        """Create a new StandardScores instance that shares underlying data."""
-        # replace carries every declared evidence field with the same shallow
-        # sharing semantics as the score fields.
-        clone = dataclasses.replace(self)
-        if hasattr(self, "residue_order"):
-            clone.residue_order = self.residue_order
-        if hasattr(self, "sample_loss_evidence"):
-            clone.sample_loss_evidence = self.sample_loss_evidence
-        if hasattr(self, "scoped_scalar_publications"):
-            clone.scoped_scalar_publications = self.scoped_scalar_publications
-        if hasattr(self, "default_confidence_raws"):
-            clone.default_confidence_raws = self.default_confidence_raws
-        return clone
+        warnings.warn("StandardScores is deprecated; use evaluators.scores.Scores", DeprecationWarning, stacklevel=2)
+        return Scores
+    raise AttributeError(name)
 
 
 # noinspection PyUnresolvedReferences
@@ -1070,7 +764,7 @@ class ComplexPoses:
             allow_mmcif_pdb_fallback = bool(global_config.allow_mmcif_pdb_fallback)
         except RuntimeError:
             allow_mmcif_pdb_fallback = False
-        for oligo_name, complex_path in eval_result.complex_paths.items():
+        for oligo_name, complex_path in eval_result.artifacts.structures.items():
             complex_path_str = str(complex_path)
             pose = load_pose_with_optional_mmcif_pdb_fallback(
                 pyrosetta,

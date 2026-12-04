@@ -32,7 +32,8 @@ from astrolabe.evaluators.contract import (
     StatePrediction,
 )
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
-from astrolabe.evaluators.utils import StandardScores, shutdown_model_handles
+from astrolabe.evaluators.utils import shutdown_model_handles
+from astrolabe.evaluators.scores import Scores
 from astrolabe.core import global_config
 from rhofold.data.balstn import BLASTN
 from rhofold.model.rna_fm.data import get_rna_fm_token
@@ -154,11 +155,11 @@ class RhoFoldEvaluator(Evaluator):
                     metrics.append(Metric(name, values, "fraction", axes))
                 key = SampleKey("prediction")
                 # Neural scores refer to the original coordinates, not the
-                # potentially Amber-relaxed StandardScores representative.
+                # potentially Amber-relaxed Scores representative.
                 path = original_model if original_model.is_file() else None
                 sample = SamplePrediction(key, path, tuple(metrics))
                 predictions.append(StatePrediction(oligo_name, (sample,), key))
-        scores = StandardScores(
+        scores = Scores(
             names=list(inputs.keys()),
             plddt=plddt,
             ptm=None,

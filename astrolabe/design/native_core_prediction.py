@@ -20,7 +20,7 @@ from astrolabe.evaluators.contract import (
     Metric, SampleKey, SamplePrediction, StatePrediction,
 )
 
-from .legacy import standard_scores_to_evidence
+from .legacy import scores_to_evidence
 from .native_prediction import (
     FOLDING_INPUT_CODEC, NativePredictionOperation, _make_prepared,
     make_evaluator_operation,
@@ -399,9 +399,9 @@ class NativeCorePredictionOperation(NativePredictionOperation):
             scores = copy(core.scores)
             vars(scores).pop("sample_loss_evidence", None)
             score_blob = snapshot_scores(scores, data)
-            evidence = standard_scores_to_evidence(
+            evidence = scores_to_evidence(
                 scores, request.system, request.candidate, data,
-                samples=request.samples[0], state=self.descriptor.alias, producer_label=self.descriptor.alias,
+                state=self.descriptor.alias, producer_label=self.descriptor.alias,
             )
         raw = data.put(TypedPredictionRaw(request_id, folding, runtime, score_blob, states),
                        TYPED_PREDICTION_RAW_CODEC)

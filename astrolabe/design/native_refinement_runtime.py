@@ -14,7 +14,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.model_execution import register_model_owner
 
 from .branch_types import (
@@ -711,8 +711,8 @@ class DurableNativeRefinementOwner:
                     output=Path(request.output),
                     proposal_id=job.id,
                 )
-                if type(scores) is not StandardScores:
-                    raise TypeError("native evaluator must return StandardScores unchanged")
+                if type(scores) is not Scores:
+                    raise TypeError("native evaluator must return Scores unchanged")
                 scores_blob = snapshot_scores(scores, self.data)
                 self.data.persist((scores_blob,))
         except BaseException as error:

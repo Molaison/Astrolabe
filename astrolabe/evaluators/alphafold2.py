@@ -30,7 +30,8 @@ from astrolabe.evaluators.contract import (
     EvaluatorContract, Metric, SampleKey, SamplePrediction, StatePrediction, UnsupportedCondition,
 )
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
-from astrolabe.evaluators.utils import StandardScores, shutdown_model_handles
+from astrolabe.evaluators.utils import shutdown_model_handles
+from astrolabe.evaluators.scores import OverallScores, PerResidueScores, ResiduePairScores, ScoreArtifacts, Scores
 from astrolabe.evaluators.wrappers.alphafold import (
     make_AF2_features,
     make_AFM_features,
@@ -1327,7 +1328,7 @@ class AlphaFold2Evaluator(Evaluator):
         return replace(prot, chain_index=pdb_chain_index)
 
     def prepare_output(self, outputs, inputs, runtime_config):
-        """Aggregate AlphaFold2 outputs into StandardScores."""
+        """Aggregate AlphaFold2 outputs into Scores."""
         scores, _ = self._prepare_output(outputs, inputs)
         return scores
 
@@ -1492,16 +1493,16 @@ class AlphaFold2Evaluator(Evaluator):
                     )
                     res_idx += chain_length
 
-        scores = StandardScores(
+        scores = Scores(
             names=names,
-            plddt=plddt,
-            ptm=ptm or None,
-            pae=pae or None,
-            iptm=iptm or None,
-            per_proto_scores=dict(per_proto_plddt),
-            pde=None,
-            chain_pair_scores=chain_pair_scores or None,
-            complex_paths=complex_paths,
+            overall=OverallScores(metrics={"ptm": ptm or None, "iptm": iptm or None},
+                                  units={"ptm": "fraction", "iptm": "fraction"},
+                                  chain_pair_metrics=chain_pair_scores or None),
+            per_residue=PerResidueScores(metrics={"plddt": plddt}, units={"plddt": "fraction"},
+                                         protomer_plddt=dict(per_proto_plddt)),
+            residue_pair=ResiduePairScores(metrics={"pae": pae or None, "pde": None}, units={"pae": "angstrom"}),
+            artifacts=ScoreArtifacts(structures=complex_paths),
+            producer=str(getattr(self, "alias", None) or type(self).__name__),
         )
         if residue_order:
             scores.residue_order = residue_order

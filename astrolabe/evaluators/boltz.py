@@ -23,7 +23,8 @@ from astrolabe.evaluators.contract import (
     SamplePrediction, StatePrediction, UnsupportedCondition,
 )
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
-from astrolabe.evaluators.utils import StandardScores, shutdown_model_handles
+from astrolabe.evaluators.utils import shutdown_model_handles
+from astrolabe.evaluators.scores import OverallScores, PerResidueScores, ResiduePairScores, ScoreArtifacts, Scores
 from astrolabe.evaluators.wrappers.boltz import Boltz1Runner, cli, from_af3_to_boltz
 
 if __name__ == "__main__":
@@ -273,16 +274,18 @@ class BoltzEvaluator(Evaluator):
                     for score in scores
                 ],
             }
-        std_scores = StandardScores(
+        std_scores = Scores(
             names=list(inputs.keys()),
-            plddt=plddt,
-            ptm=ptm,
-            pae=None,
-            iptm=iptm,
-            per_proto_scores=per_proto_scores,
-            pde=pde,
-            chain_pair_scores=chain_pair_scores,
-            complex_paths=complex_paths,
+            overall=OverallScores(metrics={"plddt": plddt, "ptm": ptm, "iptm": iptm, "pde": pde},
+                                  units={"plddt": "fraction", "ptm": "fraction", "iptm": "fraction", "pde": "angstrom"},
+                                  chain_pair_metrics=chain_pair_scores),
+            per_residue=PerResidueScores(protomer_plddt={
+                proto: Scores._maybe_scale_unit_interval_list(values)
+                for proto, values in per_proto_scores.items()
+            }),
+            residue_pair=ResiduePairScores(),
+            artifacts=ScoreArtifacts(structures=complex_paths),
+            producer=str(getattr(self, "alias", None) or type(self).__name__),
         )
         return (std_scores, tuple(predictions)) if core else std_scores
 

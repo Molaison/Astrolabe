@@ -12,7 +12,7 @@ from astrolabe.utils.mmcif_ids import int_id_to_str_id
 from astrolabe.core import global_config
 from astrolabe.core.identity import SegmentRef
 from astrolabe.core.protomer_config_parser import ProtomerTypes
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.mutators.base import Mutator
 from astrolabe.mutators.capabilities import PROTEIN_ONLY, MutatorCapabilities
 from astrolabe.mutators.structure_inputs import prepare_structure_input_scores
@@ -222,7 +222,7 @@ class LigandMPNNMutator(Mutator):
     def prepare_mutation_input(
         self,
         protomers,
-        evaluation_scores: StandardScores,
+        evaluation_scores: Scores,
         runtime_config: Dict[str, Any],
     ):
         excluded_complexes = set()
@@ -471,7 +471,7 @@ class LigandMPNNMutator(Mutator):
     def _prepare_membrane_residue_strings(
         self,
         protomers,
-        evaluation_scores: StandardScores,
+        evaluation_scores: Scores,
         excluded_positions,
     ) -> dict[str, dict[str, str]]:
         if self.membrane_label_selectors:
@@ -511,7 +511,7 @@ class LigandMPNNMutator(Mutator):
     def _prepare_membrane_label_selector_strings(
         self,
         protomers,
-        evaluation_scores: StandardScores,
+        evaluation_scores: Scores,
         excluded_positions,
     ) -> dict[str, dict[str, str]]:
         label_masks: dict[str, dict[str, np.ndarray]] = {}
@@ -571,7 +571,7 @@ class LigandMPNNMutator(Mutator):
 
     @staticmethod
     def _empty_membrane_residue_strings(
-        evaluation_scores: StandardScores,
+        evaluation_scores: Scores,
     ) -> dict[str, dict[str, str]]:
         empty = {oligo_name: "" for oligo_name in evaluation_scores.names}
         return {
@@ -583,7 +583,7 @@ class LigandMPNNMutator(Mutator):
     def _select_membrane_masks(
         self,
         expression: str,
-        evaluation_scores: StandardScores,
+        evaluation_scores: Scores,
         protomers,
     ) -> dict[str, np.ndarray]:
         selected_masks = construct_position_selector(
@@ -601,7 +601,7 @@ class LigandMPNNMutator(Mutator):
         self,
         selected_masks: Mapping[str, np.ndarray],
         protomers,
-        evaluation_scores: StandardScores,
+        evaluation_scores: Scores,
         *,
         description: str,
         require_nonempty: bool,
@@ -629,7 +629,7 @@ class LigandMPNNMutator(Mutator):
         self,
         selected_masks: Mapping[str, np.ndarray],
         protomers,
-        evaluation_scores: StandardScores,
+        evaluation_scores: Scores,
         *,
         description: str,
     ) -> None:

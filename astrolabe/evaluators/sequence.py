@@ -17,17 +17,6 @@ class SequenceEvaluator(Evaluator):
         return {"sequence_evaluator": "v1"}
 
     def evaluate(self, inputs=None, runtime_config=None):
-        from astrolabe.evaluators.utils import StandardScores
+        from astrolabe.evaluators.scores import Scores
 
-        return StandardScores(
-            names=list(inputs or {}),
-            plddt={},
-            complex_paths={},
-            per_proto_scores={},
-            per_proto_score_terms={},
-            ptm={},
-            pae={},
-            pde={},
-            iptm={},
-            chain_pair_scores={},
-        )
+        return Scores(names=list(inputs or {}), producer=str(getattr(self, "alias", None) or type(self).__name__))

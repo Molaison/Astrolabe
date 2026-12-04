@@ -227,7 +227,7 @@ def _plane_rms_normalized(points: np.ndarray, scale: float) -> float:
 
 def _ring_coordinates(oligo, eval_result, selector):
     if selector is None:
-        return get_coord_CA(eval_result.complex_paths[oligo])
+        return get_coord_CA(eval_result.artifacts.structures[oligo])
     return CoordinateSelection.from_evaluation(eval_result, oligo, selector).polymer_ca_rows()
 
 

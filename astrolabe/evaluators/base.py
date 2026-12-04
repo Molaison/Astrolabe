@@ -103,10 +103,10 @@ class Evaluator:
                     inputs, runtime_config, sample_directory,
                     conditioned=any(fold.conditions for fold in source.values()),
                 )
-        from astrolabe.evaluators.utils import StandardScores
+        from astrolabe.evaluators.scores import Scores
 
-        if not isinstance(scores, StandardScores) or set(scores.names) != set(inputs):
-            raise ValueError("Evaluator did not return StandardScores for the requested states")
+        if not isinstance(scores, Scores) or set(scores.names) != set(inputs):
+            raise ValueError("Evaluator did not return Scores for the requested states")
         predictions = tuple(predictions)
         if (
             not all(isinstance(prediction, StatePrediction) for prediction in predictions)
@@ -114,6 +114,9 @@ class Evaluator:
             or any(prediction.state not in inputs for prediction in predictions)
         ):
             raise ValueError("Evaluator returned unexpected or duplicate prediction states")
+        producer = str(getattr(self, "alias", None) or type(self).__name__)
+        scores.bind_producer(producer, request.request_id)
+        scores.bind_predictions(predictions, producer=producer, request_id=request.request_id)
         return CoreEvaluation(request.request_id, scores, predictions, tuple(receipts))
 
     def _project_core_condition(self, state, fold, value):
@@ -138,6 +141,10 @@ class Evaluator:
             output = self.run_function(input_feat)
         with span("evaluator.prepare_output", backend=backend):
             std_output = self.prepare_output(output, inputs, runtime_config)
+        from astrolabe.evaluators.scores import Scores
+
+        if isinstance(std_output, Scores):
+            std_output.bind_producer(str(getattr(self, "alias", None) or backend))
         if observe_output is not None:
             observe_output(self, output, inputs, std_output)
         return std_output

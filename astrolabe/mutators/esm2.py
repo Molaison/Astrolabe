@@ -6,7 +6,7 @@ import torch
 import numpy as np
 from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import ProtomerTypes
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.model_execution import (
     host_result,
     ExecutionMode,
@@ -101,7 +101,7 @@ class ESM2Mutator(Mutator):
     def prepare_mutation_input(
         self,
         protomer,
-        evaluation_scores: StandardScores,
+        evaluation_scores: Scores,
         runtime_config: Dict[str, Any],
     ):
 

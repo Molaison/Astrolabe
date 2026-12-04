@@ -55,7 +55,7 @@ def interface_backbone_rmsd(
         target = resolve_selector_chain_ids(name, target_chain)
         if not binder or not target or set(binder) & set(target):
             raise ValueError("binder_chain and target_chain must select existing, disjoint chains.")
-        prediction = next(_load_biopython_structure(pathlib.Path(eval_result.complex_paths[name])).get_models())
+        prediction = next(_load_biopython_structure(pathlib.Path(eval_result.artifacts.structures[name])).get_models())
         ref_residues, pred_residues = {}, {}
         for chain in binder + target:
             if chain not in reference or chain not in prediction:
@@ -751,7 +751,7 @@ def binder_pair_tmscore(
     elif query_selector is not None or reference_selector is not None:
         raise ValueError("binder_pair_tmscore cannot combine binder_chain with query_selector or reference_selector")
 
-    complex_paths = getattr(eval_result, "complex_paths", {}) or {}
+    complex_paths = eval_result.artifacts.structures or {}
     path_a = complex_paths.get(str(oligo_a))
     path_b = complex_paths.get(str(oligo_b))
     if path_a is None or path_b is None:
@@ -842,7 +842,7 @@ def tmscore(
         else _resolve_tmscore_templates(template_files, template_file_alias)
     )
     scores = {}
-    complex_paths = eval_result.complex_paths or {}
+    complex_paths = eval_result.artifacts.structures or {}
     for name in eval_result.names:
         path = complex_paths.get(name)
         if path is None:
@@ -902,8 +902,8 @@ def _chain_coords_from_structure_file(path: str, chain_id: str, *, ca_only: bool
 def compute_single_chain_rog(eval_result, included_protomers):
     result = {}
 
-    complex_poses = getattr(eval_result, "complex_poses", None)
-    complex_paths = getattr(eval_result, "complex_paths", {}) or {}
+    complex_poses = eval_result.artifacts.poses
+    complex_paths = eval_result.artifacts.structures or {}
 
     for oligo_name in eval_result.names:
         included_chains = [int_id_to_str_id(i + 1) for i, p in enumerate(oligo_name) if p in included_protomers]
@@ -953,7 +953,7 @@ def compute_single_chain_rog(eval_result, included_protomers):
 
 def _selected_chain_radii(eval_result, selector, selector_context, *, atom_mode):
     scores = {}
-    poses = getattr(getattr(eval_result, "complex_poses", None), "poses", None) or {}
+    poses = getattr(eval_result.artifacts.poses, "poses", None) or {}
     for name in eval_result.names:
         selection = CoordinateSelection.from_evaluation(
             eval_result, name, selector, context=selector_context,
@@ -1007,7 +1007,7 @@ def single_chain_ca_rog(eval_result, included_protomers: str | None = None, sele
                 continue
             chain_id = int_id_to_str_id(index + 1)
             coords = _chain_coords_from_structure_file(
-                str(eval_result.complex_paths[name]), chain_id, ca_only=True
+                str(eval_result.artifacts.structures[name]), chain_id, ca_only=True
             )
             if not len(coords):
                 raise ValueError(f"single_chain_ca_rog found no CA atoms in {name} chain {chain_id}")
@@ -1051,7 +1051,7 @@ def _protomer_sse_fraction(proto_ss, proto_name: str, sse_type: str) -> float:
 
 def _selected_dssp(eval_result, name, selector, context):
     selection = CoordinateSelection.from_evaluation(eval_result, name, selector, context=context)
-    path = pathlib.Path(eval_result.complex_paths[name])
+    path = pathlib.Path(eval_result.artifacts.structures[name])
     for chain_id, selected in selection.polymer_residues().items():
         chain = selection.context.by_chain[name, chain_id]
         dssp = _dssp_list_for_chain_subset(path, [chain_id])
@@ -1092,7 +1092,7 @@ def secondary_structure_fraction(
 
     result = {}
     for oligo_name in eval_result.names:
-        path = eval_result.complex_paths.get(oligo_name)
+        path = eval_result.artifacts.structures.get(oligo_name)
         if path is None:
             result[oligo_name] = 0.0
             continue
@@ -1146,7 +1146,7 @@ def longest_secondary_structure_run_fraction(
 
     result = {}
     for oligo_name in eval_result.names:
-        path = eval_result.complex_paths.get(oligo_name)
+        path = eval_result.artifacts.structures.get(oligo_name)
         if path is None:
             result[oligo_name] = 0.0
             continue
@@ -1171,7 +1171,7 @@ def min_dssp_fractions(eval_result, EHL_fractions, selector=None):
     """Compute minimum DSSP fraction for each oligo."""
     result = {}
     min_frac_helix, min_frac_beta, min_frac_other = EHL_fractions.split(",")
-    for oligo_name, path in eval_result.complex_paths.items():
+    for oligo_name, path in eval_result.artifacts.structures.items():
         # calculate dssp for each pose
         dssp_list = dssp_wrapper(str(path))
         if selector is not None:

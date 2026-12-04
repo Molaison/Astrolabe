@@ -20,7 +20,7 @@ import numpy as np
 from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import MutableTypes, ProtomerTypes, Segment, get_aa_order
 from astrolabe.design.proposal_rejection import ProposalInfeasible
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.model_daemon import RequestOutcomeUnknown
 from astrolabe.model_execution import NativeModelClient, capture_native_proposal_requests, kernel_handler
 from astrolabe.mutation_budget import (
@@ -417,7 +417,7 @@ def _project_structure(scores, state, reference, structures):
     # This is a geometry view, not new Evaluator confidence or observations.
     paths = dict(scores.complex_paths or {})
     paths.update({assembly: item.path for assembly, item in bound.items()})
-    return StandardScores(names=list(scores.names), plddt={}, complex_paths=paths)
+    return Scores(names=list(scores.names), plddt={}, complex_paths=paths)
 
 
 def _vdm_proposal(request):

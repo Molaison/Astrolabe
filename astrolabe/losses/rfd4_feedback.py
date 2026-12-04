@@ -43,7 +43,7 @@ def _interface_feedback_scores(
 ):
     from astrolabe.mutators.rfd4_feedback import analyze_interface, analyze_pose_interface
 
-    sources = getattr(eval_result, "complex_paths", None)
+    sources = eval_result.artifacts.structures
     if (left is None) != (right is None):
         raise ValueError("Interface energy requires both left and right Selectors")
     if left is not None and not sources:
@@ -54,7 +54,7 @@ def _interface_feedback_scores(
     else:
         from astrolabe.losses.interaction import validate_load_poses
 
-        complex_poses = getattr(eval_result, "complex_poses", None)
+        complex_poses = eval_result.artifacts.poses
         sources = validate_load_poses(getattr(complex_poses, "poses", None), None)
         analyzer = analyze_pose_interface
     scores = {}

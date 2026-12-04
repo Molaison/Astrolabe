@@ -22,7 +22,7 @@ from astrolabe.core.cyclization import CyclicRelativeOffset, CyclicRelativePatch
 from astrolabe.core.folding_input import DnaChain, Input, Ligand, ProteinChain
 from astrolabe.core.folding_input import RnaChain, Template
 
-from .legacy import LEGACY_REFERENCE_CODECS, standard_scores_to_evidence
+from .legacy import LEGACY_REFERENCE_CODECS, scores_to_evidence
 from .native_scores import (
     NATIVE_SCORES_ENVELOPE_CODEC,
     NATIVE_SCORES_REFERENCE_CODECS,
@@ -461,10 +461,10 @@ class NativePredictionOperation(FunctionOperation[PredictRequest, Evidence]):
                     folding_inputs,
                     runtime_config,
                 )
-            from astrolabe.evaluators.utils import StandardScores
+            from astrolabe.evaluators.scores import Scores
 
-            if type(scores) is not StandardScores:
-                raise TypeError("native evaluator must return StandardScores unchanged")
+            if type(scores) is not Scores:
+                raise TypeError("native evaluator must return Scores unchanged")
 
             supplemental = ()
             if self.supplemental_artifacts is not None:
@@ -510,12 +510,11 @@ class NativePredictionOperation(FunctionOperation[PredictRequest, Evidence]):
                 derived_from=tuple(source.identity for source in request.sources),
                 inputs=prepared.inputs,
             )
-            evidence = standard_scores_to_evidence(
+            evidence = scores_to_evidence(
                 scores,
                 request.system,
                 request.candidate,
                 data,
-                samples=sample,
                 state=self.descriptor.alias,
                 producer_label=self.descriptor.alias,
             )

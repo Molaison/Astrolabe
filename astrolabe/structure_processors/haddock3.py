@@ -17,7 +17,7 @@ from Bio.PDB import MMCIFParser, Model, PDBIO, PDBParser, Select, Structure
 from Bio.SVDSuperimposer import SVDSuperimposer
 
 from astrolabe.core import global_config
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.structure_processors import StructureProcessor, register_structure_processor
 from astrolabe.structure_processors.delivery import StructureDelivery
 from astrolabe.design.io import atomic_json
@@ -340,7 +340,7 @@ class HADDOCK3NucleicDockingProcessor(StructureProcessor):
     def _transform_one(self, assembly, path, *, on_dispatch):
         return self._describe_delivery(Path(self.run_for_oligo(str(path), assembly, _on_dispatch=on_dispatch)))
 
-    def run_on_scores(self, evaluation_scores: StandardScores) -> StandardScores:
+    def run_on_scores(self, evaluation_scores: Scores) -> Scores:
         """Compatibility for callers of the former score-shaped interface."""
         return self.transform_scores(evaluation_scores)
 

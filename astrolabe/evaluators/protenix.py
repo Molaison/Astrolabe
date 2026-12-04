@@ -28,7 +28,8 @@ from astrolabe.evaluators.contract import (
 from astrolabe.evaluators.protenix_msa_cache import ProtenixMSAEncodingCache, protenix_msa_encoding_scope
 from astrolabe.evaluators.protenix_samples import ProtenixSampleAxes
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
-from astrolabe.evaluators.utils import StandardScores, shutdown_model_handles
+from astrolabe.evaluators.utils import shutdown_model_handles
+from astrolabe.evaluators.scores import Scores
 from astrolabe.evaluators.wrappers.protenix import (
     DataDumper, ProtenixRunner, protenix_from_dict_to_feature,
     from_af3_to_protenix,
@@ -785,7 +786,7 @@ class ProtenixEvaluator(Evaluator):
                         res_idx += len(chain.sequence)
                 sample_indices_by_oligo[oligo_name].add(sample_idx)
 
-        scores = StandardScores(
+        scores = Scores(
             names=list(inputs.keys()),
             plddt=plddt,
             ptm=ptm,
@@ -802,7 +803,7 @@ class ProtenixEvaluator(Evaluator):
             for sample_idx in sorted(common_indices):
                 payload = candidate_payloads[sample_idx]
                 candidates.append(
-                    StandardScores(
+                    Scores(
                         names=list(inputs.keys()),
                         plddt=payload["plddt"],
                         ptm=payload["ptm"],

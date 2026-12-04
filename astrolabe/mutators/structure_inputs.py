@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable
 
 from astrolabe.core import global_config
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.structure_processors.base import run_nested_predocker_on_scores
 from astrolabe.structure_processors.delivery import verify_score_structure_inputs
 
@@ -13,12 +13,12 @@ from astrolabe.structure_processors.delivery import verify_score_structure_input
 @dataclass(frozen=True)
 class SupplementalStructureScores:
     source: str
-    scores: StandardScores
+    scores: Scores
 
 
 @dataclass(frozen=True)
 class StructureInputScores:
-    primary: StandardScores
+    primary: Scores
     supplemental: tuple[SupplementalStructureScores, ...] = ()
     skipped: tuple[dict, ...] = ()
 
@@ -48,7 +48,7 @@ def normalize_supplemental_structures(value: Any) -> tuple[str, ...]:
 
 
 def prepare_structure_input_scores(
-    evaluation_scores: StandardScores,
+    evaluation_scores: Scores,
     *,
     supplemental_structures: Any = None,
     predocker: Any = None,
@@ -78,11 +78,11 @@ def prepare_structure_input_scores(
 
 def _maybe_predock(
     predocker: Any,
-    scores: StandardScores,
+    scores: Scores,
     *,
     input_role: str,
     predocker_runner: Any | None = None,
-) -> StandardScores:
+) -> Scores:
     if predocker is None:
         prepared = scores
     elif predocker_runner is None or predocker_runner is run_nested_predocker_on_scores:
@@ -94,10 +94,10 @@ def _maybe_predock(
 
 
 def _resolve_supplemental_structure_scores(
-    evaluation_scores: StandardScores,
+    evaluation_scores: Scores,
     source: str,
     mutator_name: str,
-) -> StandardScores:
+) -> Scores:
     references = global_config.structure_references
     reference = references.resolve(source)
     scores = reference.scores()

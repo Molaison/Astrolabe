@@ -28,7 +28,8 @@ from astrolabe.evaluators.contract import (
     SamplePrediction, StatePrediction, UnsupportedCondition,
 )
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
-from astrolabe.evaluators.utils import StandardScores, shutdown_model_handles
+from astrolabe.evaluators.utils import shutdown_model_handles
+from astrolabe.evaluators.scores import Scores
 from astrolabe.evaluators.x_masking import (
     patch_chai1_get_esm_embedding_context,
     preserve_unknown_residue_sequence,
@@ -1038,8 +1039,11 @@ class Chai1Evaluator(Evaluator):
                     for score in this_score.ranking_data
                 ],
             }
-            pde[oligo_name] = np.asarray(this_score.pde)
-            pae[oligo_name] = np.asarray(this_score.pae)
+            # Native arrays carry an explicit candidate batch dimension. Keep
+            # the evaluation series unbound to SampleKey, and keep each matrix
+            # in residue_pair instead of treating batch as another site axis.
+            pde[oligo_name] = [np.asarray(matrix) for matrix in this_score.pde]
+            pae[oligo_name] = [np.asarray(matrix) for matrix in this_score.pae]
             ranking = [score.aggregate_score for score in this_score.ranking_data]
             which_best = np.argmax(ranking)
             complex_paths[oligo_name] = (
@@ -1049,7 +1053,7 @@ class Chai1Evaluator(Evaluator):
             shutil.copy(this_score.cif_paths[which_best], complex_paths[oligo_name])
             project_structure(complex_paths[oligo_name], global_config.out_dir, getattr(self, "alias", None))
 
-        return StandardScores(
+        return Scores(
             names=list(inputs.keys()),
             plddt=plddt_per_complex,
             ptm=ptm,

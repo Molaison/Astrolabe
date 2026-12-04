@@ -21,7 +21,7 @@ from pathlib import Path
 from astrolabe.evaluators.contract import CoreProjectionRejected
 
 from . import coordinator
-from .legacy import LEGACY_REFERENCE_CODECS, standard_scores_to_evidence, translate_legacy_state
+from .legacy import LEGACY_REFERENCE_CODECS, scores_to_evidence, translate_legacy_state
 from .operations import Components, operation
 from .owner import SCIENTIFIC_OWNER
 from .runtime import ContractConflict, Runtime
@@ -117,7 +117,7 @@ def _translate(stage_manager, data):
 def _project(scores, translation, data, decisions, stage_manager, history, *,
              process_resource=None, checkpoint=None):
     candidate = translation.candidate
-    evidence = standard_scores_to_evidence(scores, translation.system, candidate, data,
+    evidence = scores_to_evidence(scores, translation.system, candidate, data,
         state=translation.state, process_resource=process_resource)
     # Decisions already computed this value under the active objective. A
     # projection must not call the loss or draw acceptance RNG a second time.

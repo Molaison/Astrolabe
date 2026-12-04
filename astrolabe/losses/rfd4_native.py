@@ -13,7 +13,7 @@ from astrolabe.losses.base import loss_registry
 def rfd4_native_ligand_reward(eval_result, python_bin, source_dir):
     from astrolabe.mutators.rfd4_backend import native_interaction_metrics
 
-    paths = getattr(eval_result, "complex_paths", None)
+    paths = eval_result.artifacts.structures
     if not paths:
         raise ValueError("Native RFD4 ligand reward requires exact generated complex paths")
     scores = {}

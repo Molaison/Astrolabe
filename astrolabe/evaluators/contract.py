@@ -1,4 +1,4 @@
-"""Typed request and observations, separate from legacy decision reductions."""
+"""Typed evaluator request, native observations, and canonical scoped Scores."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from astrolabe.core.folding_input import CoreInput, DnaChain, Ligand, ProteinCha
 from astrolabe.core.identity import ProtomerRef
 
 if TYPE_CHECKING:
-    from astrolabe.evaluators.utils import StandardScores
+    from astrolabe.evaluators.scores import Scores
 
 
 class CoreExecution(str, Enum):
@@ -231,14 +231,16 @@ class Metric:
     def __post_init__(self):
         import numpy as np
 
+        if not self.name or not self.unit or any(not axis.kind for axis in self.axes):
+            raise ValueError("Metrics require a name, unit and named axes")
+        if self.values is None:
+            return
         shape = np.shape(self.values)
         if len(shape) != len(self.axes):
             raise ValueError(f"{self.name}: {len(shape)} dimensions but {len(self.axes)} declared axes")
         for size, axis in zip(shape, self.axes):
             if axis.labels is not None and len(axis.labels) != size:
                 raise ValueError(f"{self.name}: {axis.kind} labels do not match dimension {size}")
-        if not self.name or not self.unit or any(not axis.kind for axis in self.axes):
-            raise ValueError("Metrics require a name, unit and named axes")
 
 
 @dataclass(frozen=True, slots=True)
@@ -265,6 +267,6 @@ class StatePrediction:
 @dataclass(frozen=True, slots=True)
 class CoreEvaluation:
     request_id: str
-    scores: StandardScores
+    scores: Scores
     predictions: tuple[StatePrediction, ...]
     condition_receipts: tuple[ConditionReceipt, ...]

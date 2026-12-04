@@ -15,7 +15,7 @@ import numpy as np
 from astrolabe.core import global_config
 from astrolabe.core.folding_input import Input, ProteinChain
 from astrolabe.evaluators.contract import CoreEvaluation, EvaluationRequest
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 
 from .native_confidence_prediction import (
     MATRIX_FREE_PREDICTION_RAW_CODEC, NAMED_CONTACT_PAE_RAW_CODEC,
@@ -167,23 +167,23 @@ def read_frozen_af3_raw(
 
 
 def read_configured_frozen_af3(
-    scores: StandardScores, data: DataStore, *, request_id: str | None = None,
+    scores: Scores, data: DataStore, *, request_id: str | None = None,
 ) -> MatrixFreePredictionRaw:
     """Read the frozen Raw bound to the original or restored representative scores.
 
     The score states and representative CIF bytes must match the selected
     sample of each Raw state. Pass the original dispatch ID when available.
     """
-    if not isinstance(scores, StandardScores):
-        raise TypeError("Configured frozen AF3 evidence requires StandardScores")
+    if not isinstance(scores, Scores):
+        raise TypeError("Configured frozen AF3 evidence requires Scores")
     reference = getattr(scores, "frozen_af3_raw", None)
     if not isinstance(reference, Blob):
-        raise ValueError("StandardScores requires a frozen_af3_raw Blob")
+        raise ValueError("Scores requires a frozen_af3_raw Blob")
     raw = read_frozen_af3_raw(reference, data, request_id=request_id)
     states = tuple(state.state for state in raw.states)
     paths = scores.complex_paths
     if tuple(scores.names) != states or not isinstance(paths, Mapping) or set(paths) != set(states):
-        raise ValueError("StandardScores states do not match the frozen AF3 Raw states")
+        raise ValueError("Scores states do not match the frozen AF3 Raw states")
     for state in raw.states:
         selected = next(sample for sample in state.samples if sample.key == state.selected)
         expected = data.get(selected.coordinates.content, NATIVE_STRUCTURE_BYTES_CODEC)
@@ -224,7 +224,7 @@ def _check_protein_ipsae2(raw: FrozenProteinIPSAE2, reference: Blob, base: Matri
 
 
 def read_configured_frozen_af3_evidence(
-    scores: StandardScores, data: DataStore, *,
+    scores: Scores, data: DataStore, *,
     request_id: str | None = None,
     required_contact_plan: tuple[NamedContactPAE, ...] = (),
     require_protein_ipsae2: bool = False,
@@ -342,7 +342,7 @@ def validate_frozen_af3_inputs(
 
 
 def read_configured_frozen_af3_queries(
-    scores: StandardScores, data: DataStore, *, request_id: str | None = None,
+    scores: Scores, data: DataStore, *, request_id: str | None = None,
 ) -> tuple[MatrixFreePredictionRaw, NamedContactPAERaw | None, FrozenProteinIPSAE2 | None]:
     """Return the base, named contacts, and protein IPSAE2 for one dispatch."""
     evidence = read_configured_frozen_af3_evidence(scores, data, request_id=request_id)
@@ -410,7 +410,7 @@ def _freeze_configured_states(data, folds, plan, core, mixed_states):
     return tuple(states)
 
 
-def _legacy_projection(core, raw, folds, directory, data) -> StandardScores:
+def _legacy_projection(core, raw, folds, directory, data) -> Scores:
     from astrolabe.evaluators.wrappers.alphafold3 import extract_plddt
 
     plddt, ptm, iptm, paths = {}, {}, {}, {}
@@ -455,7 +455,7 @@ def _legacy_projection(core, raw, folds, directory, data) -> StandardScores:
         path = directory / f"state-{index}-model.cif"
         _write_exact(path, data.get(selected.coordinates.content, NATIVE_STRUCTURE_BYTES_CODEC))
         paths[name] = path
-    return StandardScores(names=list(folds), plddt=plddt, ptm=ptm, iptm=iptm,
+    return Scores(names=list(folds), plddt=plddt, ptm=ptm, iptm=iptm,
                           per_proto_scores=dict(per_proto_plddt), complex_paths=paths)
 
 
@@ -468,7 +468,7 @@ def capture_frozen_af3(
     mixed_plan: tuple[MixedIPSAE2Query, ...] = (),
     summary_plan: tuple[MixedSummaryQuery, ...] = (),
     sample_plan=None,
-) -> StandardScores:
+) -> Scores:
     """Capture AF3 Raw and project legacy scalar/residue scores from one call.
 
     Optional Cα contact PAE and protein IPSAE2 plans share that Core reply.

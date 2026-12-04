@@ -33,7 +33,8 @@ from astrolabe.evaluators.contract import (
     SamplePrediction, StatePrediction, UnsupportedCondition,
 )
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
-from astrolabe.evaluators.utils import StandardScores, shutdown_model_handles
+from astrolabe.evaluators.utils import shutdown_model_handles
+from astrolabe.evaluators.scores import Scores
 from astrolabe.evaluators.wrappers.rf3 import RF3RunnerRequest, RF3RunnerResponse
 from astrolabe.profiling import span
 
@@ -1446,7 +1447,7 @@ class RoseTTAFold3Evaluator(Evaluator):
                         np.asarray(residue_scores["by_chain"][chain_id], dtype=float)
                     )
 
-        return StandardScores(
+        return Scores(
             names=names,
             plddt=plddt,
             ptm=ptm or None,

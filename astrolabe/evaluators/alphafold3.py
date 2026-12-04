@@ -49,7 +49,8 @@ from astrolabe.evaluators.contract import (
     UnsupportedCondition,
 )
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
-from astrolabe.evaluators.utils import StandardScores, shutdown_model_handles
+from astrolabe.evaluators.utils import shutdown_model_handles
+from astrolabe.evaluators.scores import Scores
 from astrolabe.evaluators.wrappers.alphafold3 import (
     BUCKETS,
     ResultsForSeed,
@@ -284,7 +285,7 @@ class AlphaFold3Evaluator(Evaluator):
                 output = request.run_function(prepared_inputs)
             with span("evaluator.prepare_output", backend=type(self).__name__):
                 if not archive_native_outputs:
-                    scores = StandardScores(names=list(prepared_inputs), plddt={}, complex_paths={})
+                    scores = Scores(names=list(prepared_inputs), plddt={}, complex_paths={})
                     predictions = request._confidence_samples(output, prepared_inputs, sample_directory)
                 elif include_predictions:
                     scores = request.prepare_output(
@@ -817,7 +818,7 @@ class AlphaFold3Evaluator(Evaluator):
             pae[oligo_name] = scores["inter_o_cross_scores"]["pae_xchain"]
             chain_pair_scores[oligo_name] = scores["chain_pair_scores"]
 
-        scores = StandardScores(
+        scores = Scores(
             names=list(inputs.keys()),
             plddt=plddt,
             ptm=ptm,
@@ -836,7 +837,7 @@ class AlphaFold3Evaluator(Evaluator):
             for key in sorted(common_keys):
                 payload = candidate_payloads[key]
                 candidates.append(
-                    StandardScores(
+                    Scores(
                         names=list(inputs.keys()),
                         plddt=payload["plddt"],
                         ptm=payload["ptm"],

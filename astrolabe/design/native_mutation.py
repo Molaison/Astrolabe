@@ -3,7 +3,7 @@
 The native mutator remains responsible for preparing scientific features,
 sampling residues, and retaining its model.  This adapter supplies the
 canonical boundary: request validation, serialized native inputs, restoration
-of existing ``StandardScores``, temporary legacy-state activation, and a
+of existing ``Scores``, temporary legacy-state activation, and a
 complete assignment proposal.
 """
 

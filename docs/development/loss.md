@@ -384,3 +384,16 @@ f102 CPU 合成回放使用两份 alias，每份两种状态，每个状态各�
 [隔离候选 overlay](../../examples/benchmark_ligand_v1_pocket_redesign_delivery_candidate.yaml) 保留 benchmark 的输入、阶段以及 `ligand_burial < 0.7` 条件。它启用 `reject` 并移除目标中的惩罚项。两份配置都经过公开 CLI 组合。坐标和观测受控回放使用同一个 Decision 入口。父分数为 1.9 时，旧软失败仍把坐标交给 Mutator，并对评价结果加 100 惩罚，子分数为 −97.9。`reject` 在准备坐标前结束该提案，不产生子分数。使用显式 `fallback_to_input` 的对照则交付 Vina 输入坐标，移除数值惩罚后得到 2.1，并接受该候选。
 
 旧损坏 JSON 同样映射为 100。旧 JSON 缺失时惩罚为 0。显式回执无效时拒绝把坐标交给 Mutator。更换这一策略前须确定软失败时应该继续执行序列提案和评估、在准备前结束提案，还是允许未对接坐标参与无惩罚的接受判断。benchmark 模板本身不指定历史蛋白序列、配体和初始坐标，受控回放的绝对分数只用于区分这些决定。
+
+
+<a id="scoped-score-input"></a>
+### 分 scope 的评分输入
+
+`LossEngine.compute_loss` 和阶段 `eval_score` 接收 canonical `Scores`。
+普通 `plddt/ptm/iptm/pae/pde` Loss 通过统一 confidence 入口读取；PAE/PDE 的
+整体摘要不能冒充选择器所需的残基对矩阵。逐样本 Loss 只使用同一 request、
+显式 `SampleKey`、匹配原始 artifact 的指标；不会按兼容列表位置配样本。
+缺失/部分置信度和缺失链 confidence 报错，真实数值 0 不报缺失。
+`structure_start` 的参考坐标不再生成占位 pLDDT=1。
+结构 Loss 从 `scores.artifacts` 取交付坐标，protomer/链统计从各自 scope 读取。
+完整字段归属及兼容限制见[唯一评分合同](08_evaluator_score_execution.md#canonical-scoped-scores)。

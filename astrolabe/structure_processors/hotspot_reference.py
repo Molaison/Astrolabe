@@ -17,7 +17,7 @@ from astrolabe.core.binding_site import (
     parse_chain_positions,
 )
 from astrolabe.core.chain_resolution import resolve_single_chain_id
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.losses.confidence import binder_ptm
 from astrolabe.structure_processors import StructureProcessor, register_structure_processor
 from astrolabe.structure_processors.delivery import StructureDelivery
@@ -116,11 +116,11 @@ class HotspotReferenceAlignmentProcessor(StructureProcessor):
 
     def _run_impl(self, input_file) -> str:
         raise RuntimeError(
-            "hotspot_reference_align needs full StandardScores; attach it to a "
+            "hotspot_reference_align needs full Scores; attach it to a "
             "mutator predocker chain and run through prepare_mutation_input."
         )
 
-    def run_on_scores(self, evaluation_scores: StandardScores) -> StandardScores:
+    def run_on_scores(self, evaluation_scores: Scores) -> Scores:
         return self.transform_scores(evaluation_scores)
 
     def _transform_results(self, invocation, *, scores=None):
@@ -198,7 +198,7 @@ class HotspotReferenceAlignmentProcessor(StructureProcessor):
 
     def _select_reference(
         self,
-        evaluation_scores: StandardScores,
+        evaluation_scores: Scores,
         oligos: list[str],
     ) -> tuple[str, str]:
         hotspot_values = self._hotspot_values(evaluation_scores, oligos)
@@ -227,7 +227,7 @@ class HotspotReferenceAlignmentProcessor(StructureProcessor):
 
     def _hotspot_values(
         self,
-        evaluation_scores: StandardScores,
+        evaluation_scores: Scores,
         oligos: list[str],
     ) -> dict[str, float]:
         score_context = self._score_context(evaluation_scores)
@@ -237,7 +237,7 @@ class HotspotReferenceAlignmentProcessor(StructureProcessor):
             values[oligo] = self._lookup_score(score_context, oligo, term)
         return values
 
-    def _score_context(self, evaluation_scores: StandardScores) -> Mapping[str, Any]:
+    def _score_context(self, evaluation_scores: Scores) -> Mapping[str, Any]:
         loss_computer = getattr(global_config, "loss_computer", None)
         if loss_computer is None:
             raise ValueError(
@@ -268,7 +268,7 @@ class HotspotReferenceAlignmentProcessor(StructureProcessor):
 
     def _binder_ptm_for_oligo(
         self,
-        evaluation_scores: StandardScores,
+        evaluation_scores: Scores,
         oligo: str,
     ) -> float:
         selector = self._binder_chain_for_oligo(oligo)

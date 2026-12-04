@@ -25,7 +25,7 @@ from astrolabe.evaluators.contract import (
 from astrolabe.evaluators.evidence import (
     InputObservation, bind_sample_loss_evidence, observe_evaluation_inputs,
 )
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.posthoc.refold_receipts import (
     RefoldOutputContractConflict, RefoldReceiptSlot, identity_sha256,
 )
@@ -151,7 +151,7 @@ def reuse_refold_samples(source: RefoldReceiptSlot, target: RefoldReceiptSlot):
 
 def read_refold_sample_scores(
     run_dir: Path, *, backend: str, step: int, oligo: str,
-) -> StandardScores | None:
+) -> Scores | None:
     """Return a Core sample Loss view for a committed backend slot, without inference.
 
     A completed legacy or explicitly unavailable slot returns None. Missing
@@ -170,7 +170,7 @@ def read_refold_sample_scores(
         coordinates = TemporaryDirectory(prefix="astrolabe-refold-read-")
         try:
             predictions = _restore_sample_predictions(archive.states, data, Path(coordinates.name))
-            scores = StandardScores(names=[oligo], plddt={}, complex_paths={})
+            scores = Scores(names=[oligo], plddt={}, complex_paths={})
             core = CoreEvaluation(archive.request_id, scores, predictions, ())
             return bind_sample_loss_evidence(core, archive.observations, coordinates=coordinates)
         except BaseException:

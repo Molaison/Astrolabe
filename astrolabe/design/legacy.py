@@ -8,7 +8,7 @@ explicit legacy records rather than flattening them into invented identities.
 
 This foundational bridge supports forward translation (legacy state to
 System/Candidate/Evidence).  It does not claim a lossless inverse from typed
-Evidence to a live ``StandardScores`` instance; that requires an explicit
+Evidence to a live ``Scores`` instance; that requires an explicit
 persisted owner format and remains a separate capability.
 """
 
@@ -29,7 +29,6 @@ from typing import Any, Literal
 from astrolabe.core import global_config
 from astrolabe.core.chain_resolution import chain_ids_for_oligo
 from astrolabe.core.folding_input import Template
-from astrolabe.core.identity import ResidueIdentity, SegmentRef
 
 # Temporary shared owner seam until the main thread moves this lock to a small
 # ``design.owner`` module.  Using the Runtime RLock directly prevents lock-order
@@ -43,12 +42,12 @@ from .types import (
     Candidate,
     Chemical,
     Dependency,
-    EditSpace,
+    Domain,
     Evidence,
     Key,
     Measurement,
-    SegmentPlacement,
-    SequenceEntity,
+    Occurrence,
+    Polymer,
     Sample,
     Subject,
     System,
@@ -368,7 +367,7 @@ _SNAPSHOT_CONSTANTS = frozenset(
         "per_residue_scores",
         "protenix_constraint",
         "skip_complex_poses",
-        "reference_selection",
+        "structure_start",
         "use_metropolis_acceptance",
         "user_ccd",
     }
@@ -726,8 +725,6 @@ def _deduplicated_variables(
         if manager is not None:
             primary = getattr(manager, "primary_names", {}).get(id(segment))
         identity = str(primary or first_name)
-        if getattr(segment, "identity", None) != SegmentRef(identity):
-            raise UnsupportedLegacyState(f"Segment {identity!r} has inconsistent registered identity")
         if identity in used_identities:
             raise UnsupportedLegacyState(
                 f"two distinct legacy segments claim variable identity {identity!r}"
@@ -783,7 +780,7 @@ def _validate_variable_topology(protomers, segments, variables, assemblies) -> b
     return True
 
 
-def resolve_legacy_index_map(occurrence: SegmentPlacement, candidate: Candidate, data: DataStore) -> dict[str, Any]:
+def resolve_legacy_index_map(occurrence: Occurrence, candidate: Candidate, data: DataStore) -> dict[str, Any]:
     """Resolve a logical occurrence against this candidate, never accepted globals."""
     payload = data.get(occurrence.index_map, _INDEX_MAP_CODEC)
     if payload.get("schema") != "astrolabe.legacy.index-map/v2":
@@ -795,7 +792,7 @@ def resolve_legacy_index_map(occurrence: SegmentPlacement, candidate: Candidate,
             return value
         if not isinstance(value, dict) or set(value) != {"variables"}:
             raise ValueError("invalid logical occurrence offset")
-        return sum(len(assignments[name].tokens) if isinstance(assignments[name], SequenceEntity) else 1
+        return sum(len(assignments[name].tokens) if isinstance(assignments[name], Polymer) else 1
                    for name in value["variables"])
 
     resolved = dict(payload)
@@ -834,7 +831,7 @@ def translate_legacy_state(
     }
 
     assignments: list[Assignment] = []
-    domains: list[EditSpace] = []
+    domains: list[Domain] = []
     for variable in variables:
         segment = segments[variable.segment_name]
         if variable.kind == "chemical":
@@ -849,12 +846,12 @@ def translate_legacy_state(
         )
         assignment = Assignment(
             variable.identity,
-            SequenceEntity(variable.kind, tuple(str(segment.sequence)), modifications),
+            Polymer(variable.kind, tuple(str(segment.sequence)), modifications),
         )
         assignments.append(assignment)
         if bool(getattr(segment, "is_fixed", False)) or getattr(segment, "length_bounds", None) is not None:
             domains.append(
-                EditSpace(
+                Domain(
                     variable=variable.identity,
                     fixed_tokens=(tuple(range(len(assignment.value.tokens)))
                                   if segment.is_fixed else ()),
@@ -865,7 +862,7 @@ def translate_legacy_state(
             )
 
     assembly_payloads: list[dict[str, Any]] = []
-    occurrences: list[SegmentPlacement] = []
+    occurrences: list[Occurrence] = []
     legacy_assemblies: list[LegacyAssembly] = []
     for assembly_name in assembly_names:
         chain_ids = chain_ids_for_oligo(assembly_name)
@@ -929,7 +926,7 @@ def translate_legacy_state(
                         index_map,
                     )
                 )
-                occurrence = SegmentPlacement(
+                occurrence = Occurrence(
                     identity=occurrence_identity,
                     state=state,
                     assembly=assembly_name,
@@ -1180,7 +1177,7 @@ class LegacyContext:
                 segment.ptm_dict = {}
                 segment.is_fixed = bool(payload.get("is_fixed", True))
             else:
-                if not isinstance(new.value, SequenceEntity):
+                if not isinstance(new.value, Polymer):
                     raise UnsupportedLegacyState(
                         f"polymer variable {variable_id!r} cannot accept chemical state"
                     )
@@ -1397,7 +1394,7 @@ def project_assembly_dependencies(
         assignment.variable: _assignment_stamp(assignment)
         for assignment in candidate.assignments
     }
-    grouped: dict[str, list[SegmentPlacement]] = {}
+    grouped: dict[str, list[Occurrence]] = {}
     for occurrence in system.occurrences:
         if selected is not None and occurrence.assembly not in selected:
             continue
@@ -1506,28 +1503,6 @@ def validate_evidence_rebind(
     raise ValueError(f"unknown projected assembly {assembly!r}")
 
 
-def _samples_for(
-    samples: Sample | Sequence[Sample] | Mapping[str, Sequence[Sample]] | None,
-    assembly: str,
-    index: int,
-) -> Sample | None:
-    if samples is None:
-        return None
-    if isinstance(samples, Sample):
-        values: Sequence[Sample] = (samples,)
-    elif isinstance(samples, Mapping):
-        values = samples.get(assembly, ())
-    else:
-        values = samples
-    values = tuple(values)
-    if index >= len(values):
-        return None
-    value = values[index]
-    if not isinstance(value, Sample):
-        raise TypeError("samples must contain Sample values")
-    return value
-
-
 def _store_evidence_value(data: DataStore, value: Any) -> Blob | None:
     if value is None:
         return None
@@ -1592,11 +1567,12 @@ def _measurement_inputs(
     sample: Sample | None,
     artifact: Key | None,
     provenance: str,
+    producer: Key,
 ) -> Any:
     dependencies = [
         Dependency("system", system.identity),
         Dependency("candidate", candidate.identity),
-        Dependency("producer", key_for(("legacy.standard_scores/v1", provenance))),
+        Dependency("producer", producer),
     ]
     if sample is not None:
         dependencies.append(Dependency("sample", key_for(sample)))
@@ -1622,7 +1598,9 @@ def _make_measurement(
     provenance: str,
     missing: Literal["present", "partial", "unavailable", "failed"] = "present",
     value_codec: Any | None = None,
+    producer_key: Key | None = None,
 ) -> Measurement:
+    producer = producer_key or key_for(("astrolabe.legacy.standard-scores-producer/v1",))
     inputs = _measurement_inputs(
         system,
         candidate,
@@ -1630,6 +1608,7 @@ def _make_measurement(
         sample=subject.sample,
         artifact=subject.artifact,
         provenance=provenance,
+        producer=producer,
     )
     definition = key_for(
         (
@@ -1639,7 +1618,6 @@ def _make_measurement(
             provenance,
         )
     )
-    producer = key_for(("astrolabe.legacy.standard-scores-producer/v1",))
     valid_mask = None
     if value is not None and value_codec is not None:
         values = data.put(value, value_codec)
@@ -1713,173 +1691,30 @@ def _legacy_axes(data: DataStore, value: Any, *, label: str) -> tuple[Any, ...]:
     )
 
 
-def _verified_oligo_axes(
-    data: DataStore,
-    system: System,
-    candidate: Candidate,
-    assembly: str,
-    value: Any,
-    *,
-    label: str,
-    scores: Any,
-) -> tuple[Any, ...] | None:
-    """Bind an ordered occurrence map to the actual evaluated chain inputs."""
-
-    observations = [
-        record.input for record in scores.evaluation_records or ()
-        if record.input.oligomer == assembly
-    ]
-    sample_evidence = (getattr(scores, "sample_loss_evidence", None) or {}).get(assembly)
-    if sample_evidence is not None:
-        observations.append(sample_evidence.input)
-    if not observations:
-        return None
-
-    try:
-        import numpy as np
-
-        shape = tuple(int(size) for size in np.asarray(value).shape)
-    except Exception:
-        return None
-    if len(shape) not in (1, 2):
-        return None
-
-    assignments = {
-        assignment.variable: assignment.value
-        for assignment in candidate.assignments
-    }
-    ordered: list[tuple[int, int, SegmentPlacement, dict[str, Any]]] = []
-    for occurrence in system.occurrences:
-        if occurrence.assembly != assembly:
-            continue
-        if occurrence.index_map.codec != _INDEX_MAP_CODEC.identity:
-            return None
-        payload = resolve_legacy_index_map(occurrence, candidate, data)
-        if not isinstance(payload, dict):
-            return None
-        value_range = payload.get("assembly_range")
-        if (
-            not isinstance(value_range, list)
-            or len(value_range) != 2
-            or any(type(item) is not int for item in value_range)
-        ):
-            return None
-        ordered.append((value_range[0], value_range[1], occurrence, payload))
-    ordered.sort(key=lambda item: (item[0], item[1]))
-
-    entries: list[dict[str, Any]] = []
-    expected = 0
-    copy_offsets: dict[Any, int] = {}
-    chain_inputs: dict[str, tuple[str, list[str]]] = {}
-    for start, stop, occurrence, payload in ordered:
-        assignment = assignments.get(occurrence.variable)
-        copy_range = payload.get("protomer_range")
-        if (
-            start != expected
-            or stop <= start
-            or not isinstance(assignment, SequenceEntity)
-            or stop - start != len(assignment.tokens)
-            or payload.get("assembly") != occurrence.assembly
-            or payload.get("chain") != occurrence.chain
-            or payload.get("variable") != occurrence.variable
-            or payload.get("variable_range") != [0, len(assignment.tokens)]
-            or not isinstance(copy_range, list) or len(copy_range) != 2
-            or any(type(index) is not int for index in copy_range)
-            or copy_range[0] != copy_offsets.get(occurrence.protomer, 0)
-            or copy_range[1] - copy_range[0] != len(assignment.tokens)
-        ):
-            return None
-        kind, tokens = chain_inputs.setdefault(occurrence.chain, (assignment.kind, []))
-        if kind != assignment.kind:
-            return None
-        tokens.extend(assignment.tokens)
-        copy_offsets[occurrence.protomer] = copy_range[1]
-        modifications = dict(assignment.modifications)
-        for position, token in enumerate(assignment.tokens):
-            residue = ResidueIdentity(
-                occurrence.protomer, payload["protomer_range"][0] + position + 1,
-                occurrence.segment, position + 1,
-            )
-            entry = {
-                "assembly_index": start + position,
-                "occurrence": occurrence.identity.digest,
-                "chain": occurrence.chain,
-                "variable": occurrence.variable,
-                "variable_index": position,
-                "token": token,
-                "identity": residue.record(),
-                "label": residue.label,
-            }
-            if position in modifications:
-                entry["modification"] = modifications[position]
-            entries.append(entry)
-        expected = stop
-    if not entries or any(dimension != len(entries) for dimension in shape):
-        return None
-    chain_types = {"protein": "ProteinChain", "dna": "DnaChain", "rna": "RnaChain"}
-    expected_input = tuple(
-        (chain, chain_types[kind], "".join(tokens))
-        for chain, (kind, tokens) in chain_inputs.items()
-    )
-    if any(observation.oligomer != assembly or observation.chains != expected_input
-           for observation in observations):
-        return None
-
+def _observation_axes(data, observation):
+    """Translate only the producer-declared axis, never a same-length input."""
     from .types import Axis
 
-    index_map = data.put(
-        {
-            "schema": "astrolabe.legacy.ordered-residue-map/v2",
-            "label": label,
-            "source_shape": list(shape),
-            "size": len(entries),
-            "meaning": "verified ordered residue token and occurrence map",
-            "entries": entries,
-            "labels": [entry["label"] for entry in entries],
-        },
-        _JSON,
-    )
-    if len(shape) == 1:
-        return (Axis(name="residue", kind="residue", index_map=index_map),)
-    names = ("left_residue", "right_residue")
-    return tuple(
-        Axis(name=names[index], kind="residue", index_map=index_map)
-        for index in range(len(shape))
-    )
+    result = []
+    for index, axis in enumerate(observation.metric.axes):
+        mapping = data.put({
+            "schema": "astrolabe.score.native-axis/v1",
+            "kind": axis.kind,
+            "labels": None if axis.labels is None else [
+                {"chain": label.chain_id, "position": label.residue_index, "atom": label.atom_name}
+                for label in axis.labels
+            ],
+            "producer": observation.producer,
+            "request_id": observation.request_id,
+            "native_sample": None if observation.sample is None else {
+                "native_id": observation.sample.native_id, "seed": observation.sample.seed,
+            },
+        }, _INDEX_MAP_CODEC)
+        result.append(Axis(f"{observation.metric.name}_{index}", axis.kind, mapping))
+    return tuple(result)
 
 
-def _score_axes(
-    data: DataStore,
-    system: System,
-    candidate: Candidate,
-    assembly: str,
-    value: Any,
-    *,
-    field: str,
-    scores: Any,
-) -> tuple[Any, ...]:
-    order = (getattr(scores, "residue_order", None) or {}).get(assembly)
-    if field in {"plddt", "pae", "pde"} and order is not None:
-        verified = _verified_oligo_axes(
-            data,
-            system,
-            candidate,
-            assembly,
-            value,
-            label=f"{field}:{assembly}",
-            scores=scores,
-        )
-        if verified is not None:
-            entries = data.get(verified[0].index_map, _JSON)["entries"]
-            expected_order = tuple(
-                (entry["chain"], entry["identity"]["position"]) for entry in entries
-            )
-            if tuple(order) == expected_order:
-                return verified
-    return _legacy_axes(data, value, label=f"{field}:{assembly}")
-
-
-def standard_scores_to_evidence(
+def scores_to_evidence(
     scores: Any,
     system: System,
     candidate: Candidate,
@@ -1888,10 +1723,14 @@ def standard_scores_to_evidence(
     samples: Sample | Sequence[Sample] | Mapping[str, Sequence[Sample]] | None = None,
     artifact_sample_by_assembly: Mapping[str, Sample] | None = None,
     state: str = "legacy",
-    producer_label: str = "legacy.StandardScores",
+    producer_label: str = "legacy.Scores",
     process_resource: Blob | None = None,
+    native_sample_bindings: Mapping | None = None,
 ) -> Evidence:
-    """Translate StandardScores without inventing copy or sample identity."""
+    """Project scoped Scores without inventing physical or sample identity."""
+
+    if samples is not None:
+        raise ValueError("Request samples cannot bind score arrays; provide explicit native_sample_bindings instead")
 
     if not isinstance(data, DataStore):
         raise TypeError("data must be a design DataStore")
@@ -1900,11 +1739,11 @@ def standard_scores_to_evidence(
     if not isinstance(state, str) or not state:
         raise ValueError("state must be a non-empty string")
 
-    from astrolabe.evaluators.utils import StandardScores
+    from astrolabe.evaluators.scores import Scores
     from astrolabe.score_contributions import normalize_score_contributions
 
-    if not isinstance(scores, StandardScores):
-        raise TypeError("scores must be a StandardScores instance")
+    if not isinstance(scores, Scores):
+        raise TypeError("scores must be a Scores instance")
     if process_resource is not None:
         from .process_resources import ProcessResourceCodec
         codec = data._codecs.get(process_resource.codec)
@@ -1913,14 +1752,14 @@ def standard_scores_to_evidence(
         codec.validate_scores(process_resource, scores, candidate.identity)
     if scores.complex_poses not in (None, {}) and process_resource is None:
         raise UnsupportedLegacyState(
-            "StandardScores.complex_poses contains live pose objects; use typed "
+            "Scores.complex_poses contains live pose objects; use typed "
             "Artifact conversion before producing Evidence"
         )
 
-    occurrences_by_assembly = {
-        complex.identity: system.placements_for(complex.identity)
-        for complex in system.complexes
-    }
+    occurrences_by_assembly: dict[str, tuple[Occurrence, ...]] = {}
+    for occurrence in system.occurrences:
+        occurrences_by_assembly.setdefault(occurrence.assembly, [])
+        occurrences_by_assembly[occurrence.assembly] += (occurrence,)
 
     names = tuple(str(name) for name in scores.names)
     unknown = [name for name in names if name not in occurrences_by_assembly]
@@ -1943,7 +1782,7 @@ def standard_scores_to_evidence(
             "artifact sample bindings reference assemblies without selected "
             f"structures: {sorted(unknown_bindings)!r}"
         )
-    for assembly_name, raw_path in (scores.complex_paths or {}).items():
+    for assembly_name, raw_path in scores.artifacts.structures.items():
         assembly_name = str(assembly_name)
         if assembly_name not in occurrences_by_assembly:
             raise UnsupportedLegacyState(
@@ -2058,123 +1897,64 @@ def standard_scores_to_evidence(
             sample=None,
         )
 
-    def add_oligo_field(field: str, units: str) -> None:
-        mapping = getattr(scores, field, None)
-        if not mapping:
-            return
-        for raw_assembly, values in mapping.items():
-            assembly = str(raw_assembly)
+    # Request-level samples are not evidence of native-array correspondence.
+    # Native SampleKey values remain explicit in each observation and its axis
+    # mapping. A design Sample can be attached only through an explicit binding.
+    for scope, owner in scores.scopes.items():
+        for metric_name, mapping in owner.metrics.items():
+            for assembly in mapping or {}:
+                for index, observation in enumerate(scores.observations(scope, metric_name, assembly)):
+                    measurements.append(_make_measurement(
+                        data, system=system, candidate=candidate, state=state,
+                        quantity=f"{producer_label}.{scope}.{metric_name}.{assembly}.view_{index}",
+                        units=observation.metric.unit, value=observation.metric.values,
+                        subject=oligo_subject(assembly, None), axes=_observation_axes(data, observation),
+                        provenance=f"{scope}; producer={observation.producer!r}; request={observation.request_id!r}; {observation.definition}",
+                        producer_key=key_for(("score-producer/v1", observation.producer)),
+                    ))
+        for index, observation in enumerate(owner.native):
+            assembly = observation.subject
             if assembly not in occurrences_by_assembly:
-                raise UnsupportedLegacyState(
-                    f"{field} references unknown assembly {assembly!r}"
-                )
-            for index, value in enumerate(tuple(values)):
-                sample = _samples_for(samples, assembly, index)
-                measurements.append(
-                    _make_measurement(
-                        data,
-                        system=system,
-                        candidate=candidate,
-                        state=state,
-                        quantity=(
-                            f"{producer_label}.{field}.{assembly}"
-                            f".prediction_{index}"
-                        ),
-                        units=units,
-                        value=value,
-                        subject=oligo_subject(assembly, sample),
-                        axes=_score_axes(
-                            data,
-                            system,
-                            candidate,
-                            assembly,
-                            value,
-                            field=field,
-                            scores=scores,
-                        ),
-                        provenance=(
-                            f"StandardScores.{field}[{assembly}]"
-                            f" prediction_index={index}"
-                        ),
-                    )
-                )
+                raise UnsupportedLegacyState(f"Native score references unknown assembly {assembly!r}")
+            sample = (native_sample_bindings or {}).get((assembly, observation.sample))
+            if sample is not None and not isinstance(sample, Sample):
+                raise TypeError("native_sample_bindings values must be design Sample values")
+            measurements.append(_make_measurement(
+                data, system=system, candidate=candidate, state=state,
+                quantity=f"{producer_label}.{scope}.{observation.metric.name}.{assembly}.native_{index}",
+                units=observation.metric.unit, value=observation.metric.values,
+                subject=oligo_subject(assembly, sample), axes=_observation_axes(data, observation),
+                provenance=f"native; producer={observation.producer!r}; request={observation.request_id!r}; sample={observation.sample!r}",
+                producer_key=key_for(("score-producer/v1", observation.producer)),
+            ))
 
-    add_oligo_field("plddt", "unitless")
-    add_oligo_field("ptm", "unitless")
-    add_oligo_field("pae", "angstrom")
-    add_oligo_field("pde", "angstrom")
-    add_oligo_field("iptm", "unitless")
+    for assembly, metric_map in (scores.overall.chain_pair_metrics or {}).items():
+        if assembly not in occurrences_by_assembly:
+            raise UnsupportedLegacyState(f"Chain-pair scores reference unknown assembly {assembly!r}")
+        for metric_name in metric_map:
+            for index, observation in enumerate(scores.overall.chain_observations(metric_name, assembly)):
+                measurements.append(_make_measurement(
+                    data, system=system, candidate=candidate, state=state,
+                    quantity=f"{producer_label}.overall.{metric_name}.{assembly}.view_{index}",
+                    units=observation.metric.unit, value=observation.metric.values, subject=oligo_subject(assembly, None),
+                    axes=_observation_axes(data, observation), provenance=observation.definition,
+                    producer_key=key_for(("score-producer/v1", observation.producer)),
+                ))
 
-    for assembly_name, metric_map in (scores.chain_pair_scores or {}).items():
-        assembly_name = str(assembly_name)
-        if assembly_name not in occurrences_by_assembly:
-            raise UnsupportedLegacyState(
-                f"chain-pair scores reference unknown assembly {assembly_name!r}"
-            )
-        for metric_name, values in metric_map.items():
-            for index, value in enumerate(tuple(values)):
-                sample = _samples_for(samples, assembly_name, index)
-                measurements.append(
-                    _make_measurement(
-                        data,
-                        system=system,
-                        candidate=candidate,
-                        state=state,
-                        quantity=(
-                            f"{producer_label}.chain_pair_scores."
-                            f"{assembly_name}.{metric_name}.prediction_{index}"
-                        ),
-                        units="unitless",
-                        value=value,
-                        subject=oligo_subject(assembly_name, sample),
-                        axes=_legacy_axes(
-                            data, value, label=f"chain_pair:{assembly_name}:{metric_name}"
-                        ),
-                        provenance=(
-                            f"StandardScores.chain_pair_scores"
-                            f"[{assembly_name}][{metric_name}]"
-                            f" prediction_index={index}"
-                        ),
-                    )
-                )
+    for named, mapping in ((False, scores.per_residue.protomer_plddt), (True, scores.per_residue.protomer_metrics)):
+        for protomer, metrics in (mapping or {}).items():
+            for metric_name in metrics if named else ("plddt",):
+                for index, observation in enumerate(scores.per_residue.protomer_observations(metric_name, protomer, named=named)):
+                    measurements.append(_make_measurement(
+                        data, system=system, candidate=candidate, state=state,
+                        quantity=f"{producer_label}.per_residue.protomer.{protomer}.{metric_name}.{'named' if named else 'plddt'}.view_{index}",
+                        units=observation.metric.unit, value=observation.metric.values,
+                        subject=aggregate_subject(protomer), axes=_observation_axes(data, observation),
+                        provenance=observation.definition,
+                        producer_key=key_for(("score-producer/v1", observation.producer)),
+                    ))
 
-    for field in ("per_proto_scores", "per_proto_score_terms"):
-        mapping = getattr(scores, field, None) or {}
-        for protomer, values in mapping.items():
-            if isinstance(values, Mapping):
-                metric_values = values.items()
-            else:
-                metric_values = (("score", values),)
-            for metric_name, records in metric_values:
-                for index, value in enumerate(tuple(records)):
-                    subject = aggregate_subject(str(protomer))
-                    measurements.append(
-                        _make_measurement(
-                            data,
-                            system=system,
-                            candidate=candidate,
-                            state=state,
-                            quantity=(
-                                f"legacy.aggregate.{field}.{protomer}.{metric_name}"
-                                f".prediction_{index}"
-                            ),
-                            units="unitless",
-                            value=value,
-                            subject=subject,
-                            axes=_legacy_axes(
-                                data,
-                                value,
-                                label=f"aggregate:{field}:{protomer}:{metric_name}",
-                            ),
-                            provenance=(
-                                "legacy per-protomer aggregate; physical occurrence "
-                                "copy and originating assembly are unavailable"
-                                f"; prediction_index={index}"
-                            ),
-                        )
-                    )
-
-    for contribution in normalize_score_contributions(scores.score_contributions):
+    for contribution in normalize_score_contributions(scores.overall.contributions):
         if not contribution.enabled:
             continue
         if contribution.scope == "oligo":
@@ -2199,16 +1979,6 @@ def standard_scores_to_evidence(
         else:
             subject = aggregate_subject("global")
             provenance = f"ScoreContribution[{contribution.source}]: global"
-        if contribution.scope == "oligo" and contribution.shape == "residue":
-            axes = _verified_oligo_axes(
-                data, system, candidate, str(contribution.entity), contribution.value,
-                label=f"contribution:{contribution.metric_name}",
-                scores=scores,
-            )
-            if axes is None:
-                axes = _legacy_axes(data, contribution.value, label=f"contribution:{contribution.metric_name}")
-        else:
-            axes = _legacy_axes(data, contribution.value, label=f"contribution:{contribution.metric_name}")
         measurements.append(
             _make_measurement(
                 data,
@@ -2222,7 +1992,11 @@ def standard_scores_to_evidence(
                 units="unitless",
                 value=contribution.value,
                 subject=subject,
-                axes=axes,
+                axes=_legacy_axes(
+                    data,
+                    contribution.value,
+                    label=f"contribution:{contribution.metric_name}",
+                ),
                 provenance=provenance,
             )
         )
@@ -2243,7 +2017,7 @@ def standard_scores_to_evidence(
                 subject=assembly_subject_without_sample(assembly),
                 axes=(),
                 provenance=(
-                    "StandardScores.complex_paths ranking selection; producing "
+                    "Scores.complex_paths ranking selection; producing "
                     "sample, prediction index, and selected-artifact mapping are "
                     f"unavailable; path={path}; provenance={path_provenance.identity.digest}"
                 ),
@@ -2255,7 +2029,7 @@ def standard_scores_to_evidence(
             Dependency("candidate", candidate.identity),
             Dependency(
                 "producer",
-                key_for(("legacy.StandardScores", producer_label)),
+                key_for(("legacy.Scores", producer_label)),
             ),
             Dependency("legacy-protocol", _PROTOCOL),
         )
@@ -2368,7 +2142,12 @@ __all__ = [
     "invalidate_evidence_projection",
     "project_assembly_dependencies",
     "project_evidence_dependencies",
+    "scores_to_evidence",
     "standard_scores_to_evidence",
     "translate_legacy_state",
     "validate_evidence_rebind",
 ]
+
+
+# Deprecated function spelling; no second score representation.
+standard_scores_to_evidence = scores_to_evidence

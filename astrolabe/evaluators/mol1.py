@@ -24,7 +24,7 @@ from astrolabe.evaluators.contract import (
 )
 from astrolabe.evaluators.mol1_contract import active_constraints, constraints_for_chains, explicit_seeds, output_samples
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 
 
 @dataclass(frozen=True)
@@ -347,6 +347,6 @@ class Mol1Evaluator(Evaluator):
                 pairs[name] = dict(pair_values)
             if core:
                 predictions.append(StatePrediction(name, tuple(observations), observations[0].key))
-        scores = StandardScores(names=list(output), **fields, pae=None, complex_paths=paths,
+        scores = Scores(names=list(output), **fields, pae=None, complex_paths=paths,
                                 per_proto_scores=dict(per_proto), chain_pair_scores=pairs or None)
         return (scores, tuple(predictions)) if core else scores

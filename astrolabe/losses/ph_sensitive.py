@@ -209,7 +209,7 @@ def ph_score(eval_result, binder_chain: str, target_chain: str, hbond_max_energy
     pr = _pyrosetta()
     result = {}
     for name in eval_result.names:
-        low, high = _ph_states(eval_result.complex_paths[name])
+        low, high = _ph_states(eval_result.artifacts.structures[name])
         binder, target = _interface_residues(high, name, binder_chain, target_chain)
         layer = pr.rosetta.core.select.residue_selector.LayerSelector()
         layer.set_layers(True, False, False)
@@ -239,7 +239,7 @@ def ph_histidine_cation_acceptors(
         raise ValueError("hbond_max_energy must be finite and non-positive.")
     scores = {}
     for name in eval_result.names:
-        _low, high = _ph_states(eval_result.complex_paths[name])
+        _low, high = _ph_states(eval_result.artifacts.structures[name])
         binder, target = _interface_residues(high, name, binder_chain, target_chain)
         acceptors = set()
         for hb in _hbonds(high):
@@ -267,7 +267,7 @@ def ph_positive_charge_count(eval_result, chain: str, phase: str = "high"):
     pr = _pyrosetta()
     scores = {}
     for name in eval_result.names:
-        states = _ph_states(eval_result.complex_paths[name])
+        states = _ph_states(eval_result.artifacts.structures[name])
         pose = states[0 if phase == "low" else 1]
         indices = _chain_residues(pose, name, chain)
         scores[name] = float(sum(
@@ -331,7 +331,7 @@ def _electrostatic_binding_energy(pose, binder, target, pack_separated=False):
 def ph_dddg_elec(eval_result, binder_chain: str, target_chain: str, pack_separated: bool = False):
     scores = {}
     for name in eval_result.names:
-        low, high = _ph_states(eval_result.complex_paths[name])
+        low, high = _ph_states(eval_result.artifacts.structures[name])
         binder, target = _interface_residues(high, name, binder_chain, target_chain)
         scores[name] = _electrostatic_binding_energy(low, binder, target, pack_separated) - \
             _electrostatic_binding_energy(high, binder, target, pack_separated)
@@ -378,7 +378,7 @@ def _primary_network_hbond(pose, histidine_residue, partner_residue):
 def ph_histidine_hbond_energy(eval_result, histidine_residue: int, partner_residue: int):
     scores = {}
     for name in eval_result.names:
-        pose = _load_pose(eval_result.complex_paths[name])
+        pose = _load_pose(eval_result.artifacts.structures[name])
         bond = _primary_network_hbond(pose, histidine_residue, partner_residue)
         scores[name] = float(bond.energy()) if bond else 0.0
     return scores
@@ -400,7 +400,7 @@ def ph_histidine_hbond_depth(
         raise ValueError("AtomicDepth probe_radius and resolution must be positive and finite.")
     scores = {}
     for name in eval_result.names:
-        pose = _load_pose(eval_result.complex_paths[name])
+        pose = _load_pose(eval_result.artifacts.structures[name])
         hb = _primary_network_hbond(pose, histidine_residue, partner_residue)
         if hb is None:
             scores[name] = 0.0
@@ -426,7 +426,7 @@ def ph_histidine_pair_energy(eval_result, histidine_residue: int, partner_residu
     sf = pr.create_score_function("ref2015")
     scores = {}
     for name in eval_result.names:
-        pose = _load_pose(eval_result.complex_paths[name])
+        pose = _load_pose(eval_result.artifacts.structures[name])
         his, partner = _network_pair(pose, histidine_residue, partner_residue)
         values = []
         for mutated in ((), (his,), (partner,), (his, partner)):
@@ -487,7 +487,7 @@ def ph_histidine_cation_contacts(
         raise ValueError("atom_mode must be 'cation_nitrogens' (Fig. S6C) or 'sidechain_heavy'.")
     result = {}
     for name in eval_result.names:
-        pose = _load_pose(eval_result.complex_paths[name])
+        pose = _load_pose(eval_result.artifacts.structures[name])
         binder, target = _interface_residues(pose, name, binder_chain, target_chain)
         histidines = {i for i in binder if pose.residue(i).name3() == "HIS"}
         cations = {i for i in target if pose.residue(i).name3() in {"HIS", "LYS", "ARG"}}

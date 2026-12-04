@@ -9,7 +9,7 @@ from types import CodeType
 from astrolabe.stage_config import expression_text
 
 
-# Existing StandardScores report metrics: see score_snapshot.safe_metric_mean.
+# Existing Scores report metrics: see score_snapshot.safe_metric_mean.
 SCALAR_METRICS = ("plddt", "ptm", "iptm")
 _RESOLVER = "__astrolabe_evaluator_metric__"
 # Keep the built-in expression namespaces, including historical best.<oligo>.<loss>.

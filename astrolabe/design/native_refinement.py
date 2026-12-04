@@ -172,9 +172,9 @@ class NativeRefinementSpec:
     """Model-neutral native owner configuration.
 
     ``load_mutator`` and ``load_evaluator`` are called once in that order.
-    ``propose`` runs with the parent Candidate and restored StandardScores.
+    ``propose`` runs with the parent Candidate and restored Scores.
     ``evaluate`` runs with the proposed Candidate and must return the existing
-    native StandardScores unchanged. ``measure`` is the only scientific scoring
+    native Scores unchanged. ``measure`` is the only scientific scoring
     policy and is supplied by the owning workflow.
     """
 

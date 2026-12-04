@@ -2,7 +2,7 @@
 
 The records in this module contain scientific data and content references only.
 They never contain model objects, Python functions, live poses, or process
-resources.  Live ``Decisions`` and ``StandardScores`` values are reconstructed
+resources.  Live ``Decisions`` and ``Scores`` values are reconstructed
 from these immutable records at an explicit owner boundary.
 """
 
@@ -758,7 +758,7 @@ def read_numeric_tree(data: DataStore, blob: Blob) -> Any:
 def snapshot_decision_state(decisions: Any, data: DataStore) -> DecisionState:
     """Freeze every scientific field currently held by legacy ``Decisions``."""
     from astrolabe.decision_maker import DecisionAssessment, Decisions
-    from astrolabe.evaluators.utils import StandardScores
+    from astrolabe.evaluators.scores import Scores
 
     if type(decisions) is not Decisions:
         raise TypeError("decision state snapshot requires the legacy Decisions owner")
@@ -791,11 +791,11 @@ def snapshot_decision_state(decisions: Any, data: DataStore) -> DecisionState:
             for step in unscored_steps
         ])
     if any(
-        type(decisions.evaluation_results[step]) is not StandardScores
+        type(decisions.evaluation_results[step]) is not Scores
         for step in score_steps
     ):
         raise UnsupportedPortableNativeState(
-            "Decisions contains a non-StandardScores evaluation value"
+            "Decisions contains a non-Scores evaluation value"
         )
     sequences = []
     for step in score_steps:

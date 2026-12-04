@@ -5,7 +5,7 @@ import numpy as np
 
 from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import MutableTypes, ProtomerTypes
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.mutators.base import Mutator
 from astrolabe.mutators.state_protocol import ScientificState, fields, natural
 from astrolabe.mutators.capabilities import MUTABLE_TYPE_SET, MutatorCapabilities
@@ -152,7 +152,7 @@ class RandomSubstitutionMutator(Mutator):
     def prepare_mutation_input(
         self,
         protomers,
-        evaluation_scores: StandardScores,
+        evaluation_scores: Scores,
         runtime_config: Dict[str, Any],
         *,
         clear_segment_scores=True,
@@ -389,7 +389,7 @@ class PoreBlockingSubstitutionMutator(RandomSubstitutionMutator):
     def prepare_mutation_input(
         self,
         protomers,
-        evaluation_scores: StandardScores,
+        evaluation_scores: Scores,
         runtime_config: Dict[str, Any],
         *,
         clear_segment_scores=True,

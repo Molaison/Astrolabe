@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
     from astrolabe.core.folding_input import Input
     from astrolabe.evaluators.contract import CoreEvaluation, SampleKey, StatePrediction
-    from astrolabe.evaluators.utils import StandardScores
+    from astrolabe.evaluators.scores import Scores
     from astrolabe.selectors.selection import Site
 
 
@@ -110,8 +110,8 @@ class SampleLigandAtomIds:
 
 
 def attach_sample_ligand_atom_ids(
-    scores: StandardScores, mappings: Iterable[SampleLigandAtomIds],
-) -> StandardScores:
+    scores: Scores, mappings: Iterable[SampleLigandAtomIds],
+) -> Scores:
     """Attach explicit atom identity to a live or replayed sample Loss input.
 
     This does not establish any metric-axis association. The Loss verifies
@@ -156,7 +156,7 @@ def bind_sample_loss_evidence(
     observations: tuple[InputObservation, ...],
     *,
     coordinates: TemporaryDirectory | None = None,
-) -> StandardScores:
+) -> Scores:
     """Bind a Core result to the dispatched inputs; never pair legacy arrays to paths.
 
     Live calls snapshot the original coordinates before hooks or later invocations
@@ -192,6 +192,12 @@ def bind_sample_loss_evidence(
             core.request_id, by_state[state], replace(prediction, samples=tuple(samples)), coordinates,
         )
     core.scores.sample_loss_evidence = evidence
+    producers = {origin.producer for origin in core.scores.origins.values() if origin.producer is not None}
+    core.scores.bind_predictions(
+        tuple(item.prediction for item in evidence.values()),
+        producer=next(iter(producers)) if len(producers) == 1 else None,
+        request_id=core.request_id,
+    )
     return core.scores
 
 
@@ -287,30 +293,29 @@ class EvaluationRecord:
     scoped_scalars: tuple[ScopedScalar, ...] = field(default=(), kw_only=True)
 
 
-def _published_scalars(result: StandardScores, oligomer: str) -> tuple[tuple[str, float], ...]:
+def _published_scalars(result: Scores, oligomer: str) -> tuple[tuple[str, float], ...]:
     from astrolabe.evaluators.score_snapshot import safe_metric_mean
 
     if oligomer not in result.names:
         return ()
     scores = []
     for metric in SCALAR_METRICS:
-        values = getattr(result, metric, None)
-        if not isinstance(values, Mapping):
-            continue
-        value = safe_metric_mean(values.get(oligomer))
+        observation = result.confidence.read(metric, oligomer)
+        value = (safe_metric_mean([record.metric.values for record in observation.observations])
+                 if observation.status == "present" else None)
         if value is not None and math.isfinite(value):
             scores.append((metric, value))
     return tuple(scores)
 
 
-def _published_scoped_scalars(result: StandardScores, oligomer: str) -> tuple[ScopedScalar, ...]:
+def _published_scoped_scalars(result: Scores, oligomer: str) -> tuple[ScopedScalar, ...]:
     if oligomer not in result.names:
         return ()
     return getattr(result, "scoped_scalar_publications", {}).get(oligomer, ())
 
 
 def _published_pae(
-    result: StandardScores, invocation_id: int | str, oligomer: str, path: Path | None,
+    result: Scores, invocation_id: int | str, oligomer: str, path: Path | None,
     *, af3_output_dir: Path | None,
 ) -> PublishedResiduePAE | PublishedAF3PAE | None:
     """Capture the result's own axis before any merge or coordinate change."""
@@ -423,7 +428,7 @@ def observe_evaluation_inputs(inputs: Mapping[str, Input]) -> tuple[InputObserva
 
 
 def attach_evaluation_records(
-    result: StandardScores,
+    result: Scores,
     observations: tuple[InputObservation, ...],
     *,
     invocation_id: int | str,
@@ -434,7 +439,7 @@ def attach_evaluation_records(
     evaluator_alias: str | None = None,
     publish_hipae_pae: bool = False,
     af3_output_dir: Path | None = None,
-) -> StandardScores:
+) -> Scores:
     """Attach invocation context, including to candidates, before post-eval work.
 
     Candidate context refers to the invocation's canonical output path; it does
@@ -497,7 +502,7 @@ def attach_evaluation_records(
         candidate_groups = _merge_candidate_groups((*(candidate.candidate_groups or ()), group))
         updates.append((candidate, (candidate.evaluation_records or ()) + context, candidate_groups))
 
-    # StandardScores fields are ordinary attributes. Keep prior values for a
+    # Scores fields are ordinary attributes. Keep prior values for a
     # rollback if a custom subclass rejects a metadata assignment.
     old = [(obj, obj.evaluation_records, obj.candidate_groups) for obj, _, _ in updates]
     try:
@@ -509,6 +514,20 @@ def attach_evaluation_records(
             object.__setattr__(obj, "evaluation_records", old_records)
             object.__setattr__(obj, "candidate_groups", old_groups)
         raise
+    for obj, _, _ in updates:
+        # Direct evaluate() overrides may not pass through the base publisher.
+        # Dispatch supplies the actual producer; do not replace an existing
+        # Core request identity with this observational invocation ID.
+        producer = evaluator_alias or backend_alias
+        if all(origin.producer in {None, producer} and origin.request_id is None for origin in obj.origins.values()):
+            obj.bind_producer(producer, str(invocation_id))
+            continue
+        for name in obj.names:
+            origin = obj.origins.get(name)
+            if origin is None or origin.producer is None:
+                from astrolabe.evaluators.scores import ScoreOrigin
+
+                obj.origins[name] = ScoreOrigin(producer, str(invocation_id))
     return result
 
 
@@ -555,8 +574,8 @@ def _merge_candidate_groups(groups: tuple[CandidateGroup, ...]) -> tuple[Candida
 
 
 def merge_evidence_metadata(
-    merged: StandardScores, results: list[StandardScores], *, strict: bool = False
-) -> StandardScores:
+    merged: Scores, results: list[Scores], *, strict: bool = False
+) -> Scores:
     """Attach evidence to an existing score merge, preserving its candidate policy.
 
     Records and candidate groups follow result/request order. Candidate groups

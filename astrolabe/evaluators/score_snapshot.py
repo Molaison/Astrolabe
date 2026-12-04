@@ -125,7 +125,7 @@ def _add_chain_pair_snapshot(
     per_oligo_snapshot: dict[str, dict[str, float]],
     aggregate_values: dict[str, list[float]],
 ) -> None:
-    chain_pair_scores = getattr(eval_result, "chain_pair_scores", None) or {}
+    chain_pair_scores = eval_result.overall.chain_pair_metrics or {}
     if not isinstance(chain_pair_scores, dict):
         return
 
@@ -182,11 +182,10 @@ def _add_direct_score_snapshot(
     aggregate_values: dict[str, list[float]],
 ) -> None:
     for metric_name in DIRECT_SCORE_FIELDS:
-        metric_map = getattr(eval_result, metric_name, None) or {}
-        if not isinstance(metric_map, dict):
-            continue
         for oligo_name in getattr(eval_result, "names", []) or []:
-            value = safe_metric_mean(metric_map.get(oligo_name))
+            observation = eval_result.confidence.read(metric_name, oligo_name)
+            value = (safe_metric_mean([record.metric.values for record in observation.observations])
+                     if observation.status == "present" else None)
             normalizer = DIRECT_SCORE_NORMALIZERS.get(metric_name)
             if value is not None and normalizer:
                 value = float(value) / float(normalizer)
@@ -204,7 +203,7 @@ def _add_per_residue_score_term_snapshot(
     *,
     aggregate_values: dict[str, list[float]],
 ) -> None:
-    terms = getattr(eval_result, "per_proto_score_terms", None) or {}
+    terms = eval_result.per_residue.protomer_metrics or {}
     if not isinstance(terms, dict):
         return
     for proto_name, metric_map in terms.items():
@@ -352,7 +351,7 @@ def build_standard_score_snapshot(eval_result) -> dict[str, object]:
         if values:
             snapshot[metric_name] = float(np.mean(values))
     snapshot.update(per_oligo_snapshot)
-    contributions = getattr(eval_result, "score_contributions", None)
+    contributions = eval_result.overall.contributions
     if contributions:
         snapshot = merge_score_contribution_snapshot(snapshot, contributions)
     return snapshot

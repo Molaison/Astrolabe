@@ -22,7 +22,7 @@ from astrolabe.evaluators.score_snapshot import (
     flatten_score_details,
     merge_score_details,
 )
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.evaluators.evidence import (
     CandidateGroup, DerivedStructure, EvaluationRecord, InputObservation,
 )
@@ -106,7 +106,7 @@ class Decisions:
 
     sequences: Dict[int, Dict[str, str]]
     scores: Dict[int, float]
-    evaluation_results: Dict[int, "StandardScores"]
+    evaluation_results: Dict[int, "Scores"]
     scores_detail: Dict[int, Dict[str, float]]
     accepted_steps: List[int]
     last_accepted: int
@@ -198,7 +198,7 @@ class Decisions:
 
     @staticmethod
     def _merge_default_score_details(
-        evaluation_result: "StandardScores",
+        evaluation_result: "Scores",
         score_details: dict | None,
     ) -> dict:
         return merge_score_details(evaluation_result, score_details)
@@ -462,7 +462,7 @@ class Decisions:
     @classmethod
     def create(
         cls,
-        evaluation_result: "StandardScores",
+        evaluation_result: "Scores",
         runtime_config: dict,
         score_func: callable,
     ) -> "Decisions":
@@ -520,7 +520,7 @@ class Decisions:
     def _evaluate_mutation(
         self,
         step: int,
-        eval_result: "StandardScores",
+        eval_result: "Scores",
         loss_computer: "LossEngine",
         runtime_config: dict,
     ) -> Tuple[float, dict, bool, bool]:
@@ -556,12 +556,12 @@ class Decisions:
     def make_mutation_decision(
         self,
         step: int,
-        eval_result: "StandardScores",
+        eval_result: "Scores",
         loss_computer: "LossEngine",
         runtime_config: dict,
         force_accept: bool = False,
         stage_entry: float = 0.0,
-    ) -> tuple[bool, StandardScores, bool]:
+    ) -> tuple[bool, Scores, bool]:
         """Makes a decision to accept or reject a mutation.
 
         Args:
@@ -645,12 +645,12 @@ class Decisions:
     def _make_mutation_decision(
         self,
         step: int,
-        eval_result: "StandardScores",
+        eval_result: "Scores",
         loss_computer: "LossEngine",
         runtime_config: dict,
         force_accept: bool = False,
         stage_entry: float = 0.0,
-    ) -> tuple[bool, StandardScores, bool]:
+    ) -> tuple[bool, Scores, bool]:
         previous_step = self.last_accepted
         previous_weighted = self.scores.get(previous_step)
         previous_scores_detail = dict(self.scores_detail.get(previous_step, {}) or {})

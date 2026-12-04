@@ -299,9 +299,9 @@ def _proposal_task(row, *, legacy=False):
 
 def _selection_scores(prediction, row, oligo, *, round_number, arm, parent_task):
     from astrolabe.evaluators.evidence import InputObservation, attach_evaluation_records
-    from astrolabe.evaluators.utils import StandardScores
+    from astrolabe.evaluators.scores import Scores
 
-    scores = StandardScores([oligo], {}, {oligo: Path(row["cif"])}, pae={oligo: prediction.matrix})
+    scores = Scores([oligo], {}, {oligo: Path(row["cif"])}, pae={oligo: prediction.matrix})
     scores.residue_order = {oligo: tuple(prediction.positions)}
     chains = tuple((chain["id"], "ProteinChain", chain["sequence"]) for chain in row["chains"])
     attach_evaluation_records(
@@ -321,7 +321,7 @@ def propose(args):
 
     from astrolabe.argparser import set_random_seeds
     from astrolabe.configuration import load_composed_config
-    from astrolabe.evaluators.utils import StandardScores
+    from astrolabe.evaluators.scores import Scores
     from astrolabe.mutators.proteinmpnn import ProteinMPNNMutator
     from astrolabe.mutators.wrappers.ligandmpnn_run import LigandMPNN
     from astrolabe.selectors.utils import construct_position_selector
@@ -398,7 +398,7 @@ def propose(args):
                 )
                 pdb_path = case_dir / f"{arm}.pdb"
                 _write_mpnn_pdb(prediction, parent_input["chains"], pdb_path)
-                scores = StandardScores([oligo], {}, {oligo: pdb_path}, pae={oligo: prediction.matrix})
+                scores = Scores([oligo], {}, {oligo: pdb_path}, pae={oligo: prediction.matrix})
                 before = prediction.structure.sequence(binder)
                 seen = set()
                 region = "low" if arm == "lopae" else "high"

@@ -27,7 +27,7 @@ from astrolabe.evaluators.contract import (
     StatePrediction,
 )
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.evaluators.wrappers.esmfold2 import ESMFold2Runner
 
 
@@ -315,7 +315,7 @@ class ESMFold2Evaluator(Evaluator):
                 per_proto_scores[chain_id].append(residue_plddt[offset : offset + chain_len])
                 offset += chain_len
 
-        return StandardScores(
+        return Scores(
             names=names,
             plddt=plddt,
             complex_paths=complex_paths,

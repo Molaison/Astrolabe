@@ -10,14 +10,14 @@ from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.evaluators.base import Evaluator
 from astrolabe.evaluators.contract import CoreExecution, CoreInputField, EvaluatorContract
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 
 
 class DummyEvaluator(Evaluator):
     """A lightweight evaluator for smoke tests.
 
     This does not run any structure prediction. It produces deterministic,
-    minimal `StandardScores` so the pipeline can exercise mutator/stage logic.
+    minimal `Scores` so the pipeline can exercise mutator/stage logic.
     """
 
     core_contract = EvaluatorContract(
@@ -135,7 +135,7 @@ class DummyEvaluator(Evaluator):
         output: Dict[str, Any],
         inputs: Dict[str, Any],
         runtime_config: Dict[str, Any],
-    ) -> StandardScores:
+    ) -> Scores:
         names = list(inputs.keys())
         protomers = self._protomers_from_global_or_inputs(inputs)
         per_proto_scores = {}
@@ -157,7 +157,7 @@ class DummyEvaluator(Evaluator):
                 )
         # A score-only smoke result has no structure artifact. Path("") is the
         # current directory and cannot be persisted as a prediction sidecar.
-        return StandardScores(
+        return Scores(
             names=names,
             plddt=plddt,
             complex_paths=complex_paths,

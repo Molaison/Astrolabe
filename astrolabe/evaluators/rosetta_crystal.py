@@ -23,7 +23,7 @@ from astrolabe.evaluators.rosetta_crystal_metrics import (
     DEFAULT_REPLICATES, REPLICATE_UNITS, SELECTED_UNITS, aggregate_states, publish_scalars,
 )
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 
 
 _ONE_TO_THREE = {
@@ -691,7 +691,7 @@ class RosettaCrystalEvaluator(Evaluator):
                     "rosetta_interface_dg",
                     [],
                 ).append(np.asarray(per_chain_interface_dg[chain_id], dtype=float))
-        scores = StandardScores(
+        scores = Scores(
             names=list(output),
             plddt={name: 0.0 for name in output},
             complex_paths=complex_paths,

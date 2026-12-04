@@ -1,7 +1,7 @@
 """Shared state/file boundary for native scientific adapters.
 
 This is a compatibility owner. Search and Runtime never know native component
-names or read mutable StandardScores objects.
+names or read mutable Scores objects.
 """
 from __future__ import annotations
 

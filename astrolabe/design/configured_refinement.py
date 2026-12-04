@@ -1366,7 +1366,7 @@ def measure_configured_scores(
 def snapshot_score_context(runtime_config, data) -> Blob:
     """Reuse the exact native value codec, including structured contributions."""
     from omegaconf import OmegaConf
-    from astrolabe.evaluators.utils import StandardScores
+    from astrolabe.evaluators.scores import Scores
     from .native_scores import snapshot_scores
 
     def plain(value):
@@ -1380,7 +1380,7 @@ def snapshot_score_context(runtime_config, data) -> Blob:
             return tuple(plain(item) for item in value)
         return value
 
-    envelope = StandardScores(names=[], plddt={}, complex_paths={})
+    envelope = Scores(names=[], plddt={}, complex_paths={})
     envelope.configured_runtime_config = plain(runtime_config)
     reference = snapshot_scores(envelope, data)
     data.persist((reference,))

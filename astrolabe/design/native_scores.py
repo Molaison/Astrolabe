@@ -1,4 +1,4 @@
-"""Persistent native ``StandardScores`` compatibility envelope.
+"""Wire translation for canonical ``Scores`` and historical v2 envelopes.
 
 This is an owner-local transitional format, not a generic operation payload.
 It snapshots the already-normalized native result, references numeric arrays
@@ -76,12 +76,12 @@ def _validate_extension_name(name: Any) -> str:
         raise UnsupportedNativeScoresState(
             f"native score extension attribute {name!r} is reserved"
         )
-    from astrolabe.evaluators.utils import StandardScores
+    from astrolabe.evaluators.scores import Scores
 
-    if hasattr(StandardScores, name):
+    if hasattr(Scores, name) or name in {member.name for member in fields(Scores)}:
         raise UnsupportedNativeScoresState(
             f"native score extension attribute {name!r} collides with "
-            "StandardScores"
+            "Scores"
         )
     return name
 
@@ -125,6 +125,9 @@ class NativeScoresFieldCodec:
                     visit(child)
                 return
             if not isinstance(item, dict):
+                return
+            if set(item) == {"$score_artifact"}:
+                result.append(_decode_blob_record(item["$score_artifact"]["content"]))
                 return
             if set(item) == {"$array"}:
                 record = item["$array"]
@@ -230,6 +233,15 @@ NATIVE_SCORES_REFERENCE_CODECS = (
 
 def _blob_record(blob: Blob) -> dict[str, str]:
     return {"codec": blob.codec, "digest": blob.identity.digest}
+
+
+def _decode_blob_record(record):
+    if (not isinstance(record, dict) or set(record) != {"codec", "digest"}
+            or not isinstance(record["codec"], str)
+            or not isinstance(record["digest"], str)
+            or not re.fullmatch(r"[0-9a-f]{64}", record["digest"])):
+        raise ValueError("Invalid score artifact content reference")
+    return Blob(Key(record["digest"]), record["codec"])
 
 
 def _decode_score_reference(value: Any, name: str, data: DataStore | None = None) -> Blob:
@@ -379,9 +391,17 @@ def _encode_value(
                 entries.append([key, _encode_value(item, data, active)])
             return {"$dict": entries}
 
-    from astrolabe.evaluators.utils import StandardScores
+    from astrolabe.evaluators.scores import ScoreArtifact, Scores
 
-    if type(value) is StandardScores:
+    if type(value) is ScoreArtifact:
+        content = data.put(Path(value.path).read_bytes(), NATIVE_STRUCTURE_BYTES_CODEC)
+        return {"$score_artifact": {
+            "assembly": value.assembly, "path": str(value.path),
+            "producer": value.producer, "request_id": value.request_id,
+            "sample": _encode_value(value.sample, data, active), "content": _blob_record(content),
+        }}
+
+    if type(value) is Scores:
         nested_blob = snapshot_scores(value, data, _active=active)
         return {"$native_scores": _blob_record(nested_blob)}
 
@@ -442,6 +462,11 @@ def _evaluator_evidence_types():
         value = getattr(evidence, name, None)
         if value is not None:
             types[name] = value
+    from astrolabe.evaluators import contract, scores
+
+    for module, names in ((contract, ("Axis", "CoordinateLabel", "Metric", "SampleKey")),
+                          (scores, ("ScoreOrigin", "ScoreObservation", "OverallScores", "PerResidueScores", "ResiduePairScores"))):
+        types.update({name: getattr(module, name) for name in names})
     return types
 
 
@@ -492,6 +517,8 @@ def _decode_value(
     data: DataStore,
     destination: Path,
     active_blobs: set[Blob],
+    *,
+    preserve_paths: bool = False,
 ) -> Any:
     if value is None or type(value) in {bool, int, str, float}:
         return value
@@ -504,6 +531,29 @@ def _decode_value(
         return _decode_nonfinite(value["$nonfinite_float"])
     if set(value) == {"$path"}:
         return _decode_path(value["$path"])
+    if set(value) == {"$score_artifact"}:
+        from astrolabe.evaluators.scores import ScoreArtifact
+
+        record = value["$score_artifact"]
+        if not isinstance(record, dict) or set(record) != {"assembly", "path", "producer", "request_id", "sample", "content"}:
+            raise ValueError("Invalid score artifact")
+        content = _decode_blob_record(record["content"])
+        if content.codec != NATIVE_STRUCTURE_BYTES_CODEC.identity:
+            raise ValueError("Invalid score artifact content codec")
+        filename = Path(record["path"]).name
+        if filename in {"", ".", ".."}:
+            raise ValueError("Invalid score artifact filename")
+        raw = data.get(content, NATIVE_STRUCTURE_BYTES_CODEC)
+        if preserve_paths:
+            target = Path(record["path"])
+            if not target.is_file() or target.read_bytes() != raw:
+                raise ValueError(f"Trajectory native sample coordinates changed or are missing: {target}")
+        else:
+            target = destination / "samples" / content.identity.digest / filename
+            target.parent.mkdir(parents=True, exist_ok=True)
+            _write_exact(target, raw)
+        return ScoreArtifact(record["assembly"], target, record["producer"], record["request_id"],
+                             _decode_value(record["sample"], data, destination, active_blobs, preserve_paths=preserve_paths))
     if set(value) == {"$array"}:
         record = value["$array"]
         if not isinstance(record, dict) or set(record) != {"codec", "digest"}:
@@ -529,6 +579,7 @@ def _decode_value(
                 data,
                 destination,
                 active_blobs,
+                preserve_paths=preserve_paths,
             ),
             dtype=np.dtype(record["dtype"]),
         )[()]
@@ -537,7 +588,7 @@ def _decode_value(
         if not isinstance(items, list):
             raise ValueError("invalid native list value")
         return [
-            _decode_value(item, data, destination, active_blobs)
+            _decode_value(item, data, destination, active_blobs, preserve_paths=preserve_paths)
             for item in items
         ]
     if set(value) == {"$tuple"}:
@@ -545,7 +596,7 @@ def _decode_value(
         if not isinstance(items, list):
             raise ValueError("invalid native tuple value")
         return tuple(
-            _decode_value(item, data, destination, active_blobs)
+            _decode_value(item, data, destination, active_blobs, preserve_paths=preserve_paths)
             for item in items
         )
     if set(value) == {"$dict"}:
@@ -562,7 +613,7 @@ def _decode_value(
             ):
                 raise ValueError("invalid or duplicate native mapping entry")
             result[entry[0]] = _decode_value(
-                entry[1], data, destination, active_blobs
+                entry[1], data, destination, active_blobs, preserve_paths=preserve_paths
             )
         return result
     if set(value) == {"$native_scores"}:
@@ -582,6 +633,7 @@ def _decode_value(
             data,
             nested_destination,
             _active_blobs=active_blobs,
+            preserve_paths=preserve_paths,
         )
     if set(value) == {"$score_contribution"}:
         record = value["$score_contribution"]
@@ -595,7 +647,7 @@ def _decode_value(
         return ScoreContribution(
             **{
                 name: _decode_value(
-                    item, data, destination, active_blobs
+                    item, data, destination, active_blobs, preserve_paths=preserve_paths
                 )
                 for name, item in record.items()
             }
@@ -621,7 +673,7 @@ def _decode_value(
         if not isinstance(members, dict) or set(members) not in allowed:
             raise ValueError("evaluator evidence fields changed")
         return factory(**{
-            name: _decode_value(item, data, destination, active_blobs)
+            name: _decode_value(item, data, destination, active_blobs, preserve_paths=preserve_paths)
             for name, item in members.items()
         })
     raise ValueError("unknown tagged native score value")
@@ -693,7 +745,7 @@ def _extension_items(
     missing = [name for name in declared_fields if name not in state]
     if missing:
         raise UnsupportedNativeScoresState(
-            f"StandardScores is missing declared instance fields {missing}"
+            f"Scores is missing declared instance fields {missing}"
         )
     declared = set(declared_fields)
     extensions = []
@@ -718,17 +770,24 @@ def snapshot_scores(
 
     if not isinstance(data, DataStore):
         raise TypeError("data must be a design DataStore")
-    from astrolabe.evaluators.utils import StandardScores
+    from astrolabe.evaluators.scores import LEGACY_SCORE_FIELDS, Scores
 
-    if type(scores) is not StandardScores:
-        raise TypeError("scores must be a StandardScores instance")
-    expected_fields = tuple(field.name for field in fields(StandardScores))
-    actual_fields = tuple(field.name for field in fields(scores))
-    if actual_fields != expected_fields:
-        raise UnsupportedNativeScoresState(
-            "StandardScores fields changed; update the native score envelope"
-        )
-    extensions = _extension_items(scores, expected_fields)
+    if type(scores) is not Scores:
+        raise TypeError("scores must be a Scores instance")
+    scores.validate()
+    canonical_fields = tuple(member.name for member in fields(Scores))
+    extensions = _extension_items(scores, canonical_fields)
+    if any(name == "scoped_score_contract" for name, _ in extensions):
+        raise UnsupportedNativeScoresState("scoped_score_contract is a reserved wire field")
+    extensions.append(("scoped_score_contract", {
+        "schema": "astrolabe.scores/scoped-v1",
+        "overall": scores.overall, "per_residue": scores.per_residue,
+        "residue_pair": scores.residue_pair, "origins": scores.origins,
+        "availability": tuple((metric, subject, status) for (metric, subject), status in scores.availability.items()),
+        "sample_artifacts": scores.artifacts.samples,
+        "selected_predictions": scores.artifacts.selected_predictions,
+    }))
+    extensions.sort(key=lambda item: item[0])
     if scores.complex_poses is not None and not (
         isinstance(scores.complex_poses, dict) and not scores.complex_poses
     ):
@@ -741,15 +800,17 @@ def snapshot_scores(
     with _active_guard(scores, active):
         structures: list[NativeSourceStructure] = []
         rows: list[NativeScoreField] = []
-        for field in fields(scores):
-            value = getattr(scores, field.name)
-            if field.name == "complex_paths":
+        # Historical fields are a translation for old persisted readers. All
+        # live consumers and new restoration use the canonical scoped payload.
+        for name in LEGACY_SCORE_FIELDS:
+            value = getattr(scores, name)
+            if name == "complex_paths":
                 encoded = _encode_complex_paths(value, data, structures)
             else:
                 encoded = _encode_value(value, data, active)
             rows.append(
                 NativeScoreField(
-                    name=field.name,
+                    name=name,
                     value=data.put(encoded, NATIVE_SCORES_FIELD_CODEC),
                 )
             )
@@ -882,7 +943,7 @@ def _validate_field_layout(
     field_count = len(expected_fields)
     if names[:field_count] != expected_fields:
         raise UnsupportedNativeScoresState(
-            "native score envelope field names/order do not match StandardScores"
+            "native score envelope field names/order do not match Scores"
         )
     extensions = envelope.fields[field_count:]
     extension_names = tuple(row.name for row in extensions)
@@ -911,9 +972,9 @@ def _restore_scores(
     if not isinstance(envelope, NativeScoresEnvelope):
         raise TypeError("native score envelope decoded to an unexpected type")
 
-    from astrolabe.evaluators.utils import StandardScores
+    from astrolabe.evaluators.scores import LEGACY_SCORE_FIELDS, ScoreArtifacts, Scores
 
-    expected_fields = tuple(field.name for field in fields(StandardScores))
+    expected_fields = LEGACY_SCORE_FIELDS
     extensions = _validate_field_layout(envelope, expected_fields)
     if preserve_paths:
         targets = tuple(Path(item.original_path) for item in envelope.structures)
@@ -947,14 +1008,31 @@ def _restore_scores(
                 data,
                 destination,
                 active_blobs,
+                preserve_paths=preserve_paths,
             )
         values[row.name] = value
 
-    restored = object.__new__(StandardScores)
-    for name in expected_fields:
-        object.__setattr__(restored, name, values[name])
+    scoped = values.pop("scoped_score_contract", None)
+    if scoped is None:
+        # Legacy payloads are already normalized. Do not heuristically rescale
+        # a second time, and do not invent missing producer/sample/axis labels.
+        restored = Scores(**{name: values[name] for name in expected_fields}, _normalized=True)
+    else:
+        expected = {"schema", "overall", "per_residue", "residue_pair", "origins", "availability", "sample_artifacts", "selected_predictions"}
+        if not isinstance(scoped, dict) or set(scoped) != expected or scoped["schema"] != "astrolabe.scores/scoped-v1":
+            raise ValueError("Invalid scoped score contract wire metadata")
+        evidence = {name: values[name] for name in expected_fields[12:]}
+        restored = Scores(
+            names=values["names"], overall=scoped["overall"], per_residue=scoped["per_residue"],
+            residue_pair=scoped["residue_pair"], origins=scoped["origins"],
+            availability={(metric, subject): status for metric, subject, status in scoped["availability"]},
+            artifacts=ScoreArtifacts(values["complex_paths"], values["complex_poses"], scoped["sample_artifacts"], scoped["selected_predictions"]),
+            **evidence,
+        )
     for row in extensions:
-        object.__setattr__(restored, row.name, values[row.name])
+        if row.name != "scoped_score_contract":
+            object.__setattr__(restored, row.name, values[row.name])
+    restored.validate()
     return restored
 
 

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
 if TYPE_CHECKING:
-    from astrolabe.evaluators.utils import StandardScores
+    from astrolabe.evaluators.scores import Scores
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
 
 
@@ -99,11 +99,11 @@ class TransitionConsistencyGateContext:
     evaluator: str | None
     source_stage: str | None
     target_stage: str
-    reference_scores: StandardScores
-    rollback_scores: StandardScores
+    reference_scores: Scores
+    rollback_scores: Scores
     artifact_root: Path | None = None
     activation_step: int | None = None
-    seed_scores: StandardScores | None = None
+    seed_scores: Scores | None = None
 
 
 @dataclass(frozen=True)
@@ -181,25 +181,27 @@ def build_transition_gate_artifact_root(
     )
 
 
-def snapshot_standard_scores(scores: StandardScores, *, output_dir: Path) -> StandardScores:
-    from astrolabe.evaluators.utils import StandardScores
+def snapshot_standard_scores(scores: Scores, *, output_dir: Path) -> Scores:
+    from astrolabe.evaluators.scores import Scores
 
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     snapshot_paths: dict[str, Path] = {}
     for oligo_name in scores.names:
-        source_path = Path(scores.complex_paths[str(oligo_name)])
+        source_path = Path(scores.artifacts.structures[str(oligo_name)])
         suffix = source_path.suffix or ".cif"
         snapshot_path = output_dir / f"{oligo_name}_model{suffix}"
         shutil.copy2(source_path, snapshot_path)
         snapshot_paths[str(oligo_name)] = snapshot_path
-    return dataclasses.replace(scores, complex_paths=snapshot_paths)
+    snapshot = scores.clone()
+    snapshot.artifacts.structures = snapshot_paths
+    return snapshot
 
 
-def _relative_score_paths(scores: StandardScores, artifact_root: Path) -> dict[str, str]:
+def _relative_score_paths(scores: Scores, artifact_root: Path) -> dict[str, str]:
     return {
         str(oligo_name): str(Path(path).relative_to(artifact_root))
-        for oligo_name, path in scores.complex_paths.items()
+        for oligo_name, path in scores.artifacts.structures.items()
     }
 
 
@@ -213,8 +215,8 @@ def write_transition_gate_manifest(
     activation_step: int | None,
     label: str,
     step: int | None,
-    reference_scores: StandardScores,
-    current_scores: StandardScores,
+    reference_scores: Scores,
+    current_scores: Scores,
     result: TransitionConsistencyGateResult,
 ) -> Path:
     artifact_root = Path(artifact_root)
@@ -354,8 +356,8 @@ def _compare_reference_to_current(
 
 def compute_reference_consistency(
     *,
-    current_scores: StandardScores,
-    reference_scores: StandardScores,
+    current_scores: Scores,
+    reference_scores: Scores,
     threshold: float,
     compare_fn: Callable[..., float] | None = None,
 ) -> TransitionConsistencyGateResult:
@@ -370,9 +372,9 @@ def compute_reference_consistency(
                 continue
             score = float(
                 compare(
-                    current_structure=Path(current_scores.complex_paths[str(current_oligo)]),
+                    current_structure=Path(current_scores.artifacts.structures[str(current_oligo)]),
                     current_oligo=str(current_oligo),
-                    reference_structure=Path(reference_scores.complex_paths[str(reference_oligo)]),
+                    reference_structure=Path(reference_scores.artifacts.structures[str(reference_oligo)]),
                     reference_oligo=str(reference_oligo),
                 )
             )

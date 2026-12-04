@@ -123,7 +123,8 @@ def _sidecars(root: Path, *, sync: bool = False) -> list[dict[str, Any]]:
 
 def _private_score_paths(value, raw_root, score_root):
     """Rebind sidecar references while retaining their native container types."""
-    from astrolabe.evaluators.utils import StandardScores
+    from dataclasses import fields, replace
+    from astrolabe.evaluators.scores import ScoreArtifact, ScoreArtifacts, ScoreObservation, ScoreScope, Scores
 
     if isinstance(value, (str, Path)):
         path = Path(value)
@@ -135,7 +136,10 @@ def _private_score_paths(value, raw_root, score_root):
         return {key: _private_score_paths(item, raw_root, score_root) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
         return type(value)(_private_score_paths(item, raw_root, score_root) for item in value)
-    if isinstance(value, StandardScores):
+    if isinstance(value, (ScoreArtifact, ScoreArtifacts, ScoreObservation, ScoreScope)):
+        return replace(value, **{member.name: _private_score_paths(getattr(value, member.name), raw_root, score_root)
+                                 for member in fields(value)})
+    if isinstance(value, Scores):
         for name, item in vars(value).items():
             setattr(value, name, _private_score_paths(item, raw_root, score_root))
     return value

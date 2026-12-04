@@ -739,7 +739,7 @@ def _audit_for_oligo(
     release_parameters: _ReleaseParameters,
     runner_config: Any,
 ) -> dict[str, Any]:
-    source = Path(eval_result.complex_paths[name]).resolve()
+    source = Path(eval_result.artifacts.structures[name]).resolve()
     if not source.is_file():
         raise FileNotFoundError(f"AF3 complex structure does not exist: {source}")
     stat = source.stat()

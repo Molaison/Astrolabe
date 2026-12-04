@@ -29,7 +29,8 @@ from astrolabe.evaluators.contract import (
     StatePrediction,
 )
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
-from astrolabe.evaluators.utils import StandardScores, shutdown_model_handles
+from astrolabe.evaluators.utils import shutdown_model_handles
+from astrolabe.evaluators.scores import Scores
 
 
 @contextmanager
@@ -487,5 +488,5 @@ class ESMFoldEvaluator(Evaluator):
                 sample = SamplePrediction(key, results["complex_paths"][oligo_name], metrics)
                 predictions.append(StatePrediction(oligo_name, (sample,), key))
 
-        scores = StandardScores(names=names, **results)
+        scores = Scores(names=names, **results)
         return scores if core_inputs is None else (scores, tuple(predictions))

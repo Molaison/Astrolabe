@@ -445,7 +445,7 @@ def cd47_antibody_like_epitope_score(
     binder_chains = _split_chain_selectors(binder_chain, default="A")
     target_chains = _split_chain_selectors(target_chain, default="B")
     out = {}
-    for oligo_name, path_like in (getattr(eval_result, "complex_paths", {}) or {}).items():
+    for oligo_name, path_like in (eval_result.artifacts.structures or {}).items():
         parsed = _parse_residue_structure(path_like)
         contacts = _target_contact_residue_numbers(
             parsed,
@@ -526,7 +526,7 @@ def compute_interface_pae(
     from astrolabe.losses.confidence import _resolve_residue_level_pae_matrices
 
     ipae = {}
-    complex_paths = getattr(eval_result, "complex_paths", {}) or {}
+    complex_paths = eval_result.artifacts.structures or {}
     for oligo_name in eval_result.names:
         if len(str(oligo_name)) < 2:
             continue
@@ -2385,7 +2385,7 @@ def protomer_shape_complementarity(
     right=None,
 ):
     _require_pyrosetta()
-    complex_poses = getattr(eval_result, "complex_poses", None)
+    complex_poses = eval_result.artifacts.poses
     if complex_poses is None or complex_poses.poses is None:
         raise ValueError("Shape complementarity loss requires complex poses.")
 
@@ -2437,7 +2437,7 @@ def ligand_shape_complementarity(
     selector=None,
 ):
     _require_pyrosetta()
-    complex_poses = getattr(eval_result, "complex_poses", None)
+    complex_poses = eval_result.artifacts.poses
     if complex_poses is None or complex_poses.poses is None:
         raise ValueError("Ligand shape-complementarity loss requires complex poses.")
 
@@ -2495,7 +2495,7 @@ def contact_molecular_surface(
     right=None,
 ):
     _require_pyrosetta()
-    complex_poses = getattr(eval_result, "complex_poses", None)
+    complex_poses = eval_result.artifacts.poses
     pose_map = getattr(complex_poses, "poses", None) if complex_poses is not None else None
     explicit = left is not None or right is not None
     if explicit:
@@ -2505,7 +2505,7 @@ def contact_molecular_surface(
             raise ValueError("Specify both contact surface Selectors, or legacy chain/residue options")
     pose_map = validate_load_poses(
         pose_map,
-        getattr(eval_result, "complex_paths", None),
+        eval_result.artifacts.structures,
     )
 
     if protomer_a is None and included_protomers:
@@ -2631,11 +2631,11 @@ def interface_buried_unsatisfied_hbonds(
     right=None,
 ):
     _require_pyrosetta()
-    complex_poses = getattr(eval_result, "complex_poses", None)
+    complex_poses = eval_result.artifacts.poses
     pose_map = getattr(complex_poses, "poses", None) if complex_poses is not None else None
     pose_map = validate_load_poses(
         pose_map,
-        getattr(eval_result, "complex_paths", None),
+        eval_result.artifacts.structures,
     )
     if protomer_a is None and included_protomers:
         protomer_a = str(included_protomers).split(",")[0].strip() or None
@@ -2760,7 +2760,7 @@ def ligand_protein_hbond(
     right=None,
 ):
     _require_pyrosetta()
-    complex_poses = getattr(eval_result, "complex_poses", None)
+    complex_poses = eval_result.artifacts.poses
     if complex_poses is None or complex_poses.poses is None:
         raise ValueError("Ligand hydrogen-bond loss requires complex poses.")
 
@@ -2834,7 +2834,7 @@ def compute_hotspot_delta_sasa(
     if not oligo_names:
         return {}
 
-    complex_poses = eval_result.complex_poses
+    complex_poses = eval_result.artifacts.poses
 
     hotspot_weights = (
         _normalized_hotspot_selector_values(oligo_names, select_expression)
@@ -3017,7 +3017,7 @@ def hotspot_buried_ratio(
         if selector is None else _physical_hotspot_weights(eval_result, selector)
     )
     buried_ratios = {}
-    for oligo_name, pose in eval_result.complex_poses.poses.items():
+    for oligo_name, pose in eval_result.artifacts.poses.poses.items():
         selector = selectors.get(oligo_name)
         if selector is None:
             buried_ratios[oligo_name] = 0.0
@@ -3059,7 +3059,7 @@ def buried_contribution_diff(eval_result, buried_protomer: str, selector=None):
             continue
         buried_chain[oligo_name] = chain_id
     return calculate_buried_contribution_diff(
-        eval_result.complex_poses.poses, buried_chain,
+        eval_result.artifacts.poses.poses, buried_chain,
         offsets=_buried_chain_offsets(eval_result, buried_chain, selector),
     )
 
@@ -3137,11 +3137,11 @@ def chain_holes_diff(eval_result, buried_protomer: str, selector=None):
         if chain_id is None:
             continue
         if selector is not None:
-            pose = eval_result.complex_poses.poses[oligo_name]
+            pose = eval_result.artifacts.poses.poses[oligo_name]
             if _whole_pose_chains(eval_result, oligo_name, pose, selector) != [chain_id]:
                 raise ValueError("Holes difference Selector must match the complete buried chain")
         buried_chain[oligo_name] = chain_id
-    return calculate_holes_diff(eval_result.complex_poses.poses, buried_chain)
+    return calculate_holes_diff(eval_result.artifacts.poses.poses, buried_chain)
 
 
 def calculate_holes_diff(complex_poses=None, buried_chain=None, structure_files=None):
@@ -3172,7 +3172,7 @@ def ligand_delta_sasa_fraction(
     selector=None,
 ):
     _require_pyrosetta()
-    complex_poses = getattr(eval_result, "complex_poses", None)
+    complex_poses = eval_result.artifacts.poses
     if complex_poses is None or complex_poses.poses is None:
         raise ValueError("Ligand SASA loss requires complex poses.")
 
@@ -3267,8 +3267,8 @@ def ligand_pocket_occupancy(
 
     scores = {}
     names = list(getattr(eval_result, "names", []) or [])
-    complex_paths = getattr(eval_result, "complex_paths", {}) or {}
-    complex_poses = getattr(eval_result, "complex_poses", None)
+    complex_paths = eval_result.artifacts.structures or {}
+    complex_poses = eval_result.artifacts.poses
     pose_map = getattr(complex_poses, "poses", None) if complex_poses is not None else None
     if not names and isinstance(complex_paths, dict):
         names = list(complex_paths.keys())
@@ -3417,7 +3417,7 @@ def ligand_protein_interface_ca90(
 ):
     scores = {}
     for name in eval_result.names:
-        model = _structure_model_from_file(eval_result.complex_paths[name])
+        model = _structure_model_from_file(eval_result.artifacts.structures[name])
         ligands, _ = _resolve_ligand_chains(name, ligand_targets)
         ligand_chain_ids = [chain for _, chain in ligands]
         chains = _resolve_dynamic_interface_chain_ids(
@@ -3492,7 +3492,7 @@ def ligand_protein_interface_occupancy(
 ):
     scores = {}
     names = list(getattr(eval_result, "names", []) or [])
-    complex_paths = getattr(eval_result, "complex_paths", {}) or {}
+    complex_paths = eval_result.artifacts.structures or {}
     if not names and isinstance(complex_paths, dict):
         names = list(complex_paths.keys())
     if not names:
@@ -3576,7 +3576,7 @@ def ligand_protein_interface_cb_alpha_shape_occupancy(
 ):
     scores = {}
     names = list(getattr(eval_result, "names", []) or [])
-    complex_paths = getattr(eval_result, "complex_paths", {}) or {}
+    complex_paths = eval_result.artifacts.structures or {}
     if not names and isinstance(complex_paths, dict):
         names = list(complex_paths.keys())
     if not names:
@@ -3669,8 +3669,8 @@ def ligand_aligned_reference_pose_distance(
 
     scores = {}
     names = list(getattr(eval_result, "names", []) or [])
-    complex_paths = getattr(eval_result, "complex_paths", {}) or {}
-    complex_poses = getattr(eval_result, "complex_poses", None)
+    complex_paths = eval_result.artifacts.structures or {}
+    complex_poses = eval_result.artifacts.poses
     pose_map = getattr(complex_poses, "poses", None) if complex_poses is not None else None
     if not names and isinstance(complex_paths, dict):
         names = list(complex_paths.keys())
@@ -3769,8 +3769,8 @@ def ligand_aligned_reference_pocket_box_occupancy(
 
     scores = {}
     names = list(getattr(eval_result, "names", []) or [])
-    complex_paths = getattr(eval_result, "complex_paths", {}) or {}
-    complex_poses = getattr(eval_result, "complex_poses", None)
+    complex_paths = eval_result.artifacts.structures or {}
+    complex_poses = eval_result.artifacts.poses
     pose_map = getattr(complex_poses, "poses", None) if complex_poses is not None else None
     if not names and isinstance(complex_paths, dict):
         names = list(complex_paths.keys())
@@ -3882,8 +3882,8 @@ def ligand_aligned_reference_pocket_cb_alpha_shape_occupancy(
 
     scores = {}
     names = list(getattr(eval_result, "names", []) or [])
-    complex_paths = getattr(eval_result, "complex_paths", {}) or {}
-    complex_poses = getattr(eval_result, "complex_poses", None)
+    complex_paths = eval_result.artifacts.structures or {}
+    complex_poses = eval_result.artifacts.poses
     pose_map = getattr(complex_poses, "poses", None) if complex_poses is not None else None
     if not names and isinstance(complex_paths, dict):
         names = list(complex_paths.keys())
@@ -3969,21 +3969,21 @@ def ligand_protein_iptm(
     eval_result,
     ligand_targets: str | Sequence[str] | None = None,
 ):
-    chain_pair_scores = getattr(eval_result, "chain_pair_scores", None)
+    chain_pair_scores = eval_result.overall.chain_pair_metrics
     if not chain_pair_scores:
-        return {name: 0.0 for name in getattr(eval_result, "names", [])}
+        raise ValueError("ligand_protein_iptm requires published chain_pair_iptm observations")
 
     scores = {}
     for oligo_name in eval_result.names:
         if oligo_name not in chain_pair_scores:
-            continue
+            raise ValueError(f"Missing chain confidence for {oligo_name!r}")
         ligands, _ = _resolve_ligand_chains(oligo_name, ligand_targets)
         if not ligands:
-            continue
+            raise ValueError(f"No ligand chains selected for {oligo_name!r}")
 
         iptm_mats = chain_pair_scores[oligo_name].get("chain_pair_iptm")
         if not iptm_mats:
-            continue
+            raise ValueError(f"Missing chain_pair_iptm observations for {oligo_name!r}")
         averaged_matrix = np.mean(np.stack(iptm_mats), axis=0)
         chain_ids_ordered = chain_ids_for_oligo(oligo_name)[: int(averaged_matrix.shape[0])]
         chain_index = {cid: idx for idx, cid in enumerate(chain_ids_ordered)}
@@ -4010,7 +4010,7 @@ def ligand_protein_iptm(
         if pair_values:
             scores[oligo_name] = float(np.mean(pair_values))
         else:
-            scores[oligo_name] = 0.0
+            raise ValueError(f"No ligand-protein iPTM pairs for {oligo_name!r}")
     return scores
 
 
@@ -4028,7 +4028,7 @@ def ligand_local_holes(
     selector=None,
 ):
     _require_pyrosetta()
-    complex_poses = getattr(eval_result, "complex_poses", None)
+    complex_poses = eval_result.artifacts.poses
     if complex_poses is None or complex_poses.poses is None:
         raise ValueError("Ligand Holes loss requires complex poses.")
 
@@ -4074,7 +4074,7 @@ def ligand_buried_unsat_hbonds(
     selector=None,
 ):
     _require_pyrosetta()
-    complex_poses = getattr(eval_result, "complex_poses", None)
+    complex_poses = eval_result.artifacts.poses
     if complex_poses is None or complex_poses.poses is None:
         raise ValueError("Ligand buried-unsat loss requires complex poses.")
 
@@ -4231,7 +4231,7 @@ def chain_buried_fraction(eval_result, buried_protomer: str, selector=None):
             continue
         buried_chain[oligo_name] = chain_id
     return calculate_buried_fraction(
-        eval_result.complex_poses.poses, buried_chain,
+        eval_result.artifacts.poses.poses, buried_chain,
         offsets=_buried_chain_offsets(eval_result, buried_chain, selector),
     )
 
@@ -4313,7 +4313,7 @@ def buried_fraction_allala(eval_result, buried_protomer: str, selector=None):
             continue
         buried_chain[oligo_name] = chain_id
     return calculate_buried_fraction_allala(
-        eval_result.complex_poses.poses, buried_chain,
+        eval_result.artifacts.poses.poses, buried_chain,
         offsets=_buried_chain_offsets(eval_result, buried_chain, selector),
     )
 
@@ -4412,7 +4412,7 @@ def com_distance(eval_result, buried_protomer: str, left=None, right=None):
             continue
         buried_chain[oligo_name] = chain_id
         if selected is not None:
-            pose = eval_result.complex_poses.poses[oligo_name]
+            pose = eval_result.artifacts.poses.poses[oligo_name]
             selected[oligo_name] = []
             for spec, chains in ((left, {chain_id}), (right, _chain_ids_from_pose(pose) - {chain_id})):
                 region = CoordinateSelection.from_evaluation(eval_result, oligo_name, spec)
@@ -4421,7 +4421,7 @@ def com_distance(eval_result, buried_protomer: str, left=None, right=None):
                 selected[oligo_name].append(
                     pose_residue_indices(pose, region.residue_labels(whole_ligand_residues=True))
                 )
-    return calculate_com_diff(eval_result.complex_poses.poses, buried_chain, selected=selected)
+    return calculate_com_diff(eval_result.artifacts.poses.poses, buried_chain, selected=selected)
 
 
 def calculate_com_diff(complex_poses=None, buried_chain=None, structure_files=None, *, selected=None):
@@ -4490,7 +4490,7 @@ def calculate_com_line_distance(eval_result, buried_protomer):
         return distance
 
     result = {}
-    for oligo_name, pose in eval_result.complex_poses.poses.items():
+    for oligo_name, pose in eval_result.artifacts.poses.poses.items():
         if len(oligo_name) != 3:
             continue
         chain_c = resolve_single_chain_id(
@@ -4536,7 +4536,7 @@ def get_hotspot_interaction_number(eval_result, protomer):
     hotspot = protomer.hotspots
 
     # split the complex into chains
-    complex_str = load_structure(eval_result.complex_paths)
+    complex_str = load_structure(eval_result.artifacts.structures)
 
     proto_hotspot_num_interactions = defaultdict(lambda: defaultdict(list))
 

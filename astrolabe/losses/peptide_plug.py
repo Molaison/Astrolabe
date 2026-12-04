@@ -352,7 +352,7 @@ def _metrics_by_oligo(
     if scopes and (left is None or right is None or binder_chain != "A" or target_chains is not None):
         raise ValueError("Specify both whole-chain peptide plug Selectors or legacy chains")
     scores = {}
-    for oligo_name, path_like in (getattr(eval_result, "complex_paths", {}) or {}).items():
+    for oligo_name, path_like in (eval_result.artifacts.structures or {}).items():
         binder = str(binder_chain)
         targets = target_chain_ids
         occlusion_residues = None

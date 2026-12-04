@@ -119,7 +119,7 @@ def _selected_distances(
     if not selected:
         return []
 
-    path_like = (getattr(eval_result, "complex_paths", {}) or {}).get(str(oligo_name))
+    path_like = (eval_result.artifacts.structures or {}).get(str(oligo_name))
     if path_like is None:
         return [(float(bond.target_distance), None) for bond in selected]
     atom_index = _load_atom_index(_as_path(path_like))

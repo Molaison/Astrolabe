@@ -911,7 +911,7 @@ def _channel_hole_metrics_by_oligo(
     }
     out: dict[str, dict[str, Any]] = {}
     records = getattr(eval_result, "evaluation_records", None) or ()
-    for oligo_name, structure_path_like in eval_result.complex_paths.items():
+    for oligo_name, structure_path_like in eval_result.artifacts.structures.items():
         reference_structure = reference_spheres = None
         scan_options = dict(settings)
         if frame_source_norm == FRAME_SOURCE_EXACT_CYCLIC:

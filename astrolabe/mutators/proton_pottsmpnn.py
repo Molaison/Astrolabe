@@ -11,7 +11,7 @@ import numpy as np
 
 from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import ProtomerTypes
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.mutators.base import Mutator
 from astrolabe.mutators.capabilities import PROTEIN_ONLY, MutatorCapabilities
 from astrolabe.mutators.utils import prepare_exclude_sites
@@ -642,8 +642,8 @@ class ProtonPottsMPNNMutator(Mutator):
         return int(self.n_mutations())
 
     def _active_scores(
-        self, evaluation_scores: StandardScores, runtime_config: Dict[str, Any]
-    ) -> StandardScores:
+        self, evaluation_scores: Scores, runtime_config: Dict[str, Any]
+    ) -> Scores:
         excluded_complexes = set()
         if runtime_config is not None and hasattr(runtime_config, "get"):
             excluded_complexes.update(runtime_config.get("ignored_complexes") or [])
@@ -730,7 +730,7 @@ class ProtonPottsMPNNMutator(Mutator):
     def prepare_mutation_input(
         self,
         protomers,
-        evaluation_scores: StandardScores,
+        evaluation_scores: Scores,
         runtime_config: Dict[str, Any],
         *,
         allocation: int | None = None,

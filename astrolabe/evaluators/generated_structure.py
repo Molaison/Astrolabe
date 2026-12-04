@@ -16,7 +16,7 @@ from astrolabe.evaluators.contract import (
     SamplePrediction,
     StatePrediction,
 )
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import ScoreArtifacts, Scores
 from astrolabe.mutators.rfd4 import structure_sequences
 from astrolabe.mutators.rfd4_types import ChainSpec
 from astrolabe.proposal_input_files import observe_proposal_input_file
@@ -105,13 +105,14 @@ class GeneratedStructureEvaluator(Evaluator):
             if structure_sequences(path, tuple(chains), use_author_identifiers=use_author_identifiers) != expected:
                 raise ValueError(f"Generated structure sequence differs from evaluation input for {assembly}")
             paths[assembly] = path
-        return StandardScores(names=list(inputs), plddt={}, complex_paths=paths)
+        return Scores(names=list(inputs), artifacts=ScoreArtifacts(structures=paths),
+                      producer=str(getattr(self, "alias", None) or type(self).__name__))
 
     def _evaluate_core_projected(self, inputs, runtime_config):
         scores = self.evaluate(inputs, runtime_config)
         step = int(runtime_config.get("step", 0))
         predictions = []
-        for assembly, path in scores.complex_paths.items():
+        for assembly, path in scores.artifacts.structures.items():
             native_id = (
                 str(runtime_config["generated_structure_records"][assembly]["attempt"])
                 if step else "initial"

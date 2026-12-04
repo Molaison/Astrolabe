@@ -266,7 +266,7 @@ def _point_group_projection(
 
 
 def _oligomer_coord_sets(eval_result, oligo_name: str, selector=None) -> list[np.ndarray]:
-    structure = load_structure(Path(eval_result.complex_paths[oligo_name]))
+    structure = load_structure(Path(eval_result.artifacts.structures[oligo_name]))
     occurrences, coord_sets, _, _ = cyclic_oligomer_atom_bundles(structure, str(oligo_name))
     if selector is not None:
         chain_ids = [occurrence.chain_id for occurrence in occurrences]
@@ -417,7 +417,7 @@ def _dihedral_pair_contact_metrics(
     atom_mode: str,
     selector=None,
 ) -> tuple[list[int], list[float]]:
-    structure = load_structure(Path(eval_result.complex_paths[oligo_name]))
+    structure = load_structure(Path(eval_result.artifacts.structures[oligo_name]))
     occurrences, _coord_sets, _fit_bundles, _movable_bundles = cyclic_oligomer_atom_bundles(
         structure,
         str(oligo_name),
@@ -479,7 +479,7 @@ def _internal_repeat_coord_sets(
 ) -> list[np.ndarray]:
     proto = _single_repeat_protomer_name(oligo_name, included_protomer)
     chain_map = unique_protomer_chain_map(str(oligo_name))
-    structure = load_structure(Path(eval_result.complex_paths[oligo_name]))
+    structure = load_structure(Path(eval_result.artifacts.structures[oligo_name]))
     residues = protein_residues(structure, chain_map[proto])
     groups = build_internal_repeat_residue_groups(proto)
     if selector is not None:
@@ -838,7 +838,7 @@ def ananas_rmsd_raw(
             timeout_s=float(timeout_s),
             missing_rmsd=missing_rmsd,
         )
-        path = Path(eval_result.complex_paths[oligo_name])
+        path = Path(eval_result.artifacts.structures[oligo_name])
         if selector is None:
             scores[oligo_name] = ananas_rmsd_wrapper(path, symmetry_group, **options)
             continue
@@ -1178,7 +1178,7 @@ def protomer_rmsd_raw(eval_result, selector=None):
     for oligo_name in eval_result.names:
         groups = build_shared_core_residue_groups(str(oligo_name))
         chain_map = unique_protomer_chain_map(str(oligo_name))
-        structure = load_structure(Path(eval_result.complex_paths[oligo_name]))
+        structure = load_structure(Path(eval_result.artifacts.structures[oligo_name]))
         chain_ids = [chain_map[proto] for proto in groups]
         residue_sets = [protein_residues(structure, chain) for chain in chain_ids]
         indices = list(groups.values())

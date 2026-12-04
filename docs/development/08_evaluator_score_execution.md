@@ -5,7 +5,56 @@
 <a id="evaluator-responsibility"></a>
 ## 职责与接口扩展
 
-Evaluator 从 `EvaluationRequest` 取得各复合物的序列、结构条件和请求范围。适配器投影后端**实际会消费**的输入，保留原生采样、样本选择和输出定义；通过 `CoreEvaluation` 将原始结构、指标和轴绑到请求与 `SampleKey`，另行交付兼容的 `StandardScores`。是否有样本、坐标、置信度或逐样本轴分别声明，不用聚合值或其他样本补齐。Score 计算通用指标，Loss 绑定阶段目标，Predocker 从坐标生成派生结构，搜索决定提交；这些都不应由 Evaluator 选择。若指标需要马上释放的原生观测，Evaluator 在交付前调用共用 Score 方法，不复制指标公式。
+Evaluator 从 `EvaluationRequest` 取得各复合物的序列、结构条件和请求范围。适配器投影后端**实际会消费**的输入，保留原生采样、样本选择和输出定义；通过 `CoreEvaluation` 将原始结构、指标和轴绑到请求与 `SampleKey`，由同一 `Scores` owner 交付分 scope 的数值和独立的结构 artifact。是否有样本、坐标、置信度或逐样本轴分别声明，不用聚合值或其他样本补齐。Score 计算通用指标，Loss 绑定阶段目标，Predocker 从坐标生成派生结构，搜索决定提交；这些都不应由 Evaluator 选择。若指标需要马上释放的原生观测，Evaluator 在交付前调用共用 Score 方法，不复制指标公式。
+
+<a id="canonical-scoped-scores"></a>
+### 唯一评分合同
+
+`evaluators/scores.py::Scores` 是当前评分存储 owner；`CoreEvaluation.scores`、
+所有仓库内 Evaluator、`LossEngine`、决策默认分项和阶段快照使用同一类型。
+
+| 容器 | 数值/身份 | 不作的推断 |
+| --- | --- | --- |
+| `overall` | pTM、ipTM、pLDDT/PAE/PDE 的整体摘要、链/链对统计、标量 contributions | 链对矩阵不是残基对矩阵；摘要分量没有 residue 轴 |
+| `per_residue` | pLDDT、其他逐位点量及既有 protomer 投影 | 原生 token/atom 轴不改名为 residue；protomer 投影不等同于物理链副本 |
+| `residue_pair` | PAE/PDE 矩阵、逐位点对量；可带显式的分布 bin 等辅助轴 | Chai 的 candidate batch 先在生产者拆成矩阵 series，不把 batch 当作残基轴 |
+| `artifacts` | 当前结构交付、原始 `ScoreArtifact`、原生选样键和活 Pose 槽 | 派生结构路径不重新绑定原始 confidence；文件名和列表位置不是样本身份 |
+
+`scope.publish(metric, assembly, values, unit=..., axes=..., origin=...)` 发布
+有明确 scope 的 evaluation view。series 是归约视图，不带隐含的 `SampleKey`。
+原生 `ScoreObservation` 保留 `Metric`、producer、request、`SampleKey` 和原始
+artifact；`bind_predictions` 从同一次 `StatePrediction` 的显式键发布。
+维度必须符合所声明的轴，PAE/PDE 矩阵必须有两个位点轴；辅助分布轴原样保留。
+只有生产者明确给出的 `residue_order` 或原生轴标签才能提供物理映射。
+
+统一 confidence 入口是 `scores.confidence.read(name, assembly, scope=...,
+sample=..., producer=..., request_id=...)`，覆盖 `plddt/ptm/iptm/pae/pde`。
+不指定 sample 时只读 evaluation view；指定时只读匹配的原生观测，绝不从
+旧 series 索引配对。原生常见命名在一个别名表中声明，原始名称和单位不覆盖。
+pLDDT/PAE/PDE 同时有整体摘要和位点量时，默认优先位点量；整体摘要仍可用
+`scope="overall"` 独立读取。跨 producer/request 的同名 sample 需要显式消歧。
+
+`read` 区分 `present/missing/unsupported/partial`，真实 0 保持为 0。
+`confidence.values/mean` 要求完整数据，并按显式 percent/fraction/angstrom
+单位读值；缺失或部分置信度不能作为 0 进入普通 confidence Loss。
+逐样本 Loss 从 canonical scope 取指标，并核对其原始 artifact 与 sample
+坐标一致；现有选择、等样本归约和接受策略由原 owner 保持。
+
+`utils.StandardScores` 只是弃用别名。旧构造字段/属性仅向 scope 和 artifact
+委派，只有旧构造入口保留原有 pLDDT 比例启发式；新 scope 发布必须给单位。
+`snapshot_scores/restore_scores` 继续承接既有 v2 wire envelope，以
+`scoped_score_contract` 的 `astrolabe.scores/scoped-v1` payload 保存当前完整
+scope、单位、轴、origin、选样与原生坐标。扁平 wire 行是兼容投影，不是第二个
+运行时 owner。旧 v2 无 scoped payload 时只做一次翻译，不重复缩放，不补样本。
+新 scoped 扩展要求当前读取器；不承诺旧版本读取新增扩展或完整旧 checkpoint 迁移。
+
+`design.legacy.scores_to_evidence` 从 scope 生成 `Measurement`，保留声明的轴、
+单位和 producer。旧 `samples=` 的按位置映射已拒绝；内部调用已移除该参数。
+需要 design `Sample` 时必须提供显式 `native_sample_bindings`；原始 native seed
+未知时不会补 0。`standard_scores_to_evidence` 只保留函数别名。
+
+实际 CPU 命令、字段迁移表、未验证模型路径及剩余兼容消费者见
+[实施台账](../architecture_convergence.md#scoped-score-migration)。
 
 | 需求改变了什么 | 应扩展哪里 |
 | --- | --- |
@@ -34,7 +83,7 @@ Evaluator 从 `EvaluationRequest` 取得各复合物的序列、结构条件和�
 
 完成的 `astrolabe.posthoc-refold.receipt/v1` 可以引用 `astrolabe.posthoc-refold.core-samples/v1`，两者和样本数据一起位于运行目录的 `.framework/refold/<backend>/step_<step>_<oligo>/`。交接运行目录时保留整个 slot。回执提交前，样本数据对读者不可见。匹配既有科学身份和原生文件合同的 source reuse 复制同一个样本归档和请求 ID。样本归档有单独的可用状态，原生预测完成后证据写出失败则在回执中记录 `unavailable`。
 
-消费端用 `astrolabe.posthoc.refold_samples.read_refold_sample_scores(run_dir, backend=..., step=..., oligo=...)` 读取 slot，并将返回的 `StandardScores` 视图和匹配的 protomer 上下文交给 `source: sample` 的 Loss。视图持有样本坐标的临时副本，保留视图直到测量完成。样本视图的数值由归档中的逐样本指标提供，兼容标量继续由旧 CSV 或原生文件读取。已完成的旧回执或 `unavailable` 返回 `None`。无回执、已发出但无完成回执，以及已发布引用缺失分别报错。重新读取样本归档无需加载模型或提交请求。
+消费端用 `astrolabe.posthoc.refold_samples.read_refold_sample_scores(run_dir, backend=..., step=..., oligo=...)` 读取 slot，并将返回的 `Scores` 视图和匹配的 protomer 上下文交给 `source: sample` 的 Loss。视图持有样本坐标的临时副本，保留视图直到测量完成。样本视图的数值由归档中的逐样本指标提供，兼容标量继续由旧 CSV 或原生文件读取。已完成的旧回执或 `unavailable` 返回 `None`。无回执、已发出但无完成回执，以及已发布引用缺失分别报错。重新读取样本归档无需加载模型或提交请求。
 
 条款 16 在 f102 通过公开 `refold-run` 回放 2 份既有原生样本及 8 份受控样本。受控回放覆盖 4 个后端 slot 和 4 份代表坐标。AF3 Loss 按各样本的物理标签读取等长反序轴，拒绝标签指向不存在残基的样本。Protenix 归档保留原生 `token_pair_pae`、`token_pair_pde` 以及缺失的标签。另核对 4 个旧回执、已有结果的同目录复用与跨目录交付，各复用 4 个 slot，新增派发均为 0。固定基线和候选各有 2 条记录经 `posthoc collect` 和 `posthoc report` 产生一致的报表。验收材料在 `/xcf26/zpzeng/.cache/astrolabe-implementation.R1G2gTsB/evidence/16`。
 
@@ -112,7 +161,7 @@ job、prediction blob、protocol 和 output 共同计算；worker 回执使用�
 采用 durable 请求身份的不可变回执，保留原 worker 回执。此转换不重新评分，
 也不改变评分后的 RNG；未经校验的不同命名空间回执不能直接互换。
 
-评分恢复独立的 `StandardScores` 和候选上下文，调用原 `LossEngine`，不改变
+评分恢复独立的 `Scores` 和候选上下文，调用原 `LossEngine`，不改变
 loss 注册顺序、归约或表达式。成员提交核对 Score 的请求、raw 和 protocol，
 恢复评分后的 RNG，不再加载 evaluator 或再次计算已完成评分。
 
@@ -219,7 +268,7 @@ daemon 和 AF3 恢复。历史验收不算本修改后的 GPU 验收。
 | E. 复核 | 对照相同输入、后端、权重、精度和 seed；核对输出、分数和接受行为。逐项和逐后端区分通过、拒绝与未验证；未验证不能计为通过。 |
 
 两种边界：将所有归约改由一个新输出类型驱动，或在现有 factory/adapter 旁增加
-类型化观测，不让观测主导旧归约。选择后者。保留 `StandardScores` 和旧公开入口，
+类型化观测，不让观测主导旧归约。选择后者。保留 `Scores` 和旧公开入口，
 避免给首 seed 的置信分数和跨 seed 的胜出坐标制造错误对应，也避免变更原 RNG
 顺序和持久回执。新接口复用现有输入对象和模型所有者，不加模型 registry。
 准备缓存是内容和准备依赖问题；编译复用是执行签名问题。两者分别验收。

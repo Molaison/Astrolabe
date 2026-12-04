@@ -14,7 +14,7 @@ from astrolabe.evaluators.contract import (
     StatePrediction, UnsupportedCondition,
 )
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.evaluators.wrappers.opendde import (
     OpenDDEPreparedInput,
     OpenDDERunner,
@@ -141,7 +141,7 @@ class OpenDDEEvaluator(Evaluator):
             if collected["chain_pair_scores"]:
                 chain_pair_scores[oligo_name] = collected["chain_pair_scores"]
 
-        scores = StandardScores(
+        scores = Scores(
             names=list(output.keys()),
             plddt=plddt,
             ptm=ptm or None,

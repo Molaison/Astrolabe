@@ -14,13 +14,10 @@ from astrolabe.selectors.frozen_reference import (
 )
 from astrolabe.selectors.selection import AtomName
 from astrolabe.selectors.utils import select
+from astrolabe.evaluators.scores import Confidence
 
 
-_NATIVE_METRICS = {
-    "plddt": {"plddt", "residue_plddt", "token_plddt"},
-    "pae": {"pae", "full_pae", "token_pair_pae"},
-    "pde": {"pde", "full_pde", "token_pair_pde"},
-}
+_NATIVE_METRICS = {name: aliases - {"atom_plddt"} for name, aliases in Confidence.native_names.items()}
 _FROZEN_PDE = ContextVar("configured_frozen_pde", default=None)
 
 
@@ -232,7 +229,18 @@ def mean_sample_scores(eval_result, metric, *, protomers, measure):
                     state, sample.structure, evidence.input, protomers,
                     evidence.ligand_atom_ids.get(sample.key, {}),
                 )
-                means.append(measure(sample, context, evidence))
+                records = tuple(record for owner in eval_result.scopes.values()
+                                for record in owner.native if record.subject == state
+                                and record.sample == sample.key and record.request_id == evidence.request_id)
+                for record in records:
+                    artifact = record.artifact
+                    if (artifact is None or artifact.assembly != state or artifact.sample != sample.key
+                            or artifact.path.resolve() != Path(sample.structure).resolve()):
+                        raise ValueError("score confidence is not bound to these original sample coordinates")
+                metrics = tuple(record.metric for record in records)
+                # The score contract is the numerical owner. Sample evidence
+                # supplies coordinates/mapping, not another metric fallback.
+                means.append(measure(replace(sample, metrics=metrics), context, evidence))
             except (OSError, RuntimeError, ValueError) as exc:
                 raise ValueError(f"{metric} {state!r} {sample.key} (request {evidence.request_id}): {exc}") from exc
         result[state] = fsum(means) / len(means)

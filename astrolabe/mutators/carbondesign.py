@@ -11,7 +11,7 @@ from Bio.PDB.Polypeptide import is_aa
 
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
 from astrolabe.core.protomer_config_parser import ProtomerTypes
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 from astrolabe.mutators.base import Mutator
 from astrolabe.mutators.capabilities import PROTEIN_ONLY, MutatorCapabilities
 from astrolabe.mutators.utils import prepare_exclude_sites, sample_mutations_by_aa_probs
@@ -176,7 +176,7 @@ class CarbonDesignMutator(Mutator):
     def prepare_mutation_input(
         self,
         protomers,
-        evaluation_scores: StandardScores,
+        evaluation_scores: Scores,
         runtime_config: Dict[str, Any],
         *,
         proposal_names=None,

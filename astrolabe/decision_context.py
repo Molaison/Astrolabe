@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from astrolabe.evaluators.score_snapshot import merge_score_details
+from astrolabe.evaluators.scores import Scores
 from astrolabe.per_residue_scores import mutator_selector_score_delta_details
 from astrolabe.stage_transition import transition_consistency_gate_score_context
 from astrolabe.utils.logging_utils import to_numeric
@@ -204,7 +205,7 @@ def _call_acceptance_gate(loss_computer: Any, scores_detail: dict) -> bool:
 
 def build_decision_score_context(
     *,
-    eval_result: Any,
+    eval_result: Scores,
     loss_computer: Any,
     runtime_config: Any,
     previous_weighted: Any | None = None,
@@ -277,7 +278,7 @@ def build_decision_score_context(
 
 def passes_stage_entry_acceptance_gate(
     *,
-    eval_result: Any,
+    eval_result: Scores,
     loss_computer: Any,
     runtime_config: Any,
 ) -> bool:

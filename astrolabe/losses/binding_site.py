@@ -344,7 +344,7 @@ def _binding_site_allowed_min_dist_from_config(
     right=None,
 ) -> dict[str, float]:
     out: dict[str, float] = {}
-    for oligo_name, path_like in eval_result.complex_paths.items():
+    for oligo_name, path_like in eval_result.artifacts.structures.items():
         if binding_site_cfg is None:
             if missing_value is not None:
                 out[oligo_name] = float(missing_value)
@@ -484,7 +484,7 @@ def binder_target_min_dist(
         if left is None or right is None or binder_chain != "A" or target_chains is not None:
             raise ValueError("Specify both left and right Selectors, or the legacy binder/target options")
         out = {}
-        for oligo_name, path in eval_result.complex_paths.items():
+        for oligo_name, path in eval_result.artifacts.structures.items():
             selection_left = CoordinateSelection.from_evaluation(eval_result, oligo_name, left)
             selection_right = CoordinateSelection.from_evaluation(eval_result, oligo_name, right)
             if selection_left.chains & selection_right.chains:
@@ -499,7 +499,7 @@ def binder_target_min_dist(
         return out
 
     out: dict[str, float] = {}
-    for oligo_name, path_like in eval_result.complex_paths.items():
+    for oligo_name, path_like in eval_result.artifacts.structures.items():
         binder_ids = _resolve_chain_selector_list(
             oligo_name=oligo_name,
             selectors=[binder_chain],
@@ -545,7 +545,7 @@ def binding_site_framework_min_dist(eval_result, atom_mode: str | None = None, u
                                     left=None, right=None):
     mode = _atom_mode_from_kwargs(atom_mode, use_ca)
     out: dict[str, float] = {}
-    for oligo_name, path_like in eval_result.complex_paths.items():
+    for oligo_name, path_like in eval_result.artifacts.structures.items():
         path = _as_path(path_like)
         try:
             spec = _get_binding_site_spec(oligo_name=oligo_name)
