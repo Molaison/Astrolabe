@@ -154,7 +154,27 @@ def test_wizard_execute_previews_run_with_filled_value(tmp_path, monkeypatch, ca
     from astrolabe import cli
 
     standalone = tmp_path / "case.yaml"
-    standalone.write_text("task_name: ???\n", encoding="utf-8")
+    original = (
+        "task_name: ???\n"
+        "seqs:\n"
+        "  A: AAAA\n"
+        "evaluator:\n"
+        "  evaluator_terms:\n"
+        "    dummy:\n"
+        "      _type: dummy\n"
+        "mutator:\n"
+        "  MCMC: {}\n"
+        "  mutator_terms:\n"
+        "    mcmc:\n"
+        "      _type: mcmc\n"
+        "stages:\n"
+        "  default:\n"
+        "    mutators: [mcmc]\n"
+        "    evaluator: dummy\n"
+        "    mutation_num: 1\n"
+        "    weighted_score_expression: '1.0'\n"
+    )
+    standalone.write_text(original, encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr("builtins.input", lambda _: "wizard-preview")
@@ -164,9 +184,10 @@ def test_wizard_execute_previews_run_with_filled_value(tmp_path, monkeypatch, ca
             "--dry-run", "--overrides", "env=env steps=3",
         ])
     assert exc.value.code == 0
-    transcript = capsys.readouterr().out
-    assert "astrolabe run --standalone" in transcript
-    config = OmegaConf.create(transcript.split("\n", 4)[-1])
+    captured = capsys.readouterr()
+    assert "astrolabe run --standalone" in captured.out
+    assert "Execution plan" in captured.err
+    config = OmegaConf.create(captured.out.split("\n", 4)[-1])
     assert config.task_name == "wizard-preview"
     assert config.steps == 3
-    assert standalone.read_text() == "task_name: ???\n"
+    assert standalone.read_text(encoding="utf-8") == original

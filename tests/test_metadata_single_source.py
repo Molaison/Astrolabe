@@ -7,6 +7,7 @@ from omegaconf import OmegaConf
 import pytest
 
 from astrolabe.backend_catalog import BACKENDS, get_backend, normalize_initializer_mode
+from astrolabe.component_config import _declared_backend_defaults
 from astrolabe.environment_plan import plan_environment
 from astrolabe.loss_metadata import loss_index, pyrosetta_loss_types
 from astrolabe.predocker_config import SMALL_MOLECULE_METHODS
@@ -16,10 +17,17 @@ from astrolabe.startup_validation import validate_startup_config
 
 
 def _plan_processor(kind, **options):
+    predocker_defaults = {name: {} for name in _declared_backend_defaults("predocker")}
     return plan_environment({
         "enable_pyrosetta": False,
-        "mutator": {"mutator_terms": {"design": {"_type": "mcmc", "predocker": "prepare"}}},
-        "predocker": {"predocker_terms": {"prepare": {"_type": kind, **options}}},
+        "mutator": {
+            "MCMC": {},
+            "mutator_terms": {"design": {"_type": "mcmc", "predocker": "prepare"}},
+        },
+        "predocker": {
+            **predocker_defaults,
+            "predocker_terms": {"prepare": {"_type": kind, **options}},
+        },
     })
 
 
