@@ -647,14 +647,13 @@ def _rna_resource_content(
 
 
 def _rna_source_content():
-    import importlib
-
+    from astrolabe.app import _load_run_module
     from astrolabe.design.portable_native_builder import source_manifest
 
     root = Path(__file__).parent
     design = root / "design"
     return source_manifest(
-        importlib.import_module("run"),
+        _load_run_module(),
         {
             "source/extra/rna_beam": Path(__file__),
             "source/extra/model_execution": root / "model_execution.py",
@@ -934,6 +933,7 @@ def _run_rna_scientific_composition(
 
     import numpy as np
     from omegaconf import OmegaConf, open_dict
+    from astrolabe.app import _load_run_module
     from astrolabe.argparser import set_random_seeds
     from astrolabe.core import global_config
     from astrolabe.design.branching import BranchingPolicy
@@ -949,7 +949,8 @@ def _run_rna_scientific_composition(
     from astrolabe.evaluators.utils import construct_evaluators, _merge_conf_with_defaults
     from astrolabe.mutators.base import build_mutators
     from astrolabe.utils.base import construct_standard_input
-    from run import initialize_global_config, setup_protomers
+
+    run_module = _load_run_module()
 
     args = copy.deepcopy(cfg)
     initialization = "configured"
@@ -1068,12 +1069,12 @@ def _run_rna_scientific_composition(
         )
 
     global_config.reset()
-    initialize_global_config(args)
+    run_module.initialize_global_config(args)
     set_random_seeds(seed)
     rng_before = runtime._capture_rng()
     if prepared is not None:
         runtime._restore_rng(prepared.rng_before)
-    setup_protomers(args)
+    run_module.setup_protomers(args)
     if bivalent:
         validated_requested = _validate_bivalent_rna(
             global_config.protomers,

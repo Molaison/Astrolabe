@@ -466,8 +466,9 @@ def worker_init(config_yaml, output, socket_path):
     from omegaconf import OmegaConf, open_dict
     import torch
     torch.set_num_threads(1)
+    from astrolabe.app import _load_run_module
     from astrolabe.core import global_config as gc
-    from run import initialize_global_config, setup_protomers, _init_pyrosetta_runtime
+    run_module = _load_run_module()
     from astrolabe.evaluators.utils import construct_evaluators
     from astrolabe.mutators.base import build_mutators
     from astrolabe.losses.base import LossEngine
@@ -490,11 +491,11 @@ def worker_init(config_yaml, output, socket_path):
         cfg.evaluator.enabled_aliases = [cfg.stages.default.evaluator]
         cfg.mutator.enabled_aliases = list(cfg.stages.default.mutators)
     gc.reset()
-    initialize_global_config(cfg)
+    run_module.initialize_global_config(cfg)
     target_spec = cfg.homologies.get("B")
     with open_dict(cfg):
         cfg.homologies.B = None
-    setup_protomers(cfg)
+    run_module.setup_protomers(cfg)
     with open_dict(cfg):
         cfg.homologies.B = target_spec
     from astrolabe.protein_beam_inputs import preserve_fixed_target_homology
@@ -506,7 +507,7 @@ def worker_init(config_yaml, output, socket_path):
     gc.set_variable("mutation_num", int(cfg.stages.default.mutation_num))
     if gc.protomers["B"].mutable_mask.any():
         raise ValueError("Target mask is mutable")
-    _init_pyrosetta_runtime()
+    run_module._init_pyrosetta_runtime()
     evaluator = construct_evaluators(cfg.evaluator, cfg.raw_model_results_dir, ["AB"],
                                      enabled_aliases=[cfg.stages.default.evaluator])[cfg.stages.default.evaluator]
     mutator = build_mutators(cfg.mutator, cfg.raw_model_results_dir)[cfg.stages.default.mutators[0]]

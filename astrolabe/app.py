@@ -5,6 +5,8 @@ import os
 import sys
 from collections.abc import Sequence
 from functools import lru_cache
+from pathlib import Path
+from threading import RLock
 from typing import TYPE_CHECKING
 
 from astrolabe import run_script_path
@@ -15,13 +17,12 @@ if TYPE_CHECKING:
     from astrolabe.design.types import RunResult
 
 
-@lru_cache(maxsize=1)
-def _load_run_module():
-    run_path = run_script_path()
-    if not run_path.is_file():
-        raise FileNotFoundError(f"Runner module not found: {run_path}")
+_RUN_MODULE_ALIAS = "astrolabe_run_module"
+_RUN_MODULE_LOCK = RLock()
 
-    spec = importlib.util.spec_from_file_location("astrolabe_run_module", run_path)
+
+def _load_run_module_from_path(run_path: Path):
+    spec = importlib.util.spec_from_file_location(_RUN_MODULE_ALIAS, run_path)
     if spec is None or spec.loader is None:
         raise ImportError(f"Could not load runner module spec from {run_path}")
 
@@ -37,6 +38,41 @@ def _load_run_module():
             sys.modules[spec.name] = previous
         raise
     return module
+
+
+@lru_cache(maxsize=1)
+def _load_run_module():
+    """Return this installation's runner, sharing it with compatible imports."""
+    run_path = run_script_path()
+    if not run_path.is_file():
+        raise FileNotFoundError(f"Runner module not found: {run_path}")
+    resolved_path = run_path.resolve()
+
+    def matches_runner(filename):
+        return (
+            isinstance(filename, (str, os.PathLike))
+            and Path(filename).resolve() == resolved_path
+        )
+
+    with _RUN_MODULE_LOCK:
+        run_spec = importlib.util.find_spec("run") if "run" not in sys.modules else None
+        resolves_to_runner = matches_runner(getattr(run_spec, "origin", None))
+        for name in ("run", _RUN_MODULE_ALIAS):
+            if matches_runner(getattr(sys.modules.get(name), "__file__", None)):
+                module = importlib.import_module(name)
+                break
+        else:
+            if resolves_to_runner:
+                # Use Python's import lock for concurrent ordinary imports of `run`.
+                module = importlib.import_module("run")
+            else:
+                module = _load_run_module_from_path(run_path)
+
+        sys.modules[_RUN_MODULE_ALIAS] = module
+        # Leave unrelated loaded or discoverable `run` modules alone.
+        if run_spec is None or resolves_to_runner:
+            sys.modules.setdefault("run", module)
+        return module
 
 
 class Astrolabe:
