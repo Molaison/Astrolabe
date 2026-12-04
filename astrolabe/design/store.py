@@ -22,7 +22,7 @@ from urllib.parse import quote
 
 from astrolabe.profiling import event, profiled
 
-from . import types as design_types
+from . import checkpoint_blobs, types as design_types
 from .types import Blob, Codec, Key
 
 
@@ -514,6 +514,7 @@ class DataStore:
         self, root: Path | None = None, *, reuse_durable_closures: bool = False,
     ) -> None:
         self.root = None if root is None else Path(root)
+        self._checkpoint_db = checkpoint_blobs.checkpoint_db(self.root)
         self._memory: dict[Blob, bytes] = {}
         self._codecs: dict[str, Codec[Any]] = {}
         self._durable_members: OrderedDict[Blob, _DurableMember] = OrderedDict()
@@ -627,8 +628,13 @@ class DataStore:
             not isinstance(reference, Blob) for reference in references
         ):
             raise TypeError("references must be tuple[Blob, ...]")
+        if not references:
+            return
+        with checkpoint_blobs.publish_layout(self.root, packed=self._checkpoint_db is not None):
+            self._persist_references(references)
 
-        if self.reuse_durable_closures:
+    def _persist_references(self, references: tuple[Blob, ...]) -> None:
+        if self.reuse_durable_closures and self._checkpoint_db is None:
             self._persist_reusing(references)
             return
 
@@ -663,6 +669,9 @@ class DataStore:
             encoded_by_reference[reference] = encoded
             queue.extend(child_references)
 
+        if self._checkpoint_db is not None:
+            checkpoint_blobs.persist(self._checkpoint_db, encoded_by_reference)
+            return
         for reference, encoded in encoded_by_reference.items():
             self._write_reference(reference, encoded)
         # A journal may only reference names whose directory entries are also
@@ -886,6 +895,11 @@ class DataStore:
             return encoded
         if self.root is None:
             raise BlobUnavailable(reference)
+        if self._checkpoint_db is not None:
+            encoded = checkpoint_blobs.load(self._checkpoint_db.absolute(), reference)
+            if encoded is None:
+                raise BlobUnavailable(reference)
+            return encoded
         path = self._path_for(reference)
         if not path.is_file():
             raise BlobUnavailable(reference, path)

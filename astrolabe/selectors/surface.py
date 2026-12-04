@@ -7,6 +7,44 @@ from astrolabe.evaluators.utils import ComplexPoses
 from astrolabe.selectors.base import PositionSelector
 
 
+def _make_surface_selector(*, core_cutoff, surface_cutoff, use_sc_neighbors):
+    selector = pyrosetta.rosetta.core.select.residue_selector.LayerSelector()
+    selector.set_layers(False, False, True)
+    selector.set_use_sc_neighbors(use_sc_neighbors)
+    if core_cutoff is not None:
+        selector.set_cutoffs(core_cutoff, surface_cutoff)
+    return selector
+
+
+def protein_chain_surface(model, chain, *, core_cutoff, surface_cutoff, use_sc_neighbors):
+    """Apply Rosetta's layer selector to the requested polymer chain alone."""
+    from io import StringIO
+
+    from Bio.PDB import PDBIO, Select
+
+    from astrolabe.utils.pyrosetta_init import ensure_pyrosetta_initialized
+
+    class PolymerChain(Select):
+        def accept_chain(self, candidate):
+            return candidate.id == chain
+
+        def accept_residue(self, residue):
+            return residue.id[0] == " "
+
+    if not pyrosetta.rosetta.basic.was_init_called():
+        ensure_pyrosetta_initialized(pyrosetta, "-ignore_zero_occupancy false -mute all -beta")
+    stream = StringIO()
+    writer = PDBIO()
+    writer.set_structure(model)
+    writer.save(stream, PolymerChain())
+    pose = pyrosetta.Pose()
+    pyrosetta.rosetta.core.import_pose.pose_from_pdbstring(pose, stream.getvalue())
+    selector = _make_surface_selector(
+        core_cutoff=core_cutoff, surface_cutoff=surface_cutoff, use_sc_neighbors=use_sc_neighbors,
+    )
+    return np.asarray(selector.apply(pose), dtype=bool)
+
+
 class SurfacePositionSelector(PositionSelector):
     def __init__(self, complex_poses: ComplexPoses, merge="any", *,
                  core_cutoff=None, surface_cutoff=None):
@@ -30,11 +68,9 @@ class SurfacePositionSelector(PositionSelector):
         return self.sites
 
     def surface_selector(self, poses, ):
-        surface_sele = pyrosetta.rosetta.core.select.residue_selector.LayerSelector()
-        surface_sele.set_layers(False, False, True)
-        surface_sele.set_use_sc_neighbors(False)
-        if self.core_cutoff is not None:
-            surface_sele.set_cutoffs(self.core_cutoff, self.surface_cutoff)
+        surface_sele = _make_surface_selector(
+            core_cutoff=self.core_cutoff, surface_cutoff=self.surface_cutoff, use_sc_neighbors=False,
+        )
         selected_sites = {}
         for oligo_name, pose in poses.items():
             for chain in pose.split_by_chain():

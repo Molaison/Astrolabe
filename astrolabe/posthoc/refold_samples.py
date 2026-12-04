@@ -1,11 +1,11 @@
 """Publish and read Core samples from completed posthoc refold slots."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import logging
 from pathlib import Path
 import re
-from shutil import copytree
+from shutil import copyfile, copytree
 from tempfile import TemporaryDirectory
 
 from astrolabe.design.native_core_prediction import (
@@ -23,11 +23,11 @@ from astrolabe.evaluators.contract import (
     Axis, ConditionReceipt, CoordinateLabel, CoreEvaluation, EvaluationRequest, SampleKey,
 )
 from astrolabe.evaluators.evidence import (
-    InputObservation, bind_sample_loss_evidence, observe_evaluation_inputs,
+    InputObservation, _published_scalars, bind_sample_loss_evidence, observe_evaluation_inputs,
 )
 from astrolabe.evaluators.scores import Scores
 from astrolabe.posthoc.refold_receipts import (
-    RefoldOutputContractConflict, RefoldReceiptSlot, identity_sha256,
+    RefoldOutputContractConflict, RefoldReceiptSlot, _atomic_json, identity_sha256,
 )
 
 
@@ -57,6 +57,62 @@ def _unavailable(slot, error):
     return {"status": "unavailable", "detail": detail}
 
 
+def _publish_samples(core, request, observations, slot, identity):
+    if core.request_id != request.request_id:
+        raise ValueError("Core reply does not match the refold request")
+    if not any(state.samples for state in core.predictions):
+        return {"status": "unavailable", "detail": "No native Core samples"}
+    data = DataStore(slot.sample_store)
+    receipts = {
+        state: tuple(receipt for receipt in core.condition_receipts if receipt.state == state)
+        for state in request.inputs
+    }
+    states = _snapshot_predictions(data, request.inputs, core.predictions, receipts)
+    archive = _RefoldSampleArchive(
+        identity_sha256(identity), core.request_id, observations, states,
+    )
+    reference = data.put(archive, _SAMPLE_ARCHIVE_CODEC)
+    data.persist((reference,))
+    return {
+        "status": "published",
+        "schema": reference.codec,
+        "content": reference.identity.digest,
+        "request_id": core.request_id,
+    }
+
+
+def evaluate_core_refold(evaluator, inputs, *, runtime_config, slot, identity):
+    """Evaluate a newly supported backend through its native Core contract."""
+    request = EvaluationRequest(inputs, runtime_config)
+    observations = observe_evaluation_inputs(request.inputs)
+    with TemporaryDirectory(prefix="astrolabe-refold-core-") as directory:
+        core = evaluator.evaluate_core(request, sample_directory=Path(directory))
+        if core.request_id != request.request_id:
+            raise ValueError("Core reply does not match the refold request")
+        root = slot.directory / "outputs"
+        root.mkdir()
+        representative = core.scores.artifacts.structures.get(slot.oligo)
+        structure = None
+        if representative is not None:
+            path = Path(representative)
+            structure = f"model{path.suffix}"
+            copyfile(path, root / structure)
+        metrics = {f"{slot.backend}.{name}": value
+                   for name, value in _published_scalars(core.scores, slot.oligo)}
+        _atomic_json(root / "evaluation.json", {
+            "schema": "astrolabe.posthoc-refold.core-output/v1",
+            "request_id": request.request_id,
+            "structure": structure,
+            "metrics": metrics,
+            "conditions": [asdict(receipt) for receipt in core.condition_receipts],
+        })
+        try:
+            publication = _publish_samples(core, request, observations, slot, identity)
+        except Exception as error:
+            publication = _unavailable(slot, error)
+        return publication
+
+
 def evaluate_refold_samples(evaluator, inputs, *, slot: RefoldReceiptSlot, identity):
     """Observe the successful legacy call before its native response is released."""
     request = EvaluationRequest(inputs)
@@ -70,26 +126,9 @@ def evaluate_refold_samples(evaluator, inputs, *, slot: RefoldReceiptSlot, ident
                 if slot.backend == "af3":
                     predictions = owner._confidence_samples(output, effective_inputs, Path(directory))
                 else:
-                    predictions = owner._core_predictions(output)
+                    predictions = owner._core_predictions(output, sample_directory=Path(directory))
                 core = CoreEvaluation(request.request_id, scores, tuple(predictions), ())
-                if not any(state.samples for state in core.predictions):
-                    publication = {"status": "unavailable", "detail": "No native Core samples"}
-                    return
-                data = DataStore(slot.sample_store)
-                states = _snapshot_predictions(
-                    data, request.inputs, core.predictions, {state: () for state in request.inputs},
-                )
-                archive = _RefoldSampleArchive(
-                    identity_sha256(identity), core.request_id, observations, states,
-                )
-                reference = data.put(archive, _SAMPLE_ARCHIVE_CODEC)
-                data.persist((reference,))
-                publication = {
-                    "status": "published",
-                    "schema": reference.codec,
-                    "content": reference.identity.digest,
-                    "request_id": core.request_id,
-                }
+                publication = _publish_samples(core, request, observations, slot, identity)
         except Exception as error:
             # The legacy files are already produced. Evidence publication has
             # its own availability and cannot ask the paid backend to run again.

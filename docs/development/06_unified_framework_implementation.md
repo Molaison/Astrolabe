@@ -152,6 +152,45 @@ native job 必须由所属 owner 的 probe/reconcile 返回原始 typed result �
 receipt。不能确认时不自动重发，也不把 PDB、空分数或 metadata 当成完整
 科学状态。
 
+<a id="archived-checkpoint-storage"></a>
+### 恢复归档的 SQLite checkpoint 存储（2026-12-04）
+
+归档提交 c99d02b（refs/archive/branches/workspace/run-repeats-gpus-before-main-20261201）
+已有打包实现；对照本次基线 a0e00a3 的消费者，DataStore 尚不能写入或重开该格式。
+由 design.store.DataStore 按 checkpoint 根目录选择存储，Runtime 的 journal、codec、
+预算及恢复条件不变。新运行默认写 .framework/data；可选环境变量
+ASTROLABE_FRAMEWORK_STORAGE=sqlite 改为 .framework/data.sqlite。重开已有 checkpoint
+总是使用在盘布局；两种布局同时存在时报错，不转换或删除文件。首次写入的进程
+序列化布局选择，之后继续使用各存储原有的写入同步。仅适用于 .framework/data，
+不改变 .trajectory/data 或 posthoc 的逐样本存储。
+
+验收证据在 /tmp/astrolabe-archive-restore.dVggCy/evidence。使用 f102 即时 CPU，
+Astrolabe_a13_schema_runtime_20261118.sif 的 /alphafold3_venv/bin/python，按证据目录
+profile.json 启动；CUDA_VISIBLE_DEVICES 为空，未排队。先从仓库外运行
+astrolabe run -t profiling_cpu_example --overlay archive-beam.yaml --no-chdir
+--overrides out_dir=OUT，固定种子 17、20 残基示例和 3 次评价预算：
+基线在 sqlite 环境设置下仍写目录，候选写 SQLite。两边最终保留的两条实际序列、
+评价顺序与三次评价分数 0.10、0.05、0.05 均相同（packed-*-beam.json、
+packed-*-evaluations.json）。对照只比较公开评分和候选，不用文件摘要代替行为。
+
+使用相同输入另配 evaluator.evaluator_terms.sequence._type=dummy
+profiling.enabled=false，让当前恢复入口能核实无权重的组件清单。两种存储各运行
+一份；随后用 astrolabe run -t profiling_cpu_example --standalone RUN/config.yaml
+--no-chdir --overrides search.resume=true out_dir=RUN，并给相反的环境设置。
+两份均重开成功、沿用原存储，已有 2 个提案及 3 次评价，新增提案与评价均为 0
+（dummy-*-resume.log 和各自的 01_evaluations.jsonl）。
+原 SequenceEvaluator 的已完成运行被现行资产核验拒绝（packed-resume.log）；
+本次修复没有放宽这一限制。混合布局和新运行中的未知环境值均被实际入口拒绝
+（mixed-layout.log、invalid-layout.log）。
+
+| 验收条款 | 状态与实际范围 |
+| --- | --- |
+| B1、B3、F1、G2、G3 | PASS。核对 git for-each-ref refs/archive、git log、归档实现和 .framework/DataStore 的调用点；基线忽略 sqlite，恢复后 Runtime 和 finalization 仍共用 DataStore。 |
+| C6、D2、D6、D7、E1、E5、F4、F5、G1 | PASS。外部目录 CLI 的有效默认、打包、同输入对照、恢复读取和错误诊断如上；不是性能或模型数值结论。 |
+| C7、G5 | PASS（公开 CLI 完成态重开）；BLOCKED（形式验收）。本轮未重新注入进程崩溃、同主机竞争或断电；不据此声称跨节点锁可靠或能恢复缺失的原生回执。原 Runtime 形式验收锚点早于本轮基线的 runtime.py、store.py、types.py；verify_runtime_recovery.py --self-test 含源码哈希校验和单元测试，按本任务约定未执行，也没有更新旧 coverage 回执来宣称已通过。 |
+| F2、F3、G4、G6 | PASS。隔离分支 codex/restore-archived-capabilities，只提交本次负责的文件；使用本机即时 CPU，未修改其他运行或工作树。核对命令 git diff --check、git status --short 及本地 main 祖先。 |
+| A1–A6、C1–C5、D3–D5、E2–E4、E6–E9 | N/A。没有改变搜索、模型、样本或评分合同，不交付科学预测、结构批次或性能结果。 |
+
 ## 已记录的历史验证
 
 以下数字来自原交付记录。文档同步没有重新运行这些测试；

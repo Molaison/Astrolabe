@@ -6663,6 +6663,20 @@ def _proton_parity_requirements(ns, consume_run_config):
     )
 
 
+def _membrane_composition_requirements(ns, consume_run_config):
+    paths = {f"membrane_composition.{field}": str(getattr(ns, field))
+             for field in ("native_input", "stats", "proposal", "structure", "config")}
+    if ns.targets:
+        paths["membrane_composition.targets"] = str(ns.targets)
+    for index, path in enumerate(ns.selected_structures or (), 1):
+        paths[f"membrane_composition.selected_structures.{index}"] = str(path)
+    return cli_defs.CommandRequirements(
+        software=("pyrosetta",) if ns.surface_only else (),
+        required_paths=paths,
+        manual=("Use an Astrolabe runtime with PyTorch for native statistics and SciPy for target fitting.",),
+    )
+
+
 def _cmd_posthoc_proton_states(ns: argparse.Namespace) -> int:
     from astrolabe.posthoc.proton_states import run_from_config
 
@@ -6815,6 +6829,7 @@ def _cmd_refold_export(ns: argparse.Namespace) -> int:
         relpath_base=pathlib.Path(ns.relpath_base) if ns.relpath_base else None,
         path_map=list(getattr(ns, "path_map", []) or []),
         limit=int(ns.limit) if ns.limit is not None else None,
+        evaluators=ns.evaluators,
     )
     if getattr(ns, "format", "text") == "json":
         print(json.dumps(summary, indent=2, sort_keys=True))
@@ -6906,9 +6921,19 @@ def _cmd_refold_run(ns: argparse.Namespace) -> int:
             f"requested={summary.get('workers_requested', summary.get('workers', 1))}"
         )
         print(f"ran: af3={summary['ran_af3']} protenix={summary['ran_protenix']}")
+        _print_core_refold_counts(summary)
         if summary.get("failure_report"):
             print(f"failure_report: {summary['failure_report']}")
     return 0
+
+
+def _print_core_refold_counts(summary):
+    for name, counts in summary.get("backends", {}).items():
+        if name not in refold_backends.DEFAULT_REFOLD_BACKENDS:
+            print(
+                f"{name}: ran={counts['ran']} reused={counts['reused']} "
+                f"receipt_cache_hits={counts['receipt_cache_hits']}"
+            )
 
 
 def _canonical_leaf_parsers(
@@ -7704,6 +7729,16 @@ def _build_parser() -> argparse.ArgumentParser:
     posthoc_p.set_defaults(_cuda_preinitialize=False)
     posthoc_sub = posthoc_p.add_subparsers(dest="posthoc_cmd", required=True)
 
+    from astrolabe.posthoc import membrane_composition
+
+    membrane_p = posthoc_sub.add_parser(
+        "membrane-composition", help="Audit retained MembraneMPNN probabilities and whole-window composition.",
+    )
+    membrane_composition.add_arguments(membrane_p)
+    cli_defs.set_handler(
+        membrane_p, membrane_composition.run_cli, requirements=_membrane_composition_requirements,
+    )
+
     ph_batch_p = posthoc_sub.add_parser(
         "ph-batch", help="Score or design protein complexes and report three independent pH descriptors.")
     ph_batch_input = ph_batch_p.add_mutually_exclusive_group(required=True)
@@ -8049,6 +8084,10 @@ def _build_parser() -> argparse.ArgumentParser:
         help="If a config.yaml homology path is relative, join it under this base (explicit).",
     )
     refexp_p.add_argument("--limit", type=int, default=None, help="Optional: only export first N records.")
+    refexp_p.add_argument(
+        "--evaluators", default="af3,protenix",
+        help="Comma-separated evaluators to consider when identifying required metrics.",
+    )
     cli_defs.add_output_format_argument(refexp_p)
     cli_defs.set_handler(refexp_p, _cmd_refold_export, requirements=cli_defs.core_requirements)
 
@@ -8063,7 +8102,7 @@ def _build_parser() -> argparse.ArgumentParser:
     refrun_p.add_argument(
         "--evaluators",
         default="af3,protenix",
-        help="Comma-separated prediction backends to rerun: af3,protenix (default: af3,protenix).",
+        help=f"Comma-separated evaluators (default af3,protenix): {','.join(refold_backends.REFOLD_BACKEND_CHOICES)}.",
     )
     refrun_p.add_argument(
         "--path-map",

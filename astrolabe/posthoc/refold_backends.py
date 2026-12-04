@@ -3,15 +3,22 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable, Sequence
 
+from astrolabe.backend_catalog import BACKENDS
+
 DEFAULT_REFOLD_BACKENDS = ("af3", "protenix")
 REFOLD_BACKEND_ALIASES = {
+    alias.casefold(): spec.name
+    for spec in BACKENDS if spec.component == "evaluator"
+    for alias in (spec.name, *spec.aliases)
+}
+REFOLD_BACKEND_ALIASES.update({
     "af3": "af3",
     "alphafold3": "af3",
     "px": "protenix",
     "protenix": "protenix",
-}
-REFOLD_BACKEND_CHOICES = DEFAULT_REFOLD_BACKENDS
-REFOLD_BACKEND_COMPLETION_CHOICES = (*DEFAULT_REFOLD_BACKENDS, ",".join(DEFAULT_REFOLD_BACKENDS))
+})
+REFOLD_BACKEND_CHOICES = tuple(dict.fromkeys(REFOLD_BACKEND_ALIASES.values()))
+REFOLD_BACKEND_COMPLETION_CHOICES = (*REFOLD_BACKEND_CHOICES, ",".join(DEFAULT_REFOLD_BACKENDS))
 
 
 @dataclass(frozen=True)
@@ -31,6 +38,13 @@ def canonical_refold_backend_name(raw: object) -> str | None:
     if not value:
         return None
     return REFOLD_BACKEND_ALIASES.get(value)
+
+
+def evaluator_type(backend: str) -> str:
+    canonical = canonical_refold_backend_name(backend)
+    if canonical is None:
+        raise ValueError(f"Unsupported refold backend: {backend!r}")
+    return "alphafold3" if canonical == "af3" else canonical
 
 
 def parse_refold_backend_selection(
