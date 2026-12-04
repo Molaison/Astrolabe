@@ -66,6 +66,30 @@ allocations limit which GPUs the command can use. For managed execution, use
 `execution.devices: allocated` so each worker takes its allocation from
 `--gpus`.
 
+Add `--workers-per-gpu 2` to allow up to two child processes on each listed
+GPU. In input YAML, use `repeat_plan.workers_per_gpu: 2`.
+The value must be a positive integer. Explicit CLI and YAML values require
+`--gpus`, including a value of `1`. Omitting the field retains one worker per
+GPU without adding a `--gpus` requirement. Sharing requires
+`execution.mode: adaptive` or `resident_serial`, or an inherited single-GPU
+resource broker.
+
+The parent owns one broker for each shared GPU. Sibling workers use that
+broker's measured free VRAM, declared memory budgets and resource leases.
+`--workers-per-gpu` sets a process limit. It does not increase VRAM budgets,
+`execution.max_concurrency`, or backend concurrency certification. A worker
+without capacity waits under the existing admission policy, or receives an
+explicit rejection with `ASTROLABE_GPU_ADMISSION_WAIT=no-wait`. Unknown
+memory requirements retain exclusive admission. The preview names each
+worker. The execution log also records its PID and CUDA visibility.
+The parent consumes this resource setting before the child saves its scientific
+run config, so it does not introduce a repeat plan into single-run recovery.
+Shared workers require distinct repeat seeds. GPU assignments, repeat seed
+order, output naming and each repeat's scientific budget remain unchanged.
+Legacy MCMC can produce different mutations when the same seed starts a fresh
+process instead of following another repeat in a reused process. Changing
+worker assignment does not establish numerical equivalence.
+
 `--seed auto` samples a distinct seed per repeat for this invocation.
 `--seed 17` uses 17, 18 and so on in repeat order. Omit `--seed` to keep the
 configured seed policy. Add `--dry-run` to see the assignments and composed

@@ -3131,7 +3131,6 @@ and unresolved references inside the mapping and an unrelated section.
 No `parent_bound` declaration or consumer changed.
 No native structure backend, GPU, unit or hash test was run. Beads remain open;
 the assigned worktree is ready for integration, not merged or pushed.
-
 ## Posthoc refold CLI retirement (2026-12-04)
 
 Baseline `a0e00a3c846a24788e8abdf24616b87a5c652467`, `Astrolabe-8pm.8.3`.
@@ -3154,3 +3153,16 @@ Acceptance IDs and exact commands are in `acceptance.json` beside those logs.
 No unit/hash test, native model, GPU, Slurm queue, archived-journal replay or
 clean-environment install was run. The assigned branch stays active for its
 integrator; no merge or push is performed by this worker.
+
+## Explicit repeat workers per GPU (Astrolabe-8pm.7.4)
+
+`run --workers-per-gpu N` / `repeat_plan.workers_per_gpu` sets a positive
+per-device child-process limit. An explicit CLI or YAML value requires `--gpus`,
+including a value of `1`. Absence retains one worker per GPU without adding
+that requirement. The fixed repeat plan still owns seed order, GPU assignment
+and output identity. Shared workers inherit one parent-owned ResourceBroker
+per GPU. Existing VRAM and resource leases decide admission without changing
+compute concurrency or byte budgets. Legacy execution without a broker rejects
+sharing before children.
+The child removes the consumed resource field before scientific execution;
+single-run recovery therefore receives no new repeat plan.
