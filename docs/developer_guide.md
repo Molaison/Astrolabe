@@ -312,6 +312,38 @@ PyRosetta、Torch/JAX 或其他可选 backend 的 import 拖垮。
 不要从参数在命令行中的书写顺序猜优先级，也不要在 backend 中重新读取原始 YAML。
 所有 runtime consumer 只读组合后的 config。
 
+`astrolabe run --explain` 只输出自然语言执行计划并退出，不启动模型、worker 或
+分配运行目录。计划通过执行端的 `materialize_repeat` 逐次应用 seed、start、
+初始序列和输出路径，再解析该 repeat 的配置引用，并标出每条陈述的配置字段
+或解析 owner。内容覆盖初始化、各阶段 Mutator 组合、原生样本设置、
+提案和评估预算、Evaluator、Loss 表达式、排名、beam/pool、并行限制、停止
+条件与输出位置。依赖当前候选的选区、突变位点数和自动 pool selection 明示
+为 unavailable。缺失的环境变量保留原始引用并标出 unavailable，不阻止预览；
+已知字段仍独立解析。Evaluator 的 samples、recycles 和 diffusion_steps 通过
+推理参数合同显示为后端实际消费的字段名，包括嵌套字段。
+`proposal_batch.mode: sequential` 或 `stack` 按阶段顺序传递编辑；`pool` 和
+`unordered` 从同一父状态独立准备提案，再由 supply owner 合并与抽样。
+`proposal_only: true` 或 `--proposal-only` 的计划与 `run.py` 共用
+`selects_proposal_only` 选择函数，只描述初始化、默认阶段的初评估、一次有界
+提案及 `proposals.json` 回执；未配置 proposal batch 时描述单次提案和
+`proposal.json`。回执写出后返回，不进入优化轮次、评估提案或接受候选。
+两种写法都由 `validate_execution_selection` 拒绝与显式 `search.algorithm`
+或非 null 的 `recovery` 配置组合，在计划、配置输出和实际派发前返回同一冲突诊断。
+Feynman-Kac、MCTS、缺失必需字段和无效组件在计划输出前报错。RNA 计划和执行
+共用固定 AF3 seed、起始序列、初始化方式和 reference selection 的静态约束。
+
+| 调用 | stdout | stderr | 执行模型 |
+|---|---|---|---|
+| run --explain | 执行计划 | 配置诊断 | 否 |
+| run --dry-run | 组合后的 YAML | 执行计划和配置诊断 | 否 |
+| run --print-config --explain | 组合后的 YAML | 执行计划和配置诊断 | 否 |
+| run --print-config | 先打印组合后的 YAML，随后正常执行 | 运行日志 | 是 |
+
+`--explain` 是布尔展示选项，默认 false，由 CLI 消费，无单位或优化方向。
+它不保存到科学配置，也不更改 seed、预算、组件别名或输出规则。
+`--print-config` 保持原有 YAML 视图；需要停止执行时同时指定 `--dry-run` 或
+`--explain`。计划不表示已运行模型，也不证明配置的 worker 数等于实际并发。
+
 ### 2.2 公共 Python API
 
 配置运行传入已经组合完成的 Hydra `DictConfig`。
