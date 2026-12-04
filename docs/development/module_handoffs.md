@@ -98,6 +98,9 @@ Posthoc filter、collect CSV 导出和 Raw 归档由 `Publication` 按目标 man
 
 普通 Trial 不再按 Mutator 类型决定是否复用批次。Selector 的注册项默认为不保证只读父证据；
 只有声明 `parent_bound` 的叶子可以跨步复用已解析的选区，外部实现不能默认继承该保证。
+该声明由同父候选供给和普通轨迹恢复预检消费；普通单候选每步仍重新计算，
+恢复也从还原证据重算，不持久保存最终 Selection。完整声明及消费者见
+[Selector 消费表](09_selector.md#selector-parent-reuse)。
 仍需逐步消费状态的配置在供给回执中发布原因，而不是先准备旧候选再丢弃。
 批次检查实际准备输入的组件。DynamicMPNN 使用内部 LigandMPNN 的 Selector 和 Predocker；
 有效的 `membrane_label_selectors` 覆盖单项 `membrane_selector`。除了父结构和相关库，

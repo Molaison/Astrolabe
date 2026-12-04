@@ -126,8 +126,6 @@ seed: null
 types:
   B: p
   A: p
-selector:
-  selector_terms: {}
 exclude_AA:
 - C
 covalent_bonds: []

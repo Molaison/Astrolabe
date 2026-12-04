@@ -125,8 +125,6 @@ steps: 40
 seed: null
 types:
   A: p
-selector:
-  selector_terms: {}
 exclude_AA:
 - C
 covalent_bonds: []

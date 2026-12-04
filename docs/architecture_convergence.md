@@ -1447,8 +1447,9 @@ the Selector. The resolver considers the Mutators and explicit confidence Losses
 the same merged term/type defaults and legacy `mutator.selector_expression` alias
 lookup as construction. A position selector supplied by the merged term takes
 precedence. The derived `mutator.selectors` map is not a second public selector
-namespace. The unused `selector.selector_terms` section does not define callable
-aliases.
+namespace. The unused top-level `selector` namespace, including
+`selector.selector_terms`, is removed from base/example configs and generated
+fixtures and rejected at startup. Callable leaves come from `SelectorRegistry`.
 
 | Sequence/MCMC control (PyRosetta global flag off) | `86c4f76` plan | New plan |
 | --- | --- | --- |
@@ -3003,3 +3004,27 @@ prediction, native numerical equivalence, throughput, interrupted-backend
 recovery or live-evidence serialization was verified. No unit/hash checks,
 vendor edits, push, subagent or Beads state change were performed. The branch
 remains active for its integrating owner; local main is unchanged.
+
+<a id="selector-consumer-audit"></a>
+## Selector consumers and parent-state reuse (2026-12-04)
+
+Baseline `7aa2924`, `Astrolabe-8pm.5.3` / `Astrolabe-8pm.5.4`.
+The [consumer table](development/09_selector.md#selector-consumers) makes public
+`chain` identity explicitly mean design-protomer positions, with physical
+`complex` and shared-offset `segment` projections retained. Mutator masks,
+Loss axes, score summaries and Beam proposal validation keep their respective
+consumers; no collection layer or direct Selector-based search retention was added.
+
+The unused `selector` config namespace is removed from base/example/13 expanded
+fixtures and rejected at startup. Unused registry environment helpers, duplicate
+registration name, native Pose/path declarations and unread expression strings
+in Mutator score contexts are removed. The two actual `parent_bound` readers
+remain: same-parent sibling supply and the stricter portable-recovery preflight.
+No new proposal fields or receipt versions were introduced.
+
+Immediate CPU public CLI evidence covers stale-key rejection, real A2-only
+chain/segment MCMC proposals, same-parent reuse on rejection, invalidation on
+accepted-parent change and same-code cold terminal recovery without new
+evaluation. See [commands, results, acceptance IDs and limits](../verification/selector/consumer-paths.md).
+No native structure backend, GPU, unit or hash test was run. Beads remain open;
+the assigned worktree is ready for integration, not merged or pushed.

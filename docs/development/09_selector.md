@@ -76,6 +76,67 @@ loss:
 | 配体与膜孔 | 常规小分子接触走 `interface(source="polymer", partner="ligand")`，旧 `ligand_contact` 走相同的距离内核。`membrane()` 默认按[环状蛋白复合物的物理链](#membrane-outer-occurrences)选膜外表面。`membrane(region="pore")` 与旧 `hole_surface()` 等价；两者与保留原排名的 `pore_bottleneck()` 都按物理链取位，再按指定 identity 投影。膜外和膜孔都可直接读结构文件，不必先构造 Rosetta Pose；孔壁和瓶颈只复用[绑定到本次坐标和扫描设置的产物](#hole-selector-scan-binding)。`surface()` 只管溶剂暴露。 |
 | `buried_unsat` 和旧别名 | `buried_unsat(backend="rosetta", target="polymer" / "ligand_neighbors")` 集中现有入口；旧配体算法选的是周边残基，不冒充配体原子埋藏。独立后端须核对逐原子 SASA、donor/acceptor 与链内和跨链氢键；尚未接入。`long_helix_core` / `long_loop` 保留给旧配置，不作为新语法推广；`sse`、SAP、cavity 的旧实现不在本轮换算。 |
 
+<a id="selector-consumers"></a>
+### 身份由实际消费者解释
+
+`chain` 是现有配置对 **设计 protomer 身份** 的名称，不是物理链 ID，
+也不新增 `protomer` 配置别名。`complex` 的键就是 `(complex, physical chain,
+position/atom)`；`chain` 的聚合物键是 `(protomer, sequence position)`；
+`segment` 的键是 `(shared Segment identity, segment-local position)`。
+相同序列或同名物理链不建立共享身份。表达式按这些键运算，返回的仍是物理 `Site`。
+
+| 实际消费者 | 从哪里请求及读取 | 身份合成之后做什么 |
+| --- | --- | --- |
+| Mutator 位点准备 | `mutators/utils.py::prepare_exclude_sites` → `selectors/utils.py::construct_position_selector` → `Selection.by_protomer` | `chain` 合并同一 protomer 的物理副本，`segment` 还传播到共享段的其他链位置；产出各 protomer 掩码，SegmentManager 再处理共享编辑。`complex` 在配置解析时拒绝，不能无损压成共享序列编辑。 |
+| 置信度 Loss | `losses/confidence.py::_selected_confidence`、`losses/sample_confidence.py` → `select().sites` | 三种身份都可请求；展开后按当前评估/样本的实际轴索引，再执行 Loss 自己的数值归约。Selector 不合并分数、坐标或样本。 |
+| 几何/结构 Loss | `selectors/measurement.py::CoordinateSelection.from_evaluation`、`selectors/frozen_reference.py` | 消费物理残基/原子及显式配对；缺少链、分段或分数轴的情形由对应消费者拒绝，不猜映射。 |
+| Mutator 选区的分数汇总 | `per_residue_scores.py::mutator_selector_score_delta_details` | 读取准备时冻结的 protomer `positions`（0-based）及 `before`，对相同位置报告修改前后数值；不重跑 Selector，也不改变 Loss 或接受规则。 |
+| Mutator 的逐位置分数聚合 | `mutators/utils.py::aggregate_per_proto_scores` → `per_residue_scores.py::combine_per_proto_mutator_scores` | 消费 Evaluator 的逐链/protomer 数组及其实际映射和权重；不消费 Selector 的 identity 键，也不把集合投影当成数值归约。 |
+| Beam 提案合法性检查 | `protein_beam.py::worker_task` | 用评分上下文的 `positions` 核对实际编辑是否落在允许位点及预算内；这发生在候选评分/保留之前。 |
+| Loss 聚合和搜索保留 | `losses/base.py::LossEngine.compute_loss`、`design/{search,branching}.py` | 前者消费 Loss 的数值结果，后者消费已评分候选；没有另一个 Selector 集合接口，也没有 Selector 直接选父代/保留成员的路径。 |
+
+表达式配置只保留 `expression`、`identity` 和由对应 Loss 支持的 `source`。
+顶层 `selector`（包括旧 `selector.selector_terms`）没有消费者，启动时拒绝；
+可调用叶子来自 `SelectorRegistry`，配置不能创建别名或声明 `parent_bound`。
+旧注册表 `construct_environment`、`pose_required_variables`、`path_only_variables`
+没有应用调用方，已移除。旧叶子仍由 `select()` 的 `_legacy` 适配器调用，
+因此保留其真实使用的 context、Pose 和 path-only 元数据。
+`pair_score`、`hole_surface`、`pore_bottleneck` 直接读取 context，移除它们无人读取的
+旧 Pose/path-only 声明；所需依赖仍由各自显式 backend 声明。
+叶子名称只保留为注册表查找键，删除没有消费者的重复 `SelectorRegistration.name`。
+
+<a id="selector-parent-reuse"></a>
+### `parent_bound` 的两个消费者
+
+这不是最终选区缓存，也不是普通单候选每步计算的开关。
+`mutators/proposal_batch.py::_parent_batch_blockers` 仅在批次 `count > 1` 时使用它，
+让 `TrajectoryProposalSupply.stage_next` 判断是否可继续领取同父、同阶段、同预算、
+同证据与外部输入下的剩余候选。父状态提交变化会失效，即使所有叶子都声明为真。
+`design/trajectory_recovery.py::_portable_selector` 则要求该声明 **且** 后端属于
+sequence/native-coordinate/native-distance：恢复后从证据重算，不保存最终 `Selection`。
+不能从这个恢复预检推断所有原生后端都已通过恢复验收。
+
+| 注册声明（完整分组） | `parent_bound` | 真实依赖与消费边界 |
+| --- | --- | --- |
+| `positions`、`segment`、`sequence`、`hotspot` | true | 父序列及共享段/别名布局；候选批次可用。恢复还须满足所选 Mutator 的其他限制。 |
+| `ligand_atoms`、`ligand_contact`、`interface`、`interface_energy`、`bfactor`、`surface`、`membrane`、`cdr`、`buried_unsat` | true | 声明后端读取绑定坐标/序列；只有前三类可移植后端允许通过恢复预检，声明本身不授权恢复。 |
+| `sse`、`legacy_cdr`、`legacy_bfactor`、`legacy_interface`、`legacy_surface`、`surface_high_sap`、`legacy_buried_unsat`、`cavity_neighbor`、`ligand_unsat`、`legacy_ligand_contact`、`membrane_outer_surface`、`long_helix_core`、`long_loop`、`rosetta_interface_energy` | true | 旧叶子仍通过 Mutator 的 protomer 掩码适配器执行；读取父 Pose/坐标/评分，供候选批次判断，不自动进入可移植恢复。 |
+| `hipae_interface`、`hole_surface` | true | 绑定 PAE/坐标，或绑定 HOLE 扫描与外部文件；可用于候选批次，但各自 backend 不在普通恢复范围内。 |
+| `pair_score` | false（默认） | 注册的评分 provider 没有统一的父状态依赖保证；阻止批尾跨步沿用，也不属于当前恢复范围。 |
+| `pore_bottleneck` | false | 叶子可读 step/activation；保守地连静态配置也逐步准备，不能用坐标未变证明选区未变。 |
+| 外部注册叶子；常量 `None`/`True`/`False` | 默认 false；常量无叶子依赖 | 外部实现必须显式承诺布尔值；字符串等真值不算声明。常量没有外部状态。 |
+
+注册表的名称键用于查找，注册项的 `module/class_name/context` 由
+`_SelectionEvaluation.call_provider` 消费，`pose_required/path_only` 由旧叶子适配器消费，
+`backend` 由后端与依赖解析消费；
+`parent_bound` 只由上面两个调用点消费。依赖记录的
+`consumer/source/selector/backend/required_imports/conditional_software` 分别供诊断、
+安装计划和启动检查使用。候选供给已有的 `selector_contexts` 仍供
+`_stage_draw` 发布 Mutator 评分上下文并参与恢复；其中仅保留有读取方的
+`mutator/positions/before`，删除无人读取的 `selector` 字符串及构造参数。
+前者的依赖记录中 `selector` 是被诊断的叶子名称，后者被删除的字符串是整段表达式，
+不是同一份元数据。没有添加新的提案字段。
+
 结构输入初版要求一个坐标模型；结构所含聚合物残基须与声明序列对齐。未声明同一物理链的不同文件不共享身份。聚合物与配体共用同一个作者链 ID 的结构，需要先提供分开的坐标链。常驻 ANARCII 和请求内结构缓存与模型调度无关。
 
 ### 何时创建 Selector context

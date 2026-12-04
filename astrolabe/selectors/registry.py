@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import partial
 import importlib
 from inspect import signature
-from typing import Any, Callable
+from typing import Callable
 
 from astrolabe.design.operations import OperationOwner
 from astrolabe.selectors import backends
@@ -15,13 +14,14 @@ from astrolabe.selectors.backends import SelectorBackend
 
 @dataclass(frozen=True)
 class SelectorRegistration:
-    name: str
     module: str
     class_name: str
     context: str
     pose_required: bool
     path_only: bool = False
     backend: SelectorBackend | Callable[..., SelectorBackend] = backends.SEQUENCE
+    # Read by the Trial's sibling supply and recovery preflight, not select().
+    # True promises no step/activation/provider state outside the bound parent.
     parent_bound: bool = False
 
 
@@ -53,8 +53,9 @@ class SelectorRegistry(OperationOwner):
             raise ValueError("selector name, module, and class_name are required")
         if context not in {"selection_context", "complex_poses", "evaluation_result,protomers"}:
             raise ValueError(f"unsupported selector context {context!r}")
+        if type(parent_bound) is not bool:
+            raise ValueError("selector parent_bound must be an explicit boolean")
         registration = SelectorRegistration(
-            name=name,
             module=module,
             class_name=class_name,
             context=context,
@@ -92,52 +93,6 @@ class SelectorRegistry(OperationOwner):
     @classmethod
     def list_available(cls) -> tuple[str, ...]:
         return tuple(sorted(cls._registrations))
-
-    @classmethod
-    def pose_required_variables(cls) -> frozenset[str]:
-        return frozenset(
-            name
-            for name, registration in cls._registrations.items()
-            if registration.pose_required
-        )
-
-    @classmethod
-    def path_only_variables(cls) -> frozenset[str]:
-        return frozenset(
-            name
-            for name, registration in cls._registrations.items()
-            if registration.path_only
-        )
-
-    @classmethod
-    def construct_environment(
-        cls,
-        variables: set[str],
-        *,
-        complex_poses: Any,
-        evaluation_result: Any,
-        protomers: Any,
-    ) -> dict[str, Any]:
-        environment: dict[str, Any] = {}
-        for variable in variables:
-            registration = cls.get(variable)
-            module = importlib.import_module(registration.module)
-            selector_cls = getattr(module, registration.class_name)
-            if registration.context == "selection_context":
-                raise ValueError(f"{variable} requires the occurrence-aware select() API")
-            if registration.context == "complex_poses":
-                environment[variable] = partial(
-                    selector_cls,
-                    complex_poses,
-                    merge="any",
-                )
-            else:
-                environment[variable] = partial(
-                    selector_cls,
-                    evaluation_result,
-                    protomers,
-                )
-        return environment
 
 
 def _register_defaults() -> None:
@@ -199,8 +154,7 @@ def _register_defaults() -> None:
         module="astrolabe.selectors.pair_score",
         class_name="pair_score",
         context="selection_context",
-        pose_required=True,
-        path_only=True,
+        pose_required=False,
         backend=backends.PAIR_SCORE,
     )
     SelectorRegistry.register(
@@ -218,8 +172,7 @@ def _register_defaults() -> None:
             module="astrolabe.selectors.hole",
             class_name=name,
             context="selection_context",
-            pose_required=True,
-            path_only=True,
+            pose_required=False,
             backend=backends.HOLE,
             parent_bound=name == "hole_surface",
         )

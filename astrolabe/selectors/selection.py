@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from astrolabe.evaluators.evidence import InputObservation
     from astrolabe.selectors.preparation import CoordinatePreparation, CoordinateSource
 
+# Public "chain" means a declared design protomer, not a physical chain ID.
 Identity = Literal["complex", "protomer", "segment", "chain"]
 _INPUT_CHAIN_TYPES = {"p": "ProteinChain", "r": "RnaChain", "d": "DnaChain", "s": "Ligand", "c": "Ligand"}
 
@@ -312,6 +313,12 @@ class SelectionContext:
         return ResidueIdentity(chain.identity, site.position, SegmentRef(span.identity), site.position - span.start + 1)
 
     def project(self, identity: Identity, universe: set[Site]) -> dict[Site, tuple | Site]:
+        """Keys for set algebra, not groups of coordinates or score values.
+
+        complex: one physical Site; chain: (protomer, sequence position);
+        segment: (shared Segment identity, segment-local position). Selection
+        expands these keys back to physical Sites before any consumer sees it.
+        """
         if identity not in IDENTITIES:
             raise ValueError("selector identity must be complex, protomer, segment, or legacy chain")
         projected = {}
@@ -345,7 +352,7 @@ class SelectionContext:
                 atom_id = self.ligand_atom_ids.get(site)
                 projected[site] = site if atom_id is None else ("atom", chain.protomer, atom_id)
             elif identity == "chain":
-                projected[site] = ("chain", chain.protomer, site.position)
+                projected[site] = ("protomer", chain.protomer, site.position)
             else:
                 projected[site] = segment_positions[chain.protomer][site.position]
         return projected
@@ -353,6 +360,8 @@ class SelectionContext:
 
 @dataclass(frozen=True)
 class Selection:
+    """Physical membership after identity algebra; no score/sample reduction."""
+
     identity: Identity
     sites: frozenset[Site]
 
@@ -387,6 +396,7 @@ class Selection:
         return AxisSelection(subject, axis.name, axis.index_map, data.put(mask, ArrayCodec()))
 
     def by_chain(self, context: SelectionContext) -> dict[tuple[str, str], np.ndarray]:
+        """Physical occurrence masks for consumers that retain coordinate axes."""
         masks = {
             chain.key: np.zeros(len(chain.sequence), dtype=bool)
             for chain in context.chains if chain.sequence is not None
@@ -397,16 +407,17 @@ class Selection:
         return masks
 
     def by_protomer(self, context: SelectionContext) -> dict[str, np.ndarray]:
+<<<<<<< HEAD
         """v1 alias: these masks address design templates, not physical copies."""
         return self.by_design_template(context)
 
     def by_design_template(self, context: SelectionContext) -> dict[str, np.ndarray]:
-        if self.identity == "complex":
-            raise ValueError("Mutator protomer masks cannot represent complex-local identity")
-        if self.identity == "protomer":
-            # A shared sequence cannot be edited on just one physical copy.
-            # Reject that projection instead of silently changing its siblings.
-            selected = self.sites
+||||||| parent of e518aca (refactor(selector): prune unused configuration and reuse metadata)
+        """v1 alias: these masks address design templates, not physical copies."""
+        return self.by_design_template(context)
+
+    def by_design_template(self, context: SelectionContext) -> dict[str, np.ndarray]:
+        """Mutator projection; complex-local choices cannot be collapsed safely."""
             decisions = {}
             for site in context.universe():
                 residue = context.residue_identity(site)

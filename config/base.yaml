@@ -50,8 +50,6 @@ steps: 20
 repeats: 1
 seed: null
 types: null
-selector:
-  selector_terms: {}
 exclude_AA:
 - C
 covalent_bonds: []

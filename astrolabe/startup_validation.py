@@ -296,6 +296,12 @@ def validate_startup_config(
     raw = OmegaConf.to_container(cfg, resolve=False) if OmegaConf.is_config(cfg) else dict(cfg)
     if not isinstance(raw, dict):
         raise StartupValidationError("config: expected a mapping")
+    if "selector" in raw:
+        errors.append(
+            "selector: obsolete namespace (including selector.selector_terms); "
+            "configure position_selector on the Mutator or selector/left/right on the Loss. "
+            "Callable leaves are registered in SelectorRegistry, not config aliases"
+        )
 
     from astrolabe.configuration import SearchAlgorithm, validate_execution_selection
 

@@ -13,10 +13,6 @@ seqs:
   C: "MTX"
 debug: True
 
-selector:
-  selector_terms:
-    ligand_unsat:
-      _type: ligand_unsat
 predocker:
   predocker_terms:
     dimer_interface:

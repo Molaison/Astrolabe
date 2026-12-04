@@ -35,6 +35,8 @@ _NATIVE_PREDOCKERS = frozenset({"haddock3", "autodock_vina"})
 
 
 def _portable_selector(selector):
+    # Recovery recomputes a selector from restored evidence; it does not restore
+    # a cached Selection. Parent-bound alone does not prove backend portability.
     from astrolabe.selectors.backends import NATIVE_COORDINATES, NATIVE_DISTANCES, SEQUENCE
     from astrolabe.selectors.utils import is_parent_bound_selector, selector_backends
 

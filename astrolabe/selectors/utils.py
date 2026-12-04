@@ -135,7 +135,11 @@ def selector_backends(spec, *, default_identity=None, mutation=False):
 
 
 def is_parent_bound_selector(spec, *, default_identity, mutation=False):
-    """Whether every leaf promises to read only its bound parent input."""
+    """Eligibility for sibling reuse/recovery, never a cache of final selections.
+
+    Constants need no external state. Every called leaf must explicitly opt in;
+    pair-score providers and activation-dependent pore selection do not.
+    """
     tree = _validated_expression(spec, default_identity=default_identity, mutation=mutation)
     return all(SelectorRegistry.get(node.func.id).parent_bound
                for node in ast.walk(tree) if isinstance(node, ast.Call))

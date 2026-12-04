@@ -569,7 +569,6 @@ def summarize_selected_per_residue_scores(
 def build_mutator_selector_score_context(
     *,
     mutator_alias: str,
-    selector_expression: Any,
     evaluation_result,
     selected_masks: Mapping[str, Any],
     runtime_config: Mapping[str, Any] | None = None,
@@ -577,7 +576,6 @@ def build_mutator_selector_score_context(
     positions = _selected_positions_from_masks(selected_masks)
     return {
         "mutator": str(mutator_alias),
-        "selector": "" if selector_expression is None else str(selector_expression),
         "positions": positions,
         "before": summarize_selected_per_residue_scores(
             evaluation_result,

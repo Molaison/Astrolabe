@@ -1053,7 +1053,6 @@ def prepare_exclude_sites(
         alias = mutator_alias or runtime_config.get("current_mutator_alias") or "mutator"
         context = build_mutator_selector_score_context(
             mutator_alias=str(alias),
-            selector_expression=position_selector,
             evaluation_result=evaluation_result,
             selected_masks=mutable_mask_wt_selector,
             runtime_config=runtime_config,

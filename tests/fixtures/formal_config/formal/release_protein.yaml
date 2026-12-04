@@ -124,8 +124,6 @@ steps: 5
 seed: 1729
 types:
   A: p
-selector:
-  selector_terms: {}
 exclude_AA:
 - C
 covalent_bonds: []
