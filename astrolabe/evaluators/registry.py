@@ -21,6 +21,7 @@ class EvaluatorRegistry(OperationOwner):
     """
 
     _registry: Dict[str, EvaluatorFactory] = {}
+    _contracts: Dict[str, EvaluatorContract | None] = {}
 
     @staticmethod
     def _key(name: str) -> str:
@@ -56,6 +57,7 @@ class EvaluatorRegistry(OperationOwner):
                 getattr(factory, "__name__", type(factory).__name__),
             )
         cls._registry[key] = factory
+        cls._contracts[key] = contract
         logging.debug(
             "Registered evaluator factory: %s -> %s",
             key,
@@ -72,6 +74,11 @@ class EvaluatorRegistry(OperationOwner):
     @classmethod
     def list_available(cls) -> List[str]:
         return sorted(cls._registry.keys())
+
+    @classmethod
+    def contract(cls, name: str) -> EvaluatorContract | None:
+        cls.get(name)
+        return cls._contracts[cls._key(name)]
 
     @classmethod
     def build_operation(cls, name: str, *, alias: str, options: dict, context):

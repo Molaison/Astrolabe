@@ -142,6 +142,7 @@ class EvaluatorContract:
     execution: CoreExecution
     inputs: frozenset[CoreInputField] | None = None
     compilation: CompilationStrategy | None = None
+    deterministic_recovery: bool = False
 
     def __post_init__(self):
         if not isinstance(self.conditions, frozenset) or not all(
@@ -157,6 +158,8 @@ class EvaluatorContract:
             raise TypeError("Evaluator contract requires a frozen set of CoreInputField values")
         if self.compilation is not None and not isinstance(self.compilation, CompilationStrategy):
             raise TypeError("Evaluator compilation must be a CompilationStrategy")
+        if type(self.deterministic_recovery) is not bool:
+            raise TypeError("Evaluator deterministic_recovery must be boolean")
 
 
 class UnsupportedCondition(ValueError):

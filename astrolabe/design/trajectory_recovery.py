@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import builtins
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from importlib.metadata import PackageNotFoundError, version
 import logging
 import os
@@ -20,8 +20,8 @@ from astrolabe.mutator_config import (
 from astrolabe.predocker_config import (
     merge_predocker_config, predocker_implementation, referenced_predockers, vina_trajectory_assets,
 )
-from .runtime import ContractConflict
-from .store import design_codec
+from .runtime import ContractConflict, RecoveryDataUnavailable
+from .store import BlobUnavailable, design_codec
 
 
 JOURNAL_DIR = ".trajectory"
@@ -32,6 +32,13 @@ _PROTEIN_MPNN_ALIASES = frozenset({
 _NATIVE_EVALUATORS = frozenset({"alphafold3"})
 _COORDINATE_PREDOCKERS = frozenset({"all_alanine", "align"})
 _NATIVE_PREDOCKERS = frozenset({"haddock3", "autodock_vina"})
+
+
+@dataclass(frozen=True)
+class TrajectoryRecoveryPolicy:
+    mode: str
+    resume: bool
+    reevaluate_missing: bool = False
 
 
 def _portable_selector(selector):
@@ -86,6 +93,7 @@ def open_trajectory(cfg, run_module):
     recovery = validate_trajectory_recovery(
         cfg, cfg.stages, terms, cfg.evaluator.evaluator_terms,
     )
+    OmegaConf.update(cfg, "recovery.reevaluate_missing", recovery.reevaluate_missing, force_add=True)
     existing_dir = Path(cfg.out_dir).expanduser().resolve() if recovery.resume else None
     if existing_dir is not None and not (existing_dir / JOURNAL_DIR / "journal.sqlite").is_file():
         raise ValueError("No ordinary trajectory journal in out_dir; legacy run receipts cannot authorize recovery")
@@ -102,9 +110,15 @@ def validate_trajectory_recovery(cfg, stages, mutator_terms, evaluator_terms):
 
     raw = cfg["recovery"]
     owner = raw.get("owner", "trajectory")
-    if owner != "trajectory" or set(raw) - {"mode", "resume", "owner"} or not {"mode", "resume"} <= raw.keys():
-        raise ValueError("ordinary trajectory recovery requires mode and resume with optional owner=trajectory")
-    recovery = PortableRecoveryPolicy(raw["mode"], raw["resume"])
+    if (owner != "trajectory" or set(raw) - {"mode", "resume", "owner", "reevaluate_missing"}
+            or not {"mode", "resume"} <= raw.keys()):
+        raise ValueError("ordinary trajectory recovery requires mode and resume with optional "
+                         "owner=trajectory and reevaluate_missing=false")
+    PortableRecoveryPolicy(raw["mode"], raw["resume"])
+    reevaluate_missing = raw.get("reevaluate_missing", False)
+    if type(reevaluate_missing) is not bool:
+        raise ValueError("recovery.reevaluate_missing must be boolean (default false)")
+    recovery = TrajectoryRecoveryPolicy(raw["mode"], raw["resume"], reevaluate_missing)
     if recovery.resume and (cfg.get("repeats", 1) != 1 or cfg.get("repeat_plan")):
         raise ValueError("ordinary trajectory recovery.resume requires one repeat")
     batch = _batch_settings(cfg["mutator"])
@@ -156,6 +170,17 @@ def validate_trajectory_recovery(cfg, stages, mutator_terms, evaluator_terms):
     for alias in evaluators:
         term = evaluator_terms.get(alias) or {}
         kind = str(term.get("_type", "")).lower()
+        if recovery.reevaluate_missing:
+            from astrolabe.evaluators import utils as evaluator_utils
+
+            contract = evaluator_utils.EvaluatorRegistry.contract(kind)
+            if contract is None or not contract.deterministic_recovery:
+                raise ValueError(
+                    f"Evaluator {alias!r} ({kind}) cannot use recovery.reevaluate_missing=true: "
+                    "deterministic recovery is unsupported; the backend has not declared "
+                    "exact replay of outputs and RNG without external side effects. "
+                    "Use recovery.reevaluate_missing=false and restore the original result."
+                )
         if kind not in {"sequence", "dummy", "generated_structure"} | _NATIVE_EVALUATORS:
             raise ValueError(f"ordinary trajectory recovery does not support evaluator {alias!r}")
         if kind in _NATIVE_EVALUATORS:
@@ -340,6 +365,8 @@ class DurableTrajectory:
         from .types import Blob
 
         self.args = args
+        self.resuming = recovery.resume
+        self.reevaluate_missing = recovery.reevaluate_missing
         self.root_dir = Path(args.out_dir).resolve() / JOURNAL_DIR
         self.identity = _scientific_contract(args, run_module)
         if recovery.resume and not (self.root_dir / "journal.sqlite").is_file():
@@ -394,12 +421,47 @@ class DurableTrajectory:
     def close(self):
         self.runtime.close()
 
+    def prepare_pipeline(self, run_module):
+        """Restore the initial accepted input without replaying its initializer."""
+        from .legacy import LegacyContext
+        from .portable_native_builder import _INITIALIZER_RESULT_CODEC
+
+        self.data.register(_INITIALIZER_RESULT_CODEC)
+        initial = self.runtime.load("trajectory/initial")
+        if self.resuming and initial is None:
+            raise ContractConflict(
+                "No committed initial trajectory boundary; initialization receipts "
+                "alone cannot authorize replay. Preserve this run and use a separate "
+                "out_dir with recovery.resume=false for a new attempt."
+            )
+        prepared = run_module.prepare_pipeline_state(
+            self.args, apply_initialization=initial is None,
+        )
+        context = LegacyContext()
+        translation = context.capture_candidate(data=self.data)
+        if initial is None:
+            self.runtime.save("trajectory/initial", {
+                "candidate": translation.candidate,
+                "rng": self.runtime._capture_rng(),
+                "initializer_result": self.data.put(prepared.initializer_result, _INITIALIZER_RESULT_CODEC),
+            })
+        else:
+            context.apply_candidate(initial["candidate"], translation=translation, data=self.data)
+            try:
+                self.runtime._restore_rng(initial["rng"])
+                result = self.data.get(initial["initializer_result"], _INITIALIZER_RESULT_CODEC)
+            except (BlobUnavailable, FileNotFoundError) as error:
+                raise RecoveryDataUnavailable("initial trajectory result", error) from error
+            global_config.update_const("initializer_result", result)
+            prepared = replace(prepared, initializer_result=result)
+        return run_module.load_pipeline_components(self.args, prepared)
+
     def _invoke(self, request):
         if self._pending is None:
             raise RuntimeError("Ordinary trajectory request has no live producer")
         return self._pending()
 
-    def _record(self, phase, inputs, produce, *, references=None):
+    def _record(self, phase, inputs, produce, *, references=None, reevaluate=None, consume=None):
         from .types import key_for
 
         ordinal = self._ordinals.get(phase, 0)
@@ -409,10 +471,37 @@ class DurableTrajectory:
         try:
             identity = key_for(inputs).digest
             request = TrajectoryCall(identity) if references is None else PreparedTrajectoryCall(identity, references)
-            reference = self.runtime.call(
-                f"{phase}/{ordinal}", self.operations[phase], request,
-            )
-            return self.data.get(reference)
+            named_round = f"{phase}/{ordinal}"
+
+            def read(reference):
+                payload = self.data.get(reference)
+                return payload if consume is None else consume(payload)
+
+            try:
+                reference = self.runtime.call(named_round, self.operations[phase], request)
+                try:
+                    return read(reference)
+                except (BlobUnavailable, FileNotFoundError) as error:
+                    raise RecoveryDataUnavailable(
+                        f"{self.runtime._work}/{named_round}", error,
+                        attempt=key_for((self.runtime._work, named_round)).digest, result_missing=True,
+                    ) from error
+            except RecoveryDataUnavailable as error:
+                if not (self.reevaluate_missing and reevaluate is not None and error.result_missing):
+                    raise
+                provenance = {
+                    "original_attempt": error.attempt, "original_status": "completed",
+                    "policy": "recovery.reevaluate_missing=true",
+                    "result_source": "explicit_reevaluation", "missing": str(error.missing),
+                }
+                logging.warning(
+                    "Explicit Evaluator re-evaluation of completed attempt %s; "
+                    "this produces a linked new attempt, not the original response", error.attempt,
+                )
+                self._pending = lambda: self.data.put(reevaluate(provenance), design_codec)
+                return read(self.runtime.recover_completed(
+                    named_round, self.operations[phase], request, provenance=provenance,
+                ))
         finally:
             self._pending = previous
 
@@ -506,21 +595,34 @@ class DurableTrajectory:
         begin = len(journal.invocations)
         kind = str(self.args.evaluator.evaluator_terms[evaluator.alias]["_type"]).lower()
 
-        def produce():
+        def produce(recovery=None):
             if kind in _NATIVE_EVALUATORS:
                 kwargs["confidence_data"] = self.data
-            scores = function(evaluator, inputs, runtime_config, **kwargs)
-            return {"scores": snapshot_scores(scores, self.data),
-                    "invocations": _json_value(journal.invocations[begin:])}
+            run_id = journal.run_id
+            if recovery is not None:
+                contract = evaluator.core_contract
+                if contract is None or not contract.deterministic_recovery:
+                    raise ValueError(f"Evaluator {evaluator.alias!r} does not declare deterministic recovery")
+                journal.run_id = f"{run_id}::reevaluation-of-{recovery['original_attempt']}"
+            try:
+                scores = function(evaluator, inputs, runtime_config, **kwargs)
+            finally:
+                journal.run_id = run_id
+            invocations = _json_value(journal.invocations[begin:])
+            if recovery is not None:
+                invocations = [dict(item, recovery=recovery) for item in invocations]
+                journal.invocations[begin:] = invocations
+            return {"scores": snapshot_scores(scores, self.data), "invocations": invocations,
+                    "result_source": "original" if recovery is None else "explicit_reevaluation"}
 
-        result = self._record("native_prediction", (
+        result, scores = self._record("native_prediction", (
             evaluator.alias, kwargs["step"], kwargs["detail"], self.stages.current_stage,
             journal.current_execution_stage, _json_value(observations), folding,
             runtime_config.get("generated_structure_records"),
-        ), produce, references=(folding,))
+        ), produce, references=(folding,), reevaluate=produce,
+            consume=lambda payload: (payload, self._restore_scores(payload["scores"])))
         if len(journal.invocations) == begin:
             journal.invocations.extend(result["invocations"])
-        scores = self._restore_scores(result["scores"])
         # A pointer becomes visible only after Runtime commits the score and Raw closure.
         for reference in dict.fromkeys(getattr(scores, "default_confidence_raws", {}).values()):
             raw = self.data.get(reference, DEFAULT_CONFIDENCE_RAW_CODEC)
@@ -700,14 +802,14 @@ class DurableTrajectory:
         ), produce)
         for reference in result["coordinates"]:
             validate_reference(reference)
-        for expected in result.get("input_files", ()):
+        for expected in result["input_files"]:
             stamp = tuple(expected)
             if file_stamp(stamp[0]) != stamp:
                 raise ContractConflict(f"External proposal input changed since the recorded refill: {stamp[0]}")
             observe_proposal_input_file(stamp[0])
         self._restore_banks(result["banks"])
-        self._restore_mutators(result.get("mutators", {}))
-        generated = result.get("generated", {})
+        self._restore_mutators(result["mutators"])
+        generated = result["generated"]
         self._verify_generated(generated)
         self._retained_generation.update(generated)
         return read_numeric_tree(self.data, result["batch"])
@@ -804,9 +906,6 @@ class DurableTrajectory:
         if translated.system != self.system:
             raise ValueError("Ordinary trajectory changed its declared topology")
         journal = global_config.evaluation_journal
-        # The stage owner recreates its typed gate context at each Trial.
-        runtime_state = dict(self.runtime_config)
-        runtime_state.pop("transition_consistency_gate_context", None)
         state = {
             "candidate": translated.candidate,
             "step": global_config.step,
@@ -819,7 +918,7 @@ class DurableTrajectory:
             "decisions": self.data.put(snapshot_decision_state(self.decisions, self.data), DECISION_STATE_CODEC),
             "supply": self.data.put(None if self.supply is None else self.supply.checkpoint(self.current),
                                     NUMERIC_TREE_CODEC),
-            "runtime_config": self.data.put(runtime_state, NUMERIC_TREE_CODEC),
+            "generated_structure_records": self.runtime_config.get("generated_structure_records", {}),
             "banks": self._bank_states(),
             "dynamic_binding_site": global_config.dynamic_binding_site,
             "mutators": self._mutator_states(),
@@ -869,9 +968,8 @@ class DurableTrajectory:
                    else self._restore_scores(state["current"]))
         stage_refs = {name: self._restore_scores(blob) for name, blob in state["stage_references"].items()}
         self._restore_banks(state["banks"])
-        if "dynamic_binding_site" in state:
-            global_config.update_const("dynamic_binding_site", state["dynamic_binding_site"])
-        self._restore_mutators(state.get("mutators", {}))
+        global_config.update_const("dynamic_binding_site", state["dynamic_binding_site"])
+        self._restore_mutators(state["mutators"])
         generated = state.get("generated", {})
         self._verify_generated(generated)
         self._retained_generation = dict(generated)
@@ -896,7 +994,8 @@ class DurableTrajectory:
         elif supply is not None:
             raise ContractConflict("This trajectory checkpoint has a different proposal supply")
         self.runtime_config.clear()
-        self.runtime_config.update(read_numeric_tree(self.data, state["runtime_config"]))
+        self.runtime_config.update(self._runtime_defaults)
+        self.runtime_config["generated_structure_records"] = state["generated_structure_records"]
         for name, values in state["audit"].items():
             setattr(global_config.evaluation_journal, name, values)
         self._live = parent
@@ -929,6 +1028,10 @@ class DurableTrajectory:
         from .successor_search import AcceptedSuccessorPolicy
 
         self.loss, self.stages, self.runtime_config = loss, stages, runtime_config
+        # Pipeline settings are reconstructed from the verified configuration.
+        # Trial-local selector, mutation and gate scratch state is rebuilt by
+        # its producer before the next consumer, rather than checkpointed.
+        self._runtime_defaults = dict(runtime_config)
         for processor in global_config.predockers.values():
             processor.seed_trajectory_bank(self.args.seed)
         self.supply = None if _batch_settings(self.args.mutator) is None else global_config.proposal_supply
@@ -963,6 +1066,10 @@ class DurableTrajectory:
             self.decisions.dump_results(Path(self.args.out_dir), incremental=False)
             state = "completed"
             return self.current
+        except (BlobUnavailable, FileNotFoundError) as error:
+            raise RecoveryDataUnavailable(
+                f"trajectory {self.root_dir}, work {self.runtime._work or 'accepted boundary'}", error,
+            ) from error
         finally:
             _ACTIVE.reset(token)
             if state == "completed" or not self.previously_completed:

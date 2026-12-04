@@ -29,6 +29,15 @@ from .types import Blob, Codec, Key
 T = TypeVar("T")
 
 
+class BlobUnavailable(KeyError):
+    """A known reference has no readable content in this store."""
+
+    def __init__(self, reference: Blob, path: Path | None = None):
+        self.reference, self.path = reference, path
+        reason = "not in memory" if path is None else "unavailable"
+        super().__init__(f"blob {reference.codec}:{reference.identity.digest} is {reason}")
+
+
 def _json_bytes(value: Any) -> bytes:
     return json.dumps(
         value,
@@ -876,14 +885,10 @@ class DataStore:
         if encoded is not None:
             return encoded
         if self.root is None:
-            raise KeyError(
-                f"blob {reference.codec}:{reference.identity.digest} is not in memory"
-            )
+            raise BlobUnavailable(reference)
         path = self._path_for(reference)
         if not path.is_file():
-            raise KeyError(
-                f"blob {reference.codec}:{reference.identity.digest} is unavailable"
-            )
+            raise BlobUnavailable(reference, path)
         return path.read_bytes()
 
     def _path_for(self, reference: Blob) -> Path:

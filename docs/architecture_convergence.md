@@ -521,6 +521,78 @@ The overlap default bounds unconsumed finalizations to `max_workers + 1`. Succes
 
 ### Ordinary trajectory recovery
 
+<a id="trajectory-recovery-boundaries"></a>
+#### 2026-12-04 boundary simplification
+
+`Astrolabe-8pm.7.3`, branch `codex/arch-b2-recovery`, baseline `a0e00a3`.
+`DurableTrajectory` remains the sole ordinary trajectory recovery owner.
+`coordinator.drive` commits Trial successors and `Runtime` fences external
+requests. A rejected Trial still consumes a round and RNG and retains its
+assessment. The checkpoint represents the accepted candidate and committed
+stage after that Trial, rather than a saved Python execution frame.
+
+The field/consumer audit selected the following durable boundary.
+
+| Stored data | Consumer and reason | Decision |
+| --- | --- | --- |
+| Initial candidate, initializer result and RNG after local initialization | `DurableTrajectory.prepare_pipeline` restores the initial input through `prepare_pipeline_state(apply_initialization=False)` before loading components; the initializer receipt is not replay permission | Retain one initial accepted boundary |
+| Candidate, step, current/last stage, current scores, stage references, transition gate | `DurableTrajectory._restore`, `LegacyContext.apply_candidate`, `StageManager.restore_trajectory_stage`; preserves accepted sequence, stage reassessment and rollback seed scores | Retain |
+| Decision scores, sequences, details, rows, assessments, attempt/revision counters and unscored rejections | `Decisions.make_mutation_decision`, prefix stopping, stage reassessment, `dump_results`, execution audit | Retain; historical scores are part of published evidence |
+| Policy round budget, pending work, entry RNG and completed-call RNG receipts | `coordinator`, `AcceptedSuccessorPolicy`, `Runtime.bind` and `Runtime.call`; rejects and recovery consume the original random stream and budget | Retain under existing owners |
+| Request binding, component, prepared references, reserved/issued/unknown/completed status and result | `Runtime.call` and owning adapter reconciliation; distinguishes reusable completion from uncertain execution | Retain; unknown is never an automatic retry |
+| Proposal supply receipt, selector contexts, draw cursor, input files, prefetch request identity and pending state | `ProposalSupply.restore_checkpoint`, `_stage_draw`, `ProposalPrefetch.restore`, `PrefetchJournal.execute`; resampling would change proposals or RNG | Retain |
+| Predocker banks, dynamic binding site, RFD4 state and retained generated publications | Predocker/Mutator restore methods and `_verify_generated`; bank cursors, feedback and published coordinates are not derivable from sequence alone | Retain |
+| Evaluation audit invocations, transitions, cache reuses, observation errors | Terminal `execution_audit.json` and invocation numbering | Retain to preserve output semantics |
+| Whole `runtime_config` numeric-tree snapshot | Its only checkpoint consumer was `_restore`; other consumers use live producer output | Remove |
+| `publish_hipae_pae`, stack pre-update settings and conflict diagnostics | Built once by `_run_pipeline`; validated config is already part of the scientific contract | Reconstruct from the current verified pipeline configuration |
+| Step, oligo, outprefix, updated sites, ignored/negative complexes, current alias and gate scratch state | `_advance_optimization_state`, `build_mutator_runtime_config`, mutation preparation and stage transaction owners overwrite them before consumption | Reconstruct at the next Trial |
+| Mutator selector observations and pre-update source sequences | Mutation owners clear/rebuild them before evaluation and Decision within the same Trial; supply retains its own undispatched selector contexts | Do not checkpoint a second copy in `runtime_config` |
+| `chain2proto` and `oligo2complex` scratch entries | `make_evaluation_runtime_config` inserts unset mapping placeholders on this route; it receives no explicit mapping, and mutation consumers derive mappings from restored input/evidence | Reconstruct as needed, without storing unset placeholders |
+| `generated_structure_records` | Evaluator request binding checks the generated candidate's coordinate publication | Keep as an explicit checkpoint field |
+
+The current refill producer always writes `input_files`, `mutators` and
+`generated`; the checkpoint always writes `dynamic_binding_site` and
+`mutators`. Their consumers now require those fields rather than silently
+substituting empty historical state. Optional `generated`, `lookahead` and
+`transition_gate` checkpoint records still correspond to real conditional
+producers. Existing portable-native Decision and native Score codecs have
+real portable-flow, refinement and archived-result consumers and are retained.
+This change does not add a codec conversion path. Source identity already
+rejects a journal created by a different implementation.
+
+A missing completed result, RNG blob or checkpoint now raises
+`RecoveryDataUnavailable` with the original attempt/checkpoint or trajectory
+boundary and the missing path.
+`DataStore` distinguishes a missing blob with `BlobUnavailable`, retaining
+the existing `KeyError` catch contract. Unknown codec and invalid content
+errors remain separate. Restore that original data from a verified
+backup and resume the original directory. An issued-but-unknown request keeps
+its original fence even if no result file exists.
+
+The fix round adds the default-off `recovery.reevaluate_missing` authorization
+to this same owner. `EvaluatorContract.deterministic_recovery` declares exact
+output/RNG replay without external side effects. The registry validates that
+capability before constructing components; SequenceEvaluator opts in. Other
+backends, including native model backends, reject the explicit policy with an
+unsupported reason. Missing input, RNG or accepted-boundary checkpoints still
+reject continuation.
+
+For a missing completed Evaluator result, explicit authorization permits
+`Runtime.recover_completed` to use the existing call lifecycle once. The original
+attempt, status, binding, inputs and RNG stay unchanged. A separate recovery
+attempt links to it with `result_source=explicit_reevaluation`, missing-data
+provenance and zero additional scientific budget charge. Recovery restores
+the original before-state and verifies the original terminal RNG. Its result
+envelope, public execution receipt and evaluation audit identify the new
+response. The evaluation invocation ID contains `reevaluation-of-<original>`.
+A lost recovery result never creates a second recovery attempt; an
+issued/unknown recovery attempt retains the same zero-resend fence.
+
+The [CPU replay instructions](../verification/runtime_recovery/trajectory-acceptance.md)
+define the real interrupted/recovery comparisons and negative controls.
+Run logs, decoded states, exact commands and Gate statuses belong in that
+execution's uncommitted output directory. No run evidence is versioned here.
+
 普通 `mutator.proposal_batch` 可通过 `astrolabe run` 显式选择
 `recovery.mode=durable` 和 `recovery.resume=false`。在普通单次提案路线上，
 另设 `recovery.owner=trajectory`，由现有单次提案生产者提供已准备请求及回执。

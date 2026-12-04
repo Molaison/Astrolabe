@@ -149,6 +149,17 @@ for the supported CPU owners. It keeps the same accepted-successor policy and
 uses Runtime to bind an evaluator invocation or proposal refill to its work,
 input, result and RNG. The selected continuation binds the shared Segment
 candidate, Decisions, stage references, proposal cursor and Predocker cache.
+The trajectory checkpoint keeps generated-structure publication records, but
+rebuilds pipeline settings from the verified configuration and Trial scratch
+state from its producers. Missing committed evidence rejects continuation
+with its original boundary and a restore action by default. The explicit
+`recovery.reevaluate_missing=true` policy permits one linked new attempt for
+a missing completed result only when the Evaluator declares deterministic
+recovery. SequenceEvaluator opts in; native model backends do not. Original
+records, input, seed, budget and unknown fences remain intact, and the new
+response has distinct invocation identity and explicit provenance. This does
+not migrate checkpoints across versions. See the
+[boundary and consumer inventory](architecture_convergence.md#trajectory-recovery-boundaries).
 
 `search.algorithm` is the sole search selector: `sequential`, generic `beam`,
 `protein_beam` and `rna_beam` select their existing scientific adapters through
