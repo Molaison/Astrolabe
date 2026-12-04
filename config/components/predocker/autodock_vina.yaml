@@ -1,0 +1,9 @@
+# @package predocker.autodock_vina
+
+vina_path: ${autodock.vina_path}
+obabel_path: ${obabel_path}
+mk_prepare_ligand: ${autodock.mk_prepare_ligand}
+mk_prepare_python_bin: ${subprocess_envs.meeko.python_bin}
+mk_prepare_pythonpath: ${oc.select:subprocess_envs.meeko.pythonpath,null}
+exhaustiveness: 8
+num_samples: 20

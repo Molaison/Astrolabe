@@ -1,0 +1,13 @@
+# @package mutator.NAMPNN
+
+repo_path: ${subprocess_envs.nampnn.repo_path}
+python_bin: ${subprocess_envs.nampnn.python_bin}
+checkpoint: null
+temperature: 0.1
+batch_size: 1
+number_of_batches: 1
+design_na_only: 0
+parse_na_only: 0
+na_shared_tokens: 0
+output_pdbs: 0
+extra_args: {}

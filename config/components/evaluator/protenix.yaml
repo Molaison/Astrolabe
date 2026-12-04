@@ -1,0 +1,95 @@
+# @package evaluator.protenix
+
+model_name: protenix-v2
+dynamic_binding_site: false
+enable_tf32: true
+enable_diffusion_shared_vars_cache: false
+enable_efficient_fusion: false
+msa_pair_as_unpair: true
+use_template: false
+use_rna_msa: false
+use_seeds_in_json: false
+triangle_multiplicative: torch
+triangle_attention: torch
+dtype: bf16
+load_checkpoint_dir: null
+load_checkpoint_path: ${weight_path.protenix}
+load_strict: true
+need_atom_confidence: false
+num_workers: 16
+seed: ${seed}
+seeds:
+- 101
+sorted_by_ranking_score: true
+use_deepspeed_evo_attention: false
+use_msa: true
+infer_setting:
+  chunk_size: 64
+  lddt_metrics_chunk_size: 1
+  lddt_metrics_sparse_enable: true
+  sample_diffusion_chunk_size: 1
+data:
+  ccd_components_file: ${protenix.ccd_components_file}
+  ccd_components_rdkit_mol_file: ${protenix.ccd_components_rdkit_mol_file}
+  num_dl_workers: 16
+  msa:
+    enable: true
+    enable_rna_msa: false
+  template:
+    enable: false
+sample_diffusion:
+  guidance:
+    enable: false
+    log_last_step_energy: true
+    rho: 0.0
+    mu: 0.1
+    mc:
+      std: 0.0
+      batch: 1
+    steps:
+      tfg_outer: 1
+      tfg_inner: 20
+      projection_outer: 2
+      projection_inner: 10
+    terms:
+      VinaStericPotential:
+        interval: 1
+        weight: 0.1
+        buffer: 0.225
+      ExperimentalTorsionPotential:
+        interval: 1
+        weight: 0.0015
+      InterchainBondPotential:
+        interval: 1
+        weight: 0.15
+        buffer: 2.0
+      PairwiseDistancePotential:
+        interval: 1
+        weight: 0.5
+        enable_projection: true
+        bond_buffer: 0.0
+        angle_buffer: 0.0
+        clash_buffer: 0.0
+      ChiralAtomPotential:
+        interval: 1
+        weight: 0.0
+        enable_projection: true
+        buffer: 0.6155
+      StereoBondPotential:
+        interval: 1
+        weight: 0.25
+        buffer: 0.5236
+      PlanarImproperPotential:
+        interval: 1
+        weight: 0.12
+      LinearBondPotential:
+        interval: 1
+        weight: 0.25
+        buffer: 0.08726646259
+  gamma0: 0.8
+  gamma_min: 1.0
+  noise_scale_lambda: 1.003
+  step_scale_eta: 1.5
+recycles: 4
+samples: 5
+diffusion_steps: 200

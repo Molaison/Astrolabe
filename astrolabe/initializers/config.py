@@ -49,8 +49,8 @@ def _fraction(value, field):
 def _rfd3_defaults():
     # Hydra composes these even when RFD3 is inactive. Only that unchanged
     # layer may be discarded; explicit incompatible options must not disappear.
-    path = Path(__file__).resolve().parents[2] / "config/components/initializer.yaml"
-    return _plain(OmegaConf.load(path).initializer.rfd3)
+    path = Path(__file__).resolve().parents[2] / "config/components/initializer/rfd3.yaml"
+    return _plain(OmegaConf.load(path))
 
 
 def normalize_initializer(raw, *, legacy_dplm=False):

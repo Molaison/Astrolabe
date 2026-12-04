@@ -1,0 +1,40 @@
+# @package evaluator.alphafold3
+
+service_socket: null
+# AF3 runs the folding input's rng_seeds. The trajectory builds one
+# such seed from the run seed, regardless of this legacy setting.
+num_seeds: 1
+save_embeddings: false
+model_dir: ${weight_path.alphafold3}
+flash_attention_implementation: cudnn
+run_data_pipeline: false
+run_inference: true
+jax_compilation_cache_dir: ${oc.env:JAX_COMPILATION_CACHE_DIR,"~/.cache/jax_cache"}
+bucket_size: 40
+bucket_pad_tolerance: 40
+buckets: null
+refstructure_workers: 8
+refstructure_cache: 1
+refstructure_cache_max_entries: 20000
+msa_cache: 1
+msa_cache_max_entries: 8
+datapipeline:
+  jackhmmer_binary_path: ${hmmer.jackhmmer}
+  nhmmer_binary_path: ${hmmer.nhmmer}
+  hmmalign_binary_path: ${hmmer.hmmalign}
+  hmmsearch_binary_path: ${hmmer.hmmsearch}
+  hmmbuild_binary_path: ${hmmer.hmmbuild}
+  db_dir: null
+  small_bfd_database_path: null
+  mgnify_database_path: null
+  uniprot_cluster_annot_database_path: null
+  uniref90_database_path: null
+  ntrna_database_path: null
+  rfam_database_path: null
+  rna_central_database_path: null
+  pdb_database_path: null
+  seqres_database_path: null
+  jackhmmer_n_cpu: 8
+  nhmmer_n_cpu: 8
+recycles: 10
+samples: 5

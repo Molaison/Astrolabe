@@ -1,0 +1,10 @@
+# @package mutator.DPLM
+
+python_bin: ${subprocess_envs.dplm.python_bin}
+repo_path: ${subprocess_envs.dplm.repo_path}
+model_name: airkingbd/dplm_150m
+device: auto
+sampling_strategy: gumbel_argmax
+max_iter: 500
+num_samples: 10
+temperature: 1.0

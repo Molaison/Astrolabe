@@ -1,6 +1,10 @@
 # @package _global_
 
-# Adapter defaults. Task files configure named aliases; machine paths come from env.
+# Backend defaults compose first; task aliases override them at selection.
+defaults:
+- initializer/rfd3
+- _self_
+
 initializer:
   # Null mode is compatibility input only; effective configs contain kind.
   kind: null
@@ -13,19 +17,3 @@ initializer:
   dplm_alias: null
   sequence_designer: null
   structure: null
-  rfd3:
-    repo_path: ${rfd3.repo_path}
-    ckpt_path: ${rfd3.ckpt_path}
-    python_bin: ${subprocess_envs.rf3.python_bin}
-    specification: null
-    chain_map: {}
-    motif_map: {}
-    allow_partial_mapping: false
-    n_batches: 1
-    sample_index: 0
-    diffusion_batch_size: 1
-    low_memory_mode: false
-    skip_existing: false
-    prevalidate_inputs: true
-    read_sequence_from_sequence_head: true
-    seed: ${seed}

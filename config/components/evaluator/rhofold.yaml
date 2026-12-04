@@ -1,0 +1,7 @@
+# @package evaluator.rhofold
+
+checkpoint: ${rhofold.checkpoint}
+binary_dpath: ${rhofold.binary_dpath}
+database_dpath: ${rhofold.database_dpath}
+device: cuda
+relax_steps: 200

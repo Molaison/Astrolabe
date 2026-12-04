@@ -1,0 +1,17 @@
+# @package mutator.SurfDesign
+
+python_bin: ${subprocess_envs.surfdesign.python_bin}
+repo_path: ${subprocess_envs.surfdesign.repo_path}
+experiment_path: ${weight_path.surfdesign}
+checkpoint: best.ckpt
+device: cuda
+max_iter: 5
+strategy: denoise
+temperature: 0.0
+logit_temperature: 1.0
+seed: ${seed}
+surface_mode: pymol
+daemon: true
+startup_timeout: 600
+request_timeout: null
+output_dir: null

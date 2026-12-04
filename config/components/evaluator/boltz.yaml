@@ -1,0 +1,17 @@
+# @package evaluator.boltz
+
+cache: ${weight_path.boltz}
+checkpoint: null
+devices: 1
+accelerator: auto
+write_full_pae: true
+write_full_pde: false
+output_format: mmcif
+num_workers: 2
+override: false
+use_msa_server: false
+msa_server_url: null
+msa_pairing_strategy: greedy
+recycles: 3
+samples: 5
+diffusion_steps: 200

@@ -1,0 +1,11 @@
+# @package mutator.CarbonDesign
+
+repo_path: ${carbondesign.repo_path}
+model_ckpt: ${carbondesign.model_ckpt}
+model_config: ${carbondesign.model_config}
+model_features: ${carbondesign.model_features}
+device: cuda
+batch_size: 1
+temperature: 1.0
+max_seq_len: 1000
+output_dir: null

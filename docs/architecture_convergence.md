@@ -786,6 +786,36 @@ identities are recorded separately in release evidence.
 
 ## Configuration and mutation boundaries
 
+### Per-backend Hydra default files
+
+Astrolabe-8pm.9.3, baseline `a0e00a3`, worker branch `codex/arch-b2-config`.
+All 29 existing backend blocks now live under
+`config/components/{evaluator,mutator,predocker,initializer}/`. The four family
+files import them through Hydra and retain only shared controls. The same import
+lists identify required blocks in the shared merger. RFD3's normalization
+consumer reads its independent file. No YAML backend block remains in a legacy
+aggregate, and no new backend invariant or task field is introduced.
+See [layout and merge order](developer_guide.md#component-default-layout).
+
+PASS: all four Hydra family compositions and all 29 standalone backend files
+equal the baseline values. The real checkout CLI's `--print-config --dry-run`
+outputs also equal the baseline for `release_protein`, `profiling_cpu_example`,
+and `benchmark_ligand_v1` with fixed protein/ATP inputs and seed 1729. Setup and
+Doctor consume the new composition; saved CPU configuration replays from outside
+the repository. Missing defaults and unknown types fail with exit 2, including
+ordinary runs before output creation. A task override of Protenix `model.c_s`
+remains rejected as owned by the native model preset.
+
+On f102's existing a13 SIF, the unchanged seed-17 CPU example completed the
+initial Sequence evaluation and two MCMC proposals, wrote three score rows,
+and recorded `execution.json` state `completed`. The host Conda environment
+lacks jsonschema/Torch; those failed attempts are retained separately.
+Evidence and exact commands are in `/tmp/astrolabe-b2/config-evidence/`, including
+`equivalence.log`, `cpu-artifacts.log`, and `acceptance.json`. No unit/hash tests,
+GPU inference or queued work were used. Native LigandMPNN, docking, RFD3 and
+GPU evaluator execution remain unverified. The branch is retained for operator
+integration; this worker does not update main or push.
+
 ### Bivalent RNA input preview
 
 On f102, `paper run bivalent-rna --dry-run` and `setup --json --command paper

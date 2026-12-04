@@ -1,0 +1,4 @@
+# @package mutator.MCMC
+
+mutation_method: frequency_adjusted
+select_positions: plddt

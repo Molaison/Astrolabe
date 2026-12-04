@@ -1,0 +1,16 @@
+# @package mutator.SurfPro
+
+python_bin: ${subprocess_envs.surfpro.python_bin}
+repo_path: ${subprocess_envs.surfpro.repo_path}
+checkpoint_dir: ${weight_path.surfpro}
+checkpoint: checkpoint_best.pt
+msms_bin: ${subprocess_envs.surfpro.msms_bin}
+pdb_to_xyzrn_bin: ${subprocess_envs.surfpro.pdb_to_xyzrn_bin}
+device: cuda
+logit_temperature: 1.0
+max_surface_vertices: 5000
+seed: ${seed}
+daemon: true
+startup_timeout: 600
+request_timeout: null
+output_dir: null

@@ -1,0 +1,4 @@
+# @package predocker.ligand_fpocket_alignment
+
+fpocket_path: ${oc.env:GH_FPOCKET,fpocket}
+obabel_path: ${obabel_path}

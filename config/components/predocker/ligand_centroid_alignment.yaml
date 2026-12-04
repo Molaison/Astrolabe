@@ -1,0 +1,3 @@
+# @package predocker.ligand_centroid_alignment
+
+obabel_path: ${obabel_path}

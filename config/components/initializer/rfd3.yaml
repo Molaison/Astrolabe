@@ -1,0 +1,17 @@
+# @package initializer.rfd3
+
+repo_path: ${rfd3.repo_path}
+ckpt_path: ${rfd3.ckpt_path}
+python_bin: ${subprocess_envs.rf3.python_bin}
+specification: null
+chain_map: {}
+motif_map: {}
+allow_partial_mapping: false
+n_batches: 1
+sample_index: 0
+diffusion_batch_size: 1
+low_memory_mode: false
+skip_existing: false
+prevalidate_inputs: true
+read_sequence_from_sequence_head: true
+seed: ${seed}

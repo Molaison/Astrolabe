@@ -1,55 +1,14 @@
 # @package _global_
 
-# Adapter defaults. Task files configure named aliases; machine paths come from env.
+# Backend defaults compose first; task aliases override them at selection.
+defaults:
+- predocker/symmetry_canonicalizer
+- predocker/autodock_gpu
+- predocker/autodock_vina
+- predocker/ligand_fpocket_alignment
+- predocker/ligand_centroid_alignment
+- predocker/haddock3
+- _self_
+
 predocker:
   predocker_terms: {}
-  symmetry_canonicalizer:
-    rpxdock_python_bin: ${oc.select:subprocess_envs.rpxdock.python_bin,null}
-    rpxdock_vendor_repo: ${oc.select:subprocess_envs.rpxdock.repo_path,null}
-    rpxdock_willutil_repo: ${oc.select:subprocess_envs.rpxdock.willutil_repo_path,null}
-    rpxdock_failure_fallback: rfdiffusion
-  autodock_gpu:
-    autodock_gpu_path: ${autodock.autodock_gpu_path}
-    obabel_path: ${obabel_path}
-    autogrid4_path: ${autodock.autogrid4_path}
-    mk_prepare_receptor: ${autodock.mk_prepare_receptor}
-    mk_prepare_ligand: ${autodock.mk_prepare_ligand}
-    mk_prepare_python_bin: ${subprocess_envs.meeko.python_bin}
-    mk_prepare_pythonpath: ${oc.select:subprocess_envs.meeko.pythonpath,null}
-    exhaustiveness: 8
-    num_samples: 20
-  autodock_vina:
-    vina_path: ${autodock.vina_path}
-    obabel_path: ${obabel_path}
-    mk_prepare_ligand: ${autodock.mk_prepare_ligand}
-    mk_prepare_python_bin: ${subprocess_envs.meeko.python_bin}
-    mk_prepare_pythonpath: ${oc.select:subprocess_envs.meeko.pythonpath,null}
-    exhaustiveness: 8
-    num_samples: 20
-  ligand_fpocket_alignment:
-    fpocket_path: ${oc.env:GH_FPOCKET,fpocket}
-    obabel_path: ${obabel_path}
-  ligand_centroid_alignment:
-    obabel_path: ${obabel_path}
-  haddock3:
-    haddock3_bin: ${oc.select:subprocess_envs.haddock3.haddock3_bin,null}
-    binder_chain: A
-    target_chains: null
-    anchor_chains: null
-    max_anchor_chains: 1
-    nucleic_only: true
-    contact_cutoff: 4.0
-    skip_if_contact: true
-    require_contact: true
-    sampling: 100
-    ncores: 1
-    restraint_distance:
-    - 2.0
-    - 4.0
-    - 8.0
-    max_restraints: 64
-    update_dynamic_binding_site: true
-    binding_site_mode: both
-    binding_site_max_distance: 6.0
-    binding_site_min_distance: 0.0
-    max_binding_site_pairs: 16
