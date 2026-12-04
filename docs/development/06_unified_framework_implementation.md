@@ -13,8 +13,8 @@
 后续全仓复查补上了配置 factory 的真实通用装配、统一前置校验和保存配置的
 重放路由，具体入口矩阵及能力边界见
 [全仓入口与控制流复查](07_repository_control_audit.md)。通用
-`native_refinement` 现直接复用既有静态 stage、组件注册和 loss 表达式；
-档案科学协议通过显式 `archived_refinement` factory 装配，不再占用通用默认。
+`search.algorithm: beam` 直接复用既有静态 stage、组件注册和 loss 表达式；
+档案科学协议通过显式 `search.algorithm: rna_beam` 装配，不再占用通用默认。
 
 本文描述当前可运行实现和明确边界；目标和用法仍未实现的部分见
 [统一框架](03_unified_framework.md)、

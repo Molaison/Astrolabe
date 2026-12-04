@@ -85,8 +85,7 @@ def _base_config(root: Path) -> dict:
         },
         "loss": {"loss_terms": {}, "expression_terms": {}},
         "search": {
-            "algorithm": "branching",
-            "owner": "native_refinement",
+            "algorithm": "beam",
             "width": 1,
             "proposals_per_parent": 1,
             "max_evaluations": 2,
@@ -444,8 +443,7 @@ def test_generic_builder_reuses_stack_and_evaluator_across_complete_assignments(
     assert probe.evaluator_shutdowns == 1
 
     assert summary["routing"] == {
-        "algorithm": "branching",
-        "owner": "native_refinement",
+        "algorithm": "beam",
     }
     assert summary["seed"] == 71
     assert summary["repeats"] == 1
@@ -476,8 +474,8 @@ def test_generic_builder_reuses_stack_and_evaluator_across_complete_assignments(
     assert saved.repeats == 1
     assert saved.out_dir == str(output)
     assert safe_saved["out_dir"] == str(output)
-    assert saved.search.algorithm == "branching"
-    assert saved.search.owner == "native_refinement"
+    assert saved.search.algorithm == "beam"
+    assert "owner" not in saved.search
     assert saved.search.measurement == "weighted_score"
     assert saved.search.resume is False
     assert saved.search.width == 1
@@ -1069,7 +1067,7 @@ def test_search_fields_are_required_instead_of_defaulted(tmp_path, monkeypatch):
 def test_generic_defaults_use_steps_once_and_resolve_execution(tmp_path, monkeypatch):
     raw = _base_config(tmp_path)
     raw["steps"] = 7
-    raw["search"] = {"algorithm": "branching", "owner": "native_refinement"}
+    raw["search"] = {"algorithm": "beam"}
     monkeypatch.setattr("os.sched_getaffinity", lambda pid: {0, 1, 2, 3})
     cfg = _cfg(raw)
     settings = _search_settings(cfg)

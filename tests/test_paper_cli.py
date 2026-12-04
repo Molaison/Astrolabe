@@ -13,8 +13,8 @@ from omegaconf import OmegaConf
 
 from astrolabe import cli, paper
 from astrolabe.configuration import (
+    SearchAlgorithm,
     dispatch_selected_search,
-    register_search_factory,
 )
 from astrolabe.design.repeats import RepeatRun, materialize_repeat, plan_repeat_runs
 from astrolabe.shell_completion import complete_words
@@ -71,7 +71,7 @@ def test_paper_preview_and_last_override_need_no_models(tmp_path, monkeypatch):
     assert cfg.seqs.B == "FAD"
 
 
-def test_deprecated_paper_engine_requires_registered_search_selection(
+def test_deprecated_paper_engine_requires_explicit_search_selection(
     tmp_path, monkeypatch
 ):
     monkeypatch.setattr(
@@ -115,8 +115,7 @@ def test_deprecated_paper_engine_requires_registered_search_selection(
         "paper_protocol:\n"
         "  engine: rna_beam\n"
         "search:\n"
-        "  algorithm: branching\n"
-        "  owner: archived_refinement\n"
+        "  algorithm: rna_beam\n"
     )
     assert invoke(
         [
@@ -331,9 +330,9 @@ def test_repeat_plan_owns_seed_precedence_output_and_initial_sequence(tmp_path):
     ("search", "message"),
     [
         (None, "explicit search route"),
-        ({}, "explicit search.algorithm"),
-        ({"algorithm": "test"}, "explicit search.owner"),
-        ({"owner": "test"}, "explicit search.algorithm"),
+        ({}, "search.algorithm"),
+        ({"algorithm": "test"}, "search.algorithm.*unknown"),
+        ({"owner": "test"}, "search.owner is retired"),
     ],
 )
 def test_materialize_repeat_start_requires_explicit_search_route(
@@ -375,46 +374,45 @@ def test_materialize_repeat_preserves_an_explicit_route_for_start(
             "repeats": 1,
             "seed": 7,
             "out_dir": str(tmp_path),
-            "search": {"algorithm": "test", "owner": "test"},
+            "search": {"algorithm": "rna_beam"},
         }
     )
 
     materialized = materialize_repeat(cfg, repeat)
 
-    assert materialized.search.algorithm == "test"
-    assert materialized.search.owner == "test"
+    assert materialized.search.algorithm == SearchAlgorithm.RNA_BEAM
+    assert "owner" not in materialized.search
     assert materialized.search.start.sequence == "AAAA"
     assert materialized.search.archived_start == 0
 
 
-def test_selected_search_lookup_is_owner_qualified_and_never_falls_back():
+def test_selected_search_dispatch_is_explicit_and_never_falls_back(monkeypatch):
+    from astrolabe.design import configured_refinement
+
     repeat = SimpleNamespace()
     assert dispatch_selected_search(OmegaConf.create({"steps": 1}), repeat) is False
-    with pytest.raises(ValueError, match="Unknown selected search factory"):
+    with pytest.raises(ValueError, match="search.algorithm.*unknown"):
         dispatch_selected_search(
-            OmegaConf.create({"search": {"algorithm": "branching", "owner": "missing"}}),
+            OmegaConf.create({"search": {"algorithm": "missing"}}),
             repeat,
         )
 
     seen = []
-    key_algorithm = "test-algorithm"
-    key_owner = "test-owner"
-    register_search_factory(
-        key_algorithm,
-        key_owner,
+    monkeypatch.setattr(
+        configured_refinement,
+        "run_configured_refinement",
         lambda cfg, item: seen.append((cfg.search.algorithm, item)),
     )
     selected = OmegaConf.create(
-        {"search": {"algorithm": key_algorithm, "owner": key_owner}}
+        {"search": {"algorithm": SearchAlgorithm.BEAM.value}}
     )
     assert dispatch_selected_search(selected, repeat) is True
-    assert seen == [(key_algorithm, repeat)]
+    assert seen == [(SearchAlgorithm.BEAM, repeat)]
 
     rejected = []
-    invalid_algorithm = "invalid-summary-format"
-    register_search_factory(
-        invalid_algorithm,
-        key_owner,
+    monkeypatch.setattr(
+        configured_refinement,
+        "run_configured_refinement",
         lambda cfg, item: rejected.append(item),
     )
     with pytest.raises(ValueError, match="summary_format.*json"):
@@ -422,8 +420,7 @@ def test_selected_search_lookup_is_owner_qualified_and_never_falls_back():
             OmegaConf.create(
                 {
                     "search": {
-                        "algorithm": invalid_algorithm,
-                        "owner": key_owner,
+                        "algorithm": SearchAlgorithm.BEAM.value,
                         "summary_format": "yaml",
                     }
                 }
@@ -442,8 +439,8 @@ def test_six_migrated_profiles_have_canonical_search_or_repeat_fields():
         assert cfg.get("beam_search") is None
         assert cfg.paper_protocol.get("engine") is None
         if name.startswith(("rna-oligomer", "bivalent-rna")):
-            assert cfg.search.algorithm == "branching"
-            assert cfg.search.owner == "archived_refinement"
+            assert cfg.search.algorithm == SearchAlgorithm.RNA_BEAM
+            assert "owner" not in cfg.search
             assert cfg.search.measurement in {"confidence", "bivalent_geometry"}
             assert cfg.search.summary_format == "json"
         else:

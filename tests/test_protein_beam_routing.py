@@ -39,8 +39,7 @@ def _configured_cfg(tmp_path: Path, **execution_overrides):
             },
             "evaluator": {"alphafold3": {"service_socket": None}},
             "search": {
-                "algorithm": "branching",
-                "owner": "isolated_native",
+                "algorithm": "protein_beam",
                 "execution": execution,
             },
         }
@@ -115,7 +114,7 @@ def test_configured_branching_rejects_explicit_selection_mismatch_before_run(
         beam.run_configured_branching(cfg, repeat)
 
 
-@pytest.mark.parametrize("field", ["algorithm", "owner"])
+@pytest.mark.parametrize("field", ["algorithm"])
 def test_configured_branching_rejects_partial_search_selection_before_run(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -279,8 +278,7 @@ def test_run_beam_saves_canonical_config_for_configured_replay(
             "repeat_plan": {"total_runs": 3},
             "seqs": {"A": "ACDE", "B": "+FGHI"},
             "search": {
-                "algorithm": "branching",
-                "owner": "isolated_native",
+                "algorithm": "protein_beam",
                 "execution": {
                     "socket_path": None,
                     "workers": 4,
@@ -342,8 +340,8 @@ def test_run_beam_saves_canonical_config_for_configured_replay(
     assert saved.out_dir == str(output.resolve())
     assert saved.raw_model_results_dir is None
     assert "repeat_plan" not in saved
-    assert saved.search.algorithm == "branching"
-    assert saved.search.owner == "isolated_native"
+    assert saved.search.algorithm == "protein_beam"
+    assert "owner" not in saved.search
     assert saved.search.summary_format == "json"
     assert OmegaConf.to_container(saved.search.execution, resolve=True) == {
         "socket_path": None,

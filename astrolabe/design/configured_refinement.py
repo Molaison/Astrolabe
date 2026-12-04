@@ -221,6 +221,11 @@ def _search_settings(cfg: Any) -> _SearchSettings:
         raise TypeError("cfg.search must be a mapping")
     if validate_execution_selection(cfg) != SearchAlgorithm.BEAM:
         raise ValueError("configured refinement requires search.algorithm='beam'")
+    return _search_setting_values(cfg, search)
+
+
+def _search_setting_values(cfg: Any, search: Mapping[str, Any]) -> _SearchSettings:
+    """Validate journal settings independently of new-run algorithm selection."""
     unknown = set(str(key) for key in search) - _SEARCH_KEYS
     if unknown:
         raise ValueError(f"cfg.search has unsupported fields: {sorted(unknown)!r}")

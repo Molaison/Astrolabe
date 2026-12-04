@@ -63,7 +63,7 @@ def test_case_plan_uses_real_frontdoors_and_pair_fixture() -> None:
     assert "astrolabe.cli run" in harness.case_plan("default-cli").frontdoor
     assert (
         harness.case_plan("generic-api").frontdoor
-        == "astrolabe.app.Astrolabe.run search.native_refinement"
+        == "astrolabe.app.Astrolabe.run search.algorithm=beam"
     )
     assert harness.case_plan("generic-api").reference == "native-generic"
     assert harness.case_plan("paper-cli").fixture == "pair-shared-fixed"
@@ -95,7 +95,8 @@ def test_common_config_is_bounded_and_does_not_change_af3_science(tmp_path: Path
     assert cfg.evaluator.alphafold3.flash_attention_implementation == "cudnn"
     assert cfg.evaluator.alphafold3.model_dir == harness.AF3_MODEL_DIR
     assert cfg.search.max_evaluations == 2
-    assert cfg.search.owner == "native_refinement"
+    assert cfg.search.algorithm == "beam"
+    assert "owner" not in cfg.search
     assert harness._digest_config(cfg)["acceptance"][
         "max_evaluations_per_process"
     ] == 2

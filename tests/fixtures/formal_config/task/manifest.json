@@ -1639,9 +1639,9 @@
       ]
     },
     {
-      "id": "task.invalid_search_missing_owner",
-      "file": "invalid_search_missing_owner.yaml",
-      "expected_error": "search.owner",
+      "id": "task.invalid_search_legacy_algorithm",
+      "file": "invalid_search_legacy_algorithm.yaml",
+      "expected_error": "search.algorithm",
       "parameters": [
         "search"
       ],
@@ -2978,7 +2978,7 @@
       "source": [
         "astrolabe/cli.py:_run_from_config",
         "run.py:setup_protomers",
-        "astrolabe/configuration.py:SEARCH_FACTORY_CATALOG",
+        "astrolabe/configuration.py:selected_search_target",
         "config/base.yaml",
         "config/release_protein.yaml:seqs"
       ],
@@ -2995,7 +2995,7 @@
       "source": [
         "astrolabe/cli.py:_run_from_config",
         "astrolabe/stage_manager.py:StageManager.__init__",
-        "astrolabe/configuration.py:SEARCH_FACTORY_CATALOG",
+        "astrolabe/configuration.py:selected_search_target",
         "config/release_protein.yaml:stages.default"
       ],
       "native_only": true

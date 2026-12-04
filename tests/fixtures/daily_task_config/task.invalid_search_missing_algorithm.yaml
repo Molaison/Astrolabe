@@ -36,5 +36,4 @@ stages:
     - MCMC
     mutation_num: 1
     weighted_score_expression: '0'
-search:
-  owner: isolated_native
+search: {}

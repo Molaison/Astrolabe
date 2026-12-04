@@ -30,5 +30,4 @@ stages:
     mutation_num: 1
     weighted_score_expression: '0'
 search:
-  algorithm: branching
-  owner: unknown
+  algorithm: unknown

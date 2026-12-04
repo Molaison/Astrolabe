@@ -37,8 +37,7 @@ stages:
     mutation_num: 1
     weighted_score_expression: '0'
 search:
-  algorithm: branching
-  owner: isolated_native
+  algorithm: protein_beam
   execution:
     socket_path: astrolabe-formal-config.sock
     workers: 2

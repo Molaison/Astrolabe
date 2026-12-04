@@ -159,7 +159,7 @@ def test_run_repeats_rejects_explicit_seed_overflow_before_run(monkeypatch):
 
 def test_run_repeats_rejects_resume_with_multiple_repeats_before_setup(monkeypatch):
     cfg = _repeat_config(repeats=2, search={
-        "algorithm": "branching", "owner": "native_refinement", "resume": True,
+        "algorithm": "beam", "resume": True,
     })
     events = []
     monkeypatch.setattr(run, "install_handlers", lambda: events.append("handlers"))

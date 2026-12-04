@@ -273,14 +273,14 @@ def test_unannotated_u_and_o_follow_actual_protein_literal_contract(protomer_par
         validate_startup_config(cfg, check_dependencies=False)
 
 
-@pytest.mark.parametrize("search", [None, {"algorithm": "branching", "owner": "isolated_native"},
-    {"algorithm": "branching", "owner": "native_refinement"},
-    {"algorithm": "branching", "owner": "archived_refinement"}])
+@pytest.mark.parametrize("search", [None, {"algorithm": "protein_beam"},
+    {"algorithm": "beam"},
+    {"algorithm": "rna_beam"}])
 def test_required_inputs_apply_to_builtin_sequence_workflows(search):
     cfg = minimal()
     del cfg.seqs
     cfg.search = search
-    if search is not None and search["owner"] == "isolated_native":
+    if search is not None and search["algorithm"] == "protein_beam":
         cfg.search.execution = {"socket_path": None, "workers": 2, "in_flight": 2,
                                 "resume": False, "retry_interrupted": False}
     validate_startup_config(cfg, check_dependencies=False)
@@ -288,14 +288,13 @@ def test_required_inputs_apply_to_builtin_sequence_workflows(search):
         validate_startup_config(cfg, check_dependencies=False, require_inputs=True)
 
 
-def test_registered_custom_search_owns_its_input_schema(monkeypatch):
-    from astrolabe.configuration import SEARCH_FACTORY_CATALOG
-    monkeypatch.setitem(SEARCH_FACTORY_CATALOG, ("custom", "independent_inputs"), lambda cfg, repeat: None)
+def test_unavailable_custom_search_cannot_bypass_input_validation():
     cfg = minimal()
     del cfg.seqs
-    cfg.search = {"algorithm": "custom", "owner": "independent_inputs"}
+    cfg.search = {"algorithm": "custom"}
     cfg.custom_input = {"document": "independent"}
-    validate_startup_config(cfg, check_dependencies=False, require_inputs=True)
+    with pytest.raises(StartupValidationError, match="search.algorithm.*unknown"):
+        validate_startup_config(cfg, check_dependencies=False, require_inputs=True)
 
 
 def test_cli_missing_sequence_fails_before_gpu_or_application(monkeypatch):
@@ -342,14 +341,13 @@ def test_cli_missing_stages_fails_before_gpu_or_application(monkeypatch):
         cli._run_from_config(cfg, autoselect_gpu=True)
 
 
-def test_registered_custom_search_can_omit_stages_and_sequences(monkeypatch):
-    from astrolabe.configuration import SEARCH_FACTORY_CATALOG
-    monkeypatch.setitem(SEARCH_FACTORY_CATALOG, ("custom", "independent_inputs"), lambda cfg, repeat: None)
+def test_unavailable_custom_search_cannot_bypass_stage_validation():
     cfg = minimal()
     del cfg.seqs
     del cfg.stages
-    cfg.search = {"algorithm": "custom", "owner": "independent_inputs"}
-    validate_startup_config(cfg, check_dependencies=False, require_inputs=True)
+    cfg.search = {"algorithm": "custom"}
+    with pytest.raises(StartupValidationError, match="search.algorithm.*unknown"):
+        validate_startup_config(cfg, check_dependencies=False, require_inputs=True)
 
 
 def test_bound_execution_passes_actual_run_preflight():

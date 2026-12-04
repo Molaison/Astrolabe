@@ -1846,7 +1846,7 @@ def test_af3_mcmc_template_is_one_root_and_one_child_without_gpu_claim():
             lambda args: setattr(
                 args,
                 "search",
-                {"algorithm": "branching", "owner": "other"},
+                {"algorithm": "beam"},
             ),
             "search controls",
         ),

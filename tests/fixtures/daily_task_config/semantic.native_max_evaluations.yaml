@@ -37,8 +37,7 @@ stages:
     weighted_score_expression: "0"
 
 search:
-  algorithm: "branching"
-  owner: "native_refinement"
+  algorithm: "beam"
   width: 2
   proposals_per_parent: 2
   max_evaluations: 0

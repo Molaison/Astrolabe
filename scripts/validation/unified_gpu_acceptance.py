@@ -183,7 +183,7 @@ def case_plan(name: str) -> CasePlan:
     frontdoors = {
         "default-api": "astrolabe.app.Astrolabe.run",
         "default-cli": "python -m astrolabe.cli run",
-        "generic-api": "astrolabe.app.Astrolabe.run search.native_refinement",
+        "generic-api": "astrolabe.app.Astrolabe.run search.algorithm=beam",
         "paper-cli": "python -m astrolabe.cli paper run evaluate-af3",
         "candidate-batch": (
             "python -m astrolabe.cli experimental candidate-batch "

@@ -246,7 +246,7 @@ steps、mutation budget 或接受规则。
 三个 beam 变体都不执行 Metropolis；显式开启时在启动预检拒绝。单一算法名同时
 选定现有领域适配器，不增加另一个 `owner`、`implementation` 或 `profile` 选择键。
 
-旧 `search.owner` 一律报错，不能与新算法并用。迁移只改下表所列字段，保留其余
+新运行中的旧 `search.owner` 一律报错，不能与新算法并用。迁移只改下表所列字段，保留其余
 科学与执行设置，然后用 `astrolabe run --standalone FILE --print-config --dry-run`
 核对，再启动新运行。错误消息给出该旧配置的确切替换值。
 
@@ -255,6 +255,11 @@ steps、mutation budget 或接受规则。
 | `algorithm: branching` + `owner: native_refinement` | `algorithm: beam`，删除 `owner` |
 | `algorithm: branching` + `owner: isolated_native` | `algorithm: protein_beam`，删除 `owner` |
 | `algorithm: branching` + `owner: archived_refinement` | `algorithm: rna_beam`，删除 `owner` |
+
+`run --finalize-run RUN --finalize-output DIR [--dry-run]` 是只读历史解释边界：
+保留原配置、provenance、journal 和历史 routing，不要求改写源配置。它仍只接受
+原有 finalization 所支持的 configured-refinement journal 与 measurement，
+不转换旧 codec 或 RNA 专属 journal，也不授权恢复或新模型运行。
 
 仅有 `branching` 而没有旧 owner 时不猜测适配器。新打印/保存配置和 routing 回执只
 写算法名；迁移配置用于新运行，不承诺旧 journal/checkpoint 的跨版本恢复，不要

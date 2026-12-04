@@ -1076,8 +1076,7 @@ protein_beam:
   pipeline_proposals: true
 repeats: 1
 search:
-  algorithm: branching
-  owner: isolated_native
+  algorithm: protein_beam
   execution:
     socket_path: null
     workers: 2

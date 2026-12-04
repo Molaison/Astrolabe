@@ -425,7 +425,7 @@
   {
     "id": "search_unknown",
     "file": "search_unknown.yaml",
-    "expected_error": "Unknown selected search",
+    "expected_error": "search.algorithm='unknown' is unknown",
     "parameters": [
       "search"
     ],

@@ -6,6 +6,7 @@ from today's configured-refinement factory.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import asdict
 import fcntl
 import hashlib
@@ -24,7 +25,7 @@ from .branching import BranchingPolicy
 from .configured_refinement import (
     _PREPARED_CHECKPOINT_CODEC, _asset_manifest_identity, _candidate_state,
     _generic_proposal_seed, _read_asset_manifest, _scientific_config_payload,
-    _search_settings,
+    _search_setting_values, _search_settings,
 )
 from .control_journal import _CHECKPOINT
 from .io import atomic_json
@@ -73,6 +74,26 @@ def _source_policy(search, seed):
     )
 
 
+def _historical_search_settings(cfg):
+    """Interpret a source config without migrating its scientific identity.
+
+    Only this read-only boundary accepts retired owners. The settings view
+    reuses journal field validation, never new-run selection or execution dispatch.
+    Original config bytes and values still bind provenance and checkpoints.
+    RNA-specific journals/measurements remain outside this export contract.
+    """
+    search = cfg.get("search")
+    if isinstance(search, Mapping) and search.get("algorithm") == "branching":
+        owner = search.get("owner")
+        if owner not in ("native_refinement", "archived_refinement"):
+            raise ValueError("Unsupported historical finalization search owner")
+        settings_view = dict(search)
+        del settings_view["owner"]
+        return _search_setting_values(cfg, settings_view), dict(algorithm="branching", owner=owner)
+    settings = _search_settings(cfg)
+    return settings, dict(algorithm=search.algorithm)
+
+
 def _validate(source, output, connection):
     rows = {(kind, name): json.loads(value) for kind, name, value in
             connection.execute("SELECT kind,name,value FROM records")}
@@ -94,7 +115,7 @@ def _validate(source, output, connection):
     config_sha256 = _sha256(config_path)
     provenance = json.loads((source / "provenance.json").read_text())
     cfg = OmegaConf.load(config_path)
-    search = _search_settings(cfg)
+    search, routing = _historical_search_settings(cfg)
     if (search.execution_mode != "isolated" or search.resume
             or cfg.search.get("max_generations") is not None):
         raise ValueError("Finalization supports the original isolated, uncapped-generation run only")
@@ -276,7 +297,7 @@ def _validate(source, output, connection):
         stop_reason="proposal_cap", new_inference_count=0, new_score_count=0,
     )
     summary = dict(
-        out_dir=str(output), routing=dict(algorithm="branching", owner="native_refinement"),
+        out_dir=str(output), routing=routing,
         seed=int(cfg.seed), repeats=1, finalization=source_fields,
         search=dict(
             width=search.width, proposals_per_parent=search.proposals_per_parent,

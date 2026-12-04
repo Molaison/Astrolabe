@@ -14,7 +14,7 @@ from astrolabe.design.branch_types import BranchJob, BranchMember, BranchProposa
 from astrolabe.design.configured_refinement import (
     _PreparedCheckpoint, _PREPARED_CHECKPOINT_CODEC, _asset_manifest_identity,
     _asset_manifest_record, _candidate_label, _scientific_config_payload,
-    _SelectedAssetManifest, _search_settings,
+    _SelectedAssetManifest,
 )
 from astrolabe.design.control_journal import ControlCheckpoint, _CHECKPOINT
 from astrolabe.design.native_refinement import (
@@ -23,7 +23,9 @@ from astrolabe.design.native_refinement import (
 )
 from astrolabe.design.native_refinement_runtime import ScoreReceipt, _SCORE_RECEIPT_CODEC
 from astrolabe.design.native_scores import snapshot_scores
-from astrolabe.design.refinement_finalization import _data, _source_policy, finalize_run
+from astrolabe.design.refinement_finalization import (
+    _data, _historical_search_settings, _source_policy, finalize_run,
+)
 from astrolabe.design.refinement_worker import _SCHEMA, _sidecars
 from astrolabe.design.runtime import Runtime
 from astrolabe.design.store import JSONCodec, design_codec
@@ -168,7 +170,7 @@ def test_read_only_export_uses_native_frontier_ties_and_preserves_source(frozen,
     ns = parser.parse_args(argv)
     assert ns._handler(ns) == 0
     summary = json.loads((output / "03_final_beam.json").read_text())
-    expected = _source_policy(_search_settings(cfg), 71)._advance_generation(state).frontier
+    expected = _source_policy(_historical_search_settings(cfg)[0], 71)._advance_generation(state).frontier
     assert [row["evaluation_id"] for row in summary["beam"]] == [row.id for row in expected] == [1, 2]
     assert len(summary["evaluations"]) == 3  # Root is retained, not selected from the archive.
     assert summary["finalization"]["source_state"] == "failed"

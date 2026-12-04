@@ -8,7 +8,7 @@ import pytest
 
 from astrolabe import cli, paper
 from astrolabe.configuration import (
-    SEARCH_FACTORY_CATALOG,
+    SearchAlgorithm,
     load_composed_config,
     selected_search_target,
     validate_execution_selection,
@@ -19,22 +19,22 @@ import run as run_module
 @pytest.mark.parametrize(
     "search, error, match",
     [
-        ({}, ValueError, "non-empty factory"),
-        ({"owner": "isolated_native"}, ValueError, "search.algorithm"),
-        ({"algorithm": "branching"}, ValueError, "search.owner"),
+        ({}, ValueError, "search.algorithm"),
+        ({"owner": "isolated_native"}, ValueError, "search.owner is retired"),
+        ({"algorithm": "branching"}, ValueError, "search.algorithm"),
         (
             {"algorithm": "", "owner": "isolated_native"},
             ValueError,
-            "search.algorithm",
+            "search.owner is retired",
         ),
         (
             {"algorithm": "branching", "owner": "missing"},
             ValueError,
-            "Unknown selected search factory",
+            "search.owner is retired",
         ),
     ],
 )
-def test_explicit_search_must_be_complete_and_registered(
+def test_explicit_search_must_select_a_supported_algorithm(
     search,
     error,
     match,
@@ -52,26 +52,22 @@ def test_explicit_null_search_selects_only_the_trajectory_pipeline() -> None:
     assert validate_execution_selection(cfg) is None
 
 
-def test_search_factory_catalog_separates_generic_native_protein_and_rna() -> None:
-    assert SEARCH_FACTORY_CATALOG[
-        ("branching", "native_refinement")
-    ] == "astrolabe.design.configured_refinement:run_configured_refinement"
-    assert SEARCH_FACTORY_CATALOG[
-        ("branching", "isolated_native")
-    ] == "astrolabe.protein_beam:run_configured_branching"
-    assert SEARCH_FACTORY_CATALOG[
-        ("branching", "archived_refinement")
-    ] == "astrolabe.rna_beam:run_configured_refinement"
+def test_explicit_search_separates_generic_protein_and_rna_beam() -> None:
+    for algorithm in (
+        SearchAlgorithm.BEAM, SearchAlgorithm.PROTEIN_BEAM, SearchAlgorithm.RNA_BEAM,
+    ):
+        cfg = OmegaConf.create({"search": {"algorithm": algorithm.value}})
+        assert selected_search_target(cfg) is algorithm
 
 
 @pytest.mark.parametrize(
-    "owner",
-    ["native_refinement", "isolated_native", "archived_refinement"],
+    "algorithm",
+    ["beam", "protein_beam", "rna_beam"],
 )
-def test_explicit_search_rejects_nonempty_legacy_beam_search(owner: str) -> None:
+def test_explicit_search_rejects_nonempty_legacy_beam_search(algorithm: str) -> None:
     cfg = OmegaConf.create(
         {
-            "search": {"algorithm": "branching", "owner": owner},
+            "search": {"algorithm": algorithm},
             "beam_search": {"initialization": "archived"},
         }
     )
@@ -80,18 +76,15 @@ def test_explicit_search_rejects_nonempty_legacy_beam_search(owner: str) -> None
         validate_execution_selection(cfg)
 
 
-def test_isolated_native_owns_protein_beam_execution_settings() -> None:
+def test_protein_beam_owns_its_execution_settings() -> None:
     cfg = OmegaConf.create(
         {
-            "search": {"algorithm": "branching", "owner": "isolated_native"},
+            "search": {"algorithm": "protein_beam"},
             "protein_beam": {"width": 4, "max_evaluations": 7},
         }
     )
 
-    assert validate_execution_selection(cfg) == (
-        "branching",
-        "isolated_native",
-    )
+    assert validate_execution_selection(cfg) is SearchAlgorithm.PROTEIN_BEAM
     assert cfg.protein_beam.width == 4
     assert cfg.protein_beam.max_evaluations == 7
 
@@ -99,27 +92,24 @@ def test_isolated_native_owns_protein_beam_execution_settings() -> None:
 def test_non_isolated_search_rejects_effective_protein_beam_execution() -> None:
     cfg = OmegaConf.create(
         {
-            "search": {"algorithm": "branching", "owner": "archived_refinement"},
+            "search": {"algorithm": "rna_beam"},
             "protein_beam": {"width": 4},
         }
     )
 
-    with pytest.raises(ValueError, match="protein_beam.*conflict.*archived_refinement"):
+    with pytest.raises(ValueError, match="protein_beam.*conflict.*rna_beam"):
         validate_execution_selection(cfg)
 
 
 def test_shared_protein_beam_capacity_fields_remain_harmless_with_search() -> None:
     cfg = OmegaConf.create(
         {
-            "search": {"algorithm": "branching", "owner": "archived_refinement"},
+            "search": {"algorithm": "rna_beam"},
             "protein_beam": {"workers": 3, "in_flight": 3},
         }
     )
 
-    assert validate_execution_selection(cfg) == (
-        "branching",
-        "archived_refinement",
-    )
+    assert validate_execution_selection(cfg) is SearchAlgorithm.RNA_BEAM
 
 
 def test_load_composed_config_overlays_repository_base_for_standalone_file(
@@ -210,33 +200,28 @@ def test_legacy_engine_and_beam_search_cannot_fall_back_to_trajectory() -> None:
     ) is None
 
 
-def test_old_rna_measurement_requires_an_explicit_owner_migration() -> None:
+def test_rna_measurement_requires_an_explicit_algorithm() -> None:
     cfg = OmegaConf.create(
         {
             "search": {
-                "algorithm": "branching",
-                "owner": "native_refinement",
+                "algorithm": "beam",
                 "measurement": "confidence",
             }
         }
     )
 
-    with pytest.raises(ValueError, match="archived_refinement"):
+    with pytest.raises(ValueError, match="rna_beam"):
         validate_execution_selection(cfg)
 
     migrated = OmegaConf.create(
         {
             "search": {
-                "algorithm": "branching",
-                "owner": "archived_refinement",
+                "algorithm": "rna_beam",
                 "measurement": "confidence",
             }
         }
     )
-    assert validate_execution_selection(migrated) == (
-        "branching",
-        "archived_refinement",
-    )
+    assert validate_execution_selection(migrated) is SearchAlgorithm.RNA_BEAM
 
 
 def test_paper_null_override_selects_trajectory_without_a_profile_branch(
@@ -266,8 +251,7 @@ def test_paper_null_override_selects_trajectory_without_a_profile_branch(
                 "paper_protocol": {},
                 "seqs": {"A": "ACGU"},
                 "search": {
-                    "algorithm": "branching",
-                    "owner": "archived_refinement",
+                    "algorithm": "rna_beam",
                     "measurement": "confidence",
                 },
             }
@@ -311,8 +295,7 @@ def test_paper_null_override_rejects_retained_legacy_marker_before_dump(
                 "paper_protocol": {"engine": "rna_beam"},
                 "seqs": {"A": "ACGU"},
                 "search": {
-                    "algorithm": "branching",
-                    "owner": "archived_refinement",
+                    "algorithm": "rna_beam",
                     "measurement": "confidence",
                 },
             }

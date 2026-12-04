@@ -1,4 +1,4 @@
-# Explicit common task configuration; no runtime-generated mutations.
+# Historical algorithm without an owner must require explicit migration.
 seqs:
   A: ACDEFGHIKLMNPQRSTVWY
 types:

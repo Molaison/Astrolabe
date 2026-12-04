@@ -41,17 +41,17 @@ def test_unused_backend_defaults_are_not_resolved():
     assert validate_startup_config(cfg, check_dependencies=False) == {}
 
 
-@pytest.mark.parametrize("damage", [None, "resume", "owner", "serial", "rng", "repeats", "path"])
+@pytest.mark.parametrize("damage", [None, "resume", "algorithm", "serial", "rng", "repeats", "path"])
 def test_root_prediction_receipt_has_explicit_fresh_native_boundary(damage):
     cfg = config(root_prediction_receipt="/original/.prediction_workers/receipts/root.json",
-                 repeats=1, search={"algorithm": "branching", "owner": "native_refinement",
+                 repeats=1, search={"algorithm": "beam",
                  "width": 1, "proposals_per_parent": 1, "max_evaluations": 2,
                  "resume": False, "prediction_rng": "fixed_request",
                  "execution": {"mode": "isolated", "workers": 1, "in_flight": 1}})
     if damage == "resume":
         cfg.search.resume = True
-    elif damage == "owner":
-        cfg.search.owner = "isolated_native"
+    elif damage == "algorithm":
+        cfg.search.algorithm = "protein_beam"
     elif damage == "serial":
         cfg.search.execution.mode = "serial"
     elif damage == "rng":

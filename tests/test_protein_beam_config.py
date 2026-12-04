@@ -67,14 +67,19 @@ def test_native_control_starts_only_after_priming_and_readiness(
 def test_inherited_case_preserves_accepted_science(case):
     old = beam.load_config(ROOT/'11_mpnn_pose_comparison'/f'14_{case}_ligandmpnn.yaml')
     new = beam.load_config(ROOT/'12_config_hierarchy'/f'03_{case}.yaml')
+    # Apply the published migration to the in-memory acceptance input; retain
+    # the external historical recipe unchanged.
+    if new.search.algorithm == 'branching' and new.search.get('owner') == 'isolated_native':
+        new.search.algorithm = 'protein_beam'
+        del new.search.owner
     beam.validate_config(old)
     beam.validate_config(new)
     left, right = (OmegaConf.to_container(cfg, resolve=False) for cfg in (old, new))
     # The migrated recipe declares its route; scientific inputs must still
     # match the accepted standalone recipe exactly.
     assert left.get('search') is None
-    assert right['search']['algorithm'] == 'branching'
-    assert right['search']['owner'] == 'isolated_native'
+    assert right['search']['algorithm'] == 'protein_beam'
+    assert 'owner' not in right['search']
     right.pop('search')
     # Output binding and resource defaults used to live in the launch command.
     for value in (left, right):

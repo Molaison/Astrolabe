@@ -140,8 +140,7 @@ def test_configured_refinement_translates_canonical_search_once(tmp_path, monkey
     cfg = OmegaConf.create(
         {
             "search": {
-                "algorithm": "branching",
-                "owner": "archived_refinement",
+                "algorithm": "rna_beam",
                 "policy": {
                     "width": 3,
                     "proposals_per_parent": 2,
@@ -162,8 +161,8 @@ def test_configured_refinement_translates_canonical_search_once(tmp_path, monkey
     assert "search" not in translated
     assert translated.beam_search.initialization == "configured"
     persisted = kwargs.pop("persisted_config")
-    assert persisted.search.algorithm == "branching"
-    assert persisted.search.owner == "archived_refinement"
+    assert persisted.search.algorithm == "rna_beam"
+    assert "owner" not in persisted.search
     assert persisted.search.initialization == "configured"
     assert persisted.seed == 71
     assert persisted.out_dir == str(output)
@@ -203,8 +202,7 @@ def test_configured_bivalent_start_uses_same_native_boundary(tmp_path, monkeypat
                 "proposals_per_parent": 4,
                 "max_evaluations": 200,
                 "measurement": "bivalent_geometry",
-                "algorithm": "branching",
-                "owner": "archived_refinement",
+                "algorithm": "rna_beam",
                 "initialization": "archived",
                 "objective_weights": weights,
             }
@@ -228,8 +226,8 @@ def test_configured_bivalent_start_uses_same_native_boundary(tmp_path, monkeypat
         key: float(value) for key, value in sorted(weights.items())
     }
     persisted = kwargs["persisted_config"]
-    assert persisted.search.algorithm == "branching"
-    assert persisted.search.owner == "archived_refinement"
+    assert persisted.search.algorithm == "rna_beam"
+    assert "owner" not in persisted.search
     assert persisted.search.start.sequence == "ACGUACGUACGUACGUACGU"
     assert list(persisted.search.archived_starts) == [persisted.search.start]
     assert persisted.search.archived_start == 0
@@ -276,7 +274,7 @@ def test_archived_factory_rejects_ignored_or_conflicting_controls(tmp_path, monk
     if entry == "factory":
         monkeypatch.setattr(module, "_run_rna_scientific_composition", unexpected)
     cfg = OmegaConf.create({"search": {
-        "algorithm": "branching", "owner": "archived_refinement",
+        "algorithm": "rna_beam",
         "width": 1, "proposals_per_parent": 1, "max_evaluations": 3,
         "measurement": "confidence", **extra,
     }})
@@ -322,8 +320,7 @@ def test_rna_public_entry_uses_generic_branching_and_writes_legacy_outputs(
             "oligo": ["AAAA"],
             "structure_start": None,
             "search": {
-                "algorithm": "branching",
-                "owner": "archived_refinement",
+                "algorithm": "rna_beam",
                 "width": 1,
                 "proposals_per_parent": 1,
                 "max_evaluations": 3,
@@ -460,9 +457,9 @@ def test_rna_public_entry_uses_generic_branching_and_writes_legacy_outputs(
         import yaml
 
         plain = yaml.safe_load((output / "04_config.yaml").read_text())
-        assert plain["search"]["owner"] == "archived_refinement"
-        assert persisted.search.algorithm == "branching"
-        assert persisted.search.owner == "archived_refinement"
+        assert "owner" not in plain["search"]
+        assert persisted.search.algorithm == "rna_beam"
+        assert "owner" not in persisted.search
         assert persisted.search.initialization == "configured"
         assert persisted.search.measurement == "confidence"
         assert persisted.seed == 71
@@ -474,7 +471,7 @@ def test_rna_public_entry_uses_generic_branching_and_writes_legacy_outputs(
         assert persisted.get("beam_search") is None
         from astrolabe.configuration import selected_search_target
 
-        assert selected_search_target(persisted) == ("branching", "archived_refinement")
+        assert selected_search_target(persisted) == "rna_beam"
         events = [
             __import__("json").loads(line)
             for line in (output / "01_evaluations.jsonl").read_text(
@@ -533,8 +530,7 @@ def _fake_rna_config(tmp_path, *, max_evaluations=3):
             "oligo": ["AAAA"],
             "structure_start": None,
             "search": {
-                "algorithm": "branching",
-                "owner": "archived_refinement",
+                "algorithm": "rna_beam",
                 "width": 1,
                 "proposals_per_parent": 1,
                 "max_evaluations": max_evaluations,

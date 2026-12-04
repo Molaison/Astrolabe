@@ -45,8 +45,10 @@ fixed lazy imports. `feynman_kac` and `mcts` are named but unavailable and fail
 before model initialization. No mutable search registry or string factory lookup
 remains. Old `branching`/`owner` configs must follow the explicit
 [migration table](developer_guide.md#search-algorithms); new configs and receipts
-save only the algorithm. This does not migrate historical journals. All paths
-retain `coordinator.drive` as the single ask/admit/checkpoint/perform/tell loop.
+save only the algorithm. Read-only finalization interprets historical selectors
+at its own boundary and preserves source routing and scientific identity;
+this does not migrate historical journals. All execution paths retain
+`coordinator.drive` as the single ask/admit/checkpoint/perform/tell loop.
 
 ```text
 CLI / Hydra -> Astrolabe.run -> run_repeats -> _run_pipeline
@@ -254,10 +256,16 @@ read-only; the separate output binds its checkpoint and completed measurements.
 It does not resume the old policy, migrate a checkpoint, rerun a model or change
 an original failed provenance to completed. `--dry-run` validates without
 exporting. Missing, corrupt, pending or unknown evidence cannot be finalized.
+Historical `branching` configs with `native_refinement` or `archived_refinement`
+owners are interpreted only here, through shared journal field validation.
+Their original selectors still bind provenance and appear in derivative routing;
+new runs continue to reject them. The exporter still requires its configured
+refinement journal/measurement schema; RNA-specific or incompatible old codecs
+are not converted.
 
 ## Scientific restoration and initialization protocols
 
-For `bivalent_geometry` under `archived_refinement`, the RNA adapter selects
+For `bivalent_geometry` under `rna_beam`, the RNA adapter selects
 the repeat's starting statement from `seqs.A`, the seeded random initializer,
 or the selected archived start. Paper dry-run and setup validate a copy with
 that input and the top-level `oligo` binding-site scope. The printed paper

@@ -1545,6 +1545,8 @@ remain accepted aliases. See the [algorithm and migration contract](developer_gu
 Actual consumers migrated: repeat planning/materialization, common and isolated
 startup checks, protein/RNA/configured-refinement routing, bivalent paper preview,
 canonical saved configs, routing receipts and GPU acceptance-command fixtures.
+The `cf9b879` inventory omitted acceptance imports/owner fixtures and read-only
+finalization; the review follow-up below corrects those gaps.
 `coordinator.drive`, BranchingPolicy, Decisions, `run.py` and `base.yaml` are
 unchanged. The owning guide now describes finished → ask → optional admit →
 pending checkpoint → perform → tell → completed checkpoint → selected, with
@@ -1633,14 +1635,14 @@ in the evidence root's `COMMANDS.md` and JSON receipts.
 | B1 | PASS | Before edits: branch/worktree inventory, Beads parent/leaf records, mental-model baseline and scoped source/preset/registry inventory. Existing three adapters reused. |
 | B3 | PASS | No new control loop or budget owner; real call path dispatch → refinement → existing BranchingPolicy → drive, with source owner files unchanged. |
 | B4, C6 | PASS | Real CLI unavailable/unknown/missing/legacy/conflict negatives before runner, Torch and selected implementation imports; all expected exit 2. |
-| B5 | PASS | Complete consumer/config/fixture migration, explicit legacy error recipes and owner-free saved-config replay. No compatibility execution route. |
+| B5 | PASS | Runtime/preset migration, explicit legacy errors and owner-free saved-config replay. Acceptance-consumer and historical-finalization gaps are addressed in the review follow-up below. |
 | D1, D2 | PASS | Existing canonical `astrolabe run`, preset/overlay print-config dry-runs, explicit enum/default/unavailable behavior, saved effective config. No second CLI. |
 | D6 | PASS | `config.yaml`, `provenance.json` and public routing receipts save algorithm-only selection; fresh saved-config execution reproduces the actual sequence/score projection. |
 | D7 | PASS | Fresh public CLI run from container cwd `/` using declared image/dependencies and absolute input/output paths; no source-directory cwd dependence. |
 | E5, E8 | PASS | Claims confined to CPU control/config/acceptance; actual configs, seeds, runtime versions, inputs and provenance retained per run. No structural or performance inference. |
 | F1, F2 | PASS | One search selector and dispatch owner, original single coordinator; branch/worktree retained active for integrator, no main/foreign-tree edit or push. |
 | F3, F4 | PASS | Scoped diff/status and `git diff --check`; examples, implementation ledger, owner docs and acceptance-command fixtures updated; artifacts/vendor excluded. |
-| F5, F6, G1, G2 | PASS | Actual requested entries executed; all known owner consumers audited; unsupported FK/MCTS explicitly rejected, existing science implementations reused. Beads remain open for integrator. |
+| F5, F6, G1, G2 | PASS | Runtime entries executed and runtime owner sites audited; acceptance fixtures and historical finalization are covered by the review follow-up below. Unsupported FK/MCTS remain rejected. Beads remain open for integrator. |
 | G3, G5 | PASS | Missing-Torch daemon startup diagnosed; original failed/unknown attempt preserved, no replay/resume; complete CPU environment and distinct run identity used for the technical rerun. |
 | G6 | PASS | Implemented behavior, commands, failures, supported/unavailable algorithms and evidence boundaries recorded here and in delivery. |
 | A1–A5, B2, C1–C5, C7, D3–D5, E1–E4, E6–E7, E9, G4 | N/A | No evaluator/mutator/scoring contract, component backend, residency/cache/performance, device/seed algorithm, completion/install, scientific benchmark, structural delivery, production recovery, GPU/cluster or delegation change. Existing native/GPU/checkpoint qualifications are not re-established. |
@@ -1656,3 +1658,65 @@ FK/MCTS implementation and old-journal migration remain unavailable; native
 protein/RNA model, GPU/cluster, numerical-equivalence and performance qualification
 are outside this CPU acceptance. Those require their actual backends/resources;
 this branch does not substitute sequence-only execution for such evidence.
+
+### Independent-review fixes: historical finalization and acceptance consumers
+
+Follow-up on `cf9b879`, same active branch/worktree and task scope. No push,
+main integration, Beads closure, vendor change or subagent. Runtime ownership
+remains with `configuration.py` and the existing coordinator. The changed
+runtime surface is only finalization's interpretation of recorded settings:
+`configured_refinement._search_settings` retains new-run selection validation
+and delegates field validation to `_search_setting_values`;
+`refinement_finalization._historical_search_settings` alone interprets retired
+`branching`/`native_refinement` or `archived_refinement` selectors. It removes
+the owner only from a field-validation view, without changing source config,
+scientific identity, journal or provenance. Derivative routing uses the original
+selector, replacing the incorrect hardcoded native owner. This adds neither an
+execution compatibility route nor a journal/codec migration.
+
+Existing acceptance consumers now use `SearchAlgorithm`, explicit selection and
+the fixed dispatch API. Related valid/invalid task inputs select the current
+beam variants so they reach their intended parameter validators. No test cases
+were added or executed; only existing callers/assertions/fixtures were migrated.
+The former missing-owner fixture is now an explicitly named retired-algorithm
+negative. Removed registration/catalog APIs have no remaining consumers.
+
+Evidence root: `/tmp/astrolabe-six/search/outputs/search-review-fixes/`.
+`COMMANDS.md` contains exact commands, native image/overlay arguments, fixture
+assembly and observer source, results and residual-owner classification.
+`changed-files.txt` contains the complete commit path inventory. Environment:
+f102 immediate CPU, existing a13 schema image Python 3.11.14, existing read-only
+pytest 8.4.2 overlay, CUDA invisible; config previews also use the existing host
+CPU environment. No environment was installed.
+
+| IDs | Status | Executed entry, input and result; evidence in the root above |
+| --- | --- | --- |
+| A6, B3 | PASS | Real CLI MCMC/SequenceEvaluator beam, seed 17, width 2, two proposals, three evaluations, scores 0.1/0.05/0.05, selected IDs 0/1, generation-limit stop. cProfile: one dispatch, one configured refinement, one `coordinator.drive`; `beam-live-evidence.json`. Control/Decisions/Metropolis source remains unchanged. |
+| B1, F1, F2 | PASS | Branch/worktree and Beads inventory reused the existing owners; branch stays active, no main integration or Beads closure. |
+| B5, G2 | PASS | Removed-API scan has no matches; `residual-owner-scan.txt` and `COMMANDS.md` classify all retained owner sites. Runtime dispatch and all active acceptance selections use current algorithms. |
+| B4, C6, D1, D2 | PASS | Five preset print-config dry-runs exit 0. Three retired owners, unavailable FK/MCTS and beam+Metropolis each exit 2. Migrated valid execution fixture exits 0; invalid width reaches `protein_beam.width` and exits 2. `preset-*`, `legacy-*`, `unavailable-*`, `fixture-*` logs. |
+| D6, D7 | PASS | Existing synthetic receipt fixture, assembled without test functions, passes full CLI finalization dry-run from cwd `/` with the source mounted read-only: three evaluations, IDs 1/2, failed source retained, no destination/new inference/new Score. `representative-native-dry-run.log`. CLI return observation preserves native and archived owner/routing values; `observed-{native,archived}.log`. |
+| F3, F4 | PASS | Scoped diff, `git diff --check`, unchanged dispatch/coordinator/BranchingPolicy/Decisions/vendor paths, migrated manifests and current documentation. Generated evidence excluded from commit. |
+| F5, G1, G3 | PASS | Original CLI failure reproduced (`historical-before.log`). Fixed schema-matched CLI dry-run and live CPU beam pass. Primary two modules collect 45 items; all 12 affected modules collect 642 items, exit 0; `collection-{primary,all-migrated}.log`. Collection does not execute or qualify migrated assertions. |
+| E5, E8, F6, G6 | PASS | Actual source/config/seed/output and all limitations recorded. No GPU, backend, performance, structural or FK/MCTS implementation claim. |
+| A1–A5, B2, C1–C5, C7, D3–D5, E1–E4, E6–E7, E9, G4–G5 | N/A | No component/scoring/constraint, residency/cache/performance, scientific benchmark/structure delivery, seed/device, install/completion, resume/retry, cluster or delegation change. |
+
+Real-source boundary: the retained TNFa p10 `006_run` was also checked with its
+project mounted read-only and its original Proton resolver values. The retired
+selector now parses, but complete finalization still **FAILS** at an existing
+`BranchingState` field/codec mismatch (`historical-final-p10.log`); these codec
+types were not changed relative to the base. Source evidence was not rewritten.
+The separately constructed archived-owner config-only fixture deliberately has
+incomplete provenance and exits 2 after successful interpretation, proving it
+cannot be exported without evidence. Full archived journal export, RNA-specific
+journals and incompatible old codecs remain unqualified. The 642 collected
+tests were not run; neither the full CPU suite nor migrated assertion bodies
+were behaviorally validated by pytest.
+
+Retained old-owner sites: historical finalization and its frozen fixture;
+in-memory migration of external historical protein recipes in
+`test_protein_beam_config.py`; the two immutable
+`verification/evaluator_unification/izo29-raw-requery` YAML records; new-run
+migration guards and explicit rejection fixtures/assertions; migration and
+historical-boundary documentation. Only the historical finalization boundary
+accepts an old selector at runtime. All new-run legacy selectors still fail.
