@@ -918,8 +918,8 @@ def validate_startup_config(
         decision_symbols=mutator_selector_expression_symbols(
             selected["mutator"], raw.get("seqs") or {}, raw.get("per_residue_scores") or {},
         ),
-        required_loss_parameters={name: required for name, required in source_specs["loss"].items()
-                                  if required and name not in active_losses},
+        required_loss_parameters={name: metadata.required_params for name, metadata in source_losses.items()
+                                  if metadata.required_params and name not in active_losses},
         invalid_paths={f"stages.{name}.{field}" for (name, field), value in stage_expressions.items()
                        if value is None and stages[name].get(field) is not None},
     ))
