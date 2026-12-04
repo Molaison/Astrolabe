@@ -26,18 +26,6 @@ from astrolabe.cli_interactive import _compose_validate_basic, _sanitize_name
 from astrolabe.dev_wrapper import default_local_env_path_for_config_dir
 from astrolabe.doctor import _cmd_doctor
 from astrolabe.evaluator_startup import EvaluatorInitializationError
-<<<<<<< HEAD
-from astrolabe.dev_wrapper import (
-    default_local_env_path_for_config_dir,
-    write_astrolabe_python_hint,
-    write_astrolabe_python_hint_for_config_dir,
-||||||| b276461b
-from astrolabe.dev_wrapper import (
-    default_local_env_path,
-    default_local_env_path_for_config_dir,
-    write_astrolabe_python_hint,
-    write_astrolabe_python_hint_for_config_dir,
-=======
 # Keep the original helper imports available to callers of astrolabe.cli.
 from astrolabe.hydra_compose import (
     _apply_override_config_file,
@@ -57,7 +45,6 @@ from astrolabe.hydra_compose import (
     _set_by_dotted_key,
     _split_overrides_string,
     _strip_defaults_key,
->>>>>>> codex/arch-opt-integration
 )
 from astrolabe.posthoc import refold_backends
 
@@ -5550,117 +5537,6 @@ def _build_parser() -> argparse.ArgumentParser:
     cli_defs.add_output_format_argument(report_p)
     cli_defs.set_handler(report_p, _cmd_posthoc_report, requirements=cli_defs.core_requirements)
 
-        description=(
-    refold_p = posthoc_sub.add_parser(
-        "refold",
-        help="Selector-driven second-pass prediction that writes results back into the same DB.",
-        description=(
-            "Use the same selector semantics as `posthoc filter`, then rerun predictors, collect the "
-            "refold outputs back into the same SQLite DB, and continue filtering on that DB.\n"
-            "Exactly one of `--preset` or `--filter-expr/--expr` is required.\n"
-            "If --dst is omitted, a refold work directory is auto-generated next to the SQLite DB."
-        ),
-        formatter_class=argparse.RawTextHelpFormatter,
-    )
-    refold_p.set_defaults(_cuda_preinitialize=True)
-    refold_p.add_argument("--db", required=True, help="SQLite DB path produced by posthoc collect.")
-    refold_selector = refold_p.add_mutually_exclusive_group(required=False)
-    refold_selector.add_argument("--preset", required=False, help="Filter preset YAML path used to choose rows for refold.")
-    refold_selector.add_argument(
-        "--filter-expr",
-        "--expr",
-        dest="filter_expr",
-        required=False,
-        help="DSL filter expression used to choose rows for refold.",
-    )
-    refold_p.add_argument("--dst", "--dest", dest="dst", required=False, help="Working directory for manifest/report/refold outputs (default: auto-generated next to the DB).")
-    refold_p.add_argument("--prefer-oligo", default="AB", help="Which oligo to select from the DB (default: AB).")
-    cli_defs.add_run_selection_argument(
-        refold_p,
-        help="How to choose records per logical run before refold: all passing rows, or only the representative row from the last stage.",
-    )
-    refold_p.add_argument(
-        "--evaluators",
-        default="af3,protenix",
-        help=f"Comma-separated evaluators (default af3,protenix): {','.join(refold_backends.REFOLD_BACKEND_CHOICES)}.",
-    )
-    refold_p.add_argument("--collect-workers", type=int, default=0, help="Worker threads for the automatic collect-back step (default: CPU/2).")
-    refold_p.add_argument(
-        "--path-map",
-        action="append",
-        default=[],
-        help="Optional path mapping applied at read time: FROM=TO (repeatable).",
-    )
-    refold_p.add_argument(
-        "--relpath-base",
-        default=None,
-        help="If config homology paths are relative, join them under this base before export/run.",
-    )
-    refold_p.add_argument(
-        "--keep-protenix-structures",
-        action="store_true",
-        help="Keep Protenix temporary structures (default: delete to save space).",
-    )
-    refold_p.add_argument("--limit", type=int, default=None, help="Optional: only refold the first N selected records.")
-    refold_p.add_argument("--config-yaml", default=None, help="Optional external YAML/config.yaml to reuse for evaluator settings instead of each source run config.")
-    refold_p.add_argument("--workers", type=int, default=1, help="Number of refold worker processes over run groups (default: 1).")
-    refold_p.add_argument("--dry-run", action="store_true", help="Prepare manifest and validate/count work without running models or collect-back.")
-    cli_defs.add_output_format_argument(refold_p)
-    cli_defs.set_handler(refold_p, _cmd_refold_from_db, requirements=_refold_requirements)
-            "Use the same selector semantics as `posthoc filter`, then rerun predictors, collect the "
-            "refold outputs back into the same SQLite DB, and continue filtering on that DB.\n"
-            "Exactly one of `--preset` or `--filter-expr/--expr` is required.\n"
-            "If --dst is omitted, a refold work directory is auto-generated next to the SQLite DB."
-        ),
-        formatter_class=argparse.RawTextHelpFormatter,
-    )
-    refold_p.set_defaults(_cuda_preinitialize=True)
-    refold_p.add_argument("--db", required=True, help="SQLite DB path produced by posthoc collect.")
-    refold_selector = refold_p.add_mutually_exclusive_group(required=False)
-    refold_selector.add_argument("--preset", required=False, help="Filter preset YAML path used to choose rows for refold.")
-    refold_selector.add_argument(
-        "--filter-expr",
-        "--expr",
-        dest="filter_expr",
-        required=False,
-        help="DSL filter expression used to choose rows for refold.",
-    )
-    refold_p.add_argument("--dst", "--dest", dest="dst", required=False, help="Working directory for manifest/report/refold outputs (default: auto-generated next to the DB).")
-    refold_p.add_argument("--prefer-oligo", default="AB", help="Which oligo to select from the DB (default: AB).")
-    cli_defs.add_run_selection_argument(
-        refold_p,
-        help="How to choose records per logical run before refold: all passing rows, or only the representative row from the last stage.",
-    )
-    refold_p.add_argument(
-        "--evaluators",
-        default="af3,protenix",
-        help=f"Comma-separated evaluators (default af3,protenix): {','.join(refold_backends.REFOLD_BACKEND_CHOICES)}.",
-    )
-    refold_p.add_argument("--collect-workers", type=int, default=0, help="Worker threads for the automatic collect-back step (default: CPU/2).")
-    refold_p.add_argument(
-        "--path-map",
-        action="append",
-        default=[],
-        help="Optional path mapping applied at read time: FROM=TO (repeatable).",
-    )
-    refold_p.add_argument(
-        "--relpath-base",
-        default=None,
-        help="If config homology paths are relative, join them under this base before export/run.",
-    )
-    refold_p.add_argument(
-        "--keep-protenix-structures",
-        action="store_true",
-        help="Keep Protenix temporary structures (default: delete to save space).",
-    )
-    refold_p.add_argument("--limit", type=int, default=None, help="Optional: only refold the first N selected records.")
-    refold_p.add_argument(path_options.CONFIG_YAML, default=None, help="Optional external YAML/config.yaml to reuse for evaluator settings instead of each source run config.")
-    refold_p.add_argument("--workers", type=int, default=1, help="Number of refold worker processes over run groups (default: 1).")
-    refold_p.add_argument("--dry-run", action="store_true", help="Prepare manifest and validate/count work without running models or collect-back.")
-    cli_defs.add_output_format_argument(refold_p)
-    cli_defs.set_handler(refold_p, _cmd_refold_from_db, requirements=_refold_requirements)
-
->>>>>>> codex/arch-opt-integration
     refexp_p = posthoc_sub.add_parser(
         "refold-export",
         aliases=["refold-prepare"],
