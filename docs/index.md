@@ -67,8 +67,8 @@ Hydra `DictConfig`。模型推理还需要相应 GPU 环境与资产。`release_
 1. Python 包使用 `astrolabe`；安装命令使用 `astrolabe`；源码入口为 `./scripts/astrolabe`。
 2. 组件目录为 `evaluators`、`mutators`、`initializers`、`selectors`、`losses` 和
    `structure_processors`。模型名称、已有 YAML 类型标识和算法含义保持一致。
-3. `scripts/gh_dev` 委托给规范命令。模型环境变量 `GH_*` 保持现有含义；
-   checkout 解释器覆盖使用 `ASTROLABE_PY`，安装器写出 `.astrolabe_python_path`。
+3. `scripts/gh_dev` 委托给规范命令。模型专用环境变量 `GH_*` 保持现有含义；
+   checkout 解释器覆盖使用 `ASTROLABE_PY`，默认路径存于 `.astrolabe_python_path`。
 4. 容器规范路径为 `/opt/Astrolabe`，安装器为 `scripts/install.py`。
 
 序列同步共享已接受的序列，不要求不同评估器产生相同结构。Rescue 在配置条件

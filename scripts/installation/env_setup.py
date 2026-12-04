@@ -158,7 +158,7 @@ def _json_dump_atomic(path, obj):
     os.replace(str(tmp), str(path))
 
 
-def _write_gh_python_hint(repo_root, python_bin):
+def _write_astrolabe_python_hint(repo_root, python_bin):
     if not python_bin:
         return None
     value = str(python_bin).strip()
@@ -2005,7 +2005,7 @@ def main():
             astrolabe_python_hint = str(pathlib.Path(str(res["prefix"])) / "bin" / "python")
             break
 
-    _write_gh_python_hint(REPO_ROOT, astrolabe_python_hint)
+    _write_astrolabe_python_hint(REPO_ROOT, astrolabe_python_hint)
 
     if args.write_env_yaml:
         env_yaml_path = _expand_path(args.write_env_yaml)

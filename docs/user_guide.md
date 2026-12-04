@@ -13,7 +13,8 @@ parser、runtime 和真实运行记录验证的工作流；命令一律以
 - Python 导入使用 `astrolabe`，安装后的 CLI 使用 `astrolabe`。
 - checkout 内的 canonical launcher 是 `./scripts/astrolabe`。
 - `./scripts/gh_dev` 只保留为旧 bootstrap/checkout owner 的委托兼容包装器，不是安装别名。
-- `GH_*` 模型环境变量和 `~/.gh_envs` 环境目录仍由现有第三方环境配置使用；解释器覆盖只使用 `ASTROLABE_PY`，安装器写 `.astrolabe_python_path`。
+- 模型专用 `GH_*` 环境变量和 `~/.gh_envs` 环境目录仍由现有第三方环境配置使用；checkout 解释器只接受 `ASTROLABE_PY`，默认路径由 `config/env/.astrolabe_python_path` 指定。
+- checkout 按 `ASTROLABE_PY`、该规范 hint、bootstrap Python 的顺序选择解释器；覆盖须为可执行的绝对路径且 Python ≥3.11。运行时不会从 YAML 或主目录环境目录推断 checkout 解释器。
 
 ## 0. 名称边界与一页式路线
 

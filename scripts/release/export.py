@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 BLOCKED_PARTS = {".git", ".venv", ".codex-tasks", ".beads", ".pytest_cache", ".mypy_cache", ".ruff_cache", "__pycache__", "build", "dist", "runs", "outputs", "logs", "datasets", "generated", "checkpoints", "wandb", "config_tobe_generalized"}
+# .gh_python_path is blocked only to prevent a private hint from an older checkout leaking.
 BLOCKED_NAMES = {"env_local.yaml", ".gh_python_path", ".astrolabe_python_path", ".env", ".DS_Store"}
 BLOCKED_SUFFIXES = {".pyc", ".pyo", ".pse", ".ckpt", ".pt", ".pth"}
 

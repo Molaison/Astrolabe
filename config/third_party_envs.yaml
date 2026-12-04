@@ -180,7 +180,7 @@ envs:
       #   - GH_PYROSETTA_WHEEL=/abs/path/or/url/to/pyrosetta-...whl
       - "python \"{{REPO_ROOT}}/scripts/installation/install_pyrosetta.py\""
     export:
-      subprocess_envs.gh.python_bin: "{{PREFIX}}/bin/python"
+      subprocess_envs.astrolabe.python_bin: "{{PREFIX}}/bin/python"
       subprocess_envs.nampnn.python_bin:
         value: "{{PREFIX}}/bin/python"
         env_var: GH_NAMPNN_PYTHON

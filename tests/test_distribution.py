@@ -58,6 +58,8 @@ def wheel_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
     subprocess.run([sys.executable, str(EXPORT_SCRIPT), str(source)], check=True)
     for relative in ("config/env/env_local.yaml", "config/d.local.overlay.yaml"):
         (source / relative).write_text("local_only: true\n")
+    # Keep a private hint from an older checkout out of exported source.
+    (source / "config/env/.gh_python_path").write_text("/private/python\n")
     # Setuptools writes its build tree and egg-info in the source checkout.
     with _chdir(source):
         return out_dir / build_meta.build_wheel(str(out_dir))

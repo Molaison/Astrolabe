@@ -335,7 +335,7 @@ subprocess_envs:
     repo_path: /home/user/repos/byprot_dplm
 ```
 
-The values above can be generated automatically if your env spec includes `export:` mappings (see `config/third_party_envs.yaml`). `scripts/installation/env_setup.py` also writes `config/env/.astrolabe_python_path` for `scripts/astrolabe` and the legacy `scripts/gh_dev` wrapper when the `gh` env is available.
+The values above can be generated automatically if your env spec includes `export:` mappings (see `config/third_party_envs.yaml`). When the `gh` environment is available, `scripts/installation/env_setup.py` writes its interpreter path to `config/env/.astrolabe_python_path` for the checkout launcher.
 
 Non-interactive (CI / batch):
 

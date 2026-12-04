@@ -16,6 +16,11 @@ import sys
 _CPU_POSTHOC = {("posthoc", "ph-batch"), ("posthoc", "membrane-composition")}
 
 
+def _is_executable_interpreter(value):
+    path = Path(value)
+    return path.is_absolute() and path.is_file() and os.access(str(path), os.X_OK)
+
+
 def command_words(argv):
     """Skip supported global options without searching arbitrary option values."""
     i = 0
@@ -314,19 +319,28 @@ def checkout_main(root, argv):
     """Keep the existing checkout interpreter contract for other commands."""
     root = Path(root).resolve()
     try:
-        _dispatch_runtime(root, argv)
+        configured_python = os.getenv("ASTROLABE_PY")
         from astrolabe.dev_wrapper import resolve_default_astrolabe_python
-        if os.getenv("GH_PY"):
-            print(
-                "astrolabe: GH_PY is no longer supported; set ASTROLABE_PY instead.",
-                file=sys.stderr,
+
+        python = configured_python
+        if python is None:
+            python = resolve_default_astrolabe_python(root) or sys.executable
+        if not _is_executable_interpreter(python):
+            raise ValueError(
+                "Astrolabe interpreter must be an executable absolute path: "
+                f"{python}"
             )
-        python = os.getenv("ASTROLABE_PY") or resolve_default_astrolabe_python(root) or sys.executable
-        if not Path(python).is_absolute() or not os.access(python, os.X_OK):
-            raise ValueError(f"Astrolabe interpreter must be an executable absolute path: {python}")
-        result = subprocess.run([python, "-c", "import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)"])
+        result = subprocess.run(
+            [
+                python,
+                "-c",
+                "import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)",
+            ]
+        )
         if result.returncode:
             raise ValueError(f"Astrolabe requires Python 3.11 or newer: {python}")
+
+        _dispatch_runtime(root, argv)
         env = os.environ.copy()
         for key in ("ASTROLABE_HOST_REPO_ROOT", "ASTROLABE_HOST_REPO_MAP_ROOT"):
             env.setdefault(key, str(root))

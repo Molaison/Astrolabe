@@ -208,7 +208,7 @@ With the installation root in the example above:
 ```
 
 The generated runner keeps its existing `gh_` filename because installed site
-profiles already reference that asset. Activation writes
+profiles already reference that asset. Activation writes the runner path to
 `config/env/.astrolabe_python_path` and points `config/env/env_local.yaml` to the
 portable container environment.
 

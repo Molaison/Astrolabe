@@ -381,7 +381,7 @@ def _cmd_env_wizard(ns: argparse.Namespace) -> int:
     _compose_write_yaml(env_out, base_obj, with_header=True)
     _write_astrolabe_python_hint_for_config_dir(
         config_dir,
-        _get_by_dotted_key(base_obj, "subprocess_envs.gh.python_bin"),
+        _get_by_dotted_key(base_obj, "subprocess_envs.astrolabe.python_bin"),
     )
     print(f"Wrote: {env_out}")
 

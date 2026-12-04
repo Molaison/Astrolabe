@@ -28,7 +28,6 @@ from astrolabe import design_preset_builder
 from astrolabe import runtime_requirements
 from astrolabe.evaluator_startup import EvaluatorInitializationError
 from astrolabe.dev_wrapper import (
-    default_local_env_path,
     default_local_env_path_for_config_dir,
     write_astrolabe_python_hint,
     write_astrolabe_python_hint_for_config_dir,
