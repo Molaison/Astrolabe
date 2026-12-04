@@ -102,6 +102,8 @@ def selected_configuration(cfg, *, runner_commands: dict[str, str] | None = None
         value = planning_value(options, field)
         return reference if value == "???" else value
 
+    from astrolabe.initializers.config import normalize_construction_config
+    normalize_construction_config(cfg)
     raw = OmegaConf.to_container(cfg, resolve=False)
     hook = (raw.get("pre_eval_hooks") or {}).get("af3_antibody_msa_cache")
     if isinstance(hook, dict):
@@ -134,7 +136,7 @@ def selected_configuration(cfg, *, runner_commands: dict[str, str] | None = None
 
     initializer = raw.get("initializer")
     if isinstance(initializer, dict):
-        for field in ("mode", "sequence_designer", "dplm_alias"):
+        for field in ("kind", "generator", "mutator", "dplm_alias"):
             if field in initializer:
                 initializer[field] = cfg.initializer[field]
     if "enable_pyrosetta" in raw:
@@ -476,9 +478,9 @@ def plan_environment(raw, *, requirements=None):
         }
 
     initializer = raw.get("initializer") or {}
-    mode = str(initializer.get("mode") or "").lower()
+    mode = str(initializer.get("generator") or "").lower()
     if mode in {"dplm", "rfd3", "rfd-3"}:
-        add("rfd3" if mode == "rfd-3" else mode, "initializer.mode")
+        add("rfd3" if mode == "rfd-3" else mode, "initializer.generator")
     tool_paths = {
         "rosetta": {"molfile_to_params"},
         "ananas": {"ananas_path"},

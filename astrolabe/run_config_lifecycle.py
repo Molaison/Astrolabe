@@ -150,23 +150,8 @@ def _values_equivalent(left: Any, right: Any) -> bool:
 
 
 def _normalize_initializer(raw: dict[str, Any]) -> None:
-    legacy_value = raw.get("reinitialize_random_segments_with_dplm")
-    initializer_cfg = raw.get("initializer")
-    if not isinstance(initializer_cfg, dict):
-        initializer_cfg = {}
-        raw["initializer"] = initializer_cfg
-
-    if legacy_value in _TRUE_VALUES:
-        raw_mode = initializer_cfg.get("mode")
-        mode = str(raw_mode).strip().lower() if raw_mode is not None else ""
-        if mode in {"", "random", "dplm"}:
-            initializer_cfg["mode"] = "dplm"
-            raw.pop("reinitialize_random_segments_with_dplm", None)
-            return
-        return
-
-    if legacy_value in _FALSE_VALUES or legacy_value is None:
-        raw.pop("reinitialize_random_segments_with_dplm", None)
+    from astrolabe.initializers.config import normalize_construction_config
+    normalize_construction_config(raw)
 
 
 def _cleanup_legacy_root_fields(raw: dict[str, Any]) -> None:

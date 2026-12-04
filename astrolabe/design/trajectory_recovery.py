@@ -119,7 +119,7 @@ def validate_trajectory_recovery(cfg, stages, mutator_terms, evaluator_terms):
     if cfg.get("explicit_core") is not None or cfg.get("search") is not None:
         raise ValueError("ordinary trajectory recovery requires the ordinary evaluation route")
     unsupported = (
-        "structure_start", "pre_eval_hooks", "post_eval_hooks", "enable_pyrosetta",
+        "reference_selection", "pre_eval_hooks", "post_eval_hooks", "enable_pyrosetta",
         "user_ccd", "homologies", "root_prediction_receipt",
     )
     if batch is not None and cfg.get("dynamic_binding_site_enabled"):
@@ -129,10 +129,9 @@ def validate_trajectory_recovery(cfg, stages, mutator_terms, evaluator_terms):
             raise ValueError(f"ordinary trajectory recovery cannot restore {name}")
     if os.environ.get("DEBUG") == "1":
         raise ValueError("ordinary trajectory recovery requires DEBUG unset (live initial cache)")
-    if ((cfg.get("initializer") or {}).get("mode") or "random") not in (
-        "random", "aa_set", "x_mix", "mask_mix",
-    ):
-        raise ValueError("ordinary trajectory recovery requires a local sequence initializer")
+    initializer = cfg.get("initializer") or {}
+    if initializer.get("kind") != "sequence_sampling" or initializer.get("sampling", {}).get("method") not in {"random", "aa_set", "mask_mix"}:
+        raise ValueError("ordinary trajectory recovery requires supported local sequence sampling")
     default = stages["default"]
     for alias, term in ((cfg.get("loss") or {}).get("loss_terms") or {}).items():
         if term is not None and term.get("_type", alias) not in {

@@ -6,8 +6,8 @@ defaults:
 #
 # Intended usage:
 #   gh run --task benchmark_binder_omni_optimize_refine --overlay overlay.yaml
-# Overlay must set task_name, out_dir, seqs, homologies.B, named_files.structure_start_ref,
-# and structure_start.references for the concrete input complex.
+# Overlay must set task_name, out_dir, seqs, homologies.B, named_files.reference_complex,
+# structure_references and reference_selection.references for the concrete input complex.
 
 task_name: ???
 out_dir: ???
@@ -27,7 +27,7 @@ homologies:
 
 named_files: null
 
-structure_start:
+reference_selection:
   mode: soft_select
   gate_timing:
     - step0

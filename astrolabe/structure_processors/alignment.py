@@ -23,7 +23,9 @@ class AlignmentProcessor(StructureProcessor):
                 invocation.skip(assembly, "condition_false")
             return
         configured = global_config.build_runtime_context().get_const("named_files", {}) or {}
-        named_files = {alias: getattr(value, "file_path", value) for alias, value in configured.items()}
+        references = global_config.build_runtime_context().get_const("structure_references", None)
+        named_files = (references.named_paths(configured) if references is not None
+                       else {alias: getattr(value, "file_path", value) for alias, value in configured.items()})
         expression = self.expression
         named = expression.validate_references(invocation.paths, named_files)
         reference = invocation.reference(

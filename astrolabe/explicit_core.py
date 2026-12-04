@@ -124,8 +124,8 @@ def parse_explicit_core(cfg):
     if not isinstance(conditions, list):
         raise ValueError("explicit_core.conditions must be a list")
     if (cfg.get("steps") != 1 or cfg.get("proposal_only")
-            or any(cfg.get(key) is not None for key in ("search", "recovery", "structure_start"))):
-        raise ValueError("explicit_core requires steps: 1 and excludes search, recovery, structure_start and proposal_only")
+            or any(cfg.get(key) is not None for key in ("search", "recovery", "reference_selection"))):
+        raise ValueError("explicit_core requires steps: 1 and excludes search, recovery, reference_selection and proposal_only")
     schema = raw["schema"]
     if schema == _BIOEMU2_SCHEMA:
         if len(seeds) != 1:

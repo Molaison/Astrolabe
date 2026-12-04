@@ -77,6 +77,10 @@ class RFD3Initializer(StructureSequenceInitializer):
         return PreparedStructure(
             path=Path(selected.structure_path),
             details={
+                "generator": "rfd3",
+                "native_seed": self.mode_config.get("seed"),
+                "post_mutator": self.sequence_designer_alias or None,
+                "selected_example_id": selected.example_id,
                 "specification": self.specification,
                 "specification_plan": self.specification_details,
                 "n_batches": self.n_batches,

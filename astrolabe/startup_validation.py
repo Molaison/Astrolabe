@@ -281,6 +281,11 @@ def validate_startup_config(
     """
     if not isinstance(cfg, Mapping):
         raise StartupValidationError("config: expected a mapping")
+    from astrolabe.initializers.config import normalize_construction_config
+    try:
+        normalize_construction_config(cfg)
+    except (ValueError, TypeError, OmegaConfBaseException) as exc:
+        raise StartupValidationError(str(exc)) from exc
     validated = _VALIDATED_CONFIG.get()
     if (preview_messages is None and record_backend_resource is None
             and validated is not None and validated[0] is cfg
@@ -769,9 +774,9 @@ def validate_startup_config(
         for path, expression in active_alignments.items():
             try:
                 if oligos:
-                    expression.validate_references(oligos, files)
+                    expression.validate_references(oligos, {**files, **(raw.get("structure_references") or {})})
                 elif expression.explicit_named_reference:
-                    expression.reference_is_named(oligos, files)
+                    expression.reference_is_named(oligos, {**files, **(raw.get("structure_references") or {})})
             except ValueError as exc:
                 reference_error(f"{path}.expression", str(exc))
         for alias, options in active_losses.items():
@@ -864,90 +869,55 @@ def validate_startup_config(
     else:
         errors.append("loss.expression_terms: expected a mapping")
 
-    initializer = raw.get("initializer")
-    if initializer is not None:
-        if not isinstance(initializer, dict):
-            errors.append("initializer: expected a mapping")
-        else:
-            try:
-                initializer = resolve(cfg.initializer, "initializer")
-                mode = str(initializer.get("mode") or "random").strip().lower()
-                mode = {
-                    "none": "random", "default": "random", "aa-set": "aa_set",
-                    "aaset": "aa_set", "mask-mix": "mask_mix", "maskmix": "mask_mix",
-                    "all-a": "all_a", "alla": "all_a", "x-mix": "x_mix",
-                    "xmix": "x_mix", "rfd-3": "rfd3",
-                    "start-from-structure": "structure", "start_from_structure": "structure",
-                    "existing-structure": "structure", "existing_structure": "structure",
-                }.get(mode, mode)
-                initializer["mode"] = mode
-                modes = {"random", "dplm", "aa_set", "mask_mix", "all_a", "pssm", "x_mix", "structure", "rfd3"}
-                registry_module = sys.modules.get("astrolabe.initializers.registry")
-                if registry_module is not None:
-                    modes.update(registry_module.InitializerRegistry.list_available())
-                if mode not in modes:
-                    errors.append(f"initializer.mode: unknown initializer {mode!r}")
-                if mode == "dplm" and initializer.get("dplm_alias") is not None:
-                    dplm_alias = initializer["dplm_alias"]
-                    if dplm_alias not in terms_by_family["mutator"]:
-                        errors.append(f"initializer.dplm_alias: unavailable mutator alias {dplm_alias!r}")
-                    elif str((terms_by_family["mutator"].get(dplm_alias) or {}).get("_type", "")).strip().lower() != "dplm":
-                        errors.append(f"initializer.dplm_alias: {dplm_alias!r} is not a DPLM mutator")
-                if mode == "aa_set" and initializer.get("aa_set") is None:
-                    errors.append("initializer.aa_set: required for aa_set mode")
-                if mode == "pssm" and initializer.get("pssm") is None:
-                    errors.append("initializer.pssm: required for pssm mode")
-                if mode in {"aa_set", "mask_mix", "x_mix"} and initializer.get("aa_set") is not None:
-                    residues = initializer["aa_set"]
-                    if not isinstance(residues, (str, list, dict)) or not residues:
-                        errors.append("initializer.aa_set: expected non-empty string, list, or mapping")
-                    elif isinstance(residues, dict) and mode == "aa_set" and not ({"residues", "segments"} & residues.keys()):
-                        errors.append("initializer.aa_set: mapping requires residues and/or segments")
-                if mode == "pssm" and initializer.get("pssm") is not None and not isinstance(initializer["pssm"], (str, dict)):
-                    errors.append("initializer.pssm: expected path or mapping")
-                if mode in {"mask_mix", "x_mix"}:
-                    field = "mask_fraction" if mode == "mask_mix" else "x_fraction"
-                    fraction = initializer.get(field, None if mode == "mask_mix" else 0.8)
-                    try:
-                        value = float(fraction)
-                        if not math.isfinite(value) or not 0 <= value <= 1:
-                            raise ValueError()
-                    except (ValueError, TypeError):
-                        errors.append(f"initializer.{field}: expected number within [0, 1]")
-                if mode in {"structure", "rfd3"}:
-                    designer = initializer.get("sequence_designer")
-                    if designer not in selected["mutator"]:
-                        errors.append(f"initializer.sequence_designer: unavailable mutator alias {designer!r}")
-                    sub = initializer.get(mode)
-                    if not isinstance(sub, dict):
-                        errors.append(f"initializer.{mode}: expected a mapping")
-                    else:
-                        chain_map = sub.get("chain_map")
-                        if not isinstance(chain_map, dict) or not chain_map:
-                            errors.append(f"initializer.{mode}.chain_map: expected non-empty mapping")
-                        elif any(not str(chain).strip() or not (isinstance(entry, str) and entry.strip() or isinstance(entry, dict) and str(entry.get("protomer") or entry.get("target") or "").strip()) for chain, entry in chain_map.items()):
-                            errors.append(f"initializer.{mode}.chain_map: invalid chain or protomer entry")
-                        if mode == "structure" and (not sub.get("source") or sub["source"] == "???"):
-                            errors.append("initializer.structure.source: mandatory value is missing")
-                        if mode == "rfd3":
-                            for key, minimum in (("n_batches", 1), ("sample_index", 0)):
-                                value = sub.get(key, minimum)
-                                if type(value) is not int or value < minimum:
-                                    errors.append(f"initializer.rfd3.{key}: expected integer >= {minimum}")
-            except Exception as exc:
-                errors.append(f"initializer: {exc}")
-
-    if raw.get("structure_start") is not None:
-        from astrolabe.structure_start_config import StructureStartConfig
-        try:
-            structure_start = StructureStartConfig.from_raw(resolve(cfg.structure_start, "structure_start"))
-            if structure_start is not None and structure_start.hotspot_gate.enabled:
-                _check_expression(
-                    structure_start.hotspot_gate.expression, "structure_start.hotspot_gate.expression",
-                    errors, qualified=qualified_references,
-                )
-        except ValueError as exc:
-            errors.append(str(exc))
+    initializer = raw.get("initializer") or {}
+    try:
+        initializer = resolve(cfg["initializer"], "initializer") or {}
+        alias = initializer.get("mutator")
+        if alias:
+            if alias not in selected["mutator"]:
+                errors.append(f"initializer.mutator: unavailable alias {alias!r}")
+            else:
+                kind = str((terms_by_family["mutator"].get(alias) or {}).get("_type", "")).lower()
+                from astrolabe.mutators.registry import MutatorRegistry
+                if not MutatorRegistry.supports_structure_initialization(kind):
+                    errors.append(f"initializer.mutator: {kind!r} does not declare initialization from structure")
+        if initializer.get("generator") == "dplm":
+            from astrolabe.initializers.config import dplm_runner_configuration
+            dplm_runner_configuration(cfg, resolve=False)
+        dplm_alias = initializer.get("dplm_alias")
+        if dplm_alias and (dplm_alias not in selected["mutator"] or
+                           str((terms_by_family["mutator"].get(dplm_alias) or {}).get("_type", "")).lower() != "dplm"):
+            errors.append(f"initializer.dplm_alias: unavailable DPLM mutator {dplm_alias!r}")
+        if initializer.get("generator") == "rfd3":
+            options = initializer.get("rfd3") or {}
+            if not isinstance(options.get("chain_map"), dict) or not options["chain_map"]:
+                errors.append("initializer.rfd3.chain_map must be non-empty")
+            for key, minimum in (("n_batches", 1), ("sample_index", 0)):
+                if type(options.get(key, minimum)) is not int or options.get(key, minimum) < minimum:
+                    errors.append(f"initializer.rfd3.{key}: expected integer >= {minimum}")
+            if not alias and options.get("read_sequence_from_sequence_head", True) is not True:
+                errors.append("RFD3 without a post-generator Mutator requires read_sequence_from_sequence_head=true")
+        selection = raw.get("reference_selection")
+        if selection is not None:
+            from astrolabe.structure_reference_config import ReferenceSelectionConfig
+            config = ReferenceSelectionConfig.from_raw(resolve(cfg["reference_selection"], "reference_selection"), raw.get("structure_references"))
+            if config and config.reference_tmscore.enabled and any(kind == "sequence" for _alias, kind, _unused, _options in active_evaluators):
+                errors.append("reference TM-score selection requires coordinate-producing Evaluators; sequence does not provide coordinates")
+            if config and config.mode == "soft_select" and any(kind not in {"alphafold3", "protenix"} for _alias, kind, _unused, _options in active_evaluators):
+                errors.append("reference soft_select requires an Evaluator that publishes candidate_scores (alphafold3 or protenix)")
+            if config and config.hotspot_gate.enabled:
+                _check_expression(config.hotspot_gate.expression, "reference_selection.hotspot_gate.expression",
+                                  errors, qualified=qualified_references)
+        # Reference names are checked for all declared Mutator consumers before
+        # their factories are allowed to initialize a native model.
+        for _alias, _kind, options in active_mutators:
+            sources = options.get("supplemental_structures") or []
+            sources = [sources] if isinstance(sources, str) else sources
+            for source in sources:
+                if source not in raw.get("structure_references", {}):
+                    errors.append(f"mutator.{_alias}.supplemental_structures: unknown reference {source!r}")
+    except (ValueError, TypeError, OmegaConfBaseException) as exc:
+        errors.append(f"initializer/reference: {exc}")
 
     evaluator_terms = terms_by_family["evaluator"]
     evaluator_settings = raw.get("evaluator") or {}
@@ -1000,7 +970,7 @@ def validate_startup_config(
             allow_unresolved=not resolve_environment,
             record_resource=record_backend_resource, resource_literals=resource_literals.get(path),
         ))
-    if isinstance(initializer, dict) and initializer.get("mode") == "rfd3" and isinstance(initializer.get("rfd3"), dict):
+    if isinstance(initializer, dict) and initializer.get("generator") == "rfd3" and isinstance(initializer.get("rfd3"), dict):
         errors.extend(validate_backend_settings(
             "initializer", "rfd3", initializer["rfd3"],
             path="initializer.rfd3", check_paths=check_paths,

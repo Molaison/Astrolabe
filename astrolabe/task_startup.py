@@ -361,13 +361,6 @@ def validate_task_config(cfg, *, raw, resolve_environment=True, require_inputs=F
         if value is not _MISSING and value is not None and not isinstance(value, (str, int, float)):
             fail(f"loss.expression_terms.{alias}", "expected an expression string or scalar")
     initializer = mapping("initializer", nullable=True)
-    mode = read("initializer", "mode")
-    if mode is not _MISSING and mode is not None and not isinstance(mode, str):
-        fail("initializer.mode", "expected an initializer name string")
-    if isinstance(mode, str) and mode.strip().lower() == "dplm":
-        alias = read("initializer", "dplm_alias")
-        if alias is not _MISSING and alias is not None and not isinstance(alias, str):
-            fail("initializer.dplm_alias", "expected a mutator alias string or null")
 
     search = mapping("search", nullable=True)
     if search:
@@ -482,7 +475,7 @@ def validate_task_config(cfg, *, raw, resolve_environment=True, require_inputs=F
         reference_values = {
             key: selected(key) if resolve_environment else raw[key] for key in (
                 "stages", "binding_site",
-                "structure_start", "ligand_resnames",
+                "structure_references", "reference_selection", "ligand_resnames",
             ) if key in raw
         }
         reference_values["named_files"] = {alias: read("named_files", alias) for alias in files}

@@ -22,6 +22,208 @@ evidence separately from those contracts.
 | Fresh root raw import | Explicit `root_prediction_receipt`, original worker validation, new raw/import/Score evidence; root inference count zero. | Not checkpoint migration; fresh isolated fixed-request root only, unchanged prediction inputs/assets. Child predictions and old unknown fences unchanged. |
 | Predocker structure boundary | Assembly-keyed structures in/out; `small_molecule.method` selects the existing engine, optional AutoDock all-alanine preprocessing, one HADDOCK3 default block, and shared `align(...)` expressions. New operations do not consume confidence arrays. | The historical score-selected hotspot adapter is kept explicitly for compatibility. Existing Vina penalty metadata and HADDOCK3 dynamic binding-site behavior stay on their existing owner paths. |
 
+<a id="canonical-initialization"></a>
+### Canonical initialization and shared references — Astrolabe-8pm.3.1/.3.2
+
+Baseline `7aa2924192a18a76989d3236ff8a58b5e37ae24a`; worker branch
+`codex/arch-six-initializer`, worktree `/tmp/astrolabe-six/initializer`.
+The branch remains active for integration. This worker does not merge, push, close
+Beads, edit `configuration.py`, edit vendor/Protenix, or run unit/hash checks.
+The existing [mental model](repository_mental_model.md) and
+[initializer/reference contracts](developer_guide.md#42-initializer) are updated in place.
+
+**Implementation.** The registry has only `sequence_sampling`, `from_mutator`,
+`generator`. Sampling modes become method/parameter choices; `all_a` and `x_mix`
+normalize to `aa_set`. From-Mutator calls the existing capability-declared
+`design_initial_sequences`; generator backends retain the existing DPLM/RFD3
+runners, and RFD3 native sequence output does not require a Mutator. An explicit
+post-generator Mutator is supported for RFD3. DPLM's single native bank has an
+explicit sample count and seed, preserves fixed/shared constraints, and cannot
+silently redraw or keep the old random sequence on failure.
+
+`initializers/config.py` is the sole normalization boundary. CLI, task startup,
+dependency/environment planning, argument pruning, config persistence, durable
+profile guards and paper helpers delegate or consume the normalized form.
+`structure_start` is retired as a runtime owner; an input-only null placeholder
+preserves Hydra overrides, and old config/marker translation has no loop.
+Named-file references are owned by `StructureReferences`; initializer, Mutator,
+Predocker, reference Loss/gate and AF3/Protenix soft-select use that shared registry.
+The actual TM-score/hotspot formulas and candidate selection remain on their
+existing algorithms, now under `reference_selection.py`.
+
+**Environment and input.** Final real checks use the existing
+`GuidedHallucination_af3_licensed_a13_20260722.sif` image, Python 3.11.14,
+Biopython 1.86, NumPy 1.26.4, OmegaConf 2.3.0, and the already available
+jsonschema 4.25.1 site package (the lock requests 4.26.0; no environment was
+installed or altered). `CUDA_VISIBLE_DEVICES` is empty and CPU thread counts
+are one. Host Biopython 1.78 lacks the existing alignment consumer's
+`is_nucleic` import; the retained failed host probe led to using the declared
+SIF runtime rather than changing the alignment algorithm. A first API probe
+also passed a processor where the native API required an alias; the corrected
+probe registers and calls the actual processor owner.
+
+The input is public LigandMPNN example `inputs/1BC8.pdb`, protein chain C, 93
+residues. The known source is
+`/xcf26/zpzeng/gitrepo/ligandmpnn/inputs/1BC8.pdb`; the local `reference.pdb`
+contains that chain, `native.pdb` only renames it to A. The alignment control
+adds `[15,-7,9]` Å. A declared nonrigid control adds per-residue
+`[120*(i%3),70*(i%5),-80*(i%7)]` Å, retaining sequence and length. These are
+engineering coordinate controls, not predictions or scientific performance
+samples. No fabricated confidence or scores are injected.
+
+**Executed evidence** is retained, untracked, in
+`/tmp/astrolabe-six/initializer/acceptance/initializer/`; runtime artifacts and
+raw PDBs are excluded from the implementation commit.
+
+- `verify_cli.py` invokes the real `scripts/astrolabe run` in fresh processes.
+  `cli-checks.json` records 21 commands and matching exit expectations: four
+  canonical previews (including both generator engines), two sequence runs
+  from `/tmp` with `--no-chdir`, the real-coordinate reference run, four
+  fixed-segment sampling controls, seven config negatives, old-owner migration,
+  duplicate-owner rejection, and an actual step-0 TM gate rejection.
+- Seed 17, mutable length 12, aa_set AG produces `GGAAAAAAGAAG` on both runs,
+  with distinct run/candidate identities. For `+MK 12 +GG`, mask fraction .5
+  produces `MKXXXAAXXAXGAAGG` (six X); all-A and PSSM unit-A give
+  `MKAAAAAAAAAAAAGG`; x_fraction 1 gives `MKXXXXXXXXXXXXGG`.
+- `runs/sequence_verified/003_run/initialization.json` was read back after the
+  structured budget addition: candidate limit 1, mutable sites 12, search
+  steps/mutations charged 0, completed status, seed 17 and the same AG sequence.
+  The saved `config.yaml` contains canonical kind/sampling fields.
+- `consume_reference.py` uses actual `prepare_structure_input_scores`, the
+  registered Predocker alignment processor, shared reference scores,
+  `evaluate_reference_gate` and `select_reference_candidate`.
+  `reference-behavior.json` records the same reference object, missing reference
+  confidence `{}`, zero maximum CA alignment error, TM-score 1.0 for the
+  unchanged/rigidly translated structure and 0.01075 for the declared nonrigid
+  control. The binary is actual USalign Version 20241108. At threshold .95 the
+  positive passes and the negative fails; soft-select chooses index 1 from two
+  candidates. The CLI negative also exits 2 with the real TM gate diagnostic.
+- `final-boundaries.json` records successful native-RFD3-without-Mutator and
+  unresolved DPLM-option previews, incapable-Mutator rejection, and invalid
+  reference-identity rejection. Its malformed-chain-key row initially exposed
+  a real omission: an integer key passed preview. The original output is kept;
+  after fixing the shared reference validator, the isolated public regression
+  in `bad-chain-key-corrected.json` exits 2 before dispatch. The initial failure
+  is not relabeled as a pass or erased.
+- `boundary-readback.json` records lazy public preview module loading,
+  initializer-only alias retention in parsed/saved config, and the native-RFD3 registry requirement with `mutators=None`. The actual
+  constructor passed the Mutator check and stopped at the missing RFD3 repo
+  asset; `boundary-readback-assets.log` preserves this blocked attempt. No
+  successful native constructor or model execution is claimed.
+- `git diff --check`, changed-module syntax parsing, changed-document local
+  links and the untouched checklist TSV format are checked before commit.
+
+Representative exact CLI commands (all fixture/config paths are declared):
+
+```bash
+./scripts/astrolabe run --standalone acceptance/initializer/sequence.yaml --print-config --dry-run
+./scripts/astrolabe run --standalone acceptance/initializer/from-mutator.yaml --print-config --dry-run
+./scripts/astrolabe run --standalone acceptance/initializer/generator.yaml --print-config --dry-run
+./scripts/astrolabe run --standalone acceptance/initializer/dplm.yaml --print-config --dry-run
+./scripts/astrolabe run --standalone acceptance/initializer/reference-consumer.yaml
+./scripts/astrolabe run --standalone acceptance/initializer/negative-reference-gate.yaml
+```
+
+For the real checks the existing image was invoked via
+`/xcf26/zpzeng/.gh_container/envs/_gh_apptainer/bin/apptainer exec --cleanenv`
+using image
+`/xcf26/zpzeng/.gh_container/images/GuidedHallucination_af3_licensed_a13_20260722.sif`
+and `/alphafold3_venv/bin/python`. Explicit `PYTHONPATH` entries were the
+worktree and the existing JSON-schema dependency directory
+`/xcf26/zpzeng/practice_arena/224_astrolabe_architecture_handoff/config/001_execution_architecture/01_shared_contracts/10_evaluator_stage_real_validation/af3_cli_env/lib/python3.11/site-packages`.
+The drivers set the selected interpreter first on PATH; output and raw paths
+are explicit worktree-local directories. No site path was added to production code.
+
+| Gate IDs | Status | Evidence / limit |
+|---|---|---|
+| A1, A6 | N/A | No CoreInput projection, new evaluator, or search/acceptance policy is introduced. |
+| A2 | PASS | At the reference boundary, the actual shared consumer has coordinates and no prediction confidence; soft-select returns the real chosen candidate. Native evaluator numerical output is not revalidated. |
+| A3, A4 | BLOCKED | Mutator initialization and RFD3 native sequence/structure integration are implemented; real native MPNN/RFD3 outputs and joint request/cache canaries were not run. This does not extend the worker's required CPU acceptance bar. |
+| A5 | BLOCKED | Same-owner reference reuse and distinct-geometry consumers are checked; cross-process invalidation is not established, and no hash-only test is substituted. |
+| B1, B3, B5 | PASS | Owner/caller inventory, one canonical registry/normalizer/reference store, legacy delegation and explicit unsupported mappings. |
+| B2 | BLOCKED | Public previews, actual CPU sampling and real reference consumption pass; model-backed native dispatch/output remains unverified. |
+| B4, C6 | PASS | At the selected config boundary, unknown/ambiguous kinds, unsupported capability, redraw, unregistered path, conflicting reference owner, and malformed chain keys fail before model dispatch. Parallel-init scheduling is unchanged. |
+| C1 | BLOCKED | No real two-request DPLM/RFD3/MPNN residency/cleanup run. No load-count, performance or device-release claim. |
+| C2–C5 | N/A | No queue, device admission, compile/feature cache or performance change is claimed. |
+| C7 | BLOCKED | Canonical config/initializer payload and unsupported-profile guards are migrated; interruption/resume is not revalidated. Existing serialized result fields are retained. |
+| D1, D2, D6, D7 | PASS | At the CPU/public boundary: launcher and parser, canonical saved config, documented knobs, real receipt consumers and repository-external cwd run. Installed model environments are not certified. |
+| D4 | BLOCKED | Compose field hints and partial-overlay checks are migrated; interactive and Bash/Zsh completion round trips are not run. |
+| D3, D5, E1–E9 | N/A | Repeat/device seed assignment and installation are unchanged; no scientific comparison, success-rate claim or scientific structure bundle. Targeted known worker files are read only as acceptance/debug evidence; no private structset scan. |
+| F1–F6, G1–G3, G6 | PASS | Within this scope: coherent owner migration, retained active worktree, scoped commit, existing docs, real positive/negative checks and explicit unresolved items. |
+| G4 | N/A | No subagents or GPU/cluster dispatch. |
+| G5 | PASS | The operator reported the prior agent's HTTP 503 and loss of its replacement handle. Existing diffs, logs and receipts were inspected before continuing; new CPU checks use separate run directories. No unknown native request was replayed. The 503 is an agent-service failure reported by the operator, not a model result. |
+
+**2026-12-04 continuation acceptance.** The existing worktree changes were
+retained after the operator-reported HTTP 503 and lost replacement handle.
+The owner migration remains the original scope; no production job, subagent,
+unit test or hash check was started. The final implementation is committed on
+`codex/arch-six-initializer` for integration; local `main` remains at the supplied
+base and the worker does not push or close Beads. New evidence is retained under
+`acceptance/initializer/finish-20261204/`, outside the implementation commit.
+
+The following environment prefix was used for each command below, from
+`/tmp/astrolabe-six/initializer`, except the two sequence runs executed from
+`/tmp` using absolute launcher/config paths and `--no-chdir`:
+
+```bash
+/xcf26/zpzeng/.gh_container/envs/_gh_apptainer/bin/apptainer exec --cleanenv \
+  --env 'PATH=/alphafold3_venv/bin:/usr/local/bin:/usr/bin:/bin,PYTHONPATH=/tmp/astrolabe-six/initializer:/xcf26/zpzeng/practice_arena/224_astrolabe_architecture_handoff/config/001_execution_architecture/01_shared_contracts/10_evaluator_stage_real_validation/af3_cli_env/lib/python3.11/site-packages,CUDA_VISIBLE_DEVICES=,OMP_NUM_THREADS=1,OPENBLAS_NUM_THREADS=1,MKL_NUM_THREADS=1' \
+  /xcf26/zpzeng/.gh_container/images/GuidedHallucination_af3_licensed_a13_20260722.sif
+```
+
+| Command after environment prefix | Exit | Observable result / evidence in `finish-20261204/` |
+|---|---|---|
+| `./scripts/astrolabe run --standalone acceptance/initializer/sequence.yaml --print-config --dry-run` | 0 | Canonical `sequence_sampling`; `preview-sequence.log`. |
+| `./scripts/astrolabe run --standalone acceptance/initializer/from-mutator.yaml --print-config --dry-run` | 0 | Named reference plus initializer-only Mutator; `preview-from-mutator.log`. |
+| `./scripts/astrolabe run --standalone acceptance/initializer/generator.yaml --print-config --dry-run` | 0 | RFD3 with explicit post-generator Mutator; `preview-generator.log`. |
+| `./scripts/astrolabe run --standalone acceptance/initializer/native-rfd3.yaml --print-config --dry-run` | 0 | RFD3 without post-generator Mutator; `preview-native-rfd3.log`. |
+| `./scripts/astrolabe run --standalone acceptance/initializer/dplm.yaml --print-config --dry-run` | 0 | DPLM generator; `preview-dplm.log`. |
+| `/tmp/astrolabe-six/initializer/scripts/astrolabe run --standalone /tmp/astrolabe-six/initializer/acceptance/initializer/sequence.yaml --no-chdir` (twice) | 0 | Seed 17, 12 mutable sites, `GGAAAAAAGAAG`, distinct candidate/run IDs, candidate limit 1, zero search steps/mutations charged; `run-sequence.log`, `run-sequence-repeat.log`. |
+| `./scripts/astrolabe run --standalone acceptance/initializer/reference-consumer.yaml` | 0 | Exact 93-residue chain through generated-coordinate evaluator and real USalign gate; `run-reference.log`; `runs/reference_consumer/005_run/scores.csv` records TM-score 1.0 and acceptance. |
+| `/alphafold3_venv/bin/python acceptance/initializer/consume_reference.py` | 0 | Same named reference in Mutator input and actual alignment Predocker; zero CA alignment error; TM scores 1.0/0.01075 pass/fail threshold .95; soft-select chooses index 1 of two candidates; `reference-consumers.log`. |
+| `./scripts/astrolabe run --standalone acceptance/initializer/negative-reference-gate.yaml` | 2 | Actual step-0 rejection, TM-score .01075 below .95; `run-reference-rejected.log`, `runs/reference_rejected/003_run/scores.csv`. |
+| `./scripts/astrolabe run --standalone acceptance/initializer/sequence.yaml --overrides 'initializer.sampling.aa_set=Z task_name=initializer_failed'` | 2 | Real initializer failure, explicit error and original partial sequence retained; `run-initializer-failed.log`, `runs/initializer_failed/001_run/initialization.json`. |
+| `./scripts/astrolabe run --standalone acceptance/initializer/finish-20261204/legacy-reference.yaml` | 0 | Supported old reference fields translate to the shared registry; real gate still passes; `run-legacy-reference.log`. |
+| `./scripts/astrolabe run --standalone acceptance/initializer/finish-20261204/legacy-sampling.yaml` | 0 | Old `mode: all_a` saves as `kind: sequence_sampling`, `method: aa_set`, `aa_set: A`; real output `AAAAAAAAAAAA`; `run-legacy-sampling.log`. |
+
+The two new legacy fixtures copy the existing sequence/reference configurations
+and change only task identity and the fields being migrated. The original
+`legacy.yaml` also supplies `supplemental_structures` to MCMC, which has no such
+constructor input; its retained real run fails with exit 1. The attempted
+Hydra deletion in `run-legacy-supported.log` is reapplied by the standalone
+overlay and still fails. These are failed checks, not evidence of successful
+legacy execution. Supported legacy reference execution uses the separate
+fixture above. The invalid MCMC configuration was already unsupported at base.
+
+Eleven public pre-dispatch negatives were independently rerun with the command
+`./scripts/astrolabe run --standalone acceptance/initializer/NAME.yaml --print-config --dry-run`.
+Each exits 2 with its cause and no native dispatch: NAME is
+`negative-unknown-kind`, `negative-ambiguous-mode`,
+`negative-unsupported-post-mutator`, `negative-dplm-redraw`,
+`negative-duplicate-reference-owner`, `bad-chain-key`,
+`bad-reference-identity`, `negative-unregistered-path`, `incapable-mutator`,
+`recovery-inactive-rfd3`, or `recovery-conflicting-backend`.
+Logs use the corresponding NAME under `finish-20261204/`.
+The final `git diff --check` exits 0. With the same environment prefix,
+`/alphafold3_venv/bin/python acceptance/initializer/review_tree.py` exits 0:
+43 changed/new Python modules parse, 111 local documentation file links exist,
+and the unchanged checklist has 46 unique rows with seven columns. Evidence:
+`finish-20261204/tree-review.log`. These are syntax/document checks, not unit
+tests or native model qualification.
+
+**Open validation / owner / exit criterion.** The initializer/native-backend
+owner still needs real bounded RFD3, DPLM and LigandMPNN samples with fixed seeds,
+model assets and request/sample/cleanup receipts, including RFD3's native branch
+and its explicit post-Mutator branch. The reference/Loss owner still needs a
+real hotspot-enabled multi-chain input through the unchanged expression and
+threshold formula. The reference/cache owner needs the full cross-process
+identity/invalidation check. Recovery and interactive owners still need their
+public interruption/resume and completion round trips. These remain unverified,
+not silently passed.
+Legacy direct paths/partial structure mappings, DPLM post-Mutator composition
+without coordinates, and model-backed durable recovery are explicitly
+unsupported rather than pending hidden fallbacks. Beads stays open for integrator review.
+
 ### Predocker unification acceptance
 
 Baseline `34f498b`, f102, 2026-12-01; actual f102 CPU runtime and three

@@ -80,17 +80,7 @@ from astrolabe.design.repeats import (
 )
 from astrolabe.evaluators.utils import ComplexPoses, StandardScores, construct_evaluators
 from astrolabe.graceful_shutdown import install_handlers, stop_requested
-from astrolabe.initializers import (
-    AminoAcidSetInitializer,
-    AllAInitializer,
-    DPLMInitializer,
-    ExistingStructureInitializer,
-    MaskMixInitializer,
-    PSSMInitializer,
-    RFD3Initializer,
-    RandomInitializer,
-    XMixInitializer,
-)
+
 from astrolabe.losses.base import LossEngine
 from astrolabe.mutators.base import build_mutators
 from astrolabe.mutators.utils import build_mutator_runtime_config
@@ -124,9 +114,9 @@ from astrolabe.stage_transaction import (
     resolve_already_accepted_direct_stage_entry_decision,
     resolve_seed_transition_gate_decision,
 )
-from astrolabe.structure_start import (
-    build_structure_start_state,
-    select_structure_start_candidate,
+from astrolabe.reference_selection import (
+    build_reference_selection,
+    select_reference_candidate,
 )
 from astrolabe.utils.base import (
     construct_standard_input,
@@ -538,7 +528,7 @@ def _to_plain_object(value):
 def _initializer_config(args):
     value = getattr(args, "initializer", None)
     if isinstance(value, dict) or OmegaConf.is_dict(value):
-        return value
+        return value.get("sampling", {}) if value.get("kind") == "sequence_sampling" else value
     return {}
 
 
@@ -600,47 +590,14 @@ def _collect_mutable_protein_segments():
 
 
 def _resolve_initializer_mode(args) -> str:
-    init_cfg = _initializer_config(args)
-    mode_raw = init_cfg.get("mode")
-    mode = str(mode_raw).strip().lower() if mode_raw is not None else ""
-
-    mode_aliases = {
-        "none": "random",
-        "default": "random",
-        "aa-set": "aa_set",
-        "aaset": "aa_set",
-        "mask-mix": "mask_mix",
-        "maskmix": "mask_mix",
-        "all-a": "all_a",
-        "alla": "all_a",
-        "x-mix": "x_mix",
-        "xmix": "x_mix",
-        "rfd-3": "rfd3",
-        "start-from-structure": "structure",
-        "start_from_structure": "structure",
-        "existing-structure": "structure",
-        "existing_structure": "structure",
-    }
-    mode = mode_aliases.get(mode, mode)
-
-    legacy_dplm_flag = bool(getattr(args, "reinitialize_random_segments_with_dplm", False))
-    if legacy_dplm_flag:
-        if mode in {"", "random", "dplm"}:
-            return "dplm"
-        raise ValueError(
-            "Conflicting initializer settings: legacy `reinitialize_random_segments_with_dplm=true` "
-            f"cannot be combined with `initializer.mode={mode!r}`."
-        )
-
-    if not mode:
-        return "random"
-    return mode
+    from astrolabe.initializers.config import normalize_construction_config
+    return normalize_construction_config(args)["kind"]
 
 
 def _normalize_aa_set(raw_values) -> list[str]:
     if raw_values is None:
         raise ValueError(
-            "initializer.mode='aa_set' requires `initializer.aa_set` (e.g. 'AGST' or ['A','G','S','T'])."
+            "initializer.sampling.method='aa_set' requires `initializer.sampling.aa_set` (e.g. 'AGST' or ['A','G','S','T'])."
         )
 
     values = _to_plain_object(raw_values)
@@ -648,18 +605,18 @@ def _normalize_aa_set(raw_values) -> list[str]:
         if "residues" in values:
             values = values.get("residues")
         else:
-            raise ValueError("initializer.aa_set mapping must contain `residues`.")
+            raise ValueError("initializer.sampling.aa_set mapping must contain `residues`.")
 
     if isinstance(values, str):
         raw = values.strip()
         if not raw:
-            raise ValueError("initializer.aa_set cannot be empty.")
+            raise ValueError("initializer.sampling.aa_set cannot be empty.")
         tokens = raw.replace(",", " ").split()
         residues = list(tokens[0]) if len(tokens) == 1 else tokens
     elif isinstance(values, (list, tuple, set)):
         residues = list(values)
     else:
-        raise ValueError("initializer.aa_set must be a string, list, or dict with `residues`.")
+        raise ValueError("initializer.sampling.aa_set must be a string, list, or dict with `residues`.")
 
     normalized = []
     seen = set()
@@ -669,7 +626,7 @@ def _normalize_aa_set(raw_values) -> list[str]:
             continue
         if len(aa) != 1 or aa not in CANONICAL_AMINO_ACIDS:
             raise ValueError(
-                f"Invalid amino acid in initializer.aa_set: {residue!r}. "
+                f"Invalid amino acid in initializer.sampling.aa_set: {residue!r}. "
                 "Use one-letter canonical amino acids."
             )
         if aa in seen:
@@ -678,35 +635,22 @@ def _normalize_aa_set(raw_values) -> list[str]:
         normalized.append(aa)
 
     if not normalized:
-        raise ValueError("initializer.aa_set has no valid amino acids after normalization.")
+        raise ValueError("initializer.sampling.aa_set has no valid amino acids after normalization.")
     return normalized
-
-
-def _resolve_x_fraction(init_cfg: dict[str, Any]) -> float:
-    raw_fraction = init_cfg.get("x_fraction", 0.8)
-    try:
-        fraction = float(raw_fraction)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("initializer.x_fraction must be numeric.") from exc
-    if fraction < 0.0 or fraction > 1.0:
-        raise ValueError(
-            f"initializer.x_fraction must be within [0, 1], got {fraction!r}."
-        )
-    return fraction
 
 
 def _normalize_mask_fraction(raw_value) -> float:
     if raw_value is None:
-        raise ValueError("initializer.mode='mask_mix' requires `initializer.mask_fraction`.")
+        raise ValueError("initializer.sampling.method='mask_mix' requires `initializer.sampling.mask_fraction`.")
     try:
         mask_fraction = float(raw_value)
     except (TypeError, ValueError) as exc:
         raise ValueError(
-            f"initializer.mask_fraction must be a number between 0 and 1, got {raw_value!r}."
+            f"initializer.sampling.mask_fraction must be a number between 0 and 1, got {raw_value!r}."
         ) from exc
     if not math.isfinite(mask_fraction) or not 0.0 <= mask_fraction <= 1.0:
         raise ValueError(
-            f"initializer.mask_fraction must be between 0 and 1 inclusive, got {raw_value!r}."
+            f"initializer.sampling.mask_fraction must be between 0 and 1 inclusive, got {raw_value!r}."
         )
     return mask_fraction
 
@@ -724,7 +668,7 @@ def _resolve_mask_mix_residue_set(args, init_cfg: dict[str, Any]) -> list[str]:
     residues = [aa for aa in CANONICAL_AMINO_ACIDS if aa not in excluded]
     if not residues:
         raise ValueError(
-            "initializer.mode='mask_mix' has no available amino acids after applying exclude_AA."
+            "initializer.sampling.method='mask_mix' has no available amino acids after applying exclude_AA."
         )
     return residues
 
@@ -735,7 +679,7 @@ def _resolve_aa_set_initializer_config(
     values = _to_plain_object(raw_values)
     if values is None:
         raise ValueError(
-            "initializer.mode='aa_set' requires `initializer.aa_set` (e.g. 'AGST' or {'segments': {'loop_1': 'GSTNQPD'}})."
+            "initializer.sampling.method='aa_set' requires `initializer.sampling.aa_set` (e.g. 'AGST' or {'segments': {'loop_1': 'GSTNQPD'}})."
         )
 
     if not isinstance(values, dict):
@@ -745,7 +689,7 @@ def _resolve_aa_set_initializer_config(
     has_segments = "segments" in values and values.get("segments") is not None
     if not has_residues and not has_segments:
         raise ValueError(
-            "initializer.aa_set mapping must contain `residues` and/or `segments`."
+            "initializer.sampling.aa_set mapping must contain `residues` and/or `segments`."
         )
 
     default_residues = (
@@ -755,17 +699,17 @@ def _resolve_aa_set_initializer_config(
     if segment_overrides_raw is None:
         segment_overrides_raw = {}
     if not isinstance(segment_overrides_raw, dict):
-        raise ValueError("initializer.aa_set.segments must be a mapping of segment names to residue sets.")
+        raise ValueError("initializer.sampling.aa_set.segments must be a mapping of segment names to residue sets.")
 
     segment_residues_by_id: dict[int, list[str]] = {}
     for segment_ref, residues_raw in segment_overrides_raw.items():
         segment_name = str(segment_ref or "").strip()
         if not segment_name:
-            raise ValueError("initializer.aa_set.segments contains an empty segment name.")
+            raise ValueError("initializer.sampling.aa_set.segments contains an empty segment name.")
         segment = global_config.segments.get(segment_name)
         if segment is None:
             raise ValueError(
-                f"initializer.aa_set.segments references unknown segment {segment_name!r}."
+                f"initializer.sampling.aa_set.segments references unknown segment {segment_name!r}."
             )
         segment_residues_by_id[id(segment)] = _normalize_aa_set(residues_raw)
 
@@ -834,18 +778,18 @@ def _choose_weighted_amino_acid(weights_by_aa: dict[str, float]) -> str:
 def _load_pssm_mapping(raw_pssm) -> dict[str, Any]:
     pssm_cfg = _to_plain_object(raw_pssm)
     if pssm_cfg is None:
-        raise ValueError("initializer.mode='pssm' requires `initializer.pssm`.")
+        raise ValueError("initializer.sampling.method='pssm' requires `initializer.sampling.pssm`.")
 
     def _load_pssm_file(path_value) -> dict[str, Any]:
         p = pathlib.Path(str(path_value)).expanduser()
         if not p.exists():
-            raise ValueError(f"initializer.pssm path does not exist: {p}")
+            raise ValueError(f"initializer.sampling.pssm path does not exist: {p}")
         if p.suffix.lower() == ".json":
             payload = json.loads(p.read_text(encoding="utf-8"))
         else:
             payload = _to_plain_object(OmegaConf.load(str(p)))
         if not isinstance(payload, dict):
-            raise ValueError(f"initializer.pssm file must contain a mapping: {p}")
+            raise ValueError(f"initializer.sampling.pssm file must contain a mapping: {p}")
         if isinstance(payload.get("protomers"), dict):
             return payload["protomers"]
         return payload
@@ -854,7 +798,7 @@ def _load_pssm_mapping(raw_pssm) -> dict[str, Any]:
         return _load_pssm_file(pssm_cfg)
 
     if not isinstance(pssm_cfg, dict):
-        raise ValueError("initializer.pssm must be a mapping, file path, or {'path': ...}.")
+        raise ValueError("initializer.sampling.pssm must be a mapping, file path, or {'path': ...}.")
 
     loaded = {}
     if pssm_cfg.get("path"):
@@ -872,7 +816,7 @@ def _load_pssm_mapping(raw_pssm) -> dict[str, Any]:
         loaded.update(inline)
 
     if not loaded:
-        raise ValueError("No protomer PSSM entries found in initializer.pssm.")
+        raise ValueError("No protomer PSSM entries found in initializer.sampling.pssm.")
     return loaded
 
 
@@ -880,11 +824,11 @@ def _normalize_protomer_pssm_rows(rows_obj, *, protomer_name: str, expected_leng
     rows = _to_plain_object(rows_obj)
     if not isinstance(rows, list):
         raise ValueError(
-            f"initializer.pssm[{protomer_name!r}] must be a list with one row per residue."
+            f"initializer.sampling.pssm[{protomer_name!r}] must be a list with one row per residue."
         )
     if len(rows) != expected_length:
         raise ValueError(
-            f"initializer.pssm[{protomer_name!r}] length mismatch: expected {expected_length}, got {len(rows)}."
+            f"initializer.sampling.pssm[{protomer_name!r}] length mismatch: expected {expected_length}, got {len(rows)}."
         )
 
     amino_acids = list(CANONICAL_AMINO_ACIDS)
@@ -908,7 +852,7 @@ def _normalize_protomer_pssm_rows(rows_obj, *, protomer_name: str, expected_leng
         elif isinstance(row, (list, tuple)):
             if len(row) != len(amino_acids):
                 raise ValueError(
-                    f"initializer.pssm[{protomer_name!r}][{idx}] must have {len(amino_acids)} values "
+                    f"initializer.sampling.pssm[{protomer_name!r}][{idx}] must have {len(amino_acids)} values "
                     f"(order: {''.join(amino_acids)})."
                 )
             for aa, value in zip(amino_acids, row):
@@ -922,29 +866,29 @@ def _normalize_protomer_pssm_rows(rows_obj, *, protomer_name: str, expected_leng
                     weights[aa] = weight
         else:
             raise ValueError(
-                f"initializer.pssm[{protomer_name!r}][{idx}] must be dict or list, got {type(row).__name__}."
+                f"initializer.sampling.pssm[{protomer_name!r}][{idx}] must be dict or list, got {type(row).__name__}."
             )
 
         if not weights:
             raise ValueError(
-                f"initializer.pssm[{protomer_name!r}][{idx}] has no positive amino-acid weights."
+                f"initializer.sampling.pssm[{protomer_name!r}][{idx}] has no positive amino-acid weights."
             )
         normalized_rows.append(weights)
     return normalized_rows
 
 
-def _apply_aa_set_initializer(args, *, fixed_residue_set: list[str] | None = None) -> None:
+def _apply_aa_set_initializer(args) -> None:
     random_plan = _collect_unique_random_protein_segments()
     if not random_plan:
         logging.info("No randomly initialized protein segments detected for aa_set initialization.")
         return
 
     init_cfg = _initializer_config(args)
-    default_residues, segment_residues_by_id = (
-        (fixed_residue_set, {})
-        if fixed_residue_set is not None
-        else _resolve_aa_set_initializer_config(init_cfg.get("aa_set"))
-    )
+    if init_cfg.get("aa_set") is None:
+        default_residues = [aa for aa in "ACDEFGHIKLMNPQRSTVWY" if aa not in global_config.exclude_AA]
+        segment_residues_by_id = {}
+    else:
+        default_residues, segment_residues_by_id = _resolve_aa_set_initializer_config(init_cfg["aa_set"])
     if segment_residues_by_id:
         residues_label = "segment overrides"
         if default_residues is not None:
@@ -960,7 +904,8 @@ def _apply_aa_set_initializer(args, *, fixed_residue_set: list[str] | None = Non
                 continue
             tokens = list(segment.sequence)
             for rel in mutable_positions:
-                tokens[int(rel)] = random.choice(residues)
+                masked = "x_fraction" in init_cfg and random.random() < float(init_cfg["x_fraction"])
+                tokens[int(rel)] = "X" if masked else random.choice(residues)
             segment.sequence = "".join(tokens)
             segment.initialized_from_random = False
             updated_segments += 1
@@ -1023,7 +968,7 @@ def _apply_pssm_initializer(args) -> None:
     missing = [name for name in random_plan if name not in pssm_mapping]
     if missing:
         raise ValueError(
-            "initializer.pssm is missing protomer entries for: " + ", ".join(sorted(missing))
+            "initializer.sampling.pssm is missing protomer entries for: " + ", ".join(sorted(missing))
         )
 
     updated_segments = 0
@@ -1051,211 +996,109 @@ def _apply_pssm_initializer(args) -> None:
     logging.info("Reinitialized %d protein segment(s) with PSSM initializer.", updated_segments)
 
 
-def _apply_x_mix_initializer(args) -> None:
-    random_plan = _collect_random_protein_segments()
-    if not random_plan:
-        logging.info("No randomly initialized protein segments detected for x_mix initialization.")
-        return
-
-    init_cfg = _initializer_config(args)
-    x_fraction = _resolve_x_fraction(init_cfg)
-
-    if init_cfg.get("aa_set") is not None:
-        residues = _normalize_aa_set(init_cfg.get("aa_set"))
-    else:
-        excluded = {str(res).strip().upper() for res in getattr(global_config, "exclude_AA", [])}
-        residues = [aa for aa in "ACDEFGHIKLMNPQRSTVWY" if aa not in excluded]
-        if not residues:
-            raise ValueError("initializer.mode='x_mix' has no available amino acids after exclude_AA filtering.")
-
-    updated_segments = 0
-    for _proto_name, segments in random_plan.items():
-        for segment_name, seg_slice, mutable_positions in segments:
-            segment = global_config.segments.get(segment_name)
-            if segment is None:
-                continue
-            tokens = list(segment.sequence)
-            for pos in mutable_positions:
-                rel = int(pos - seg_slice.start)
-                tokens[rel] = "X" if random.random() < x_fraction else random.choice(residues)
-            segment.sequence = "".join(tokens)
-            segment.initialized_from_random = False
-            updated_segments += 1
-
-    logging.info(
-        "Reinitialized %d protein segment(s) with x_mix initializer (x_fraction=%.2f).",
-        updated_segments,
-        x_fraction,
-    )
-
-
 def _resolve_dplm_runner_config(args) -> dict[str, Any]:
-    mutator_cfg = _to_plain_object(getattr(args, "mutator", None))
-    mutator_cfg = mutator_cfg if isinstance(mutator_cfg, dict) else {}
-
-    runner_conf = _to_plain_object(mutator_cfg.get("DPLM"))
-    runner_conf = dict(runner_conf) if isinstance(runner_conf, dict) else {}
-
-    init_cfg = _initializer_config(args)
-    alias = init_cfg.get("dplm_alias")
-
-    mutator_terms = _to_plain_object(mutator_cfg.get("mutator_terms"))
-    mutator_terms = mutator_terms if isinstance(mutator_terms, dict) else {}
-    enabled_aliases = _to_plain_object(mutator_cfg.get("enabled_aliases"))
-    enabled_aliases = enabled_aliases if isinstance(enabled_aliases, list) else []
-
-    if alias:
-        term = _to_plain_object(mutator_terms.get(alias))
-        if not isinstance(term, dict):
-            raise ValueError(f"initializer.dplm_alias references unknown mutator alias: {alias!r}")
-        if str(term.get("_type") or "").lower() != "dplm":
-            raise ValueError(
-                f"initializer.dplm_alias={alias!r} does not point to a DPLM mutator."
-            )
-        term_override = {k: v for k, v in term.items() if k != "_type"}
-        runner_conf.update(term_override)
-        return runner_conf
-
-    alias_order = [str(a) for a in enabled_aliases if str(a)]
-    for candidate in mutator_terms.keys():
-        candidate_str = str(candidate)
-        if candidate_str not in alias_order:
-            alias_order.append(candidate_str)
-
-    for candidate in alias_order:
-        term = _to_plain_object(mutator_terms.get(candidate))
-        if not isinstance(term, dict):
-            continue
-        if str(term.get("_type") or "").lower() != "dplm":
-            continue
-        term_override = {k: v for k, v in term.items() if k != "_type"}
-        runner_conf.update(term_override)
-        break
-
-    init_dplm = _to_plain_object(init_cfg.get("dplm"))
-    if isinstance(init_dplm, dict):
-        runner_conf.update(init_dplm)
-
-    return runner_conf
+    from astrolabe.initializers.config import dplm_runner_configuration
+    return dplm_runner_configuration(args, resolve=True)
 
 
-def _apply_dplm_initializer(args) -> None:
-    """Use DPLM to fill protein segments that originated from numeric ranges."""
+def _apply_dplm_initializer(args):
+    """One seed-bound native bank per protomer, with no redraw or raw fallback."""
     runner_conf = _resolve_dplm_runner_config(args)
     if not runner_conf:
-        logging.warning(
-            "Requested DPLM-based initialization but no DPLM configuration was provided."
-        )
-        return
-
-    random_plan = _collect_random_protein_segments()
-    tasks = []
-    reinit_plan = {}
-    for proto_name, segments in random_plan.items():
-        protomer = global_config.protomers.get(proto_name)
-        if protomer is None:
-            continue
-        masked_sequence = list(protomer.sequence)
-        for _segment_name, _seg_slice, mutable_positions in segments:
-            for pos in mutable_positions:
-                masked_sequence[int(pos)] = "<mask>"
-        tasks.append({"name": proto_name, "masked_sequence": "".join(masked_sequence)})
-        reinit_plan[proto_name] = [(name, seg_slice) for name, seg_slice, _ in segments]
-
-    if not tasks:
-        logging.info(
-            "No randomly initialized protein segments detected for DPLM initialization."
-        )
-        return
-
-    if not runner_conf.get("work_dir"):
-        runner_conf["work_dir"] = str(
-            pathlib.Path(args.raw_model_results_dir) / "DPLM_init"
-        )
+        raise ValueError("generator=dplm requires a configured DPLM runner")
+    if runner_conf.get("quality_filter_fallback_to_raw") or int(runner_conf.get("quality_filter_max_rounds", 1)) > 1:
+        raise ValueError("DPLM initialization does not support fallback or repeated quality-filter sampling")
+    if int(runner_conf.get("quality_filter_attempt_num_samples", 0)):
+        raise ValueError("Set DPLM num_samples explicitly; quality_filter_attempt_num_samples is unsupported")
+    if not runner_conf.get("daemon", True):
+        raise ValueError("DPLM initialization requires daemon=true for seed-bound request receipts")
+    count = runner_conf.get("num_samples", 1)
+    if type(count) is not int or count < 1:
+        raise ValueError("DPLM initialization num_samples must be a positive integer")
+    plan = _collect_random_protein_segments()
+    if not plan:
+        raise ValueError("DPLM initialization requires mutable protein segments declared with numeric lengths")
+    runner_conf.setdefault("work_dir", str(pathlib.Path(args.raw_model_results_dir) / "DPLM_init"))
+    q_cfg = build_quality_filter_config(runner_conf.get("quality_filter") or {})
     runner = DPLMRunner(runner_conf)
-
-    q_enable = bool(runner_conf.get("quality_filter_enable", True))
-    q_fallback = bool(runner_conf.get("quality_filter_fallback_to_raw", False))
-    # Keep defaults conservative; do not silently increase sampling beyond num_samples.
-    q_max_rounds = int(runner_conf.get("quality_filter_max_rounds", 1) or 0)
-    q_attempt_num_samples = int(runner_conf.get("quality_filter_attempt_num_samples", 0) or 0)
-    q_cfg = build_quality_filter_config(
-        runner_conf.get("quality_filter", {}) if isinstance(runner_conf.get("quality_filter", {}), dict) else {}
-    )
-    task_by_name = {t["name"]: t for t in tasks}
-    base_num_samples = int(runner_conf.get("num_samples", 1) or 1)
-    request_num_samples = max(1, base_num_samples, q_attempt_num_samples) if q_enable else max(1, base_num_samples)
-
-    # Resample until at least one passes filter (or max rounds).
-    runner_outputs = {t["name"]: [] for t in tasks}
-    remaining = list(tasks)
-    rounds = max(1, q_max_rounds) if q_enable else 1
-    for _ in range(rounds):
-        if not remaining:
-            break
-        req_tasks = [{**t, "num_samples": request_num_samples} for t in remaining]
-        raw_round = runner.design_sequences(req_tasks)
-        next_remaining = []
-        for t in remaining:
-            name = t["name"]
-            raw_samples = raw_round.get(name) or []
-            if not q_enable:
-                runner_outputs[name] = raw_samples
-                continue
-            expected_len = getattr(global_config.protomers.get(name), "length", None)
-            filtered, _ = filter_dplm_sequences(raw_samples, cfg=q_cfg, expected_length=expected_len)
-            if filtered:
-                runner_outputs[name] = filtered
-            else:
-                next_remaining.append(t)
-        remaining = next_remaining
-
-    updated = 0
-    for proto_name, segments in reinit_plan.items():
-        samples = runner_outputs.get(proto_name) or []
-        if not samples and q_fallback:
-            # Last resort: accept raw output.
-            t = task_by_name.get(proto_name)
-            if t is None:
-                raw_samples = []
-            else:
-                raw_samples = runner.design_sequences(
-                    [{"name": proto_name, "masked_sequence": t["masked_sequence"], "num_samples": base_num_samples}]
-                ).get(proto_name) or []
-            samples = raw_samples
-        if not samples:
-            logging.warning(
-                "DPLM returned no sequences for protomer '%s'; skipping.", proto_name
-            )
-            continue
-        new_sequence = samples[0]
-        protomer = global_config.protomers.get(proto_name)
-        if protomer is None:
-            continue
-        if len(new_sequence) != protomer.length:
-            logging.warning(
-                "Length mismatch while applying DPLM sequence to protomer '%s' "
-                "(expected %d, got %d).",
-                proto_name,
-                protomer.length,
-                len(new_sequence),
-            )
-            continue
-        for segment_name, seg_slice in segments:
-            segment = global_config.segments.get(segment_name)
-            if segment is None:
-                continue
-            segment.sequence = new_sequence[seg_slice.start : seg_slice.stop]
-            segment.initialized_from_random = False
-        updated += 1
-
-    logging.info("Reinitialized %d protomer(s) with DPLM.", updated)
+    updates = {}
+    native = []
+    path = pathlib.Path(args.out_dir) / "dplm_initialization.json"
+    component = {"generator": "dplm", "status": "started", "requests": native}
+    active_error = None
+    try:
+        for index, (proto_name, segments) in enumerate(plan.items()):
+            protomer = global_config.protomers[proto_name]
+            masked = list(protomer.sequence)
+            for _name, _slice, positions in segments:
+                for position in positions:
+                    masked[position] = "<mask>"
+            task = {"name": proto_name, "masked_sequence": "".join(masked), "num_samples": count}
+            native_seed = int(args.seed) + index
+            request = {"protomer": proto_name, "seed": native_seed, "sample_count": count,
+                       "masked_sequence": task["masked_sequence"], "status": "started"}
+            native.append(request)
+            samples, receipts = runner.design_proposal_bank(task, seed=native_seed)
+            request.update(status="received", samples=list(samples), receipts=list(receipts))
+            if len(samples) != count:
+                raise ValueError(f"DPLM {proto_name}: requested {count} samples, received {len(samples)}")
+            accepted = samples
+            if runner_conf.get("quality_filter_enable", True):
+                accepted, _ = filter_dplm_sequences(samples, cfg=q_cfg, expected_length=protomer.length)
+            if not accepted:
+                raise ValueError(f"DPLM {proto_name}: no sample passed quality filtering; no redraw")
+            selected = accepted[0]
+            if len(selected) != protomer.length or set(selected) - set("ACDEFGHIKLMNPQRSTVWY"):
+                raise ValueError(f"DPLM {proto_name}: invalid native sequence length/alphabet")
+            mutable = {position for _name, _slice, positions in segments for position in positions}
+            if any(selected[position] != residue for position, residue in enumerate(protomer.sequence) if position not in mutable):
+                raise ValueError(f"DPLM {proto_name}: native output changed fixed/context residues")
+            if any(len({selected[position] for position in group}) > 1 for group in protomer.tied_positions):
+                raise ValueError(f"DPLM {proto_name}: native output violates tied positions")
+            request.update(status="selected", selected_sample_index=samples.index(selected))
+            for name, segment_slice, positions in segments:
+                segment = global_config.segments[name]
+                proposed = list(segment.sequence)
+                for position in positions:
+                    proposed[position - segment_slice.start] = selected[position]
+                value = "".join(proposed)
+                identity = id(segment)
+                if identity in updates and updates[identity][1] != value:
+                    raise ValueError(f"DPLM produced inconsistent values for shared segment {name!r}")
+                updates[identity] = (name, value)
+        component["status"] = "completed"
+    except BaseException as error:
+        from astrolabe.design.runtime import outcome_is_unknown
+        active_error = error
+        component.update(status="unknown" if outcome_is_unknown(error) else "failed",
+                         error=f"{type(error).__name__}: {error}")
+        raise
+    finally:
+        try:
+            runner.shutdown()
+        except BaseException as error:
+            component["cleanup_error"] = f"{type(error).__name__}: {error}"
+            if active_error is None:
+                component["status"] = "failed"
+                raise
+            active_error.add_note(f"DPLM cleanup also failed: {error}")
+        finally:
+            path.write_text(json.dumps(component, indent=2) + "\n")
+    for name, sequence in updates.values():
+        segment = global_config.segments[name]
+        segment.sequence = sequence
+        segment.initialized_from_random = False
+    from astrolabe.initializers.base import InitializerResult
+    return InitializerResult(mode="generator", manifest_path=path)
 
 
 def reinitialize_random_segments_with_dplm(args) -> None:
     if not getattr(args, "reinitialize_random_segments_with_dplm", False):
         return
-    _apply_dplm_initializer(args)
+    from astrolabe.initializers.config import normalize_construction_config
+    normalize_construction_config(args)
+    apply_initializer(args, mutators=global_config.mutators)
+
 
 def build_initializer(args, *, mutators=None):
     """Build the configured initializer implementation."""
@@ -1266,9 +1109,9 @@ def build_initializer(args, *, mutators=None):
     )
 
     registration = InitializerRegistry.get(mode)
-    if registration.requires_mutators and mutators is None:
+    if registration.requires_mutators_for(args) and mutators is None:
         raise ValueError(
-            f"initializer.mode={mode!r} requires initialized mutators."
+            f"initializer.kind={mode!r} requires initialized mutators."
         )
     segment_plan = (
         _collect_mutable_protein_segments()
@@ -1281,42 +1124,79 @@ def build_initializer(args, *, mutators=None):
         mutators=mutators,
         segment_plan=segment_plan,
         callbacks={
+            "sequence_sampling": _apply_sequence_sampling_initializer,
             "dplm": _apply_dplm_initializer,
             "aa_set": _apply_aa_set_initializer,
             "mask_mix": _apply_mask_mix_initializer,
             "pssm": _apply_pssm_initializer,
-            "x_mix": _apply_x_mix_initializer,
         },
     )
 
 
+def _apply_sequence_sampling_initializer(args):
+    sampling = _initializer_config(args)
+    method = sampling.get("method", "random")
+    if method == "random":
+        return  # Numeric Segment construction already consumed the run RNG.
+    callbacks = {"aa_set": _apply_aa_set_initializer,
+                 "mask_mix": _apply_mask_mix_initializer, "pssm": _apply_pssm_initializer}
+    if method == "aa_set" and sampling.get("aa_set") is None and "x_fraction" not in sampling:
+        return  # All permitted amino acids, as in numeric Segment sampling.
+    return callbacks[method](args)
+
+
 def apply_initializer(args, *, mutators=None):
-    """Apply one initializer implementation to the parsed random protein segments."""
+    """Apply once; every construction attempt retains a bounded receipt."""
     mode = _resolve_initializer_mode(args)
-    initializer = build_initializer(args, mutators=mutators)
-    with event_span(
-        logger=logger,
-        component="initializer",
-        alias=mode,
-        stage="initialization",
-        step=0,
-        detail=initializer.__class__.__name__,
-    ) as span:
-        result = initializer.apply()
-        sequence_names = sorted(result.sequences)
-        event_fields = {
-            "sequence_count": len(sequence_names),
-        }
-        if sequence_names:
-            event_fields["sequence_names"] = summarize_event_items(sequence_names)
-        if result.manifest_path is not None:
-            event_fields["manifest"] = result.manifest_path
-        span.finish(
-            artifact=result.structure_path or result.manifest_path,
-            result=result.mode,
-            **event_fields,
-        )
-        return result
+    receipt = pathlib.Path(args.out_dir) / "initialization.json"
+    receipt.parent.mkdir(parents=True, exist_ok=True)
+    if receipt.exists():
+        raise RuntimeError(f"Initialization already has a receipt at {receipt}; it cannot authorize an automatic replay")
+    before = {name: proto.sequence for name, proto in global_config.protomers.items()}
+    run_id = global_config.build_runtime_context().run_id
+    numeric_sampling = mode == "sequence_sampling" or args.initializer.get("generator") == "dplm"
+    site_plan = (_collect_unique_random_protein_segments() if numeric_sampling
+                 else _collect_mutable_protein_segments())
+    if numeric_sampling:
+        mutable_sites = sum(len(positions) for segments in site_plan.values()
+                            for _name, _segment, positions in segments)
+    else:
+        sites = set()
+        for segments in site_plan.values():
+            for name, segment_slice, positions in segments:
+                sites.update((id(global_config.segments[name]), int(position - segment_slice.start)) for position in positions)
+        mutable_sites = len(sites)
+    record = {
+        "protocol": "astrolabe.initialization.v1", "kind": mode,
+        "candidate_id": f"{run_id}:initial", "run_id": run_id,
+        "seed": args.seed, "attempt": 0, "candidate_count": 1,
+        "budget": {"initial_candidate_limit": 1, "mutable_site_count": mutable_sites,
+                   "search_steps_charged": 0, "search_mutations_charged": 0,
+                   "native_sample_budget_source": "effective initializer/Mutator settings in config.yaml and component receipts"},
+        "configuration": OmegaConf.to_container(args.initializer, resolve=True),
+        "input_sequences": before, "status": "started",
+    }
+    receipt.write_text(json.dumps(record, indent=2) + "\n")
+    try:
+        initializer = build_initializer(args, mutators=mutators)
+        with event_span(logger=logger, component="initializer", alias=mode,
+                        stage="initialization", step=0, detail=initializer.__class__.__name__) as span:
+            result = initializer.apply()
+            sequences = {name: proto.sequence for name, proto in global_config.protomers.items()}
+            result = replace(result, sequences=sequences)
+            span.finish(artifact=result.structure_path or receipt, result=mode, sequence_count=len(sequences))
+        record.update(status="completed", sequences=sequences,
+                      structure_path=str(result.structure_path) if result.structure_path else None,
+                      component_manifest=str(result.manifest_path) if result.manifest_path else None)
+    except BaseException as error:
+        from astrolabe.design.runtime import outcome_is_unknown
+        record.update(status="unknown" if outcome_is_unknown(error) else "failed",
+                      error=f"{type(error).__name__}: {error}",
+                      partial_sequences={name: proto.sequence for name, proto in global_config.protomers.items()})
+        receipt.write_text(json.dumps(record, indent=2) + "\n")
+        raise
+    receipt.write_text(json.dumps(record, indent=2) + "\n")
+    return replace(result, manifest_path=receipt)
 
 
 def _uses_alphafold3_evaluator(args, stage_manager, *, current_only=False) -> bool:
@@ -1826,6 +1706,8 @@ def prepare_pipeline_state(
 ) -> PreparedPipelineState:
     """Run the legacy prelude without constructing evaluators or predictors."""
 
+    from astrolabe.initializers.config import normalize_construction_config
+    normalize_construction_config(args)
     initialize_global_config(args)
     resource_owner = ResourceOwner()
     global_config.init_const("resource_owner", resource_owner)
@@ -1835,12 +1717,17 @@ def prepare_pipeline_state(
     runtime_context = global_config.build_runtime_context()
     setup_protomers(args)
     apply_cyclization(args)
+    from astrolabe.structure_references import StructureReferences
+    global_config.init_const("structure_references", StructureReferences(OmegaConf.to_container(args.structure_references, resolve=True)))
+    if args.initializer.kind == "from_mutator":
+        # Validate the selected reference before constructing its native Mutator.
+        global_config.structure_references.resolve(args.initializer.structure).validate_sequences()
 
     mode = _resolve_initializer_mode(args)
     from astrolabe.initializers.registry import InitializerRegistry
 
     registration = InitializerRegistry.get(mode)
-    if registration.requires_mutators:
+    if registration.requires_mutators_for(args):
         return PreparedPipelineState(
             runtime_context=runtime_context,
             initializer_mode=mode,
@@ -1915,13 +1802,14 @@ def _initialize_pipeline_inputs(
     global_config.init_const("dssp_path", getattr(args, "dssp_path", None))
     global_config.init_const("usalign_path", getattr(args, "usalign_path", None))
     global_config.init_const("ananas_path", getattr(args, "ananas_path", None))
-    if getattr(args, "structure_start", None) is not None:
+    selection = getattr(args, "reference_selection", None)
+    if selection is not None and bool(selection.get("hotspot_gate", {}).get("enabled", False)):
         _init_pyrosetta_runtime()
-    structure_start_state = build_structure_start_state(
-        getattr(args, "structure_start", None),
+    reference_selection = build_reference_selection(
+        selection,
         loss_computer=loss_computer,
     )
-    global_config.init_const("structure_start", structure_start_state)
+    global_config.init_const("reference_selection", reference_selection)
 
     # Materialize standalone ligand files before the first RF3 evaluation so
     # fixed_ligand inputs can use a complete conformer source instead of a
@@ -2079,7 +1967,7 @@ def initialize_pipeline_components(args) -> Tuple[Any, Any, Any, Dict[str, "Inpu
 
 
 @native_phase("prepare")
-def _prepare_structure_start_runtime(
+def _prepare_reference_selection_runtime(
     evaluation_result,
     *,
     timing: str,
@@ -2087,7 +1975,7 @@ def _prepare_structure_start_runtime(
     runtime_config: Dict,
 ):
     runtime_config.pop("reference_gate_result", None)
-    evaluation_result, result = select_structure_start_candidate(
+    evaluation_result, result = select_reference_candidate(
         evaluation_result,
         timing=timing,
         loss_computer=loss_computer,
@@ -3145,7 +3033,7 @@ def _initialize_optimization_state(
     runtime_config: Dict,
 ) -> Tuple[Decisions, Any]:
     """Initialize the root evaluation, decisions and step-zero stage state."""
-    initial_evaluation_result = _prepare_structure_start_runtime(
+    initial_evaluation_result = _prepare_reference_selection_runtime(
         initial_evaluation_result,
         timing="step0",
         loss_computer=loss_computer,
@@ -3163,7 +3051,7 @@ def _initialize_optimization_state(
             decisions.reject_initial_assessment()
             decisions.dump_results(global_config.out_dir, incremental=True)
             raise ValueError(
-                "structure_start step0 reference gate failed: "
+                "reference_selection step0 reference gate failed: "
                 f"reference_tmscore={getattr(step0_reference_gate, 'score', None)} "
                 f"threshold={getattr(step0_reference_gate, 'threshold', None)} "
                 f"hotspot_score={getattr(step0_reference_gate, 'hotspot_score', None)} "
@@ -3387,7 +3275,7 @@ def _advance_optimization_state(
             evaluation_result = _evaluate_trajectory_proposal(
                 args, supply, stage_manager, runtime_config, step, loss_computer,
             )
-        evaluation_result = _prepare_structure_start_runtime(
+        evaluation_result = _prepare_reference_selection_runtime(
             evaluation_result,
             timing="pre_accept",
             loss_computer=loss_computer,
@@ -3564,10 +3452,7 @@ def _selects_hipae(args) -> bool:
     if args.get("stages") is not None:
         usage["stages"] = OmegaConf.to_container(args.stages, resolve=True)
     if args.get("initializer") is not None:
-        usage["initializer"] = {
-            key: args.initializer.get(key)
-            for key in ("mode", "sequence_designer", "dplm_alias")
-        }
+        usage["initializer"] = OmegaConf.to_container(args.initializer, resolve=False)
     return any(
         record["selector"] == "hipae_interface"
         for record in selected_selector_backends(args, usage)

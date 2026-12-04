@@ -51,7 +51,7 @@ _SEARCH_KEYS = frozenset(
 )
 _WEIGHTED_SCORE_MEASUREMENTS = frozenset({None, "", "score", "loss", "weighted_score"})
 _FROZEN_AF3 = "af3_frozen_confidence"
-_DURABLE_UNSAFE_INITIALIZERS = frozenset({"dplm", "structure", "rfd3"})
+_DURABLE_UNSAFE_INITIALIZERS = frozenset({"generator", "from_mutator"})
 _EXCLUDED_SCIENTIFIC_KEYS = frozenset(
     {
         "debug",
@@ -730,7 +730,7 @@ def _selected_asset_manifest(cfg: Any) -> _SelectedAssetManifest:
     files.extend(selected_files)
 
     initializer = _resolved_mapping(config.get("initializer"))
-    initializer_mode = str(initializer.get("mode") or "random").strip().lower()
+    initializer_mode = str(initializer.get("kind") or "sequence_sampling").strip().lower()
     components.append(
         _AssetComponent(
             f"initializer:{initializer_mode}",
@@ -1192,8 +1192,8 @@ def _validate_static_preflight(run_module: Any, args: Any):
             "configured refinement does not support "
             "mutator.stack_pre_update_max_entropy without stack_pre_update"
         )
-    if getattr(args, "structure_start", None) is not None:
-        raise ValueError("configured refinement does not support structure_start")
+    if getattr(args, "reference_selection", None) is not None:
+        raise ValueError("configured refinement does not support reference_selection")
     if bool(getattr(args, "enable_pyrosetta", False)) and search_execution.get("mode") != "isolated":
         raise ValueError(
             "configured refinement cannot persist live PyRosetta poses"
@@ -1560,19 +1560,10 @@ def _resolved_active_config(
 
     initializer = filtered.get("initializer")
     if isinstance(initializer, Mapping):
-        raw_mode = str(initializer.get("mode") or "random").strip().lower()
-        mode = {
-            "rfd-3": "rfd3",
-            "start-from-structure": "structure",
-            "start_from_structure": "structure",
-            "existing-structure": "structure",
-            "existing_structure": "structure",
-        }.get(raw_mode, raw_mode)
+        mode = initializer.get("generator")
         selected_initializer = dict(initializer)
         if mode != "rfd3":
             selected_initializer.pop("rfd3", None)
-        if mode != "structure":
-            selected_initializer.pop("structure", None)
         filtered["initializer"] = selected_initializer
 
     # Recompute environment requirements after inactive component sections were

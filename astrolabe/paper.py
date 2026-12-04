@@ -252,16 +252,14 @@ def _framework(cfg, ns):
         if ns.framework and OmegaConf.select(cfg, "pre_eval_hooks.af3_antibody_msa_cache") is not None:
             cfg.pre_eval_hooks.af3_antibody_msa_cache.af3_turboab_db_subset = "VHH" if name == "vhh_7eow" else "IgG"
         initialization = ns.cdr_initializer or OmegaConf.select(cfg, "paper_protocol.cdr_initializer")
-        if initialization == "all-x":
-            cfg.initializer.mode = "x_mix"
-            cfg.initializer.x_fraction = 1.0
-        elif initialization == "ser-tyr":
-            cfg.initializer.mode = "aa_set"
-            cfg.initializer.aa_set = "SY"
-        elif initialization == "all-ala":
-            cfg.initializer.mode = "all_a"
-        elif initialization == "random":
-            cfg.initializer.mode = "random"
+        sampling = {
+            "all-x": {"method": "aa_set", "x_fraction": 1.0},
+            "ser-tyr": {"method": "aa_set", "aa_set": "SY"},
+            "all-ala": {"method": "aa_set", "aa_set": "A"},
+            "random": {"method": "random"},
+        }.get(initialization)
+        if sampling is not None:
+            cfg.initializer = {"kind": "sequence_sampling", "sampling": sampling}
 
 
 def _prepare_parent_redesign(cfg, path, binder_chain="A", target_chain="B"):
@@ -303,8 +301,15 @@ def _prepare_parent_redesign(cfg, path, binder_chain="A", target_chain="B"):
     with open_dict(cfg):
         cfg.seqs.A = " ".join(statement)
         cfg.seqs.B = "+" + "".join(seq1(res.resname, custom_map={"MSE": "M"}) for res in target)
-        cfg.initializer.structure.source = str(path)
-        cfg.initializer.structure.chain_map = {"A": binder_chain, "B": target_chain}
+        if cfg.named_files is None:
+            cfg.named_files = {}
+        cfg.named_files.parent_backbone = str(path)
+        cfg.structure_references.parent_backbone = {
+            "file": "parent_backbone", "oligo": "AB",
+            "chain_map": {binder_chain: "A", target_chain: "B"},
+            "sequence_policy": "length_only",
+        }
+        cfg.initializer.structure = "parent_backbone"
         cfg.paper_protocol.fixed_parent_interface_positions = fixed
         cfg.paper_protocol.parent_interface_cutoff_angstrom = 4.0
 

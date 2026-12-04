@@ -8,10 +8,6 @@ from astrolabe.evaluators.utils import StandardScores
 from astrolabe.structure_processors.base import run_nested_predocker_on_scores
 from astrolabe.structure_processors.delivery import verify_score_structure_inputs
 
-SUPPLEMENTAL_STRUCTURE_START_REFERENCE = "structure_start_reference"
-SUPPLEMENTAL_STRUCTURE_SOURCES = {
-    SUPPLEMENTAL_STRUCTURE_START_REFERENCE,
-}
 
 
 @dataclass(frozen=True)
@@ -24,6 +20,7 @@ class SupplementalStructureScores:
 class StructureInputScores:
     primary: StandardScores
     supplemental: tuple[SupplementalStructureScores, ...] = ()
+    skipped: tuple[dict, ...] = ()
 
 
 def normalize_supplemental_structures(value: Any) -> tuple[str, ...]:
@@ -40,15 +37,11 @@ def normalize_supplemental_structures(value: Any) -> tuple[str, ...]:
 
     normalized: list[str] = []
     for item in items:
-        source = str(item).strip().lower()
+        source = str(item).strip()
         if not source:
             continue
-        if source not in SUPPLEMENTAL_STRUCTURE_SOURCES:
-            allowed = ", ".join(sorted(SUPPLEMENTAL_STRUCTURE_SOURCES))
-            raise ValueError(
-                f"supplemental_structures entries must be one of: {allowed}; "
-                f"got {item!r}."
-            )
+        if source == "structure_start_reference":
+            raise ValueError("structure_start_reference must be migrated to explicit structure reference names")
         if source not in normalized:
             normalized.append(source)
     return tuple(normalized)
@@ -68,23 +61,19 @@ def prepare_structure_input_scores(
         input_role="primary",
         predocker_runner=predocker_runner,
     )
-    supplemental = tuple(
-        SupplementalStructureScores(
-            source=source,
-            scores=_maybe_predock(
-                predocker,
-                _resolve_supplemental_structure_scores(
-                    evaluation_scores,
-                    source,
-                    mutator_name,
-                ),
-                input_role=source,
-                predocker_runner=predocker_runner,
-            ),
-        )
-        for source in normalize_supplemental_structures(supplemental_structures)
-    )
-    return StructureInputScores(primary=primary, supplemental=supplemental)
+    supplemental, skipped = [], []
+    for source in normalize_supplemental_structures(supplemental_structures):
+        reference = global_config.structure_references.resolve(source)
+        if not reference.oligo:
+            raise ValueError(f"{mutator_name}: structure reference {source!r} needs an oligo")
+        if reference.oligo not in evaluation_scores.names:
+            skipped.append({"source": source, "status": "skipped", "reason": "oligomer_not_in_request"})
+            continue
+        scores = _resolve_supplemental_structure_scores(evaluation_scores, source, mutator_name)
+        supplemental.append(SupplementalStructureScores(source, _maybe_predock(
+            predocker, scores, input_role=source, predocker_runner=predocker_runner,
+        )))
+    return StructureInputScores(primary, tuple(supplemental), tuple(skipped))
 
 
 def _maybe_predock(
@@ -109,43 +98,8 @@ def _resolve_supplemental_structure_scores(
     source: str,
     mutator_name: str,
 ) -> StandardScores:
-    if source == SUPPLEMENTAL_STRUCTURE_START_REFERENCE:
-        return _structure_start_reference_scores(evaluation_scores, mutator_name)
-    raise AssertionError(f"Unhandled supplemental structure source: {source}")
-
-
-def _structure_start_reference_scores(
-    evaluation_scores: StandardScores,
-    mutator_name: str,
-) -> StandardScores:
-    try:
-        state = global_config.structure_start
-    except RuntimeError as exc:
-        raise ValueError(
-            f"{mutator_name} supplemental_structures='structure_start_reference' "
-            "requires global_config.structure_start to be initialized."
-        ) from exc
-    if state is None or getattr(state, "reference_scores", None) is None:
-        raise ValueError(
-            f"{mutator_name} supplemental_structures='structure_start_reference' "
-            "requires structure_start references."
-        )
-
-    reference_scores = state.reference_scores
-    reference_paths = getattr(reference_scores, "complex_paths", {}) or {}
-    reference_names = set(getattr(reference_scores, "names", []) or [])
-    missing = [
-        oligo_name
-        for oligo_name in evaluation_scores.names
-        if oligo_name not in reference_names or oligo_name not in reference_paths
-    ]
-    if missing:
-        missing_list = ", ".join(missing)
-        available = ", ".join(sorted(str(k) for k in reference_paths)) or "<none>"
-        raise ValueError(
-            f"{mutator_name} supplemental_structures='structure_start_reference' is "
-            f"missing structure_start reference(s) for oligo(s): {missing_list}. "
-            f"Available references: {available}."
-        )
-
-    return reference_scores.filter_by_oligomer(list(evaluation_scores.names))
+    references = global_config.structure_references
+    reference = references.resolve(source)
+    scores = reference.scores()
+    selected = [name for name in evaluation_scores.names if name in scores.names]
+    return scores.filter_by_oligomer(selected)

@@ -339,9 +339,9 @@ class ProtenixEvaluator(Evaluator):
         return path if path.is_file() else None
 
     @staticmethod
-    def _structure_start_soft_select_enabled() -> bool:
+    def _reference_soft_select_enabled() -> bool:
         try:
-            state = global_config.structure_start
+            state = global_config.reference_selection
         except RuntimeError:
             return False
         config = getattr(state, "config", None)
@@ -621,7 +621,7 @@ class ProtenixEvaluator(Evaluator):
         step = int(getattr(global_config, "step", 0) or 0)
         dataset_name = f"step_{step:03d}"
         structures_dir = structure_directory(global_config.out_dir, getattr(self, "alias", None))
-        soft_select_candidates = self._structure_start_soft_select_enabled()
+        soft_select_candidates = self._reference_soft_select_enabled()
         candidate_payloads: dict[int, dict[str, dict]] = defaultdict(
             lambda: {
                 "plddt": {},

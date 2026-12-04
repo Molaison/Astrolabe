@@ -65,7 +65,7 @@ AF3_MCMC_TEMPLATE_SCHEMA = "astrolabe.portable-native.af3-mcmc-template/v1"
 SCIENTIFIC_CONFIG_SCHEMA = "astrolabe.portable-native.scientific-config/v3"
 
 _RECOVERY_KEYS = frozenset({"mode", "resume"})
-_MODEL_INITIALIZERS = frozenset({"dplm", "structure", "rfd3"})
+_MODEL_INITIALIZERS = frozenset({"generator", "from_mutator"})
 _UNSUPPORTED_STAGE_FIELDS = (
     "_entrance",
     "transition_consistency_gate",
@@ -310,34 +310,9 @@ def _resolved_child(value: Any, *, name: str, path: str) -> Any:
 
 
 def _selected_initializer_payload(args: Any) -> dict[str, Any]:
+    from astrolabe.initializers.config import normalize_initializer
     initializer = getattr(args, "initializer", None)
-    mode = _resolved_child(initializer, name="mode", path="initializer")
-    if not isinstance(mode, str) or not mode:
-        raise UnsupportedPortableNativeProfile(
-            "selected initializer.mode must resolve to a non-empty string"
-        )
-    mode = mode.strip().lower()
-    field_names = {
-        "random": (),
-        "all_a": (),
-        "aa_set": ("aa_set",),
-        "mask_mix": ("mask_fraction", "aa_set"),
-        "pssm": ("pssm",),
-        "x_mix": ("x_fraction", "aa_set"),
-        "dplm": (),
-        "structure": (),
-        "rfd3": (),
-    }
-    if mode not in field_names:
-        raise UnsupportedPortableNativeProfile(
-            f"portable native cannot resolve initializer mode {mode!r}"
-        )
-    payload = {"mode": mode}
-    for name in field_names[mode]:
-        value = _resolved_child(initializer, name=name, path="initializer")
-        if value is not None:
-            payload[name] = value
-    return payload
+    return normalize_initializer(_resolved_node(initializer, path="initializer"))
 
 
 def _selected_loss_payload(args: Any, stage: Mapping[str, Any]) -> dict[str, Any]:
@@ -1078,7 +1053,7 @@ def _active_loss_tool_keys(args: Any) -> tuple[str, ...]:
         {
             "enable_pyrosetta": False,
             "post_eval_hooks": {},
-            "initializer": {"mode": "random"},
+            "initializer": {"kind": "sequence_sampling", "sampling": {"method": "random"}},
             "evaluator": {"evaluator_terms": {}},
             "mutator": {"mutator_terms": {}},
             "predocker": {"predocker_terms": {}},
@@ -1433,12 +1408,12 @@ def _initializer_mode(args: Any, run_module: Any) -> str:
         mode = resolver(args)
     else:
         initializer = getattr(args, "initializer", None)
-        mode = getattr(initializer, "mode", None)
+        mode = getattr(initializer, "kind", None)
         if mode is None and isinstance(initializer, Mapping):
-            mode = initializer.get("mode")
+            mode = initializer.get("kind")
     if not isinstance(mode, str) or not mode:
         raise UnsupportedPortableNativeProfile(
-            "portable native requires an explicit initializer.mode"
+            "portable native requires an explicit initializer.kind"
         )
     return mode.strip().lower()
 
@@ -1582,9 +1557,9 @@ def validate_portable_native_profile(
         raise UnsupportedPortableNativeProfile(
             "portable native does not support PyRosetta Pose state"
         )
-    if getattr(args, "structure_start", None) is not None:
+    if getattr(args, "reference_selection", None) is not None:
         raise UnsupportedPortableNativeProfile(
-            "portable native does not support structure_start/reference transactions"
+            "portable native does not support reference_selection/reference transactions"
         )
 
     mutator = getattr(args, "mutator", None)
@@ -1621,11 +1596,11 @@ def validate_portable_native_profile(
         registration = InitializerRegistry.get(mode)
     except Exception as error:
         raise UnsupportedPortableNativeProfile(
-            f"portable native cannot validate initializer.mode={mode!r}"
+            f"portable native cannot validate initializer.kind={mode!r}"
         ) from error
     if registration.requires_mutators:
         raise UnsupportedPortableNativeProfile(
-            f"portable native initializer.mode={mode!r} requires model-owned mutators"
+            f"portable native initializer.kind={mode!r} requires model-owned mutators"
         )
     if bool(getattr(args, "reinitialize_random_segments_with_dplm", False)):
         raise UnsupportedPortableNativeProfile(
@@ -2537,7 +2512,7 @@ def af3_mcmc_single_child_template() -> dict[str, Any]:
         "steps": 2,
         "types": {"A": "p"},
         "seqs": {"A": "ACDEFGHIKLMN"},
-        "initializer": {"mode": "random"},
+        "initializer": {"kind": "sequence_sampling", "sampling": {"method": "random"}},
         "evaluator": {
             "evaluator_terms": {
                 "af3": {

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from omegaconf import OmegaConf
+
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
@@ -41,6 +43,10 @@ def analyze_runtime_usage(task_cfg: Any) -> RuntimeUsage:
     if not isinstance(task_cfg, Mapping):
         return RuntimeUsage()
 
+    from astrolabe.initializers.config import normalize_construction_config
+    from copy import deepcopy
+    task_cfg = OmegaConf.to_container(task_cfg, resolve=False) if OmegaConf.is_config(task_cfg) else deepcopy(task_cfg)
+    normalize_construction_config(task_cfg)
     evaluator_terms = _terms(task_cfg, "evaluator", "evaluator_terms")
     mutator_terms = selected_mutator_terms(task_cfg)
     predocker_terms = _terms(task_cfg, "predocker", "predocker_terms")
@@ -255,19 +261,8 @@ def _used_mutator_aliases(task_cfg: Mapping[str, Any]) -> list[str]:
             note_many(default_mutators)
     initializer = task_cfg.get("initializer") or {}
     if isinstance(initializer, Mapping):
-        mode = str(initializer.get("mode") or "").strip().lower()
-        if mode == "dplm" and initializer.get("dplm_alias"):
+        if initializer.get("generator") == "dplm" and initializer.get("dplm_alias"):
             note_many([str(initializer["dplm_alias"])])
-        if mode in {
-            "structure",
-            "start_from_structure",
-            "start-from-structure",
-            "existing_structure",
-            "existing-structure",
-            "rfd3",
-            "rfd-3",
-        }:
-            alias = str(initializer.get("sequence_designer") or "").strip()
-            if alias:
-                note_many([alias])
+        if initializer.get("mutator"):
+            note_many([str(initializer["mutator"])])
     return ordered

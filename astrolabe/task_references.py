@@ -196,30 +196,25 @@ def validate_references(values, *, check_paths, fail):
                 elif config is not None:
                     site_check(config, f"binding_site.{oligo}", [oligo])
 
-    raw_start = values.get("structure_start")
-    if isinstance(raw_start, Mapping) and not _contains_unresolved(raw_start):
-        from astrolabe.structure_start_config import StructureStartConfig
-        try:
-            start = StructureStartConfig.from_raw(raw_start)
-        except (ValueError, TypeError):
-            start = None  # Existing coordinator reports schema errors precisely.
-        if start:
-            for oligo, ref in start.references.items():
-                path = f"structure_start.references.{oligo}"
-                if "seqs" in values and set(oligo) - seqs.keys():
-                    fail(path, "references unknown protomers")
-                if ref.structure_alias not in files:
-                    fail(path + ".structure_alias", f"undefined named-file alias {ref.structure_alias!r}")
-                    continue
-                if sorted(ref.chain_map.values()) != sorted(oligo):
-                    fail(path + ".chain_map", "must map input chains to exactly the oligomer protomers")
-                data = structure(ref.structure_alias)
-                if data is not None:
-                    for chain, proto in ref.chain_map.items():
-                        if chain not in data:
-                            fail(path + ".chain_map", f"reference has no chain {chain!r}")
-                        elif bounds.get(proto) is not None and len(data[chain][1]) > bounds[proto]:
-                            fail(path, f"reference chain {chain!r} exceeds protomer {proto!r} length")
+    references = values.get("structure_references") or {}
+    for name, ref in references.items():
+        if not isinstance(ref, Mapping) or _contains_unresolved(ref):
+            continue
+        path = f"structure_references.{name}"
+        alias = ref.get("file")
+        mapping = ref.get("chain_map") or {}
+        if "seqs" in values and set(mapping.values()) - seqs.keys():
+            fail(path, "references unknown protomers")
+        if alias not in files:
+            fail(path + ".file", f"undefined named-file alias {alias!r}")
+            continue
+        data = structure(alias)
+        if data is not None:
+            for chain, proto in mapping.items():
+                if chain not in data:
+                    fail(path + ".chain_map", f"reference has no chain {chain!r}")
+                elif bounds.get(proto) is not None and len(data[chain][1]) != bounds[proto]:
+                    fail(path, f"reference chain {chain!r} length differs from protomer {proto!r} length")
 
     ligand = values.get("ligand_resnames")
     if ligand is not None and not _unresolved(ligand):

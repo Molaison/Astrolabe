@@ -104,9 +104,9 @@ def validate_config(cfg):
             raise ValueError("Supply explicit standard protein sequences (including any fixed '+' segments)")
     if not all(t.startswith("+") for t in str(cfg.seqs.B).split()):
         raise ValueError("All target B segments must be fixed with '+'")
-    if cfg.structure_start is not None or cfg.get("post_eval_hooks"):
+    if cfg.reference_selection is not None or cfg.get("post_eval_hooks"):
         # Do not silently bypass native reference gates or introduce unmatched repacking.
-        if cfg.structure_start is not None or any(bool(v.get("enabled", False)) for v in cfg.post_eval_hooks.values() if hasattr(v, "get")):
+        if cfg.reference_selection is not None or any(bool(v.get("enabled", False)) for v in cfg.post_eval_hooks.values() if hasattr(v, "get")):
             raise ValueError("Reference gates/post-eval hooks are not supported by this executor")
     stage = cfg.stages.default
     if list(stage.oligo) != ["AB"] or int(stage.mutation_num) <= 0:
@@ -500,7 +500,7 @@ def worker_init(config_yaml, output, socket_path):
     from astrolabe.protein_beam_inputs import preserve_fixed_target_homology
     preserve_fixed_target_homology(cfg, gc.protomers["B"])
     gc.init_const("num_tokens", {"AB": sum(p.length for p in gc.protomers.values())})
-    gc.init_const("structure_start", None)
+    gc.init_const("reference_selection", None)
     gc.set_variable("ignored_complexes", [])
     gc.set_variable("negative_design_complexes", [])
     gc.set_variable("mutation_num", int(cfg.stages.default.mutation_num))

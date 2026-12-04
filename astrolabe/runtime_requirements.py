@@ -141,6 +141,10 @@ def _opendde_config_path(value: Any) -> str | None:
 
 
 def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> dict:
+    from copy import deepcopy
+    from astrolabe.initializers.config import normalize_construction_config
+    task_cfg = deepcopy(task_cfg)
+    normalize_construction_config(task_cfg)
     req_env_keys: set[str] = set()
     req_repo_files: set[str] = set()
     req_env_repo_files: set[tuple[str, str, str]] = set()
@@ -179,7 +183,7 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
     )
     initializer_cfg = task_cfg.get("initializer") if isinstance(task_cfg, dict) else {}
     initializer_mode = (
-        str((initializer_cfg or {}).get("mode") or "").strip().lower()
+        str((initializer_cfg or {}).get("generator") or "").strip().lower()
         if isinstance(initializer_cfg, dict)
         else ""
     )
@@ -498,16 +502,9 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
         {**dplm_defaults, **term} for term in mutator_terms_used.values()
         if str(term.get("_type") or "").strip().lower() == "dplm"
     ]
-    if initializer_mode == "dplm" and not initializer_cfg.get("dplm_alias"):
-        section = task_cfg.get("mutator") or {}
-        terms = section.get("mutator_terms") or {}
-        order = [*(section.get("enabled_aliases") or ()), *terms]
-        first_dplm = next(
-            (terms[alias] for alias in order if isinstance(terms.get(alias), dict)
-             and str(terms[alias].get("_type") or "").lower() == "dplm"),
-            {},
-        )
-        dplm_options.append({**dplm_defaults, **first_dplm, **(initializer_cfg.get("dplm") or {})})
+    if initializer_mode == "dplm":
+        from astrolabe.initializers.config import dplm_runner_configuration
+        dplm_options.append(dplm_runner_configuration(task_cfg, resolve=False))
     for options in dplm_options:
         for field in ("python_bin", "repo_path"):
             key = f"subprocess_envs.dplm.{field}"
@@ -707,7 +704,10 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
             }
 
     # Loss requirements (external tools)
-    if loss_types & TMSCORE_LOSSES or any(
+    reference_selection = task_cfg.get("reference_selection") or {}
+    if reference_selection and reference_selection.get("hotspot_gate", {}).get("enabled", False):
+        req_imports.add("pyrosetta")
+    if (reference_selection and reference_selection.get("reference_tmscore", {}).get("enabled", True)) or loss_types & TMSCORE_LOSSES or any(
         isinstance(stage, dict) and stage.get("transition_consistency_gate") is not None
         for stage in (task_cfg.get("stages") or {}).values()
     ):

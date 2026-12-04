@@ -967,8 +967,8 @@ def _run_rna_scientific_composition(
                                        args.evaluator.evaluator_terms[evaluator_alias], alias=evaluator_alias)
     if int(af3_conf.num_seeds) != 1:
         raise ValueError("Archived RNA beam search uses exactly one fixed AF3 seed")
-    if args.get("structure_start") is not None:
-        raise ValueError("RNA beam search re-predicts its starting sequence; remove structure_start")
+    if args.get("reference_selection") is not None:
+        raise ValueError("RNA beam search re-predicts its starting sequence; remove reference_selection")
 
     output = Path(out_dir).expanduser().resolve()
     args._set_flag("allow_objects", True)
@@ -1093,7 +1093,7 @@ def _run_rna_scientific_composition(
     protomer = global_config.protomers["A"]
     initial_sequence = _sequence_key(protomer, global_config.segments)
     global_config.init_const("num_tokens", {oligo: sum(global_config.protomers[name].length for name in oligo)})
-    global_config.init_const("structure_start", None)
+    global_config.init_const("reference_selection", None)
     global_config.set_variable("ignored_complexes", [])
     global_config.set_variable("negative_design_complexes", [])
     global_config.set_variable("mutation_num", sum(proto.mutable_length for proto in global_config.protomers.values()))

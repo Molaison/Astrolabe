@@ -57,7 +57,10 @@ exclude_AA:
 covalent_bonds: []
 aa_bias: null
 named_files: null
-structure_start: null
+# structure_start is read only by the migration boundary.
+structure_references: {}
+reference_selection: null
+structure_start: null  # Deprecated input-only placeholder; migration removes it.
 raw_model_results_dir: null
 loss:
   loss_terms: {}

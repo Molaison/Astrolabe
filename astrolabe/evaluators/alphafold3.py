@@ -252,7 +252,7 @@ class AlphaFold3Evaluator(Evaluator):
             if hasattr(self, "pre_eval_hooks_config"):
                 request.pre_eval_hooks_config = copy.deepcopy(self.pre_eval_hooks_config)
             context = {}
-            for name in ("step", "out_dir", "num_tokens", "protomers", "pre_eval_hooks", "structure_start"):
+            for name in ("step", "out_dir", "num_tokens", "protomers", "pre_eval_hooks", "reference_selection"):
                 try:
                     context[name] = getattr(global_config, name)
                 except RuntimeError:
@@ -480,9 +480,9 @@ class AlphaFold3Evaluator(Evaluator):
         return tuple(specs)
 
     @staticmethod
-    def _structure_start_soft_select_enabled(context=global_config) -> bool:
+    def _reference_soft_select_enabled(context=global_config) -> bool:
         try:
-            state = context.structure_start
+            state = context.reference_selection
         except (RuntimeError, AttributeError):
             return False
         config = getattr(state, "config", None)
@@ -615,7 +615,7 @@ class AlphaFold3Evaluator(Evaluator):
             structure_path = structure_directory(self._context.out_dir, getattr(self, "alias", None))
 
         complex_dump_paths = {}
-        soft_select_candidates = self._structure_start_soft_select_enabled(self._context)
+        soft_select_candidates = self._reference_soft_select_enabled(self._context)
         candidate_payloads: dict[tuple[int, int], dict[str, dict]] = defaultdict(
             lambda: {
                 "plddt": {},
@@ -725,7 +725,7 @@ class AlphaFold3Evaluator(Evaluator):
 
             if soft_select_candidates:
                 candidate_keys_by_oligo[oligo_name] = set()
-            candidate_dir = self.output_dir / jobname / "structure_start_candidates"
+            candidate_dir = self.output_dir / jobname / "reference_candidates"
             for results_for_seed in outputs[oligo_name] if soft_select_candidates else ():
                 seed = int(results_for_seed.seed)
                 for sample_idx, inference_result in enumerate(results_for_seed.inference_results):

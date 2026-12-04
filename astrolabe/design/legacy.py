@@ -368,7 +368,7 @@ _SNAPSHOT_CONSTANTS = frozenset(
         "per_residue_scores",
         "protenix_constraint",
         "skip_complex_poses",
-        "structure_start",
+        "reference_selection",
         "use_metropolis_acceptance",
         "user_ccd",
     }

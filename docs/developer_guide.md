@@ -130,7 +130,8 @@ astrolabe/run_config_lifecycle.py
                                  persisted config normalization/pruning
 astrolabe/core/              输入、protomer/chain/structure 等 domain model
 astrolabe/initializers/       第一个序列/结构状态
-astrolabe/structure_start.py 输入结构的 reference/select/gate 语义
+astrolabe/structure_references.py named-file 结构引用
+astrolabe/reference_selection.py 引用的 select/gate 消费端
 astrolabe/stage_manager.py   当前 stage 的解析和可见设置
 astrolabe/stage_transaction.py
                                  stage entry 的 plan/attempt/decision/commit/rollback
@@ -365,7 +366,7 @@ initialize_pipeline_components(args)
   -> global config / protomers / cyclization
   -> initializer
   -> mutators / LossEngine / StageManager / evaluators / predockers
-  -> structure_start state
+  -> shared structure references / reference selection
 load_or_evaluate_initial()
   -> StandardScores -> post-eval hooks -> final score snapshot
 run_optimization_loop()
@@ -494,8 +495,8 @@ decision Metropolis acceptance，不能和 backend sampling temperature 合并�
 
 `parse_arguments()` 根据所有 stage 计算真正使用的 aliases：
 
-- mutator aliases 来自 `stages.*.mutators`；structure/RFD3 initializer 的
-  `initializer.sequence_designer` 也强制加入。
+- mutator aliases 来自 `stages.*.mutators`；初始化使用的
+  `initializer.mutator` 和 `initializer.dplm_alias` 也强制加入。
 - evaluator aliases 来自 stage evaluator、default fallback，以及 transition gate
   自己指定的 evaluator。
 - predocker aliases 由实际 runtime usage 分析得到。
@@ -557,36 +558,121 @@ input、chain resolution 和 structure parsing。
 
 ### 4.2 Initializer
 
-Owner：`astrolabe/initializers/`；`run.build_initializer()` 只负责选择和 wiring。
+Owner：`astrolabe/initializers/`。Registry 只注册 `sequence_sampling`、
+`from_mutator`、`generator`；`run.build_initializer()` 负责装配，
+`initializers/config.py::normalize_construction_config()` 是 CLI、startup、
+环境规划和保存配置共同调用的唯一迁移边界。预演和持久化输出使用 canonical 字段。
 
-当前 mode 包括 `random`、`dplm`、`aa_set`、`mask_mix`、`pssm`、`all_a`、
-`x_mix`、`structure`、`rfd3`。每一种“第一条序列如何产生”的策略都是
-`Initializer`，返回 `InitializerResult`。
+```yaml
+# 三种独立选择；下面三个 initializer 块是替代关系。
+initializer:
+  kind: sequence_sampling
+  sampling: {method: aa_set, aa_set: AGST, x_fraction: 0.0}
 
-结构型 initializer 的合同：
+# initializer:
+#   kind: from_mutator
+#   mutator: initial_mpnn             # 已声明的 Mutator alias
+#   structure: seed_reference
 
-- `initializer.sequence_designer` 必须指向具备 structure-based design capability 的
-  mutator alias，即使该 alias 不在 stage mutators 中也会被构建和持久化。
-- `initializer.structure` / `initializer.rfd3` 持有 source、`chain_map`、必要时
-  `motif_map` 与 partial mapping 语义。
-- 只替换 mutable protein positions；fixed segment、locked position 和 covalent
-  endpoint 不因初始化被偷偷解锁。
-- RFD3 先生成结构，再复用同一个 structure-to-sequence 路径，不创建第二套 inverse
-  folding pipeline。
+# initializer:
+#   kind: generator
+#   generator: rfd3                   # 或 dplm
+#   mutator: null                     # RFD3 可显式指定后置 Mutator
+#   rfd3:
+#     chain_map: {A: A}
+#     specification: {length: '120'}
+```
 
-扩展 initializer 时，在 `initializers/registry.py` 注册对应实现，
-由既有 `build_initializer()` 路径装配。声明 runtime requirements，
-确保 initializer-only mutator 不被 pruning，并验证 fixed/mapping/manifest/output。
+`random`、`aa_set`、`mask_mix`、`pssm` 是同一采样机制的参数。
+`all_a` 对应 `aa_set: A`；`x_mix` 对应 `aa_set` 的 `x_fraction`。
+采样继续使用 run seed 和已有 numeric Segment 构造的 RNG，不创建第二个 seed owner。
+`mask_mix` 保留原有按 protomer 取固定 mask 数的逻辑，`x_fraction` 是逐位置 Bernoulli 概率。
+只有数值长度声明的可变蛋白 segment 被采样；fixed、locked、PTM 和 covalent endpoint
+不因此解锁。`from_mutator` 使用已有 `design_initial_sequences()`，不是另一套 inverse folding。
+Initializer-only alias 也会进入依赖规划、运行装配和保存配置。
 
-### 4.3 `structure_start`
+RFD3 使用已有 runner 产生结构和 native sequence；`mutator: null` 消费同一输出的序列头，
+固定/context 残基不一致或 native 序列非法时失败。指定 `mutator` 才执行后置序列设计。
+DPLM 没有坐标，因此拒绝后置 structure Mutator；每个 protomer 只请求一份显式大小的 native bank，
+使用 `run seed + protomer index`，选第一条通过已声明 quality filter 的样本。
+不启用失败后重抽、raw fallback 或空结果保留原随机序列。
 
-Owner：`astrolabe/structure_start.py`。它与 initializer 不同：initializer 决定
-第一个设计 sequence/structure state；`structure_start` 决定现有结构怎样作为
-reference、candidate selection 或 step-0/pre-accept gate。
+新增/迁移参数的消费合同：
 
-其配置和结果必须通过 `StructureStartConfig/State` 与 `ReferenceGateResult` 流动，
-reference score 字段由 shared decision context 注入。不要把 reference gate 偷塞进
-initializer 或任务 CLI。
+| 参数 | 消费端 | 意义 | 单位 | 方向 | 范围 | 默认 | 验收 |
+|---|---|---|---|---|---|---|---|
+| `initializer.kind` | initializer registry | 初态构造机制 | enum | 选择 | 三种 canonical kind | `sequence_sampling` | CLI effective config |
+| `sampling.method` | sampling callback | 序列采样参数族 | enum | 选择 | random/aa_set/mask_mix/pssm | random | 固定 seed 实际序列 |
+| `sampling.aa_set` | aa_set/mask_mix | 显式残基集合；aa_set 也支持 segment overrides | canonical AA | 集合 | 非空合法字母 | 允许的随机字母表 | mutable/fixed 检查 |
+| `sampling.x_fraction` | aa_set | 位置替换为 X 的概率 | fraction | 越大期望 X 越多 | [0,1] | 0 | 0/1 边界和可复现序列 |
+| `sampling.mask_fraction` | mask_mix | 精确选择位置的比例 | fraction | 越大 mask 数越多 | [0,1] | 必填 | 固定 mask 数 |
+| `sampling.pssm` | pssm sampler | 原有按 protomer 的残基权重表/文件 | relative weight | 越大相对概率越高 | 原有合法非负权重、长度合同 | 必填 | 实际采样与固定位置 |
+| `initializer.mutator` | Mutator registry | 初始化/后置设计 alias | alias | 选择 | 声明 structure-initialization capability | from_mutator 必填；generator 无 | 预检与原生模型验收分开 |
+| `initializer.generator` | generator adapter | 既有生成后端 | enum | 选择 | dplm/rfd3 | generator 必填 | CLI 选择及 native canary |
+| `initializer.structure` | shared reference registry | 复用结构引用名 | reference ID | 选择 | 已声明引用 | from_mutator 必填 | named-file/chain/length 检查 |
+| `rfd3.n_batches/sample_index` | RFD3 runner/selection | 请求批数与采用的 native 输出 | count/index | 批数增加预算；index 选择 | 正整数/非负整数且输出存在 | 1/0 | manifest、native canary |
+| `dplm.num_samples` | DPLM runner | 每个 protomer 的 native bank 大小 | count | 越大请求样本越多 | 正整数 | 既有 DPLM defaults | request receipt，无重抽 |
+
+每次初始化保留 `initialization.json`（`astrolabe.initialization.v1`）：kind、run/candidate
+identity、seed、预算、输入/结果序列、组件产物和 terminal status。`started` 是未完成，
+`failed` 不等于成功，`unknown` 不授权重放；已有 receipt 的初态不会自动重做。
+Native 多样本仍由各 runner 的回执和配置描述，不伪造未观测的 sample identity。
+`InitializerResult.kind` 是 canonical mechanism；原序列化 `mode` 字段保留用于旧 receipt 解码。
+
+### 4.3 共享结构引用和 reference selection
+
+`structure_references.py::StructureReferences` 是 run-scoped 引用对象，文件只由 `named_files`
+注册；author chain/residue identity 保留。需要 oligomer 坐标时只创建一份明确 chain-map 的 PDB
+投影。引用没有预测置信度，不填造 pLDDT。
+
+```yaml
+named_files:
+  seed_file: ./input.pdb
+structure_references:
+  seed_reference:
+    file: seed_file
+    oligo: AB
+    chain_map: {X: A, Y: B}
+    sequence_policy: length_only
+reference_selection:
+  mode: repredict_gate              # 或 soft_select
+  references: [seed_reference]
+  gate_timing: [step0, pre_accept]
+  aggregate: min
+  reference_tmscore: {enabled: true, threshold: 0.85}
+  hotspot_gate:
+    enabled: false
+    expression: pair_hotspot_support
+    floor: 0.25
+    reference_fraction: 0.8
+    tolerance: 0.05
+```
+
+同一个引用供 `initializer.structure`、Mutator 的 `supplemental_structures: [seed_reference]`、
+Predocker 的 `align(<seed_reference>, AB, by={X,A})` 和 reference gate/soft-select 消费。
+多 oligomer supplemental 引用按当前请求过滤；不属于当前请求的项在返回对象 `.skipped` 中给出原因。
+`structure_start.py` 不再拥有状态或循环，只保留旧 score-context import 的委托。
+`from_mutator` 在构建原生 Mutator 前也通过共享引用核对链、长度及 `sequence_policy`；
+`strict` 要求当前初始序列相同，`length_only` 允许在相同长度的骨架上重新设计序列。
+原有 USalign 双向归一化 TM-score、hotspot expression 和阈值公式、稳定 candidate-index
+排序、decision-context 字段继续由 `reference_selection.py` 消费，不是配置占位。
+Soft-select 需要发布 candidate scores 的 AF3/Protenix 路径；sequence-only evaluator 不能提供 TM 坐标。
+
+| 参数 | 消费端 | 意义 | 单位 | 方向 | 范围 | 默认 | 验收 |
+|---|---|---|---|---|---|---|---|
+| `structure_references.<id>.file/chain_map/oligo` | shared registry | 文件 alias、author chain 到 protomer、目标 assembly | ID/mapping | 显式选择 | 已注册文件；无歧义完整链映射 | 无 | 实际坐标与长度 |
+| `sequence_policy` | reference materialization | 初始序列校验强度 | enum | strict 要求相同序列 | strict/length_only | strict | 错误序列/长度拒绝 |
+| `reference_selection.mode/references` | reference consumer | gate 或候选排序及采用的引用 | enum/ID list | 选择 | repredict_gate/soft_select；非空无重复引用 | repredict_gate | 真实 TM-score 与候选 index |
+| `gate_timing/aggregate` | reference consumer | 生效点及跨引用归约 | enum/list | 选择/min | step0/pre_accept/stage_transition；仅 min | step0+pre_accept/min | 生效点/最小值 |
+| `reference_tmscore.threshold` | hard gate / soft-select | 结构一致性阈值 | TM-score | 越高越严 | [0,1] | 0.85 | 真实通过/拒绝 |
+| `hotspot_gate.floor/reference_fraction/tolerance` | Loss/gate | 原式 `max(floor, ref*fraction-tolerance)` | score/fraction/score | floor/fraction 越高越严；tolerance 越高越松 | [0,1] | .25/.8/.05 | 保留原公式；原生 hotspot 单独验收 |
+
+旧 `initializer.mode`、`sequence_designer`、`structure_start.references` 和
+`structure_start_reference` 只在迁移边界翻译。`kind` 与非空 `mode`、旧/新 reference owner
+并存、未知 kind、多个未指定 alias 的 DPLM、DPLM 后置结构 Mutator、legacy direct path、
+legacy partial mapping、质量筛选重抽/raw fallback 都明确拒绝。
+旧 from-structure 的完整链映射可迁到共享引用；不支持把 partial/子链语义猜成完整 oligomer reference。
+Portable/configured durable refinement 对 model-backed initialization 仍明确拒绝，不宣称新增付费请求恢复支持。
 
 ### 4.4 Stage manager、transaction 与 transition
 

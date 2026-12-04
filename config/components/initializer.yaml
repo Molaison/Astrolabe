@@ -2,15 +2,17 @@
 
 # Adapter defaults. Task files configure named aliases; machine paths come from env.
 initializer:
-  mode: random
+  # Null mode is compatibility input only; effective configs contain kind.
+  kind: null
+  mode: null
+  sampling: null
+  generator: null
+  mutator: null
   aa_set: null
   pssm: null
   dplm_alias: null
   sequence_designer: null
-  structure:
-    source: null
-    chain_map: {}
-    allow_partial_mapping: false
+  structure: null
   rfd3:
     repo_path: ${rfd3.repo_path}
     ckpt_path: ${rfd3.ckpt_path}

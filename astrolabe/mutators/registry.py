@@ -48,6 +48,29 @@ class MutatorRegistry(OperationOwner):
         return sorted(cls._registry.keys())
 
     @classmethod
+    def supports_structure_initialization(cls, name: str) -> bool:
+        """Read a factory capability without importing its native model owner."""
+        key = cls._key(name)
+        if key in cls._registry:
+            return bool(getattr(cls._registry[key], "initialization_from_structure", False))
+        # Match startup's source-based inventory until first-party factories
+        # are imported. The decorator is the declaration, not a second list.
+        import ast
+        from pathlib import Path
+
+        tree = ast.parse(Path(__file__).with_name("base.py").read_text())
+        for node in tree.body:
+            for decorator in getattr(node, "decorator_list", ()):
+                if (isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Name)
+                        and decorator.func.id == "register_mutator_factory" and decorator.args
+                        and isinstance(decorator.args[0], ast.Constant)
+                        and cls._key(decorator.args[0].value) == key):
+                    return any(keyword.arg == "initialization_from_structure"
+                               and isinstance(keyword.value, ast.Constant) and keyword.value.value is True
+                               for keyword in decorator.keywords)
+        return False
+
+    @classmethod
     def build_operation(cls, name: str, *, alias: str, options: dict, context):
         from astrolabe.design.native_registry import build_mutator_operation
 
@@ -60,10 +83,11 @@ class MutatorRegistry(OperationOwner):
         )
 
 
-def register_mutator_factory(name: str):
+def register_mutator_factory(name: str, *, initialization_from_structure: bool = False):
     """Decorator to register a mutator factory under a given `_type`."""
 
     def decorator(factory: MutatorFactory) -> MutatorFactory:
+        factory.initialization_from_structure = initialization_from_structure
         MutatorRegistry.register(name, factory)
         return factory
 

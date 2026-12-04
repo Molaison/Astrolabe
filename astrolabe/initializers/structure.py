@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import gzip
 import json
-import shutil
 from abc import abstractmethod
 from collections import defaultdict
 from dataclasses import dataclass
@@ -30,23 +28,9 @@ def to_plain(value: Any) -> Any:
 
 
 def resolve_structure_path(value: Any, *, field: str) -> Path:
-    reference = str(value or "").strip()
-    if not reference:
-        raise ValueError(f"{field} is required.")
-    try:
-        parsed_file = (global_config.named_files or {}).get(reference)
-    except RuntimeError:
-        parsed_file = None
-    if parsed_file is not None:
-        path_value = getattr(parsed_file, "file_path", None)
-        if not path_value:
-            raise ValueError(f"{field} alias {reference!r} has no file_path.")
-        path = Path(path_value).expanduser().resolve()
-    else:
-        path = Path(reference).expanduser().resolve()
-    if not path.is_file():
-        raise FileNotFoundError(f"{field} does not exist: {path}")
-    return path
+    from astrolabe.structure_references import named_structure_path
+    return named_structure_path(value, global_config.named_files)
+
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,36 +64,19 @@ class StructureSequenceInitializer(Initializer):
                 f"initializer.mode={self.mode!r} requires an initializer mapping."
             )
         self.sequence_designer_alias = str(
-            initializer_cfg.get("sequence_designer") or ""
+            initializer_cfg.get("mutator") or ""
         ).strip()
-        if not self.sequence_designer_alias:
-            raise ValueError(
-                f"initializer.mode={self.mode!r} requires initializer.sequence_designer "
-                "to reference a mutator alias."
-            )
-        try:
+        self.sequence_designer = None
+        if self.sequence_designer_alias:
+            if self.sequence_designer_alias not in mutators:
+                raise ValueError(f"initializer.mutator references unavailable alias {self.sequence_designer_alias!r}")
             self.sequence_designer = mutators[self.sequence_designer_alias]
-        except KeyError as exc:
-            available = ", ".join(sorted(mutators)) or "<none>"
-            raise ValueError(
-                "initializer.sequence_designer references an unavailable mutator alias "
-                f"{self.sequence_designer_alias!r}. Available aliases: {available}."
-            ) from exc
-        if not callable(
-            getattr(self.sequence_designer, "design_initial_sequences", None)
-        ):
-            raise ValueError(
-                f"Mutator alias {self.sequence_designer_alias!r} cannot design an "
-                "initial sequence from a structure."
-            )
-        capabilities = getattr(self.sequence_designer, "capabilities", None)
-        if not bool(
-            getattr(capabilities, "supports_initialization_from_structure", False)
-        ):
-            raise ValueError(
-                f"Mutator alias {self.sequence_designer_alias!r} does not declare "
-                "supports_initialization_from_structure."
-            )
+            capabilities = getattr(self.sequence_designer, "capabilities", None)
+            if (not callable(getattr(self.sequence_designer, "design_initial_sequences", None))
+                    or not getattr(capabilities, "supports_initialization_from_structure", False)):
+                raise ValueError(f"Mutator {self.sequence_designer_alias!r} does not support initialization from structure")
+        elif self.mode != "rfd3":
+            raise ValueError("from_mutator requires initializer.mutator")
 
         normalized_mode_config = to_plain(mode_config)
         if not isinstance(normalized_mode_config, dict):
@@ -363,10 +330,21 @@ class StructureSequenceInitializer(Initializer):
         prepared = self.prepare_structure()
         mappings = self._resolve_chain_mappings(prepared.path)
         design_features = self._sequence_design_features(mappings)
-        sequences_by_chain = self.sequence_designer.design_initial_sequences(
-            structure_path=prepared.path,
-            **design_features,
-        )
+        if self.sequence_designer is not None:
+            sequences_by_chain = self.sequence_designer.design_initial_sequences(
+                structure_path=prepared.path, **design_features,
+            )
+        else:
+            # RFD3 native sequence head and coordinates are one generated sample.
+            residues = load_structure_residues(prepared.path)
+            sequences_by_chain = {chain: "".join(residue.amino_acid for residue in chain_residues)
+                                  for chain, chain_residues in residues.items()}
+            for mapping in mappings:
+                protomer = global_config.protomers[mapping.protomer]
+                mutable = self._mutable_positions(mapping.protomer)
+                for structure_index, position in zip(mapping.structure_indices, mapping.protomer_positions, strict=True):
+                    if position not in mutable and sequences_by_chain[mapping.structure_chain][structure_index] != protomer.sequence[position]:
+                        raise ValueError(f"RFD3 changed a fixed/context residue at {mapping.protomer}:{position + 1}; no sequence fallback")
         initialized_sequences = self._apply_sequences(sequences_by_chain, mappings)
 
         manifest_path = self.output_dir / "initializer_manifest.json"
@@ -391,6 +369,8 @@ class StructureSequenceInitializer(Initializer):
                     "selected_structure": str(prepared.path),
                     "structure": prepared.details,
                     "sequence_design": design_features,
+                    "native_mutator_sample_index": 0 if self.sequence_designer is not None else None,
+                    "mutable_position_count": len(design_features["redesigned_residues"].split()),
                     "designed_sequences_by_chain": sequences_by_chain,
                     "initialized_sequences": initialized_sequences,
                 },
@@ -400,7 +380,7 @@ class StructureSequenceInitializer(Initializer):
             encoding="utf-8",
         )
         return InitializerResult(
-            mode=self.mode,
+            mode="generator" if self.mode == "rfd3" else "from_mutator",
             sequences=initialized_sequences,
             structure_path=prepared.path,
             manifest_path=manifest_path,
@@ -409,59 +389,18 @@ class StructureSequenceInitializer(Initializer):
 
 class ExistingStructureInitializer(StructureSequenceInitializer):
     def __init__(self, *, args, mutators, segment_plan):
-        initializer_cfg = getattr(args, "initializer", None)
-        mode_config = (
-            initializer_cfg.get("structure")
-            if isinstance(initializer_cfg, dict) or OmegaConf.is_dict(initializer_cfg)
-            else None
-        )
+        reference = global_config.structure_references.resolve(args.initializer.structure)
         super().__init__(
-            mode="structure",
-            args=args,
-            mutators=mutators,
-            segment_plan=segment_plan,
-            mode_config=mode_config,
+            mode="from_mutator", args=args, mutators=mutators, segment_plan=segment_plan,
+            mode_config={"chain_map": reference.chain_map},
         )
-        self.source_path = resolve_structure_path(
-            self.mode_config.get("source"),
-            field="initializer.structure.source",
-        )
+        self.reference = reference
+        self.source_path = reference.mutator_path
 
     def prepare_structure(self) -> PreparedStructure:
-        destination = self.output_dir / "input_structure.pdb"
-        suffixes = [suffix.lower() for suffix in self.source_path.suffixes]
-        if suffixes[-1:] == [".pdb"]:
-            shutil.copy2(self.source_path, destination)
-        elif suffixes[-2:] == [".pdb", ".gz"]:
-            with gzip.open(self.source_path, "rt", encoding="utf-8") as source:
-                destination.write_text(source.read(), encoding="utf-8")
-        elif suffixes[-1:] in ([".cif"], [".mmcif"]) or suffixes[-2:] in (
-            [".cif", ".gz"],
-            [".mmcif", ".gz"],
-        ):
-            from Bio.PDB import MMCIFParser, PDBIO
-
-            parser = MMCIFParser(QUIET=True)
-            if suffixes[-1:] == [".gz"]:
-                with gzip.open(self.source_path, "rt", encoding="utf-8") as source:
-                    structure = parser.get_structure("initializer", source)
-            else:
-                structure = parser.get_structure("initializer", str(self.source_path))
-            io = PDBIO()
-            io.set_structure(structure)
-            io.save(str(destination))
-        else:
-            raise ValueError(
-                "initializer.structure.source must be PDB or mmCIF (optionally gzip-compressed)."
-            )
-        if not destination.is_file() or destination.stat().st_size == 0:
-            raise FileNotFoundError(
-                f"Initializer structure snapshot is empty: {destination}"
-            )
-        return PreparedStructure(
-            path=destination,
-            details={
-                "source": str(self.source_path),
-                "snapshot": str(destination),
-            },
-        )
+        # Keep the registered source and its author chain/residue identities.
+        return PreparedStructure(path=self.source_path, details={
+            "reference": self.reference.name, "file": self.reference.file,
+            "source": str(self.reference.source_path), "mutator_path": str(self.source_path),
+            "chain_map": self.reference.chain_map,
+        })

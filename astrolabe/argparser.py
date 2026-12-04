@@ -73,7 +73,7 @@ def _validate_schema_compatibility(args) -> None:
     if getattr(args, "reinitialize_random_segments_with_dplm", False):
         logging.warning(
             "`reinitialize_random_segments_with_dplm` is a deprecated compatibility "
-            "field; use `initializer.mode: dplm` instead."
+            "field; use `initializer: {kind: generator, generator: dplm}` instead."
         )
 
 
@@ -228,21 +228,8 @@ def parse_arguments(
     # and stages reference those aliases under `stages.*.mutators`.
     required_aliases = _collect_stage_mutator_aliases(getattr(args, "stages", None))
     initializer_cfg = getattr(args, "initializer", None)
-    initializer_mode = str(
-        getattr(initializer_cfg, "mode", "") or ""
-    ).strip().lower()
-    if initializer_mode in {
-        "structure",
-        "start_from_structure",
-        "start-from-structure",
-        "existing_structure",
-        "existing-structure",
-        "rfd3",
-        "rfd-3",
-    }:
-        initializer_alias = str(
-            getattr(initializer_cfg, "sequence_designer", "") or ""
-        ).strip()
+    for field in ("mutator", "dplm_alias"):
+        initializer_alias = str(getattr(initializer_cfg, field, "") or "").strip()
         if initializer_alias and initializer_alias not in required_aliases:
             required_aliases.append(initializer_alias)
     mutator_terms = getattr(args.mutator, "mutator_terms", None) or {}
@@ -251,7 +238,7 @@ def parse_arguments(
         available = sorted(str(k) for k, v in mutator_terms.items() if v is not None)
         raise ValueError(
             "Stages reference mutators that are not defined under mutator.mutator_terms "
-            "(including initializer sequence_designer aliases): "
+            "(including initializer Mutator aliases): "
             f"{missing_defs}. Available mutator_terms: {available}."
         )
     enabled_aliases = required_aliases or sorted(

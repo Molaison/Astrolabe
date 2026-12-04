@@ -351,6 +351,8 @@ class LigandMPNNMutator(Mutator):
             supplemental_inputs = []
             for supplemental in structure_inputs.supplemental:
                 supplemental_paths = supplemental.scores.complex_paths
+                if oligo_name not in supplemental_paths:
+                    continue
                 supplemental_pdb_path = str(supplemental_paths[oligo_name])
                 supplemental_fixed_residues = base_features["fixed_residues"]
                 if self.map_sequence_positions_to_pdb_residues:

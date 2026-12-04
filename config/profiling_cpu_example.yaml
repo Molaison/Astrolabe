@@ -14,7 +14,8 @@ seqs:
 types:
   A: protein
 initializer:
-  mode: random
+  kind: sequence_sampling
+  sampling: {method: random}
 skip_complex_poses: true
 enable_pyrosetta: false
 obabel_path: null

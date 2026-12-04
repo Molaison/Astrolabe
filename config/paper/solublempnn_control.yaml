@@ -12,14 +12,18 @@ seqs:
   B: ???
 homologies:
   B: ???
+named_files:
+  parent_backbone: ???
+structure_references:
+  parent_backbone:
+    file: parent_backbone
+    oligo: AB
+    chain_map: {A: A, B: B}
+    sequence_policy: length_only
 initializer:
-  mode: structure
-  sequence_designer: soluble_mpnn
-  structure:
-    source: ???
-    chain_map:
-      A: A
-      B: B
+  kind: from_mutator
+  mutator: soluble_mpnn
+  structure: parent_backbone
 mutator:
   selector_expression: null
   mutator_terms:
@@ -56,6 +60,6 @@ paper_protocol:
   - Count passing parent designs when any of their first 20 variants passes; variants are nested candidates, not
     independent parents.
   required_input_paths:
-  - initializer.structure.source
+  - named_files.parent_backbone
   - homologies.B
   parent_interface_redesign: true

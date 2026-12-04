@@ -93,7 +93,7 @@ class PortableNativeSupport:
 
     stage_keys: tuple[str, ...]
     transition_gates: bool = False
-    structure_start: bool = False
+    reference_selection: bool = False
     live_pose: bool = False
     model_owned_mutable_state: bool = False
     unsupported_score_extensions: bool = False
@@ -107,7 +107,7 @@ class PortableNativeSupport:
             raise ValueError("stage_keys must be unique")
         for name in (
             "transition_gates",
-            "structure_start",
+            "reference_selection",
             "live_pose",
             "model_owned_mutable_state",
             "unsupported_score_extensions",
@@ -125,8 +125,8 @@ def validate_static_nonpose_support(support: PortableNativeSupport) -> Key:
         reasons.append("exactly one effective static stage is required")
     if support.transition_gates:
         reasons.append("stage transition gates are not portable yet")
-    if support.structure_start:
-        reasons.append("structure_start/reference transactions are not portable")
+    if support.reference_selection:
+        reasons.append("reference_selection/reference transactions are not portable")
     if support.live_pose:
         reasons.append("live or complex Pose state has no lossless codec")
     if support.model_owned_mutable_state:

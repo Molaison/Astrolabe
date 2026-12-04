@@ -598,7 +598,7 @@ class LossEngine:
         )
         if result is None:
             return {}
-        from astrolabe.structure_start import reference_gate_score_context
+        from astrolabe.reference_selection import reference_gate_score_context
 
         return reference_gate_score_context(result)
 

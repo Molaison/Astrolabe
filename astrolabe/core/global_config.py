@@ -60,7 +60,8 @@ constants_names = [
     "extra_residue_params",
     "nonstandard_aliases",
     "user_ccd",
-    "structure_start",
+    "reference_selection",
+    "structure_references",
     # Add more constant names here as needed
 ]
 

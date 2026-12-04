@@ -407,7 +407,7 @@ def _build_canonical_mpnn_mutator(term_conf, *, alias, mutator_conf, raw_model_r
     return mutator
 
 
-@register_mutator_factory("ligandmpnn")
+@register_mutator_factory("ligandmpnn", initialization_from_structure=True)
 def _build_ligandmpnn_mutator(term_conf, *, alias, mutator_conf, raw_model_results_dir):
     from astrolabe.mutators.ligandmpnn import LigandMPNNMutator
 
@@ -420,7 +420,7 @@ def _build_ligandmpnn_mutator(term_conf, *, alias, mutator_conf, raw_model_resul
     )
 
 
-@register_mutator_factory("grouped_ligandmpnn")
+@register_mutator_factory("grouped_ligandmpnn", initialization_from_structure=True)
 def _build_grouped_ligandmpnn_mutator(
     term_conf, *, alias, mutator_conf, raw_model_results_dir
 ):

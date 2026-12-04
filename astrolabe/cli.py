@@ -800,6 +800,9 @@ def _cmd_run(ns: argparse.Namespace, *, configure=None) -> int:
         with open_dict(cfg):
             cfg.proposal_only = True
 
+    from astrolabe.initializers.config import normalize_construction_config
+    normalize_construction_config(cfg)
+
     if capture is not None:
         capture(cfg)
         return 0
@@ -3383,26 +3386,23 @@ def _cmd_refine_binder_v1_3(ns: argparse.Namespace) -> int:
         if reference_path is not None:
             if cfg.named_files is None:
                 cfg.named_files = {}
-            cfg.named_files.structure_start_ref = str(reference_path)
+            cfg.named_files.reference_complex = str(reference_path)
             hotspot_expression = getattr(ns, "reference_hotspot_expression", None)
-            cfg.structure_start = {
+            cfg.structure_references = {
+                "reference_complex": {
+                    "file": "reference_complex",
+                    "oligo": oligo,
+                    "chain_map": {
+                        target_chain: "B",
+                        **dict(zip(binder_chains, binder_protomers, strict=True)),
+                    },
+                }
+            }
+            cfg.reference_selection = {
                 "mode": str(getattr(ns, "reference_mode", "repredict_gate")),
                 "gate_timing": ["step0", "pre_accept"],
                 "aggregate": "min",
-                "references": {
-                    oligo: {
-                        "structure_alias": "structure_start_ref",
-                        "chain_map": {
-                            **{target_chain: "B"},
-                            **{
-                                chain_id: proto
-                                for chain_id, proto in zip(
-                                    binder_chains, binder_protomers, strict=True
-                                )
-                            },
-                        },
-                    }
-                },
+                "references": ["reference_complex"],
                 "reference_tmscore": {
                     "enabled": True,
                     "threshold": float(ns.reference_tmscore_threshold),
@@ -4774,40 +4774,18 @@ def _compose_validate_basic(overlay_obj: dict) -> List[str]:
             if "_type" not in conf:
                 errs.append(f"mutator.mutator_terms.{alias} missing _type")
 
-    initializer = _get_by_dotted_key(overlay_obj, "initializer") or {}
-    if isinstance(initializer, dict):
-        initializer_mode = str(initializer.get("mode") or "").strip().lower()
-        if initializer_mode in {
-            "structure",
-            "start_from_structure",
-            "start-from-structure",
-            "existing_structure",
-            "existing-structure",
-            "rfd3",
-            "rfd-3",
-        }:
-            sequence_designer = str(
-                initializer.get("sequence_designer") or ""
-            ).strip()
-            if not sequence_designer:
-                errs.append(
-                    "initializer.sequence_designer is required for structure/rfd3 mode"
-                )
-            elif isinstance(mut_terms, dict) and mut_terms and sequence_designer not in mut_terms:
-                errs.append(
-                    "initializer.sequence_designer references unknown mutator alias: "
-                    + sequence_designer
-                )
-            mode_key = "rfd3" if initializer_mode in {"rfd3", "rfd-3"} else "structure"
-            mode_config = initializer.get(mode_key)
-            if not isinstance(mode_config, dict):
-                errs.append(f"initializer.{mode_key}: expected dict")
-            elif not isinstance(mode_config.get("chain_map"), dict) or not mode_config.get(
-                "chain_map"
-            ):
-                errs.append(
-                    f"initializer.{mode_key}.chain_map must be a non-empty dict"
-                )
+    # This is a partial overlay. Reference names and required initializer
+    # fields can come from its base; validate the complete run at the shared
+    # construction boundary after composition.
+    initializer = overlay_obj.get("initializer")
+    if initializer is not None and not isinstance(initializer, dict):
+        errs.append("initializer: expected mapping")
+    elif isinstance(initializer, dict) and initializer.get("kind") is not None:
+        from astrolabe.initializers.config import KINDS
+        if initializer["kind"] not in KINDS:
+            errs.append(f"initializer.kind: expected one of {KINDS}")
+        if initializer.get("mode") is not None:
+            errs.append("Ambiguous initializer.kind with legacy mode")
 
     loss_terms = _get_by_dotted_key(overlay_obj, "loss.loss_terms") or {}
     if isinstance(loss_terms, dict):
@@ -4874,14 +4852,6 @@ def _compose_validate_basic(overlay_obj: dict) -> List[str]:
                 if message.startswith(prefix):
                     message = f"stages.{stage_name}." + message[len(prefix):]
                 errs.append(message)
-    structure_start = _get_by_dotted_key(overlay_obj, "structure_start")
-    if structure_start is not None:
-        try:
-            from astrolabe.structure_start import StructureStartConfig
-
-            StructureStartConfig.from_raw(structure_start)
-        except ValueError as exc:
-            errs.append(str(exc).rstrip("."))
     return errs
 
 
@@ -4892,13 +4862,13 @@ def _compose_section_basic(overlay_obj: dict) -> None:
         "steps": "int",
         "stages.default.mutation_num": "nonnegative integer|percentage|all",
         "seed": "int|null",
-        "initializer.mode": "string(random|dplm|aa_set|pssm|all_a|mask_mix|x_mix|structure|rfd3)",
-        "initializer.aa_set": "string|list",
-        "initializer.pssm.path": "file",
+        "initializer.kind": "string(sequence_sampling|from_mutator|generator)",
+        "initializer.sampling.aa_set": "string|list",
+        "initializer.sampling.pssm.path": "file",
         "initializer.dplm_alias": "string|null",
-        "initializer.sequence_designer": "string|null",
-        "initializer.structure.source": "file",
-        "initializer.structure.chain_map": "mapping",
+        "initializer.mutator": "string|null",
+        "initializer.structure": "structure reference name",
+        "initializer.generator": "string(dplm|rfd3)",
         "initializer.rfd3.specification": "mapping|null",
         "initializer.rfd3.motif_map": "mapping",
         "enable_pyrosetta": "bool",
@@ -7612,24 +7582,24 @@ def _build_parser() -> argparse.ArgumentParser:
     refine_binder_p.add_argument(
         "--reference",
         default=None,
-        help="Optional reference complex for structure_start reference gating.",
+        help="Optional reference complex for named-file reference gating.",
     )
     refine_binder_p.add_argument(
         "--reference-mode",
         choices=["repredict_gate", "soft_select"],
         default="repredict_gate",
-        help="structure_start mode for --reference (default: repredict_gate).",
+        help="Reference selection mode for --reference (default: repredict_gate).",
     )
     refine_binder_p.add_argument(
         "--reference-tmscore-threshold",
         type=float,
         default=0.85,
-        help="Minimum reference TMscore for structure_start gate (default: 0.85).",
+        help="Minimum reference TMscore for reference gate (default: 0.85).",
     )
     refine_binder_p.add_argument(
         "--reference-hotspot-expression",
         default=None,
-        help="Optional hotspot expression for structure_start hotspot_gate, e.g. pair_hotspot_support.",
+        help="Optional hotspot expression for reference hotspot gate, e.g. pair_hotspot_support.",
     )
     refine_binder_p.add_argument(
         "--reference-hotspot-floor",
