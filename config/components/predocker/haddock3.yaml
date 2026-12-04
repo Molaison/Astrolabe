@@ -1,0 +1,23 @@
+# @package predocker.haddock3
+
+haddock3_bin: ${oc.select:subprocess_envs.haddock3.haddock3_bin,null}
+binder_chain: A
+target_chains: null
+anchor_chains: null
+max_anchor_chains: 1
+nucleic_only: true
+contact_cutoff: 4.0
+skip_if_contact: true
+require_contact: true
+sampling: 100
+ncores: 1
+restraint_distance:
+- 2.0
+- 4.0
+- 8.0
+max_restraints: 64
+update_dynamic_binding_site: true
+binding_site_mode: both
+binding_site_max_distance: 6.0
+binding_site_min_distance: 0.0
+max_binding_site_pairs: 16

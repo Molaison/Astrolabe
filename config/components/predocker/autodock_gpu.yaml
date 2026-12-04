@@ -1,0 +1,11 @@
+# @package predocker.autodock_gpu
+
+autodock_gpu_path: ${autodock.autodock_gpu_path}
+obabel_path: ${obabel_path}
+autogrid4_path: ${autodock.autogrid4_path}
+mk_prepare_receptor: ${autodock.mk_prepare_receptor}
+mk_prepare_ligand: ${autodock.mk_prepare_ligand}
+mk_prepare_python_bin: ${subprocess_envs.meeko.python_bin}
+mk_prepare_pythonpath: ${oc.select:subprocess_envs.meeko.pythonpath,null}
+exhaustiveness: 8
+num_samples: 20

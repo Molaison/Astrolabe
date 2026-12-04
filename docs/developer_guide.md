@@ -459,6 +459,46 @@ stages:
 - 新 schema 默认严格拒绝 unknown/deprecated 字段；兼容读取必须有真实 consumer、
   明确 migration 和删除条件。
 
+<a id="component-default-layout"></a>
+#### Backend 默认文件与合并顺序
+
+四个 `config/components/<family>.yaml` 是 Hydra 导入清单，另保留共享控制字段。
+每个已有后端默认块独占 `config/components/<family>/<backend>.yaml`，
+文件的 `@package` 指向原配置节点。例如：
+
+| Family | 文件 | 组合后的节点 |
+| --- | --- | --- |
+| Evaluator | `components/evaluator/alphafold3.yaml` | `evaluator.alphafold3` |
+| Mutator | `components/mutator/LigandMPNN.yaml` | `mutator.LigandMPNN` |
+| Predocker | `components/predocker/autodock_vina.yaml` | `predocker.autodock_vina` |
+| Initializer | `components/initializer/rfd3.yaml` | `initializer.rfd3` |
+
+路径相对 `config/`。文件名沿用默认块名称，公共 `_type`、用户 alias 和 stage
+引用不变。DPLM initializer 继续复用 `components/mutator/DPLM.yaml`；
+不复制第二份生成参数。没有 YAML 默认块的实现，例如 Sequence、Dummy、
+ESM 系列 Mutator、align 及 sequence_sampling，继续由原 adapter、构造函数或
+initializer normalizer 拥有默认值。没有后端默认块留在 family YAML 中，
+也不为这些实现添加没有配置值的占位文件。
+
+合并只有以下顺序：
+
+1. Hydra 按 family 的 `defaults` 清单导入后端文件，再应用 family 的 `_self_`
+   共享字段，随后应用 base、task、overlay 和 CLI override。
+2. `merge_component_config` 按调用方指定的默认 key 顺序合并组合后的后端节点，
+   最后合并选中的 `*_terms.<alias>`。因此 alias 字段覆盖 family 后端字段。
+   Predocker 的公共分组、具体方法和历史 HADDOCK alias 仍沿用同一函数的既定顺序。
+3. Evaluator 每层先规范化公共推理控制名，再合并。仅在选择完成后解析插值，
+   不要求未选后端的权重或机器路径已配置。
+
+Evaluator、Mutator、Predocker 的 Hydra 导入清单同时是必需默认块的清单；
+共享 merger 据此拒绝已删除、null 或非 mapping 的选中后端默认块。
+缺失文件和未知 Hydra 选项在组合时失败，
+未知 `_type` 由现有 startup/registry 拒绝，均早于模型初始化。没有第二个运行时
+默认值加载或 fallback 合并层。打印配置、factory、startup、doctor/setup 和保存
+配置仍消费这些原节点。RFD3 normalizer 比较未启用配置时直接读取新的独立文件。
+模型结构与训练参数仍由 adapter、模型 preset/checkpoint 及现有 ownership 校验
+负责；拆分文件不增加可覆盖的任务字段。
+
 ### 3.2 Stage-owned 字段
 
 新的 runtime 配置应以 stage 为 owner：

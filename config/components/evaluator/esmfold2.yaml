@@ -1,0 +1,21 @@
+# @package evaluator.esmfold2
+
+python_bin: ${subprocess_envs.esmfold2.python_bin}
+esm_repo_path: ${subprocess_envs.esmfold2.esm_repo_path}
+transformers_repo_path: ${subprocess_envs.esmfold2.transformers_repo_path}
+model_name: biohub/ESMFold2
+cache_dir: null
+device: null
+esmc_precision: bf16
+seed: null
+lm_dropout: null
+msa_max_depth: null
+msa_column_mask_rate: null
+chunk_size: 64
+kernel_backend: null
+local_files_only: false
+timeout_seconds: null
+# Null inherits the installed Biohub fold defaults.
+recycles: null
+samples: null
+diffusion_steps: null

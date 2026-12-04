@@ -569,7 +569,7 @@ Astrolabe exposes `esmfold` plus an independent `esmfold2` evaluator type. `esmf
 uses the official Biohub ESMFold2 model (`biohub/ESMFold2`) through a subprocess,
 because it needs the Biohub ESM package and Biohub's newer/forked transformers
 implementation. Configure it with an evaluator term such as `_type: esmfold2`;
-options live under `evaluator.esmfold2` in `config/components/evaluator.yaml`.
+options live under `evaluator.esmfold2` in `config/components/evaluator/esmfold2.yaml`.
 Leave `recycles`, `diffusion_steps`, and `samples` unset or null to use the
 installed Biohub `ESMFold2InputBuilder.fold` defaults. Their values can differ
 between backend releases. Set numeric values only for an intentional,

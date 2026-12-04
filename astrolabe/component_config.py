@@ -4,8 +4,23 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Mapping
+from functools import lru_cache
+from pathlib import Path
 from omegaconf import DictConfig, OmegaConf, open_dict, read_write
 from astrolabe.config_merge import merge_configs
+
+
+@lru_cache(maxsize=4)
+def _declared_backend_defaults(family):
+    """Read the same backend inventory Hydra composes, without loading models."""
+    directory = Path(__file__).resolve().parents[1] / "config" / "components"
+    manifest = OmegaConf.load(directory / f"{family}.yaml")
+    prefix = f"{family}/"
+    return {
+        entry.removeprefix(prefix): directory / f"{entry}.yaml"
+        for entry in manifest.defaults
+        if isinstance(entry, str) and entry.startswith(prefix)
+    }
 
 
 def merge_component_config(section, default_keys, override, *, resolve=True, family=None) -> DictConfig:
@@ -22,6 +37,13 @@ def merge_component_config(section, default_keys, override, *, resolve=True, fam
     keys = (default_keys,) if isinstance(default_keys, str) else tuple(default_keys)
     if family is None and OmegaConf.is_config(section):
         family = section._key()
+    if family is None:
+        family = next((name for name in ("evaluator", "mutator", "predocker")
+                       if f"{name}_terms" in section), None)
+    declared = (
+        _declared_backend_defaults(family)
+        if family in {"evaluator", "mutator", "predocker"} else {}
+    )
     kind = keys[-1] if keys else ""
     layers = []
     def disposable_layer(value):
@@ -32,6 +54,16 @@ def merge_component_config(section, default_keys, override, *, resolve=True, fam
             raw = normalize_evaluator_options(kind, raw, path=f"evaluator.{kind}")
         return OmegaConf.create(raw)
     for key in keys:
+        if key in declared:
+            if not declared[key].is_file():
+                raise ValueError(f"Missing backend defaults file: {declared[key]}")
+            if key not in section or section[key] is None:
+                raise ValueError(
+                    f"{family}.{key}: missing backend defaults; compose components/{family} "
+                    f"or components/{family}/{key} before selecting this backend"
+                )
+            if not isinstance(section[key], Mapping):
+                raise ValueError(f"{family}.{key}: backend defaults must be a mapping")
         if key in section and section[key] is not None:
             layers.append(disposable_layer(section[key]))
     if override is not None:

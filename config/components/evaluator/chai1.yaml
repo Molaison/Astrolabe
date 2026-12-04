@@ -1,0 +1,5 @@
+# @package evaluator.chai1
+
+use_esm_embeddings: true
+recycles: 3
+diffusion_steps: 200

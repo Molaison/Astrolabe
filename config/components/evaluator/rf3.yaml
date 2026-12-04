@@ -1,0 +1,15 @@
+# @package evaluator.rf3
+
+repo_path: ${rf3.repo_path}
+ckpt_path: ${rf3.ckpt_path}
+python_bin: ${subprocess_envs.rf3.python_bin}
+template_selection: null
+ground_truth_conformer_selection: null
+fixed_ligands: {}
+template_noise_scale: 1.0e-05
+fallback_conformer_to_input_coords: true
+early_stopping_plddt_threshold: null
+compress_outputs: false
+recycles: 10
+samples: 5
+diffusion_steps: 50

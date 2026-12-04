@@ -1,0 +1,14 @@
+# @package evaluator.alphafold2
+
+model_id: 3
+suffix: multimer_v3
+data_dir: ${weight_path.alphafold}
+recycles: 3
+msa_clusters: 1
+initial_guess:
+  enabled: false
+  path: null
+  source: null
+  chain_map: null
+  allow_missing_chains: false
+  allow_missing_residues: false

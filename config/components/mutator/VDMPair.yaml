@@ -1,0 +1,3 @@
+# @package mutator.VDMPair
+
+library_path: ${oc.env:GH_VDM_PAIR_LIBRARY,null}

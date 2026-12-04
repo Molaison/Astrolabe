@@ -252,6 +252,14 @@ controls can share a public name only when their semantics match; native
 translation stays with the backend. A sampling count is not a mutation count,
 and an inference recycle count is not an optimizer step count.
 
+Each shipped backend default block lives in
+`config/components/<family>/<backend>.yaml`. The four family files only import
+those files and set shared family controls. For Evaluator, Mutator and
+Predocker, the Hydra defaults lists also define which backend blocks must exist
+at selection; the merger rejects a missing declared block instead of accepting
+alias options alone.
+See the [component layout and merge order](developer_guide.md#component-default-layout).
+
 `component_config.merge_component_config` merges defaults and an alias before
 resolving its interpolations into an independent snapshot. That is appropriate
 for initialization settings, not for live scientific state. A config expression

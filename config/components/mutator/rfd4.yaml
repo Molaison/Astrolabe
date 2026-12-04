@@ -1,0 +1,6 @@
+# @package mutator.rfd4
+
+python_bin: ${subprocess_envs.rfd4.python_bin}
+source_dir: ${subprocess_envs.rfd4.repo_path}
+model_dir: ${weight_path.rfd4}
+cache_dir: ${rfd4.cache_dir}

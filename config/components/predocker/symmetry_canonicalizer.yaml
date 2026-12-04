@@ -1,0 +1,6 @@
+# @package predocker.symmetry_canonicalizer
+
+rpxdock_python_bin: ${oc.select:subprocess_envs.rpxdock.python_bin,null}
+rpxdock_vendor_repo: ${oc.select:subprocess_envs.rpxdock.repo_path,null}
+rpxdock_willutil_repo: ${oc.select:subprocess_envs.rpxdock.willutil_repo_path,null}
+rpxdock_failure_fallback: rfdiffusion
