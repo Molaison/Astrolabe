@@ -124,7 +124,8 @@ CPU evidence and remaining scientific boundaries are recorded in the
 sidecar；结构来源随 artifact 保存，未知或跨请求来源不得补齐。合并保留的
 protomer pLDDT 按来源单位换算，防止新摘要的 fraction 单位套到旧 percent 数值。
 附加 producer/invocation 不改写结构来源；hotspot 的单样本判定按当前指标
-的 producer/request 排除其他来源的历史记录，来源不完整时保留保守拒绝。
+的 producer/request 排除双方已知且冲突的历史记录；任一方对应字段未知
+都不能据此排除该记录，仍保留多样本的保守拒绝。
 混合来源的观测记录保留已有 request/publication。验收和撤回的旧 PASS
 范围见[最终来源绑定修复](architecture_convergence.md#scoped-score-final-binding-fixes)。
 

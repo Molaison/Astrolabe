@@ -2891,3 +2891,115 @@ backend/config/public CLI/device/scheduler, scientific benchmark or delivered
 design collection. Native model/GPU/cluster inference, native numerical
 equivalence, performance, full crash recovery, exporting PAE sidecars to new
 directories and old checkpoint/unit-suite migration remain unverified.
+
+<a id="scoped-score-symmetric-source-matching"></a>
+### Symmetric unknown-source matching — 2026-12-04
+
+Source parent: `b486da57d8ee367887bba6e913cabc610e67faee`, existing active
+`codex/arch-six-scores` worktree `/tmp/astrolabe-six/scores`. The preceding
+37-observation PASS did not exercise unknown identities on the native-record
+side. Its G2 audit was incomplete for that case. This correction supersedes
+that audit's claim of complete source-filter coverage.
+
+The sole behavior change is in
+`confidence.py::_resolve_plddt_arrays_for_selector.in_current_source`.
+For each of producer and request, exclude a native observation or artifact
+only when both compared values are known and differ. Unknown on either side
+cannot establish a different source. A known conflict in the other field still
+excludes the record. No identity, metric value, axis or sample correspondence
+is filled in. Both native collections already share this predicate.
+
+**R13 — same-head defect reproduction, existing SIF CPU, exit 1.** The existing
+`scripts/validation/scoped_scores_cpu.py` workflow retains the original 37
+observations and adds 106 observations: unknown producer/request on either
+side, unknown fields on opposite sides, known conflicts with the other field
+unknown, a known single-sample control, scalar native summaries without
+artifacts, and the sibling `bind_sample_loss_evidence` path. The matrix checks
+native records and artifacts together and separately, then clone/filter and
+fresh-DataStore restoration. Mixed assembly producers make the sibling binder
+publish producer `None`; its A-only consumer avoids treating a missing B score
+as a rejection of A.
+
+The first execution, `.score-acceptance/source-unknown-before.log`, stopped at
+the existing unsupported `SampleLossEvidence` durable-codec boundary. That
+class is explicitly a live input view. The workflow now persists a clone's
+bound native records/artifacts without that live extension; live and
+clone/filter consumers still retain it. This is not serialization or recovery
+qualification for `SampleLossEvidence` itself.
+
+The completed baseline `source-unknown-before-v2/binding-review.json` records
+86 PASS and 57 FAIL, including the requested two unknown-producer samples,
+artifact-only and sibling-binder paths. All original 37 observations still
+pass. A known different producer remains excluded, and the current known
+single sample returns 0.1 for A:2.
+
+**R14 — corrected full workflow, existing SIF CPU, exit 0.** From `/tmp` on
+f102, execute:
+
+```bash
+/xcf26/zpzeng/.gh_container/envs/_gh_apptainer/bin/apptainer exec --cleanenv \
+  --bind /tmp:/tmp --bind /xcf26:/xcf26 \
+  --env PYTHONPATH=/tmp/astrolabe-six/scores:/xcf26/zpzeng/.gh_container/envs/astrolabe-startup-deps-20261106 \
+  --env OMP_NUM_THREADS=1 --env OPENBLAS_NUM_THREADS=1 \
+  /xcf26/zpzeng/.gh_container/images/Astrolabe_a13_schema_runtime_20261118.sif \
+  /alphafold3_venv/bin/python \
+  /tmp/astrolabe-six/scores/scripts/validation/scoped_scores_cpu.py \
+  --output /tmp/astrolabe-six/scores/.score-acceptance/source-unknown-after \
+  --review-archive /tmp/astrolabe-scores-independent.ZeR9mC/refold
+```
+
+R13 used the identical command with output `source-unknown-before-v2`, before
+editing the source predicate. Corresponding logs are
+`.score-acceptance/source-unknown-{before-v2,after}.log`. All 143 observations
+pass after the change; every original 37 expected/observed/status row is
+unchanged, and all 57 previously failing rows pass. The known
+`literal/current-request` unlabelled `[0.9,0.1]` vector now rejects A:2 with
+two producer-`None` samples in all three collection variants and after
+clone/filter and cold restore. Known conflicting histories remain excluded;
+the known current single-sample control remains 0.1.
+
+The same full execution repeats the retained generated-structure path on
+bundled `examples/input/9TP_cid.cif` (A85/B87, CCD 9TP on C, request seed
+[17], native key initial with unknown native seed). B-factor Loss remains
+83.85216735253756 through stage snapshot and fresh-store restoration; >80
+accepts and >90 rejects. The 172-site and 172×172 coordinate measurements,
+axis/unit/merge/sidecar counterexamples, and completed archive read all pass.
+Literal pLDDT/PAE inputs remain separate from coordinate measurements and
+are not new predictions. R14's `receipt.json` records environment, inputs,
+source parent and consumer results; `binding-review.json` retains every row.
+
+The sibling source-filter audit also inspected `Scores.observations` and
+`Confidence.read`, `same_score_publication`, `bind_producer.retain_declared`,
+`attach_evaluation_records`, `bind_sample_loss_evidence` → `bind_predictions`,
+sample Loss's request/sample/original-coordinate checks, completed refold
+reading, and the snapshot codec. Explicit query filters still require an
+exact declared identity; publication reuse still requires positive evidence;
+binding preserves known origins. Those are not possible-sample exclusion
+predicates and remain unchanged. No other asymmetric ambiguity filter was
+found in this call family.
+
+| Gate | Status | Evidence / scope |
+| --- | --- | --- |
+| A2 | PASS | R13/R14 exercise actual hotspot consumers, native/artifact sample attribution and generated-structure output |
+| B1 | PASS | Pre-edit branch/worktree, existing Beads and changed-owner inventory; existing predicate and CPU workflow reused |
+| D7 | PASS | R13/R14 run from /tmp with the declared existing SIF, dependency directory and input/archive paths |
+| E3 | PASS | Current, conflicting historical and unknown identities remain distinct; no invented native correspondence |
+| F1 | PASS | Both ambiguity collections consume the existing Loss owner's single predicate |
+| F3 | PASS | Owned diff and staged whitespace checks; runtime receipts excluded from the commit |
+| F4 | PASS | Score contract, mental model and this ledger describe symmetric unknown handling; no public CLI/schema change |
+| F5 | PASS | R13 fails on the specified head; R14 verifies values, rejections and retained real-coordinate consumers |
+| F6 | PASS | Missing native-side cases and sibling binder now covered; preceding audit overclaim explicitly narrowed |
+| G1 | PASS | Implemented source change and complete bounded CPU execution |
+| G2 | PASS | Sibling predicate audit and native-only/artifact-only/evidence-binder execution above |
+| G3 | PASS | R13/R14 retain identical inputs and all failures, without inference fallback |
+| G6 | PASS | Commands, source parent, results and unverified native boundaries retained |
+
+All other checklist IDs are N/A for this focused predicate correction: no
+cache policy, recovery protocol, backend, CLI, configuration, scheduler,
+scientific benchmark, delivered design collection or branch integration
+changes. The preceding cache, legacy unit-suite and recovery limitations
+remain outside this fix. No native model/GPU/cluster inference, new confidence
+prediction, native numerical equivalence, throughput, interrupted-backend
+recovery or live-evidence serialization was verified. No unit/hash checks,
+vendor edits, push, subagent or Beads state change were performed. The branch
+remains active for its integrating owner; local main is unchanged.

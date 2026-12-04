@@ -407,8 +407,10 @@ def binding_review_counterexamples(output, source, positions, fold):
     PAE and pLDDT are literal counterexamples on retained 9TP coordinates,
     not native prediction results. Keep every observed failure in the receipt.
     """
-    from astrolabe.evaluators.contract import SampleKey, SamplePrediction, StatePrediction
-    from astrolabe.evaluators.evidence import attach_evaluation_records, observe_evaluation_inputs
+    from astrolabe.evaluators.contract import CoreEvaluation, SampleKey, SamplePrediction, StatePrediction
+    from astrolabe.evaluators.evidence import (
+        attach_evaluation_records, bind_sample_loss_evidence, observe_evaluation_inputs,
+    )
     from astrolabe.losses.confidence import _resolve_residue_level_pae_matrices, pae_min, target_hotspot_plddt
 
     outcomes = {}
@@ -532,6 +534,99 @@ def binding_review_counterexamples(output, source, positions, fold):
     observe("current_overall_native_multiple_rejected", True, lambda: rejects_current_multiple(summary))
     summary = Scores.merge([summary, vector("literal", "newer-request", 1)])
     observe("historical_overall_native_A2", 0.1, lambda: target_hotspot_plddt(summary, "A:2")["A"])
+
+    # Unknown on either side is compatible for ambiguity counting, but a known
+    # conflict in the other field still excludes the historical sample. These
+    # are literal records, not a claim of verified native sample alignment.
+    source_cases = (
+        ("native_unknown_producer", "literal", "current-request", None, "current-request", True),
+        ("native_unknown_request", "literal", "current-request", "literal", None, True),
+        ("native_unknown_both", "literal", "current-request", None, None, True),
+        ("metric_unknown_producer", None, "current-request", "literal", "current-request", True),
+        ("metric_unknown_request", "literal", None, "literal", "current-request", True),
+        ("metric_unknown_both", None, None, "literal", "current-request", True),
+        ("opposite_unknown_fields", None, "current-request", "literal", None, True),
+        ("reverse_unknown_fields", "literal", None, None, "current-request", True),
+        ("other_producer_unknown_request", "literal", "current-request", "other-producer", None, False),
+        ("other_request_unknown_producer", "literal", "current-request", None, "old-request", False),
+    )
+
+    def observe_sources(label, scores, reject):
+        for source_kind in ("both", "native_only", "artifacts_only"):
+            isolated = scores.clone()
+            if source_kind == "native_only":
+                isolated.artifacts.samples = ()
+            elif source_kind == "artifacts_only":
+                for owner in isolated.scopes.values():
+                    owner.native = ()
+            # SampleLossEvidence is a live input view, outside the durable
+            # Score codec. Persist its bound native records/artifacts alone.
+            durable = isolated.clone()
+            if hasattr(durable, "sample_loss_evidence"):
+                del durable.sample_loss_evidence
+            for variant, observed in (
+                ("bound", isolated),
+                ("clone_filter", isolated.clone().filter_by_oligomer(["A"])),
+                ("cold", cold(durable, label + "-" + source_kind)),
+            ):
+                key = label + "_" + source_kind + "_" + variant
+                if reject:
+                    observe(key, True, lambda: rejects_current_multiple(observed))
+                else:
+                    observe(key, 0.1, lambda: target_hotspot_plddt(observed, "A:2")["A"])
+
+    for label, producer, request, native_producer, native_request, reject in source_cases:
+        scores = Scores(names=["A"])
+        scores.per_residue.publish(
+            "plddt", "A", [np.array([0.9, 0.1])], unit="fraction",
+            axes=(Axis("unmapped_position"),),
+            origin=ScoreOrigin(producer, request, publication_id="literal-source-case"),
+        )
+        # The public binder permits an unknown producer. Legacy native records
+        # may also lack a request; cold restore must preserve that unknown.
+        scores.bind_predictions((StatePrediction("A", tuple(
+            SamplePrediction(SampleKey(str(index), 17), source, (
+                Metric("plddt", np.array([0.9, 0.1]), "fraction", (Axis("unmapped_position"),)),
+            )) for index in range(2)
+        )),), producer=native_producer, request_id=native_request)
+        observe_sources(label, scores, reject)
+
+    unknown_summary = current.clone()
+    unknown_summary.bind_predictions((StatePrediction("A", tuple(
+        SamplePrediction(SampleKey(str(index), 17), None, (Metric("complex_plddt", 0.5, "fraction"),))
+        for index in range(2)
+    )),), producer=None, request_id="current-request")
+    for variant, scores in (("bound", unknown_summary),
+                            ("clone_filter", unknown_summary.clone().filter_by_oligomer(["A"])),
+                            ("cold", cold(unknown_summary, "unknown-overall-native"))):
+        observe("unknown_overall_native_" + variant, True, lambda: rejects_current_multiple(scores))
+
+    for variant, scores in (("bound", current), ("clone_filter", current.clone().filter_by_oligomer(["A"])),
+                            ("cold", cold(current, "known-single"))):
+        observe("known_single_" + variant + "_A2", 0.1, lambda: target_hotspot_plddt(scores, "A:2")["A"])
+
+    # The sibling evidence binder derives producer=None from mixed known
+    # assembly origins. Keep distinct original paths as its contract requires.
+    second_structure = output / "binding-second-sample.cif"
+    second_structure.write_bytes(source.read_bytes())
+    sibling = Scores(names=["A", "B"], plddt={"A": [np.array([0.9, 0.1])]}, origins={
+        "A": ScoreOrigin("literal", "current-request", publication_id="literal-sibling"),
+        "B": ScoreOrigin("other-producer", "other-request"),
+    })
+    sibling_inputs = {name: Input(name=name, chains=[ProteinChain(id="A", sequence="AA", ptms=[])],
+                                 rng_seeds=[17]) for name in sibling.names}
+    sibling_predictions = (StatePrediction("A", tuple(
+        SamplePrediction(SampleKey(str(index), 17), path, (
+            Metric("plddt", np.array([0.9, 0.1]), "fraction", (Axis("unmapped_position"),)),
+        )) for index, path in enumerate((source, second_structure))
+    )), StatePrediction("B", ()))
+    bind_sample_loss_evidence(CoreEvaluation("current-request", sibling, sibling_predictions, ()),
+                              observe_evaluation_inputs(sibling_inputs))
+    observe("sibling_binder_retains_unknown_producer", True,
+            lambda: all(record.producer is None for record in sibling.per_residue.native)
+            and len(sibling.per_residue.native) == 2)
+    # Consume A alone so a missing B score cannot masquerade as A's rejection.
+    observe_sources("sibling_binder", sibling.filter_by_oligomer(["A"]), True)
 
     # Exercise attachment's mixed-origin branch, which cannot bulk-bind.
     mixed = Scores(names=["A", "B"], origins={

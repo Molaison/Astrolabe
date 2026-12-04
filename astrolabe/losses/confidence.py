@@ -230,8 +230,8 @@ def _resolve_plddt_arrays_for_selector(eval_result, *, oligo_name: str, selector
                 # with the effective metric publication can make it ambiguous.
                 # Unknown source fields remain conservative, not proof that
                 # historical samples belong to a different publication.
-                return ((origin.producer is None or producer == origin.producer)
-                        and (origin.request_id is None or request_id == origin.request_id))
+                return ((origin.producer is None or producer is None or producer == origin.producer)
+                        and (origin.request_id is None or request_id is None or request_id == origin.request_id))
 
             native_samples = {(record.producer, record.request_id, record.sample)
                               for owner in eval_result.scopes.values() for record in owner.native
