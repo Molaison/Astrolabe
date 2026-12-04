@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import time
 from contextlib import nullcontext
@@ -1130,19 +1131,27 @@ def _filter_structures(
             msg += f"- missing_required: {_fmt_counts(missing_required_counts)}\n"
         if invalid_required_counts:
             msg += f"- invalid_required: {_fmt_counts(invalid_required_counts)}\n"
-        if preset is not None:
-            msg += (
-                "To generate missing metrics, run selector-driven refold against the same DB, then rerun filter.\n"
-                "Suggested:\n"
-                f"  gh posthoc refold --db '{db_path}' --preset '{preset_path}' --prefer-oligo '{prefer_oligo}' "
-                f"--run-selection '{run_selection}' --dst '{dst_dir}' --dry-run\n"
-            )
-        else:
-            msg += (
-                "Rerun with --allow-missing-required for exploratory filtering, or run selector-driven refold on the same DB:\n"
-                f"  gh posthoc refold --db '{db_path}' --filter-expr {compiled_expr.source!r} --prefer-oligo '{prefer_oligo}' "
-                f"--run-selection '{run_selection}' --dst '{dst_dir}' --dry-run\n"
-            )
+        manifest = dst_dir / "refold_manifest.jsonl"
+        refold_root = dst_dir / "refold_runs"
+        export_command = [
+            "astrolabe", "posthoc", "refold-export", "--db", str(db_path),
+            "--preset" if preset is not None else "--filter-expr",
+            str(preset_path) if preset is not None else compiled_expr.source,
+            "--prefer-oligo", str(prefer_oligo), "--run-selection", str(run_selection),
+            "--out-manifest", str(manifest),
+        ]
+        run_command = [
+            "astrolabe", "posthoc", "refold-run", "--manifest", str(manifest),
+            "--out-root", str(refold_root), "--dry-run",
+        ]
+        msg += (
+            "To generate missing metrics, export a manifest and preview refolding:\n"
+            f"  {shlex.join(export_command)}\n"
+            f"  {shlex.join(run_command)}\n"
+            "After running without --dry-run, use 'astrolabe posthoc collect' with "
+            f"--out-root {shlex.quote(str(refold_root))} --db {shlex.quote(str(db_path))} "
+            "before rerunning filter.\n"
+        )
         raise MissingRequiredMetricsError(msg.rstrip())
 
     out_db_written = ""

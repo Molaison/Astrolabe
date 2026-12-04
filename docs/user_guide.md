@@ -853,35 +853,50 @@ collect 是增量的：同一输出不变时重跑应报告 `skipped>0`，而不
 `--allow-missing-required`。该开关只用于探索缺失字段的影响，且报告中必须显式
 标注。
 
-### 9.3 refold：补齐或重算预测指标
+### 9.3 refold-export / refold-run：补齐或重算预测指标
 
-规范的高层命令是：
+先用 selector 从数据库导出 manifest：
 
 ```bash
-./scripts/astrolabe posthoc refold \
+./scripts/astrolabe posthoc refold-export \
   --db analysis/posthoc.sqlite \
   --preset analysis/metrics.yaml \
-  --dst analysis/refold \
-  --evaluators af3,protenix \
-  --workers 2
+  --out-manifest analysis/refold/refold_manifest.jsonl \
+  --report-csv analysis/refold/refold_export_report.csv
 ```
 
-也可用 `--filter-expr` 选择待 refold 记录。正式运行前：
+也可用 `--filter-expr` 替代 `--preset`。正式运行前，用导出的 manifest 验证并统计工作量：
 
 ```bash
-./scripts/astrolabe posthoc refold \
-  --db analysis/posthoc.sqlite \
-  --filter-expr 'weighted_score > 0' \
-  --dst analysis/refold \
+./scripts/astrolabe posthoc refold-run \
+  --manifest analysis/refold/refold_manifest.jsonl \
+  --out-root analysis/refold/refold_runs \
+  --evaluators af3,protenix \
+  --workers 2 \
   --dry-run
 ```
 
-dry-run 会准备 manifest、验证输入并统计工作量，但不会启动模型或 collect-back。
+dry-run 不启动模型。确认后去掉 `--dry-run` 执行预测，再显式收集到原数据库：
+
+```bash
+./scripts/astrolabe posthoc refold-run \
+  --manifest analysis/refold/refold_manifest.jsonl \
+  --out-root analysis/refold/refold_runs \
+  --evaluators af3,protenix \
+  --workers 2
+
+./scripts/astrolabe posthoc collect \
+  --out-root analysis/refold/refold_runs \
+  --db analysis/posthoc.sqlite \
+  --workers 2
+```
+
 如果保存的 config 使用远端相对路径，使用经审计的 `--path-map FROM=TO` 或
 `--relpath-base /abs/base`；不要静默换模型或输入。
 
-低层 `refold-export`/`refold-run` 只适合调试或已有 manifest 的恢复场景；普通用户
-优先用 `posthoc refold` 以保留 selector、collect-back 和 provenance。
+`refold-export` 和 `refold-run` 是规范入口。旧的 `posthoc refold` 及其嵌套
+`export`、`prepare`、`run`、`predict` 写法均返回迁移错误，不再自动改写。
+已有 manifest、数据库、回执和 journal 仍使用原格式。
 
 ### 9.4 report：从 DB 生成趋势和成功率
 
@@ -892,7 +907,7 @@ dry-run 会准备 manifest、验证输入并统计工作量，但不会启动模
   --dst analysis/report
 ```
 
-`report` 与 `filter/refold` 一样，必须且只能给 `--preset` 或 `--filter-expr` 之一；
+`report` 与 `filter/refold-export` 一样，必须且只能给 `--preset` 或 `--filter-expr` 之一；
 这个 selector 定义成功率分子。报告必须写清 denominator、selector、required
 metrics、refold 是否参与以及失败/缺失输出如何处理。`runs_processed` 等 summary
 counter 不能替代对 SQLite、CSV、结构文件和日志的事实检查。

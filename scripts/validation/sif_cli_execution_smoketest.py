@@ -486,7 +486,6 @@ def _case_specs(work_root: Path, repo_root: Path) -> list[Case]:
         Case(("posthoc", "filter"), ("posthoc", "filter", "--preset", p("preset.yaml"), "--preview-preset", "--format", "json"), json_stdout=True),
         Case(("posthoc", "prune"), ("posthoc", "prune", "--db", p("scores.sqlite"), "--expr", "weighted_score < 0", "--format", "json"), json_stdout=True),
         Case(("posthoc", "report"), ("posthoc", "report", "--db", p("scores.sqlite"), "--expr", "weighted_score >= 0", "--dst", p("posthoc_report"), "--format", "json"), artifacts=(p("posthoc_report/posthoc_summary.csv"), p("posthoc_report/posthoc_report.md"), p("posthoc_report/step_trends.png"), p("posthoc_report/success_rate.png")), json_stdout=True, timeout_seconds=300.0),
-        Case(("posthoc", "refold"), ("posthoc", "refold", "--db", p("scores.sqlite"), "--expr", "weighted_score < 0", "--dst", p("refold"), "--dry-run", "--format", "json"), json_stdout=True),
         Case(("posthoc", "refold-export"), ("posthoc", "refold-export", "--db", p("scores.sqlite"), "--expr", "weighted_score < 0", "--out-manifest", p("export.jsonl"), "--format", "json"), artifacts=(p("export.jsonl"),), allow_empty_artifacts=True, json_stdout=True),
         Case(("posthoc", "refold-run"), ("posthoc", "refold-run", "--manifest", p("empty_manifest.jsonl"), "--out-root", p("refold_out"), "--dry-run", "--format", "json"), json_stdout=True),
         Case(("config", "wizard"), ("config", "wizard"), expected_returncode=2, stderr_contains="interactive TTY"),

@@ -64,7 +64,7 @@ def test_refold_run_json_redirects_runtime_stdout_to_stderr(monkeypatch, capsys)
     monkeypatch.setattr(refold, "run_refold", model_output)
     with pytest.raises(SystemExit) as error:
         cli.main([
-            "posthoc", "refold", "run", "--manifest", "inputs.jsonl",
+            "posthoc", "refold-run", "--manifest", "inputs.jsonl",
             "--out-root", "result", "--evaluators", "af3", "--format", "json",
         ])
     assert error.value.code == 0

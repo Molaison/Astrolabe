@@ -24,7 +24,7 @@ def _patch_default_config_dir(tmp_path: Path, monkeypatch) -> None:
 
 def _run(argv: list[str]) -> int:
     parser = cli._build_parser()
-    ns = parser.parse_args(cli._rewrite_legacy_posthoc_refold_argv(argv, parser))
+    ns = parser.parse_args(argv)
     handler = getattr(ns, "_handler", None)
     assert handler is not None
     return int(handler(ns))
@@ -119,31 +119,11 @@ def test_cli_posthoc_filter_runtime_error_returns_2(monkeypatch, capsys):
     assert "filter expression runtime error" in capsys.readouterr().err
 
 
-def test_cli_posthoc_refold_rejects_unknown_evaluator(capsys):
-    rc = _run(
-        [
-            "posthoc",
-            "refold",
-            "--db",
-            "scores.sqlite",
-            "--filter-expr",
-            "binder_ptm >= 0.7",
-            "--evaluators",
-            "esmfold",
-            "--dry-run",
-        ]
-    )
-
-    assert rc == 2
-    assert "Unsupported refold backend" in capsys.readouterr().err
-
-
 def test_cli_posthoc_refold_run_rejects_unknown_evaluator(capsys):
     rc = _run(
         [
             "posthoc",
-            "refold",
-            "run",
+            "refold-run",
             "--manifest",
             "manifest.jsonl",
             "--out-root",

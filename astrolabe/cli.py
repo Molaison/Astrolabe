@@ -6359,20 +6359,6 @@ def _default_posthoc_filter_dst(
     return root / label
 
 
-def _default_posthoc_refold_dst(
-    *,
-    db_path: pathlib.Path,
-    preset_path: str | None,
-    filter_expr: str | None,
-) -> pathlib.Path:
-    root = pathlib.Path(db_path).expanduser().resolve().parent
-    if preset_path:
-        label = f"refold__preset__{pathlib.Path(preset_path).stem}"
-    else:
-        label = f"refold__filter__{_slugify_posthoc_filter_selector(str(filter_expr or 'selector'))}"
-    return root / label
-
-
 def _default_posthoc_report_dst(
     *,
     db_path: pathlib.Path,
@@ -6819,130 +6805,16 @@ def _cmd_refold_export(ns: argparse.Namespace) -> int:
     return 0
 
 
-def _validate_refold_selector(ns):
-    if bool(getattr(ns, "preset", None)) == bool(getattr(ns, "filter_expr", None)):
-        raise ValueError("Exactly one of --preset or --filter-expr/--expr is required.")
-
-
 def _refold_requirements(ns, consume_run_config):
     from astrolabe.posthoc.refold import refold_run_configs
 
-    manifest = getattr(ns, "manifest", None)
-    if manifest is None:
-        from astrolabe.posthoc.filtering import compile_filter_expression, load_preset
-
-        _validate_refold_selector(ns)
-        if ns.preset:
-            load_preset(pathlib.Path(ns.preset).expanduser())
-        else:
-            compile_filter_expression(ns.filter_expr)
     backends = refold_backends.refold_backend_names(ns.evaluators)
     for cfg in refold_run_configs(
-        evaluators=backends, manifest_jsonl=manifest, config_yaml=ns.config_yaml,
+        evaluators=backends, manifest_jsonl=ns.manifest, config_yaml=ns.config_yaml,
         path_map=ns.path_map, dry_run=ns.dry_run,
     ):
         consume_run_config(cfg)
-    if manifest is not None or ns.dry_run:
-        return cli_defs.CommandRequirements()
-    notes = ("The DB selector controls which rows and evaluators actually require refolding.",)
-    if ns.config_yaml is not None:
-        return cli_defs.CommandRequirements(notes=notes)
-    # Setup must not open and migrate a live posthoc DB or create SQLite WAL sidecars.
-    from astrolabe.backend_catalog import get_backend
-    from astrolabe.posthoc.refold import _backend_config_key
-
-    software = tuple(
-        name for backend in backends
-        for name in get_backend(_backend_config_key(backend), component="evaluator").software
-    )
-    resolution = (
-        "DB-selected source configurations determine backend options and assets. "
-        "Pass --config-yaml or use posthoc refold-run with an exported manifest."
-    )
-    return cli_defs.CommandRequirements(
-        software=software, notes=notes, manual=(resolution,), unresolved=(resolution,),
-    )
-
-
-def _cmd_refold_from_db(ns: argparse.Namespace) -> int:
-    from astrolabe.posthoc.refold import refold_from_db
-
-    try:
-        _validate_refold_selector(ns)
-        evaluator_backends = refold_backends.refold_backend_names(ns.evaluators)
-    except ValueError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
-    dst_dir = (
-        pathlib.Path(ns.dst)
-        if getattr(ns, "dst", None)
-        else _default_posthoc_refold_dst(
-            db_path=pathlib.Path(ns.db),
-            preset_path=getattr(ns, "preset", None),
-            filter_expr=getattr(ns, "filter_expr", None),
-        )
-    )
-
-    summary = refold_from_db(
-        db_path=pathlib.Path(ns.db),
-        preset_path=pathlib.Path(ns.preset) if ns.preset else None,
-        filter_expr=str(ns.filter_expr) if getattr(ns, "filter_expr", None) else None,
-        dst_dir=dst_dir,
-        prefer_oligo=str(ns.prefer_oligo),
-        run_selection=str(getattr(ns, "run_selection", "all-passing")),
-        evaluators=evaluator_backends,
-        collect_workers=int(getattr(ns, "collect_workers", 0)),
-        relpath_base=pathlib.Path(ns.relpath_base) if ns.relpath_base else None,
-        path_map=list(getattr(ns, "path_map", []) or []),
-        keep_protenix_structures=bool(getattr(ns, "keep_protenix_structures", False)),
-        config_yaml=pathlib.Path(ns.config_yaml) if getattr(ns, "config_yaml", None) else None,
-        workers=int(getattr(ns, "workers", 1) or 1),
-        dry_run=bool(getattr(ns, "dry_run", False)),
-        limit=int(ns.limit) if ns.limit is not None else None,
-    )
-    if getattr(ns, "format", "text") == "json":
-        print(json.dumps(summary, indent=2, sort_keys=True))
-    else:
-        print(f"db: {summary['db_path']}")
-        print(f"selector_kind: {summary.get('selector_kind', 'preset')}")
-        if summary.get("preset"):
-            print(f"preset: {summary['preset']}")
-        if summary.get("filter_expr"):
-            print(f"filter_expr: {summary['filter_expr']}")
-        print(f"prefer_oligo: {summary['prefer_oligo']}")
-        print(f"run_selection: {summary['run_selection']}")
-        print(f"dst: {summary['dst_dir']}")
-        print(f"manifest: {summary['manifest_jsonl']}")
-        print(f"refold_out_root: {summary['refold_out_root']}")
-        print(f"evaluators: {','.join(summary['evaluators'])}")
-        print(f"exported: {summary['exported']}")
-        print(
-            f"records: processed={summary['processed']} skipped={summary['skipped']} failed={summary['failed']} dry_run={summary['dry_run']}"
-        )
-        print(
-            "groups: "
-            f"output={summary.get('groups', 0)} "
-            f"resource={summary.get('resource_groups', 0)} "
-            f"evaluator_cache={summary.get('evaluator_cache_hits', 0)}/{summary.get('evaluator_cache_misses', 0)}"
-        )
-        print(
-            "workers: "
-            f"effective={summary.get('workers', 1)} "
-            f"requested={summary.get('workers_requested', summary.get('workers', 1))}"
-        )
-        print(
-            "ran: "
-            f"af3={summary.get('ran_af3', 0)} "
-            f"protenix={summary.get('ran_protenix', 0)} "
-            f"reused_af3={summary.get('reused_af3', 0)} "
-            f"reused_protenix={summary.get('reused_protenix', 0)}"
-        )
-        if not summary.get("dry_run"):
-            print(f"collect_db: {summary['collect_db_path']}")
-            print(f"collected_runs: {summary['collected_runs']}")
-        if summary.get("failure_report"):
-            print(f"failure_report: {summary['failure_report']}")
-    return 0
+    return cli_defs.CommandRequirements()
 
 
 def _cmd_refold_run(ns: argparse.Namespace) -> int:
@@ -7042,8 +6914,20 @@ def _validate_handler_registrations(parser: argparse.ArgumentParser) -> None:
         )
 
 
+class _CommandParser(argparse.ArgumentParser):
+    def _check_value(self, action, value):
+        if action.dest == "posthoc_cmd" and value == "refold":
+            raise argparse.ArgumentError(
+                action,
+                "'astrolabe posthoc refold' has been removed. "
+                "Use 'astrolabe posthoc refold-export' to export a manifest, "
+                "then 'astrolabe posthoc refold-run' to run it.",
+            )
+        super()._check_value(action, value)
+
+
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="astrolabe", description="Astrolabe all-atom biomolecular design CLI")
+    parser = _CommandParser(prog="astrolabe", description="Astrolabe all-atom biomolecular design CLI")
     from astrolabe import __version__
 
     parser.add_argument("--version", action="version", version=f"Astrolabe {__version__}")
@@ -8083,67 +7967,10 @@ def _build_parser() -> argparse.ArgumentParser:
     cli_defs.add_output_format_argument(report_p)
     cli_defs.set_handler(report_p, _cmd_posthoc_report, requirements=cli_defs.core_requirements)
 
-    refold_p = posthoc_sub.add_parser(
-        "refold",
-        help="Selector-driven second-pass prediction that writes results back into the same DB.",
-        description=(
-            "Use the same selector semantics as `posthoc filter`, then rerun predictors, collect the "
-            "refold outputs back into the same SQLite DB, and continue filtering on that DB.\n"
-            "Exactly one of `--preset` or `--filter-expr/--expr` is required.\n"
-            "If --dst is omitted, a refold work directory is auto-generated next to the SQLite DB."
-        ),
-        formatter_class=argparse.RawTextHelpFormatter,
-    )
-    refold_p.set_defaults(_cuda_preinitialize=True)
-    refold_p.add_argument("--db", required=True, help="SQLite DB path produced by posthoc collect.")
-    refold_selector = refold_p.add_mutually_exclusive_group(required=False)
-    refold_selector.add_argument("--preset", required=False, help="Filter preset YAML path used to choose rows for refold.")
-    refold_selector.add_argument(
-        "--filter-expr",
-        "--expr",
-        dest="filter_expr",
-        required=False,
-        help="DSL filter expression used to choose rows for refold.",
-    )
-    refold_p.add_argument("--dst", "--dest", dest="dst", required=False, help="Working directory for manifest/report/refold outputs (default: auto-generated next to the DB).")
-    refold_p.add_argument("--prefer-oligo", default="AB", help="Which oligo to select from the DB (default: AB).")
-    cli_defs.add_run_selection_argument(
-        refold_p,
-        help="How to choose records per logical run before refold: all passing rows, or only the representative row from the last stage.",
-    )
-    refold_p.add_argument(
-        "--evaluators",
-        default="af3,protenix",
-        help="Comma-separated prediction backends to rerun: af3,protenix (default: af3,protenix).",
-    )
-    refold_p.add_argument("--collect-workers", type=int, default=0, help="Worker threads for the automatic collect-back step (default: CPU/2).")
-    refold_p.add_argument(
-        "--path-map",
-        action="append",
-        default=[],
-        help="Optional path mapping applied at read time: FROM=TO (repeatable).",
-    )
-    refold_p.add_argument(
-        "--relpath-base",
-        default=None,
-        help="If config homology paths are relative, join them under this base before export/run.",
-    )
-    refold_p.add_argument(
-        "--keep-protenix-structures",
-        action="store_true",
-        help="Keep Protenix temporary structures (default: delete to save space).",
-    )
-    refold_p.add_argument("--limit", type=int, default=None, help="Optional: only refold the first N selected records.")
-    refold_p.add_argument("--config-yaml", default=None, help="Optional external YAML/config.yaml to reuse for evaluator settings instead of each source run config.")
-    refold_p.add_argument("--workers", type=int, default=1, help="Number of refold worker processes over run groups (default: 1).")
-    refold_p.add_argument("--dry-run", action="store_true", help="Prepare manifest and validate/count work without running models or collect-back.")
-    cli_defs.add_output_format_argument(refold_p)
-    cli_defs.set_handler(refold_p, _cmd_refold_from_db, requirements=_refold_requirements)
-
     refexp_p = posthoc_sub.add_parser(
         "refold-export",
         aliases=["refold-prepare"],
-        help="Low-level refold manifest export. Prefer `astrolabe posthoc refold` for the normal workflow.",
+        help="Export DB-selected records to a refold manifest.",
     )
     refexp_p.add_argument("--db", required=True, help="SQLite DB path produced by posthoc collect.")
     selector_group = refexp_p.add_mutually_exclusive_group(required=True)
@@ -8186,7 +8013,7 @@ def _build_parser() -> argparse.ArgumentParser:
     refrun_p = posthoc_sub.add_parser(
         "refold-run",
         aliases=["refold-predict"],
-        help="Low-level refold run from a prepared manifest. Prefer `astrolabe posthoc refold` for the normal workflow.",
+        help="Run second-pass prediction from an exported refold manifest.",
     )
     refrun_p.set_defaults(_cuda_preinitialize=True)
     refrun_p.add_argument("--manifest", required=True, help="Manifest JSONL produced by `astrolabe posthoc refold-export`.")
@@ -8396,14 +8223,6 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-LEGACY_COMMAND_REWRITES = (
-    (("posthoc", "refold", "export"), ("posthoc", "refold-export")),
-    (("posthoc", "refold", "prepare"), ("posthoc", "refold-export")),
-    (("posthoc", "refold", "run"), ("posthoc", "refold-run")),
-    (("posthoc", "refold", "predict"), ("posthoc", "refold-run")),
-)
-
-
 def _preinitialize_cuda_driver(ns: argparse.Namespace) -> None:
     if (
         os.environ.get("GH_CUDA_PREINITIALIZE") != "1"
@@ -8419,36 +8238,9 @@ def _preinitialize_cuda_driver(ns: argparse.Namespace) -> None:
         raise RuntimeError(f"CUDA driver pre-initialization failed with cuInit status {result}.")
 
 
-def _rewrite_legacy_posthoc_refold_argv(
-    argv: List[str],
-    parser: argparse.ArgumentParser,
-) -> List[str]:
-    raw = list(argv)
-    route_index = 0
-    while route_index < len(raw) and raw[route_index].startswith("-"):
-        option, separator, _value = raw[route_index].partition("=")
-        action = parser._option_string_actions.get(option)
-        if (
-            action is None
-            or action.nargs not in (None, 0)
-            or (action.nargs == 0 and separator)
-        ):
-            return raw
-        route_index += 1
-        if action.nargs is None and not separator:
-            if route_index >= len(raw):
-                return raw
-            route_index += 1
-    for legacy, canonical in LEGACY_COMMAND_REWRITES:
-        route_end = route_index + len(legacy)
-        if tuple(raw[route_index:route_end]) == legacy:
-            return [*raw[:route_index], *canonical, *raw[route_end:]]
-    return raw
-
-
 def _parse_command_for_requirements(argv: List[str]) -> argparse.Namespace:
     parser = _build_parser()
-    return parser.parse_args(_rewrite_legacy_posthoc_refold_argv(argv, parser))
+    return parser.parse_args(argv)
 
 
 def _consume_registered_run_config(ns, consume):
@@ -8508,7 +8300,7 @@ def resolve_command_requirements(
 def main(argv=None):  # type: (Optional[List[str]]) -> None
     parser = _build_parser()
     parse_argv = list(sys.argv[1:]) if argv is None else argv
-    ns = parser.parse_args(_rewrite_legacy_posthoc_refold_argv(parse_argv, parser))
+    ns = parser.parse_args(parse_argv)
     handler = getattr(ns, "_handler", None)
     if handler is None:
         parser.error("No subcommand handler selected.")

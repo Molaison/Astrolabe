@@ -2,6 +2,13 @@
 
 本项目没有强制的语义化版本号；此处按日期记录对 CLI/配置系统/工具链的用户可见变更。
 
+## 2026-12-04
+
+- Post-hoc: 移除 `posthoc refold` 及其嵌套命令的 argv 改写。使用
+  `astrolabe posthoc refold-export` 导出 manifest，再用 `astrolabe posthoc refold-run`
+  预测，并显式 `posthoc collect` 回原数据库。旧命令返回退出码 2 和迁移提示。
+  数据库、manifest、回执与 journal 格式不变。
+
 ## 2026-07-05
 
 - CLI: 增加 `gh experimental candidate-batch`，作为 process-isolated candidate-pool runner 的 canonical 入口；不再保留平行脚本别名。
@@ -17,8 +24,8 @@
 
 ## 2026-01-23
 
-- Post-hoc: 增加 refold 模块；当前规范入口为 `gh posthoc refold`，低层
-  `refold-export` / `refold-run` 仅用于 manifest 调试或恢复。
+- Post-hoc: 增加 refold 模块；规范入口现为 `astrolabe posthoc refold-export` 和
+  `astrolabe posthoc refold-run`，预测后显式收集到数据库。
 - Post-hoc: `gh posthoc filter` 增加 `--allow-missing-required`（探索性运行时允许 DB 缺失 required 指标）。
 - Docs: 增加 refold 设计；稳定用户流程现见 `docs/user_guide.md`。
 

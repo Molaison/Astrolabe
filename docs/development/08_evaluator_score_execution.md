@@ -111,7 +111,7 @@ scope、单位、轴、origin、选样与原生坐标。扁平 wire 行是兼容
 <a id="refold-core-samples"></a>
 ### Posthoc refold 逐样本归档
 
-`astrolabe posthoc refold-run` 和从数据库启动的 `posthoc refold` 在 AF3、Protenix 的原有 `evaluate()` 产出结构和兼容分数后，从同一次原生响应采集 Core 样本。交付包括请求 ID、物理链输入与请求 seed、原生 `SampleKey`、选中样本、原始坐标及 `Metric` 的单位和轴。缺失的坐标、指标和轴标签保留缺失。AF3 的样本坐标在 `save_all_samples=false` 时也随此归档交付。原生目录的保留策略和 CSV／SQLite 报表沿用原格式。
+`astrolabe posthoc refold-run` 在 AF3、Protenix 的原有 `evaluate()` 产出结构和兼容分数后，从同一次原生响应采集 Core 样本。数据库记录先由 `astrolabe posthoc refold-export` 导出为 manifest。交付包括请求 ID、物理链输入与请求 seed、原生 `SampleKey`、选中样本、原始坐标及 `Metric` 的单位和轴。缺失的坐标、指标和轴标签保留缺失。AF3 的样本坐标在 `save_all_samples=false` 时也随此归档交付。原生目录的保留策略和 CSV／SQLite 报表沿用原格式。
 
 完成的 `astrolabe.posthoc-refold.receipt/v1` 可以引用 `astrolabe.posthoc-refold.core-samples/v1`，两者和样本数据一起位于运行目录的 `.framework/refold/<backend>/step_<step>_<oligo>/`。交接运行目录时保留整个 slot。回执提交前，样本数据对读者不可见。匹配既有科学身份和原生文件合同的 source reuse 复制同一个样本归档和请求 ID。样本归档有单独的可用状态，原生预测完成后证据写出失败则在回执中记录 `unavailable`。
 
