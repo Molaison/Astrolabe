@@ -241,6 +241,17 @@ class Runtime:
     def _restore_rng(self, reference):
         restore_random_state(self.data.get(reference, design_codec))
 
+    def _terminal_rng(self, row):
+        """A terminal result/failure is reusable only with its matching RNG."""
+        if row.get("rng") is None or row.get("before") is None:
+            raise ContractConflict("Terminal attempt is missing its RNG receipt")
+        receipt = self.data.get(_blob(row["rng"]), design_codec)
+        if (not isinstance(receipt, RNGReceipt) or receipt.before != _blob(row["before"])
+                or receipt.protocol != self.scientific_contract):
+            raise ContractConflict("Terminal RNG receipt does not match the issued attempt")
+        self.data.get(receipt.before, design_codec)
+        return self.data.get(receipt.after, design_codec)
+
     def _save_completion(self, name, value, codec=design_codec):
         result = self.data.put(value, codec)
         self.save(name, {"result": result, "rng": self._capture_rng()})
@@ -438,8 +449,7 @@ class Runtime:
             )
         if previous is not None:
             if previous["status"] == "completed":
-                receipt = self.data.get(_blob(previous["rng"]), design_codec)
-                restore(self.data.get(receipt.after, design_codec))
+                restore(self._terminal_rng(previous))
                 result = self.data.get(_blob(previous["result"]), descriptor.result_codec)
                 self._validate_result(operation, prepared, result)
                 return self._deliver(operation, result)
@@ -449,9 +459,10 @@ class Runtime:
                     self._write("attempt", slot, previous)
                 raise OutcomeUnknown(slot)
             if previous["status"] == "failed":
-                receipt = self.data.get(_blob(previous["rng"]), design_codec)
-                restore(self.data.get(receipt.after, design_codec))
+                restore(self._terminal_rng(previous))
                 raise RecordedFailure(previous.get("error", f"Attempt {slot} failed"))
+            if previous["status"] != "reserved":
+                raise ContractConflict(f"Invalid recorded attempt status: {previous['status']!r}")
         if not _dispatch:
             return None
         if previous is None:

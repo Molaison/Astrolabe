@@ -45,6 +45,27 @@
 
 ## 组合与候选批
 
+**显式组合模式。** `mutator.proposal_batch.mode: sequential` 在临时工作副本中依序应用
+每个 Mutator 的提案，下一个 alias 读取前一个产生的工作序列；接受仍由 Trial 决定。
+默认 `selection: remaining`，每次从当前工作序列重新计算剩余共享位点预算；需要旧的
+逐 alias 配额时显式选择 `allocated`。`mode: pool` 则让各 alias 从同一父态供给，
+默认 `rank_by: entropy`，每个候选仍受同一个 `stages.*.mutation_num` 限制。
+旧 `stack`、`unordered` 名称及其默认选择规则保留，避免静默改变旧运行。
+
+新 `pool` 的采样质量为 `n * exp(-h / rank_temperature)`：`n` 是该位点实际提供的
+离散替换条数（包括重复），一行待采样分布算一个供给项；`h` 为概率行或实际离散替换
+经验分布的 Shannon 熵除以 `log2(字母表大小)`。不把原生联合采样概率改称边际概率。
+vdM 等已经实现的不可拆联合方案，各作为一个条件熵为 0 的供给项；这不声称其生成器的
+原生熵为 0。它们不受“缺少概率行”排除，合法且能放进剩余预算时始终有正采样质量；
+正权重不保证在有限次数中必被选中。冲突和放不下的整组不拆分。
+同位点先按各 alias 的上述质量混合替换，再在可容纳的位点/联合方案间按质量抽样。
+选 `rank_by: parent_plddt` 时以所改位点父 pLDDT 均值替代 `h`，缺值拒绝；它偏向父态
+低置信度区域，不是候选置信度。`rank_temperature` 默认 1，必须正且有限，越低越偏好
+低熵/低父 pLDDT。极小权重截到 `exp(-700)` 以保持合法零熵和非零熵供给项可表示。
+`pool_eligibility`、每抽的 `ranked_selection` 和 `composition_rng` 记录实际供给、
+权重、预算、选择概率及本地 composition RNG 前后状态。压缩重复序列不会覆盖每抽的来源。
+此显式模式改变组合抽样规则，不是旧无序模式的数值等价优化。
+
 **共享预算的 ranked pool。** 已使用 `mutator.proposal_batch` 的无序阶段，如果有多个
 支持入池的独立 Mutator、且没有显式 `mutator_weights`、结构交接或异步补货，就默认使用同一池。
 默认按有可比数据的父 pLDDT 排名；未测提案没有数值，排在有值项之后，彼此同级。
@@ -56,7 +77,7 @@
 
 - `parent_plddt` 先选父态低 pLDDT 区域；联合组按所改位点父态 pLDDT 的均值排名。
   这不是突变后的置信度，也不启动额外预测。 `entropy` 则以同口径的已发布概率行计算归一化熵，
-  低熵优先；没有概率的离散编辑／联合组不能拿零熵充数。
+  低熵优先；离散编辑用经验熵，已实现的联合方案用条件熵 0，两者均不冒充原生模型概率。
 - 同分同级；抽样权重随名次下降（`rank_temperature` 控制下降速度）。`proposals.json`
   记录每一抽的名次、分值、来源和实际花费。普通 Trial 仍只评估该次抽到的一份候选。
   后续候选局部 pLDDT、全局差和抽样历史需要绑定真实被测的候选，并不从父 pLDDT 推导。
@@ -84,6 +105,23 @@ f102 的 `run --proposal-only` 以 seed 17 对同一 CPU MCMC 配置发出一次
 
 **未定**：v1 的每 alias 等权是否作为长期默认，以及是否增加独立的冲突权重。
 有序 stack 已按候选分支保留工作序列与对应坐标，各分支继续按当前 Trial 策略消费。
+
+### Predocker 在 Mutator 输入准备之前完成
+
+普通 `Mutator._mutate_steps` 与批次 `_adapter` 共用 `mutation_structure_input()`。
+它先为当前 alias 的主输入、显式 supplemental 输入运行 Predocker，再进入 native
+feature 准备。DynamicMPNN 通过已有 `proposal_input_owner` 指向真实的结构准备 owner。
+边界核对每个 assembly 的别名顺序、输入/输出坐标绑定、引用坐标和最后实际交付路径。
+缺结构、失败、未知或交付路径被换回原路径均拒绝；不退回未处理的结构。
+适配器内的兼容 runner 在本次调用作用域内复用已经验证的交付，避免再次消费候选池。
+gate 参考输入有独立准备作用域，原始 Evaluator 分数不随坐标变换重写。
+MCMC 的既有 `predocker` 参数现在保留并被此边界消费；带 Predocker 的 MCMC 不允许
+request-local CPU prefetch，因为其结构准备可能随步改变。
+
+delivery 的 JSON 外壳只保留协议与 records；删除没有读取方的外壳 operation、input_role、
+step、总 status、request_id、generation 重复字段，以及无调用者的旧单路径 runner 和
+按 Mutator 名称挂接的 assign 函数。实际坐标交付仍由 `DerivedStructure` 表达，字段审计
+和不能在本工作流内修改的共享证据类型边界见[验收记录](../../verification/trial/composition-supply.md)。
 
 在普通 `run` 中，启用 `mutator.proposal_batch` 的所有已接入 Mutator 使用同一个 Trial
 供给器。Trial 按抽取顺序每次只消费一个候选，不选 best-of-N。父修订、评估证据、工作序列、

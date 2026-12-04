@@ -374,6 +374,7 @@ def _cpu_payload(request):
 def _prefetch_compatible(mutator):
     return (type(mutator) in (RandomSubstitutionMutator, XMixMutator)
             and mutator.proposal_kind in {"mcmc", "xmix"}
+            and not getattr(mutator, "predocker", None)
             and is_sequence_proposal_selector(mutator.position_selector))
 
 
@@ -794,6 +795,7 @@ def _candidate_payload(base, draw, total):
         "generated": draw.generated,
         "native_samples": draw.native_samples,
         **({"ranked_selection": draw.ranking} if draw.ranking else {}),
+        **({"pool_eligibility": draw.eligibility} if draw.eligibility else {}),
     }
 
 
@@ -871,6 +873,15 @@ def _queue_draw(manager, base, draw):
 
 
 def _adapter(request):
+    from astrolabe.mutators.structure_inputs import mutation_structure_input
+
+    # The composition owner prepares the selected coordinates before any
+    # adapter can build native features, including in sequential branches.
+    with mutation_structure_input(request.mutator, request.scores, request.runtime) as prepared:
+        return _prepared_adapter(replace(request, scores=prepared))
+
+
+def _prepared_adapter(request):
     mutator = request.mutator
     family = PROPOSAL_ADAPTERS[mutator.proposal_kind]
     if family == "local":
@@ -1036,7 +1047,9 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
         frames[key] = frame
         return frame
 
-    rng = np.random.default_rng(seeded(f"{settings.mode}-composition"))
+    purpose = "stack" if settings.mode == "sequential" else settings.mode
+    rng = np.random.default_rng(seeded(f"{purpose}-composition"))
+    rng_before = copy.deepcopy(rng.bit_generator.state)
     atomic_draws = AtomicDraws(rng)
     duplicates = 0
     draw_order = []
@@ -1065,6 +1078,7 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
             "candidate_index": index, "edits": candidate["edits"], "native_samples": candidate["native_samples"],
             **({"steps": candidate["steps"]} if "steps" in candidate else {}),
             **({"ranked_selection": candidate["ranked_selection"]} if "ranked_selection" in candidate else {}),
+            **({"pool_eligibility": candidate["pool_eligibility"]} if "pool_eligibility" in candidate else {}),
         })
         if selector_contexts is not None:
             selector_contexts.append(tuple(contexts))
@@ -1156,7 +1170,7 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
             }
             return {**_candidate_payload(base, net, total), "steps": steps}, contexts
 
-    if settings.mode == "stack":
+    if settings.mode in ("stack", "sequential"):
         for index in range(count):
             try:
                 candidate, contexts = stack_candidate(index)
@@ -1198,7 +1212,8 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
                 for _ in range(count):
                     if settings.selection == "ranked_pool":
                         selected = ranked_pool_draw(proposals, base, scores, rng, total,
-                                                    rank_by=settings.rank_by, temperature=settings.rank_temperature)
+                                                    rank_by=settings.rank_by, temperature=settings.rank_temperature,
+                                                    weighted=settings.mode == "pool")
                     else:
                         selected = _draw(proposals, base, rng, atomic_draws)
                     candidate = _candidate_payload(base, selected, total)
@@ -1222,6 +1237,8 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
             else "structure" if any(candidate["structures"] for candidate in candidates) else "no_edit"
         ),
         "seed": args.seed, "step": step, "before_sequences": base.sequences,
+        "composition_rng": {"seed": seeded(f"{purpose}-composition"),
+                            "before": rng_before, "after": rng.bit_generator.state},
         "requested_candidates": settings.count, "returned_candidates": len(candidates),
         "duplicate_draws": duplicates, "global_mutation_budget": total,
         "stage_budgets": budgets,
@@ -1282,7 +1299,12 @@ def _proposal_parent_files(mutators, scores):
 
 
 class TrajectoryProposalSupply:
-    """Keep draws and their optional evaluations bound to the current Trial parent."""
+    """Bounded ready draws for the existing Trial/Evaluator consumer.
+
+    count caps retained draw attempts, dispatch_count caps speculative raw
+    evaluations. A ready draw is taken by cursor without waiting for refill;
+    only an empty/invalid pool needs producer work. Decisions remain serial.
+    """
 
     def __init__(self, *, prefetch=False):
         self.daemons = ProposalDaemonPool()
@@ -1298,6 +1320,10 @@ class TrajectoryProposalSupply:
         self.next_draw = 0
         self.input_files = ()
         self.evaluations = {}
+
+    @property
+    def ready_draws(self):
+        return 0 if self.receipt is None else len(self.receipt["draw_attempts"]) - self.next_draw
 
     def checkpoint(self, current_scores):
         """Retain the undispatched draws only while their parent is current."""
@@ -1374,6 +1400,8 @@ class TrajectoryProposalSupply:
         mutators = stage_manager.current_mutators
         if self.prefetch is not None and not all(_prefetch_compatible(mutator) for mutator in mutators):
             raise ValueError("mutator.proposal_batch.prefetch: runtime requires exact MCMC/XMix with sequence-only Selectors")
+        if self.prefetch is not None:
+            self.prefetch.require_verified()
         blockers = _parent_batch_blockers(mutators) if settings.count > 1 else []
         reusable = not blockers
         record_pore_draw = (settings.count > 1 and reusable and len(mutators) == 1
@@ -1408,7 +1436,7 @@ class TrajectoryProposalSupply:
         out.mkdir(exist_ok=True)
         if (not reusable or self.parent != parent or self.scores is not scores or self.receipt is None
                 or not self.inputs_current()
-                or self.next_draw >= len(self.receipt["draw_attempts"])):
+                or self.ready_draws <= 0):
             self._clear_pool()
             contexts = []
             live_refill = False
@@ -1509,8 +1537,9 @@ class TrajectoryProposalSupply:
             "edits": attempt["edits"],
             "native_samples": attempt["native_samples"],
         }
-        if "steps" in attempt:
-            candidate["steps"] = attempt["steps"]
+        for field in ("steps", "ranked_selection", "pool_eligibility"):
+            if field in attempt:
+                candidate[field] = attempt[field]
         if (getattr(stage_manager.current_evaluator, "preserves_generated_coordinates", False)
                 and set(stage_manager.current_oligo) - candidate["generated"].keys()):
             return ProposalInfeasible("joint_proposal_conflict", "no generated geometry for this candidate"), None

@@ -76,9 +76,10 @@ class Mutator:
             runtime_config["record_mutator_selector_scores"] = record_selector_scores
         try:
             with span("proposal.prepare", part="input", backend=type(self).__name__) if cooperative else nullcontext():
-                input_feat = prepare_input(
-                    protomer, evaluation_scores, runtime_config
-                )
+                from astrolabe.mutators.structure_inputs import mutation_structure_input
+
+                with mutation_structure_input(self, evaluation_scores, runtime_config) as prepared_scores:
+                    input_feat = prepare_input(protomer, prepared_scores, runtime_config)
         finally:
             if runtime_config is not None:
                 if previous_alias is sentinel:
@@ -118,9 +119,9 @@ class Mutator:
                 runtime_config["record_mutator_selector_scores"] = False
             try:
                 with span("proposal.prepare", part="reference_input", backend=type(self).__name__) if cooperative else nullcontext():
-                    extra_input_feat = prepare_input(
-                        protomer, transition_consistency_gate_context.reference_scores, runtime_config,
-                    )
+                    with mutation_structure_input(self, transition_consistency_gate_context.reference_scores,
+                                                  runtime_config) as prepared_scores:
+                        extra_input_feat = prepare_input(protomer, prepared_scores, runtime_config)
             finally:
                 if runtime_config is not None:
                     if previous_record_flag is sentinel:

@@ -94,6 +94,7 @@ class RandomSubstitutionMutator(Mutator):
         self.select_positions = select_positions
         self.enabled_types = MutableTypes
         self.position_selector = position_selector
+        self.predocker = predocker
         self.allowed_residues = (
             [aa.upper() for aa in allowed_residues]
             if allowed_residues

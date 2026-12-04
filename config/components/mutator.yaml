@@ -2,6 +2,8 @@
 
 # Adapter defaults. Task files configure named aliases; machine paths come from env.
 mutator:
+  # Explicit composition: {count: 4, mode: sequential} or {count: 4, mode: pool}.
+  # count bounds producer draws, not evaluations or the stage's site budget.
   proposal_batch: null
   # Ordinary Trial uses qualified adapters. Use legacy to replay the previous route explicitly.
   selector_expression: null

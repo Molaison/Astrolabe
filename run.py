@@ -92,7 +92,6 @@ from astrolabe.mutators.wrappers.dplm_quality_filter import (
 )
 from astrolabe.structure_processors.base import (
     initialize_predockers,
-    assign_predocker_to_mutators,
 )
 from astrolabe.per_residue_scores import (
     attach_per_residue_scores,
@@ -2401,7 +2400,7 @@ def _evaluate_trajectory_proposal(
         args, evaluator, runtime_config, step, oligos, loss_computer=loss_computer,
     )
     pending = min(settings.dispatch_count - 1, args.steps - step - 1,
-                  len(supply.receipt["draw_attempts"]) - supply.next_draw)
+                  supply.ready_draws)
     for offset in range(pending):
         if not supply.inputs_current():
             break
@@ -3156,6 +3155,10 @@ def _advance_optimization_state(
         and getattr(stage_manager, "current_transition_input_scores", None) is not None
         else evaluation_result
     )
+    # Input preparation precedes native mutation: each proposal boundary
+    # verifies the configured Predocker deliveries before building features.
+    # Sequential composition repeats preparation for the current branch;
+    # original evaluator evidence remains the Decision's accepted baseline.
     # Mutation phase
     is_accepted = False
     supply = None

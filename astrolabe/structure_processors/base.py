@@ -115,28 +115,6 @@ def initialize_predockers(predocker_args, *, resource_owner: ResourceOwner | Non
         raise
 
 
-def assign_predocker_to_mutators(mutators, predocker_args):
-    aliases = predocker_args["predocker_terms"]
-    for mutator in mutators:
-        if mutator.name in predocker_args:
-            mutator.predocker = predocker_args[mutator.name]
-            if not all(name in aliases for name in predocker_args[mutator.name]):
-                raise ValueError(
-                    f"Predocker names for mutator {mutator.name} must be in {aliases}"
-                )
-
-
-def run_nested_predocker(predocker_names, input_file, *, runtime_oligo: str | None = None):
-    for alias in predocker_names:
-        predocker = global_config.predockers[alias]
-        setattr(predocker, "alias", str(alias))
-        if runtime_oligo is not None and hasattr(predocker, "runtime_clone"):
-            predocker = predocker.runtime_clone(oligo=runtime_oligo)
-            setattr(predocker, "alias", str(alias))
-        input_file = predocker.run(input_file)
-    return input_file
-
-
 def run_nested_predocker_on_structures(
     predocker_names, structures: Mapping[str, str | Path],
 ) -> dict[str, Path]:
@@ -186,6 +164,11 @@ def _current_step() -> int | None:
 
 def run_nested_predocker_on_scores(predocker_names, evaluation_scores, *, input_role="primary"):
     """Compatibility projection; normal processors do not receive score arrays."""
+    from astrolabe.mutators.structure_inputs import prepared_predocker_input
+
+    prepared = prepared_predocker_input(predocker_names, evaluation_scores, input_role)
+    if prepared is not None:
+        return prepared
     scores = evaluation_scores
     verify_score_structure_inputs(scores, input_role=input_role)
     if isinstance(predocker_names, str):
@@ -392,7 +375,7 @@ class StructureProcessor(ABC):
     def _publish_transform(self, structures, input_role, transform):
         invocation = PredockerInvocation(
             structures, alias=self._event_alias(), input_role=input_role,
-            step=_current_step(), output_dir=self.debug_dir,
+            output_dir=self.debug_dir,
         )
         try:
             transform(invocation)

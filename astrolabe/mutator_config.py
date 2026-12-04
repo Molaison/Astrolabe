@@ -187,8 +187,8 @@ class ProposalBatchConfig:
         if type(dispatch_count) is not int or not 1 <= dispatch_count <= count:
             raise ValueError("mutator.proposal_batch.dispatch_count: expected an integer between 1 and count")
         mode = raw.get("mode", "unordered")
-        if mode not in ("unordered", "stack"):
-            raise ValueError("mutator.proposal_batch.mode: expected unordered or stack")
+        if mode not in ("unordered", "stack", "sequential", "pool"):
+            raise ValueError("mutator.proposal_batch.mode: expected sequential or pool (legacy: unordered, stack)")
         references = raw.get("structure_refs", {})
         if not isinstance(references, Mapping):
             raise ValueError("mutator.proposal_batch.structure_refs: expected a mutator-to-structure mapping")
@@ -207,22 +207,25 @@ class ProposalBatchConfig:
             raise ValueError("mutator.proposal_batch.prefetch: expected true or false")
         if prefetch and (mode != "unordered" or references):
             raise ValueError("mutator.proposal_batch.prefetch: requires unordered mode without structure_refs")
-        selection = raw.get("selection", "ranked_pool" if "rank_by" in raw else "auto")
+        selection = raw.get("selection", "ranked_pool" if mode == "pool" or "rank_by" in raw
+                            else "remaining" if mode == "sequential" else "auto")
         if selection not in ("auto", "allocated", "remaining", "ranked_pool"):
             raise ValueError("mutator.proposal_batch.selection: expected auto, allocated, remaining or ranked_pool")
-        if selection == "remaining" and mode != "stack":
+        if selection == "remaining" and mode not in ("stack", "sequential"):
             raise ValueError("remaining selection requires an ordered stack")
-        rank_by = raw.get("rank_by")
+        rank_by = raw.get("rank_by", "entropy" if mode == "pool" else None)
         rank_temperature = raw.get("rank_temperature", 1.0)
         if selection == "ranked_pool":
-            if mode != "unordered" or references or prefetch:
-                raise ValueError("ranked_pool requires unordered mode without prefetch or structure_refs")
+            if mode not in ("unordered", "pool") or references or prefetch:
+                raise ValueError("ranked_pool requires pool/unordered mode without prefetch or structure_refs")
             if rank_by not in ("entropy", "parent_plddt"):
                 raise ValueError("ranked_pool requires rank_by: entropy or parent_plddt")
             if type(rank_temperature) not in (int, float) or not math.isfinite(rank_temperature) or rank_temperature <= 0:
                 raise ValueError("rank_temperature must be positive and finite")
         elif rank_by is not None or "rank_temperature" in raw:
             raise ValueError("rank_by and rank_temperature apply only to ranked_pool")
+        if mode == "pool" and selection != "ranked_pool":
+            raise ValueError("pool mode requires ranked_pool selection")
         return cls(count, mode, dict(references), threshold, prefetch, selection, rank_by,
                    float(rank_temperature), dispatch_count)
 
@@ -321,6 +324,8 @@ def _validate_batch_stage(batch, mutator, stage, terms, evaluator_terms, effecti
         kind = mutator_implementation(raw_term)
         if batch.prefetch:
             path = "mutator.proposal_batch.prefetch"
+            if term.get("predocker"):
+                raise ValueError(f"{path}: {alias!r} has step-dependent Predocker input preparation")
             if kind not in {"mcmc", "xmix"}:
                 raise ValueError(f"{path}: {alias!r} ({kind}) does not have request-local refill; use mcmc or xmix")
             if kind == "mcmc":
@@ -335,7 +340,7 @@ def _validate_batch_stage(batch, mutator, stage, terms, evaluator_terms, effecti
         if kind not in PROPOSAL_ADAPTERS:
             raise ValueError(f"mutator.proposal_batch: {alias!r} ({kind}) has no unified proposal adapter")
         if kind == "vdm_pair" and (term.get("parameters") or {}).get("sample_bank"):
-            if (batch.mode != "stack" or index != 0 or kinds not in (
+            if (batch.mode not in ("stack", "sequential") or index != 0 or kinds not in (
                 ["vdm_pair"], ["vdm_pair", "proton_pottsmpnn"], ["vdm_pair", "proton-pottsmpnn"],
             ) or term.get("pair_count") != 1 or term.get("site_map") is not None
                     or (term.get("parameters") or {}).get("inventory_limit") is not None):
@@ -347,15 +352,15 @@ def _validate_batch_stage(batch, mutator, stage, terms, evaluator_terms, effecti
         if batch.selection == "ranked_pool" and not supports_ranked_pool(kind, pair_count=term.get("pair_count")):
             raise ValueError("ranked_pool cannot split generation or dependent proposals; standalone vdM requires pair_count")
         if kind == "vdm_ligand" and (
-            batch.mode != "stack" or len(aliases) != 1 or term.get("multi_site") is not True
+            batch.mode not in ("stack", "sequential") or len(aliases) != 1 or term.get("multi_site") is not True
         ):
             raise ValueError("vdm_ligand proposal batches require an exclusive multi-site producer in stack mode")
         if _uses_placed_residues(term):
             reference = batch.structure_refs.get(alias)
-            if (batch.mode != "stack" or reference is None
+            if (batch.mode not in ("stack", "sequential") or reference is None
                     or structure_source_alias(reference) not in structure_producers):
                 raise ValueError(f"{alias!r} requires a structure reference to a preceding placement producer")
-        if batch.mode == "unordered" and kind == "vdm_proton" and "vdm_pair" in kinds:
+        if batch.mode in ("unordered", "pool") and kind == "vdm_proton" and "vdm_pair" in kinds:
             raise ValueError("live vdM-Proton consumes the chosen vdM pair; use an ordered stack")
         if kind in SEQUENCE_PROPOSAL_TYPES | SPECIALIZED_PROPOSAL_TYPES | (COUPLED_PROPOSAL_TYPES - {"rfd4"}):
             execution = term.get("execution_mode") or os.environ.get("ASTROLABE_MODEL_EXECUTION", "daemon")
@@ -369,7 +374,7 @@ def _validate_batch_stage(batch, mutator, stage, terms, evaluator_terms, effecti
         ):
             raise ValueError(f"mutator.proposal_batch: {alias!r} requires one configured DPLM quality-filter bank")
         if kind in MPNN_PROPOSAL_TYPES:
-            if (batch.mode == "stack" and index and not structure_producers
+            if (batch.mode in ("stack", "sequential") and index and not structure_producers
                     and not (kind == "mpnn" and term.get("multistate") == "logits")):
                 raise ValueError("mutator.proposal_batch: later MPNN needs a preceding structure producer or explicit logits conditioning")
             execution = term.get("execution_mode") or (mutator.get("LigandMPNN") or {}).get("execution_mode")
@@ -388,7 +393,7 @@ def _validate_batch_stage(batch, mutator, stage, terms, evaluator_terms, effecti
                     raise ValueError(f"mutator.proposal_batch.structure_refs: unknown structure producer {source!r}")
                 if source != stage.get("evaluator"):
                     raise ValueError(f"mutator.proposal_batch.structure_refs: {source!r} did not evaluate this stage's base")
-        if kind in STRUCTURE_PROPOSAL_TYPES and batch.mode == "stack":
+        if kind in STRUCTURE_PROPOSAL_TYPES and batch.mode in ("stack", "sequential"):
             structure_producers.add(alias)
     return references_in_use
 

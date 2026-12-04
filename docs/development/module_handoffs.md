@@ -40,6 +40,12 @@ Posthoc filter、collect CSV 导出和 Raw 归档由 `Publication` 按目标 man
 
 每个 alias 和输入角色发布独立的 `predocker/delivery-*/receipt.json`。`success`、`skipped` 和 `fallback` 都须提供可消费的坐标。条件未满足时保留进入该步骤的坐标，HADDOCK3 已有接触时交付原有复制件。回退坐标遵循各后端现有策略。Vina 显式 policy 继续用原回执核对当次选中的 pose 或授权回退。`error` 和 `unknown` 的失败行没有输出坐标，整次调用抛出原错误，后续 alias 不再执行。是否可以恢复或重发仍由实际执行和恢复 owner 判定。
 
+普通 Mutator 输入准备与 proposal batch adapter 都先进入
+`mutation_structure_input()`：仅处理本次有效装配，核对配置步骤的完整交付后才构造 native
+特征。适配器内的兼容调用只能取得本次已准备的同一输入或其装配子集，不再推进一次候选池。
+delivery JSON 外壳只保留 `protocol` 和 `records`，状态、操作、角色与坐标以每条 record 为准。
+字段实际读取方、CPU 正反例和共享类型清理边界见[本次交付审计](../../verification/trial/composition-supply.md)。
+
 <a id="incremental-preparation"></a>
 ### 冷启动准备支持跨迭代增量复用
 

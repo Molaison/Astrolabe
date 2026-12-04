@@ -1,0 +1,49 @@
+# Bounded CPU acceptance input; no structural prediction or model weights.
+task_name: mutator_composition
+seed: 17
+steps: 5
+seqs:
+  A: "+ACDE FGHIK@shared +LMNP"
+  B: "+QRST shared +TVWY"
+types: {A: p, B: p}
+skip_complex_poses: true
+enable_pyrosetta: false
+use_metropolis_acceptance: false
+initializer: {mode: random}
+evaluator:
+  evaluator_terms:
+    Sequence: {_type: sequence}
+mutator:
+  proposal_batch: {count: 4, mode: sequential}
+  mutator_terms:
+    MCMC:
+      _type: mcmc
+      max_mutations: 1
+      allowed_residues: [W]
+      avoid_current_residue: true
+      position_selector:
+        identity: segment
+        expression: positions(5, chain='A') | positions(5, chain='B')
+    XMix:
+      _type: xmix
+      x_fraction: 0.0
+      aa_set: [Y, R]
+      position_selector:
+        identity: segment
+        expression: positions(6, chain='A') | positions(6, chain='B')
+loss:
+  loss_terms:
+    WFrac:
+      _type: sequence_residue_fraction
+      residues: W,Y
+      included_protomers: A
+  expression_terms: {}
+stages:
+  default:
+    oligo: [AB]
+    evaluator: Sequence
+    active_loss_terms: [WFrac]
+    mutators: [MCMC, XMix]
+    mutation_num: 2
+    weighted_score_expression: WFrac
+    acceptance_gate: '0 == 1'

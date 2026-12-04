@@ -23,6 +23,7 @@ class Draw:
     reference_constraints: list = field(default_factory=list)
     native_samples: dict = field(default_factory=dict)
     ranking: list[dict] = field(default_factory=list)
+    eligibility: list[dict] = field(default_factory=list)
 
 
 class AtomicDraws:
@@ -195,7 +196,7 @@ def _parent_confidence(base, scores):
     return {site: float(np.mean(values)) for site, values in by_site.items()}
 
 
-def ranked_pool_draw(results, base, scores, rng, total, *, rank_by, temperature):
+def ranked_pool_draw(results, base, scores, rng, total, *, rank_by, temperature, weighted=False):
     """One stage-wide draw. Lower metric values rank first; no candidate is refolded here."""
     draw = Draw()
     if total == 0:
@@ -222,9 +223,10 @@ def ranked_pool_draw(results, base, scores, rng, total, *, rank_by, temperature)
                     # No displacement sites to rank; report as a proposal
                     # result, but do not add a free mutation to the pool.
                     continue
-                if rank_by == "entropy":
-                    raise ValueError("An atomic native proposal has no comparable site entropy; use parent_plddt")
-                options.append((confidence(claim.edits), result.alias, claim, None))
+                # A realized, indivisible placement has conditional entropy 0.
+                # This is not an estimate of its native generator's entropy.
+                options.append((0.0 if rank_by == "entropy" else confidence(claim.edits),
+                                result.alias, claim, None, 1))
             continue
 
         concrete = {}
@@ -260,30 +262,46 @@ def ranked_pool_draw(results, base, scores, rng, total, *, rank_by, temperature)
             mass = sum(frequencies.values())
             if mass == 0:
                 continue
-            if rank_by == "entropy" and probabilities is None:
-                raise ValueError("A concrete edit has no comparable sampling entropy; use parent_plddt")
+            if probabilities is None:
+                empirical = np.asarray(list(frequencies.values()), dtype=float) / mass
+                entropy = float(-np.sum(empirical * np.log2(empirical)))
             metric = entropy / np.log2(len(alphabet)) if rank_by == "entropy" else confidence((site,))
+            pool_size = int(mass) if site in concrete else 1
             by_site.setdefault(site, []).append((result.alias, metric,
-                                                {aa: value / mass for aa, value in frequencies.items()}))
+                                                {aa: value / mass for aa, value in frequencies.items()}, pool_size))
 
     for site, arms in sorted(by_site.items()):
-        # One normalized vote per alias, even if its native bank is larger.
+        # Legacy reduction normalizes aliases; explicit pool keeps supply mass.
         votes = {}
-        for alias, _value, frequencies in arms:
+        for alias, value, frequencies, size in arms:
+            weight = size * np.exp(max(-700.0, -value / temperature)) if weighted else 1 / len(arms)
             for residue, mass in frequencies.items():
-                votes.setdefault(residue, {})[alias] = mass / len(arms)
-        metrics = [metric for _, metric, _ in arms if metric is not None]
-        options.append((float(np.mean(metrics)) if metrics else None, "", site, votes))
+                votes.setdefault(residue, {})[alias] = mass * weight
+            if weighted:
+                draw.eligibility.append({"alias": alias, "sites": [[site[0], site[1] + 1]],
+                                         "metric": rank_by, "value": value, "pool_size": size,
+                                         "weight": float(weight)})
+        metrics = [metric for _, metric, _, _ in arms if metric is not None]
+        options.append((float(np.mean(metrics)) if metrics else None, "", site, votes,
+                        sum(sum(masses.values()) for masses in votes.values()) if weighted else 1))
+
+    if weighted:
+        for value, alias, claim, votes, size in options:
+            if votes is None:
+                draw.eligibility.append({"alias": alias,
+                                         "sites": [[name, pos + 1] for name, pos in sorted(claim.edits)],
+                                         "metric": rank_by, "value": value, "pool_size": size,
+                                         "weight": float(size * np.exp(max(-700.0, -value / temperature)))})
 
     # With no comparable score, sample among the unranked options at the
     # same priority after measured options. Do not make up a pLDDT value.
-    values = sorted({value for value, _, _, _ in options}, key=lambda value: (value is None, value or 0.0))
+    values = sorted({option[0] for option in options}, key=lambda value: (value is None, value or 0.0))
     ranks = {value: index + 1 for index, value in enumerate(values)}
     accepted = []
     used_aliases = set()
     remaining = total
     def fits(option):
-        _, alias, item, votes = option
+        _, alias, item, votes, _ = option
         if votes is not None:
             return (remaining > 0 and item not in draw.edits
                     and any(not any(_row_conflicts(claim, item, aa) for claim in accepted) for aa in votes))
@@ -294,9 +312,15 @@ def ranked_pool_draw(results, base, scores, rng, total, *, rank_by, temperature)
 
     while candidates := [option for option in options if fits(option)]:
         rank_array = np.asarray([ranks[option[0]] for option in candidates], dtype=float)
-        weights = np.exp(-(rank_array - rank_array.min()) / temperature)
-        chosen = candidates[int(rng.choice(len(candidates), p=weights / weights.sum()))]
-        value, alias, item, votes = chosen
+        weights = (np.asarray([option[4] * np.exp(max(-700.0, -option[0] / temperature))
+                               if option[3] is None else option[4] for option in candidates])
+                   if weighted else np.exp(-(rank_array - rank_array.min()) / temperature))
+        if not np.isfinite(weights).all() or weights.sum() <= 0:
+            raise ValueError("pool weights must have positive finite mass; increase rank_temperature")
+        chosen_index = int(rng.choice(len(candidates), p=weights / weights.sum()))
+        chosen = candidates[chosen_index]
+        value, alias, item, votes, _ = chosen
+        probability = float(weights[chosen_index] / weights.sum())
         if votes is None:
             _retain_claim(draw, item)
             accepted.append(item)
@@ -317,5 +341,6 @@ def ranked_pool_draw(results, base, scores, rng, total, *, rank_by, temperature)
             sites = (item,)
         remaining -= cost
         draw.ranking.append({"metric": rank_by, "value": value, "rank": ranks[value], "cost": cost,
-                             "sites": [[name, pos + 1] for name, pos in sites], "sources": sources})
+                             "sites": [[name, pos + 1] for name, pos in sites], "sources": sources,
+                             **({"probability": probability} if weighted else {})})
     return draw

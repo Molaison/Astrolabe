@@ -12,6 +12,7 @@ import uuid
 
 from astrolabe.mutators.native_daemons import proposal_daemon_receipt
 from astrolabe.mutators.proposal_contract import AliasProposal
+from astrolabe.design.runtime import outcome_is_unknown
 
 
 @dataclass(frozen=True)
@@ -60,7 +61,7 @@ def _execute(client, dispatch, requests, request_ids, stop_sending, journal=None
             else:
                 result = journal.execute(path, index, request, client, dispatch, proposal_id, send=send)
         except BaseException as error:
-            unknown = bool(getattr(error, "outcome_unknown", False))
+            unknown = outcome_is_unknown(error)
             details = {}
             if client.last_runtime_receipt and client.last_runtime_receipt is not previous_receipt:
                 try:
@@ -179,9 +180,13 @@ class ProposalPrefetch:
         return self._settle()
 
     def require_verified(self):
-        """Surface a detached failure before a foreground operation is issued."""
+        """Surface known detached failures without waiting for unfinished supply.
+
+        Ready siblings do not depend on the next refill. Unknown/failed work
+        is fenced when observed, at claim, or during the owner's final drain.
+        """
         pending = self.pending
-        if pending is not None and pending.future.result()[2] is not None:
+        if pending is not None and pending.future.done() and pending.future.result()[2] is not None:
             self._settle()
 
     def _settle(self):
@@ -190,7 +195,7 @@ class ProposalPrefetch:
         self.pending = None
         reason = pending.discard_reason
         if error is not None:
-            status = "unknown" if getattr(error, "outcome_unknown", False) else "failed"
+            status = "unknown" if outcome_is_unknown(error) else "failed"
         else:
             status = "discarded" if reason is not None else "consumed"
         terminal = {

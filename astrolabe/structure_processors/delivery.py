@@ -35,11 +35,10 @@ class PredockerResult:
 class PredockerInvocation:
     """One alias, one input role, and its assembly-local deliveries."""
 
-    def __init__(self, paths, *, alias, input_role, step, output_dir):
+    def __init__(self, paths, *, alias, input_role, output_dir):
         self.paths = {assembly: Path(path) for assembly, path in paths.items()}
         self.alias = alias
         self.input_role = input_role
-        self.step = step
         self.output_dir = output_dir
         self.records = {}
         self.current = None
@@ -85,7 +84,6 @@ class PredockerInvocation:
         self.apply(assembly, lambda: StructureDelivery(self.paths[assembly], "skipped", reason))
 
     def publish(self, error=None) -> PredockerResult:
-        status = "completed"
         if error is not None:
             from astrolabe.design.runtime import outcome_is_unknown
 
@@ -104,9 +102,6 @@ class PredockerInvocation:
                         for assembly in self.paths if assembly in self.records)
         atomic_json(path, json.loads(json.dumps({
             "protocol": "astrolabe.predocker.delivery.v1",
-            "operation": self.alias, "input_role": self.input_role, "step": self.step,
-            "status": status, "request_id": getattr(error, "request_id", None),
-            "generation": getattr(error, "generation", None),
             "records": [asdict(record) for record in records],
         }, default=str)))
         return PredockerResult(records)

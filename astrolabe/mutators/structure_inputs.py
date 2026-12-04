@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from contextlib import contextmanager
+from contextvars import ContextVar
+from pathlib import Path
 from typing import Any, Iterable
 
 from astrolabe.core import global_config
@@ -8,6 +11,94 @@ from astrolabe.evaluators.scores import Scores
 from astrolabe.structure_processors.base import run_nested_predocker_on_scores
 from astrolabe.structure_processors.delivery import verify_score_structure_inputs
 
+
+_PREPARED_INPUT = ContextVar("mutator_prepared_structure_input", default=None)
+
+
+def prepared_predocker_input(aliases, scores, input_role):
+    """Resolve an adapter's request only within its active preparation boundary."""
+    active = _PREPARED_INPUT.get()
+    if active is None:
+        return None
+    expected, inputs = active
+    names = (aliases,) if isinstance(aliases, str) else tuple(aliases)
+    if names != expected or input_role not in inputs:
+        raise ValueError("Mutator attempted to bypass its declared Predocker input preparation")
+    original, prepared = inputs[input_role]
+    selected = list(scores.names)
+    if not set(selected) <= set(prepared.names):
+        raise ValueError("Mutator requested Predocker coordinates for an unprepared assembly")
+    offered = {name: (scores.complex_paths or {}).get(name) for name in selected}
+    if offered not in ({name: (original.complex_paths or {}).get(name) for name in selected},
+                        {name: (prepared.complex_paths or {}).get(name) for name in selected}):
+        raise ValueError("Mutator requested Predocker coordinates for an unprepared input")
+    resolved = prepared if selected == list(prepared.names) else prepared.filter_by_oligomer(selected)
+    verify_score_structure_inputs(resolved, input_role=input_role)
+    return resolved
+
+
+@contextmanager
+def mutation_structure_input(mutator, scores, runtime=None):
+    """Prepare primary/supplemental coordinates before entering Mutator code.
+
+    Existing adapters may ask for their Predocker again; that request resolves
+    to this verified delivery rather than advancing a native candidate bank.
+    The scope is per invocation, never a reusable cross-parent cache.
+    """
+    owner = getattr(mutator, "proposal_input_owner", mutator)
+    aliases = getattr(owner, "predocker", None)
+    if not aliases:
+        yield scores
+        return
+    names = (aliases,) if isinstance(aliases, str) else tuple(aliases)
+    excluded = set((runtime or {}).get("ignored_complexes") or ())
+    excluded.update((runtime or {}).get("negative_design_complexes") or ())
+    selected = [name for name in scores.names if name not in excluded]
+    if not selected:
+        yield scores
+        return
+
+    def prepare(original, role):
+        active = original if selected == list(original.names) else original.filter_by_oligomer(selected)
+        delivered = run_nested_predocker_on_scores(names, active, input_role=role)
+        if active is original:
+            return delivered
+        combined = original.clone()
+        combined.complex_paths = {**(original.complex_paths or {}), **(delivered.complex_paths or {})}
+        combined.derived_structures = {**(original.derived_structures or {}), **(delivered.derived_structures or {})}
+        return combined
+
+    inputs = {}
+    primary = prepare(scores, "primary")
+    inputs["primary"] = scores, primary
+    for source in normalize_supplemental_structures(getattr(owner, "supplemental_structures", None)):
+        original = _resolve_supplemental_structure_scores(scores, source, mutator.name)
+        inputs[source] = original, prepare(original, source)
+    for role, (original, prepared) in inputs.items():
+        paths = {name: (original.complex_paths or {}).get(name) for name in selected}
+        if any(path is None for path in paths.values()) or not set(paths) <= set(prepared.complex_paths or {}):
+            raise ValueError("Predocker must deliver every selected Mutator structure before mutation")
+        for assembly, path in paths.items():
+            records = (prepared.derived_structures or {}).get(assembly, ())
+            if len(records) < len(names):
+                raise ValueError(f"{assembly}: missing required Predocker delivery before mutation")
+            chain = records[-len(names):]
+            previous = Path(path).absolute()
+            for alias, record in zip(names, chain, strict=True):
+                if record.operation != alias or Path(record.source_path).absolute() != previous:
+                    raise ValueError(f"{assembly}: Predocker delivery order/input mismatch")
+                record.verify_delivery(assembly, record.output_path, input_role=role)
+                record.input_coordinate.verify(record.source_path)
+                for reference in record.references:
+                    reference.coordinate.verify(reference.coordinate.path)
+                previous = Path(record.output_path).absolute()
+            if previous != Path(prepared.complex_paths[assembly]).absolute():
+                raise ValueError(f"{assembly}: Mutator coordinates bypass the last Predocker")
+    token = _PREPARED_INPUT.set((names, inputs))
+    try:
+        yield primary
+    finally:
+        _PREPARED_INPUT.reset(token)
 
 
 @dataclass(frozen=True)
@@ -98,6 +189,9 @@ def _resolve_supplemental_structure_scores(
     source: str,
     mutator_name: str,
 ) -> Scores:
+    active = _PREPARED_INPUT.get()
+    if active is not None and source in active[1]:
+        return active[1][source][0]
     references = global_config.structure_references
     reference = references.resolve(source)
     scores = reference.scores()

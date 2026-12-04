@@ -1,0 +1,47 @@
+gate	status	scope	evidence	pending_or_limit
+A1	N/A	不改变Evaluator输入协议	composition-supply.md	无本次变更
+A2	N/A	不改变CoreOutput或score ingestion	composition-supply.md	无本次变更
+A3	BLOCKED	公开 sequential/pool、seed/RNG/预算/共享固定段通过；原生联合与PTM化学未认证	final/receipt-inspection.json	原生 vdM/DPLM/MPNN/Proton/RFD4 与 PTM/共价化学
+A4	N/A	未接入新的联合生成器	composition-supply.md	无本次变更
+A5	N/A	不改变Score缓存	composition-supply.md	无本次变更
+A6	PASS	复用原 Trial/Decision/Stage；重复step和accepted父变更单独记录	recovery-inspection.json; replay2/trial-accept/	不宣称新增或认证其他搜索策略
+B1	PASS	编辑前清点tasks、六工作树、原owner、配置和环境；复用而非新增引擎	composition-supply.md	无
+B2	N/A	不增加backend/adapter/component类型	composition-supply.md	无本次变更
+B3	PASS	只扩展原组合器/供给/Runtime；没有第二scheduler或预算owner	git diff; composition-supply.md	无
+B4	PASS	缺结构与回交原路径均在Mutator派发前拒绝；prefetch+Predocker明确拒绝	final/predocker-missing/; final/predocker-bypass/	原生后端能力矩阵未重新认证
+B5	BLOCKED	删除无人调用runner/assign和delivery外壳重复字段；旧模式继续委托同owner	docs/development/mutator.md; composition-supply.md	共享DerivedStructure.detail和StructureReference.role/name由Evaluator类型owner清理
+C1	PASS	真实MCMC/XMix daemon请求有私有owner；沿原关闭路径释放	final/*/requests.jsonl; cleanup-inspection.json	仅CPU native sampler；GPU服务未认证
+C2	PASS	count有界ready游标；dispatch_count原lookahead；未完成future检查不等待	final/receipt-inspection.json; proposal_batch.py; proposal_prefetch.py	没有生产吞吐或总内存上界结论
+C3	N/A	不改变GPU资源分配	composition-supply.md	无本次变更
+C4	N/A	不改变编译/跨请求feature缓存	composition-supply.md	无本次变更
+C5	N/A	不作速度/吞吐提升声明	composition-supply.md	无本次变更
+C6	PASS	无结构和坏交付有明确错误、CLI2、零Mutator请求；prefetch配置拒绝	final/predocker-missing/; final/predocker-bypass/	不涉及并行初始化或GPU资产加载
+C7	PASS	completed中断后复用RNG与结果；unknown恢复零重投；检查真实journal	commands/cut-resume.log; commands/unknown-final-resume.log; recovery-inspection.json	原生终态resolver和显式linked retry未运行，不宣称exactly-once
+D1	PASS	产品仍仅使用astrolabe run；新增脚本仅CPU验收/故障注入	final/*/command.txt; run --help	无新增产品入口
+D2	PASS	显式mode默认值、温度口径范围方向、预算和消费者已写入合同	docs/development/mutator.md; final/*/out/*/001_run/config.yaml	无
+D3	N/A	不改变多GPU/repeat/seed分发	composition-supply.md	无本次变更
+D4	N/A	不改交互配置或补全	composition-supply.md	无本次变更
+D5	N/A	不改安装/环境bootstrap	composition-supply.md	无本次变更
+D6	PASS	原公开路径兼容；新增每抽资格/RNG有实际检查器；delivery外壳缩减已声明	final/receipt-inspection.json; final/*/out/*/001_run/provenance.json	共享证据元数据清理见B5
+D7	PASS	公共CLI在各证据目录cwd执行，只有声明source/task/runtime依赖	verification/trial/composition_replay.py; final/*/command.txt	SIF路径为验收环境，不进入生产实现
+E1	N/A	不是模型benchmark比较	composition-supply.md	无本次变更
+E2	N/A	不报告科学成功率；验收案例与预期退出逐项保留	composition-supply.md	无本次变更
+E3	PASS	Sequence、DummyCPU、阶段重评分别列出；不混native置信度	composition-supply.md; recovery-inspection.json	无跨模型科学比较
+E4	N/A	不做优化分数与正交终评比较	composition-supply.md	无本次变更
+E5	PASS	仅声称实测供给/恢复行为；不宣称速度或GPU科学质量	composition-supply.md	无性能基线或GPU结论
+E6	N/A	不选择代表性科学结构/图	composition-supply.md	无本次变更
+E7	N/A	交付代码与控制回执，非结构选集；仅定点读取本次delivery/debug证据	composition-supply.md	无本次变更
+E8	N/A	不是科学结果报告；CPU控制验证的配置/provenance已保留	composition-supply.md	无本次变更
+E9	N/A	重复提案按draw计数，不声称独立结构观测	composition-supply.md	无本次变更
+F1	PASS	一个Runtime和一个供给owner；合同/ledger/mental-model指向同一证据	docs/architecture_convergence.md; docs/repository_mental_model.md	Beads保持OPEN待集成
+F2	PASS	仅codex/arch-six-mutator；保留指定活动工作树；未合并/推送	git branch --show-current; git worktree list	由集成人员处理其他五工作树
+F3	PASS	原生运行产物gitignore；diff/check和明确路径提交	git diff --check; git status --short	无外来改动
+F4	PASS	配置/默认值/字段消费者/相对链接和TSV与实现核对	docs-check.json; composition-gates.tsv	未执行与本次无关的全站文档校验
+F5	PASS	真实公共CLI、内容核对、实际MPNN特征和崩溃/unknown恢复；无unit/hash tests	final/runs.json; final/receipt-inspection.json; intake/intake.json; recovery-inspection.json	原生模型与化学边界见A3
+F6	PASS	列明各任务交付与共享类型owner依赖；不关闭任何Beads	composition-supply.md	A3/B5未认证部分保留OPEN
+G1	PASS	实际修改并由公开CLI完成提案、Trial和恢复	final/runs.json; git commit	无
+G2	PASS	普通/legacy/gate-reference/batch和DynamicMPNN准备owner均经过代码族审计	mutators/base.py; mutators/structure_inputs.py; proposal_batch.py	原生逐家族执行未覆盖
+G3	PASS	保留首轮override错误和退出码预期错误；修正后复跑公开入口	replay1/; replay2/; final/	未声称存在已实测基线性能回归
+G4	PASS	立即CPU执行、空CUDA、OMP/OpenBLAS各1；无子代理/Slurm/GPU	composition-supply.md; final/*/command.txt	无GPU资源结论
+G5	PASS	真实回复丢失保留unknown和原请求；恢复无新原生请求	unknown-final-requests.jsonl; recovery-inspection.json	原生reconcile/linked retry保持既有owner未认证
+G6	PASS	如实列出通过/阻塞/未验证和全部早期验收失败；提交后报告commit	composition-supply.md; composition-gates.tsv	不将CPU控制运行等同原生科学正确性
