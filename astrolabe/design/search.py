@@ -36,6 +36,108 @@ _STATE_SCHEMA = "astrolabe.design.search.PolicyState/v1"
 _WORK_SCHEMA = "astrolabe.design.search.Work/v1"
 _CONTROL_SCHEMA = "astrolabe.design.search.Control/v1"
 _STATUSES = ("completed", "failed", "unknown", "refused")
+_FK_RESAMPLING_SCHEMA = "astrolabe.design.search.feynman-kac.systematic/v1"
+
+
+@dataclass(frozen=True)
+class FeynmanKacParticle:
+    """One population member and its immediate resampling ancestry."""
+
+    id: int
+    member_id: int
+    weight: float
+    ancestor_id: int | None
+
+
+@dataclass(frozen=True)
+class FeynmanKacState:
+    """Current equal-weight particles and the last weighted resampling pool."""
+
+    particles: tuple[FeynmanKacParticle, ...] = ()
+    weighted_particles: tuple[FeynmanKacParticle, ...] = ()
+    resampling_ancestry: tuple[tuple[int, int], ...] = ()
+    next_particle_id: int = 0
+
+
+@dataclass(frozen=True)
+class MCTSTreeNode:
+    """Evaluated candidate node with explicit tree edges and UCT statistics."""
+
+    member_id: int
+    parent_id: int | None
+    children: tuple[int, ...] = ()
+    visits: int = 0
+    value_sum: float = 0.0
+    expansion_attempts: int = 0
+
+
+@dataclass(frozen=True)
+class MCTSTreeState:
+    nodes: tuple[MCTSTreeNode, ...] = ()
+
+
+def feynman_kac_weights(log_weights: Sequence[float]) -> tuple[float, ...]:
+    """Normalize finite log weights without changing their relative mass."""
+
+    values = tuple(float(value) for value in log_weights)
+    if not values or any(not math.isfinite(value) for value in values):
+        raise ValueError("Feynman-Kac log weights must be non-empty and finite")
+    peak = max(values)
+    masses = tuple(math.exp(value - peak) for value in values)
+    total = math.fsum(masses)
+    if not math.isfinite(total) or total <= 0.0:
+        raise ValueError("Feynman-Kac weights have no finite positive mass")
+    return tuple(mass / total for mass in masses)
+
+
+def systematic_resample(
+    weights: Sequence[float], *, size: int, seed: int, generation: int,
+) -> tuple[int, ...]:
+    """Return deterministic systematic-resampling pool indices."""
+
+    values = tuple(float(value) for value in weights)
+    if type(size) is not int or size < 1:
+        raise ValueError("resampling size must be positive")
+    if type(seed) is not int or not 0 <= seed <= 2**32 - 1:
+        raise ValueError("resampling seed must be uint32")
+    if type(generation) is not int or generation < 0:
+        raise ValueError("resampling generation must be non-negative")
+    if not values or any(not math.isfinite(value) or value < 0.0 for value in values):
+        raise ValueError("resampling weights must be non-empty, finite and non-negative")
+    total = math.fsum(values)
+    if total <= 0.0 or not math.isfinite(total):
+        raise ValueError("resampling weights must have positive finite mass")
+    normalized = tuple(value / total for value in values)
+    digest = key_for((_FK_RESAMPLING_SCHEMA, seed, generation, normalized)).digest
+    offset = (int(digest[:16], 16) / 2**64) / size
+    cumulative = []
+    running = 0.0
+    for value in normalized:
+        running += value
+        cumulative.append(running)
+    cumulative[-1] = 1.0
+    selected = []
+    index = 0
+    for position in range(size):
+        point = offset + position / size
+        while index < len(cumulative) - 1 and point >= cumulative[index]:
+            index += 1
+        selected.append(index)
+    return tuple(selected)
+
+
+def mcts_uct_score(node: MCTSTreeNode, *, parent_visits: int, exploration: float) -> float:
+    """UCT score for one child, with deterministic infinity for unvisited nodes."""
+
+    if type(parent_visits) is not int or parent_visits < 0:
+        raise ValueError("parent visits must be non-negative")
+    if not math.isfinite(exploration) or exploration <= 0.0:
+        raise ValueError("UCT exploration must be finite and positive")
+    if node.visits == 0:
+        return math.inf
+    return node.value_sum / node.visits + exploration * math.sqrt(
+        math.log(max(parent_visits, 1)) / node.visits
+    )
 
 
 @dataclass(frozen=True)

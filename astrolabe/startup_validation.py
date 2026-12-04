@@ -1027,7 +1027,11 @@ def validate_startup_config(
     evaluator_isolation_preview = None
     try:
         # Native refinement evaluates only the alias selected by its static stage.
-        if search_target == SearchAlgorithm.BEAM and default_evaluator_kind is not None:
+        if search_target in {
+            SearchAlgorithm.BEAM,
+            SearchAlgorithm.FEYNMAN_KAC,
+            SearchAlgorithm.MCTS,
+        } and default_evaluator_kind is not None:
             evaluator_isolation_preview = validate_evaluator_isolation(
                 cfg.search.get("execution", {}),
                 alias=default_evaluator_alias,

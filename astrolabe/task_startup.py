@@ -374,7 +374,7 @@ def validate_task_config(cfg, *, raw, resolve_environment=True, require_inputs=F
     if summary is not _MISSING and summary is not None and str(summary).strip().lower() != "json":
         fail("search.summary_format", "expected null or 'json'")
     boolean(read("search", "resume"), "search.resume")
-    native = algorithm == "beam"
+    native = algorithm in {"beam", "feynman_kac", "mcts"}
     if native:
         generations = read("search", "max_generations")
         if generations is not _MISSING and generations is not None and (type(generations) is not int or generations < 0):

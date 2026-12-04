@@ -242,10 +242,37 @@ steps、mutation budget 或接受规则。
 | `beam` | 通用静态阶段 refinement：既有 Mutator/Evaluator/LossEngine → `NativeRefinementSpec` → `BranchingPolicy`，按分数保留 beam。 |
 | `protein_beam` | 隔离 protein-interface beam 适配器，保留其 AF3 owner、calibration、metric/gate、weighted/Pareto 选择和 `protein_beam` 执行配置。 |
 | `rna_beam` | RNA 档案科学适配器，保留 confidence/bivalent measurement、初始化和归档起点，复用 `NativeRefinementSpec` / `BranchingPolicy`。 |
-| `feynman_kac`、`mcts` | 已命名但未实现；配置预检在加载模型前报 unavailable，提示选择现有算法，不借用 beam/population 冒充。 |
+| `feynman_kac` | 同一 `NativeRefinementSpec` / `BranchingPolicy` / `coordinator.drive` owner 中的 Feynman–Kac 粒子群：以 `exp(inverse_temperature × (child_score − parent_score))` 更新权重（同一 parent 的多个有效 offspring 平分其先验质量），归一化后执行确定性 systematic resampling，并记录 particle/member ancestry。只最大化现有 weighted score。 |
+| `mcts` | 同一控制 owner 中的真实树搜索：每个已评估候选是节点，proposal/evaluation 结果建立 parent-child edge；先展开可用节点，之后按 UCT `mean_score + exploration_constant × sqrt(log(parent_visits)/child_visits)` 选择，并沿祖先链累计 visits/value。仅支持 serial、workers=1、in_flight=1、proposal_batch_size=1、无 Score queue/async mutator。 |
 
-三个 beam 变体都不执行 Metropolis；显式开启时在启动预检拒绝。单一算法名同时
+`feynman_kac` 与 `mcts` 是独立状态/转移算法，不是 beam aliases；两者不执行
+Metropolis，且拒绝彼此专有的选择字段。共用公开参数包括 `width`（2）、
+`proposals_per_parent`（2）、`max_evaluations`（默认回落到 `steps`）、
+`proposal_cap`（默认 `max(1, max_evaluations-1)`）、`proposal_batch_size`
+（serial 默认 1，isolated 默认 width × proposals_per_parent）和可选
+`max_generations`（null 不限，0 只评估 root；generation 0 是 root）。FK 专有
+`inverse_temperature` 默认为 1.0，须为有限正数；`resampling` 固定
+`systematic`。MCTS 专有 `selection_rule` 固定 `uct`，`exploration_constant`
+默认为 √2 且须为有限正数。逐算法未知或不兼容字段、非法 budget、并发组合
+在模型加载和 run directory 分配前拒绝。Beam 的 Metropolis 规则不变；单一算法名同时
 选定现有领域适配器，不增加另一个 `owner`、`implementation` 或 `profile` 选择键。
+
+参数消费合同（方向指搜索策略本身，而非改变 shared score/acceptance）：
+
+| 参数 / 消费者 | 含义；单位与方向 | 范围 / 默认 | 接受条件 |
+| --- | --- | --- | --- |
+| `search.algorithm` / dispatch | 策略选择；枚举，无方向 | `sequential`, `beam`, `protein_beam`, `rna_beam`, `feynman_kac`, `mcts`；省略沿用既有默认 | 严格匹配算法值；冷路径拒绝 unavailable/conflict |
+| `search.width` / beam 与 FK population、branch limits | 保留宽度/粒子数；粒子或成员个数；增加扩大候选/粒子数 | 正整数，默认 2 | 公共参数校验；FK 使用恰好该数的 resampling population |
+| `search.proposals_per_parent` / branch attempt quotas | 每父节点/粒子的提案尝试上限；proposal 次数；增加扩大搜索尝试 | 正整数，默认 2 | 作为 attempt quota；无效/重复提案仍消耗 attempt，不额外付 evaluation |
+| `search.max_evaluations` / coordinator budget | 最大付费评估数（含 root）；evaluation 次数；增加扩大预算 | 正整数，默认 `steps` | coordinator 的唯一评估预算；0/非整数冷拒绝 |
+| `search.proposal_cap` / coordinator proposal budget | 最大 proposal 调用数；proposal 次数；增加扩大提案预算 | 正整数，默认 `max(1, max_evaluations-1)` | 独立 proposal cap；非法值冷拒绝 |
+| `search.proposal_batch_size` / proposal admission | 一批最多纳入的 proposal job 数；job 个数；增加扩宽批次 | 正整数；serial 默认 1，isolated 默认 `width × proposals_per_parent` | MCTS 必须为 1；不能由 MCTS 选择并行批处理 |
+| `search.max_generations` / policy stop guard | 允许的 generation 上界；generation 数；增加延长搜索 | `null` 或非负整数，默认 `null`；0 只保留 root generation 0 | generation 0 是 root；MCTS 每代至多完成一个扩展，FK 每代执行一次 population transition |
+| `search.inverse_temperature` / FK log potential | `beta` 乘子，将 parent-child score 差映射到相对权重；倒数 score 单位，正值增大强化高分偏置 | 有限正实数，默认 1.0 | `exp(beta * delta_score)`，log-space 归一化；仅 `feynman_kac` |
+| `search.resampling` / FK population transition | 重采样算法；枚举，无方向 | 固定 `systematic` | 仅 `feynman_kac` 接受；随机偏移由 policy namespace/seed/generation/weights 确定 |
+| `search.selection_rule` / MCTS selection | 树选取规则；枚举，无方向 | 固定 `uct` | 仅 `mcts` 接受；未访问 child 优先 |
+| `search.exploration_constant` / MCTS UCT | exploration/exploitation tradeoff；无量纲正系数；增加倾向探索低访问 child | 有限正实数，默认 √2 | UCT=`mean_score + c*sqrt(log(parent_visits)/child_visits)`；仅 `mcts` |
+| `search.resume` / journal owner | 读取已保存运行；boolean，无方向 | boolean，默认 false | 验证现有 run identity/asset manifest 后恢复；不改 scientific inputs |
 
 新运行中的旧 `search.owner` 一律报错，不能与新算法并用。迁移只改下表所列字段，保留其余
 科学与执行设置，然后用 `astrolabe run --standalone FILE --print-config --dry-run`
@@ -329,7 +356,7 @@ PyRosetta、Torch/JAX 或其他可选 backend 的 import 拖垮。
 `proposal.json`。回执写出后返回，不进入优化轮次、评估提案或接受候选。
 两种写法都由 `validate_execution_selection` 拒绝与显式 `search.algorithm`
 或非 null 的 `recovery` 配置组合，在计划、配置输出和实际派发前返回同一冲突诊断。
-Feynman-Kac、MCTS、缺失必需字段和无效组件在计划输出前报错。RNA 计划和执行
+Feynman-Kac 和 MCTS 的 explain/dry-run 使用与执行相同的 typed search settings；计划明确写出各自的 particle weighting/resampling 或 UCT/tree semantics、预算和 serial limits。缺失必需字段和无效组件在计划输出前报错。RNA 计划和执行
 共用固定 AF3 seed、起始序列、初始化方式和 reference selection 的静态约束。
 
 | 调用 | stdout | stderr | 执行模型 |

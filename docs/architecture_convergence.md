@@ -3271,3 +3271,133 @@ batch retained identical CLI/config plans and effective YAML, including its
 `proposals.json` return. Native proposal generation was not run in this check.
 These descriptions establish no native-model, concurrency,
 numerical-equivalence or performance evidence.
+
+<a id="feynman-kac-mcts-batch3"></a>
+## Configured Feynman–Kac and MCTS integration (2026-12-04)
+
+**Scope and owner.** Batch 3 implements `feynman_kac` and `mcts` as distinct
+policies behind configured refinement, the shared `BranchingPolicy`, and the
+sole `coordinator.drive` ask/admit/checkpoint/perform/tell loop. Proposal,
+Evaluator, weighted Loss score, scientific RNG, acceptance and paid-evaluation
+budgets retain their existing owners. Feynman–Kac updates a width-sized particle
+population using `exp(beta * (child_score - parent_score))`, splitting one
+parent's prior mass among eligible offspring, normalizes in log-space, performs
+deterministic systematic resampling, and retains candidate/resampling ancestry.
+MCTS stores evaluated members as tree nodes, uses unvisited-first UCT
+`mean + c * sqrt(log(parent_visits) / child_visits)`, deterministic identity
+tie-breaks, and ancestor visit/value backpropagation. Each MCTS generation
+admits at most one evaluated expansion. MCTS requires serial one-at-a-time
+execution (workers/in-flight/batch = 1, no Score queue or async Mutator); invalid
+combinations fail at startup.
+
+The implementation branch is `codex/arch-b3-fkmcts` in worktree
+`/tmp/astrolabe-b3/fkmcts`, based on `02eb62ae5d36ae9cffe06499863332f3fc4b5a12`.
+Acceptance runs used the bounded CPU Sequence evaluator from
+`config/profiling_cpu_example.yaml` (seed 17, input `ACDEFGHIKLMNPQRSTVWY`,
+MCMC mutation budget 1, weighted `fraction` score; AF3/PyRosetta disabled).
+For controlled selection evidence only, FK/MCTS fixtures changed the fraction
+residue set from `A,G` to `A,K`, yielding unequal deterministic scores; this is
+not a model or efficacy benchmark. Python 3.12.12; Torch 2.15.0+cpu, NumPy
+2.5.5, SciPy 1.18.1, Hydra 1.3.8, OmegaConf 2.3.1, Biopython 1.88. Runs used
+the CPU Sequence evaluator and CPU-only Torch. Their provenance records the
+baseline commit with a dirty checkout. Run-local config digest, seed,
+dependencies, platform/CPU, inputs and artifact paths are present, but the
+resolved persisted-config digest is null because unused mandatory
+`weight_path.protenix` is unresolved; full D6 provenance is not claimed.
+
+**Real public-CLI receipts.** FK's final artifact is
+`/tmp/astrolabe-b3/runs/fk_control/005_run/03_final_feynman_kac.json`:
+3 evaluations, 2 proposals, `generation_limit`. Scores are root 0.10 and
+generation-1 children 0.10 and 0.05. At inverse temperature 10, candidate
+weights are 0.6224593312018547 and 0.3775406687981454. The receipt records
+ancestry `[[2,0],[3,1],[4,2],[5,3]]` and two equal-weight final particles.
+The equal-score `004_run` is retained as a control, not substituted for this
+unequal-score receipt.
+
+MCTS's tree artifact is
+`/tmp/astrolabe-b3/runs/mcts_control_gen3/001_run/03_final_mcts.json`:
+4 evaluations, 3 proposals, generation limit 3. Its rows
+`(id,generation,parent,score)` are `(0,0,null,0.10)`, `(1,1,0,0.10)`,
+`(2,2,0,0.05)`, `(3,3,1,0.05)`. Root visits/value are 4/0.30; node 1 is
+2/0.15000000000000002; nodes 2 and 3 each have one visit/value 0.05. The
+bounded-generation artifact `/tmp/astrolabe-b3/runs/mcts_fix/002_run/03_final_mcts.json`
+configured max_evaluations 3 and max_generations 1; it stopped after its one
+generation-1 child (2 evaluations), rather than expanding a second child.
+Both corresponding public run --explain commands exited 0 and described
+typed effective policy semantics before dispatch: FK reports equal-mass
+particles, beta weighting, systematic resampling and ancestry; MCTS reports
+serial root-to-leaf UCT, visits/value backpropagation and leaf recommendation.
+Captured plans are `/tmp/astrolabe-b3/explain-fk.txt` and
+`/tmp/astrolabe-b3/explain-mcts.txt`.
+A real bounded MCTS run launched from working directory `/tmp` with absolute
+CLI/config paths wrote
+`/tmp/astrolabe-b3/external-cwd-runs/mcts_external/001_run/03_final_mcts.json`
+and completed root plus one child. This checks that invocation's independence
+from repository cwd, not clean-room installation.
+
+Compatibility controls remain at
+`/tmp/astrolabe-b3/runs/seq_cpu/001_run/` (initial evaluation plus two
+proposals; equal-score candidate accepted, lower-score candidate rejected)
+and `/tmp/astrolabe-b3/runs/beam_cpu/001_run/03_final_beam.json` (2
+evaluations, 1 proposal, generation limit). These are not cross-algorithm
+performance comparisons.
+
+Terminal resume succeeded for FK `005_run` and MCTS `mcts_fix/002_run` using
+the existing run directories plus `search.resume=true`; no new evaluation
+events were added and the final scientific receipts remained unchanged. The
+older failed `mcts_cpu/001_run` has a pre-change asset manifest and is retained;
+no silent legacy-manifest migration is claimed. Public CLI negative runs for
+`search.max_evaluations=0`, unknown field `search.unknown_field=1`, and MCTS
+`execution.mode=isolated, workers=2` each exited 2 without creating the
+requested output directory. Logs are under
+`/tmp/astrolabe-b3/invalid-{budget-live,field-live,mcts-parallel}.log`.
+
+**Reproduction commands** (from repository root; run paths were allocated by
+the CLI):
+
+```bash
+PATH=/tmp/astrolabe-b3/fkmcts-env/bin:/usr/bin:/bin timeout 120s ./scripts/astrolabe run --standalone config/profiling_cpu_example.yaml --overrides 'search.algorithm=feynman_kac search.width=2 search.proposals_per_parent=1 search.inverse_temperature=10 search.max_evaluations=3 search.proposal_cap=2 search.proposal_batch_size=2 search.max_generations=1 search.execution.mode=serial search.execution.workers=1 search.execution.in_flight=1 loss.loss_terms.fraction.residues="A,K" out_dir=/tmp/astrolabe-b3/runs task_name=fk_control profiling.enabled=false'
+PATH=/tmp/astrolabe-b3/fkmcts-env/bin:/usr/bin:/bin timeout 120s ./scripts/astrolabe run --standalone config/profiling_cpu_example.yaml --overrides 'search.algorithm=mcts search.width=2 search.proposals_per_parent=2 search.max_evaluations=4 search.proposal_cap=3 search.proposal_batch_size=1 search.max_generations=3 search.execution.mode=serial search.execution.workers=1 search.execution.in_flight=1 loss.loss_terms.fraction.residues="A,K" out_dir=/tmp/astrolabe-b3/runs task_name=mcts_control_gen3 profiling.enabled=false'
+```
+
+For terminal resume, repeat the corresponding complete settings and set
+`search.resume=true` and `out_dir` to the already completed run directory.
+The external-cwd command used the same absolute script/config and environment
+from `/tmp` with MCTS, max_evaluations 2, proposal_cap 1, max_generations 1,
+serial workers/in-flight/batch 1, and output under
+`/tmp/astrolabe-b3/external-cwd-runs`.
+
+Exact D7 invocation:
+
+```bash
+cd /tmp
+PATH=/tmp/astrolabe-b3/fkmcts-env/bin:/usr/bin:/bin timeout 120s /tmp/astrolabe-b3/fkmcts/scripts/astrolabe run --standalone /tmp/astrolabe-b3/fkmcts/config/profiling_cpu_example.yaml --overrides 'search.algorithm=mcts search.width=2 search.proposals_per_parent=1 search.max_evaluations=2 search.proposal_cap=1 search.proposal_batch_size=1 search.max_generations=1 search.execution.mode=serial search.execution.workers=1 search.execution.in_flight=1 out_dir=/tmp/astrolabe-b3/external-cwd-runs task_name=mcts_external profiling.enabled=false'
+```
+
+| Gate | Status | Evidence / boundary |
+| --- | --- | --- |
+| A6 | BLOCKED | Real CLI traces cover budgets, scores, ancestry/tree statistics and stop reasons; `test_design_coordinator.py` policy-contract checks and the complete ordered proposal/evaluation/acceptance/RNG trace were not run under verification limits. |
+| A1–A5 | N/A | Evaluator core input/output, Mutator contracts, joint generators and Score/cache semantics are unchanged; only search-policy lineage metadata is carried through existing proposal/evaluation records. |
+| B1, B3 | PASS | Existing BranchingPolicy, coordinator.drive, refinement dispatch and branch/worktree inventory were reused; no second search loop or budget owner. |
+| B2 | N/A | No backend, Evaluator adapter or component type was added; Sequence evaluation uses the existing registry. |
+| B4 | PASS | MCTS isolated/worker-2 configuration fails at public startup before model load and output creation; no optional unsupported capability is newly exposed. |
+| B5 | N/A | No prior public algorithm was retired and no historical journal migration is claimed; the pre-change manifest is explicitly not migrated. |
+| C1–C5 | N/A | No resident model, runtime pipeline, GPU/resource admission, compile-cache or performance behavior is changed or claimed. |
+| C6 | BLOCKED | Zero evaluation budget and unknown-field configs fail exit 2 before output creation; MCTS isolated/worker-2 is rejected. Missing-asset and parallel-initialization cleanup checks were not run, so the full C6 contract remains unverified. |
+| C7 | BLOCKED | Completed-run terminal resume passes for FK/MCTS; process-crash recovery, unknown issued-call reconciliation, linked retry, `release_cpu.py --suite execution` and `verify_runtime_recovery.py --self-test` were not run. |
+| D1, D2 | PASS | Public CLI explain: ./scripts/astrolabe run --standalone config/profiling_cpu_example.yaml --explain --overrides 'search.algorithm=feynman_kac search.width=2 search.proposals_per_parent=1 search.inverse_temperature=10 search.max_evaluations=3 search.proposal_cap=2 search.proposal_batch_size=2 search.max_generations=1 out_dir=/tmp/astrolabe-b3/explain-fk task_name=explain' and analogous MCTS command (algorithm=mcts, max_evaluations=2, proposal_cap=1, max_generations=1, same input/config) both exited 0 and emitted respective policy plans. Saved config.yaml/finals also record effective knobs, budgets and stops; the developer-guide table specifies consumer, meaning, units/direction, range/default and acceptance. |
+| D3–D5 | N/A | No multi-GPU/repeat, completion, installation/bootstrap or README entry changed. |
+| D6 | BLOCKED | Config digest, seed, dependencies, CPU/platform, input and artifact paths exist, but resolved-config digest is null for the mandatory-value reason above. |
+| D7 | PASS | Actual bounded MCTS run succeeded from /tmp with explicit absolute CLI/config/output paths; this does not establish clean-room installation. |
+| E1–E7, E9 | N/A | No structural benchmark, superiority, cross-seed, multi-context, independent-evaluator or structure-selection claim; controlled residue-score fixtures are algorithm-control evidence only. |
+| E8 | BLOCKED | Bounded Sequence control runs preserve seed, local config digest and artifact/input metadata, but resolved-config provenance digest is missing; full run provenance is not established. |
+| F1, F3–F5, G1–G3, G6 | PASS | One implementation owner; owned diff contains search integration/docs only; real CPU CLI paths and cold errors were inspected; CPU resources only; root causes fixed without synthetic scores or fallbacks. A6/C6/C7/D6/E8 remain separately blocked. |
+| G4 | N/A | No subagent, GPU, cluster or remote-host dispatch was used. |
+| F2 | PASS | Branch `codex/arch-b3-fkmcts` remains active in the named worktree, with baseline, task and remaining C7 dependency recorded; not merged. |
+| F6 | PASS | Open A6/C6/C7/D6/E8 checks and required next evidence are explicit; the shared policy class has no sibling public selector. |
+| G5 | N/A | No timed-out or lost-handle work; completed-run resume was checked and the known failed attempt retained. |
+
+No GPU/native-model run, scientific efficacy, cross-platform replay, parallel
+MCTS, FK concurrency equivalence, throughput, long-run convergence, full
+crash/unknown recovery or clean-room install is established. The receipts
+validate this bounded Sequence-evaluator control path only.

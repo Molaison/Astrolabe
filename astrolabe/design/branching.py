@@ -23,6 +23,15 @@ from .branch_types import (
     BranchTerminal,
     BranchingState,
 )
+from .search import (
+    FeynmanKacParticle,
+    FeynmanKacState,
+    MCTSTreeNode,
+    MCTSTreeState,
+    feynman_kac_weights,
+    mcts_uct_score,
+    systematic_resample,
+)
 from .types import Blob, Key, key_for
 
 
@@ -156,6 +165,10 @@ def _check_member(value: object, *, label: str = "BranchMember") -> BranchMember
             f"{label}.comparison_context.digest",
             value.comparison_context.digest,
         )
+    for name in ("parent_id", "generation", "particle_parent_id"):
+        item = getattr(value, name)
+        if item is not None and (type(item) is not int or item < 0):
+            raise ValueError(f"{label}.{name} must be non-negative or null")
     return value
 
 
@@ -174,6 +187,10 @@ def _check_proposal(value: object) -> BranchProposal:
         not isinstance(reason, str) or not reason for reason in value.reasons
     ):
         raise TypeError("BranchProposal.reasons must contain non-empty strings")
+    if value.particle_parent_id is not None and (
+        type(value.particle_parent_id) is not int or value.particle_parent_id < 0
+    ):
+        raise ValueError("BranchProposal.particle_parent_id must be non-negative or null")
     return value
 
 
@@ -203,6 +220,10 @@ def _check_job(value: object) -> BranchJob:
             _check_proposal(value.proposal)
     if value.source is not None:
         _check_blob("BranchJob.source", value.source)
+    if value.particle_parent_id is not None and (
+        type(value.particle_parent_id) is not int or value.particle_parent_id < 0
+    ):
+        raise ValueError("BranchJob.particle_parent_id must be non-negative or null")
     return value
 
 
@@ -216,7 +237,11 @@ def _check_terminal(value: object) -> BranchTerminal:
         if value.value is not None:
             raise ValueError("refused terminals cannot carry a result")
     elif value.job.phase == "propose":
-        _check_proposal(value.value)
+        proposal = _check_proposal(value.value)
+        if (value.job.parent is None
+                or proposal.parent_id != value.job.parent.id
+                or proposal.particle_parent_id != value.job.particle_parent_id):
+            raise ValueError("proposal terminal ancestry differs from its admitted job")
     else:
         _check_member(value.value, label="evaluation terminal value")
     return value
@@ -258,6 +283,11 @@ class BranchingPolicy:
         archive_selection: bool = False,
         max_generations: int | None = None,
         cap_error: bool = False,
+        algorithm: Literal["beam", "feynman_kac", "mcts"] = "beam",
+        inverse_temperature: float | None = None,
+        resampling: Literal["systematic"] | None = None,
+        selection_rule: Literal["uct"] | None = None,
+        exploration_constant: float | None = None,
     ) -> None:
         self.width = _positive_int("width", width)
         self.proposals_per_parent = _positive_int(
@@ -307,6 +337,48 @@ class BranchingPolicy:
             raise TypeError("archive_selection must be boolean")
         if type(cap_error) is not bool:
             raise TypeError("cap_error must be boolean")
+        if algorithm not in ("beam", "feynman_kac", "mcts"):
+            raise ValueError("algorithm must be beam, feynman_kac or mcts")
+        if algorithm == "beam":
+            if any(value is not None for value in (
+                inverse_temperature, resampling, selection_rule, exploration_constant,
+            )):
+                raise ValueError("beam does not accept Feynman-Kac or MCTS fields")
+        elif algorithm == "feynman_kac":
+            if (type(inverse_temperature) not in (int, float)
+                    or not math.isfinite(float(inverse_temperature))
+                    or inverse_temperature <= 0.0):
+                raise ValueError("Feynman-Kac inverse_temperature must be positive and finite")
+            if resampling != "systematic":
+                raise ValueError("Feynman-Kac requires resampling='systematic'")
+            if selection_rule is not None or exploration_constant is not None:
+                raise ValueError("Feynman-Kac does not accept MCTS fields")
+            if selection is not None:
+                raise ValueError("Feynman-Kac owns weighted population selection")
+            if quota_mode != "attempts" or expansion != "round_robin":
+                raise ValueError(
+                    "Feynman-Kac requires attempt quotas and the native population traversal"
+                )
+            if archive_selection:
+                raise ValueError("Feynman-Kac does not use beam archive selection")
+        else:
+            if selection_rule != "uct":
+                raise ValueError("MCTS requires selection_rule='uct'")
+            if (type(exploration_constant) not in (int, float)
+                    or not math.isfinite(float(exploration_constant))
+                    or exploration_constant <= 0.0):
+                raise ValueError("MCTS exploration_constant must be positive and finite")
+            if inverse_temperature is not None or resampling is not None:
+                raise ValueError("MCTS does not accept Feynman-Kac fields")
+            if selection is not None or archive_selection:
+                raise ValueError("MCTS owns UCT selection and tree recommendation")
+            if quota_mode != "attempts" or expansion != "round_robin":
+                raise ValueError("MCTS requires attempt quotas and native UCT traversal")
+            if (pipeline or not immediate_evaluation or self.proposal_batch_size != 1
+                    or self.evaluation_width != 1 or self.score_queue_size):
+                raise ValueError(
+                    "MCTS requires serial one-at-a-time proposal/evaluation with no Score queue"
+                )
         if max_generations is not None:
             max_generations = _nonnegative_int(
                 "max_generations", max_generations
@@ -333,6 +405,15 @@ class BranchingPolicy:
         self.archive_selection = archive_selection
         self.max_generations = max_generations
         self.cap_error = cap_error
+        self.algorithm = algorithm
+        self.inverse_temperature = (
+            None if inverse_temperature is None else float(inverse_temperature)
+        )
+        self.resampling = resampling
+        self.selection_rule = selection_rule
+        self.exploration_constant = (
+            None if exploration_constant is None else float(exploration_constant)
+        )
         self.identity = key_for(
             (
                 _CONTROL_SCHEMA,
@@ -357,6 +438,11 @@ class BranchingPolicy:
                 self.archive_selection,
                 self.max_generations,
                 self.cap_error,
+                self.algorithm,
+                self.inverse_temperature,
+                self.resampling,
+                self.selection_rule,
+                self.exploration_constant,
             )
         )
 
@@ -459,7 +545,131 @@ class BranchingPolicy:
             raise TypeError("BranchingState.finished must be boolean")
         if state.finished and state.stop_reason is None:
             raise ValueError("a finished branching state requires a stop reason")
+        if self.algorithm == "beam":
+            if state.feynman_kac is not None or state.mcts is not None:
+                raise ValueError("beam checkpoint contains another algorithm's state")
+        elif self.algorithm == "feynman_kac":
+            if state.feynman_kac is None or state.mcts is not None:
+                raise ValueError("Feynman-Kac checkpoint has invalid algorithm state")
+            self._validate_particles(state.feynman_kac)
+            record_ids = {member.id for member in state.records}
+            if any(particle.member_id not in record_ids for particle in (
+                *state.feynman_kac.particles,
+                *state.feynman_kac.weighted_particles,
+            )):
+                raise ValueError("Feynman-Kac particle refers to a missing member")
+            if any(
+                member.particle_parent_id is not None
+                and member.particle_parent_id >= state.feynman_kac.next_particle_id
+                for member in state.records
+            ):
+                raise ValueError("Feynman-Kac member ancestry exceeds the particle ID range")
+        else:
+            if state.mcts is None or state.feynman_kac is not None:
+                raise ValueError("MCTS checkpoint has invalid algorithm state")
+            self._validate_tree(state.mcts)
+            record_by_id = {member.id: member for member in state.records}
+            for node in state.mcts.nodes:
+                member = record_by_id.get(node.member_id)
+                if member is None or member.parent_id != node.parent_id:
+                    raise ValueError("MCTS tree node does not match evaluated member lineage")
         return state
+
+    @staticmethod
+    def _validate_particles(state: FeynmanKacState) -> None:
+        if not isinstance(state, FeynmanKacState):
+            raise TypeError("Feynman-Kac state has the wrong type")
+        if type(state.next_particle_id) is not int or state.next_particle_id < 0:
+            raise ValueError("Feynman-Kac next_particle_id must be non-negative")
+        for name in ("particles", "weighted_particles"):
+            particles = getattr(state, name)
+            if not isinstance(particles, tuple) or any(
+                not isinstance(item, FeynmanKacParticle) for item in particles
+            ):
+                raise TypeError(f"Feynman-Kac {name} must contain particles")
+            if len({item.id for item in particles}) != len(particles):
+                raise ValueError(f"Feynman-Kac {name} has duplicate IDs")
+            for item in particles:
+                if type(item.id) is not int or item.id < 0:
+                    raise ValueError("Feynman-Kac particle ID must be non-negative")
+                if type(item.member_id) is not int or item.member_id < 0:
+                    raise ValueError("Feynman-Kac member ID must be non-negative")
+                if (not math.isfinite(item.weight) or item.weight < 0.0
+                        or (name == "particles" and item.weight == 0.0)):
+                    raise ValueError("Feynman-Kac particle weight is invalid")
+                if item.ancestor_id is not None and (
+                    type(item.ancestor_id) is not int or item.ancestor_id < 0
+                ):
+                    raise ValueError("Feynman-Kac ancestor ID must be non-negative or null")
+        if state.particles and not math.isclose(
+            math.fsum(item.weight for item in state.particles), 1.0,
+            rel_tol=1e-12, abs_tol=1e-12,
+        ):
+            raise ValueError("Feynman-Kac population weights must sum to one")
+        if not isinstance(state.resampling_ancestry, tuple):
+            raise TypeError("Feynman-Kac ancestry must be a tuple")
+        if any(
+            not isinstance(item, tuple) or len(item) != 2
+            or any(type(value) is not int or value < 0 for value in item)
+            for item in state.resampling_ancestry
+        ):
+            raise ValueError("Feynman-Kac ancestry must contain non-negative ID pairs")
+        all_particles = (*state.particles, *state.weighted_particles)
+        if all_particles and max(item.id for item in all_particles) >= state.next_particle_id:
+            raise ValueError("Feynman-Kac next_particle_id is not monotonic")
+        if any(
+            child >= state.next_particle_id or parent >= state.next_particle_id
+            for child, parent in state.resampling_ancestry
+        ):
+            raise ValueError("Feynman-Kac resampling ancestry is outside the ID range")
+        if state.weighted_particles and not math.isclose(
+            math.fsum(item.weight for item in state.weighted_particles), 1.0,
+            rel_tol=1e-12, abs_tol=1e-12,
+        ):
+            raise ValueError("Feynman-Kac weighted pool must sum to one")
+
+    @staticmethod
+    def _validate_tree(state: MCTSTreeState) -> None:
+        if not isinstance(state, MCTSTreeState):
+            raise TypeError("MCTS state has the wrong type")
+        if not isinstance(state.nodes, tuple) or any(
+            not isinstance(node, MCTSTreeNode) for node in state.nodes
+        ):
+            raise TypeError("MCTS nodes must be a tuple of tree nodes")
+        by_id = {node.member_id: node for node in state.nodes}
+        if len(by_id) != len(state.nodes):
+            raise ValueError("MCTS tree contains duplicate node IDs")
+        if state.nodes and sum(node.parent_id is None for node in state.nodes) != 1:
+            raise ValueError("MCTS tree must contain exactly one root")
+        for node in state.nodes:
+            if type(node.member_id) is not int or node.member_id < 0:
+                raise ValueError("MCTS member IDs must be non-negative")
+            if node.parent_id is not None and node.parent_id not in by_id:
+                raise ValueError("MCTS node parent is missing")
+            if (type(node.visits) is not int or node.visits < 0
+                    or type(node.expansion_attempts) is not int or node.expansion_attempts < 0
+                    or not math.isfinite(node.value_sum)):
+                raise ValueError("MCTS visit/value statistics are invalid")
+            if (not isinstance(node.children, tuple)
+                    or len(set(node.children)) != len(node.children)
+                    or any(child not in by_id for child in node.children)):
+                raise ValueError("MCTS node children are invalid")
+            if node.parent_id is not None and node.member_id not in by_id[node.parent_id].children:
+                raise ValueError("MCTS parent/child links disagree")
+            if any(by_id[child].parent_id != node.member_id for child in node.children):
+                raise ValueError("MCTS child/parent links disagree")
+        if state.nodes:
+            root = next(node.member_id for node in state.nodes if node.parent_id is None)
+            reached = set()
+            stack = [root]
+            while stack:
+                member_id = stack.pop()
+                if member_id in reached:
+                    raise ValueError("MCTS tree contains a cycle")
+                reached.add(member_id)
+                stack.extend(by_id[member_id].children)
+            if reached != set(by_id):
+                raise ValueError("MCTS tree contains disconnected nodes")
 
     @staticmethod
     def _counts(state: BranchingState) -> dict[int, int]:
@@ -485,6 +695,23 @@ class BranchingPolicy:
     def _proposal_phase_complete(self, state: BranchingState) -> bool:
         if state.generation == 0:
             return bool(state.records or state.refused)
+        if state.stop_reason is not None:
+            return True
+        if self.algorithm == "mcts":
+            if state.batch or state.queued or state.pending:
+                return False
+            # MCTS admits one evaluated expansion per search generation. A
+            # rejected/refused attempt does not advance the tree frontier, so
+            # keep trying while this budget and an expandable node remain.
+            if any(member.generation == state.generation for member in state.records):
+                return True
+            if (
+                self._evaluation_room(state) == 0
+                or self._proposal_request_budget_reached(state)
+                or state.proposals >= self.proposal_cap
+            ):
+                return True
+            return self._mcts_parent(state) is None
         if not state.parents:
             return True
         if state.stop_reason is not None:
@@ -496,6 +723,14 @@ class BranchingPolicy:
         if self._evaluation_room(state) == 0:
             return True
         counts = self._counts(state)
+        if self.algorithm == "feynman_kac":
+            population = state.feynman_kac
+            if population is None or not population.particles:
+                return True
+            return all(
+                counts.get(particle.id, 0) >= self.proposals_per_parent
+                for particle in population.particles
+            )
         return all(
             counts.get(parent.id, 0) >= self.proposals_per_parent
             for parent in state.parents
@@ -513,16 +748,24 @@ class BranchingPolicy:
         )
 
     def _can_issue_proposals(self, state: BranchingState) -> bool:
-        if (
-            state.batch
-            or state.generation == 0
-            or not state.parents
-            or self._evaluation_room(state) == 0
-            or self._proposal_request_budget_reached(state)
-            or state.proposals >= self.proposal_cap
-        ):
+        if (state.batch or state.generation == 0
+                or self._evaluation_room(state) == 0
+                or self._proposal_request_budget_reached(state)
+                or state.proposals >= self.proposal_cap):
             return False
         counts = self._counts(state)
+        if self.algorithm == "mcts":
+            return self._mcts_parent(state) is not None
+        if self.algorithm == "feynman_kac":
+            population = state.feynman_kac
+            if population is None:
+                return False
+            return any(
+                counts.get(particle.id, 0) < self.proposals_per_parent
+                for particle in population.particles
+            )
+        if not state.parents:
+            return False
         return any(
             counts.get(parent.id, 0) < self.proposals_per_parent
             for parent in state.parents
@@ -532,7 +775,6 @@ class BranchingPolicy:
         if (
             state.batch
             or state.generation == 0
-            or not state.parents
             or self._proposal_phase_complete(state)
         ):
             return _ProposalPlan((), state)
@@ -554,6 +796,68 @@ class BranchingPolicy:
             )
 
         planned = self._counts(state)
+        jobs: list[BranchJob] = []
+        if self.algorithm == "mcts":
+            parent = self._mcts_parent(state)
+            if parent is None:
+                return _ProposalPlan((), state)
+            proposal_id = state.proposals + 1
+            job = BranchJob(
+                phase="propose", id=proposal_id, generation=state.generation,
+                seed=_proposal_seed(self.proposal_seed(self.seed, proposal_id)),
+                parent=parent,
+                slot=next(
+                    node.expansion_attempts for node in state.mcts.nodes
+                    if node.member_id == parent.id
+                ),
+                source=parent.value,
+            )
+            jobs.append(job)
+        elif self.algorithm == "feynman_kac":
+            population = state.feynman_kac
+            by_id = {member.id: member for member in state.records}
+            if population is None:
+                return _ProposalPlan((), state)
+            remaining_cap = min(
+                self.proposal_cap,
+                self.proposal_request_budget or self.proposal_cap,
+            ) - state.proposals
+            target = min(
+                self.proposal_batch_size, remaining_cap,
+                self._evaluation_room(state),
+            )
+            while len(jobs) < target:
+                feasible = [
+                    particle for particle in population.particles
+                    if planned.get(particle.id, 0) < self.proposals_per_parent
+                ]
+                if not feasible:
+                    break
+                particle = min(
+                    feasible, key=lambda item: (planned.get(item.id, 0), item.id),
+                )
+                try:
+                    parent = by_id[particle.member_id]
+                except KeyError:
+                    raise ValueError("Feynman-Kac particle refers to a missing member") from None
+                proposal_id = state.proposals + len(jobs) + 1
+                jobs.append(BranchJob(
+                    phase="propose", id=proposal_id, generation=state.generation,
+                    seed=_proposal_seed(self.proposal_seed(self.seed, proposal_id)),
+                    parent=parent, slot=planned.get(particle.id, 0),
+                    source=parent.value, particle_parent_id=particle.id,
+                ))
+                planned[particle.id] = planned.get(particle.id, 0) + 1
+        else:
+            return self._beam_proposal_plan(state, planned)
+
+        if self.algorithm == "mcts":
+            planned[jobs[0].parent.id] = planned.get(jobs[0].parent.id, 0) + 1
+        return self._reserve_proposals(state, jobs, planned)
+
+    def _beam_proposal_plan(
+        self, state: BranchingState, planned: dict[int, int],
+    ) -> _ProposalPlan:
         jobs: list[BranchJob] = []
         parent_order = {parent.id: index for index, parent in enumerate(state.parents)}
         remaining_cap = min(
@@ -593,22 +897,90 @@ class BranchingPolicy:
             )
             planned[parent.id] = slot + 1
 
+        return self._reserve_proposals(state, jobs, planned)
+
+    def _reserve_proposals(
+        self, state: BranchingState, jobs: list[BranchJob], planned: dict[int, int],
+    ) -> _ProposalPlan:
         if not jobs:
             return _ProposalPlan((), state)
         frozen_jobs = tuple(jobs)
+        mcts = state.mcts
+        if self.algorithm == "mcts":
+            if mcts is None or len(frozen_jobs) != 1:
+                raise ValueError("MCTS must reserve exactly one tree expansion")
+            parent_id = frozen_jobs[0].parent.id
+            nodes = tuple(
+                replace(node, expansion_attempts=node.expansion_attempts + 1)
+                if node.member_id == parent_id else node
+                for node in mcts.nodes
+            )
+            if nodes == mcts.nodes:
+                raise ValueError("MCTS expansion parent is absent from its tree")
+            mcts = MCTSTreeState(nodes)
         counts = state.counts
         if self.quota_mode == "attempts":
             updated = self._counts(state)
             for job in frozen_jobs:
-                updated[job.parent.id] = updated.get(job.parent.id, 0) + 1
+                key = self._proposal_count_key(job)
+                updated[key] = updated.get(key, 0) + 1
             counts = tuple(sorted(updated.items()))
         reserved = replace(
             state,
             proposals=state.proposals + len(frozen_jobs),
             counts=counts,
             batch=frozen_jobs,
+            mcts=mcts,
         )
         return _ProposalPlan(frozen_jobs, reserved)
+
+    def _proposal_count_key(self, job: BranchJob) -> int:
+        if self.algorithm == "feynman_kac":
+            if job.particle_parent_id is None:
+                raise ValueError("Feynman-Kac proposal has no parent particle identity")
+            return job.particle_parent_id
+        if job.parent is None:
+            raise ValueError("proposal job has no parent")
+        return job.parent.id
+
+    def _mcts_parent(self, state: BranchingState) -> BranchMember | None:
+        tree = state.mcts
+        if tree is None or not tree.nodes:
+            return None
+        members = {member.id: member for member in state.records}
+        by_id = {node.member_id: node for node in tree.nodes}
+        expandable = {
+            node.member_id for node in tree.nodes
+            if (members.get(node.member_id) is not None
+                and members[node.member_id].eligible
+                and node.expansion_attempts < self.proposals_per_parent)
+        }
+        expandable_subtree = set(expandable)
+        for member_id in tuple(expandable):
+            parent_id = by_id[member_id].parent_id
+            while parent_id is not None and parent_id not in expandable_subtree:
+                expandable_subtree.add(parent_id)
+                parent_id = by_id[parent_id].parent_id
+        node = next((item for item in tree.nodes if item.parent_id is None), None)
+        while node is not None:
+            member = members.get(node.member_id)
+            # A node with untried proposal capacity is expanded before choosing
+            # among its existing children. Once exhausted, UCT selects a viable
+            # descendant subtree.
+            if node.member_id in expandable:
+                return member
+            children = [
+                by_id[child_id] for child_id in node.children
+                if child_id in by_id and child_id in expandable_subtree
+            ]
+            if not children:
+                return None
+            node = min(children, key=lambda child: (
+                -mcts_uct_score(child, parent_visits=node.visits,
+                                exploration=float(self.exploration_constant)),
+                child.member_id,
+            ))
+        return None
 
     def _dispatch_plan(
         self,
@@ -662,7 +1034,12 @@ class BranchingPolicy:
                 "with the configured evaluation seed"
             )
         return self._validate_state(
-            BranchingState(next_evaluation=1, queued=(root,))
+            BranchingState(
+                next_evaluation=1,
+                queued=(root,),
+                feynman_kac=(FeynmanKacState() if self.algorithm == "feynman_kac" else None),
+                mcts=(MCTSTreeState() if self.algorithm == "mcts" else None),
+            )
         )
 
     def ask(self, state: BranchingState) -> BranchAction:
@@ -755,16 +1132,31 @@ class BranchingPolicy:
                 raise ValueError("proposal IDs are not contiguous and ordered")
             if any(
                 job.generation != state.generation
-                or job.parent not in state.parents
+                or job.parent is None
                 for job in jobs
             ):
                 raise ValueError("proposal job belongs to another branch state")
+            if self.algorithm == "mcts":
+                known = {node.member_id for node in state.mcts.nodes}
+                if any(job.parent.id not in known for job in jobs):
+                    raise ValueError("MCTS proposal parent is absent from the search tree")
+            elif self.algorithm == "feynman_kac":
+                particles = {item.id: item for item in state.feynman_kac.particles}
+                if any(
+                    job.particle_parent_id not in particles
+                    or particles[job.particle_parent_id].member_id != job.parent.id
+                    for job in jobs
+                ):
+                    raise ValueError("Feynman-Kac proposal parent is not an active particle")
+            elif any(job.parent not in state.parents for job in jobs):
+                raise ValueError("proposal job belongs to another beam frontier")
             if action.state.proposals != state.proposals + len(jobs):
                 raise ValueError("proposal action has invalid proposal accounting")
             if self.quota_mode == "attempts":
                 counts = self._counts(state)
                 for job in jobs:
-                    counts[job.parent.id] = counts.get(job.parent.id, 0) + 1
+                    key = self._proposal_count_key(job)
+                    counts[key] = counts.get(key, 0) + 1
                 if action.state.counts != tuple(sorted(counts.items())):
                     raise ValueError("attempt quota was not reserved exactly")
             elif action.state.counts != state.counts:
@@ -850,6 +1242,7 @@ class BranchingPolicy:
             if (
                 proposal.id != job.id
                 or proposal.parent_id != job.parent.id
+                or proposal.particle_parent_id != job.particle_parent_id
             ):
                 raise ValueError(
                     "proposal result identity does not match its proposal job"
@@ -872,13 +1265,15 @@ class BranchingPolicy:
                 proposal=proposal,
                 slot=job.slot,
                 source=proposal.value,
+                particle_parent_id=job.particle_parent_id,
             )
             queued.append(evaluation)
             seen.append(proposal.key)
             next_evaluation += 1
             load += 1
             if self.quota_mode == "admitted":
-                counts[job.parent.id] = counts.get(job.parent.id, 0) + 1
+                count_key = self._proposal_count_key(job)
+                counts[count_key] = counts.get(count_key, 0) + 1
 
         if stopped:
             stop_reason = "native_call_budget"
@@ -930,6 +1325,8 @@ class BranchingPolicy:
         completed_ids = {member.id for member in records}
         stop_reason = state.stop_reason
         stopped = False
+        mcts = state.mcts
+        feynman_kac = state.feynman_kac
 
         for terminal in ordered:
             job = terminal.job
@@ -944,6 +1341,36 @@ class BranchingPolicy:
                 raise ValueError(
                     "evaluation result ID does not match its evaluation job"
                 )
+            if self.algorithm in ("feynman_kac", "mcts"):
+                member = replace(
+                    member,
+                    parent_id=None if job.parent is None else job.parent.id,
+                    generation=job.generation,
+                    particle_parent_id=job.particle_parent_id,
+                )
+            if self.algorithm == "mcts":
+                expected_parent = None if job.parent is None else job.parent.id
+                if member.parent_id != expected_parent:
+                    raise ValueError("MCTS evaluated member lost its tree parent identity")
+                mcts = self._mcts_record_evaluation(mcts, job, member)
+            elif self.algorithm == "feynman_kac":
+                expected_parent = None if job.parent is None else job.parent.id
+                if (member.parent_id != expected_parent
+                        or member.particle_parent_id != job.particle_parent_id):
+                    raise ValueError("Feynman-Kac evaluated member lost particle ancestry")
+                if job.proposal is None:
+                    if feynman_kac is None or feynman_kac.particles:
+                        raise ValueError("Feynman-Kac root population was already initialized")
+                    feynman_kac = FeynmanKacState(
+                        particles=tuple(
+                            FeynmanKacParticle(
+                                id=index, member_id=member.id,
+                                weight=1.0 / self.width, ancestor_id=None,
+                            )
+                            for index in range(self.width)
+                        ),
+                        next_particle_id=self.width,
+                    )
             if job.proposal is not None:
                 if member.key != job.proposal.key:
                     raise ValueError(
@@ -978,7 +1405,44 @@ class BranchingPolicy:
             seen=tuple(seen),
             refused=tuple(refused),
             stop_reason=stop_reason,
+            mcts=mcts,
+            feynman_kac=feynman_kac,
         )
+
+    @staticmethod
+    def _mcts_record_evaluation(
+        state: MCTSTreeState | None, job: BranchJob, member: BranchMember,
+    ) -> MCTSTreeState:
+        if state is None:
+            raise ValueError("MCTS evaluation has no tree state")
+        nodes = list(state.nodes)
+        by_id = {node.member_id: index for index, node in enumerate(nodes)}
+        if member.id in by_id:
+            raise ValueError("MCTS evaluation duplicates a tree node")
+        parent_id = None if job.parent is None else job.parent.id
+        if parent_id is not None:
+            try:
+                index = by_id[parent_id]
+            except KeyError:
+                raise ValueError("MCTS evaluation parent is absent from the tree") from None
+            parent = nodes[index]
+            nodes[index] = replace(parent, children=parent.children + (member.id,))
+        nodes.append(MCTSTreeNode(member_id=member.id, parent_id=parent_id))
+        cursor: int | None = member.id
+        while cursor is not None:
+            index = by_id.get(cursor)
+            if index is None:
+                index = len(nodes) - 1
+                if nodes[index].member_id != cursor:
+                    raise ValueError("MCTS backpropagation reached a missing node")
+                by_id[cursor] = index
+            node = nodes[index]
+            nodes[index] = replace(
+                node, visits=node.visits + 1,
+                value_sum=node.value_sum + float(member.score),
+            )
+            cursor = node.parent_id
+        return MCTSTreeState(tuple(nodes))
 
     def tell(
         self,
@@ -1083,10 +1547,34 @@ class BranchingPolicy:
         return tuple(selected)
 
     def _advance_generation(self, state: BranchingState) -> BranchingState:
-        candidates = (
-            state.records if self.archive_selection else state.frontier
-        )
-        selected = self._select(candidates)
+        if self.algorithm == "feynman_kac":
+            state = self._resample_feynman_kac(state)
+            selected = tuple(
+                next(member for member in state.records if member.id == particle.member_id)
+                for particle in state.feynman_kac.particles
+            )
+            selected = tuple({member.id: member for member in selected}.values())
+        elif self.algorithm == "mcts":
+            tree = state.mcts
+            by_id = {node.member_id: node for node in tree.nodes}
+            members = {member.id: member for member in state.records}
+            leaves = tuple(
+                members[node.member_id] for node in tree.nodes
+                if not node.children and members[node.member_id].eligible
+            )
+            selected = tuple(sorted(
+                leaves, key=lambda item: (
+                    -by_id[item.id].visits,
+                    -(by_id[item.id].value_sum / by_id[item.id].visits
+                      if by_id[item.id].visits else item.score),
+                    item.id,
+                ),
+            )[:self.width])
+        else:
+            candidates = (
+                state.records if self.archive_selection else state.frontier
+            )
+            selected = self._select(candidates)
         reason = state.stop_reason
         if not selected:
             reason = reason or "no_feasible_parent"
@@ -1102,6 +1590,8 @@ class BranchingPolicy:
                 reason = "native_call_budget"
             elif state.proposals >= self.proposal_cap:
                 reason = "proposal_cap"
+            elif self.algorithm == "mcts" and self._mcts_parent(state) is None:
+                reason = "no_expandable_mcts_node"
         if reason is not None:
             return replace(
                 state,
@@ -1128,6 +1618,111 @@ class BranchingPolicy:
             stop_reason=None,
             finished=False,
         )
+
+    def _resample_feynman_kac(self, state: BranchingState) -> BranchingState:
+        population = state.feynman_kac
+        if population is None:
+            raise ValueError("Feynman-Kac generation has no particle population")
+        members = {member.id: member for member in state.records}
+        children_by_particle: dict[int, list[BranchMember]] = {
+            particle.id: [] for particle in population.particles
+        }
+        for member in state.frontier:
+            if (member.generation == state.generation
+                    and member.particle_parent_id in children_by_particle):
+                children_by_particle[member.particle_parent_id].append(member)
+        candidates: list[tuple[FeynmanKacParticle, BranchMember]] = []
+        for particle in population.particles:
+            member = members.get(particle.member_id)
+            if member is None:
+                raise ValueError("Feynman-Kac particle refers to a missing evaluated member")
+            children = [child for child in children_by_particle[particle.id] if child.eligible]
+            if children:
+                candidates.extend((
+                    FeynmanKacParticle(
+                        id=population.next_particle_id + len(candidates),
+                        member_id=child.id, weight=1.0,
+                        ancestor_id=particle.id,
+                    ),
+                    child,
+                ) for child in children)
+            elif member.eligible:
+                candidates.append((particle, member))
+        if not candidates:
+            return replace(
+                state,
+                feynman_kac=FeynmanKacState(
+                    resampling_ancestry=population.resampling_ancestry,
+                    next_particle_id=population.next_particle_id,
+                ),
+            )
+        if not state.records:
+            raise ValueError("Feynman-Kac resampling has no evaluated evidence")
+        old_population = {particle.id: particle for particle in population.particles}
+        if not any(particle.id not in old_population for particle, _ in candidates):
+            # A root-only population, or a generation without any accepted new
+            # offspring, is already represented by its existing equal-mass
+            # particles. Do not manufacture resampling ancestry for a no-op.
+            return state
+        log_weights = []
+        for particle, member in candidates:
+            source_id = (
+                particle.id if particle.id in old_population
+                else particle.ancestor_id
+            )
+            source = old_population.get(source_id)
+            if source is None:
+                raise ValueError("Feynman-Kac candidate has no parent particle")
+            source_member = members[source.member_id]
+            offspring = children_by_particle.get(source.id, ())
+            split = len([child for child in offspring if child.eligible])
+            if split > 1 and particle.member_id != source.member_id:
+                base_log_weight = math.log(source.weight) - math.log(split)
+            else:
+                base_log_weight = math.log(source.weight)
+            log_weights.append(
+                base_log_weight + float(self.inverse_temperature)
+                * (member.score - source_member.score)
+            )
+        peak = max(log_weights)
+        log_weights = tuple(value - peak for value in log_weights)
+        weights = feynman_kac_weights(log_weights)
+        weighted = tuple(
+            replace(particle, weight=weight)
+            for (particle, _member), weight in zip(candidates, weights, strict=True)
+        )
+        candidate_ancestry = tuple(
+            (particle.id, particle.ancestor_id)
+            for particle, _member in candidates
+            if particle.id not in old_population
+        )
+        ancestry_indices = systematic_resample(
+            weights, size=self.width, seed=self.seed, generation=state.generation,
+        )
+        resampled = []
+        ancestry = []
+        next_id = max(
+            population.next_particle_id + len(candidates),
+            max((item.id for item in population.particles), default=-1) + 1,
+        )
+        for index in ancestry_indices:
+            ancestor = weighted[index]
+            member = candidates[index][1]
+            particle_id = next_id + len(resampled)
+            resampled.append(FeynmanKacParticle(
+                id=particle_id, member_id=member.id, weight=1.0 / len(ancestry_indices),
+                ancestor_id=ancestor.id,
+            ))
+            ancestry.append((particle_id, ancestor.id))
+        next_id += len(resampled)
+        next_population = FeynmanKacState(
+            particles=tuple(resampled), weighted_particles=weighted,
+            resampling_ancestry=(
+                population.resampling_ancestry + candidate_ancestry + tuple(ancestry)
+            ),
+            next_particle_id=next_id,
+        )
+        return replace(state, feynman_kac=next_population)
 
     def finished(self, state: BranchingState) -> bool:
         self._validate_state(state)

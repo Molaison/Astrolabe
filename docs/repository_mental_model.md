@@ -163,14 +163,19 @@ not migrate checkpoints across versions. See the
 
 `search.algorithm` is the sole search selector: `sequential`, generic `beam`,
 `protein_beam` and `rna_beam` select their existing scientific adapters through
-fixed lazy imports. `feynman_kac` and `mcts` are named but unavailable and fail
-before model initialization. No mutable search registry or string factory lookup
-remains. Old `branching`/`owner` configs must follow the explicit
+fixed lazy imports. `feynman_kac` and `mcts` select distinct algorithms in the
+same configured-refinement owner: Feynman–Kac carries a weighted particle
+population and systematic-resampling ancestry; MCTS persists a UCT tree and
+requires serial one-at-a-time expansion. Both retain the shared evaluator,
+mutator, weighted score, budgets and coordinator. No mutable search registry or
+string factory lookup remains. Old `branching`/`owner` configs must follow the explicit
 [migration table](developer_guide.md#search-algorithms); new configs and receipts
 save only the algorithm. Read-only finalization interprets historical selectors
 at its own boundary and preserves source routing and scientific identity;
 this does not migrate historical journals. All execution paths retain
-`coordinator.drive` as the single ask/admit/checkpoint/perform/tell loop.
+`coordinator.drive` as the single ask/admit/checkpoint/perform/tell loop. The
+[batch-3 acceptance ledger](architecture_convergence.md#feynman-kac-mcts-batch3)
+records the bounded CPU behavior and remaining recovery/provenance limits.
 
 ```text
 CLI / Hydra -> Astrolabe.run -> run_repeats -> _run_pipeline

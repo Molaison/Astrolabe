@@ -100,7 +100,11 @@ def _search_facts(cfg, algorithm, repeat):
     def add(source, text):
         facts.append(PlanFact(source, text))
 
-    if algorithm == SearchAlgorithm.BEAM:
+    if algorithm in {
+        SearchAlgorithm.BEAM,
+        SearchAlgorithm.FEYNMAN_KAC,
+        SearchAlgorithm.MCTS,
+    }:
         from astrolabe.design.configured_refinement import _search_settings, _UNSUPPORTED_STAGE_FIELDS
 
         settings = _search_settings(cfg)
@@ -110,9 +114,24 @@ def _search_facts(cfg, algorithm, repeat):
         for field in _UNSUPPORTED_STAGE_FIELDS:
             if stages["default"].get(field) not in (None, "", [], {}):
                 raise ValueError(f"Plan unavailable: beam cannot consume stages.default.{field}; use sequential or remove it.")
+        if algorithm == SearchAlgorithm.BEAM:
+            selection = (
+                f"Beam retains up to {settings.width} eligible candidates, ranked by descending weighted score then ascending member id; "
+                "expansion uses round-robin parents."
+            )
+        elif algorithm == SearchAlgorithm.FEYNMAN_KAC:
+            selection = (
+                f"Feynman-Kac maintains {settings.width} equal-mass particles, "
+                f"weights parent-child score increments with inverse_temperature={settings.inverse_temperature}, "
+                f"then uses {settings.resampling} resampling."
+            )
+        else:
+            selection = (
+                f"MCTS performs serial root-to-leaf UCT selection with c={settings.exploration_constant}, "
+                "records actual tree visits/value backpropagation, and recommends evaluated leaves."
+            )
         add("configured_refinement._search_settings / BranchingPolicy",
-            f"Beam keeps up to {settings.width} eligible candidates, ranked by descending weighted score then ascending member id; "
-            f"expand each parent with up to {settings.proposals_per_parent} proposal attempts in round-robin order.")
+            selection + f" Proposal quota is {settings.proposals_per_parent} per particle/node.")
         add("search / configured_refinement._search_settings",
             f"The evaluation budget is {settings.max_evaluations}, including the root; the proposal draw cap is {settings.proposal_cap}, "
             f"including duplicate attempts; proposal_batch_size={settings.proposal_batch_size}.")
@@ -122,6 +141,12 @@ def _search_facts(cfg, algorithm, repeat):
         add("search / BranchingPolicy",
             f"Stop on evaluation budget exhaustion, proposal_cap exhaustion, no expandable parents or "
             f"max_generations={_value(settings.max_generations)} (null disables that limit).")
+        if algorithm == SearchAlgorithm.FEYNMAN_KAC:
+            add("search / Feynman-Kac particle state",
+                "The journaled state reports the normalized weighted pool, equal-mass resampled particles, and parent-particle ancestry.")
+        elif algorithm == SearchAlgorithm.MCTS:
+            add("search / MCTS tree state",
+                "Each successful evaluation adds an explicit parent-child edge; UCT uses accumulated native scores and backpropagated visit counts.")
     elif algorithm == SearchAlgorithm.PROTEIN_BEAM:
         from astrolabe.protein_beam import execution_plan_settings
 

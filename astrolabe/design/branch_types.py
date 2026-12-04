@@ -6,9 +6,12 @@ Candidates, Evidence and branch context inside their registered value codec.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
+from .search import (
+    FeynmanKacParticle, FeynmanKacState, MCTSTreeNode, MCTSTreeState,
+)
 from .types import Blob, Key
 
 
@@ -20,6 +23,9 @@ class BranchMember:
     score: float
     eligible: bool = True
     comparison_context: Key | None = None
+    parent_id: int | None = field(default=None, metadata={"omit_none": True})
+    generation: int | None = field(default=None, metadata={"omit_none": True})
+    particle_parent_id: int | None = field(default=None, metadata={"omit_none": True})
 
 
 @dataclass(frozen=True)
@@ -30,6 +36,7 @@ class BranchProposal:
     value: Blob
     valid: bool = True
     reasons: tuple[str, ...] = ()
+    particle_parent_id: int | None = field(default=None, metadata={"omit_none": True})
 
 
 @dataclass(frozen=True)
@@ -42,6 +49,7 @@ class BranchJob:
     proposal: BranchProposal | None = None
     slot: int = 0
     source: Blob | None = None
+    particle_parent_id: int | None = field(default=None, metadata={"omit_none": True})
 
     @property
     def identity(self) -> str:
@@ -79,6 +87,8 @@ class BranchingState:
     score_admitted: tuple[int, ...] = ()
     score_done: tuple[int, ...] = ()
     credit_epoch: int = 0
+    feynman_kac: FeynmanKacState | None = field(default=None, metadata={"omit_none": True})
+    mcts: MCTSTreeState | None = field(default=None, metadata={"omit_none": True})
 
 
 @dataclass(frozen=True)
@@ -102,4 +112,5 @@ def branch_codec(value_type):
     return DataclassCodec(value_type,
         f"astrolabe.design.branching.{value_type.__name__}/v1",
         nested_types=(BranchMember, BranchProposal, BranchJob, BranchTerminal,
-                      BranchingState, BranchAction, BranchEvent))
+                      BranchingState, BranchAction, BranchEvent, FeynmanKacState,
+                      FeynmanKacParticle, MCTSTreeNode, MCTSTreeState))
