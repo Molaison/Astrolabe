@@ -2,6 +2,24 @@
 
 **Evaluator 回答“这份输入交给这个后端，实际上得到了什么”。** 它交付原始结构、模型分数或原生统计及其来源，不回答候选应否接受。下面的开发步骤定义完成条件；已有实现、拒绝和未验证项分别见[实施台账](#实施验收)与[未完成事项](10_evaluator_unification_remaining.md)。
 
+<a id="evaluator-global-review-20261205"></a>
+## 全局审视：Evaluator、Mutator、Score/Loss 的边界（2026-12-05）
+
+用户要求先根据当前代码、文档和历史分析并记录，不改代码。此前建议 Evaluator 可作为工作流角色，但用户尚未选择保留广义 Evaluator 还是将不推理的结构转交拆出；不要把建议记成已确认决定。本节基于 `main@a81c4c46` 的只读盘点，不代表运行验收。
+
+| 环节 | 当前真实入口与输入 | 输出或消费 | 边界和缺口 |
+| --- | --- | --- | --- |
+| **配置和阶段** | [`construct_evaluators`](../../astrolabe/evaluators/utils.py) 按 `evaluator_terms` 的 alias/`_type` 建 factory；[`StageUnit`](../../astrolabe/stage_manager.py) 的 `evaluator` 指向一个 alias。不同阶段可以选不同 alias；构造多个已登记 alias 不等于普通单步同时执行多个 Evaluator。 | 当前运行通过 stage 的 `current_evaluator` 选择实例。 | 同候选多 Evaluator 的触发、依赖和结果绑定不能仅凭多个 alias 已配置就假设存在；须按实际搜索入口及用户选择定义。 |
+| **Evaluator 输入** | [`CoreInput`](../../astrolabe/core/folding_input.py) 表达具体链、蛋白/RNA/DNA、SMILES/CCD、修改、MSA/template、seed 与条件；[`EvaluationRequest`](../../astrolabe/evaluators/contract.py) 增加请求 ID 和运行上下文。[`evaluate_core`](../../astrolabe/evaluators/base.py) 按声明的输入及条件投影。 | 必需但不支持的 typed 条件在派发前拒绝；可选不支持记录 skipped。 | Core 类型能表达的字段不等于每个后端都消费。现有 registry 同时有结构预测、构象采样、结构测量、已有结构转交和无模型控制；逐后端以[证据矩阵](#分后端支持拒绝和未验证)核验。 |
+| **实际派发路径** | [`_build_evaluation_work_items` 与 `_observe_evaluation`](../../run.py) 根据配置将复合物整体或增量准备，按条件、样本 Loss 和捕获路径选择 `evaluate()`、`evaluate_core()`、`evaluate_for_sample_loss()` 或专门捕获。 | Core 提供 `CoreEvaluation`/条件回执；普通路径通常消费 `Scores`。 | 路径有不同的证据与生命周期；不能因为一个 Core adapter 通过就宣称普通轨迹、多样本 Loss 和恢复都通过。`_observe_evaluation` 当前对输入观测或 `attach_evaluation_records` 部分异常记日志后继续返回结果；这说明来源附加可能失败但执行继续，不能推断每个失败都会影响数值或现有调用必然出错；需要在真正依赖该证据的消费边界单独确定必需失败与可选诊断行为。 |
+| **Evaluator 输出** | [`CoreEvaluation`、`StatePrediction`、`SampleKey` 与 `Metric`](../../astrolabe/evaluators/contract.py) 可表达请求、原生样本、选中结构、单位及轴；[`Scores`](../../astrolabe/evaluators/scores.py) 的 overall/per_residue/residue_pair 是数值视图，artifacts 承载结构。 | 指标、结构和原生观测可带 producer/request/sample 及物理映射；缺失不等于 0。 | 后端并非都发布同样字段或经验证样本轴。`Scores.merge` 的 `(assembly, metric)` evaluation view 由后一个发布替换，而原生观测保留各自身份；不能用这个视图或同序列自动完成多 producer 配对。历史 AF3 旧首 seed 分数与跨 seed 胜出坐标可能不是同一样本；既有归约不能静默改成逐样本值。[迁移台账](#evaluator-统一迁移台账) |
+| **Mutator 消费** | 普通主循环从最后接受的评估或显式 transition context 准备 Mutator 输入；[`mutation_structure_input`](../../astrolabe/mutators/structure_inputs.py) 在需要时运行 Predocker，核对派生交付。提案批有自己的 `structure_refs` 和工作分支。 | Mutator 可消费对应序列、结构和现有选择器所需观测，之后形成候选；生成结构不可与其他候选的序列拼接。 | 现有引用和新目标引用不等价：跨 Initializer/Mutator/Predocker/Evaluator/`named_files` 的统一 alias 及简写消歧仍待实施；派生结构不能被重标为新的预测，旧预测分数不能自动当作派生坐标的观测。 |
+| **Score / Loss 与接受** | [`LossEngine.compute_loss`](../../astrolabe/losses/base.py) 消费 `Scores` 和配置的指标/表达式；[`evaluation_metric_reference.py`](../../astrolabe/evaluation_metric_reference.py) 目前解析限定的 Evaluator 标量。普通执行的可复用目标中仍有 Loss 函数直接计算测量。 | Loss 得到目标值及分项，Decision/Trial 决定接受，Stage 另管阶段进入。 | 目标架构要将原生观测、独立测量、目标表达式与接受决策分开，不表示这些方法已经全部迁出 Loss。现有数值引用不能覆盖任意 Mutator 数值或任意跨生产者 identity；[统一引用合同](module_handoffs.md#references)待实现。 |
+
+**角色例子与拟审视事项：**[`sequence`](../../astrolabe/evaluators/sequence.py) 不推理且不交付结构；[`generated_structure`](../../astrolabe/evaluators/generated_structure.py) 校验并交付当前已有坐标，不产生预测置信度；[`dummy`](../../astrolabe/evaluators/dummy.py) 是测试控制；[`rosetta_crystal`](../../astrolabe/evaluators/rosetta_crystal.py) 执行参考结构测量；AF3 等执行预测。当前类别共享 registry，是否继续统一为工作流角色、把已有结构直接作为来源、或退役部分旧入口尚待用户选择。无论角色命名如何，RFD4 结构不隐式触发 AF3，只有配置明确要求另一次预测才执行。
+
+**拟迁移/验收顺序（非实施授权）：**先沿现有 registry、stage 配置、Core request、后端 adapter、`Scores`、Mutator 与 Loss 列出逐后端输入输出与依赖；明确旧入口到新路径的映射，被决定退役的旧入口直接报错并给出新写法，不能等价映射的科学行为须明确说明并由用户决定。按用户决定统一结构与数值引用，保留真实 producer、候选、样本及单位；补齐入口间所需的 fail-fast 和结果状态，不补算缺失观测。用同候选固定 seed、模型/权重与后端对照正常预测、已有结构、两别名同指标、样本错配、缺失条件和结果，分别核对迁移后有效配置、模型调用次数、Loss 分项和接受结果。CPU/归档、原生模型/GPU、恢复及旧轨迹数值证据分别列出，不以只读审查声称通过。新增证据只保留真实必要内容，不引入无必要逐步文件。
+
 <a id="evaluator-responsibility"></a>
 ## 职责与接口扩展
 
