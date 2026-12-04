@@ -187,7 +187,7 @@ profiling.enabled=false，让当前恢复入口能核实无权重的组件清单
 | --- | --- |
 | B1、B3、F1、G2、G3 | PASS。核对 git for-each-ref refs/archive、git log、归档实现和 .framework/DataStore 的调用点；基线忽略 sqlite，恢复后 Runtime 和 finalization 仍共用 DataStore。 |
 | C6、D2、D6、D7、E1、E5、F4、F5、G1 | PASS。外部目录 CLI 的有效默认、打包、同输入对照、恢复读取和错误诊断如上；不是性能或模型数值结论。 |
-| C7、G5 | PASS（完成态重开）。本轮未重新注入进程崩溃、同主机竞争或断电；不据此声称跨节点锁可靠或能恢复缺失的原生回执。 |
+| C7、G5 | PASS（公开 CLI 完成态重开）；BLOCKED（形式验收）。本轮未重新注入进程崩溃、同主机竞争或断电；不据此声称跨节点锁可靠或能恢复缺失的原生回执。原 Runtime 形式验收锚点早于本轮基线的 runtime.py、store.py、types.py；verify_runtime_recovery.py --self-test 含源码哈希校验和单元测试，按本任务约定未执行，也没有更新旧 coverage 回执来宣称已通过。 |
 | F2、F3、G4、G6 | PASS。隔离分支 codex/restore-archived-capabilities，只提交本次负责的文件；使用本机即时 CPU，未修改其他运行或工作树。核对命令 git diff --check、git status --short 及本地 main 祖先。 |
 | A1–A6、C1–C5、D3–D5、E2–E4、E6–E9 | N/A。没有改变搜索、模型、样本或评分合同，不交付科学预测、结构批次或性能结果。 |
 
