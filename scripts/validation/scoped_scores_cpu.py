@@ -33,9 +33,194 @@ from astrolabe.losses.base import LossEngine
 from astrolabe.stage_transition import snapshot_standard_scores
 
 
+def review_counterexamples(output, archive, source, positions):
+    """Execute the reviewer's literal API inputs through real score consumers.
+
+    These values are declared counterexamples, never native inference metrics.
+    The archive is an existing completed slot and is read without re-dispatch.
+    """
+    from astrolabe.evaluators.evidence import attach_evaluation_records, observe_evaluation_inputs, resolve_evaluation_scalar
+    from astrolabe.evaluators.score_snapshot import build_standard_score_snapshot
+    from astrolabe.evaluation_metric_reference import parse_score_expression
+    from astrolabe.losses.confidence import (
+        _resolve_residue_level_pae_matrices, pae, pae_min, pde, plddt, target_hotspot_plddt,
+    )
+    from astrolabe.losses.design_screening import plddt_mean, plddt_mean_norm
+    from astrolabe.posthoc.refold_samples import read_refold_sample_scores
+    from astrolabe.selectors.selection import SelectionContext
+    from astrolabe.losses.sample_confidence import measure_sample_confidence
+    from astrolabe.evaluators.contract import SampleKey, SamplePrediction, StatePrediction
+
+    forward = Axis("residue", (CoordinateLabel("A", 1), CoordinateLabel("A", 2)))
+    reverse = Axis("residue", forward.labels[::-1])
+    context = SelectionContext.from_sequences({"A": "AA"})
+    selector = {"expression": 'positions("1", chain="A")', "identity": "chain"}
+    receipt = {"kind": "literal API counterexamples; not model predictions"}
+
+    def require_equal(label, actual, expected):
+        if not np.allclose(actual, expected, rtol=0, atol=1e-12):
+            raise RuntimeError(f"{label}: expected {expected}, observed {actual}")
+        return actual
+
+    axis_scores = Scores(names=["A"])
+    axis_scores.per_residue.publish("plddt", "A", [np.array([0.9, 0.1])], unit="fraction", axes=(reverse,))
+    receipt["canonical_only_A1"] = require_equal("canonical-only A1", plddt(
+        axis_scores, selector=selector, selector_context=context,
+    )["A"], 0.1)
+    axis_scores.residue_order = {"A": (("A", 1), ("A", 2))}
+    receipt["canonical_over_legacy_A1"] = require_equal("canonical over legacy", plddt(
+        axis_scores, selector=selector, selector_context=context,
+    )["A"], 0.1)
+    receipt["hotspot_A1"] = require_equal("hotspot axis", target_hotspot_plddt(axis_scores, "A:1")["A"], 0.1)
+
+    merged_receipts = {}
+    for metric, consumer, detailed_scope, detailed_value in (
+        ("plddt", plddt, "per_residue", np.array([0.9, 0.9])),
+        ("pae", pae, "residue_pair", np.full((2, 2), 0.9)),
+        ("pde", pde, "residue_pair", np.full((2, 2), 0.9)),
+    ):
+        kwargs = {} if metric == "plddt" else {"normalize_factor": 1}
+        older = Scores(names=["A"], producer="older-array", **{metric: {"A": [detailed_value]}})
+        newer = Scores(names=["A"], producer="newer-summary", **{metric: {"A": [0.1]}})
+        native_metric = Metric(metric, detailed_value, "fraction" if metric == "plddt" else "angstrom",
+                               (forward,) if metric == "plddt" else (forward, reverse))
+        key = SampleKey("literal-review", 17)
+        older.bind_predictions((StatePrediction("A", (SamplePrediction(key, source, (native_metric,)),), key),),
+                               producer="older-array", request_id="literal-old-request")
+        merged = Scores.merge([older, newer])
+        retained = merged.confidence.read(metric, "A", sample=key, producer="older-array", request_id="literal-old-request").require()
+        if len(retained) != 1 or retained[0].metric.axes != native_metric.axes:
+            raise RuntimeError(f"{metric}: evaluation replacement changed explicit native identity/axes")
+        require_equal(f"{metric} retained native values", retained[0].metric.values, detailed_value)
+        value = require_equal(f"{metric} array then scalar", consumer(merged, **kwargs)["A"], 0.1)
+        if merged.scopes[detailed_scope].values(metric, "A") is not None:
+            raise RuntimeError(f"{metric}: stale detailed publication survived")
+        reverse_merge = Scores.merge([newer, older])
+        require_equal(f"{metric} scalar then array", consumer(reverse_merge, **kwargs)["A"], 0.9)
+        blocked = Scores(names=["A"], availability={(metric, "A"): "unsupported"})
+        if Scores.merge([older, blocked]).confidence.read(metric, "A").status != "unsupported":
+            raise RuntimeError(f"{metric}: unsupported publication revived old values")
+        restored_data = DataStore(output / (metric + "-store"))
+        blob = snapshot_scores(merged, restored_data)
+        restored_data.persist((blob,))
+        restored = restore_scores(blob, DataStore(restored_data.root), output / (metric + "-restored"))
+        filtered = restored.clone().filter_by_oligomer(["A"])
+        require_equal(f"{metric} cold/clone/filter", consumer(filtered, **kwargs)["A"], 0.1)
+        merged_receipts[metric] = {"array_then_scalar": value, "scalar_then_array": 0.9,
+                                   "effective_producer": merged.confidence.read(metric, "A").require()[0].producer,
+                                   "cold_clone_filter": 0.1, "unsupported": "unsupported"}
+        if metric != "plddt":
+            pair = Scores(names=["A"])
+            pair.residue_pair.publish(metric, "A", [np.array([[1., 2.], [3., 4.]])], unit="angstrom", axes=(forward, reverse))
+            pair.residue_order = {"A": (("A", 1), ("A", 2))}
+            merged_receipts[metric]["row_A1_col_A1"] = require_equal(f"{metric} independent axes", consumer(
+                pair, selector=selector, selector_context=context, normalize_factor=1,
+            )["A"], 2.0)
+    receipt["merge_and_pair_axes"] = merged_receipts
+
+    unit_receipts = {}
+    for unit, value in (("percent", 80.0), ("fraction", 0.8)):
+        scores = Scores(names=["A"])
+        scores.per_residue.publish("plddt", "A", [np.full(2, value)], unit=unit, axes=(reverse,))
+        scores.per_residue.protomer_metrics = {"A": {"plddt": [np.full(2, value)]}}
+        scores.overall.chain_pair_metrics = {"A": {"chain_pair_plddt": [np.full((2, 2), value)]}}
+        scores.overall.units["chain_pair_plddt"] = unit
+        attach_evaluation_records(
+            scores, observe_evaluation_inputs({"A": Input(name="A", chains=[ProteinChain(id="A", sequence="AA", ptms=[])], rng_seeds=[17])}),
+            invocation_id=f"literal-{unit}", step=0, committed_stage="review", execution_stage="review",
+            backend_alias="literal", evaluator_alias="review",
+        )
+        publication = dict(scores.evaluation_records[0].scalar_scores)
+        expression = parse_score_expression("A.review.plddt")
+        observed = {
+            "Loss": plddt(scores)["A"], "report": build_standard_score_snapshot(scores)["plddt"],
+            "invocation_scalar": publication["plddt"],
+            "expression": expression.evaluate({}, {}, lambda *args: resolve_evaluation_scalar(scores.evaluation_records, *args)),
+            "alias": plddt_mean(scores)["A"], "alias_norm": plddt_mean_norm(scores)["A"],
+            "protomer_report": build_standard_score_snapshot(scores)["per_residue_plddt_mean"],
+            "chain_report": build_standard_score_snapshot(scores)["chain_pair_plddt"],
+        }
+        for name, result in observed.items():
+            require_equal(f"{unit} {name}", result, 0.8)
+        if scores.confidence.read("plddt", "A").require()[0].metric.unit != unit:
+            raise RuntimeError("The read boundary erased producer unit provenance")
+        data = DataStore(output / (unit + "-store"))
+        blob = snapshot_scores(scores, data)
+        data.persist((blob,))
+        cold = restore_scores(blob, DataStore(data.root), output / (unit + "-restored"))
+        require_equal(f"{unit} cold unit", plddt(cold)["A"], 0.8)
+        unit_receipts[unit] = {**observed, "raw_value": value, "raw_unit": unit, "cold_Loss": 0.8}
+    receipt["units"] = unit_receipts
+
+    sample_context = SelectionContext.from_structures({"ABC": source})
+    native = SamplePrediction(SampleKey("literal-native-percent", 17), source, (
+        Metric("plddt", np.array([90., 10.]), "percent", (reverse,)),
+        Metric("pae", np.array([[1., 2.], [3., 4.]]), "angstrom", (forward, reverse)),
+        Metric("pde", np.array([[11., 12.], [13., 14.]]), "angstrom", (forward, reverse)),
+    ))
+    receipt["native_literal_crops"] = {}
+    for metric, expected in (("plddt", 0.1), ("pae", 2.0), ("pde", 12.0)):
+        value, _ = measure_sample_confidence(native, metric, (selector,) * (1 if metric == "plddt" else 2), sample_context)
+        receipt["native_literal_crops"][metric] = require_equal(f"native {metric} crop", value, expected)
+
+    # A replacement through a historical property must drop old axis/unit
+    # metadata; the compatibility projection is not another observation owner.
+    try:
+        axis_scores.plddt = {"A": [np.zeros((2, 2))]}
+    except ValueError:
+        if axis_scores.per_residue.axes["plddt"]["A"] != (reverse,):
+            raise RuntimeError("Rejected legacy replacement corrupted the previous canonical axis")
+    else:
+        raise RuntimeError("Legacy replacement accepted residue-pair pLDDT")
+    axis_scores.per_residue.units["plddt"] = "percent"
+    axis_scores.plddt = {"A": [0.8]}
+    require_equal("legacy property replacement", plddt(axis_scores)["A"], 0.8)
+    if axis_scores.per_residue.axes.get("plddt") or axis_scores.overall.axes.get("plddt"):
+        raise RuntimeError("Legacy replacement retained previous canonical axes")
+    receipt["legacy_replacement"] = "fraction 0.8; previous axes cleared"
+
+    # Derived PAE metrics operate in structure order. Use literal counterexample
+    # matrix entries with real physical labels, reversing only the column axis.
+    axis = Axis("residue", tuple(positions))
+    matrix = np.arange(len(positions) ** 2, dtype=float).reshape(len(positions), -1)
+    derived = Scores(names=["ABC"], complex_paths={"ABC": source})
+    derived.residue_pair.publish("pae", "ABC", [matrix[:, ::-1]], unit="angstrom",
+                                 axes=(axis, Axis("residue", axis.labels[::-1])))
+    aligned = _resolve_residue_level_pae_matrices(derived, oligo_name="ABC")[0]
+    require_equal("derived PAE column axis", aligned, matrix)
+    receipt["derived_pae_min"] = require_equal("derived PAE minimum", pae_min(
+        derived, chain_a="A", chain_b="B",
+    )["ABC"], 85.0)
+    receipt["derived_pae_axis"] = "172x172; independent column reversal restored by labels"
+
+    if archive is not None:
+        scores = read_refold_sample_scores(archive, backend="af3", step=0, oligo="ABC")
+        if scores is None:
+            raise RuntimeError("The completed review archive was reported unavailable")
+        evidence = scores.sample_loss_evidence["ABC"]
+        if evidence.request_id != "independent-refold-storage-repro":
+            raise RuntimeError("Archive request identity changed")
+        if scores.origins["ABC"].producer != "af3" or scores.origins["ABC"].request_id != evidence.request_id:
+            raise RuntimeError("Archive producer/request provenance was dropped")
+        sample_rows = []
+        for sample in evidence.prediction.samples:
+            if Path(sample.structure).read_bytes() != (archive / "source.cif").read_bytes():
+                raise RuntimeError("Archive original coordinate bytes changed")
+            sample_rows.append({"native_id": sample.key.native_id, "seed": sample.key.seed,
+                                "metrics": [{"name": metric.name, "unit": metric.unit,
+                                             "axes": repr(metric.axes), "values": np.asarray(metric.values).tolist()}
+                                            for metric in sample.metrics]})
+        receipt["retained_archive"] = {"path": str(archive), "producer": "af3", "request_id": evidence.request_id,
+                                        "samples": sample_rows, "coordinate_bytes": "unchanged",
+                                        "boundary": "existing 9TP coordinate archive; no native confidence metrics or inference"}
+    return receipt
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--review-archive", type=Path,
+                        help="Also execute literal review counterexamples and read this retained completed 9TP slot")
     options = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
     output = options.output.resolve()
@@ -169,6 +354,8 @@ def main():
     if zero != 0.0 or scores.confidence.read("plddt", "ABC").status != "missing":
         raise RuntimeError("Missing confidence was confused with a numerical zero")
 
+    review = review_counterexamples(output, options.review_archive, source, positions) if options.review_archive else None
+
     receipt = {
         "status": "PASS", "input": str(source), "input_chains": {chain.id: len(chain.sequence) if isinstance(chain, ProteinChain) else chain.ccd_ids for chain in chains},
         "command": sys.argv, "cwd": str(Path.cwd()), "python": sys.executable, "host": platform.node(),
@@ -186,6 +373,7 @@ def main():
         "preserve_paths": "original native sample and delivery retained",
         "artifacts": {"snapshot": str(output / "store"), "restored": str(output / "restored"), "stage": str(output / "stage")},
         "boundaries": "No model inference, GPU, mutator execution, throughput or scientific-equivalence claim. Literal confidence inputs are not model predictions.",
+        "review_counterexamples": review,
     }
     (output / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
     print(json.dumps(receipt, indent=2))

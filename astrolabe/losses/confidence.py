@@ -1,6 +1,7 @@
 from collections.abc import Sequence
 import json
 import logging
+from numbers import Integral
 
 import numpy as np
 import sys
@@ -12,6 +13,7 @@ from astrolabe.core.chain_resolution import (
     resolve_selector_chain_ids,
 )
 from astrolabe.evaluators.confidence_sidecar import resolve_af3_confidence_path
+from astrolabe.evaluators.scores import confidence_scale
 from astrolabe.loss_config import resolve_confidence_selectors
 from astrolabe.losses.base import loss_registry
 from astrolabe.losses.sample_confidence import selected_sample_confidence
@@ -27,30 +29,42 @@ def _selected_confidence(eval_result, metric, selector, *, rank, selector_contex
     if context is None:
         context = SelectionContext.from_evaluation(eval_result, global_config.protomers)
     selected = select(selector, context, ligand_atoms=False).sites
-    orders = getattr(eval_result, "residue_order", None) or {}
     scores = {}
     for name in eval_result.names:
-        if not orders.get(name):
-            raise ValueError(f"{metric} selector requires a verified residue score axis for {name!r}")
-        axis = tuple(Site(name, chain, pos) for chain, pos in orders[name])
         expected = {
             entry.site(pos) for entry in context.chains
             if entry.complex == name and entry.sequence is not None
             for pos in range(1, len(entry.sequence) + 1)
         }
-        if len(axis) != len(expected) or set(axis) != expected:
-            raise ValueError(f"{metric} selector: score axis does not match polymer positions of {name!r}")
-        indices = np.flatnonzero([site in selected for site in axis])
-        if not len(indices):
+        selected_sites = selected & expected
+        if not selected_sites:
             raise ValueError(f"{metric} selector selected no polymer positions in {name!r}")
-        values = eval_result.confidence.values(metric, name, scope="per_residue" if rank == 1 else "residue_pair")
+        records = eval_result.confidence.read(
+            metric, name, scope="per_residue" if rank == 1 else "residue_pair",
+        ).require()
         means = []
-        for sample in values:
-            array = np.asarray(sample)
-            if array.shape != (len(axis),) * rank:
-                raise ValueError(f"{metric} selector: array shape {array.shape} does not match the score axis of {name!r}")
-            subset = array[indices] if rank == 1 else array[np.ix_(indices, indices)]
-            means.append(np.mean(subset))
+        for record in records:
+            observation = record.metric
+            array = np.asarray(observation.values)
+            if array.ndim != rank or len(observation.axes) != rank:
+                raise ValueError(f"{metric} selector requires rank-{rank} observations for {name!r}")
+            indices = []
+            for dimension, axis in enumerate(observation.axes):
+                if (axis.kind not in {"residue", "token"} or axis.labels is None
+                        or len(axis.labels) != array.shape[dimension]):
+                    raise ValueError(f"{metric} selector requires a verified residue/token score axis for {name!r}")
+                sites = []
+                for label in axis.labels:
+                    if not isinstance(label.residue_index, Integral) or label.atom_name is not None:
+                        raise ValueError(f"{metric} selector: unmapped polymer axis label {label}")
+                    sites.append(Site(name, label.chain_id, label.residue_index))
+                if len(set(sites)) != len(sites) or not set(sites) <= expected:
+                    raise ValueError(f"{metric} selector: ambiguous or unmapped axis for {name!r}")
+                if not selected_sites <= set(sites):
+                    raise ValueError(f"{metric} selector: selected positions missing from axis {dimension} for {name!r}")
+                indices.append(np.flatnonzero([site in selected_sites for site in sites]))
+            subset = array[indices[0]] if rank == 1 else array[np.ix_(*indices)]
+            means.append(np.mean(subset) * confidence_scale(metric, observation.unit))
         scores[name] = float(np.mean(means))
     return scores
 
@@ -169,11 +183,33 @@ def _parse_target_hotspot_target(raw_target) -> ChainPositions:
 
 
 def _resolve_plddt_arrays_for_selector(eval_result, *, oligo_name: str, selector: str) -> list[np.ndarray]:
-    per_proto_scores = eval_result.per_residue.protomer_plddt or {}
     chain_ids = resolve_selector_chain_ids(oligo_name, selector)
     if not chain_ids:
         return []
 
+    publication = eval_result.confidence.read("plddt", oligo_name)
+    if publication.observations or ("plddt", oligo_name) in eval_result.availability:
+        records = publication.require()
+        if publication.scope != "per_residue":
+            raise ValueError("target_hotspot_plddt requires per-residue confidence, not a scalar summary")
+        arrays = []
+        for record in records:
+            observation = record.metric
+            (axis,) = observation.axes
+            if axis.kind not in {"residue", "token"} or axis.labels is None:
+                raise ValueError("target_hotspot_plddt requires a verified residue/token axis")
+            labels = [(label.chain_id, label.residue_index) for label in axis.labels]
+            if len(set(labels)) != len(labels) or any(label.atom_name is not None for label in axis.labels):
+                raise ValueError("target_hotspot_plddt received ambiguous polymer labels")
+            for chain_id in chain_ids:
+                positions = sorted(position for chain, position in labels if chain == chain_id and isinstance(position, Integral))
+                if not positions or positions != list(range(1, len(positions) + 1)):
+                    raise ValueError(f"target_hotspot_plddt requires contiguous labelled positions for chain {chain_id}")
+                indices = [labels.index((chain_id, position)) for position in positions]
+                arrays.append(np.asarray(observation.values)[indices] * confidence_scale("plddt", observation.unit))
+        return arrays
+
+    per_proto_scores = eval_result.per_residue.protomer_plddt or {}
     ordered_chain_ids = chain_ids_for_oligo(oligo_name)
     chain_slots: dict[str, tuple[str, int]] = {}
     proto_counts: dict[str, int] = {}
@@ -190,7 +226,9 @@ def _resolve_plddt_arrays_for_selector(eval_result, *, oligo_name: str, selector
         proto_scores = per_proto_scores.get(proto_name) or []
         if occ is None or occ >= len(proto_scores):
             continue
-        resolved.append(np.asarray(proto_scores[occ], dtype=float))
+        resolved.append(np.asarray(proto_scores[occ], dtype=float) * confidence_scale(
+            "plddt", eval_result.per_residue.units.get("plddt", "fraction"),
+        ))
     return resolved
 
 
@@ -511,9 +549,37 @@ def _load_af3_residue_level_pae_matrices(
 
 
 def _resolve_residue_level_pae_matrices(eval_result, *, oligo_name: str) -> list[np.ndarray]:
-    mats = _stack_pae_matrices(eval_result.residue_pair.values("pae", oligo_name))
-    if mats:
-        return mats
+    publication = eval_result.confidence.read("pae", oligo_name)
+    if publication.observations or ("pae", oligo_name) in eval_result.availability:
+        records = publication.require()
+        if publication.scope != "residue_pair":
+            # A later scalar must not revive a historical matrix sidecar.
+            return []
+        structure_path = eval_result.artifacts.structures.get(oligo_name)
+        matrices = []
+        for record in records:
+            observation = record.metric
+            matrix = np.asarray(observation.values) * confidence_scale("pae", observation.unit)
+            if any(axis.labels is not None for axis in observation.axes):
+                # Existing derived losses address physical residues in structure
+                # order. Project both declared axes to that order independently.
+                if structure_path is None:
+                    raise ValueError("Residue PAE consumers require matching structure coordinates")
+                physical = _structure_residue_order(structure_path)
+                indices = []
+                for axis in observation.axes:
+                    if axis.kind not in {"residue", "token"} or axis.labels is None:
+                        raise ValueError("Residue PAE consumers require two verified residue/token axes")
+                    labels = [(label.chain_id, label.residue_index) for label in axis.labels]
+                    if len(set(labels)) != len(labels) or any(label.atom_name is not None for label in axis.labels):
+                        raise ValueError("Residue PAE consumers received ambiguous polymer labels")
+                    by_label = {label: index for index, label in enumerate(labels)}
+                    if not set(physical) <= by_label.keys():
+                        raise ValueError("Residue PAE axes do not cover the structure's polymer positions")
+                    indices.append([by_label[label] for label in physical])
+                matrix = matrix[np.ix_(*indices)]
+            matrices.extend(_stack_pae_matrices([matrix]))
+        return matrices
     complex_paths = eval_result.artifacts.structures
     return _load_af3_residue_level_pae_matrices(
         str(oligo_name), structure_path=(complex_paths or {}).get(oligo_name)
@@ -534,15 +600,24 @@ def _to_numpy_float_array(value) -> np.ndarray:
     return np.asarray(value, dtype=float)
 
 
-def _chain_residue_indices(structure_path, chain_id: str) -> np.ndarray:
-    from astrolabe.utils.file_parser import parse_mmcif, parse_pdb
+def _structure_residue_order(structure_path):
+    from astrolabe.selectors.structure import read_model
 
-    path_str = str(structure_path)
-    if path_str.endswith(".pdb") or path_str.endswith(".ent"):
-        parsed = parse_pdb(path_str)
-    else:
-        parsed = parse_mmcif(path_str)
-    pdb_idx = parsed.get("pdb_idx", [])
+    labels = []
+    for chain in read_model(structure_path):
+        for residue in chain:
+            if not any(atom.name == "CA" for atom in residue):
+                continue
+            if residue.seqid.icode.strip():
+                raise ValueError("Residue PAE consumers require explicit mapping for insertion codes")
+            labels.append((chain.name, residue.seqid.num))
+    if len(set(labels)) != len(labels):
+        raise ValueError("Residue PAE consumers require unique physical residue labels")
+    return labels
+
+
+def _chain_residue_indices(structure_path, chain_id: str) -> np.ndarray:
+    pdb_idx = _structure_residue_order(structure_path)
     idx = [i for i, (c, _r) in enumerate(pdb_idx) if str(c) == str(chain_id)]
     return np.asarray(idx, dtype=int)
 

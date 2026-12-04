@@ -301,7 +301,7 @@ def _published_scalars(result: Scores, oligomer: str) -> tuple[tuple[str, float]
     scores = []
     for metric in SCALAR_METRICS:
         observation = result.confidence.read(metric, oligomer)
-        value = (safe_metric_mean([record.metric.values for record in observation.observations])
+        value = (safe_metric_mean(result.confidence.values(metric, oligomer))
                  if observation.status == "present" else None)
         if value is not None and math.isfinite(value):
             scores.append((metric, value))

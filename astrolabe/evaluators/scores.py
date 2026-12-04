@@ -27,6 +27,20 @@ CONFIDENCE_ALIASES = {
 }
 
 
+def confidence_scale(metric: str, unit: str) -> float:
+    """Convert declared confidence units for consumers, retaining raw provenance.
+
+    Producers that already publish fractions must declare fraction/unitless;
+    magnitude is never evidence for a second conversion at this boundary.
+    """
+    scales = ({"fraction": 1.0, "unitless": 1.0, "percent": 0.01} if metric == "plddt" else
+              {"fraction": 1.0, "unitless": 1.0} if metric in {"ptm", "iptm"} else
+              {"angstrom": 1.0})
+    if unit not in scales:
+        raise ValueError(f"{metric}: unsupported confidence unit {unit!r}")
+    return scales[unit]
+
+
 @dataclass(frozen=True)
 class ScoreOrigin:
     producer: str | None = None
@@ -104,6 +118,8 @@ class ScoreScope:
         self.axes.setdefault(metric, {})[subject] = axes
         if origin is not None:
             self.origins.setdefault(metric, {})[subject] = origin
+        else:
+            self.origins.get(metric, {}).pop(subject, None)
 
 
 @dataclass
@@ -245,11 +261,7 @@ class Confidence:
         """Require the evaluation view; never substitute a native sample."""
         values = []
         for record in self.read(metric, subject, scope=scope).require():
-            scales = ({"fraction": 1, "unitless": 1, "percent": 0.01} if metric == "plddt" else
-                      {"fraction": 1, "unitless": 1} if metric in {"ptm", "iptm"} else {"angstrom": 1})
-            if record.metric.unit not in scales:
-                raise ValueError(f"{metric}: unsupported confidence unit {record.metric.unit!r}")
-            values.append(np.asarray(record.metric.values) * scales[record.metric.unit])
+            values.append(np.asarray(record.metric.values) * confidence_scale(metric, record.metric.unit))
         return values
 
     def mean(self, metric: str, subject: str) -> float:
@@ -563,7 +575,12 @@ class Scores:
 
     @classmethod
     def merge(cls, results: list[Scores]) -> Scores:
-        """Keep existing last-publication evaluation views and all native identities."""
+        """Replace each (assembly, metric) evaluation view as one publication.
+
+        All scopes in the later item replace all scopes from earlier items for
+        that key. A summary and detailed view from the same publication may
+        coexist. Native observations retain their explicit historical identities.
+        """
         from astrolabe.evaluators.evidence import merge_evidence_metadata
 
         if not results:
@@ -576,6 +593,20 @@ class Scores:
         poses = {}
         for item in results:
             result.names.extend(name for name in item.names if name not in result.names)
+            published = {(metric, subject) for owner in item.scopes.values()
+                         for metric, mapping in owner.metrics.items() for subject in mapping or {}}
+            # Availability is also a publication: unsupported/missing must not
+            # revive a previously computed value from another scope/producer.
+            for metric, subject in published | item.availability.keys():
+                for target in result.scopes.values():
+                    mapping = target.metrics.get(metric)
+                    if mapping is not None:
+                        mapping.pop(subject, None)
+                    target.axes.get(metric, {}).pop(subject, None)
+                    target.origins.get(metric, {}).pop(subject, None)
+                    if not mapping:
+                        target.units.pop(metric, None)
+                result.availability.pop((metric, subject), None)
             for scope, owner in item.scopes.items():
                 target = result.scopes[scope]
                 for metric, mapping in owner.origins.items():
@@ -588,7 +619,13 @@ class Scores:
                             target.metrics[metric] = {}
                         target.metrics[metric].update(mapping)
                         for subject in mapping:
-                            target.axes.setdefault(metric, {}).pop(subject, None)
+                            # Freeze this publication's effective axes before
+                            # evidence metadata from other results is merged.
+                            records = item.observations(scope, metric, subject)
+                            observed = next((record.metric for record in records if record.metric.values is not None),
+                                            records[0].metric if records else None)
+                            if observed is not None:
+                                target.axes.setdefault(metric, {})[subject] = observed.axes
                             target.origins.setdefault(metric, {})[subject] = owner.origins.get(metric, {}).get(
                                 subject, item.origins.get(subject, ScoreOrigin()),
                             )
@@ -840,7 +877,14 @@ def _metric_property(scope: str, metric: str):
         return scores.scopes[scope].metrics.get(metric)
 
     def write(scores, value):
-        scores.scopes[scope].metrics[metric] = value
+        owner = scores.scopes[scope]
+        owner.metrics[metric] = value
+        owner.axes.pop(metric, None)
+        owner.origins.pop(metric, None)
+        if value:
+            owner.units[metric] = "fraction"
+        else:
+            owner.units.pop(metric, None)
 
     return property(read, write)
 
@@ -852,18 +896,23 @@ def _ranked_metric_property(metric: str, detailed_scope: str, rank: int):
         return None if summary is None and detailed is None else {**(summary or {}), **(detailed or {})}
 
     def write(scores, mapping):
-        if mapping is None:
-            scores.overall.metrics[metric] = None
-            scores.scopes[detailed_scope].metrics[metric] = None
-            return
-        summary, detailed = {}, {}
-        for subject, values in mapping.items():
+        summary, detailed = (None, None) if mapping is None else ({}, {})
+        for subject, values in (mapping or {}).items():
             values = values if isinstance(values, list) else [values]
             ranks = {np.ndim(value) for value in values if value is not None}
             allowed_ranks = {0, rank, 1} if metric in {"pae", "pde"} else {0, rank}
             if len(ranks) > 1 or ranks - allowed_ranks:
                 raise ValueError(f"{metric}[{subject}]: mixed or invalid score ranks {ranks}")
             (detailed if ranks == {rank} else summary)[subject] = values
+        # A legacy replacement declares no canonical axis or unit metadata.
+        # Do not attach the previous publication's labels/percent unit to it.
+        for owner in (scores.overall, scores.scopes[detailed_scope]):
+            owner.axes.pop(metric, None)
+            owner.origins.pop(metric, None)
+            if mapping:
+                owner.units[metric] = "fraction" if metric == "plddt" else "angstrom"
+            else:
+                owner.units.pop(metric, None)
         scores.overall.metrics[metric] = summary
         scores.scopes[detailed_scope].metrics[metric] = detailed
 

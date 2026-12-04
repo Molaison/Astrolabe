@@ -14,7 +14,7 @@ from astrolabe.selectors.frozen_reference import (
 )
 from astrolabe.selectors.selection import AtomName
 from astrolabe.selectors.utils import select
-from astrolabe.evaluators.scores import Confidence
+from astrolabe.evaluators.scores import Confidence, confidence_scale
 
 
 _NATIVE_METRICS = {name: aliases - {"atom_plddt"} for name, aliases in Confidence.native_names.items()}
@@ -148,13 +148,11 @@ def _native_confidence_metric(sample, metric, rank, *, atom_plddt=False):
     if len(observations) != 1:
         raise ValueError(f"expected one rank-{rank} native {metric}, found {len(observations)}")
     observation = observations[0]
-    scales = {"percent": 0.01, "fraction": 1} if metric == "plddt" else {"angstrom": 1}
-    if observation.unit not in scales:
-        raise ValueError(f"unsupported native unit {observation.unit!r}")
+    scale = confidence_scale(metric, observation.unit)
     values = np.asarray(observation.values)
     if values.ndim != rank:
         raise ValueError(f"native {metric} no longer has rank {rank}")
-    return observation, scales[observation.unit]
+    return observation, scale
 
 
 def _native_confidence(sample, metric, rank, *, atom_plddt=False):

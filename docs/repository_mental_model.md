@@ -115,6 +115,11 @@ CPU evidence and remaining scientific boundaries are recorded in the
 
 ## 当前调用链与源码入口
 
+评分合并以每个 `(assembly, metric)` 的最后一份发布替换所有旧 scope；同一发布
+的摘要与位点量可以共存，原生样本保留明确身份。Confidence 选区使用观测自身
+的行、列轴；旧映射不能覆盖 canonical 轴。Loss、快照和表达式标量共享显式单位
+换算，原始 percent provenance 保留。归档 request 身份通过 `ScoreOrigin` 恢复。
+
 数值评分的唯一 owner 是 [`evaluators/scores.py`](../astrolabe/evaluators/scores.py) 的 `Scores`：整体、逐残基/原生位点、残基对分别存储，结构位于 `artifacts`。`CoreEvaluation.scores`、Loss 和阶段读取共享这个合同。旧 `StandardScores` 仅为弃用导入别名，旧字段仅做委派投影；不再有第二个扁平存储类。原生轴可以是 residue/token/atom，未验证标签保持缺失，原生分布的辅助轴保留。详见[合同与迁移边界](development/08_evaluator_score_execution.md#canonical-scoped-scores)及[本批验收](architecture_convergence.md#scoped-score-migration)。
 
 架构收敛以 `b537b8a` 为基线，合入 `2a8b72a`；后续运行时整合保留了本地验收的 `25a2b3a` 和共同发布树 `261b240` 的来源。引用旧验收前核对当前提交、[运行时验收范围](adaptive_runtime.md#qualified-release-boundary)和[实施台账](architecture_convergence.md)，不从目标合同推断当前代码已支持。

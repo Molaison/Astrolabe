@@ -2113,7 +2113,9 @@ new output paths and the audited sibling consumers.
 
 Implementation: `575cee82b0d86b703837f2caf588ba9f10b8470b`, followed by
 archive-source attribution fix `aee7c2d987a464be7c3d8e9cb22c58ea535b4afa`;
-final R1/R2 executions are on `aee7c2d`. Based on
+historical R1/R2 executions are on `aee7c2d`. Independent review found four
+consumer defects those runs did not exercise; their broad acceptance claims are
+superseded by the review-fix receipt below. Based on
 `7aa2924192a18a76989d3236ff8a58b5e37ae24a`, branch `codex/arch-six-scores`,
 worktree `/tmp/astrolabe-six/scores`. This section qualifies the bounded CPU
 paths below. It does not qualify native-model numerical equivalence, GPU work,
@@ -2170,7 +2172,7 @@ samples, structures or request samples by index.
 | `stage_transition.py`, `structure_start.py` | Stage snapshots clone the contract and rebind only delivery coordinates. Reference coordinates no longer get placeholder pLDDT=1. Actual accept/reject gates and stage snapshot consumption executed below |
 | `design/native_scores.py` | Existing v2 envelope accepts one versioned `scoped_score_contract` payload (`astrolabe.scores/scoped-v1`); typed arrays, units, axes, origins, selected native key and sample-coordinate bytes survive a fresh DataStore read. `preserve_paths=True` validates and retains original native paths as well as current delivery paths |
 | `design/legacy.py` | `scores_to_evidence` projects scope observations and actual producers. `_samples_for` and shape-based synthetic residue axes were removed. Legacy `samples=` positional binding is rejected; native callers no longer pass it. Explicit `native_sample_bindings` is required for design Sample attribution; a missing native seed is not replaced with 0 |
-| `posthoc/refold_samples.py` | Archive restoration retains its already-validated backend and original request ID instead of dropping known producer context. Constructor/schema checked; real native refold archive replay is not qualified by R1/R2 |
+| `posthoc/refold_samples.py` | The initial follow-up passed an unsupported request_id constructor argument and broke completed archives. The review fix uses existing bind_producer/backend/request provenance; the retained completed 9TP storage archive now reads successfully. R1/R2 alone never qualified this reader or native refold inference |
 | Native prediction/refinement/portable score seams | Canonical imports/type checks and converter delegation. `copy.copy` clones scope containers while sharing underlying numerical arrays; the private-score path walker understands the new containers. No new proposal/search loop or budget owner |
 | Mutator files | Imports, annotations/type checks/type-name diagnostics only. No mutation algorithm, ordering, budget or sampling change |
 | `protein_beam.py` | Mechanical score-write repair: resolved PAE goes through `residue_pair.publish`; it cannot mutate a detached legacy property projection. No Beam policy or loss-formula change |
@@ -2292,8 +2294,9 @@ establish native-model scientific equivalence.
 
 All PASS entries below are restricted to the actual bounded paths/inputs and
 committed implementation above; BLOCKED entries do not imply that unperformed
-checks passed. The operator's requested CPU acceptance bar is fulfilled without
-adding a new approval or expanding into other owners.
+checks passed. The initial CPU checks omitted the review counterexamples and did
+not establish correct confidence replacement, canonical crop axes, unit agreement
+or completed archive reading. Use the review-fix receipt below for those behaviors.
 
 | Gate | Status | Command/evidence and boundary |
 | --- | --- | --- |
@@ -2449,3 +2452,135 @@ docs/repository_mental_model.md
 run.py
 scripts/validation/scoped_scores_cpu.py
 ```
+
+<a id="scoped-score-review-fixes"></a>
+### Independent-review fixes — 2026-12-04
+
+Source parent: `9ea0eca` (initial implementation `575cee8`, archive follow-up
+`aee7c2d`), same `codex/arch-six-scores` worktree. The former archive-constructor
+claim and blanket confidence acceptance were false: the exact review inputs
+below failed on that head. This receipt supersedes those claims. No Beads task
+was closed; no other branch, vendor, remote or production entry was changed.
+
+The existing owners now implement these rules:
+
+- `Scores.merge` replaces every earlier scope for each newly published
+  `(assembly, metric)`, including explicit unavailable publications; other
+  metrics/assemblies and explicitly keyed native observations remain separate.
+  Same-publication scalar and detailed views may coexist. Effective axes are
+  frozen before legacy evidence metadata is merged. Legacy property replacement
+  clears the previous axis/unit/origin rather than reusing it.
+- Selector confidence reads the axes on each canonical observation, and selects
+  matrix rows and columns independently. Missing, ambiguous and incomplete
+  labels fail rather than being replaced by an old `residue_order`.
+- `confidence_scale` owns declared unit conversion for evaluation/native Loss,
+  scalar publication and default reports, including named protomer and chain
+  pLDDT. Raw percent values/units remain in observations and durable storage.
+  Already-normalized fraction inputs are unchanged.
+- The refold reader uses existing `bind_producer(backend, request_id)`; it adds
+  no competing request field to the canonical schema.
+- The sibling audit covers pLDDT/PAE/PDE scope replacement, pTM/ipTM scalar
+  consumers, named protomer/chain reports, native crops, legacy property writes,
+  clone/filter/durable restore, hotspot pLDDT and derived PAE. Labelled PAE is
+  projected independently along both axes into physical structure order before
+  `pae_min`/ipSAE/interface consumers use it. A new scalar/unsupported PAE does
+  not revive an older sidecar. Historical unlabelled chain/protomer conventions
+  remain explicitly legacy; no physical or sample identity is inferred.
+
+Evidence directory: `/tmp/astrolabe-six/scores/.score-acceptance/review-fixes/`.
+`before.log` retains the original failures; `after.log` contains the same exact
+counterexamples after correction. These are literal API inputs, not predictions:
+
+| Input / consumer | Before | Corrected result |
+| --- | --- | --- |
+| Array `[0.9,0.9]` then scalar `0.1`, pLDDT / PAE / PDE | 0.9 | 0.1; reversed merge order gives 0.9 |
+| pLDDT axis `(A2,A1)`, values `(0.9,0.1)`, select A1 | no legacy mapping: error; conflicting legacy mapping: 0.9 | both 0.1; hotspot also 0.1 |
+| PAE/PDE `[[1,2],[3,4]]`, rows `(A1,A2)`, columns `(A2,A1)`, select A1×A1 | 1 | 2 |
+| 80 percent pLDDT in Loss / report / invocation scalar / expression | 0.8 / 80 / 80 / 80 | all 0.8; fraction 0.8 stays 0.8 |
+| Native literal crops: pLDDT percent / PAE / distinct PDE values | not qualified | 0.1 / 2 / 12; original axes retained |
+| Completed retained 9TP archive | TypeError wrapped as incomplete archive | successful read; original producer/request/key/coordinate bytes retained |
+
+**R3 — real generated-structure path plus exact counterexamples, exit 0.**
+Run from `/tmp` on f102, using the already registered CPU SIF, no GPU or install:
+
+```bash
+/xcf26/zpzeng/.gh_container/envs/_gh_apptainer/bin/apptainer exec --cleanenv \
+  --bind /tmp:/tmp --bind /xcf26:/xcf26 \
+  --env PYTHONPATH=/tmp/astrolabe-six/scores:/xcf26/zpzeng/.gh_container/envs/astrolabe-startup-deps-20261106 \
+  --env OMP_NUM_THREADS=1 --env OPENBLAS_NUM_THREADS=1 \
+  /xcf26/zpzeng/.gh_container/images/Astrolabe_a13_schema_runtime_20261118.sif \
+  /alphafold3_venv/bin/python \
+  /tmp/astrolabe-six/scores/scripts/validation/scoped_scores_cpu.py \
+  --output /tmp/astrolabe-six/scores/.score-acceptance/review-fixes/final-scoped-v2 \
+  --review-archive /tmp/astrolabe-scores-independent.ZeR9mC/refold
+```
+
+The receipt records NumPy 1.26.4, Biopython 1.86, OmegaConf 2.3.0. Original
+9TP input A85/B87/CCD C and request `[17]` are unchanged. Actual B-factor mean
+is `83.85216735253756` before/after stage and fresh-store restore; >80 accepts
+and >90 rejects. The measured 172-site and 172×172 arrays, axes, zero/missing
+distinction and original sample identity survive. Literal merge counterexamples
+also pass cold restore → clone → filter, and native identity/axes survive
+evaluation-view replacement. A literal 172×172 PAE column reversal on the real
+coordinates is restored by labels; `pae_min(A,B)` returns its expected 85.
+`final-scoped-v2/receipt.json` and `final-scoped-v2.log` retain all values and paths.
+
+**R4 — retained real sequence CLI, exit 0.** From `/tmp`, using the original
+Python 3.11.10 / NumPy 2.1.3 / Biopython 1.78 environment and the same declared
+PYTHONPATH/OMP/OPENBLAS variables as historical R2:
+
+```bash
+/xcf26/zpzeng/miniconda/envs/alphafold3/bin/python -m astrolabe.cli run \
+  -t profiling_cpu_example --seed 17 \
+  --overrides 'task_name=score_contract_eval_only out_dir=/tmp/astrolabe-six/scores/.score-acceptance/review-fixes/sequence-final steps=0 profiling.enabled=false raw_model_results_dir=/tmp/astrolabe-six/scores/.score-acceptance/review-fixes/sequence-final-raw'
+```
+
+`sequence-final.log` and `sequence-final/score_contract_eval_only/001_run/` retain saved
+config, provenance and CSV: one accepted initial row, the same 20-residue
+sequence, `A.fraction=weighted_score=0.1`, and no invented confidence columns.
+
+**R5 — baseline and candidate read of the same retained archive, both exit 0.**
+`bash .../review-fixes/baseline-command.sh` uses the unchanged local main
+`7aa2924`; `bash .../review-fixes/review-counterexamples.sh` uses this worktree.
+`baseline.log`/`after.log` retain results. Backend af3, step 0, assembly ABC,
+request `independent-refold-storage-repro`, native `initial/seed=None` and original
+coordinate bytes agree. This storage-only archive has **no confidence metrics**:
+its values/axes are empty in both reads, not evidence of native AF3 confidence
+or a new refold. Literal canonical and native metrics above separately exercise
+nonempty values/axes. Baseline last-publication pLDDT is also 0.1.
+
+Preserved intermediate failures: the first extended run exposed an eagerly
+declared legacy fraction unit; corrected so empty legacy mappings do not claim
+a unit. The acceptance invocation then needed the existing Input's required
+`rng_seeds`. The minimal parent environment lacks Torch/gemmi for geometry;
+the richer sibling path therefore uses the registered SIF above. No package was
+installed, no failed attempt was counted as another sample, and old logs remain.
+
+| Gate | Status | Evidence / remaining boundary |
+| --- | --- | --- |
+| A2 | PASS | R3/R5: scopes, producer/request, raw units, explicit sample/axes and real downstream Loss/report/scalars |
+| A5 | BLOCKED | R3: replacement, value reuse and cold restore pass; selective per-consumer dependency cache remains unimplemented by its owner |
+| B1 | PASS | Pre-edit branch/worktree/Beads/owner inventory; existing scopes, provenance, readers, Loss and CLI reused |
+| B5 | PASS | Compatibility writes delegate to the same scopes; replacement clears stale metadata; original native/legacy boundaries remain documented |
+| C7 | BLOCKED | R5 completed-slot read and R3 durable restore pass; native interrupted/unknown-request recovery was not executed |
+| D6 | PASS | R3/R4 receipts, saved config/provenance/CSV, original archive request and retained commands/logs |
+| D7 | PASS | R3/R4/R5 run outside repository in /tmp using explicit existing environments; no install or manual metric fallback |
+| E3 | PASS | Real coordinate readouts, generated archive, literal metrics and sequence CLI remain separate contexts |
+| E5 | PASS | Correction table names exact inputs/consumers/baseline; no inference, speed or scientific superiority claim |
+| F1 | PASS | One Scores owner, one conversion helper, existing request provenance and CLI merge delegation |
+| F2 | PASS | Same active score branch/worktree; other worktrees/main retained, no integration/push/cleanup |
+| F3 | PASS | git diff --check and staged diff check; only owned source/validation/docs staged, no runtime/vendor/test artifacts |
+| F4 | BLOCKED | Current affected docs/API/commands updated; pre-existing flat-dataclass test assumptions remain for integration owner, unit-test edits/runs prohibited |
+| F5 | PASS | R3–R5 exercise real entry behavior, literal negative/zero cases and cold consumers, not file existence or hashes |
+| F6 | PASS | Four reported defects corrected; sibling audit and inherited cache/native/test boundaries named |
+| G1 | PASS | Implemented changes plus real CLI/generated-structure execution |
+| G2 | PASS | Sibling replacement, units, legacy writes, native crops, hotspot and derived PAE covered as listed above |
+| G3 | PASS | Original exact failures retained; corrected results match expected values/baseline without fallback or synthetic inference |
+| G5 | PASS | Read existing completed slot; no re-dispatch, retry of unknown work or mutation-attempt changes |
+| G6 | PASS | Commands, input/env, results and explicit unverified boundaries recorded here and in receipts |
+
+A1/A3/A4/A6, B2–B4, C1–C6, D1–D5, E1/E2/E4/E6–E9 and G4 are N/A:
+no new backend/CLI/config/device/scheduling, scientific comparison or delivered
+design collection. Native model/GPU/cluster behavior, numerical equivalence of
+new model inference, performance, full crash recovery and the inherited unit
+suite remain unverified. No unit tests or hash checks were written or run.

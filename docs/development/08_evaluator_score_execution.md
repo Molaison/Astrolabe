@@ -31,12 +31,22 @@ artifact；`bind_predictions` 从同一次 `StatePrediction` 的显式键发布�
 sample=..., producer=..., request_id=...)`，覆盖 `plddt/ptm/iptm/pae/pde`。
 不指定 sample 时只读 evaluation view；指定时只读匹配的原生观测，绝不从
 旧 series 索引配对。原生常见命名在一个别名表中声明，原始名称和单位不覆盖。
-pLDDT/PAE/PDE 同时有整体摘要和位点量时，默认优先位点量；整体摘要仍可用
-`scope="overall"` 独立读取。跨 producer/request 的同名 sample 需要显式消歧。
+pLDDT/PAE/PDE 在同一发布中同时有整体摘要和位点量时，默认优先位点量；整体摘要仍可用
+`scope="overall"` 独立读取。合并时，每个 `(assembly, metric)` 以最后一份
+`Scores` 发布为准：先移除更早发布在所有 scope 中的值、轴、单位和 origin，
+再加入当前发布声明的 scope；显式 missing/unsupported 也替换旧值。原生样本
+保留各自身份。跨 producer/request 的同名 sample 需要显式消歧。
 
 `read` 区分 `present/missing/unsupported/partial`，真实 0 保持为 0。
-`confidence.values/mean` 要求完整数据，并按显式 percent/fraction/angstrom
-单位读值；缺失或部分置信度不能作为 0 进入普通 confidence Loss。
+`confidence.values/mean` 要求完整数据；共享 `confidence_scale` 按显式
+percent/fraction/angstrom 单位转换消费值。Loss、默认快照、调用标量及表达式
+使用同一换算，pLDDT 的消费值为 fraction。`read` 和持久记录保留原始值及
+percent provenance；已声明 fraction 的生产者不再次缩放，不按数值大小猜单位。
+缺失或部分置信度不能作为 0 进入普通 confidence Loss。
+选区 Loss 逐条读取观测自身的 canonical 轴，分别构建行、列索引；已有 canonical
+轴时，旧 `residue_order` 不得覆盖。缺标签、重复标签或选中位置缺失直接拒绝。
+派生 PAE 消费者按两条轴分别投影到结构中的物理残基顺序；已有标量或
+unsupported 发布时，不从更早的 sidecar 恢复矩阵。
 逐样本 Loss 从 canonical scope 取指标，并核对其原始 artifact 与 sample
 坐标一致；现有选择、等样本归约和接受策略由原 owner 保持。
 

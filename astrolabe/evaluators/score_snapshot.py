@@ -5,6 +5,7 @@ from typing import Any
 
 import numpy as np
 
+from astrolabe.evaluators.scores import confidence_scale
 from astrolabe.score_contributions import merge_score_contribution_snapshot
 
 
@@ -134,6 +135,9 @@ def _add_chain_pair_snapshot(
         if not isinstance(metric_map, dict):
             continue
         for raw_name, raw_values in metric_map.items():
+            if raw_name in {"chain_plddt", "chain_pair_plddt"}:
+                scale = confidence_scale("plddt", eval_result.overall.units.get(raw_name, "fraction"))
+                raw_values = [None if value is None else np.asarray(value) * scale for value in raw_values]
             direct_mean = safe_metric_mean(raw_values)
             _add_metric_value(
                 metric_name=str(raw_name),
@@ -184,7 +188,7 @@ def _add_direct_score_snapshot(
     for metric_name in DIRECT_SCORE_FIELDS:
         for oligo_name in getattr(eval_result, "names", []) or []:
             observation = eval_result.confidence.read(metric_name, oligo_name)
-            value = (safe_metric_mean([record.metric.values for record in observation.observations])
+            value = (safe_metric_mean(eval_result.confidence.values(metric_name, oligo_name))
                      if observation.status == "present" else None)
             normalizer = DIRECT_SCORE_NORMALIZERS.get(metric_name)
             if value is not None and normalizer:
@@ -210,6 +214,9 @@ def _add_per_residue_score_term_snapshot(
         if not isinstance(metric_map, dict):
             continue
         for metric_name, values in metric_map.items():
+            if metric_name == "plddt":
+                scale = confidence_scale("plddt", eval_result.per_residue.units.get(metric_name, "fraction"))
+                values = [None if value is None else np.asarray(value) * scale for value in values]
             value = safe_metric_mean(values)
             if value is None:
                 continue
