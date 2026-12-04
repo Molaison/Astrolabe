@@ -820,7 +820,7 @@ def _cmd_run(ns: argparse.Namespace, *, configure=None) -> int:
         with open_dict(cfg):
             OmegaConf.update(cfg, "repeat_plan.workers_per_gpu", workers_per_gpu, force_add=True)
     worker_count = repeat_worker_count(cfg)
-    if gpus is None and (workers_per_gpu is not None or worker_count > 1):
+    if gpus is None and "workers_per_gpu" in (cfg.get("repeat_plan") or {}):
         raise ValueError("--workers-per-gpu / repeat_plan.workers_per_gpu requires --gpus.")
     autoselect_gpu = bool(getattr(ns, "autoselect_gpu", False))
     if gpus is not None or repeats is not None or seed is not None:

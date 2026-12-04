@@ -3105,25 +3105,12 @@ the assigned worktree is ready for integration, not merged or pushed.
 ## Explicit repeat workers per GPU (Astrolabe-8pm.7.4)
 
 `run --workers-per-gpu N` / `repeat_plan.workers_per_gpu` sets a positive
-per-device child-process limit. Absence retains one worker per GPU. The fixed
-repeat plan still owns seed order, GPU assignment and output identity. Shared
-workers inherit one parent-owned ResourceBroker per GPU; existing VRAM and
-resource leases decide admission without changing compute concurrency or byte
-budgets. Legacy execution without a broker rejects sharing before children.
+per-device child-process limit. An explicit CLI or YAML value requires `--gpus`,
+including a value of `1`. Absence retains one worker per GPU without adding
+that requirement. The fixed repeat plan still owns seed order, GPU assignment
+and output identity. Shared workers inherit one parent-owned ResourceBroker
+per GPU. Existing VRAM and resource leases decide admission without changing
+compute concurrency or byte budgets. Legacy execution without a broker rejects
+sharing before children.
 The child removes the consumed resource field before scientific execution;
 single-run recovery therefore receives no new repeat plan.
-
-The [acceptance record](../verification/repeat_workers/acceptance.md) binds
-the assigned `codex/arch-b2-gpu` branch to base `a0e00a3` and retains exact
-commands, artifacts and Gate results. Public previews cover valid and invalid
-values. Real CPU runs cover two devices, four workers, independent seeds and
-outputs, one-repeat semantics, sibling failure and double-signal cleanup. Live
-GPU telemetry and two distinct 384 MiB reservations in a 1 GiB broker budget
-prove rejection and owner-exit release without CUDA model work.
-
-The current default's six CPU repeats match the pinned base's complete CSV
-rows. The base also reproduces a fresh-versus-reused-process MCMC difference
-for seed 19, so changing worker assignment does not establish numerical
-equivalence. Native GPU model overlap, inference memory/OOM, cluster behavior
-and performance remain unverified. No unit/hash checks or queued work ran.
-This worker delivers one local commit for integration, without merging or pushing.

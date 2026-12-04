@@ -68,15 +68,11 @@ allocations limit which GPUs the command can use. For managed execution, use
 
 Add `--workers-per-gpu 2` to allow up to two child processes on each listed
 GPU. In input YAML, use `repeat_plan.workers_per_gpu: 2`.
-The value must be a positive integer and requires `--gpus`. The default is
-one worker per GPU. Sharing requires `execution.mode: adaptive` or
-`resident_serial`, or an inherited single-GPU resource broker. For example:
-
-```bash
-astrolabe run -t profiling_cpu_example --gpus 0 --workers-per-gpu 2 \
-  --repeats 4 --seed 17 --dry-run \
-  '+execution={mode: adaptive,devices: allocated}'
-```
+The value must be a positive integer. Explicit CLI and YAML values require
+`--gpus`, including a value of `1`. Omitting the field retains one worker per
+GPU without adding a `--gpus` requirement. Sharing requires
+`execution.mode: adaptive` or `resident_serial`, or an inherited single-GPU
+resource broker.
 
 The parent owns one broker for each shared GPU. Sibling workers use that
 broker's measured free VRAM, declared memory budgets and resource leases.
@@ -91,9 +87,8 @@ run config, so it does not introduce a repeat plan into single-run recovery.
 Shared workers require distinct repeat seeds. GPU assignments, repeat seed
 order, output naming and each repeat's scientific budget remain unchanged.
 Legacy MCMC can produce different mutations when the same seed starts a fresh
-process instead of following another repeat in a reused process. This behavior
-also occurs in the pre-change implementation. Changing worker assignment does
-not establish numerical equivalence. See the [bounded CPU comparison](../verification/repeat_workers/acceptance.md).
+process instead of following another repeat in a reused process. Changing
+worker assignment does not establish numerical equivalence.
 
 `--seed auto` samples a distinct seed per repeat for this invocation.
 `--seed 17` uses 17, 18 and so on in repeat order. Omit `--seed` to keep the
