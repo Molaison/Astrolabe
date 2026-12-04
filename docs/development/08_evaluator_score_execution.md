@@ -323,8 +323,13 @@ attempt 状态的含义如下。
 
 `control_journal.py` 保存更高一层的 policy 状态、pending request 和 Trial 结果/RNG
 回执。它处理 ask/tell 之间的中断，不替代 Runtime 的 component attempt。普通日志
-用于人读诊断，不证明调用是否发送或完成。`execution.json` 是终态摘要，列出
-attempt ID、状态及失败文本；它不是恢复授权。`execution_audit.json` 记录评估
+用于人读诊断，不证明调用是否发送或完成。`execution.json` 是终态摘要；每条
+attempt 记录都包含 component、boundary 和 status。只有 Runtime 有持久 `root`，且
+记录身份能匹配 `runtime.attempts()` 返回的持久记录时，摘要才会附上 attempt ID、
+work ID 和 call 名，并以持久记录的状态覆盖摘要状态。`root=None` 的进程生命周期
+运行不写这些 ID。原记录状态为 `failed` 且带有错误文本时，摘要会附上 `error`。
+显式重新评估记录会附上 `recovery`、`result_source=explicit_reevaluation` 和
+`budget_charge`。该摘要不是恢复授权。`execution_audit.json` 记录评估
 invocation、stage transition、cache reuse 和观察错误，也不是精确恢复账本。
 不要从日志或 audit 推断 issued 请求可以重发。
 
