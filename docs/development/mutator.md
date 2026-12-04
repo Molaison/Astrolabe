@@ -8,7 +8,7 @@
 
 - 彻底退役普通 Mutator 的 `mutator.trajectory_mode: legacy` 路径；旧配置直接报错并给出迁移建议，不静默转译。先核查调用方、配置和依赖，迁移仍需支持的能力，完成行为与恢复边界对照，再移除旧路径。历史结果读取和旧 checkpoint 跨版本恢复不是此决定的隐含承诺。
 - 移除普通 Mutator 逐步生成的 `mutation_proposals/<step>/<slot>.json`。先核查真实消费者与恢复边界，必要信息由已有权威记录承载，不为替代它而默认新增另一套逐步文件。当前实现仍生成该文件；历史运行记录不因这个决定删除。
-- NeMO 和引导式 MembraneMPNN 均归入 MPNN 的后端体系；后端选择形式待确认。保留两者不同的原生模型、膜条件、权重、样本和独占约束，不把名称统一解释为科学方法等价。现状是 NeMO 已支持 `_type: mpnn` 加 `backend: nemo`，MembraneMPNN 仍是独立 `_type`；后端迁移尚未实施和验收。
+- MPNN 使用统一的 `_type: mpnn`，通过 `backend: nemo`、`membranempnn`、`ligandmpnn`、`solublempnn` 或 `proteinmpnn` 选择对应后端。旧入口直接报错并提示新写法，不静默转译。保留原生模型、膜条件、权重、样本和约束的差异，不把名称统一解释为科学方法等价。现状是 NeMO 已支持 `_type: mpnn` 加 `backend: nemo`，MembraneMPNN 仍是独立 `_type`，soluble 模型仍通过 `model_type` 选择；五后端统一尚未实施和验收。原生膜标签与引导式组成筛选的迁移方式，以及归档 soluble tied 多状态的保留范围仍待决定。
 
 ### 普通提案请求与结果应用
 
