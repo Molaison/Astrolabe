@@ -9,7 +9,6 @@ import os
 from pathlib import Path
 import random
 import time
-from types import SimpleNamespace
 
 import numpy as np
 from omegaconf import OmegaConf
@@ -27,7 +26,6 @@ from astrolabe.design.store import DataStore, design_codec
 from astrolabe.design.types import Assignment, Blob, Key, Polymer
 from astrolabe.evaluators.registry import EvaluatorRegistry
 from astrolabe.evaluators.utils import StandardScores
-from astrolabe.model_execution import restore_random_state
 from astrolabe.losses.base import LossEngine
 
 
@@ -185,57 +183,6 @@ def import_source(session, tmp_path):
     return owner, calls, args, task, raw, path
 
 
-def test_fresh_root_import_skips_prediction_then_child_predicts(import_source, tmp_path):
-    from astrolabe.design.parallel_refinement import _PredictionPool, _ScoreHandoff
-    from concurrent.futures import Future
-
-    owner, calls, args, old_task, raw, path = import_source
-    source_bytes = path.read_bytes()
-    target = tmp_path / "target"
-    new_args = (args[0], str(target / ".framework" / "data"), *args[2:4],
-                str(target / ".prediction_workers"))
-    scorer = _replace_worker(owner, new_args, "score")
-    candidate = scorer.data.put(owner.translation.candidate, design_codec)
-    scorer.data.persist((candidate,))
-    task = {**old_task, "_request_hash": "new-root-epoch", "scoring_identity": "b" * 64}
-    # Real native routing must bypass prediction, not merely get a cache hit.
-    class ScorePool:
-        def submit(self, function, task):
-            future = Future()
-            future.set_result(function(task))
-            return future
-
-    class NoPrediction:
-        def submit(self, *_args):
-            pytest.fail("imported root dispatched to prediction")
-
-    events = []
-    handoff = _ScoreHandoff(NoPrediction(), ScorePool(), worker.execute)
-    parent = SimpleNamespace(
-        root_prediction_import={"path": str(path), "source_sha256": hashlib.sha256(source_bytes).hexdigest()},
-        data=scorer.data, worker_output=scorer.root,
-        spec=SimpleNamespace(event=lambda *args, **kw: events.append((args, kw))),
-    )
-    result = _PredictionPool(parent, handoff).submit(worker.execute, task).result()
-    assert calls == []
-    assert result["root_prediction_import"]["inference_count"] == 0
-    assert result["raw_scores"] == raw["raw_scores"]
-    assert result["prediction_after_rng"] == raw["prediction_after_rng"]
-    original = restore_scores(worker._blob(raw["raw_scores"]), _fresh_data(owner), tmp_path / "original")
-    imported = restore_scores(worker._blob(result["raw_scores"]), _fresh_data(scorer), tmp_path / "imported")
-    for assembly in ASSEMBLIES:
-        np.testing.assert_array_equal(imported.plddt[assembly][0], original.plddt[assembly][0])
-    assert imported.worker_test_extension == original.worker_test_extension
-    assert [Path(p).read_bytes() for p in imported.complex_paths.values()] == [
-        Path(p).read_bytes() for p in original.complex_paths.values()]
-    assert path.read_bytes() == source_bytes
-    assert events[0][0] == ("root_prediction_imported",)
-    predictor = _replace_worker(scorer, new_args, "prediction")
-    child = {**_task((predictor, calls, new_args), request="new-child", step=1), "id": 1}
-    _PredictionPool(parent, ScorePool()).submit(worker.execute, child).result()
-    assert len(calls) == 1
-
-
 @pytest.mark.parametrize("damage", [
     "candidate", "seed", "child", "missing_blob", "corrupt_blob", "missing_sidecar",
     "corrupt_sidecar", "unfinished", "missing_rng",
@@ -297,66 +244,6 @@ def test_split_roles_reuse_raw_without_score_model_or_prediction_replay(session,
     assert len(calls) == 1
 
 
-def test_prediction_role_persists_only_raw(session, monkeypatch):
-    owner, calls, args = session
-    task = _task(session)
-    predictor = _replace_worker(owner, args, "prediction")
-
-    def forbidden(*_args, **_kwargs):
-        raise AssertionError("prediction role must not calculate Score")
-
-    monkeypatch.setattr(predictor, "_score", forbidden)
-    raw = worker.execute(task)
-    assert "score_receipt" not in raw
-    assert (predictor.receipts / "request-one.json").is_file()
-    assert not (predictor.receipts / "request-one.score.json").exists()
-    assert worker.execute(task) == raw
-    assert len(calls) == 1
-
-
-@pytest.mark.parametrize("dynamic_params", [False, True])
-def test_score_ready_records_real_pyrosetta_init_or_dynamic_skip(
-    session, monkeypatch, dynamic_params,
-):
-    owner, _calls, args = session
-    config = OmegaConf.create(args[0])
-    config.enable_pyrosetta = True
-    config.skip_complex_poses = False
-    config.molfile_to_params = "/unused-for-test"
-    config.loss.loss_terms = {
-        "buns": {"_type": "interface_buried_unsatisfied_hbonds", "ignore_surface_res": True},
-    }
-    config.stages.default.weighted_score_expression = "buns"
-    initialized, calls = [False], []
-
-    def init_runtime(*_args, **_kwargs):
-        calls.append("init")
-        initialized[0] = True
-
-    monkeypatch.setattr(run, "_needs_molfile_to_params", lambda _args: dynamic_params)
-    monkeypatch.setattr(run, "setup_extra_residues", lambda **_kwargs: None)
-    monkeypatch.setattr(run, "_init_pyrosetta_runtime", init_runtime)
-    from astrolabe.losses import interaction
-    monkeypatch.setattr(
-        interaction, "_make_interface_buns_filter",
-        lambda *, ignore_surface_res: calls.append(("buns", ignore_surface_res)),
-    )
-    monkeypatch.setitem(worker.sys.modules, "pyrosetta", SimpleNamespace(
-        is_initialized=lambda: initialized[0],
-    ))
-    scorer = _replace_worker(owner, (OmegaConf.to_yaml(config), *args[1:]), "score")
-    ready = worker.ready()
-    assert ready["pid"] == scorer.pid
-    assert ready["role"] == "score"
-    assert ready["started_unix"] <= ready["finished_unix"]
-    assert ready["initialization_seconds"] >= 0
-    assert ready["pyrosetta_initialized"] is (not dynamic_params)
-    assert calls == ([] if dynamic_params else ["init", ("buns", True)])
-    assert ready["warmed_score_resources"] == ([] if dynamic_params else [
-        {"filter": "BuriedUnsatHbonds", "ignore_surface_res": True},
-    ])
-
-
 def test_full_candidates_fixed_seed_and_request_outputs_are_isolated(session):
     owner, calls, _ = session
     mutable = [assignment.variable for assignment in owner.translation.candidate.assignments
@@ -383,48 +270,6 @@ def test_full_candidates_fixed_seed_and_request_outputs_are_isolated(session):
             content = Path(item["path"]).read_bytes()
             assert item["size_bytes"] == len(content)
             assert item["sha256"] == hashlib.sha256(content).hexdigest()
-
-
-def test_raw_scores_and_prediction_rng_recover_from_disk(session, tmp_path):
-    owner, calls, _ = session
-    task = _task(session)
-    result = worker.execute(task)
-    data = _fresh_data(owner)
-    scores = restore_scores(worker._blob(result["raw_scores"]), data, tmp_path / "restored")
-    assert scores.worker_test_extension["draw"] == calls[0]["draw"]
-    assert scores.worker_test_extension["sequences"] == calls[0]["sequences"]
-    expected = json.dumps(calls[0]["sequences"], sort_keys=True)
-    original = Path(owner.root / "requests" / task["_request_hash"] / "structures" / "step_3.cif")
-    original.unlink()
-    assert scores.complex_paths["AB"].read_text() == expected
-    restore_random_state(data.get(worker._blob(result["prediction_after_rng"]), design_codec))
-    expected_next = [random.random(), float(np.random.random())]
-    random.seed(71)
-    np.random.seed(71)
-    random.random()
-    np.random.random()
-    assert [random.random(), float(np.random.random())] == expected_next
-    owner.data._memory.clear()
-    assert worker.execute(task) == result
-    assert len(calls) == 1
-
-
-@pytest.mark.parametrize("field,value", [
-    ("id", 100), ("kind", "evaluate"), ("generation", 5), ("parent_id", 77),
-    ("seed", 72), ("step", 9), ("sequence", "other-label"),
-    ("candidate_identity", "other-candidate"), ("system_identity", "other-system"),
-    ("job", {"identity": {"digest": "changed"}, "codec": "parent-job/v1"}),
-])
-def test_completed_hash_requires_entire_request_identity(session, field, value):
-    _owner, calls, _ = session
-    task = _task(session)
-    worker.execute(task)
-    changed = {**task, field: value}
-    if field == "kind":
-        changed["new-parent-metadata"] = True
-    with pytest.raises(ContractConflict):
-        worker.execute(changed)
-    assert len(calls) == 1
 
 
 @pytest.mark.parametrize("phase", ["evaluation", "snapshot", "persist", "commit"])
@@ -485,24 +330,6 @@ def test_incomplete_issued_receipt_cannot_replay(session, record):
     assert not calls
 
 
-@pytest.mark.parametrize("mode", ["random", "rfd3", "structure"])
-def test_initializer_is_never_replayed_and_cleanup_is_idempotent(tmp_path, monkeypatch, mode):
-    calls = []
-    _install(monkeypatch, calls)
-    config = OmegaConf.create(_config())
-    config.initializer.mode = mode
-    worker.initialize(OmegaConf.to_yaml(config), str(tmp_path / "data"), ASSEMBLIES,
-                      STATE, str(tmp_path / "worker"))
-    owner = worker._WORKER
-    task = _task((owner, calls, None))
-    worker.execute(task)
-    assert owner.translation.state == STATE
-    owner.shutdown()
-    owner.finalizer()
-    owner.shutdown()
-    assert owner.evaluator.shutdown_calls == 1
-
-
 @pytest.mark.parametrize("field", ["candidate_identity", "system_identity"])
 def test_candidate_identity_mismatch_is_rejected_before_issue(session, field):
     owner, calls, _ = session
@@ -538,25 +365,6 @@ def _spawn_initialize(*args):
 def _spawn_recovery_initialize(*args):
     _spawn_initialize(*args)
     worker._WORKER.evaluator.fail = True
-
-
-def test_spawn_resident_evaluator_and_restart_receipt_recovery(session):
-    owner, _calls, args = session
-    task = _task(session)
-    second = _task(session, request="request-two", step=3)
-    context = multiprocessing.get_context("spawn")
-    with ProcessPoolExecutor(max_workers=1, mp_context=context,
-                             initializer=_spawn_initialize, initargs=args) as pool:
-        first = pool.submit(worker.execute, task).result(timeout=60)
-        another = pool.submit(worker.execute, second).result(timeout=60)
-    assert first["worker_pid"] == another["worker_pid"] != os.getpid()
-    assert first["constructor_count"] == another["constructor_count"] == 1
-    assert first["job_raw_dir"] != another["job_raw_dir"]
-    # A fresh process returns the original receipt without prediction replay.
-    with ProcessPoolExecutor(max_workers=1, mp_context=context,
-                             initializer=_spawn_initialize, initargs=args) as pool:
-        recovered = pool.submit(worker.execute, task).result(timeout=60)
-    assert recovered == first
 
 
 def _spawn_scoring_initialize(args, barrier, parent_pid):

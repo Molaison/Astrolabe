@@ -78,7 +78,7 @@ def test_accepted_preupdate_survives_later_stage_entry_failure(tmp_path, monkeyp
     manager.current_transition_input_scores = None
     decisions = SimpleNamespace(scores_detail={}, last_accepted=0)
 
-    def mutate(*args):
+    def mutate(*args, record_rejection, ordinary_proposals, accepted_revision):
         segments.begin_pre_update_step()
         segment.add_mutations((0, "A", "G", 0.1, 0.0))
         segments.preapply_pending_mutations()

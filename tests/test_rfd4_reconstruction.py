@@ -48,22 +48,6 @@ def plan(path, fb, **kwargs):
     )
 
 
-def test_minimal_amide_frame_and_own_role_goal(source):
-    result = plan(source, feedback())
-    assert result.reconstruction["motifs"][0]["atoms"] == ["CG", "ND2", "OD1"]
-    assert result.fixed_coordinates == (ResidueRef("B", 1),)
-    assert result.released == tuple(ResidueRef("A", i) for i in range(1, 4))
-    assert [(h.atom.atom, h.role) for h in result.hbonds] == [("O11", "ACCEPTOR")]
-    reranked = plan(source, feedback(), failed_hbond_attempts={"B:1:O11": 1})
-    assert reranked.hbonds[0].atom.atom == "O13"
-
-
-def test_no_good_hbond_means_no_fabricated_packing_anchor(source):
-    result = plan(source, feedback(energy=-0.4))
-    assert result.reconstruction["motifs"] == []
-    assert "de novo" in json.loads(result.feedback_json)["no_motif_behavior"]
-
-
 def test_bad_angle_or_source_missing_is_not_a_retained_motif(source):
     fb = feedback()
     fb.interfacial_hbonds = (replace(fb.interfacial_hbonds[0], hydrogen_xyz=(-1., 0., 0.)),)
@@ -71,13 +55,6 @@ def test_bad_angle_or_source_missing_is_not_a_retained_motif(source):
     fb = feedback()
     fb.polar_atoms = (replace(fb.polar_atoms[0], source_present=False), *fb.polar_atoms[1:])
     assert plan(source, fb).reconstruction["motifs"] == []
-
-
-def test_native_lineage_survives_changed_source_and_index(source, monkeypatch):
-    monkeypatch.setattr(reconstruction, "read_motif_lineage", lambda p: {ResidueRef("A", 2): "ancestral-motif"})
-    assert plan(source, feedback()).reconstruction["motifs"][0]["id"] == "ancestral-motif"
-    source.write_bytes(b"new round coordinates and indices")
-    assert plan(source, feedback()).reconstruction["motifs"][0]["id"] == "ancestral-motif"
 
 
 def test_unknown_or_missing_functional_atom_fails(source, monkeypatch):

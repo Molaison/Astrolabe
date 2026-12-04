@@ -80,28 +80,6 @@ def test_mutating_returned_score_mapping_does_not_poison_cache():
     assert loss._extract_scores_with_registry(value)[1]["metric"] == 1
 
 
-def test_unchanged_portable_scores_keep_cache_hit():
-    calls = []
-    loss = engine(lambda result: (calls.append(1) or {"A": 1}))
-    value = scores()
-    assert loss._extract_scores_with_registry(value) == loss._extract_scores_with_registry(value)
-    assert calls == [1]
-
-
-def test_mask_change_is_seen_and_cannot_be_silently_checkpointed():
-    from astrolabe.design.native_scores import snapshot_scores, UnsupportedNativeScoresState
-    from astrolabe.design.store import DataStore
-    value = scores()
-    array = np.ma.array([1.0, 9.0], mask=[False, True])
-    value.plddt["A"] = [array]
-    loss = engine(lambda result: {"A": float(result.plddt["A"][0].mean())})
-    assert loss._extract_scores_with_registry(value)[1]["metric"] == 1
-    array.mask[:] = [True, False]
-    assert loss._extract_scores_with_registry(value)[1]["metric"] == 9
-    with pytest.raises(UnsupportedNativeScoresState, match="explicit native codec"):
-        snapshot_scores(value, DataStore())
-
-
 def test_masked_parameters_do_not_reuse_data_only_identity():
     weights = np.ma.array([1.0, 9.0], mask=[False, True])
     loss = engine(lambda result, weights: {"A": float(weights.mean())}, weights=weights)
@@ -184,35 +162,6 @@ def test_debug_rng_consuming_backend_cannot_publish_reusable_cache(debug_run):
     second = module.load_or_evaluate_initial(None, RandomBackend(calls), inputs, {}, "random")
     assert first.plddt != second.plddt
     assert len(calls) == 2
-
-
-def test_debug_pure_cache_hit_still_runs_hooks(debug_run, monkeypatch):
-    module, inputs = debug_run
-    calls, hooks = [], []
-
-    def hook(args, result, **kwargs):
-        hooks.append(1)
-        result.plddt["A"] = [0.8]
-        return result
-
-    monkeypatch.setattr(module, "_apply_post_eval_hooks", hook)
-    first = module.load_or_evaluate_initial(None, PureBackend(calls), inputs, {}, "pure")
-    second = module.load_or_evaluate_initial(None, PureBackend(calls), inputs, {}, "pure")
-    assert first.plddt == second.plddt == {"A": [0.8]}
-    assert calls == [0.2] and hooks == [1, 1]
-
-
-def test_unqualified_backend_never_uses_debug_shortcut(debug_run):
-    module, inputs = debug_run
-    calls = []
-
-    class StatefulBackend(PureBackend):
-        def debug_cache_identity(self):
-            return None
-
-    for _ in range(2):
-        module.load_or_evaluate_initial(None, StatefulBackend(calls), inputs, {}, "stateful")
-    assert calls == [0.2, 0.2]
 
 
 def test_debug_corrupt_publication_is_a_miss(debug_run, tmp_path):

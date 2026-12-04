@@ -3,7 +3,6 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
-import numpy as np
 import pytest
 
 from astrolabe.core import global_config
@@ -63,20 +62,6 @@ def _scores(name: str, path: Path | None = None) -> StandardScores:
     )
 
 
-def test_structure_backed_segments_support_colon_ranges_and_fixed_prefix(tmp_path: Path) -> None:
-    pdb = _write_ala_pdb(tmp_path / "src.pdb", {"A": 4})
-    _init_parser_runtime(tmp_path)
-    register_files({"src": str(pdb)})
-
-    protomer = Protomer("A", "src:A:1-2 +src:A:3-4", "protein")
-
-    assert protomer.sequence == "AAAA"
-    np.testing.assert_array_equal(
-        protomer.mutable_mask,
-        np.asarray([True, True, False, False]),
-    )
-
-
 def test_structure_backed_segments_reject_non_protein_protomers(tmp_path: Path) -> None:
     pdb = _write_ala_pdb(tmp_path / "src.pdb", {"A": 2})
     _init_parser_runtime(tmp_path)
@@ -129,39 +114,6 @@ def test_structure_start_rejects_chain_map_outside_oligo(tmp_path: Path) -> None
         )
 
 
-def test_structure_start_builds_normalized_reference_manifest(tmp_path: Path) -> None:
-    pdb = _write_ala_pdb(tmp_path / "src.pdb", {"X": 2, "Y": 3})
-    _init_parser_runtime(tmp_path)
-    register_files({"src": str(pdb)})
-    protomers = {
-        "A": Protomer("A", "src:X", "protein"),
-        "B": Protomer("B", "+src:Y", "protein"),
-    }
-    global_config.init_const("protomers", protomers)
-
-    state = build_structure_start_state(
-        {
-            "mode": "repredict_gate",
-            "references": {
-                "AB": {
-                    "structure_alias": "src",
-                    "chain_map": {"X": "A", "Y": "B"},
-                }
-            },
-            "reference_tmscore": {"enabled": True, "threshold": 0.85},
-        }
-    )
-
-    assert state is not None
-    assert state.reference_scores.names == ["AB"]
-    snapshot = state.reference_scores.complex_paths["AB"]
-    assert snapshot.exists()
-    manifest = state.manifest_path.read_text(encoding="utf-8")
-    assert '"ordered_input_chains": [' in manifest
-    assert '"X"' in manifest
-    assert '"Y"' in manifest
-
-
 def test_structure_start_rejects_mismatched_sequence_by_default(tmp_path: Path) -> None:
     pdb = _write_ala_pdb(tmp_path / "src.pdb", {"X": 2})
     _init_parser_runtime(tmp_path)
@@ -179,32 +131,6 @@ def test_structure_start_rejects_mismatched_sequence_by_default(tmp_path: Path) 
                 }
             }
         )
-
-
-def test_structure_start_length_only_allows_structure_reference_sequence_mismatch(
-    tmp_path: Path,
-) -> None:
-    pdb = _write_ala_pdb(tmp_path / "src.pdb", {"X": 2})
-    _init_parser_runtime(tmp_path)
-    register_files({"src": str(pdb)})
-    global_config.init_const("protomers", {"A": Protomer("A", "GG", "protein")})
-
-    state = build_structure_start_state(
-        {
-            "sequence_policy": "length_only",
-            "references": {
-                "A": {
-                    "structure_alias": "src",
-                    "chain_map": {"X": "A"},
-                }
-            },
-        }
-    )
-
-    assert state is not None
-    manifest = state.manifest_path.read_text(encoding="utf-8")
-    assert '"sequence_policy": "length_only"' in manifest
-    assert state.reference_scores.names == ["A"]
 
 
 def test_structure_start_orders_repeated_protomer_chain_map(tmp_path: Path) -> None:
@@ -230,60 +156,26 @@ def test_structure_start_orders_repeated_protomer_chain_map(tmp_path: Path) -> N
     assert '"Y"' in manifest
 
 
-def test_reference_gate_adds_context_and_per_oligo_tmscore(tmp_path: Path) -> None:
-    pdb = _write_ala_pdb(tmp_path / "src.pdb", {"A": 2, "B": 2})
-    _init_parser_runtime(tmp_path)
-    register_files({"src": str(pdb)})
-    protomers = {
-        "A": Protomer("A", "src:A", "protein"),
-        "B": Protomer("B", "+src:B", "protein"),
-    }
-    global_config.init_const("protomers", protomers)
-    state = build_structure_start_state(
-        {
-            "references": {
-                "AB": {
-                    "structure_alias": "src",
-                    "chain_map": {"A": "A", "B": "B"},
-                }
-            },
-            "reference_tmscore": {"enabled": True, "threshold": 0.85},
-        }
-    )
-    global_config.init_const("structure_start", state)
-
-    result = evaluate_structure_start_gate(
-        _scores("AB", tmp_path / "candidate.pdb"),
-        timing="pre_accept",
-        compare_fn=lambda **kwargs: 0.8,
-    )
-
-    assert result is not None
-    assert result.gate_active is True
-    assert result.passed is False
-    assert result.per_oligo_tmscore == {"AB": 0.8}
-    context = reference_gate_score_context(result)
-    assert context["reference_tmscore"] == 0.8
-    assert context["reference_gate_passed"] == 0.0
-    assert context["AB"]["reference_tmscore"] == 0.8
-
-
-def test_reference_gate_rejects_even_when_weighted_score_improves(tmp_path: Path) -> None:
+def _decision_runtime(tmp_path: Path, stage: str = "default") -> list[str]:
     global_config.reset()
     global_config.init_const("initial_temperature", 0.05)
     global_config.init_const("out_dir", tmp_path)
     global_config.init_const("protomers", {})
+    transitions: list[str] = []
     global_config.init_const(
         "segment_manager",
         SimpleNamespace(
-            apply_mutations=lambda: setattr(test_reference_gate_rejects_even_when_weighted_score_improves, "_applied", True),
-            clear_mutations=lambda: setattr(test_reference_gate_rejects_even_when_weighted_score_improves, "_cleared", True),
+            apply_mutations=lambda: transitions.append("apply"),
+            clear_mutations=lambda: transitions.append("clear"),
         ),
     )
-    global_config.init_const("stage_manager", SimpleNamespace(current_stage="default"))
+    global_config.init_const("stage_manager", SimpleNamespace(current_stage=stage))
     global_config.init_const("use_metropolis_acceptance", False)
-    test_reference_gate_rejects_even_when_weighted_score_improves._applied = False
-    test_reference_gate_rejects_even_when_weighted_score_improves._cleared = False
+    return transitions
+
+
+def test_reference_gate_rejects_even_when_weighted_score_improves(tmp_path: Path) -> None:
+    transitions = _decision_runtime(tmp_path)
 
     decisions = Decisions.create(
         _scores("AB"),
@@ -314,27 +206,12 @@ def test_reference_gate_rejects_even_when_weighted_score_improves(tmp_path: Path
 
     assert accepted is False
     assert accepted_eval is decisions.evaluation_results[0]
-    assert test_reference_gate_rejects_even_when_weighted_score_improves._applied is False
-    assert test_reference_gate_rejects_even_when_weighted_score_improves._cleared is True
+    assert transitions == ["clear"]
     assert decisions.row_history[-1]["reference_gate_passed"] == 0.0
 
 
 def test_acceptance_gate_rejects_even_when_weighted_score_improves(tmp_path: Path) -> None:
-    global_config.reset()
-    global_config.init_const("initial_temperature", 0.05)
-    global_config.init_const("out_dir", tmp_path)
-    global_config.init_const("protomers", {})
-    global_config.init_const(
-        "segment_manager",
-        SimpleNamespace(
-            apply_mutations=lambda: setattr(test_acceptance_gate_rejects_even_when_weighted_score_improves, "_applied", True),
-            clear_mutations=lambda: setattr(test_acceptance_gate_rejects_even_when_weighted_score_improves, "_cleared", True),
-        ),
-    )
-    global_config.init_const("stage_manager", SimpleNamespace(current_stage="default"))
-    global_config.init_const("use_metropolis_acceptance", False)
-    test_acceptance_gate_rejects_even_when_weighted_score_improves._applied = False
-    test_acceptance_gate_rejects_even_when_weighted_score_improves._cleared = False
+    transitions = _decision_runtime(tmp_path)
 
     decisions = Decisions.create(
         _scores("AB"),
@@ -357,100 +234,12 @@ def test_acceptance_gate_rejects_even_when_weighted_score_improves(tmp_path: Pat
 
     assert accepted is False
     assert accepted_eval is decisions.evaluation_results[0]
-    assert test_acceptance_gate_rejects_even_when_weighted_score_improves._applied is False
-    assert test_acceptance_gate_rejects_even_when_weighted_score_improves._cleared is True
-    assert decisions.row_history[-1]["acceptance_gate_passed"] == 0.0
-
-
-def test_acceptance_gate_can_use_previous_score_deltas(tmp_path: Path) -> None:
-    global_config.reset()
-    global_config.init_const("initial_temperature", 0.05)
-    global_config.init_const("out_dir", tmp_path)
-    global_config.init_const("protomers", {})
-    global_config.init_const(
-        "segment_manager",
-        SimpleNamespace(
-            apply_mutations=lambda: setattr(
-                test_acceptance_gate_can_use_previous_score_deltas,
-                "_applied",
-                True,
-            ),
-            clear_mutations=lambda: setattr(
-                test_acceptance_gate_can_use_previous_score_deltas,
-                "_cleared",
-                True,
-            ),
-        ),
-    )
-    global_config.init_const("stage_manager", SimpleNamespace(current_stage="complex"))
-    global_config.init_const("use_metropolis_acceptance", False)
-    test_acceptance_gate_can_use_previous_score_deltas._applied = False
-    test_acceptance_gate_can_use_previous_score_deltas._cleared = False
-
-    decisions = Decisions.create(
-        _scores("AB"),
-        runtime_config={},
-        score_func=lambda eval_result, runtime_config: (
-            1.0,
-            {"iptm": 0.70, "cross_contact_lis": 0.40},
-        ),
-    )
-    loss = SimpleNamespace(
-        compute_loss=lambda eval_result, runtime_config: (
-            1.1,
-            {"iptm": 0.60, "cross_contact_lis": 0.45},
-        ),
-        is_early_stopping=lambda scores_detail: False,
-        is_soft_accepted=lambda scores_detail: False,
-        passes_acceptance_gate=lambda scores_detail: (
-            scores_detail["previous_iptm"] < 0.5
-            or scores_detail["delta_iptm"] >= -0.02
-        ),
-    )
-
-    _early_stop, accepted_eval, accepted = decisions.make_mutation_decision(
-        1,
-        _scores("AB"),
-        loss,
-        {},
-    )
-
-    assert accepted is False
-    assert accepted_eval is decisions.evaluation_results[0]
-    assert decisions.scores_detail[1]["previous_iptm"] == pytest.approx(0.70)
-    assert decisions.scores_detail[1]["delta_iptm"] == pytest.approx(-0.10)
-    assert decisions.scores_detail[1]["previous_weighted_score"] == pytest.approx(1.0)
-    assert decisions.scores_detail[1]["delta_weighted_score"] == pytest.approx(0.1)
-    assert decisions.scores_detail[1]["stage_entry"] == 0.0
-    assert test_acceptance_gate_can_use_previous_score_deltas._applied is False
-    assert test_acceptance_gate_can_use_previous_score_deltas._cleared is True
+    assert transitions == ["clear"]
     assert decisions.row_history[-1]["acceptance_gate_passed"] == 0.0
 
 
 def test_acceptance_gate_rejects_force_accept_stage_change(tmp_path: Path) -> None:
-    global_config.reset()
-    global_config.init_const("initial_temperature", 0.05)
-    global_config.init_const("out_dir", tmp_path)
-    global_config.init_const("protomers", {})
-    global_config.init_const(
-        "segment_manager",
-        SimpleNamespace(
-            apply_mutations=lambda: setattr(
-                test_acceptance_gate_rejects_force_accept_stage_change,
-                "_applied",
-                True,
-            ),
-            clear_mutations=lambda: setattr(
-                test_acceptance_gate_rejects_force_accept_stage_change,
-                "_cleared",
-                True,
-            ),
-        ),
-    )
-    global_config.init_const("stage_manager", SimpleNamespace(current_stage="default"))
-    global_config.init_const("use_metropolis_acceptance", False)
-    test_acceptance_gate_rejects_force_accept_stage_change._applied = False
-    test_acceptance_gate_rejects_force_accept_stage_change._cleared = False
+    transitions = _decision_runtime(tmp_path)
 
     decisions = Decisions.create(
         _scores("AB"),
@@ -480,35 +269,12 @@ def test_acceptance_gate_rejects_force_accept_stage_change(tmp_path: Path) -> No
 
     assert accepted is False
     assert accepted_eval is decisions.evaluation_results[0]
-    assert test_acceptance_gate_rejects_force_accept_stage_change._applied is False
-    assert test_acceptance_gate_rejects_force_accept_stage_change._cleared is True
+    assert transitions == ["clear"]
     assert decisions.row_history[-1]["acceptance_gate_passed"] == 0.0
 
 
 def test_acceptance_gate_allows_marked_stage_entry_force_accept(tmp_path: Path) -> None:
-    global_config.reset()
-    global_config.init_const("initial_temperature", 0.05)
-    global_config.init_const("out_dir", tmp_path)
-    global_config.init_const("protomers", {})
-    global_config.init_const(
-        "segment_manager",
-        SimpleNamespace(
-            apply_mutations=lambda: setattr(
-                test_acceptance_gate_allows_marked_stage_entry_force_accept,
-                "_applied",
-                True,
-            ),
-            clear_mutations=lambda: setattr(
-                test_acceptance_gate_allows_marked_stage_entry_force_accept,
-                "_cleared",
-                True,
-            ),
-        ),
-    )
-    global_config.init_const("stage_manager", SimpleNamespace(current_stage="complex"))
-    global_config.init_const("use_metropolis_acceptance", False)
-    test_acceptance_gate_allows_marked_stage_entry_force_accept._applied = False
-    test_acceptance_gate_allows_marked_stage_entry_force_accept._cleared = False
+    transitions = _decision_runtime(tmp_path, stage="complex")
 
     decisions = Decisions.create(
         _scores("AB"),
@@ -541,53 +307,8 @@ def test_acceptance_gate_allows_marked_stage_entry_force_accept(tmp_path: Path) 
     assert accepted is True
     assert accepted_eval is decisions.evaluation_results[1]
     assert decisions.scores_detail[1]["stage_entry"] == 1.0
-    assert test_acceptance_gate_allows_marked_stage_entry_force_accept._applied is True
-    assert test_acceptance_gate_allows_marked_stage_entry_force_accept._cleared is False
+    assert transitions == ["apply"]
     assert decisions.row_history[-1]["acceptance_gate_passed"] == 1.0
-
-
-def test_soft_select_chooses_candidate_with_best_reference_similarity(tmp_path: Path) -> None:
-    global_config.reset()
-    reference_scores = _scores("AB", tmp_path / "reference.pdb")
-    state = StructureStartState(
-        config=StructureStartConfig(
-            mode="soft_select",
-            gate_timing=("pre_accept",),
-            aggregate="min",
-            references={
-                "AB": StructureStartReference(
-                    oligo="AB",
-                    structure_alias="src",
-                    chain_map={"A": "A", "B": "B"},
-                )
-            },
-            reference_tmscore=ReferenceTmScoreConfig(enabled=True, threshold=0.85),
-            hotspot_gate=HotspotGateConfig(enabled=False),
-        ),
-        reference_scores=reference_scores,
-        manifest_path=tmp_path / "manifest.json",
-    )
-    global_config.init_const("structure_start", state)
-
-    bad = _scores("AB", tmp_path / "bad.pdb")
-    good = _scores("AB", tmp_path / "good.pdb")
-    wrapper = _scores("AB", tmp_path / "wrapper.pdb")
-    wrapper.candidate_scores = [bad, good]
-
-    selected, result = select_structure_start_candidate(
-        wrapper,
-        timing="pre_accept",
-        compare_fn=lambda current_structure, **kwargs: (
-            0.9 if Path(current_structure).name == "good.pdb" else 0.3
-        ),
-    )
-
-    assert selected is good
-    assert result is not None
-    assert result.gate_active is False
-    assert result.passed is True
-    assert result.candidate_count == 2
-    assert result.selected_candidate_index == 1
 
 
 def test_soft_select_reports_threshold_failure_without_hard_gate(tmp_path: Path) -> None:

@@ -1,21 +1,33 @@
 """Real-coordinate E2E regression with an independent C-alpha distance answer."""
 import csv
 import json
+import os
 import sqlite3
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import numpy as np
 import pytest
 from Bio.PDB import MMCIFParser
 
+from test_distribution import wheel_path
 
-def test_cpu_example_science_and_cli_outputs(tmp_path):
+
+def test_cpu_example_science_and_cli_outputs(tmp_path, wheel_path):
     root = Path(__file__).resolve().parents[1]
+    installed = tmp_path / "installed"
+    with zipfile.ZipFile(wheel_path) as archive:
+        archive.extractall(installed)
+    pythonpath = [str(installed)]
+    if os.environ.get("PYTHONPATH"):
+        pythonpath.append(os.environ["PYTHONPATH"])
+    environment = {**os.environ, "PYTHONPATH": os.pathsep.join(pythonpath)}
+
     out = tmp_path / "result"
     command = [sys.executable, str(root / "examples/01_cpu_reproduce.py"), "--out-dir", str(out)]
-    result = subprocess.run(command, cwd=tmp_path, text=True, capture_output=True)
+    result = subprocess.run(command, cwd=tmp_path, env=environment, text=True, capture_output=True)
     assert result.returncode == 0, result.stdout + result.stderr
     with (out / "raw/9tp_geometry/001_run/scores.csv").open() as handle:
         row = next(csv.DictReader(handle))
@@ -42,6 +54,6 @@ def test_cpu_example_science_and_cli_outputs(tmp_path):
     assert (out / "report/posthoc_report.md").is_file()
 
     # Rerunning into an existing directory must leave the completed result intact.
-    refused = subprocess.run(command, cwd=tmp_path, text=True, capture_output=True)
+    refused = subprocess.run(command, cwd=tmp_path, env=environment, text=True, capture_output=True)
     assert refused.returncode == 2
     assert "Output already exists" in refused.stderr

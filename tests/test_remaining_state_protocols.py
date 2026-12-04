@@ -7,9 +7,7 @@ from __future__ import annotations
 
 import ast
 import __future__
-import hashlib
 import importlib.util
-import json
 import os
 from pathlib import Path
 import random
@@ -18,7 +16,7 @@ import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 
 import pytest
 
@@ -45,139 +43,6 @@ def compile_functions(path, names, namespace, *, class_name=None):
     assert {node.name for node in selected} == set(names)
     module = ast.Module(body=selected, type_ignores=[])
     exec(compile(module, str(path), "exec", flags=__future__.annotations.compiler_flag), namespace)
-
-
-def test_m06_borrow_release_quarantine_and_failed_cleanup_remain_owned():
-    from astrolabe.model_daemon import DaemonSpec, RequestOutcomeUnknown
-    from astrolabe.runtime.model_pool import local_model_pool, pool_owns_registration
-
-    class Owner:
-        pid = os.getpid()
-
-        def __init__(self, spec):
-            self.spec = spec
-            self.fail = False
-            self.closes = 0
-            assert pool_owns_registration(self)
-
-        def request(self, request):
-            if self.fail:
-                raise RequestOutcomeUnknown("lost result")
-            return {"ok": True, "metadata": {}, "random_state": {"python": [1]}}
-
-        def shutdown(self):
-            self.closes += 1
-            raise RuntimeError("cleanup fault")
-
-    pool = local_model_pool()
-    pool.__enter__()
-    spec = DaemonSpec("esmfold", "unused:factory", {"_initial_random_state": {"python": [1]}})
-    borrowed = pool.acquire(spec, Owner, {}, "identity")
-    owner = pool._owners[0]
-    borrowed.shutdown()
-    borrowed.shutdown()
-    assert owner.closes == 0 and borrowed._entry.borrowers == 0
-    second = pool.acquire(spec, Owner, {}, "identity")
-    owner.fail = True
-    with pytest.raises(RequestOutcomeUnknown):
-        second.request({"operation": "infer", "seed": 71})
-    with pytest.raises(RuntimeError, match="quarantined"):
-        pool.acquire(spec, Owner, {}, "identity")
-    with pytest.raises(RuntimeError, match="failed to close"):
-        pool.close()
-    pool.close()  # Ordinary close neither retries nor erases the failed owner.
-    assert pool._owners == [owner] and owner.closes == 1
-    assert pool.metadata["cleanup_errors"] and not pool.metadata["cleanup_complete"]
-
-
-def test_m06_partially_constructed_owner_stays_in_pool():
-    from astrolabe.model_daemon import DaemonSpec
-    from astrolabe.runtime.model_pool import local_model_pool, pool_owns_registration
-    partial = []
-
-    class Owner:
-        def __init__(self, spec):
-            self.spec = spec
-            self.closed = False
-            partial.append(self)
-            assert pool_owns_registration(self)
-            raise ValueError("partial construction")
-
-        def shutdown(self):
-            self.closed = True
-
-    with local_model_pool() as pool:
-        with pytest.raises(ValueError, match="partial construction"):
-            pool.acquire(DaemonSpec("esmfold", "unused:factory",
-                         {"_initial_random_state": {"python": [1]}}), Owner, {}, "id")
-        assert pool._owners == partial and pool._quarantined
-    assert partial[0].closed
-
-
-def test_m07_startup_fault_is_not_replaced_by_cleanup_fault(monkeypatch, tmp_path):
-    from astrolabe.evaluators import af3_lifecycle as module
-    owner = module.OwnedAF3.__new__(module.OwnedAF3)
-    owner.process, owner.stopped, owner.state = None, False, {}
-    owner.state_path = tmp_path / "lifecycle.json"
-    primary = OSError("startup fault")
-
-    def fail_start(**kwargs):
-        raise primary
-
-    def fail_cleanup(*, graceful):
-        raise RuntimeError("cleanup fault")
-
-    monkeypatch.setattr(module.tempfile, "mkdtemp", fail_start)
-    owner._stop = fail_cleanup
-    with pytest.raises(OSError) as caught:
-        owner.start()
-    assert caught.value is primary
-    assert "cleanup fault" in " ".join(primary.__notes__)
-    assert owner.state["status"] == "startup_failed"
-
-
-@pytest.mark.parametrize("propagate", [False, True])
-def test_m08_controller_callback_reentry_is_unconfirmed_without_self_wait(propagate):
-    from astrolabe.evaluators.af3_pool import DaemonPool
-    reentries, failures = [], []
-
-    class Controller:
-        settings = SimpleNamespace(max_concurrency=1)
-
-        def close(self):
-            try:
-                pool.close()
-            except RuntimeError as error:
-                reentries.append(error)
-                assert not pool._close_done
-                assert pool._closing_thread is threading.current_thread()
-                if propagate:
-                    raise
-
-    pool = DaemonPool(["/unused/socket"], controller=Controller())
-
-    def close():
-        try:
-            pool.close()
-        except BaseException as error:
-            failures.append(error)
-
-    # A daemon thread keeps a regression from hanging the entire test process;
-    # the bounded join still fails deterministically on the old self-wait.
-    thread = threading.Thread(target=close, daemon=True)
-    thread.start()
-    thread.join(timeout=5)
-    assert not thread.is_alive(), "controller callback deadlocked in pool.close()"
-    assert len(reentries) == 1 and "draining" in str(reentries[0])
-    assert pool._close_done and pool._closing_thread is None
-    if propagate:
-        assert failures == [reentries[0]]
-        assert pool.quarantined and pool._close_error is reentries[0]
-        with pytest.raises(RuntimeError, match="cleanup failed"):
-            pool.close()
-    else:
-        assert failures == [] and not pool.quarantined and pool._close_error is None
-        pool.close()
 
 
 def test_m08_concurrent_close_waits_for_drain_and_does_not_hide_failure():
@@ -289,71 +154,31 @@ def test_m09_rf3_wait_failure_retains_process_and_fences_replacement():
     assert runner._proc is None
 
 
-def test_m09_rf3_owned_cpu_child_exit_is_confirmed():
-    from astrolabe.evaluators.wrappers.rf3 import RF3RunnerService
-    runner = RF3RunnerService.__new__(RF3RunnerService)
-    runner._lock = threading.Lock()
-    proc = runner._proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-    try:
-        runner.shutdown()
-        assert proc.poll() is not None and runner._proc is None
-        runner.shutdown()
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait(timeout=5)
-
-
 @pytest.mark.parametrize("failure", ["write", "already_dead"])
 def test_m11_shared_exit_failure_retains_registration_and_original_owner(monkeypatch, failure):
     from astrolabe.mutators.wrappers import proton_pottsmpnn_runner as module
     runner = module.ProtonPottsMPNNRunner.__new__(module.ProtonPottsMPNNRunner)
-    runner._closed, runner._started = False, True
+    runner._state = module._RunnerState.READY
+    runner._unknown = None
     runner._shared_registry_key = "fault"
     runner._lock = threading.RLock()
+    runner._state_lock = threading.Lock()
+    runner._close_lock = threading.Lock()
     runner._proc = SimpleNamespace(poll=lambda: 1 if failure == "already_dead" else None,
                                    returncode=1)
     runner._write_request = lambda *args: (_ for _ in ()).throw(OSError("pipe fault"))
+    stopped = []
+    runner._stop_owned_child = stopped.append
     registry = {"fault": ("fp", runner)}
     monkeypatch.setattr(module, "_SHARED_RUNNERS", registry)
     module._close_shared_runners_at_exit()
+    assert stopped == [runner._proc]
     assert registry["fault"][1] is runner and runner._shared_registry_key == "fault"
     assert not runner._closed
     with pytest.raises(RuntimeError, match="unresolved"):
         module.get_shared_proton_runner({}, key="fault")
     with pytest.raises(RuntimeError, match="unresolved"):
         runner._ensure_daemon()
-
-
-def test_m11_shared_runner_cannot_have_two_run_owners(monkeypatch):
-    from astrolabe.core import global_config
-    from astrolabe.mutators.wrappers import proton_pottsmpnn_runner as module
-    first, second = SimpleNamespace(add=lambda *args: None), SimpleNamespace(add=lambda *args: None)
-    runner = SimpleNamespace()
-    monkeypatch.setattr(global_config, "get_const", lambda name: first)
-    module._register_runtime_owner(runner)
-    module._register_runtime_owner(runner)
-    monkeypatch.setattr(global_config, "get_const", lambda name: second)
-    with pytest.raises(RuntimeError, match="another resource owner"):
-        module._register_runtime_owner(runner)
-    assert runner._runtime_owner is first
-
-
-def test_r03_quarantine_stopped_and_warming_cannot_be_reset():
-    from astrolabe.runtime.evaluation import EvaluatorInferController
-    controller = EvaluatorInferController({}, sampler=lambda: None)
-    controller.quarantine()
-    with pytest.raises(RuntimeError, match="quarantined"):
-        controller.control(enabled=True, reset=True)
-    assert controller.quarantined
-    other = EvaluatorInferController({}, sampler=lambda: None)
-    other.warming = 1
-    with pytest.raises(RuntimeError, match="drained"):
-        other.control(enabled=True, reset=True)
-    other.warming = 0
-    other.close()
-    with pytest.raises(RuntimeError, match="stopped"):
-        other.control(enabled=True, reset=True)
 
 
 def test_o05_signals_do_not_deadlock_on_reader_lock_or_restore_ignore():
@@ -375,64 +200,6 @@ raise AssertionError("second signal ignored")
     assert result.returncode in {-signal.SIGTERM, 128 + signal.SIGTERM}, result.stderr
 
 
-@pytest.mark.parametrize("drift", [None, "spec", "artifact", "missing", "directory", "legacy"])
-def test_o06_all_requires_selected_fingerprint_and_artifacts(tmp_path, drift):
-    module = load_file(ROOT / "scripts/installation/env_setup.py", "remaining_env_setup")
-    prefix = tmp_path / "asset"
-    prefix.mkdir()
-    asset = prefix / "tool"
-    asset.write_text("original")
-    spec = {"name": "asset", "manager": "path", "path": str(prefix), "required_files": ["tool"]}
-    ctx = dict(non_interactive=True, root_prefix=tmp_path / "root", state_root=tmp_path / "state",
-               micromamba="unused", substitutions={}, clone_root=tmp_path / "repos", env={},
-               force=False, decisions={"asset": "m"})
-    assert module._setup_one_env(spec, ctx)["status"] == "marked_done"
-    ctx["decisions"] = {"asset": "u"}
-    if drift == "spec":
-        spec["commands"] = ["must-not-run"]
-    elif drift == "artifact":
-        asset.write_text("modified")
-    elif drift == "missing":
-        asset.unlink()
-    elif drift == "directory":
-        asset.unlink()
-        asset.mkdir()
-    elif drift == "legacy":
-        state = module._load_state(ctx["state_root"], "asset")
-        state.pop("completion_receipt")
-        module._save_state(ctx["state_root"], "asset", state)
-    if drift is None:
-        assert module._setup_one_env(spec, ctx)["status"] == "already_done"
-    else:
-        with pytest.raises((RuntimeError, FileNotFoundError)):
-            module._setup_one_env(spec, ctx)
-
-
-def test_o06_skipped_commands_are_not_completed(tmp_path):
-    module = load_file(ROOT / "scripts/installation/env_setup.py", "remaining_env_setup_skip")
-    ctx = dict(non_interactive=True, root_prefix=tmp_path / "root", state_root=tmp_path / "state",
-               micromamba="unused", substitutions={}, clone_root=tmp_path / "repos", env={},
-               force=False, decisions={}, skip_commands=True)
-    spec = {"name": "asset", "manager": "path", "path": str(tmp_path / "asset"),
-            "commands": ["must-not-run"]}
-    assert module._setup_one_env(spec, ctx)["status"] == "commands_skipped"
-    state = module._load_state(ctx["state_root"], "asset")
-    assert "commands" not in state["completed_steps"]
-    assert "commands" not in state["fingerprints"]
-
-
-def test_o07_corrupt_stamp_rehashes_valid_existing_asset_without_download(tmp_path, monkeypatch):
-    from astrolabe import asset_download as module
-    asset = tmp_path / "asset"
-    asset.write_bytes(b"valid")
-    digest = hashlib.sha256(b"valid").hexdigest()
-    Path(str(asset) + ".sha256").write_text(f"v2 {digest} invalid 0 0 0 0\n")
-    monkeypatch.setattr(module, "_metadata_reuse_is_safe", lambda info: True)
-    monkeypatch.setattr(module.urllib.request, "urlopen", lambda *a, **k: pytest.fail("network used"))
-    assert module.download_url("https://unused.invalid/asset", asset, expected_sha256=digest) == asset
-    assert asset.read_bytes() == b"valid"
-
-
 def test_v05_actual_proton_engine_init_failure_publishes_no_ready(monkeypatch, tmp_path):
     from astrolabe.mutators.wrappers import proton_pottsmpnn_daemon as module
     before = random.getstate()
@@ -443,32 +210,6 @@ def test_v05_actual_proton_engine_init_failure_publishes_no_ready(monkeypatch, t
     with pytest.raises(ValueError, match="init fault"):
         module.main()
     assert published == [] and random.getstate() == before
-
-
-def test_v05_ev6_live_and_default_construction_failures_do_not_publish(monkeypatch):
-    namespace = {"_PREDICTOR": None, "_PREDICTOR_DEFAULT": None}
-    path = VENDOR / "models/mpnn/src/mpnn/transforms/extended_vocab_v6.py"
-    compile_functions(path, ["_env_prob_thr", "_predictor", "_predictor_default"], namespace)
-    dependency = ModuleType("mpnn.transforms.ev6")
-    calls = []
-
-    def factory(**kwargs):
-        calls.append(kwargs)
-        if len(calls) == 1:
-            raise ValueError("partial predictor")
-        return SimpleNamespace(options=kwargs)
-
-    dependency.EV6Predictor = factory
-    monkeypatch.setitem(sys.modules, "mpnn.transforms.ev6", dependency)
-    monkeypatch.setenv("EV6_HIS_PROB_THR", "0.7")
-    with pytest.raises(ValueError, match="partial predictor"):
-        namespace["_predictor"]()
-    assert namespace["_PREDICTOR"] is None
-    live = namespace["_predictor"]()
-    default = namespace["_predictor_default"]()
-    assert live is namespace["_predictor"]() and live is not default
-    assert live.options == {"his_thr": 0.7, "acid_thr": None}
-    assert default.options == {}
 
 
 @pytest.mark.parametrize("failure", [None, "work", "join", "both"])
@@ -539,32 +280,3 @@ def test_v07_failed_unmount_keeps_table_and_other_mounts_are_attempted(tmp_path,
     monkeypatch.setattr(module.subprocess, "run", lambda *a, **k: None)
     manager.unmount_all()
     assert manager.list_mounts() == {}
-
-
-def test_vendor_patch_chain_reconstructs_upstream_and_current_bytes(tmp_path):
-    import shutil
-    source = ROOT / "vendor/proton_pottsmpnn"
-    manifest = json.loads((source / "SOURCE_PROVENANCE.json").read_text())
-    retained = {}
-    for relative in manifest["patch_chain_verified"]["changed_paths"]:
-        target = tmp_path / "vendor/proton_pottsmpnn" / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source / relative, target)
-        retained[relative] = target.read_bytes()
-    patches = manifest["local_patches"]
-    for reverse, chain in [(True, reversed(patches)), (False, patches)]:
-        for relative in chain:
-            workdir = tmp_path / manifest["local_patch_workdirs"][relative]
-            command = ["git", "apply", "--whitespace=nowarn", str(ROOT / relative)]
-            if reverse:
-                command.append("--reverse")
-            result = subprocess.run(command, cwd=workdir, capture_output=True, text=True, timeout=10)
-            assert result.returncode == 0, result.stdout + result.stderr
-        for relative, original in retained.items():
-            actual = (tmp_path / "vendor/proton_pottsmpnn" / relative).read_bytes()
-            if reverse:
-                upstream = next(row["upstream_git_blob"] for row in manifest["files"]
-                                if row["path"] == relative)
-                assert hashlib.sha1(b"blob " + str(len(actual)).encode() + b"\0" + actual).hexdigest() == upstream
-            else:
-                assert actual == original

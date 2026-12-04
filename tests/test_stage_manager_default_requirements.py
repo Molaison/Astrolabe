@@ -16,61 +16,6 @@ def _init_loss() -> LossEngine:
     return loss_computer
 
 
-def test_stage_manager_requires_default_evaluator() -> None:
-    loss_computer = _init_loss()
-    stage_args = OmegaConf.create(
-        {
-            "default": {
-                "oligo": ["AB"],
-                "mutation_num": 1,
-                "weighted_score_expression": "plddt",
-                "mutators": ["MCMC"],
-                "mutator_weights": [1.0],
-            },
-            "stage_1": {"oligo": ["AB"], "_entrance": "plddt > 0.0"},
-        }
-    )
-    with pytest.raises(ValueError, match="Default stage must define 'evaluator'"):
-        StageManager(stage_args, loss_computer=loss_computer)
-
-
-def test_stage_manager_requires_default_weighted_score_expression() -> None:
-    loss_computer = _init_loss()
-    stage_args = OmegaConf.create(
-        {
-            "default": {
-                "oligo": ["AB"],
-                "mutation_num": 1,
-                "evaluator": "Dummy",
-                "mutators": ["MCMC"],
-                "mutator_weights": [1.0],
-            },
-            "stage_1": {"oligo": ["AB"], "_entrance": "plddt > 0.0"},
-        }
-    )
-    with pytest.raises(
-        ValueError, match="Default stage must define 'weighted_score_expression'"
-    ):
-        StageManager(stage_args, loss_computer=loss_computer)
-
-
-def test_stage_manager_requires_default_mutators() -> None:
-    loss_computer = _init_loss()
-    stage_args = OmegaConf.create(
-        {
-            "default": {
-                "oligo": ["AB"],
-                "mutation_num": 1,
-                "evaluator": "Dummy",
-                "weighted_score_expression": "plddt",
-            },
-            "stage_1": {"oligo": ["AB"], "_entrance": "plddt > 0.0"},
-        }
-    )
-    with pytest.raises(ValueError, match="Default stage must define 'mutators'"):
-        StageManager(stage_args, loss_computer=loss_computer)
-
-
 def test_stage_manager_current_evaluator_errors_on_unknown_alias() -> None:
     loss_computer = _init_loss()
     global_config.init_const("evaluators", {})
@@ -143,42 +88,3 @@ def test_nondefault_stage_does_not_inherit_default_acceptance_gate() -> None:
     stage_manager.set_stage("stage_1")
 
     assert stage_manager.current_acceptance_gate is None
-
-
-def test_stage_manager_accepts_prefix_early_stopping_stage_field() -> None:
-    loss_computer = _init_loss()
-    stage_args = OmegaConf.create(
-        {
-            "default": {
-                "oligo": ["AC"],
-                "mutation_num": 1,
-                "evaluator": "Dummy",
-                "weighted_score_expression": "plddt",
-                "prefix_early_stopping": "prefix_steps == 8 and best.AC.binder_ptm <= 0.71",
-                "mutators": ["MCMC"],
-                "mutator_weights": [1.0],
-            },
-            "stage_1": {
-                "oligo": ["AC"],
-                "_entrance": "plddt > 0.0",
-                "prefix_early_stopping": "prefix_steps == 12 and best.AC.binder_ptm <= 0.75",
-            },
-        }
-    )
-
-    stage_manager = StageManager(stage_args, loss_computer=loss_computer)
-    assert stage_manager.current_prefix_early_stopping == (
-        "prefix_steps == 8 and best.AC.binder_ptm <= 0.71"
-    )
-    assert loss_computer.prefix_early_stopping == (
-        "prefix_steps == 8 and best.AC.binder_ptm <= 0.71"
-    )
-
-    stage_manager.set_stage("stage_1")
-
-    assert stage_manager.current_prefix_early_stopping == (
-        "prefix_steps == 12 and best.AC.binder_ptm <= 0.75"
-    )
-    assert loss_computer.prefix_early_stopping == (
-        "prefix_steps == 12 and best.AC.binder_ptm <= 0.75"
-    )

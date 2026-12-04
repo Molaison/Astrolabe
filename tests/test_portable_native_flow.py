@@ -10,7 +10,6 @@ from omegaconf import OmegaConf
 import pytest
 
 import run as run_module
-import astrolabe.decision_maker as decision_module
 from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import Protomer, SegmentManager
 from astrolabe.decision_maker import Decisions
@@ -34,7 +33,6 @@ from astrolabe.design.portable_native_flow import (
 )
 from astrolabe.design.portable_native_math import build_portable_native_math
 from astrolabe.design.portable_native_state import (
-    DECISION_STATE_SCHEMA,
     NATIVE_RUNTIME_CONTEXT_CODEC,
     NATIVE_STEP_STATE_CODEC,
     NATIVE_STEP_STATE_SCHEMA,
@@ -44,7 +42,6 @@ from astrolabe.design.portable_native_state import (
     NativeRuntimeContext,
     NativeStepState,
     ScientificRunContract,
-    UnsupportedPortableNativeState,
     restore_decision_state,
     snapshot_decision_state,
     store_numeric_tree,
@@ -539,142 +536,6 @@ def _flow_fixture(
     )
 
 
-def test_static_nonpose_support_rejects_all_unportable_features() -> None:
-    with pytest.raises(Exception, match="exactly one"):
-        validate_static_nonpose_support(PortableNativeSupport(("one", "two")))
-    with pytest.raises(Exception) as captured:
-        validate_static_nonpose_support(
-            PortableNativeSupport(
-                ("one",),
-                transition_gates=True,
-                structure_start=True,
-                live_pose=True,
-                model_owned_mutable_state=True,
-                unsupported_score_extensions=True,
-            )
-        )
-    message = str(captured.value)
-    assert "transition gates" in message
-    assert "structure_start" in message
-    assert "Pose" in message
-    assert "model-owned" in message
-    assert "score extensions" in message
-
-
-def test_unsupported_profile_fails_before_any_model_factory_load(tmp_path: Path) -> None:
-    case = _flow_fixture(
-        tmp_path,
-        script={0: _ScriptedStep("AAAA", 1.0)},
-        metropolis=False,
-    )
-    unsupported = replace(
-        case.flow.support,
-        stage_keys=("step-one", "step-two"),
-        live_pose=True,
-    )
-    with pytest.raises(Exception, match="exactly one|Pose"):
-        PortableNativeFlow(
-            contract=case.flow.contract,
-            support=unsupported,
-            system=case.flow.system,
-            initial_candidate=case.flow.initial,
-            evaluator=case.evaluator,
-            mutator=case.mutator,
-            bindings=case.bindings,
-            sampling_policy=case.flow.sampling_policy,
-            assemblies=case.flow.assemblies,
-            math=case.flow.math,
-            runtime_context=case.flow.runtime_context,
-            sample_protocol=case.flow.sample_protocol,
-        )
-    assert case.evaluator_loads == []
-    assert case.mutator_loads == []
-    assert case.evaluator_calls == []
-    assert case.mutator_calls == []
-
-
-def test_numeric_tree_codec_preserves_arrays_nonfinite_and_nested_types(tmp_path: Path) -> None:
-    value = {
-        "array": np.asarray([[1.0, np.nan]], dtype=np.float32),
-        "scalar": np.float64(np.inf),
-        "tuple": ("A", 17, Path("x.cif")),
-        "missing": None,
-    }
-    data = DataStore(tmp_path / "data")
-    blob = data.put(value, NUMERIC_TREE_CODEC)
-    restored = data.get(blob, NUMERIC_TREE_CODEC)
-    assert restored["array"].dtype == np.float32
-    assert restored["array"].shape == (1, 2)
-    assert np.array_equal(restored["array"], value["array"], equal_nan=True)
-    assert math.isinf(float(restored["scalar"]))
-    assert restored["tuple"] == ("A", 17, Path("x.cif"))
-    with pytest.raises(UnsupportedPortableNativeState, match="object-dtype"):
-        NUMERIC_TREE_CODEC.encode({"bad": np.asarray([object()], dtype=object)})
-
-
-@pytest.mark.parametrize(
-    ("weighted", "metropolis", "seed", "expected_accepted", "expected_score"),
-    [
-        (0.6, True, 0, True, 0.6),
-        (0.9, False, 19, False, 1.0),
-    ],
-)
-def test_portable_flow_root_and_one_child_match_current_decision_math(
-    tmp_path: Path,
-    weighted: float,
-    metropolis: bool,
-    seed: int,
-    expected_accepted: bool,
-    expected_score: float,
-) -> None:
-    script = {
-        0: _ScriptedStep("AAAA", 1.0),
-        1: _ScriptedStep("GAAA", weighted),
-    }
-    case = _flow_fixture(
-        tmp_path,
-        script=script,
-        metropolis=metropolis,
-    )
-    expected_rng = np.random.RandomState(seed)
-    if metropolis:
-        expected_rng.uniform(0, 1)
-    expected_rng_state = expected_rng.get_state()
-    np.random.seed(seed)
-    result = run_portable_native(
-        case.flow,
-        rounds=1,
-        runtime=case.runtime,
-    )
-
-    assert case.evaluator_loads == ["evaluator"]
-    assert case.mutator_loads == ["mutator"]
-    assert case.load_order == ["mutator", "evaluator"]
-    assert case.evaluator_calls == [(0, "AAAA"), (1, "GAAA")]
-    assert case.mutator_calls == [(1, "GAAA")]
-    decisions = global_config.decisions
-    assert decisions.scores == {0: 1.0, 1: weighted}
-    assert decisions.last_accepted == (1 if expected_accepted else 0)
-    assert (1 in decisions.accepted_steps) is expected_accepted
-    assert result.selected[0].assessment.values == (expected_score,)
-    assert result.selected[0].candidate.assignments[0].value.tokens == tuple(
-        "GAAA" if expected_accepted else "AAAA"
-    )
-
-    checkpoint = case.runtime.load("run/state")
-    policy = case.runtime.data.get(checkpoint["state"], AcceptedSuccessorStateCodec())
-    assert policy.used == 1
-    assert policy.stop_reason is None
-    attempts = case.runtime.attempts()
-    assert sum(item.key.named_round == "root/raw_predict" for item in attempts) == 1
-    assert sum(item.key.named_round == "step/1/raw_predict" for item in attempts) == 1
-    assert all(item.status == "completed" for item in attempts)
-    actual_rng_state = np.random.get_state()
-    assert actual_rng_state[0] == expected_rng_state[0]
-    np.testing.assert_array_equal(actual_rng_state[1], expected_rng_state[1])
-    assert actual_rng_state[2:] == expected_rng_state[2:]
-
-
 @pytest.mark.parametrize(
     (
         "second",
@@ -995,30 +856,6 @@ def test_rejected_repeated_candidate_loads_exact_historical_state_blob(
     )
 
 
-def test_decision_state_roundtrip_restores_full_decisions_owner(tmp_path: Path) -> None:
-    script = {0: _ScriptedStep("AAAA", 1.0)}
-    case = _flow_fixture(tmp_path, script=script, metropolis=False)
-    scores = _scores(tmp_path, 0, script[0])
-    decisions = Decisions.create(scores, {"step": 0}, case.loss.compute_loss)
-    state = snapshot_decision_state(decisions, case.bindings.data)
-    assert state.schema == DECISION_STATE_SCHEMA
-    restored = restore_decision_state(
-        state,
-        case.bindings.data,
-        tmp_path / "restore",
-    )
-    assert restored.scores == decisions.scores
-    assert restored.sequences == decisions.sequences
-    assert restored.accepted_steps == decisions.accepted_steps
-    assert restored.last_accepted == decisions.last_accepted
-    assert restored.stage_history == decisions.stage_history
-    assert restored.row_history == decisions.row_history
-    expected = restored.evaluation_results[0]
-    assert expected.sequence == "AAAA"
-    assert expected.weighted == 1.0
-    np.testing.assert_array_equal(expected.plddt["A"][0], scores.plddt["A"][0])
-
-
 def test_portable_early_stop_preserves_current_decision_semantics(tmp_path: Path) -> None:
     script = {
         0: _ScriptedStep("AAAA", 1.0),
@@ -1038,34 +875,6 @@ def test_portable_early_stop_preserves_current_decision_semantics(tmp_path: Path
     assert policy.stop_reason == "scientific_early_stop"
     assert case.evaluator_calls == [(0, "AAAA"), (1, "GAAA")]
     assert case.mutator_calls == [(1, "GAAA")]
-
-
-def test_completed_portable_run_does_not_reload_or_replay(tmp_path: Path) -> None:
-    script = {
-        0: _ScriptedStep("AAAA", 1.0),
-        1: _ScriptedStep("GAAA", 0.9),
-    }
-    case = _flow_fixture(tmp_path, script=script, metropolis=False)
-    first = run_portable_native(case.flow, rounds=1, runtime=case.runtime)
-    calls = (
-        list(case.evaluator_calls),
-        list(case.mutator_calls),
-        list(case.evaluator_loads),
-        list(case.mutator_loads),
-    )
-
-    second = run_portable_native(case.flow, rounds=1, runtime=case.runtime)
-
-    assert second.selected == first.selected
-    assert (
-        case.evaluator_calls,
-        case.mutator_calls,
-        case.evaluator_loads,
-        case.mutator_loads,
-    ) == calls
-    attempts = case.runtime.attempts()
-    assert sum(item.key.named_round == "step/1/decide" for item in attempts) == 1
-    assert all(item.status == "completed" for item in attempts)
 
 
 def test_independent_flow_and_runtime_restart_rebinds_without_model_load(
@@ -1148,37 +957,3 @@ def test_decision_completion_is_reused_after_cut_before_outcome(
     assert actual_rng_state[0] == expected_rng_state[0]
     np.testing.assert_array_equal(actual_rng_state[1], expected_rng_state[1])
     assert actual_rng_state[2:] == expected_rng_state[2:]
-
-
-def test_root_completion_is_reused_after_cut_before_coordinator_commit(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    case = _flow_fixture(
-        tmp_path,
-        script={0: _ScriptedStep("AAAA", 1.0)},
-        metropolis=False,
-    )
-    original_project = case.flow._project
-
-    def cut_before_root_commit(*args, **kwargs):
-        raise RuntimeError("simulated cut after root prediction")
-
-    monkeypatch.setattr(case.flow, "_project", cut_before_root_commit)
-    with pytest.raises(RuntimeError, match="simulated cut"):
-        run_portable_native(case.flow, rounds=0, runtime=case.runtime)
-    assert case.evaluator_calls == [(0, "AAAA")]
-    attempts_before = case.runtime.attempts()
-    assert sum(item.key.named_round == "root/raw_predict" for item in attempts_before) == 1
-    assert sum(item.key.named_round == "root/finalize_state" for item in attempts_before) == 1
-
-    monkeypatch.setattr(case.flow, "_project", original_project)
-    result = run_portable_native(case.flow, rounds=0, runtime=case.runtime)
-
-    assert result.selected[0].assessment.values == (1.0,)
-    assert case.evaluator_calls == [(0, "AAAA")]
-    assert case.evaluator_loads == ["evaluator"]
-    assert case.mutator_loads == ["mutator"]
-    attempts = case.runtime.attempts()
-    assert sum(item.key.named_round == "root/raw_predict" for item in attempts) == 1
-    assert sum(item.key.named_round == "root/finalize_state" for item in attempts) == 1

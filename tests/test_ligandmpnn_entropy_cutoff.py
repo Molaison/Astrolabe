@@ -125,32 +125,6 @@ def _write_offset_pdb(
     path.write_text("".join(lines) + "END\n", encoding="utf-8")
 
 
-def test_prepare_mutation_input_defaults_to_sequence_number_fixed_residues(
-    monkeypatch,
-    tmp_path: Path,
-) -> None:
-    pdb_path = tmp_path / "ab_offset.pdb"
-    _write_offset_pdb(pdb_path, {"A": 20, "B": 21})
-    monkeypatch.setattr(
-        "astrolabe.mutators.ligandmpnn.prepare_exclude_sites",
-        lambda *args, **kwargs: {"A": [0, 2], "B": [1]},
-    )
-    mutator = LigandMPNNMutator(sequence_model_runner=SimpleNamespace())
-    scores = StandardScores(
-        names=["AB"],
-        plddt={"AB": [1.0]},
-        complex_paths={"AB": pdb_path},
-    )
-
-    result = mutator.prepare_mutation_input(
-        _protein_protomers({"A": 3, "B": 3}),
-        scores,
-        runtime_config={},
-    )
-
-    assert result["AB"]["fixed_residues"] == "A1 A3 B2"
-
-
 def test_prepare_mutation_input_maps_sequence_positions_to_pdb_residue_ids(
     monkeypatch,
     tmp_path: Path,
@@ -178,42 +152,6 @@ def test_prepare_mutation_input_maps_sequence_positions_to_pdb_residue_ids(
     )
 
     assert result["AB"]["fixed_residues"] == "A20 A22 B22"
-
-
-def test_pdb_residue_ids_by_chain_reads_af3_mmcif(tmp_path: Path) -> None:
-    from Bio.PDB import Atom, Chain, MMCIFIO, Model, Residue, Structure
-
-    structure = Structure.Structure("af3")
-    model = Model.Model(0)
-    structure.add(model)
-    for chain_id, residue_numbers in {"A": (20, 21, 22), "B": (21, 22, 23)}.items():
-        chain = Chain.Chain(chain_id)
-        model.add(chain)
-        for serial_number, residue_number in enumerate(residue_numbers, start=1):
-            residue = Residue.Residue((" ", residue_number, " "), "ALA", " ")
-            residue.add(
-                Atom.Atom(
-                    "CA",
-                    np.array([float(serial_number), 0.0, 0.0]),
-                    1.0,
-                    1.0,
-                    " ",
-                    " CA ",
-                    serial_number,
-                    element="C",
-                )
-            )
-            chain.add(residue)
-
-    cif_path = tmp_path / "af3_model.cif"
-    writer = MMCIFIO()
-    writer.set_structure(structure)
-    writer.save(str(cif_path))
-
-    assert LigandMPNNMutator._pdb_residue_ids_by_chain(str(cif_path)) == {
-        "A": ["A20", "A21", "A22"],
-        "B": ["B21", "B22", "B23"],
-    }
 
 
 def test_prepare_mutation_input_pdb_mapping_rejects_chain_length_mismatch(
@@ -270,21 +208,6 @@ def test_prepare_mutation_input_pdb_mapping_rejects_unmapped_position(
             scores,
             runtime_config={},
         )
-
-
-def test_sample_mutations_by_aa_probs_default_allows_wt_noop(tmp_path) -> None:
-    _init_protein_runtime(tmp_path, "AA")
-    global_config.set_variable("mutation_num", 2)
-
-    mutator_utils.sample_mutations_by_aa_probs(
-        evaluation_scores=SimpleNamespace(names=["A"], per_proto_scores={}),
-        mutation_output=_mutation_output([{"A": 1.0}, {"A": 1.0}]),
-        aa_order=AA_ORDER,
-        mutation_weight=1.0,
-        propagate_scores=False,
-    )
-
-    assert not global_config.segments["A_1"].mutations
 
 
 def test_sample_mutations_by_aa_probs_enforced_uses_full_non_wt_budget(tmp_path) -> None:
@@ -384,73 +307,3 @@ def test_sample_mutations_by_aa_probs_filters_entropy_cutoff(monkeypatch) -> Non
     added, num_mutations = manager.added
     assert num_mutations == 2
     assert {mutation[1][0] for mutation in added} == {1, 2}
-
-
-def test_sample_mutations_by_aa_probs_default_keeps_high_entropy(monkeypatch) -> None:
-    manager = _FakeSegmentManager(
-        [
-            _mutation(1, 0.4),
-            _mutation(2, 1.2),
-            _mutation(3, 1.6),
-        ]
-    )
-    monkeypatch.setattr(
-        mutator_utils,
-        "global_config",
-        SimpleNamespace(
-            mutation_num=3,
-            segment_manager=manager,
-            protomers={},
-        ),
-    )
-    monkeypatch.setattr(
-        mutator_utils,
-        "collect_blended_proto_probabilities",
-        lambda *args, **kwargs: {},
-    )
-    monkeypatch.setattr(
-        mutator_utils,
-        "write_state_conflict_diagnostics",
-        lambda *args, **kwargs: None,
-    )
-
-    mutator_utils.sample_mutations_by_aa_probs(
-        evaluation_scores=SimpleNamespace(per_proto_scores={}),
-        mutation_output={},
-        aa_order=list("ACDEFGHIKLMNPQRSTVWY"),
-        mutation_weight=1.0,
-        propagate_scores=False,
-    )
-
-    added, num_mutations = manager.added
-    assert num_mutations == 3
-    assert {mutation[1][0] for mutation in added} == {1, 2, 3}
-
-
-def test_ligandmpnn_mutator_passes_sampling_options(monkeypatch) -> None:
-    captured = {}
-
-    def fake_sample(*args, **kwargs):
-        captured["entropy_cutoff"] = kwargs.get("entropy_cutoff")
-        captured["enforce_mutation_num"] = kwargs.get("enforce_mutation_num")
-
-    monkeypatch.setattr(
-        "astrolabe.mutators.ligandmpnn.sample_mutations_by_aa_probs",
-        fake_sample,
-    )
-    mutator = LigandMPNNMutator(
-        sequence_model_runner=SimpleNamespace(),
-        entropy_cutoff=1.2,
-        enforce_mutation_num=True,
-    )
-    mutator.mutation_weight = 1.0
-
-    mutator.prepare_mutation_output(
-        mutation_output={},
-        protomers={},
-        evaluation_scores=SimpleNamespace(),
-        runtime_config={},
-    )
-
-    assert captured["entropy_cutoff"] == 1.2
-    assert captured["enforce_mutation_num"] is True

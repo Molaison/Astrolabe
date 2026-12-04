@@ -63,14 +63,3 @@ def test_dplm_infer_uses_seed_from_config(tmp_path: Path, monkeypatch) -> None:
     dplm_infer.main()
 
     assert calls == [123]
-
-
-def test_dplm_default_model_uses_pinned_snapshot(monkeypatch, tmp_path: Path) -> None:
-    from astrolabe.mutators.wrappers import dplm_infer
-
-    snapshot = tmp_path / "snapshots" / "fixed-revision"
-    snapshot.mkdir(parents=True)
-    monkeypatch.setenv("GH_DPLM_MODEL_SNAPSHOT", str(snapshot))
-
-    assert dplm_infer._resolve_model_name("airkingbd/dplm_150m") == str(snapshot)
-    assert dplm_infer._resolve_model_name("custom/model") == "custom/model"

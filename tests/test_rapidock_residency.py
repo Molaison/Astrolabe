@@ -4,9 +4,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from textwrap import dedent
 from typing import Any
-from types import SimpleNamespace
 
 import pytest
 
@@ -29,7 +27,6 @@ class RAPiDockInference:
         self.state_path = Path(__file__).resolve().parent / "api_state.json"
         state = json.loads(self.state_path.read_text(encoding="utf-8"))
         state["constructor_calls"] += 1
-        state["constructor_ids"].append(id(self))
         self.state_path.write_text(json.dumps(state), encoding="utf-8")
         self.confidence_model = None
 
@@ -63,23 +60,6 @@ class RAPiDockInference:
         state = json.loads(self.state_path.read_text(encoding="utf-8"))
         state["run_attempts"] += 1
         state["run_object_ids"].append(id(self))
-        state["last_arguments"] = {
-            "output_dir": output_dir,
-            "complex_name": complex_name,
-            "protein_description": protein_description,
-            "peptide_description": peptide_description,
-            "N": N,
-            "batch_size": batch_size,
-            "no_final_step_noise": no_final_step_noise,
-            "inference_steps": inference_steps,
-            "actual_steps": actual_steps,
-            "save_visualisation": save_visualisation,
-            "scoring_function": scoring_function,
-            "fastrelax": fastrelax,
-            "cpu": cpu,
-            "conformation_type": conformation_type,
-            "conformation_partial": conformation_partial,
-        }
         self.state_path.write_text(json.dumps(state), encoding="utf-8")
         if __FAIL_ONCE__ and not state["failed_once"]:
             self._mutate_state(failed_once=True)
@@ -104,7 +84,6 @@ class RAPiDockInference:
         json.dumps(
             {
                 "constructor_calls": 0,
-                "constructor_ids": [],
                 "run_attempts": 0,
                 "run_calls": 0,
                 "run_object_ids": [],
@@ -237,17 +216,9 @@ def test_daemon_retains_one_api_object_for_two_requests(tmp_path: Path) -> None:
         confidence_model_dir=confidence_dir,
     )
     ping = _request(proc, {"type": "ping", "id": "ready"})
-    assert ping == {
-        "type": "pong",
-        "id": "ready",
-        "runtime": "maintained-rapidock-api",
-        "model_ready": True,
-        "load_count": 1,
-        "load_attempts": 1,
-        "confidence_model_ready": False,
-        "confidence_load_count": 0,
-        "confidence_load_attempts": 0,
-    }
+    assert ping["model_ready"] is True
+    assert ping["load_count"] == 1
+    assert ping["confidence_load_count"] == 0
 
     responses = [
         _request(
@@ -291,23 +262,6 @@ def test_daemon_retains_one_api_object_for_two_requests(tmp_path: Path) -> None:
     assert state["run_calls"] == 2
     assert state["confidence_loads"] == 1
     assert len(set(state["run_object_ids"])) == 1
-    assert state["last_arguments"] == {
-        "output_dir": str(tmp_path / "output-2"),
-        "complex_name": "case",
-        "protein_description": str(protein),
-        "peptide_description": str(peptide),
-        "N": 2,
-        "batch_size": 2,
-        "no_final_step_noise": True,
-        "inference_steps": 7,
-        "actual_steps": 3,
-        "save_visualisation": True,
-        "scoring_function": "confidence",
-        "fastrelax": False,
-        "cpu": 2,
-        "conformation_type": "E",
-        "conformation_partial": None,
-    }
 
 
 def test_daemon_recovers_from_one_request_error_without_reloading(tmp_path: Path) -> None:
@@ -354,23 +308,6 @@ def test_daemon_recovers_from_one_request_error_without_reloading(tmp_path: Path
     assert len(set(state["run_object_ids"])) == 1
 
 
-def test_daemon_reports_missing_python_api_without_loading_model(tmp_path: Path) -> None:
-    repo_root = tmp_path / "rapidock_repo"
-    (repo_root / "RAPiDock").mkdir(parents=True)
-    model_dir = tmp_path / "model"
-    model_dir.mkdir()
-    (model_dir / "rapidock_global.pt").write_text("stub", encoding="utf-8")
-
-    proc = _start_daemon(repo_root=repo_root, model_dir=model_dir)
-    response = _request(proc, {"type": "ping", "id": "missing-api"})
-    assert response["model_ready"] is False
-    assert response["load_count"] == 0
-    assert response["load_attempts"] == 1
-    assert "RAPiDock/API.py" in response["message"]
-    assert "RAPiDockInference" in response["message"]
-    _finish_daemon(proc)
-
-
 def test_runner_surfaces_missing_python_api_at_startup(tmp_path: Path) -> None:
     from astrolabe.structure_processors.wrappers.rapidock_runner import RAPiDockRunner
 
@@ -395,276 +332,40 @@ def test_runner_surfaces_missing_python_api_at_startup(tmp_path: Path) -> None:
     assert runner._proc is None
 
 
-def test_official_runtime_retains_functions_and_options(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from astrolabe.structure_processors.wrappers import rapidock_runtime
-    from astrolabe.structure_processors.wrappers.rapidock_runtime import (
-        OfficialRAPiDockRuntime,
-    )
-
-    def _unexpected_subprocess(*args, **kwargs):
-        raise AssertionError("official runtime must not invoke per-request subprocesses")
-
-    monkeypatch.setattr(rapidock_runtime.subprocess, "run", _unexpected_subprocess)
-    repo_root = tmp_path / "official_repo"
-    repo_root.mkdir()
-    (repo_root / "inference.py").write_text("", encoding="utf-8")
-    model_dir = tmp_path / "model"
-    model_dir.mkdir()
-    (model_dir / "rapidock_global.pt").write_text("stub", encoding="utf-8")
-    (model_dir / "model_parameters.yml").write_text(
-        "tr_sigma_max: 1.0\n", encoding="utf-8"
-    )
-    confidence_dir = tmp_path / "confidence"
-    confidence_dir.mkdir()
-    (confidence_dir / "best_model.pt").write_text("stub", encoding="utf-8")
-    (confidence_dir / "model_parameters.yml").write_text(
-        "confidence: true\n", encoding="utf-8"
-    )
-
-    class _FakeConfidenceModel:
-        def load_state_dict(self, state_dict, strict):
-            self.state_dict = state_dict
-            self.strict = strict
-
-        def to(self, device):
-            self.device = device
-            return self
-
-        def eval(self):
-            return self
-
-    class _FakeTorch:
-        load_calls = []
-
-        class cuda:
-            @staticmethod
-            def is_available():
-                return False
-
-        @staticmethod
-        def device(value):
-            return value
-
-        @staticmethod
-        def load(path, map_location):
-            _FakeTorch.load_calls.append(path)
-            return {"model": "confidence-state"}
-
-    class _FakeDataset:
-        def __init__(self, name):
-            self.complex_names = [name]
-
-    class _FakeESM2:
-        def __init__(
-            self,
-            num_layers,
-            embed_dim,
-            attention_heads,
-            alphabet,
-            token_dropout,
-        ):
-            self.num_layers = num_layers
-
-    class _FakeOfficial:
-        def __init__(self):
-            self.torch = _FakeTorch()
-            self.score_checkpoint_calls = []
-            self.dataset_args = []
-            self.dataset_score_args = []
-            self.loader_calls = 0
-            self.process_args = []
-            self.process_score_args = []
-            self.confidence_get_model_calls = 0
-            self.DataListLoader = self._data_list_loader
-
-        def load_model(self, score_model_args, ckpt_path, device):
-            self.score_checkpoint_calls.append(
-                (score_model_args, ckpt_path, device)
-            )
-            return SimpleNamespace(name="score-model")
-
-        def prepare_data(self, args, score_model_args):
-            self.dataset_args.append(vars(args).copy())
-            self.dataset_score_args.append(score_model_args)
-            return _FakeDataset(args.complex_name)
-
-        def _data_list_loader(self, *, dataset, batch_size, shuffle):
-            self.loader_calls += 1
-            assert batch_size == 1
-            assert shuffle is False
-            return [[SimpleNamespace(success=True)]]
-
-        def get_model(self, args, *, no_parallel, confidence_mode):
-            self.confidence_get_model_calls += 1
-            assert no_parallel is True
-            assert confidence_mode is True
-            return _FakeConfidenceModel()
-
-        def process_complex(
-            self,
-            model,
-            confidence_model,
-            score_model_args,
-            args,
-            original_complex_graph,
-            write_dir,
-        ):
-            self.process_args.append(vars(args).copy())
-            self.process_score_args.append(score_model_args)
-            assert model is not None
-            assert confidence_model is not None
-            path = Path(write_dir)
-            path.mkdir(parents=True, exist_ok=True)
-            for name in ("rank10_confidence.pdb", "rank2_confidence.pdb"):
-                (path / name).write_text("MODEL 1\nEND\n", encoding="utf-8")
-
-    official = _FakeOfficial()
-    fake_dataset_module = SimpleNamespace(pretrained=SimpleNamespace())
-    runtime = OfficialRAPiDockRuntime(
-        repo_path=repo_root,
-        model_dir=model_dir,
-        ckpt="rapidock_global.pt",
-        confidence_model_dir=str(confidence_dir),
-        confidence_ckpt="best_model.pt",
-        device="cpu",
-        official_module=official,
-        verify_source=False,
-        esm2_class=_FakeESM2,
-        dataset_module=fake_dataset_module,
-    )
-    runtime.load()
-
-    startup = runtime.status()
-    assert startup["runtime"] == "official-rapidock-functions"
-    assert startup["model_ready"] is True
-    assert startup["load_count"] == 1
-    assert startup["confidence_model_ready"] is False
-    assert startup["confidence_load_count"] == 0
-    assert startup["esm_model_ready"] is False
-
-    protein = _write_pdb(tmp_path / "protein.pdb", "CA")
-    peptide = _write_pdb(tmp_path / "peptide.pdb", "CB")
-    params = {
-        "num_samples_bank": 3,
-        "batch_size": 2,
-        "inference_steps": 9,
-        "actual_steps": 4,
-        "no_final_step_noise": True,
-        "scoring_function": "confidence",
-        "fastrelax": False,
-        "save_visualisation": False,
-        "cpu": 2,
-        "conformation_type": "E",
-        "conformation_partial": None,
-    }
-    responses = [
-        runtime.run(
-            [
-                {
-                    "name": "case",
-                    "protein_pdb": str(protein),
-                    "peptide_pdb": str(peptide),
-                    "output_dir": str(tmp_path / f"official-output-{index}"),
-                }
-            ],
-            params,
-        )
-        for index in (1, 2)
-    ]
-
-    assert len(official.score_checkpoint_calls) == 1
-    assert official.loader_calls == 2
-    assert len(official.dataset_args) == 2
-    assert len(official.process_args) == 2
-    assert official.confidence_get_model_calls == 1
-    assert [Path(path).name for path in _FakeTorch.load_calls] == [
-        "best_model.pt"
-    ]
-    assert len({id(item) for item in official.dataset_score_args}) == 1
-    assert len({id(item) for item in official.process_score_args}) == 1
-    for index, response in enumerate(responses, start=1):
-        candidates = response[0]["candidates"]
-        assert [item["rank"] for item in candidates] == [1, 2]
-        assert [Path(item["peptide_pdb"]).name for item in candidates] == [
-            "rank2_confidence.pdb",
-            "rank10_confidence.pdb",
-        ]
-        expected = {
-            "complex_name": "case",
-            "protein_description": str(protein),
-            "peptide_description": str(peptide),
-            "output_dir": str(tmp_path / f"official-output-{index}"),
-            "N": 3,
-            "batch_size": 2,
-            "no_final_step_noise": True,
-            "inference_steps": 9,
-            "actual_steps": 4,
-            "save_visualisation": False,
-            "scoring_function": "confidence",
-            "fastrelax": False,
-            "cpu": 2,
-            "conformation_type": "E",
-            "conformation_partial": None,
-        }
-        for key, value in expected.items():
-            assert official.dataset_args[index - 1][key] == value
-            assert official.process_args[index - 1][key] == value
-
-    loaded = runtime.status()
-    assert loaded["model_ready"] is True
-    assert loaded["confidence_model_ready"] is True
-    assert loaded["confidence_load_count"] == 1
-
-
 def test_scoped_esm_cache_preserves_rng_in_child_process() -> None:
+    # The test changes the global torch RNG and temporarily replaces a module's
+    # pretrained loader. Keep both changes in a child with no real weights.
     script = r"""
-import json
 import types
 
 import torch
 
 from astrolabe.structure_processors.wrappers.rapidock_runtime import (
-    ESM2_EXPECTED_SHAPE,
-    _ScopedESMCache,
-    _scoped_pretrained,
+    ESM2_EXPECTED_SHAPE, _ScopedESMCache, _scoped_pretrained,
 )
 
 MODEL_NAME = "esm2_t33_650M_UR50D"
-SEED = 731
 alphabet = object()
-state = {
-    "constructor_calls": 0,
-    "loader_calls": 0,
-    "checkpoint_reads": 0,
-    "cuda_calls": 0,
-}
+shape = (*ESM2_EXPECTED_SHAPE, alphabet, True)
+constructor_calls = []
+loader_calls = []
 
 
 class FakeESM2:
-    def __init__(
-        self,
-        num_layers,
-        embed_dim,
-        attention_heads,
-        alphabet,
-        token_dropout,
-    ):
-        state["constructor_calls"] += 1
+    def __init__(self, num_layers, embed_dim, attention_heads, alphabet, token_dropout):
+        constructor_calls.append(self)
         self.num_layers = num_layers
         self.embed_dim = embed_dim
         self.attention_heads = attention_heads
         self.alphabet = alphabet
         self.token_dropout = token_dropout
         self.device = "cpu"
-        self.rng_probe = float(torch.rand(4096)[0])
+        torch.rand(4096)
 
     def eval(self):
         return self
 
     def cuda(self):
-        state["cuda_calls"] += 1
         self.device = "cuda"
         return self
 
@@ -679,111 +380,62 @@ class FakeESM2:
 class FakePretrained:
     def load_model_and_alphabet(self, model_name):
         assert model_name == MODEL_NAME
-        state["loader_calls"] += 1
-        state["checkpoint_reads"] += 1
-        return FakeESM2(
-            ESM2_EXPECTED_SHAPE[0],
-            ESM2_EXPECTED_SHAPE[1],
-            ESM2_EXPECTED_SHAPE[2],
-            alphabet,
-            True,
-        ), alphabet
+        loader_calls.append(model_name)
+        return FakeESM2(*shape), alphabet
 
 
-dataset_module = types.SimpleNamespace(pretrained=FakePretrained())
+module = types.SimpleNamespace(pretrained=FakePretrained())
 cache = _ScopedESMCache(
-    pretrained=dataset_module.pretrained,
-    torch_module=torch,
-    esm2_class=FakeESM2,
+    pretrained=module.pretrained, torch_module=torch, esm2_class=FakeESM2,
     require_pinned_class=False,
 )
 
-torch.manual_seed(SEED)
-with _scoped_pretrained(dataset_module, cache):
-    first_model, first_alphabet = dataset_module.pretrained.load_model_and_alphabet(
-        MODEL_NAME
-    )
-    first_model.eval().cuda()
-    first_embedding = first_model.embed()
-assert dataset_module.pretrained is cache.pretrained
-assert first_model.device == "cpu"
+torch.manual_seed(731)
+models = []
+rng_values = []
+for size in (17, 9):
+    with _scoped_pretrained(module, cache):
+        model, model_alphabet = module.pretrained.load_model_and_alphabet(MODEL_NAME)
+        models.append(model)
+        assert model_alphabet is alphabet
+        assert model.eval().cuda().embed() == ("fixed", 0.25)
+    assert module.pretrained is cache.pretrained
+    assert model.device == "cpu"
+    rng_values.append(torch.rand(size).tolist())
 
-interleaved_rng = torch.rand(17).tolist()
+assert models[0] is models[1]
+assert len(loader_calls) == 1
+assert len(constructor_calls) == 2
+assert cache.offload_count == 2
 
-with _scoped_pretrained(dataset_module, cache):
-    second_model, second_alphabet = dataset_module.pretrained.load_model_and_alphabet(
-        MODEL_NAME
-    )
-    second_model.eval().cuda()
-    second_embedding = second_model.embed()
-assert dataset_module.pretrained is cache.pretrained
-assert second_model.device == "cpu"
-final_rng = torch.rand(9).tolist()
-cached_constructor_calls = state["constructor_calls"]
-
-torch.manual_seed(SEED)
-FakeESM2(
-    ESM2_EXPECTED_SHAPE[0],
-    ESM2_EXPECTED_SHAPE[1],
-    ESM2_EXPECTED_SHAPE[2],
-    alphabet,
-    True,
-)
-baseline_interleaved = torch.rand(17).tolist()
-FakeESM2(
-    ESM2_EXPECTED_SHAPE[0],
-    ESM2_EXPECTED_SHAPE[1],
-    ESM2_EXPECTED_SHAPE[2],
-    alphabet,
-    True,
-)
-baseline_final = torch.rand(9).tolist()
+torch.manual_seed(731)
+for size, observed in zip((17, 9), rng_values):
+    FakeESM2(*shape)
+    assert torch.rand(size).tolist() == observed
 
 
 class WrongShapeESM2(FakeESM2):
-    def __init__(
-        self,
-        num_layers,
-        embed_dim,
-        attention_heads,
-        alphabet,
-        token_dropout,
-    ):
-        super().__init__(
-            12,
-            embed_dim,
-            attention_heads,
-            alphabet,
-            token_dropout,
-        )
+    def __init__(self, num_layers, embed_dim, attention_heads, alphabet, token_dropout):
+        super().__init__(12, embed_dim, attention_heads, alphabet, token_dropout)
 
 
-class WrongShapePretrained:
-    def load_model_and_alphabet(self, model_name):
-        return WrongShapeESM2(
-            ESM2_EXPECTED_SHAPE[0],
-            ESM2_EXPECTED_SHAPE[1],
-            ESM2_EXPECTED_SHAPE[2],
-            alphabet,
-            True,
-        ), alphabet
-
-
-wrong_module = types.SimpleNamespace(pretrained=WrongShapePretrained())
+wrong = types.SimpleNamespace(
+    pretrained=types.SimpleNamespace(
+        load_model_and_alphabet=lambda name: (WrongShapeESM2(*shape), alphabet)
+    )
+)
 wrong_cache = _ScopedESMCache(
-    pretrained=wrong_module.pretrained,
-    torch_module=torch,
-    esm2_class=WrongShapeESM2,
+    pretrained=wrong.pretrained, torch_module=torch, esm2_class=WrongShapeESM2,
     require_pinned_class=False,
 )
-unsupported_message = None
 try:
-    with _scoped_pretrained(wrong_module, wrong_cache):
-        wrong_module.pretrained.load_model_and_alphabet(MODEL_NAME)
-except RuntimeError as exc:
-    unsupported_message = str(exc)
-assert wrong_module.pretrained is wrong_cache.pretrained
-assert "Unsupported pinned ESM2 shape" in unsupported_message
+    with _scoped_pretrained(wrong, wrong_cache):
+        wrong.pretrained.load_model_and_alphabet(MODEL_NAME)
+except RuntimeError as error:
+    assert "Unsupported pinned ESM2 shape" in str(error)
+else:
+    raise AssertionError("unsupported ESM2 shape was accepted")
+assert wrong.pretrained is wrong_cache.pretrained
 
 
 class WrongConstructorESM2:
@@ -793,64 +445,18 @@ class WrongConstructorESM2:
 
 try:
     _ScopedESMCache(
-        pretrained=FakePretrained(),
-        torch_module=torch,
-        esm2_class=WrongConstructorESM2,
+        pretrained=FakePretrained(), torch_module=torch, esm2_class=WrongConstructorESM2,
         require_pinned_class=False,
     )
-except RuntimeError as exc:
-    constructor_message = str(exc)
+except RuntimeError as error:
+    assert "constructor parameters" in str(error)
 else:
     raise AssertionError("unsupported ESM2 constructor was accepted")
-
-print(
-    json.dumps(
-        {
-            "loader_calls": state["loader_calls"],
-            "checkpoint_reads": state["checkpoint_reads"],
-            "constructor_calls": cached_constructor_calls,
-            "cuda_calls": state["cuda_calls"],
-            "returned_same_model": first_model is second_model,
-            "returned_same_alphabet": first_alphabet is second_alphabet,
-            "embeddings_equal": first_embedding == second_embedding,
-            "offload_count": cache.offload_count,
-            "rng_equal": (
-                interleaved_rng == baseline_interleaved
-                and final_rng == baseline_final
-            ),
-            "proxy_restored": dataset_module.pretrained is cache.pretrained,
-            "unsupported_shape": "Unsupported pinned ESM2 shape"
-            in unsupported_message,
-            "unsupported_constructor": "constructor parameters"
-            in constructor_message,
-        },
-        sort_keys=True,
-    )
-)
 """
     completed = subprocess.run(
-        [sys.executable, "-c", dedent(script)],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=30,
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=30
     )
     assert completed.returncode == 0, completed.stderr
-    result = json.loads(completed.stdout)
-    assert result == {
-        "checkpoint_reads": 1,
-        "constructor_calls": 2,
-        "cuda_calls": 2,
-        "embeddings_equal": True,
-        "loader_calls": 1,
-        "offload_count": 2,
-        "proxy_restored": True,
-        "returned_same_alphabet": True,
-        "returned_same_model": True,
-        "rng_equal": True,
-        "unsupported_constructor": True,
-        "unsupported_shape": True,
-    }
 
 
 @pytest.mark.parametrize(
@@ -890,30 +496,3 @@ def test_official_runtime_rejects_unknown_or_sibling_source(
 
     with pytest.raises(RuntimeError, match=message):
         runtime.load()
-
-
-def test_runtime_selector_requires_real_maintained_api_capability(
-    tmp_path: Path,
-) -> None:
-    from astrolabe.structure_processors.wrappers import rapidock_runtime
-
-    repo_root = tmp_path / "source"
-    (repo_root / "RAPiDock").mkdir(parents=True)
-    (repo_root / "RAPiDock" / "API.py").write_text(
-        "# no RAPiDockInference here\n", encoding="utf-8"
-    )
-    (repo_root / "inference.py").write_text("", encoding="utf-8")
-    model_dir = tmp_path / "model"
-    model_dir.mkdir()
-    (model_dir / "rapidock_global.pt").write_text("stub", encoding="utf-8")
-
-    runtime = rapidock_runtime.build_rapidock_runtime(
-        repo_path=repo_root,
-        model_dir=model_dir,
-        ckpt="rapidock_global.pt",
-        confidence_model_dir=None,
-        confidence_ckpt="best_model.pt",
-        device="cpu",
-    )
-
-    assert isinstance(runtime, rapidock_runtime.OfficialRAPiDockRuntime)

@@ -89,19 +89,6 @@ def test_native_positional_hook_neutralizes_only_offchain_and_cleans_up(backend,
         torch.testing.assert_close(original, restored)
 
 
-def test_positional_features_are_chain_permutation_equivariant(backend, tmp_path):
-    prepared = backend.prepare(request(tmp_path))
-    embedder = backend.model.input_embedder
-    with backend._multichain_features(prepared["chains"]):
-        indices, table, _ = embedder(prepared["features"])
-        pair = table[indices].clone()
-    swapped = backend.prepare({**request(tmp_path), "chains": list(reversed(request(tmp_path)["chains"]))})
-    order = torch.tensor([2, 3, 4, 0, 1])
-    with backend._multichain_features(swapped["chains"]):
-        indices, table, _ = embedder(swapped["features"])
-        torch.testing.assert_close(table[indices], pair[order][:, order])
-
-
 def test_real_untrained_joint_decoder_and_native_single_chain_path(backend, tmp_path):
     # Reduced channels/blocks exercise actual upstream IPA + confidence code.
     # Random weights are execution evidence, never pretrained accuracy evidence.

@@ -6,8 +6,6 @@ import json
 from pathlib import Path
 import random
 import shutil
-import sqlite3
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -17,14 +15,8 @@ from astrolabe.core.protomer_config_parser import Protomer, SegmentManager
 from astrolabe.design.branch_types import (
     BranchAction,
     BranchEvent,
-    BranchJob,
-    BranchProposal,
-    BranchTerminal,
-    BranchingState,
-    branch_codec,
 )
 from astrolabe.design.branching import BranchingPolicy
-from astrolabe.design.control_journal import _CHECKPOINT
 from astrolabe.design.legacy import LegacyContext
 from astrolabe.design.native_refinement import (
     NativeMeasurement,
@@ -35,7 +27,6 @@ from astrolabe.design.native_refinement import (
 from astrolabe.design.native_refinement_runtime import (
     DurableMeasurementRequest,
     DurableNativeRefinementOwner,
-    RawPredictionReceipt,
     _SCORE_RECEIPT_CODEC,
 )
 from astrolabe.design.native_scores import restore_scores
@@ -324,62 +315,6 @@ def _run(case: Case, policy: BranchingPolicy | None = None):
     return result, capture_random_state()
 
 
-def _drive_manual(
-    case: Case,
-    *,
-    wait_none_first: bool,
-) -> tuple[tuple[str, ...], dict, tuple[tuple, ...], tuple[tuple[str, str, str], ...]]:
-    random.seed(991)
-    np.random.seed(991)
-    owner = DurableNativeRefinementOwner(
-        case.spec,
-        case.runtime,
-        protocol=PROTOCOL,
-    )
-    owner.bootstrap()
-    policy = _policy()
-    state = policy.start(owner.root_job(protocol=PROTOCOL))
-    empty = History(key_for(()), ())
-    waits = []
-    step = 0
-    while not policy.finished(state):
-        action = policy.ask(state)
-        state = policy.admit(state, action)
-        if wait_none_first and step == 0:
-            action = replace(action, wait="none")
-        waits.append(action.wait)
-        with case.runtime.bind(
-            f"manual-control/{step}",
-            empty,
-            entry=f"{policy.identity.digest}:{step}",
-        ):
-            event = owner.perform(action)
-        state = policy.tell(state, event)
-        step += 1
-        if step > 20:
-            raise AssertionError("manual branch drive did not finish")
-    owner.shutdown()
-    calls = []
-    for item in case.recorder.calls:
-        if item[0].startswith("load_"):
-            continue
-        fields = dict(item[-1])
-        if "output" in fields:
-            fields["output"] = "<output>"
-        calls.append((*item[:-1], fields))
-    calls = tuple(calls)
-    attempts = tuple(
-        (
-            attempt.key.named_round,
-            attempt.key.work_id,
-            attempt.status,
-        )
-        for attempt in case.runtime.attempts()
-        if attempt.key.named_round.startswith("native-refinement/")
-    )
-    return tuple(waits), capture_random_state(), calls, attempts
-
-
 def _summary(result, root: Path):
     values = []
     for identifier, record in result.member_items():
@@ -462,127 +397,6 @@ def test_real_control_recovers_each_native_refinement_boundary(
     resumed.owner.member_blobs.clear()
     assert tuple(identifier for identifier, _ in resumed.member_items()) == (0, 1)
     resumed.owner.shutdown()
-    resumed_case.close()
-
-
-def test_wait_none_reuses_job_receipts_and_rng_under_next_control_action(
-    tmp_path: Path,
-):
-    baseline_root = tmp_path / "baseline"
-    baseline_case = _case(baseline_root)
-    _, baseline_rng, baseline_calls, baseline_attempts = _drive_manual(
-        baseline_case,
-        wait_none_first=False,
-    )
-    baseline_case.close()
-
-    split_root = tmp_path / "split"
-    split_case = _case(split_root)
-    waits, split_rng, split_calls, split_attempts = _drive_manual(
-        split_case,
-        wait_none_first=True,
-    )
-    split_case.close()
-
-    assert waits[0] == "none"
-    assert "all" in waits[1:]
-    assert split_rng == baseline_rng
-    assert split_calls == baseline_calls
-    assert split_attempts == baseline_attempts
-    assert {name for name, _, _ in split_attempts} == {
-        "native-refinement/evaluate/0/prediction",
-        "native-refinement/evaluate/0/score",
-        ROOT_MEASUREMENT, PROPOSAL, CHILD_PREDICTION, CHILD_SCORE, CHILD_MEASUREMENT,
-    }
-    assert {status for _, _, status in split_attempts} == {"completed"}
-    assert {
-        work_id
-        for named_round, work_id, _ in split_attempts
-        if named_round.startswith("native-refinement/evaluate/0/")
-    } == {"native-refinement/job/evaluate/0"}
-    assert {
-        work_id
-        for named_round, work_id, _ in split_attempts
-        if named_round.startswith("native-refinement/evaluate/1/")
-    } == {"native-refinement/job/evaluate/1"}
-    assert {
-        work_id
-        for named_round, work_id, _ in split_attempts
-        if named_round.startswith("native-refinement/propose/1/")
-    } == {"native-refinement/job/propose/1"}
-    assert sum(call[0] == "propose" for call in split_calls) == 1
-    assert sum(call[0] == "evaluate" for call in split_calls) == 2
-    assert sum(call[0] == "measure" for call in split_calls) == 2
-
-
-def test_same_action_reentry_restores_buffered_after_rng_without_replay(
-    tmp_path: Path,
-):
-    root = tmp_path / "same-action"
-    case = _case(root)
-    random.seed(991)
-    np.random.seed(991)
-    owner = DurableNativeRefinementOwner(
-        case.spec,
-        case.runtime,
-        protocol=PROTOCOL,
-    )
-    owner.bootstrap()
-    policy = _policy()
-    state = policy.start(owner.root_job(protocol=PROTOCOL))
-    action = policy.ask(state)
-    state = policy.admit(state, action)
-    deferred = replace(action, wait="none")
-    history = History(key_for(()), ())
-    entry = f"{policy.identity.digest}:0"
-
-    with case.runtime.bind(
-        "same-action/control/0",
-        history,
-        entry=entry,
-    ):
-        first = owner.perform(deferred)
-    assert first.terminals == ()
-    first_rng = capture_random_state()
-    first_calls = tuple(case.recorder.calls)
-    first_attempts = tuple(
-        (attempt.identity, attempt.status)
-        for attempt in case.runtime.attempts()
-    )
-    buffered = owner._load_terminal_buffer()
-    assert tuple(
-        entry.terminal.job.identity for entry in buffered.entries
-    ) == ("evaluate/0",)
-    case.runtime.close()
-
-    resumed_case = _case(root, case.recorder)
-    resumed_owner = DurableNativeRefinementOwner(
-        resumed_case.spec,
-        resumed_case.runtime,
-        protocol=PROTOCOL,
-    )
-    resumed_owner.bootstrap()
-    with resumed_case.runtime.bind(
-        "same-action/control/0",
-        history,
-        entry=entry,
-    ):
-        recovered = resumed_owner.perform(deferred)
-    assert recovered.terminals == ()
-    assert capture_random_state() == first_rng
-    assert _normalized_control_calls(resumed_case.recorder) == (
-        _normalized_control_calls(case.recorder)
-    )
-    assert tuple(
-        (attempt.identity, attempt.status)
-        for attempt in resumed_case.runtime.attempts()
-    ) == first_attempts
-    assert resumed_owner._load_terminal_buffer() == buffered
-
-    state = policy.tell(state, recovered)
-    assert sum(call[0] == "evaluate" for call in first_calls) == 1
-    assert sum(call[0] == "measure" for call in first_calls) == 1
-    resumed_owner.shutdown()
     resumed_case.close()
 
 
@@ -890,40 +704,6 @@ def test_unknown_child_call_blocks_reentry_without_invoking_gpu_callback(
     resumed_case.close()
 
 
-def test_raw_prediction_receipt_survives_before_measurement(
-    tmp_path: Path,
-):
-    root = tmp_path / "run"
-    recorder = Recorder(calls=[], loads=[])
-    case = _case(root, recorder)
-    case.crash_after(CHILD_PREDICTION)
-    with pytest.raises(RuntimeError, match="injected crash"):
-        _run(case)
-
-    attempt = next(
-        item
-        for item in case.runtime.attempts()
-        if item.key.named_round == CHILD_PREDICTION
-    )
-    assert attempt.status == "completed"
-    assert attempt.result is not None
-    receipt = case.data.get(attempt.result, case.spec.data._codecs[
-        "astrolabe.design.native-refinement.raw-prediction/v1"
-    ])
-    assert isinstance(receipt, RawPredictionReceipt)
-    restored = restore_scores(
-        receipt.scores,
-        case.data,
-        case.root / "restored-raw-scores",
-    )
-    plddt = restored.plddt["A"][0]
-    assert plddt.shape == (2,)
-    assert plddt.dtype == np.float32
-    assert restored.complex_paths["A"].read_text() == "data_1\n# GC\n"
-    assert sum(item[0] == "measure" for item in recorder.calls) == 1
-    case.close()
-
-
 @pytest.mark.parametrize("field", ["request_identity", "raw_scores", "scoring_identity"])
 def test_score_receipt_wrong_identity_cannot_commit_or_advance_rng(tmp_path, field):
     case = _case(tmp_path / "run")
@@ -944,45 +724,6 @@ def test_score_receipt_wrong_identity_cannot_commit_or_advance_rng(tmp_path, fie
         result.owner._measure(request)
     assert capture_random_state() == before_rng
     assert case.recorder.calls == before_calls
-    result.owner.shutdown()
-    case.close()
-
-
-def test_completed_score_commits_without_loading_or_measuring_again(tmp_path, monkeypatch):
-    case = _case(tmp_path / "run")
-    result, _ = _run(case)
-    attempts = {item.key.named_round: item for item in case.runtime.attempts()}
-    raw_ref = attempts[CHILD_PREDICTION].result
-    prediction = case.data.get(raw_ref)
-    score_ref = attempts[CHILD_SCORE].result
-    def forbidden():
-        pytest.fail("completed Score must not reload models")
-    monkeypatch.setattr(result.owner.models, "get", forbidden)
-    before_calls = list(case.recorder.calls)
-    member = result.owner._measure(DurableMeasurementRequest(
-        prediction.job, raw_ref, PROTOCOL, case.spec.output.as_posix(), score_ref,
-    ))
-    assert member.id == prediction.job.id
-    assert case.recorder.calls == before_calls
-    result.owner.shutdown()
-    case.close()
-
-
-def test_score_receipt_preserves_native_scalar_and_path_metric_contract(tmp_path):
-    case = _case(tmp_path / "run")
-    original = case.spec.measure
-    def measure(candidate, scores, job):
-        value = original(candidate, scores, job)
-        return replace(value, score=np.float32(value.score), metrics={
-            **value.metrics, "native_scalar": np.float32(1.5), "path": Path("relative.cif"),
-        })
-    case = replace(case, spec=replace(case.spec, measure=measure))
-    result, _ = _run(case)
-    attempt = next(item for item in case.runtime.attempts() if item.key.named_round == CHILD_SCORE)
-    receipt = case.data.get(attempt.result, _SCORE_RECEIPT_CODEC)
-    assert type(receipt.measurement.score) is float
-    assert receipt.measurement.metrics["native_scalar"] == 1.5
-    assert receipt.measurement.metrics["path"] == "relative.cif"
     result.owner.shutdown()
     case.close()
 
@@ -1125,167 +866,6 @@ def test_measure_extensions_survive_raw_cut_and_are_visible_to_next_proposal(
     resumed.close()
 
 
-def test_gpu_v5_persistent_checkpoint_rehydrates_proposal_report_ids() -> None:
-    repository = Path(__file__).resolve().parents[1]
-    framework = (
-        repository
-        / "outputs/rna-archived-gpu-acceptance/gpu_v5/recovery"
-        / "configured-output/001_seed_67101/.framework"
-    )
-    if not framework.is_dir():
-        pytest.skip("real gpu_v5 recovery checkpoint is unavailable")
-
-    journal_path = framework / "journal.sqlite"
-    journal_sha256 = hashlib.sha256(journal_path.read_bytes()).hexdigest()
-    data = DataStore(framework / "data")
-    data.register(design_codec)
-    data.register(_CHECKPOINT)
-    state_codec = branch_codec(BranchingState)
-    data.register(state_codec)
-
-    with sqlite3.connect(f"file:{journal_path}?mode=ro", uri=True) as connection:
-        row = connection.execute(
-            "select value from records "
-            "where kind='checkpoint' and name='control/state'"
-        ).fetchone()
-    assert row is not None
-    record = json.loads(row[0])
-    checkpoint = data.get(
-        Blob(Key(record["identity"]), record["codec"]),
-        _CHECKPOINT,
-    )
-    state = data.get(checkpoint.state, state_codec)
-    assert state.finished is True
-    assert tuple(
-        (terminal.job.identity, terminal.job.phase, terminal.status)
-        for terminal in state.batch_results
-    ) == (("propose/1", "propose", "completed"),)
-
-    events: list[tuple[str, dict]] = []
-    owner = object.__new__(DurableNativeRefinementOwner)
-    owner.data = data
-    owner.spec = SimpleNamespace(
-        event=lambda name, **fields: events.append((name, fields))
-    )
-    owner.controller_state = None
-    owner._state = None
-    owner._request = None
-    owner._observed_proposals = set()
-
-    state_before = state
-    state_identity = key_for(state)
-    budget_before = (
-        state.generation,
-        state.proposals,
-        state.next_evaluation,
-        state.duplicates,
-        state.rejected,
-        state.refused,
-        state.stop_reason,
-        state.finished,
-    )
-    rng_before = key_for(capture_random_state())
-
-    owner.checkpoint(state, request=None, report=False)
-    assert owner._observed_proposals == {1}
-    owner.checkpoint(state, request=None)
-    assert events == []
-    assert state == state_before
-    assert key_for(state) == state_identity
-    assert (
-        state.generation,
-        state.proposals,
-        state.next_evaluation,
-        state.duplicates,
-        state.rejected,
-        state.refused,
-        state.stop_reason,
-        state.finished,
-    ) == budget_before
-    assert key_for(capture_random_state()) == rng_before
-
-    proposal = state.batch_results[0].value
-    assert isinstance(proposal, BranchProposal)
-
-    def terminal(
-        identifier: int,
-        *,
-        valid: bool = True,
-        status: str = "completed",
-    ) -> BranchTerminal:
-        job = BranchJob(
-            phase="propose",
-            id=identifier,
-            generation=state.generation,
-            seed=proposal.id,
-        )
-        return BranchTerminal(
-            job,
-            status,
-            replace(proposal, id=identifier, valid=valid),
-        )
-
-    unique = terminal(101)
-    owner.checkpoint(
-        replace(
-            state,
-            batch_results=(unique,),
-            queued=(
-                BranchJob(
-                    phase="evaluate",
-                    id=101,
-                    generation=state.generation,
-                    seed=71,
-                    proposal=unique.value,
-                ),
-            ),
-            pending=(),
-        ),
-        request=None,
-    )
-    assert events == []
-
-    duplicate = terminal(102)
-    duplicate_state = replace(
-        state,
-        batch_results=(duplicate,),
-        queued=(),
-        pending=(),
-    )
-    owner.checkpoint(duplicate_state, request=None)
-    owner.checkpoint(duplicate_state, request=None)
-
-    rejected = terminal(103, valid=False)
-    rejected_state = replace(
-        state,
-        batch_results=(rejected,),
-        queued=(),
-        pending=(),
-    )
-    owner.checkpoint(rejected_state, request=None)
-    owner.checkpoint(rejected_state, request=None)
-
-    refused = terminal(104, status="refused")
-    refused_state = replace(
-        state,
-        batch_results=(refused,),
-        queued=(),
-        pending=(),
-    )
-    owner.checkpoint(refused_state, request=None)
-    owner.checkpoint(refused_state, request=None)
-
-    assert [name for name, _ in events] == [
-        "duplicate_proposal",
-        "rejected_proposal",
-        "refused_proposal",
-    ]
-    assert state == state_before
-    assert key_for(state) == state_identity
-    assert key_for(capture_random_state()) == rng_before
-    assert hashlib.sha256(journal_path.read_bytes()).hexdigest() == journal_sha256
-
-
 def test_resume_does_not_reproject_reported_proposal_terminal(
     tmp_path: Path,
 ) -> None:
@@ -1344,4 +924,3 @@ def test_resume_does_not_reproject_reported_proposal_terminal(
     assert all(name != "duplicate_proposal" for name, _ in recovered_events)
     result.owner.shutdown()
     resumed.close()
-

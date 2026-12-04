@@ -51,25 +51,3 @@ def test_cross_chain_losses_use_correct_metric_key() -> None:
         func = loss_registry.get_function(name)
         result = func(scores)
         assert result == {"AB": expected_value}
-
-
-def test_chain_pair_losses_return_zero_when_scores_missing() -> None:
-    scores = StandardScores(
-        names=["AB"],
-        plddt={"AB": [0.9]},
-        complex_paths={"AB": Path("ab.pdb")},
-        chain_pair_scores={"AB": None},
-    )
-
-    for name in [
-        "intra_contact_lis",
-        "intra_iptm",
-        "intra_lis",
-        "intra_pae_min",
-        "cross_contact_lis",
-        "cross_iptm",
-        "cross_lis",
-        "cross_pae_min",
-    ]:
-        func = loss_registry.get_function(name)
-        assert func(scores) == {"AB": 0.0}

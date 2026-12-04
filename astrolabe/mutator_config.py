@@ -28,6 +28,7 @@ MUTATOR_DEFAULTS = {
     "proton_pottsmpnn": ("ProtonPottsMPNN",), "proton-pottsmpnn": ("ProtonPottsMPNN",),
     "vdm_pair": ("VDMPair",), "vdm_proton": ("ProtonPottsMPNN",),
     "dynamicmpnn": ("DynamicMPNN",), "carbondesign": ("CarbonDesign",),
+    "nemo": ("NeMO",),
     "dplm": ("DPLM",), "nampnn": ("NAMPNN",),
 }
 
@@ -50,11 +51,13 @@ PROPOSAL_ADAPTERS = {
     "motifbreaker": "motifbreaker",
     "vdm_pair": "vdm_pair",
     "vdm_ligand": "vdm_ligand",
+    "nemo": "native_sequence",
 }
 MPNN_BACKENDS = {
     "ligandmpnn": "mpnn",
     "proteinmpnn": "mpnn",
     "dynamicmpnn": "dynamicmpnn",
+    "nemo": "nemo",
     "nampnn": "nampnn",
     "proton_pottsmpnn": "proton_pottsmpnn",
 }
@@ -245,6 +248,26 @@ def validate_proposal_batch(cfg, stages, terms, evaluator_terms, *,
     mutator = cfg.get("mutator") or {}
     ordinary_mutation_mode(mutator)
     raw = mutator.get("proposal_batch") if isinstance(mutator, Mapping) else None
+    nemo_aliases = {
+        alias for alias, term in (effective_mutators or {}).items()
+        if mutator_implementation(term) == "nemo"
+    }
+    if nemo_aliases:
+        if raw is not None or cfg.get("search") is not None or cfg.get("recovery") is not None:
+            raise ValueError("NeMO supports ordinary runs and single proposals, not proposal_batch, typed search or durable recovery")
+        if (cfg.get("initializer") or {}).get("sequence_designer") in nemo_aliases:
+            raise ValueError("NeMO does not initialize sequences; it needs a bound parent sequence and backbone")
+        default = stages.get("default") or {}
+        for stage, options in stages.items():
+            if not isinstance(options, Mapping):
+                continue
+            effective = {**default, **{key: value for key, value in options.items() if value is not None}}
+            aliases = effective.get("mutators") or []
+            aliases = [aliases] if isinstance(aliases, str) else aliases
+            if not nemo_aliases.intersection(aliases):
+                continue
+            if len(aliases) != 1 or effective.get("transition_consistency_gate"):
+                raise ValueError(f"stages.{stage}: NeMO requires an exclusive stage without probability blending")
     if raw is None:
         for alias, term in (effective_mutators or {}).items():
             if mutator_implementation(term) == "vdm_pair" and (term.get("parameters") or {}).get("sample_bank"):

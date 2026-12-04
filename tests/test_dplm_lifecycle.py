@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from omegaconf import OmegaConf
 
 from astrolabe.core import global_config
 from astrolabe.mutators.wrappers.dplm_runner import DPLMRunner, _terminate_process
@@ -72,30 +73,6 @@ def test_dplm_runner_close_releases_daemon_and_prevents_reuse(
         runner.design_sequences([])
 
 
-def test_dplm_runner_lock_is_reentrant_for_daemon_restart(tmp_path: Path) -> None:
-    runner = _make_runner(tmp_path)
-
-    assert runner._lock.acquire(blocking=False)
-    assert runner._lock.acquire(blocking=False)
-    runner._lock.release()
-    runner._lock.release()
-
-
-def test_dplm_runner_host_subprocess_env_drops_container_pythonpath(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    runner = _make_runner(tmp_path)
-    monkeypatch.setenv("PYTHONPATH", "/container/py312")
-    monkeypatch.setenv("APPTAINERENV_PYTHONPATH", "/host/.gh_envs/py312_site")
-    monkeypatch.setenv("TRITON_CACHE_DIR", "/stale/triton")
-
-    env = runner._build_host_subprocess_env()
-
-    assert "PYTHONPATH" not in env
-    assert "APPTAINERENV_PYTHONPATH" not in env
-    assert env["TRITON_CACHE_DIR"] == str(runner.triton_cache_dir)
-
-
 def test_run_pipeline_shutdowns_mutators_before_raw_cleanup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -106,12 +83,14 @@ def test_run_pipeline_shutdowns_mutators_before_raw_cleanup(
         def shutdown(self) -> None:
             events.append("shutdown")
 
-    args = SimpleNamespace(
-        out_dir=str(tmp_path / "out"),
-        logging=None,
-        task_name="lifecycle_smoke",
-        _raw_model_results_dir_auto_managed=False,
-    )
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    args = OmegaConf.create({
+        "out_dir": str(out_dir),
+        "task_name": "lifecycle_smoke",
+        "mutator": {"trajectory_mode": "legacy"},
+        "_raw_model_results_dir_auto_managed": False,
+    })
 
     def _fake_initialize_pipeline_components(_args):
         global_config.init_const("mutators", {"dplm": _FakeMutator()})

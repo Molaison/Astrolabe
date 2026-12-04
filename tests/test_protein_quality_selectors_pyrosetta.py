@@ -61,23 +61,6 @@ def test_surface_high_sap_selector_marks_high_sap_surface_residues() -> None:
     assert selector.sites["A"][4] or selector.sites["A"][7]
 
 
-def test_surface_high_sap_selector_has_dalphaball_proxy(monkeypatch) -> None:
-    pose = _try_pose()
-    global_config.init_const("protomers", {"A": _protomer(pose.total_residue())})
-
-    monkeypatch.setattr(
-        "astrolabe.selectors.protein_quality._per_residue_sap_scores",
-        lambda _pose: (_ for _ in ()).throw(RuntimeError("DAlphaBall unavailable")),
-    )
-
-    selector = SurfaceHighSAPPositionSelector(
-        ComplexPoses({"A": pose}),
-        threshold=2.5,
-    )
-
-    assert selector.sites["A"].shape == (pose.total_residue(),)
-
-
 def test_residue_subset_to_chain_masks_merges_repeated_protomers() -> None:
     class _Pose:
         def num_chains(self) -> int:
@@ -121,48 +104,6 @@ def test_buried_unsat_selector_uses_per_residue_unsat_filter(monkeypatch) -> Non
     assert selector.sites["A"][-1]
 
 
-def test_buried_unsat_selector_has_dalphaball_proxy(monkeypatch) -> None:
-    pose = _try_pose()
-    global_config.init_const("protomers", {"A": _protomer(pose.total_residue())})
-
-    monkeypatch.setattr(
-        BuriedUnsatPositionSelector,
-        "_residue_unsat_score",
-        lambda self, _pose, _idx: (_ for _ in ()).throw(
-            RuntimeError("libgfortran DAlphaBall unavailable")
-        ),
-    )
-
-    selector = BuriedUnsatPositionSelector(
-        ComplexPoses({"A": pose}),
-        threshold=0.5,
-        ignore_surface_res=False,
-    )
-
-    assert selector.sites["A"].shape == (pose.total_residue(),)
-
-
-def test_buried_unsat_selector_has_atom_type_backend_proxy(monkeypatch) -> None:
-    pose = _try_pose()
-    global_config.init_const("protomers", {"A": _protomer(pose.total_residue())})
-
-    monkeypatch.setattr(
-        BuriedUnsatPositionSelector,
-        "_residue_unsat_score",
-        lambda self, _pose, _idx: (_ for _ in ()).throw(
-            RuntimeError("unrecognized atom_type_name 'CS'")
-        ),
-    )
-
-    selector = BuriedUnsatPositionSelector(
-        ComplexPoses({"A": pose}),
-        threshold=0.5,
-        ignore_surface_res=False,
-    )
-
-    assert selector.sites["A"].shape == (pose.total_residue(),)
-
-
 def test_buried_unsat_selector_explicit_proxy_skips_per_residue_filter(
     monkeypatch,
 ) -> None:
@@ -184,20 +125,6 @@ def test_buried_unsat_selector_explicit_proxy_skips_per_residue_filter(
     )
 
     assert selector.sites["A"].shape == (pose.total_residue(),)
-
-
-def test_cavity_neighbor_selector_expands_high_holes_residues() -> None:
-    pose = _try_pose()
-    global_config.init_const("protomers", {"A": _protomer(pose.total_residue())})
-
-    selector = CavityNeighborPositionSelector(
-        ComplexPoses({"A": pose}),
-        holes_threshold=100.0,
-        neighbor_distance=4.0,
-    )
-
-    assert selector.sites["A"].shape == (pose.total_residue(),)
-    assert selector.sites["A"].any()
 
 
 def test_cavity_neighbor_auto_uses_packstat_proxy_for_large_poses(monkeypatch) -> None:

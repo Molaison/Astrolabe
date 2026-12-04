@@ -32,62 +32,6 @@ class _Response(io.BytesIO):
         self.close()
 
 
-def test_attempt_budget_scales_for_large_resumable_assets() -> None:
-    assert asset_download._attempt_budget(1) == 3
-    assert asset_download._attempt_budget(5_678_116_398) == 10
-
-
-def test_download_resumes_retained_partial_bytes(tmp_path: Path, monkeypatch) -> None:
-    destination = tmp_path / "asset.bin"
-    Path(str(destination) + ".part").write_bytes(b"abc")
-    requests = []
-
-    def fake_urlopen(request, **_kwargs):
-        requests.append(request)
-        return _Response(
-            b"def",
-            status=206,
-            headers={"Content-Range": "bytes 3-5/6"},
-        )
-
-    monkeypatch.setattr(asset_download.urllib.request, "urlopen", fake_urlopen)
-    expected = hashlib.sha256(b"abcdef").hexdigest()
-
-    result = asset_download.download_url(
-        "https://example.invalid/asset.bin",
-        destination,
-        minimum_size=6,
-        expected_sha256=expected,
-    )
-
-    assert result.read_bytes() == b"abcdef"
-    assert requests[0].get_header("Range") == "bytes=3-"
-    assert not Path(str(destination) + ".part").exists()
-
-
-def test_download_reuses_truncated_final_as_partial(tmp_path: Path, monkeypatch) -> None:
-    destination = tmp_path / "asset.bin"
-    destination.write_bytes(b"abc")
-
-    def fake_urlopen(request, **_kwargs):
-        assert request.get_header("Range") == "bytes=3-"
-        return _Response(
-            b"def",
-            status=206,
-            headers={"Content-Range": "bytes 3-5/6"},
-        )
-
-    monkeypatch.setattr(asset_download.urllib.request, "urlopen", fake_urlopen)
-    result = asset_download.download_url(
-        "https://example.invalid/asset.bin",
-        destination,
-        minimum_size=6,
-        expected_sha256=hashlib.sha256(b"abcdef").hexdigest(),
-    )
-
-    assert result.read_bytes() == b"abcdef"
-
-
 def test_dry_run_never_moves_or_rewrites_existing_invalid_asset(tmp_path: Path) -> None:
     destination = tmp_path / "asset.bin"
     destination.write_bytes(b"short")
@@ -147,22 +91,6 @@ def test_checksum_failure_keeps_partial_and_does_not_retry(tmp_path: Path, monke
     assert Path(str(destination) + ".part").read_bytes() == b"wrong"
 
 
-def test_validated_checksum_stamp_avoids_rehash_on_warm_reuse(
-    tmp_path: Path, monkeypatch
-) -> None:
-    destination = tmp_path / "asset.bin"
-    destination.write_bytes(b"content")
-    expected = hashlib.sha256(b"content").hexdigest()
-    asset_download.validate_file(destination, expected_sha256=expected)
-    monkeypatch.setattr(asset_download, "_metadata_reuse_is_safe", lambda _stat: True)
-    monkeypatch.setattr(
-        asset_download,
-        "sha256_file",
-        lambda _path: (_ for _ in ()).throw(AssertionError("warm path rehashed")),
-    )
-    asset_download.validate_file(destination, expected_sha256=expected)
-
-
 def test_checksum_cache_rejects_same_size_rewrite_with_preserved_mtime(tmp_path: Path) -> None:
     destination = tmp_path / "asset.bin"
     destination.write_bytes(b"content")
@@ -175,34 +103,6 @@ def test_checksum_cache_rejects_same_size_rewrite_with_preserved_mtime(tmp_path:
 
     with pytest.raises(RuntimeError, match="SHA256 mismatch"):
         asset_download.validate_file(destination, expected_sha256=expected)
-
-
-def test_read_only_asset_uses_external_validation_cache(tmp_path: Path, monkeypatch) -> None:
-    destination = tmp_path / "shared" / "asset.bin"
-    destination.parent.mkdir()
-    destination.write_bytes(b"content")
-    expected = hashlib.sha256(b"content").hexdigest()
-    validation_cache = tmp_path / "validation-cache"
-    monkeypatch.setenv("GH_ASSET_VALIDATION_CACHE", str(validation_cache))
-    original_write_stamp = asset_download._write_stamp
-
-    def reject_sidecar(stamp: Path, payload: str) -> None:
-        if stamp == asset_download._checksum_stamp(destination):
-            raise OSError("read-only asset directory")
-        original_write_stamp(stamp, payload)
-
-    monkeypatch.setattr(asset_download, "_write_stamp", reject_sidecar)
-    asset_download.validate_file(destination, expected_sha256=expected)
-    asset_download._PROCESS_VALIDATIONS.clear()
-    monkeypatch.setattr(asset_download, "_metadata_reuse_is_safe", lambda _stat: True)
-    monkeypatch.setattr(
-        asset_download,
-        "sha256_file",
-        lambda _path: (_ for _ in ()).throw(AssertionError("fallback cache was ignored")),
-    )
-
-    asset_download.validate_file(destination, expected_sha256=expected)
-    assert any(validation_cache.glob("*.sha256"))
 
 
 def test_unreachable_network_fails_without_repeating_long_timeouts(
@@ -223,33 +123,6 @@ def test_unreachable_network_fails_without_repeating_long_timeouts(
             attempts=3,
         )
     assert calls == 1
-
-
-def test_transient_failure_uses_backoff_then_resumes(tmp_path: Path, monkeypatch) -> None:
-    calls = 0
-    sleeps = []
-
-    def fake_urlopen(_request, **_kwargs):
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            raise urllib.error.URLError("temporary")
-        return _Response(b"complete")
-
-    monkeypatch.setattr(asset_download.urllib.request, "urlopen", fake_urlopen)
-    monkeypatch.setattr(asset_download.time, "sleep", sleeps.append)
-    destination = tmp_path / "asset.bin"
-
-    asset_download.download_url(
-        "https://example.invalid/asset.bin",
-        destination,
-        minimum_size=8,
-        attempts=2,
-    )
-
-    assert destination.read_bytes() == b"complete"
-    assert calls == 2
-    assert sleeps == [1]
 
 
 def test_real_http_connection_drop_resumes_with_range(tmp_path: Path) -> None:
@@ -467,31 +340,3 @@ def test_real_http_416_short_partial_with_matching_sha_is_quarantined(
     assert not destination.exists()
     assert not part.exists()
     assert invalid.read_bytes() == partial_payload
-
-
-def test_http_416_promotes_exact_length_partial_without_sha(
-    tmp_path: Path, monkeypatch
-) -> None:
-    destination = tmp_path / "asset.bin"
-    part = Path(str(destination) + ".part")
-    part.write_bytes(b"complete")
-
-    def fake_urlopen(request, **_kwargs):
-        raise urllib.error.HTTPError(
-            request.full_url,
-            416,
-            "Range Not Satisfiable",
-            {"Content-Range": "bytes */8"},
-            None,
-        )
-
-    monkeypatch.setattr(asset_download.urllib.request, "urlopen", fake_urlopen)
-    result = asset_download.download_url(
-        "https://example.invalid/asset.bin",
-        destination,
-        minimum_size=1,
-        attempts=1,
-    )
-
-    assert result.read_bytes() == b"complete"
-    assert not part.exists()

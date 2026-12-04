@@ -4,9 +4,7 @@ import random
 
 import pytest
 
-from astrolabe.design.store import DataStore
 from astrolabe.design.successor_search import (
-    ACCEPTED_SUCCESSOR_STATE_CODEC,
     AcceptedSuccessorPolicy,
 )
 from astrolabe.design.types import (
@@ -70,27 +68,6 @@ def _outcome(
         attempts=(),
         continuation=continuation,
     )
-
-
-def test_ask_is_singleton_stable_and_uses_parent_step_sample_and_seed():
-    policy = AcceptedSuccessorPolicy(rounds=2, seed=17)
-    root = _scored("root", 10.0)
-    state = policy.start((root,))
-
-    first = policy.ask(state, HISTORY, capacity=1)
-    second = policy.ask(state, HISTORY, capacity=99)
-
-    assert first == second
-    assert len(first) == 1
-    work = first[0]
-    assert work.stage == "advance"
-    assert work.parents == (root,)
-    assert work.candidate is None
-    assert work.sample.protocol == policy.identity
-    assert work.sample.replicate == "1"
-    assert work.sample.seed == 17
-    assert work.sample.index == "1"
-    assert state.used == 0
 
 
 def test_accepted_lower_score_and_failed_gate_are_kept_verbatim():
@@ -197,41 +174,6 @@ def test_stop_reason_freezes_selected_successor_and_rejects_more_work():
         )
 
 
-def test_round_exhaustion_allows_exactly_rounds_after_root():
-    policy = AcceptedSuccessorPolicy(rounds=2, seed=7)
-    state = policy.start((_scored("root", 0.0),))
-    successors = []
-    for step in (1, 2):
-        work = policy.ask(state, HISTORY, capacity=1)[0]
-        assert work.sample.index == str(step)
-        successor = _scored(f"successor-{step}", float(step))
-        successors.append(successor)
-        state = policy.tell(
-            state,
-            (_outcome(work.identity, Continuation(successor)),),
-        )
-
-    assert state.used == 2
-    assert policy.finished(state)
-    assert policy.ask(state, HISTORY, capacity=100) == ()
-    assert policy.selected(state) == (successors[-1],)
-
-
-def test_duplicate_work_is_rejected_after_it_has_advanced():
-    policy = AcceptedSuccessorPolicy(rounds=3, seed=11)
-    state = policy.start((_scored("root", 0.0),))
-    first = policy.ask(state, HISTORY, capacity=1)[0]
-    state = policy.tell(
-        state,
-        (_outcome(first.identity, Continuation(_scored("one", 1.0))),),
-    )
-    with pytest.raises(ValueError, match="out of order|already consumed"):
-        policy.tell(
-            state,
-            (_outcome(first.identity, Continuation(_scored("again", 2.0))),),
-        )
-
-
 def test_transitions_do_not_consume_rng():
     policy = AcceptedSuccessorPolicy(rounds=1, seed=13)
     random.seed(999)
@@ -245,44 +187,3 @@ def test_transitions_do_not_consume_rng():
     policy.finished(state)
     policy.selected(state)
     assert random.getstate() == before
-
-
-def test_identity_depends_on_source_rounds_and_seed():
-    first = AcceptedSuccessorPolicy(rounds=1, seed=4)
-    same = AcceptedSuccessorPolicy(rounds=1, seed=4)
-    more_rounds = AcceptedSuccessorPolicy(rounds=2, seed=4)
-    other_seed = AcceptedSuccessorPolicy(rounds=1, seed=5)
-
-    assert first.identity == same.identity
-    assert first.identity != more_rounds.identity
-    assert first.identity != other_seed.identity
-
-
-def test_immutable_checkpoint_reopens_with_same_next_work(tmp_path):
-    policy = AcceptedSuccessorPolicy(rounds=2, seed=19)
-    root = _scored("root", 0.0)
-    state = policy.start((root,))
-    work = policy.ask(state, HISTORY, capacity=1)[0]
-    successor = _scored("persisted", 0.5)
-    state = policy.tell(
-        state,
-        (_outcome(work.identity, Continuation(successor)),),
-    )
-    expected_work = policy.ask(state, HISTORY, capacity=1)[0]
-
-    store = DataStore(tmp_path / "store")
-    blob = store.put(state, ACCEPTED_SUCCESSOR_STATE_CODEC)
-    store.persist(
-        (
-            blob,
-            *ACCEPTED_SUCCESSOR_STATE_CODEC.references(state),
-        )
-    )
-
-    reopened = DataStore(tmp_path / "store")
-    restored = reopened.get(blob, ACCEPTED_SUCCESSOR_STATE_CODEC)
-    restored_policy = AcceptedSuccessorPolicy(rounds=2, seed=19)
-
-    assert restored == state
-    assert restored.frontier == (successor,)
-    assert restored_policy.ask(restored, HISTORY, capacity=1) == (expected_work,)

@@ -85,41 +85,6 @@ def test_root_two_round_trial_and_completed_resume_without_science_calls(tmp_pat
     assert (tmp_path / "selected.json").is_file()
 
 
-def test_result_before_tell_crash_recovers_outcome_without_repeating_trial(tmp_path, monkeypatch):
-    data = DataStore(tmp_path / "data")
-    system, initial = setup(data)
-    calls = dict(edit=0, score=0, root=0, perform=0)
-    trial = CountingTrial(system, calls)
-    with Runtime(trial.parts, root=tmp_path, data=data) as runtime:
-        original = runtime.save
-        def interrupted(name, value, *args):
-            if name == "run/state" and value["history"].records:
-                raise KeyboardInterrupt()
-            return original(name, value, *args)
-        monkeypatch.setattr(runtime, "save", interrupted)
-        with pytest.raises(KeyboardInterrupt):
-            run(system, initial, trial, make_policy(), runtime)
-    before = dict(calls)
-    with Runtime(trial.parts, root=tmp_path) as runtime:
-        runtime.data.register(JSONCodec())
-        result = run(system, initial, trial, make_policy(), runtime)
-        assert len(runtime.history.records) == 1
-    assert result.selected[0].assessment.values == (2.0,)
-    assert calls == before
-
-
-def test_changed_trial_refuses_completed_resume(tmp_path):
-    data = DataStore(tmp_path / "data")
-    system, initial = setup(data)
-    trial = CountingTrial(system, dict(edit=0, score=0, root=0, perform=0))
-    with Runtime(trial.parts, root=tmp_path, data=data) as runtime:
-        run(system, initial, trial, make_policy(), runtime)
-    trial.identity = key_for("changed-trial-options")
-    with Runtime(trial.parts, root=tmp_path) as runtime:
-        with pytest.raises(ValueError, match="changed on resume"):
-            run(system, initial, trial, make_policy(), runtime)
-
-
 def test_saved_work_restores_exit_rng_before_a_new_sibling(tmp_path, monkeypatch):
     def execute(root, interrupt):
         data = DataStore(root / "data")

@@ -158,7 +158,7 @@ Evaluator 时，可以同时把下一步的同父候选请求交给已常驻的 
 
 ## 家族与三档 MPNN multistate
 
-`_type: mcmc` 可显式选择 `mode: pore_blocker`；历史 `pore_blocker_mcmc` 保留原激活和空选区语义。MPNN 可写为 `_type: mpnn`，通过 `backend` 选择 `ligandmpnn`、`proteinmpnn`、`dynamicmpnn`、`nampnn` 或 `proton_pottsmpnn`；旧的启用类型名仍生效。下列三档属于 LigandMPNN/ProteinMPNN 实现；其他后端不接收该参数，也不退回普通 MPNN。**multistate 是选择执行语义，不是三个名字互换。**
+`_type: mcmc` 可显式选择 `mode: pore_blocker`；历史 `pore_blocker_mcmc` 保留原激活和空选区语义。MPNN 可写为 `_type: mpnn`，通过 `backend` 选择 `ligandmpnn`、`proteinmpnn`、`dynamicmpnn`、`nampnn`、`nemo` 或 `proton_pottsmpnn`；旧的启用类型名仍生效。下列三档属于 LigandMPNN/ProteinMPNN 实现；其他后端不接收该参数，也不退回普通 MPNN。**multistate 是选择执行语义，不是三个名字互换。**
 
 | 档位 | 输入、计算与验收 |
 | --- | --- |
@@ -174,6 +174,51 @@ DynamicMPNN 的内置双状态工厂使用
 `python_bin` 和 `torch_device`。两份结构须对齐同一条完整设计链；
 额外链只提供固定上下文。原生联合解码保留两状态身份和固定残基，
 随后以概率行接入组合器；不接受 LigandMPNN 的 `multistate` 切档。
+
+<a id="nemo-mutator"></a>
+### NeMO：全局膜标签与设计选区分开
+
+`_type: mpnn` + `backend: nemo`（兼容 `_type: nemo`）使用 NeMO
+2025.02.24 的 ProteinMPNN encoder 和膜标签 checkpoint。以下片段加入已有父坐标
+来源的普通 `run` 配置。只提案时可用 `run --proposal-only` 和
+`generated_structure.initial_structures`，不评价或接受生成的序列。
+
+```yaml
+mutator:
+  mutator_terms:
+    membrane:
+      _type: mpnn
+      backend: nemo
+      membrane_protein: 1
+      position_selector: positions("4-8", protomer="A")
+stages:
+  default:
+    mutators: [membrane]
+    mutation_num: 5
+```
+
+| 字段 | 实际消费者与默认行为 |
+| --- | --- |
+| `membrane_protein` | 一个输入一个全局标签，`1`（默认、跨膜）或 `0`（可溶）。NeMO 将该条件广播到整个输入，不接受逐残基标签。 |
+| `position_selector` | Astrolabe 计算可编辑位点；未选、固定、锁定及 PTM 位点保留。未设置时使用全部可编辑位点；空选区不派发，不回退到全链。 |
+| `temperature`、`number_of_batches` | 默认 `0.1`、每温度 `1` 条。支持有序正数温度列表；原生 batch size 固定为 1。Trial 只消费首个完整样本，其他样本保留，不作 best-of-N。 |
+| `omit_AAs`、`seed` | 缺省禁用 `CX`，只约束设计位点，不修改固定 C。必须禁用 `X`。seed 默认继承本次 repeat，接受正 uint32；常驻请求恢复原生 CLI 初始化后的 RNG。 |
+| `device`、超时 | `cuda`（默认、分配中的首卡）或显式 `cpu`，不自动回退；`startup_timeout` 默认 600 秒，`request_timeout` 默认 300 秒。 |
+
+站点在 `subprocess_envs.nemo.runtime_dir`、`subprocess_envs.nemo.python_bin`
+和 `weight_path.nemo` 提供原生源目录（或归档的 `source/ + deps/` 布局）、
+Python 和 checkpoint。也可在 alias 上绑定 `runtime_dir`、`python_bin`、
+`checkpoint`。`astrolabe setup --dry-run --command run --standalone CASE.yaml`
+列出这些站点资产，不下载私有源码或权重；
+容器需把站点资产显式只读绑定到同名路径。
+
+NeMO 要求一个活动复合物中有一条带完整 N/CA/C/O 的蛋白链；其他分子不进入模型。
+阶段预算必须覆盖整个实际可编辑掩码，否则在原生派发前记为不可行，不截断联合样本。
+本入口不支持 tied 或共享 Segment 编辑、阶段内 Mutator 栈、BL1 组成反馈、
+`proposal_batch`、typed search 或持久恢复。原生请求回执给出父坐标、
+原始残基 ID、固定位置、全局标签、seed、worker PID 和 `samples.npz`。
+要在成功运行结束后保留原生数组，显式配置 `raw_model_results_dir`；
+默认临时 raw 目录遵守 Astrolabe 的成功清理规则。
 
 <a id="mutator-downstream-acceptance"></a>
 ## Daemon 与逐步验收

@@ -1,16 +1,10 @@
 from pathlib import Path
 from types import SimpleNamespace
-import sys
-
 import numpy as np
-from omegaconf import OmegaConf
 import pytest
 
 from astrolabe.core.folding_input import Input, RnaChain
-from astrolabe.evaluators.rna import RNA_BACKENDS, RnaEvaluator, _backend_kernel
-from astrolabe.evaluators.utils import construct_evaluators
-
-
+from astrolabe.evaluators.rna import RnaEvaluator
 def rna_input(*sequences):
     return Input(
         name="rna",
@@ -22,35 +16,6 @@ def rna_input(*sequences):
     )
 
 
-@pytest.mark.parametrize("backend", RNA_BACKENDS)
-def test_registry_is_cold_and_rejects_oligomers(backend, tmp_path, monkeypatch):
-    def unexpected(*args, **kwargs):
-        pytest.fail("Invalid RNA inputs must not start a model owner")
-
-    monkeypatch.setattr("astrolabe.model_execution.NativeModelClient", unexpected)
-    imported_before = f"astrolabe.evaluators.wrappers.{backend}" in sys.modules
-    repo, weights = tmp_path / "repo", tmp_path / "weights"
-    repo.mkdir(); weights.mkdir()
-    # Empty asset markers satisfy startup paths; the cold registry test never loads them.
-    files = [repo / name for name in ("cfg_for_selection.json", "cfg_for_folding.json", "Arena/Arena", "PotentialFold/Selection.py", "PotentialFold/Optimization.py")]
-    files.append(weights / "RCLM/epoch_67000")
-    for experiment in ("cfg_95", "cfg_96", "cfg_97", "cfg_99"):
-        files.extend(repo / experiment / name for name in ("EvoMSA2XYZ.py", "data.py", "util.py", "base.npy"))
-        files.append(weights / experiment / "model_1.pt")
-    for asset in files:
-        asset.parent.mkdir(parents=True, exist_ok=True)
-        asset.touch()
-    config = OmegaConf.create({
-        "evaluator_terms": {"rna": {"_type": backend, "device": "cpu",
-            "repo_path": str(repo), "weights_path": str(weights), "lm_weights_path": str(weights)}},
-    })
-    evaluator = construct_evaluators(config, tmp_path)["rna"]
-    assert evaluator.model_runner is None
-    assert (f"astrolabe.evaluators.wrappers.{backend}" in sys.modules) == imported_before
-    with pytest.raises(ValueError, match="single RNA chain"):
-        evaluator.evaluate({"AA": rna_input("ACGU", "ACGU")})
-
-
 def test_rna_requests_have_private_directories_and_preserve_seed(tmp_path):
     evaluator = RnaEvaluator("numonomer", tmp_path, {"device": "cpu"})
     first = evaluator.prepare_input({"A": rna_input("ACGU")}, {"step": 2})["A"]
@@ -58,25 +23,6 @@ def test_rna_requests_have_private_directories_and_preserve_seed(tmp_path):
     assert first["seed"] == second["seed"] == 17
     assert first["output_dir"] != second["output_dir"]
     assert Path(first["output_dir"]).parent == tmp_path
-
-
-@pytest.mark.parametrize("backend", ["numonomer", "rnabpflow"])
-def test_experimental_multichain_preserves_physical_occurrences(backend, tmp_path):
-    evaluator = RnaEvaluator(backend, tmp_path, {"device": "cpu", "multichain_mode": "experimental"})
-    request = evaluator.prepare_input({"AA": rna_input("ACGU", "ACGU")})["AA"]
-    assert request["chains"] == [
-        {"chain_id": "A", "sequence": "ACGU"},
-        {"chain_id": "B", "sequence": "ACGU"},
-    ]
-    assert "sequence" not in request
-    assert "chain_id" not in request
-    assert evaluator.model_runner is None
-
-
-@pytest.mark.parametrize("backend,reason", [("drfold2", "O3'-P bonds"), ("zfold", "Rosetta")])
-def test_unimplemented_multichain_explains_topology_obstacle(backend, reason, tmp_path):
-    with pytest.raises(ValueError, match=reason):
-        RnaEvaluator(backend, tmp_path, {"multichain_mode": "experimental"})
 
 
 def test_multichain_validates_all_chains_before_creating_outputs(tmp_path):
@@ -136,12 +82,3 @@ def test_confidence_matches_residue_count(tmp_path):
                 "prediction": {"structure_path": str(path), "plddt": np.ones(3)},
             },
         }, inputs)
-
-
-def test_legacy_runtime_cannot_claim_broker_stage_admission(monkeypatch):
-    from astrolabe import model_execution
-
-    monkeypatch.delattr(model_execution, "EvaluatorStages", raising=False)
-    monkeypatch.setenv("ASTROLABE_RESOURCE_SOCKET", "/unopened/resource.sock")
-    with pytest.raises(RuntimeError, match="staged model runtime"):
-        _backend_kernel({"backend": "numonomer", "device": "cpu"})

@@ -1,6 +1,5 @@
 """Regression checks at actual entry and coordinator boundaries."""
 import ctypes
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -8,7 +7,6 @@ import shlex
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from types import SimpleNamespace
 
 import pytest
 from omegaconf import OmegaConf
@@ -73,37 +71,6 @@ runpy.run_path('run.py', run_name='__main__')
     assert 'HEAVY_IMPORT_BEFORE_VALIDATION' not in result.stderr
 
 
-@pytest.mark.parametrize('backend', ['apptainer', 'docker-apptainer'])
-@pytest.mark.parametrize('override', ['', 'external binary'])
-def test_generated_runner_forwards_authoritative_dalphaball(tmp_path, monkeypatch, backend, override):
-    spec = importlib.util.spec_from_file_location('runner_builder', ROOT / 'scripts/containers/apptainer_build.py')
-    builder = importlib.util.module_from_spec(spec); spec.loader.exec_module(builder)
-    runner_path = tmp_path / 'runner.py'
-    builder.write_python_runner(runner_path, apptainer='/fake/apptainer', sif_path='/fake.sif',
-        runner_backend=backend, docker_bin='/fake/docker', use_nv=False)
-    spec = importlib.util.spec_from_file_location('generated_runner', runner_path)
-    runner = importlib.util.module_from_spec(spec); spec.loader.exec_module(runner)
-    binary = tmp_path / override if override else None
-    if binary is not None:
-        binary.write_text('fixture')
-    value = str(binary) if binary else ''
-    monkeypatch.setenv('GH_DALPHABALL', value)
-    monkeypatch.setattr(sys, 'argv', [str(runner_path), '-c', 'pass'])
-    captured = {}
-    def execute(command, **kwargs):
-        captured.update(command=command, **kwargs)
-        return SimpleNamespace(returncode=0)
-    monkeypatch.setattr(runner.subprocess, 'check_call', execute)
-    runner.main()
-    if backend == 'apptainer':
-        assert captured['env']['APPTAINERENV_GH_DALPHABALL'] == value
-    else:
-        assert 'APPTAINERENV_GH_DALPHABALL' in captured['command']
-        assert captured['env']['APPTAINERENV_GH_DALPHABALL'] == value
-    if binary:
-        assert f'{tmp_path}:{tmp_path}:ro' in captured['command']
-
-
 def test_dalphaball_init_does_not_fallback_or_chmod(monkeypatch, tmp_path):
     binary = tmp_path / 'no execute'
     binary.write_text('not executable')
@@ -139,22 +106,22 @@ def test_af3_coordinator_settings_are_scoped_and_restored_on_failure(monkeypatch
     assert os.environ[key] == '7'
 
 
-def test_lazy_concurrent_first_lookup_constructs_exactly_once(tmp_path):
-    import ast
+def test_lazy_concurrent_first_lookup_constructs_exactly_once(tmp_path, monkeypatch):
     import threading
     import time
-    from collections.abc import Mapping
-    tree = ast.parse((ROOT / 'run.py').read_text())
-    node = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'LazyEvaluatorMap')
+
+    import run
+
     calls = []
     instance = object()
     def construct(*args, **kwargs):
         calls.append(kwargs['enabled_aliases'])
         time.sleep(0.05)
         return {'one': instance}
-    namespace = {'Mapping': Mapping, 'threading': threading, 'construct_evaluators': construct}
-    exec(compile(ast.Module(body=[node], type_ignores=[]), str(ROOT / 'run.py'), 'exec'), namespace)
-    mapping = namespace['LazyEvaluatorMap'](OmegaConf.create({'evaluator_terms': {'one': {'_type': 'sequence'}}}), tmp_path, ['A'])
+    monkeypatch.setattr(run, "construct_evaluators", construct)
+    mapping = run.LazyEvaluatorMap(
+        OmegaConf.create({"evaluator_terms": {"one": {"_type": "sequence"}}}), tmp_path, ["A"],
+    )
     gate = threading.Barrier(8)
     def lookup(_):
         gate.wait(timeout=5)

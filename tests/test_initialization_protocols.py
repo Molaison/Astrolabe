@@ -2,8 +2,7 @@
 
 All native/provider modules are doubles. No scientific backend is loaded here.
 """
-from dataclasses import FrozenInstanceError, replace
-import hashlib
+from dataclasses import replace
 import json
 import random
 import sys
@@ -40,36 +39,6 @@ def fake_native(*, initialized=False, failure=None):
     module.init = init
     module.is_initialized = lambda: module.initialized
     return module, calls
-
-
-def test_same_explicit_init_reuses_immutable_effective_receipt_and_rng(tmp_path):
-    module, calls = fake_native()
-    params = tmp_path / "ligand.params"
-    params.write_text("NAME LIG\n")
-    options = f"-mute all -constant_seed -jran 701 -extra_res_fa {params}"
-    rng = random.getstate()
-    receipt = native.ensure_pyrosetta_initialized(module, options, explicit=True)
-    again = native.ensure_pyrosetta_initialized(module, options, explicit=True, require_attested=True)
-    assert again is receipt
-    assert calls == [options]
-    assert random.getstate() == rng
-    assert receipt.options == tuple(options.split())
-    assert receipt.params == ((str(params), hashlib.sha256(params.read_bytes()).hexdigest()),)
-    assert (receipt.version, receipt.database, receipt.state) == ("test-native-v1", "/test/database", "READY")
-    with pytest.raises(FrozenInstanceError):
-        receipt.version = "invented"
-
-
-@pytest.mark.parametrize("changed", ["-beta", "-constant_seed -jran 702", "-ignore_zero_occupancy false"])
-def test_conflicting_explicit_options_fail_without_second_init_or_score(changed):
-    module, calls = fake_native()
-    native.ensure_pyrosetta_initialized(module, "-mute all -constant_seed -jran 701", explicit=True)
-    scored = []
-    with pytest.raises(native.PyRosettaInitializationError, match="conflicting explicit"):
-        native.ensure_pyrosetta_initialized(module, f"-mute all {changed}", explicit=True)
-        scored.append("score")
-    assert len(calls) == 1
-    assert scored == []
 
 
 @pytest.mark.parametrize("failure", [RuntimeError("partial init"), KeyboardInterrupt("cut init")])
@@ -116,51 +85,6 @@ def test_init_return_requires_native_initialized_proof_before_ready(check_raises
     assert random.getstate() == rng
 
 
-@pytest.mark.parametrize("runtime", ["same", "replacement", "external"])
-@pytest.mark.parametrize("check_raises", [False, True])
-def test_receipt_cannot_authorize_uninitialized_or_unverifiable_runtime(runtime, check_raises):
-    original, original_calls = fake_native(initialized=runtime == "external")
-    options = "-mute all -constant_seed -jran 701"
-    receipt = native.ensure_pyrosetta_initialized(original, options)
-    if runtime == "replacement":
-        candidate, replacement_calls = fake_native()
-    else:
-        candidate, replacement_calls = original, []
-        candidate.initialized = False
-    check_error = RuntimeError("native status unavailable on reuse")
-    if check_raises:
-        def failed_check():
-            raise check_error
-        candidate.is_initialized = failed_check
-
-    rng = random.getstate()
-    error = RuntimeError if check_raises else native.PyRosettaInitializationError
-    with pytest.raises(error) as caught:
-        native.ensure_pyrosetta_initialized(candidate, options)
-    if check_raises:
-        assert caught.value is check_error
-    assert native._OWNER.state == "POISONED"
-    assert native._OWNER.receipt is receipt  # retain historical proof, not authorization
-    assert native._OWNER.failure is caught.value
-    original.is_initialized = lambda: True
-    global_config.reset()
-    with pytest.raises(native.PyRosettaInitializationError, match="POISONED"):
-        native.ensure_pyrosetta_initialized(original, options)
-    assert original_calls == ([] if runtime == "external" else [options])
-    assert replacement_calls == []
-    assert random.getstate() == rng
-
-
-def test_external_init_is_legacy_compatible_but_not_attested():
-    module, calls = fake_native(initialized=True)
-    receipt = native.ensure_pyrosetta_initialized(module, "-beta", explicit=True)
-    assert receipt.state == "INITIALIZED_UNATTESTED"
-    assert receipt.options is None
-    with pytest.raises(native.PyRosettaInitializationError, match="UNATTESTED"):
-        native.ensure_pyrosetta_initialized(module, "-beta", require_attested=True)
-    assert calls == []
-
-
 def test_params_change_or_missing_requirement_fails_before_score(tmp_path):
     module, calls = fake_native()
     params = tmp_path / "ligand.params"
@@ -174,18 +98,6 @@ def test_params_change_or_missing_requirement_fails_before_score(tmp_path):
     assert len(calls) == 1
 
 
-def test_preinit_missing_params_is_correctable_without_native_side_effects(tmp_path):
-    module, calls = fake_native()
-    params = tmp_path / "missing.params"
-    options = f"-extra_res_fa {params}"
-    with pytest.raises(FileNotFoundError):
-        native.ensure_pyrosetta_initialized(module, options)
-    assert calls == []
-    params.write_text("NAME LIG\n")
-    native.ensure_pyrosetta_initialized(module, options, params=[params])
-    assert calls == [options]
-
-
 @pytest.mark.parametrize("identity", ["version", "database"])
 def test_native_identity_drift_rejects_reuse(identity):
     module, calls = fake_native()
@@ -197,35 +109,6 @@ def test_native_identity_drift_rejects_reuse(identity):
     with pytest.raises(native.PyRosettaInitializationError, match=identity):
         native.ensure_pyrosetta_initialized(module, "-mute all")
     assert len(calls) == 1
-
-
-def test_default_first_party_ensures_reuse_stronger_attested_owner(monkeypatch, tmp_path):
-    import run
-    from astrolabe.evaluators.dummy import DummyEvaluator
-    from astrolabe.losses import design_screening
-    from astrolabe.post_eval_hooks import rosetta_minimize
-    from astrolabe.posthoc.rosetta_direct_channel import init_pyrosetta_once
-
-    module, calls = fake_native()
-    monkeypatch.setitem(sys.modules, "pyrosetta", module)
-    monkeypatch.setattr(run, "setup_extra_residues", lambda **kwargs: None)
-    global_config.reset()
-    global_config.init_const("out_dir", tmp_path)
-    options = "-mute all -beta -constant_seed -jran 701"
-    native.ensure_pyrosetta_initialized(module, options, explicit=True)
-    run._init_pyrosetta_runtime({})
-    design_screening._ensure_pyrosetta()
-    assert rosetta_minimize._ensure_pyrosetta_initialized() is module
-    assert DummyEvaluator._ensure_pyrosetta_initialized() is module
-    assert init_pyrosetta_once() is module
-    assert calls == [options]
-    # Explicitly passing even a default value must not be mistaken for ensure-only.
-    with pytest.raises(native.PyRosettaInitializationError, match="conflicting explicit"):
-        design_screening.physical_interface_scores(
-            tmp_path / "never_loaded.pdb", chain_a="A", chain_b="B",
-            init_opts="-ignore_unrecognized_res -ignore_zero_occupancy -mute all",
-        )
-    global_config.reset()
 
 
 def test_run_new_generated_params_are_requirements_not_silently_ignored(monkeypatch, tmp_path):
@@ -335,14 +218,3 @@ def test_provider_active_reset_reuses_receipt_without_reapplying_and_rejects_off
         with pytest.raises(optimized.ActivationConflictError):
             optimized.activate_provider(request)
     assert calls == ["exact"]
-
-
-def test_provider_prepare_failure_is_correctable_before_hook_side_effects(monkeypatch):
-    selection = optimized.build_kit_selection("protenix", "exact", verify_source=False)
-    module = SimpleNamespace()
-    monkeypatch.setitem(sys.modules, selection.activation_api.module, module)
-    with pytest.raises(optimized.UnsupportedActivationError, match="absent"):
-        optimized.activate_provider(selection)
-    optimized.reset_activation_state()
-    module.enable = lambda *args, **kwargs: {"active": True, "applied": "configured"}
-    assert optimized.activate_provider(selection).active

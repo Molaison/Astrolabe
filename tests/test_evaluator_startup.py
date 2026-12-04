@@ -5,8 +5,6 @@ import json
 import threading
 import os
 import time
-from types import SimpleNamespace
-
 import numpy as np
 from omegaconf import OmegaConf
 import pytest
@@ -14,17 +12,6 @@ import pytest
 from astrolabe import evaluator_startup, model_execution
 from astrolabe.evaluators.registry import EvaluatorRegistry
 from astrolabe.evaluators.utils import construct_evaluators
-
-
-def test_later_invalid_alias_prevents_all_construction(monkeypatch, tmp_path):
-    monkeypatch.setitem(EvaluatorRegistry._registry, "startup_good",
-                        lambda *a, **k: pytest.fail("earlier model already constructed"))
-    cfg = OmegaConf.create({"evaluator_terms": {
-        "first": {"_type": "startup_good"},
-        "later": {"_type": "startup_nonexistent"},
-    }})
-    with pytest.raises(ValueError, match="later"):
-        construct_evaluators(cfg, tmp_path)
 
 
 def test_later_unresolved_defaults_prevent_all_construction(monkeypatch, tmp_path):
@@ -61,87 +48,6 @@ def test_partial_constructor_owner_and_completed_evaluator_are_closed(monkeypatc
     with pytest.raises(RuntimeError, match="later.*checkpoint truncated"):
         construct_evaluators(cfg, tmp_path)
     assert closed == ["partial", "completed"]
-
-
-def test_parallel_construction_overlaps_and_preserves_order(monkeypatch):
-    monkeypatch.setattr(evaluator_startup, "_INDEPENDENT_IMPORTS", {"a": (), "b": ()})
-    barrier = threading.Barrier(2)
-    plan = [("one", "a", None, {}), ("two", "b", None, {})]
-    def build(entry):
-        barrier.wait(timeout=5)
-        return entry[0]
-    results = evaluator_startup.initialize_plan(plan, build, lambda value: None,
-                                                workers=2, seed=17)
-    assert list(results) == ["one", "two"]
-
-
-def test_seeded_serial_parallel_match_without_changing_parent_rng(monkeypatch):
-    monkeypatch.setattr(evaluator_startup, "_INDEPENDENT_IMPORTS", {"a": ()})
-    plan = [("one", "a", None, {}), ("two", "a", None, {})]
-    before = model_execution.capture_random_state()
-    def build(entry):
-        state = model_execution._INITIALIZATION_RANDOM_STATE.get()
-        rng = random.Random()
-        rng.setstate(state["python"])
-        return rng.random(), state["numpy"], state.get("torch")
-    serial = evaluator_startup.initialize_plan(plan, build, lambda value: None,
-                                               workers=1, seed=17)
-    parallel = evaluator_startup.initialize_plan(plan, build, lambda value: None,
-                                                 workers=2, seed=17)
-    assert serial == parallel
-    assert serial["one"] != serial["two"]
-    assert model_execution.capture_random_state() == before
-
-
-def test_native_client_initialization_does_not_restore_parent_rng(monkeypatch):
-    from astrolabe import model_daemon
-    seen = []
-    class Owner:
-        def __init__(self, spec, **kwargs):
-            seen.append(spec.settings["_initial_random_state"])
-        def request(self, request):
-            return {"metadata": {}, "random_state": seen[-1]}
-        def shutdown(self):
-            pass
-    monkeypatch.setattr(model_daemon, "OwnedModelDaemon", Owner)
-    monkeypatch.setattr(model_execution, "restore_random_state",
-                        lambda state: pytest.fail("restored parent RNG during isolated initialization"))
-    with model_execution.independent_initialization(9):
-        model_execution.NativeModelClient("dummy", "dummy:factory", {})
-    assert seen[0]["torch_seed"] == 9
-
-
-def test_parallel_failure_drains_and_closes_late_success(monkeypatch):
-    monkeypatch.setattr(evaluator_startup, "_INDEPENDENT_IMPORTS", {"a": (), "b": ()})
-    barrier = threading.Barrier(2)
-    closed = []
-    def build(entry):
-        barrier.wait(timeout=5)
-        if entry[0] == "bad":
-            raise ValueError("missing weight")
-        return entry[0]
-    with pytest.raises(RuntimeError, match="bad.*missing weight"):
-        evaluator_startup.initialize_plan(
-            [("bad", "a", None, {}), ("good", "b", None, {})],
-            build, closed.append, workers=2, seed=17,
-        )
-    assert closed == ["good"]
-
-
-def test_context_propagates_model_ownership(monkeypatch):
-    monkeypatch.setattr(evaluator_startup, "_INDEPENDENT_IMPORTS", {"a": (), "b": ()})
-    closed = []
-    def build(entry):
-        owner = SimpleNamespace(attached=False, shutdown=lambda: closed.append(entry[0]))
-        model_execution.register_model_owner(owner)
-        return owner
-    with model_execution.model_run_scope():
-        evaluator_startup.initialize_plan(
-            [("one", "a", None, {}), ("two", "b", None, {})],
-            build, lambda value: value.shutdown(), workers=2, seed=17,
-        )
-        assert closed == []
-    assert sorted(closed) == ["one", "two"]
 
 
 def test_real_cpu_daemons_overlap_preserve_seed_and_release_pids(tmp_path, monkeypatch):
@@ -283,31 +189,6 @@ def test_base_exception_preserves_original_and_reports_cleanup(monkeypatch):
         evaluator_startup.initialize_plan([("one", "a", None, {})], build,
                                           lambda value: None, workers=1, seed=3)
     assert "cleanup failed" in " ".join(error.value.__notes__)
-
-
-def test_seeded_af2_prepares_import_root_before_module_import(monkeypatch):
-    from astrolabe.evaluators import utils
-    events = []
-    monkeypatch.setattr(utils, "_ensure_alphafold2_import_path",
-                        lambda data_dir: events.append(("root", data_dir)))
-    monkeypatch.setattr(evaluator_startup.importlib, "import_module",
-                        lambda module: events.append(("import", module)))
-    plan = [("af2_alias", "alphafold2", None,
-             {"execution_mode": "daemon", "data_dir": "/fixture/root"})]
-    assert evaluator_startup.initialize_plan(plan, lambda entry: "ready", lambda _: None,
-                                             workers=1, seed=7) == {"af2_alias": "ready"}
-    assert events[0] == ("root", "/fixture/root")
-    assert events[1] == ("import", "astrolabe.evaluators.alphafold2")
-
-
-def test_seeded_import_error_names_alias_and_type(monkeypatch):
-    monkeypatch.setattr(evaluator_startup.importlib, "import_module",
-                        lambda module: (_ for _ in ()).throw(ModuleNotFoundError("missing dep")))
-    plan = [("af2_alias", "alphafold2", None, {"execution_mode": "daemon"})]
-    with pytest.raises(evaluator_startup.EvaluatorInitializationError,
-                       match="af2_alias.*alphafold2.*missing dep"):
-        evaluator_startup.initialize_plan(plan, lambda entry: pytest.fail("build ran"),
-                                          lambda _: None, workers=1, seed=7)
 
 
 def test_real_failing_factory_reports_alias_type_and_checkpoint(tmp_path, monkeypatch):

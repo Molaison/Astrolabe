@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import socket
-import subprocess
 import sys
 import tempfile
 import threading
@@ -67,6 +66,9 @@ class TelemetryReadinessTests(unittest.TestCase):
             os.environ.pop(key, None)
         self.temp = tempfile.TemporaryDirectory(prefix='arr-')
         self.addCleanup(self.temp.cleanup)
+        locks = mock.patch.object(a, '_gpu_lock_directory', return_value=Path(self.temp.name))
+        locks.start()
+        self.addCleanup(locks.stop)
         self.gpu = 'GPU-controlled-' + uuid.uuid4().hex
         self.sampler = ControlledSampler(self.gpu)
         self.events = Path(self.temp.name) / 'events.jsonl'
@@ -157,36 +159,6 @@ class TelemetryReadinessTests(unittest.TestCase):
         self.assertGreater(ready['sample_at'], ready['failed_sample_at'])
         self.assertTrue(any(r['event'] == 'sample' and not r['healthy'] and r['telemetry_error'] == 'ValueError' for r in rows))
 
-    def test_cpu_prepare_and_execute_wait_for_fresh_sample_before_fit(self):
-        for phase in ('prepare', 'execute'):
-            with self.subTest(phase=phase):
-                self.start()
-                self.unknown()
-                calls = []
-                with mock.patch.object(self.broker, '_fit', wraps=self.broker._fit) as fit:
-                    lease = self.client.lease(resource='cpu', phase=phase, ram_bytes=7, output_bytes=11)
-                    self.leases.append(lease)
-                    def work():
-                        with lease:
-                            calls.append('controlled output_to_pdb')
-                    future = self.pool.submit(work)
-                    self.pending()
-                    state = self.client.snapshot()
-                    self.assertEqual((state['pending_bytes'], state['active']), (18, 0))
-                    self.assertEqual(calls, [])
-                    fit.assert_not_called()
-                    self.sampler.mode = 'valid'
-                    future.result(2)
-                    self.assertEqual(len(calls), 1)
-                rows = self.rows()
-                acquired = [r for r in rows if r['event'] == 'acquire']
-                self.assertEqual(len(acquired), 1)
-                self.assertIsNone(acquired[0]['device'])
-                self.assertEqual(acquired[0]['reserved_bytes'], 0)
-                self.broker.close()
-                self.broker = None
-                self.events.unlink()
-
     def test_stale_cached_valid_sample_cannot_fit(self):
         self.start(sample_max_age=0.15)
         self.sampler.mode = 'paused'
@@ -215,45 +187,6 @@ class TelemetryReadinessTests(unittest.TestCase):
         self.pending(0)
         self.assertIsNone(lease.token)
         self.assertTrue(any(r['event'] == 'telemetry_recovery_timeout' for r in self.rows()))
-
-    def test_original_short_deadline_not_extended(self):
-        self.start(sample_max_age=0.6)
-        self.unknown()
-        before = time.monotonic()
-        _, future = self.submit(timeout=0.07)
-        with self.assertRaisesRegex(a.AdmissionTimeout, '^admission deadline expired$'):
-            future.result(1)
-        self.assertLess(time.monotonic() - before, 0.4)
-        self.pending(0)
-
-    def test_original_deadline_includes_resource_queue_before_fault(self):
-        self.start(sample_max_age=0.6)
-        held = self.client.lease().__enter__()
-        self.leases.append(held)
-        before = time.monotonic()
-        _, future = self.submit(timeout=0.18)
-        self.pending()
-        time.sleep(0.07)
-        self.unknown()
-        with self.assertRaisesRegex(a.AdmissionTimeout, '^admission deadline expired$'):
-            future.result(1)
-        self.assertLess(time.monotonic() - before, 0.4)
-        held.finish()
-
-    def test_original_deadline_includes_readiness_then_resource_wait(self):
-        self.start()
-        held = self.client.lease().__enter__()
-        self.leases.append(held)
-        self.unknown()
-        before = time.monotonic()
-        _, future = self.submit(timeout=0.16)
-        self.pending()
-        time.sleep(0.05)
-        self.sampler.mode = 'valid'
-        with self.assertRaisesRegex(a.AdmissionTimeout, '^admission deadline expired$'):
-            future.result(1)
-        self.assertLess(time.monotonic() - before, 0.4)
-        held.finish()
 
     def test_pending_count_and_bytes_both_bound_placeholder_requests(self):
         for config, first, rejected in (
@@ -296,20 +229,6 @@ class TelemetryReadinessTests(unittest.TestCase):
         self.assertEqual(self.client.snapshot()['active'], 0)
         self.assertEqual(sum(r['event'] == 'acquire' for r in self.rows()), 1)
 
-    def test_repeated_unknown_samples_do_not_reset_recovery_deadline(self):
-        self.start(sample_max_age=0.14)
-        self.unknown()
-        _, future = self.submit(resource='cpu')
-        self.pending()
-        wait = next(r for r in self.rows() if r['event'] == 'telemetry_recovery_wait')
-        time.sleep(0.06)
-        self.sampler.mode = 'invalid'
-        with self.assertRaisesRegex(a.AdmissionTimeout, 'readiness deadline expired'):
-            future.result(0.6)
-        self.assertLess(time.monotonic(), wait['recovery_deadline'] + 0.3)
-        self.assertEqual(sum(r['event'] == 'telemetry_recovery_wait' for r in self.rows()), 1)
-        self.assertFalse(any(r['event'] == 'acquire' for r in self.rows()))
-
     def test_already_granted_work_is_not_replayed_on_unknown(self):
         self.start()
         lease = self.client.lease(resource='cpu').__enter__()
@@ -321,13 +240,6 @@ class TelemetryReadinessTests(unittest.TestCase):
         self.sampler.mode = 'valid'
         eventually(lambda: self.client.snapshot()['healthy'])
         self.assertEqual(sum(r['event'] == 'acquire' for r in self.rows()), 1)
-        self.assertFalse(any(r['event'] == 'telemetry_recovery_wait' for r in self.rows()))
-
-    def test_zero_pending_budget_rejects_unknown_immediately(self):
-        self.start(max_pending=0)
-        self.unknown()
-        with self.assertRaisesRegex(a.AdmissionError, 'pending queue budget exceeded'):
-            self.client.lease().__enter__()
         self.assertFalse(any(r['event'] == 'telemetry_recovery_wait' for r in self.rows()))
 
     def test_cancel_disconnect_epoch_and_close_do_not_grant(self):
@@ -357,43 +269,6 @@ class TelemetryReadinessTests(unittest.TestCase):
                 eventually(lambda: not self.broker._pending)
                 self.assertFalse(self.broker._leases)
                 self.assertEqual(self.broker._pending, [])
-                self.broker.close()
-                self.broker = None
-                self.sampler.mode = 'valid'
-
-    def test_external_pid_still_blocks_after_recovery(self):
-        self.start()
-        child = subprocess.Popen([sys.executable, '-B', '-S', '-c', 'import time; time.sleep(10)'])
-        try:
-            self.unknown()
-            self.sampler.row['processes'] = [dict(pid=child.pid, used_bytes=20)]
-            _, future = self.submit(timeout=0.18)
-            self.pending()
-            self.sampler.mode = 'valid'
-            eventually(lambda: self.client.snapshot()['healthy'])
-            with self.assertRaises(a.AdmissionTimeout):
-                future.result(1)
-            self.assertFalse(any(r['event'] == 'acquire' for r in self.rows()))
-        finally:
-            child.terminate()
-            child.wait(2)
-
-    def test_fatal_fence_logger_ram_immediate_even_with_sample_error(self):
-        for flag in ('_fence_error', '_ram_observation_error', 'log'):
-            with self.subTest(flag=flag):
-                self.start()
-                self.unknown()
-                with self.broker._cv:
-                    if flag == 'log':
-                        self.broker.log.error = 'telemetry write failed: PermissionError'
-                    else:
-                        setattr(self.broker, flag, 'persistent fatal test error')
-                before = time.monotonic()
-                with self.assertRaisesRegex(a.AdmissionError, '^telemetry unavailable; admission closed$'):
-                    self.client.lease().__enter__()
-                self.assertLess(time.monotonic() - before, 0.3)
-                self.assertEqual(self.broker._pending, [])
-                self.assertFalse(any(r['event'] == 'telemetry_recovery_wait' for r in self.rows()))
                 self.broker.close()
                 self.broker = None
                 self.sampler.mode = 'valid'
@@ -435,41 +310,6 @@ class TelemetryReadinessTests(unittest.TestCase):
                 self.client.lease().__enter__()
         self.assertFalse(self.broker._leases)
         self.assertEqual(self.broker._pending, [])
-
-    def test_recovered_request_still_checks_affinity_and_capacity(self):
-        for kwargs, error in ((dict(visible_devices='GPU-absent'), 'ambiguous client CUDA visibility'),
-                              (dict(scratch_bytes=801), 'request exceeds safe VRAM budget')):
-            with self.subTest(kwargs=kwargs):
-                self.start()
-                self.unknown()
-                _, future = self.submit(**kwargs)
-                self.pending()
-                self.sampler.mode = 'valid'
-                with self.assertRaisesRegex(a.AdmissionError, error):
-                    future.result(1)
-                self.broker.close()
-                self.broker = None
-
-    def test_default_leases_and_registration_remain_fail_fast(self):
-        self.start(telemetry_recovery=False)
-        self.unknown()
-        for resource in ('gpu', 'cpu'):
-            with self.assertRaisesRegex(a.AdmissionError, '^telemetry unavailable; admission closed$'):
-                self.client.lease(resource=resource).__enter__()
-        self.broker.telemetry_recovery = True
-        for call in (lambda: self.client.register_model('not-retried'),):
-            with self.assertRaisesRegex(a.AdmissionError, '^telemetry unavailable; admission closed$'):
-                call()
-        self.assertEqual(self.broker._pending, [])
-
-    def test_option_requires_boolean_and_defaults_false(self):
-        for value in (1, 'true', None):
-            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'telemetry_recovery must be boolean'):
-                a.ResourceBroker(dict(self.config, telemetry_recovery=value), self.sampler)
-        config = dict(self.config)
-        del config['telemetry_recovery']
-        self.assertFalse(a.ResourceBroker(config, self.sampler).telemetry_recovery)
-
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

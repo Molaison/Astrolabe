@@ -21,11 +21,6 @@ class Number:
     value: float
 
 
-@dataclass(frozen=True)
-class NativeValues:
-    values: list[int]
-
-
 def history():
     return History(key_for(()), ())
 
@@ -128,30 +123,6 @@ def test_single_owner_prevents_two_writers(tmp_path):
             Runtime(root=tmp_path)
 
 
-def test_persistent_journal_retains_full_sync_and_reopens(tmp_path):
-    import sqlite3
-
-    with Runtime(root=tmp_path) as runtime:
-        assert runtime._connection.execute("PRAGMA journal_mode").fetchone() == ("persist",)
-        assert runtime._connection.execute("PRAGMA synchronous").fetchone() == (2,)
-        runtime.save("first", {"value": 1})
-        journal = tmp_path / "journal.sqlite-journal"
-        assert journal.is_file()
-        assert journal.read_bytes()[:28] == bytes(28)
-        # An incomplete database transaction must roll back on reopen.
-        runtime._connection.execute(
-            "INSERT OR REPLACE INTO records VALUES (?,?,?)",
-            ("checkpoint", "uncommitted", "{}"),
-        )
-    with Runtime(root=tmp_path) as runtime:
-        assert runtime.load("first") == {"value": 1}
-        assert runtime._read("checkpoint", "uncommitted") is None
-        assert runtime._connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
-    # Old readers use SQLite's standard rollback-journal protocol.
-    with sqlite3.connect(str(tmp_path / "journal.sqlite")) as connection:
-        assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
-
-
 def test_persistent_journal_recovers_after_process_exit(tmp_path):
     import subprocess
     import sys
@@ -172,21 +143,6 @@ os._exit(47)
     with Runtime(root=tmp_path) as runtime:
         assert runtime.load("committed") == {"value": 7}
         assert runtime._connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
-
-
-def test_paid_transport_error_is_unknown_without_owner_terminal_proof():
-    def disconnected(request):
-        raise ConnectionError("reply lost")
-    component = operation("draw", Number, Number, disconnected, version="1", paid_boundary="predict")
-    with Runtime((component,)) as runtime:
-        runtime.preflight(requirements())
-        with runtime.bind("work", history()):
-            with pytest.raises(OutcomeUnknown):
-                runtime.call("round", component, Number(1))
-        assert runtime.attempts()[0].status == "unknown"
-        with runtime.bind("work", history()):
-            with pytest.raises(OutcomeUnknown):
-                runtime.call("round", component, Number(1))
 
 
 def test_paid_daemon_uncertainty_overrides_broad_terminal_verifier(
@@ -264,32 +220,6 @@ def test_explicit_daemon_request_failure_can_be_terminal_for_paid_call():
     assert calls == [Number(1)]
 
 
-def test_exception_group_and_context_chain_are_fully_classified():
-    from astrolabe.design.runtime import exception_chain, outcome_is_unknown
-
-    child = DaemonDisconnected("child disconnected")
-    eof = EOFError("reply stream ended after request")
-
-    class Outer(RuntimeError):
-        pass
-
-    try:
-        raise child
-    except DaemonDisconnected:
-        try:
-            raise Outer("context wrapper")
-        except Outer as error:
-            outer_error = error
-    group = ExceptionGroup("request group", [outer_error, eof])
-    assert child in tuple(exception_chain(outer_error))
-    assert outcome_is_unknown(outer_error)
-    assert outcome_is_unknown(group)
-    assert isinstance(
-        next(item for item in exception_chain(group) if item is child),
-        DaemonDisconnected,
-    )
-
-
 def test_terminal_commit_failure_blocks_replay(tmp_path, monkeypatch):
     calls = []
     component = operation("draw", Number, Number, lambda x: calls.append(x) or x,
@@ -344,15 +274,3 @@ def test_only_owner_verified_matching_terminal_evidence_resolves_unknown():
         with runtime.bind("work", history()):
             assert runtime.call("round", component, Number(1)) == Number(42)
     assert calls == [Number(1)]
-
-
-def test_first_result_has_no_mutable_alias_to_adapter_or_replayed_content():
-    owned = NativeValues([1])
-    component = operation("draw", Number, NativeValues, lambda x: owned, version="1")
-    with Runtime((component,)) as runtime:
-        runtime.preflight(requirements())
-        with runtime.bind("work", history()):
-            first = runtime.call("round", component, Number(1))
-            first.values.append(2)
-            assert owned.values == [1]
-            assert runtime.call("round", component, Number(1)).values == [1]

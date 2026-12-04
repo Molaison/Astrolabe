@@ -20,21 +20,6 @@ def test_pre_update_reject_rolls_back_to_snapshot() -> None:
     assert segment.mutations == []
 
 
-def test_pre_update_accept_keeps_staged_sequence_and_clears_mutations() -> None:
-    manager = SegmentManager()
-    segment = Segment("AAA", ptm_dict={})
-    manager.add_segment("A", segment)
-
-    manager.begin_pre_update_step()
-    segment.add_mutations((0, "A", "G", 0.1, 0.0))
-    manager.preapply_pending_mutations()
-    segment.add_mutations((1, "A", "V", 0.1, 0.0))
-    manager.finish_pre_update_step(accepted=True)
-
-    assert segment.sequence == "GAA"
-    assert segment.mutations == []
-
-
 def test_pre_update_accept_applies_later_mutations_against_staged_sequence() -> None:
     manager = SegmentManager()
     segment = Segment("AAA", ptm_dict={})

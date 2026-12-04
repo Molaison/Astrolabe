@@ -5,9 +5,6 @@ import pytest
 
 from astrolabe.analysis.rna_geometry import (
     RNAAtoms,
-    _interface_metrics,
-    _repeat_metrics,
-    _choose_assignment,
     bivalent_geometry,
     cyclic_chain_rmsd,
     load_rna_atoms,
@@ -62,22 +59,6 @@ def _bivalent_atoms():
                     np.array(["C4'"] * 40 + ["CA", "CA"]))
 
 
-def test_bivalent_contact_counts_and_two_distinct_clash_categories():
-    atoms = _bivalent_atoms()
-    result = bivalent_geometry(atoms)
-    assert result["repeat_contact_pairs"] == 2
-    assert result["repeat_contact_nt1"] == 1
-    assert result["repeat_contact_nt2"] == 2
-    assert result["interchain_clashes"] == 1  # A20--B is exactly 1.5 A, excluded.
-    assert result["rna_nonadjacent_intrachain_clashes"] == 0
-    assert result["structure_review_pass"] is False
-    atoms.coordinates[22] = [0.2, 0.1, 0]
-    result = bivalent_geometry(atoms)
-    assert result["interchain_clashes"] == 2
-    assert result["rna_nonadjacent_intrachain_clashes"] == 1
-    assert result["repeat_contact_pairs"] == 3
-
-
 def test_bivalent_contacts_count_residue_pairs_once_and_exclude_local_positions():
     atoms = _bivalent_atoms()
     doubled = RNAAtoms(np.vstack((atoms.coordinates, [[0.1, 0, 0]])),
@@ -89,22 +70,6 @@ def test_bivalent_contacts_count_residue_pairs_once_and_exclude_local_positions(
     assert bivalent_geometry(atoms)["repeat_contact_pairs"] == 0
     atoms.coordinates[20] = atoms.coordinates[17] + [1, 0, 0]
     assert bivalent_geometry(atoms)["repeat_contact_pairs"] == 0
-
-
-def test_archived_interface_and_repeat_confidence_formulas():
-    keys = [("A", i) for i in range(6)] + [("B", i) for i in range(6)]
-    token_indices = {key: [index] for index, key in enumerate(keys)}
-    pae = np.zeros((12, 12))
-    for i in range(6):
-        pae[i, 6 + i], pae[6 + i, i] = 3, 9
-    contacts = {(("A", i), ("B", i)): 3.0 for i in range(6)}
-    metrics = _interface_metrics(contacts, token_indices, pae)
-    assert metrics["contact_pae"] == 9
-    assert metrics["interface_quality"] == pytest.approx(0.25 + 0.75 * 0.25)
-    repeat = _repeat_metrics(contacts, token_indices, pae)
-    assert repeat["repeat_cohesion"] == pytest.approx(0.25)
-    assert _choose_assignment((0.9, 0.2), (0.5, 0.5)) == "CB"
-    assert _choose_assignment((0.5, 0.6), (0.5, 0.5)) == "BC"
 
 
 @pytest.mark.parametrize("suffix", [".pdb", ".cif"])

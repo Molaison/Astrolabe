@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import json
-import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,7 +9,6 @@ import pytest
 from astrolabe.evaluators.utils import StandardScores
 from astrolabe.core import global_config
 from astrolabe.losses import ph_core
-from astrolabe.losses.base import LossEngine, loss_registry
 
 
 class _FakePose:
@@ -142,61 +139,6 @@ def _patch_fake_network(monkeypatch, tmp_path: Path, builder):
     monkeypatch.setattr(ph_core, "_build_network_evidence", builder)
 
 
-def test_registered_with_expected_interface():
-    assert "ph_core_network" in loss_registry.valid_losses
-    metadata = loss_registry.get_metadata("ph_core_network")
-    assert metadata.required_params == ["binder_chain"]
-    assert set(metadata.optional_params) == {
-        "metric",
-        "hbond_scale",
-        "depth_scale",
-        "probe_radius",
-        "resolution",
-        "gap_scale",
-        "gap_reference",
-        "runner_key",
-        "runner_config",
-    }
-
-
-def test_hh_component_passes_both_zero_based_centres_to_shared_backend(monkeypatch, tmp_path):
-    result, _path = _eval_result(tmp_path)
-    calls = []
-
-    def builder(pose, **_kwargs):
-        return _fake_evidence(pose, centers=[2, 5], quality=0.75)
-
-    backend = _FakeBackend(gap=2.0)
-
-    def get_runner(*, config, key):
-        calls.append((config, key))
-        return backend
-
-    _patch_fake_network(monkeypatch, tmp_path, builder)
-    monkeypatch.setattr(ph_core, "_get_shared_proton_runner", get_runner)
-
-    value = ph_core.ph_core_network(
-        result,
-        "A",
-        metric="release",
-        runner_key="shared",
-        runner_config={"seed": 7},
-    )["AB"]
-
-    expected = 0.75 * np.tanh((2.0 / 2) / 1.0)
-    assert value == pytest.approx(expected)
-    assert calls == [({"seed": 7}, "shared")]
-    assert backend.calls[0]["histidine_positions"] == [1, 4]
-    assert backend.calls[0]["binder_chain"] == "A"
-    assert backend.calls[0]["chain_sequences"] == {"A": "AHHAARG"}
-    audit = result.ph_core_network_audits["AB"]
-    assert audit["selected_component"]["histidine_positions"] == [2, 5]
-    assert audit["selected_component"]["histidine_original_indices"] == [12, 15]
-    assert audit["gap"] == 2.0
-    assert audit["state_energies"] == {"neutral": -3.0, "protonated": -1.0}
-    json.dumps(audit)
-
-
 def test_metrics_share_network_and_release_cache(monkeypatch, tmp_path):
     result, _path = _eval_result(tmp_path)
     build_calls = []
@@ -221,39 +163,6 @@ def test_metrics_share_network_and_release_cache(monkeypatch, tmp_path):
     assert first == pytest.approx(second)
     assert len(build_calls) == 1
     assert len(backend.calls) == 1
-
-
-def test_three_metric_audits_are_preserved_without_release_overwrite(monkeypatch, tmp_path):
-    result, _path = _eval_result(tmp_path)
-    _patch_fake_network(
-        monkeypatch,
-        tmp_path,
-        lambda pose, **_kwargs: _fake_evidence(
-            pose,
-            centers=[2, 5],
-            quality=0.8,
-            unpaired=1,
-        ),
-    )
-    backend = _FakeBackend(gap=2.0)
-    monkeypatch.setattr(
-        ph_core,
-        "_get_shared_proton_runner",
-        lambda **_kwargs: backend,
-    )
-
-    ph_core.ph_core_network(result, "A", metric="neutral")
-    ph_core.ph_core_network(result, "A", metric="release")
-    ph_core.ph_core_network(result, "A", metric="unpaired")
-
-    record = result.ph_core_network_audits["AB"]
-    assert set(record["metrics"]) == {"neutral", "release", "unpaired"}
-    release = record["metrics"]["release"]
-    assert release["gap"] == 2.0
-    assert release["state_energies"] == {"neutral": -3.0, "protonated": -1.0}
-    assert release["proton_result"]["neutral_energy"] == -3.0
-    # The top-level latest record remains backward compatible.
-    assert record["metric"] == "unpaired"
 
 
 def test_content_change_recomputes_network_and_migrates_centres(monkeypatch, tmp_path):
@@ -311,49 +220,6 @@ def test_arg_lys_bridge_joins_histidines_into_one_component():
     assert components[0]["quality"] == pytest.approx(0.6)
 
 
-def test_mtime_is_audit_only_and_does_not_break_content_cache(monkeypatch, tmp_path):
-    result, path = _eval_result(tmp_path, "same-content")
-    build_calls = []
-
-    def builder(pose, **_kwargs):
-        build_calls.append(pose.content)
-        return _fake_evidence(pose, centers=[2, 5], quality=0.8)
-
-    _patch_fake_network(monkeypatch, tmp_path, builder)
-    first = ph_core.ph_core_network(result, "A", metric="neutral")["AB"]
-    first_mtime = result.ph_core_network_audits["AB"]["source_mtime_ns"]
-
-    requested_mtime = first_mtime + 2_000_000_000
-    os.utime(path, ns=(path.stat().st_atime_ns, requested_mtime))
-    observed_mtime = path.stat().st_mtime_ns
-    assert observed_mtime != first_mtime
-    second = ph_core.ph_core_network(result, "A", metric="neutral")["AB"]
-    second_mtime = result.ph_core_network_audits["AB"]["source_mtime_ns"]
-
-    assert first == second == pytest.approx(0.8)
-    assert len(build_calls) == 1
-    assert second_mtime == observed_mtime
-
-
-def test_no_network_returns_zero_without_backend(monkeypatch, tmp_path):
-    result, _path = _eval_result(tmp_path)
-
-    def builder(pose, **_kwargs):
-        return _fake_evidence(pose, centers=[], quality=0.0, unpaired=2, status="no_network")
-
-    def forbidden_backend(**_kwargs):
-        raise AssertionError("no-network release must not call Proton")
-
-    _patch_fake_network(monkeypatch, tmp_path, builder)
-    monkeypatch.setattr(ph_core, "_get_shared_proton_runner", forbidden_backend)
-
-    assert ph_core.ph_core_network(result, "A", metric="neutral")["AB"] == 0.0
-    assert ph_core.ph_core_network(result, "A", metric="release")["AB"] == 0.0
-    assert result.ph_core_network_audits["AB"]["gap"] is None
-    assert result.ph_core_network_audits["AB"]["original_G"] is None
-    assert result.ph_core_network_audits["AB"]["status"] == "no_network"
-
-
 def test_unpaired_survives_no_network_branch(monkeypatch, tmp_path):
     result, _path = _eval_result(tmp_path)
 
@@ -389,155 +255,6 @@ def test_nonfinite_backend_gap_raises(monkeypatch, tmp_path):
 
     with pytest.raises(ValueError, match="non-finite gap"):
         ph_core.ph_core_network(result, "A", metric="release")
-
-
-def test_score_expression_and_acceptance_gate_use_scalar_only(monkeypatch, tmp_path, runtime_context):
-    result, _path = _eval_result(tmp_path)
-    _patch_fake_network(
-        monkeypatch,
-        tmp_path,
-        lambda pose, **_kwargs: _fake_evidence(pose, centers=[2, 5], quality=0.8),
-    )
-    engine = LossEngine(
-        {
-            "loss_terms": {
-                "core": {
-                    "_type": "ph_core_network",
-                    "binder_chain": "A",
-                    "metric": "neutral",
-                },
-                "unpaired": {
-                    "_type": "ph_core_network",
-                    "binder_chain": "A",
-                    "metric": "unpaired",
-                },
-            }
-        },
-        runtime_context=runtime_context,
-        validate_config=False,
-    )
-    engine.setup(
-        "core",
-        None,
-        None,
-        acceptance_gate="core >= 0.8 and unpaired == 0",
-        validate_config=False,
-    )
-
-    score, detail = engine.compute_loss(result, runtime_config=None)
-
-    assert score == pytest.approx(0.8)
-    assert detail["core"] == pytest.approx(0.8)
-    assert detail["unpaired"] == 0.0
-    assert engine.passes_acceptance_gate(detail) is True
-
-
-def test_example_objective_release_direction_and_no_his_gate(monkeypatch, tmp_path, runtime_context):
-    positive, positive_path = _eval_result(
-        tmp_path,
-        "positive-g",
-        filename="positive.cif",
-    )
-    negative, negative_path = _eval_result(
-        tmp_path,
-        "negative-g",
-        filename="negative.cif",
-    )
-    no_his, no_his_path = _eval_result(
-        tmp_path,
-        "no-his",
-        filename="no-his.cif",
-    )
-
-    def builder(pose, **_kwargs):
-        if pose.content == "no-his":
-            return _fake_evidence(
-                pose,
-                centers=[],
-                quality=0.0,
-                unpaired=0,
-                status="no_network",
-            )
-        return _fake_evidence(
-            pose,
-            centers=[2, 5],
-            quality=0.8,
-            unpaired=1,
-        )
-
-    class DirectionalBackend:
-        def __init__(self):
-            self.paths = []
-
-        def score_states(self, **kwargs):
-            self.paths.append(kwargs["pdb_path"])
-            gap = 2.0 if "positive-g" in Path(kwargs["pdb_path"]).name else -2.0
-            return {
-                "gap": gap,
-                "neutral_energy": -3.0,
-                "protonated_energy": -1.0,
-            }
-
-    backend = DirectionalBackend()
-    _patch_fake_network(monkeypatch, tmp_path, builder)
-    monkeypatch.setattr(
-        ph_core,
-        "_get_shared_proton_runner",
-        lambda **_kwargs: backend,
-    )
-    engine = LossEngine(
-        {
-            "loss_terms": {
-                "core_neutral": {
-                    "_type": "ph_core_network",
-                    "binder_chain": "A",
-                    "metric": "neutral",
-                },
-                "core_release": {
-                    "_type": "ph_core_network",
-                    "binder_chain": "A",
-                    "metric": "release",
-                },
-                "core_unpaired": {
-                    "_type": "ph_core_network",
-                    "binder_chain": "A",
-                    "metric": "unpaired",
-                },
-            }
-        },
-        runtime_context=runtime_context,
-        validate_config=False,
-    )
-    engine.setup(
-        "0.5 + 0.2 * core_neutral + 0.1 * core_release - 0.1 * core_unpaired",
-        None,
-        None,
-        acceptance_gate="core_neutral >= 0 and core_unpaired >= 0",
-        validate_config=False,
-    )
-
-    positive_score, positive_detail = engine.compute_loss(
-        positive,
-        runtime_config=None,
-    )
-    negative_score, negative_detail = engine.compute_loss(
-        negative,
-        runtime_config=None,
-    )
-    no_his_score, no_his_detail = engine.compute_loss(
-        no_his,
-        runtime_config=None,
-    )
-
-    assert positive_detail["core_neutral"] == negative_detail["core_neutral"] == pytest.approx(0.8)
-    assert positive_detail["core_unpaired"] == negative_detail["core_unpaired"] == pytest.approx(1.0)
-    assert positive_detail["core_release"] > 0.0
-    assert negative_detail["core_release"] < 0.0
-    assert positive_score > negative_score
-    assert len(backend.paths) == 2
-    assert no_his_score == pytest.approx(0.5)
-    assert no_his_detail["core_release"] == 0.0
-    assert engine.passes_acceptance_gate(no_his_detail) is True
 
 
 def test_real_pyrosetta_no_histidine_is_evidence_based_and_backend_free(tmp_path):

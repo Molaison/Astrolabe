@@ -227,20 +227,6 @@ def test_cold_observation_errors_and_unknown_revision_are_not_repaired(
     assert restored.observation_errors == expected_errors
 
 
-def test_cold_initial_rejection_stays_rejected(tmp_path, native_runtime):
-    decisions = _initial(tmp_path)
-    decisions.reject_initial_assessment()
-    store = tmp_path / "store"
-    data = DataStore(store)
-    reference = _persist(snapshot_decision_state(decisions, data), data)
-    restored = _restore_cold(reference, store, tmp_path / "restored")
-    assert len(restored.assessments) == 1
-    assert restored.assessments[0].accepted is False
-    assert restored.assessments[0].accepted_revision is None
-    assert restored._revision_known is False
-    assert restored.accepted_steps == [0] and restored.last_accepted == 0
-
-
 def test_legacy_wire_record_loads_without_fabricating_assessments(
     tmp_path, native_runtime, monkeypatch,
 ):

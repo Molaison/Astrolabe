@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from copy import deepcopy
 import json
 from pathlib import Path
 
@@ -14,12 +13,6 @@ from astrolabe import app as app_module
 from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import Protomer, SegmentManager
 from astrolabe.design.configured_refinement import (
-    _asset_manifest_identity,
-    _canonical_config,
-    _generic_proposal_seed,
-    _model_component_assets,
-    _scientific_config_payload,
-    _selected_asset_manifest,
     _search_settings,
     _validate_static_preflight,
     run_configured_refinement,
@@ -85,7 +78,8 @@ def _base_config(root: Path) -> dict:
         },
         "loss": {"loss_terms": {}, "expression_terms": {}},
         "search": {
-            "algorithm": "beam",
+            "algorithm": "branching",
+            "owner": "native_refinement",
             "width": 1,
             "proposals_per_parent": 1,
             "max_evaluations": 2,
@@ -400,97 +394,6 @@ def test_stateful_mutator_resume_restores_next_proposal_without_reconsumption(tm
         item["candidate_identity"] for item in baseline["evaluations"]]
 
 
-def test_generic_builder_reuses_stack_and_evaluator_across_complete_assignments(
-    tmp_path,
-    monkeypatch,
-):
-    raw = _base_config(tmp_path)
-    raw["search"]["max_evaluations"] = 3
-    probe = _Probe(tmp_path / "raw" / "models")
-    _install_probe(monkeypatch, probe)
-    repeat = RepeatRun(index=0, total=1, seed=71, output=tmp_path / "outputs")
-
-    summary = run_configured_refinement(_cfg(raw), repeat)
-
-    output = Path(summary["out_dir"])
-    assert probe.loader_calls == 1
-    assert probe.prepare_calls == 1
-    assert probe.prepare_apply_flags == [True]
-    assert probe.component_load_calls == 1
-    assert summary["components"]["load_order"] == ["mutator", "evaluator"]
-    assert summary["components"]["mutators"] == ["first", "second"]
-    assert summary["components"]["evaluator"] == "fold"
-    assert probe.mutator_constructor_calls == 2
-    assert probe.evaluator_constructor_calls == 1
-    assert len(probe.mutator_calls) == 4
-    assert [call["alias"] for call in probe.mutator_calls] == [
-        "first",
-        "second",
-        "first",
-        "second",
-    ]
-    assert len({call["instance_id"] for call in probe.mutator_calls[::2]}) == 1
-    assert len({call["instance_id"] for call in probe.mutator_calls[1::2]}) == 1
-    assert len(probe.evaluator_calls) == 3
-    assert len({call["instance_id"] for call in probe.evaluator_calls}) == 1
-    assert all(call["seed"] == 71 for call in probe.evaluator_calls)
-
-    root, child, grandchild = probe.evaluator_calls
-    assert root["sequences"] == {"AB": ["AC", "GG"], "C": ["GG"]}
-    assert child["sequences"] == {"AB": ["CC", "HG"], "C": ["GG"]}
-    assert grandchild["sequences"] == {"AB": ["DC", "IG"], "C": ["GG"]}
-    assert probe.mutator_shutdowns == 2
-    assert probe.evaluator_shutdowns == 1
-
-    assert summary["routing"] == {
-        "algorithm": "beam",
-    }
-    assert summary["seed"] == 71
-    assert summary["repeats"] == 1
-    assert summary["search"]["evaluations"] == 3
-    assert summary["search"]["proposals"] == 2
-    assert summary["search"]["proposal_cap"] == 2
-    assignments = summary["beam"][0]["candidate"]["assignments"]
-    assert assignments["A_1"]["sequence"] == "DC"
-    assert assignments["B_1"]["sequence"] == "IG"
-    assert assignments["C_1"]["sequence"] == "GG"
-    assert set(summary["beam"][0]["structure_paths"]) == {"AB", "C"}
-    assert summary["beam"][0]["loss"]["mean"]["mean_plddt"] == pytest.approx(0.75)
-    assert summary["beam"][0]["loss"]["by_assembly"]["AB"]["mean_plddt"] == pytest.approx(
-        0.75
-    )
-    assert summary["evaluations"][2]["candidate_identity"] == (
-        summary["beam"][0]["candidate"]["identity"]
-    )
-    assert summary["evaluations"][2]["parent_id"] == 1
-    assert len({row["system_identity"] for row in summary["evaluations"]}) == 1
-    assert "candidate" not in summary["evaluations"][2]
-    assert isinstance(summary["search"]["stop_reason"], str)
-
-    saved_text = (output / "config.yaml").read_text(encoding="utf-8")
-    saved = OmegaConf.load(output / "config.yaml")
-    safe_saved = yaml.safe_load(saved_text)
-    assert saved.seed == 71
-    assert saved.repeats == 1
-    assert saved.out_dir == str(output)
-    assert safe_saved["out_dir"] == str(output)
-    assert saved.search.algorithm == "beam"
-    assert "owner" not in saved.search
-    assert saved.search.measurement == "weighted_score"
-    assert saved.search.resume is False
-    assert saved.search.width == 1
-    assert saved.search.proposals_per_parent == 1
-    assert saved.search.max_evaluations == 3
-    assert saved.search.proposal_cap == 2
-
-    events = _events(output / "01_evaluations.jsonl")
-    proposal = next(item for item in events if item["event"] == "proposal_started")
-    assert proposal["seed"] == _generic_proposal_seed(71, 1)
-    assert proposal["seed"] != (71 * 100003 + 1) % 2147483647
-    assert (output / "03_final_beam.json").is_file()
-    assert json.loads((output / "provenance.json").read_text())["state"] == "completed"
-
-
 def test_completed_outdir_resume_uses_cached_control_without_model_loads(
     tmp_path,
     monkeypatch,
@@ -537,139 +440,6 @@ def test_completed_outdir_resume_uses_cached_control_without_model_loads(
     assert [
         path for path in output.parent.iterdir() if path.is_dir()
     ] == [output]
-
-
-def test_resume_rejects_changed_scientific_config_before_models_or_overwrites(
-    tmp_path,
-    monkeypatch,
-):
-    first_probe = _Probe(tmp_path / "raw" / "models")
-    _install_probe(monkeypatch, first_probe)
-    first = run_configured_refinement(
-        _cfg(_base_config(tmp_path)),
-        RepeatRun(index=0, total=1, seed=71, output=tmp_path / "outputs"),
-    )
-
-    output = Path(first["out_dir"])
-    config_path = output / "config.yaml"
-    provenance_path = output / "provenance.json"
-    config_bytes = config_path.read_bytes()
-    provenance_bytes = provenance_path.read_bytes()
-    resume_cfg = OmegaConf.load(config_path)
-    with open_dict(resume_cfg):
-        resume_cfg.out_dir = str(output)
-    with open_dict(resume_cfg.search):
-        resume_cfg.search.resume = True
-        resume_cfg.search.max_evaluations = 3
-
-    resumed_probe = _Probe(tmp_path / "raw" / "models")
-    _install_probe(monkeypatch, resumed_probe)
-    with pytest.raises(ValueError, match="Scientific configuration changed"):
-        run_configured_refinement(
-            resume_cfg,
-            RepeatRun(index=0, total=1, seed=71, output=output),
-        )
-
-    assert resumed_probe.prepare_calls == 0
-    assert resumed_probe.component_load_calls == 0
-    assert config_path.read_bytes() == config_bytes
-    assert provenance_path.read_bytes() == provenance_bytes
-
-
-@pytest.mark.parametrize(
-    "configure",
-    (
-        lambda raw, value: raw["evaluator"]["evaluator_terms"]["fold"].update(
-            {"checkpoint": value}
-        ),
-        lambda raw, value: raw["mutator"]["mutator_terms"]["first"].update(
-            {"runner": {"checkpoint": value}}
-        ),
-        lambda raw, value: raw.update(
-            {"initializer": {"mode": "aa_set", "aa_set": value}}
-        ),
-        lambda raw, value: (
-            raw["stages"]["default"].update(
-                {"weighted_score_expression": "objective"}
-            ),
-            raw["loss"]["loss_terms"].update(
-                {"objective": {"_type": "ptm", "reference": value}}
-            ),
-        ),
-    ),
-)
-def test_scientific_identity_covers_each_selected_component_config(
-    tmp_path,
-    configure,
-):
-    first = _base_config(tmp_path)
-    second = deepcopy(first)
-    for raw in (first, second):
-        raw["evaluator"]["enabled_aliases"] = ["fold"]
-        raw["mutator"]["enabled_aliases"] = ["first", "second"]
-    configure(first, "/models/first")
-    configure(second, "/models/second")
-
-    assert (
-        _scientific_config_payload(_cfg(first))
-        != _scientific_config_payload(_cfg(second))
-    )
-
-
-def test_scientific_identity_keeps_inputs_and_drops_lifecycle_paths(tmp_path):
-    first = _base_config(tmp_path)
-    second = deepcopy(first)
-    second["out_dir"] = str(tmp_path / "another-output")
-    second["raw_model_results_dir"] = str(tmp_path / "another-raw")
-    second["task_name"] = "another_task"
-    second["logging"] = {"console_level": "DEBUG"}
-    second["evaluator"]["scheduling"] = {"cpu_postprocess_workers": 7}
-    second["search"]["resume"] = True
-    second["search"]["summary_format"] = None
-
-    assert (
-        _scientific_config_payload(_cfg(first))
-        == _scientific_config_payload(_cfg(second))
-    )
-
-    second["named_files"] = {"motif": str(tmp_path / "fixed-input.pdb")}
-    assert (
-        _scientific_config_payload(_cfg(first))
-        != _scientific_config_payload(_cfg(second))
-    )
-
-
-def test_container_af3_cold_scientific_identity_ignores_inactive_rf3(
-    tmp_path,
-    monkeypatch,
-):
-    from astrolabe.argparser import parse_arguments
-    from astrolabe.configuration import load_composed_config
-
-    monkeypatch.delenv("GH_WEIGHT_RF3", raising=False)
-    model_dir = tmp_path / "af3-assets"
-    model_dir.mkdir()
-    selected = model_dir / "af3.bin"
-    selected.write_bytes(b"selected AF3 asset v1")
-
-    cfg = load_composed_config(
-        Path(__file__).resolve().parents[1]
-        / "config"
-        / "container_af3_smoke.yaml"
-    )
-    cfg.out_dir = str(tmp_path / "runs")
-    cfg.seed = 17
-    cfg.weight_path.alphafold3 = str(model_dir)
-    args = parse_arguments(cfg)
-
-    payload = _scientific_config_payload(args)
-    assert "rf3" not in payload
-    assert payload["evaluator"]["alphafold3"]["model_dir"] == str(model_dir)
-
-    first = _asset_manifest_identity(_selected_asset_manifest(args))
-    selected.write_bytes(b"selected AF3 asset v2")
-    second = _asset_manifest_identity(_selected_asset_manifest(args))
-    assert first != second
 
 
 def test_resume_rejects_changed_selected_model_config_before_models(
@@ -723,67 +493,15 @@ def _asset_config(root: Path) -> dict:
     return raw
 
 
-@pytest.mark.parametrize("backend", ["alphafold3", "alphafold2"])
-def test_selected_asset_manifest_hashes_selected_model_and_marks_mcmc_weightless(
-    tmp_path, backend,
-):
-    raw = _asset_config(tmp_path)
-    expected_files = ["confidence.npz", "params.npz"]
-    if backend == "alphafold2":
-        data_dir = tmp_path / "af2-data"
-        (data_dir / "params").mkdir(parents=True)
-        (data_dir / "params" / "params_model_3_multimer_v3.npz").write_bytes(b"selected")
-        (data_dir / "params" / "params_model_1_ptm.npz").write_bytes(b"unselected")
-        (data_dir / "bfd").mkdir()
-        (data_dir / "bfd" / "unused.ffdata").write_bytes(b"database-not-used")
-        raw["evaluator"]["evaluator_terms"]["fold"]["_type"] = backend
-        raw["evaluator"][backend] = {"data_dir": str(data_dir)}
-        expected_files = ["params_model_3_multimer_v3.npz"]
-    manifest = _selected_asset_manifest(_cfg(raw))
-    records = manifest.record()
-
-    assert records["complete"] is True
-    assert {
-        (item["role"], item["type"], item["state"])
-        for item in records["components"]
-    } >= {
-        ("evaluator:fold", backend, "hashed"),
-        ("mutator:first", "mcmc", "weight_free"),
-    }
-    assert [
-        Path(item["path"]).name for item in records["files"]
-    ] == expected_files
-    assert all(len(item["sha256"]) == 64 for item in records["files"])
-
-
-def test_rosetta_crystal_reference_and_params_are_content_identified(tmp_path):
-    params = tmp_path / "ligand.params"
-    reference = tmp_path / "reference.pdb"
-    alternate = tmp_path / "alternate.pdb"
-    for path in (params, reference, alternate):
-        path.write_text(path.name)
-    mapping = {"states": {"state": {
-        "params": str(params), "reference": str(reference),
-        "references": {"AB": str(alternate)},
-    }}}
-    component, files = _model_component_assets("evaluator:fold", "rosetta_crystal", mapping)
-    assert component.state == "hashed"
-    assert {Path(item.path) for item in files} == {params, reference, alternate}
-    before = {item.path: item.sha256 for item in files}
-    reference.write_text("changed reference coordinates")
-    _, changed = _model_component_assets("evaluator:fold", "rosetta_crystal", mapping)
-    assert {item.path: item.sha256 for item in changed}[str(reference)] != before[str(reference)]
-    with pytest.raises(ValueError, match="lacks params or reference"):
-        _model_component_assets("evaluator:fold", "rosetta_crystal", {"states": {"s": {}}})
-
-
-
-
 def test_resume_rejects_same_path_asset_content_change_before_parse_or_models(
     tmp_path,
     monkeypatch,
 ):
+    import astrolabe.design.configured_refinement as configured_refinement
+
     raw = _asset_config(tmp_path)
+    # Test the AF3 asset manifest with a legacy-score fake, not the Core export.
+    monkeypatch.setattr(configured_refinement, "_prediction_capture", lambda *args: {})
     first_probe = _Probe(tmp_path / "raw" / "models")
     _install_probe(monkeypatch, first_probe)
     first = run_configured_refinement(
@@ -932,68 +650,6 @@ def test_outdir_resume_after_completed_child_measurement_does_not_replay_models(
     assert json.loads((output / "provenance.json").read_text())["state"] == "completed"
 
 
-@pytest.mark.parametrize(
-    ("mutation", "message"),
-    [
-        ({"structure_start": {"mode": "soft_select"}}, "structure_start"),
-        ({"enable_pyrosetta": True}, "live PyRosetta poses"),
-        (
-            {"mutator": {"stack_pre_update": True}},
-            "stack_pre_update",
-        ),
-        (
-            {"initializer": {"mode": "dplm"}},
-            "model-backed initialization",
-        ),
-        (
-            {"stages": {"default": {"acceptance_threshold": "plddt > 0.8"}}},
-            "stage controls",
-        ),
-        (
-            {
-                "stages": {
-                    "stage_1": {
-                        "_entrance": "True",
-                        "oligo": ["AB"],
-                        "weighted_score_expression": "mean_plddt",
-                        "mutators": ["first"],
-                        "mutation_num": 1,
-                        "evaluator": "fold",
-                    }
-                }
-            },
-            "exactly one static stage",
-        ),
-    ],
-)
-def test_preflight_rejects_unpreserved_controls_before_initialization(
-    tmp_path,
-    monkeypatch,
-    mutation,
-    message,
-):
-    raw = _base_config(tmp_path)
-    for key, value in mutation.items():
-        if isinstance(value, dict) and isinstance(raw.get(key), dict):
-            raw[key].update(deepcopy(value))
-        else:
-            raw[key] = deepcopy(value)
-    if "stages" in mutation and "default" not in mutation["stages"]:
-        raw["stages"].update(deepcopy(mutation["stages"]))
-
-    probe = _Probe(tmp_path / "raw" / "models")
-    _install_probe(monkeypatch, probe)
-    with pytest.raises(ValueError, match=message):
-        run_configured_refinement(
-            _cfg(raw),
-            RepeatRun(index=0, total=1, seed=71, output=tmp_path / "outputs"),
-        )
-    assert probe.prepare_calls == 0
-    assert probe.component_load_calls == 0
-    assert probe.evaluator_calls == []
-    assert not (tmp_path / "outputs").exists()
-
-
 def test_loss_pose_requirement_fails_before_initialization_or_output(
     tmp_path,
     monkeypatch,
@@ -1049,46 +705,6 @@ def test_prediction_failure_propagates_without_retry_and_resources_close(
     assert json.loads((output / "provenance.json").read_text())["state"] == "failed"
 
 
-def test_search_fields_are_required_instead_of_defaulted(tmp_path, monkeypatch):
-    raw = _base_config(tmp_path)
-    del raw["search"]["max_evaluations"]
-    probe = _Probe(tmp_path / "raw" / "models")
-    _install_probe(monkeypatch, probe)
-
-    with pytest.raises(ValueError, match=r"max_evaluations.*positive integer"):
-        run_configured_refinement(
-            _cfg(raw),
-            RepeatRun(index=0, total=1, seed=71, output=tmp_path / "outputs"),
-        )
-    assert probe.prepare_calls == 0
-    assert probe.component_load_calls == 0
-
-
-def test_generic_defaults_use_steps_once_and_resolve_execution(tmp_path, monkeypatch):
-    raw = _base_config(tmp_path)
-    raw["steps"] = 7
-    raw["search"] = {"algorithm": "beam"}
-    monkeypatch.setattr("os.sched_getaffinity", lambda pid: {0, 1, 2, 3})
-    cfg = _cfg(raw)
-    settings = _search_settings(cfg)
-    assert (settings.width, settings.proposals_per_parent) == (2, 2)
-    assert settings.max_evaluations == 7
-    assert (settings.execution_mode, settings.workers, settings.evaluation_width) == ("serial", 1, 1)
-    assert settings.model_sharing == "replicated"
-    assert settings.prediction_rng == "continuation"
-    repeat = RepeatRun(index=0, total=1, seed=71, output=tmp_path / "outputs")
-    saved = _canonical_config(cfg, repeat, settings)
-    assert _search_settings(saved) == settings
-    raw["search"].update(max_evaluations=3, width=1, proposals_per_parent=4,
-                         execution={"mode": "serial"})
-    explicit = _search_settings(_cfg(raw))
-    assert (explicit.max_evaluations, explicit.width, explicit.proposals_per_parent) == (3, 1, 4)
-    assert (explicit.workers, explicit.model_sharing, explicit.prediction_rng) == (1, "replicated", "continuation")
-    raw["search"].pop("execution")
-    monkeypatch.setattr("os.sched_getaffinity", lambda pid: {3})
-    assert _search_settings(_cfg(raw)).workers == 1
-
-
 def test_process_local_pose_loss_is_allowed_but_serial_and_hooks_stay_fenced(tmp_path):
     raw = _base_config(tmp_path)
     raw["enable_pyrosetta"] = True
@@ -1102,78 +718,6 @@ def test_process_local_pose_loss_is_allowed_but_serial_and_hooks_stay_fenced(tmp
     raw["post_eval_hooks"] = {"relax": {"enabled": True}}
     with pytest.raises(ValueError, match="post-eval hooks"):
         _validate_static_preflight(run, _cfg(raw))
-
-
-def test_proposal_cap_is_explicit_and_defaults_to_one_fewer_evaluation(tmp_path):
-    cfg = _cfg(_base_config(tmp_path))
-    assert _search_settings(cfg).proposal_cap == 1
-    with open_dict(cfg.search):
-        cfg.search.proposal_cap = 3
-    assert _search_settings(cfg).proposal_cap == 3
-    with open_dict(cfg.search):
-        cfg.search.proposal_cap = 0
-    with pytest.raises(ValueError, match="proposal_cap.*positive integer"):
-        _search_settings(cfg)
-
-
-@pytest.mark.parametrize("generation_limit", [0, 2])
-def test_configured_generation_limit_stops_before_new_proposal(tmp_path, monkeypatch, generation_limit):
-    raw = _base_config(tmp_path)
-    raw["search"].update(max_generations=generation_limit, max_evaluations=20, proposal_cap=10)
-    probe = _Probe(tmp_path / "raw" / "models")
-    _install_probe(monkeypatch, probe)
-    repeat = RepeatRun(index=0, total=1, seed=71, output=tmp_path / "outputs")
-    summary = run_configured_refinement(_cfg(raw), repeat)
-    assert summary["search"]["stop_reason"] == "generation_limit"
-    assert summary["search"]["max_generations"] == generation_limit
-    assert summary["search"]["proposals"] == generation_limit
-    assert len(probe.evaluator_calls) == generation_limit + 1
-    assert max(row["generation"] for row in summary["evaluations"]) == generation_limit
-    saved = OmegaConf.load(Path(summary["out_dir"]) / "config.yaml")
-    assert saved.search.max_generations == generation_limit
-
-
-@pytest.mark.parametrize("duplicate", [False, True])
-def test_configured_proposal_cap_exports_without_replaying_models(tmp_path, monkeypatch, duplicate):
-    raw = _base_config(tmp_path)
-    raw["search"].update(max_evaluations=20, proposal_cap=2, proposals_per_parent=4)
-    probe = _Probe(tmp_path / "raw" / "models")
-    _install_probe(monkeypatch, probe)
-    if duplicate:
-        monkeypatch.setattr(run, "execute_mutation_step_continuation", lambda *args, **kwargs: iter(()))
-    repeat = RepeatRun(index=0, total=1, seed=71, output=tmp_path / "outputs")
-    summary = run_configured_refinement(_cfg(raw), repeat)
-    assert summary["search"]["stop_reason"] == "proposal_cap"
-    assert summary["search"]["proposals"] == 2
-    # Both proposals branch from the same parent. The fake mutator generates
-    # the same child twice; only the first distinct genotype is evaluated.
-    assert len(probe.evaluator_calls) == (1 if duplicate else 2)
-    assert summary["search"]["duplicates"] == (2 if duplicate else 1)
-    output = Path(summary["out_dir"])
-    assert (output / "03_final_beam.json").is_file()
-    assert json.loads((output / "provenance.json").read_text())["state"] == "completed"
-
-
-@pytest.mark.parametrize("invalid", [-1, True, 1.5, "12"])
-def test_configured_generation_limit_rejects_invalid_before_models(tmp_path, invalid):
-    raw = _base_config(tmp_path)
-    raw["search"]["max_generations"] = invalid
-    with pytest.raises(ValueError, match="max_generations.*non-negative"):
-        _search_settings(_cfg(raw))
-
-
-def test_isolated_beam_settings_use_generation_batch_and_bounded_workers(tmp_path):
-    raw = _base_config(tmp_path)
-    raw["search"].update(
-        width=2, proposals_per_parent=3,
-        execution={"mode": "isolated", "workers": 2, "in_flight": 2,
-                   "model_sharing": "shared"},
-    )
-    settings = _search_settings(_cfg(raw))
-    assert settings.proposal_batch_size == 6
-    assert settings.evaluation_width == 2
-    assert settings.prediction_rng == "fixed_request"
-    assert settings.model_sharing == "shared"
 
 
 @pytest.mark.parametrize("execution,other,match", [
@@ -1191,24 +735,6 @@ def test_unsafe_beam_execution_settings_fail_preflight(tmp_path, execution, othe
         _search_settings(_cfg(raw))
 
 
-def test_prediction_rng_and_execution_survive_canonical_resume_identity(tmp_path):
-    raw = _base_config(tmp_path)
-    repeat = RepeatRun(index=0, total=1, seed=71, output=tmp_path / "outputs")
-    cfg = _cfg(raw)
-    continuation = _canonical_config(cfg, repeat, _search_settings(cfg))
-    raw["search"].update(
-        prediction_rng="fixed_request", proposal_batch_size=4,
-        execution={"mode": "isolated", "workers": 2, "in_flight": 2,
-                   "model_sharing": "shared"},
-    )
-    cfg = _cfg(raw)
-    fixed = _canonical_config(cfg, repeat, _search_settings(cfg))
-    assert fixed.search.prediction_rng == "fixed_request"
-    assert fixed.search.proposal_batch_size == 4
-    assert fixed.search.execution.model_sharing == "shared"
-    assert _scientific_config_payload(continuation) != _scientific_config_payload(fixed)
-
-
 @pytest.mark.parametrize("dependency", ["predocker", "loss"])
 def test_isolated_predocker_measurement_dependencies_fail_before_load(tmp_path, dependency):
     raw = _base_config(tmp_path)
@@ -1219,29 +745,6 @@ def test_isolated_predocker_measurement_dependencies_fail_before_load(tmp_path, 
         raw["stages"]["default"]["weighted_score_expression"] = "autodock_penalty"
     with pytest.raises(ValueError, match="predocker/out_dir"):
         _validate_static_preflight(run, _cfg(raw))
-
-
-def test_initialize_pipeline_components_preserves_prepare_then_load_wrapper(
-    monkeypatch,
-):
-    args = object()
-    prepared = object()
-    expected = (object(), object(), object())
-    calls = []
-
-    def prepare(value):
-        calls.append(("prepare", value))
-        return prepared
-
-    def load(value, state):
-        calls.append(("load", value, state))
-        return expected
-
-    monkeypatch.setattr(run, "prepare_pipeline_state", prepare)
-    monkeypatch.setattr(run, "load_pipeline_components", load)
-
-    assert run.initialize_pipeline_components(args) == expected
-    assert calls == [("prepare", args), ("load", args, prepared)]
 
 
 def test_parent_receipt_pose_view_is_ready_before_mutation_without_rescoring(

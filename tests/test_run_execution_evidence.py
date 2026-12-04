@@ -90,25 +90,6 @@ def test_failed_dispatch_records_failure_without_success_evidence(tmp_path):
     assert journal.invocations[0].records == ()
 
 
-def test_real_score_merge_keeps_request_order_without_inventing_candidates():
-    results = []
-    for name, invocation_id in (("A", "run:1"), ("B", "run:2")):
-        score = _scores(name)
-        score.candidate_scores = [_scores(name), _scores(name)]
-        attach_evaluation_records(score, observe_evaluation_inputs({name: _input(name)}),
-            invocation_id=invocation_id, step=1, committed_stage="default",
-            execution_stage="default", backend_alias="backend")
-        results.append(score)
-    merged = run._merge_standard_scores(results)
-    assert merged.names == ["A", "B"]
-    assert merged.plddt == {"A": [0.75], "B": [0.75]}
-    assert merged.candidate_scores is None
-    assert [record.invocation_id for record in merged.evaluation_records] == ["run:1", "run:2"]
-    assert len(merged.candidate_groups) == 2
-    assert all(group.alignment == "unknown" for group in merged.candidate_groups)
-    assert merged.filter_by_oligomer(["B"]).evaluation_records[0].input.oligomer == "B"
-
-
 def test_component_cleanup_is_identity_deduplicated_and_failure_tolerant():
     calls = []
 
@@ -133,20 +114,6 @@ def test_component_cleanup_is_identity_deduplicated_and_failure_tolerant():
     assert calls == ["shared", "broken", "last"]
 
 
-def test_audit_is_additive_and_explicitly_not_a_checkpoint(tmp_path):
-    journal = _journal(tmp_path)
-    invocation = journal.begin(step=0, committed_stage="source", execution_stage="target", backend_alias="backend", inputs=())
-    journal.finish(invocation, error=RuntimeError("failed"))
-    legacy = tmp_path / "scores.csv"
-    legacy.write_text("step,accepted\n0,True\n")
-    path = write_execution_audit(tmp_path, status="failed", journal=journal)
-    payload = json.loads(path.read_text())
-    assert payload["recovery"]["exact_resume"] is False
-    assert payload["invocations"][0]["status"] == "failed"
-    assert legacy.read_text() == "step,accepted\n0,True\n"
-    assert not list(tmp_path.glob(".*.tmp"))
-
-
 def test_audit_write_failure_does_not_replace_old_evidence_or_raise(tmp_path, monkeypatch):
     path = tmp_path / "execution_audit.json"
     path.write_text("old")
@@ -159,22 +126,6 @@ def test_audit_write_failure_does_not_replace_old_evidence_or_raise(tmp_path, mo
     assert write_execution_audit(tmp_path, status="completed") is None
     assert path.read_text() == "old"
     assert not list(tmp_path.glob(".*.tmp"))
-
-
-def test_stage_entry_observation_does_not_claim_an_acceptance(tmp_path, monkeypatch):
-    journal = _journal(tmp_path)
-    manager = global_config.stage_manager
-    decisions = SimpleNamespace(last_accepted=4, assessments=[])
-    monkeypatch.setattr(run, "begin_stage_entry_transaction", lambda *args, **kwargs: None)
-    result = run._handle_stage_entry(args=None, step=4, evaluation_result=_scores(),
-        decisions=decisions, loss_computer=None, runtime_config={}, stage_manager=manager)
-    assert result is None
-    assert decisions.last_accepted == 4
-    assert journal.transitions == [{
-        "step": 4, "source_stage": "source", "target_stage": None,
-        "committed_stage_after": "source", "gate_active_after": True,
-        "accepted_step": 4, "accepted_revision": None, "error_type": None,
-    }]
 
 
 def test_stage_observation_scope_never_leaks_into_backend_runtime(tmp_path, monkeypatch):

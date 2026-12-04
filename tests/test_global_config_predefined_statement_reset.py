@@ -17,4 +17,3 @@ def test_predefined_statement_does_not_leak_across_global_config_reset() -> None
     global_config.reset()
     with pytest.raises(RuntimeError):
         _ = global_config.predefined_statement
-

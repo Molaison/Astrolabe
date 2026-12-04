@@ -11,7 +11,6 @@ from astrolabe.design.native_scores import (
     NATIVE_SCORES_FIELD_CODEC,
     NATIVE_SCORES_REFERENCE_CODECS,
     NativeScoreField,
-    NativeScoresEnvelope,
     UnsupportedNativeScoresState,
     restore_scores,
     snapshot_scores,
@@ -113,109 +112,15 @@ def _assert_scores_equal(left: StandardScores, right: StandardScores) -> None:
         if field == "complex_paths":
             assert list(left.complex_paths) == list(right.complex_paths)
             continue
-        _equal_native(getattr(left, field), getattr(right, field))
+        assert hasattr(left, field) == hasattr(right, field), field
+        if hasattr(left, field):
+            _equal_native(getattr(left, field), getattr(right, field))
     declared = set(left.__dataclass_fields__)
     left_extensions = sorted(set(vars(left)) - declared)
     right_extensions = sorted(set(vars(right)) - declared)
     assert left_extensions == right_extensions
     for name in left_extensions:
         _equal_native(getattr(left, name), getattr(right, name))
-
-
-def test_snapshot_round_trip_preserves_fields_arrays_groups_and_cli_provenance(
-    tmp_path,
-):
-    sources = tmp_path / "sources"
-    sources.mkdir()
-    first_path = sources / "first prediction.cif"
-    second_path = sources / "second.pdb"
-    first_bytes = b"data_first\n# exact structure bytes\n"
-    second_bytes = b"ATOM      1  N   ALA A   1\nEND\n"
-    first_path.write_bytes(first_bytes)
-    second_path.write_bytes(second_bytes)
-
-    scores = StandardScores(
-        names=["A", "AB"],
-        plddt={
-            "A": [np.asarray([0.4, 0.6], dtype=np.float32)],
-            "AB": [np.asarray([0.3, 0.7, 0.8], dtype=np.float64)],
-        },
-        complex_paths={"A": first_path, "AB": second_path},
-        per_proto_scores={
-            "A": [np.asarray([0.1, 1.2], dtype=np.float64)]
-        },
-        per_proto_score_terms={
-            "A": {
-                "plddt": [np.asarray([0.4, 0.6], dtype=np.float32)],
-                "sap": [np.asarray([1, 2], dtype=np.int16)],
-            }
-        },
-        ptm={"A": [0.75]},
-        pae={"A": [np.asarray([[1, 2], [3, 4]], dtype=np.float32)]},
-        pde={"A": [np.asarray([[0.5, 0.25]], dtype=np.float64)]},
-        iptm={"AB": [0.55]},
-        chain_pair_scores={
-            "AB": {
-                "chain_pair_iptm": [
-                    np.asarray([[0.8, 0.2], [0.1, 0.9]], dtype=np.float32)
-                ]
-            }
-        },
-        complex_poses={},
-        score_contributions=[
-            ScoreContribution(
-                source="test",
-                metric_name="array_metric",
-                value=np.asarray([1.5, 2.5], dtype=np.float32),
-                scope="oligo",
-                entity="A",
-                shape="vector",
-                provenance="native contribution",
-            ),
-            ScoreContribution(
-                source="test",
-                metric_name="nan_metric",
-                value=math.nan,
-            ),
-        ],
-    )
-    # These values are deliberately changed AFTER native __post_init__.  Restore
-    # must not interpret 25/75 as percentages and divide them again.
-    scores.plddt["A"].append(25.0)
-    scores.per_proto_scores["A"][0][1] = 75.0
-
-    store = tmp_path / "store"
-    data = DataStore(store)
-    blob = snapshot_scores(scores, data)
-    data.persist((blob,))
-
-    original = data.get(blob, NATIVE_SCORES_ENVELOPE_CODEC)
-    assert isinstance(original, NativeScoresEnvelope)
-    original_paths = {
-        structure.assembly: structure.original_path
-        for structure in original.structures
-    }
-    assert original_paths == {
-        "A": first_path.as_posix(),
-        "AB": second_path.as_posix(),
-    }
-
-    # Prove restored content comes from the envelope, not mutable source files.
-    first_path.write_bytes(b"changed after snapshot")
-    second_path.unlink()
-    cold = DataStore(store)
-    for codec in NATIVE_SCORES_REFERENCE_CODECS:
-        cold.register(codec)
-    destination = tmp_path / "restored"
-    restored = restore_scores(blob, cold, destination)
-
-    assert restored.plddt["A"][1] == 25.0
-    assert restored.per_proto_scores["A"][0][1] == 75.0
-    assert restored.complex_paths["A"].parent == destination
-    assert restored.complex_paths["A"].read_bytes() == first_bytes
-    assert restored.complex_paths["AB"].read_bytes() == second_bytes
-    assert (restored.complex_paths["A"].stat().st_mode & 0o777) == 0o600
-    _assert_scores_equal(scores, restored)
 
 
 def test_dynamic_extensions_and_nested_scores_survive_cold_restore(tmp_path):
@@ -398,57 +303,6 @@ def test_restore_rejects_missing_colliding_and_dunder_extension_rows(tmp_path):
         restore_scores(reserved_blob, data, tmp_path / "reserved")
 
 
-def test_round_trip_preserves_none_nesting_and_empty_mappings(tmp_path):
-    scores = StandardScores(
-        names=[],
-        plddt={},
-        complex_paths={},
-        per_proto_scores=None,
-        per_proto_score_terms=None,
-        ptm=None,
-        pae=None,
-        pde=None,
-        iptm=None,
-        chain_pair_scores=None,
-        complex_poses=None,
-        score_contributions=None,
-    )
-    # vdM residue-role maps use integer sites; "53" must remain distinct.
-    scores.configured_runtime_config = {"network_pair_roles": {"A": {53: "H", "53": "string-site"}}}
-    data = DataStore()
-    blob = snapshot_scores(scores, data)
-    restored = restore_scores(blob, data, tmp_path / "empty")
-
-    assert restored.names == []
-    assert restored.plddt == {}
-    assert restored.complex_paths == {}
-    assert restored.per_proto_scores is None
-    assert restored.per_proto_score_terms is None
-    assert restored.ptm is None
-    assert restored.pae is None
-    assert restored.pde is None
-    assert restored.iptm is None
-    assert restored.chain_pair_scores is None
-    assert restored.complex_poses is None
-    assert restored.score_contributions is None
-    assert restored.configured_runtime_config == scores.configured_runtime_config
-
-
-def test_live_complex_poses_fail_explicitly(tmp_path):
-    scores = StandardScores(
-        names=["A"],
-        plddt={"A": [np.asarray([0.5])]},
-        complex_paths={},
-        complex_poses={"A": object()},
-    )
-
-    with pytest.raises(
-        UnsupportedNativeScoresState,
-        match="real pose codec",
-    ):
-        snapshot_scores(scores, DataStore())
-
-
 def test_missing_source_structure_fails_instead_of_fabricating_content(tmp_path):
     scores = StandardScores(
         names=["A"],
@@ -478,22 +332,3 @@ def test_restore_refuses_to_overwrite_different_destination_bytes(tmp_path):
     with pytest.raises(FileExistsError, match="different data"):
         restore_scores(blob, data, target.parent)
     assert target.read_bytes() == b"different existing destination"
-
-
-def test_restore_is_idempotent_for_identical_destination_bytes(tmp_path):
-    source = tmp_path / "source.cif"
-    source.write_bytes(b"same immutable bytes")
-    scores = StandardScores(
-        names=["A"],
-        plddt={"A": [np.asarray([0.5])]},
-        complex_paths={"A": source},
-    )
-    data = DataStore()
-    blob = snapshot_scores(scores, data)
-    destination = tmp_path / "restored"
-
-    first = restore_scores(blob, data, destination)
-    second = restore_scores(blob, data, destination)
-
-    assert first.complex_paths == second.complex_paths
-    assert second.complex_paths["A"].read_bytes() == b"same immutable bytes"

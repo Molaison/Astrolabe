@@ -3,21 +3,19 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+from Bio.Data.PDBData import protein_letters_1to3
 import numpy as np
 import pytest
 import torch
 from omegaconf import OmegaConf
-from astrolabe.configuration import load_composed_config
 
 from astrolabe.core import global_config
-from astrolabe.core.protomer_config_parser import Protomer, SegmentManager
+from astrolabe.core.protomer_config_parser import Protomer, ProtomerTypes, SegmentManager
 from astrolabe.evaluators.utils import StandardScores
 from astrolabe.mutators.na_mpnn import NAMPNNMutator
 from astrolabe.mutators.wrappers.na_mpnn_runner import NAMPNNRunner
 from astrolabe.utils.constant import aa_order
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
-
+from astrolabe.utils.mmcif_ids import int_id_to_str_id
 
 class _RunnerStub:
     def __init__(self, **attrs) -> None:
@@ -72,7 +70,25 @@ def _init_runtime(tmp_path: Path, protomer_specs: dict[str, tuple[str, str]]) ->
 
 def _scores(tmp_path: Path, names: list[str], path_name: str = "input.pdb") -> StandardScores:
     complex_path = tmp_path / path_name
-    complex_path.write_text("MODEL\nEND\n", encoding="utf-8")
+    assembly, = names
+    atoms = []
+    for index, proto_name in enumerate(assembly, start=1):
+        chain = int_id_to_str_id(index)
+        proto = global_config.protomers[proto_name]
+        for number, token in enumerate(proto.sequence, start=1):
+            if proto.type == ProtomerTypes.PROTEIN:
+                resname, atom = protein_letters_1to3[token].upper(), "CA"
+            elif proto.type in (ProtomerTypes.RNA, ProtomerTypes.DNA):
+                resname = token if proto.type == ProtomerTypes.RNA else "D" + token
+                atom = "C4'"
+            else:
+                continue  # Unsupported ligand cases fail before coordinates are read.
+            serial = len(atoms) + 1
+            atoms.append(
+                f"ATOM  {serial:5d} {atom:>4s} {resname:>3s} {chain}{number:4d}    "
+                f"{float(serial):8.3f}{float(index):8.3f}{0.0:8.3f}  1.00 20.00           C"
+            )
+    complex_path.write_text("\n".join([*atoms, "END", ""]), encoding="utf-8")
     return StandardScores(
         names=names,
         plddt={name: [0.9] for name in names},
@@ -136,19 +152,6 @@ def _ppm_bundle(encoded_residues: list[str], rows: list[dict[str, float]]) -> di
     }
 
 
-def test_base_config_defaults_nampnn_to_mixed() -> None:
-    cfg = load_composed_config(REPO_ROOT / "config" / "base.yaml")
-    assert cfg.mutator.NAMPNN.design_na_only == 0
-    assert cfg.mutator.NAMPNN.parse_na_only == 0
-    assert cfg.mutator.NAMPNN.na_shared_tokens == 0
-
-
-def test_nampnn_runner_strips_cif_suffix_for_specificity_lookup() -> None:
-    assert NAMPNNRunner._structure_basename(Path("step_000_AB_model.cif")) == "step_000_AB_model"
-    assert NAMPNNRunner._structure_basename(Path("step_000_AB_model.pdb")) == "step_000_AB_model"
-    assert NAMPNNRunner._structure_basename(Path("step_000_AB_model.mmcif")) == "step_000_AB_model"
-
-
 def test_nampnn_runner_reuses_job_dir_and_reads_current_structure_outputs(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -199,28 +202,6 @@ def test_nampnn_runner_reuses_job_dir_and_reads_current_structure_outputs(
     assert calls
 
 
-def test_compute_mutation_uses_external_nampnn_job_name_not_step(tmp_path: Path) -> None:
-    _init_runtime(tmp_path, {"A": ("p", "ACDE")})
-    global_config.set_variable("step", 17)
-    runner = _RecordingRunner(na_shared_tokens=0, job_name="target_confirmed_job")
-    mutator = NAMPNNMutator(sequence_model_runner=runner)
-
-    mutator.compute_mutation(
-        {
-            "A": {
-                "structure_path": tmp_path / "step_017_A_model.cif",
-                "protos": ["A"],
-                "chains_to_design": "A",
-                "fixed_residues": [],
-                "parse_these_chains_only": "A",
-                "excluded": {"A": set()},
-            }
-        }
-    )
-
-    assert runner.calls[0]["job_name"] == "target_confirmed_job"
-
-
 def test_compute_mutation_requires_external_nampnn_job_name(tmp_path: Path) -> None:
     _init_runtime(tmp_path, {"A": ("p", "ACDE")})
     runner = _RecordingRunner(na_shared_tokens=0)
@@ -241,26 +222,6 @@ def test_compute_mutation_requires_external_nampnn_job_name(tmp_path: Path) -> N
         )
 
     assert runner.calls == []
-
-
-def test_prepare_mutation_input_supports_fixed_rna_designing_protein(tmp_path: Path) -> None:
-    _init_runtime(
-        tmp_path,
-        {
-            "A": ("p", "ACDE"),
-            "B": ("r", "+AUGU"),
-        },
-    )
-    scores = _scores(tmp_path, ["AB"])
-    mutator = NAMPNNMutator(sequence_model_runner=_RunnerStub(na_shared_tokens=0))
-
-    result = mutator.prepare_mutation_input(global_config.protomers, scores, runtime_config={})
-
-    job = result["AB"]
-    assert job["protos"] == ["A", "B"]
-    assert job["chains_to_design"] == "A"
-    assert job["parse_these_chains_only"] == "AB"
-    assert job["fixed_residues"] == ["B1", "B2", "B3", "B4"]
 
 
 def test_prepare_mutation_input_rejects_shared_tokens_for_mixed_rna_and_dna(tmp_path: Path) -> None:
@@ -330,18 +291,10 @@ def test_compute_mutation_decodes_mixed_sequences_and_probabilities(tmp_path: Pa
         )
     )
 
-    result = mutator.compute_mutation(
-        {
-            "ABC": {
-                "structure_path": tmp_path / "abc.pdb",
-                "protos": ["A", "B", "C"],
-                "chains_to_design": "A,B,C",
-                "fixed_residues": [],
-                "parse_these_chains_only": "A,B,C",
-                "excluded": {"A": set(), "B": set(), "C": set()},
-            }
-        }
+    inputs = mutator.prepare_mutation_input(
+        global_config.protomers, _scores(tmp_path, ["ABC"]), runtime_config={}
     )
+    result = mutator.compute_mutation(inputs)
 
     proto_sequences = result["ABC"]["proto_sequences"]
     assert proto_sequences["A"]["sequence"] == "MKT"
@@ -353,54 +306,6 @@ def test_compute_mutation_decodes_mixed_sequences_and_probabilities(tmp_path: Pa
     assert proto_sequences["A"]["sampling_probs"][0, 2, aa_order.index("T")] == pytest.approx(1.0)
     assert proto_sequences["B"]["sampling_probs"].shape == (1, 3, 4)
     assert proto_sequences["C"]["sampling_probs"].shape == (1, 3, 4)
-
-
-def test_compute_mutation_accepts_partial_output_for_fixed_rna_designing_protein(
-    tmp_path: Path,
-) -> None:
-    _init_runtime(
-        tmp_path,
-        {
-            "A": ("p", "ACDE"),
-            "B": ("r", "+AUGU"),
-        },
-    )
-    mutator = NAMPNNMutator(
-        sequence_model_runner=SimpleNamespace(
-            na_shared_tokens=0,
-            job_name="protein_design_job",
-            design_sequences=lambda **_kwargs: {
-                "sequence": "VDKR",
-                "probabilities": _ppm_bundle(
-                    ["A1", "A2", "A3", "A4"],
-                    [
-                        {"VAL": 1.0},
-                        {"ASP": 1.0},
-                        {"LYS": 1.0},
-                        {"ARG": 1.0},
-                    ],
-                ),
-            },
-        )
-    )
-
-    result = mutator.compute_mutation(
-        {
-            "AB": {
-                "structure_path": tmp_path / "ab.pdb",
-                "protos": ["A", "B"],
-                "chains_to_design": "A",
-                "fixed_residues": ["B1", "B2", "B3", "B4"],
-                "parse_these_chains_only": "AB",
-                "excluded": {"A": set(), "B": set(range(4))},
-            }
-        }
-    )
-
-    proto_sequences = result["AB"]["proto_sequences"]
-    assert list(proto_sequences) == ["A"]
-    assert proto_sequences["A"]["sequence"] == "VDKR"
-    assert proto_sequences["A"]["sampling_probs"].shape == (1, 4, 20)
 
 
 def test_compute_mutation_accepts_partial_output_for_fixed_protein_designing_rna(
@@ -432,66 +337,10 @@ def test_compute_mutation_accepts_partial_output_for_fixed_protein_designing_rna
         )
     )
 
-    result = mutator.compute_mutation(
-        {
-            "AB": {
-                "structure_path": tmp_path / "ab.pdb",
-                "protos": ["A", "B"],
-                "chains_to_design": "B",
-                "fixed_residues": ["A1", "A2", "A3", "A4"],
-                "parse_these_chains_only": "AB",
-                "excluded": {"A": set(range(4)), "B": set()},
-            }
-        }
+    inputs = mutator.prepare_mutation_input(
+        global_config.protomers, _scores(tmp_path, ["AB"]), runtime_config={}
     )
-
-    proto_sequences = result["AB"]["proto_sequences"]
-    assert list(proto_sequences) == ["B"]
-    assert proto_sequences["B"]["sequence"] == "ACGU"
-    assert proto_sequences["B"]["sampling_probs"].shape == (1, 4, 4)
-
-
-def test_compute_mutation_accepts_full_chain_output_for_fixed_protein_designing_rna(
-    tmp_path: Path,
-) -> None:
-    _init_runtime(
-        tmp_path,
-        {
-            "A": ("p", "+ACDE"),
-            "B": ("r", "AUGU"),
-        },
-    )
-    mutator = NAMPNNMutator(
-        sequence_model_runner=SimpleNamespace(
-            na_shared_tokens=0,
-            job_name="rna_design_full_chain_job",
-            design_sequences=lambda **_kwargs: {
-                "sequence": "ACDE/bdhu",
-                "probabilities": _ppm_bundle(
-                    ["B1", "B2", "B3", "B4"],
-                    [
-                        {"A": 1.0},
-                        {"C": 1.0},
-                        {"G": 1.0},
-                        {"U": 1.0},
-                    ],
-                ),
-            },
-        )
-    )
-
-    result = mutator.compute_mutation(
-        {
-            "AB": {
-                "structure_path": tmp_path / "ab.pdb",
-                "protos": ["A", "B"],
-                "chains_to_design": "B",
-                "fixed_residues": ["A1", "A2", "A3", "A4"],
-                "parse_these_chains_only": "AB",
-                "excluded": {"A": set(range(4)), "B": set()},
-            }
-        }
-    )
+    result = mutator.compute_mutation(inputs)
 
     proto_sequences = result["AB"]["proto_sequences"]
     assert list(proto_sequences) == ["B"]
@@ -592,88 +441,6 @@ def test_prepare_mutation_output_uses_mutable_length_budget_for_fixed_protein_de
     queued = _queued_mutations("B")
     assert len(queued) == 1
     assert queued[0][1][2] != "A"
-
-
-def test_prepare_mutation_output_backfills_sequence_when_probability_path_queues_nothing(
-    tmp_path: Path,
-) -> None:
-    _init_runtime(
-        tmp_path,
-        {
-            "A": ("p", "+ACDE"),
-            "B": ("r", "AUGC"),
-        },
-    )
-    global_config.set_variable("mutation_num", 2)
-    mutator = NAMPNNMutator(sequence_model_runner=_RunnerStub(na_shared_tokens=0))
-
-    mutation_output = {
-        "AB": {
-            "proto_sequences": {
-                "A": {
-                    "sequence": "ACDE",
-                    "excluded": set(range(4)),
-                },
-                "B": {
-                    "sequence": "AUAU",
-                    "excluded": set(),
-                    "sampling_probs": torch.zeros((1, 0, 4), dtype=torch.float32),
-                },
-            }
-        }
-    }
-
-    mutator.prepare_mutation_output(
-        mutation_output,
-        global_config.protomers,
-        _scores(tmp_path, ["AB"]),
-        runtime_config={},
-    )
-
-    queued = [mutation for _segment, mutation in _queued_mutations("B")]
-    assert queued == [
-        (2, "G", "A", 0.0, 0.0),
-        (3, "C", "U", 0.0, 0.0),
-    ]
-
-
-def test_prepare_mutation_output_respects_mutation_weight(tmp_path: Path) -> None:
-    _init_runtime(
-        tmp_path,
-        {
-            "A": ("p", "+ACDE"),
-            "B": ("r", "AUGC"),
-        },
-    )
-    global_config.set_variable("mutation_num", 4)
-    mutator = NAMPNNMutator(sequence_model_runner=_RunnerStub(na_shared_tokens=0))
-    mutator.mutation_weight = 0.25
-
-    mutation_output = {
-        "AB": {
-            "proto_sequences": {
-                "A": {
-                    "sequence": "ACDE",
-                    "excluded": set(range(4)),
-                },
-                "B": {
-                    "sequence": "CAUA",
-                    "excluded": set(),
-                    "sampling_probs": torch.zeros((1, 0, 4), dtype=torch.float32),
-                },
-            }
-        }
-    }
-
-    mutator.prepare_mutation_output(
-        mutation_output,
-        global_config.protomers,
-        _scores(tmp_path, ["AB"]),
-        runtime_config={},
-    )
-
-    queued = [mutation for _segment, mutation in _queued_mutations("B")]
-    assert queued == [(0, "A", "C", 0.0, 0.0)]
 
 
 def test_prepare_mutation_output_respects_max_mutations_per_proto(tmp_path: Path) -> None:

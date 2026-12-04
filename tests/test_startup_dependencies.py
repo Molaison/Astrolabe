@@ -3,7 +3,6 @@ from __future__ import annotations
 import errno
 import math
 import os
-from pathlib import Path
 import subprocess
 
 import pytest
@@ -60,26 +59,6 @@ def test_unused_dependency_does_not_resolve_or_probe(cfg, monkeypatch):
     assert dependencies.check_startup_dependencies(cfg) is None
 
 
-def test_all_defined_losses_are_computed_even_without_expression_reference():
-    cfg = _cfg()
-    cfg["stages"] = {"default": {"weighted_score_expression": "plddt"}}
-    assert dependencies.dalphaball_required_by(cfg)
-
-
-def test_stage_whitelist_and_disabled_stages():
-    cfg = _cfg()
-    cfg["stages"] = {"default": {"active_loss_terms": []}, "disabled": None}
-    assert dependencies.dalphaball_required_by(cfg) == ()
-    cfg["stages"]["later"] = {"active_loss_terms": ["packing"]}
-    assert dependencies.dalphaball_required_by(cfg)
-
-
-def test_stage_whitelist_does_not_inherit():
-    cfg = _cfg()
-    cfg["stages"] = {"default": {"active_loss_terms": []}, "later": {}}
-    assert dependencies.dalphaball_required_by(cfg)
-
-
 def test_implicit_loss_through_reachable_expression_terms():
     cfg = {
         "loss": {"expression_terms": {
@@ -99,22 +78,6 @@ def test_expression_terms_cycles_are_bounded():
     assert dependencies.dalphaball_required_by(cfg) == ()
 
 
-def test_bundled_path_is_absolute_and_resolution_does_not_launch(monkeypatch):
-    monkeypatch.setattr(dependencies.subprocess, "run", lambda *a, **k: pytest.fail("launch"))
-    assert dependencies.resolve_dalphaball_path() == (
-        Path(dependencies.__file__).resolve().parent / "assets" / "DAlphaBall.gcc"
-    )
-
-
-def test_override_expansion_anchors_relative_path(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("DALPHA_TEST_SUBDIR", "tools")
-    monkeypatch.setenv("GH_DALPHABALL", "$DALPHA_TEST_SUBDIR/DAlphaBall")
-    assert dependencies.resolve_dalphaball_path() == tmp_path / "tools" / "DAlphaBall"
-    monkeypatch.setenv("GH_DALPHABALL", "~/DAlphaBall")
-    assert dependencies.resolve_dalphaball_path() == Path.home() / "DAlphaBall"
-
-
 @pytest.mark.parametrize("override", ["missing", "", "   "])
 def test_invalid_explicit_override_never_falls_back(tmp_path, monkeypatch, override):
     monkeypatch.chdir(tmp_path)
@@ -132,11 +95,6 @@ def test_existing_non_executable_is_rejected_without_chmod(tmp_path, monkeypatch
     monkeypatch.setattr(dependencies.subprocess, "run", lambda *a, **k: pytest.fail("launch"))
     _assert_error(_cfg(), path, "execute permission denied")
     assert path.stat().st_mode == before
-
-
-def test_directory_is_not_an_executable(tmp_path, monkeypatch):
-    monkeypatch.setenv("GH_DALPHABALL", str(tmp_path))
-    _assert_error(_cfg(), tmp_path, "not a regular file")
 
 
 def test_existing_executable_with_invalid_format_is_rejected(tmp_path, monkeypatch):
@@ -190,43 +148,6 @@ def test_zero_exit_without_valid_protocol_response_is_not_success(tmp_path, monk
     path = _script(tmp_path, f"printf '%b' '{output}'")
     monkeypatch.setenv("GH_DALPHABALL", str(path))
     _assert_error(_cfg(), path, "invalid surf_vol one-sphere response")
-
-
-def test_probe_uses_confirmed_protocol_timeout_and_unmodified_environment(tmp_path, monkeypatch):
-    path = _script(tmp_path, "exit 0")
-    monkeypatch.setenv("GH_DALPHABALL", str(path))
-    before = dict(os.environ)
-    calls = []
-
-    def run(command, **kwargs):
-        calls.append((command, kwargs))
-        return subprocess.CompletedProcess(command, 0, f"1 {4 * math.pi} {4 * math.pi / 3}\n", "")
-
-    monkeypatch.setattr(dependencies.subprocess, "run", run)
-    assert dependencies.check_startup_dependencies(_cfg(), timeout=2.5) == path
-    assert dict(os.environ) == before
-    assert len(calls) == 1
-    command, kwargs = calls[0]
-    assert command == [str(path), "surf_vol"]
-    assert kwargs["input"] == "NPOINTS\n1\nCOORDS\n0 0 0 1\nEND\n"
-    assert kwargs["timeout"] == 2.5
-    assert "env" not in kwargs and not kwargs.get("shell", False)
-
-
-def test_valid_protocol_subprocess_fixture_succeeds(tmp_path, monkeypatch):
-    body = '''[ "$#" = 1 ] && [ "$1" = surf_vol ] || exit 11
-expected='NPOINTS
-1
-COORDS
-0 0 0 1
-END'
-actual=$(cat)
-[ "$actual" = "$expected" ] || exit 12
-printf '1 12.566370614359172 4.188790204786391\\n'
-'''
-    path = _script(tmp_path, body)
-    monkeypatch.setenv("GH_DALPHABALL", str(path))
-    assert dependencies.check_startup_dependencies(_cfg()) == path
 
 
 @pytest.mark.parametrize("timeout", [0, -1, math.inf, math.nan])

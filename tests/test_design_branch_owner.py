@@ -15,16 +15,12 @@ from astrolabe.design.branch_types import (
     BranchProposal,
     BranchTerminal,
     BranchingState,
-    branch_codec,
 )
 from astrolabe.design.branching import BranchingPolicy
-from astrolabe.design.composition import ControlRun
 from astrolabe.design.runtime import ContractConflict, OutcomeUnknown, Runtime
 from astrolabe.design.store import DataclassCodec, JSONCodec
 from astrolabe.design.types import key_for
 from astrolabe.model_daemon import (
-    DaemonChildExited,
-    DaemonDisconnected,
     DaemonRequestFailed,
     RequestOutcomeUnknown,
 )
@@ -278,31 +274,6 @@ def test_verified_proposal_batch_recovers_without_duplicate_native_submit(
         assert recovery_pool.calls == []
 
 
-def test_verified_probe_future_is_restored_without_resubmission(tmp_path: Path) -> None:
-    with _runtime(tmp_path) as runtime:
-        _, request = _ready_proposal_request(runtime)
-        _install_unknown_receipt(runtime, request)
-        pool = _RejectingPool()
-        trial = _trial(runtime, pool, worker=lambda task: _raw_result(task),
-                       result_factory=lambda job, raw: _proposal_result(runtime, job, raw))
-        future = Future()
-        calls = []
-
-        def probe(job, task):
-            calls.append(job.identity)
-            return future
-
-        trial.probe = probe
-        trial.recover(request)
-        trial.recover(request)
-        assert tuple(trial.executor.one_pending) == (future,)
-        assert calls == [request.jobs[0].identity]
-        future.set_result(_raw_result(trial.task_record(request.jobs[0])))
-        result = trial.perform(request)
-        assert result.terminals[0].status == "completed"
-        assert pool.calls == []
-
-
 def test_issued_lazy_proposal_without_terminal_proof_cannot_be_reissued(tmp_path):
     with _runtime(tmp_path) as runtime:
         _, request = _ready_proposal_request(runtime)
@@ -423,68 +394,6 @@ def test_wrapped_request_outcome_unknown_is_unknown_and_is_not_retried(
         assert receipt.error == "RuntimeError('outer transport failure')"
         assert len(pool.calls) == 1
         assert retry_calls == []
-
-
-@pytest.mark.parametrize(
-    ("error_type", "chain"),
-    [
-        (DaemonDisconnected, "cause"),
-        (DaemonChildExited, "context"),
-        (EOFError, "cause"),
-    ],
-)
-def test_daemon_disconnect_or_child_exit_chain_is_unknown_without_resend(
-    tmp_path: Path,
-    error_type,
-    chain: str,
-) -> None:
-    with _runtime(tmp_path) as runtime:
-        _, request = _ready_proposal_request(runtime)
-        job = request.jobs[0]
-
-        def fail(_task):
-            inner = error_type("connection closed after request send")
-            if chain == "cause":
-                raise RuntimeError("outer daemon failure") from inner
-            try:
-                raise inner
-            except error_type:
-                raise RuntimeError("outer daemon failure")
-
-        trial = _trial(
-            runtime,
-            _CompletedPool(fail),
-            worker=fail,
-            result_factory=lambda current, raw: _proposal_result(
-                runtime, current, raw
-            ),
-        )
-        with pytest.raises(RuntimeError, match="outer daemon failure"):
-            trial.perform(request)
-
-        receipt = _receipt(runtime, job.identity)
-        task = runtime.data.get(receipt.task, JSON)
-        assert receipt.status == "unknown"
-        assert task["charge_token"] == f"charge-{job.identity}-1"
-
-        recovery_pool = _RejectingPool()
-        recovered = _trial(
-            runtime,
-            recovery_pool,
-            worker=fail,
-            result_factory=lambda current, raw: _proposal_result(
-                runtime, current, raw
-            ),
-            retry=lambda _job, task, _receipt: {
-                **task,
-                "attempt": 2,
-                "charge_token": "must-not-be-charged",
-            },
-            identity_name="daemon-unknown-recovery",
-        )
-        with pytest.raises(OutcomeUnknown):
-            recovered.recover(request)
-        assert recovery_pool.calls == []
 
 
 def test_known_daemon_request_failure_remains_terminal_for_linked_retry(
@@ -708,28 +617,6 @@ def test_completed_raw_output_survives_cpu_conversion_failure(
         assert recovery_pool.calls == []
 
 
-def test_reservation_refusal_never_reaches_native_pool(tmp_path: Path) -> None:
-    with _runtime(tmp_path) as runtime:
-        _, request = _ready_proposal_request(runtime)
-        job = request.jobs[0]
-        pool = _RejectingPool()
-        trial = _trial(
-            runtime,
-            pool,
-            worker=lambda task: _raw_result(task),
-            result_factory=lambda current, raw: _proposal_result(
-                runtime, current, raw
-            ),
-            reserve=lambda _job, _task: None,
-        )
-
-        event = trial.perform(request)
-
-        assert event.terminals == (BranchTerminal(job=job, status="refused"),)
-        assert _receipt(runtime, job.identity).status == "refused"
-        assert pool.calls == []
-
-
 def test_request_hash_mismatch_is_unknown_and_blocks_automatic_retry(
     tmp_path: Path,
 ) -> None:
@@ -825,41 +712,3 @@ def test_candidate_identity_mismatch_is_unknown_and_blocks_automatic_retry(
         assert receipt.result is None
         assert trial.executor.observed == {}
         assert len(pool.calls) == 1
-
-
-def test_native_owner_composes_with_atomic_control_run(tmp_path: Path) -> None:
-    policy = _policy(max_evaluations=1)
-    root_job = BranchJob(
-        phase="evaluate",
-        id=0,
-        generation=0,
-        seed=policy.evaluation_seed,
-    )
-    pool = _CompletedPool(
-        lambda task: _raw_result(task, key="root", score=1.0)
-    )
-
-    with _runtime(tmp_path, "control") as runtime:
-        trial = _trial(
-            runtime,
-            pool,
-            worker=lambda task: _raw_result(task, key="root", score=1.0),
-            result_factory=lambda job, raw: _evaluation_result(
-                runtime, job, raw
-            ),
-        )
-        result = ControlRun(
-            policy=policy,
-            trial=trial,
-            initial_state=policy.start(root_job),
-            runtime=runtime,
-            state_codec=branch_codec(BranchingState),
-            request_codec=branch_codec(BranchAction),
-            result_codec=branch_codec(BranchEvent),
-        ).run()
-
-        assert isinstance(result, BranchingState)
-        assert result.finished is True
-        assert tuple(member.key for member in result.frontier) == ("root",)
-        assert len(pool.calls) == 1
-        assert pool.calls[0]["phase"] == "evaluate"

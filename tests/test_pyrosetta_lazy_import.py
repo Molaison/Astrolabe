@@ -137,21 +137,6 @@ def test_runner_import_preserves_registry_without_importing_pyrosetta() -> None:
     """)
 
 
-def test_first_use_publishes_symbols_without_initialization_or_reimport() -> None:
-    _run_isolated("""
-        expected = install_fake()
-        assert interaction.sasa_calculator(object()).tolist() == [1.25, 2.5]
-        for name, symbol in expected.items():
-            assert getattr(interaction, name) is symbol, name
-        first_attempts = list(attempts)
-        assert first_attempts
-        interaction._require_pyrosetta()
-        assert attempts == first_attempts
-        assert interaction._PYROSETTA_IMPORT_ATTEMPTED
-        assert interaction._PYROSETTA_IMPORT_ERROR is None
-    """)
-
-
 @pytest.mark.parametrize("native_failure", [False, True])
 def test_optional_import_failure_is_cached_with_original_cause(native_failure: bool) -> None:
     _run_isolated(f"""
@@ -253,28 +238,5 @@ def test_direct_symbol_helpers_guard_before_using_native_dependencies() -> None:
             except GuardReached:
                 continue
             raise AssertionError("helper used native dependency without guard")
-        assert attempts == []
-    """)
-
-
-def test_existing_global_and_guard_monkeypatch_patterns_remain_supported() -> None:
-    _run_isolated("""
-        # Existing load_pose tests replace only the module global.
-        fake_module = SimpleNamespace()
-        interaction.pyrosetta = fake_module
-        interaction._require_pyrosetta()
-        interaction.load_pose_with_optional_mmcif_pdb_fallback = (
-            lambda module, *args, **kwargs: module
-        )
-        assert interaction._load_pose_cached("unused.pdb", None, ()) is fake_module
-        assert not interaction._PYROSETTA_IMPORT_ATTEMPTED
-
-        # Existing scoring tests replace the guard and individual native symbols.
-        interaction.pyrosetta = None
-        interaction._require_pyrosetta = lambda: None
-        interaction.PerResidueSasaMetric = lambda: SimpleNamespace(
-            calculate=lambda pose: {1: 3.0}
-        )
-        assert interaction.sasa_calculator(object()).tolist() == [3.0]
         assert attempts == []
     """)

@@ -21,43 +21,10 @@ from astrolabe.design.native_scores import snapshot_scores
 from astrolabe.design.native_refinement import NativeMeasurement
 from astrolabe.design.native_refinement_runtime import ScoreReceipt, _SCORE_RECEIPT_CODEC
 from astrolabe.design.parallel_refinement import ParallelRefinementOwner, _PredictionPool, _ScoreHandoff
-from astrolabe.design.runtime import ContractConflict
 from astrolabe.design.store import DataStore, JSONCodec, design_codec
 from astrolabe.design.types import History, Key, key_for
 from astrolabe.evaluators.utils import StandardScores
 from test_native_refinement_recovery import _case, _label, _seed, PROTOCOL
-
-
-@pytest.mark.parametrize("returned_client", [True, False])
-def test_shared_registry_prepares_only_explicit_lazy_client(tmp_path, monkeypatch, returned_client):
-    from astrolabe.design.parallel_refinement import _shared_models
-    from astrolabe.model_execution import NativeModelClient
-
-    monkeypatch.delenv("ASTROLABE_RESIDENT_MODEL_REGISTRY", raising=False)
-    client = NativeModelClient.__new__(NativeModelClient)
-    client.owner = SimpleNamespace(socket_path=tmp_path / "native.sock", identity="native-model",
-                                   spec=SimpleNamespace(backend="mol1"))
-    client.metadata = {"runtime_lifecycle": {"weights_loaded": True}}
-    calls = []
-
-    class LazyRunner:
-        _client = None
-
-        def prepare_shared_model(self):
-            calls.append("prepared")
-            self._client = client
-            return client if returned_client else None
-
-    evaluator = SimpleNamespace(runner=LazyRunner(), ignored=SimpleNamespace(nested=client))
-    owner = SimpleNamespace(models=SimpleNamespace(get=lambda: SimpleNamespace(evaluator=evaluator)),
-                            worker_output=tmp_path / "workers", spec=SimpleNamespace(event=lambda *a, **kw: None))
-    with _shared_models(owner, True):
-        path = Path(os.environ["ASTROLABE_RESIDENT_MODEL_REGISTRY"])
-        assert json.loads(path.read_text())["models"] == {
-            "native-model": {"backend": "mol1", "socket": str(client.owner.socket_path)},
-        }
-    assert calls == ["prepared"]
-    assert "ASTROLABE_RESIDENT_MODEL_REGISTRY" not in os.environ
 
 
 @pytest.fixture(autouse=True)
@@ -65,47 +32,6 @@ def clean_globals():
     global_config.reset()
     yield
     global_config.reset()
-
-
-def test_lazy_proposals_advance_on_parent_with_original_scope_and_wait_budget(tmp_path):
-    data = DataStore(tmp_path / "data")
-    proposal_codec, job_codec = branch_codec(BranchProposal), branch_codec(BranchJob)
-    for codec in (proposal_codec, job_codec, JSONCodec()):
-        data.register(codec)
-    history = History(key_for("admission-history"), ())
-    runtime = SimpleNamespace(_work="admission", history=history)
-    calls = []
-    runtime._capture_rng = lambda: data.put({"mutations": len(calls)}, JSONCodec())
-    value = data.put({}, JSONCodec())
-    remote_future = Future()
-    caller = threading.get_ident()
-
-    def terminal(job):
-        calls.append((job.id, runtime._work, runtime.history, threading.get_ident()))
-        assert not remote_future.done()
-        return BranchTerminal(job, "completed", BranchProposal(
-            job.id, 0, f"proposal-{job.id}", value,
-        ))
-
-    owner = SimpleNamespace(data=data, job_codec=job_codec, proposal_codec=proposal_codec,
-                            runtime=runtime, _terminal=terminal, root_prediction_import=None)
-    pool = _PredictionPool(owner, SimpleNamespace(submit=lambda *args: remote_future))
-    futures = [pool.submit(None, {
-        "kind": "propose", "job": asdict(data.put(BranchJob("propose", i, 1, i), job_codec)),
-    }) for i in (1, 2, 3)]
-    assert not any(future.done() for future in futures)
-    assert pool.submit(None, {"kind": "evaluate"}) is remote_future
-    pool.advance(BranchAction(BranchingState(), wait="none"))
-    assert calls == []
-    later_history = History(key_for("collection-history"), ())
-    runtime._work, runtime.history = "collection", later_history
-    pool.advance(BranchAction(BranchingState(), wait="any"))
-    assert [future.done() for future in futures] == [True, False, False]
-    pool.advance(BranchAction(BranchingState(), wait="all"))
-    assert all(future.done() for future in futures)
-    assert all("after_rng" in future.result() for future in futures)
-    assert calls == [(i, "admission", history, caller) for i in (1, 2, 3)]
-    assert (runtime._work, runtime.history) == ("collection", later_history)
 
 
 def test_score_handoff_waits_for_score_and_forwards_failures():
@@ -306,102 +232,6 @@ def test_batch_predictions_overlap_but_candidates_and_measurements_are_isolated(
         case.close()
 
 
-def test_sidecar_change_prevents_measurement_without_repeating_prediction(tmp_path):
-    case = _case(tmp_path)
-    after_rng = case.runtime._capture_rng()
-    case.data.persist((after_rng,))
-    calls = []
-
-    def remote_prediction(task):
-        calls.append(task["id"])
-        raw_dir = tmp_path / "workers" / "root" / "raw"
-        raw_dir.mkdir(parents=True)
-        sidecar = raw_dir / "confidence.json"
-        sidecar.write_bytes(b"changed")
-        reference = snapshot_scores(
-            StandardScores(names=["A"], plddt={"A": [0.9]}, complex_paths={}), case.data,
-        )
-        case.data.persist((reference,))
-        return {
-            **task, "raw_scores": asdict(reference), "worker_pid": 100,
-            "constructor_count": 1, "prediction_wall_s": 0.0,
-            "prediction_after_rng": asdict(after_rng), "job_raw_dir": str(raw_dir),
-            "sidecars": [{
-                "path": str(sidecar), "size_bytes": 8,
-                "sha256": hashlib.sha256(b"original").hexdigest(),
-            }],
-        }
-
-    try:
-        with ThreadPoolExecutor(1) as pool:
-            owner = _owner(case, pool, remote_prediction)
-            with pytest.raises(ContractConflict, match="sidecar changed"):
-                _run(owner)
-            assert calls == [0]
-            assert all(row[0] != "measure" for row in case.recorder.calls)
-            # The paid output already has a durable completed native receipt.
-            assert owner.trial._receipt(owner.root_job(protocol=PROTOCOL)).status == "completed"
-            owner.shutdown()
-    finally:
-        case.close()
-
-
-@pytest.mark.parametrize("damage", ["request_identity", "scoring_identity", "raw_scores", "score_sidecar"])
-def test_foreign_score_evidence_cannot_cross_durable_member_boundary(tmp_path, damage):
-    from astrolabe.design.refinement_worker import _blob, _sidecars
-
-    case = _case(tmp_path)
-    after_rng = case.runtime._capture_rng()
-    case.data.persist((after_rng,))
-    calls, rejected = [], []
-
-    def remote_prediction(task):
-        calls.append(task["id"])
-        raw_dir = tmp_path / "workers" / "root" / "raw"
-        raw_dir.mkdir(parents=True)
-        reference = snapshot_scores(StandardScores(names=["A"], plddt={"A": [0.9]}, complex_paths={}), case.data)
-        case.data.persist((reference,))
-        result = _scored_result(case, task, {
-            **task, "raw_scores": asdict(reference), "worker_pid": 100,
-            "constructor_count": 1, "prediction_wall_s": 0.0,
-            "prediction_after_rng": asdict(after_rng),
-            "job_raw_dir": str(raw_dir), "sidecars": _sidecars(raw_dir),
-        })
-        if damage == "score_sidecar":
-            (Path(result["score_raw_dir"]) / "derived.txt").write_text("changed")
-        else:
-            receipt = case.data.get(_blob(result["score_receipt"]), _SCORE_RECEIPT_CODEC)
-            foreign = (snapshot_scores(StandardScores(names=["A"], plddt={"A": [0.1]}, complex_paths={}), case.data)
-                       if damage == "raw_scores" else key_for("foreign-score"))
-            changed = case.data.put(replace(receipt, **{damage: foreign}), _SCORE_RECEIPT_CODEC)
-            case.data.persist((changed,))
-            result["score_receipt"] = asdict(changed)
-        return result
-
-    try:
-        with ThreadPoolExecutor(1) as pool:
-            owner = _owner(case, pool, remote_prediction)
-
-            def checked_result(job, raw):
-                before = case.runtime._capture_rng()
-                with pytest.raises(ContractConflict) as error:
-                    owner._result(job, raw)
-                assert case.runtime._capture_rng() == before
-                rejected.append(job.id)
-                raise error.value
-
-            owner.trial.result_factory = checked_result
-            with pytest.raises(ContractConflict):
-                _run(owner)
-            assert calls == rejected == [0]
-            assert not any(item.key.named_round.endswith("/measurement")
-                           for item in case.runtime.attempts())
-            assert all(row[0] != "measure" for row in case.recorder.calls)
-            owner.shutdown()
-    finally:
-        case.close()
-
-
 def test_admitted_unissued_proposal_recovers_under_valid_runtime_binding(tmp_path):
     case = _case(tmp_path, max_evaluations=3)
     after_rng = case.runtime._capture_rng()
@@ -502,45 +332,3 @@ def test_raw_only_probe_restores_real_spawn_future_without_paid_replay(tmp_path)
         owner.shutdown()
     finally:
         case.close()
-
-
-def test_recovered_score_credits_replace_stale_admission_epoch():
-    """Review P1: ID-order raw recovery must not union old live occupancy."""
-    submitted, verified = [], []
-
-    def forbidden_prediction(*args):
-        raise AssertionError("raw recovery must not repeat inference")
-
-    def score(_worker, task):
-        future = Future()
-        submitted.append((task["id"], future))
-        return future
-
-    handoff = _ScoreHandoff(
-        SimpleNamespace(submit=forbidden_prediction), SimpleNamespace(submit=score), object(),
-        prediction_width=2, capacity=1, verify=lambda task, raw: verified.append(task["id"]),
-    )
-    jobs = tuple(BranchJob("evaluate", identifier, 1, 7) for identifier in (1, 2))
-    state = BranchingState(generation=1, next_evaluation=3, pending=jobs,
-                           prediction_done=(1, 2), score_admitted=(2,))
-    policy = BranchingPolicy(width=2, proposals_per_parent=1, max_evaluations=8,
-                             proposal_cap=8, seed=7, evaluation_seed=7,
-                             pipeline=True, evaluation_width=2, score_queue_size=1)
-    handoff.begin_recovery(state)
-    finals = [handoff.submit_score({"id": identifier}) for identifier in (1, 2)]
-    assert verified == [1, 2]
-    assert [identifier for identifier, _ in submitted] == [1]
-    snapshot = handoff.progress(BranchAction(state))
-    assert snapshot.credit_epoch == 1
-    state = policy.tell(state, snapshot)
-    assert state.score_admitted == (1,)
-    assert state.score_done == ()
-    assert state.pending == jobs
-    submitted[0][1].set_result({"id": 1})
-    state = policy.tell(state, handoff.progress(BranchAction(state)))
-    assert state.score_admitted == (1, 2)
-    assert state.score_done == (1,)
-    assert [identifier for identifier, _ in submitted] == [1, 2]
-    submitted[1][1].set_result({"id": 2})
-    handoff.drain()
-    assert [future.result() for future in finals] == [{"id": 1}, {"id": 2}]

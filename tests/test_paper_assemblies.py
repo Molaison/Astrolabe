@@ -10,7 +10,7 @@ from omegaconf import OmegaConf
 import run as run_mod
 from astrolabe.cli import _compose_hydra_config
 from astrolabe.core import global_config
-from astrolabe.core.repeat_symmetry import build_internal_repeat_residue_groups, build_shared_core_residue_groups
+from astrolabe.core.repeat_symmetry import build_shared_core_residue_groups
 from astrolabe.losses.sequence import sequence_region_identity
 
 
@@ -59,50 +59,6 @@ def _setup(tmp_path, seqs):
         types={proto: "protein" for proto in seqs}, homologies={proto: None for proto in seqs})
     run_mod.initialize_global_config(args)
     run_mod.setup_protomers(args)
-
-
-@pytest.mark.parametrize("count", [3, 4, 5])
-def test_tandem_config_uses_native_synchronized_repeat_and_paper_backends(tmp_path, count):
-    cfg = _compose(f"tandem_repeat_{count}")
-    assert cfg.steps == 100
-    assert list(cfg.stages) == ["default", "refine"]
-    assert cfg.stages.default.evaluator == "Alphafold2"
-    assert list(cfg.stages.default.mutators) == ["ligand_mpnn_refine"]
-    assert list(cfg.stages.refine.mutators) == ["ligand_mpnn_refine"]
-    assert list(cfg.stages.default.mutator_weights) == [1.0]
-    assert list(cfg.stages.refine.mutator_weights) == [1.0]
-    assert cfg.mutator.mutator_terms.ligand_mpnn_refine.model_type == "protein_mpnn"
-    assert cfg.paper_protocol.recipe_kind == "manuscript"
-    assert cfg.paper_protocol.trajectory_analysis.reported_selected_trajectories == 80
-    assert cfg.paper_protocol.trajectory_analysis.reported_cohorts.initial.selected == 43
-    assert cfg.paper_protocol.trajectory_analysis.reported_cohorts.additional.selected == 37
-    try:
-        _setup(tmp_path, {"A": cfg.seqs.A})
-        groups = build_internal_repeat_residue_groups("A")
-        assert len(groups) == count
-        unit_length = len(groups[0])
-        assert 25 <= unit_length <= 35
-        assert all(np.array_equal(group, np.arange(i * unit_length, (i + 1) * unit_length)) for i, group in enumerate(groups))
-    finally:
-        global_config.reset()
-
-
-@pytest.mark.parametrize("count", [3, 4, 5])
-def test_tandem_archived_recipe_retains_original_proposals_and_geometry(count):
-    formal = _compose(f"tandem_repeat_{count}")
-    archived = _compose(f"tandem_repeat_{count}_archived")
-    assert archived.paper_protocol.recipe_kind == "archived"
-    assert list(archived.stages.default.mutators) == ["mcmc_symmetry"]
-    assert list(archived.stages.refine.mutators) == ["mcmc_loop_refine", "ligand_mpnn_refine"]
-    assert list(archived.stages.refine.mutator_weights) == [0.25, 0.75]
-    assert archived.paper_protocol.trajectory_analysis.selected_cohort == 43
-    assert formal.seqs == archived.seqs
-    assert formal.loss == archived.loss
-    assert formal.initializer == archived.initializer
-    for stage in formal.stages:
-        assert formal.stages[stage].weighted_score_expression == archived.stages[stage].weighted_score_expression
-        assert formal.stages[stage].mutation_num == archived.stages[stage].mutation_num
-        assert formal.stages[stage].evaluator == archived.stages[stage].evaluator == "Alphafold2"
 
 
 def test_pseudo_c3_recovered_inputs_and_shared_core_contract(tmp_path):

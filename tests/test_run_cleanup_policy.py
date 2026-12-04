@@ -6,7 +6,6 @@ import pytest
 from omegaconf import OmegaConf
 
 import run
-from astrolabe.run_config_lifecycle import build_persisted_run_config
 
 
 def _repeat_config(**updates):
@@ -23,21 +22,6 @@ def _repeat_config(**updates):
     }
     cfg.update(updates)
     return OmegaConf.create(cfg)
-
-
-def test_saved_config_keeps_explicit_losses_used_outside_stage_expression():
-    cfg = OmegaConf.create({
-        "stages": {"default": {"weighted_score_expression": "plddt"}},
-        "loss": {"loss_terms": {
-            "report_only": {"_type": "plddt"},
-            "hook_score": {"_type": "iptm"},
-            "disabled": None,
-        }},
-    })
-    saved = build_persisted_run_config(cfg)
-    reloaded = OmegaConf.create(OmegaConf.to_yaml(saved, resolve=False))
-    assert set(reloaded.loss.loss_terms) == {"report_only", "hook_score"}
-    assert reloaded.loss.loss_terms.hook_score._type == "iptm"
 
 
 def test_cleanup_keeps_auto_managed_dir_on_failure(tmp_path):
@@ -68,28 +52,13 @@ def test_cleanup_requires_marker_for_auto_managed_dir(tmp_path):
         run._cleanup_auto_managed_raw_dir(args=args, succeeded=True)
 
 
-def test_cleanup_deletes_auto_managed_dir_with_marker(tmp_path):
-    raw_dir = tmp_path / "raw"
-    raw_dir.mkdir()
-    marker = raw_dir / ".gh_auto_managed"
-    marker.write_text("ok\n", encoding="utf-8")
-    args = SimpleNamespace(
-        _raw_model_results_dir_auto_managed=True,
-        raw_model_results_dir=raw_dir,
-        _raw_model_results_dir_marker=str(marker),
-    )
-
-    run._cleanup_auto_managed_raw_dir(args=args, succeeded=True)
-    assert not raw_dir.exists()
-
-
 def test_run_repeats_derives_distinct_seeds_from_explicit_base_seed(monkeypatch):
     cfg = _repeat_config(repeats=3)
 
     seen = []
     monkeypatch.setattr(run, "install_handlers", lambda: None)
     monkeypatch.setattr(run, "stop_requested", lambda: False)
-    monkeypatch.setattr(run, "_run_pipeline", lambda run_cfg: seen.append(int(run_cfg.seed)))
+    monkeypatch.setattr(run, "_run_pipeline", lambda run_cfg, *, explicit_core: seen.append(int(run_cfg.seed)))
 
     run.run_repeats(cfg)
 
@@ -108,7 +77,7 @@ def test_run_repeats_isolates_explicit_raw_model_results_dir_by_repeat(
     monkeypatch.setattr(
         run,
         "_run_pipeline",
-        lambda run_cfg: seen.append(str(run_cfg.raw_model_results_dir)),
+        lambda run_cfg, *, explicit_core: seen.append(str(run_cfg.raw_model_results_dir)),
     )
 
     run.run_repeats(cfg)

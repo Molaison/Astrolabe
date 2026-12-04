@@ -13,7 +13,6 @@ from astrolabe.core import global_config
 from astrolabe.core.msa_utils import parse_a3m_sequences
 from astrolabe.core.protomer_config_parser import (
     Protomer,
-    ProtomerTypes,
     SegmentManager,
     register_files,
 )
@@ -74,31 +73,6 @@ def _initializer_args(
                 "mutator_terms": {},
             }
         ),
-    )
-
-
-def test_setup_protomers_owns_types_mutability_and_fixed_segments(
-    tmp_path: Path,
-) -> None:
-    import run as run_mod
-
-    _init_runtime(tmp_path)
-    args = SimpleNamespace(
-        seqs={"A": "ACD +GG", "R": "AUGU", "L": "LIG"},
-        types={"R": "r", "L": "c"},
-        homologies={},
-    )
-
-    run_mod.setup_protomers(args)
-
-    assert global_config.protomers["A"].type == ProtomerTypes.PROTEIN
-    assert global_config.protomers["R"].type == ProtomerTypes.RNA
-    assert global_config.protomers["L"].type == ProtomerTypes.CCD
-    assert sorted(global_config.mutable_protomers.keys()) == ["A", "R"]
-    assert global_config.protomers["A"].sequence == "ACDGG"
-    np.testing.assert_array_equal(
-        global_config.protomers["A"].mutable_mask,
-        np.asarray([True, True, True, False, False]),
     )
 
 

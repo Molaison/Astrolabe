@@ -427,6 +427,17 @@ def _build_ligandmpnn_mutator(term_conf, *, alias, mutator_conf, raw_model_resul
     )
 
 
+@register_mutator_factory("nemo")
+def _build_nemo_mutator(term_conf, *, alias, mutator_conf, raw_model_results_dir):
+    from astrolabe.mutators.nemo import NeMOMutator
+    from astrolabe.mutators.wrappers.nemo_runner import NeMORunner
+
+    options = dict(term_conf)
+    selector = options.pop("position_selector", None)
+    runner = NeMORunner(options, output_dir=raw_model_results_dir / f"NeMO_{alias}")
+    return NeMOMutator(runner, position_selector=selector)
+
+
 @register_mutator_factory("grouped_ligandmpnn", initialization_from_structure=True)
 def _build_grouped_ligandmpnn_mutator(
     term_conf, *, alias, mutator_conf, raw_model_results_dir

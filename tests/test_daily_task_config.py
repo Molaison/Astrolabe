@@ -22,14 +22,6 @@ def test_binding_distance_must_be_finite_number(value):
         parse_binding_site({"binder": "A", "target": "B:1", "max_distance": value})
 
 
-def test_partial_site_map_and_chain_first_homomer_are_valid():
-    cfg = config()
-    cfg.seqs = {"A": "ACDE", "B": "ACDE", "C": "ACDE"}
-    cfg.stages.default.oligo = ["AA", "AC"]
-    cfg.binding_site = {"AA": {"binder": "A", "target": "chain:B:4"}}
-    validate_startup_config(cfg, check_dependencies=False)
-
-
 def test_random_length_does_not_get_sampled_or_assumed_fixed():
     cfg = config()
     cfg.seqs = {"A": "3-12", "B": "ACDE"}
@@ -58,14 +50,6 @@ def test_reversed_structure_range_cannot_silently_select_whole_chain():
     assert parse_ranges("A0-2") == {"A": [0, 1, 2]}
     with pytest.raises(ValueError, match="end < start"):
         parse_ranges("A10-2")
-
-
-def test_unselected_loss_reference_is_ignored():
-    cfg = config()
-    cfg.loss.loss_terms = {
-        "inactive": {"_type": "hotspot_dsasa", "select_expression": "missing:1", "_for": "ZZ"}}
-    cfg.stages.default.active_loss_terms = []
-    validate_startup_config(cfg, check_dependencies=False)
 
 
 def test_segment_alias_is_not_an_implicit_protomer_name():

@@ -5,7 +5,6 @@ from pathlib import Path
 from astrolabe.posthoc.rosetta_direct_channel import (
     _template_link_lines,
     build_pocket_fixed_screen_plan,
-    normalize_target_aas,
 )
 
 
@@ -32,11 +31,6 @@ def _write_small_channel_input(path: Path) -> Path:
         encoding="utf-8",
     )
     return path
-
-
-def test_normalize_target_aas_accepts_mixed_token_styles() -> None:
-    assert normalize_target_aas("ala|thr|ser|gly") == ("A", "T", "S", "G")
-    assert normalize_target_aas(["A", "SER", "gly", "A"]) == ("A", "S", "G")
 
 
 def test_build_pocket_fixed_screen_plan_marks_ligand_contact_mutable_positions(

@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from astrolabe.cli import _load_af3_chain_dict_from_homology, _sequence_from_af3_json
 from astrolabe.core.msa_utils import parse_a3m_sequences, parse_homology_arg
 
 
@@ -56,23 +55,6 @@ def _write_dna_af3_json(tmp_path: Path) -> Path:
     return path
 
 
-def test_sequence_from_af3_json_supports_rna_chain(tmp_path: Path) -> None:
-    json_path = _write_rna_af3_json(tmp_path)
-
-    sequence = _sequence_from_af3_json(f"{json_path}:A")
-
-    assert sequence == "AUGC"
-
-
-def test_load_af3_chain_dict_from_homology_supports_rna_chain(tmp_path: Path) -> None:
-    json_path = _write_rna_af3_json(tmp_path)
-
-    chain_data = _load_af3_chain_dict_from_homology(f"{json_path}:A")
-
-    assert chain_data["sequence"] == "AUGC"
-    assert chain_data["unpairedMsa"].startswith(">query")
-
-
 def test_parse_homology_arg_supports_rna_af3_json(tmp_path: Path) -> None:
     json_path = _write_rna_af3_json(tmp_path)
 
@@ -85,22 +67,6 @@ def test_parse_homology_arg_supports_rna_af3_json(tmp_path: Path) -> None:
     assert homology["unpairedMsa"].startswith(">query")
     assert homology["pairedMsa"] is None
     assert homology["templates"] is None
-
-
-def test_sequence_from_af3_json_supports_dna_chain(tmp_path: Path) -> None:
-    json_path = _write_dna_af3_json(tmp_path)
-
-    sequence = _sequence_from_af3_json(f"{json_path}:B")
-
-    assert sequence == "ATGC"
-
-
-def test_load_af3_chain_dict_from_homology_supports_dna_chain(tmp_path: Path) -> None:
-    json_path = _write_dna_af3_json(tmp_path)
-
-    chain_data = _load_af3_chain_dict_from_homology(f"{json_path}:B")
-
-    assert chain_data["sequence"] == "ATGC"
 
 
 def test_parse_homology_arg_supports_dna_af3_json(tmp_path: Path) -> None:

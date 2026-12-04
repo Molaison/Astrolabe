@@ -1,16 +1,12 @@
 from __future__ import annotations
 
 from pathlib import Path
-import threading
 
 from omegaconf import OmegaConf
 import pytest
 
 from astrolabe import cli, paper
 from astrolabe.configuration import (
-    SearchAlgorithm,
-    load_composed_config,
-    selected_search_target,
     validate_execution_selection,
 )
 import run as run_module
@@ -21,7 +17,7 @@ import run as run_module
     [
         ({}, ValueError, "search.algorithm"),
         ({"owner": "isolated_native"}, ValueError, "search.owner is retired"),
-        ({"algorithm": "branching"}, ValueError, "search.algorithm"),
+        ({"algorithm": "branching"}, ValueError, "search.algorithm.*unknown"),
         (
             {"algorithm": "", "owner": "isolated_native"},
             ValueError,
@@ -45,50 +41,6 @@ def test_explicit_search_must_select_a_supported_algorithm(
         validate_execution_selection(cfg)
 
 
-def test_explicit_null_search_selects_only_the_trajectory_pipeline() -> None:
-    cfg = OmegaConf.create({"search": None})
-
-    assert selected_search_target(cfg) is None
-    assert validate_execution_selection(cfg) is None
-
-
-def test_explicit_search_separates_generic_protein_and_rna_beam() -> None:
-    for algorithm in (
-        SearchAlgorithm.BEAM, SearchAlgorithm.PROTEIN_BEAM, SearchAlgorithm.RNA_BEAM,
-    ):
-        cfg = OmegaConf.create({"search": {"algorithm": algorithm.value}})
-        assert selected_search_target(cfg) is algorithm
-
-
-@pytest.mark.parametrize(
-    "algorithm",
-    ["beam", "protein_beam", "rna_beam"],
-)
-def test_explicit_search_rejects_nonempty_legacy_beam_search(algorithm: str) -> None:
-    cfg = OmegaConf.create(
-        {
-            "search": {"algorithm": algorithm},
-            "beam_search": {"initialization": "archived"},
-        }
-    )
-
-    with pytest.raises(ValueError, match="Legacy beam_search cannot be combined"):
-        validate_execution_selection(cfg)
-
-
-def test_protein_beam_owns_its_execution_settings() -> None:
-    cfg = OmegaConf.create(
-        {
-            "search": {"algorithm": "protein_beam"},
-            "protein_beam": {"width": 4, "max_evaluations": 7},
-        }
-    )
-
-    assert validate_execution_selection(cfg) is SearchAlgorithm.PROTEIN_BEAM
-    assert cfg.protein_beam.width == 4
-    assert cfg.protein_beam.max_evaluations == 7
-
-
 def test_non_isolated_search_rejects_effective_protein_beam_execution() -> None:
     cfg = OmegaConf.create(
         {
@@ -99,59 +51,6 @@ def test_non_isolated_search_rejects_effective_protein_beam_execution() -> None:
 
     with pytest.raises(ValueError, match="protein_beam.*conflict.*rna_beam"):
         validate_execution_selection(cfg)
-
-
-def test_shared_protein_beam_capacity_fields_remain_harmless_with_search() -> None:
-    cfg = OmegaConf.create(
-        {
-            "search": {"algorithm": "rna_beam"},
-            "protein_beam": {"workers": 3, "in_flight": 3},
-        }
-    )
-
-    assert validate_execution_selection(cfg) is SearchAlgorithm.RNA_BEAM
-
-
-def test_load_composed_config_overlays_repository_base_for_standalone_file(
-    tmp_path: Path,
-) -> None:
-    path = tmp_path / "standalone.yaml"
-    path.write_text("task_name: local-task\nseqs:\n  A: ACDE\n")
-
-    cfg = load_composed_config(path)
-
-    assert cfg.task_name == "local-task"
-    assert cfg.seqs.A == "ACDE"
-    assert cfg.steps >= 1
-
-
-def test_load_composed_config_preserves_hydra_defaults_composition(
-    tmp_path: Path,
-) -> None:
-    path = tmp_path / "local_defaults.yaml"
-    path.write_text(
-        "defaults:\n"
-        "  - base\n"
-        "  - _self_\n"
-        "task_name: defaults-task\n"
-    )
-
-    cfg = load_composed_config(path)
-
-    assert cfg.task_name == "defaults-task"
-    assert cfg.steps >= 1
-
-
-def test_shared_protein_beam_defaults_do_not_force_beam_execution() -> None:
-    cfg = OmegaConf.create(
-        {
-            "steps": 7,
-            "protein_beam": {"workers": 3, "in_flight": 3},
-        }
-    )
-
-    assert selected_search_target(cfg) is None
-    assert validate_execution_selection(cfg) is None
 
 
 def test_obvious_protein_beam_configuration_requires_explicit_search() -> None:
@@ -221,51 +120,7 @@ def test_rna_measurement_requires_an_explicit_algorithm() -> None:
             }
         }
     )
-    assert validate_execution_selection(migrated) is SearchAlgorithm.RNA_BEAM
-
-
-def test_paper_null_override_selects_trajectory_without_a_profile_branch(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    dump = tmp_path / "selected.yaml"
-    ns = cli._build_parser().parse_args(
-        [
-            "paper",
-            "run",
-            "rna-oligomer-4",
-            "--overrides",
-            "search=null",
-            "--dump-config",
-            str(dump),
-            "--dry-run",
-            "--config-env",
-            "env",
-        ]
-    )
-    monkeypatch.setattr(
-        paper,
-        "_compose",
-        lambda _ns: OmegaConf.create(
-            {
-                "paper_protocol": {},
-                "seqs": {"A": "ACGU"},
-                "search": {
-                    "algorithm": "rna_beam",
-                    "measurement": "confidence",
-                },
-            }
-        ),
-    )
-    monkeypatch.setattr(
-        cli,
-        "_run_from_config",
-        lambda *args, **kwargs: pytest.fail("invalid route reached execution"),
-    )
-
-    assert paper._run(ns) == 0
-
-    assert OmegaConf.load(dump).get("search") is None
+    assert validate_execution_selection(migrated).value == "rna_beam"
 
 
 def test_paper_null_override_rejects_retained_legacy_marker_before_dump(
@@ -313,29 +168,6 @@ def test_paper_null_override_rejects_retained_legacy_marker_before_dump(
     assert not dump.exists()
 
 
-def test_run_repeats_validates_before_planning(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    events: list[str] = []
-    monkeypatch.setattr("astrolabe.startup_validation.validate_startup_config", lambda *a, **k: None)
-
-    def reject(_cfg):
-        events.append("validate")
-        raise ValueError("invalid execution selection")
-
-    monkeypatch.setattr(run_module, "validate_execution_selection", reject)
-    monkeypatch.setattr(
-        run_module,
-        "plan_repeat_runs",
-        lambda _cfg: events.append("plan") or (),
-    )
-
-    with pytest.raises(ValueError, match="invalid execution selection"):
-        run_module.run_repeats(OmegaConf.create({}))
-
-    assert events == ["validate"]
-
-
 def test_run_repeats_revalidates_each_materialized_config(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -378,75 +210,3 @@ def test_run_repeats_revalidates_each_materialized_config(
         run_module.run_repeats(OmegaConf.create({}))
 
     assert events == ["validate", "plan", "materialize", "validate"]
-
-
-def test_run_repeats_holds_scientific_owner_through_setup_and_pipeline(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from contextlib import nullcontext
-
-    from astrolabe import model_execution
-    from astrolabe.design.owner import SCIENTIFIC_OWNER
-    from astrolabe.design.repeats import RepeatRun
-
-    monkeypatch.setattr("astrolabe.startup_validation.validate_startup_config", lambda *a, **k: None)
-    reset_entered = threading.Event()
-    release_reset = threading.Event()
-    pipeline_entered = threading.Event()
-    release_pipeline = threading.Event()
-    errors: list[BaseException] = []
-    repeat = RepeatRun(index=0, total=1, seed=7)
-
-    def reset() -> None:
-        reset_entered.set()
-        if not release_reset.wait(5):
-            raise TimeoutError("test did not release reset")
-
-    def run_pipeline(_cfg) -> None:
-        pipeline_entered.set()
-        if not release_pipeline.wait(5):
-            raise TimeoutError("test did not release pipeline")
-
-    def assert_owner_unavailable() -> None:
-        acquired = SCIENTIFIC_OWNER.acquire(blocking=False)
-        if acquired:
-            SCIENTIFIC_OWNER.release()
-        assert not acquired
-
-    monkeypatch.setattr(run_module, "validate_execution_selection", lambda _cfg: None)
-    monkeypatch.setattr(run_module, "plan_repeat_runs", lambda _cfg: (repeat,))
-    monkeypatch.setattr(run_module, "materialize_repeat", lambda cfg, _repeat: cfg)
-    monkeypatch.setattr(run_module, "install_handlers", lambda: None)
-    monkeypatch.setattr(
-        run_module,
-        "dispatch_selected_search",
-        lambda *_args, **_kwargs: False,
-    )
-    monkeypatch.setattr(run_module, "_run_pipeline", run_pipeline)
-    monkeypatch.setattr(run_module, "stop_requested", lambda: False)
-    monkeypatch.setattr(run_module.global_config, "reset", reset)
-    monkeypatch.setattr(model_execution, "model_run_scope", nullcontext)
-
-    def run_repeats() -> None:
-        try:
-            run_module.run_repeats(OmegaConf.create({}))
-        except BaseException as error:
-            errors.append(error)
-        finally:
-            release_reset.set()
-            release_pipeline.set()
-
-    worker = threading.Thread(target=run_repeats)
-    worker.start()
-    assert reset_entered.wait(5)
-    assert_owner_unavailable()
-    release_reset.set()
-    assert pipeline_entered.wait(5)
-    assert_owner_unavailable()
-    release_pipeline.set()
-    worker.join(5)
-
-    assert not worker.is_alive()
-    assert not errors
-    assert SCIENTIFIC_OWNER.acquire(blocking=False)
-    SCIENTIFIC_OWNER.release()

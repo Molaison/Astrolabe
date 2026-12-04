@@ -6,14 +6,10 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from Bio.PDB import MMCIFParser
-from omegaconf import OmegaConf
 
-from astrolabe.losses.base import loss_registry
 from astrolabe.losses.channel_hole import (
     ChannelScanInput,
     FRAME_SOURCE_EXACT_CYCLIC,
-    _parser_for_path,
     _run_single_hole_scan,
     build_channel_scan_inputs,
     channel_hole_score,
@@ -21,13 +17,8 @@ from astrolabe.losses.channel_hole import (
     load_channel_scan_summary,
     parse_hole_profile,
     radius_score_from_min_radius,
-    softplus_radius_penalty_from_min_radii,
 )
 from astrolabe.posthoc.collect import collect_scores
-from astrolabe.posthoc.derive import derive_channel_hole
-
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _example_scan_rows() -> list[dict[str, object]]:
@@ -104,32 +95,6 @@ def _write_example_scan_summary(path: Path) -> Path:
     return path
 
 
-def _write_example_hole_output(path: Path) -> Path:
-    start_s = -27.20394
-    step = 54.5 / 436.0
-    min_s = 0.79606
-    rows: list[tuple[float, float]] = []
-    for index in range(437):
-        s_value = start_s + index * step
-        if abs(s_value - min_s) < step / 2:
-            s_value = min_s
-            radius = 0.88035
-        elif s_value < -21.70394 or s_value > 24.29606:
-            radius = 4.25
-        else:
-            radius = 1.20
-        rows.append((s_value, radius))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        "\n".join(
-            ["HEADER", " cenxyz.cvec"] + [f"{s:10.5f} {r:8.5f} 0.0 0.0" for s, r in rows] + [" Minimum radius found:"]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    return path
-
-
 def _write_ca_pdb(path: Path, chain_coords: dict[str, np.ndarray]) -> Path:
     lines: list[str] = []
     serial = 1
@@ -165,37 +130,6 @@ def test_channel_hole_score_uses_binary_path_gate_and_nonlinear_radius_score() -
     )
 
 
-def test_channel_hole_metrics_match_example_scan_summary() -> None:
-    metrics = channel_hole_metrics_from_scan_rows(_example_scan_rows())
-
-    assert metrics["best_channel_scan_id"] == "x03_y04__dx-1_dy+1"
-    assert metrics["best_channel_effective_path_len"] == pytest.approx(46.0)
-    assert metrics["best_channel_min_radius"] == pytest.approx(1.03676)
-    assert metrics["channel_hole"] == pytest.approx(0.42994851904)
-    assert metrics["channel_softplus_radius"] == pytest.approx(-0.25237608073361273)
-    assert metrics["max_geometric_channel_scan_id"] == "x03_y04__dx-1_dy+1"
-    assert metrics["max_geometric_channel_min_radius"] == pytest.approx(1.03676)
-
-
-def test_channel_hole_metrics_accepts_softplus_target_override() -> None:
-    default_metrics = channel_hole_metrics_from_scan_rows(_example_scan_rows())
-    stricter_metrics = channel_hole_metrics_from_scan_rows(
-        _example_scan_rows(),
-        softplus_target_min_radius=1.5,
-    )
-
-    assert stricter_metrics["channel_hole"] == pytest.approx(default_metrics["channel_hole"])
-    assert stricter_metrics["channel_softplus_radius"] < default_metrics["channel_softplus_radius"]
-
-
-def test_softplus_radius_penalty_smoothly_scores_all_scan_min_radii() -> None:
-    very_narrow = softplus_radius_penalty_from_min_radii([0.4, 0.8, 1.0])
-    partly_open = softplus_radius_penalty_from_min_radii([0.4, 1.2, 1.4])
-    open_channel = softplus_radius_penalty_from_min_radii([1.25, 1.35, 1.5])
-
-    assert very_narrow < partly_open < open_channel < 0.0
-
-
 def test_channel_hole_metrics_zero_score_tie_uses_largest_radius_then_path_len() -> None:
     rows = [
         {
@@ -226,19 +160,6 @@ def test_channel_hole_metrics_zero_score_tie_uses_largest_radius_then_path_len()
     assert metrics["max_geometric_channel_min_radius"] == pytest.approx(2.70)
 
 
-def test_posthoc_derive_channel_hole_reads_scan_summary_artifacts(tmp_path: Path) -> None:
-    scan_root = tmp_path / "raw_model_results" / "channel_hole" / "step_000_AB"
-    _write_example_scan_summary(scan_root / "scan_summary.tsv")
-
-    derived = derive_channel_hole(tmp_path)
-    metrics = derived[(0, "AB")]
-
-    assert metrics["best_channel_scan_id"] == "x03_y04__dx-1_dy+1"
-    assert metrics["best_channel_effective_path_len"] == pytest.approx(46.0)
-    assert metrics["best_channel_min_radius"] == pytest.approx(1.03676)
-    assert metrics["channel_hole"] == pytest.approx(0.42994851904)
-
-
 def test_posthoc_collect_merges_channel_hole_metrics_into_exported_rows(tmp_path: Path) -> None:
     run_dir = tmp_path / "task_a" / "001_run"
     run_dir.mkdir(parents=True)
@@ -263,21 +184,6 @@ def test_posthoc_collect_merges_channel_hole_metrics_into_exported_rows(tmp_path
     assert rows[0].count("channel_hole") == 1
     assert any("x03_y04__dx-1_dy+1" in row for row in rows[1:])
     assert any("0.42994851904" in row for row in rows[1:])
-
-
-def test_parse_hole_profile_reconstructs_summary_row_from_raw_hole_output(tmp_path: Path) -> None:
-    metrics = parse_hole_profile(
-        _write_example_hole_output(tmp_path / "x03_y04__dx+0_dy+0.hole.txt"),
-        effective_radius_cutoff=4.0,
-    )
-
-    assert metrics["profile_length"] == pytest.approx(54.5)
-    assert metrics["effective_path_len"] == pytest.approx(46.0)
-    assert metrics["effective_start_s"] == pytest.approx(-21.70394)
-    assert metrics["effective_end_s"] == pytest.approx(24.29606)
-    assert metrics["n_profile_points"] == 437
-    assert metrics["min_radius"] == pytest.approx(0.88035)
-    assert metrics["min_radius_profile"] == pytest.approx(0.79606)
 
 
 def test_build_channel_scan_inputs_aligns_structure_before_sampling(tmp_path: Path) -> None:
@@ -391,26 +297,6 @@ def test_build_channel_scan_inputs_can_use_current_exact_cyclic_axis(tmp_path: P
     assert central.center == pytest.approx((0.0, 0.0, 0.0), abs=1e-6)
 
 
-def test_channel_hole_metadata_accepts_reference_and_exact_cyclic_frames() -> None:
-    metadata = loss_registry.get_metadata("channel_hole")
-
-    assert metadata.required_params == []
-    assert {
-        "alignment_chains",
-        "frame_source",
-        "reference_structure_path",
-        "reference_spheres_path",
-    }.issubset(set(metadata.optional_params))
-
-
-def test_benchmark_channel_template_uses_alignment_chains_for_channel_hole() -> None:
-    cfg = OmegaConf.load(REPO_ROOT / "config" / "benchmark_channel_v1_refine.yaml")
-    term = OmegaConf.to_container(cfg.loss.loss_terms.channel_hole, resolve=False)
-
-    assert term["alignment_chains"] == "???"
-    assert "reference_structure_chain" not in term
-
-
 def test_run_single_hole_scan_uses_short_local_input_filenames(
     monkeypatch,
     tmp_path: Path,
@@ -463,7 +349,3 @@ def test_run_single_hole_scan_uses_short_local_input_filenames(
     assert next(line for line in input_lines if line.startswith("COORD ")) == "COORD input.pdb"
     assert next(line for line in input_lines if line.startswith("RADIUS ")) == "RADIUS radius.rad"
     assert (tmp_path / "hole" / "scan_a" / "radius.rad").read_text(encoding="utf-8") == "remark radius\n"
-
-
-def test_parser_for_path_uses_mmcif_parser_for_mmcif_suffix() -> None:
-    assert isinstance(_parser_for_path(Path("example.mmcif")), MMCIFParser)

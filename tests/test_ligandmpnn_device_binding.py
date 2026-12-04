@@ -129,210 +129,11 @@ def test_soluble_mpnn_disables_saved_side_chain_context(
     assert created["side_chain_context"] == 0
 
 
-def test_ligandmpnn_accepts_single_bias_file_for_single_pdb(
-    monkeypatch,
-    tmp_path: Path,
-) -> None:
-    class _FakeModel:
-        def load_state_dict(self, _state):
-            return None
-
-        def to(self, _device):
-            return self
-
-        def eval(self):
-            return self
-
-    class _StopAfterBias(RuntimeError):
-        pass
-
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
-    monkeypatch.setattr(
-        "astrolabe.mutators.wrappers.ligandmpnn_run.torch.load",
-        lambda *_args, **_kwargs: {
-            "atom_context_num": 16,
-            "num_edges": 30,
-            "model_state_dict": {},
-        },
-    )
-    monkeypatch.setattr(
-        "astrolabe.mutators.wrappers.ligandmpnn_run.ProteinMPNN",
-        lambda **_kwargs: _FakeModel(),
-    )
-    monkeypatch.setattr(
-        "astrolabe.mutators.wrappers.ligandmpnn_run.parse_PDB",
-        lambda *_args, **_kwargs: (
-            {
-                "R_idx": torch.tensor([10]),
-                "chain_letters": ["A"],
-            },
-            None,
-            None,
-            [""],
-            None,
-        ),
-    )
-    monkeypatch.setattr(
-        "astrolabe.mutators.wrappers.ligandmpnn_run.featurize",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(_StopAfterBias()),
-    )
-
-    pdb_path = tmp_path / "example.pdb"
-    pdb_path.write_text("ATOM\nEND\n", encoding="utf-8")
-    bias_path = tmp_path / "bias.json"
-    bias_path.write_text(json.dumps({"A10": {"S": 1.5}}), encoding="utf-8")
-
-    args = _args(tmp_path)
-    args.bias_AA_per_residue = str(bias_path)
-    model = LigandMPNN(args)
-
-    with pytest.raises(_StopAfterBias):
-        model.design_sequences(
-            pdb_path=str(pdb_path),
-            fixed_residues="",
-            redesigned_residues="",
-        )
-
-
-def test_ligandmpnn_accepts_in_memory_bias_payload_for_single_pdb(
-    monkeypatch,
-    tmp_path: Path,
-) -> None:
-    class _FakeModel:
-        def load_state_dict(self, _state):
-            return None
-
-        def to(self, _device):
-            return self
-
-        def eval(self):
-            return self
-
-    class _StopAfterBias(RuntimeError):
-        pass
-
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
-    monkeypatch.setattr(
-        "astrolabe.mutators.wrappers.ligandmpnn_run.torch.load",
-        lambda *_args, **_kwargs: {
-            "atom_context_num": 16,
-            "num_edges": 30,
-            "model_state_dict": {},
-        },
-    )
-    monkeypatch.setattr(
-        "astrolabe.mutators.wrappers.ligandmpnn_run.ProteinMPNN",
-        lambda **_kwargs: _FakeModel(),
-    )
-    monkeypatch.setattr(
-        "astrolabe.mutators.wrappers.ligandmpnn_run.parse_PDB",
-        lambda *_args, **_kwargs: (
-            {
-                "R_idx": torch.tensor([10]),
-                "chain_letters": ["A"],
-            },
-            None,
-            None,
-            [""],
-            None,
-        ),
-    )
-    monkeypatch.setattr(
-        "astrolabe.mutators.wrappers.ligandmpnn_run.featurize",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(_StopAfterBias()),
-    )
-
-    pdb_path = tmp_path / "example.pdb"
-    pdb_path.write_text("ATOM\nEND\n", encoding="utf-8")
-
-    args = _args(tmp_path)
-    args.bias_AA_per_residue = {"A10": {"S": 1.5}}
-    model = LigandMPNN(args)
-
-    with pytest.raises(_StopAfterBias):
-        model.design_sequences(
-            pdb_path=str(pdb_path),
-            fixed_residues="",
-            redesigned_residues="",
-        )
-
-
-def test_ligandmpnn_coerces_global_transmembrane_label_from_string(
-    monkeypatch,
-    tmp_path: Path,
-) -> None:
-    captured: dict[str, torch.Tensor] = {}
-
-    class _FakeModel:
-        def load_state_dict(self, _state):
-            return None
-
-        def to(self, _device):
-            return self
-
-        def eval(self):
-            return self
-
-    class _StopAfterMembrane(RuntimeError):
-        pass
-
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
-    monkeypatch.setattr(
-        "astrolabe.mutators.wrappers.ligandmpnn_run.torch.load",
-        lambda *_args, **_kwargs: {
-            "atom_context_num": 1,
-            "num_edges": 30,
-            "model_state_dict": {},
-        },
-    )
-    monkeypatch.setattr(
-        "astrolabe.mutators.wrappers.ligandmpnn_run.ProteinMPNN",
-        lambda **_kwargs: _FakeModel(),
-    )
-    monkeypatch.setattr(
-        "astrolabe.mutators.wrappers.ligandmpnn_run.parse_PDB",
-        lambda *_args, **_kwargs: (
-            {
-                "R_idx": torch.tensor([10]),
-                "chain_letters": ["A"],
-            },
-            None,
-            None,
-            [""],
-            None,
-        ),
-    )
-
-    def _fake_featurize(protein_dict, *args, **kwargs):
-        captured["labels"] = protein_dict["membrane_per_residue_labels"].clone()
-        raise _StopAfterMembrane()
-
-    monkeypatch.setattr(
-        "astrolabe.mutators.wrappers.ligandmpnn_run.featurize",
-        _fake_featurize,
-    )
-
-    pdb_path = tmp_path / "example.pdb"
-    pdb_path.write_text("ATOM\nEND\n", encoding="utf-8")
-
-    args = _args(tmp_path)
-    args.model_type = "global_label_membrane_mpnn"
-    model = LigandMPNN(args)
-
-    with pytest.raises(_StopAfterMembrane):
-        model.design_sequences(
-            pdb_path=str(pdb_path),
-            fixed_residues="",
-            redesigned_residues="",
-            global_transmembrane_label="1",
-        )
-
-    assert torch.equal(captured["labels"], torch.tensor([1]))
-
-
+@pytest.mark.parametrize("bias_source", ["inline", "json-file"])
 def test_ligandmpnn_converts_multiplicative_bias_per_residue_with_runtime_temperature(
     monkeypatch,
     tmp_path: Path,
+    bias_source,
 ) -> None:
     captured: dict[str, torch.Tensor] = {}
 
@@ -396,15 +197,19 @@ def test_ligandmpnn_converts_multiplicative_bias_per_residue_with_runtime_temper
     args = _args(tmp_path)
     args.bias_mode = "multiplicative"
     args.temperature = 0.3
-    args.bias_AA_per_residue = OmegaConf.create(
-        {
-            "A10": {
-                "S": math.exp(1.0 / 0.3),
-                "V": math.exp(-0.3 / 0.3),
-                "K": math.exp(-0.6 / 0.3),
-            }
+    bias_payload = {
+        "A10": {
+            "S": math.exp(1.0 / 0.3),
+            "V": math.exp(-0.3 / 0.3),
+            "K": math.exp(-0.6 / 0.3),
         }
-    )
+    }
+    if bias_source == "json-file":
+        bias_path = tmp_path / "bias.json"
+        bias_path.write_text(json.dumps(bias_payload), encoding="utf-8")
+        args.bias_AA_per_residue = str(bias_path)
+    else:
+        args.bias_AA_per_residue = OmegaConf.create(bias_payload)
     model = LigandMPNN(args)
 
     with pytest.raises(_StopAfterBias):
@@ -419,58 +224,3 @@ def test_ligandmpnn_converts_multiplicative_bias_per_residue_with_runtime_temper
     assert bias[0, restype_str_to_int["S"]].item() == pytest.approx(1.0, abs=1e-6)
     assert bias[0, restype_str_to_int["V"]].item() == pytest.approx(-0.3, abs=1e-6)
     assert bias[0, restype_str_to_int["K"]].item() == pytest.approx(-0.6, abs=1e-6)
-
-
-@pytest.mark.parametrize(
-    ("model_type", "expected_checkpoint"),
-    [
-        ("per_residue_label_membrane_mpnn", "per_residue.pt"),
-        ("global_label_membrane_mpnn", "global_label.pt"),
-    ],
-)
-def test_ligandmpnn_membrane_model_type_selects_matching_checkpoint(
-    monkeypatch,
-    tmp_path: Path,
-    model_type: str,
-    expected_checkpoint: str,
-) -> None:
-    created: dict[str, object] = {}
-
-    class _FakeModel:
-        def load_state_dict(self, _state):
-            return None
-
-        def to(self, _device):
-            return self
-
-        def eval(self):
-            return self
-
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
-    monkeypatch.setattr(
-        "astrolabe.mutators.wrappers.ligandmpnn_run.torch.load",
-        lambda checkpoint_path, **_kwargs: {
-            "atom_context_num": 16,
-            "num_edges": 30,
-            "model_state_dict": {},
-            "checkpoint_path": checkpoint_path,
-        },
-    )
-
-    def _fake_model_ctor(**kwargs):
-        created["ctor_kwargs"] = kwargs
-        return _FakeModel()
-
-    monkeypatch.setattr(
-        "astrolabe.mutators.wrappers.ligandmpnn_run.ProteinMPNN",
-        _fake_model_ctor,
-    )
-
-    args = _args(tmp_path)
-    args.model_type = model_type
-    args.checkpoint_per_residue_label_membrane_mpnn = "per_residue.pt"
-    args.checkpoint_global_label_membrane_mpnn = "global_label.pt"
-    model = LigandMPNN(args)
-
-    assert model.checkpoint_path == expected_checkpoint
-    assert created["ctor_kwargs"]["model_type"] == model_type

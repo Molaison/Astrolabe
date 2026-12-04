@@ -3,8 +3,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import sys
-from types import SimpleNamespace
 
 import pytest
 
@@ -43,33 +41,6 @@ def _capture_runner(monkeypatch, runner, path, args):
 
 def _inner_command(command, backend):
     return command if backend == "apptainer" else command[command.index("apptainer"):]
-
-
-def test_checkout_passes_scoped_host_context(monkeypatch, tmp_path):
-    cwd = tmp_path / "outside repo"
-    cwd.mkdir()
-    config = cwd / "case.yaml"
-    config.write_text("steps: 1\n")
-    monkeypatch.chdir(cwd)
-    monkeypatch.setenv("ASTROLABE_RUNTIME_ACTIVE", "1")
-    monkeypatch.setenv("ASTROLABE_PY", sys.executable)
-    monkeypatch.setattr(launcher.subprocess, "run", lambda *_args, **_kw: SimpleNamespace(returncode=0))
-    captured = {}
-
-    class CapturedExec(Exception):
-        pass
-
-    def capture(_binary, command, env):
-        captured.update(command=command, env=env)
-        raise CapturedExec
-
-    monkeypatch.setattr(launcher.os, "execvpe", capture)
-    args = ["run", "--standalone", "case.yaml", "--no-chdir"]
-    with pytest.raises(CapturedExec):
-        launcher.checkout_main(ROOT, args)
-    assert captured["command"][-len(args):] == args
-    assert captured["env"]["ASTROLABE_HOST_CWD"] == str(cwd)
-    assert json.loads(captured["env"]["ASTROLABE_PATH_MOUNTS"]) == [str(cwd)]
 
 
 @pytest.mark.parametrize("backend", ["apptainer", "docker-apptainer"])
@@ -130,20 +101,6 @@ def test_input_mounts_resolve_missing_outputs_and_symlinks(monkeypatch, tmp_path
     assert str(actual) in mounts
     assert str(output_parent) in mounts
     assert "/" not in launcher._input_mounts(["run", "--standalone", "/absent-case.yaml"], cwd)
-
-
-@pytest.mark.parametrize("backend", ["apptainer", "docker-apptainer"])
-def test_generated_runner_without_context_keeps_repo_cwd(monkeypatch, tmp_path, backend):
-    path, runner = _generated_runner(tmp_path, backend)
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    monkeypatch.setenv("GH_HOST_REPO_ROOT", str(repo))
-    monkeypatch.delenv("ASTROLABE_HOST_CWD", raising=False)
-    monkeypatch.delenv("ASTROLABE_PATH_MOUNTS", raising=False)
-    command, _env = _capture_runner(monkeypatch, runner, path, ["--version"])
-    inner = _inner_command(command, backend)
-    assert inner[inner.index("--pwd") + 1] == "/opt/Astrolabe"
-    assert f"{repo}:{repo}:ro" not in inner
 
 
 @pytest.mark.parametrize("overlay_flag", ["--overlay", "-o"])

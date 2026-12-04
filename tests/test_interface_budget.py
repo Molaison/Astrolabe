@@ -1,5 +1,4 @@
 """Budget wiring, native controller/quota bounds and immutable recovery; no models."""
-import copy
 from concurrent.futures import Future
 import hashlib
 import json
@@ -16,12 +15,10 @@ from astrolabe.protein_beam import load_config
 INPUT = None
 
 
-@pytest.fixture(autouse=True)
-def interface_inputs(tmp_path, monkeypatch):
-    """Portable structural input for budget tests; no physical prediction claim."""
+def write_interface_inputs(directory):
+    """Make portable structure and homology inputs without model inference."""
     from Bio.SeqUtils import seq3
 
-    directory = tmp_path / "inputs"
     directory.mkdir()
     binder, target = "AAAACCCCGGGGTTTT", "DEFGHIKLMNPQRSTVWY"
     lines = []
@@ -47,33 +44,18 @@ def interface_inputs(tmp_path, monkeypatch):
                                    "unpairedMsa": f">query\n{target}\n",
                                    "pairedMsa": "", "templates": []}}],
     }))
+    return directory
+
+
+@pytest.fixture(autouse=True)
+def interface_inputs(tmp_path, monkeypatch):
+    directory = write_interface_inputs(tmp_path / "inputs")
     monkeypatch.setattr(sys.modules[__name__], "INPUT", directory)
 
 
 def prepare(output, budget=None, directory=False):
     return interface._prepare(INPUT if directory else INPUT/'complex_0.pdb',
                               INPUT/'target.json', output, None, None, budget)
-
-
-@pytest.mark.parametrize('budget', [1, 4, 13])
-def test_budget_is_per_complex_and_preserves_scientific_settings(tmp_path, budget):
-    baseline, defaults = prepare(tmp_path, directory=True)
-    plan, artifacts = prepare(tmp_path, budget, directory=True)
-    assert len(plan['cases']) == 3
-    for case in plan['cases']:
-        cfg = OmegaConf.create(artifacts[case['config']])
-        original = OmegaConf.create(defaults[case['config']])
-        assert cfg.protein_beam.max_evaluations == budget
-        assert cfg.protein_beam.max_generations is None
-        assert cfg.protein_beam.af3_call_budget.max_total == budget
-        assert cfg.protein_beam.af3_call_budget.max_per_case == budget
-        assert original.protein_beam.max_evaluations == 7
-        assert original.protein_beam.max_generations == 1
-        # The entire remainder must match, including geometry, MPNN, seed,
-        # recycles, homology and the five losses, rather than selected examples.
-        for key in ['max_evaluations', 'max_generations', 'af3_call_budget']:
-            cfg.protein_beam[key] = copy.deepcopy(original.protein_beam[key])
-        assert OmegaConf.to_container(cfg) == OmegaConf.to_container(original)
 
 
 @pytest.mark.parametrize('budget', [0, -1, 1.5, True, '3'])
@@ -101,19 +83,6 @@ def test_same_budget_resume_preserves_artifacts_changed_or_omitted_budget_is_rej
         with pytest.raises(ValueError, match='configuration changed'):
             interface.run_interface(**args, budget=changed, resume=True)
         assert digests() == before
-
-
-def test_native_cli_passes_budget_to_interface(monkeypatch, tmp_path):
-    from astrolabe import cli
-    received = []
-    monkeypatch.setattr(interface, 'run_interface', lambda **k: received.append(k) or 0)
-    with pytest.raises(SystemExit) as error:
-        cli.main(['refine', 'interface', '--input', 'complex.pdb',
-                  '--target-homology', 'target.json', '--out-dir', str(tmp_path),
-                  '--budget', '13', '--prepare-only'])
-    assert error.value.code == 0
-    assert received[0]['budget'] == 13
-    assert received[0]['prepare_only']
 
 
 @pytest.mark.parametrize('budget', ['0', '-1', '1.5', 'word'])

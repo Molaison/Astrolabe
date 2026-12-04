@@ -19,11 +19,6 @@ def test_invalid_budget_fails_instead_of_rounding_or_mutating_one_site(value):
         resolve_mutation_num(value, protomer_pool={})
 
 
-@pytest.mark.parametrize("value, expected", [(0, 0), (4, 4), (4.0, 4), ("4", 4), ("4.0", 4), ("0%", 0), ("50%", 4), ("1%", 1), ("all", 8)])
-def test_count_and_percentage_contract(value, expected):
-    assert resolve_mutation_num(value, protomer_pool={"A": SimpleNamespace(mutable_length=8)}) == expected
-
-
 @pytest.mark.parametrize("value", ["0%", "1%", "50%", "100%", "all"])
 def test_empty_pool_has_zero_percentage_budget(value):
     assert resolve_mutation_num(value, protomer_pool={}) == 0

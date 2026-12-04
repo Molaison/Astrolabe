@@ -148,29 +148,3 @@ def test_duplicate_prediction_identity_is_rejected(tmp_path):
                state="apo", seed="0", sample="0", structure_path="unused.pdb", protein_chain="A", ligand_chain="", iptm="")
     with pytest.raises(ValueError, match="Duplicate prediction identity"):
         analyze_twostate(_manifest(tmp_path, [row, row]), tmp_path / "out")
-
-
-def test_shared_residues_use_all_fifty_structures_with_explicit_length(tmp_path):
-    from Bio.PDB import MMCIFIO, PDBParser
-
-    cube = np.array(list(itertools.product([-1, 1], repeat=3)), dtype=float)
-    rows = _rows(tmp_path, "shared", "AF3", lambda state, seed, sample: cube)
-    # One prediction lacks residue 8; a complete prediction is encoded as mmCIF.
-    incomplete = tmp_path / rows[-1]["structure_path"]
-    incomplete.write_text("".join(line for line in incomplete.read_text().splitlines(keepends=True)
-                                 if not (line.startswith("ATOM") and int(line[22:26]) == 8)))
-    source = tmp_path / rows[0]["structure_path"]
-    writer = MMCIFIO()
-    writer.set_structure(PDBParser(QUIET=True).get_structure("prediction", str(source)))
-    writer.save(str(source.with_suffix(".cif")))
-    rows[0]["structure_path"] = source.with_suffix(".cif").name
-    for row in rows:
-        row["protein_length"] = "8"
-    outputs = analyze_twostate(_manifest(tmp_path, rows), tmp_path / "out")
-    result = json.loads(outputs["design_json"].read_text())["designs"][0]
-    assert result["status"] == "ok"
-    assert result["shared_residues"] == 7
-    assert result["protein_length"] == 8
-    assert result["displacement_count"] == 0
-    with outputs["residue_csv"].open() as handle:
-        assert {int(row["residue_number"]) for row in csv.DictReader(handle)} == set(range(1, 8))

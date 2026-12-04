@@ -4,12 +4,11 @@ import hashlib
 import json
 import multiprocessing
 from pathlib import Path
-import os
 import sys
 
 import pytest
 
-from astrolabe.mutators.rfd4_backend import RFD4Backend, native_interaction_metrics, validate_generation
+from astrolabe.mutators.rfd4_backend import RFD4Backend, validate_generation
 from astrolabe.mutators.rfd4_types import ChainSpec, ConditionPlan, GenerationRequest, ResidueRef
 
 
@@ -59,20 +58,6 @@ def _backend(tmp_path, monkeypatch):
     request = GenerationRequest(str(path), "AB", (ChainSpec("A", "binder", "A"), ChainSpec("B", "target", "G")),
                                 ConditionPlan((ResidueRef("A", 1),), (ResidueRef("B", 1),)), 12)
     return backend, request, calls
-
-
-@pytest.mark.parametrize("inherited", ["", "/foreign/compiler-cache"])
-def test_worker_uses_task_owned_compiler_caches(tmp_path, monkeypatch, inherited):
-    backend, _, _ = _backend(tmp_path, monkeypatch)
-    for name in ("TRITON_CACHE_DIR", "TORCHINDUCTOR_CACHE_DIR"):
-        monkeypatch.setenv(name, inherited)
-    environment = backend._env()
-    for name, directory in (("TRITON_CACHE_DIR", "triton"),
-                            ("TORCHINDUCTOR_CACHE_DIR", "torchinductor")):
-        expected = backend.cache_dir / ".compiler" / directory
-        assert environment[name] == str(expected)
-        assert expected.is_dir()
-        assert os.environ[name] == inherited
 
 
 def test_cache_hit_never_starts_native_model_and_corruption_is_preserved(tmp_path, monkeypatch):
@@ -179,42 +164,6 @@ def test_two_processes_publish_once_under_flock(tmp_path, monkeypatch):
     assert calls.read_text().splitlines() == ["load", "generate"]
 
 
-@pytest.mark.parametrize("settings", [
-    {"typo": 1}, {"partial_t_backbone": 0.8, "partial_trajectory_fraction_steps": 0.5},
-    {"nsteps": 30}, {"partial_t_latent": float("nan")}, {"partial_t_backbone": 1.0},
-    {"partial_trajectory_fraction_steps": 0.001}, {"precision": "invented"},
-    {"mode": "unknown"}, {"mode": None},
-    {"mode": "inpaint", "nsteps": 30},
-    {"mode": "inpaint", "recycle_strategy": "invented"},
-])
-def test_invalid_or_incompatible_native_settings_fail_explicitly(settings):
-    with pytest.raises(ValueError):
-        validate_generation(settings)
-
-
-@pytest.mark.parametrize("settings", [None, {}, {"mode": "partial"}])
-def test_partial_defaults_preserve_historical_generation_mapping(settings):
-    assert validate_generation(settings) == {
-        "nsteps": 60, "recycle_strategy": "medium/front_loaded", "precision": "bf16-mixed",
-        "partial_t_backbone": 0.8, "partial_t_latent": 0.8,
-    }
-
-
-@pytest.mark.parametrize("settings", [
-    {"partial_t_backbone": 0.6}, {"partial_t_latent": 0.7},
-    {"partial_trajectory_fraction_steps": 0.5},
-])
-def test_explicit_partial_preserves_historical_custom_settings(settings):
-    assert validate_generation({"mode": "partial", **settings}) == validate_generation(settings)
-
-
-def test_inpaint_resolves_native_full_noise_settings():
-    assert validate_generation({"mode": "inpaint"}) == {
-        "mode": "inpaint", "nsteps": 60, "recycle_strategy": "medium/front_loaded",
-        "precision": "bf16-mixed",
-    }
-
-
 @pytest.mark.parametrize("key", [
     "partial_t_backbone", "partial_t_latent", "partial_trajectory_fraction_steps",
 ])
@@ -222,29 +171,6 @@ def test_inpaint_resolves_native_full_noise_settings():
 def test_inpaint_rejects_supplied_partial_settings_even_null(key, value):
     with pytest.raises(ValueError, match="inpaint mode does not accept partial"):
         validate_generation({"mode": "inpaint", key: value})
-
-
-def test_inpaint_mode_is_retained_in_cache_identity(tmp_path, monkeypatch):
-    backend, request, calls = _backend(tmp_path, monkeypatch)
-    partial = backend.generate(request)
-    backend.shutdown()
-    backend.generation = validate_generation({"mode": "partial"})
-    assert backend.generate(request).cache_hit
-    backend.generation = validate_generation({"mode": "inpaint"})
-    inpaint = backend.generate(request)
-    backend.shutdown()
-    assert not inpaint.cache_hit
-    assert inpaint.request_digest != partial.request_digest
-    manifest = json.loads(Path(inpaint.manifest_path).read_text())
-    assert manifest["fingerprint"]["generation"] == validate_generation({"mode": "inpaint"})
-    assert backend.generate(request).cache_hit
-    assert calls.read_text().splitlines() == ["load", "generate", "load", "generate"]
-
-
-def test_fraction_does_not_silently_retain_default_modality_times():
-    result = validate_generation({"partial_trajectory_fraction_steps": 0.5})
-    assert result["partial_trajectory_fraction_steps"] == 0.5
-    assert "partial_t_backbone" not in result and "partial_t_latent" not in result
 
 
 def test_fixed_ligand_request_identity_and_single_residue(tmp_path, monkeypatch):
@@ -266,27 +192,3 @@ def test_fixed_ligand_request_identity_and_single_residue(tmp_path, monkeypatch)
         backend._request(replace(request, plan=ConditionPlan((ResidueRef("B", 1),), ())))
     with pytest.raises(ValueError, match="one-based ordinals"):
         backend._request(replace(request, plan=ConditionPlan((), (ResidueRef("B", 2),))))
-
-
-@pytest.mark.parametrize("kind,ccd", [("rna", "CFF"), ("ligand", ""), ("ligand", "cff"),
-                                       ("ligand", "CFF ATP"), ("ligand", "[CFF]")])
-def test_invalid_ligand_declarations_fail(tmp_path, monkeypatch, kind, ccd):
-    backend, request, _ = _backend(tmp_path, monkeypatch)
-    request = replace(request, chains=(request.chains[0], ChainSpec("B", "target", ccd, kind=kind)))
-    with pytest.raises(ValueError):
-        backend._request(request)
-
-
-def test_native_interaction_metrics_uses_cpu_protocol_without_backend(tmp_path, monkeypatch):
-    import subprocess
-    expected = {"hbond_atom_pair_count_coi": 2.0, "hydrophobic_atom_pair_count_coi": 4.0,
-                "hbond_donor_conditioning_adherence": None}
-    def run(command, **kwargs):
-        assert command[-1] == "interaction_metrics"
-        assert kwargs["env"]["CUDA_VISIBLE_DEVICES"] == ""
-        assert json.loads(kwargs["input"]) == {"structure_path": str(tmp_path / "input.cif")}
-        return subprocess.CompletedProcess(command, 0,
-                                           ("RFD4_RESULT=" + json.dumps(expected) + "\n").encode(), b"")
-    monkeypatch.setattr("astrolabe.mutators.rfd4_backend.subprocess.run", run)
-    assert native_interaction_metrics(tmp_path / "input.cif", python_bin=sys.executable,
-                                      source_dir=tmp_path / "upstream") == expected

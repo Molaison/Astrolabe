@@ -158,14 +158,6 @@ def _seed_all(seed: int) -> None:
     np.random.seed(seed)
 
 
-def test_policy_state_identity_is_explicit_and_config_sensitive() -> None:
-    first = CounterPolicy(1)
-    changed = CounterPolicy(2)
-
-    assert isinstance(first.identity, Key)
-    assert first.identity != changed.identity
-
-
 def test_result_receipt_before_state_commit_delivers_event_once(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

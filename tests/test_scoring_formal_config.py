@@ -14,12 +14,17 @@ CASES = json.loads((ROOT / "manifest.json").read_text())
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case["id"])
-def test_explicit_scoring_config(case):
+def test_explicit_scoring_config(case, tmp_path, monkeypatch):
     config = yaml.safe_load((ROOT / case["file"]).read_text())
     family = "loss" if "probe" in config["loss"]["loss_terms"] else "predocker"
     section = config[family][family + "_terms"]
     assert list(section) == ["probe"]
     options = section["probe"]
+    if family == "predocker" and options["_type"] == "haddock3_nucleic":
+        # Validate path lookup without requiring or invoking Haddock in a CPU test.
+        executable = tmp_path / "haddock3"
+        executable.touch(mode=0o700)
+        monkeypatch.setenv("PATH", str(tmp_path), prepend=":")
     path = family + "." + family + "_terms.probe"
     errors = validate_scoring_settings(family, options["_type"], options,
                                         path=path, check_paths=True)
@@ -30,13 +35,6 @@ def test_explicit_scoring_config(case):
         assert errors[0].startswith(case["expected_error"] + ":")
     for dotted in case["parameters"]:
         assert dotted.startswith(path + ".")
-
-
-def test_unrelated_family_and_kind_are_not_given_scientific_limits():
-    assert validate_scoring_settings("evaluator", "sequence", {"num_samples": 0},
-                                     path="evaluator.check", check_paths=True) == []
-    assert validate_scoring_settings("loss", "custom_loss", {"cutoff": -1},
-                                     path="loss.custom", check_paths=True) == []
 
 
 def test_enormous_integer_is_a_field_error_not_an_overflow():

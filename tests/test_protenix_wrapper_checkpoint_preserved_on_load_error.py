@@ -31,4 +31,3 @@ def test_protenix_load_checkpoint_does_not_delete_checkpoint_on_load_error(
         runner.load_checkpoint()
 
     assert checkpoint_path.exists(), "load_checkpoint must not delete checkpoints on error"
-

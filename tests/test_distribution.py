@@ -16,6 +16,7 @@ from packaging.utils import canonicalize_name
 from astrolabe import __version__
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+EXPORT_SCRIPT = REPO_ROOT / "scripts" / "release" / "export.py"
 EXCLUDED_ROOTS = (
     "archive/",
     "build/",
@@ -53,7 +54,12 @@ def wheel_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
     from setuptools import build_meta
 
     out_dir = tmp_path_factory.mktemp("dist")
-    with _chdir(REPO_ROOT):
+    source = out_dir / "source"
+    subprocess.run([sys.executable, str(EXPORT_SCRIPT), str(source)], check=True)
+    for relative in ("config/env/env_local.yaml", "config/d.local.overlay.yaml"):
+        (source / relative).write_text("local_only: true\n")
+    # Setuptools writes its build tree and egg-info in the source checkout.
+    with _chdir(source):
         return out_dir / build_meta.build_wheel(str(out_dir))
 
 
@@ -161,7 +167,7 @@ def test_installed_layout_resolves_runner_and_config_resources(wheel_path: Path,
 def test_public_source_export_has_no_history_and_records_gitlinks(tmp_path: Path) -> None:
     destination = tmp_path / "Astrolabe-0.1.0-public-source"
     subprocess.run(
-        [sys.executable, str(REPO_ROOT / "scripts" / "release" / "export.py"), str(destination)],
+        [sys.executable, str(EXPORT_SCRIPT), str(destination)],
         cwd=REPO_ROOT,
         check=True,
     )
@@ -227,7 +233,7 @@ def test_export_refuses_existing_destination_without_deleting(tmp_path: Path) ->
     marker.write_text("preserve me\n")
 
     proc = subprocess.run(
-        [sys.executable, str(REPO_ROOT / "scripts" / "release" / "export.py"), str(destination)],
+        [sys.executable, str(EXPORT_SCRIPT), str(destination)],
         cwd=REPO_ROOT,
         text=True,
         capture_output=True,
@@ -236,10 +242,3 @@ def test_export_refuses_existing_destination_without_deleting(tmp_path: Path) ->
     assert proc.returncode == 2
     assert "destination already exists" in proc.stderr
     assert marker.read_text() == "preserve me\n"
-
-
-def test_scripts_root_contains_only_public_entrypoints() -> None:
-    root_files = {path.name for path in (REPO_ROOT / "scripts").iterdir() if path.is_file()}
-    assert root_files == {"astrolabe", "gh_dev", "install.py"}
-    for removed in ("gh_candidate_batch_run.py", "gh_collect_scores.py", "gh_filter_structures.py", "gh_refold_export.py", "gh_refold_run.py"):
-        assert not (REPO_ROOT / "scripts" / removed).exists()

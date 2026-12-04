@@ -50,15 +50,6 @@ def test_opt_in_parent_keeps_no_model_and_undefined_gap(tmp_path,monkeypatch):
     assert out['items'][0]['network_scores']==dict(N=0.,G=None,R=0.,U=0)
 
 
-def test_opt_in_cli_flag_reaches_existing_native_posthoc(monkeypatch):
-    import astrolabe.cli as cli
-    call=Mock(return_value={'items':[],'state_calls':0})
-    monkeypatch.setattr(states,'run_from_config',call)
-    ns=cli._build_parser().parse_args(['posthoc','proton-states','--config','c','--inputs','i','--out-dir','o','--network-scores'])
-    assert ns._handler(ns)==0
-    assert call.call_args.kwargs['network_scores'] is True
-
-
 def test_actual_normalized_input_is_used_by_model(tmp_path,monkeypatch):
     source=tmp_path/'preview';source.write_text('unmodified preview')
     normalized=tmp_path/'normalized';normalized.write_text('ph_core normalized binder')

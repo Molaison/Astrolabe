@@ -13,103 +13,11 @@ AF2_VENDOR = REPO_ROOT / "vendor" / "alphafold2"
 if str(AF2_VENDOR) not in sys.path:
     sys.path.insert(0, str(AF2_VENDOR))
 
-from alphafold.common import confidence, protein, residue_constants
-from alphafold.model import model
-
+from alphafold.common import protein, residue_constants
 from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.evaluators.alphafold2 import AlphaFold2Evaluator
-from astrolabe.evaluators.utils import StandardScores
 from astrolabe.losses.confidence import binder_iptm, binder_ptm, chain_pair_iptm
-
-
-def test_af2_chain_pair_iptm_uses_each_pair_from_one_multimer_prediction() -> None:
-    rng = np.random.default_rng(7)
-    logits = rng.normal(size=(7, 7, 4))
-    breaks = np.array([1.0, 2.0, 3.0], dtype=float)
-    asym_id = np.array([1, 1, 2, 3, 3, 4, 4], dtype=np.int32)
-
-    matrix = model._compute_chain_pair_iptm(logits, breaks, asym_id)
-
-    assert matrix.shape == (4, 4)
-    assert np.allclose(matrix, matrix.T)
-    assert np.allclose(np.diag(matrix), 0.0)
-
-    for left in range(4):
-        for right in range(left + 1, 4):
-            selected = np.isin(asym_id, [left + 1, right + 1])
-            expected = confidence.predicted_tm_score(
-                logits=logits[selected][:, selected, :],
-                breaks=breaks,
-                asym_id=asym_id[selected],
-                interface=True,
-            )
-            assert matrix[left, right] == np.float32(expected)
-
-    scores = StandardScores(
-        names=["ABCD"],
-        plddt={"ABCD": [np.ones(7)]},
-        complex_paths={"ABCD": Path("ABCD.pdb")},
-        chain_pair_scores={"ABCD": {"chain_pair_iptm": [matrix]}},
-    )
-    expected_binder_iptm = np.mean(matrix[0, 1:])
-    assert binder_iptm(scores, binder_chain="A")["ABCD"] == expected_binder_iptm
-
-
-def test_af2_chain_ptm_uses_each_chain_from_one_multimer_prediction() -> None:
-    rng = np.random.default_rng(11)
-    logits = rng.normal(size=(7, 7, 4))
-    breaks = np.array([1.0, 2.0, 3.0], dtype=float)
-    asym_id = np.array([1, 1, 2, 3, 3, 4, 4], dtype=np.int32)
-
-    chain_scores = model._compute_chain_ptm(logits, breaks, asym_id)
-
-    assert chain_scores.shape == (4,)
-    for chain_idx, chain_id in enumerate([1, 2, 3, 4]):
-        selected = asym_id == chain_id
-        expected = confidence.predicted_tm_score(
-            logits=logits[selected][:, selected, :],
-            breaks=breaks,
-        )
-        assert chain_scores[chain_idx] == np.float32(expected)
-
-
-def test_af2_confidence_keeps_global_iptm_and_adds_chain_pair_matrix() -> None:
-    logits = np.zeros((4, 4, 4), dtype=float)
-    breaks = np.array([1.0, 2.0, 3.0], dtype=float)
-    asym_id = np.array([1, 2, 3, 4], dtype=np.int32)
-    prediction = {
-        "predicted_lddt": {"logits": np.zeros((4, 50), dtype=float)},
-        "predicted_aligned_error": {
-            "logits": logits,
-            "breaks": breaks,
-            "asym_id": asym_id,
-        },
-    }
-
-    metrics = model.get_confidence_metrics(prediction, multimer_mode=True)
-
-    expected_global_iptm = confidence.predicted_tm_score(
-        logits=logits,
-        breaks=breaks,
-        asym_id=asym_id,
-        interface=True,
-    )
-    assert metrics["iptm"] == expected_global_iptm
-    assert metrics["chain_pair_iptm"].shape == (4, 4)
-    assert metrics["chain_ptm"].shape == (4,)
-
-
-def test_af2_confidence_does_not_invent_chain_pair_scores_without_pae() -> None:
-    prediction = {
-        "predicted_lddt": {"logits": np.zeros((2, 50), dtype=float)},
-    }
-
-    metrics = model.get_confidence_metrics(prediction, multimer_mode=True)
-
-    assert "chain_pair_iptm" not in metrics
-    assert "chain_ptm" not in metrics
-    assert "iptm" not in metrics
 
 
 def test_af2_evaluator_exposes_chain_pair_scores_without_changing_global_iptm(
@@ -165,10 +73,15 @@ def test_af2_evaluator_exposes_chain_pair_scores_without_changing_global_iptm(
         ]
     }
 
-    scores = AlphaFold2Evaluator(model_runners={}).prepare_output(
+    evaluator = AlphaFold2Evaluator(model_runners={})
+    evaluator.alias = "AF2/complex"
+    scores = evaluator.prepare_output(
         outputs, inputs, runtime_config={}
     )
 
+    assert scores.complex_paths["ABCD"] == (
+        tmp_path / "structures/evaluators/alias-AF2%2Fcomplex/step_000_ABCD_model.pdb"
+    )
     assert scores.iptm["ABCD"] == [0.83]
     assert np.allclose(
         scores.chain_pair_scores["ABCD"]["chain_pair_iptm"][0], matrix

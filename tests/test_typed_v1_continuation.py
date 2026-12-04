@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 from pathlib import Path
 
 import pytest
@@ -17,7 +18,7 @@ SCRIPT = (
 def _module():
     spec = importlib.util.spec_from_file_location(
         "typed_v1_continuation",
-        SCRIPT,
+        Path(os.environ.get("ASTROLABE_TYPED_V1_CONTINUATION", SCRIPT)),
     )
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)

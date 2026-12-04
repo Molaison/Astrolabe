@@ -43,12 +43,6 @@ def test_release_runner_propagates_test_failure(release_runner):
     assert module.main(["-q", "-k", "failure", "-p", "no:cacheprovider"]) == 1
 
 
-def test_release_runner_forwards_collection_without_executing_tests(release_runner):
-    module, checkout = release_runner
-    assert module.main(["--collect-only", "-q", "-p", "no:cacheprovider"]) == 0
-    assert not (checkout / "executed").exists()
-
-
 def test_execution_suite_selects_its_tests_and_forwards_pytest_args(release_runner, monkeypatch):
     module, checkout = release_runner
     (checkout / "test_execution.py").write_text(

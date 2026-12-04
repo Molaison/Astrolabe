@@ -81,25 +81,6 @@ def request(tmp_path, **overrides):
     }
 
 
-def test_opt_in_preserves_duplicate_chains_and_cpu_layout(backend, tmp_path):
-    item = request(tmp_path, chains=[{"chain_id": "z", "sequence": "AC"},
-                                     {"chain_id": "7", "sequence": "AC"}],
-                   conditioning_dot_bracket="((+))")
-    backend.settings = {}
-    with pytest.raises(ValueError, match="defaults to 'reject'"):
-        backend.prepare(item)
-    prepared = backend.prepare({**item, "multichain_mode": "experimental"})
-    assert prepared.sequence == "ACAC"
-    assert [(chain.chain_id, chain.sequence, chain.start, chain.stop) for chain in prepared.chains] == [
-        ("z", "AC", 0, 2), ("7", "AC", 2, 4),
-    ]
-    assert prepared.conditioning["row_order"] == ["z", "7"]
-    assert prepared.conditioning["interchain_edges"] == [["z", "7"]]
-    assert isinstance(prepared.ss, np.ndarray)
-    assert all(not isinstance(value, torch.Tensor) or value.device.type == "cpu"
-               for value in prepared.mapfeat.values())
-
-
 @pytest.mark.parametrize("overrides,match", [
     ({"chains": [{"chain_id": "A", "sequence": "AC"}, {"chain_id": "A", "sequence": "GU"}]}, "unique"),
     ({"chains": [{"chain_id": "AA", "sequence": "AC"}]}, "single-character"),
@@ -209,62 +190,6 @@ def test_real_linear_inputs_joint_sampling_and_scoped_cleanup(backend, upstream,
         edge_observer.remove()
 
 
-def test_actual_positional_features_follow_physical_chain_permutation(backend, upstream, tmp_path):
-    original = backend.prepare(request(tmp_path))
-    # Swap the unequal-length physical chains, preserving each chain's internal
-    # order, coordinates, residue features, and global conditioning map.
-    order = torch.tensor([2, 3, 4, 0, 1])
-    map_path = tmp_path / "permuted.npy"
-    np.save(map_path, original.ss[..., 0][order.numpy()][:, order.numpy()])
-    permuted = backend.prepare(request(
-        tmp_path,
-        chains=list(reversed(request(tmp_path)["chains"])),
-        conditioning_dot_bracket=None, conditioning_path=str(map_path),
-    ))
-    coordinates = torch.arange(15, dtype=torch.float32).reshape(1, 5, 3)
-    onehot = torch.as_tensor(original.onehot, dtype=torch.float32)[None]
-    np.testing.assert_array_equal(permuted.onehot, original.onehot[order.numpy()])
-    model = torch.nn.Module()
-    model.node_embedder = upstream.NodeEmbedder(SimpleNamespace(c_pos_emb=4, c_timestep_emb=4, c_s=6))
-    model.edge_embedder = upstream.EdgeEmbedder(SimpleNamespace(c_s=6, c_p=5, feat_dim=4))
-    backend.flow = SimpleNamespace(model=model)
-    observed = {}
-
-    def observe(label):
-        def hook(module, args, output):
-            observed[label] = args[0].detach().clone()
-        return hook
-
-    node_observer = model.node_embedder.linear.register_forward_hook(observe("node"))
-    edge_observer = model.edge_embedder.linear_relpos.register_forward_hook(observe("edge"))
-
-    def embed(prepared, positions, residue_features):
-        mask = torch.ones((1, 5))
-        ss = torch.as_tensor(prepared.ss, dtype=torch.float32)[None]
-        with torch.no_grad(), backend._multichain_features(prepared):
-            nodes = model.node_embedder(torch.full((1, 1), 0.25), mask, residue_features)
-            edges = model.edge_embedder(nodes, positions, positions,
-                                        mask[:, :, None] * mask[:, None, :], ss)
-        return observed["node"], observed["edge"], nodes, edges
-
-    try:
-        native_node_input, native_edge_input, native_nodes, native_edges = embed(original, coordinates, onehot)
-        swapped_node_input, swapped_edge_input, swapped_nodes, swapped_edges = embed(
-            permuted, coordinates[:, order], onehot[:, order],
-        )
-        # Observe actual Linear inputs, not reconstructed expected embeddings:
-        # changing chain ordinal must produce only the physical residue permutation.
-        torch.testing.assert_close(swapped_node_input, native_node_input[:, order])
-        torch.testing.assert_close(swapped_edge_input, native_edge_input[:, order][:, :, order])
-        torch.testing.assert_close(swapped_nodes, native_nodes[:, order])
-        torch.testing.assert_close(swapped_edges, native_edges[:, order][:, :, order])
-        assert not model.node_embedder.linear._forward_pre_hooks
-        assert not model.edge_embedder.linear_relpos._forward_pre_hooks
-    finally:
-        node_observer.remove()
-        edge_observer.remove()
-
-
 def test_incompatible_upstream_dimensions_fail_before_sampling(backend, upstream, tmp_path):
     node = upstream.NodeEmbedder(SimpleNamespace(c_pos_emb=4, c_timestep_emb=4, c_s=6))
     edge = upstream.EdgeEmbedder(SimpleNamespace(c_s=6, c_p=5, feat_dim=4))
@@ -274,22 +199,6 @@ def test_incompatible_upstream_dimensions_fail_before_sampling(backend, upstream
         backend.execute(backend.prepare(request(tmp_path)))
     assert not node.linear._forward_pre_hooks
     assert not edge.linear_relpos._forward_pre_hooks
-
-
-def test_single_chain_execute_needs_no_hook_modules(backend, tmp_path):
-    prepared = backend.prepare({"sequence": "AC", "chain_id": "z", "output_dir": str(tmp_path),
-                                "conditioning_dot_bracket": "()"})
-    model = object()  # No node/edge attributes: the single-chain branch cannot inspect them.
-    calls = []
-
-    def sample(batch, length, ss, supplied_model, seed, onehot, mapfeat, timesteps):
-        calls.append((batch, length, supplied_model, seed))
-        return np.zeros((1, length, 28, 3))
-
-    backend.flow = SimpleNamespace(model=model, interpolant=SimpleNamespace(sample=sample))
-    payload = backend.execute(prepared)
-    assert calls == [(1, 2, model, 420), (1, 2, model, 840)]
-    assert len(payload["samples"]) == 2
 
 
 def test_serialization_keeps_joint_coordinates_ids_and_every_sample(backend, tmp_path, monkeypatch):

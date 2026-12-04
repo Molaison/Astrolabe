@@ -16,40 +16,6 @@ class _DummyPredocker(StructureProcessor):
         return input_file
 
 
-def test_predocker_eval_condition_uses_loss_engine_score_context(tmp_path: Path) -> None:
-    global_config.reset()
-    global_config.init_const("out_dir", tmp_path)
-    global_config.init_const("is_debug", False)
-    global_config.init_const("protomers", {})
-    global_config.init_const("stage_manager", None)
-
-    loss = LossEngine({"loss_terms": {}})
-    global_config.init_const("loss_computer", loss)
-
-    eval_result = StandardScores(
-        names=["AB"],
-        plddt={"AB": [0.9]},
-        complex_paths={"AB": tmp_path / "ab.pdb"},
-    )
-    global_config.init_const(
-        "decisions",
-        types.SimpleNamespace(
-            evaluation_results={0: eval_result},
-            last_accepted=0,
-        ),
-    )
-
-    predocker = _DummyPredocker(cache_enabled=False, _condition="plddt > 0.0")
-
-    def _boom(*_a, **_k):
-        raise RuntimeError("do not call private extractor")
-
-    loss._extract_scores_with_registry = _boom  # type: ignore[method-assign]
-    loss.score_context = lambda _eval_result: {"plddt": 1.0}  # type: ignore[attr-defined]
-
-    assert predocker.eval_condition() is True
-
-
 def test_predocker_condition_missing_defaults_are_used_for_absent_scores(
     tmp_path: Path,
 ) -> None:

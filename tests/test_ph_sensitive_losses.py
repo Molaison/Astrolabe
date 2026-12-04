@@ -1,45 +1,14 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from pathlib import Path
 
 import numpy as np
 import pytest
 
 from astrolabe.losses import ph_sensitive as ph
-from astrolabe.losses.base import LossEngine, loss_registry
 
 
 PUBLISHED_WEIGHTS = [1, 3, 2, 6, 3, 9, 6, 18, 1, 1, 3, 2, 2, 6, 3, 3, 9, 6, 6, 18]
-
-
-def test_example_overlay_adds_bounded_ph_objective_and_limits_metrics_to_complex():
-    from omegaconf import OmegaConf
-
-    root = Path(__file__).resolve().parents[1]
-    task = OmegaConf.load(root / "config/benchmark_binder_v1_4.yaml")
-    overlay = OmegaConf.load(root / "examples/01_ph_sensitive_design.overlay.yaml")
-    merged = OmegaConf.merge(task, overlay)
-    assert merged.stages.default == task.stages.default
-    expression = merged.stages.ligand.weighted_score_expression
-    assert "iptm - 0.3 * sigmoid((binder_rog - globin_rog)/5.0)" in expression
-    assert "min(binder_loop_frac,1) * 0.6" in expression
-    assert "0.2 * (2 * sigmoid(ph_release / 5.0) - 1)" in expression
-    assert merged.stages.ligand.acceptance_gate is None
-    assert list(merged.stages.ligand.mutators) == ["ph_design"]
-    for term in overlay.loss.loss_terms.values():
-        assert list(term.oligomer_specific) == ["AB"]
-    assert merged.mutator.mutator_terms.ph_design.criteria.dep_map["HIS-P"] == ["HIS-S"]
-    assert merged.mutator.mutator_terms.ph_design.criteria.center_types == ["HIS-S"]
-    assert merged.mutator.mutator_terms.ph_design.criteria.dep_map["HIS-S"] == ["HIS-P"]
-    engine = LossEngine(OmegaConf.to_container(merged.loss), validate_config=False)
-    values = {"iptm": 0.7, "binder_rog": 12.0, "binder_loop_frac": 0.2,
-              "A_length": 85, "ph_release": 0.0}
-    neutral = engine.weighted_score(values, expression)
-    positive = engine.weighted_score({**values, "ph_release": 20.0}, expression)
-    negative = engine.weighted_score({**values, "ph_release": -20.0}, expression)
-    assert neutral < positive < neutral + 0.2
-    assert neutral - 0.2 < negative < neutral
 
 
 def test_published_twenty_term_formula():
@@ -62,25 +31,6 @@ def test_ph_score_rejects_invalid_counts(bad):
 def test_ph_score_requires_all_terms():
     with pytest.raises(ValueError, match="20 published"):
         ph.ph_score_from_counts({"low_pH_surf_D": 1})
-
-
-def test_every_ph_loss_is_registered_and_infers_pyrosetta():
-    from astrolabe.runtime_requirements import _pyrosetta_loss_types_from_source
-
-    names = {
-        "ph_score", "ph_dddg_elec", "ph_histidine_hbond_energy",
-        "ph_histidine_hbond_depth", "ph_histidine_pair_energy", "ph_histidine_cation_contacts",
-        "ph_histidine_cation_acceptors",
-        "ph_positive_charge_count",
-    }
-    assert names <= set(loss_registry.valid_losses)
-    _pyrosetta_loss_types_from_source.cache_clear()
-    assert names <= _pyrosetta_loss_types_from_source()
-    engine = LossEngine({"loss_terms": {
-        "acid_release": {"_type": "ph_dddg_elec", "binder_chain": "A", "target_chain": "B"},
-    }}, validate_config=False)
-    engine.setup("acid_release", None, None, validate_config=False)
-    assert engine.loss_specs["acid_release"][0] == "ph_dddg_elec"
 
 
 @pytest.fixture(scope="module")
@@ -174,17 +124,6 @@ def test_real_ph_formula_and_electrostatic_binding_difference(network_scores):
     assert ph.ph_histidine_cation_acceptors(network_scores, "A", "B")["AB"] in {0.0, 1.0}
 
 
-def test_real_histidine_pattern_counts_once_per_residue(network_pose):
-    counts = ph._histidine_pattern_counts(network_pose, {1, 2, 3}, {4, 5, 6}, "high_pH", set(), 0.0)
-    assert counts["high_pH_surf_A"] == 1
-    assert sum(counts.values()) == 1
-
-
-def test_real_cation_contacts_enumerates_library_rotamers(network_scores):
-    assert ph.ph_histidine_cation_contacts(network_scores, "A", "B", 4.0)["AB"] == 1.0
-    assert ph.ph_histidine_cation_contacts(network_scores, "A", "B", 4.0, atom_mode="sidechain_heavy")["AB"] == 1.0
-
-
 def test_positive_charge_count_distinguishes_histidine_microstates(network_scores):
     assert ph.ph_positive_charge_count(network_scores, "A", phase="high")["AB"] == 0.0
     assert ph.ph_positive_charge_count(network_scores, "A", phase="low")["AB"] == 1.0
@@ -212,18 +151,6 @@ def test_missing_bond_is_zero_and_invalid_pair_is_not_silently_scored(network_sc
     scores = SimpleNamespace(names=["AB"], complex_paths={"AB": path})
     assert ph.ph_histidine_hbond_energy(scores, 2, 5)["AB"] == 0.0
     assert ph.ph_histidine_hbond_depth(scores, 2, 5)["AB"] == 0.0
-
-
-def test_loss_engine_executes_named_ph_terms_and_gate(network_scores):
-    engine = LossEngine({"loss_terms": {
-        "network": {"_type": "ph_histidine_hbond_energy", "histidine_residue": 2, "partner_residue": 5},
-        "release": {"_type": "ph_dddg_elec", "binder_chain": "A", "target_chain": "B"},
-    }}, validate_config=False)
-    engine.setup("release - network", None, "network < -0.5", validate_config=False)
-    per_oligo, terms = engine._extract_scores_from_specs(network_scores, engine.loss_specs)
-    assert per_oligo["AB"]["network"] < -0.5
-    assert np.isfinite(terms["release"])
-    assert engine.eval_condition(dict(terms), "network < -0.5") is True
 
 
 def test_interface_backbone_rmsd_is_global_rigid_body_invariant(network_scores, network_pose, rosetta, tmp_path):

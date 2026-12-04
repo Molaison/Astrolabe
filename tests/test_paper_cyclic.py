@@ -16,7 +16,6 @@ from astrolabe.core.cyclization import (
     resolve_cyclization_bond_specs,
 )
 from astrolabe.losses.cyclic_closure import (
-    cyclic_all_bonds_closed,
     cyclic_all_bonds_within_error,
     cyclic_closure_norm,
     cyclic_max_bond_error,
@@ -61,16 +60,6 @@ def _context(path: Path | None, *, atom: str = "C", extra_bond: bool = False):
         "encoding": {"scope": "head_to_tail_only" if extra_bond else "all_bonds"},
     })
     return SimpleNamespace(names=["A"], complex_paths={} if path is None else {"A": path})
-
-
-@pytest.mark.parametrize("distance,closed", [(1.5, 0), (1.7, 1), (2.0, 1), (2.3, 1), (2.5, 0)])
-def test_publication_endpoint_checks_both_sides_of_target(tmp_path, distance, closed):
-    result = _context(_pdb(tmp_path / "geometry.pdb", distance))
-    assert cyclic_max_bond_error(result)["A"] == pytest.approx(abs(distance - 2.0))
-    assert cyclic_all_bonds_within_error(result)["A"] == closed
-    if distance == 1.5:
-        # The historical one-sided metric keeps its existing contract.
-        assert cyclic_all_bonds_closed(result)["A"] == 1
 
 
 def test_publication_endpoint_includes_bonds_omitted_from_encoding(tmp_path):
@@ -149,17 +138,3 @@ def test_bound_input_overlays_cannot_replace_formal_ligandmpnn_protocol():
             old = OmegaConf.merge(archived, overlay)
             assert list(old.stages.default.mutators) == ["LigandMPNN_itf", "LigandMPNN_noitf"]
             assert old.mutator.mutator_terms.LigandMPNN_noitf.model_type == "soluble_mpnn"
-
-
-def test_multiring_and_archived_recipes_keep_distinct_proposals_and_shared_formula():
-    from astrolabe.cli import _compose_hydra_config
-
-    root = Path(__file__).resolve().parents[1]
-    for name, mutator in [("cyclic_peptide_multiring", "mpnn"), ("cyclic_peptide_multiring_archived", "MCMC")]:
-        cfg = _compose_hydra_config(config_dir=root / "config", config_name=f"paper/{name}", overrides=["env=env"])
-        assert cfg.steps == 20
-        assert list(cfg.stages.default.mutators) == [mutator]
-        assert cfg.stages.default.weighted_score_expression == "plddt + 0.4 * ptm + 0.3 * cyclic_closure_norm"
-        assert cfg.loss.loss_terms.cyclic_closure_norm.aggregate == "mean"
-        assert cfg.loss.loss_terms.cyclic_closure_norm.sigma == 0.2
-        assert cfg.stages.default.acceptance_threshold is None

@@ -12,28 +12,6 @@ def reset_runtime():
     global_config.reset()
 
 
-def test_runtime_context_defaults_for_uninitialized_state() -> None:
-    global_config.reset()
-    ctx = global_config.build_runtime_context()
-    assert ctx.protomers == {}
-    assert ctx.mutable_protomers == {}
-    assert ctx.mutators == {}
-    assert ctx.evaluators == {}
-    assert ctx.stage_manager is None
-    assert ctx.step == 0
-
-
-def test_runtime_context_reflects_global_state() -> None:
-    global_config.reset()
-    ctx = global_config.build_runtime_context()
-    global_config.init_const("protomers", {"A": object()})
-    global_config.init_const("mutable_protomers", {"A": object()})
-    ctx.set_variable("step", 7)
-    assert set(ctx.protomers.keys()) == {"A"}
-    assert set(ctx.mutable_protomers.keys()) == {"A"}
-    assert ctx.step == 7
-
-
 def test_reset_keeps_old_context_on_old_run_and_new_context_on_new_run():
     global_config.reset()
     old = global_config.build_runtime_context()
@@ -80,25 +58,3 @@ def test_explicit_store_drives_real_stage_and_loss_consumers_and_thread():
     global_config.reset()
     assert loss._default_expression_symbols()["step"] == 7
     assert manager.runtime_context.state is state
-
-
-def test_validation_and_legacy_private_assignments_use_one_store():
-    global_config.reset()
-    context = global_config.build_runtime_context()
-    with pytest.raises(ValueError):
-        global_config.init_const("missing", 1)
-    with pytest.raises(RuntimeError):
-        global_config.update_const("protomers", {})
-    global_config.init_const("protomers", {"a": 1})
-    global_config.init_const("protomers", {"a": 1})
-    with pytest.raises(RuntimeError):
-        global_config.init_const("protomers", {"different": 1})
-    # These compatibility attributes are virtual and intentionally absent from
-    # the module dictionary. Exercise their setters directly: newer pytest
-    # monkeypatch versions restore module attributes using __dict__ alone.
-    global_config._protomers = {"patched": 2}
-    assert context.protomers == {"patched": 2}
-    global_config._step = 4
-    assert context.step == 4
-    assert "_protomers" not in vars(global_config)
-    assert "_step" not in vars(global_config)

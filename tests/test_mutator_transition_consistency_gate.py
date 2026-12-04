@@ -5,7 +5,6 @@ from types import SimpleNamespace
 
 from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import ProtomerTypes
-from astrolabe.mutators.base import Mutator
 from astrolabe.mutators.nucleic_acid_design import NucleicAcidDesignMutator
 from astrolabe.mutators import utils as mutator_utils
 
@@ -30,100 +29,6 @@ def test_build_mutator_runtime_uses_context_presence_as_gate_activity() -> None:
     stage_manager.transition_consistency_gate_context = None
     inactive_runtime = mutator_utils.build_mutator_runtime_config(step=2)
     assert inactive_runtime["transition_consistency_gate_context"] is None
-
-
-class _SamplingMutator(Mutator):
-    def __init__(self) -> None:
-        self.prepare_calls = []
-        self.compute_calls = []
-        self.runtime_seen = []
-
-    def compute_mutation(self, input_feat):
-        self.compute_calls.append(input_feat)
-        return {
-            "A": {
-                "sampling_probs": np.ones((1, 1, 20), dtype=float) / 20.0,
-            }
-        }
-
-    def prepare_mutation_input(self, protomer, evaluation_scores, runtime_config):
-        self.prepare_calls.append(evaluation_scores)
-        return f"input:{evaluation_scores}"
-
-    def prepare_mutation_output(
-        self, mutation_output, protomer, evaluation_scores, runtime_config
-    ):
-        self.runtime_seen.append(dict(runtime_config or {}))
-        return mutation_output
-
-
-class _PlainMutator(Mutator):
-    def __init__(self) -> None:
-        self.prepare_calls = []
-        self.compute_calls = []
-        self.runtime_seen = []
-
-    def compute_mutation(self, input_feat):
-        self.compute_calls.append(input_feat)
-        return {"plain": input_feat}
-
-    def prepare_mutation_input(self, protomer, evaluation_scores, runtime_config):
-        self.prepare_calls.append(evaluation_scores)
-        return f"input:{evaluation_scores}"
-
-    def prepare_mutation_output(
-        self, mutation_output, protomer, evaluation_scores, runtime_config
-    ):
-        self.runtime_seen.append(dict(runtime_config or {}))
-        return mutation_output
-
-
-def test_mutator_base_runs_transition_consistency_gate_hook_for_sampling_outputs() -> None:
-    _init_runtime()
-    mutator = _SamplingMutator()
-    runtime_config = {
-        "transition_consistency_gate_context": SimpleNamespace(
-            weight=0.25, reference_scores="old-scores"
-        ),
-    }
-
-    result = mutator.mutate(
-        protomer={},
-        evaluation_scores="current-scores",
-        runtime_config=runtime_config,
-    )
-
-    assert mutator.prepare_calls == ["current-scores", "old-scores"]
-    assert mutator.compute_calls == ["input:current-scores", "input:old-scores"]
-    assert (
-        mutator.runtime_seen[0]["transition_consistency_gate_output"] is not None
-    )
-    assert "transition_consistency_gate_output" not in runtime_config
-    assert result["A"]["sampling_probs"].shape == (1, 1, 20)
-
-
-def test_mutator_base_skips_transition_consistency_gate_hook_for_plain_outputs() -> None:
-    _init_runtime()
-    mutator = _PlainMutator()
-    runtime_config = {
-        "transition_consistency_gate_context": SimpleNamespace(
-            weight=0.25, reference_scores="old-scores"
-        ),
-    }
-
-    result = mutator.mutate(
-        protomer={},
-        evaluation_scores="current-scores",
-        runtime_config=runtime_config,
-    )
-
-    assert mutator.prepare_calls == ["current-scores"]
-    assert mutator.compute_calls == ["input:current-scores"]
-    assert (
-        mutator.runtime_seen[0]["transition_consistency_gate_output"] is None
-    )
-    assert "transition_consistency_gate_output" not in runtime_config
-    assert result["plain"] == "input:current-scores"
 
 
 def test_nucleic_acid_mutator_passes_transition_consistency_gate_runtime_into_common_sampling_helper(

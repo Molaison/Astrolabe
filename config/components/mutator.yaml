@@ -59,6 +59,18 @@ mutator:
     symmetry_weights: ''
     transmembrane_buried: ''
     transmembrane_interface: ''
+  NeMO:
+    runtime_dir: ${oc.select:subprocess_envs.nemo.runtime_dir,null}
+    python_bin: ${oc.select:subprocess_envs.nemo.python_bin,null}
+    checkpoint: ${oc.select:weight_path.nemo,null}
+    seed: ${seed}
+    device: cuda
+    membrane_protein: 1
+    omit_AAs: CX
+    temperature: 0.1
+    number_of_batches: 1
+    startup_timeout: 600
+    request_timeout: 300
   DynamicMPNN:
     execution_mode: null
     torch_device: null

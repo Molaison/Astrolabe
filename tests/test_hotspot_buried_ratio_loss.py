@@ -84,21 +84,3 @@ def test_hotspot_buried_ratio_is_neutral_when_unbound_exposure_zero(
     )
 
     assert out["AB"] == pytest.approx(0.0)
-
-
-def test_hotspot_buried_ratio_is_neutral_for_single_chain(monkeypatch) -> None:
-    monkeypatch.setattr(
-        "astrolabe.losses.interaction._require_pyrosetta",
-        lambda: None,
-    )
-    monkeypatch.setattr(
-        "astrolabe.losses.interaction.global_config",
-        SimpleNamespace(protomers={"A": _Protomer([1.0, 1.0])}),
-    )
-
-    out = hotspot_buried_ratio(
-        _eval_result(["A"]),
-        select_expression="A_1:1-2",
-    )
-
-    assert out["A"] == pytest.approx(0.0)

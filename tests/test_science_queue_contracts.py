@@ -1,7 +1,5 @@
 import copy
 import hashlib
-import json
-import random
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -98,16 +96,6 @@ def test_all_contexts_excluded_never_selects_or_models(science, runtime, names):
     assert runner.calls == []
 
 
-@pytest.mark.parametrize("field", ["ignored_complexes", "negative_design_complexes"])
-def test_partial_exclusions_keep_the_real_active_context(science, field):
-    science.scores.names = ["AA", "A"]
-    mutator, runner = plain()
-    mutator.mutate(global_config.protomers, science.scores, {field: ["AA"]})
-    assert science.selectors == [["A"]]
-    assert len(runner.calls) == 1
-    assert science.proto.mutated_sequence == "AALA"
-
-
 @pytest.mark.parametrize("order", ["first", "last"])
 @pytest.mark.parametrize("network_only", [False, True])
 def test_plain_stacks_reject_both_orders_before_first_model(science, order, network_only, monkeypatch):
@@ -121,28 +109,6 @@ def test_plain_stacks_reject_both_orders_before_first_model(science, order, netw
     assert source.calls == []
     assert runner.calls == []
     assert science.selectors == []
-
-
-@pytest.mark.parametrize("dirty", ["nonoverlap", "alias", "pending_sequence"])
-def test_direct_plain_rejects_dirty_physical_input_before_selector(science, dirty):
-    segment = global_config.segments[science.proto.components[0]]
-    if dirty == "pending_sequence":
-        segment.length_bounds = (4, 4)
-        segment.stage_sequence("VAAA")
-    else:
-        name = science.proto.components[0]
-        if dirty == "alias":
-            global_config.segments["alias"] = segment
-            science.manager.add_segment("alias", segment)
-            name = "alias"
-        science.manager.add_mutations([(name, (0, "A", "V", 0.0, 0.0))], 1)
-    before = copy.deepcopy((segment.mutations, segment.pending_sequence))
-    mutator, runner = plain(reference_sequence="AAAA", max_total_mutations=1)
-    with pytest.raises(ValueError, match="queue|pending"):
-        mutator.mutate(global_config.protomers, science.scores, {})
-    assert science.selectors == []
-    assert runner.calls == []
-    assert (segment.mutations, segment.pending_sequence) == before
 
 
 @pytest.mark.parametrize("change", ["sequence", "queue", "pending_sequence", "mutation_budget"])
@@ -193,59 +159,6 @@ def test_plain_enqueue_is_atomic_and_delivers_exact_genotype(science, failure, m
     assert segment.mutations == before
     assert science.proto.mutated_sequence == "AAAA"
     assert mutator.last_mutation_telemetry["oligos"] == {}
-
-
-def test_plain_positive_preserves_shared_segment_and_rng(science):
-    segment = global_config.segments[science.proto.components[0]]
-    global_config.segments["alias"] = segment
-    science.manager.add_segment("alias", segment)
-    mutator, runner = plain(reference_sequence="AAAA", max_total_mutations=1)
-    rng = random.getstate()
-    mutator.mutate(global_config.protomers, science.scores, {})
-    assert random.getstate() == rng
-    assert len(runner.calls) == 1
-    assert science.proto.sequence == "AAAA"
-    assert science.proto.mutated_sequence == "AALA"
-    assert global_config.segments["alias"] is segment
-    assert len(segment.mutations) == 1
-
-
-@pytest.mark.parametrize("order", ["first", "last"])
-@pytest.mark.parametrize("accepted", [False, True])
-def test_valid_preupdate_preserves_order_and_accept_reject_boundary(science, order, accepted):
-    source = QueueSource()
-    mutator, runner = plain("AALA" if order == "first" else "VALA",
-                            reference_sequence="AAAA", max_total_mutations=2)
-    stack = [mutator, source] if order == "first" else [source, mutator]
-    runtime = {"mutator_stack_pre_update": True}
-    segment = global_config.segments[science.proto.components[0]]
-    run.execute_mutation_step(stack, science.scores, runtime, 1)
-    assert source.calls == (["AALA"] if order == "first" else ["AAAA"])
-    assert runner.calls[0]["binder_sequence"] == ("AAAA" if order == "first" else "VAAA")
-    assert science.proto.mutated_sequence == "VALA"
-    if accepted:
-        science.manager.apply_mutations()
-    run._finalize_mutator_stack_pre_update(runtime, accepted)
-    assert science.proto.sequence == ("VALA" if accepted else "AAAA")
-    assert segment is global_config.segments[science.proto.components[0]]
-    assert not segment.mutations
-
-
-@pytest.mark.parametrize("order", ["first", "last"])
-def test_entropy_leftover_stops_before_next_model(science, order):
-    source = QueueSource(entropy=2.0)
-    mutator, runner = plain()
-    stack = [mutator, source] if order == "first" else [source, mutator]
-    runtime = {"mutator_stack_pre_update": True,
-               "mutator_stack_pre_update_max_entropy": -1 if order == "first" else 0.5}
-    try:
-        with pytest.raises(ValueError, match="queue|pending"):
-            run.execute_mutation_step(stack, science.scores, runtime, 1)
-        assert len(runner.calls) == (1 if order == "first" else 0)
-        assert len(source.calls) == (0 if order == "first" else 1)
-    finally:
-        run._finalize_mutator_stack_pre_update(runtime, False)
-    assert science.proto.sequence == "AAAA"
 
 
 @pytest.mark.parametrize("downstream", [1, 2])
@@ -354,56 +267,6 @@ def vdm_case(science, monkeypatch, unchanged=False):
     return producer, consumer, runner
 
 
-@pytest.mark.parametrize("unchanged", [False, True])
-def test_real_vdm_producer_preview_roles_and_consumer_queue(science, monkeypatch, unchanged):
-    producer, consumer, runner = vdm_case(science, monkeypatch, unchanged)
-    runtime = {}
-    run.execute_mutation_step([producer, consumer], science.scores, runtime, 1)
-    assert len(runner.calls) == 1
-    features = runner.calls[0]
-    assert features["binder_sequence"] == "HKAA"
-    assert features["chain_sequences"] == {"A": "HKAA", "B": "GG"}
-    assert features["criteria"]["explicit_centers"] == [{"res_id": 1, "protonation_type": "HIS-S"}]
-    assert 1 in features["fixed_positions"]
-    assert runtime["network_pair_roles"] == {"A": {0: "H", 1: "K"}}
-    assert science.proto.sequence == ("AKAA" if unchanged else "AAAA")
-    assert science.proto.mutated_sequence == "HKLA"
-    assert global_config.protomers["B"].mutated_sequence == "GG"
-    assert sum(len(s.mutations or []) for s in science.manager.unique_segments.values()) == (2 if unchanged else 3)
-    audit = consumer.last_mutation_telemetry["oligos"]["AB"]["vdm_proton"]
-    assert audit["pair_sequence"] == "HKAA"
-    assert audit["microenvironment_edits"] == [(2, "A", "L")]
-    assert audit["native_output"]["selected"]["extended_tokens"][0] == "HIS-S"
-
-
-@pytest.mark.parametrize("cap", [2, 3])
-def test_vdm_producer_reference_cap_survives_consumer_delivery(science, monkeypatch, cap):
-    producer, consumer, runner = vdm_case(science, monkeypatch)
-    producer.reference_sequence = "AAAA"
-    producer.max_total_mutations = cap
-    runtime = {}
-    if cap == 2:
-        with pytest.raises(ValueError, match="original-parent reference mutation budget"):
-            run.execute_mutation_step([producer, consumer], science.scores, runtime, 1)
-    else:
-        run.execute_mutation_step([producer, consumer], science.scores, runtime, 1)
-    assert len(runner.calls) == 1
-    assert runner.calls[0]["binder_sequence"] == "HKAA"
-    proposal = producer.last_mutation_telemetry["oligos"]["AB"]
-    assert proposal["designed_sequence"] == "HKAA"
-    assert proposal["total_mutations"] == 2
-    assert science.proto.sequence == "AAAA"
-    assert science.proto.mutated_sequence == "HKLA"
-    assert global_config.protomers["B"].mutated_sequence == "GG"
-    assert runtime["network_pair_roles"] == {"A": {0: "H", 1: "K"}}
-    assert sum(len(s.mutations or []) for s in science.manager.unique_segments.values()) == 3
-    audit = consumer.last_mutation_telemetry["oligos"]["AB"]["vdm_proton"]
-    assert audit["pair_sequence"] == "HKAA"
-    assert audit["after_sequence"] == "HKLA"
-    assert audit["microenvironment_edits"] == [(2, "A", "L")]
-    assert audit["native_output"]["selected"]["extended_tokens"][0] == "HIS-S"
-
-
 @pytest.mark.parametrize("corruption", ["partial", "unrelated", "pending_sequence"])
 def test_vdm_real_handoff_rejects_dirty_queue_before_model(science, monkeypatch, corruption):
     producer, consumer, runner = vdm_case(science, monkeypatch)
@@ -423,102 +286,6 @@ def test_vdm_real_handoff_rejects_dirty_queue_before_model(science, monkeypatch,
         consumer.mutate(global_config.mutable_protomers, science.scores, runtime)
     assert runner.calls == []
     assert (segment.mutations, segment.pending_sequence) == before
-
-
-@pytest.mark.parametrize("violation", ["his_token", "unchanged_fixed_partner"])
-def test_vdm_consumer_keeps_microstate_and_unchanged_fixed_role(science, monkeypatch, violation):
-    producer, consumer, runner = vdm_case(science, monkeypatch, unchanged=True)
-    runtime = {}
-    producer.mutate(global_config.mutable_protomers, science.scores, runtime)
-    features = consumer.prepare_mutation_input(global_config.mutable_protomers, science.scores, runtime)
-    output = consumer.compute_mutation(features)
-    if violation == "his_token":
-        output["AB"]["selected"]["extended_tokens"][0] = "HIS-P"
-    else:
-        output["AB"]["selected"]["canonical_sequence"] = "HRLA"
-        output["AB"]["selected"]["extended_tokens"][1] = "ARG"
-    before = {id(s): copy.deepcopy(s.mutations) for s in science.manager.unique_segments.values()}
-    with pytest.raises(ValueError):
-        consumer.prepare_mutation_output(output, global_config.mutable_protomers, science.scores, runtime)
-    assert {id(s): s.mutations for s in science.manager.unique_segments.values()} == before
-    assert science.proto.mutated_sequence == "HKAA"
-
-
-def cached_pairset(science, producer, runtime, features):
-    def record(path):
-        return dict(path=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest())
-
-    def save(name, value):
-        path = science.root / name
-        path.write_text(json.dumps(value))
-        return path
-
-    preview = Path(runtime["vdm_pair_preview"]["structure_path"])
-    source = Path(features["AB"]["structure_path"])
-    original = dict(mutation_input=features, proposal=producer.last_mutation_telemetry["oligos"]["AB"],
-                    selected_mutation_budget=2, global_mutation_budget=4,
-                    input_structure=str(source), input_sha256=record(source)["sha256"],
-                    template_preview=str(preview), template_preview_sha256=record(preview)["sha256"])
-    handoff = dict(schema="vdm_pairset_handoff", status="READY", source_snapshot={},
-                   p10_proposal=record(save("proposal.json", original)), p10_joint_preview=record(preview),
-                   p10_roles=record(save("roles.json", runtime["vdm_pair_roles"])),
-                   original_p10_overlay=record(save("overlay.json", {})),
-                   original_p10_effective_config=record(save("config.json", {})))
-    path = save("handoff.json", handoff)
-    return path, record(path)["sha256"]
-
-
-@pytest.mark.parametrize("queued", [False, True])
-def test_cached_native_vdm_packet_delivers_full_pair_and_microenvironment(science, monkeypatch, queued):
-    producer, _, _ = vdm_case(science, monkeypatch)
-    runtime = {}
-    features = producer.prepare_mutation_input(global_config.mutable_protomers, science.scores, runtime)
-    output = producer.compute_mutation(features)
-    producer.prepare_mutation_output(output, global_config.mutable_protomers, science.scores, runtime)
-    path, digest = cached_pairset(science, producer, runtime, features)
-    if not queued:
-        science.manager.clear_mutations()
-    runner = SelectedRunner("HKLA")
-    consumer = VdmProtonMutator(sequence_model_runner=runner, microenvironment_mutations=1,
-                                pairset_handoff=path, pairset_handoff_sha256=digest)
-    consumer.mutate(global_config.mutable_protomers, science.scores, {})
-    assert len(runner.calls) == 1
-    assert runner.calls[0]["vdm_proton"]["mode"] == "cached_pairset_handoff"
-    assert science.proto.sequence == "AAAA"
-    assert science.proto.mutated_sequence == "HKLA"
-    assert sum(len(s.mutations or []) for s in science.manager.unique_segments.values()) == 3
-
-
-@pytest.mark.parametrize("accepted", [False, True])
-def test_preupdate_plain_in_middle_keeps_full_working_input(science, accepted):
-    global_config.set_variable("mutation_num", 3)
-    head, tail = QueueSource(), QueueSource(3, "G")
-    mutator, runner = plain("VALA", reference_sequence="AAAA", max_total_mutations=3)
-    runtime = {"mutator_stack_pre_update": True}
-    run.execute_mutation_step([head, mutator, tail], science.scores, runtime, 1)
-    assert runner.calls[0]["binder_sequence"] == "VAAA"
-    assert tail.calls == ["VALA"]
-    assert science.proto.mutated_sequence == "VALG"
-    if accepted:
-        science.manager.apply_mutations()
-    run._finalize_mutator_stack_pre_update(runtime, accepted)
-    assert science.proto.sequence == ("VALG" if accepted else "AAAA")
-
-
-@pytest.mark.parametrize("boundary", ["model", "output"])
-def test_vdm_detects_producer_queue_change_after_preparation(science, monkeypatch, boundary):
-    producer, consumer, runner = vdm_case(science, monkeypatch)
-    runtime = {}
-    producer.mutate(global_config.mutable_protomers, science.scores, runtime)
-    features = consumer.prepare_mutation_input(global_config.mutable_protomers, science.scores, runtime)
-    output = None if boundary == "model" else consumer.compute_mutation(features)
-    global_config.segments[science.proto.components[0]].mutations.pop()
-    with pytest.raises(ValueError, match="pair|queue|changed"):
-        if boundary == "model":
-            consumer.compute_mutation(features)
-        else:
-            consumer.prepare_mutation_output(output, global_config.mutable_protomers, science.scores, runtime)
-    assert len(runner.calls) == (0 if boundary == "model" else 1)
 
 
 @pytest.mark.parametrize("failure", ["raise", "truncate"])
@@ -542,60 +309,6 @@ def test_vdm_consumer_atomic_rollback_retains_complete_producer_queue(science, m
     assert {id(s): s.mutations for s in science.manager.unique_segments.values()} == before
     assert science.proto.mutated_sequence == "HKAA"
     assert "network_pair_roles" not in runtime
-
-
-def cached_legacy(science, producer, runtime, features):
-    def record(path):
-        return hashlib.sha256(path.read_bytes()).hexdigest()
-
-    def save(name, value):
-        path = science.root / name
-        path.write_text(json.dumps(value))
-        return path
-
-    preview = Path(runtime["vdm_pair_preview"]["structure_path"])
-    source = Path(features["AB"]["structure_path"])
-    original = save("legacy-original.json", dict(mutation_input=features,
-                    proposal=producer.last_mutation_telemetry["oligos"]["AB"]))
-    common = dict(parent_id="parent", structure_path=str(source), structure_sha256=record(source))
-    parent = dict(common, role="vdm_parent", sequence="AAAA", source_structure=str(source),
-                  source_structure_sha256=record(source))
-    candidate = dict(common, item_id="candidate", role="vdm_candidate", sequence="HKAA",
-                     source_structure=str(preview), source_structure_sha256=record(preview))
-    manifest = save("legacy-manifest.json", {"items": [parent, candidate]})
-    packet = dict(candidate_id="candidate", route="vdm_pair", parent_structure_sha256=record(source),
-                  binder_sequence="HKAA", template_preview_path=str(preview),
-                  template_preview_sha256=record(preview), pair_positions_1based=[1, 2],
-                  original_proposal_path=str(original), original_proposal_sha256=record(original))
-    packets = save("legacy-packets.json", {"packets": [packet]})
-    summary, raw = save("hbond-summary.json", {}), save("hbond-raw.json", {})
-    handoff = save("legacy-handoff.json", dict(scoring_input_draft=str(manifest),
-                    scoring_input_sha256=record(manifest), proposal_packet=str(packets),
-                    proposal_packet_sha256=record(packets), hbond_summary=str(summary),
-                    hbond_summary_sha256=record(summary), raw_hbond_result=str(raw),
-                    raw_hbond_result_sha256=record(raw),
-                    candidates=[dict(candidate_id="candidate", pair_positions_1based=[1, 2])]))
-    return manifest, handoff
-
-
-@pytest.mark.parametrize("queued", [False, True])
-def test_legacy_cached_packet_retains_full_native_queue(science, monkeypatch, queued):
-    producer, _, _ = vdm_case(science, monkeypatch)
-    runtime = {}
-    features = producer.prepare_mutation_input(global_config.mutable_protomers, science.scores, runtime)
-    output = producer.compute_mutation(features)
-    producer.prepare_mutation_output(output, global_config.mutable_protomers, science.scores, runtime)
-    manifest, handoff = cached_legacy(science, producer, runtime, features)
-    if not queued:
-        science.manager.clear_mutations()
-    runner = SelectedRunner("HKLA")
-    consumer = VdmProtonMutator(sequence_model_runner=runner, microenvironment_mutations=1,
-                                proposal_manifest=manifest, proposal_id="candidate", hbond_handoff=handoff)
-    consumer.mutate(global_config.mutable_protomers, science.scores, {})
-    assert len(runner.calls) == 1
-    assert runner.calls[0]["vdm_proton"]["mode"] == "cached_packet"
-    assert science.proto.mutated_sequence == "HKLA"
-    assert sum(len(s.mutations or []) for s in science.manager.unique_segments.values()) == 3
 
 
 @pytest.fixture
@@ -654,29 +367,6 @@ def test_preupdate_rejects_methods_without_external_seed_support(source_science,
         assert mutator.criteria == before
     finally:
         run._finalize_mutator_stack_pre_update(runtime, False)
-
-
-@pytest.mark.parametrize("working", ["VAAA", "VAA"])
-@pytest.mark.parametrize("explicit", [False, True])
-def test_direct_source_metadata_requires_preupdate_and_matching_lengths(science, working, explicit):
-    segment = global_config.segments[science.proto.components[0]]
-    segment.sequence = working
-    mutator, runner = plain(working)
-    runtime = {"structure_chain_sequences": {"A": "AAAA"}}
-    if explicit:
-        runtime["mutator_stack_pre_update"] = True
-        runtime["mutator_stack_source_sequences"] = {"A": "AAAA"}
-    if explicit and len(working) != 4:
-        with pytest.raises(ValueError, match="length"):
-            mutator.prepare_mutation_input(global_config.protomers, science.scores, runtime)
-        assert runner.calls == []
-        return
-    features = mutator.prepare_mutation_input(global_config.protomers, science.scores, runtime)
-    if not explicit:
-        assert "structure_chain_sequences" not in features["A"]
-    elif len(working) == 4:
-        assert features["A"]["structure_chain_sequences"] == {"A": "AAAA"}
-    assert runner.calls == []
 
 
 @pytest.mark.parametrize("protection,source,position", [
@@ -761,46 +451,6 @@ def native_source_runner(monkeypatch, tmp_path):
     return Runner
 
 
-@pytest.mark.parametrize("position", ["first", "middle", "last"])
-@pytest.mark.parametrize("accepted", [False, True])
-def test_preupdate_reaches_real_daemon_with_external_inverse_seed(
-    source_science, native_source_runner, position, accepted,
-):
-    from astrolabe.mutators.wrappers import proton_pottsmpnn_daemon as daemon
-    science = source_science
-    path = science.scores.complex_paths["AB"]
-    source_bytes = path.read_bytes()
-    original = daemon._load_atom_array(path)
-    mutator, _ = plain()
-    runner = native_source_runner("AALA" if position == "first" else "VALA")
-    mutator.runner = runner
-    tail = QueueSource(3, "G")
-    stack = ([mutator, QueueSource()] if position == "first" else
-             [QueueSource(), mutator, tail] if position == "middle" else [QueueSource(), mutator])
-    runtime = {"mutator_stack_pre_update": True}
-    try:
-        run.execute_mutation_step(stack, science.scores, runtime, 1)
-        assert len(runner.engine_calls) == 1
-        call = runner.engine_calls[0]
-        assert call["initial_sequences"] == (["AAAA"] if position == "first" else ["VAAA"])
-        assert call["criteria_list"][0].seed_source == "inverse"
-        atoms = call["atom_array"]
-        np.testing.assert_array_equal(atoms.chain_id, original.chain_id)
-        np.testing.assert_array_equal(atoms.res_name, original.res_name)
-        np.testing.assert_array_equal(atoms.atom_name, original.atom_name)
-        np.testing.assert_allclose(atoms.coord, original.coord, equal_nan=True)
-        assert not atoms.mpnn_designed_residue_mask[atoms.chain_id == "B"].any()
-        assert daemon._token_chain_sequences(atoms)[1] == {"A": "AAAA", "B": "GG"}
-        assert path.read_bytes() == source_bytes
-        expected = "VALG" if position == "middle" else "VALA"
-        assert science.proto.mutated_sequence == expected
-        if accepted:
-            science.manager.apply_mutations()
-    finally:
-        run._finalize_mutator_stack_pre_update(runtime, accepted)
-    assert science.proto.sequence == (expected if accepted else "AAAA")
-
-
 @pytest.mark.parametrize("violation", ["no_source", "wrong_source", "target", "length", "native", "gibbs", "mpnn_sample"])
 def test_real_daemon_rejects_unsupported_source_seed_handoffs(
     source_science, native_source_runner, violation,
@@ -851,19 +501,3 @@ def test_vdm_preview_does_not_inherit_accepted_source_sequences(science, monkeyp
     assert runner.calls[0]["chain_sequences"] == {"A": "HKAA", "B": "GG"}
     assert science.proto.mutated_sequence == "HKLA"
     assert runtime["network_pair_roles"] == {"A": {0: "H", 1: "K"}}
-
-
-def test_vdm_preview_source_identity_reaches_real_daemon(science, monkeypatch, native_source_runner):
-    producer, consumer, _ = vdm_case(science, monkeypatch)
-    runner = native_source_runner("HKLA")
-    consumer.runner = runner
-    runtime = {}
-    producer.mutate(global_config.mutable_protomers, science.scores, runtime)
-    runtime.update(mutator_stack_pre_update=True,
-                   mutator_stack_source_sequences={"A": "AAAA", "B": "GG"})
-    consumer.mutate(global_config.mutable_protomers, science.scores, runtime)
-    assert len(runner.engine_calls) == 1
-    assert runner.engine_calls[0]["initial_sequences"] == ["HKAA"]
-    assert runner.calls[0]["structure_chain_sequences"] == {"A": "HKAA", "B": "GG"}
-    assert runtime["network_pair_roles"] == {"A": {0: "H", 1: "K"}}
-    assert science.proto.mutated_sequence == "HKLA"

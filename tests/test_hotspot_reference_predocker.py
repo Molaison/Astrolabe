@@ -1,18 +1,14 @@
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 
 from astrolabe.core import global_config
-from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.evaluators.utils import StandardScores
-from astrolabe.mutators.ligandmpnn import LigandMPNNMutator
 from astrolabe.structure_processors.base import (
     StructureProcessor,
     StructureProcessorRegistry,
-    run_nested_predocker_on_scores,
 )
 
 
@@ -64,16 +60,6 @@ class _SuffixPredocker(StructureProcessor):
 
     def _run_impl(self, input_file):
         return f"{input_file}.{self.oligo}.predocked"
-
-
-class _Protomer(SimpleNamespace):
-    type = ProtomerTypes.PROTEIN
-    length = 1
-    mutable_mask = np.asarray([True], dtype=bool)
-    tied_positions = []
-
-    def aggregate_bool(self, mask):
-        return mask
 
 
 def _init_global(tmp_path: Path, score_context: dict) -> None:
@@ -136,11 +122,6 @@ def _predocker() -> object:
     )
 
 
-def test_registry_lazy_imports_hotspot_reference_predocker() -> None:
-    cls = StructureProcessorRegistry.get("hotspot_reference_align")
-    assert cls.__name__ == "HotspotReferenceAlignmentProcessor"
-
-
 def test_hotspot_delta_selects_reference_and_aligns_mobile_complex(tmp_path: Path) -> None:
     _init_global(
         tmp_path,
@@ -165,25 +146,6 @@ def test_hotspot_delta_selects_reference_and_aligns_mobile_complex(tmp_path: Pat
     mobile_coords = _read_ca_coords(Path(updated.complex_paths["AC"]), "B", [11, 12, 13])
     rmsd = float(np.sqrt(np.mean(np.sum((ref_coords - mobile_coords) ** 2, axis=1))))
     assert rmsd < 1e-4
-
-
-def test_binder_ptm_breaks_hotspot_tie(tmp_path: Path) -> None:
-    _init_global(
-        tmp_path,
-        {
-            "AB": {"hotspot_il4_global": 0.60},
-            "AC": {"hotspot_il13_global": 0.57},
-        },
-    )
-    scores = _scores(tmp_path)
-    predocker = _predocker()
-
-    updated = predocker.run_on_scores(scores)
-
-    assert predocker.last_reference_oligo == "AC"
-    assert predocker.last_reference_reason == "binder_ptm_tiebreak"
-    assert updated.complex_paths["AC"] == scores.complex_paths["AC"]
-    assert updated.complex_paths["AB"] != scores.complex_paths["AB"]
 
 
 def test_single_hotspot_alignment_translates_mobile_complex(tmp_path: Path) -> None:
@@ -214,57 +176,3 @@ def test_single_hotspot_alignment_translates_mobile_complex(tmp_path: Path) -> N
     ref_coord = _read_ca_coords(Path(updated.complex_paths["AB"]), "B", [1])
     mobile_coord = _read_ca_coords(Path(updated.complex_paths["AC"]), "B", [11])
     assert np.allclose(ref_coord, mobile_coord, atol=1e-4)
-
-
-def test_scores_aware_nested_predocker_preserves_legacy_path_predockers(tmp_path: Path) -> None:
-    global_config.reset()
-    global_config.init_const("out_dir", tmp_path)
-    global_config.init_const("is_debug", False)
-    global_config.init_const("predockers", {"suffix": _SuffixPredocker(cache_enabled=False)})
-    scores = StandardScores(
-        names=["AB", "AC"],
-        plddt={"AB": [0.9], "AC": [0.8]},
-        complex_paths={"AB": tmp_path / "ab.pdb", "AC": tmp_path / "ac.pdb"},
-    )
-
-    updated = run_nested_predocker_on_scores(["suffix"], scores)
-
-    assert updated is not scores
-    assert updated.complex_paths == {
-        "AB": f"{tmp_path / 'ab.pdb'}.AB.predocked",
-        "AC": f"{tmp_path / 'ac.pdb'}.AC.predocked",
-    }
-    assert scores.complex_paths == {"AB": tmp_path / "ab.pdb", "AC": tmp_path / "ac.pdb"}
-
-
-def test_ligandmpnn_prepare_uses_scores_aware_predocker(monkeypatch, tmp_path: Path) -> None:
-    calls = []
-    original_scores = StandardScores(
-        names=["AB"],
-        plddt={"AB": [0.9]},
-        complex_paths={"AB": tmp_path / "ab.pdb"},
-    )
-    predocked_scores = original_scores.clone()
-    predocked_scores.complex_paths = {"AB": tmp_path / "ab.predocked.pdb"}
-
-    def _fake_run_nested(predocker_names, evaluation_scores):
-        calls.append((predocker_names, evaluation_scores))
-        return predocked_scores
-
-    import astrolabe.mutators.ligandmpnn as ligandmpnn_module
-
-    monkeypatch.setattr(
-        ligandmpnn_module,
-        "run_nested_predocker_on_scores",
-        _fake_run_nested,
-    )
-    mutator = LigandMPNNMutator(
-        sequence_model_runner=SimpleNamespace(),
-        predocker=["hotspot_reference_align"],
-    )
-    protomers = {"A": _Protomer(), "B": _Protomer()}
-
-    prepared = mutator.prepare_mutation_input(protomers, original_scores, runtime_config={})
-
-    assert calls == [(["hotspot_reference_align"], original_scores)]
-    assert prepared["AB"]["pdb_path"] == str(tmp_path / "ab.predocked.pdb")

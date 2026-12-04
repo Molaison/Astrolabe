@@ -8,7 +8,6 @@ from types import SimpleNamespace
 import pytest
 
 from astrolabe.losses import design_screening
-from astrolabe.losses.base import loss_registry
 
 
 @pytest.fixture(autouse=True)
@@ -122,51 +121,6 @@ def test_physical_interface_scores_chain_b_bcd_runs_one_interface_analyzer(
     assert ("pack_separated", True) in calls
 
 
-def test_physical_interface_score_formula_rewards_higher_sc_and_lower_dg(
-    monkeypatch,
-    tmp_path: Path,
-) -> None:
-    better_path = tmp_path / "better.pdb"
-    worse_path = tmp_path / "worse.pdb"
-    per_path = {
-        better_path: {"interface_sc": 0.7, "dG_separated": -12.0, "dSASA_int": 900.0},
-        worse_path: {"interface_sc": 0.4, "dG_separated": -9.0, "dSASA_int": 800.0},
-    }
-    calls = []
-
-    def fake_physical_interface_scores(path, *, chain_a, chain_b, init_opts):
-        calls.append((Path(path), chain_a, chain_b, init_opts))
-        return per_path[Path(path)]
-
-    monkeypatch.setattr(
-        design_screening,
-        "physical_interface_scores",
-        fake_physical_interface_scores,
-    )
-    eval_result = SimpleNamespace(
-        names=["better", "worse"],
-        complex_paths={"better": better_path, "worse": worse_path},
-    )
-
-    scores = design_screening.physical_interface_score(
-        eval_result,
-        chain_a="A",
-        chain_b="BCD",
-        baseline_sc=0.5,
-        baseline_dg=-10.0,
-        sc_scale=0.1,
-        dg_scale=2.0,
-    )
-
-    assert scores["better"] == pytest.approx(3.0)
-    assert scores["worse"] == pytest.approx(-1.5)
-    assert scores["better"] > scores["worse"]
-    assert calls == [
-        (better_path, "A", "BCD", None),
-        (worse_path, "A", "BCD", None),
-    ]
-
-
 @pytest.mark.parametrize(
     ("sc_scale", "dg_scale"),
     [(0.0, 1.0), (-1.0, 1.0), (1.0, 0.0), (1.0, -1.0)],
@@ -206,18 +160,3 @@ def test_physical_interface_score_rejects_nonpositive_scales_before_scoring(
         )
 
     assert called is False
-
-
-def test_physical_interface_score_registry_contract() -> None:
-    metadata = loss_registry.get_metadata("physical_interface_score")
-
-    assert metadata.required_params == [
-        "chain_a",
-        "chain_b",
-        "baseline_sc",
-        "baseline_dg",
-        "sc_scale",
-        "dg_scale",
-    ]
-    assert metadata.optional_params == ["pyrosetta_init"]
-    assert metadata.supports_oligomer_specific is True

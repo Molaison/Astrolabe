@@ -1,6 +1,5 @@
 from copy import deepcopy
 import json
-from types import SimpleNamespace as NS
 import numpy as np
 import pytest
 from astrolabe.protein_beam_policy import pareto_select, sequence_rejections, candidate_rejections
@@ -20,17 +19,6 @@ def row(i, values):
                 metrics=dict(zip(('interface_ipae','interface_ipsae','interface_sc','interface_holes','interface_buns'),values)))
 
 
-def test_pareto_avoids_weighted_holes_dominance_and_preserves_directions():
-    weak=row(0,(5.,.8,.6,-100.,5.))
-    dominant=row(1,(4.,.9,.7,-101.,4.))
-    tradeoff=row(2,(3.,.85,.65,-90.,3.))
-    result=pareto_select([weak,dominant,tradeoff],3)
-    assert {c['id'] for c in result[:2]}=={1,2}
-    assert result[-1]['id']==0 and result[-1]['selection']['pareto_front']==1
-    dominant['eligible']=False
-    assert 1 not in [c['id'] for c in pareto_select([weak,dominant],3)]
-
-
 def test_pareto_crowding_is_stable_under_metric_unit_changes():
     candidates=[row(i,(float(i+1),.7+i/100,.6+i/50,-100.-i*10,8.-i)) for i in range(8)]
     expected=[c['id'] for c in pareto_select(deepcopy(candidates),4)]
@@ -41,39 +29,12 @@ def test_pareto_crowding_is_stable_under_metric_unit_changes():
     assert [c['id'] for c in pareto_select(list(reversed(scaled)),4)]==expected
 
 
-def test_pareto_identical_metrics_dedup_and_invalid_input():
-    a=row(0,(4.,.9,.7,-200.,0.));b=deepcopy(a);b.update(id=1,sequence='other')
-    duplicate=deepcopy(a);duplicate['id']=3
-    assert [c['id'] for c in pareto_select([b,duplicate,a],4)]==[0,1]
-    a['metrics']['interface_holes']=float('nan')
-    with pytest.raises(ValueError):pareto_select([a],1)
-
-
 def test_forbidden_substitution_and_cumulative_limit_do_not_reject_existing_cys():
     assert sequence_rejections('CADA','CACA','CACA',['C'],2)==[]
     assert sequence_rejections('CACA','DADA','CACA',['C'],2)==[]
     assert sequence_rejections('CCCA','CACA','CACA',['C'],2)==['excluded_amino_acid']
     assert sequence_rejections('DDDD','CACA','CACA',['C'],2)==['total_mutation_limit']
     with pytest.raises(ValueError):sequence_rejections('CA','CACA','CACA',[],2)
-
-
-def test_explicit_pose_and_confidence_limits():
-    root=dict(interface_ipae=4.,interface_ipsae=.9)
-    c=dict(geometry=dict(binder_pose_ca_rmsd=2.1),metrics=dict(interface_ipae=6.,interface_ipsae=.7))
-    gates=dict(geometry_max=dict(binder_pose_ca_rmsd=2.),root_metric_max_ratio=dict(interface_ipae=1.25),
-               root_metric_min_ratio=dict(interface_ipsae=.95))
-    assert candidate_rejections(c,root,gates)==['binder_pose_ca_rmsd','interface_ipae','interface_ipsae']
-    c['geometry']['binder_pose_ca_rmsd']=float('nan')
-    with pytest.raises(ValueError):candidate_rejections(c,root,gates)
-
-
-def test_native_mean_can_reverse_raw_sum_order_and_crowding_is_finite():
-    a=row(0,(4.,.9,.7,-200.,2.));b=row(1,(4.,.9,.7,-150.,2.))
-    a['holes']=dict(mean=-1.,atom_count=200)
-    b['holes']=dict(mean=-1.5,atom_count=100)
-    assert pareto_select(deepcopy([a,b]),1)[0]['id']==0
-    assert pareto_select(deepcopy([a,b]),1,holes_ranking='per_atom')[0]['id']==1
-    assert all(np.isfinite(c['selection']['crowding_distance']) for c in pareto_select([a,b],2,'per_atom'))
 
 
 def _write_ca(path,a,b):

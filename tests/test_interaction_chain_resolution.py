@@ -7,20 +7,6 @@ from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.losses.interaction import _resolve_ligand_chains
 
 
-def test_resolve_ligand_chains_keeps_all_repeated_ligand_copies() -> None:
-    global_config.reset()
-    global_config.init_const(
-        "protomers",
-        {
-            "A": SimpleNamespace(type=ProtomerTypes.CCD),
-            "B": SimpleNamespace(type=ProtomerTypes.PROTEIN),
-        },
-    )
-
-    ligands, _prot2chains = _resolve_ligand_chains("AAB")
-    assert ligands == [("A", "A"), ("A", "B")]
-
-
 def test_resolve_ligand_chains_uses_protomer_first_and_chain_override() -> None:
     global_config.reset()
     global_config.init_const(

@@ -18,4 +18,3 @@ def test_construct_evaluators_errors_include_alias_on_unresolved_interpolation(
 
     with pytest.raises(ValueError, match="BadAlias"):
         construct_evaluators(_EvalConf(), raw_model_results_dir=tmp_path)
-
