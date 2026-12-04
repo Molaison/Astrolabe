@@ -2264,9 +2264,8 @@ def _record_proposal_evaluation(runtime_config, *, status, input_identity=None,
     slot = _proposal_slot(runtime_config)
     if slot is None:
         return
-    try:
-        supply = global_config.get_const("proposal_supply")
-    except RuntimeError:
+    supply = global_config.components.proposal_supply
+    if supply is None:
         return
     complete = supply.record_evaluation(
         slot["slot_id"], status=status, input_identity=input_identity,
@@ -2328,7 +2327,7 @@ def _observe_evaluation(
                 input_identity = _proposal_input_identity(
                     observations, outgoing, evaluator=evaluator, stage=committed_stage, step=step,
                 )
-                global_config.get_const("proposal_supply").verify_evaluator_input(
+                global_config.components.proposal_supply.verify_evaluator_input(
                     slot["slot_id"], input_identity,
                 )
             if journal is not None:
