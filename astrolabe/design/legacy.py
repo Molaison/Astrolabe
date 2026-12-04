@@ -494,10 +494,36 @@ class LegacyAssemblyValidity:
     rebind_validated: bool
 
 
+_RUNTIME_PATHS = {
+    "binding_site": ("input_factory", "binding_site"),
+    "chai_restraints": ("input_factory", "chai_restraints"),
+    "covalent_bonds": ("input_factory", "covalent_bonds"),
+    "cyclization": ("input_factory", "cyclization"),
+    "dynamic_binding_site": ("current_run_state", "dynamic_binding_site"),
+    "dynamic_binding_site_enabled": ("input_factory", "dynamic_binding_site_enabled"),
+    "enable_pyrosetta": ("runtime_resources", "enable_pyrosetta"),
+    "initial_temperature": ("decision_policy", "initial_temperature"),
+    "ligand_resnames": ("input_factory", "ligand_resnames"),
+    "nonstandard_aliases": ("nonstandard_residues", "ptm_aliases"),
+    "num_tokens": ("current_run_state", "num_tokens"),
+    "out_dir": ("runtime_resources", "out_dir"),
+    "per_residue_scores": ("input_factory", "per_residue_scores"),
+    "protomers": ("design_state", "protomers"),
+    "protenix_constraint": ("input_factory", "backend_constraint_ir"),
+    "segment_manager": ("design_state", "segment_manager"),
+    "segments": ("design_state", "segments"),
+    "skip_complex_poses": ("runtime_resources", "skip_complex_poses"),
+    "structure_references": ("initializer_state", "structure_references"),
+    "use_metropolis_acceptance": ("decision_policy", "use_metropolis_acceptance"),
+    "user_ccd": ("nonstandard_residues", "custom_ccd"),
+}
+
+
 def _require_initialized(name: str, default: Any = None) -> Any:
     try:
-        return global_config.get_const(name)
-    except RuntimeError:
+        owner, attribute = _RUNTIME_PATHS[name]
+        return getattr(getattr(global_config, owner), attribute)
+    except (KeyError, AttributeError, RuntimeError):
         return default
 
 
@@ -706,7 +732,7 @@ def _deduplicated_variables(
         segment = segments.get(name)
         if segment is None:
             raise UnsupportedLegacyState(
-                f"configured segment {name!r} is absent from global_config.segments"
+                f"configured segment {name!r} is absent from global_config.design_state.segments"
             )
         if id(segment) not in seen_ids:
             seen_ids.add(id(segment))
@@ -818,10 +844,10 @@ def translate_legacy_state(
     manager = _require_initialized("segment_manager", None)
     if not isinstance(protomers, Mapping) or not isinstance(segments, Mapping):
         raise UnsupportedLegacyState(
-            "global_config.protomers and global_config.segments must be initialized"
+            "global_config.design_state.protomers and global_config.design_state.segments must be initialized"
         )
     if manager is None:
-        raise UnsupportedLegacyState("global_config.segment_manager must be initialized")
+        raise UnsupportedLegacyState("global_config.design_state.segment_manager must be initialized")
 
     assembly_names = _protomerize_assemblies(assemblies, protomers)
     variables = _deduplicated_variables(protomers, segments, manager)
@@ -1224,10 +1250,9 @@ class LegacyContext:
                     segment_values.append(segment)
 
             constants: list[_ConstantSnapshot] = []
-            runtime_state = global_config.build_runtime_context().state
             for name in sorted(_SNAPSHOT_CONSTANTS):
-                initialized = runtime_state.initialized_constants[name]
-                value = runtime_state.constants[name]
+                initialized = True
+                value = _require_initialized(name)
                 try:
                     copied = deepcopy(value)
                 except Exception as error:
@@ -1237,8 +1262,11 @@ class LegacyContext:
                 constants.append(_ConstantSnapshot(name, initialized, copied))
 
             variables: list[tuple[str, Any]] = []
-            for name in global_config.variable_names:
-                value = global_config.get_variable(name)
+            for name in (
+                "step", "ignored_complexes", "negative_design_complexes",
+                "mutation_num", "pore_bottleneck_activation_index",
+            ):
+                value = getattr(global_config.current_run_state, name)
                 try:
                     copied = deepcopy(value)
                 except Exception as error:
@@ -1309,9 +1337,12 @@ class LegacyContext:
                 for item in snapshot.constants
             )
             variables = tuple((name, deepcopy(value)) for name, value in snapshot.variables)
-            if any(name not in global_config.constants_names for name, _, _ in constants):
+            if any(name not in _SNAPSHOT_CONSTANTS for name, _, _ in constants):
                 raise UnsupportedLegacyState("snapshot contains unknown runtime constants")
-            if any(name not in global_config.variable_names for name, _ in variables):
+            if any(name not in {
+                "step", "ignored_complexes", "negative_design_complexes",
+                "mutation_num", "pore_bottleneck_activation_index",
+            } for name, _ in variables):
                 raise UnsupportedLegacyState("snapshot contains unknown runtime variables")
             segments = _require_initialized("segments", None)
             manager = _require_initialized("segment_manager", None)
@@ -1337,12 +1368,12 @@ class LegacyContext:
                 manager.primary_names.update(snapshot.manager.primary_names)
                 manager._pre_update_snapshot = pre_update
 
-            runtime_state = global_config.build_runtime_context().state
             for name, initialized, value in constants:
-                runtime_state.constants[name] = value
-                runtime_state.initialized_constants[name] = initialized
+                if initialized:
+                    owner, attribute = _RUNTIME_PATHS[name]
+                    setattr(getattr(global_config, owner), attribute, value)
             for name, value in variables:
-                global_config.set_variable(name, value)
+                setattr(global_config.current_run_state, name, value)
 
     @contextmanager
     def activate(
@@ -2111,7 +2142,7 @@ def finalize_pending_mutations(manager=None) -> None:
     if manager is None:
         from astrolabe.core import global_config
 
-        manager = global_config.segment_manager
+        manager = global_config.design_state.segment_manager
     apply = getattr(manager, "apply_mutations", None)
     if not callable(apply):
         raise RuntimeError("legacy segment manager cannot apply pending mutations")

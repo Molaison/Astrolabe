@@ -127,7 +127,7 @@ def hotspot(evaluator, alias):
         if chain.sequence is None:
             continue
         if chain.protomer not in masks:
-            protomer = evaluator.context.protomers.get(chain.protomer)
+            protomer = evaluator.context.design_state.protomers.get(chain.protomer)
             if protomer is None:
                 raise ValueError("hotspot() requires Astrolabe segment aliases; use positions() for direct inputs")
             mask = np.asarray(protomer.select_residues_by_alias(alias))

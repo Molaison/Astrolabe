@@ -267,9 +267,9 @@ class ESM3Mutator(Mutator):
         )
 
         protein_seqs = {
-            proto: global_config.protomers[proto].sequence
-            for proto in global_config.protomers
-            if global_config.protomers[proto].type == ProtomerTypes.PROTEIN
+            proto: global_config.design_state.protomers[proto].sequence
+            for proto in global_config.design_state.protomers
+            if global_config.design_state.protomers[proto].type == ProtomerTypes.PROTEIN
         }
 
         masked_protomer_sequences = {}

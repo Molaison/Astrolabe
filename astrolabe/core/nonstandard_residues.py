@@ -1,7 +1,26 @@
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
+
+
+@dataclass
+class NonstandardResidueDefinitions:
+    """Chemical definitions projected to the consumers that need each kind."""
+
+    ptm_aliases: dict[str, dict[str, str]] = field(default_factory=dict)
+    ligand_aliases: dict[str, dict[str, str]] = field(default_factory=dict)
+    custom_ccd: str | None = None
+
+    @classmethod
+    def from_aliases_and_ccd(cls, aliases, custom_ccd):
+        ptm_aliases = {}
+        ligand_aliases = {}
+        for alias, entry in (aliases or {}).items():
+            target = ptm_aliases if entry.get("kind") == "ptm" else ligand_aliases
+            target[str(alias)] = dict(entry)
+        return cls(ptm_aliases, ligand_aliases, custom_ccd)
 
 
 _REQUIRED_USER_CCD_KEYS = (

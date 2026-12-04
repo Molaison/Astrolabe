@@ -791,10 +791,10 @@ class MultistateProteinMPNNMutator(ProteinMPNNMutator):
 
     def _payload_dir(self, fallback_pdb_path: pathlib.Path) -> pathlib.Path:
         try:
-            root = pathlib.Path(global_config.raw_model_results_dir)
+            root = pathlib.Path(global_config.runtime_resources.raw_model_results_dir)
         except RuntimeError:
             try:
-                root = pathlib.Path(global_config.out_dir) / "raw_model_results"
+                root = pathlib.Path(global_config.runtime_resources.out_dir) / "raw_model_results"
             except RuntimeError:
                 root = fallback_pdb_path.parent / "raw_model_results"
         alias = re.sub(
@@ -808,6 +808,6 @@ class MultistateProteinMPNNMutator(ProteinMPNNMutator):
 
     @staticmethod
     def _safe_group_name(value: str) -> str:
-        step = getattr(global_config, "step", 0)
+        step = global_config.current_run_state.step
         safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(value or "group"))
         return f"step_{int(step):03d}_{safe}"

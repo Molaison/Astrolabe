@@ -19,14 +19,14 @@ def _chain2proto_for_oligo(oligo_name: str) -> dict[str, str]:
     return {
         int_id_to_str_id(i + 1): proto
         for i, proto in enumerate(str(oligo_name))
-        if proto in global_config.protomers
+        if proto in global_config.design_state.protomers
     }
 
 
 def _empty_masks() -> dict[str, np.ndarray]:
     return {
-        proto: np.zeros(global_config.protomers[proto].length, dtype=bool)
-        for proto in global_config.protomers
+        proto: np.zeros(global_config.design_state.protomers[proto].length, dtype=bool)
+        for proto in global_config.design_state.protomers
     }
 
 
@@ -343,7 +343,7 @@ class CavityNeighborPositionSelector(PositionSelector):
             residue = pose.residue(idx)
             chain_id = int_id_to_str_id(pose.chain(idx))
             proto = chain2proto.get(chain_id)
-            protomer = global_config.protomers.get(proto)
+            protomer = global_config.design_state.protomers.get(proto)
             if (
                 protomer is None
                 or protomer.type != ProtomerTypes.PROTEIN

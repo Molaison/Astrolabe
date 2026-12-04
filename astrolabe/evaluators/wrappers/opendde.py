@@ -94,7 +94,7 @@ def _modifications(chain: Any, *, polymer: str) -> list[dict[str, object]]:
 
 def _msa_dir(*, oligo_name: str, entity_id: int) -> Path:
     return (
-        Path(global_config.out_dir)
+        Path(global_config.runtime_resources.out_dir)
         / "sequences"
         / "opendde_msa"
         / str(oligo_name)

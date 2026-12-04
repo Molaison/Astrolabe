@@ -53,7 +53,7 @@ Keep mutation policy in `stages.*.mutation_num` and resolve it through the share
 
 Preserve shared Segment identity, fixed/locked/PTM/covalent constraints, mutator and pre-update order, RNG consumption, last-accepted comparisons, gates, prefix stopping and repeated-step assessment rows. Mutation acceptance and stage entry have separate commit boundaries; rejection still consumes randomness and creates history.
 
-`RuntimeState` owns registered storage; the legacy facade forwards to the active store and explicit `RuntimeContext` instances stay bound to their store. Legacy global consumers are still process-scoped. Do not infer concurrent-trajectory safety from the new context type.
+The run registry holds only fixed, typed owner references and a read-only run identity. Scientific configuration and mutable state live in their domain owners; reset replaces the active registry, while previously issued `RuntimeContext` objects remain bound to their original registry. Module-level compatibility access is still process-scoped; do not infer concurrent-trajectory safety from the context type.
 
 Use canonical `Scores` scopes for numerical values, `Scores.artifacts` for structures/Pose handles, and the evidence helpers for metadata. Legacy field names and `score_field_names()` are compatibility wire projections, not new storage or a numerical-field registry. Do not invent sample correspondence from array positions or equal sequence strings. Original prediction evidence and derived structures are distinct.
 

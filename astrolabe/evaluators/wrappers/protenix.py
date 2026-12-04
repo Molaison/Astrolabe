@@ -706,7 +706,7 @@ def protenix_from_dict_to_feature(
 
 def _msa_dir_for_protenix(*, cplx: str, entity_id: int) -> Path:
     return (
-        Path(global_config.out_dir)
+        Path(global_config.runtime_resources.out_dir)
         / "sequences"
         / "protenix_msa"
         / str(cplx)
@@ -862,7 +862,7 @@ def _materialize_inline_templates(
     # Protenix caches release dates by filename and reads coordinates by PDB ID.
     # Give both paths the identity of this complete set of template inputs.
     revision = key_for((cifs, tuple(sorted(entity_hits.items())))).digest
-    root = Path(global_config.out_dir) / "sequences" / "protenix_templates" / str(cplx) / revision
+    root = Path(global_config.runtime_resources.out_dir) / "sequences" / "protenix_templates" / str(cplx) / revision
     for pdb_id, mmcif in cifs.items():
         _write_text_atomic(root / "mmcif" / f"{pdb_id}.cif", mmcif)
     _write_text_atomic(root / "release_date_cache.json", json.dumps(release_dates, sort_keys=True))
@@ -965,6 +965,7 @@ def from_af3_to_protenix(
     use_constraints: bool = True,
     use_templates: bool = False,
     core_constraints: Mapping[str, Any] | None = None,
+    raw_constraint: Mapping[str, Any] | None = None,
     ligand_references: Mapping[str, tuple[str, str]] | None = None,
     use_native_polymer_modifications: bool = False,
     template_proofs=None,
@@ -1122,37 +1123,14 @@ def from_af3_to_protenix(
         protenix_inputs["constraint"] = core_constraints
         return protenix_inputs
 
-    if not use_constraints:
-        return protenix_inputs
-
-    # Backward-compat: allow passing raw Protenix constraint dict directly.
-    raw_constraint = getattr(global_config, "protenix_constraint", None)
-    if raw_constraint:
+    if raw_constraint is not None:
+        if not use_constraints:
+            raise ValueError("Protenix native constraints are disabled")
         protenix_inputs["constraint"] = raw_constraint
         return protenix_inputs
 
-    from astrolabe.core.binding_site import parse_binding_site
-    from astrolabe.evaluators.binding_site_constraints import (
-        build_protenix_binding_site_constraint,
-    )
-
-    binding_site_cfg = getattr(global_config, "binding_site", None)
-    spec = parse_binding_site(binding_site_cfg, oligo_name=cplx)
-    if spec is None:
-        try:
-            dynamic_binding_site = getattr(global_config, "dynamic_binding_site", None)
-        except RuntimeError:
-            dynamic_binding_site = None
-        spec = parse_binding_site(dynamic_binding_site, oligo_name=cplx)
-    if spec is not None:
-        constraint = build_protenix_binding_site_constraint(
-            spec,
-            chain_id_to_entities=chain_id_to_entities,
-            context=cplx,
-            oligo_name=cplx,
-        )
-        if constraint is not None:
-            protenix_inputs["constraint"] = constraint
+    if not use_constraints:
+        return protenix_inputs
 
     # with open("/tmp/protenix_inputs.json", "w") as f:
     #     json.dump(protenix_inputs, f)

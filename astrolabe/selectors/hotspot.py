@@ -29,7 +29,7 @@ class HotspotAliasPositionSelector(PositionSelector):
             raise ValueError("hotspot(alias=...) must be a non-empty string")
 
         sites = {}
-        protomers = getattr(global_config, "protomers", {}) or {}
+        protomers = global_config.design_state.protomers or {}
         for proto_name, protomer in protomers.items():
             weights = protomer.select_residues_by_alias(self.alias)
             weights = np.asarray(weights)

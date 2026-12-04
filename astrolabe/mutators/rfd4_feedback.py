@@ -235,7 +235,7 @@ def analyze_interface(
     ensure_pyrosetta_initialized(pyrosetta, "-mute all")
     if extra_residue_params is None:
         try:
-            extra_residue_params = sorted(Path(global_config.out_dir).glob("raw_model_results/*.params"))
+            extra_residue_params = sorted(Path(global_config.runtime_resources.out_dir).glob("raw_model_results/*.params"))
         except RuntimeError:
             extra_residue_params = ()
     if isinstance(extra_residue_params, (str, Path)):

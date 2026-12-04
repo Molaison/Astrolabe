@@ -56,7 +56,7 @@ def _parse_residue_codes(residues: str) -> set[str]:
 
 
 def _protein_sequence(protomer_name: str, *, loss_name: str) -> str:
-    protomer = global_config.protomers.get(protomer_name)
+    protomer = global_config.design_state.protomers.get(protomer_name)
     if protomer is None:
         raise ValueError(
             f"{loss_name} unknown protomer: {protomer_name!r}"

@@ -212,17 +212,17 @@ class RFD4Mutator(Mutator):
         bounds = reconstruction_bounds(dict(config))
         if len(self.binder_chains) != 1 or len(set(self.assembly)) != len(self.assembly):
             raise ValueError("Variable reconstruction requires one nonrepeated protein binder")
-        uses = Counter(id(global_config.segments[component])
-                       for proto in global_config.protomers.values() for component in proto.components)
+        uses = Counter(id(global_config.design_state.segments[component])
+                       for proto in global_config.design_state.protomers.values() for component in proto.components)
         binder = None
         for index, name in enumerate(self.assembly, 1):
-            cid, proto = int_id_to_str_id(index), global_config.protomers[name]
+            cid, proto = int_id_to_str_id(index), global_config.design_state.protomers[name]
             if cid in self.binder_chains:
                 if (proto.type != ProtomerTypes.PROTEIN or len(proto.components) != 1
                         or proto.ptm_dict or proto.locked_positions or getattr(proto, "_homology", None)
                         or not all(proto.mutable_mask)):
                     raise ValueError("Variable binder must be one fully mutable unmodified segment without homology")
-                segment = global_config.segments[proto.components[0]]
+                segment = global_config.design_state.segments[proto.components[0]]
                 if uses[id(segment)] != 1 or segment.is_fixed:
                     raise ValueError("Variable binder cannot share a segment or fix sequence positions")
                 if not bounds[0] <= len(segment.sequence) <= bounds[1]:
@@ -241,9 +241,9 @@ class RFD4Mutator(Mutator):
         config = runtime_config or {}
         if config.get("mutator_stack_pre_update") or config.get("updated_sites"):
             raise ValueError("RFD4 cannot run on preupdated or stacked mutations")
-        if global_config.segment_manager._pre_update_snapshot is not None:
+        if global_config.design_state.segment_manager._pre_update_snapshot is not None:
             raise ValueError("RFD4 cannot run on preupdated mutations")
-        for segment in global_config.segments.values():
+        for segment in global_config.design_state.segments.values():
             if segment.mutations or getattr(segment, "pending_sequence", None) is not None:
                 raise ValueError("RFD4 cannot run on pending mutation stacks")
         for key in ("aa_bias", "bias_AA", "AA_bias", "enforce_mutation_num",
@@ -254,7 +254,7 @@ class RFD4Mutator(Mutator):
         if diagnostics and (not hasattr(diagnostics, "get") or diagnostics.get("enabled", False)):
             raise ValueError("RFD4 does not provide probability-based state conflict diagnostics")
         for key in ("covalent_bonds", "cyclization"):
-            if global_config.build_runtime_context().get_const(key, None):
+            if getattr(global_config.input_factory, key):
                 raise ValueError(f"RFD4 does not support {key}")
 
     def prepare_generation(self, protomers, evaluation_scores, runtime_config=None, *,
@@ -262,7 +262,7 @@ class RFD4Mutator(Mutator):
         from astrolabe.mutators.rfd4_feedback import analyze_interface, plan_conditions
         self._validate_boundary(runtime_config)
         self.declare_variable_topology()
-        all_protomers = global_config.protomers
+        all_protomers = global_config.design_state.protomers
         chains = []
         for index, name in enumerate(self.assembly):
             if name not in all_protomers:
@@ -289,7 +289,7 @@ class RFD4Mutator(Mutator):
         if structure_sequences(path, chains) != {chain.chain: chain.sequence for chain in chains}:
             raise ValueError("RFD4 accepted structure does not match current source sequences")
 
-        uses = Counter(id(global_config.segments[component])
+        uses = Counter(id(global_config.design_state.segments[component])
                        for proto in all_protomers.values() for component in proto.components)
         copies = Counter(chain.protomer for chain in chains)
         for chain in chains:
@@ -297,7 +297,7 @@ class RFD4Mutator(Mutator):
                 continue
             proto = all_protomers[chain.protomer]
             for component, region in zip(proto.components, proto.components_slices):
-                segment = global_config.segments[component]
+                segment = global_config.design_state.segments[component]
                 if any(proto.mutable_mask[region]) and (uses[id(segment)] > 1 or copies[chain.protomer] > 1):
                     raise ValueError("RFD4 cannot represent mutable shared segments or repeated copies")
         selected = {name: proto for name, proto in protomers.items()
@@ -349,14 +349,14 @@ class RFD4Mutator(Mutator):
             base_seed = config["seed"]
         else:
             try:
-                base_seed = getattr(global_config, "seed", None)
+                base_seed = global_config.current_run_state.seed
             except RuntimeError:
                 base_seed = None
             if base_seed is None:
                 base_seed = 0
         seed = ((self.seed + int(base_seed) + int(config.get("step", 0))) % 2**32
                 if proposal_seed is None else proposal_seed)
-        excluded_aa = tuple(sorted(set(global_config.build_runtime_context().get_const("exclude_AA", ()) or ())))
+        excluded_aa = tuple(sorted(set(global_config.build_runtime_context().mutation_policy.excluded_amino_acids or ())))
         if set(excluded_aa) - AMINO_ACIDS:
             raise ValueError("RFD4 exclude_AA must contain canonical amino acids")
         policy = dict(self.feedback.get("retention") or {})
@@ -566,7 +566,7 @@ class RFD4Mutator(Mutator):
     def mutate_prepared(self, prepared, protomers, evaluation_scores, runtime_config):
         self._validate_boundary(runtime_config)
         generation = self.generate_prepared(prepared)
-        return self.apply_prepared_generation(generation, global_config.segment_manager)
+        return self.apply_prepared_generation(generation, global_config.design_state.segment_manager)
 
     def generate_prepared(self, prepared):
         if prepared["request"] is None:
@@ -579,7 +579,7 @@ class RFD4Mutator(Mutator):
             path.write_bytes(bytes.fromhex(prepared["input_hex"]))
             request = _request_from_record(prepared["request"], str(path))
             for chain in request.chains:
-                if global_config.protomers[chain.protomer].sequence != chain.sequence:
+                if global_config.design_state.protomers[chain.protomer].sequence != chain.sequence:
                     raise ValueError("RFD4 prepared source sequence no longer matches working state")
             generated = self.backend.generate(request)
         return request, generated
@@ -598,7 +598,7 @@ class RFD4Mutator(Mutator):
                     segment.mutations = mutations
             for chain in result.chains:
                 proposed = "".join(manager.segments[name].mutated_sequence
-                                   for name in global_config.protomers[chain.protomer].components)
+                                   for name in global_config.design_state.protomers[chain.protomer].components)
                 if proposed != dict(generated.sequences)[chain.chain]:
                     raise ValueError("RFD4 pending mutations do not exactly reproduce generated sequences")
             self._observe_hbond_attempt(request, generated)
@@ -610,7 +610,7 @@ class RFD4Mutator(Mutator):
 
     def _decode_generated(self, request, generated, *, segments=None):
         """Validate the native artifact and map full assignments without staging."""
-        segments = global_config.segments if segments is None else segments
+        segments = global_config.design_state.segments if segments is None else segments
         generated_sequences = dict(generated.sequences)
         if len(generated_sequences) != len(generated.sequences) or set(generated_sequences) != {chain.chain for chain in request.chains}:
             raise ValueError("RFD4 generated chain mapping is incomplete or duplicated")
@@ -628,7 +628,7 @@ class RFD4Mutator(Mutator):
                     if (set(sequence) - AMINO_ACIDS
                             or not plan["length_min"] <= len(sequence) <= plan["length_max"]):
                         raise ValueError("Generated binder violates canonical variable-length bounds")
-                    proto = global_config.protomers[chain.protomer]
+                    proto = global_config.design_state.protomers[chain.protomer]
                     if len(proto.components) != 1:
                         raise ValueError("Variable binder topology changed after preparation")
                     segment = segments[proto.components[0]]
@@ -649,7 +649,7 @@ class RFD4Mutator(Mutator):
                 continue
             if len(sequence) != len(chain.sequence) or set(sequence) - AMINO_ACIDS:
                 raise ValueError("RFD4 output must preserve canonical protein lengths")
-            proto = global_config.protomers[chain.protomer]
+            proto = global_config.design_state.protomers[chain.protomer]
             for component, region in zip(proto.components, proto.components_slices):
                 segment = segments[component]
                 mutations = []

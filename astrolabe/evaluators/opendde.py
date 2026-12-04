@@ -79,8 +79,8 @@ class OpenDDEEvaluator(Evaluator):
         self.core_contract = replace(self.core_contract, execution=execution)
 
     def prepare_input(self, inputs, runtime_config):
-        step = int(getattr(global_config, "step", 0) or 0)
-        sequence_dir = Path(global_config.out_dir) / "sequences" / "opendde"
+        step = int(global_config.current_run_state.step or 0)
+        sequence_dir = Path(global_config.runtime_resources.out_dir) / "sequences" / "opendde"
         prepared: dict[str, OpenDDEPreparedInput] = {}
         include_msa_paths = bool(
             getattr(self.model_runner, "use_msa", False)
@@ -111,7 +111,7 @@ class OpenDDEEvaluator(Evaluator):
         return result
 
     def prepare_output(self, output, inputs, runtime_config, *, core=False):
-        structures_dir = structure_directory(global_config.out_dir, getattr(self, "alias", None))
+        structures_dir = structure_directory(global_config.runtime_resources.out_dir, getattr(self, "alias", None))
         plddt: dict[str, list[Any]] = {}
         ptm: dict[str, list[float]] = {}
         iptm: dict[str, list[float]] = {}
@@ -127,7 +127,7 @@ class OpenDDEEvaluator(Evaluator):
                 samples = tuple(SamplePrediction(SampleKey(native_id, seed), path, metrics)
                                 for seed, native_id, path, metrics in collected["native_samples"])
                 predictions.append(StatePrediction(oligo_name, samples, samples[0].key))
-            project_structure(collected["complex_path"], global_config.out_dir, getattr(self, "alias", None))
+            project_structure(collected["complex_path"], global_config.runtime_resources.out_dir, getattr(self, "alias", None))
             plddt[oligo_name] = collected["plddt"]
             if collected["ptm"] is not None:
                 ptm[oligo_name] = collected["ptm"]

@@ -660,13 +660,13 @@ class ProtonPottsMPNNMutator(Mutator):
         return evaluation_scores
 
     def _validate_segment_manager(self, protomers):
-        manager = global_config.segment_manager
-        for segment in global_config.segments.values():
+        manager = global_config.design_state.segment_manager
+        for segment in global_config.design_state.segments.values():
             if manager.unique_segments.get(id(segment)) is not segment:
                 raise ValueError("Proton-PottsMPNN segment_manager identity mismatch.")
         for protomer in protomers.values():
             for name in protomer.components:
-                if manager.segments.get(name) is not global_config.segments[name]:
+                if manager.segments.get(name) is not global_config.design_state.segments[name]:
                     raise ValueError("Proton-PottsMPNN segment_manager identity mismatch.")
         if any(segment.pending_sequence is not None for segment in manager.unique_segments.values()):
             raise ValueError("Proton-PottsMPNN cannot consume a pending_sequence proposal.")
@@ -857,7 +857,7 @@ class ProtonPottsMPNNMutator(Mutator):
                                      "different source and working binder sequences.")
             structure_binder_sequence = (binder_sequence if structure_chain_sequences is None
                                          else structure_chain_sequences[binder_chain])
-            excluded_tokens = tokens_for_excluded_aas(global_config.exclude_AA)
+            excluded_tokens = tokens_for_excluded_aas(global_config.mutation_policy.excluded_amino_acids)
             excluded_aas = {
                 TOKEN_TO_CANONICAL_AA[token]
                 for token in excluded_tokens
@@ -937,7 +937,7 @@ class ProtonPottsMPNNMutator(Mutator):
                 designable_cap, pin_budget = resolve_designable_cap(
                     criteria, budget, binder_length=len(binder_sequence)
                 )
-            criteria = _apply_excluded_amino_acids(criteria, global_config.exclude_AA)
+            criteria = _apply_excluded_amino_acids(criteria, global_config.mutation_policy.excluded_amino_acids)
             criteria["max_mutations"] = designable_cap
             pdb_path = active_scores.complex_paths.get(oligo_name)
             if pdb_path in (None, ""):
@@ -1008,7 +1008,7 @@ class ProtonPottsMPNNMutator(Mutator):
         return prepared
 
     def compute_mutation(self, mutation_input_features: Dict[str, Any]):
-        self._validate_input_contract(global_config.protomers, mutation_input_features)
+        self._validate_input_contract(global_config.design_state.protomers, mutation_input_features)
         return self._compute_joint(mutation_input_features)
 
     def _compute_joint(self, mutation_input_features):
@@ -1077,7 +1077,7 @@ class ProtonPottsMPNNMutator(Mutator):
             edit_records: list[dict[str, Any]] = []
             for position, from_aa, to_aa in edits:
                 segment_name, segment_site = _segment_site(protomer, position)
-                segment = global_config.segments[segment_name]
+                segment = global_config.design_state.segments[segment_name]
                 site_key = (id(segment), segment_site)
                 if site_key in claimed_sites:
                     raise ValueError(
@@ -1142,7 +1142,7 @@ class ProtonPottsMPNNMutator(Mutator):
         self._validate_input_contract(protomers, {
             name: output["feature_dict"] for name, output in (mutation_output or {}).items()
         })
-        manager = global_config.segment_manager if mutation_manager is None else mutation_manager
+        manager = global_config.design_state.segment_manager if mutation_manager is None else mutation_manager
         snapshots = {key: (segment, copy.deepcopy(segment.mutations), segment.pending_sequence)
                      for key, segment in manager.unique_segments.items()}
         expected = {key: list(mutations or []) for key, (_, mutations, _) in snapshots.items()}

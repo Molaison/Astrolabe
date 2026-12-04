@@ -353,7 +353,7 @@ def _convert_pdb_to_mol2_with_openbabel(
 ) -> None:
     """使用OpenBabel将PDB转换为mol2格式。"""
     cmd = [
-        global_config.obabel_path or "obabel",
+        global_config.runtime_resources.obabel_path or "obabel",
         str(pdb_path),
         "-O",
         str(mol2_path),
@@ -423,7 +423,7 @@ def generate_pyrosetta_params_commands(
         List of command strings to generate params files
     """
     commands: List[str] = []
-    script = getattr(global_config, "molfile_to_params", None)
+    script = global_config.runtime_resources.molfile_to_params
     if not script:
         raise RuntimeError(
             "molfile_to_params path is not configured; cannot generate PyRosetta params."
@@ -500,7 +500,7 @@ def _normalize_ccd_field(value: object) -> list[str]:
 
 
 def _infer_polymer_script_path() -> Path:
-    script = getattr(global_config, "molfile_to_params", None)
+    script = global_config.runtime_resources.molfile_to_params
     if not script:
         raise RuntimeError(
             "molfile_to_params path is not configured; cannot generate Rosetta polymer params."
@@ -1219,7 +1219,7 @@ def get_merged_ligand_resnames(
 
     try:
         configured_map = _normalize_ligand_resnames(
-            getattr(global_config, "ligand_resnames", None)
+            global_config.input_factory.ligand_resnames
         )
     except Exception:
         configured_map = {}
@@ -1548,7 +1548,7 @@ def _get_runtime_rosetta_builtin_residue_names() -> Optional[Set[str]]:
     """Try to load Rosetta built-in residue names using runtime config paths."""
 
     try:
-        molfile_path = getattr(global_config, "molfile_to_params", None)
+        molfile_path = global_config.runtime_resources.molfile_to_params
     except Exception:
         molfile_path = None
 
@@ -1815,7 +1815,7 @@ def _convert_smiles_to_mol2(smiles: str, mol2_path: Path, resname: str) -> None:
         
         # Convert SDF to mol2 using OpenBabel (for proper mol2 format with atom types)
         cmd = [
-            global_config.obabel_path or "obabel",
+            global_config.runtime_resources.obabel_path or "obabel",
             str(tmp_sdf_path),
             "-O",
             str(mol2_path),
@@ -2225,16 +2225,17 @@ def setup_extra_residues(
 
     这个函数替换原来的setup_extra_res函数。
     """
-    protomers = global_config.protomers
+    protomers = global_config.design_state.protomers
     nonstandard_aliases = _normalize_nonstandard_aliases(
-        getattr(global_config, "nonstandard_aliases", None)
+        global_config.nonstandard_residues.ptm_aliases
+        | global_config.nonstandard_residues.ligand_aliases
     )
     has_ligand_protomers = any(
         v.type in (ProtomerTypes.SMILES, ProtomerTypes.CCD) for _, v in protomers.items()
     )
     if extra_residue_params is None:
         try:
-            extra_residue_params = getattr(global_config, "extra_residue_params", None)
+            extra_residue_params = global_config.input_factory.extra_residue_params
         except RuntimeError:
             extra_residue_params = None
     if not has_ligand_protomers and not nonstandard_aliases and not extra_residue_params:
@@ -2242,7 +2243,7 @@ def setup_extra_residues(
         return {}
 
     merged_resname_map = get_merged_ligand_resnames(ligand_resnames)
-    output_dir = global_config.out_dir / "raw_model_results"
+    output_dir = global_config.runtime_resources.out_dir / "raw_model_results"
     explicit_params = _reuse_explicit_residue_params(
         extra_residue_params or (), protomers, nonstandard_aliases, merged_resname_map, output_dir,
     )
@@ -2264,7 +2265,7 @@ def setup_extra_residues(
             from astrolabe.utils.af3_compat import request_ccd
 
             try:
-                user_ccd = getattr(global_config, "user_ccd")
+                user_ccd = global_config.nonstandard_residues.custom_ccd
             except Exception:
                 user_ccd = None
             ccd_obj = request_ccd(user_ccd)

@@ -326,13 +326,13 @@ class _Worker:
             try:
                 prepared = self.run.prepare_pipeline_state(self.args, apply_initialization=False)
             finally:
-                self.pipeline_owner = global_config.build_runtime_context().get_const("resource_owner", None)
+                self.pipeline_owner = global_config.build_runtime_context().components.resource_owner
                 if self.pipeline_owner is not None:
                     self._cleanup.add(SimpleNamespace(shutdown=self._close_pipeline), "worker.pipeline")
             # requires_mutators initializers report pending even when replay was
             # disabled. Deliberately bypass load_pipeline_components/initializer.
             if prepared.initializer_pending:
-                global_config.init_const("initializer_result", None)
+                global_config.initializer_state.result = None
             self.loss, self.stages = self.run._initialize_pipeline_math(self.args, prepared)
             if tuple(self.stages.current_oligo) != self.assemblies:
                 raise ContractConflict("worker assemblies differ from configured stage")
@@ -345,7 +345,7 @@ class _Worker:
                     enabled_aliases=[alias],
                 )
                 self.constructor_count += 1
-                global_config.init_const("evaluators", self.evaluators)
+                global_config.components.evaluators = self.evaluators
                 self.evaluator = self.stages.current_evaluator
             self.run._initialize_pipeline_inputs(
                 self.args, self.loss, self.stages, include_predockers=role != "score",
@@ -440,13 +440,13 @@ class _Worker:
         for directory in (raw, root / "structures", root / "sequences"):
             directory.mkdir(parents=True, exist_ok=True)
         previous = (self.args.out_dir, self.args.raw_model_results_dir, self.args.seed)
-        global_previous = (global_config.out_dir, global_config.raw_model_results_dir)
+        global_previous = (global_config.runtime_resources.out_dir, global_config.runtime_resources.raw_model_results_dir)
         paths = []
         try:
             with open_dict(self.args):
                 self.args.out_dir, self.args.raw_model_results_dir, self.args.seed = root, raw, seed
-            global_config.update_const("out_dir", root)
-            global_config.update_const("raw_model_results_dir", raw)
+            global_config.runtime_resources.out_dir = root
+            global_config.runtime_resources.raw_model_results_dir = raw
             # Native evaluator implementations retain their constructor output_dir.
             # Preserve backend-specific suffixes inside the request directory.
             for evaluator in self.evaluators.values():
@@ -467,8 +467,8 @@ class _Worker:
                 setattr(evaluator, attribute, value)
             with open_dict(self.args):
                 self.args.out_dir, self.args.raw_model_results_dir, self.args.seed = previous
-            global_config.update_const("out_dir", global_previous[0])
-            global_config.update_const("raw_model_results_dir", global_previous[1])
+            global_config.runtime_resources.out_dir = global_previous[0]
+            global_config.runtime_resources.raw_model_results_dir = global_previous[1]
 
     def _read(self, path, task):
         try:
@@ -621,7 +621,7 @@ class _Worker:
             with self.context.activate(candidate, translation=self.translation, data=self.data):
                 with self._output(root, task["seed"]):
                     restore_random_state(self.data.get(_blob(raw_receipt["prediction_after_rng"]), design_codec))
-                    global_config.set_variable("step", task["step"])
+                    global_config.current_run_state.step = task["step"]
                     self.run._ensure_evaluation_complex_poses(self.args, scores, self.loss)
                     try:
                         measurement = measure_configured_scores(
@@ -715,7 +715,7 @@ class _Worker:
                 with self.context.activate(candidate, translation=self.translation, data=self.data):
                     with self._output(self.root / "requests" / request_hash, task["seed"]) as raw:
                         set_random_seeds(task["seed"])
-                        global_config.set_variable("step", task["step"])
+                        global_config.current_run_state.step = task["step"]
                         evaluation_started = time.perf_counter()
                         skip_poses = self.args.skip_complex_poses
                         try:

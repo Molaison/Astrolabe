@@ -221,9 +221,9 @@ class ESMIF1Mutator(Mutator):
         )
         mutation_input_features = {}
         protein_seqs = {
-            proto: global_config.protomers[proto].sequence
-            for proto in global_config.protomers
-            if global_config.protomers[proto].type == ProtomerTypes.PROTEIN
+            proto: global_config.design_state.protomers[proto].sequence
+            for proto in global_config.design_state.protomers
+            if global_config.design_state.protomers[proto].type == ProtomerTypes.PROTEIN
         }
         pdb_paths = evaluation_scores.complex_paths
 

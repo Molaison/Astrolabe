@@ -238,10 +238,10 @@ class HotspotReferenceAlignmentProcessor(StructureProcessor):
         return values
 
     def _score_context(self, evaluation_scores: Scores) -> Mapping[str, Any]:
-        loss_computer = getattr(global_config, "loss_computer", None)
+        loss_computer = global_config.components.loss_computer
         if loss_computer is None:
             raise ValueError(
-                "hotspot_reference_align requires global_config.loss_computer "
+                "hotspot_reference_align requires global_config.components.loss_computer "
                 "to resolve configured hotspot score terms."
             )
         score_context = getattr(loss_computer, "score_context", None)
@@ -286,7 +286,7 @@ class HotspotReferenceAlignmentProcessor(StructureProcessor):
             return str(self.binder_chain)
         try:
             spec = parse_binding_site(
-                getattr(global_config, "binding_site", None),
+                global_config.input_factory.binding_site,
                 oligo_name=oligo,
             )
         except Exception:
@@ -410,6 +410,6 @@ class HotspotReferenceAlignmentProcessor(StructureProcessor):
 
     def _current_step(self) -> int:
         try:
-            return int(global_config.step)
+            return int(global_config.current_run_state.step)
         except Exception:
             return 0

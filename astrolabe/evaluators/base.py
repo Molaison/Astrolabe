@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from abc import abstractmethod
 from copy import deepcopy
+import inspect
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -123,15 +124,37 @@ class Evaluator:
         """Translate one condition without dispatching the model."""
         raise UnsupportedCondition("no projection is implemented")
 
-    def _evaluate_core_projected(self, inputs, runtime_config):
+    def _evaluate_core_projected(self, inputs, runtime_config, *, observe_output=None):
         """Adapters provide sample evidence only when native identity is known."""
-        return self.evaluate(inputs, runtime_config), ()
+        method = self.evaluate
+        if observe_output is not None and "observe_output" in inspect.signature(method).parameters:
+            output = method(inputs, runtime_config, observe_output=observe_output)
+        else:
+            output = method(inputs, runtime_config)
+        return output, ()
 
     def _evaluate_core_projected_for_sample_loss(self, inputs, runtime_config, sample_directory, *, conditioned):
         """Use published Core coordinates unless the adapter can retain more."""
         return self._evaluate_core_projected(inputs, runtime_config)
 
     def evaluate(self, inputs=None, runtime_config=None, *, observe_output=None):
+        # Legacy/native call sites still enter through evaluate(). Ensure Core
+        # conditions use the same validate-project-dispatch boundary everywhere.
+        if isinstance(inputs, dict) and any(
+            isinstance(fold, CoreInput) and fold.conditions for fold in inputs.values()
+        ):
+            from astrolabe.evaluators.contract import EvaluationRequest
+
+            def evaluate_projected(projected, config):
+                method = self._evaluate_core_projected
+                if "observe_output" in inspect.signature(method).parameters:
+                    return method(projected, config, observe_output=observe_output)
+                return method(projected, config)
+
+            return self._evaluate_core(
+                EvaluationRequest(inputs, runtime_config or {}),
+                evaluate_projected=evaluate_projected,
+            ).scores
         # Facade work can include RPC, features and output conversion. Keep it
         # distinct from the native evaluator's prepare/infer/finalize stages.
         backend = type(self).__name__

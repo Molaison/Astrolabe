@@ -87,7 +87,7 @@ def _proton_proposal(request):
             normalized, base.protomers, budget=request.budget,
         )
         edits = {
-            (canonical_by_id[id(global_config.segments[name])], position): after
+            (canonical_by_id[id(global_config.design_state.segments[name])], position): after
             for name, (position, before, after, *_scores) in pending
         }
         projected = base.apply(edits)

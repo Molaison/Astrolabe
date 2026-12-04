@@ -17,11 +17,11 @@ def _autodock_penalty_metadata_path(*, out_dir: Path, step: int, oligo_name: str
 )
 def autodock_penalty(eval_result, penalty_value: float = 100.0):
     try:
-        out_dir = Path(global_config.out_dir)
+        out_dir = Path(global_config.runtime_resources.out_dir)
     except Exception:
         out_dir = Path(".")
     try:
-        step_value = int(global_config.step or 0)
+        step_value = int(global_config.current_run_state.step or 0)
     except Exception:
         step_value = 0
 

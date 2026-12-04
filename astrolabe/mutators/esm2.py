@@ -114,9 +114,9 @@ class ESM2Mutator(Mutator):
         )
         mutation_input_features = {}
         protein_seqs = {
-            proto: global_config.protomers[proto].sequence
-            for proto in global_config.protomers
-            if global_config.protomers[proto].type == ProtomerTypes.PROTEIN
+            proto: global_config.design_state.protomers[proto].sequence
+            for proto in global_config.design_state.protomers
+            if global_config.design_state.protomers[proto].type == ProtomerTypes.PROTEIN
         }
         batch_converter = self.alphabet.get_batch_converter()
         for oligo_name in evaluation_scores.names:
@@ -129,7 +129,7 @@ class ESM2Mutator(Mutator):
             for proto in oligo_name:
                 if proto in excluded_positions and proto in protein_seqs:
                     fixed_indices += [i + offset for i in excluded_positions[proto]]
-                    offset += len(global_config.protomers[proto].sequence)
+                    offset += len(global_config.design_state.protomers[proto].sequence)
 
             masked_sequence = ["<mask>"] * len(sequence)
 

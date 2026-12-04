@@ -317,7 +317,7 @@ def prepare_ordinary_dynamic(mutator, scores, runtime):
     from astrolabe.mutators.proposal_batch import _Base
     from astrolabe.mutators.proposal_contract import ProposalRequest
 
-    base = _Base(global_config.protomers, global_config.segment_manager.sampling_copy())
+    base = _Base(global_config.design_state.protomers, global_config.design_state.segment_manager.sampling_copy())
     request = ProposalRequest(
         mutator, base, scores, runtime, mutator.n_mutations(), 1, 0, None, None,
         int(runtime["step"]), 0,

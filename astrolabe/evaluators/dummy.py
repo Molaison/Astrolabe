@@ -106,7 +106,7 @@ class DummyEvaluator(Evaluator):
     @staticmethod
     def _protomers_from_global_or_inputs(inputs: Dict[str, Any]) -> dict[str, Any]:
         try:
-            protomers = getattr(global_config, "protomers", {}) or {}
+            protomers = global_config.design_state.protomers or {}
         except RuntimeError:
             protomers = {}
         if protomers:

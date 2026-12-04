@@ -197,7 +197,7 @@ def contact_pae(
             return frozen
     return _selected_pair_pae(
         eval_result, "contact_pae", options,
-        protomers=global_config.protomers if selector_protomers is None else selector_protomers,
+        protomers=global_config.design_state.protomers if selector_protomers is None else selector_protomers,
         alias=loss_alias,
     )
 
@@ -214,6 +214,6 @@ def interchain_pae(
     return _selected_pair_pae(
         eval_result, "interchain_pae",
         dict(left=left, right=right, direction=direction, reduction=reduction),
-        protomers=global_config.protomers if selector_protomers is None else selector_protomers,
+        protomers=global_config.design_state.protomers if selector_protomers is None else selector_protomers,
         alias=loss_alias,
     )

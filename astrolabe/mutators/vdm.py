@@ -224,18 +224,18 @@ def _literal_lineage(proto):
     offset = 0
     if (len(tokens) != len(proto.components) or len(tokens) != len(proto.components_slices) or
             len(set(proto.components)) != len(tokens) or
-            [name for name in global_config.segments if name in proto.components] != list(proto.components)):
+            [name for name in global_config.design_state.segments if name in proto.components] != list(proto.components)):
         raise ValueError("vdm_pair site_map lineage segment layout mismatch.")
     for token, component, span in zip(tokens, proto.components, proto.components_slices):
         is_fixed = token.startswith("+")
         sequence = token[1:] if is_fixed else token
         if not sequence or set(sequence) - CANONICAL_AA:
             raise ValueError("NEED_DECISION: vdM site_map lineage supports only literal startup seqs, with native + protection.")
-        segment = global_config.segments[component]
+        segment = global_config.design_state.segments[component]
         stop = offset + len(sequence)
         if (span.start != offset or span.stop != stop or span.step is not None or
                 len(segment.sequence) != len(sequence) or segment.is_fixed != is_fixed or
-                global_config.segment_manager.segments.get(component) is not segment):
+                global_config.design_state.segment_manager.segments.get(component) is not segment):
             raise ValueError("vdm_pair site_map lineage segment layout/protection mismatch.")
         root.append(sequence)
         fixed.extend(range(offset, stop) if is_fixed else [])
@@ -486,7 +486,7 @@ class VdmPairMutator(Mutator):
         for p in dict.fromkeys(name):
             if p == features["binder_protomer"]:
                 continue
-            proto = global_config.protomers[p]
+            proto = global_config.design_state.protomers[p]
             root, identity = _literal_lineage(proto)
             if (str(proto.sequence) != root or np.asarray(proto.mutable_mask).any() or
                     str(proto.mutated_sequence) != root):
@@ -503,7 +503,7 @@ class VdmPairMutator(Mutator):
 
     def _check_site_source(self, features):
         if self.site_map_path is not None:
-            proto = global_config.protomers[features["binder_protomer"]]
+            proto = global_config.design_state.protomers[features["binder_protomer"]]
             sites, source = self._mapped_sites(features["sequence"], proto)
             if features.get("site_source") != source:
                 raise ValueError("vdm_pair site_map source changed after preparation.")
@@ -557,7 +557,7 @@ class VdmPairMutator(Mutator):
             raise ValueError(f"vdm_pair requires exactly one active complex; got {names!r}.")
         name = names[0]
         active = evaluation_scores.filter_by_oligomer(names)
-        all_protomers = global_config.protomers
+        all_protomers = global_config.design_state.protomers
         if any(p not in all_protomers for p in name):
             raise ValueError("vdm_pair active complex references an unknown protomer.")
         chains = [(int_id_to_str_id(i + 1), p) for i, p in enumerate(name)]
@@ -603,10 +603,10 @@ class VdmPairMutator(Mutator):
         for i, aa in enumerate(sequence):
             if (self.preserve_disulfides and aa == "C") or (self.protect_gly_pro and aa in "GP"):
                 mask[i] = False
-        occurrences = Counter(id(global_config.segments[s]) for p in all_protomers.values() for s in p.components)
+        occurrences = Counter(id(global_config.design_state.segments[s]) for p in all_protomers.values() for s in p.components)
         for i in np.flatnonzero(mask):
             segment_name, _ = _segment_site(proto, int(i))
-            if occurrences[id(global_config.segments[segment_name])] != 1:
+            if occurrences[id(global_config.design_state.segments[segment_name])] != 1:
                 raise ValueError("vdm_pair cannot mutate shared or aliased segments.")
         structure_path = active.complex_paths.get(name)
         if not structure_path:
@@ -639,7 +639,7 @@ class VdmPairMutator(Mutator):
             anchor = self.anchor
             if anchor == "binding_site":
                 try:
-                    binding_site = global_config.binding_site
+                    binding_site = global_config.input_factory.binding_site
                 except RuntimeError:
                     binding_site = None
                 binding_site = parse_binding_site(binding_site, oligo_name=name)
@@ -712,7 +712,7 @@ class VdmPairMutator(Mutator):
             normalized_sites.append({"chain": chain_map[site_chain], "position": None if pos is None else int(pos),
                 "residue_type": residue_type, "sequence": seq_policy, "sidechain": sidechain})
         excluded_aas = sorted({TOKEN_TO_CANONICAL_AA[t] for t in
-                               tokens_for_excluded_aas(global_config.exclude_AA)
+                               tokens_for_excluded_aas(global_config.mutation_policy.excluded_amino_acids)
                                if t in TOKEN_TO_CANONICAL_AA})
         parameters = copy.deepcopy(self.parameters)
         parameters.setdefault("protect_gly_pro", self.protect_gly_pro)
@@ -917,12 +917,12 @@ class VdmPairMutator(Mutator):
             raise ValueError("vdm_pair joint proposal exceeds max_edits/native mutation budget; refusing truncation.")
         if any(to_aa in features["excluded_aas"] for _, _, to_aa in edits):
             raise ValueError("vdm_pair joint proposal introduces an excluded amino acid.")
-        manager = global_config.segment_manager if mutation_manager is None else mutation_manager
+        manager = global_config.design_state.segment_manager if mutation_manager is None else mutation_manager
         pending, records, claimed = [], [], set()
         for pos, old, new in edits:
             segment_name, site = _segment_site(proto, pos)
             segment = manager.segments[segment_name]
-            if mutation_manager is None and global_config.segments[segment_name] is not segment:
+            if mutation_manager is None and global_config.design_state.segments[segment_name] is not segment:
                 raise ValueError("vdm_pair segment_manager identity mismatch.")
             key = (id(segment), site)
             if key in claimed or any(int(m[0]) == site for m in segment.mutations or []):
@@ -937,7 +937,7 @@ class VdmPairMutator(Mutator):
         # Count physical queued sites once, including aliases and other mutators.
         queued = {(id(s), int(m[0])) for s in manager.unique_segments.values()
                   for m in s.mutations or []}
-        if pending and len(queued) + len(pending) > int(global_config.mutation_num):
+        if pending and len(queued) + len(pending) > int(global_config.current_run_state.mutation_num):
             raise ValueError("vdm_pair combined queue exceeds native global mutation budget.")
         projected = list(designed)
         for component, span in zip(proto.components, proto.components_slices):
@@ -974,7 +974,7 @@ class VdmPairMutator(Mutator):
         if telemetry["status"] == "proposed":
             from astrolabe.mutators.vdm_pair_set_roles import build_vdm_pair_set_roles
             roles = build_vdm_pair_set_roles(oligo_name=name, features=features,
-                                              telemetry=telemetry, protomers=global_config.protomers)
+                                              telemetry=telemetry, protomers=global_config.design_state.protomers)
         # All validation precedes the one native write. Roll back only touched
         # queues if a manager implementation raises or fails to retain the pair.
         snapshots = {id(manager.segments[s]): (manager.segments[s],

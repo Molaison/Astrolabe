@@ -77,7 +77,7 @@ def _resolve_residue_set(raw_aa_set) -> list[str]:
 
     excluded = {
         str(residue or "").strip().upper()
-        for residue in (getattr(global_config, "exclude_AA", []) or [])
+        for residue in (global_config.mutation_policy.excluded_amino_acids or [])
         if str(residue or "").strip()
     }
     residues = [aa for aa in CANONICAL_AMINO_ACIDS if aa not in excluded]
@@ -147,7 +147,7 @@ class XMixMutator(Mutator):
                 site = self._map_global_to_segment(protomer, position)
                 if site is not None:
                     segment_name, offset = site
-                    segment = global_config.segments[segment_name]
+                    segment = global_config.design_state.segments[segment_name]
                     candidates.setdefault((id(segment), offset), (proto_name, position))
 
         sites = list(candidates.values())
@@ -252,7 +252,7 @@ class XMixMutator(Mutator):
                 )
 
         if planned_mutations:
-            manager = global_config.segment_manager if mutation_manager is None else mutation_manager
+            manager = global_config.design_state.segment_manager if mutation_manager is None else mutation_manager
             manager.add_mutations(
                 planned_mutations,
                 len(planned_mutations),

@@ -344,90 +344,76 @@ def _suppress_external_logging() -> None:
 
 
 def initialize_global_config(args) -> None:
-    """Initialize global configuration constants."""
-    nonstandard_aliases, user_ccd = build_nonstandard_aliases_and_user_ccd(
+    """Populate the distinct owners from the effective task and environment config."""
+    from astrolabe.core.nonstandard_residues import NonstandardResidueDefinitions
+
+    aliases, custom_ccd = build_nonstandard_aliases_and_user_ccd(
         getattr(args, "nonstandard_residues", None)
     )
-    try:
-        named_files = global_config.named_files
-    except RuntimeError:
-        named_files = {}
     direct_user_ccd = getattr(args, "user_ccd", None)
     if direct_user_ccd:
         direct_user_ccd = str(direct_user_ccd)
-        direct_user_ccd_path = None
+        path = None
         if "\n" not in direct_user_ccd and not direct_user_ccd.lstrip().startswith("data_"):
-            direct_user_ccd_path = pathlib.Path(direct_user_ccd).expanduser()
-        if direct_user_ccd_path is not None and direct_user_ccd_path.exists():
-            direct_user_ccd = direct_user_ccd_path.read_text(encoding="utf-8")
-        user_ccd = (
-            f"{str(user_ccd).rstrip()}\n{direct_user_ccd.strip()}\n"
-            if user_ccd
-            else direct_user_ccd
-        )
-    use_metropolis_acceptance = bool(
-        getattr(args, "use_metropolis_acceptance", False)
-    )
-    initial_temperature = (
-        args.initial_temperature if use_metropolis_acceptance else None
-    )
-    config_items = {
-        "exclude_AA": args.exclude_AA,
-        "covalent_bonds": getattr(args, "covalent_bonds", None),
-        "protomers": {},
-        "segments": {},
-        "named_files": named_files,
-        "mutable_protomers": {},
-        "segment_manager": SegmentManager(),
-        "initial_temperature": initial_temperature,
-        "out_dir": args.out_dir,
-        "raw_model_results_dir": args.raw_model_results_dir,
-        "is_debug": getattr(args, "debug", False),
-        "use_metropolis_acceptance": use_metropolis_acceptance,
-        "enable_pyrosetta": getattr(args, "enable_pyrosetta", False),
-        "skip_complex_poses": getattr(args, "skip_complex_poses", False),
-        "allow_mmcif_pdb_fallback": getattr(args, "allow_mmcif_pdb_fallback", False),
-        "per_residue_scores": getattr(args, "per_residue_scores", None),
-        "pre_eval_hooks": getattr(args, "pre_eval_hooks", None),
-        # Optional: Protenix per-run pocket/contact constraints (soft guidance).
-        # Stored on global_config so evaluators can access without threading args through.
-        "protenix_constraint": getattr(args, "protenix_constraint", None),
-        # Optional: binder/target binding-site spec (used to generate backend constraints).
-        "binding_site": getattr(args, "binding_site", None),
-        # Optional: runtime-derived binder/target binding-site spec. Predockers can
-        # update this after initialization, so evaluator setup uses the explicit
-        # enable flag to select constraint-capable checkpoints up front.
-        "dynamic_binding_site": None,
-        "dynamic_binding_site_enabled": bool(
-            getattr(args, "dynamic_binding_site_enabled", False)
-        ),
-        # Optional: explicit Chai pairwise restraint rows or per-oligomer row mapping.
-        "chai_restraints": getattr(args, "chai_restraints", None),
-        # Optional: channel-specific runtime metadata for RF3 / HOLE workflows.
-        "channel": getattr(args, "channel", None),
-        # Optional: cyclic peptide / bond constraints.
-        "cyclization": getattr(args, "cyclization", None),
-        # Optional: map ligand entity/protomer to Rosetta params name.
-        "ligand_resnames": getattr(args, "ligand_resnames", None),
-        # Optional: alias->[ccd_id,parent_aa] map for nonstandard PTM tokens.
-        "nonstandard_aliases": nonstandard_aliases,
-        # Optional: user-provided CCD mmCIF text injected into AF3 Ccd(user_ccd=...).
-        "user_ccd": user_ccd,
-    }
+            path = pathlib.Path(direct_user_ccd).expanduser()
+        if path is not None and path.exists():
+            direct_user_ccd = path.read_text(encoding="utf-8")
+        custom_ccd = (f"{str(custom_ccd).rstrip()}\n{direct_user_ccd.strip()}\n"
+                      if custom_ccd else direct_user_ccd)
 
-    for key in ("hole_path", "hole_radius_file"):
-        config_items[key] = (
-            OmegaConf.select(args, key, throw_on_resolution_failure=False)
-            if OmegaConf.is_config(args)
-            else getattr(args, key, None)
-        )
-    for key, value in config_items.items():
-        global_config.init_const(key, value)
-    try:
-        global_config.get_const("named_files")
-    except RuntimeError:
-        global_config.init_const("named_files", {})
+    use_metropolis = bool(getattr(args, "use_metropolis_acceptance", False))
+    design = global_config.design_state
+    design.protomers = {}
+    design.mutable_protomers = {}
+    design.segments = {}
+    design.segment_manager = SegmentManager()
+    design.predefined_statement = {}
+    initializer = global_config.initializer_state
+    initializer.named_files = initializer.named_files or {}
+    initializer.structure_references = None
+    initializer.reference_selection = None
+    initializer.result = None
 
+    global_config.input_factory.reset_from_task(args)
+    global_config.current_run_state.dynamic_binding_site = None
+    global_config.nonstandard_residues = NonstandardResidueDefinitions.from_aliases_and_ccd(aliases, custom_ccd)
+
+    global_config.mutation_policy.excluded_amino_acids = list(args.exclude_AA or ())
+    global_config.decision_policy.use_metropolis_acceptance = use_metropolis
+    global_config.decision_policy.initial_temperature = args.initial_temperature if use_metropolis else None
+    resources = global_config.runtime_resources
+    resources.out_dir = args.out_dir
+    resources.raw_model_results_dir = args.raw_model_results_dir
+    resources.is_debug = bool(getattr(args, "debug", False))
+    resources.enable_pyrosetta = bool(getattr(args, "enable_pyrosetta", False))
+    resources.skip_complex_poses = bool(getattr(args, "skip_complex_poses", False))
+    resources.allow_mmcif_pdb_fallback = bool(getattr(args, "allow_mmcif_pdb_fallback", False))
+    for name in ("hole_path", "hole_radius_file"):
+        value = OmegaConf.select(args, name, throw_on_resolution_failure=False) if OmegaConf.is_config(args) else getattr(args, name, None)
+        setattr(resources, name, value)
+    for name in ("obabel_path", "molfile_to_params", "dssp_path", "usalign_path", "ananas_path"):
+        setattr(resources, name, getattr(args, name, None))
+
+    current = global_config.current_run_state
+    current.seed = getattr(args, "seed", None)
+    current.step = 0
+    current.ignored_complexes = []
+    current.negative_design_complexes = []
+    current.mutation_num = None
+    current.pore_bottleneck_activation_index = None
+    current.num_tokens = {}
+    components = global_config.components
+    components.stage_manager = None
+    components.loss_computer = None
+    components.predockers = {}
+    components.mutators = {}
+    components.evaluators = {}
+    components.decisions = None
+    components.evaluation_journal = None
+    components.resource_owner = None
+    components.proposal_supply = None
+    components.ordinary_mutation_proposals = None
+    components.pre_eval_hooks = getattr(args, "pre_eval_hooks", None)
 
 def setup_protomers(args) -> None:
     """Initialize protomers from sequence configurations."""
@@ -438,16 +424,17 @@ def setup_protomers(args) -> None:
             args.types.get(proto, "protein"),
             args.homologies.get(proto),
         )
-        global_config.protomers[proto] = protomer
+        global_config.design_state.protomers[proto] = protomer
 
         if protomer.type in MutableTypes:
-            global_config.mutable_protomers[proto] = protomer
+            global_config.design_state.mutable_protomers[proto] = protomer
 
 
 def _validate_nonstandard_backend_compat(args, stage_manager) -> None:
     try:
-        aliases = getattr(global_config, "nonstandard_aliases")
-    except Exception:
+        aliases = (global_config.nonstandard_residues.ptm_aliases
+                   | global_config.nonstandard_residues.ligand_aliases)
+    except AttributeError:
         aliases = {}
     if not aliases:
         return
@@ -490,7 +477,7 @@ def apply_cyclization(args) -> None:
     if spec is None:
         return
 
-    protomers = global_config.protomers
+    protomers = global_config.design_state.protomers
     protomer_lengths = {name: len(p.sequence) for name, p in protomers.items()}
     resolved = resolve_cyclization_bonds(spec, protomer_lengths=protomer_lengths)
 
@@ -536,14 +523,14 @@ def _initializer_config(args):
 def _collect_random_protein_segments():
     """Collect protein segments that were created from numeric random ranges."""
     plan = {}
-    for proto_name, protomer in global_config.protomers.items():
+    for proto_name, protomer in global_config.design_state.protomers.items():
         if protomer.type != ProtomerTypes.PROTEIN:
             continue
 
         mutable_mask = protomer.mutable_mask
         segment_plan = []
         for idx, segment_name in enumerate(protomer.components):
-            segment = global_config.segments.get(segment_name)
+            segment = global_config.design_state.segments.get(segment_name)
             if segment is None:
                 continue
             if not getattr(segment, "initialized_from_random", False):
@@ -565,14 +552,14 @@ def _collect_random_protein_segments():
 def _collect_mutable_protein_segments():
     """Collect every mutable protein segment for structure-based initialization."""
     plan = {}
-    for proto_name, protomer in global_config.protomers.items():
+    for proto_name, protomer in global_config.design_state.protomers.items():
         if protomer.type != ProtomerTypes.PROTEIN:
             continue
 
         mutable_mask = protomer.mutable_mask
         segment_plan = []
         for idx, segment_name in enumerate(protomer.components):
-            segment = global_config.segments.get(segment_name)
+            segment = global_config.design_state.segments.get(segment_name)
             if segment is None:
                 continue
             segment_slice = protomer.components_slices[idx]
@@ -707,7 +694,7 @@ def _resolve_aa_set_initializer_config(
         segment_name = str(segment_ref or "").strip()
         if not segment_name:
             raise ValueError("initializer.sampling.aa_set.segments contains an empty segment name.")
-        segment = global_config.segments.get(segment_name)
+        segment = global_config.design_state.segments.get(segment_name)
         if segment is None:
             raise ValueError(
                 f"initializer.sampling.aa_set.segments references unknown segment {segment_name!r}."
@@ -719,14 +706,14 @@ def _resolve_aa_set_initializer_config(
 
 def _collect_unique_random_protein_segments():
     plan = {}
-    for proto_name, protomer in global_config.protomers.items():
+    for proto_name, protomer in global_config.design_state.protomers.items():
         if protomer.type != ProtomerTypes.PROTEIN:
             continue
 
         locked = set(getattr(protomer, "locked_positions", frozenset()))
         segment_plan: dict[int, tuple[str, object, set[int]]] = {}
         for idx, segment_name in enumerate(protomer.components):
-            segment = global_config.segments.get(segment_name)
+            segment = global_config.design_state.segments.get(segment_name)
             if segment is None:
                 continue
             if not getattr(segment, "initialized_from_random", False):
@@ -886,7 +873,7 @@ def _apply_aa_set_initializer(args) -> None:
 
     init_cfg = _initializer_config(args)
     if init_cfg.get("aa_set") is None:
-        default_residues = [aa for aa in "ACDEFGHIKLMNPQRSTVWY" if aa not in global_config.exclude_AA]
+        default_residues = [aa for aa in "ACDEFGHIKLMNPQRSTVWY" if aa not in global_config.mutation_policy.excluded_amino_acids]
         segment_residues_by_id = {}
     else:
         default_residues, segment_residues_by_id = _resolve_aa_set_initializer_config(init_cfg["aa_set"])
@@ -937,7 +924,7 @@ def _apply_mask_mix_initializer(args) -> None:
             set(random.sample(protomer_positions, k=mask_count)) if mask_count else set()
         )
         for segment_name, seg_slice, mutable_positions in segments:
-            segment = global_config.segments.get(segment_name)
+            segment = global_config.design_state.segments.get(segment_name)
             if segment is None:
                 continue
             tokens = list(segment.sequence)
@@ -974,7 +961,7 @@ def _apply_pssm_initializer(args) -> None:
 
     updated_segments = 0
     for proto_name, segments in random_plan.items():
-        protomer = global_config.protomers.get(proto_name)
+        protomer = global_config.design_state.protomers.get(proto_name)
         if protomer is None:
             continue
         rows = _normalize_protomer_pssm_rows(
@@ -983,7 +970,7 @@ def _apply_pssm_initializer(args) -> None:
             expected_length=protomer.length,
         )
         for segment_name, seg_slice, mutable_positions in segments:
-            segment = global_config.segments.get(segment_name)
+            segment = global_config.design_state.segments.get(segment_name)
             if segment is None:
                 continue
             tokens = list(segment.sequence)
@@ -1029,7 +1016,7 @@ def _apply_dplm_initializer(args):
     active_error = None
     try:
         for index, (proto_name, segments) in enumerate(plan.items()):
-            protomer = global_config.protomers[proto_name]
+            protomer = global_config.design_state.protomers[proto_name]
             masked = list(protomer.sequence)
             for _name, _slice, positions in segments:
                 for position in positions:
@@ -1058,7 +1045,7 @@ def _apply_dplm_initializer(args):
                 raise ValueError(f"DPLM {proto_name}: native output violates tied positions")
             request.update(status="selected", selected_sample_index=samples.index(selected))
             for name, segment_slice, positions in segments:
-                segment = global_config.segments[name]
+                segment = global_config.design_state.segments[name]
                 proposed = list(segment.sequence)
                 for position in positions:
                     proposed[position - segment_slice.start] = selected[position]
@@ -1086,7 +1073,7 @@ def _apply_dplm_initializer(args):
         finally:
             path.write_text(json.dumps(component, indent=2) + "\n")
     for name, sequence in updates.values():
-        segment = global_config.segments[name]
+        segment = global_config.design_state.segments[name]
         segment.sequence = sequence
         segment.initialized_from_random = False
     from astrolabe.initializers.base import InitializerResult
@@ -1098,7 +1085,7 @@ def reinitialize_random_segments_with_dplm(args) -> None:
         return
     from astrolabe.initializers.config import normalize_construction_config
     normalize_construction_config(args)
-    apply_initializer(args, mutators=global_config.mutators)
+    apply_initializer(args, mutators=global_config.components.mutators)
 
 
 def build_initializer(args, *, mutators=None):
@@ -1153,7 +1140,7 @@ def apply_initializer(args, *, mutators=None):
     receipt.parent.mkdir(parents=True, exist_ok=True)
     if receipt.exists():
         raise RuntimeError(f"Initialization already has a receipt at {receipt}; it cannot authorize an automatic replay")
-    before = {name: proto.sequence for name, proto in global_config.protomers.items()}
+    before = {name: proto.sequence for name, proto in global_config.design_state.protomers.items()}
     run_id = global_config.build_runtime_context().run_id
     numeric_sampling = mode == "sequence_sampling" or args.initializer.get("generator") == "dplm"
     site_plan = (_collect_unique_random_protein_segments() if numeric_sampling
@@ -1165,7 +1152,7 @@ def apply_initializer(args, *, mutators=None):
         sites = set()
         for segments in site_plan.values():
             for name, segment_slice, positions in segments:
-                sites.update((id(global_config.segments[name]), int(position - segment_slice.start)) for position in positions)
+                sites.update((id(global_config.design_state.segments[name]), int(position - segment_slice.start)) for position in positions)
         mutable_sites = len(sites)
     record = {
         "protocol": "astrolabe.initialization.v1", "kind": mode,
@@ -1183,7 +1170,7 @@ def apply_initializer(args, *, mutators=None):
         with event_span(logger=logger, component="initializer", alias=mode,
                         stage="initialization", step=0, detail=initializer.__class__.__name__) as span:
             result = initializer.apply()
-            sequences = {name: proto.sequence for name, proto in global_config.protomers.items()}
+            sequences = {name: proto.sequence for name, proto in global_config.design_state.protomers.items()}
             result = replace(result, sequences=sequences)
             span.finish(artifact=result.structure_path or receipt, result=mode, sequence_count=len(sequences))
         record.update(status="completed", sequences=sequences,
@@ -1193,7 +1180,7 @@ def apply_initializer(args, *, mutators=None):
         from astrolabe.design.runtime import outcome_is_unknown
         record.update(status="unknown" if outcome_is_unknown(error) else "failed",
                       error=f"{type(error).__name__}: {error}",
-                      partial_sequences={name: proto.sequence for name, proto in global_config.protomers.items()})
+                      partial_sequences={name: proto.sequence for name, proto in global_config.design_state.protomers.items()})
         receipt.write_text(json.dumps(record, indent=2) + "\n")
         raise
     receipt.write_text(json.dumps(record, indent=2) + "\n")
@@ -1363,9 +1350,12 @@ def _needs_molfile_to_params(args) -> bool:
         return False
     has_smiles_or_ccd = any(
         p.type in (ProtomerTypes.SMILES, ProtomerTypes.CCD)
-        for p in global_config.protomers.values()
+        for p in global_config.design_state.protomers.values()
     )
-    has_nonstandard_aliases = bool(getattr(global_config, "nonstandard_aliases", {}) or {})
+    has_nonstandard_aliases = bool(
+        global_config.nonstandard_residues.ptm_aliases
+        or global_config.nonstandard_residues.ligand_aliases
+    )
     return bool(has_smiles_or_ccd or has_nonstandard_aliases)
 
 
@@ -1380,7 +1370,7 @@ def _init_pyrosetta_runtime(structure_files=None) -> None:
         with open(os.devnull, "w") as fnull:
             with redirect_stdout(fnull), redirect_stderr(fnull):
                 param_files = list(
-                    pathlib.Path(global_config.out_dir).glob("raw_model_results/*.params")
+                    pathlib.Path(global_config.runtime_resources.out_dir).glob("raw_model_results/*.params")
                 )
                 extra_res = (
                     f" -extra_res_fa {' '.join(str(i) for i in param_files)}"
@@ -1438,8 +1428,10 @@ def _loss_computer_needs_post_eval_hook(loss_computer: LossEngine | None) -> boo
 
 def _global_config_bool(name: str, default: bool = False) -> bool:
     try:
-        return bool(getattr(global_config, name))
-    except RuntimeError:
+        if name == "enable_pyrosetta":
+            return bool(global_config.runtime_resources.enable_pyrosetta)
+        raise KeyError(name)
+    except (RuntimeError, KeyError):
         return default
 
 
@@ -1453,7 +1445,7 @@ def _sync_enable_pyrosetta_from_loss_computer(
         setattr(args, "enable_pyrosetta", True)
     if not _global_config_bool("enable_pyrosetta", False):
         try:
-            global_config.update_const("enable_pyrosetta", True)
+            global_config.runtime_resources.enable_pyrosetta = True
         except RuntimeError:
             pass
     return True
@@ -1480,7 +1472,7 @@ def _current_loss_computer(loss_computer: LossEngine | None) -> LossEngine | Non
     if loss_computer is not None:
         return loss_computer
     try:
-        return global_config.get_const("loss_computer")
+        return global_config.components.loss_computer
     except RuntimeError:
         return None
 
@@ -1563,8 +1555,8 @@ def _apply_post_eval_hooks(
     scheduling = _evaluation_scheduling_config(args)
     if not bool(_config_get(scheduling, "overlap_cpu_postprocess", False)):
         _init_pyrosetta_runtime(structure_files=evaluation_result.complex_paths)
-    step = int(runtime_config.get("step", getattr(global_config, "step", 0)) or 0)
-    out_dir = global_config.out_dir / "structures" / "post_eval_hooks"
+    step = int(runtime_config.get("step", global_config.current_run_state.step) or 0)
+    out_dir = global_config.runtime_resources.out_dir / "structures" / "post_eval_hooks"
     evaluation_result = rosetta_minimize.apply_rosetta_minimize_hook(
         evaluation_result,
         hook,
@@ -1648,18 +1640,16 @@ def prepare_pipeline_state(
     normalize_construction_config(args)
     initialize_global_config(args)
     resource_owner = ResourceOwner()
-    global_config.init_const("resource_owner", resource_owner)
-    global_config.init_const(
-        "evaluation_journal", EvaluationJournal(str(pathlib.Path(args.out_dir).resolve()))
-    )
+    global_config.components.resource_owner = resource_owner
+    global_config.components.evaluation_journal = EvaluationJournal(str(pathlib.Path(args.out_dir).resolve()))
     runtime_context = global_config.build_runtime_context()
     setup_protomers(args)
     apply_cyclization(args)
     from astrolabe.structure_references import StructureReferences
-    global_config.init_const("structure_references", StructureReferences(OmegaConf.to_container(args.structure_references, resolve=True)))
+    global_config.initializer_state.structure_references = StructureReferences(OmegaConf.to_container(args.structure_references, resolve=True))
     if args.initializer.kind == "from_mutator":
         # Validate the selected reference before constructing its native Mutator.
-        global_config.structure_references.resolve(args.initializer.structure).validate_sequences()
+        global_config.initializer_state.structure_references.resolve(args.initializer.structure).validate_sequences()
 
     mode = _resolve_initializer_mode(args)
     from astrolabe.initializers.registry import InitializerRegistry
@@ -1677,7 +1667,7 @@ def prepare_pipeline_state(
         if apply_initialization
         else None
     )
-    global_config.init_const("initializer_result", initializer_result)
+    global_config.initializer_state.result = initializer_result
     return PreparedPipelineState(
         runtime_context=runtime_context,
         initializer_mode=mode,
@@ -1691,14 +1681,14 @@ def _initialize_pipeline_math(args, prepared):
         args.loss,
         runtime_context=prepared.runtime_context,
     )
-    global_config.init_const("loss_computer", loss_computer)
+    global_config.components.loss_computer = loss_computer
     stage_manager = StageManager(
         args.stages,
         loss_computer=loss_computer,
         runtime_context=prepared.runtime_context,
     )
     _sync_enable_pyrosetta_from_loss_computer(args, loss_computer)
-    global_config.init_const("stage_manager", stage_manager)
+    global_config.components.stage_manager = stage_manager
     _validate_nonstandard_backend_compat(args, stage_manager)
     return loss_computer, stage_manager
 
@@ -1715,16 +1705,16 @@ def _initialize_pipeline_inputs(
         num_tokens = calculate_token_numbers(
             construct_standard_input(stage_manager.all_oligos, args.seed)
         )
-    global_config.init_const("num_tokens", num_tokens)
-    global_config.set_variable("step", 0)
+    global_config.current_run_state.num_tokens = num_tokens
+    global_config.current_run_state.step = 0
 
     if include_predockers:
         initialize_predockers(args.predocker,
-                              resource_owner=global_config.get_const("resource_owner"))
+                              resource_owner=global_config.components.resource_owner)
     else:
-        global_config.init_const("predockers", {})
+        global_config.components.predockers = {}
     # -------------------------
-    global_config.init_const("obabel_path", args.obabel_path)
+    global_config.runtime_resources.obabel_path = args.obabel_path
     needs_molfile_to_params = _needs_molfile_to_params(args)
     if needs_molfile_to_params:
         if OmegaConf.is_missing(args, "molfile_to_params") or not args.molfile_to_params:
@@ -1733,13 +1723,13 @@ def _initialize_pipeline_inputs(
                 "and the design includes SMILES/CCD protomers. Set GH_MOLFILE_TO_PARAMS to "
                 "point to Rosetta's molfile_to_params.py, or disable PyRosetta / remove ligands."
             )
-        global_config.init_const("molfile_to_params", args.molfile_to_params)
+        global_config.runtime_resources.molfile_to_params = args.molfile_to_params
     else:
         # Avoid resolving missing mandatory values for tasks that don't need Rosetta.
-        global_config.init_const("molfile_to_params", None)
-    global_config.init_const("dssp_path", getattr(args, "dssp_path", None))
-    global_config.init_const("usalign_path", getattr(args, "usalign_path", None))
-    global_config.init_const("ananas_path", getattr(args, "ananas_path", None))
+        global_config.runtime_resources.molfile_to_params = None
+    global_config.runtime_resources.dssp_path = getattr(args, "dssp_path", None)
+    global_config.runtime_resources.usalign_path = getattr(args, "usalign_path", None)
+    global_config.runtime_resources.ananas_path = getattr(args, "ananas_path", None)
     selection = getattr(args, "reference_selection", None)
     if selection is not None and bool(selection.get("hotspot_gate", {}).get("enabled", False)):
         _init_pyrosetta_runtime()
@@ -1747,7 +1737,7 @@ def _initialize_pipeline_inputs(
         selection,
         loss_computer=loss_computer,
     )
-    global_config.init_const("reference_selection", reference_selection)
+    global_config.initializer_state.reference_selection = reference_selection
 
     # Materialize standalone ligand files before the first RF3 evaluation so
     # fixed_ligand inputs can use a complete conformer source instead of a
@@ -1815,7 +1805,7 @@ class LazyEvaluatorMap(Mapping):
                     if name in self._constructing:
                         raise RuntimeError(f"Evaluator {name!r} initialization is already in progress")
                 try:
-                    resource_owner = global_config.get_const("resource_owner")
+                    resource_owner = global_config.components.resource_owner
                 except RuntimeError:
                     resource_owner = None
                 self._constructing.update(selected)
@@ -1874,16 +1864,16 @@ def _load_pipeline_components(args, prepared, *, evaluator_factory=None):
     mutators = prepared.mutators
     if prepared.initializer_pending:
         mutators = build_mutators(args.mutator, args.raw_model_results_dir,
-                                  resource_owner=global_config.get_const("resource_owner"))
-        global_config.init_const("mutators", mutators)
+                                  resource_owner=global_config.components.resource_owner)
+        global_config.components.mutators = mutators
         initializer_result = apply_initializer(args, mutators=mutators)
-        global_config.init_const("initializer_result", initializer_result)
+        global_config.initializer_state.result = initializer_result
 
     # Initialize components
     if mutators is None:
         mutators = build_mutators(args.mutator, args.raw_model_results_dir,
-                                  resource_owner=global_config.get_const("resource_owner"))
-        global_config.init_const("mutators", mutators)
+                                  resource_owner=global_config.components.resource_owner)
+        global_config.components.mutators = mutators
     loss_computer, stage_manager = _initialize_pipeline_math(args, prepared)
     evaluators = (evaluator_factory or LazyEvaluatorMap)(
         args.evaluator,
@@ -1891,7 +1881,7 @@ def _load_pipeline_components(args, prepared, *, evaluator_factory=None):
         stage_manager.all_oligos,
         enabled_aliases=getattr(args.evaluator, "enabled_aliases", None),
     )
-    global_config.init_const("evaluators", evaluators)
+    global_config.components.evaluators = evaluators
 
     inputs = _initialize_pipeline_inputs(args, loss_computer, stage_manager)
     return loss_computer, stage_manager, inputs
@@ -1925,7 +1915,7 @@ def _prepare_reference_selection_runtime(
 
 def _current_stage_name() -> str | None:
     try:
-        stage_manager = global_config.stage_manager
+        stage_manager = global_config.components.stage_manager
     except RuntimeError:
         return None
     if stage_manager is None:
@@ -2207,7 +2197,7 @@ def _evaluation_result_event_fields(evaluation_result: Any) -> dict[str, Any]:
 
 def _evaluation_journal():
     try:
-        return global_config.get_const("evaluation_journal")
+        return global_config.components.evaluation_journal
     except (RuntimeError, ValueError):
         return None
 
@@ -2217,7 +2207,7 @@ def _execution_stage_name():
     if journal is not None and journal.has_execution_stage:
         return journal.current_execution_stage
     try:
-        manager = global_config.stage_manager
+        manager = global_config.components.stage_manager
     except RuntimeError:
         return None
     gate = getattr(manager, "transition_consistency_gate_context", None)
@@ -2524,10 +2514,10 @@ def execute_mutation_step_continuation(
         try:
             if ordinary_proposals is not None:
                 return ordinary_proposals.mutate(
-                    mutator, global_config.mutable_protomers, evaluation_result, runtime_config,
+                    mutator, global_config.design_state.mutable_protomers, evaluation_result, runtime_config,
                     slot=slot, stage=_current_stage_name(), accepted_revision=accepted_revision,
                 )
-            return mutator.mutate(global_config.mutable_protomers, evaluation_result, runtime_config)
+            return mutator.mutate(global_config.design_state.mutable_protomers, evaluation_result, runtime_config)
         except ProposalInfeasible as error:
             if outcome_is_unknown(error):
                 raise
@@ -2564,9 +2554,9 @@ def execute_mutation_step_continuation(
     runtime_config.pop("mutator_stack_source_sequences", None)
     if pre_update:
         runtime_config["mutator_stack_source_sequences"] = {
-            name: str(protomer.sequence) for name, protomer in global_config.protomers.items()
+            name: str(protomer.sequence) for name, protomer in global_config.design_state.protomers.items()
         }
-        global_config.segment_manager.begin_pre_update_step()
+        global_config.design_state.segment_manager.begin_pre_update_step()
     sequence_constraints = []
     rejection = None
     max_entropy = runtime_config.get("mutator_stack_pre_update_max_entropy")
@@ -2584,7 +2574,7 @@ def execute_mutation_step_continuation(
         )
         before_sequences = {
             name: protomer.mutated_sequence
-            for name, protomer in global_config.protomers.items()
+            for name, protomer in global_config.design_state.protomers.items()
         }
         with event_span(
             logger=logger,
@@ -2596,7 +2586,7 @@ def execute_mutation_step_continuation(
         ) as span:
             if eligible:
                 mutation_result = yield from mutator.mutate_continuation(
-                    global_config.mutable_protomers, evaluation_result, runtime_config,
+                    global_config.design_state.mutable_protomers, evaluation_result, runtime_config,
                 )
             elif ordinary_proposals is not None:
                 # The prepared request is the native call. Its result is
@@ -2610,7 +2600,7 @@ def execute_mutation_step_continuation(
                 break
             sequence_constraints.extend(stack_reference_constraints(mutator))
             if exceeded_stack_reference_budget(
-                sequence_constraints, lambda binder: str(global_config.protomers[binder].mutated_sequence),
+                sequence_constraints, lambda binder: str(global_config.design_state.protomers[binder].mutated_sequence),
             ) is not None:
                 raise ValueError("Mutation stack exceeds the original-parent reference mutation budget.")
             from astrolabe.design.native_flow import native_generated_publication
@@ -2620,7 +2610,7 @@ def execute_mutation_step_continuation(
             generated_index = None
             if isinstance(mutation_result, GenerationResult):
                 generated_index = native_generated_publication(
-                    mutation_result, pathlib.Path(global_config.out_dir) / "generated_structures",
+                    mutation_result, pathlib.Path(global_config.runtime_resources.out_dir) / "generated_structures",
                     attempt=attempt,
                 )
             if generated_index is not None:
@@ -2633,7 +2623,7 @@ def execute_mutation_step_continuation(
                 }
             after_sequences = {
                 name: protomer.mutated_sequence
-                for name, protomer in global_config.protomers.items()
+                for name, protomer in global_config.design_state.protomers.items()
             }
             mutation_summary = summarize_sequence_changes(
                 before_sequences,
@@ -2668,11 +2658,11 @@ def execute_mutation_step_continuation(
             telemetry=telemetry,
         )
         if pre_update and index < len(mutators) - 1:
-            global_config.segment_manager.preapply_pending_mutations(
+            global_config.design_state.segment_manager.preapply_pending_mutations(
                 max_entropy=max_entropy
             )
             if getattr(mutator, "requires_pre_update_stack", False):
-                mutator._validate_input_contract(global_config.mutable_protomers)
+                mutator._validate_input_contract(global_config.design_state.mutable_protomers)
 
     if rejection is not None and not record_rejection:
         raise rejection
@@ -2682,7 +2672,7 @@ def execute_mutation_step_continuation(
 def _finalize_mutator_stack_pre_update(runtime_config: Dict, accepted: bool) -> None:
     if not bool(runtime_config.get("mutator_stack_pre_update", False)):
         return
-    global_config.segment_manager.finish_pre_update_step(accepted=bool(accepted))
+    global_config.design_state.segment_manager.finish_pre_update_step(accepted=bool(accepted))
     runtime_config.pop("mutator_stack_source_sequences", None)
 
 
@@ -2742,7 +2732,7 @@ def _handle_transition_gate_stage_entry(
     preserved_source = preserve_seed_transition_source(
         transition_plan,
         previous_stage_result=previous_stage_result,
-        out_dir=global_config.out_dir,
+        out_dir=global_config.runtime_resources.out_dir,
         step=step,
     )
     if transition_plan.needs_stage_reevaluation:
@@ -2980,14 +2970,14 @@ def _initialize_optimization_state(
     decisions = Decisions.create(
         initial_evaluation_result, runtime_config, loss_computer.compute_loss
     )
-    global_config.init_const("decisions", decisions)
+    global_config.components.decisions = decisions
     step0_reference_gate = runtime_config.get("reference_gate_result")
     if bool(getattr(step0_reference_gate, "gate_active", False)):
         if not bool(getattr(step0_reference_gate, "passed", False)):
             decisions.row_history[-1]["accepted"] = False
             decisions.row_history[-1]["note"] = "reference gate failed"
             decisions.reject_initial_assessment()
-            decisions.dump_results(global_config.out_dir, incremental=True)
+            decisions.dump_results(global_config.runtime_resources.out_dir, incremental=True)
             raise ValueError(
                 "reference_selection step0 reference gate failed: "
                 f"reference_tmscore={getattr(step0_reference_gate, 'score', None)} "
@@ -2996,10 +2986,10 @@ def _initialize_optimization_state(
                 f"hotspot_threshold={getattr(step0_reference_gate, 'hotspot_threshold', None)} "
                 f"hotspot_passed={getattr(step0_reference_gate, 'hotspot_passed', None)}"
             )
-        decisions.dump_results(global_config.out_dir, incremental=True)
+        decisions.dump_results(global_config.runtime_resources.out_dir, incremental=True)
 
     evaluation_result = initial_evaluation_result
-    global_config.set_variable("step", 0)
+    global_config.current_run_state.step = 0
     initial_stage_result = _handle_stage_entry(
         args=args,
         step=0,
@@ -3014,7 +3004,7 @@ def _initialize_optimization_state(
     runtime_config.pop("reference_gate_result", None)
 
     if int(args.steps) <= 1:
-        decisions.dump_results(global_config.out_dir, incremental=False)
+        decisions.dump_results(global_config.runtime_resources.out_dir, incremental=False)
 
     return decisions, evaluation_result
 
@@ -3072,7 +3062,7 @@ def _decide_evaluated_optimization_state(
                     target_result,
                 ),
                 dump_results=lambda: decisions.dump_results(
-                    global_config.out_dir,
+                    global_config.runtime_resources.out_dir,
                     incremental=False,
                 ),
             )
@@ -3148,7 +3138,7 @@ def _advance_optimization_state(
             stage_name=getattr(stage_manager, "current_stage", None),
         )
     )
-    global_config.set_variable("step", step)
+    global_config.current_run_state.step = step
     mutation_input_scores = (
         stage_manager.current_transition_input_scores
         if getattr(stage_manager, "transition_consistency_gate_context", None)
@@ -3166,7 +3156,7 @@ def _advance_optimization_state(
     preceding_stage = stage_manager.current_stage
     try:
         if getattr(getattr(args, "mutator", None), "proposal_batch", None) is not None:
-            supply = global_config.get_const("proposal_supply")
+            supply = global_config.components.proposal_supply
             runtime_config["generated_structure_records"] = {}
             runtime_config["mutator_selector_score_contexts"] = []
             runtime_config.pop("vdm_pair_roles", None)
@@ -3176,9 +3166,7 @@ def _advance_optimization_state(
                 step=step, accepted_revision=decisions.last_accepted,
             )
         else:
-            ordinary_proposals = global_config.build_runtime_context().get_const(
-                "ordinary_mutation_proposals", None,
-            )
+            ordinary_proposals = global_config.build_runtime_context().components.ordinary_mutation_proposals
             rejection = execute_mutation_step(
                 stage_manager.current_mutators, mutation_input_scores, runtime_config, step,
                 record_rejection=True, ordinary_proposals=ordinary_proposals,
@@ -3226,7 +3214,7 @@ def _advance_optimization_state(
 
     except BaseException:
         if supply is not None:
-            global_config.segment_manager.clear_mutations()
+            global_config.design_state.segment_manager.clear_mutations()
             supply.invalidate()
         _finalize_mutator_stack_pre_update(runtime_config, accepted=False)
         raise
@@ -3242,7 +3230,7 @@ def _advance_optimization_state(
         if supply is not None:
             # A committed Decision already moved the accepted sequence and
             # removed its queue; clearing here cannot undo that commit.
-            global_config.segment_manager.clear_mutations()
+            global_config.design_state.segment_manager.clear_mutations()
             supply.invalidate()
         raise
     if supply is not None:
@@ -3308,14 +3296,14 @@ def run_optimization_loop(
 def _shutdown_pipeline_resources() -> CloseReport:
     """Release explicitly owned component resources once per instance."""
     try:
-        owner = global_config.get_const("resource_owner")
+        owner = global_config.components.resource_owner
     except RuntimeError:
         owner = ResourceOwner()
-        global_config.init_const("resource_owner", owner)
+        global_config.components.resource_owner = owner
     for family in ("mutators", "evaluators", "predockers"):
         try:
-            components = global_config.get_const(family)
-        except RuntimeError:
+            components = getattr(global_config.components, family)
+        except AttributeError:
             continue
         items = (components.constructed_items() if isinstance(components, LazyEvaluatorMap)
                  else (components or {}).items())
@@ -3332,7 +3320,7 @@ def _finish_run_provenance(
         return
     run_config_lifecycle.finish_run_provenance(args, state, error=error)
     try:
-        decisions = global_config.get_const("decisions")
+        decisions = global_config.components.decisions
     except RuntimeError:
         decisions = None
     out_dir = getattr(args, "out_dir", None)
@@ -3360,22 +3348,22 @@ def _propose_from_initial(args, stage_manager, runtime_config, initial_loader):
         raise ValueError("--proposal-only requires the generated_structure evaluator.")
     scores = initial_loader()
     mutators = stage_manager.current_mutators
-    initial = {name: str(proto.sequence) for name, proto in global_config.protomers.items()}
-    global_config.set_variable("step", 1)
+    initial = {name: str(proto.sequence) for name, proto in global_config.design_state.protomers.items()}
+    global_config.current_run_state.step = 1
     try:
         rejection = execute_mutation_step(
             mutators, scores, runtime_config, step=1, record_rejection=True,
         )
         proposed = (None if rejection is not None else
                     {name: str(proto.mutated_sequence)
-                     for name, proto in global_config.protomers.items()})
+                     for name, proto in global_config.design_state.protomers.items()})
         receipt = dict(
             status="proposed" if rejection is None else "infeasible",
             reason=None if rejection is None else rejection.reason,
             seed=args.seed,
             before_sequences=initial,
             after_sequences=proposed,
-            global_mutation_budget=global_config.mutation_num,
+            global_mutation_budget=global_config.current_run_state.mutation_num,
             stage_budgets={mutator.alias: mutator.n_mutations() for mutator in mutators},
             telemetry={mutator.alias: getattr(mutator, "last_mutation_telemetry", {})
                        for mutator in mutators},
@@ -3468,18 +3456,18 @@ def _run_pipeline(cfg, *, explicit_core=None) -> None:
 
                 prefetch = ProposalBatchConfig.parse(args.mutator.proposal_batch).prefetch
                 supply = TrajectoryProposalSupply(prefetch=prefetch)
-                global_config.init_const("proposal_supply", supply)
+                global_config.components.proposal_supply = supply
                 if prefetch:
                     # ResourceOwner closes in registration order. The supply
                     # must join its dispatcher before its lazy CPU client.
-                    global_config.get_const("resource_owner").add(supply, "mutator.proposal_prefetch")
+                    global_config.components.resource_owner.add(supply, "mutator.proposal_prefetch")
             elif not proposal_only:
                 from astrolabe.mutator_config import ordinary_mutation_mode
 
                 if ordinary_mutation_mode(args.mutator) == "auto":
                     from astrolabe.mutators.trajectory_proposal import OrdinaryMutationProposals
 
-                    global_config.init_const("ordinary_mutation_proposals", OrdinaryMutationProposals())
+                    global_config.components.ordinary_mutation_proposals = OrdinaryMutationProposals()
             # Retain an eligible parent evaluation for selectors in later stages.
             runtime_config = {"publish_hipae_pae": _selects_hipae(args)}
             runtime_config["mutator_stack_pre_update"] = bool(
@@ -3554,7 +3542,7 @@ def _run_pipeline(cfg, *, explicit_core=None) -> None:
             if cleanup_error is None:
                 cleanup_error = RuntimeError("Pipeline resources have unresolved cleanup")
             cleanup_error.cleanup_report = report
-            cleanup_error.cleanup_owner = global_config.get_const("resource_owner")
+            cleanup_error.cleanup_owner = global_config.components.resource_owner
         try:
             _cleanup_auto_managed_raw_dir(
                 args=args, succeeded=succeeded and cleanup_error is None)

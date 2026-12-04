@@ -217,7 +217,7 @@ def _dssp_list_from_biotite_geometry(file):
 def dssp_wrapper(file):
     """Compute DSSP string on structure."""
     file = str(file)
-    dssp_exec = getattr(global_config, "dssp_path", None)
+    dssp_exec = global_config.runtime_resources.dssp_path
     dssp_input = file
     dssp_tmp_file = None
     try:
@@ -271,7 +271,7 @@ def dssp_wrapper(file):
         logging.warning("Failed to create protein-only DSSP input for %s: %s", file, exc)
         dssp_input = file
 
-    dssp_exec = getattr(global_config, "dssp_path", None)
+    dssp_exec = global_config.runtime_resources.dssp_path
     dssp_candidates = []
     if dssp_exec:
         cand = str(dssp_exec)
@@ -306,7 +306,7 @@ def dssp_wrapper(file):
 
     if not dssp_bin:
         raise FileNotFoundError(
-            "DSSP executable not found. Install dssp/mkdssp or set global_config.dssp_path."
+            "DSSP executable not found. Install dssp/mkdssp or set global_config.runtime_resources.dssp_path."
         )
 
     # mkdssp has a different CLI from classic DSSP; some builds don't support
@@ -413,7 +413,7 @@ def _protomer_sse_fraction_from_dssp_list(
 
     offset = 0
     for proto in oligo_name:
-        length = int(getattr(global_config.protomers.get(proto), "length", 0) or 0)
+        length = int(getattr(global_config.design_state.protomers.get(proto), "length", 0) or 0)
         if length <= 0:
             continue
         if proto == proto_name:
@@ -457,7 +457,7 @@ def _protomer_longest_sse_run_fractions_from_dssp_list(
     fractions = []
     offset = 0
     for proto in oligo_name:
-        length = int(getattr(global_config.protomers.get(proto), "length", 0) or 0)
+        length = int(getattr(global_config.design_state.protomers.get(proto), "length", 0) or 0)
         if length <= 0:
             continue
         chunk = dssp_list[offset : offset + length]
@@ -544,7 +544,7 @@ def _parse_usalign_output(
 
 def _run_usalign(query_structure, reference_structure, force_alignment, *, multimer):
     try:
-        usalign_exec = global_config.usalign_path
+        usalign_exec = global_config.runtime_resources.usalign_path
     except Exception:
         usalign_exec = None
     usalign_exec = usalign_exec or "USalign"
@@ -787,7 +787,7 @@ def _resolve_tmscore_templates(template_files, template_file_alias):
             isinstance(alias, str) and alias.strip() for alias in aliases
         ):
             raise ValueError("tmscore template_file_alias requires a nonempty alias or list of aliases")
-        named_files = getattr(global_config, "named_files", {}) or {}
+        named_files = global_config.initializer_state.named_files or {}
         resolved: list[str] = []
         for alias in aliases:
             pf = named_files.get(alias)

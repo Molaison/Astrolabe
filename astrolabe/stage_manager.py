@@ -225,7 +225,7 @@ class StageManager:
                 evaluator=evaluator_alias,
                 oligo=self.current_oligo,
                 mutators=mutator_aliases,
-                mutation_num=self.runtime_context.get_variable("mutation_num"),
+                mutation_num=self.runtime_context.current_run_state.mutation_num,
             )
         )
 
@@ -261,11 +261,11 @@ class StageManager:
                     or target == stage_name
                     or state["evaluator"] != self.resolve_transition_consistency_gate_evaluator(target)
                     or type(attempts) is not int or not 0 <= attempts < gate.max_attempts
-                    or type(step) is not int or not 0 < step <= self.runtime_context.get_variable("step")):
+                    or type(step) is not int or not 0 < step <= self.runtime_context.current_run_state.step):
                 raise ValueError("Checkpoint contains an inconsistent transition gate")
             artifact_root = state["artifact_root"]
             if artifact_root != build_transition_gate_artifact_root(
-                out_dir=self.runtime_context.get_const("out_dir"), step=step,
+                out_dir=self.runtime_context.runtime_resources.out_dir, step=step,
                 source_stage=stage_name, target_stage=target,
             ):
                 raise ValueError("Checkpoint transition gate artifact root differs from its activation")
@@ -327,12 +327,8 @@ class StageManager:
         return stage_setting.negative_design_complexes
 
     def _sync_design_complexes(self) -> None:
-        self.runtime_context.set_variable(
-            "ignored_complexes", self.current_ignored_complexes
-        )
-        self.runtime_context.set_variable(
-            "negative_design_complexes", self.current_negative_design_complexes
-        )
+        self.runtime_context.current_run_state.ignored_complexes = self.current_ignored_complexes
+        self.runtime_context.current_run_state.negative_design_complexes = self.current_negative_design_complexes
 
     @property
     def current_weighted_score_expression(self) -> str:
@@ -376,10 +372,10 @@ class StageManager:
     def resolve_stage_evaluator_instance(self, stage_unit: StageUnit | None):
         alias = self.resolve_stage_evaluator(stage_unit)
         try:
-            return self.runtime_context.evaluators[alias]
+            return self.runtime_context.components.evaluators[alias]
         except KeyError as exc:
             missing = str(exc.args[0]) if exc.args else "<unknown>"
-            available = sorted((self.runtime_context.evaluators or {}).keys())
+            available = sorted((self.runtime_context.components.evaluators or {}).keys())
             raise ValueError(
                 "Stage references an unknown/disabled evaluator alias "
                 f"{missing!r}. Available evaluators: {available}. "
@@ -395,10 +391,10 @@ class StageManager:
     def resolve_transition_consistency_gate_evaluator_instance(self, stage_name: str):
         alias = self.resolve_transition_consistency_gate_evaluator(stage_name)
         try:
-            return self.runtime_context.evaluators[alias]
+            return self.runtime_context.components.evaluators[alias]
         except KeyError as exc:
             missing = str(exc.args[0]) if exc.args else "<unknown>"
-            available = sorted((self.runtime_context.evaluators or {}).keys())
+            available = sorted((self.runtime_context.components.evaluators or {}).keys())
             raise ValueError(
                 "Transition consistency gate references an unknown/disabled evaluator alias "
                 f"{missing!r}. Available evaluators: {available}. "
@@ -559,7 +555,7 @@ class StageManager:
                 "Transition consistency requested without an active transition-consistency gate."
             )
         context = self.transition_consistency_gate_context
-        step = int(getattr(global_config, "step", 0) or 0)
+        step = int(global_config.current_run_state.step or 0)
         label = "seed"
         current_scores = eval_result
         use_seed_snapshot = (
@@ -637,10 +633,10 @@ class StageManager:
     def current_mutators(self):
         weights = self.current_mutator_weights
         try:
-            mutators = [self.runtime_context.mutators[alias] for alias in weights]
+            mutators = [self.runtime_context.components.mutators[alias] for alias in weights]
         except KeyError as exc:
             missing = str(exc.args[0]) if exc.args else "<unknown>"
-            available = sorted((self.runtime_context.mutators or {}).keys())
+            available = sorted((self.runtime_context.components.mutators or {}).keys())
             raise ValueError(
                 "Stage references an unknown/disabled mutator alias "
                 f"{missing!r}. Available mutators: {available}. "
@@ -706,16 +702,16 @@ class StageManager:
         if raw_value is None:
             return
         protomer_pool = (
-            self.runtime_context.mutable_protomers
-            if self.runtime_context.mutable_protomers
-            else self.runtime_context.protomers
+            self.runtime_context.design_state.mutable_protomers
+            if self.runtime_context.design_state.mutable_protomers
+            else self.runtime_context.design_state.protomers
         )
         resolved = resolve_mutation_num(
             raw_value,
             protomer_pool=protomer_pool,
-            segments=self.runtime_context.get_const("segments", None),
+            segments=self.runtime_context.design_state.segments,
         )
-        self.runtime_context.set_variable("mutation_num", resolved)
+        self.runtime_context.current_run_state.mutation_num = resolved
 
     def find_entrance_stage(self, eval_result, loss_computer: "LossEngine"):
         current_index = self.stage_names.index(self.current_stage)

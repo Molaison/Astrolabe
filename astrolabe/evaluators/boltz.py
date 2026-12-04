@@ -14,7 +14,7 @@ from Bio import PDB as PDB
 from Bio.PDB import MMCIFParser
 
 from astrolabe.core import global_config
-from astrolabe.core.evaluation_conditions import AtomRef, CoreFeature, CovalentBond, CyclicEncoding, FocusSites
+from astrolabe.core.evaluation_conditions import AtomRef, CoreFeature, CovalentBond, CyclicBond, CyclicEncoding, FocusSites
 from astrolabe.core.folding_input import CoreInput, Ligand, ProteinChain
 from astrolabe.evaluators.runtime_stages import local_evaluator_guard
 from astrolabe.evaluators.base import Evaluator
@@ -80,6 +80,8 @@ class BoltzEvaluator(Evaluator):
         if len(chains) != len(fold.chains) or split_ligand:
             raise UnsupportedCondition("Boltz constraints need a unique physical-to-native chain mapping")
         if isinstance(value, CovalentBond):
+            if isinstance(value, CyclicBond) and value.target_distance is not None:
+                raise UnsupportedCondition("Boltz-1 input bonds do not encode a target distance")
             if value.order not in (None, "single"):
                 raise UnsupportedCondition("Boltz-1 input bond does not encode bond order other than single")
             for endpoint in (value.first, value.second):
@@ -96,7 +98,9 @@ class BoltzEvaluator(Evaluator):
             meta = tuple(fold.bonded_atom_pair_meta or ())
             meta = (meta + (None,) * len(existing))[:len(existing)]
             return replace(fold, bonded_atom_pairs=(*existing, pair),
-                           bonded_atom_pair_meta=(*meta, {"is_head_to_tail": False}))
+                           bonded_atom_pair_meta=(*meta, {"is_head_to_tail": (
+                               value.is_head_to_tail if isinstance(value, CyclicBond) else False
+                           )}))
         if isinstance(value, CyclicEncoding):
             self._validate_cyclic_patches(chains, value.relative_patches)
             patches = (*tuple(fold.cyclic_relative_patches or ()), *value.relative_patches)
@@ -112,17 +116,10 @@ class BoltzEvaluator(Evaluator):
                 raise UnsupportedCondition("Boltz native entity grouping cannot assign different cyclic flags to identical sequences")
             return replace(fold, cyclic_chain_ids=updates or None, cyclic_relative_patches=patches or None)
         if isinstance(value, FocusSites):
+            if value.max_distance != 6.0:
+                raise UnsupportedCondition("Boltz-1 pocket constraints only preserve a 6.0 angstrom maximum")
             if fold.constraint_ir or len(value.partner_chains) != 1:
                 raise UnsupportedCondition("Boltz-1 supports only one pocket with one explicit partner chain")
-            from astrolabe.core.binding_site import parse_binding_site
-
-            try:
-                legacy_binding_site = global_config.binding_site
-            except RuntimeError:
-                legacy_binding_site = None
-            legacy = parse_binding_site(legacy_binding_site, oligo_name=fold.name)
-            if legacy is not None and legacy.mode in {"pocket", "both"}:
-                raise UnsupportedCondition("Boltz-1 already has a legacy pocket for this input")
             binder = value.partner_chains[0]
             if binder not in chains:
                 raise UnsupportedCondition(f"Boltz-1 pocket partner {binder!r} is absent")
@@ -191,10 +188,10 @@ class BoltzEvaluator(Evaluator):
 
     def prepare_input(self, inputs, runtime_config, *, core=False):
 
-        step = global_config.step
+        step = global_config.current_run_state.step
         result = defaultdict(dict)
 
-        sequence_dir = global_config.out_dir / "sequences"
+        sequence_dir = global_config.runtime_resources.out_dir / "sequences"
         runtime_config["chain2input_chain"] = {}
         for oligo_name, cplx_input in inputs.items():
             out_dir = self.output_dir / f"step_{step:03d}_{oligo_name}"
@@ -214,9 +211,9 @@ class BoltzEvaluator(Evaluator):
         return result
 
     def prepare_output(self, output, inputs, runtime_config, *, core=False):
-        step = global_config.step
+        step = global_config.current_run_state.step
         chain2proto = runtime_config.get("chain2proto") or {}
-        structure_path = structure_directory(global_config.out_dir, getattr(self, "alias", None))
+        structure_path = structure_directory(global_config.runtime_resources.out_dir, getattr(self, "alias", None))
         plddt = {}
         ptm = {}
         iptm = {}
@@ -241,7 +238,7 @@ class BoltzEvaluator(Evaluator):
             complex_plddt, complex_paths[oligo_name] = self.rechain_structure(
                 best_model, chain2input_chain, oligo_name, step, structure_path
             )
-            project_structure(complex_paths[oligo_name], global_config.out_dir, getattr(self, "alias", None))
+            project_structure(complex_paths[oligo_name], global_config.runtime_resources.out_dir, getattr(self, "alias", None))
             input_obj = inputs[oligo_name]
 
             idx = 0

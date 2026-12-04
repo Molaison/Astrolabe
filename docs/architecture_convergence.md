@@ -3271,3 +3271,32 @@ batch retained identical CLI/config plans and effective YAML, including its
 `proposals.json` return. Native proposal generation was not run in this check.
 These descriptions establish no native-model, concurrency,
 numerical-equivalence or performance evidence.
+
+## Global-config domain ownership migration — Astrolabe-8pm.9.2
+
+`RuntimeState` is now a fixed typed registry with a read-only owner mapping and
+read-only run ID; domain state is owned by `DesignState`, mutation policy,
+input factory, nonstandard-residue, initializer/reference, resource, component,
+decision, current-run, and selector owners. `RuntimeContext` continues to bind
+to the state from which it was created across reset. The legacy module facade
+is a compatibility bridge, not a license to add generic scientific storage.
+The bridge explicitly maps legacy protomer and segment state to `DesignState`,
+which fixed the first real CPU run's `UnsupportedLegacyState` failure. PTM
+aliases, ligand aliases, and custom CCD remain separate; ligand-only aliases
+cannot be interpreted as protein PTMs. The runtime `structure_start` owner is
+retired; initializer/reference owners retain structure references.
+
+Typed `CoreInput` conditions pass through adapter projection before dispatch.
+The direct production evaluator smoke rejects an unsupported required Focus
+condition and gives an explicit skipped receipt for an optional one.
+Cycle-encoding activation is respected by input projection; evaluator callbacks
+are forwarded only where their API supports them. Backend-specific unsupported
+conditions retain the reject-or-receipt contract, not silent dropping.
+
+The targeted CPU CLI run and inspection, first-attempt failure, technical retry,
+commands, environment, run identity, unchanged scientific settings, and
+limitations are recorded in
+[`verification/domain_ownership/global-config-migration.md`](../verification/domain_ownership/global-config-migration.md).
+This work establishes registry/domain separation and exercised CPU pipeline
+behavior only; it does not establish native-backend numerical equivalence,
+model convergence, mutation efficacy, GPU behavior, or concurrent-run safety.

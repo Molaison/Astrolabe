@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from enum import Enum
 from math import isfinite
 from pathlib import Path
-from typing import ClassVar, Literal
+from typing import Any, ClassVar, Literal
 
 from astrolabe.core.cyclization import CyclicRelativePatch
 from astrolabe.core.identity import ResidueIdentity
@@ -27,6 +27,24 @@ class CoreFeature(str, Enum):
     RNA_SECONDARY_STRUCTURE = "RNA_secondary_structure"
     BIOEMU2_PROPAGATION_START = "bioemu2_propagation_start"
     GROUNDTRUTH_CONFORMER_REPLACE = "rf3_groundtruth_conformer_replace"
+    PROTENIX_CONSTRAINT = "protenix_constraint"
+    CHAI_RESTRAINTS = "chai_restraints"
+
+
+@dataclass(frozen=True, slots=True)
+class BackendConstraint:
+    """Native constraint payload explicitly targeted at one backend adapter."""
+
+    backend: Literal["protenix", "chai1"]
+    payload: Any
+
+    def __post_init__(self):
+        if self.backend not in ("protenix", "chai1"):
+            raise ValueError(f"Unsupported native constraint backend: {self.backend!r}")
+
+    @property
+    def feature(self) -> CoreFeature:
+        return CoreFeature.PROTENIX_CONSTRAINT if self.backend == "protenix" else CoreFeature.CHAI_RESTRAINTS
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +97,17 @@ class CovalentBond:
 @dataclass(frozen=True, slots=True)
 class CyclicBond(CovalentBond):
     feature: ClassVar = CoreFeature.CYCLIC_BOND
+    target_distance: float | None = None
+    is_head_to_tail: bool = False
+
+    def __post_init__(self):
+        CovalentBond.__post_init__(self)
+        if self.target_distance is not None and (
+            not isfinite(self.target_distance) or self.target_distance <= 0
+        ):
+            raise ValueError("Cyclic bond target distance must be finite and positive")
+        if type(self.is_head_to_tail) is not bool:
+            raise TypeError("Cyclic bond head-to-tail marker must be boolean")
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,10 +138,13 @@ class FocusSites:
     feature: ClassVar = CoreFeature.FOCUS
     sites: tuple[ResidueRef, ...]
     partner_chains: tuple[str, ...] = ()
+    max_distance: float = 6.0
 
     def __post_init__(self):
         if not self.sites:
             raise ValueError("Focus needs at least one site")
+        if not isfinite(self.max_distance) or self.max_distance <= 0:
+            raise ValueError("Focus maximum distance must be finite and positive")
 
 
 @dataclass(frozen=True, slots=True)
@@ -242,6 +274,7 @@ ConditionValue = (
     | DistanceConstraint | ContactConstraint | ExclusionSites | AF2InitialGuess
     | RF3GroundTruthConformer | RF3ReplaceGroundTruthConformer
     | LigandConformers | RNASecondaryStructure | BioEmu2PropagationStart
+    | BackendConstraint
 )
 
 

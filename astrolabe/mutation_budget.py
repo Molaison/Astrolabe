@@ -111,8 +111,8 @@ def resolve_mutation_num(raw_value, *, protomer_pool=None, segments=None) -> int
         from astrolabe.core import global_config
 
         context = global_config.build_runtime_context()
-        protomer_pool = context.mutable_protomers or context.protomers
-        segments = context.get_const("segments", None)
+        protomer_pool = context.design_state.mutable_protomers or context.design_state.protomers
+        segments = context.design_state.segments
     return budget.resolve(count_mutable_sites(protomer_pool, segments=segments))
 
 
@@ -177,7 +177,7 @@ def current_mutation_count(*, weight=1.0, alias=None, maximum=None, runtime=None
     if base_count is None:
         base_count = 0
     if stage_manager is not None:
-        runtime.set_variable("mutation_num", base_count)
+        runtime.current_run_state.mutation_num = base_count
     weights = getattr(stage_manager, "current_mutator_weights", {}) if alias is not None else {}
     if alias in weights:
         if unordered:

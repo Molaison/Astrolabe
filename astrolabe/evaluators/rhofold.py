@@ -68,7 +68,7 @@ class RhoFoldEvaluator(Evaluator):
         plddt = {}
         complex_paths = {}
         predictions = []
-        structure_dir = structure_directory(global_config.out_dir, getattr(self, "alias", None))
+        structure_dir = structure_directory(global_config.runtime_resources.out_dir, getattr(self, "alias", None))
         for oligo_name, input in inputs.items():
             oligo_output = output[oligo_name]
             jobname = f"step_{step:03d}_{oligo_name}"
@@ -135,7 +135,7 @@ class RhoFoldEvaluator(Evaluator):
                     shutil.copy2(unrelaxed_model, final_model)
             else:
                 shutil.copy2(unrelaxed_model, final_model)
-            project_structure(final_model, global_config.out_dir, getattr(self, "alias", None))
+            project_structure(final_model, global_config.runtime_resources.out_dir, getattr(self, "alias", None))
             complex_paths[oligo_name] = final_model
             if core:
                 chain = input.chains[0]

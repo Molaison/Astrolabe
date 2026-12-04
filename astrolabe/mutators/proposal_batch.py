@@ -465,7 +465,7 @@ def _vdm_sample(request, prepared, outputs, placement_id):
 
     mutator, base, scores, budget = request.mutator, request.base, request.scores, request.budget
     mutator.prepare_mutation_output(outputs, base.mutable_protomers, scores, prepared.runtime)
-    manager = global_config.segment_manager
+    manager = global_config.design_state.segment_manager
     edits = {
         (name, position): after
         for name, segment in base.segments.items()
@@ -483,7 +483,7 @@ def _vdm_sample(request, prepared, outputs, placement_id):
     expected = {int_id_to_str_id(index + 1): sequences[name] for index, name in enumerate(assembly)}
     if observed != expected:
         raise ValueError("vdm_pair geometry does not encode its proposed sequences")
-    directory = Path(global_config.out_dir) / "proposal_structures"
+    directory = Path(global_config.runtime_resources.out_dir) / "proposal_structures"
     directory.mkdir(exist_ok=True)
     published = directory / f"{placement_id}{path.suffix}"
     shutil.copyfile(path, published)
@@ -817,7 +817,7 @@ def _publish_native_generation(result, *, step, draw_index):
                 raise ValueError("native generation assembly differs from its atomic sample")
             attempt = f"{step}:{result.alias}:{draw_index}:{index}"
             index_path = publish_generated_structure(
-                native, Path(global_config.out_dir) / "generated_structures", attempt=attempt,
+                native, Path(global_config.runtime_resources.out_dir) / "generated_structures", attempt=attempt,
             )
             if index_path is None:
                 raise ValueError("native generation did not publish its sequence-bound coordinates")
@@ -851,7 +851,7 @@ def _stack_workspace(manager):
          copy.copy(segment.probs), copy.copy(segment.scores))
         for segment in manager.unique_segments.values()
     ]
-    mutation_num = global_config.mutation_num
+    mutation_num = global_config.current_run_state.mutation_num
     try:
         yield
     finally:
@@ -859,7 +859,7 @@ def _stack_workspace(manager):
             segment.sequence, segment.mutations, segment.pending_sequence = sequence, mutations, pending
             segment.probs, segment.scores = probs, scores
         manager.refresh_protomers()
-        global_config.set_variable("mutation_num", mutation_num)
+        global_config.current_run_state.mutation_num = mutation_num
 
 
 def _queue_draw(manager, base, draw):
@@ -922,7 +922,7 @@ class ProposalDaemonPool:
             client = NativeModelClient(
                 backend, factory, {}, poolable=False, explicit_seed_only=(factory == _CPU_FACTORY),
             )
-            global_config.get_const("resource_owner").add(client, f"mutator.proposal_batch.{backend}")
+            global_config.components.resource_owner.add(client, f"mutator.proposal_batch.{backend}")
             self.clients[backend, factory] = client
         return self.clients[backend, factory]
 
@@ -931,7 +931,7 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
                        draw_limit=None, selector_contexts=None, claim_cpu_refill=None):
     """Return bounded proposals; do not evaluate or accept them."""
     settings = ProposalBatchConfig.parse(args.mutator.proposal_batch)
-    manager = global_config.segment_manager
+    manager = global_config.design_state.segment_manager
     mutators = stage_manager.current_mutators
     if settings.selection == "auto":
         independent = (
@@ -950,8 +950,8 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
         declare = getattr(mutator, "declare_variable_topology", None)
         if callable(declare):
             declare()
-    base = _Base(global_config.protomers, manager)
-    global_config.set_variable("step", step)
+    base = _Base(global_config.design_state.protomers, manager)
+    global_config.current_run_state.step = step
     runtime = build_mutator_runtime_config(step=step, former_config=dict(runtime_config))
     total = current_mutation_count()
     runtime["proposal_total_budget"] = total
@@ -1113,7 +1113,7 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
         contexts = []
         with _stack_workspace(manager):
             for mutator in mutators:
-                current = _Base(global_config.protomers, manager)
+                current = _Base(global_config.design_state.protomers, manager)
                 remaining = None
                 if settings.selection == "remaining":
                     consumed = sum(current.before[site] != letter for site, letter in base.before.items()
@@ -1152,7 +1152,7 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
                 handoff_keys.extend(selected.handoff_keys)
                 _queue_draw(manager, current, selected)
                 manager.apply_mutations()
-            final = _Base(global_config.protomers, manager)
+            final = _Base(global_config.design_state.protomers, manager)
             net = Draw(
                 edits={site: residue for site, residue in final.before.items()
                        if site[0] not in reconstructions and residue != base.before[site]},
@@ -1398,8 +1398,8 @@ class TrajectoryProposalSupply:
         return all(file_stamp(stamp[0]) == stamp for stamp in self.input_files)
 
     def stage_next(self, args, stage_manager, scores, runtime, *, step, accepted_revision):
-        manager = global_config.segment_manager
-        current = _Base(global_config.protomers, manager)
+        manager = global_config.design_state.segment_manager
+        current = _Base(global_config.design_state.protomers, manager)
         settings = ProposalBatchConfig.parse(args.mutator.proposal_batch)
         mutators = stage_manager.current_mutators
         if self.prefetch is not None and not all(_prefetch_compatible(mutator) for mutator in mutators):
@@ -1564,20 +1564,20 @@ class TrajectoryProposalSupply:
                 assembly: {**record, "step": step, "origin_step": record["step"]}
                 for assembly, record in candidate["generated"].items()
             }
-        _queue_draw(global_config.segment_manager, current, Draw(edits=edits, reconstruction=reconstruction))
+        _queue_draw(global_config.design_state.segment_manager, current, Draw(edits=edits, reconstruction=reconstruction))
         return None, candidate
 
     @contextmanager
     def preview(self, stage_manager, runtime, *, step, draw):
         """Temporarily stage a sibling without consuming its draw or activation."""
-        manager = global_config.segment_manager
-        previous_step = global_config.step
+        manager = global_config.design_state.segment_manager
+        previous_step = global_config.current_run_state.step
         with _stack_workspace(manager):
             try:
-                global_config.set_variable("step", step)
+                global_config.current_run_state.step = step
                 manager.clear_mutations()
-                current = _Base(global_config.protomers, manager)
+                current = _Base(global_config.design_state.protomers, manager)
                 rejection, _ = self._stage_draw(current, stage_manager, runtime, step, draw)
                 yield rejection
             finally:
-                global_config.set_variable("step", previous_step)
+                global_config.current_run_state.step = previous_step

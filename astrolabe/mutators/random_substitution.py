@@ -23,7 +23,7 @@ def generate_aa_freqs(
     disallowed_residues=None,
 ):
     if type == ProtomerTypes.PROTEIN:
-        aa_freq = cached_aa_freq(exclude=global_config.exclude_AA)
+        aa_freq = cached_aa_freq(exclude=global_config.mutation_policy.excluded_amino_acids)
         allowed = {aa.upper() for aa in allowed_residues} if allowed_residues else None
         disallowed = (
             {aa.upper() for aa in disallowed_residues}
@@ -120,10 +120,10 @@ class RandomSubstitutionMutator(Mutator):
 
         identities = mutation_input_features["segments_per_template"]
         for name, refs in identities.items():
-            if name not in global_config.protomers or refs != global_config.protomers[name].segment_refs:
+            if name not in global_config.design_state.protomers or refs != global_config.design_state.protomers[name].segment_refs:
                 raise ValueError(f"Mutator input has a stale Segment mapping for {name!r}")
 
-        for name, protomer in global_config.protomers.items():
+        for name, protomer in global_config.design_state.protomers.items():
             if protomer.type not in self.enabled_types:
                 continue
             aa_probs = generate_aa_freqs(
@@ -159,7 +159,7 @@ class RandomSubstitutionMutator(Mutator):
         clear_segment_scores=True,
     ):
         if clear_segment_scores:
-            for segment in global_config.segments.values():
+            for segment in global_config.design_state.segments.values():
                 segment.clean_up()
         excluded_positions = prepare_exclude_sites(
             self.position_selector,
@@ -237,7 +237,7 @@ class RandomSubstitutionMutator(Mutator):
     ):
         propagate_evaluation_scores_to_protomers(evaluation_scores, runtime_config)
 
-        mutations = global_config.segment_manager.collect_mutations()
+        mutations = global_config.design_state.segment_manager.collect_mutations()
 
         def sort_by_score(mutations):
             """
@@ -257,7 +257,7 @@ class RandomSubstitutionMutator(Mutator):
 
     def _stage_ranked_mutations(self, mutations, *, mutation_manager=None):
         budget = self.n_mutations(maximum=self.max_mutations)
-        manager = global_config.segment_manager if mutation_manager is None else mutation_manager
+        manager = global_config.design_state.segment_manager if mutation_manager is None else mutation_manager
         manager.add_mutations(mutations, budget)
         return budget
 
@@ -362,7 +362,7 @@ class PoreBlockingSubstitutionMutator(RandomSubstitutionMutator):
         return parsed
 
     def _current_step(self) -> int:
-        step = getattr(global_config, "step", None)
+        step = global_config.current_run_state.step
         if step is None:
             return 0
         return int(step)
@@ -396,7 +396,7 @@ class PoreBlockingSubstitutionMutator(RandomSubstitutionMutator):
         clear_segment_scores=True,
     ):
         if clear_segment_scores:
-            for segment in global_config.segments.values():
+            for segment in global_config.design_state.segments.values():
                 segment.clean_up()
         step = self._current_step()
         if not self._is_active_step(step):
@@ -429,7 +429,7 @@ class PoreBlockingSubstitutionMutator(RandomSubstitutionMutator):
         }
 
     def record_proposal_activation(self, step):
-        global_config.set_variable("pore_bottleneck_activation_index", int(self._active_invocations))
+        global_config.current_run_state.pore_bottleneck_activation_index = int(self._active_invocations)
         self.last_mutation_telemetry = {"metrics": {
             "pore_blocker_active": True, "pore_blocker_step": step,
             "pore_blocker_activation_index": int(self._active_invocations),
@@ -441,7 +441,7 @@ class PoreBlockingSubstitutionMutator(RandomSubstitutionMutator):
     ):
         propagate_evaluation_scores_to_protomers(evaluation_scores, runtime_config)
 
-        mutations = global_config.segment_manager.collect_mutations()
+        mutations = global_config.design_state.segment_manager.collect_mutations()
         mutations = sorted(
             mutations,
             key=lambda item: item[1][-1],
@@ -457,6 +457,6 @@ class PoreBlockingSubstitutionMutator(RandomSubstitutionMutator):
         budget = min(len(mutations), self.n_mutations(maximum=self.max_mutations))
         metrics["pore_blocker_candidate_mutations"] = len(mutations)
         metrics["pore_blocker_queued_mutations"] = budget
-        manager = global_config.segment_manager if mutation_manager is None else mutation_manager
+        manager = global_config.design_state.segment_manager if mutation_manager is None else mutation_manager
         manager.add_mutations(mutations, budget)
         return budget

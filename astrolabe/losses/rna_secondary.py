@@ -92,9 +92,9 @@ def _resolve_targets(targets) -> tuple[_Target, ...]:
             raise ValueError(f"Target {name!r} strands must be an ordered list of protomer names.")
         sequences = []
         for protomer_name in occurrences:
-            if not isinstance(protomer_name, str) or protomer_name not in global_config.protomers:
+            if not isinstance(protomer_name, str) or protomer_name not in global_config.design_state.protomers:
                 raise ValueError(f"Target {name!r} has unknown RNA protomer {protomer_name!r}.")
-            protomer = global_config.protomers[protomer_name]
+            protomer = global_config.design_state.protomers[protomer_name]
             if getattr(protomer, "type", None) is not ProtomerTypes.RNA:
                 raise ValueError(f"Target {name!r} requires an RNA protomer, got {protomer_name!r}.")
             sequence = getattr(protomer, "mutated_sequence", None)

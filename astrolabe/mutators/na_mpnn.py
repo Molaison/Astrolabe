@@ -145,12 +145,12 @@ class NAMPNNMutator(Mutator):
             evaluation_scores,
             protomers,
             runtime_config={
-                **(runtime_config or {}), "proposal_selector_protomers": global_config.protomers,
+                **(runtime_config or {}), "proposal_selector_protomers": global_config.design_state.protomers,
             },
             mutator_alias=getattr(self, "alias", self.name),
         )
-        ignored = set(global_config.ignored_complexes or [])
-        ignored.update(global_config.negative_design_complexes or [])
+        ignored = set(global_config.current_run_state.ignored_complexes or [])
+        ignored.update(global_config.current_run_state.negative_design_complexes or [])
         mutation_input_features: Dict[str, Dict[str, object]] = {}
 
         for oligo_name in evaluation_scores.names:
@@ -160,7 +160,7 @@ class NAMPNNMutator(Mutator):
             if complex_path is None:
                 raise ValueError(f"NAMPNN requires structure_path for oligomer {oligo_name!r}.")
 
-            participants = {name: global_config.protomers[name] for name in oligo_name}
+            participants = {name: global_config.design_state.protomers[name] for name in oligo_name}
             if any(proto.type not in self.supported_types for proto in participants.values()):
                 raise ValueError("NAMPNN only supports protein/RNA/DNA protomers.")
             if len(participants) != len(oligo_name):
@@ -374,7 +374,7 @@ class NAMPNNMutator(Mutator):
         if not mutation_output:
             return None
 
-        manager = global_config.segment_manager if mutation_manager is None else mutation_manager
+        manager = global_config.design_state.segment_manager if mutation_manager is None else mutation_manager
         proto_names = self._collect_proto_names(mutation_output)
         budgets = self._compute_mutation_budgets(proto_names)
         queued_from_probs = self._schedule_probabilistic_mutations(
@@ -418,7 +418,7 @@ class NAMPNNMutator(Mutator):
             evaluation_scores,
             runtime_config=runtime_config,
         ).items():
-            protomer = global_config.protomers.get(proto)
+            protomer = global_config.design_state.protomers.get(proto)
             if protomer is None or protomer.type not in self.supported_types:
                 continue
             scores_array = np.asarray(scores)
@@ -447,7 +447,7 @@ class NAMPNNMutator(Mutator):
             tensor = self._ensure_probability_tensor(
                 proto,
                 probs,
-                expected_length=global_config.protomers[proto].length,
+                expected_length=global_config.design_state.protomers[proto].length,
             )
             tensor = self._apply_exclusion_masks(
                 proto,
@@ -456,7 +456,7 @@ class NAMPNNMutator(Mutator):
             )
             if tensor.shape[1] == 0:
                 continue
-            global_config.protomers[proto].propagating_probs(
+            global_config.design_state.protomers[proto].propagating_probs(
                 tensor.cpu().numpy(), segments=manager.segments,
             )
 
@@ -505,7 +505,7 @@ class NAMPNNMutator(Mutator):
         *,
         manager,
     ) -> int:
-        protomer = global_config.protomers.get(proto)
+        protomer = global_config.design_state.protomers.get(proto)
         if protomer is None or protomer.type not in self.supported_types:
             return 0
         reference_sequence = protomer.sequence
@@ -549,7 +549,7 @@ class NAMPNNMutator(Mutator):
 
     def _count_queued_by_proto(self, manager) -> dict[str, int]:
         counts: dict[str, int] = {}
-        for proto_name, protomer in global_config.protomers.items():
+        for proto_name, protomer in global_config.design_state.protomers.items():
             total = 0
             for segment_name in protomer.components:
                 segment = manager.segments[segment_name]
@@ -572,7 +572,7 @@ class NAMPNNMutator(Mutator):
 
     def _apply_budget_limits(self, mutations, budgets: dict[str, int]):
         segment_to_proto = {}
-        for proto_name, proto in global_config.protomers.items():
+        for proto_name, proto in global_config.design_state.protomers.items():
             for segment_name in proto.components:
                 segment_to_proto[segment_name] = proto_name
 
@@ -626,7 +626,7 @@ class NAMPNNMutator(Mutator):
     ) -> torch.Tensor:
         if probs.shape[1] == 0 or not excluded_positions:
             return probs
-        protomer = global_config.protomers[proto]
+        protomer = global_config.design_state.protomers[proto]
         alphabet = self._alphabet_for_type(protomer.type)
         alpha_index = {aa: idx for idx, aa in enumerate(alphabet)}
         for pos in excluded_positions:
@@ -645,7 +645,7 @@ class NAMPNNMutator(Mutator):
         protos = {
             proto
             for proto in proto_names
-            if (proto_obj := global_config.protomers.get(proto)) is not None
+            if (proto_obj := global_config.design_state.protomers.get(proto)) is not None
             and proto_obj.type in self.supported_types
             and proto_obj.mutable_length > 0
         }
@@ -657,7 +657,7 @@ class NAMPNNMutator(Mutator):
             proto = next(iter(protos))
             return {proto: self._combine_budget_limits(proto, total_budget) or 0}
 
-        lengths = {proto: max(global_config.protomers[proto].mutable_length, 0) for proto in protos}
+        lengths = {proto: max(global_config.design_state.protomers[proto].mutable_length, 0) for proto in protos}
         total_length = sum(lengths.values())
         if total_length <= 0:
             return {proto: self._combine_budget_limits(proto, 0) or 0 for proto in protos}
@@ -708,7 +708,7 @@ class NAMPNNMutator(Mutator):
 
         converted = {}
         for proto, seq in zip(protos, split_sequences):
-            proto_type = global_config.protomers[proto].type
+            proto_type = global_config.design_state.protomers[proto].type
             converted[proto] = self._translate_sequence(seq, proto_type)
         return converted
 
@@ -740,7 +740,7 @@ class NAMPNNMutator(Mutator):
         raise last_error
 
     def _split_by_length(self, seq: str, protos: Sequence[str]) -> list[str]:
-        total_needed = sum(global_config.protomers[proto].length for proto in protos)
+        total_needed = sum(global_config.design_state.protomers[proto].length for proto in protos)
         if len(seq) != total_needed:
             raise ValueError(
                 f"NAMPNN output length {len(seq)} does not match expected {total_needed}."
@@ -748,7 +748,7 @@ class NAMPNNMutator(Mutator):
         parts: list[str] = []
         offset = 0
         for proto in protos:
-            length = global_config.protomers[proto].length
+            length = global_config.design_state.protomers[proto].length
             parts.append(seq[offset : offset + length])
             offset += length
         return parts
@@ -779,7 +779,7 @@ class NAMPNNMutator(Mutator):
         if isinstance(probability_bundle, torch.Tensor):
             if len(protos) != 1:
                 raise ValueError("Legacy tensor NAMPNN probabilities only support single-proto outputs.")
-            return {protos[0]: self._ensure_probability_tensor(protos[0], probability_bundle, expected_length=global_config.protomers[protos[0]].length)}
+            return {protos[0]: self._ensure_probability_tensor(protos[0], probability_bundle, expected_length=global_config.design_state.protomers[protos[0]].length)}
         if not isinstance(probability_bundle, dict):
             raise TypeError(
                 f"NAMPNN probability bundle must be a dict or tensor, got {type(probability_bundle).__name__}."
@@ -810,13 +810,13 @@ class NAMPNNMutator(Mutator):
         if not row_indices_by_proto and predicted_ppm.ndim == 2:
             offset = 0
             for proto in protos:
-                length = global_config.protomers[proto].length
+                length = global_config.design_state.protomers[proto].length
                 row_indices_by_proto[proto] = list(range(offset, offset + length))
                 offset += length
 
         probability_map: dict[str, torch.Tensor] = {}
         for proto in protos:
-            proto_type = global_config.protomers[proto].type
+            proto_type = global_config.design_state.protomers[proto].type
             column_names = self._probability_columns_for_type(proto_type)
             rows = row_indices_by_proto.get(proto, [])
             if not rows:
@@ -872,7 +872,7 @@ class NAMPNNMutator(Mutator):
     def _resolve_segment_position(self, protomer, absolute_index: int):
         offset = 0
         for segment_name in protomer.components:
-            segment = global_config.segments[segment_name]
+            segment = global_config.design_state.segments[segment_name]
             seg_len = len(segment.sequence)
             if absolute_index < offset + seg_len:
                 return segment_name, absolute_index - offset

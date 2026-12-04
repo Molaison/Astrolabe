@@ -118,8 +118,8 @@ def _optional_float(value) -> float | None:
 
 def _find_segment_site_scores(proto_name: str, global_idx: int, to_base: str) -> tuple[float | None, float | None]:
     try:
-        protomers = global_config.protomers
-        segments = global_config.segments
+        protomers = global_config.design_state.protomers
+        segments = global_config.design_state.segments
     except Exception:
         return None, None
 
@@ -146,8 +146,8 @@ def _find_segment_site_scores(proto_name: str, global_idx: int, to_base: str) ->
 
 def snapshot_segment_mutation_site_metrics() -> dict[str, dict[int, dict[str, object]]]:
     try:
-        protomers = global_config.protomers
-        segments = global_config.segments
+        protomers = global_config.design_state.protomers
+        segments = global_config.design_state.segments
     except Exception:
         return {}
 
@@ -424,7 +424,7 @@ def calculate_temperature(step):
     Returns:
         A decision acceptance temperature value.
     """
-    initial_temperature = float(global_config.initial_temperature)
+    initial_temperature = float(global_config.decision_policy.initial_temperature)
     if initial_temperature <= 0:
         return 0.0
     return initial_temperature * (
@@ -435,16 +435,13 @@ def calculate_temperature(step):
 
 def construct_standard_input(oligo_names, seed):
     inputs = {}
-    protomers: Dict[Protomer] = global_config.protomers
-    try:
-        user_ccd = getattr(global_config, "user_ccd")
-    except Exception:
-        user_ccd = None
+    protomers: Dict[Protomer] = global_config.design_state.protomers
+    user_ccd = global_config.nonstandard_residues.custom_ccd
     for name, protomer in protomers.items():
         before_sequence = protomer.sequence
         after_sequence = protomer.mutated_sequence
         if (len(before_sequence) != len(after_sequence)
-                or any(getattr(global_config.segments[component], "pending_sequence", None) is not None
+                or any(getattr(global_config.design_state.segments[component], "pending_sequence", None) is not None
                        for component in getattr(protomer, "components", ()))):
             mutation_markers = f"whole-sequence reconstruction: {len(before_sequence)} -> {len(after_sequence)} residues"
         else:
@@ -476,120 +473,18 @@ def construct_standard_input(oligo_names, seed):
                 )
             )
 
-        bonded_atom_pairs = []
-        bonded_atom_pair_meta = None
-        cyclic_chain_ids = None
-        cyclic_relative_patches = None
-        try:
-            cyc_cfg = getattr(global_config, "cyclization")
-        except Exception:
-            cyc_cfg = None
-        cyc_spec = parse_cyclization(cyc_cfg)
-        if cyc_spec is not None:
-            protomer_lengths = {name: len(p.sequence) for name, p in protomers.items()}
-            resolved = resolve_cyclization_bonds(
-                cyc_spec, protomer_lengths=protomer_lengths
-            )
-            if resolved:
-                derived_cyclic_chain_ids = derive_cyclic_chain_ids(
-                    resolved,
-                    oligo_name=str(oligo_name),
-                    protomer_lengths=protomer_lengths,
-                )
-                if derived_cyclic_chain_ids:
-                    cyclic_chain_ids = derived_cyclic_chain_ids
-                if cyc_spec.encoding.enabled and cyc_spec.encoding.mode == "highfold_cycpoem":
-                    derived_cyclic_relative_patches = derive_highfold_cycpoem_relative_patches(
-                        resolved,
-                        oligo_name=str(oligo_name),
-                        protomer_lengths=protomer_lengths,
-                    )
-                elif cyc_spec.encoding.enabled and cyc_spec.encoding.mode == "global_equivalent":
-                    derived_cyclic_relative_patches = derive_global_cyclic_relative_patches(
-                        resolved,
-                        oligo_name=str(oligo_name),
-                        protomer_lengths=protomer_lengths,
-                    )
-                else:
-                    derived_cyclic_relative_patches = derive_cyclic_relative_patches(
-                        resolved,
-                        oligo_name=str(oligo_name),
-                        protomer_lengths=protomer_lengths,
-                        default_offset_window=int(cyc_spec.offset_window or 3),
-                    )
-            if derived_cyclic_relative_patches:
-                cyclic_relative_patches = derived_cyclic_relative_patches
-            if any(
-                str(getattr(bond, "signal_mode", "both")).strip().lower()
-                in {"bond_only", "both"}
-                for bond in resolved
-            ):
-                resolved_specs = resolve_cyclization_bond_specs(
-                    cyc_spec,
-                    protomer_lengths=protomer_lengths,
-                    require_order_for_generic=True,
-                )
-                expanded = expand_cyclization_bonds_for_oligo(
-                    resolved_specs,
-                    oligo_name=str(oligo_name),
-                )
-                selected_expanded = filter_expanded_bonds_for_signal_modes(expanded)
-                if selected_expanded:
-                    bonded_atom_pairs.extend((b.atom1, b.atom2) for b in selected_expanded)
-                    bonded_atom_pair_meta = [
-                        {
-                            "order": b.order,
-                            "target_distance": float(b.target_distance),
-                            "is_head_to_tail": bool(b.is_head_to_tail),
-                        }
-                        for b in selected_expanded
-                    ]
-
-        try:
-            raw_covalent_bonds = getattr(global_config, "covalent_bonds")
-        except Exception:
-            raw_covalent_bonds = None
-        if raw_covalent_bonds:
-            for bond in list(raw_covalent_bonds):
-                atom1 = dict(bond.get("atom1") or {})
-                atom2 = dict(bond.get("atom2") or {})
-                chain_id1 = str(atom1.get("chain_id") or "").strip()
-                chain_id2 = str(atom2.get("chain_id") or "").strip()
-                if not chain_id1 or not chain_id2:
-                    raise ValueError(
-                        "Each covalent_bonds entry must define atom1.chain_id and atom2.chain_id."
-                    )
-                if chain_id1 not in oligo_name or chain_id2 not in oligo_name:
-                    continue
-                try:
-                    bonded_atom_pairs.append(
-                        (
-                            (
-                                chain_id1,
-                                int(atom1["resseq"]),
-                                str(atom1["atom_name"]),
-                            ),
-                            (
-                                chain_id2,
-                                int(atom2["resseq"]),
-                                str(atom2["atom_name"]),
-                            ),
-                        )
-                    )
-                except KeyError as exc:
-                    raise ValueError(
-                        "Each covalent_bonds entry must define atom1/atom2 resseq and atom_name."
-                    ) from exc
-
+        input_factory = global_config.input_factory
+        conditions = input_factory.project_conditions(
+            str(oligo_name),
+            {name: len(protomer.sequence) for name, protomer in protomers.items()},
+            dynamic_binding_site=global_config.current_run_state.dynamic_binding_site,
+        )
         inputs[oligo_name] = Input(
             chains=chains,
             name=oligo_name,
             rng_seeds=[seed],
-            bonded_atom_pairs=bonded_atom_pairs or None,
-            cyclic_chain_ids=cyclic_chain_ids,
-            cyclic_relative_patches=cyclic_relative_patches,
-            bonded_atom_pair_meta=bonded_atom_pair_meta,
             user_ccd=user_ccd,
+            conditions=conditions,
         )
 
     return inputs

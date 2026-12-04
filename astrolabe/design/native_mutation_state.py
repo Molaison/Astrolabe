@@ -168,7 +168,7 @@ def native_mutation_segments(
     """
 
     selected_manager = (
-        global_config.segment_manager if manager is None else manager
+        global_config.design_state.segment_manager if manager is None else manager
     )
     try:
         unique = selected_manager.unique_segments
@@ -519,7 +519,7 @@ def capture_native_mutation_contexts(
         raise TypeError("policy must be MutationContextPolicy")
     if not isinstance(runtime_config, Mapping):
         raise TypeError("runtime_config must be a mapping")
-    manager = global_config.segment_manager
+    manager = global_config.design_state.segment_manager
     if getattr(manager, "_pre_update_snapshot", None) is not None:
         raise UnsupportedMutationContext(
             "typed mutation context requires disabled pre-update stack; "

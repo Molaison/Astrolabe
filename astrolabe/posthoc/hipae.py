@@ -205,11 +205,11 @@ def _initialize_protomers(row, out, cfg):
         cfg.homologies = {}
     initialize_global_config(cfg)
     setup_protomers(cfg)
-    proto = gc.protomers[row["binder"]]
+    proto = gc.design_state.protomers[row["binder"]]
     proto.add_locked_positions(set(range(proto.length)) - set(row["mutable_positions"]))
     if set(np.flatnonzero(proto.mutable_mask)) != set(row["mutable_positions"]):
         raise ValueError("Effective binder lock mask differs from the start manifest")
-    if gc.protomers[row["partner"]].mutable_mask.any():
+    if gc.design_state.protomers[row["partner"]].mutable_mask.any():
         raise ValueError("Target mask is mutable")
     return gc
 
@@ -409,9 +409,9 @@ def propose(args):
                                   f"partner_chain={partner!r}, region={region!r}"
                                   + (f", top_k={top_k})" if top_k is not None else ")"))
                 gc = _initialize_protomers(parent_input, case_dir, cfg)
-                allowed = gc.protomers[binder].mutable_mask
+                allowed = gc.design_state.protomers[binder].mutable_mask
                 selected = set(np.flatnonzero(construct_position_selector(
-                    expression, selection_scores, gc.protomers,
+                    expression, selection_scores, gc.design_state.protomers,
                 )[binder] & allowed).tolist())
                 if args.round == 1 and arm in ARMS:
                     expect = set(row["selected_positions" if arm == "hipae" else "mutable_positions"])
@@ -423,7 +423,7 @@ def propose(args):
                         ranked_expression = (f"hipae_interface(binder_chain={binder!r}, "
                                              f"partner_chain={partner!r}, region={region!r}, "
                                              f"top_k={top_k or 5}, contact_cutoff={cutoff})")
-                        ranked = construct_position_selector(ranked_expression, selection_scores, gc.protomers)
+                        ranked = construct_position_selector(ranked_expression, selection_scores, gc.design_state.protomers)
                         selected = set(np.flatnonzero(ranked[binder] & allowed).tolist())
                         if selected:
                             fallback_cutoff = cutoff
@@ -459,7 +459,7 @@ def propose(args):
                     if args.temperature is not None:
                         temperature = args.temperature
                     gc = _initialize_protomers(parent_input, case_dir, cfg)
-                    gc.set_variable("step", slot)
+                    gc.current_run_state.step = slot
                     record = {"id": row["id"], "target": row["target"], "arm": arm, "slot": slot,
                               "round": args.round, "seed": seed, "parent_task": parent.get("task"),
                               "selected_positions": sorted(i + 1 for i in selected)}
@@ -479,23 +479,23 @@ def propose(args):
                         continue
                     # Apply the native selector mask measured on the unrounded
                     # prediction before the ProteinMPNN PDB projection.
-                    gc.set_variable("mutation_num", mutation_count)
+                    gc.current_run_state.mutation_num = mutation_count
                     if arm != "unrestricted":
-                        gc.protomers[binder].add_locked_positions(set(row["mutable_positions"]) - selected)
-                    if set(np.flatnonzero(gc.protomers[binder].mutable_mask)) != selected:
+                        gc.design_state.protomers[binder].add_locked_positions(set(row["mutable_positions"]) - selected)
+                    if set(np.flatnonzero(gc.design_state.protomers[binder].mutable_mask)) != selected:
                         raise ValueError(f"ProteinMPNN mask disagrees for {row['id']} {arm}")
                     set_random_seeds(seed)
                     runner.seed = seed
                     runner.temperature = temperature
                     try:
-                        mutator.mutate(gc.protomers, scores, {})
+                        mutator.mutate(gc.design_state.protomers, scores, {})
                         mutator.finalize_pending_mutations()
-                        after = gc.protomers[binder].mutated_sequence
+                        after = gc.design_state.protomers[binder].mutated_sequence
                         changes = [i for i, (left, right) in enumerate(zip(before, after, strict=True))
                                    if left != right]
                         if len(changes) != mutation_count or not set(changes) <= selected:
                             raise ValueError("Proposal violated mutation count or mask")
-                        if gc.protomers[partner].mutated_sequence != prediction.structure.sequence(partner):
+                        if gc.design_state.protomers[partner].mutated_sequence != prediction.structure.sequence(partner):
                             raise ValueError("Proposal changed the fixed target")
                         status = "duplicate" if after in seen else "ok"
                         seen.add(after)

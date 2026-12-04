@@ -155,7 +155,7 @@ def _min_distance_between_residue_sets(
 
 def _get_binding_site_spec(*, oligo_name: str) -> BindingSiteSpec:
     try:
-        raw = getattr(global_config, "binding_site", None)
+        raw = global_config.input_factory.binding_site
     except RuntimeError as exc:
         raise BindingSiteLossError(
             "binding_site losses require `binding_site` config, but it is not configured."
@@ -174,14 +174,14 @@ def _get_binding_site_spec(*, oligo_name: str) -> BindingSiteSpec:
 
 def _get_dynamic_binding_site_config():
     try:
-        return getattr(global_config, "dynamic_binding_site", None)
+        return global_config.current_run_state.dynamic_binding_site
     except RuntimeError:
         return None
 
 
 def _get_static_binding_site_config():
     try:
-        return getattr(global_config, "binding_site", None)
+        return global_config.input_factory.binding_site
     except RuntimeError:
         return None
 

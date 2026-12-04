@@ -39,14 +39,14 @@ class NeMOMutator(Mutator):
         chains = [
             (int_id_to_str_id(index), name)
             for index, name in enumerate(assembly, 1)
-            if global_config.protomers[name].type == ProtomerTypes.PROTEIN
+            if global_config.design_state.protomers[name].type == ProtomerTypes.PROTEIN
         ]
         if len(chains) != 1 or chains[0][1] not in protomers:
             raise ValueError("NeMO needs one designable protein chain in the active assembly")
         chain, name = chains[0]
         protomer = protomers[name]
         scores = evaluation_scores.filter_by_oligomer(names) if ignored else evaluation_scores
-        selector_runtime = {**runtime_config, "proposal_selector_protomers": global_config.protomers}
+        selector_runtime = {**runtime_config, "proposal_selector_protomers": global_config.design_state.protomers}
         # Preserve the caller's shared selector score ledger when using a richer context.
         if runtime_config.get("record_mutator_selector_scores"):
             selector_runtime["mutator_selector_score_contexts"] = runtime_config.setdefault(
@@ -75,11 +75,11 @@ class NeMOMutator(Mutator):
                 "narrow position_selector or allocate the full mask",
             )
         segment_uses = Counter(
-            id(global_config.segments[component])
-            for protein in global_config.protomers.values() for component in protein.components
+            id(global_config.design_state.segments[component])
+            for protein in global_config.design_state.protomers.values() for component in protein.components
         )
         for component, region in zip(protomer.components, protomer.components_slices, strict=True):
-            if segment_uses[id(global_config.segments[component])] != 1 and editable.intersection(
+            if segment_uses[id(global_config.design_state.segments[component])] != 1 and editable.intersection(
                 range(region.start, region.stop)
             ):
                 raise ValueError("NeMO does not edit tied or shared Segment positions")
@@ -112,7 +112,7 @@ class NeMOMutator(Mutator):
         parent = features["parent"]
         if str(protomer.sequence) != parent:
             raise ValueError("NeMO proposal does not bind the current working sequence")
-        manager = global_config.segment_manager
+        manager = global_config.design_state.segment_manager
         queue = mutation_manager if mutation_manager is not None else manager.sampling_copy(include_pending=True)
         edits = []
         for component, region in zip(protomer.components, protomer.components_slices, strict=True):

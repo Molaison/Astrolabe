@@ -245,7 +245,7 @@ class NativeMutationOperation(FunctionOperation[ProposeRequest, Proposals]):
                 raise UnsupportedMutationContext(
                     "complete variable-length proposals cannot be reconstructed by the substitution-only mutation context codec"
                 )
-            manager = global_config.segment_manager
+            manager = global_config.design_state.segment_manager
             if getattr(manager, "_pre_update_snapshot", None) is not None:
                 raise UnsupportedMutationContext(
                     "typed mutation context requires disabled pre-update stack"
@@ -413,9 +413,9 @@ class NativeMutationOperation(FunctionOperation[ProposeRequest, Proposals]):
 
     def _scope_mapping(self) -> Mapping[str, Any]:
         if self.protomer_scope == "all":
-            protomers = global_config.protomers
+            protomers = global_config.design_state.protomers
         else:
-            protomers = global_config.mutable_protomers
+            protomers = global_config.design_state.mutable_protomers
         if not isinstance(protomers, Mapping) or not protomers:
             raise UnsupportedNativeMutation(
                 f"legacy {self.protomer_scope} protomer scope is unavailable or empty"

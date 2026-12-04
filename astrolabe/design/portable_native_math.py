@@ -597,15 +597,15 @@ def _apply_pending_mutations(
 
 def _set_decisions(decisions: Any) -> None:
     try:
-        global_config.update_const("decisions", decisions)
+        global_config.components.decisions = decisions
     except (KeyError, RuntimeError):
-        global_config.init_const("decisions", decisions)
+        global_config.components.decisions = decisions
 
 
 def _set_global_step(value: Any) -> int:
     if type(value) is not int or value < 0:
         raise ValueError("portable native step must be a non-negative integer")
-    global_config.set_variable("step", value)
+    global_config.current_run_state.step = value
     return value
 
 
@@ -692,7 +692,7 @@ def build_portable_native_operation_hooks(
         return finalize_evaluation(
             context.args,
             raw_scores,
-            context.loss_computer,
+            context.components.loss_computer,
         )
 
     def configure_mutator(
@@ -706,7 +706,7 @@ def build_portable_native_operation_hooks(
     ):
         del request, sample, work_root
         _set_global_step(step)
-        _apply_single_mutator_stage(context.stage_manager, mutator)
+        _apply_single_mutator_stage(context.components.stage_manager, mutator)
         if not isinstance(runtime_config, Mapping):
             raise TypeError("native mutator runtime config must be a mapping")
         return None
@@ -719,7 +719,7 @@ def build_portable_native_operation_hooks(
     ) -> None:
         del protomers
         step = _set_global_step(int(runtime_config.get("step", -1)))
-        _apply_single_mutator_stage(context.stage_manager, mutator)
+        _apply_single_mutator_stage(context.components.stage_manager, mutator)
         execute_mutation(
             [mutator],
             scores,
@@ -795,9 +795,9 @@ def build_portable_native_math(
         runtime_config["step"] = 0
         decisions, accepted_scores = initialize(
             context.args,
-            context.loss_computer,
+            context.components.loss_computer,
             scores,
-            context.stage_manager,
+            context.components.stage_manager,
             runtime_config,
         )
         if accepted_scores is not scores:
@@ -872,9 +872,9 @@ def build_portable_native_math(
 
         accepted_scores, accepted, early_stop = decide(
             context.args,
-            context.loss_computer,
+            context.components.loss_computer,
             scores,
-            context.stage_manager,
+            context.components.stage_manager,
             runtime_config,
             decisions,
             request.step,

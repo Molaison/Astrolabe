@@ -289,7 +289,7 @@ class _SelectionEvaluation:
         if registration.context == "evaluation_result,protomers":
             if evaluation is None:
                 raise ValueError(f"{name} requires an evaluation result")
-            result = provider(evaluation, self.context.protomers, *args, **kwargs)
+            result = provider(evaluation, self.context.design_state.protomers, *args, **kwargs)
         else:
             from astrolabe.evaluators.utils import ComplexPoses
 

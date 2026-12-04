@@ -865,9 +865,9 @@ class GroupedLigandMPNNMutator(LigandMPNNMutator):
         return groups
 
     def _sync_protomers(self, oligo_name: str) -> set[SegmentRef]:
-        protomers = getattr(global_config, "protomers", {})
+        protomers = global_config.design_state.protomers
         try:
-            segments = global_config.segments
+            segments = global_config.design_state.segments
         except RuntimeError:
             segments = {}
         sync: set[SegmentRef] = set()
@@ -925,9 +925,9 @@ class GroupedLigandMPNNMutator(LigandMPNNMutator):
 
     def _multi_state_payload_dir(self) -> pathlib.Path:
         try:
-            root = pathlib.Path(global_config.raw_model_results_dir)
+            root = pathlib.Path(global_config.runtime_resources.raw_model_results_dir)
         except RuntimeError:
-            root = pathlib.Path(global_config.out_dir) / "raw_model_results"
+            root = pathlib.Path(global_config.runtime_resources.out_dir) / "raw_model_results"
         path = root / self.name / "multi_state_inputs"
         path.mkdir(parents=True, exist_ok=True)
         return path
@@ -945,6 +945,6 @@ class GroupedLigandMPNNMutator(LigandMPNNMutator):
 
     @staticmethod
     def _safe_group_name(value: str) -> str:
-        step = getattr(global_config, "step", 0)
+        step = global_config.current_run_state.step
         safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(value or "group"))
         return f"step_{int(step):03d}_{safe}"

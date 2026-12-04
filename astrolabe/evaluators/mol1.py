@@ -34,52 +34,6 @@ class Mol1PreparedInput:
     job: dict
 
 
-def _binding_constraints(oligo, lengths):
-    from astrolabe.core.binding_site import parse_binding_site, resolve_pocket_constraint
-
-    spec = None
-    for field in ("binding_site", "dynamic_binding_site"):
-        raw = getattr(global_config, field, None)
-        if raw is not None:
-            if not isinstance(raw, Mapping):
-                raise ValueError(f"Mol-1 {field} must be a mapping")
-            selected = raw if "binder" in raw or "target" in raw else raw.get(oligo)
-            if selected is not None:
-                keys = {"binder", "target", "mode", "max_distance", "min_distance",
-                        "max_distance_angstrom", "min_distance_angstrom"}
-                if not isinstance(selected, Mapping) or set(selected) - keys:
-                    raise ValueError(f"Mol-1 {field} contains unsupported binding_site fields")
-            spec = parse_binding_site(raw, oligo_name=oligo)
-        if spec is not None:
-            break
-    if spec is None:
-        return {}
-    # Native conditioning uses fixed contact semantics, not arbitrary bounds.
-    if spec.max_distance != 4.5 or spec.min_distance != 0:
-        raise ValueError("Mol-1 binding_site requires max_distance=4.5 and min_distance=0; arbitrary distance bounds are unsupported")
-
-    def chain(selector):
-        matches = resolve_selector_chain_ids(oligo, selector)
-        if len(matches) != 1 or matches[0] not in lengths:
-            raise ValueError(f"Mol-1 binding_site selector must resolve to one present chain: {selector!r}")
-        return matches[0]
-
-    binder, target = chain(spec.binder.chain), chain(spec.target.chain)
-    if binder == target:
-        raise ValueError("Mol-1 binding_site binder and target must differ")
-    result = {}
-    if spec.mode in {"pocket", "both"}:
-        pocket = resolve_pocket_constraint(spec)
-        source, partner = chain(pocket.contact_chain), chain(pocket.binder_chain)
-        result["site"] = {"source_chains": [source], "partner_chains": [partner],
-                          "residue_ids": [[source, pos] for pos in pocket.contact_positions]}
-    if spec.mode in {"contact", "both"}:
-        if not spec.binder.positions or not spec.target.positions:
-            raise ValueError("Mol-1 binding_site contact/both requires residue positions on both chains")
-        result["contact"] = {"pairs": [[[binder, a], [target, b]] for a in spec.binder.positions for b in spec.target.positions]}
-    return result
-
-
 def _merge_constraints(*sources):
     result = {}
     for source in sources:
@@ -218,9 +172,7 @@ class Mol1Evaluator(Evaluator):
             else:
                 outgoing = {}
                 legacy = active_constraints(fold.constraint_ir)
-            external = _merge_constraints(
-                self.model_runner.settings.get("constraints"), legacy, _binding_constraints(state, lengths),
-            )
+            external = _merge_constraints(self.model_runner.settings.get("constraints"), legacy)
             if isinstance(value, ContactConstraint):
                 kind = "contact"
                 if isinstance(value.first, AtomRef) or isinstance(value.second, AtomRef):
@@ -230,6 +182,8 @@ class Mol1Evaluator(Evaluator):
                 if pair not in pairs and pair[::-1] not in pairs:
                     outgoing[kind] = {"pairs": [*pairs, pair]}
             elif isinstance(value, (FocusSites, ExclusionSites)):
+                if isinstance(value, FocusSites) and value.max_distance != 6.0:
+                    raise UnsupportedCondition("Mol-1 site guidance does not encode a distance bound")
                 kind = "site" if isinstance(value, FocusSites) else "exclusion"
                 if not value.partner_chains or any(isinstance(site, AtomRef) for site in value.sites):
                     raise UnsupportedCondition("Mol-1 SITE/EXCLUSION needs residue sites and explicit partner chains")
@@ -266,7 +220,7 @@ class Mol1Evaluator(Evaluator):
 
     def prepare_input(self, inputs, runtime_config):
         result = {}
-        step = int(getattr(global_config, "step", 0) or 0)
+        step = int(global_config.current_run_state.step or 0)
         for oligo, fold in inputs.items():
             if not isinstance(oligo, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", oligo):
                 raise ValueError("Mol-1 oligomer name must be a safe path component")
@@ -304,8 +258,10 @@ class Mol1Evaluator(Evaluator):
                 rows.append({"proteinChain": entry})
             if not rows or set(lengths) != set(chain_to_protomer(oligo)):
                 raise ValueError("Mol-1 physical chain IDs must match Astrolabe oligomer identity")
-            raw = _merge_constraints(self.model_runner.settings.get("constraints"),
-                                     getattr(fold, "constraint_ir", None), _binding_constraints(oligo, lengths))
+            raw = _merge_constraints(
+                self.model_runner.settings.get("constraints"),
+                getattr(fold, "constraint_ir", None),
+            )
             constraints = constraints_for_chains(raw, lengths)
             job = {"name": job_name, "modelSeeds": seeds, "sequences": rows}
             if constraints:
@@ -320,7 +276,7 @@ class Mol1Evaluator(Evaluator):
             input_json=value.json_path, out_dir=value.output_dir)) for name, value in prepared.items()}
 
     def prepare_output(self, output, inputs, runtime_config, *, core=False):
-        structures = structure_directory(global_config.out_dir, getattr(self, "alias", None))
+        structures = structure_directory(global_config.runtime_resources.out_dir, getattr(self, "alias", None))
         structures.mkdir(parents=True, exist_ok=True)
         fields = {field: {} for field in ("plddt", "ptm", "iptm", "pde")}
         per_proto, pairs, paths = defaultdict(list), {}, {}
@@ -342,7 +298,7 @@ class Mol1Evaluator(Evaluator):
             paths[name] = structures / f"{prepared.job['name']}_model.cif"
             # Canonical output is the first explicit seed/sample, never best-of-N.
             shutil.copy2(samples[0][-1], paths[name])
-            project_structure(paths[name], global_config.out_dir, getattr(self, "alias", None))
+            project_structure(paths[name], global_config.runtime_resources.out_dir, getattr(self, "alias", None))
             if pair_values:
                 pairs[name] = dict(pair_values)
             if core:

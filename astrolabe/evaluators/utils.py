@@ -471,8 +471,8 @@ def _build_mol1_evaluator(
 
     config = _merge_conf_with_defaults(evaluator_conf, "mol1", term_conf, alias=alias)
     try:
-        static_binding_site = getattr(global_config, "binding_site", None)
-        dynamic_enabled = bool(getattr(global_config, "dynamic_binding_site_enabled", False))
+        static_binding_site = global_config.input_factory.binding_site
+        dynamic_enabled = bool(global_config.input_factory.dynamic_binding_site_enabled)
     except RuntimeError:
         static_binding_site, dynamic_enabled = None, False
     # A dynamic site may arrive after initialization, just as with Protenix.
@@ -556,17 +556,11 @@ def _build_protenix_evaluator(
 def _protenix_constraint_checkpoint_required(options):
     from astrolabe.component_contracts import protenix_uses_constraint_checkpoint
 
-    def runtime_option(name):
-        try:
-            return getattr(global_config, name, None)
-        except RuntimeError:
-            return None
-
     return protenix_uses_constraint_checkpoint(
         options,
-        binding_site=runtime_option("binding_site"),
-        constraint=runtime_option("protenix_constraint"),
-        dynamic_binding_site_enabled=runtime_option("dynamic_binding_site_enabled"),
+        binding_site=global_config.input_factory.binding_site,
+        constraint=global_config.input_factory.backend_constraint_ir,
+        dynamic_binding_site_enabled=global_config.input_factory.dynamic_binding_site_enabled,
     )
 
 
@@ -756,12 +750,12 @@ class ComplexPoses:
         poses = {}
         try:
             extra_residue_params = sorted(
-                pathlib.Path(global_config.out_dir).glob("raw_model_results/*.params")
+                pathlib.Path(global_config.runtime_resources.out_dir).glob("raw_model_results/*.params")
             )
         except RuntimeError:
             extra_residue_params = []
         try:
-            allow_mmcif_pdb_fallback = bool(global_config.allow_mmcif_pdb_fallback)
+            allow_mmcif_pdb_fallback = bool(global_config.runtime_resources.allow_mmcif_pdb_fallback)
         except RuntimeError:
             allow_mmcif_pdb_fallback = False
         for oligo_name, complex_path in eval_result.artifacts.structures.items():
