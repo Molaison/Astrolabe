@@ -17,6 +17,8 @@
 
 **生成模型扩展方向（2026-12-05，待实施）：**建立生成模型共同父类及骨架、序列、序列–结构联合生成的能力合同，使模型按已验证能力复用于 Initializer、Mutator 或结构处理角色；角色不复制模型 owner、搜索或预算。联合序列–结构不得拆配，结构生产者和样本通过统一 alias 引用；不同产物类型及来源仍保持独立。当前 RFD3、DPLM、RFD4 入口和跨角色待办见[Initializer 盘点](development/module_roadmap.md#initializer-实际入口与生成能力盘点2026-12-05)，结构集合的选取规则见[引用合同](development/module_handoffs.md#references)。
 
+**多 Mutator 目标方向（2026-12-05，待实施）：**由各 Mutator 控制是否读取上游工作序列；每个 Mutator 先形成实际突变方案，再按可解释证据组合或选择，不先跨 Mutator 平均概率。优先分割位点但允许显式重叠，考虑重复未接受方案的降权；高熵 cutoff 可配置且默认关闭。指标口径、归因、缺分和冲突规则尚待决定，不能把现有 ranked pool 当成目标已实现。代码差异及迁移边界见[Mutator 盘点](development/mutator.md#mutator-proposal-direction)。
+
 ### 分子身份层级与兼容边界
 
 `core/identity.py` owns `SegmentRef(name)`, `ProtomerRef(complex, chain)` and
