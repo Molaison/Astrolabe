@@ -1,15 +1,15 @@
 gate	status	scope	evidence	pending_or_limit
 A1	N/A	不改变Evaluator输入协议	composition-supply.md	无本次变更
-A2	N/A	不改变CoreOutput或score ingestion	composition-supply.md	无本次变更
+A2	PASS	旧/当前 native score artifact 均可解码；旧三字段仍无 Predocker 交付资格，CoreOutput 未改	/tmp/astrolabe-predocker-8pm-4-2/native-codec-final.log; verification/trial/native_scores_roundtrip.py	限仓库内 DataStore codec；不是 durable trajectory recovery round-trip
 A3	BLOCKED	公开 sequential/pool、seed/RNG/预算/共享固定段通过；原生联合与PTM化学未认证	final/receipt-inspection.json	原生 vdM/DPLM/MPNN/Proton/RFD4 与 PTM/共价化学
 A4	N/A	未接入新的联合生成器	composition-supply.md	无本次变更
 A5	N/A	不改变Score缓存	composition-supply.md	无本次变更
 A6	PASS	复用原 Trial/Decision/Stage；重复step和accepted父变更单独记录	recovery-inspection.json; replay2/trial-accept/	不宣称新增或认证其他搜索策略
-B1	PASS	编辑前清点tasks、六工作树、原owner、配置和环境；复用而非新增引擎	composition-supply.md	无
+B1	PASS	清点任务、活动工作树、原 owner 与环境；按现存组合器/供给路径实现	composition-supply.md; git diff	无
 B2	N/A	不增加backend/adapter/component类型	composition-supply.md	无本次变更
 B3	PASS	只扩展原组合器/供给/Runtime；没有第二scheduler或预算owner	git diff; composition-supply.md	无
 B4	PASS	缺结构与回交原路径均在Mutator派发前拒绝；prefetch+Predocker明确拒绝	final/predocker-missing/; final/predocker-bypass/	原生后端能力矩阵未重新认证
-B5	BLOCKED	删除无人调用runner/assign和delivery外壳重复字段；旧模式继续委托同owner	docs/development/mutator.md; composition-supply.md	共享DerivedStructure.detail和StructureReference.role/name由Evaluator类型owner清理
+B5	PASS	按仓库读取方精简 delivery evidence；DataStore 实际兼容重放旧 score envelope	/tmp/astrolabe-predocker-8pm-4-2/cpu-suite-final/receipt-inspection.json; /tmp/astrolabe-predocker-8pm-4-2/native-codec-final.log; verification/trial/native_scores_roundtrip.py	仅覆盖仓库内消费者；无声明的外部 receipt schema 不作兼容承诺
 C1	PASS	真实MCMC/XMix daemon请求有私有owner；沿原关闭路径释放	final/*/requests.jsonl; cleanup-inspection.json	仅CPU native sampler；GPU服务未认证
 C2	PASS	count有界ready游标；dispatch_count原lookahead；未完成future检查不等待	final/receipt-inspection.json; proposal_batch.py; proposal_prefetch.py	没有生产吞吐或总内存上界结论
 C3	N/A	不改变GPU资源分配	composition-supply.md	无本次变更
@@ -33,15 +33,15 @@ E6	N/A	不选择代表性科学结构/图	composition-supply.md	无本次变更
 E7	N/A	交付代码与控制回执，非结构选集；仅定点读取本次delivery/debug证据	composition-supply.md	无本次变更
 E8	N/A	不是科学结果报告；CPU控制验证的配置/provenance已保留	composition-supply.md	无本次变更
 E9	N/A	重复提案按draw计数，不声称独立结构观测	composition-supply.md	无本次变更
-F1	PASS	一个Runtime和一个供给owner；合同/ledger/mental-model指向同一证据	docs/architecture_convergence.md; docs/repository_mental_model.md	Beads保持OPEN待集成
-F2	PASS	仅codex/arch-six-mutator；保留指定活动工作树；未合并/推送	git branch --show-current; git worktree list	由集成人员处理其他五工作树
-F3	PASS	原生运行产物gitignore；diff/check和明确路径提交	git diff --check; git status --short	无外来改动
-F4	PASS	配置/默认值/字段消费者/相对链接和TSV与实现核对	docs-check.json; composition-gates.tsv	未执行与本次无关的全站文档校验
-F5	PASS	真实公共CLI、内容核对、实际MPNN特征和崩溃/unknown恢复；无unit/hash tests	final/runs.json; final/receipt-inspection.json; intake/intake.json; recovery-inspection.json	原生模型与化学边界见A3
-F6	PASS	列明各任务交付与共享类型owner依赖；不关闭任何Beads	composition-supply.md	A3/B5未认证部分保留OPEN
-G1	PASS	实际修改并由公开CLI完成提案、Trial和恢复	final/runs.json; git commit	无
+F1	PASS	收敛到原供给与证据 owner；相关合同、读取方及本次范围相互一致	docs/development/mutator.md; verification/trial/composition-supply.md	Beads 保持 OPEN，待集成
+F2	PASS	仅修改 codex/arch-b3-predocker 活动工作树；未合并、推送或改动其他工作树	git branch --show-current; git worktree list	其他工作树由其 owner 处理
+F3	PASS	原生运行产物位于仓库外；git diff --check 与最终状态复核	git diff --check; git status --short	仅限本工作树
+F4	PASS	delivery 字段读取方、旧数据兼容和本次验证范围已记录；TSV 结构核对	verification/trial/composition-supply.md; verification/trial/composition-gates.tsv	未运行与本次无关的全站文档校验
+F5	PASS	公共 CLI 控制路径、旧 artifact codec round-trip、LigandMPNN 特征与多态 intake；未运行 unit/hash tests	/tmp/astrolabe-predocker-8pm-4-2/cpu-suite-final/; /tmp/astrolabe-predocker-8pm-4-2/native-codec-final.log; /tmp/astrolabe-predocker-8pm-4-2/intake-*/intake.json	不涵盖 native 模型推理、GPU 或生产 RPXDock
+F6	PASS	本次 Predocker owner 交付、实证范围与未认证后端边界均记录；不关闭 Beads	verification/trial/composition-supply.md; verification/trial/composition-gates.tsv	原生模型、GPU、其他后端与生产吞吐仍未认证
+G1	PASS	生产代码变更由 11 个 CPU 公共 CLI 案例、3 个实际 owner-intake 与 artifact codec replay 验证	/tmp/astrolabe-predocker-8pm-4-2/cpu-suite-final/runs.json; /tmp/astrolabe-predocker-8pm-4-2/cpu-suite-cases/runs.json; /tmp/astrolabe-predocker-8pm-4-2/native-codec-final.log	不代表科学有效性或 backend 资格
 G2	PASS	普通/legacy/gate-reference/batch和DynamicMPNN准备owner均经过代码族审计	mutators/base.py; mutators/structure_inputs.py; proposal_batch.py	原生逐家族执行未覆盖
-G3	PASS	保留首轮override错误和退出码预期错误；修正后复跑公开入口	replay1/; replay2/; final/	未声称存在已实测基线性能回归
+G3	PASS	保留首轮失败证据；最终 8+3 案例按预期退出并复核 receipt	/tmp/astrolabe-predocker-8pm-4-2/first/; /tmp/astrolabe-predocker-8pm-4-2/cpu-suite-final/; /tmp/astrolabe-predocker-8pm-4-2/cpu-suite-cases/; /tmp/astrolabe-predocker-8pm-4-2/intake-*/	未宣称对未覆盖的其他科学后端做性能回归验证
 G4	PASS	立即CPU执行、空CUDA、OMP/OpenBLAS各1；无子代理/Slurm/GPU	composition-supply.md; final/*/command.txt	无GPU资源结论
 G5	PASS	真实回复丢失保留unknown和原请求；恢复无新原生请求	unknown-final-requests.jsonl; recovery-inspection.json	原生reconcile/linked retry保持既有owner未认证
-G6	PASS	如实列出通过/阻塞/未验证和全部早期验收失败；提交后报告commit	composition-supply.md; composition-gates.tsv	不将CPU控制运行等同原生科学正确性
+G6	PASS	记录范围内通过项、历史失败、修复重验及仍未覆盖的后端/科学边界	verification/trial/composition-supply.md; verification/trial/composition-gates.tsv	CPU 控制运行不等同原生科学正确性；不推送或合并

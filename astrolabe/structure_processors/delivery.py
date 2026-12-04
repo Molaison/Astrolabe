@@ -7,13 +7,15 @@ from pathlib import Path
 import tempfile
 
 from astrolabe.design.io import atomic_json
-from astrolabe.evaluators.evidence import DerivedStructure, StructureCoordinate, StructureReference
+from astrolabe.evaluators.evidence import (
+    ConsumablePredockerStatus, DerivedStructure, StructureCoordinate,
+)
 
 
 @dataclass(frozen=True)
 class StructureDelivery:
     path: Path
-    status: str = "success"
+    status: ConsumablePredockerStatus = "success"
     detail: str | None = None
     native_receipt: Path | None = None
 
@@ -49,8 +51,8 @@ class PredockerInvocation:
             assembly=assembly, input_role=self.input_role,
         )
 
-    def reference(self, role, name, path) -> StructureReference:
-        return StructureReference(role, name, StructureCoordinate.read(path))
+    def reference(self, path) -> StructureCoordinate:
+        return StructureCoordinate.read(path)
 
     def bind_references(self, references):
         self.current = replace(self.current, references=tuple(references))
@@ -60,10 +62,12 @@ class PredockerInvocation:
         source = StructureCoordinate.read(self.current.source_path)
         self.current = replace(self.current, input_coordinate=source, references=tuple(references))
         delivered = execute()
+        if delivered.status not in {"success", "skipped", "fallback"}:
+            raise ValueError(f"{self.alias}/{assembly}: non-consumable delivery status {delivered.status!r}")
         source.verify(self.current.source_path)
         active_references = () if delivered.detail == "condition_false" else self.current.references
         for reference in active_references:
-            reference.coordinate.verify(reference.coordinate.path)
+            reference.verify(reference.path)
         path = Path(delivered.path)
         if not path.is_file() or path.stat().st_size == 0:
             raise ValueError(f"{self.alias}/{assembly}: unusable coordinate {path}")
@@ -73,7 +77,7 @@ class PredockerInvocation:
             raise ValueError(f"{self.alias}/{assembly}: cached derived coordinate changed: {path}")
         record = replace(
             self.current, output_path=path, output_coordinate=coordinate,
-            status=delivered.status, detail=delivered.detail, references=active_references,
+            status=delivered.status, references=active_references,
             native_receipt=delivered.native_receipt,
         )
         self.records[assembly] = record
@@ -93,7 +97,7 @@ class PredockerInvocation:
             )
             for record in pending:
                 self.records[record.assembly] = replace(
-                    record, status=status, detail=f"{type(error).__name__}: {error}",
+                    record, status=status,
                     native_receipt=getattr(error, "predocker_native_receipt", None),
                 )
         directory = Path(tempfile.mkdtemp(prefix="delivery-", dir=self.output_dir))
@@ -101,7 +105,6 @@ class PredockerInvocation:
         records = tuple(replace(self.records[assembly], receipt=path)
                         for assembly in self.paths if assembly in self.records)
         atomic_json(path, json.loads(json.dumps({
-            "protocol": "astrolabe.predocker.delivery.v1",
             "records": [asdict(record) for record in records],
         }, default=str)))
         return PredockerResult(records)

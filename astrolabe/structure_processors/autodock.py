@@ -2018,7 +2018,7 @@ class AutoDockProcessorBase(StructureProcessor):
         if reference is None:
             return ()
         try:
-            return (invocation.reference("reference_file", "reference_structure_path", reference),)
+            return (invocation.reference(reference),)
         except OSError:
             # The native workflow owns policy when the declared reference is unreadable.
             return ()

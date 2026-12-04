@@ -18,6 +18,31 @@ import sys
 
 SOURCE = Path(__file__).resolve().parents[2]
 TASK = SOURCE / "verification/trial/composition.yaml"
+PREDOCKER_STATUS_CASES = {
+    "predocker-trial": ("none", "success"),
+    "predocker-skipped": ("none", "skipped"),
+    "predocker-fallback": ("fallback", "fallback"),
+    "predocker-error": ("error", "error"),
+    "predocker-unknown": ("unknown", "unknown"),
+    "predocker-reference-change": ("reference-change", "success"),
+    "predocker-assembly-change": ("assembly-change", "success"),
+    "predocker-role-change": ("role-change", "success"),
+}
+
+
+def write_reference_structure(path):
+    rows = []
+    for serial, (residue, coords) in enumerate(zip(
+        ("ALA", "GLY", "SER"),
+        ((0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (0.0, 2.0, 1.0)),
+        strict=True,
+    ), 1):
+        x, y, z = coords
+        rows.append(
+            f"ATOM  {serial:5d}  CA  {residue} A{serial:4d}    "
+            f"{x:8.3f}{y:8.3f}{z:8.3f}{1.0:6.2f}{50.0:6.2f}           C\n"
+        )
+    path.write_text("".join(rows) + "TER\nEND\n")
 
 
 def inspect_trial_payload(run):
@@ -55,6 +80,113 @@ def inspect_trial_payload(run):
     return {"recovery_batches": batches}
 
 
+def inspect_predocker_delivery(output, name, metadata, starts):
+    from astrolabe.evaluators.evidence import DerivedStructure, StructureCoordinate
+
+    expected = PREDOCKER_STATUS_CASES[name][1]
+    capture = output / name / "captured-deliveries.json"
+    captured = json.loads(capture.read_text())
+    records = captured["records"]
+    if not records or {record["status"] for record in records} != {expected}:
+        raise RuntimeError(f"{name}: expected captured status {expected!r}, got {records!r}")
+    if metadata["exit"] != 0 and starts:
+        raise RuntimeError(f"{name}: Mutator dispatched after Predocker failure")
+    if expected in {"error", "unknown"} and (starts or (Path(metadata["run"]) / "proposals.json").exists()):
+        raise RuntimeError(f"{name}: failed delivery reached proposal execution")
+
+    observed = []
+    consumable = [fields for fields in records
+                  if fields["status"] in {"success", "skipped", "fallback"}]
+    checks = captured["producer_checks"]
+    expected_checks = sorted(
+        (fields["assembly"], fields["input_role"], fields["operation"], fields["status"], True)
+        for fields in consumable
+    )
+    recorded_checks = sorted(
+        (row["assembly"], row["input_role"], row["operation"], row["status"],
+         row["verified_at_dispatch"])
+        for row in checks
+    )
+    if recorded_checks != expected_checks:
+        raise RuntimeError(f"{name}: consumable coordinate receipt was not verified at dispatch")
+    for fields in records:
+        record_path = Path(fields["receipt"])
+        envelope = json.loads(record_path.read_text())
+        if set(envelope) != {"records"}:
+            raise RuntimeError(f"{name}: delivery receipt has an unconsumed envelope key")
+        receipt_record, = [row for row in envelope["records"]
+                           if row["assembly"] == fields["assembly"]]
+        if receipt_record != fields:
+            raise RuntimeError(f"{name}: captured record differs from the written receipt")
+        def coordinate(value):
+            if value is None:
+                return None
+            return StructureCoordinate(Path(value["path"]), value["sha256"])
+
+        record = DerivedStructure(
+            Path(fields["source_path"]),
+            None if fields["output_path"] is None else Path(fields["output_path"]),
+            fields["operation"],
+            assembly=fields["assembly"], input_role=fields["input_role"],
+            status=fields["status"], input_coordinate=coordinate(fields["input_coordinate"]),
+            output_coordinate=coordinate(fields["output_coordinate"]),
+            references=tuple(coordinate(value) for value in fields["references"]),
+            receipt=record_path,
+            native_receipt=None if fields["native_receipt"] is None else Path(fields["native_receipt"]),
+        )
+        if expected in {"success", "skipped", "fallback"}:
+            if (record.input_coordinate.path != record.source_path.absolute()
+                    or not record.input_coordinate.sha256):
+                raise RuntimeError(f"{name}: input coordinate identity is incomplete")
+            if (record.output_coordinate is None
+                    or not record.output_coordinate.sha256
+                    or Path(record.output_path).absolute() != record.output_coordinate.path):
+                raise RuntimeError(f"{name}: output coordinate identity is incomplete")
+            if expected == "skipped" and (
+                    record.input_coordinate != record.output_coordinate
+                    or record.source_path.absolute() != record.output_path.absolute()):
+                raise RuntimeError("skipped record did not preserve the input coordinate")
+            try:
+                for reference in record.references:
+                    reference.verify(reference.path)
+            except ValueError:
+                if name != "predocker-reference-change":
+                    raise
+                observed.append("changed reference rejected")
+                continue
+            if name == "predocker-reference-change":
+                raise RuntimeError("changed reference was accepted")
+            observed.append("verified and consumable")
+        else:
+            if fields["output_path"] is not None or fields["output_coordinate"] is not None:
+                raise RuntimeError(f"{name}: failed status has a consumable output")
+            try:
+                record.verify_delivery(record.assembly, record.source_path, input_role=record.input_role)
+            except ValueError:
+                observed.append("written and rejected by verify_delivery")
+            else:
+                raise RuntimeError(f"{name}: failed status passed verify_delivery")
+    if name == "predocker-reference-change" and (metadata["exit"] != 2 or starts):
+        raise RuntimeError("changed reference did not block Mutator input preparation")
+    if name in {"predocker-assembly-change", "predocker-role-change"} and (
+            metadata["exit"] != 2 or starts):
+        raise RuntimeError(f"{name}: mutated boundary fence did not block Mutator input preparation")
+    if name in {"predocker-assembly-change", "predocker-role-change"}:
+        log = (output / name / "cli.log").read_text()
+        if "no derived coordinate bound to 'primary'" not in log:
+            raise RuntimeError(f"{name}: rejection was not caused by the assembly/role fence")
+        observed[:] = ["assembly/input-role fence rejected before daemon dispatch"]
+    if name == "predocker-fallback":
+        for fields in records:
+            manifest = json.loads(Path(fields["native_receipt"]).read_text())
+            if (manifest.get("fallback_from_backend") != "rpxdock"
+                    or manifest.get("fallback_policy") != "input"):
+                raise RuntimeError("fallback record lacks the real input-fallback manifest")
+        observed.append("RPXDock dependency failure followed configured input fallback")
+    return {"status": expected, "records": len(records), "behavior": observed,
+            "mutator_requests": len(starts), "receipt_keys": sorted(receipt_record)}
+
+
 def inspect_receipts(output):
     """Reconcile actual CLI inputs, budgets, supply cursors and daemon requests."""
     runs = json.loads((output / "runs.json").read_text())
@@ -67,6 +199,9 @@ def inspect_receipts(output):
         trace = output / name / "requests.jsonl"
         events = [json.loads(line) for line in trace.read_text().splitlines()] if trace.exists() else []
         starts = [event for event in events if event["event"] == "request_started"]
+        if name in PREDOCKER_STATUS_CASES:
+            findings[name] = inspect_predocker_delivery(output, name, metadata, starts)
+            continue
         if name in {"predocker-missing", "predocker-bypass"}:
             if starts or (run / "proposals.json").exists():
                 raise RuntimeError(f"{name}: rejected input dispatched a proposal")
@@ -127,6 +262,13 @@ def inspect_receipts(output):
 
 def replay(output, selected_cases=None):
     output.mkdir(parents=True, exist_ok=False)
+    predocker_trial = [
+        "stages.default.mutators=[MCMC]", "mutator.proposal_batch.mode=unordered",
+        "++mutator.mutator_terms.MCMC.predocker=[Prepare]",
+        "++predocker.predocker_terms.Prepare._type=all_alanine",
+        "evaluator.evaluator_terms.Sequence._type=dummy",
+        "++evaluator.evaluator_terms.Sequence.write_structure=true",
+    ]
     cases = {
         "sequential": (True, [], 0),
         "pool": (True, ["mutator.proposal_batch.mode=pool"], 0),
@@ -152,7 +294,29 @@ def replay(output, selected_cases=None):
         "predocker-missing": (True, ["stages.default.mutators=[MCMC]",
                                       "++mutator.mutator_terms.MCMC.predocker=[Prepare]",
                                       "++predocker.predocker_terms.Prepare._type=all_alanine"], 2),
+        "predocker-trial": (False, predocker_trial, 0),
+        "predocker-skipped": (False, [*predocker_trial,
+                                          "++predocker.predocker_terms.Prepare._condition='0 == 1'"], 0),
+        "predocker-fallback": (False, [value for value in predocker_trial
+                                            if value != "++predocker.predocker_terms.Prepare._type=all_alanine"]
+                                      + ["++predocker.predocker_terms.Prepare._type=symmetry_canonicalizer",
+                                         "++predocker.predocker_terms.Prepare.mode=cyclic_oligomer",
+                                         "++predocker.predocker_terms.Prepare.backend=rpxdock",
+                                         "++predocker.predocker_terms.Prepare.rpxdock_failure_fallback=input"], 0),
+        "predocker-error": (False, predocker_trial, 1),
+        "predocker-unknown": (False, predocker_trial, 1),
     }
+    reference_trial = [
+        value for value in predocker_trial
+        if value != "++predocker.predocker_terms.Prepare._type=all_alanine"
+    ]
+    cases["predocker-reference-change"] = (False, [
+        *reference_trial,
+        "++predocker.predocker_terms.Prepare._type=align",
+        "++predocker.predocker_terms.Prepare.expression='align(<delivery_reference>, AB, by={A[1-3],A[1-3]})'",
+    ], 2)
+    cases["predocker-assembly-change"] = (False, predocker_trial, 2)
+    cases["predocker-role-change"] = (False, predocker_trial, 2)
     cases["predocker-bypass"] = (True, cases["predocker"][1], 2)
     if selected_cases:
         cases = {name: cases[name] for name in selected_cases}
@@ -160,14 +324,23 @@ def replay(output, selected_cases=None):
     for name, (proposal_only, overrides, expected_exit) in cases.items():
         directory = output / name
         directory.mkdir()
+        if name == "predocker-reference-change":
+            reference_path = directory / "reference.pdb"
+            write_reference_structure(reference_path)
+            overrides = [*overrides, f"++named_files.delivery_reference={reference_path}"]
         command = [sys.executable, "-m", "astrolabe", "run", "--standalone", str(TASK), "--no-chdir"]
-        if name == "predocker-bypass":
+        fault = ("bypass" if name == "predocker-bypass" else
+                 PREDOCKER_STATUS_CASES[name][0] if name in PREDOCKER_STATUS_CASES else None)
+        if fault is not None:
             command = [sys.executable, str(SOURCE / "verification/trial/predocker_fault.py"), *command[3:]]
         if proposal_only:
             command.append("--proposal-only")
         command += ["--", f"out_dir={directory / 'out'}", f"raw_model_results_dir={directory / 'raw'}",
                     "ananas_path=null", *overrides]
         environment = {**os.environ, "ASTROLABE_MODEL_REQUEST_TRACE_PATH": str(directory / "requests.jsonl")}
+        if fault is not None:
+            environment["ASTROLABE_PREDOCKER_FAULT"] = fault
+            environment["ASTROLABE_PREDOCKER_CAPTURE"] = str(directory / "captured-deliveries.json")
         (directory / "command.txt").write_text(shlex.join(command) + "\n")
         with (directory / "cli.log").open("w") as log:
             result = subprocess.run(command, cwd=directory, env=environment, stdout=log,

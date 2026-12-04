@@ -28,10 +28,7 @@ class AlignmentProcessor(StructureProcessor):
                        else {alias: getattr(value, "file_path", value) for alias, value in configured.items()})
         expression = self.expression
         named = expression.validate_references(invocation.paths, named_files)
-        reference = invocation.reference(
-            "named_file" if named else "assembly", expression.reference,
-            (named_files if named else invocation.paths)[expression.reference],
-        )
+        reference = invocation.reference((named_files if named else invocation.paths)[expression.reference])
 
         def align():
             paths = resolve_structure_expression(

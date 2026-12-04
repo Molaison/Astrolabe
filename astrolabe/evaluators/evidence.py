@@ -10,7 +10,7 @@ import math
 from pathlib import Path
 from shutil import copyfile
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Iterable, Mapping
+from typing import TYPE_CHECKING, Iterable, Literal, Mapping
 
 from astrolabe.evaluation_metric_reference import (
     EvaluatorMetricReference,
@@ -46,11 +46,8 @@ class StructureCoordinate:
             raise ValueError(f"Derived structure coordinate changed or was replaced: {path}")
 
 
-@dataclass(frozen=True)
-class StructureReference:
-    role: str
-    name: str
-    coordinate: StructureCoordinate
+PredockerStatus = Literal["success", "skipped", "fallback", "error", "unknown"]
+ConsumablePredockerStatus = Literal["success", "skipped", "fallback"]
 
 
 @dataclass(frozen=True)
@@ -61,11 +58,10 @@ class DerivedStructure:
     # The original three-field post-evaluation records have no delivery status.
     assembly: str | None = field(default=None, kw_only=True)
     input_role: str | None = field(default=None, kw_only=True)
-    status: str | None = field(default=None, kw_only=True)
+    status: PredockerStatus | None = field(default=None, kw_only=True)
     input_coordinate: StructureCoordinate | None = field(default=None, kw_only=True)
     output_coordinate: StructureCoordinate | None = field(default=None, kw_only=True)
-    references: tuple[StructureReference, ...] = field(default=(), kw_only=True)
-    detail: str | None = field(default=None, kw_only=True)
+    references: tuple[StructureCoordinate, ...] = field(default=(), kw_only=True)
     receipt: Path | None = field(default=None, kw_only=True)
     native_receipt: Path | None = field(default=None, kw_only=True)
 
