@@ -12,6 +12,10 @@ requests on one GPU when safe. The [Evaluator open-work checklist](development/1
 records the actual owners, known gaps, retry/unknown fences, and closure criteria;
 the [pipeline analysis](development/08_evaluator_score_execution.md#evaluator-pipeline-review)
 distinguishes existing AF3 evidence from unimplemented or unverified capabilities.
+The [implementation dependency order](development/10_evaluator_unification_remaining.md#beam-evaluator-dependencies)
+places issued/unknown reconciliation and resource fencing before concurrent dispatch;
+CPU preparation, GPU qualification and Beam interface work can then progress in
+parallel. Retry defaults remain a user decision. All stages remain pending.
 No implementation, GPU run, or new performance qualification is claimed here.
 
 | Area | Implemented | Limit |

@@ -16,12 +16,46 @@
 | **CPU 准备、GPU 前向和 CPU Score 容量耦合。** [`configured_refinement`](../../astrolabe/design/configured_refinement.py) 要求 `in_flight <= workers`；[`parallel_refinement`](../../astrolabe/design/parallel_refinement.py) 两个 worker 池共用 `workers` 设置。 | 扩展既有搜索/资源 owner，分别控制 CPU 准备、每设备 GPU 请求和 CPU Score；就绪后及时补位。候选数和待处理字节数均有上限，队列满时对上游反压；不引入第二套预算/搜索循环。 | 待实施；有效配置、资源/队列对照待做。 |
 | **单 GPU 多请求与共享准入未形成通用能力。** [`runtime/admission.py`](../../astrolabe/runtime/admission.py) 有物理 GPU 容量与围栏；[`runtime/evaluation.py`](../../astrolabe/runtime/evaluation.py) 当前拒绝 request-local AF3 owner 与 broker 组合。 | 在已授权主机/设备和资源预算内，分别核对同 owner 多请求与多 owner 权重副本的隔离、RNG、实际显存与完成点；扩展现有资源 owner，支持经过资格验证的同卡补位/动态并发，不绕过 broker 或干扰其他作业。AF3 指定设备/形状的历史双进程资格不能外推其他后端。 | AF3 固定条件有历史证据；通用实现及其他后端待验收。 |
 | **乱序执行容易被有序交付或缓冲上限卡住。** [`BranchExecutor`](../../astrolabe/design/branch_execution.py) 有序交付，`_ScoreHandoff` 单独发布预测/Score credit。 | 区分设备完成/资源补位与按策略顺序提交；结果乱序也须绑定原 candidate/alias/请求，保持 Beam 选择、tie-break、预算和比较上下文。检查早序候选慢或 unknown、后续完成、缓冲满和反压，既避免无界缓存，也不因顺序要求无谓闲置已释放 GPU。 | 待实施/待验收；不得改变科学策略。 |
-| **已确认失败、unknown 和重试未统一到候选级。** [`refinement_worker`](../../astrolabe/design/refinement_worker.py) 的 issued 后异常保守为 unknown；[`Runtime`](../../astrolabe/design/runtime.py) 对 failed slot 不自动再发。 | 已发出终态未知请求由原 owner 对账，不自动重投；已批准且无依赖的其他工作可继续，必需未知结果未解决前不提交依赖它的候选/选代。确认失败后的技术重试必须关联原 attempt、保留失败证据和相同科学条件；预测 Raw 已确认且私有 CPU Score 安全可重做时不得重推模型。Evaluator 失败不算候选科学拒绝。**默认是否重试、上限及哪些终态错误可重试仍待用户决定。** | 状态围栏局部已有；候选级隔离、可核对终态及重试待设计/验收。 |
+| **已确认失败、unknown 和重试未统一到候选级。** [`refinement_worker`](../../astrolabe/design/refinement_worker.py) 的 issued 后异常保守为 unknown；[`Runtime`](../../astrolabe/design/runtime.py) 对 failed slot 不自动再发。 | 已发出终态未知请求由原 owner 对账，不自动重投；仅在资源围栏安全且策略允许时，已批准且无依赖的其他工作才可继续，必需未知结果未解决前不提交依赖它的候选/选代。同卡共享 owner 或租约受围栏限制时，其他请求也可能必须等待。确认失败后的技术重试必须关联原 attempt、保留失败证据和相同科学条件；预测 Raw 已确认且私有 CPU Score 安全可重做时不得重推模型。Evaluator 失败不算候选科学拒绝。**默认是否重试、上限及哪些终态错误可重试仍待用户决定。** | 状态围栏局部已有；候选级隔离、可核对终态及重试待设计/验收。 |
 | **必需/可选多 Evaluator 的依赖传播。** 当前 typed `required` 是输入条件，不等于整个 Evaluator 可选。 | 默认必需；允许显式配置独立可选 Evaluator，且仅无必需下游依赖时可在其确认失败后继续。可选不等于从已定义的预期平均分母中偷偷删除；执行失败、指标缺失、unknown 和可选跳过均分开呈现。 | 用户规则已定；实现及真实失败路径待验收。 |
 | **非必要文件与恢复证据的边界。** 当前 [`execution_audit.json`](../../astrolabe/execution_audit.py) 是观察文件、不是精确恢复引擎；已有 Raw/状态由各自 owner 管理。 | 审核实际消费者，把非必要额外 JSON 列为退役候选；必要身份和恢复状态复用既有 owner，不按候选新增平行记录文件，不删除已有运行产物、检查点或未知请求证据。 | 待逐项审计，不能因压缩文件丢失可恢复性。 |
 | **端到端正确性与吞吐未证明。** 历史 AF3 同卡双进程只在指定 GPU、权重和形状有范围有限的证据。 | 用同一批 Beam 候选、seed、权重、后端和选代策略，对照串行、CPU 预取、预取+同 GPU 多请求。验证候选身份、逐样本输出、最终 Beam 成员、真实 CPU/GPU 时间重叠、GPU 空档、稳态与端到端吞吐、RAM/显存/队列峰值；再对照失败、unknown、CPU Score 恢复和队列满。逐后端区分未支持、未验证和通过；测试不得排队。 | 待实际运行；不以已启动 worker 或现有单条件结果代替。 |
 
-**依赖顺序：**先定预期来源与重试策略、梳理实际后端/消费者 → 隔离请求及拆清真实 CPU/GPU 边界 → 在现有 Beam 和资源 owner 接入有界并行与补位 → 接通错误对账和恢复 → 按固定科学条件比较正确性与端到端吞吐。上述可在不依赖用户待答问题的部分并行设计，但此清单不是开始改代码或提交模型任务的授权。
+<a id="beam-evaluator-dependencies"></a>
+### 依赖关系与实施顺序（设计，均待实施或验收）
+
+**关键顺序：身份、已发出请求的 unknown 围栏和设备租约必须在并发派发前成立，而不是等流水线完成后补救。** 自动重试的默认策略尚待用户决定，但这不阻塞身份绑定、安全围栏、CPU 准备和不自动重试的流水线。下图的箭头表示上线该能力的前提，不表示所有实现工作只能串行；共同合同确定后，CPU、GPU 资格和 Beam 接口可并行调查。
+
+```text
+D0 固定候选/预算/seed/后端及搜索提交合同
+ ├─ D1 请求身份、issued/unknown 对账与资源围栏
+ ├─ D2 按候选隔离 CPU 准备、识别真正设备边界
+ ├─ D3 盘点后端和设备的同卡并发资格
+ └─ D6 梳理 Beam 提供候选和提交结果的现有合同
+
+D1 + D2 → D4 单 GPU 执行槽：CPU 准备 → GPU → CPU Score 有界重叠
+D1 + D3 → 安全进行新的同卡并发资格试验
+D1 + D3 + D4 → D5 在通过资格的设备上启用同卡多个执行槽
+D0 + D1 + D4 + D6 → Beam 接入并验证；D5 可随后增加同卡并发
+D0 + D1 → D7 多 Evaluator、引用与预期来源；不阻塞单 Evaluator 流水线
+D1 → D8 已确认失败的技术重试策略，默认和上限须由用户决定
+```
+
+| 阶段 / 现有 owner | 实施内容、前提与完成证据 |
+| --- | --- |
+| **D0 冻结工作与决策边界。** [`BranchingPolicy`](../../astrolabe/design/branching.py)、[`configured_refinement`](../../astrolabe/design/configured_refinement.py) | 固定同一代父节点、候选身份、预算、输入、模型/权重、精度、seed、原生样本数、打分和 Beam 的选择/停止规则；辨别 Beam width、候选供给量、CPU worker、GPU 并发和原生 batch，不互相替代。记录配置可用的资源与不支持的组合，派发前拒绝不满足的必需能力。**验证：**同一候选清单的搜索策略、tie-break、预算和 RNG 可追溯；不因加速而变成 best-of-N 或先完成先入选。 |
+| **D1 请求与资源安全，跨越所有后续阶段。** [`Runtime`](../../astrolabe/design/runtime.py)、[`refinement_worker`](../../astrolabe/design/refinement_worker.py)、[`model_daemon`](../../astrolabe/model_daemon.py)、[`runtime/admission`](../../astrolabe/runtime/admission.py) | 沿现有 owner 绑定 generation/parent/candidate、Evaluator alias、请求、seed 和 attempt；复用必要状态及 Raw，不为每次执行新建额外 JSON。派发前确立 issued、失败、unknown、完成及租约/围栏责任；超时或连接丢失不能证明失败。原 owner 核对 unknown，不能重复派发；未知期间相关共享设备或 owner 受围栏约束。**验证：**断连、超时、完成回执丢失、进程重启时既不重复前向，也不把执行故障记成候选被拒；安全释放前不能重新使用有关资源。现有围栏只是基础，候选级隔离和对账并非已完成。 |
+| **D2 可隔离的 CPU 准备。** [`alphafold3.py`](../../astrolabe/evaluators/alphafold3.py)、[`af3_featurisation_settings.py`](../../astrolabe/af3_featurisation_settings.py)、[`EvaluatorStages`](../../astrolabe/model_execution.py) | 确认每个后端真正纯 CPU 的输入解析、特征化与设备上传边界；准备结果绑定冻结后的候选、条件和 seed。AF3 的 `self.kwargs` 是实例可变状态，同进程特征化又受环境锁约束：需隔离请求状态并核对适配的进程/环境，不能假定增加线程就能同时准备；避免每个 CPU worker 重复加载 GPU 权重。纯 CPU 工作不应提前占用 GPU 执行槽，未证实的阶段保守处理。**验证：**使用不同候选检查输入无交叉覆盖，并设定 CPU/RAM 和待准备字节上限；与 GPU 前向的实际重叠在 D4 集成后验证，不把它设为 D4 的循环前提。 |
+| **D3 同卡多请求资格。** [`runtime/admission`](../../astrolabe/runtime/admission.py)、[`runtime/evaluation`](../../astrolabe/runtime/evaluation.py) | 分别核对同 owner 多请求和多 owner/权重副本的隔离、RNG、实际前向重叠、显存峰值、设备完成与资源释放。D1 前可只读盘点，新的并发派发或资格试验必须先有 D1 安全围栏。对可用设备在已授权预算内准入；若后端不满足条件，保留单执行槽并说明原因。现有 AF3 request-local owner 与 broker 的拒绝是安全边界，不能直接删掉；过去特定条件下的 AF3 双进程证据不证明同 owner 或其他模型可并发。**验证：**有效并发和显存有实测、失败时围栏不被绕过；不从 worker 数推断 GPU 已并发。 |
+| **D4 先接单槽流水线。** [`ParallelRefinementOwner` / `_ScoreHandoff`](../../astrolabe/design/parallel_refinement.py)、[`BranchingPolicy`](../../astrolabe/design/branching.py) | D1、D2 成立后，扩展现有 owner，把 CPU 准备队列、GPU 就绪队列、CPU Score 和结果交付接起来；分开控制 CPU 准备、GPU 执行、CPU Score 的容量。GPU 真正完成后才释放计算槽；权重、输入、原始输出或工作区仍存活时继续计入显存。队列按条数及字节有界，满时反压，不能以预取增加未授权候选。**验证：**单槽下 GPU 前向与其他候选准备及可并行 Score 的时间区间重叠；逐候选输出和串行基线匹配。 |
+| **D5 在流水线上增加同卡执行槽。** 既有资源 owner 与 D4 流水线 | 依赖 D1、D3、D4；仅对已核验后端、设备、输入形状及内存预算使用 `k > 1`。有空槽时从同一就绪队列补位；设备计算完成和实际显存释放是不同事件。**验证：**记录多个请求的真实前向重叠、显存峰值、队列和端到端完成速率；无证据时不能宣称提速或自动增加槽数。 |
+| **D6 Beam 对接与有序提交。** [`BranchExecutor`](../../astrolabe/design/branch_execution.py)、[`BranchingPolicy`](../../astrolabe/design/branching.py)、`_ScoreHandoff` | D0 后即可梳理候选供给和 generation 结束条件；最终接入依赖 D1、D4，D5 不是单槽 Beam 接入前提。允许 GPU/Score 乱序完成，设备空槽与原有 credit 可补位，但只按既有 Search 合同发布和选择，不能让最快候选改变父代、预算或选代。当前有序交付可能使慢的早序任务填满有界缓冲；Score credit 已能部分解耦，不能假设每次都会卡住。**验证：**改变完成顺序、让早序任务慢/unknown、填满缓冲，检查绑定、反压及最终成员与 tie-break；不能无界缓存或绕过未知结果。 |
+| **D7 多 Evaluator 与引用。** [`StageUnit`](../../astrolabe/stage_manager.py)、[`Scores`](../../astrolabe/evaluators/scores.py) 和现有引用 owner | D0、D1 后可与单 Evaluator 流水线并行推进；多 Evaluator 端到端验收之前必须接通别名、预期来源、必需/可选依赖和用户已定的等权平均/缺失规则。配置阶段警告可能发生的归约，缺少预期来源的合并值不可用。**验证：**每个请求和指标属于正确 candidate/alias，失败不伪装成候选拒绝，显式限定值不被覆盖。来源具体声明等未决细节不得擅自定案。 |
+| **D8 有条件的失败重试。** 现有 Runtime/attempt owner | D1 的安全对账从一开始就需要；只有确认原 attempt 终止且资源可安全释放后，才有资格按用户最终选择的策略重试。将新 attempt 关联到同一候选和原科学请求，保留失败证据并计入实际执行成本；不当成新候选或新样本。是否默认重试、上限和可重试错误仍需用户决定；在决定前不增加自动重试，保留现有 failed slot 不自动再发的行为，不阻塞 D2–D7 的独立工作。**验证：**unknown 不重发、已确认失败按已批准策略处理、Raw 已核实且私有 CPU Score 可安全重做时仅恢复 Score。 |
+
+**请求怎样流动：**以同一父代已批准的 C1–C4 为例，CPU 把各自输入冻结并准备；C1 就绪后取得 GPU 准入，CPU 同时继续准备 C2–C4。C1 GPU 真正完成后进入有界 Raw/Score 交接，GPU 可从就绪队列取 C2，CPU 并行做 C1 的 Score 和剩余准备。若 D3 验证同卡可安全运行两个请求，可让 C1 与 C2 同时前向，任一真实完成后按可用资源补位；这是目标行为，不是现有通用能力，也不保证吞吐翻倍。C3 先于 C1 完成时，结果仍绑定 C3；Beam 按原有 generation 和选择合同决定何时提交，不按完成顺序选胜者。若 C1 unknown，原 owner 对账；能否继续同卡其他工作取决于围栏及策略，不得猜测资源已释放。
+
+**验收对照：**同一批固定候选在相同模型、权重、精度、seed、原生样本数、搜索预算及资源条件下比较（1）串行 CPU/GPU，（2）CPU 提前准备加单 GPU 槽，（3）提前准备加已获资格的同卡多槽。分别记录冷/热、完整 wall time、完成候选数与吞吐、准备/前向/Score 区间、GPU 就绪等待和空档、队列与 RAM/显存峰值、失败/unknown/重试次数；比较逐候选结果、实际选代及 tie-break。要求精确一致，或遵循事先声明并经科学条件负责人确认的容差；不得在发现差异后擅自放宽。设备利用率、线程数、worker 启动和单段耗时均不能代替端到端证据。实际运行时使用项目公开入口和即时可用资源，测试不得排队；真实 GPU/原生后端验收需要另行实施授权。
 
 ## 尚未完成的实现和验收
 
