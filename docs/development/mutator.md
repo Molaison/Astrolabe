@@ -53,6 +53,24 @@
 
 ## 组合与候选批
 
+### 多 Mutator 抽样与候选供给盘点（2026-12-05）
+
+以下是代码现状，不是新的默认策略。用户要求进一步统一多 Mutator 的最终序列采样和候选池；组合策略、冲突权重和迁移时的默认行为仍待讨论，不得把策略改动称为等价迁移。配置解析见 [`ProposalBatchConfig`](../../astrolabe/mutator_config.py)，批次生成与逐次领取见 [`proposal_batch.py`](../../astrolabe/mutators/proposal_batch.py)，不可拆样本及冲突见 [`proposal_composition.py`](../../astrolabe/mutators/proposal_composition.py)。
+
+| 入口或配置 | 各 Mutator 看到什么；怎样形成候选 | 影响 |
+| --- | --- | --- |
+| 未配置 `proposal_batch` 的普通路径 | 按 stage 的 Mutator 顺序调用并排队；`stack_pre_update` 可先将待处理编辑应用到工作序列，再让后续 Mutator 读取。 | 不等于默认把所有 Mutator 的概率行平均，也不预先生成一池候选；同一 Segment 位点已有待处理编辑时，`Segment.add_mutations` 不加入后来的编辑。是否预更新会影响下游条件和随机流。 |
+| `sequential`，默认 `remaining` | 每次抽样在独立工作分支按顺序调用；下游读取上游后的序列，可显式读取同分支结构；按当前生效编辑计算剩余共享预算。 | 次序、条件、结构绑定和预算都会影响候选；后续改序列可使上游坐标失效。`allocated` 则使用逐 alias 配额。 |
+| `unordered`，`allocated` | 共同父态准备提案；同一位点有提案的 alias 各一票混合离散编辑或概率行，再抽样。 | 原生返回更多条不意味着该 alias 自动得到更多票；原生联合样本与冲突处理不能拆成独立位点。 |
+| `unordered`，默认 `auto` | 多个支持入池的独立 Mutator 且无显式权重、结构交接和预取时，选择共享 ranked pool，以可用父 pLDDT 排序；否则回到 `allocated`。 | 添加 alias、显式权重或其他条件可能切换整个组合规则。缺父 pLDDT 的项目排在有值项目之后；父态分数不是候选预测分数。 |
+| `pool`，默认 `ranked_pool` / `entropy` | 各 alias 基于共同父态供给，用共享预算按位点或不可拆联合方案抽样；显式 pool 按下文质量加权。 | 与 `unordered` 的自动 ranked pool 不同：后者按排名采样；低熵只是该算法的偏好，不证明不同模型的置信度可直接比较。 |
+
+以下数量不可互换：`stages.*.mutation_num` 是当前共享可编辑位点预算；模型自己的采样数是原生调用参数；`proposal_batch.count` 是组合抽样次数上限（1–256），不是唯一候选数，也不是 Evaluator 次数；`dispatch_count` 是受支持场景下可推测派发的评估上限，默认 1，不是自动 best-of-N。候选按抽样顺序交给 Trial，接受决定仍由 Trial 执行；推测派发的结果可能因父态变化而不用作决定。已领取、已派发与最终接受是不同状态。
+
+去重键由序列、结构记录及 generated 的键组成，并非只按序列去重；每次抽样仍保留顺序、来源和不可行原因。重复或不可行也占用抽样次数，不自动补抽到指定唯一数。可复用的候选受父修订、实际序列、评估、位点约束和依赖等限制；接受或其他相关状态变化时必须重新检查，不能把旧父态候选当作当前父态样本。联合序列–坐标必须绑定同一原生样本，不靠序列相同推断结构对应。
+
+**待用户决定：**多 Mutator 默认如何组合、是否显式分离组合与候选供给策略、各 alias 的权重与冲突规则，以及旧配置如何在保留科学行为或明确提示变更之间迁移。不要为候选池引入无必要的逐步文件；实际必须保留的请求身份、抽样顺序、失败和恢复证据仍须能核验。
+
 **显式组合模式。** `mutator.proposal_batch.mode: sequential` 在临时工作副本中依序应用
 每个 Mutator 的提案，下一个 alias 读取前一个产生的工作序列；接受仍由 Trial 决定。
 默认 `selection: remaining`，每次从当前工作序列重新计算剩余共享位点预算；需要旧的

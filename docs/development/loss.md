@@ -7,7 +7,7 @@
 <a id="producer-metric-references"></a>
 ### 统一生产者数值引用与 Proton 能量（2026-12-05，待实施）
 
-用户要求按组件类别、alias、复合物/物理链/残基等 identity 和 metric 引用已发布数值，并在可无歧义解析时支持简写；静态可知的错误在模型加载前拒绝。结构和数值引用的公共方向及动态检查边界见[跨模块引用合同](module_handoffs.md#references)。精确语法、简写与命名冲突规则仍待决定，不把示意路径当成已可执行语法。
+用户要求按组件类别、alias、复合物/物理链/残基等 identity 和 metric 引用已发布数值；简写仅在有效作用域内含义唯一时允许，有歧义则 fail fast 并列出可用完整引用。静态可知的错误在模型加载前拒绝，运行时才能确定的歧义在消费前拒绝。结构和数值引用的公共方向及动态检查边界见[跨模块引用合同](module_handoffs.md#references)。精确语法及可省略字段仍待设计，不把示意路径当成已可执行语法。
 
 当前 [`evaluation_metric_reference.py`](../../astrolabe/evaluation_metric_reference.py) 解析 `<oligomer>.<evaluator_alias>.<metric>` 形式的已发布 Evaluator 标量；[`expression_typecheck.py`](../../astrolabe/expression_typecheck.py) 对静态表达式做启动检查。标准 [`Scores`](../../astrolabe/evaluators/scores.py) 将数值分为 overall、per_residue、residue_pair，结构独立存于 artifacts。它们是扩展的现有 owner，不证明 Mutator 数值已经能按新方案被引用。
 
