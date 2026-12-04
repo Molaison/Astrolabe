@@ -25,7 +25,7 @@ class Evaluator:
     core_contract: EvaluatorContract | None = None
     # Opt in only for evaluators that can read a staged sibling without
     # changing RNG or model state needed by the live trajectory.
-    supports_proposal_lookahead = False
+    supports_candidate_input_preparation = False
 
     def __init__(self, *args, **kwargs):
         pass

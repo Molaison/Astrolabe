@@ -7,7 +7,7 @@ from astrolabe.evaluators.contract import CoreExecution, CoreInputField, Evaluat
 class SequenceEvaluator(Evaluator):
     """Expose input assemblies for sequence losses without predicting structures."""
 
-    supports_proposal_lookahead = True
+    supports_candidate_input_preparation = True
     core_contract = EvaluatorContract(
         frozenset(), CoreExecution.CONTROL,
         frozenset({CoreInputField.PROTEIN, CoreInputField.RNA, CoreInputField.DNA}),

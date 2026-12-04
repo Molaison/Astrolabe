@@ -6,6 +6,7 @@ requests and Sequence evaluations; it does not qualify a native folding model.
 
 import argparse
 import csv
+import hashlib
 import json
 import math
 import os
@@ -107,13 +108,65 @@ def inspect_receipts(output):
                 (row["supply_step"], row["draw"]) for row in steps
             ] != [(1, 0), (1, 1), (1, 2), (1, 3)]:
                 raise RuntimeError(f"{name}: ready siblings were not reused")
+            if name in {"trial-supply-serial", "trial-supply-parallel",
+                        "trial-predocker-serial", "trial-predocker-parallel"}:
+                if len(audit["invocations"]) != 5 or len(assessments) != 5:
+                    raise RuntimeError(f"{name}: supply changed the fixed five-step evaluation budget")
+                if name.endswith("parallel"):
+                    readiness = json.loads((run / "proposal_steps/readiness.json").read_text())
+                    handoffs = readiness["handoffs"]
+                    if not handoffs or handoffs[0]["configured_dispatch_count"] != 4:
+                        raise RuntimeError(f"{name}: configured supply capacity is not recorded")
+                    if (handoffs[0]["ready_slots"] < 1
+                            or handoffs[0]["dispatch_capacity"] != 4):
+                        raise RuntimeError(f"{name}: first evaluator handoff has invalid supply capacity")
+            if name == "trial-supply-accept":
+                if (steps[0]["supply_step"], steps[0]["draw"]) == (
+                    steps[1]["supply_step"], steps[1]["draw"]
+                ):
+                    raise RuntimeError("accepted parent reused an old-parent proposal")
+                slot_states = [json.loads(path.read_text()) for path in
+                               (run / "proposal_steps/slots").glob("*.json")]
+                if not any(row["state"] == "stale" and row.get("reason") == "accepted"
+                           for row in slot_states):
+                    raise RuntimeError("accepted parent did not revoke unused old-parent slots")
+            predocker_summary = None
             for step, invocation in zip(steps, audit["invocations"][1:], strict=True):
                 observed = {chain[0]: chain[2] for chain in invocation["inputs"][0]["chains"]}
                 if observed != step["candidate"]["sequences"]:
                     raise RuntimeError(f"{name}: Evaluator consumed the wrong proposal")
+                if name.startswith("trial-predocker-"):
+                    slot_id = invocation.get("proposal_slot_id")
+                    path = Path(invocation["records"][0]["original_complex_path"])
+                    if not slot_id or path.parent.name != slot_id or path.parent.parent.name != "proposal_slots":
+                        raise RuntimeError(f"{name}: candidate coordinates are not isolated by proposal slot")
+                    if not path.is_file():
+                        raise RuntimeError(f"{name}: candidate coordinate output is missing: {path}")
+            if name.startswith("trial-predocker-"):
+                delivery_receipts = list((run / "predocker").glob("delivery-*/receipt.json"))
+                if len(delivery_receipts) != 1:
+                    raise RuntimeError(f"{name}: expected one native Predocker delivery receipt")
+                delivery = json.loads(delivery_receipts[0].read_text())
+                if delivery.get("protocol") != "astrolabe.predocker.delivery.v1" or len(delivery["records"]) != 1:
+                    raise RuntimeError(f"{name}: unexpected Predocker receipt protocol or record count")
+                record = delivery["records"][0]
+                output_path = Path(record["output_coordinate"]["path"])
+                if record["status"] != "success" or not output_path.is_file():
+                    raise RuntimeError(f"{name}: Predocker output is not a successful existing file")
+                output_digest = hashlib.sha256(output_path.read_bytes()).hexdigest()
+                if output_digest != record["output_coordinate"]["sha256"]:
+                    raise RuntimeError(f"{name}: Predocker output digest does not match its receipt")
+                predocker_summary = {
+                    "operation": record["operation"], "assembly": record["assembly"],
+                    "input_sha256": record["input_coordinate"]["sha256"],
+                    "output_sha256": output_digest,
+                    "isolated_candidate_coordinate_files": len(steps),
+                }
             findings[name] = {"proposal_requests": len(starts), "evaluations": 5,
                               "assessments": len(assessments),
                               "supply_draws": [[row["supply_step"], row["draw"]] for row in steps]}
+            if predocker_summary is not None:
+                findings[name]["predocker"] = predocker_summary
             if (run / ".trajectory/journal.sqlite").exists():
                 findings[name].update(inspect_trial_payload(run))
     if {"pool", "pool-repeat"} <= proposals.keys():
@@ -121,6 +174,38 @@ def inspect_receipts(output):
             if proposals["pool"][field] != proposals["pool-repeat"][field]:
                 raise RuntimeError(f"Fixed-seed pool changed {field}")
         findings["fixed_seed_replay"] = "same candidate contents, draw accounting and RNG states"
+    for serial_name, parallel_name in (
+        ("trial-supply-serial", "trial-supply-parallel"),
+        ("trial-predocker-serial", "trial-predocker-parallel"),
+    ):
+        if serial_name not in runs or parallel_name not in runs:
+            continue
+        serial_run, parallel_run = Path(runs[serial_name]["run"]), Path(runs[parallel_name]["run"])
+        def read_steps(run):
+            return [json.loads((run / f"proposal_steps/step-{step:06d}.json").read_text())
+                    for step in range(1, 5)]
+        serial_steps, parallel_steps = read_steps(serial_run), read_steps(parallel_run)
+        comparable_steps = [(row["supply_step"], row["draw"], row["candidate"]["sequences"])
+                            for row in serial_steps]
+        if comparable_steps != [(row["supply_step"], row["draw"], row["candidate"]["sequences"])
+                                for row in parallel_steps]:
+            raise RuntimeError(f"{serial_name}/{parallel_name}: matched draws or sequences differ")
+        def read_score_rows(run):
+            with (run / "scores.csv").open() as stream:
+                return list(csv.DictReader(stream))
+        if read_score_rows(serial_run) != read_score_rows(parallel_run):
+            raise RuntimeError(f"{serial_name}/{parallel_name}: matched score or Decision rows differ")
+        findings[f"matched_{serial_name}_vs_{parallel_name}"] = {
+            "same_draws_sequences_and_scores": True,
+            "budget": len(read_score_rows(serial_run)),
+        }
+        if serial_name == "trial-predocker-serial":
+            def read_delivery(run):
+                path, = (run / "predocker").glob("delivery-*/receipt.json")
+                record, = json.loads(path.read_text())["records"]
+                return record["input_coordinate"]["sha256"], record["output_coordinate"]["sha256"]
+            if read_delivery(serial_run) != read_delivery(parallel_run):
+                raise RuntimeError("Matched Predocker serial/parallel coordinate deliveries differ")
     (output / "receipt-inspection.json").write_text(json.dumps(findings, indent=2) + "\n")
     print(json.dumps(findings, indent=2), flush=True)
 
@@ -138,6 +223,30 @@ def replay(output, selected_cases=None):
         "trial-pool": (False, ["mutator.proposal_batch.mode=pool",
                                "++mutator.proposal_batch.dispatch_count=2",
                                "++recovery.mode=durable", "++recovery.resume=false"], 0),
+        "trial-supply-serial": (False, ["mutator.proposal_batch.mode=pool",
+                                         "++mutator.proposal_batch.dispatch_count=1",
+                                         "++recovery.mode=durable", "++recovery.resume=false"], 0),
+        "trial-supply-parallel": (False, ["mutator.proposal_batch.mode=pool",
+                                           "++mutator.proposal_batch.dispatch_count=4",
+                                           "++recovery.mode=durable", "++recovery.resume=false"], 0),
+        "trial-supply-accept": (False, ["mutator.proposal_batch.mode=pool",
+                                         "++mutator.proposal_batch.dispatch_count=4",
+                                         "stages.default.acceptance_gate=step == 1",
+                                         "++recovery.mode=durable", "++recovery.resume=false"], 0),
+        "trial-predocker-serial": (False, ["stages.default.mutators=[MCMC]",
+                                            "mutator.proposal_batch.mode=unordered",
+                                            "++mutator.proposal_batch.dispatch_count=1",
+                                            "++mutator.mutator_terms.MCMC.predocker=[Prepare]",
+                                            "++predocker.predocker_terms.Prepare._type=all_alanine",
+                                            "evaluator.evaluator_terms.Sequence._type=dummy",
+                                            "++evaluator.evaluator_terms.Sequence.write_structure=true"], 0),
+        "trial-predocker-parallel": (False, ["stages.default.mutators=[MCMC]",
+                                              "mutator.proposal_batch.mode=unordered",
+                                              "++mutator.proposal_batch.dispatch_count=4",
+                                              "++mutator.mutator_terms.MCMC.predocker=[Prepare]",
+                                              "++predocker.predocker_terms.Prepare._type=all_alanine",
+                                              "evaluator.evaluator_terms.Sequence._type=dummy",
+                                              "++evaluator.evaluator_terms.Sequence.write_structure=true"], 0),
         "trial-accept": (False, ["mutator.proposal_batch.mode=pool",
                                  "stages.default.acceptance_gate=step == 1"], 0),
         "prefetch": (False, ["mutator.proposal_batch.mode=unordered", "mutator.proposal_batch.count=1",
@@ -167,7 +276,14 @@ def replay(output, selected_cases=None):
             command.append("--proposal-only")
         command += ["--", f"out_dir={directory / 'out'}", f"raw_model_results_dir={directory / 'raw'}",
                     "ananas_path=null", *overrides]
-        environment = {**os.environ, "ASTROLABE_MODEL_REQUEST_TRACE_PATH": str(directory / "requests.jsonl")}
+        environment = {
+            **os.environ,
+            "ASTROLABE_MODEL_REQUEST_TRACE_PATH": str(directory / "requests.jsonl"),
+            "PYTHONPATH": str(SOURCE),
+            "CUDA_VISIBLE_DEVICES": "",
+            "OMP_NUM_THREADS": "1",
+            "OPENBLAS_NUM_THREADS": "1",
+        }
         (directory / "command.txt").write_text(shlex.join(command) + "\n")
         with (directory / "cli.log").open("w") as log:
             result = subprocess.run(command, cwd=directory, env=environment, stdout=log,

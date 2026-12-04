@@ -115,23 +115,26 @@ feature 准备。DynamicMPNN 通过已有 `proposal_input_owner` 指向真实的
 缺结构、失败、未知或交付路径被换回原路径均拒绝；不退回未处理的结构。
 适配器内的兼容 runner 在本次调用作用域内复用已经验证的交付，避免再次消费候选池。
 gate 参考输入有独立准备作用域，原始 Evaluator 分数不随坐标变换重写。
-MCMC 的既有 `predocker` 参数现在保留并被此边界消费；带 Predocker 的 MCMC 不允许
-request-local CPU prefetch，因为其结构准备可能随步改变。
+MCMC 的既有 `predocker` 参数现在保留并由该 Mutator 消费。仅无条件的
+`all_alanine` Predocker 路径允许普通 Trial 候选输入准备；条件式、带状态或
+依赖候选池的 Predocker 不复用父输入，其他未声明能力的 Evaluator 也会在派发前拒绝。
+此并发只准备候选及其 Evaluator 输入，不提前执行 Evaluator。
 
 delivery 的 JSON 外壳只保留协议与 records；删除没有读取方的外壳 operation、input_role、
 step、总 status、request_id、generation 重复字段，以及无调用者的旧单路径 runner 和
-按 Mutator 名称挂接的 assign 函数。实际坐标交付仍由 `DerivedStructure` 表达，字段审计
-和不能在本工作流内修改的共享证据类型边界见[验收记录](../../verification/trial/composition-supply.md)。
+按 Mutator 名称挂接的 assign 函数。实际坐标交付仍由 `DerivedStructure` 表达。
+普通 Trial 输入准备的当前 CPU 组成回放由[验收 harness](../../verification/trial/composition_replay.py)提供；较早的详细 Mutator/Predocker 实跑记录保留在[历史交付报告](../../verification/trial/composition-supply.md)。
 
 在普通 `run` 中，启用 `mutator.proposal_batch` 的所有已接入 Mutator 使用同一个 Trial
 供给器。Trial 按抽取顺序每次只消费一个候选，不选 best-of-N。父修订、评估证据、工作序列、
 屏蔽位点、配额、参与的复合物以及坐标和库文件均未改变时，继续领取同一批次。
 Selector 可以声明只读绑定的父证据，比单纯判断它是否使用坐标更准确。依赖每次尝试的
-Predocker 消费、轮转选区、PoreBlocker 激活日程或 RFD4 反馈修复仍逐步准备；
+Predocker 消费或条件、轮转选区、PoreBlocker 激活日程或 RFD4 反馈修复仍逐步准备；
+无条件的 `all_alanine` 显式声明可复用父坐标，其他 Predocker 默认不批量复用；
 `supply-*.json` 的 `parent_batch_blockers` 说明是哪项条件。未设激活日程的单一
 PoreBlocker 在静态选区下可以备货，但激活游标只随实际领取推进。
 普通默认路由为每次实际 alias 调用生成提案。它沿用普通轨迹的随机流，不将任意多个候选预取给 Trial。
-见[供给与失效规则](module_handoffs.md#proposal-supply)和[回放证据](../../verification/trial/common-parent-supply.md)。
+见[供给与失效规则](module_handoffs.md#proposal-supply)。
 
 <a id="trial-proposal-prefetch"></a>
 ### 普通 Trial 的异步补货
@@ -154,7 +157,7 @@ Evaluator 时，可以同时把下一步的同父候选请求交给已常驻的 
 仍为 `count`。拒绝当前候选后，只有父修订、具体评估证据、阶段和实际请求仍匹配，下一步
 才消费预备结果；接受、换阶段或结束运行会停发旧候选，也停止该批次内尚未发送的 alias 请求。
 已经发送的结果归原 owner 记账，不能把未知请求重发。运行结尾不为不存在的下一步发送请求。
-运行回放见[普通 Trial CPU 预取](../../verification/trial/proposal-prefetch.md)。
+运行回放见[普通 Trial CPU 预取 harness](../../verification/trial/prefetch/replay.py)及[先前预取验收记录](../../verification/trial/proposal-prefetch.md)。
 
 ## 家族与三档 MPNN multistate
 

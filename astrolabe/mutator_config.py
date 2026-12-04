@@ -327,13 +327,11 @@ def _validate_batch_stage(batch, mutator, stage, terms, evaluator_terms, effecti
     evaluator_alias = stage.get("evaluator")
     evaluator = evaluator_terms.get(evaluator_alias) or {}
     evaluator_kind = str(evaluator.get("_type", "")).strip().lower()
-    evaluator_options = effective_evaluators.get(evaluator_alias, evaluator)
-    if batch.dispatch_count > 1 and not (
-        evaluator_kind in {"sequence", "generated_structure"}
-        or (evaluator_kind == "dummy" and not evaluator_options.get("write_structure", False))
-    ):
+    if batch.dispatch_count > 1 and evaluator_kind not in {
+        "sequence", "generated_structure", "dummy",
+    }:
         raise ValueError("mutator.proposal_batch.dispatch_count > 1 requires Sequence, GeneratedStructure "
-                         "or Dummy without write_structure in every stage")
+                         "or Dummy in every stage")
     if trajectory and evaluator_kind == "generated_structure" and kinds != ["rfd4"]:
         raise ValueError("generated_structure Trial needs an exclusive RFD4 producer for every candidate")
     references_in_use = set()

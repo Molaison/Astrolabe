@@ -257,6 +257,10 @@ class StructureProcessor(ABC):
     Supports caching mechanism to avoid repeated expensive computations.
     """
 
+    # Opt in only when calls on one parent cannot consume a changing candidate
+    # bank or depend on the Trial step.
+    supports_parent_batch_reuse = False
+
     def __init__(self, cache_enabled: bool = True, **kwargs):
         """
         Initialize the predocker with given arguments.

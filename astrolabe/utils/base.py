@@ -433,8 +433,9 @@ def calculate_temperature(step):
 
 
 
-def construct_standard_input(oligo_names, seed):
+def construct_standard_input(oligo_names, seed, *, sequence_overrides=None):
     inputs = {}
+    sequence_overrides = sequence_overrides or {}
     protomers: Dict[Protomer] = global_config.protomers
     try:
         user_ccd = getattr(global_config, "user_ccd")
@@ -442,7 +443,7 @@ def construct_standard_input(oligo_names, seed):
         user_ccd = None
     for name, protomer in protomers.items():
         before_sequence = protomer.sequence
-        after_sequence = protomer.mutated_sequence
+        after_sequence = sequence_overrides.get(name, protomer.mutated_sequence)
         if (len(before_sequence) != len(after_sequence)
                 or any(getattr(global_config.segments[component], "pending_sequence", None) is not None
                        for component in getattr(protomer, "components", ()))):
@@ -467,7 +468,7 @@ def construct_standard_input(oligo_names, seed):
             chains.append(
                 construct_chain_input(
                     int_id_to_str_id(chain_idx + 1),
-                    protomer.mutated_sequence,
+                    sequence_overrides.get(chain, protomer.mutated_sequence),
                     mods,
                     unpaired_msa=protomer.homology.get("unpairedMsa", None),
                     paired_msa=protomer.homology.get("pairedMsa", None),
