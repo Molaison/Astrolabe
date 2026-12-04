@@ -13,6 +13,18 @@
 <a id="module-handoffs"></a>
 ## 开发工作与交接条件
 
+### 全局审视进度与下一轮（2026-12-05）
+
+用户要求先记录目的与决定，继续审视仓库，暂不改代码。下列都是**待实施或待继续分析**，不是已经交付的能力：
+
+1. **生成模型与 Initializer：**按骨架、序列、联合生成能力复用模型；序列采样的同类入口归并为模式，跨角色实际能力须逐项核对。本页下方有盘点。
+2. **Mutator：**默认交付具体突变方案，而不是先合并概率；线性模式和池模式按用户确定的冲突规则处理。保留真实方案评分；高熵 cutoff 默认关闭，重复未接受的同父方案如何降权仍需确定。见 [Mutator 决定](mutator.md)。
+3. **统一引用与 Evaluator：**结构和指标按生产者 alias 引用，唯一时可简写；移除用户指定的伪 Evaluator，统一接口，允许多个 Evaluator 并遵守已确定的平均、缺失与必需/可选规则。见[引用](module_handoffs.md#references)和 [Evaluator](08_evaluator_score_execution.md#evaluator-global-review-20261205)。
+4. **Evaluator 吞吐和恢复：**目的为 CPU 提前准备、合格设备上的同卡多请求，以及 Beam 候选连续补位，同时保留原科学搜索语义；unknown 不自动重投。实施依赖见[待办](10_evaluator_unification_remaining.md#beam-evaluator-dependencies)。确认失败的默认重试策略仍待决定。
+5. **接下来审 Search / Trial / Stage 和 Score / Loss：**从具体候选如何评分、进入搜索、接受或拒绝、阶段切换与缓存失效开始；再回查 Predocker、Selector、全局配置和旧入口迁移。上述模块是否合并、清理或改变策略须按实际代码和用户决定逐项审视。
+
+**下一处需要判断的连接：**Mutator 的方案分数应如何进入后续筛选、排序或 Loss。当前 [`configured_refinement`](../../astrolabe/design/configured_refinement.py) 以 `LossEngine` 的加权结果作为搜索分数，[`BranchingPolicy`](../../astrolabe/design/branching.py) 默认按该分数选择；不同 Mutator 的熵、采样概率或能量不一定可比较。用户已要求真实方案分数作为后续依据，但未决定是否默认纳入目标、筛选或排名，不能将模型置信度直接等同设计目标，亦不能虚构缺失分数。
+
 ### 全局审视顺序：Mutator 之后先看 Evaluator（2026-12-05，分析建议）
 
 用户要求先按实际代码、文档和历史逐模块审视并记录，不授权开始改代码。已讨论 Initializer、跨角色生成模型、生产者引用及 Mutator 组合；**建议下一轮先审 Evaluator → Score/Loss 的交接，再审 Trial/Stage/Search 的候选领取、评价和接受**，随后逐项回查 Predocker、Selector 与全局配置/迁移。此顺序是分析建议，不代表这些模块已验收，或用户已决定要保留、合并或退役某个入口。
