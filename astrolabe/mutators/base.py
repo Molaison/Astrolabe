@@ -427,6 +427,16 @@ def _build_ligandmpnn_mutator(term_conf, *, alias, mutator_conf, raw_model_resul
     )
 
 
+@register_mutator_factory("membranempnn")
+def _build_membranempnn_mutator(term_conf, *, alias, mutator_conf, raw_model_results_dir):
+    from astrolabe.mutators.membranempnn import MembraneMPNNMutator
+
+    return _build_mpnn_mutator(
+        MembraneMPNNMutator, term_conf, mutator_conf=mutator_conf,
+        raw_model_results_dir=raw_model_results_dir, output_name=f"MembraneMPNN_{alias}",
+    )
+
+
 @register_mutator_factory("nemo")
 def _build_nemo_mutator(term_conf, *, alias, mutator_conf, raw_model_results_dir):
     from astrolabe.mutators.nemo import NeMOMutator

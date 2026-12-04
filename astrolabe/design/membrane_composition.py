@@ -116,3 +116,108 @@ def sampling_entropy(probabilities):
         "entropy_p90_nats": float(entropy.reshape(-1).quantile(0.9)),
         "predictive_perplexity": math.exp(mean),
     }
+
+def project_layer_counts(features, allowed, natural_counts, layer_sizes, window_bounds):
+    """Minimize mean layer TV on the integer count grid, subject to the window limits."""
+    import numpy as np
+    from scipy.optimize import Bounds, LinearConstraint, milp
+    from scipy.sparse import csr_matrix, eye, hstack, vstack
+
+    site_features = features.swapaxes(0, 1).reshape(len(allowed), -1)
+    _, representatives, multiplicity = np.unique(
+        np.column_stack((site_features, allowed)), axis=0, return_index=True, return_counts=True,
+    )
+    group, aa = np.nonzero(allowed[representatives])
+    n_assignments = len(group)
+    n_layer_counts = natural_counts.size
+    site_count = csr_matrix(
+        (np.ones(n_assignments), (group, np.arange(n_assignments))),
+        shape=(len(multiplicity), n_assignments),
+    )
+    design_counts = csr_matrix(features[:, representatives[group], aa])
+    layer_count = design_counts[:n_layer_counts]
+    window_count = design_counts[n_layer_counts:]
+    # Counts are integers. The secant joining the two nearest integers
+    # preserves their errors and tightens the continuous relaxation.
+    target = natural_counts.ravel()
+    floor = np.floor(target)
+    fraction = target - floor
+    slope = 1 - 2 * fraction
+    matrix = vstack([
+        hstack([site_count, csr_matrix((site_count.shape[0], n_layer_counts))]),
+        hstack([window_count, csr_matrix((window_count.shape[0], n_layer_counts))]),
+        hstack([layer_count, -eye(n_layer_counts)]),
+        hstack([-layer_count, -eye(n_layer_counts)]),
+        hstack([layer_count.multiply(slope[:, None]), -eye(n_layer_counts)]),
+    ], format="csc")
+    lower = np.r_[multiplicity, window_bounds[:, 0], np.full(3 * n_layer_counts, -np.inf)]
+    upper = np.r_[multiplicity, window_bounds[:, 1], target, -target, slope * floor - fraction]
+    result = milp(
+        c=np.r_[np.zeros(n_assignments),
+                np.repeat(0.5 / layer_sizes, natural_counts.shape[1])],
+        integrality=np.r_[np.ones(n_assignments), np.zeros(n_layer_counts)],
+        bounds=Bounds(0, np.r_[multiplicity[group], np.full(n_layer_counts, np.inf)]),
+        constraints=LinearConstraint(matrix, lower, upper),
+    )
+    if result.status == 2:
+        return None
+    if not result.success:
+        raise RuntimeError(f"Joint membrane composition projection failed: {result.message}")
+    assignment = np.rint(result.x[:n_assignments])
+    counts = np.asarray(design_counts @ assignment, dtype=int)
+    windows = counts[n_layer_counts:]
+    if (not np.array_equal(site_count @ assignment, multiplicity)
+            or np.any(windows < window_bounds[:, 0]) or np.any(windows > window_bounds[:, 1])):
+        raise RuntimeError("Joint membrane projection returned an invalid integer solution.")
+    return counts
+
+
+def assign_layer_counts(context, features, allowed, target_counts):
+    """Find the most supported site allocation of the jointly projected counts."""
+    import numpy as np
+    from scipy.optimize import Bounds, LinearConstraint, milp
+    from scipy.special import logsumexp
+    from scipy.sparse import csr_matrix, vstack
+
+    log_probs = context - logsumexp(context, axis=-1, keepdims=True)
+    log_mean = logsumexp(log_probs, axis=0) - math.log(len(context))
+    site, aa = np.nonzero(allowed)
+    one_per_site = csr_matrix(
+        (np.ones(len(site)), (site, np.arange(len(site)))), shape=(len(allowed), len(site)),
+    )
+    composition = csr_matrix(features[:, site, aa])
+    counts = np.r_[np.ones(len(allowed)), target_counts]
+    matrix = vstack((one_per_site, composition), format="csc")
+    result = milp(
+        c=-log_mean[site, aa], integrality=np.ones(len(site)), bounds=Bounds(0, 1),
+        constraints=LinearConstraint(matrix, counts, counts),
+    )
+    if not result.success:
+        raise RuntimeError(f"Membrane composition bias allocation failed: {result.message}")
+    selected = np.rint(result.x).astype(bool)
+    if not np.array_equal(matrix @ selected.astype(float), counts):
+        raise RuntimeError("Membrane composition bias allocation returned invalid counts.")
+    return aa[selected]
+
+
+def fit_layer_bias(context, guide, temperature, target_probability):
+    """Calibrate finite soft biases for a guide derived from joint layer counts."""
+    import numpy as np
+    from scipy.optimize import brentq
+    from scipy.special import expit, logit, logsumexp
+
+    sites = np.arange(len(guide))
+    competitors = context.copy()
+    competitors[:, sites, guide] = -np.inf
+    odds = context[:, sites, guide] - logsumexp(competitors, axis=-1)
+    shift = np.zeros_like(context[0])
+    for site, column in enumerate(guide):
+        site_odds = odds[:, site]
+        if expit(site_odds).mean() >= target_probability:
+            continue
+        upper = float(logit(target_probability) - site_odds.min()) + 1
+        step = brentq(lambda value: expit(site_odds + value).mean() - target_probability, 0, upper)
+        shift[site, column] = step
+    shifted = context + shift
+    expected = np.exp(shifted - logsumexp(shifted, axis=-1, keepdims=True)).mean(axis=0)
+    return shift * temperature, expected

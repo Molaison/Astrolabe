@@ -1,0 +1,9 @@
+# @package mutator.MembraneMPNN
+# The fixed five-layer recipe owns the geometry-derived labels and additive bias.
+model_type: per_residue_label_membrane_mpnn
+membrane_reference: ???
+membrane_reference_chain: A
+membrane_rounds: 12
+temperature: 0.1
+number_of_batches: 20
+omit_AA: []

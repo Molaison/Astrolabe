@@ -4,6 +4,7 @@
 defaults:
 - mutator/MCMC
 - mutator/LigandMPNN
+- mutator/MembraneMPNN
 - mutator/NeMO
 - mutator/DynamicMPNN
 - mutator/SurfDesign
