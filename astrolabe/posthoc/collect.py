@@ -31,7 +31,9 @@ from astrolabe.posthoc.io_utils import (
     parse_scores_csv,
     scan_run_dirs,
 )
-from astrolabe.posthoc.refold_backends import canonical_refold_backend_name
+from astrolabe.posthoc.refold_backends import (
+    DEFAULT_REFOLD_BACKENDS, canonical_refold_backend_name,
+)
 from astrolabe.posthoc.publication import Publication, content_digest, input_identity
 
 
@@ -39,7 +41,7 @@ class MissingRequiredMetricsError(RuntimeError):
     pass
 
 
-_COLLECTION_DERIVATION_VERSION = 3
+_COLLECTION_DERIVATION_VERSION = 4
 _ALIAS_METRIC_EXACT_EXCLUDES = {
     "task",
     "run",
@@ -325,16 +327,13 @@ def _aliases_for_refold_backends(
     *,
     metrics: Dict[str, Any],
     evaluator_context: Dict[str, Any],
-) -> list[str]:
+) -> dict[str, str]:
     requested_backends: set[str] = set()
     for part in str(metrics.get("refold_backends") or "").split(","):
         backend = _canonical_refold_backend_name(part)
         if backend is not None:
             requested_backends.add(backend)
-    if not requested_backends:
-        return []
-
-    aliases: list[str] = []
+    aliases: dict[str, str] = {}
     alias_map = evaluator_context.get("evaluator_alias_map") or {}
     if not isinstance(alias_map, dict):
         return aliases
@@ -346,7 +345,7 @@ def _aliases_for_refold_backends(
         )
         alias_str = str(alias or "").strip()
         if backend in requested_backends and alias_str:
-            aliases.append(alias_str)
+            aliases[alias_str] = backend
     return aliases
 
 
@@ -362,7 +361,8 @@ def _apply_evaluator_alias_metrics(
         alias = str(stage_aliases.get(stage_name) or "").strip()
         if alias:
             aliases.append(alias)
-    aliases.extend(_aliases_for_refold_backends(metrics=metrics, evaluator_context=evaluator_context))
+    refold_aliases = _aliases_for_refold_backends(metrics=metrics, evaluator_context=evaluator_context)
+    aliases.extend(refold_aliases)
     if not aliases:
         return
 
@@ -377,6 +377,13 @@ def _apply_evaluator_alias_metrics(
         if not alias_str or alias_str in seen_aliases:
             continue
         seen_aliases.add(alias_str)
+        backend = refold_aliases.get(alias_str)
+        if backend is not None and backend not in DEFAULT_REFOLD_BACKENDS:
+            prefix = f"{backend}."
+            for key, value in list(metrics.items()):
+                if key.startswith(prefix):
+                    metrics.setdefault(f"{alias_str}.{key.removeprefix(prefix)}", value)
+            continue
         for key, value in source_items:
             metrics.setdefault(f"{alias_str}.{key}", value)
 
@@ -657,6 +664,31 @@ def _collect_runs(
                                     metrics["binder_iptm_invalid_reason"] = f"non_numeric:protenix_chain_iptm[{b_idx}]"
                                     parse_errors.append(f"binder_iptm<-protenix_chain_iptm[{b_idx}]: {exc}")
 
+                row_evaluator_context = evaluator_context
+                source_run_dir_raw = str(metrics.get("src_run_dir") or "").strip()
+                if source_run_dir_raw:
+                    source_run_dir = Path(source_run_dir_raw).expanduser()
+                    try:
+                        source_cache_key = str(source_run_dir.resolve())
+                    except Exception:
+                        source_cache_key = str(source_run_dir)
+                    source_evaluator_context = source_evaluator_context_cache.get(source_cache_key)
+                    if source_evaluator_context is None:
+                        source_evaluator_context = _load_run_evaluator_context(source_run_dir)
+                        source_evaluator_context_cache[source_cache_key] = source_evaluator_context
+                    row_evaluator_context = _merge_evaluator_contexts(
+                        source_evaluator_context,
+                        evaluator_context,
+                    )
+                    run_evaluator_context = _merge_evaluator_contexts(
+                        run_evaluator_context,
+                        source_evaluator_context,
+                    )
+                _apply_evaluator_alias_metrics(
+                    metrics=metrics,
+                    evaluator_context=row_evaluator_context,
+                )
+
                 parse_errors = metrics.get("__parse_errors__", [])
                 if not isinstance(parse_errors, list):
                     parse_errors = []
@@ -693,33 +725,8 @@ def _collect_runs(
                 else:
                     metrics["required_metrics_ok"] = True
 
-                row_evaluator_context = run_evaluator_context
-                source_run_dir_raw = str(metrics.get("src_run_dir") or "").strip()
-                if source_run_dir_raw:
-                    source_run_dir = Path(source_run_dir_raw).expanduser()
-                    try:
-                        source_cache_key = str(source_run_dir.resolve())
-                    except Exception:
-                        source_cache_key = str(source_run_dir)
-                    source_evaluator_context = source_evaluator_context_cache.get(source_cache_key)
-                    if source_evaluator_context is None:
-                        source_evaluator_context = _load_run_evaluator_context(source_run_dir)
-                        source_evaluator_context_cache[source_cache_key] = source_evaluator_context
-                    row_evaluator_context = _merge_evaluator_contexts(
-                        source_evaluator_context,
-                        run_evaluator_context,
-                    )
-                    run_evaluator_context = _merge_evaluator_contexts(
-                        run_evaluator_context,
-                        source_evaluator_context,
-                    )
-
                 run_parse_errors += len(parse_errors)
                 metrics["parse_error_count"] = len(parse_errors)
-                _apply_evaluator_alias_metrics(
-                    metrics=metrics,
-                    evaluator_context=row_evaluator_context,
-                )
 
                 records.append(
                     {

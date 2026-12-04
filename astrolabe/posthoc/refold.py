@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,13 +22,16 @@ from omegaconf.errors import OmegaConfBaseException
 from astrolabe.design.collection import Job, JobResult
 from astrolabe.design.fixed_list import FixedTask, run_fixed_task_list
 from astrolabe.core import global_config
+from astrolabe.core.binding_site import has_binding_site_config
 from astrolabe.core.nonstandard_residues import build_nonstandard_aliases_and_user_ccd
 from astrolabe.core.protomer_config_parser import Protomer, ProtomerTypes, SegmentManager
 from astrolabe.evaluators.utils import construct_evaluators
 from astrolabe.posthoc import refold_backends
 from astrolabe.posthoc import refold_plan
 from astrolabe.posthoc import refold_receipts
-from astrolabe.posthoc.refold_samples import evaluate_refold_samples, reuse_refold_samples
+from astrolabe.posthoc.refold_samples import (
+    evaluate_core_refold, evaluate_refold_samples, reuse_refold_samples,
+)
 from astrolabe.posthoc.db import iter_records, open_db, owned_db
 from astrolabe.posthoc.filtering import (
     apply_filter_expression,
@@ -40,10 +44,14 @@ from astrolabe.posthoc.filtering import (
 )
 from astrolabe.posthoc.io_utils import sanitize_token
 from astrolabe.posthoc.publication import acquire_publication_lock, resolve_output_path
+from astrolabe.runtime_support import ResourceOwner
 from astrolabe.utils.base import construct_standard_input
 
 
 _SEQ_KEY_RE = re.compile(r"^p([A-Z])_sequence$")
+_UNRESTORED_CORE_SOURCE_FIELDS = (
+    "covalent_bonds", "dynamic_binding_site_enabled", "dynamic_binding_site", "explicit_core",
+)
 
 
 @dataclass(frozen=True)
@@ -189,7 +197,10 @@ def _canonical_refold_backend_name(raw: str | None) -> str | None:
     return refold_plan.canonical_refold_backend_name(raw)
 
 
-def _extract_evaluator_backend_context(cfg: Any) -> tuple[dict[str, str], dict[str, str]]:
+def _extract_evaluator_backend_context(
+    cfg: Any, evaluators=refold_backends.DEFAULT_REFOLD_BACKENDS,
+) -> tuple[dict[str, str], dict[str, str]]:
+    eligible = set(evaluators).union(refold_backends.DEFAULT_REFOLD_BACKENDS)
     alias_backend_map: dict[str, str] = {}
     stage_backend_map: dict[str, str] = {}
 
@@ -205,7 +216,7 @@ def _extract_evaluator_backend_context(cfg: Any) -> tuple[dict[str, str], dict[s
             if not isinstance(conf, dict):
                 continue
             backend = _canonical_refold_backend_name(conf.get("_type"))
-            if backend is not None:
+            if backend in eligible:
                 alias_backend_map[str(alias)] = backend
 
     try:
@@ -237,6 +248,7 @@ def _infer_needed_evaluators(
     metrics: Mapping[str, Any],
     alias_backend_map: Mapping[str, str],
     stage_backend_map: Mapping[str, str],
+    selected_backends=refold_backends.DEFAULT_REFOLD_BACKENDS,
 ) -> list[str]:
     stage_name = str(metrics.get("stage") or "").strip()
     stage_backend = stage_backend_map.get(stage_name) or stage_backend_map.get("default")
@@ -257,6 +269,10 @@ def _infer_needed_evaluators(
         prefix, dot, _rest = key.partition(".")
         if dot and prefix in alias_backend_map:
             note(alias_backend_map[prefix])
+            continue
+        canonical = _canonical_refold_backend_name(prefix)
+        if dot and canonical in selected_backends and canonical not in refold_backends.DEFAULT_REFOLD_BACKENDS:
+            note(canonical)
             continue
         lowered = key.lower()
         if lowered.startswith("protenix_"):
@@ -351,6 +367,7 @@ def export_refold_manifest(
     path_map: Sequence[str] = (),
     require_abs_paths: bool = True,
     limit: int | None = None,
+    evaluators: Sequence[str] = refold_backends.DEFAULT_REFOLD_BACKENDS,
 ) -> dict[str, Any]:
     """
     Export a JSONL manifest for refold second-pass prediction.
@@ -362,6 +379,8 @@ def export_refold_manifest(
     """
 
     db_path = Path(db_path).expanduser().resolve()
+    selected_backends = refold_backends.requested_refold_backends(evaluators)
+    core_selected = selected_backends.difference(refold_backends.DEFAULT_REFOLD_BACKENDS)
     if bool(preset_path) == bool(filter_expr):
         raise ValueError("Exactly one of preset_path or filter_expr must be provided")
     out_manifest = resolve_output_path(Path(out_manifest), source_db=db_path)
@@ -396,7 +415,7 @@ def export_refold_manifest(
     failed = 0
     candidates = 0
 
-    cfg_cache: dict[Path, tuple[dict[str, Any], dict[str, Any], dict[str, str], dict[str, str]]] = {}
+    cfg_cache: dict[Path, tuple[dict[str, Any], dict[str, Any], dict[str, str], dict[str, str], dict[str, Any]]] = {}
 
     rep_writer = None
 
@@ -505,6 +524,10 @@ def export_refold_manifest(
                     _report(row, "error", f"failed to load config.yaml: {e}")
                     continue
                 input_signature = _load_refold_input_signature(cfg)
+                if core_selected:
+                    for key in _UNRESTORED_CORE_SOURCE_FIELDS:
+                        if value := _load_optional_cfg_node(cfg, key):
+                            input_signature[key] = value
 
                 # Resolve homologies subtree only (safe even when unrelated env vars are missing).
                 try:
@@ -530,18 +553,15 @@ def export_refold_manifest(
                 if not isinstance(raw_types, dict):
                     raw_types = {}
 
-                alias_backend_map, stage_backend_map = _extract_evaluator_backend_context(cfg)
+                alias_backend_map, stage_backend_map = _extract_evaluator_backend_context(cfg, selected_backends)
                 cfg_cache[cfg_path] = (
                     dict(raw_homologies),
                     dict(raw_types),
                     dict(alias_backend_map),
                     dict(stage_backend_map),
+                    input_signature,
                 )
-            else:
-                raw_homologies, raw_types, alias_backend_map, stage_backend_map = cached
-
-            if cached is None:
-                raw_homologies, raw_types, alias_backend_map, stage_backend_map = cfg_cache[cfg_path]
+            raw_homologies, raw_types, alias_backend_map, stage_backend_map, input_signature = cfg_cache[cfg_path]
 
             needed = sorted(seqs.keys())
             homologies: dict[str, Any] = {}
@@ -568,6 +588,7 @@ def export_refold_manifest(
                     metrics=metrics,
                     alias_backend_map=alias_backend_map,
                     stage_backend_map=stage_backend_map,
+                    selected_backends=selected_backends,
                 )
 
             item = {
@@ -582,8 +603,7 @@ def export_refold_manifest(
                 "types": {k: raw_types.get(k, "protein") for k in needed},
                 "homologies": homologies,
                 "needed_evaluators": needed_evaluators,
-                "cyclization": input_signature.get("cyclization"),
-                "nonstandard_residues": input_signature.get("nonstandard_residues"),
+                **input_signature,
                 "stage1": {
                     "selector_kind": selector_kind,
                     "selector": selector,
@@ -673,6 +693,7 @@ def refold_from_db(
         path_map=path_map,
         require_abs_paths=True,
         limit=limit,
+        evaluators=evaluator_backends,
     )
 
     run_summary = run_refold(
@@ -727,6 +748,7 @@ def refold_from_db(
         "receipt_cache_hits_protenix": int(
             run_summary.get("receipt_cache_hits_protenix", 0)
         ),
+        "backends": run_summary.get("backends", {}),
         "groups": int(run_summary.get("groups", 0)),
         "resource_groups": int(run_summary.get("resource_groups", 0)),
         "evaluator_cache_hits": int(run_summary.get("evaluator_cache_hits", 0)),
@@ -808,6 +830,7 @@ def _init_refold_global_config(
     out_dir: Path,
     binding_site: Any = None,
     protenix_constraint: Any = None,
+    chai_restraints: Any = None,
     cyclization: Any = None,
     nonstandard_aliases: Mapping[str, Mapping[str, Any]] | None = None,
     user_ccd: str | None = None,
@@ -827,6 +850,8 @@ def _init_refold_global_config(
     global_config.init_const("skip_complex_poses", True)
     global_config.init_const("protenix_constraint", protenix_constraint)
     global_config.init_const("binding_site", binding_site)
+    global_config.init_const("dynamic_binding_site", None)
+    global_config.init_const("chai_restraints", chai_restraints)
     global_config.init_const("cyclization", cyclization)
     global_config.init_const("nonstandard_aliases", dict(nonstandard_aliases or {}))
     global_config.init_const("user_ccd", user_ccd)
@@ -863,6 +888,30 @@ def _load_eval_subcfg(cfg: Any, key: str, *, for_setup=False) -> Dict[str, Any]:
     return dict(raw)
 
 
+def _selected_refold_config(cfg: Any, backend: str, *, for_setup=False) -> dict[str, Any]:
+    key = _backend_config_key(backend)
+    if backend in refold_backends.DEFAULT_REFOLD_BACKENDS:
+        return _load_eval_subcfg(cfg, key, for_setup=for_setup)
+    from astrolabe.component_config import merge_component_config
+
+    section = cfg.get("evaluator")
+    if not OmegaConf.is_dict(section):
+        raise ValueError("Refold configuration requires an evaluator mapping")
+    terms = section.get("evaluator_terms") or {}
+    matches = [
+        (alias, options) for alias, options in terms.items()
+        if OmegaConf.is_dict(options) and _canonical_refold_backend_name(options.get("_type")) == backend
+    ]
+    if len(matches) > 1:
+        aliases = ", ".join(alias for alias, _ in matches)
+        raise ValueError(f"Multiple {backend} aliases in refold config: {aliases}. Select one in --config-yaml")
+    if not matches and section.get(key) is None:
+        raise ValueError(f"Missing evaluator.{key} or a matching evaluator alias in refold config")
+    options = merge_component_config(section, key, matches[0][1] if matches else None, family="evaluator")
+    options.pop("_type", None)
+    return OmegaConf.to_container(options, resolve=True)
+
+
 def _load_cfg_for_refold(src_config: Path) -> Any:
     try:
         return OmegaConf.load(str(src_config))
@@ -879,7 +928,7 @@ def _read_refold_manifest(path: Path) -> Iterator[dict[str, Any]]:
 
 def _refold_evaluator_config(backend, selected_config, cfg, *, for_setup=False):
     key = _backend_config_key(backend)
-    alias = {"af3": "Alphafold3", "protenix": "Protenix"}[backend]
+    alias = {"af3": "Alphafold3", "protenix": "Protenix"}.get(backend, backend)
     payload = {"evaluator_terms": {alias: {"_type": alias}}, key: selected_config}
     if backend == "protenix" and not for_setup:
         weight_path = _load_optional_cfg_node(cfg, "weight_path")
@@ -951,7 +1000,7 @@ def _refold_requirement_config(backends, config_path):
         raise ValueError(str(error)) from error
     requirements = {"enable_pyrosetta": False, "evaluator": {"evaluator_terms": {}}}
     for backend in sorted(backends):
-        selected_config = _load_eval_subcfg(cfg, _backend_config_key(backend), for_setup=True)
+        selected_config = _selected_refold_config(cfg, backend, for_setup=True)
         payload = _refold_evaluator_config(backend, selected_config, cfg, for_setup=True)
         requirements["evaluator"]["evaluator_terms"].update(payload.pop("evaluator_terms"))
         requirements["evaluator"].update(payload)
@@ -1117,12 +1166,7 @@ def _mirror_tree(src: Path, dst: Path) -> None:
 
 
 def _backend_config_key(backend: str) -> str:
-    backend_name = _canonical_refold_backend_name(backend)
-    if backend_name == "af3":
-        return "alphafold3"
-    if backend_name == "protenix":
-        return "protenix"
-    raise ValueError(f"Unsupported refold backend for config lookup: {backend}")
+    return refold_backends.evaluator_type(backend)
 
 
 def _load_backend_cfg_if_available(config_path: Path, backend: str) -> dict[str, Any] | None:
@@ -1131,7 +1175,7 @@ def _load_backend_cfg_if_available(config_path: Path, backend: str) -> dict[str,
         return None
     try:
         cfg = _load_cfg_for_refold(cfg_path)
-        return _load_eval_subcfg(cfg, _backend_config_key(backend))
+        return _selected_refold_config(cfg, backend)
     except Exception:
         return None
 
@@ -1147,7 +1191,7 @@ def _load_refold_runtime_signature_if_available(
     try:
         cfg = _load_cfg_for_refold(cfg_path)
         signature: dict[str, Any] = {
-            "backend_cfg": _load_eval_subcfg(cfg, _backend_config_key(backend)),
+            "backend_cfg": _selected_refold_config(cfg, backend),
         }
         if _canonical_refold_backend_name(backend) == "protenix":
             signature.update(_load_refold_runtime_overrides(cfg))
@@ -1190,7 +1234,7 @@ def _backend_output_roots(
                 oligo=oligo,
             ),
         )
-    raise ValueError(f"Unsupported refold receipt backend: {backend!r}")
+    return (refold_receipts.RefoldReceiptSlot(run_dir, backend, step, oligo).directory / "outputs",)
 
 
 def _backend_outputs_present(
@@ -1212,7 +1256,7 @@ def _backend_outputs_present(
     if backend_name == "protenix":
         base = _protenix_done_marker(run_dir, step=step, oligo=oligo)
         return base.exists() and any(base.rglob("*"))
-    raise ValueError(f"Unsupported refold receipt backend: {backend!r}")
+    return _backend_output_roots(run_dir, backend=backend, step=step, oligo=oligo)[0].exists()
 
 
 def _reuse_source_backend_outputs(
@@ -1245,7 +1289,12 @@ def _reuse_source_backend_outputs(
         dst_dir = _protenix_done_marker(dst_run_dir, step=step, oligo=oligo)
         _mirror_tree(src_dir, dst_dir)
         return True
-    return False
+    source, = _backend_output_roots(source_run_dir, backend=backend, step=step, oligo=oligo)
+    target, = _backend_output_roots(dst_run_dir, backend=backend, step=step, oligo=oligo)
+    if not (source / "evaluation.json").is_file():
+        return False
+    _mirror_tree(source, target)
+    return True
 
 
 def _append_refold_note(row: Dict[str, Any], message: str) -> None:
@@ -1298,6 +1347,33 @@ def _merge_backend_metrics_into_rows(
 
 def _repo_root_for_refold() -> Path:
     return Path(__file__).resolve().parents[2]
+
+
+def _legacy_backend_counters(counts):
+    return {
+        f"{metric}_{backend}": counts.get(backend, {}).get(metric, 0)
+        for backend in refold_backends.DEFAULT_REFOLD_BACKENDS
+        for metric in ("ran", "reused", "receipt_cache_hits")
+    }
+
+
+def _core_refold_output(slot):
+    root = slot.directory / "outputs"
+    result = refold_receipts._read_json(root / "evaluation.json")
+    return root, result
+
+
+def _project_core_refold_structure(source: Path, destination: Path) -> None:
+    """Publish a compatibility copy independent of the committed slot."""
+    if any(destination.with_suffix(ext).exists() for ext in (".cif", ".pdb", ".ent")):
+        return
+    with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
+        staged = Path(directory) / destination.name
+        shutil.copyfile(source, staged)
+        try:
+            os.link(staged, destination)
+        except FileExistsError:
+            pass
 
 
 @dataclass(frozen=True)
@@ -1585,6 +1661,14 @@ def _run_refold_parallel(
     else:
         failure_report = None
 
+    counts = {
+        backend: {
+            key: sum(summary.get("backends", {}).get(backend, {}).get(key, 0)
+                     for summary in worker_summaries)
+            for key in ("ran", "reused", "receipt_cache_hits")
+        }
+        for backend in evaluators
+    }
     return {
         "manifest_jsonl": str(manifest_jsonl),
         "out_root": str(out_root),
@@ -1592,18 +1676,8 @@ def _run_refold_parallel(
         "processed": sum(int(item.get("processed", 0)) for item in worker_summaries),
         "skipped": sum(int(item.get("skipped", 0)) for item in worker_summaries),
         "failed": sum(int(item.get("failed", 0)) for item in worker_summaries),
-        "ran_af3": sum(int(item.get("ran_af3", 0)) for item in worker_summaries),
-        "ran_protenix": sum(int(item.get("ran_protenix", 0)) for item in worker_summaries),
-        "reused_af3": sum(int(item.get("reused_af3", 0)) for item in worker_summaries),
-        "reused_protenix": sum(int(item.get("reused_protenix", 0)) for item in worker_summaries),
-        "receipt_cache_hits_af3": sum(
-            int(item.get("receipt_cache_hits_af3", 0))
-            for item in worker_summaries
-        ),
-        "receipt_cache_hits_protenix": sum(
-            int(item.get("receipt_cache_hits_protenix", 0))
-            for item in worker_summaries
-        ),
+        **_legacy_backend_counters(counts),
+        "backends": counts,
         "groups": len(plan.groups),
         "resource_groups": resource_group_count,
         "evaluator_cache_hits": sum(int(item.get("evaluator_cache_hits", 0)) for item in worker_summaries),
@@ -1662,6 +1736,7 @@ def run_refold(
     todo = list(_read_refold_manifest(manifest_jsonl))
 
     requested_backends = set(evaluator_backends)
+    requested_core_backends = requested_backends.difference(refold_backends.DEFAULT_REFOLD_BACKENDS)
     plan = refold_plan.build_refold_plan(
         items=todo,
         requested_backends=requested_backends,
@@ -1688,15 +1763,10 @@ def run_refold(
     processed = 0
     skipped = 0
     failed = 0
-    ran_af3 = 0
-    ran_protenix = 0
-    reused_af3 = 0
-    reused_protenix = 0
-    receipt_cache_hits_af3 = 0
-    receipt_cache_hits_protenix = 0
+    counts = {backend: dict(ran=0, reused=0, receipt_cache_hits=0) for backend in evaluator_backends}
     evaluator_cache_hits = 0
     evaluator_cache_misses = 0
-    evaluator_cache: dict[tuple[str, str], Any] = {}
+    evaluator_cache: dict[tuple, Any] = {}
     failure_records: list[dict[str, Any]] = []
     failure_jsonl = (
         Path(_failure_report_path).expanduser().resolve()
@@ -1706,6 +1776,8 @@ def run_refold(
     config_cache: dict[Path, Any] = {}
     receipt_asset_cache: dict[tuple[Path, str], dict[str, Any]] = {}
     receipt_numeric_cache: dict[str, dict[str, Any]] = {}
+    core_resources = ResourceOwner()
+    core_work = None
 
     def _record_failure(
         it: dict[str, Any],
@@ -1782,6 +1854,12 @@ def run_refold(
     for group_index, group in enumerate(plan.groups):
         task, _run, _src_run_dir = group.key
         items = group.manifest_items()
+        steps = Counter(int(item["step"]) for item in items)
+        core_steps = {
+            int(item["step"])
+            for item in items
+            if _item_needed_backends(item, requested_backends) & requested_core_backends
+        } if requested_core_backends else set()
         dst_run_name = group.output_run_name
         dst_run_dir = out_root / sanitize_token(task) / dst_run_name
         dst_run_dir.mkdir(parents=True, exist_ok=True)
@@ -1797,6 +1875,13 @@ def run_refold(
         for it in sorted(items, key=lambda x: (int(x["step"]), str(x["oligo"]))):
             step = int(it["step"])
             oligo = str(it["oligo"])
+            if step in core_steps and steps[step] != 1:
+                # The compatibility CSV publishes one row and one structure per step.
+                _record_failure(it, reason="multiple_records_for_core_refold_step")
+                continue
+            if not oligo or any(char in oligo for char in ("/", "\\", "\0")):
+                _record_failure(it, reason="invalid_oligo")
+                continue
             seqs = it.get("seqs") or {}
             if not isinstance(seqs, dict) or not seqs:
                 _record_failure(it, reason="missing_or_invalid_seqs")
@@ -1814,17 +1899,11 @@ def run_refold(
             group_plan.rows_by_step.setdefault(step, {}).update(base_row)
 
             needed_backends = _item_needed_backends(it, requested_backends)
-            want_af3 = "af3" in requested_backends and "af3" in needed_backends
-            want_px = "protenix" in requested_backends and "protenix" in needed_backends
             wanted = [
-                backend
-                for backend, enabled in (
-                    ("protenix", want_px),
-                    ("af3", want_af3),
-                )
-                if enabled
+                backend for backend in dict.fromkeys(("protenix", "af3", *evaluator_backends))
+                if backend in requested_backends and backend in needed_backends
             ]
-            if dry_run:
+            if dry_run and all(backend in refold_backends.DEFAULT_REFOLD_BACKENDS for backend in wanted):
                 untouched = True
                 for backend in wanted:
                     slot = refold_receipts.RefoldReceiptSlot(
@@ -1863,14 +1942,21 @@ def run_refold(
                 cfg = _load_cfg_for_refold(src_config)
                 config_cache[src_config] = cfg
 
-            af3_cfg = None
-            px_cfg = None
             try:
-                if want_af3:
-                    af3_cfg = _load_eval_subcfg(cfg, "alphafold3")
-                if want_px:
-                    px_cfg = _load_eval_subcfg(cfg, "protenix")
+                configs = {backend: _selected_refold_config(cfg, backend) for backend in wanted}
                 runtime_overrides = _load_refold_runtime_overrides(cfg)
+                core_backends = configs.keys() & requested_core_backends
+                if core_backends:
+                    for key in _UNRESTORED_CORE_SOURCE_FIELDS:
+                        if it.get(key) or _load_optional_cfg_node(cfg, key):
+                            raise ValueError(f"Core refold cannot reconstruct source {key}")
+                    if has_binding_site_config(runtime_overrides["binding_site"]):
+                        unsupported = core_backends - {"boltz", "chai1", "mol1"}
+                        if unsupported:
+                            raise ValueError(
+                                f"Core refold cannot pass binding_site to {', '.join(sorted(unsupported))}"
+                            )
+                chai_restraints = _load_optional_cfg_node(cfg, "chai_restraints") if "chai1" in core_backends else None
                 input_context = _load_refold_input_context(cfg, item=it)
             except Exception as exc:
                 _record_failure(
@@ -1906,15 +1992,15 @@ def run_refold(
                 job_ids=(),
             )
             receipt_conflict = None
-            for backend, selected_config in (
-                ("protenix", px_cfg),
-                ("af3", af3_cfg),
-            ):
-                enabled = want_px if backend == "protenix" else want_af3
-                if not enabled or selected_config is None:
-                    continue
+            for backend, selected_config in configs.items():
                 if receipt_conflict is not None:
                     break
+                backend_overrides = runtime_overrides
+                if backend == "chai1":
+                    backend_overrides = {
+                        **runtime_overrides,
+                        "chai_restraints": chai_restraints,
+                    }
                 try:
                     identity = _receipt_identity(
                         backend=backend,
@@ -1922,11 +2008,11 @@ def run_refold(
                         config_path=src_config,
                         selected_config=selected_config,
                         compiled_input_context=input_context,
-                        runtime_config=runtime_overrides,
+                        runtime_config=backend_overrides,
                         homologies=homologies,
                         seed=seed,
                     )
-                except refold_receipts.RefoldReceiptConflict as exc:
+                except (ValueError, OSError, refold_receipts.RefoldReceiptConflict) as exc:
                     receipt_conflict = exc
                     break
                 slot_number += 1
@@ -1948,7 +2034,7 @@ def run_refold(
                     seqs=seqs,
                     types=types,
                     homologies=homologies,
-                    runtime_overrides=runtime_overrides,
+                    runtime_overrides=backend_overrides,
                     input_context=input_context,
                     seed=seed,
                     dry_run=bool(dry_run),
@@ -2081,6 +2167,11 @@ def run_refold(
                                         "abandoned"
                                     )
                                 if source_decision == "reusable":
+                                    if payload.identity["numeric_source"]["origin"].get("external_closure_verified") is False:
+                                        raise refold_receipts.RefoldReceiptConflict(
+                                            "Cross-run reuse cannot prove the selected external model closure. "
+                                            f"The completed source can be read at {source_slot.receipt_path}"
+                                        )
                                     slot.issue(
                                         payload.identity,
                                         origin="source-reuse",
@@ -2148,7 +2239,7 @@ def run_refold(
             )
 
     def _run_slot(job: Job) -> JobResult:
-        nonlocal evaluator_cache_hits, evaluator_cache_misses
+        nonlocal evaluator_cache_hits, evaluator_cache_misses, core_work
         payload = job.payload
         if not isinstance(payload, _RefoldSlotJob):
             raise TypeError("fixed refold slot job has the wrong payload")
@@ -2277,7 +2368,50 @@ def run_refold(
                     sample_evidence=sample_evidence,
                 )
             else:
-                raise ValueError(f"Unsupported refold backend: {payload.backend!r}")
+                if core_work is None:
+                    core_work = tempfile.TemporaryDirectory(prefix="astrolabe-refold-core-workers-")
+                resource_key = _refold_backend_resource_key(
+                    item=payload.item, backend=payload.backend, config_yaml=config_yaml,
+                )
+                cache_key = (*resource_key, payload.dst_run_dir, payload.oligo)
+                evals = evaluator_cache.get(cache_key)
+                if evals is None:
+                    scratch = Path(tempfile.mkdtemp(dir=core_work.name))
+                    (scratch / "sequences").mkdir()
+                else:
+                    evals, scratch = evals
+                _init_refold_global_config(
+                    out_dir=scratch,
+                    **payload.runtime_overrides,
+                    **payload.input_context,
+                )
+                _build_protomers(
+                    seqs=payload.seqs, types=payload.types, homologies=payload.homologies,
+                )
+                global_config.set_variable("step", payload.step)
+                inputs = construct_standard_input([payload.oligo], seed=payload.seed)
+                if evals is None:
+                    evaluator_config = _refold_evaluator_config(payload.backend, payload.selected_config, payload.cfg)
+                    evals = construct_evaluators(
+                        OmegaConf.create(evaluator_config),
+                        scratch / "raw_model_results",
+                        oligo_names=[payload.oligo],
+                        resource_owner=core_resources,
+                    )
+                    evaluator_cache[cache_key] = (evals, scratch)
+                    evaluator_cache_misses += 1
+                else:
+                    evaluator_cache_hits += 1
+                sample_evidence = evaluate_core_refold(
+                    evals[payload.backend], inputs,
+                    runtime_config={"raw_model_results_dir": str(scratch / "raw_model_results")},
+                    slot=_target_slot(payload),
+                    identity=payload.identity,
+                )
+                outcome = _RefoldSlotOutcome(
+                    item_index=payload.item_index, backend=payload.backend, outcome="ran",
+                    source_note=admission_source_notes.get(job.job_id), sample_evidence=sample_evidence,
+                )
             return JobResult(
                 job=job,
                 status="completed",
@@ -2313,14 +2447,19 @@ def run_refold(
         except refold_receipts.RefoldReceiptConflict as exc:
             completion_conflicts[payload.item_index] = exc
 
-    fixed_run = run_fixed_task_list(
-        slot_tasks,
-        _run_slot,
-        max_in_flight=1,
-        worker_execution="synchronous",
-        admission=_admission,
-        terminal_observed=_terminal_observed,
-    )
+    try:
+        fixed_run = run_fixed_task_list(
+            slot_tasks,
+            _run_slot,
+            max_in_flight=1,
+            worker_execution="synchronous",
+            admission=_admission,
+            terminal_observed=_terminal_observed,
+        )
+    finally:
+        core_resources.close()
+        if core_work is not None:
+            core_work.cleanup()
     slot_results = {
         result.job_id: result
         for result in fixed_run.results
@@ -2382,57 +2521,43 @@ def run_refold(
                     )
                 if outcome.outcome == "skipped-after-conflict":
                     continue
-                if outcome.backend == "protenix":
-                    if outcome.outcome in {"ran", "would-run"}:
-                        executed += 1
-                        if outcome.outcome == "ran":
-                            ran_protenix += 1
-                            _append_refold_backend(
-                                group_plan.rows_by_step.setdefault(
-                                    prepared.step,
-                                    {},
-                                ),
-                                "protenix",
-                                action="run",
-                            )
-                    elif outcome.outcome == "cached":
-                        receipt_cache_hits_protenix += 1
-                    elif outcome.outcome == "reused-source":
-                        reused_protenix += 1
+                row = group_plan.rows_by_step.setdefault(prepared.step, {})
+                backend = outcome.backend
+                if outcome.outcome in {"ran", "would-run"}:
+                    executed += 1
+                if outcome.outcome == "ran":
+                    counts[backend]["ran"] += 1
+                    _append_refold_backend(row, backend, action="run")
+                    if outcome.metrics:
+                        row.update(outcome.metrics)
+                elif outcome.outcome == "cached":
+                    counts[backend]["receipt_cache_hits"] += 1
+                elif outcome.outcome == "reused-source":
+                    counts[backend]["reused"] += 1
+                    group_plan.write_scores = True
+                    _append_refold_backend(row, backend, action="reuse-source")
+
+                if backend not in refold_backends.DEFAULT_REFOLD_BACKENDS and outcome.outcome in {
+                    "ran", "cached", "reused-source",
+                }:
+                    oligo = str(it["oligo"])
+                    slot = refold_receipts.RefoldReceiptSlot(group_plan.dst_run_dir, backend, prepared.step, oligo)
+                    root, output = _core_refold_output(slot)
+                    row.update(output["metrics"])
+                    if not (group_plan.dst_run_dir / "scores.csv").is_file():
                         group_plan.write_scores = True
-                        _append_refold_backend(
-                            group_plan.rows_by_step.setdefault(prepared.step, {}),
-                            "protenix",
-                            action="reuse-source",
-                        )
-                elif outcome.backend == "af3":
-                    if outcome.outcome in {"ran", "would-run"}:
-                        executed += 1
-                        if outcome.outcome == "ran":
-                            ran_af3 += 1
-                            _append_refold_backend(
-                                group_plan.rows_by_step.setdefault(
-                                    prepared.step,
-                                    {},
-                                ),
-                                "af3",
-                                action="run",
-                            )
-                            if outcome.metrics:
-                                group_plan.rows_by_step.setdefault(
-                                    prepared.step,
-                                    {},
-                                ).update(outcome.metrics)
-                    elif outcome.outcome == "cached":
-                        receipt_cache_hits_af3 += 1
-                    elif outcome.outcome == "reused-source":
-                        reused_af3 += 1
-                        group_plan.write_scores = True
-                        _append_refold_backend(
-                            group_plan.rows_by_step.setdefault(prepared.step, {}),
-                            "af3",
-                            action="reuse-source",
-                        )
+                    if outcome.outcome == "cached":
+                        origin = slot.read_completed()["origin"]
+                        action = "reuse-source" if origin == "source-reuse" else "run"
+                        _append_refold_backend(row, backend, action=action)
+                    if not dry_run and output["structure"] and not any(
+                        _backend_outputs_present(group_plan.dst_run_dir, backend=legacy, step=prepared.step, oligo=oligo)
+                        for legacy in refold_backends.DEFAULT_REFOLD_BACKENDS
+                    ):
+                        suffix = Path(output["structure"]).suffix
+                        name = f"step_{prepared.step:03d}_{oligo}_model{suffix}"
+                        existing = group_plan.dst_run_dir / "structures"
+                        _project_core_refold_structure(root / output["structure"], existing / name)
 
             if executed:
                 group_plan.write_scores = True
@@ -2468,12 +2593,8 @@ def run_refold(
         "processed": processed,
         "skipped": skipped,
         "failed": failed,
-        "ran_af3": ran_af3,
-        "ran_protenix": ran_protenix,
-        "reused_af3": reused_af3,
-        "reused_protenix": reused_protenix,
-        "receipt_cache_hits_af3": receipt_cache_hits_af3,
-        "receipt_cache_hits_protenix": receipt_cache_hits_protenix,
+        **_legacy_backend_counters(counts),
+        "backends": counts,
         "groups": len(plan.groups),
         "resource_groups": resource_group_count,
         "evaluator_cache_hits": evaluator_cache_hits,

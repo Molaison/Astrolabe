@@ -111,13 +111,71 @@ scope、单位、轴、origin、选样与原生坐标。扁平 wire 行是兼容
 <a id="refold-core-samples"></a>
 ### Posthoc refold 逐样本归档
 
-`astrolabe posthoc refold-run` 和从数据库启动的 `posthoc refold` 在 AF3、Protenix 的原有 `evaluate()` 产出结构和兼容分数后，从同一次原生响应采集 Core 样本。交付包括请求 ID、物理链输入与请求 seed、原生 `SampleKey`、选中样本、原始坐标及 `Metric` 的单位和轴。缺失的坐标、指标和轴标签保留缺失。AF3 的样本坐标在 `save_all_samples=false` 时也随此归档交付。原生目录的保留策略和 CSV／SQLite 报表沿用原格式。
+`astrolabe posthoc refold-run` 和从数据库启动的 `posthoc refold` 都接受
+已登记的 Evaluator 类型。显式传 `--evaluators` 选择，默认仍为 `af3,protenix`。
+AF3、Protenix 保留原 `evaluate()` 的代表结构和兼容分数，从同一次原生响应归档
+Core 样本。其余后端使用来源配置（或 `--config-yaml`）构造已有 Evaluator，
+并通过 `evaluate_core()` 调用；同一类型有多个 alias 时须提供只选择一个的配置。
+`refold-export --evaluators` 使用同一目录识别缺失指标需要的后端。
+Core 路径每个输出 step 只接受一条目标记录；不能从来源重建的一般共价键和动态
+结合位点在派发前拒绝，不降级成无约束预测。
 
-完成的 `astrolabe.posthoc-refold.receipt/v1` 可以引用 `astrolabe.posthoc-refold.core-samples/v1`，两者和样本数据一起位于运行目录的 `.framework/refold/<backend>/step_<step>_<oligo>/`。交接运行目录时保留整个 slot。回执提交前，样本数据对读者不可见。匹配既有科学身份和原生文件合同的 source reuse 复制同一个样本归档和请求 ID。样本归档有单独的可用状态，原生预测完成后证据写出失败则在回执中记录 `unavailable`。
+交付包括请求 ID、物理链输入与请求 seed、原生 `SampleKey`、选中样本、原始坐标及
+`Metric` 的单位和轴。缺失的坐标、指标和轴标签保留缺失。
+AF3 的样本坐标在 `save_all_samples=false` 时也随此归档交付。Protenix 兼容路径在
+同一次响应中写出请求范围的原生坐标供样本归档。两者的原生文件保留和报表格式不变。
+其它后端的 `outputs/evaluation.json` 记录 `astrolabe.posthoc-refold.core-output/v1`、
+该次请求的代表坐标、条件回执及后端限定的标量。`posthoc collect` 只把该后端自身的
+标量映射到其 configured alias。Sequence、Dummy 没有原生 Core 样本；GeneratedStructure
+只归档与输入匹配的显式坐标，不产生预测置信度。
+
+完成的 `astrolabe.posthoc-refold.receipt/v1` 可以引用 `astrolabe.posthoc-refold.core-samples/v1`，两者和样本数据一起位于运行目录的 `.framework/refold/<backend>/step_<step>_<oligo>/`。交接运行目录时保留整个 slot。回执提交前，样本数据对读者不可见。匹配既有科学身份和原生文件合同的 source reuse 复制同一个样本归档和请求 ID。AF3、Protenix 及三个本地控制类型允许匹配的跨目录复用；其余类型的外部源码闭包未被此回执核定，拒绝自动跨目录复用。样本归档有单独的可用状态，原生预测完成后证据写出失败则在回执中记录 `unavailable`。
 
 消费端用 `astrolabe.posthoc.refold_samples.read_refold_sample_scores(run_dir, backend=..., step=..., oligo=...)` 读取 slot，并将返回的 `Scores` 视图和匹配的 protomer 上下文交给 `source: sample` 的 Loss。视图持有样本坐标的临时副本，保留视图直到测量完成。样本视图的数值由归档中的逐样本指标提供，兼容标量继续由旧 CSV 或原生文件读取。已完成的旧回执或 `unavailable` 返回 `None`。无回执、已发出但无完成回执，以及已发布引用缺失分别报错。重新读取样本归档无需加载模型或提交请求。
 
-条款 16 在 f102 通过公开 `refold-run` 回放 2 份既有原生样本及 8 份受控样本。受控回放覆盖 4 个后端 slot 和 4 份代表坐标。AF3 Loss 按各样本的物理标签读取等长反序轴，拒绝标签指向不存在残基的样本。Protenix 归档保留原生 `token_pair_pae`、`token_pair_pde` 以及缺失的标签。另核对 4 个旧回执、已有结果的同目录复用与跨目录交付，各复用 4 个 slot，新增派发均为 0。固定基线和候选各有 2 条记录经 `posthoc collect` 和 `posthoc report` 产生一致的报表。验收材料在 `/xcf26/zpzeng/.cache/astrolabe-implementation.R1G2gTsB/evidence/16`。
+历史条款 16 验收曾回放 2 份既有原生样本及 8 份受控样本。归档分支
+`refs/archive/branches/audit-16` 中，`a283923` 还记录原权重 AF3 和 Protenix 各
+一次、各 2 样本，CPU 冷读四份 CIF 和物理轴；`534e15f` 扩展到注册类型，通过
+注册路由和交付控制，不等于 20 种原模型运行。本次原验收目录已不在记录位置，
+不把历史 GPU 验收写成当前主线实跑。
+
+**2026-12-04 归档恢复验收。** 基线 `a0e00a3` 的实际 `refold-run` 拒绝
+`sequence,generated_structure`（退出 2）。候选在 f102 即时 CPU，
+`Astrolabe_a13_schema_runtime_20261118.sif` 的 `/alphafold3_venv/bin/python`，
+从仓库外执行：
+
+~~~bash
+astrolabe posthoc refold-run --manifest refold-controls.jsonl \
+  --out-root OUT --evaluators sequence,generated_structure --format json
+~~~
+
+`refold-controls.jsonl` 固定一条 3 残基 A 链、同一归档 PDB、两条 step 记录、
+seed 17。首次生成 4 个后端回执，2 个 Evaluator 实例各处理 2 条。原目录重开
+命中 4 个回执；跨目录交接也复用 4 个，均未构造 Evaluator。公开样本读口
+`read_refold_sample_scores` 冷读两份 GeneratedStructure 坐标，核对原请求 ID、
+序列、seed、选中 `initial` 和 A:1–3 的 Cα 标签；Sequence 无坐标或置信度。
+同批按两个独立 run、`--workers 2` 运行，实际处理两条，后端计数正确。
+序列与坐标不匹配退出且无完成回执；再次打开按 issued 围栏拒绝、0 次构造。
+同 step 多条记录及不能重建的动态结合位点分别在派发前拒绝。
+未显式选类型时，基线与候选在 `--dry-run` 都只选 AF3、Protenix，无原生请求。
+
+数据库入口另用一条 A:1–3 的真实 CPU 控制记录检查
+`refold-export → refold → collect`。缺少 `dummy_control.plddt` 的一条记录
+导出时明确要求 `dummy`；`refold` 运行并回收一条。曾出现
+`collect --required-metric dummy_control.plddt` 在 alias 投影前报缺；
+修正后，同一份输出的严格收集通过，CSV 同时给出 `dummy.plddt` 和
+`dummy_control.plddt`（控制值 0.82，不是模型置信度），无额外模型调用。
+
+证据在 `/tmp/astrolabe-archive-restore.dVggCy/evidence`：
+`refold-{baseline,qualified-*,transfer,mismatch*,duplicate,dynamic,parallel,default-*,db-route-*}` 和
+`refold-profile.json`。原生模型、外部守护进程与 GPU 没有在本轮重新验证。
+
+| 验收条款 | 状态与范围 |
+| --- | --- |
+| A1–A2、B1–B5、C6、D1–D2、D6–D7、F1、F4–F5、G1–G3 | PASS（控制类型）。使用真实 factory、Core、发布、读口、外部目录 CLI 和拒绝回执。不新增可选条件语法，也不把缺失的指标填成零。 |
+| C1、C7、G5 | PASS（CPU 复用、issued 围栏）；外部模型加载、关闭与新推理未验收。 |
+| E1–E3、E5、F2–F3、G4、G6 | PASS。对照保持同输入；隔离分支 `codex/restore-archived-capabilities`，核对 `git diff --check`；仅即时 CPU，未改生产。 |
+| A3–A6、C2–C5、D3–D5、E4、E6–E9 | N/A。未改搜索、部署、编译或分配，不交付新科学预测。 |
 
 ## 来源与迁入范围
 

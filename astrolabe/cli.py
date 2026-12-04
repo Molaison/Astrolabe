@@ -6797,6 +6797,7 @@ def _cmd_refold_export(ns: argparse.Namespace) -> int:
         relpath_base=pathlib.Path(ns.relpath_base) if ns.relpath_base else None,
         path_map=list(getattr(ns, "path_map", []) or []),
         limit=int(ns.limit) if ns.limit is not None else None,
+        evaluators=ns.evaluators,
     )
     if getattr(ns, "format", "text") == "json":
         print(json.dumps(summary, indent=2, sort_keys=True))
@@ -6937,6 +6938,7 @@ def _cmd_refold_from_db(ns: argparse.Namespace) -> int:
             f"reused_af3={summary.get('reused_af3', 0)} "
             f"reused_protenix={summary.get('reused_protenix', 0)}"
         )
+        _print_core_refold_counts(summary)
         if not summary.get("dry_run"):
             print(f"collect_db: {summary['collect_db_path']}")
             print(f"collected_runs: {summary['collected_runs']}")
@@ -7002,9 +7004,19 @@ def _cmd_refold_run(ns: argparse.Namespace) -> int:
             f"requested={summary.get('workers_requested', summary.get('workers', 1))}"
         )
         print(f"ran: af3={summary['ran_af3']} protenix={summary['ran_protenix']}")
+        _print_core_refold_counts(summary)
         if summary.get("failure_report"):
             print(f"failure_report: {summary['failure_report']}")
     return 0
+
+
+def _print_core_refold_counts(summary):
+    for name, counts in summary.get("backends", {}).items():
+        if name not in refold_backends.DEFAULT_REFOLD_BACKENDS:
+            print(
+                f"{name}: ran={counts['ran']} reused={counts['reused']} "
+                f"receipt_cache_hits={counts['receipt_cache_hits']}"
+            )
 
 
 def _canonical_leaf_parsers(
@@ -8114,7 +8126,7 @@ def _build_parser() -> argparse.ArgumentParser:
     refold_p.add_argument(
         "--evaluators",
         default="af3,protenix",
-        help="Comma-separated prediction backends to rerun: af3,protenix (default: af3,protenix).",
+        help=f"Comma-separated evaluators (default af3,protenix): {','.join(refold_backends.REFOLD_BACKEND_CHOICES)}.",
     )
     refold_p.add_argument("--collect-workers", type=int, default=0, help="Worker threads for the automatic collect-back step (default: CPU/2).")
     refold_p.add_argument(
@@ -8180,6 +8192,10 @@ def _build_parser() -> argparse.ArgumentParser:
         help="If a config.yaml homology path is relative, join it under this base (explicit).",
     )
     refexp_p.add_argument("--limit", type=int, default=None, help="Optional: only export first N records.")
+    refexp_p.add_argument(
+        "--evaluators", default="af3,protenix",
+        help="Comma-separated evaluators to consider when identifying required metrics.",
+    )
     cli_defs.add_output_format_argument(refexp_p)
     cli_defs.set_handler(refexp_p, _cmd_refold_export, requirements=cli_defs.core_requirements)
 
@@ -8194,7 +8210,7 @@ def _build_parser() -> argparse.ArgumentParser:
     refrun_p.add_argument(
         "--evaluators",
         default="af3,protenix",
-        help="Comma-separated prediction backends to rerun: af3,protenix (default: af3,protenix).",
+        help=f"Comma-separated evaluators (default af3,protenix): {','.join(refold_backends.REFOLD_BACKEND_CHOICES)}.",
     )
     refrun_p.add_argument(
         "--path-map",

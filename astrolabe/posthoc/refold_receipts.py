@@ -16,16 +16,14 @@ import threading
 import time
 from typing import Any, Iterator
 
+from astrolabe.posthoc import refold_backends
 
 RECEIPT_SCHEMA = "astrolabe.posthoc-refold.receipt/v1"
 IDENTITY_SCHEMA = "astrolabe.posthoc-refold.scientific-identity/v1"
 OUTPUT_CONTRACT_SCHEMA = "astrolabe.posthoc-refold.outputs/v1"
 NUMERIC_SOURCE_SCHEMA = "astrolabe.posthoc-refold.numeric-source/v2"
 
-_BACKEND_TYPES = {
-    "af3": "alphafold3",
-    "protenix": "protenix",
-}
+_LOCAL_CONTROLS = {"dummy", "generated_structure", "sequence"}
 _THREAD_LOCKS: dict[str, threading.Lock] = {}
 _THREAD_LOCKS_GUARD = threading.Lock()
 
@@ -194,13 +192,10 @@ def _content_record(value: Any, *, role: str) -> Any:
 
 
 def _backend_type(backend: str) -> tuple[str, str]:
-    canonical = str(backend).strip().lower()
-    if canonical == "alphafold3":
-        canonical = "af3"
-    try:
-        return canonical, _BACKEND_TYPES[canonical]
-    except KeyError as exc:
-        raise ValueError(f"Unsupported refold receipt backend: {backend!r}") from exc
+    canonical = refold_backends.canonical_refold_backend_name(backend)
+    if canonical is None:
+        raise ValueError(f"Unsupported refold receipt backend: {backend!r}")
+    return canonical, refold_backends.evaluator_type(canonical)
 
 
 def selected_asset_record(
@@ -213,6 +208,10 @@ def selected_asset_record(
     canonical, type_name = _backend_type(backend)
     from astrolabe.design.native_registry import _asset_identity_record
 
+    if canonical in _LOCAL_CONTROLS:
+        # Generated coordinates are explicit input attachments and already
+        # covered by the selected configuration's file records.
+        return {"complete": True, "type": canonical, "files": []}
     effective = {
         "evaluator_terms": {
             canonical: {
@@ -228,7 +227,9 @@ def selected_asset_record(
         terms_field="evaluator_terms",
         effective_config=effective,
     )
-    if record.get("complete") is not True or not record.get("files"):
+    if canonical in refold_backends.DEFAULT_REFOLD_BACKENDS and (
+        record.get("complete") is not True or not record.get("files")
+    ):
         raise RefoldReceiptConflict(
             f"Selected {canonical} assets cannot be content-verified"
         )
@@ -310,7 +311,7 @@ def numeric_source_record(
             for path in third_party_files
             if path.is_relative_to(location)
         }
-    else:
+    elif canonical == "protenix":
         protenix_root = (root / "vendor/protenix").resolve()
         if not protenix_root.is_dir():
             raise RefoldReceiptConflict(
@@ -332,14 +333,21 @@ def numeric_source_record(
             "module": "protenix",
             "directories": [str(protenix_root)],
         }
-    if not third_party_mapping:
-        raise RefoldReceiptConflict(
-            f"Selected {canonical} source package contains no files"
+    else:
+        third_party_mapping = {}
+        origin = {
+            "kind": "local-control" if canonical in _LOCAL_CONTROLS else "configured-evaluator",
+            "external_closure_verified": canonical in _LOCAL_CONTROLS,
+        }
+    if canonical in refold_backends.DEFAULT_REFOLD_BACKENDS:
+        if not third_party_mapping:
+            raise RefoldReceiptConflict(
+                f"Selected {canonical} source package contains no files"
+            )
+        third_party_records = content_manifest(
+            third_party_mapping,
+            prefix=f"numeric-source:{canonical}",
         )
-    third_party_records = content_manifest(
-        third_party_mapping,
-        prefix=f"numeric-source:{canonical}",
-    )
 
     records = (*own_records, *third_party_records)
     files = [
