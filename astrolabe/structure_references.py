@@ -40,7 +40,7 @@ def _safe_label(value: str) -> str:
 
 
 def _chain_sequence_for_alias(alias: str, chain_id: str) -> str:
-    parsed_file = global_config.named_files.get(alias)
+    parsed_file = global_config.initializer_state.named_files.get(alias)
     indices, sequence = parsed_file[str(chain_id)]
     if not indices and not sequence:
         raise ValueError(
@@ -128,7 +128,7 @@ class NamedStructureReference:
     @property
     def source_path(self):
         from astrolabe.evaluators.evidence import StructureCoordinate
-        path = named_structure_path(self.file, global_config.named_files)
+        path = named_structure_path(self.file, global_config.initializer_state.named_files)
         if self._source_coordinate is None:
             self._source_coordinate = StructureCoordinate.read(path)
         else:
@@ -145,7 +145,7 @@ class NamedStructureReference:
         if self._mutator_path is None:
             from astrolabe.core.repeat_symmetry import load_structure
             from Bio.PDB import PDBIO
-            destination = Path(global_config.out_dir) / "structure_references" / _safe_label(self.name) / "source.pdb"
+            destination = Path(global_config.runtime_resources.out_dir) / "structure_references" / _safe_label(self.name) / "source.pdb"
             destination.parent.mkdir(parents=True, exist_ok=True)
             io = PDBIO()
             io.set_structure(load_structure(source))
@@ -156,10 +156,10 @@ class NamedStructureReference:
     def validate_sequences(self):
         """Apply the same chain/sequence contract for every reference consumer."""
         for chain, proto in self.chain_map.items():
-            if proto not in global_config.protomers:
+            if proto not in global_config.design_state.protomers:
                 raise ValueError(f"structure_references.{self.name}: unknown protomer {proto!r}")
             reference = _chain_sequence_for_alias(self.file, chain)
-            current = global_config.protomers[proto].sequence
+            current = global_config.design_state.protomers[proto].sequence
             if len(reference) != len(current) or (self.sequence_policy == "strict" and reference != current):
                 detail = f"reference length {len(reference)}, current length {len(current)}"
                 action = "Check the reference chain_map and protomer sequence; both policies require equal lengths."
@@ -191,7 +191,7 @@ class NamedStructureReference:
             raise ValueError(f"structure_references.{self.name}.oligo is required by this consumer")
         spec = StructureReferenceSpec(self.oligo, self.file, self.chain_map)
         chains = _ordered_input_chains(spec)
-        directory = Path(global_config.out_dir) / "structure_references" / _safe_label(self.name)
+        directory = Path(global_config.runtime_resources.out_dir) / "structure_references" / _safe_label(self.name)
         path = directory / "reference.pdb"
         _write_normalized_reference_structure(source_path=source, input_chains=chains, output_path=path)
         (directory / "manifest.json").write_text(json.dumps({

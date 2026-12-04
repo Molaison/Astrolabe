@@ -38,7 +38,7 @@ class SecondaryStructurePositionSelector(PositionSelector):
     ):
         if sec_struct_sign is None:
             return {
-                name: range(protomer.length) for name, protomer in global_config.protomers.items()
+                name: range(protomer.length) for name, protomer in global_config.design_state.protomers.items()
             }
         elif sec_struct_sign not in ["H", "E", "L"]:
             raise ValueError(
@@ -79,7 +79,7 @@ def _proto_secstruct_map(complex_poses):
 
 
 def _empty_mask(proto_name: str) -> np.ndarray:
-    length = len(global_config.protomers[proto_name].sequence)
+    length = len(global_config.design_state.protomers[proto_name].sequence)
     return np.zeros(length, dtype=bool)
 
 
@@ -94,7 +94,7 @@ class LongHelixCorePositionSelector(PositionSelector):
     def select_positions(self, **kwargs):
         proto2ss = _proto_secstruct_map(self.complex_poses)
         sites = {}
-        for proto_name in global_config.protomers.keys():
+        for proto_name in global_config.design_state.protomers.keys():
             secstructs = proto2ss.get(proto_name, [])
             if not secstructs:
                 sites[proto_name] = _empty_mask(proto_name)
@@ -136,7 +136,7 @@ class LongLoopPositionSelector(PositionSelector):
     def select_positions(self, **kwargs):
         proto2ss = _proto_secstruct_map(self.complex_poses)
         sites = {}
-        for proto_name in global_config.protomers.keys():
+        for proto_name in global_config.design_state.protomers.keys():
             secstructs = proto2ss.get(proto_name, [])
             if not secstructs:
                 sites[proto_name] = _empty_mask(proto_name)
@@ -182,7 +182,7 @@ class LongLoopTerminalPositionSelector(PositionSelector):
     def select_positions(self, **kwargs):
         proto2ss = _proto_secstruct_map(self.complex_poses)
         sites = {}
-        for proto_name in global_config.protomers.keys():
+        for proto_name in global_config.design_state.protomers.keys():
             secstructs = proto2ss.get(proto_name, [])
             if not secstructs:
                 sites[proto_name] = _empty_mask(proto_name)

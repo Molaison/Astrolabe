@@ -76,14 +76,14 @@ def _distance(index, atom1: tuple[str, int, str], atom2: tuple[str, int, str]) -
 
 def _cyclization_context():
     try:
-        cyc_cfg = getattr(global_config, "cyclization")
+        cyc_cfg = global_config.input_factory.cyclization
     except Exception:
         cyc_cfg = None
     cyc_spec = parse_cyclization(cyc_cfg)
     if cyc_spec is None:
         return None, []
 
-    protomers = getattr(global_config, "protomers", {}) or {}
+    protomers = global_config.design_state.protomers or {}
     protomer_lengths = {name: len(p.sequence) for name, p in protomers.items()}
     resolved_specs = resolve_cyclization_bond_specs(
         cyc_spec,

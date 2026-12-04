@@ -548,10 +548,10 @@ class HADDOCK3NucleicDockingProcessor(StructureProcessor):
         if not oligo_name:
             return
         try:
-            current = getattr(global_config, "dynamic_binding_site", None)
+            current = global_config.current_run_state.dynamic_binding_site
         except RuntimeError:
             logger.debug(
-                "Skipping dynamic binding_site publication because global_config.dynamic_binding_site is not initialized."
+                "Skipping dynamic binding_site publication because global_config.current_run_state.dynamic_binding_site is not initialized."
             )
             return
         if current is None:
@@ -561,7 +561,7 @@ class HADDOCK3NucleicDockingProcessor(StructureProcessor):
         else:
             current_map = {}
         current_map[str(oligo_name)] = spec
-        global_config.update_const("dynamic_binding_site", current_map)
+        global_config.current_run_state.dynamic_binding_site = current_map
         logger.info(
             "Updated dynamic binding_site for %s from HADDOCK3 predocked contacts: binder=%s target=%s mode=%s.",
             oligo_name,

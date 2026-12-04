@@ -100,11 +100,11 @@ def _expand_repeated_protomer(oligo: str) -> str:
     from astrolabe.core.protomer_config_parser import Protomer
 
     physical_oligo = "ABCDE"[:len(oligo)]
-    statement = " ".join(global_config.protomers["A"].components)
+    statement = " ".join(global_config.design_state.protomers["A"].components)
     for name in physical_oligo[1:]:
         proto = Protomer(name, statement, "rna")
-        global_config.protomers[name] = proto
-        global_config.mutable_protomers[name] = proto
+        global_config.design_state.protomers[name] = proto
+        global_config.design_state.mutable_protomers[name] = proto
     return physical_oligo
 
 
@@ -429,7 +429,7 @@ def _propose_native_candidate(
     from astrolabe.design.native_refinement import NativeProposal
 
     set_random_seeds(seed)
-    global_config.set_variable("step", step)
+    global_config.current_run_state.step = step
     mutator.runner.extra_args["seed"] = seed
     mutator.runner.job_name = (
         f"generation_{generation:04d}_parent_{parent_id:04d}"
@@ -438,20 +438,20 @@ def _propose_native_candidate(
     if diagnostics is not None:
         diagnostics["before_sequences"] = {
             name: segment.sequence
-            for name, segment in global_config.segments.items()
+            for name, segment in global_config.design_state.segments.items()
         }
-    mutator.mutate(global_config.protomers, scores, {})
+    mutator.mutate(global_config.design_state.protomers, scores, {})
     if diagnostics is not None:
         diagnostics["pending_mutations"] = {
             name: list(segment.mutations or ())
-            for name, segment in global_config.segments.items()
+            for name, segment in global_config.design_state.segments.items()
             if segment.mutations
         }
     finalize_pending_mutations()
     if diagnostics is not None:
         diagnostics["after_sequences"] = {
             name: segment.sequence
-            for name, segment in global_config.segments.items()
+            for name, segment in global_config.design_state.segments.items()
         }
     child = capture_legacy_candidate(
         assemblies=assemblies,
@@ -1063,27 +1063,27 @@ def _run_rna_scientific_composition(
     run_module.setup_protomers(args)
     if bivalent:
         validated_requested = _validate_bivalent_rna(
-            global_config.protomers,
-            global_config.segments,
+            global_config.design_state.protomers,
+            global_config.design_state.segments,
             requested_oligo,
         )
         validated_oligo = validated_requested
     else:
         validated_requested = _validate_shared_rna(
-            global_config.protomers,
-            global_config.segments,
+            global_config.design_state.protomers,
+            global_config.design_state.segments,
             requested_oligo,
         )
         validated_oligo = _expand_repeated_protomer(validated_requested)
     if requested_oligo != validated_requested or oligo != validated_oligo:
         raise ValueError("RNA structure-chain mapping changed during preparation")
-    protomer = global_config.protomers["A"]
-    initial_sequence = _sequence_key(protomer, global_config.segments)
-    global_config.init_const("num_tokens", {oligo: sum(global_config.protomers[name].length for name in oligo)})
-    global_config.init_const("reference_selection", None)
-    global_config.set_variable("ignored_complexes", [])
-    global_config.set_variable("negative_design_complexes", [])
-    global_config.set_variable("mutation_num", sum(proto.mutable_length for proto in global_config.protomers.values()))
+    protomer = global_config.design_state.protomers["A"]
+    initial_sequence = _sequence_key(protomer, global_config.design_state.segments)
+    global_config.current_run_state.num_tokens = {oligo: sum(global_config.design_state.protomers[name].length for name in oligo)}
+    global_config.initializer_state.reference_selection = None
+    global_config.current_run_state.ignored_complexes = []
+    global_config.current_run_state.negative_design_complexes = []
+    global_config.current_run_state.mutation_num = sum(proto.mutable_length for proto in global_config.design_state.protomers.values())
     context = LegacyContext()
     translation = context.capture_candidate(assemblies=(oligo,), data=data)
     if prepared is not None:
@@ -1185,7 +1185,7 @@ def _run_rna_scientific_composition(
         output,
         proposal_id,
     ):
-        global_config.set_variable("step", step)
+        global_config.current_run_state.step = step
         return evaluator.evaluate(
             construct_standard_input(list(assemblies), seed),
             {},
@@ -1351,7 +1351,7 @@ def _run_rna_scientific_composition(
             (output / "03_final_beam.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
             if not selected:
                 raise RuntimeError("generic branching search returned no selected members")
-            _restore_sequence(selected[0]["sequence"], protomer, global_config.segments)
+            _restore_sequence(selected[0]["sequence"], protomer, global_config.design_state.segments)
             return result
         except BaseException as exc:
             event(

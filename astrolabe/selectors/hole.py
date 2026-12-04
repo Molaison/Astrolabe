@@ -71,7 +71,7 @@ class _HolePositionSelector(PositionSelector):
             complex_paths=paths,
             complex_poses=self.complex_poses,
         )
-        protomers = global_config.protomers
+        protomers = global_config.design_state.protomers
         context = SelectionContext.from_evaluation(view, protomers)
         masks = self._merge_occurrence_masks(context, self._occurrence_masks(context))
         self.sites = {
@@ -341,10 +341,10 @@ class PoreBottleneckPositionSelector(_HolePositionSelector):
             return regions
 
         if self.region_offset_source == "step":
-            dynamic_offset = int(getattr(global_config, "step", 0) or 0)
+            dynamic_offset = int(global_config.current_run_state.step or 0)
         elif self.region_offset_source == "activation":
             dynamic_offset = int(
-                getattr(global_config, "pore_bottleneck_activation_index", 0) or 0
+                global_config.current_run_state.pore_bottleneck_activation_index or 0
             )
         else:
             dynamic_offset = 0

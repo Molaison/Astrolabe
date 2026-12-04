@@ -317,7 +317,7 @@ class DPLMMutator(Mutator):
                     remaining.append(t)
             tasks = remaining
 
-        step = int(getattr(global_config, "step", 0) or 0)
+        step = int(global_config.current_run_state.step or 0)
         if self._prefetch_save:
             prefetch_root = self._prefetch_dir()
             prefetch_root.mkdir(parents=True, exist_ok=True)
@@ -615,7 +615,7 @@ class DPLMMutator(Mutator):
 
         mutation_limit = self.n_mutations(maximum=len(planned_mutations))
         if mutation_limit > 0:
-            manager = global_config.segment_manager if mutation_manager is None else mutation_manager
+            manager = global_config.design_state.segment_manager if mutation_manager is None else mutation_manager
             manager.add_mutations(
                 planned_mutations,
                 mutation_limit,

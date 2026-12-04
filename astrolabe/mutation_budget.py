@@ -111,8 +111,8 @@ def resolve_mutation_num(raw_value, *, protomer_pool=None, segments=None) -> int
         from astrolabe.core import global_config
 
         context = global_config.build_runtime_context()
-        protomer_pool = context.mutable_protomers or context.protomers
-        segments = context.get_const("segments", None)
+        protomer_pool = context.design_state.mutable_protomers or context.design_state.protomers
+        segments = context.design_state.segments
     return budget.resolve(count_mutable_sites(protomer_pool, segments=segments))
 
 
@@ -157,27 +157,27 @@ def current_mutation_count(*, weight=1.0, alias=None, maximum=None, runtime=None
         from astrolabe.core import global_config
 
         runtime = global_config
-
-    def read(name, default=None):
-        try:
-            return getattr(runtime, name)
-        except (AttributeError, RuntimeError):
-            return default
-
-    stage_manager = read("stage_manager")
+    context = (
+        runtime.build_runtime_context()
+        if callable(getattr(runtime, "build_runtime_context", None))
+        else runtime
+    )
+    design_state = context.design_state
+    current_run_state = context.current_run_state
+    stage_manager = context.components.stage_manager
     raw_value = (
         stage_manager._resolve_stage_mutation_value()
         if stage_manager is not None
-        else read("mutation_num", 0)
+        else current_run_state.mutation_num
     )
-    pool = read("mutable_protomers") or read("protomers", {})
+    pool = design_state.mutable_protomers or design_state.protomers
     base_count = resolve_mutation_num(
-        raw_value, protomer_pool=pool, segments=read("segments")
+        raw_value, protomer_pool=pool, segments=design_state.segments
     )
     if base_count is None:
         base_count = 0
     if stage_manager is not None:
-        runtime.set_variable("mutation_num", base_count)
+        current_run_state.mutation_num = base_count
     weights = getattr(stage_manager, "current_mutator_weights", {}) if alias is not None else {}
     if alias in weights:
         if unordered:

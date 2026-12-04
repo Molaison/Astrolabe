@@ -492,10 +492,10 @@ class Decisions:
         sequences = {
             0: {
                 f"{p.type.value}{name}": p.sequence
-                for name, p in global_config.protomers.items()
+                for name, p in global_config.design_state.protomers.items()
             }
         }
-        current_stage = getattr(global_config.stage_manager, "current_stage", "default")
+        current_stage = getattr(global_config.components.stage_manager, "current_stage", "default")
         return cls(
             sequences=sequences,
             scores={0: score},
@@ -537,11 +537,11 @@ class Decisions:
         scores_detail = context.scores_detail
         self.scores[step] = context.weighted_score
         self.scores_detail[step] = context.scores_detail
-        current_stage = getattr(global_config.stage_manager, "current_stage", "unknown")
+        current_stage = getattr(global_config.components.stage_manager, "current_stage", "unknown")
         self.stage_history[step] = current_stage
         self.sequences[step] = {
             f"{p.type.value}{name}": p.mutated_sequence
-            for name, p in global_config.protomers.items()
+            for name, p in global_config.design_state.protomers.items()
         }
         return score, scores_detail, context.early_stop, context.soft_accepted
 
@@ -574,7 +574,7 @@ class Decisions:
         Returns:
             Tuple of (early_stop, last_accepted_eval_result, accepted)
         """
-        current_stage = getattr(global_config.stage_manager, "current_stage", "unknown")
+        current_stage = getattr(global_config.components.stage_manager, "current_stage", "unknown")
         with event_span(
             component="decision_maker",
             alias=self.__class__.__name__,
@@ -613,15 +613,15 @@ class Decisions:
     def reject_infeasible_proposal(self, step, rejection) -> None:
         """Record an attempted proposal that never reached the evaluator."""
         logging.info("step=%s decision=reject reason=%s detail=%s", step, rejection.reason, rejection)
-        global_config.segment_manager.clear_mutations()
-        self.stage_history[step] = getattr(global_config.stage_manager, "current_stage", "unknown")
+        global_config.design_state.segment_manager.clear_mutations()
+        self.stage_history[step] = getattr(global_config.components.stage_manager, "current_stage", "unknown")
         self.scores_detail[step] = {"proposal_rejection": rejection.reason}
         self.sequences[step] = {
-            f"{p.type.value}{name}": p.sequence for name, p in global_config.protomers.items()
+            f"{p.type.value}{name}": p.sequence for name, p in global_config.design_state.protomers.items()
         }
         self._record_score_row(step=step, accepted=False, note=rejection.reason)
         self._observe_assessment("mutation", step, False)
-        self.dump_results(global_config.out_dir, incremental=True)
+        self.dump_results(global_config.runtime_resources.out_dir, incremental=True)
 
     def _commit_mutation_decision(
         self, *, step: int, accepted: bool, early_stop: bool,
@@ -635,11 +635,11 @@ class Decisions:
             self.last_accepted = step
             if acceptance_log is not None and not log_before_last:
                 logging.info(acceptance_log)
-            global_config.segment_manager.apply_mutations()
+            global_config.design_state.segment_manager.apply_mutations()
         else:
-            global_config.segment_manager.clear_mutations()
+            global_config.design_state.segment_manager.clear_mutations()
         self._record_score_row(step=step, accepted=accepted)
-        self.dump_results(global_config.out_dir, incremental=True)
+        self.dump_results(global_config.runtime_resources.out_dir, incremental=True)
         return early_stop, self.evaluation_results[self.last_accepted], accepted
 
     def _make_mutation_decision(
@@ -672,11 +672,11 @@ class Decisions:
         self.evaluation_results[step] = eval_result
         self.scores[step] = score
         self.scores_detail[step] = scores_detail
-        current_stage = getattr(global_config.stage_manager, "current_stage", "unknown")
+        current_stage = getattr(global_config.components.stage_manager, "current_stage", "unknown")
         self.stage_history[step] = current_stage
         self.sequences[step] = {
             f"{p.type.value}{name}": p.mutated_sequence
-            for name, p in global_config.protomers.items()
+            for name, p in global_config.design_state.protomers.items()
         }
         self._log_score_deltas(
             step=step,
@@ -781,7 +781,7 @@ class Decisions:
             )
         else:
             mh_enabled = bool(
-                getattr(global_config, "use_metropolis_acceptance", False)
+                global_config.decision_policy.use_metropolis_acceptance
             )
             accepted_by_mh = False
             if mh_enabled:
@@ -817,7 +817,7 @@ class Decisions:
     def recompute_last_score(self, loss_computer, runtime_config, eval_result=None):
         """Recalculate the last accepted score under the current stage setup."""
         step = self.last_accepted
-        current_stage = getattr(global_config.stage_manager, "current_stage", "unknown")
+        current_stage = getattr(global_config.components.stage_manager, "current_stage", "unknown")
         previous_stage = self.stage_history.get(step)
         stage_changed = bool(previous_stage and previous_stage != current_stage)
         if stage_changed:
@@ -844,7 +844,7 @@ class Decisions:
                 accepted=step in self.accepted_steps,
                 note="re-evaluate due to stage change",
             )
-        self.dump_results(global_config.out_dir, incremental=False)
+        self.dump_results(global_config.runtime_resources.out_dir, incremental=False)
         self._observe_assessment("stage_reassessment", step, True)
 
     def dump_results(self, out_dir: Path, incremental: bool = True) -> None:

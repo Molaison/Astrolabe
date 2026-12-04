@@ -9,6 +9,11 @@ from threading import Lock
 _FORMATS = {".pdb": "Pdb", ".ent": "Pdb", ".cif": "Mmcif", ".mmcif": "Mmcif"}
 
 
+@dataclass
+class SelectorState:
+    preparation: "CoordinatePreparation" = field(default_factory=lambda: CoordinatePreparation())
+
+
 class _RecentPreparation:
     """Keep the most recent dependency revision of each slot."""
 

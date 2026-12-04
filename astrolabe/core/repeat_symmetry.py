@@ -163,7 +163,7 @@ def cyclic_oligomer_atom_bundles(
 
 
 def protomer_component_occurrences(protomer_name: str) -> list[ComponentOccurrence]:
-    protomer = global_config.protomers[protomer_name]
+    protomer = global_config.design_state.protomers[protomer_name]
     occurrences: list[ComponentOccurrence] = []
     for idx, (name, segment_id, seg_slice) in enumerate(
         zip(

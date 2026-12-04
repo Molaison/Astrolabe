@@ -193,8 +193,8 @@ def create_hotspot_mask(oligo_name: str, hotspot_alias: str) -> np.ndarray:
         hotspot_masks = []
 
         for protomer_id in oligo_name:
-            if protomer_id in global_config.protomers:
-                mask = global_config.protomers[protomer_id].select_residues_by_alias(
+            if protomer_id in global_config.design_state.protomers:
+                mask = global_config.design_state.protomers[protomer_id].select_residues_by_alias(
                     hotspot_alias
                 )
                 hotspot_masks.append(mask)
@@ -230,7 +230,7 @@ class RAPiDockPeptideDockingProcessor(StructureProcessor):
         self.runner = RAPiDockRunner(kwargs)
 
         # Set output directory
-        self.output_dir = global_config.out_dir / "predocker"
+        self.output_dir = global_config.runtime_resources.out_dir / "predocker"
 
     def shutdown(self) -> None:
         """Release the existing runner using its idempotent shutdown contract."""

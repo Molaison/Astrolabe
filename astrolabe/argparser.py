@@ -457,9 +457,9 @@ def parse_arguments(
     else:
         register_files({})
     if os.getenv("DEBUG") == "1" or args.debug:
-        global_config.init_const("is_debug", True)
+        global_config.runtime_resources.is_debug = True
     else:
-        global_config.init_const("is_debug", False)
+        global_config.runtime_resources.is_debug = False
 
     if args.types is None:
         args.types = {key: "p" for key in args.seqs.keys()}

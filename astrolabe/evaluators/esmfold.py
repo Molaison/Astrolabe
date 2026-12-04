@@ -387,7 +387,7 @@ class ESMFoldEvaluator(Evaluator):
                 if any(not chain.sequence or ":" in chain.sequence for chain in v.chains):
                     raise ValueError("ESMFold Core input requires nonempty sequences without chain delimiters")
             elif not all(
-                global_config.protomers[c].type == ProtomerTypes.PROTEIN for c in k
+                global_config.design_state.protomers[c].type == ProtomerTypes.PROTEIN for c in k
             ):
                 raise ValueError("ESMFold can only handle protein sequences")
             input_feat[k] = ":".join(c.sequence for c in v.protein_chains)
@@ -436,14 +436,14 @@ class ESMFoldEvaluator(Evaluator):
                 })
             output, residue_plddt = result["output"], result["residue_plddt"]
             pdbs = result["pdbs"]
-        structure_path = structure_directory(global_config.out_dir, getattr(self, "alias", None))
+        structure_path = structure_directory(global_config.runtime_resources.out_dir, getattr(self, "alias", None))
         results = defaultdict(dict)
         predictions = []
         for i, oligo_name in enumerate(names):
-            jobname = f"step_{global_config.step:03d}_{oligo_name}"
+            jobname = f"step_{global_config.current_run_state.step:03d}_{oligo_name}"
             with open(structure_path / f"{jobname}_model.pdb", "w") as f:
                 f.write(renumber_each_chain(pdbs[i]))
-            project_structure(structure_path / f"{jobname}_model.pdb", global_config.out_dir, getattr(self, "alias", None))
+            project_structure(structure_path / f"{jobname}_model.pdb", global_config.runtime_resources.out_dir, getattr(self, "alias", None))
             results["complex_paths"][oligo_name] = (
                 structure_path / f"{jobname}_model.pdb"
             )
@@ -456,7 +456,7 @@ class ESMFoldEvaluator(Evaluator):
             res_idx = 0
             results["per_proto_scores"] = defaultdict(list)
             if core_inputs is None:
-                chain_spans = [(chain_id, global_config.protomers[chain_id].length) for chain_id in oligo_name]
+                chain_spans = [(chain_id, global_config.design_state.protomers[chain_id].length) for chain_id in oligo_name]
             else:
                 fold = core_inputs[oligo_name]
                 protomers = global_config.build_runtime_context().protomers

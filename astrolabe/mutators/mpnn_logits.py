@@ -53,8 +53,8 @@ class LogitMPNNMutator(LigandMPNNMutator):
         # Resolve from the live Segment graph here, not from PDB residue names
         # or equality of letters. Protect a site even if only a different
         # protomer alias of the same Segment has a lock or a PTM.
-        manager = global_config.segment_manager
-        prototypes = global_config.protomers
+        manager = global_config.design_state.segment_manager
+        prototypes = global_config.design_state.protomers
         site_lists = {}
         protected = set()
         for name, proto in prototypes.items():

@@ -499,13 +499,13 @@ def worker_init(config_yaml, output, socket_path):
     with open_dict(cfg):
         cfg.homologies.B = target_spec
     from astrolabe.protein_beam_inputs import preserve_fixed_target_homology
-    preserve_fixed_target_homology(cfg, gc.protomers["B"])
-    gc.init_const("num_tokens", {"AB": sum(p.length for p in gc.protomers.values())})
-    gc.init_const("reference_selection", None)
-    gc.set_variable("ignored_complexes", [])
-    gc.set_variable("negative_design_complexes", [])
-    gc.set_variable("mutation_num", int(cfg.stages.default.mutation_num))
-    if gc.protomers["B"].mutable_mask.any():
+    preserve_fixed_target_homology(cfg, gc.design_state.protomers["B"])
+    gc.current_run_state.num_tokens = {"AB": sum(p.length for p in gc.design_state.protomers.values())}
+    gc.initializer_state.reference_selection = None
+    gc.current_run_state.ignored_complexes = []
+    gc.current_run_state.negative_design_complexes = []
+    gc.current_run_state.mutation_num = int(cfg.stages.default.mutation_num)
+    if gc.design_state.protomers["B"].mutable_mask.any():
         raise ValueError("Target mask is mutable")
     run_module._init_pyrosetta_runtime()
     evaluator = construct_evaluators(cfg.evaluator, cfg.raw_model_results_dir, ["AB"],
@@ -534,9 +534,9 @@ def worker_task(task):
     timeline = output/"timeline.jsonl"
     start = time.time()
     event(timeline, task["kind"]+"_start", task_id=task["id"])
-    _restore_sequence(task["sequence"], gc.protomers["A"], gc.segments)
+    _restore_sequence(task["sequence"], gc.design_state.protomers["A"], gc.design_state.segments)
     set_random_seeds(int(task["seed"]))
-    gc.set_variable("step", task["id"])
+    gc.current_run_state.step = task["id"]
     os.environ["PH_TRAJECTORY_ID"] = f"{cfg.get('task_name', 'protein_beam')}:candidate_{task['id']}"
     if task["kind"] == "proposal":
         if task.get("parent_artifacts"):
@@ -544,17 +544,17 @@ def worker_task(task):
             verify_native_artifacts(task["parent_artifacts"])
         with open(task["snapshot"], "rb") as handle:
             parent_scores = pickle.load(handle)
-        before = gc.protomers["A"].sequence
-        target = gc.protomers["B"].sequence
+        before = gc.design_state.protomers["A"].sequence
+        target = gc.design_state.protomers["B"].sequence
         mutator.runner.seed = int(task["seed"])
         mutation_context = {}
         with span("mutate.propose", backend=type(mutator).__name__):
-            mutator.mutate(gc.protomers, parent_scores, mutation_context)
-        sequence = _sequence_key(gc.protomers["A"], gc.segments, mutated=True)
-        if gc.protomers["B"].mutated_sequence != target:
+            mutator.mutate(gc.design_state.protomers, parent_scores, mutation_context)
+        sequence = _sequence_key(gc.design_state.protomers["A"], gc.design_state.segments, mutated=True)
+        if gc.design_state.protomers["B"].mutated_sequence != target:
             raise ValueError("Proposal changed the fixed target")
         changed = [i for i, (a, b) in enumerate(zip(before, sequence)) if a != b]
-        if len(sequence) != len(before) or any(not gc.protomers["A"].mutable_mask[i] for i in changed):
+        if len(sequence) != len(before) or any(not gc.design_state.protomers["A"].mutable_mask[i] for i in changed):
             raise ValueError("Proposal violated the binder mutable mask")
         contexts = mutation_context.get("mutator_selector_score_contexts") or []
         selected = set(contexts[-1]["positions"].get("A", [])) if contexts else set()
@@ -586,12 +586,12 @@ def worker_task(task):
         # AF3's Scores.pae may hold a chain-level vector. Resolve the
         # complete residue PAE from the native confidence sidecar, as native losses do.
         matrices = _resolve_residue_level_pae_matrices(scores, oligo_name="AB")
-        validate_pae_matrices(matrices, sum(p.length for p in gc.protomers.values()))
+        validate_pae_matrices(matrices, sum(p.length for p in gc.design_state.protomers.values()))
         from astrolabe.evaluators.contract import Axis
         scores.residue_pair.publish("pae", "AB", matrices, unit="angstrom",
                                     axes=(Axis("unmapped_position"), Axis("unmapped_position")))
         from astrolabe.protein_beam_geometry import verify_prediction_sequences
-        verify_prediction_sequences(scores.complex_paths['AB'],task['sequence'],gc.protomers['B'].sequence)
+        verify_prediction_sequences(scores.complex_paths['AB'],task['sequence'],gc.design_state.protomers['B'].sequence)
         scores.complex_poses = ComplexPoses.construct_complex_poses(scores)
         scores.collect_interface_holes_details=str(cfg.protein_beam.get('holes_ranking','raw_sum'))=='per_atom'
         value, env = loss.compute_loss(scores, {})

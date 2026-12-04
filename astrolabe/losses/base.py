@@ -391,8 +391,8 @@ class LossEngine:
         return specs
 
     def _event_context(self) -> tuple[str | None, int]:
-        stage_manager = self.runtime_context.stage_manager
-        return getattr(stage_manager, "current_stage", None), self.runtime_context.step
+        stage_manager = self.runtime_context.components.stage_manager
+        return getattr(stage_manager, "current_stage", None), self.runtime_context.current_run_state.step
 
     def compute_loss(self, eval_result: Scores, runtime_config):
         """Compute loss and record one aggregate execution unit."""
@@ -554,10 +554,10 @@ class LossEngine:
         symbols = {}
 
         try:
-            protomers = self.runtime_context.protomers or {}
+            protomers = self.runtime_context.design_state.protomers or {}
         except RuntimeError:
             protomers = {}
-        segments = self.runtime_context.get_const("segments", {}) or {}
+        segments = self.runtime_context.design_state.segments or {}
         lengths = {}
         for name, protomer in protomers.items():
             try:
@@ -572,7 +572,7 @@ class LossEngine:
             symbols[f"{name}_length"] = lengths[name] or 0
 
         try:
-            stage_manager = self.runtime_context.stage_manager
+            stage_manager = self.runtime_context.components.stage_manager
         except RuntimeError:
             stage_manager = None
         if stage_manager is not None:
@@ -584,7 +584,7 @@ class LossEngine:
                 symbols[f"{oligo}_length"] = sum(parts) if None not in parts else 0
 
         try:
-            step_value = self.runtime_context.step or 0
+            step_value = self.runtime_context.current_run_state.step or 0
         except RuntimeError:
             step_value = 0
         symbols.setdefault("step", int(step_value))
@@ -823,7 +823,7 @@ class LossEngine:
         # than the scores object, which may intentionally be reused while a
         # mutation stack proposes a new sequence.
         try:
-            protomers = self.runtime_context.protomers
+            protomers = self.runtime_context.design_state.protomers
             sequences = tuple(sorted(
                 (str(name), _freeze_cache_value(getattr(protomer, "mutated_sequence", None)))
                 for name, protomer in protomers.items()
@@ -856,7 +856,7 @@ class LossEngine:
             ),
             working_sequences=sequences,
             dynamic_binding_site=_freeze_cache_value(
-                self.runtime_context.get_const("dynamic_binding_site", None)
+                self.runtime_context.input_factory.dynamic_binding_site
             ) if uses_dynamic_binding else None,
             raw_identity=raw_identity,
             tmscore_templates=tuple(tmscore_templates),
@@ -918,7 +918,7 @@ class LossEngine:
                         raise ValueError(
                             f"Loss {loss_name!r} requires sample confidence, but the evaluation has no oligomers"
                         )
-                    call_params["selector_protomers"] = self.runtime_context.protomers
+                    call_params["selector_protomers"] = self.runtime_context.design_state.protomers
                     if spec in PAIR_PAE_LOSSES:
                         call_params["loss_alias"] = loss_name
                 if spec in {"frozen_af3_region_ipsae2", "frozen_af3_mixed_ipsae2", "frozen_af3_mixed_ipsae2_summary"}:
@@ -934,7 +934,7 @@ class LossEngine:
 
                             # _for restricts output, not the complexes supplying a shared identity mask.
                             selector_context = SelectionContext.from_evaluation(
-                                eval_result, self.runtime_context.protomers,
+                                eval_result, self.runtime_context.design_state.protomers,
                                 preparation=self.runtime_context.selector_preparation,
                             )
                         call_params["selector_context"] = selector_context

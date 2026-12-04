@@ -78,7 +78,7 @@ class MotifBreakerMutator(Mutator):
         secstruct_map = _proto_secstruct_map(evaluation_scores.complex_poses)
         selector_protomers = (runtime_config or {}).get("proposal_selector_protomers")
         if selector_protomers is None:
-            selector_protomers = global_config.build_runtime_context().get_const("protomers", protomers)
+            selector_protomers = global_config.build_runtime_context().design_state.protomers
         if self.helix_selector not in (None, "None"):
             helix_masks = construct_position_selector(
                 self.helix_selector,
@@ -178,7 +178,7 @@ class MotifBreakerMutator(Mutator):
                 if total_mutations_allowed is None
                 else min(len(planned_mutations), total_mutations_allowed)
             )
-            manager = global_config.segment_manager if mutation_manager is None else mutation_manager
+            manager = global_config.design_state.segment_manager if mutation_manager is None else mutation_manager
             manager.add_mutations(
                 planned_mutations,
                 limit,
@@ -264,7 +264,7 @@ class MotifBreakerMutator(Mutator):
             seg_name, seg_idx = self._map_global_to_segment(protomer, global_pos)
             if seg_name is None:
                 continue
-            segment = global_config.segments[seg_name]
+            segment = global_config.design_state.segments[seg_name]
             current_res = segment.sequence[seg_idx]
             new_res = motif_chars[offset % len(motif_chars)]
             if current_res == new_res:

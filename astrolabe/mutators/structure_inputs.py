@@ -159,7 +159,7 @@ def prepare_structure_input_scores(
     )
     supplemental, skipped = [], []
     for source in normalize_supplemental_structures(supplemental_structures):
-        reference = global_config.structure_references.resolve(source)
+        reference = global_config.initializer_state.structure_references.resolve(source)
         if not reference.oligo:
             raise ValueError(f"{mutator_name}: structure reference {source!r} needs an oligo")
         if reference.oligo not in evaluation_scores.names:
@@ -197,7 +197,7 @@ def _resolve_supplemental_structure_scores(
     active = _PREPARED_INPUT.get()
     if active is not None and source in active[1]:
         return active[1][source][0]
-    references = global_config.structure_references
+    references = global_config.initializer_state.structure_references
     reference = references.resolve(source)
     scores = reference.scores()
     selected = [name for name in evaluation_scores.names if name in scores.names]

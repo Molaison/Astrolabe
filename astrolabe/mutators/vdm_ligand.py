@@ -227,7 +227,7 @@ class VdmLigandMutator(Mutator):
         if len(names) != 1 or len(names[0]) != 2:
             raise ValueError("vdm_ligand requires one active complex with one receptor and one CCD ligand.")
         name = names[0]
-        chains = {global_config.protomers[p].type: (int_id_to_str_id(i + 1), p)
+        chains = {global_config.design_state.protomers[p].type: (int_id_to_str_id(i + 1), p)
                   for i, p in enumerate(name)}
         if set(chains) != {ProtomerTypes.PROTEIN, ProtomerTypes.CCD}:
             raise ValueError("vdm_ligand requires one protein receptor and one CCD ligand.")
@@ -235,17 +235,17 @@ class VdmLigandMutator(Mutator):
         ligand_chain, ligand = chains[ProtomerTypes.CCD]
         if self.binder_chain not in (None, receptor_chain) or self.ligand_chain not in (None, ligand_chain):
             raise ValueError("Configured vdM binder/ligand chains differ from the evaluated complex")
-        ligand_proto = global_config.protomers[ligand]
+        ligand_proto = global_config.design_state.protomers[ligand]
         if (len(ligand_proto.components) != 1
-                or not global_config.segments[ligand_proto.components[0]].is_fixed):
+                or not global_config.design_state.segments[ligand_proto.components[0]].is_fixed):
             raise ValueError("vdm_ligand requires a fixed CCD ligand.")
-        proto = global_config.protomers[receptor]
+        proto = global_config.design_state.protomers[receptor]
         if receptor not in protomers or proto.ptm_dict or any(len(tied) > 1 for tied in proto.tied_positions):
             raise ValueError("vdm_ligand requires a mutable receptor without PTMs or tied positions.")
         active = evaluation_scores.filter_by_oligomer(names)
         excluded = prepare_exclude_sites(
             self.position_selector, active, protomers,
-            runtime_config={**(runtime_config or {}), "proposal_selector_protomers": global_config.protomers},
+            runtime_config={**(runtime_config or {}), "proposal_selector_protomers": global_config.design_state.protomers},
             mutator_alias=self.alias, fallback_to_all_mutable_if_selector_empty=False,
         )
         positions = _mutable_positions(proto, excluded.get(receptor, [])).nonzero()[0].tolist()
@@ -254,7 +254,7 @@ class VdmLigandMutator(Mutator):
             if runtime.get("vdm_ranked_proposal") is not None:
                 raise ValueError("vdm_ligand.multi_site requires a live serial trajectory or --proposal-only.")
             context = global_config.build_runtime_context()
-            decisions = context.get_const("decisions", None)
+            decisions = context.components.decisions
             parent_id = decisions.last_accepted if decisions is not None else 0
             by_protomer = {p: chain_id for chain_id, p in chains.values()}
             bonds = self._covalent_bonds(context, by_protomer, receptor, len(proto.sequence))
@@ -264,9 +264,9 @@ class VdmLigandMutator(Mutator):
             positions = [pos for pos in positions if pos not in protected]
             ligand_atoms.update(atom for bond in bonds for chain_id, _, atom in bond
                                 if chain_id == ligand_chain)
-        occurrences = Counter(id(global_config.segments[s])
-                              for p in global_config.protomers.values() for s in p.components)
-        if any(occurrences[id(global_config.segments[_segment_site(proto, pos)[0]])] != 1
+        occurrences = Counter(id(global_config.design_state.segments[s])
+                              for p in global_config.design_state.protomers.values() for s in p.components)
+        if any(occurrences[id(global_config.design_state.segments[_segment_site(proto, pos)[0]])] != 1
                for pos in positions):
             raise ValueError("vdm_ligand cannot mutate shared or aliased segments.")
         source = active.complex_paths.get(name)
@@ -290,7 +290,7 @@ class VdmLigandMutator(Mutator):
             "receptor": receptor, "receptor_chain": receptor_chain, "ligand_chain": ligand_chain,
             "ligand_ccd": ligand_ccd, "positions": {ids[pos][0]: pos for pos in positions},
             "excluded_aas": frozenset(TOKEN_TO_CANONICAL_AA[token]
-                                     for token in tokens_for_excluded_aas(global_config.exclude_AA)
+                                     for token in tokens_for_excluded_aas(global_config.mutation_policy.excluded_amino_acids)
                                      if token in TOKEN_TO_CANONICAL_AA),
             "ranked": runtime.get("vdm_ranked_proposal"),
             "proposal_seed": runtime.get("vdm_ligand_proposal_seed"),
@@ -308,7 +308,7 @@ class VdmLigandMutator(Mutator):
         # Like folding Input, configured endpoints use protomer IDs and
         # one-based sequence indices, not the PDB residue numbering.
         bonds = []
-        for bond in context.get_const("covalent_bonds", None) or ():
+        for bond in context.input_factory.covalent_bonds or ():
             ends = (bond["atom1"], bond["atom2"])
             if not all(end["chain_id"] in by_protomer for end in ends):
                 continue
@@ -428,7 +428,7 @@ class VdmLigandMutator(Mutator):
                 continue
             return features, placement, len(seen), reused, time.perf_counter() - started
         logger.info("vdm_ligand exhausted step=%s parent=%s geometry=%s distinct_substitutions=%d",
-                    global_config.step, ranked[0] if ranked is not None else None,
+                    global_config.current_run_state.step, ranked[0] if ranked is not None else None,
                     "reused" if reused else "built", len(seen))
         raise ProposalInfeasible(CANDIDATES_EXHAUSTED, "vdm_ligand has no unused ligand-anchored substitution.")
 
@@ -520,14 +520,14 @@ class VdmLigandMutator(Mutator):
 
     def prepare_mutation_output(self, mutation_output, protomers, evaluation_scores, runtime_config, *,
                                 mutation_manager=None):
-        manager = global_config.segment_manager if mutation_manager is None else mutation_manager
+        manager = global_config.design_state.segment_manager if mutation_manager is None else mutation_manager
         if self.multi_site:
             features, pool, designed, selected, telemetry = mutation_output
             placements = [row[0] for row in selected]
             suffix = ".pdb" if pool.source.suffix.lower() == ".pdb" else ".cif"
-            preview_dir = Path(global_config.out_dir) / "structures" / "vdm_ligand"
+            preview_dir = Path(global_config.runtime_resources.out_dir) / "structures" / "vdm_ligand"
             preview_dir.mkdir(parents=True, exist_ok=True)
-            preview = preview_dir / f"step-{global_config.step}-{uuid.uuid4().hex}-preview{suffix}"
+            preview = preview_dir / f"step-{global_config.current_run_state.step}-{uuid.uuid4().hex}-preview{suffix}"
             telemetry["preview_path"] = write_ligand_preview(
                 pool.source, pool.model, features, selected, designed, preview,
             )
@@ -535,7 +535,7 @@ class VdmLigandMutator(Mutator):
             reservations = features.get("batch_reservations")
             (pool.seen if reservations is None else reservations).add(designed)
             self.last_mutation_telemetry = {
-                "step": int(global_config.step), "mutation_count": len(placements),
+                "step": int(global_config.current_run_state.step), "mutation_count": len(placements),
                 "receptor_chain": features["receptor_chain"], "ligand_chain": features["ligand_chain"],
                 "ligand_ccd": features["ligand_ccd"], "placements": placements, **telemetry,
             }
@@ -545,7 +545,7 @@ class VdmLigandMutator(Mutator):
         self._queue_placements(features, [placement], protomers, manager=manager)
         ranked = features["ranked"]
         self.last_mutation_telemetry = {
-            "step": int(global_config.step), "parent_id": ranked[0] if ranked is not None else None,
+            "step": int(global_config.current_run_state.step), "parent_id": ranked[0] if ranked is not None else None,
             "geometry": "reused" if reused else "built", "geometry_seconds": geometry_seconds,
             "receptor_chain": features["receptor_chain"], "ligand_chain": features["ligand_chain"],
             "ligand_ccd": features["ligand_ccd"], "sequence_rank": rank,
@@ -568,7 +568,7 @@ def propose_ligand_batch(request):
     native = mutator.compute_mutation(features)
     mutator.prepare_mutation_output(native, base.mutable_protomers, request.scores, runtime)
     telemetry = mutator.last_mutation_telemetry
-    manager = global_config.segment_manager
+    manager = global_config.design_state.segment_manager
     edits = {(name, pos): after for name, segment in base.segments.items()
              for pos, _before, after, *_ in segment.mutations or ()}
     if len(edits) > request.budget or base.protected.intersection(edits):

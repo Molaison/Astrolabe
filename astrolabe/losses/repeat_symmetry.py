@@ -109,7 +109,7 @@ def _resolve_ananas_path(ananas_path: str | os.PathLike[str] | None = None) -> s
     raw = None if ananas_path in (None, "") else str(ananas_path)
     if raw is None:
         try:
-            configured = getattr(global_config, "ananas_path", None)
+            configured = global_config.runtime_resources.ananas_path
         except RuntimeError:
             configured = None
         if configured not in (None, ""):
@@ -131,7 +131,7 @@ def _resolve_ananas_path(ananas_path: str | os.PathLike[str] | None = None) -> s
             return found
         raise FileNotFoundError(
             f"AnAnaS executable not found at {raw!r}. Set loss param `ananas_path` "
-            "or global_config.ananas_path/GH_ANANAS to an executable path."
+            "or global_config.runtime_resources.ananas_path/GH_ANANAS to an executable path."
         )
 
     for candidate in ("AnAnaS", "ananas", "ananas-linux"):
@@ -140,7 +140,7 @@ def _resolve_ananas_path(ananas_path: str | os.PathLike[str] | None = None) -> s
             return found
     raise FileNotFoundError(
         "AnAnaS executable not found. Set loss param `ananas_path`, "
-        "global_config.ananas_path, or GH_ANANAS."
+        "global_config.runtime_resources.ananas_path, or GH_ANANAS."
     )
 
 

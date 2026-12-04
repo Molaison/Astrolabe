@@ -106,7 +106,7 @@ def _score_config(runtime_config: Mapping[str, Any] | None = None) -> dict[str, 
     if runtime_config is not None and "per_residue_scores" in runtime_config:
         return _config_mapping(runtime_config.get("per_residue_scores"))
     try:
-        return _config_mapping(getattr(global_config, "per_residue_scores", None))
+        return _config_mapping(global_config.input_factory.per_residue_scores)
     except RuntimeError:
         return {}
 
@@ -143,7 +143,7 @@ def _chain2proto_for_oligo(oligo_name: str) -> dict[str, str]:
     return {
         int_id_to_str_id(i + 1): proto_name
         for i, proto_name in enumerate(str(oligo_name))
-        if proto_name in global_config.protomers
+        if proto_name in global_config.design_state.protomers
     }
 
 
@@ -164,7 +164,7 @@ def _split_pose_metric_by_proto(
         # not physical-chain identity; retain the loaded chain mapping.
         chain_id = pdb_info.chain(begin + 1) if pdb_info is not None else int_id_to_str_id(chain_index)
         proto_name = chain2proto.get(chain_id)
-        protomer = global_config.protomers.get(proto_name)
+        protomer = global_config.design_state.protomers.get(proto_name)
         if protomer is None or protomer.type != ProtomerTypes.PROTEIN:
             continue
         arr = np.asarray(values[begin:end], dtype=float)
@@ -315,7 +315,7 @@ def _metric_packstat(pose, context: PerResidueMetricContext) -> np.ndarray:
 
 def _protein_score_protomer(proto_name: str) -> bool:
     try:
-        protomers = global_config.protomers
+        protomers = global_config.design_state.protomers
     except RuntimeError:
         # Preserve standalone, protein-only scoring without runtime config.
         return True

@@ -18,7 +18,7 @@ from astrolabe.utils.mmcif_ids import int_id_to_str_id
 def _axes(request, exclusions):
     """Keep physical chain occurrence, protomer offset and Segment site distinct."""
     base = request.base
-    ignored = set(global_config.ignored_complexes or ()) | set(global_config.negative_design_complexes or ())
+    ignored = set(global_config.current_run_state.ignored_complexes or ()) | set(global_config.current_run_state.negative_design_complexes or ())
     axes, eligible = {}, {}
     for assembly in sorted(set(request.scores.names) - ignored):
         offset = 0

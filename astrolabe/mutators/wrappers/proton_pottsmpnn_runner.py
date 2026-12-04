@@ -50,7 +50,7 @@ def _register_runtime_owner(runner) -> None:
     from astrolabe.core import global_config
 
     try:
-        owner = global_config.get_const("resource_owner")
+        owner = global_config.components.resource_owner
     except RuntimeError:
         return  # Standalone posthoc callers own and close their runner.
     if owner is not None:

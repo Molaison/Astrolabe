@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from astrolabe.core.evaluation_conditions import (
     AF2InitialGuess,
+    BackendConstraint,
     ConditionValue,
     ContactConstraint,
     CoreFeature,
@@ -134,6 +135,8 @@ def validate_condition_scope(fold: CoreInput, condition: ConditionValue) -> None
             check_chain(chain_id)
     elif isinstance(condition, (RF3GroundTruthConformer, LigandConformers)):
         check_chain(condition.chain_id)
+    elif isinstance(condition, BackendConstraint) and condition.payload is None:
+        raise ValueError("Backend constraint payload cannot be None")
 
 
 @dataclass(frozen=True, slots=True)

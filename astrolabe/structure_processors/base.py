@@ -81,7 +81,7 @@ class StructureProcessorRegistry(OperationOwner):
 
 def initialize_predockers(predocker_args, *, resource_owner: ResourceOwner | None = None):
     owner = resource_owner if resource_owner is not None else ResourceOwner()
-    global_config.init_const("predockers", {})
+    global_config.components.predockers = {}
     try:
         predocker_terms = predocker_args.get("predocker_terms") or {}
         enabled = predocker_args.get("enabled_aliases")
@@ -103,9 +103,9 @@ def initialize_predockers(predocker_args, *, resource_owner: ResourceOwner | Non
             predocker = predocker_class(**kwargs)
             owner.add(predocker, f"predockers.{alias}")
             setattr(predocker, "alias", str(alias))
-            global_config.predockers[alias] = predocker
+            global_config.components.predockers[alias] = predocker
     except BaseException:
-        global_config.predockers.clear()
+        global_config.components.predockers.clear()
         while True:
             try:
                 owner.close()
@@ -136,7 +136,7 @@ def _transform_structure_chain(predocker_names, structures):
     records = []
     for alias in predocker_names:
         try:
-            result = global_config.predockers[alias].transform_result(paths)
+            result = global_config.components.predockers[alias].transform_result(paths)
         except Exception as error:
             error.predocker_records = (*records, *getattr(error, "predocker_records", ()))
             raise
@@ -147,7 +147,7 @@ def _transform_structure_chain(predocker_names, structures):
 
 def _current_stage_name() -> str | None:
     try:
-        stage_manager = global_config.stage_manager
+        stage_manager = global_config.components.stage_manager
     except RuntimeError:
         return None
     if stage_manager is None:
@@ -157,7 +157,7 @@ def _current_stage_name() -> str | None:
 
 def _current_step() -> int | None:
     try:
-        return global_config.step
+        return global_config.current_run_state.step
     except RuntimeError:
         return None
 
@@ -174,7 +174,7 @@ def run_nested_predocker_on_scores(predocker_names, evaluation_scores, *, input_
     if isinstance(predocker_names, str):
         predocker_names = [predocker_names]
     for alias in predocker_names:
-        predocker = global_config.predockers[alias]
+        predocker = global_config.components.predockers[alias]
         try:
             from astrolabe.design.native_flow import native_predocker
 
@@ -270,8 +270,8 @@ class StructureProcessor(ABC):
             out_dir: Output directory for debug mode
             cache_enabled: Whether to enable caching mechanism
         """
-        self.debug = global_config.is_debug
-        self.out_dir = global_config.out_dir
+        self.debug = global_config.runtime_resources.is_debug
+        self.out_dir = global_config.runtime_resources.out_dir
         self.cache_enabled = cache_enabled
         self._operation_dir: Path | None = None
         self._cache: Dict[str, Any] = {}
@@ -314,9 +314,9 @@ class StructureProcessor(ABC):
     def eval_condition(self) -> bool:
         eval_result = _PROPOSAL_SCORE_CONTEXT.get()
         if eval_result is None:
-            decisions = global_config.decisions
+            decisions = global_config.components.decisions
             eval_result = decisions.evaluation_results[decisions.last_accepted]
-        loss_computer = global_config.loss_computer
+        loss_computer = global_config.components.loss_computer
         score_context = getattr(loss_computer, "score_context", None)
         if callable(score_context):
             total_env = score_context(eval_result)

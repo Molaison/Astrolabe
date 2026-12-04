@@ -100,11 +100,11 @@ def _state_conflict_output_dir(runtime_config) -> Path:
     raw_output_dir = _config_get(cfg, "output_dir", None)
     if raw_output_dir not in (None, "", "null", "None"):
         return Path(str(raw_output_dir))
-    return Path(global_config.out_dir) / "mutator_state_conflicts"
+    return Path(global_config.runtime_resources.out_dir) / "mutator_state_conflicts"
 
 
 def state_conflict_output_path(runtime_config) -> Path:
-    step = _runtime_get(runtime_config, "step", getattr(global_config, "step", 0) or 0)
+    step = _runtime_get(runtime_config, "step", global_config.current_run_state.step or 0)
     alias = _runtime_get(runtime_config, "current_mutator_alias", "unknown")
     return _state_conflict_output_dir(runtime_config) / f"step_{int(step):03d}_{str(alias)}.csv"
 
@@ -117,7 +117,7 @@ def _collect_state_proto_probabilities(
 ):
     supported_types = _normalize_supported_types(protomer_type)
     state_values: dict[str, dict[str, list[np.ndarray]]] = defaultdict(lambda: defaultdict(list))
-    protomers = global_config.protomers
+    protomers = global_config.design_state.protomers
 
     for oligo_name in getattr(evaluation_scores, "names", []) or []:
         oligo_name = str(oligo_name)
@@ -238,11 +238,11 @@ def write_state_conflict_diagnostics(
         protomer_type=protomer_type,
     )
     rows: list[dict[str, Any]] = []
-    step = _runtime_get(runtime_config, "step", getattr(global_config, "step", 0) or 0)
+    step = _runtime_get(runtime_config, "step", global_config.current_run_state.step or 0)
     mutator_alias = _runtime_get(runtime_config, "current_mutator_alias", "unknown")
     stage_name = None
     try:
-        stage_name = getattr(global_config.stage_manager, "current_stage", None)
+        stage_name = getattr(global_config.components.stage_manager, "current_stage", None)
     except RuntimeError:
         stage_name = None
 
@@ -250,7 +250,7 @@ def write_state_conflict_diagnostics(
         oligos = sorted(by_oligo)
         if len(oligos) < 2:
             continue
-        protomer = global_config.protomers[proto_name]
+        protomer = global_config.design_state.protomers[proto_name]
         sequence = str(getattr(protomer, "sequence", ""))
         for left_index, oligo_a in enumerate(oligos[:-1]):
             probs_a = _mean_distribution(by_oligo[oligo_a])
@@ -346,7 +346,7 @@ def _collect_proto_probabilities_from_proto_sequences(
         for proto_name, proto_output in proto_map.items():
             if not isinstance(proto_output, dict) or value_key not in proto_output:
                 continue
-            protomer = global_config.protomers.get(proto_name)
+            protomer = global_config.design_state.protomers.get(proto_name)
             if protomer is None:
                 continue
             if supported_types is not None and protomer.type not in supported_types:
@@ -384,8 +384,8 @@ def collect_proto_probabilities(
                 str(oligo_name): mutation_output[str(oligo_name)][value_key]
                 for oligo_name in current_names
             }
-            excluded_complexes = set(global_config.ignored_complexes or [])
-            excluded_complexes.update(global_config.negative_design_complexes or [])
+            excluded_complexes = set(global_config.current_run_state.ignored_complexes or [])
+            excluded_complexes.update(global_config.current_run_state.negative_design_complexes or [])
             proto_probabilities.update(
                 aggregate_proto_aa_probs(
                     current_names,
@@ -444,8 +444,8 @@ def collect_blended_proto_probabilities(
         proto
         for oligo_name in getattr(evaluation_scores, "names", []) or []
         for proto in str(oligo_name)
-        if global_config.protomers.get(proto) is not None
-        and (supported_types is None or global_config.protomers[proto].type in supported_types)
+        if global_config.design_state.protomers.get(proto) is not None
+        and (supported_types is None or global_config.design_state.protomers[proto].type in supported_types)
     }
 
     blended = dict(current_proto_probabilities)
@@ -586,7 +586,7 @@ def aggregate_proto_aa_probs(
     """
     # First pass: collect chain-level probabilities from complexes
     proto_probabilities = defaultdict(list)
-    protomers = global_config.protomers
+    protomers = global_config.design_state.protomers
     for oligo_name in oligomer_names:
         residue_index = 0
         if oligo_name in ignored_complexes:
@@ -594,7 +594,7 @@ def aggregate_proto_aa_probs(
         for i, proto in enumerate(oligo_name):
             if protomers[proto].type != type:
                 continue
-            chain_length = global_config.protomers[proto].length
+            chain_length = global_config.design_state.protomers[proto].length
             probs = complex_sample_probs[oligo_name][
                 :, residue_index : residue_index + chain_length
             ]
@@ -639,7 +639,7 @@ def aggregate_per_proto_scores(
             for proto_name, score_values in combined_scores.items()
         }
 
-    protomer_names = set(global_config.protomers.keys())
+    protomer_names = set(global_config.design_state.protomers.keys())
     raw_scores = getattr(evaluation_scores, "per_proto_scores", None) or {}
     explicit_chain2proto = dict((runtime_config or {}).get("chain2proto") or {})
     try:
@@ -680,7 +680,7 @@ def propagate_evaluation_scores_to_protomers(
     for proto_name, scores in aggregate_per_proto_scores(
         evaluation_scores, runtime_config
     ).items():
-        protomer = global_config.protomers[proto_name]
+        protomer = global_config.design_state.protomers[proto_name]
         if segments is None:
             protomer.propagating_scores(scores)
         else:
@@ -844,7 +844,7 @@ def select_positions(
 def mutate(method, proto_sequences, mutable_positions=None):
     """Mutate mutable positions based on a specific method."""
     # aa_freq = cached_aa_freq(self.exclude_AA)
-    aa_freq = cached_aa_freq(global_config.exclude_AA)
+    aa_freq = cached_aa_freq(global_config.mutation_policy.excluded_amino_acids)
     mutated_proto_sequences = {}
     mutated_sites = {
         proto: {} for proto in proto_sequences.keys()
@@ -955,7 +955,7 @@ def build_mutator_runtime_config(
     former_config = former_config or {}
     stage_oligos = former_config.get("oligo")
     try:
-        stage_manager = getattr(global_config, "stage_manager", None)
+        stage_manager = global_config.components.stage_manager
     except Exception:
         stage_manager = None
     current_stage_oligos = (
@@ -971,12 +971,12 @@ def build_mutator_runtime_config(
     ignored_complexes = None
     negative_design_complexes = None
     try:
-        ignored_complexes = list(global_config.ignored_complexes or [])
+        ignored_complexes = list(global_config.current_run_state.ignored_complexes or [])
     except Exception:
         ignored_complexes = former_config.get("ignored_complexes")
     try:
         negative_design_complexes = list(
-            global_config.negative_design_complexes or []
+            global_config.current_run_state.negative_design_complexes or []
         )
     except Exception:
         negative_design_complexes = former_config.get("negative_design_complexes")
@@ -1672,7 +1672,7 @@ def sample_mutations_by_aa_probs(
             runtime_config=runtime_config,
         )
         for name, scores in per_proto_scores.items():
-            protomer = global_config.protomers.get(name)
+            protomer = global_config.design_state.protomers.get(name)
             if protomer is None or protomer.type != protomer_type:
                 continue
             scores_array = np.asarray(scores)
@@ -1713,7 +1713,7 @@ def sample_mutations_by_aa_probs(
         )
 
     for name, probs in proto_probabilities.items():
-        protomer = global_config.protomers[name]
+        protomer = global_config.design_state.protomers[name]
         sorted_probs = sort_probabilities_by_aaorder(probs, aa_order)
         if enforce_mutation_num:
             if name not in proto_log_probabilities:
@@ -1735,7 +1735,7 @@ def sample_mutations_by_aa_probs(
             protomer.propagating_probs(sorted_probs)
         else:
             protomer.propagating_probs(sorted_probs, segments=segments)
-    manager = global_config.segment_manager
+    manager = global_config.design_state.segment_manager
     mutations = (sampling_manager if sampling_manager is not None else manager).collect_mutations()
 
     # todo filter out by position_selector
@@ -1783,7 +1783,7 @@ def sample_mutations_by_aa_probs(
 
     if per_proto_limits:
         segment_to_proto = {}
-        for proto_name, proto in global_config.protomers.items():
+        for proto_name, proto in global_config.design_state.protomers.items():
             for segment_name in proto.components:
                 segment_to_proto[segment_name] = proto_name
 

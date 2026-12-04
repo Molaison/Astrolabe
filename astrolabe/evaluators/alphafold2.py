@@ -173,7 +173,7 @@ class AlphaFold2Evaluator(Evaluator):
             with span("evaluator.run_host", backend=backend):
                 outputs = self.run_function(inputs)
             with span("evaluator.prepare_output", backend=backend):
-                root = self.output_dir or (Path(global_config.out_dir) / "alphafold2")
+                root = self.output_dir or (Path(global_config.runtime_resources.out_dir) / "alphafold2")
                 root.mkdir(parents=True, exist_ok=True)
                 archive = Path(mkdtemp(prefix="core-", dir=root))
                 step = (runtime_config or {}).get("step")
@@ -991,7 +991,7 @@ class AlphaFold2Evaluator(Evaluator):
                 if Path(oligo_name).name != oligo_name or oligo_name in (".", ".."):
                     raise ValueError(f"AF2 state requires a safe native job name: {oligo_name!r}")
             elif any(
-                global_config.protomers[proto].type != ProtomerTypes.PROTEIN
+                global_config.design_state.protomers[proto].type != ProtomerTypes.PROTEIN
                 for proto in oligo_name
             ):
                 raise ValueError(
@@ -1335,7 +1335,7 @@ class AlphaFold2Evaluator(Evaluator):
     def _prepare_output(self, outputs, inputs, *, archive=None, step=None):
         names = list(inputs.keys())
         alias = getattr(self, "alias", None)
-        structure_dir = structure_directory(global_config.out_dir if archive is None else archive, alias)
+        structure_dir = structure_directory(global_config.runtime_resources.out_dir if archive is None else archive, alias)
         states = []
 
         per_proto_plddt: defaultdict[str, List[np.ndarray]] = defaultdict(list)
@@ -1366,7 +1366,7 @@ class AlphaFold2Evaluator(Evaluator):
             best_result["protein"] = self._apply_plddt_to_b_factors(
                 best_result["protein"], best_result["prediction"]
             )
-            output_step = global_config.step if archive is None or step is None else int(step)
+            output_step = global_config.current_run_state.step if archive is None or step is None else int(step)
             if archive is not None and output_step is None:
                 output_step = 0
             jobname = f"step_{output_step:03d}_{oligo_name}"
@@ -1377,7 +1377,7 @@ class AlphaFold2Evaluator(Evaluator):
             with open(pdb_path, "w") as handle:
                 handle.write(protein.to_pdb(writer_protein))
             if archive is None:
-                project_structure(pdb_path, global_config.out_dir, alias)
+                project_structure(pdb_path, global_config.runtime_resources.out_dir, alias)
             else:
                 selected_index = ranked_results[0][0]
                 chain_order = self._core_chain_order[oligo_name]
@@ -1484,7 +1484,7 @@ class AlphaFold2Evaluator(Evaluator):
                     chain_rows = ((chain_id, by_id[chain_id]) for chain_id in self._core_chain_order[oligo_name])
                 for proto_name, chain in chain_rows:
                     if archive is None:
-                        protomer = global_config.protomers.get(proto_name)
+                        protomer = global_config.design_state.protomers.get(proto_name)
                         if protomer is None or protomer.type != ProtomerTypes.PROTEIN:
                             continue
                     chain_length = len(chain.sequence)

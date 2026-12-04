@@ -164,7 +164,7 @@ def publish_sample_confidence(core, folds, folding, plan, data, *, scores=None):
                 if state_queries:
                     digest = sha256(path.read_bytes()).hexdigest()
                 context = _sample_context(state.state, path, evidence.input,
-                                          global_config.protomers, {})
+                                          global_config.design_state.protomers, {})
             except (OSError, RuntimeError, ValueError) as error:
                 missing = str(error)
             metrics = []
@@ -328,7 +328,7 @@ def require_configured_sample_queries(scores, data, *, request_id, plan, frozen_
             try:
                 selected_sample_confidence(
                     view.filter_by_oligomer([query.state]), query.metric,
-                    tuple(asdict(spec) for spec in query.selectors), protomers=global_config.protomers,
+                    tuple(asdict(spec) for spec in query.selectors), protomers=global_config.design_state.protomers,
                 )
             except ValueError as error:
                 raise ValueError(f"Loss {alias!r}: {error}") from error

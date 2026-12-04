@@ -29,7 +29,7 @@ confProDy(verbosity="none")
 
 def _peptide_linking_ccd_resnames() -> set[str]:
     try:
-        user_ccd = getattr(global_config, "user_ccd")
+        user_ccd = global_config.nonstandard_residues.custom_ccd
     except Exception:
         user_ccd = None
     try:

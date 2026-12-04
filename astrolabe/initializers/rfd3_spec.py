@@ -212,11 +212,11 @@ class RFD3SpecificationBuilder:
         has_motif = False
         total_length = 0
         for entry in entries:
-            protomer = global_config.protomers[entry.protomer]
+            protomer = global_config.design_state.protomers[entry.protomer]
             total_length += protomer.length
             components = []
             for segment_index, segment_name in enumerate(protomer.components, start=1):
-                segment = global_config.segments[segment_name]
+                segment = global_config.design_state.segments[segment_name]
                 if not segment.is_fixed:
                     components.append(str(len(segment.sequence)))
                     continue

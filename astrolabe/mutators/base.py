@@ -47,7 +47,7 @@ class Mutator:
         """Materialize queued segment mutations before candidate capture."""
         from astrolabe.design.legacy import finalize_pending_mutations
 
-        finalize_pending_mutations(global_config.segment_manager)
+        finalize_pending_mutations(global_config.design_state.segment_manager)
 
     @abstractmethod
     def compute_mutation(self, input_feat):
@@ -65,7 +65,7 @@ class Mutator:
                       clear_segment_scores=True, record_selector_scores=True):
         prepare_input = self.prepare_mutation_input if prepare_input is None else prepare_input
         if clear_segment_scores:
-            for segment in global_config.segments.values():
+            for segment in global_config.design_state.segments.values():
                 segment.clean_up()
         sentinel = object()
         previous_alias = sentinel
@@ -274,7 +274,7 @@ def build_mutators(mutator_conf, raw_model_results_dir: "pathlib.Path", *,
             mutator.alias = str(alias)
             mutator.proposal_kind = raw_kind
             try:
-                protomers = global_config.protomers
+                protomers = global_config.design_state.protomers
             except RuntimeError:
                 protomers = {}
             validate_mutator_capabilities(mutator, alias=str(alias), protomers=protomers)

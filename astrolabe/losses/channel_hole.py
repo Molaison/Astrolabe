@@ -546,7 +546,7 @@ def _write_channel_scan_summary(
 
 
 def _resolve_hole_executable(hole_executable: str | None) -> str:
-    configured = hole_executable or global_config.build_runtime_context().get_const("hole_path", None)
+    configured = hole_executable or global_config.build_runtime_context().runtime_resources.hole_path
     if configured:
         name = str(configured)
         path = pathlib.Path(name).expanduser()
@@ -564,7 +564,7 @@ def _resolve_hole_executable(hole_executable: str | None) -> str:
 def _resolve_hole_radius_file(hole_radius_file: str | None) -> str:
     if hole_radius_file:
         return str(pathlib.Path(str(hole_radius_file)).expanduser())
-    configured = global_config.build_runtime_context().get_const("hole_radius_file", None)
+    configured = global_config.build_runtime_context().runtime_resources.hole_radius_file
     if configured:
         return str(pathlib.Path(str(configured)).expanduser())
     env_path = os.environ.get("GH_HOLE_RADIUS_FILE", "").strip()
@@ -770,10 +770,10 @@ def _resolve_path_param(
 
 
 def _channel_hole_output_dir(oligo_name: str) -> pathlib.Path:
-    step = int(getattr(global_config, "step", 0) or 0)
-    root = getattr(global_config, "raw_model_results_dir", None)
+    step = int(global_config.current_run_state.step or 0)
+    root = global_config.runtime_resources.raw_model_results_dir
     if root is None:
-        root = pathlib.Path(getattr(global_config, "out_dir")) / "raw_model_results"
+        root = pathlib.Path(global_config.runtime_resources.out_dir) / "raw_model_results"
     return pathlib.Path(root).expanduser().resolve() / "channel_hole" / f"step_{step:03d}_{oligo_name}"
 
 
@@ -895,7 +895,10 @@ def _channel_hole_metrics_by_oligo(
     context = global_config.build_runtime_context()
     options = hole_asset_options(
         {"hole_executable": hole_executable, "hole_radius_file": hole_radius_file},
-        {key: context.get_const(key, None) for key in ("hole_path", "hole_radius_file")},
+        {
+            "hole_path": context.runtime_resources.hole_path,
+            "hole_radius_file": context.runtime_resources.hole_radius_file,
+        },
     )
     assets = require_hole_assets("direct HOLE Loss", options)
     chain_ids = list(_alignment_chain_tokens(alignment_chains))

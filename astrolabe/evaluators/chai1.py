@@ -18,7 +18,7 @@ import numpy as np
 
 from astrolabe.core import global_config
 from astrolabe.core.evaluation_conditions import (
-    AtomRef, CoreFeature, CovalentBond, CyclicEncoding, DistanceConstraint, FocusSites,
+    AtomRef, CoreFeature, CovalentBond, CyclicBond, CyclicEncoding, DistanceConstraint, FocusSites,
 )
 from astrolabe.core.folding_input import CoreInput, Ligand, ProteinChain
 from astrolabe.evaluators.runtime_stages import local_evaluator_guard
@@ -48,12 +48,6 @@ def _ccd_components_file() -> Path:
         os.environ.get("GH_PROTENIX_CCD"),
         os.environ.get("CHAI_CCD_COMPONENTS_FILE"),
     ]
-    try:
-        protenix_conf = getattr(global_config, "protenix")
-        candidates.append(getattr(protenix_conf, "ccd_components_file", None))
-    except Exception:
-        pass
-
     for candidate in candidates:
         if not candidate:
             continue
@@ -518,14 +512,16 @@ def _chai_core_samples(prepared, candidates, *, seed, written_samples=()):
 class Chai1Evaluator(Evaluator):
     core_contract = EvaluatorContract(
         conditions=frozenset({CoreFeature.BOND, CoreFeature.CYCLIC_BOND, CoreFeature.CYCLIC_ENCODING,
-                              CoreFeature.FOCUS, CoreFeature.DISTANCE}),
+                              CoreFeature.FOCUS, CoreFeature.DISTANCE, CoreFeature.CHAI_RESTRAINTS}),
         execution=CoreExecution.MIXED,
         inputs=frozenset({CoreInputField.PROTEIN, CoreInputField.SMILES, CoreInputField.CCD,
                           CoreInputField.UNPAIRED_MSA, CoreInputField.LEGACY_BONDS}),
     )
 
     def _project_core_condition(self, state: str, fold: CoreInput, value) -> CoreInput:
-        if not isinstance(value, (CovalentBond, CyclicEncoding, DistanceConstraint, FocusSites)):
+        from astrolabe.core.evaluation_conditions import BackendConstraint
+
+        if not isinstance(value, (CovalentBond, CyclicEncoding, DistanceConstraint, FocusSites, BackendConstraint)):
             return super()._project_core_condition(state, fold, value)
         if len(fold.name) != len(fold.chains):
             raise UnsupportedCondition("Chai1 legacy FASTA writer requires one state-name entry per input chain")
@@ -579,7 +575,22 @@ class Chai1Evaluator(Evaluator):
         if supports_restraints is not True:
             raise UnsupportedCondition("Chai1 owner has no native constraint_path support")
 
+        if isinstance(value, BackendConstraint):
+            if value.backend != "chai1":
+                raise UnsupportedCondition("Chai1 cannot consume a constraint payload for another backend")
+            seq_by_chain = {chain.id: chain.sequence for chain in fold.protein_chains}
+            rows = _normalize_explicit_chai_restraints(
+                value.payload, oligo_name=state, seq_by_chain=seq_by_chain,
+            )
+            if not rows:
+                raise UnsupportedCondition(f"Chai restraint payload has no rows for {state!r}")
+            outgoing = _ChaiCoreRestraints(fold.constraint_ir or {})
+            outgoing["rows"] = (*outgoing.get("rows", ()), *rows)
+            return replace(fold, constraint_ir=outgoing)
+
         if isinstance(value, CovalentBond):
+            if isinstance(value, CyclicBond) and (value.target_distance is not None or value.is_head_to_tail):
+                raise UnsupportedCondition("Chai1 legacy bonds do not encode cyclic distance/head-to-tail metadata")
             if value.order is not None:
                 raise UnsupportedCondition("Chai1 covalent restraints have no explicit bond-order channel")
             for endpoint in (value.first, value.second):
@@ -605,6 +616,11 @@ class Chai1Evaluator(Evaluator):
             })
 
         if isinstance(value, FocusSites):
+            if value.max_distance != 6.0:
+                # Chai restraint CSV carries the maximum-distance field directly.
+                focus_distance = value.max_distance
+            else:
+                focus_distance = 6.0
             if not value.partner_chains or any(isinstance(site, AtomRef) for site in value.sites):
                 raise UnsupportedCondition("Chai1 pocket needs residue sites and explicit partner chains")
             for site in value.sites:
@@ -613,7 +629,7 @@ class Chai1Evaluator(Evaluator):
                     if partner == site.chain_id or partner not in native_chains:
                         raise UnsupportedCondition("Chai1 pocket requires a different present partner chain")
                     # The typed focus hint uses Astrolabe's existing pocket default.
-                    add_row(partner, "", site.chain_id, label, "pocket", 6.0)
+                    add_row(partner, "", site.chain_id, label, "pocket", focus_distance)
         else:
             if (isinstance(value.first, AtomRef) or isinstance(value.second, AtomRef)
                     or value.lower_angstrom not in (None, 0)):
@@ -749,13 +765,13 @@ class Chai1Evaluator(Evaluator):
         return output
 
     def prepare_input(self, inputs, runtime_config, *, core=False):
-        step = global_config.step
+        step = global_config.current_run_state.step
         result = {}
         from astrolabe.core.binding_site import parse_binding_site
 
         for oligo_name, inp in inputs.items():
             fasta_file = (
-                global_config.out_dir
+                global_config.runtime_resources.out_dir
                 / "sequences"
                 / f"step_{step:03d}_{oligo_name}_input.fasta"
             )
@@ -766,7 +782,7 @@ class Chai1Evaluator(Evaluator):
                 # request at the same step must not reopen the first sample.
                 output_dir = Path(tempfile.mkdtemp(prefix=f"{output_dir.name}-core-", dir=output_dir.parent))
             msas_dir = (
-                global_config.out_dir
+                global_config.runtime_resources.out_dir
                 / "sequences"
                 / "chai1_msas"
                 / str(oligo_name)
@@ -826,38 +842,6 @@ class Chai1Evaluator(Evaluator):
 
             rows: list[dict[str, object]] = []
 
-            spec = parse_binding_site(
-                getattr(global_config, "binding_site", None),
-                oligo_name=oligo_name,
-            )
-            if spec is not None:
-                from astrolabe.evaluators.binding_site_constraints import (
-                    build_chai_binding_site_rows,
-                )
-
-                rows.extend(
-                    build_chai_binding_site_rows(
-                        spec,
-                        seq_by_chain=seq_by_chain,
-                        context=oligo_name,
-                        oligo_name=oligo_name,
-                    )
-                )
-
-            explicit_chai_restraints = None
-            try:
-                explicit_chai_restraints = getattr(global_config, "chai_restraints")
-            except Exception:
-                explicit_chai_restraints = None
-
-            rows.extend(
-                _normalize_explicit_chai_restraints(
-                    explicit_chai_restraints,
-                    oligo_name=oligo_name,
-                    seq_by_chain=seq_by_chain,
-                )
-            )
-
             core_restraints = inp.constraint_ir if isinstance(getattr(inp, "constraint_ir", None), _ChaiCoreRestraints) else {}
             rows.extend(core_restraints.get("rows", ()))
 
@@ -899,7 +883,7 @@ class Chai1Evaluator(Evaluator):
             constraint_path: Path | None = None
             if rows:
                 constraint_path = (
-                    global_config.out_dir
+                    global_config.runtime_resources.out_dir
                     / "sequences"
                     / "chai1_constraints"
                     / f"step_{step:03d}_{oligo_name}.restraints"
@@ -1047,11 +1031,11 @@ class Chai1Evaluator(Evaluator):
             ranking = [score.aggregate_score for score in this_score.ranking_data]
             which_best = np.argmax(ranking)
             complex_paths[oligo_name] = (
-                structure_directory(global_config.out_dir, getattr(self, "alias", None))
-                / f"step_{global_config.step:03d}_{oligo_name}_model.cif"
+                structure_directory(global_config.runtime_resources.out_dir, getattr(self, "alias", None))
+                / f"step_{global_config.current_run_state.step:03d}_{oligo_name}_model.cif"
             )
             shutil.copy(this_score.cif_paths[which_best], complex_paths[oligo_name])
-            project_structure(complex_paths[oligo_name], global_config.out_dir, getattr(self, "alias", None))
+            project_structure(complex_paths[oligo_name], global_config.runtime_resources.out_dir, getattr(self, "alias", None))
 
         return Scores(
             names=list(inputs.keys()),

@@ -352,7 +352,7 @@ def read_configured_frozen_af3_queries(
 def _freeze_addendum(data, reference, raw, folds, core, contact_plan, protein_ipsae2):
     named, protein = None, None
     if contact_plan:
-        rows = _freeze_named_contacts(contact_plan, folds, core, global_config.protomers)
+        rows = _freeze_named_contacts(contact_plan, folds, core, global_config.design_state.protomers)
         _validate_named_contact_rows(rows, contact_plan, raw)
         named = data.put(NamedContactPAERaw(reference, _CONTACT_PLAN_VERSION, contact_plan, rows),
                          NAMED_CONTACT_PAE_RAW_CODEC)
@@ -417,7 +417,7 @@ def _legacy_projection(core, raw, folds, directory, data) -> Scores:
     per_proto_plddt = defaultdict(list)
     predictions = {prediction.state: prediction for prediction in core.predictions}
     try:
-        protomers, num_tokens = global_config.protomers, global_config.num_tokens
+        protomers, num_tokens = global_config.design_state.protomers, global_config.current_run_state.num_tokens
     except RuntimeError:
         protomers, num_tokens = {}, {}
     directory.mkdir(parents=True, exist_ok=True)

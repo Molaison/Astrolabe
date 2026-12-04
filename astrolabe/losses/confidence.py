@@ -28,7 +28,7 @@ def _selected_confidence(eval_result, metric, selector, *, rank, selector_contex
 
     context = selector_context
     if context is None:
-        context = SelectionContext.from_evaluation(eval_result, global_config.protomers)
+        context = SelectionContext.from_evaluation(eval_result, global_config.design_state.protomers)
     selected = select(selector, context, ligand_atoms=False).sites
     scores = {}
     for name in eval_result.names:
@@ -81,7 +81,7 @@ def _pair_confidence(
         selectors = (specs["selector"],) * 2 if "selector" in specs else (specs["left"], specs["right"])
         scores = selected_sample_confidence(
             eval_result, metric, selectors,
-            protomers=selector_protomers if selector_protomers is not None else global_config.protomers,
+            protomers=selector_protomers if selector_protomers is not None else global_config.design_state.protomers,
         )
         return {name: score / normalize_factor for name, score in scores.items()}
     if specs:
@@ -129,7 +129,7 @@ def plddt(eval_result, selector=None, *, selector_mode=None, selector_context=No
     if source == SAMPLE:
         return selected_sample_confidence(
             eval_result, "plddt", (specs["selector"],),
-            protomers=selector_protomers if selector_protomers is not None else global_config.protomers,
+            protomers=selector_protomers if selector_protomers is not None else global_config.design_state.protomers,
         )
     if specs:
         return _selected_confidence(
@@ -150,7 +150,7 @@ def _infer_binder_selector_for_oligo(oligo_name: str) -> str | None:
         from astrolabe.core import global_config
 
         spec = parse_binding_site(
-            getattr(global_config, "binding_site", None),
+            global_config.input_factory.binding_site,
             oligo_name=oligo_name,
         )
         if spec is not None:
@@ -318,7 +318,7 @@ def binder_iptm(eval_result, binder_chain: str | None = None):
 
     Notes:
       - This is a *complex* metric; binder-only single-chain folds do not define an interface.
-      - If binder_chain is not provided, we try to infer it from global_config.binding_site (binder.chain).
+      - If binder_chain is not provided, we try to infer it from global_config.input_factory.binding_site (binder.chain).
     """
     chain_pair_scores = eval_result.overall.chain_pair_metrics
     if not chain_pair_scores:
@@ -540,8 +540,12 @@ def _stack_pae_matrices(value) -> list[np.ndarray]:
 
 def _maybe_get_global_config_value(name: str):
     try:
-        return getattr(global_config, name)
-    except Exception:
+        if name == "raw_model_results_dir":
+            return global_config.runtime_resources.raw_model_results_dir
+        if name == "step":
+            return global_config.current_run_state.step
+        raise KeyError(name)
+    except (AttributeError, RuntimeError, KeyError):
         return None
 
 

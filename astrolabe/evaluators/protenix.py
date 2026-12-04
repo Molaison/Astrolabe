@@ -5,6 +5,7 @@ import logging
 import os
 import shutil
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 from threading import RLock
@@ -16,7 +17,7 @@ import torch
 from astrolabe.core import global_config
 from astrolabe.core.cyclization import flatten_cyclic_relative_patches
 from astrolabe.core.evaluation_conditions import (
-    AtomRef, CoreFeature, CovalentBond, CyclicEncoding, DistanceConstraint, FocusSites,
+    AtomRef, BackendConstraint, CoreFeature, CovalentBond, CyclicBond, CyclicEncoding, DistanceConstraint, FocusSites,
     LigandConformers,
 )
 from astrolabe.core.folding_input import CoreInput, DnaChain, Ligand, ProteinChain, RnaChain
@@ -76,18 +77,12 @@ def _protenix_ligand_reference(ligand, references):
     return format, content.decode("utf-8")
 
 
-def _protenix_setting(name, default=None):
-    try:
-        return getattr(global_config, name, default)
-    except RuntimeError:
-        return default
-
-
 class ProtenixEvaluator(Evaluator):
     _staged_evaluation = True
     core_contract = EvaluatorContract(
         conditions=frozenset({CoreFeature.BOND, CoreFeature.CYCLIC_BOND, CoreFeature.CYCLIC_ENCODING,
-                              CoreFeature.FOCUS, CoreFeature.DISTANCE, CoreFeature.LIGAND_CONFORMERS}),
+                              CoreFeature.FOCUS, CoreFeature.DISTANCE, CoreFeature.LIGAND_CONFORMERS,
+                              CoreFeature.PROTENIX_CONSTRAINT}),
         execution=CoreExecution.MIXED,
         inputs=frozenset({
             CoreInputField.PROTEIN, CoreInputField.RNA, CoreInputField.DNA,
@@ -98,6 +93,7 @@ class ProtenixEvaluator(Evaluator):
     )
 
     def _project_core_condition(self, state: str, fold: CoreInput, value) -> CoreInput:
+        from astrolabe.core.evaluation_conditions import BackendConstraint
         entity_map = {}
         chains = {}
         index = 1
@@ -131,7 +127,21 @@ class ProtenixEvaluator(Evaluator):
             outgoing["ligand_references"] = references
             return replace(fold, constraint_ir=outgoing)
 
+        if isinstance(value, BackendConstraint):
+            if value.backend != "protenix":
+                raise UnsupportedCondition("Protenix cannot consume a constraint payload for another backend")
+            if not self.use_constraints:
+                raise UnsupportedCondition("Protenix native constraints are disabled")
+            if any(key in outgoing for key in ("native_constraint", "pocket", "contact")):
+                raise UnsupportedCondition("Protenix cannot merge raw native constraints with typed constraints")
+            if not isinstance(value.payload, Mapping):
+                raise UnsupportedCondition("Protenix native constraint payload must be a mapping")
+            outgoing["native_constraint"] = dict(value.payload)
+            return replace(fold, constraint_ir=outgoing)
+
         if isinstance(value, CovalentBond):
+            if isinstance(value, CyclicBond) and (value.target_distance is not None or value.is_head_to_tail):
+                raise UnsupportedCondition("Protenix legacy bonds do not encode cyclic distance/head-to-tail metadata")
             if value.order not in (None, "single"):
                 raise UnsupportedCondition("Protenix covalent_bonds does not encode an explicit non-single bond order")
             if value.first.chain_id in references or value.second.chain_id in references:
@@ -164,11 +174,8 @@ class ProtenixEvaluator(Evaluator):
         if (not self.use_constraints
                 or getattr(self.model_runner.configs, "model_name", None) != "protenix_base_constraint_v0.5.0"):
             raise UnsupportedCondition("Protenix pocket/contact requires the constraint-capable native model preset")
-        from astrolabe.core.binding_site import parse_binding_site
-        if (_protenix_setting("protenix_constraint")
-                or parse_binding_site(_protenix_setting("binding_site"), oligo_name=state)
-                or parse_binding_site(_protenix_setting("dynamic_binding_site"), oligo_name=state)):
-            raise UnsupportedCondition("Protenix typed pocket/contact cannot be combined with a legacy constraint source")
+        if "native_constraint" in outgoing:
+            raise UnsupportedCondition("Protenix cannot merge raw native constraints with typed pocket/contact")
 
         if isinstance(value, FocusSites):
             if len(value.partner_chains) != 1 or "pocket" in outgoing:
@@ -182,7 +189,7 @@ class ProtenixEvaluator(Evaluator):
                     raise UnsupportedCondition("Protenix pocket expects residue sites outside the partner chain")
                 sites.append({"entity": endpoint(site), "copy": 1, "position": site.residue_index})
             outgoing["pocket"] = {"binder_chain": {"entity": entity_map[partner], "copy": 1},
-                                  "contact_residues": sites, "max_distance": 6.0}
+                                  "contact_residues": sites, "max_distance": value.max_distance}
         elif isinstance(value, DistanceConstraint):
             first, second = value.first, value.second
             if first.chain_id == second.chain_id:
@@ -342,7 +349,7 @@ class ProtenixEvaluator(Evaluator):
     @staticmethod
     def _reference_soft_select_enabled() -> bool:
         try:
-            state = global_config.reference_selection
+            state = global_config.initializer_state.reference_selection
         except RuntimeError:
             return False
         config = getattr(state, "config", None)
@@ -362,6 +369,7 @@ class ProtenixEvaluator(Evaluator):
                 oligo_name,
                 use_constraints=self.use_constraints,
                 core_constraints=constraints or None,
+                raw_constraint=projected.get("native_constraint"),
                 ligand_references=projected.get("ligand_references"),
                 use_native_polymer_modifications=core,
                 use_templates=bool(
@@ -469,7 +477,7 @@ class ProtenixEvaluator(Evaluator):
     def _core_predictions(self, output, *, sample_directory=None):
         config = self.model_runner.configs
         dump_dir = self.output_dir or Path(config.dump_dir)
-        dataset = f"step_{int(getattr(global_config, 'step', 0) or 0):03d}"
+        dataset = f"step_{int(global_config.current_run_state.step or 0):03d}"
         seed = config.seed
         if sample_directory is None:
             sample_directory = dump_dir / ".core-samples" / uuid4().hex
@@ -550,7 +558,7 @@ class ProtenixEvaluator(Evaluator):
 
     def _run_predictions(self, input_feat):
         result = {}
-        step = int(getattr(global_config, "step", 0) or 0)
+        step = int(global_config.current_run_state.step or 0)
         dataset_name = f"step_{step:03d}"
         for oligo_name, cplx_input in input_feat.items():
             data, atom_array, data_error_message = cplx_input
@@ -619,9 +627,9 @@ class ProtenixEvaluator(Evaluator):
         complex_paths = {}
         plddt = {}
         per_proto_plddt = defaultdict(list)
-        step = int(getattr(global_config, "step", 0) or 0)
+        step = int(global_config.current_run_state.step or 0)
         dataset_name = f"step_{step:03d}"
-        structures_dir = structure_directory(global_config.out_dir, getattr(self, "alias", None))
+        structures_dir = structure_directory(global_config.runtime_resources.out_dir, getattr(self, "alias", None))
         soft_select_candidates = self._reference_soft_select_enabled()
         candidate_payloads: dict[int, dict[str, dict]] = defaultdict(
             lambda: {
@@ -703,7 +711,7 @@ class ProtenixEvaluator(Evaluator):
                     f"seed {seed}, sample 0 under {dump_dir}"
                 )
             shutil.copy(str(raw_cif), str(out_cif))
-            project_structure(out_cif, global_config.out_dir, getattr(self, "alias", None))
+            project_structure(out_cif, global_config.runtime_resources.out_dir, getattr(self, "alias", None))
             complex_paths[oligo_name] = out_cif
 
             metrics0 = sample_metrics(prediction, 0)
@@ -758,7 +766,7 @@ class ProtenixEvaluator(Evaluator):
                 sample_jobname = f"{jobname}_candidate_{sample_idx:03d}"
                 sample_path = structures_dir / f"{sample_jobname}_model.cif"
                 shutil.copy(str(raw_sample_cif), str(sample_path))
-                project_structure(sample_path, global_config.out_dir, getattr(self, "alias", None))
+                project_structure(sample_path, global_config.runtime_resources.out_dir, getattr(self, "alias", None))
                 (
                     sample_ptm,
                     sample_iptm,

@@ -118,7 +118,7 @@ class NativeArchiveFreeNamedPAEPredictionOperation(
                     or len(core.scores.names) != len(folds) or set(core.scores.names) != set(folds)):
                 raise ValueError("AF3 Core reply does not match the issued request")
             states = _freeze_states(data, folds, plan, core)
-            rows = _freeze_named_contacts(request.contact_pae, folds, core, global_config.protomers)
+            rows = _freeze_named_contacts(request.contact_pae, folds, core, global_config.design_state.protomers)
 
         raw = data.put(MatrixFreePredictionRaw(
             request_id, folding, runtime, _PLAN_VERSION, key_for((_PLAN_VERSION, plan)), states,

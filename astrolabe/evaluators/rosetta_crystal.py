@@ -658,8 +658,8 @@ class RosettaCrystalEvaluator(Evaluator):
         return dict(zip(self.protein_chains, oligo, strict=True))
 
     def prepare_output(self, output, inputs, runtime_config):
-        step = int((runtime_config or {}).get("step", getattr(global_config, "step", 0)) or 0)
-        structure_dir = structure_directory(global_config.out_dir, getattr(self, "alias", None))
+        step = int((runtime_config or {}).get("step", global_config.current_run_state.step) or 0)
+        structure_dir = structure_directory(global_config.runtime_resources.out_dir, getattr(self, "alias", None))
         complex_paths: dict[str, Path] = {}
         metrics_by_oligo: dict[str, dict[str, Any]] = {}
         scalar_publications = {}
@@ -670,7 +670,7 @@ class RosettaCrystalEvaluator(Evaluator):
             primary["pose"].dump_pdb(str(path))
             if not path.is_file() or path.stat().st_size == 0:
                 raise RuntimeError(f"Rosetta evaluator did not write {path}")
-            project_structure(path, global_config.out_dir, getattr(self, "alias", None))
+            project_structure(path, global_config.runtime_resources.out_dir, getattr(self, "alias", None))
             complex_paths[oligo_name] = path
             state_metrics = {
                 state: dict(result["metrics"]) for state, result in states.items()

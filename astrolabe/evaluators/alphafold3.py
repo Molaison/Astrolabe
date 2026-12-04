@@ -156,6 +156,21 @@ class AlphaFold3Evaluator(Evaluator):
                 self._msa_rows.clear()
 
     def evaluate(self, inputs=None, runtime_config=None, *, observe_output=None):
+        if isinstance(inputs, Mapping) and any(
+            getattr(fold, "conditions", ()) for fold in inputs.values()
+        ):
+            from astrolabe.evaluators.contract import EvaluationRequest
+
+            def evaluate_projected(projected, config):
+                return self._evaluate_core_projected(
+                    projected, config, observe_output=observe_output,
+                )
+
+            result = self._evaluate_core(
+                EvaluationRequest(inputs, runtime_config or {}),
+                evaluate_projected=evaluate_projected,
+            )
+            return result.scores
         scores, _ = self._evaluate_af3(
             inputs, runtime_config, include_predictions=False, observe_output=observe_output,
         )
@@ -187,6 +202,7 @@ class AlphaFold3Evaluator(Evaluator):
 
     def _evaluate_core_projected(
         self, inputs, runtime_config, *, sample_directory=None, archive_native_outputs=True,
+        observe_output=None,
     ):
         with self._evaluation_lock:
             self._require_distinct_sample_seeds(inputs)
@@ -206,7 +222,7 @@ class AlphaFold3Evaluator(Evaluator):
                 raise UnsupportedCondition("AF3 input cyclic encoding differs from the immutable model owner")
             return self._evaluate_af3(
                 validated, runtime_config, include_predictions=True, sample_directory=sample_directory, core_input=True,
-                archive_native_outputs=archive_native_outputs,
+                archive_native_outputs=archive_native_outputs, observe_output=observe_output,
             )
 
     def _bound_cyclic_settings(self):
@@ -253,11 +269,14 @@ class AlphaFold3Evaluator(Evaluator):
             if hasattr(self, "pre_eval_hooks_config"):
                 request.pre_eval_hooks_config = copy.deepcopy(self.pre_eval_hooks_config)
             context = {}
-            for name in ("step", "out_dir", "num_tokens", "protomers", "pre_eval_hooks", "reference_selection"):
-                try:
-                    context[name] = getattr(global_config, name)
-                except RuntimeError:
-                    continue
+            context.update(
+                step=global_config.current_run_state.step,
+                out_dir=global_config.runtime_resources.out_dir,
+                num_tokens=global_config.current_run_state.num_tokens,
+                protomers=global_config.design_state.protomers,
+                pre_eval_hooks=global_config.components.pre_eval_hooks,
+                reference_selection=global_config.initializer_state.reference_selection,
+            )
             for name in ("num_tokens", "pre_eval_hooks"):
                 if name in context:
                     context[name] = copy.deepcopy(context[name])
@@ -526,7 +545,7 @@ class AlphaFold3Evaluator(Evaluator):
         from astrolabe.utils.af3_compat import to_af3_input
 
         # Use per-step token counts derived from the *current* inputs (post-mutation),
-        # not the one-time `global_config.num_tokens` snapshot.
+        # not the one-time `global_config.current_run_state.num_tokens` snapshot.
         num_tokens_by_oligo = {}
         for oligo, v in inputs.items():
             token_count = 0

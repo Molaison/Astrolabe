@@ -430,7 +430,7 @@ def _normalize_msa_text(msa: str | None) -> str:
 
 def _protein_msa_path_for_boltz(*, cplx_name: str, chain_id: str) -> Path:
     return (
-        Path(global_config.out_dir)
+        Path(global_config.runtime_resources.out_dir)
         / "sequences"
         / "boltz_msa"
         / str(cplx_name)
@@ -623,25 +623,6 @@ def from_af3_to_boltz(input_obj, *, core_pocket=None, remap_cyclic_chain_ids=Fal
         else:
             raise ValueError(f"Unknown chain type {type(chain)}")
     result = {"sequences": sequences, "constraints": [], "version": 1}
-
-    from astrolabe.core.binding_site import parse_binding_site
-    from astrolabe.evaluators.binding_site_constraints import (
-        build_boltz_binding_site_constraints,
-    )
-
-    spec = parse_binding_site(
-        getattr(global_config, "binding_site", None),
-        oligo_name=getattr(input_obj, "name", None),
-    )
-    if spec is not None:
-        result["constraints"].extend(
-            build_boltz_binding_site_constraints(
-                spec,
-                chain2input_chain=chain2input_chain,
-                context=getattr(input_obj, "name", "") or "<boltz_input>",
-                oligo_name=getattr(input_obj, "name", None),
-            )
-        )
 
     if core_pocket is not None:
         from astrolabe.evaluators.binding_site_constraints import invert_chain2input_chain_unique

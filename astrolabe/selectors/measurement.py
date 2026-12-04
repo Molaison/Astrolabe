@@ -87,7 +87,7 @@ class CoordinateSelection:
             else:
                 from astrolabe.core import global_config
 
-                context = SelectionContext.from_evaluation(evaluation, global_config.protomers)
+                context = SelectionContext.from_evaluation(evaluation, global_config.design_state.protomers)
         validate_selector_occurrences(spec, context)
         _validate_named_ligand_atoms(parsed, context)
         residues, atoms = defaultdict(dict), defaultdict(set)

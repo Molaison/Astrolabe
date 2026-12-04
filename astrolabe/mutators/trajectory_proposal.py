@@ -117,7 +117,7 @@ class OrdinaryMutationProposals:
             self.cpu_client = NativeModelClient(
                 "mcmc_proposal", _CPU_FACTORY, {}, poolable=False, explicit_seed_only=True,
             )
-            global_config.resource_owner.add(self.cpu_client, "mutator.ordinary_cpu_proposals")
+            global_config.components.resource_owner.add(self.cpu_client, "mutator.ordinary_cpu_proposals")
         client = self.cpu_client
         request_id = uuid.uuid4().hex
         reply = client.request({
@@ -132,7 +132,7 @@ class OrdinaryMutationProposals:
         return reply["result"], reply["random_state"]
 
     def mutate(self, mutator, protomers, scores, runtime, *, slot, stage, accepted_revision):
-        manager = global_config.segment_manager
+        manager = global_config.design_state.segment_manager
         local = manager.sampling_copy(include_pending=True)
         requests = []
         phases = []
@@ -229,7 +229,7 @@ class OrdinaryMutationProposals:
                     return None
                 return result
 
-        working = {name: str(proto.sequence) for name, proto in global_config.protomers.items()}
+        working = {name: str(proto.sequence) for name, proto in global_config.design_state.protomers.items()}
         gate = runtime.get("transition_consistency_gate_context")
         binding = OrdinaryProposalBinding(
             int(runtime["step"]), stage, accepted_revision, slot, mutator.alias,
@@ -299,7 +299,7 @@ class OrdinaryMutationProposals:
             path = state_conflict_output_path(runtime)
             if path.is_file():
                 diagnostic = str(path)
-        directory = Path(global_config.out_dir) / "mutation_proposals" / f"{binding.step:06d}"
+        directory = Path(global_config.runtime_resources.out_dir) / "mutation_proposals" / f"{binding.step:06d}"
         directory.mkdir(parents=True, exist_ok=True)
         queued = [
             {"segment": manager.primary_names[key], "position": int(position) + 1,

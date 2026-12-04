@@ -2336,7 +2336,7 @@ def _run_configured_refinement_locked(
                 raise ValueError(
                     "loaded stage evaluator differs from the prepared configuration"
                 )
-            mutator_state.restore(global_config.mutators)
+            mutator_state.restore(global_config.components.mutators)
             session_holder["session"] = session
             return _OwnedComponent(session.stage_manager.current_mutators)
 
@@ -2364,7 +2364,7 @@ def _run_configured_refinement_locked(
             del parent, generation, parent_id, proposal_index, output
             set_random_seeds(seed)
             runtime_config["proposal_seed"] = seed
-            global_config.set_variable("step", int(step))
+            global_config.current_run_state.step = int(step)
             try:
                 session = session_holder["session"]
             except KeyError:
@@ -2388,7 +2388,7 @@ def _run_configured_refinement_locked(
                 )
             except BaseException as error:
                 try:
-                    mutator_state.commit(global_config.mutators, step=int(step))
+                    mutator_state.commit(global_config.components.mutators, step=int(step))
                 except BaseException as state_error:
                     error.outcome_unknown = True
                     error.scientific_state_error = state_error
@@ -2397,10 +2397,10 @@ def _run_configured_refinement_locked(
             else:
                 # Consumption belongs to the proposal call, including a
                 # rejected proposal; mutation acceptance must not rewind it.
-                mutator_state.commit(global_config.mutators, step=int(step))
+                mutator_state.commit(global_config.components.mutators, step=int(step))
             # Mutators queue whole-step changes.  Apply them before translating
             # the child Candidate; pre-update stacks remain explicitly rejected.
-            global_config.segment_manager.apply_mutations()
+            global_config.design_state.segment_manager.apply_mutations()
             if search.execution_mode == "isolated":
                 runtime.save(
                     f"configured-refinement/score-context/{step}",
@@ -2445,7 +2445,7 @@ def _run_configured_refinement_locked(
                 raise ValueError("native prediction assemblies changed during the run")
             if search.prediction_rng == "fixed_request":
                 set_random_seeds(seed)
-            global_config.set_variable("step", int(step))
+            global_config.current_run_state.step = int(step)
             try:
                 session = session_holder["session"]
             except KeyError:
