@@ -67,6 +67,37 @@
 
 **实现线索与差异：**现有 [`AliasProposal`](../../astrolabe/mutators/proposal_contract.py) 同时可承载分布、离散样本和不可拆联合样本，但不保证每种后端都有可比的逐编辑置信度；DPLM 的 [`entropy_norm` 遥测](../../astrolabe/mutators/dplm.py)是已有质量统计，不能未经核对当成每个编辑的熵。现有 LigandMPNN 的 `entropy_cutoff` 默认 `None`，但它不是所有后端通用合同：普通路径 [`select_mutation_sites`](../../astrolabe/mutators/utils.py) 用自然对数计算熵，批次路径 [`_entropy`](../../astrolabe/mutators/proposal_batch.py) 用以 2 为底的对数；现有 ranked pool 对已有具体编辑的 cutoff 分支也不同。数值阈值不能直接跨这些路径复用。`Decisions` 有接受/拒绝 assessment，但需要核对 proposal 来源和单个编辑之间的对应才能做降权，不能从整体接受记录直接推断因果。[阶段 alias 与预算](../../astrolabe/stage_manager.py)和已有 Selector 可作为分区入口，但不证明自动分区已实现。
 
+#### 各 Mutator 的分数证据与默认提案边界（2026-12-05）
+
+用户确认“反复未接受的突变方案”，并要求默认每个 Mutator 交付具体方案而不是向组合器交付待跨 Mutator 平均的概率。这里是**组合边界**：模型内部可以先计算概率再采样；零预算、无合法编辑、不可行和执行未知应有各自状态，不强造突变。DPLM、NeMO、引导式膜模型、vdM 和 RFD4 等可能输出不可拆的整组或序列–结构联合样本，必须整体保留。先前已决定的单个 MPNN 内部多状态 `probability`、`logits` 和 `far_apart` 模式与跨不同 Mutator 的平均是不同边界，本次决定不取消这些模式。
+
+下表依据 [`base.py` 的注册工厂](../../astrolabe/mutators/base.py)及相应提案/遥测路径盘点；“可计算”不表示当前已作为统一分数发布，不表示可以跨行直接比较。类型别名按实际工厂归组，不代表后端迁移已完成。
+
+| 注册类型/家族 | 当前代码可见的提案和分数证据 | 边界与适配 |
+| --- | --- | --- |
+| `mpnn`、`ligandmpnn`、`grouped_ligandmpnn`、`ProteinMPNN`、`MultistateProteinMPNN`、`FarApartTiedMultitargetLigandMPNN`，含 Ligand/soluble/Protein 模型及多状态 | [Ligand 适配器](../../astrolabe/mutators/ligandmpnn.py)和[批次适配器](../../astrolabe/mutators/proposal_batch.py)交付 `sampling_probs`，部分路径还有 logits/log_probs；可从实际使用的概率行计算熵和采样残基概率。 | 温度、bias、mask、多状态归约及自回归条件会改变口径。当前批次仍向组合器输出分布，迁移时需先按该 alias 原生条件形成实际方案，并绑定当次分布；不可假设概率行代表完整联合概率。 |
+| `membranempnn` | [引导路径](../../astrolabe/mutators/membranempnn.py)输出完整样本，记录每位点采样分布的熵和所选残基概率，也记录膜组成分数和窗口统计。 | 组成分数是特定设计目标，不是通用置信度；`predictive_perplexity` 是 `exp(平均预测分布熵)`，不是所选序列的负对数似然困惑度。普通原生膜模型与引导模式分别核对。 |
+| `nemo` | [NeMO](../../astrolabe/mutators/nemo.py)选择一条完整原生序列，按其返回概率计算每位点自然对数熵和所选残基概率。 | 当前为单活动链和完整样本；不得拆分改变原生样本或假设已支持共享池。 |
+| `dynamicmpnn`、`nampnn` | [DynamicMPNN](../../astrolabe/mutators/dynamicmpnn.py)返回联合状态 `sampling_probs`；[NA-MPNN](../../astrolabe/mutators/na_mpnn.py)返回蛋白/RNA/DNA 概率行。 | 单独成方案后可计算声明口径的位点熵；状态归约、物种字母表及允许字符不同，不能把原始熵或分数当作跨后端统一标尺。 |
+| `proton_pottsmpnn` / `Proton-PottsMPNN` | [Proton-Potts](../../astrolabe/mutators/proton_pottsmpnn.py)交付完整序列编辑及 selected、可选 `seed_energies`、`final_potts_energy` 遥测。 | 能量是模型及状态特定的方案级量，不是概率或逐位点熵。旧编辑元组把缺失能量变为 0，且将同一个值投影到多个位点；不能据此宣称逐位点能量。 |
+| `esm2`、`esm3`、`esmif`、`carbondesign` | 分别见 [ESM2](../../astrolabe/mutators/esm2.py)、[ESM3](../../astrolabe/mutators/esm3.py)、[ESM-IF1](../../astrolabe/mutators/esm_if1.py)、[CarbonDesign](../../astrolabe/mutators/carbondesign.py)；现有路径提供采样概率，可计算熵和所选残基概率。 | mask、温度、结构输入和解码条件不同。ESM-IF1 的概率依赖实际采样前缀，不能拿来自不同前缀的行拼成未经证实的联合 likelihood。 |
+| `dplm` | [DPLM](../../astrolabe/mutators/dplm.py)和[适配器](../../astrolabe/mutators/proposal_sequence.py)提供完整采样序列；质量过滤遥测有 `entropy_norm_mean`、通过数等。 | 此 `entropy_norm_mean` 来自**序列氨基酸组成的经验熵**并在样本间汇总，不是生成模型逐位点预测熵，也不是逐方案似然。[质量过滤实现](../../astrolabe/mutators/wrappers/dplm_quality_filter.py)；缺分不得当成 0 熵。 |
+| `mcmc`、`pore_blocker_mcmc` | [随机替换](../../astrolabe/mutators/random_substitution.py)使用随机/配置氨基酸分布，可有规则生成概率及 parent 选位信息；pore 变体另记录激活情况。 | 随机策略分布的熵不是训练模型对突变的置信度。不能因它均匀或熵高，就默认禁止用户明确选择的随机探索。 |
+| `xmix`、`motifbreaker` | [XMix](../../astrolabe/mutators/x_mix.py)给出随机具体序列及位置/X 数量；[MotifBreaker](../../astrolabe/mutators/motif_breaker.py)按规则给出 motif 编辑。 | 当前没有声明可比的模型概率或方案置信度；规则触发、X 比例和候选质量不是统一分数。 |
+| `rfd4` | [RFD4](../../astrolabe/mutators/rfd4.py)输出联合生成结果；输入可携带父评估的逐位点分数。 | 输入的父态选位分数不是生成样本分数；当前 `GenerationResult` 未声明通用序列熵/困惑度。不得拆开坐标和序列。 |
+| `vdm_pair`、`vdm_proton`、`vdm_ligand` | [vdM pair](../../astrolabe/mutators/vdm.py)与 [vdM proton](../../astrolabe/mutators/vdm_proton.py)交付几何相关方案及元数据；[vdM ligand](../../astrolabe/mutators/vdm_ligand.py)还记录 placement 的 `ligand_rmsd`、`template_c_score`。 | 几何/template 分数按其原生定义适用，非氨基酸熵；必须绑定完整 placement 与来源，不能假装联合方案具有零模型熵。 |
+
+**熵与困惑度的使用建议（未决）：**对同一模型、概率定义、温度、允许字母表、上下文和位点作用域，预测熵 `H(p)=-Σp log p` 可用于识别预测分布是否分散及可选 cutoff；它对同一分布中任意被抽中的残基都一样，因此不能单独区分同一位点的两个具体替换。实际替换的 `-log p(选中残基)` 或与原残基的 log 概率差可提供另一种证据，但必须核对是否正是采样时的条件分布，且并不等于目标函数改善。20 种氨基酸均匀分布为 `ln(20)` nats；不能拿没有与之同一语义的随机规则、核酸四字母表、Potts 能量或几何分数硬排。熵底数可转换，温度、掩码和模型语义不能仅靠归一化消除。
+
+困惑度有两个不同定义：预测熵的 `exp(H)` 是分布有效选择数，与同口径熵排序完全相同；所选序列的 `exp(-mean(log p(所选残基|上下文)))` 是序列条件似然/交叉熵的变换，会随所选残基变化。多位点需要真实联合分解或明确的伪似然协议，不能把不相容前缀的概率行当联合似然。蛋白模型似然与实验适应度可能相关但不等价，且依赖模型和数据；见[蛋白模型与变异效应研究](https://pmc.ncbi.nlm.nih.gov/articles/PMC12068927/)和[模型缩放研究](https://pmc.ncbi.nlm.nih.gov/articles/PMC12330683/)。不增加隐式外部评分或捏造缺失分数。
+
+#### 重复未接受的方案：建议先做可追溯的软降权（待用户决定）
+
+1. 保留已消费候选与其精确方案集合、父修订、有效序列/结构、stage、目标和具体评估的对应；只在完成真实评价且 Decision 给出未接受时记一次负反馈。不可行、模型失败、未知、尚未评价、未领取的重复抽样和技术重试不算新的负反馈；重复使用同一评估结果不冒充新的独立评估。Metropolis 随机拒绝是搜索决定而非证明方案有害，应单列并由策略决定是否采用；stage-entry 与 mutation acceptance 也不可混淆。
+2. **优先对相同条件下重复出现的完整方案或完整组合降权**，不将一次组合拒绝归因于每个编辑；即使事先分割位点，也只能知道每个编辑来自哪个 Mutator，不能证明哪个导致拒绝。只有存在额外可核对对照或明确归因模型时才考虑逐位点/逐替换反馈。精确身份包含父态和相关依赖；跨父态推广须用户单独选择。
+3. 可选公式示意：`有效权重 = 原始权重 × exp(-λ × 近期拒绝计数)`；`λ`、窗口和最低保留权重均待确定，避免把示例当默认。只影响尚未派发的相同父态候选选择；已派发/已领取候选不回改，不丢弃回执。若全部权重不可用，明确报告而非偷偷补分或重抽。是否压低同一批次中的其他不同方案、何时恢复和父态变化后如何处理仍需决定。
+4. 这会改变抽样概率、RNG 消费及搜索轨迹，不是实现层优化；要与 Trial/Search 的接受和预算 owner 共用记录与恢复合同，不能另建不可追溯状态或大量逐步文件。若用户需要严格的 Metropolis-Hastings 平稳分布，还须审查前后提议概率、反向概率及自适应条件，不能声称当前接受规则自动满足。
+
 ### 多 Mutator 抽样与候选供给盘点（2026-12-05）
 
 以下是代码现状，不是新的默认策略。用户要求进一步统一多 Mutator 的最终序列采样和候选池；组合策略、冲突权重和迁移时的默认行为仍待讨论，不得把策略改动称为等价迁移。配置解析见 [`ProposalBatchConfig`](../../astrolabe/mutator_config.py)，批次生成与逐次领取见 [`proposal_batch.py`](../../astrolabe/mutators/proposal_batch.py)，不可拆样本及冲突见 [`proposal_composition.py`](../../astrolabe/mutators/proposal_composition.py)。
