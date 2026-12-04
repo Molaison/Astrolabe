@@ -25,6 +25,22 @@
 
 **下一处需要判断的连接：**Mutator 的方案分数应如何进入后续筛选、排序或 Loss。当前 [`configured_refinement`](../../astrolabe/design/configured_refinement.py) 以 `LossEngine` 的加权结果作为搜索分数，[`BranchingPolicy`](../../astrolabe/design/branching.py) 默认按该分数选择；不同 Mutator 的熵、采样概率或能量不一定可比较。用户已要求真实方案分数作为后续依据，但未决定是否默认纳入目标、筛选或排名，不能将模型置信度直接等同设计目标，亦不能虚构缺失分数。
 
+<a id="search-stage-review-20261205"></a>
+### Search / Trial / Stage 与评分：实际入口初审（2026-12-05）
+
+用户要求继续分析，不改代码。以下是 `main@89923f45` 的静态盘点，不是实际运行验收：
+
+| 入口 | 实际行为 | 与统一目标的关系 |
+| --- | --- | --- |
+| **普通轨迹** | [`run.py`](../../run.py) 先取得 Mutator 提案、评价，再由 [`Decisions`](../../astrolabe/decision_maker.py) 按当前阶段的加权分数、hard gate、可选 Metropolis 或 soft threshold 决定接受；阶段入口是另一笔事务。 | 与 Beam 选择不是同一种算法。阶段转换可能改变 Evaluator、目标和分数；不能直接拿不同阶段的数值比较，或因试进失败撤销已接受的候选。 |
+| **`search.algorithm: beam`** | [`configured_refinement`](../../astrolabe/design/configured_refinement.py) 将 Loss 的加权结果交给 [`BranchingPolicy`](../../astrolabe/design/branching.py)；默认按分数降序、ID 升序选择。明确拒绝启用 Metropolis，而不是把它静默忽略。 | 是共用搜索内核的一个配置化入口，但其能力与可恢复边界仍有拒绝项，不能说已经支持所有 Evaluator/Mutator/阶段组合。 |
+| **`search.algorithm: protein_beam`** | [`protein_beam`](../../astrolabe/protein_beam.py) 接入同一个 `BranchingPolicy`，但额外限定 binder A/固定 target B、单阶段、单 AF3、单 LigandMPNN 和五项界面分数；支持 weighted 或固定指标方向的 Pareto，[`protein_beam_policy`](../../astrolabe/protein_beam_policy.py) 还按序列去重并执行相对根结构的门槛。 | 这些是特定蛋白界面协议及其现有结果定义，不是所有 Beam 搜索的通用前提。普通 Beam 默认排序不等于 Pareto；现有去重和 gate 不得因统一入口被丢掉。 |
+| **`search.algorithm: rna_beam`** | [`rna_beam`](../../astrolabe/rna_beam.py) 也接入 `BranchingPolicy`，但保留归档 RNA 协议的 NA-MPNN、AF3 单 seed、指定分子布局及专用测量/输出条件。 | 共同的搜索控制可复用；已有 RNA 条件、计分、选样和结果交付需逐项迁移核对，不能把蛋白界面指标套到 RNA。 |
+
+**评分边界：**[`LossEngine`](../../astrolabe/losses/base.py) 从 `Scores` 和已配置的 Loss 条目构造表达式上下文；Loss 条目目前既包括读取 pLDDT 等观测，也包括结构测量。搜索策略再消费目标值和/或多个指标。一个候选的预测成功、通过 gate、进入 Beam 前沿和普通轨迹接受，分别是不同事件；执行失败或 unknown 不能归为科学拒绝。
+
+**建议供用户决定，未实施：**将三种 Beam 入口收敛到共同 Beam 搜索合同，把蛋白界面及 RNA 的特定评分、gate、去重和输入约束放进显式可组合的协议/配置；保留已有科学算法，不把加权排序、Pareto、普通轨迹接受或 RNA 测量替换成同一个公式。迁移前须逐条核对配置、模型调用、候选去重、参考根、预算、恢复、选代和实际消费者；已决定退役的旧入口报错并提示新写法，不静默改变旧运行或删除历史产物。具体公开语法及哪些协议能表达为通用组件仍待设计，不以共同调用 `BranchingPolicy` 推断整套入口已经统一。
+
 ### 全局审视顺序：Mutator 之后先看 Evaluator（2026-12-05，分析建议）
 
 用户要求先按实际代码、文档和历史逐模块审视并记录，不授权开始改代码。已讨论 Initializer、跨角色生成模型、生产者引用及 Mutator 组合；**建议下一轮先审 Evaluator → Score/Loss 的交接，再审 Trial/Stage/Search 的候选领取、评价和接受**，随后逐项回查 Predocker、Selector 与全局配置/迁移。此顺序是分析建议，不代表这些模块已验收，或用户已决定要保留、合并或退役某个入口。
