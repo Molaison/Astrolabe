@@ -11,14 +11,24 @@
 
 1. **移除 `sequence` 和 `generated_structure` Evaluator。** 不保留兼容旧入口或换名的等价伪 Evaluator；退役配置直接报错并提示新写法。移除它们不等于删除 RFD4 等生成的真实结构，结构由统一的生产者 alias 引用；也不等于自动增加一次结构预测。纯序列阶段如何直接运行原有 Loss、已有生成坐标如何作为显式结构输入，须迁移并在真实消费者核对，不把这两项当前尚不可用的目标说成已实现。
 2. **统一 Evaluator 的对外入口，不遗留多套分歧接口或 legacy。** 当前 `evaluate`、`evaluate_core`、`evaluate_for_sample_loss` 及特殊捕获分支须逐调用方梳理迁移到一套公共请求/结果合同；后端内部适配可以不同，但不可为了共用接口丢弃条件、样本、轴、数值或真实能力。退役入口直接报错并提示迁移；已运行的科学资产和检查点不因此删除。
-3. **同一阶段允许指定多个 Evaluator。** 对同一候选、同一对象及定义和单位可比的同名分数，先按各 Evaluator 自身已声明的样本归约得值，再对参与的 Evaluator 等权平均；显式限定引用（如 `<oligomer>.<alias>.<metric>`）仍读取各自产出。配置阶段只要可能发生这种跨 Evaluator 归约，就必须在模型派发前警告；警告说明所属阶段、可能参与的 alias、可静态识别的指标及等权规则。后端能力或作用域不足以静态证明是否重叠时，不得因尚无实际结果而静默，须说明仍不确定的范围。缺失/不兼容指标、各后端具体样本归约、执行依赖及故障行为仍待确认；不能将现有 `Scores.merge` 的后者覆盖默认为已满足平均。统一引用也覆盖 Mutator、Predocker、Initializer 及 named files。
+3. **同一阶段允许指定多个 Evaluator。** 对同一候选、同一对象及定义和单位可比的同名分数，先按各 Evaluator 自身已声明的样本归约得值，再对参与的 Evaluator 等权平均；显式限定引用（如 `<oligomer>.<alias>.<metric>`）仍读取各自产出。配置阶段只要可能发生这种跨 Evaluator 归约，就必须在模型派发前警告；警告说明所属阶段、可能参与的 alias、可静态识别的指标及等权规则。后端能力或作用域不足以静态证明是否重叠时，不得因尚无实际结果而静默，须说明仍不确定的范围。用户决定：**缺少预期来源时合并值不可用**，不得用剩余来源的值冒充完整平均；其他来源的有效限定值仍可单独引用。预期来源如何声明、各后端具体样本归约、不兼容指标、执行依赖及故障行为仍待确认；不能将现有 `Scores.merge` 的后者覆盖默认为已满足平均。统一引用也覆盖 Mutator、Predocker、Initializer 及 named files。
 4. **结构测量默认仅消费 Evaluator 直接预测的结构。** 要消费 Mutator、Predocker、Initializer、named files 或其他结构时，由结构表达式显式指定；不把路径可读、同序列或同名结果当来源证据。无预测结构时哪些结构测量应报错或可选跳过，按所需能力和实际配置明确处理，不能偷偷选择别的坐标或触发预测。
 5. **不生成或保留非必要的额外 JSON 等文件。** 用户澄清“不需要记录”指这类额外文件，不是取消运行时用于 alias、样本配对和恢复的必要身份。当前 [`EvaluationRecord`](../../astrolabe/evaluators/evidence.py) 是 `Scores` 中的结构化字段，不一定是单独文件；它保存 alias、输入与标量，现有 [`LossEngine`](../../astrolabe/losses/base.py)、Selector 和候选供给器有消费者。按统一结果 owner 审计重复字段和实际消费者，可移除无必要文件或重复机制，但不新增平行回执、不以记录为由生成非必要文件，也不未经确认删除已有运行证据或破坏已决定的限定引用与恢复。
 6. **接通统一结构与数值引用。** 沿[引用合同](module_handoffs.md#references)复用现有 owner，唯一含义才支持简写，歧义时 fail fast 列出可用完整引用；上面的 Evaluator 限定写法不能替代其他生产者的目标引用。
 
 **本轮迁移入口盘点（只读，非完整工作量承诺）：**[`config/rna_secondary_to_joint.yaml`](../../config/rna_secondary_to_joint.yaml) 的初始阶段用 `sequence` 运行 RNA 二级结构 Loss，再切换 AF3；[`config/profiling_cpu_example.yaml`](../../config/profiling_cpu_example.yaml) 用 `sequence` 运行序列组成 Loss。这两条没有预测结构，不能迁移成隐式 AF3，也不能简单移除纯序列评分能力。[`config/rfd4_mol1_partial.yaml`](../../config/rfd4_mol1_partial.yaml) 声明但未启用 `generated_structure` 作为初始结构入口；应通过已确认的 named-files 结构引用衔接。当前 [`run.py::_propose_from_initial`](../../run.py) 的非批次 `--proposal-only` 要求 `generated_structure`；[`mutator_config.py`](../../astrolabe/mutator_config.py) 的提前派发和 RFD4 限制、[`trajectory_recovery.py`](../../astrolabe/design/trajectory_recovery.py) 的恢复分支、[`refold_receipts.py`](../../astrolabe/posthoc/refold_receipts.py) 的后处理控制类型、CLI/doctor/环境清单均依赖这两个名字，需要分别迁移或退役，不能只删除 factory。 [`design/generated_structure.py`](../../astrolabe/design/generated_structure.py) 包含真实生成结构与候选的绑定/校验，不是同名 Evaluator 本身；其各项内容是否必要，应按新接口的消费和恢复需要审计，不能按名称整文件删除。
 
-**用户确认的合并示例：**若同一候选的 `AB.Af3.plddt=0.8`、`AB.Rf3.plddt=0.6` 已各自完成样本归约且对象、单位和定义可比，则默认等权平均为 `0.7`；`AB.Af3.plddt` 和 `AB.Rf3.plddt` 分别仍为 `0.8` 和 `0.6`。配置阶段只要存在这种归约的可能就必须提前警告，而不是等第一次推理后才提示。未限定名称代表明确定义的聚合，不冒充单个生产者简写；其余简写仍遵循唯一含义规则。平均是新科学口径，不能按完成顺序或不同原生样本数悄悄改变 Evaluator 权重；缺失值和不兼容的具体诊断仍待定义。
+**用户确认的合并示例：**若同一候选的 `AB.Af3.plddt=0.8`、`AB.Rf3.plddt=0.6` 已各自完成样本归约且对象、单位和定义可比，则默认等权平均为 `0.7`；`AB.Af3.plddt` 和 `AB.Rf3.plddt` 分别仍为 `0.8` 和 `0.6`。如果 RF3 是该合并的预期来源但它的 pLDDT 缺失，合并值不可用，不能直接用 `0.8` 代替；AF3 的限定值仍可取。配置阶段只要存在这种归约的可能就必须提前警告，而不是等第一次推理后才提示。未限定名称代表明确定义的聚合，不冒充单个生产者简写；其余简写仍遵循唯一含义规则。平均是新科学口径，不能按完成顺序或不同原生样本数悄悄改变 Evaluator 权重；预期来源和不兼容项的具体诊断仍待定义。
+
+### 多 Evaluator 执行失败：现状与候选方案（待用户决定）
+
+**当前单 Evaluator 的执行证据：**[`evaluate_core`](../../astrolabe/evaluators/base.py) 在派发前投影条件，不支持的必需条件拒绝，可选条件有 `skipped`；这只定义**条件**，不是整个 Evaluator 可选执行策略。[`run.py`](../../run.py) 的评价异常会向上抛出；启用候选供给时清理其待处理编辑并失效供给，预更新路径按拒绝回退，不把执行异常交给 Decision 当作普通的候选拒绝。候选接受与阶段试进是不同提交边界，不能回滚已提交的接受。[`design/runtime.py`](../../astrolabe/design/runtime.py) 的持久 Runtime 会区分完成、已确认终态失败和 unknown；已发出后超时、断连或结果提交不明确时不能仅凭异常认定失败或自动重发，须由原 owner 对账。覆盖范围限于实际使用这些入口的运行，不能推断所有后端的失败恢复已验收。
+
+**失败类型不能互换：**配置错误/必需能力不支持应在可判断时派发前拒绝；Evaluator 已确认失败与模型成功但缺少某个指标不同；请求发出但终态未核对是 unknown；独立的运行日志/观测失败也不等于原生模型失败。对于用户已决定的平均，任何预期来源缺项均使对应合并值不可用，不能补 0、借用其他候选或只按成功者算平均。可引用的成功来源应保留独立身份，但是否允许整个工作流继续由下面的策略决定。Evaluator 执行失败不是候选科学质量差，不进入此前“重复未接受方案”的负反馈。
+
+**供采访的选项（均未实现）：**A：默认所有已配置 Evaluator 必需；允许显式声明独立且非必需的 Evaluator，确认失败后仅在下游不依赖其结构、限定分数或完整合并值时继续，必需依赖不可用则停止；B：全部必需，一个确认失败就停止，不引入可选 Evaluator；C：把确认失败当作该候选被拒绝并继续搜索。A 提供明确的部分能力，B 最简单，C 会将计算故障混成科学拒绝，不能在没有用户选择及科学协议时采用。对 unknown，不管选哪个选项，已发出请求不自动重试；先核对原请求，独立且不依赖该结果的工作可继续。不能取消或重标已发出的其他 Evaluator 请求，已完成结果的身份和必要恢复状态仍需保留。
+
+**文件审计：**[`write_execution_audit`](../../astrolabe/execution_audit.py) 当前在运行结束尝试写 `execution_audit.json`，其自身标明只用于观察、`exact_resume: false`，不是恢复引擎；其 `EvaluationJournal.finish` 将异常标作 `failed`，不能单凭这张观察表证明发送后的请求已终态失败。按用户“不产生非必要文件”的要求，将此文件列为清理候选；是否可删除该生成路径须先核对现有调用者、公开交付及必要的原生失败/恢复证据，不能删除既有运行产物，也不能以文件省略为由丢掉 unknown 围栏。是否保留/合并某项必要状态由所属运行 owner 决定，不新增第二套日志文件。
 
 | 环节 | 当前真实入口与输入 | 输出或消费 | 边界和缺口 |
 | --- | --- | --- | --- |
