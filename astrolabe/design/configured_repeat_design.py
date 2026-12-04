@@ -250,6 +250,9 @@ def validate_configured_repeat_design(cfg, *, preview_messages=None, inspect_coo
 
 
 def run_configured_repeat_design(cfg, repeat):
+    from astrolabe import run_config_lifecycle
+    from astrolabe.runtime_support import atomic_text_writer
+
     if repeat.total != 1 or repeat.output is None or repeat.start is not None or repeat.initial_sequence is not None:
         raise ValueError("repeat_design requires one output and the configured archive start")
     output = repeat.output.resolve()
@@ -257,8 +260,9 @@ def run_configured_repeat_design(cfg, repeat):
     # or an explicit continuation of that exact journal may publish reports.
     resume = _resume(cfg)
     journal = output / "journal.sqlite"
-    if resume and not journal.is_file():
-        raise ValueError("repeat_design resume requires the original journal.sqlite")
+    effective_path = output / "config.yaml"
+    if resume and not (journal.is_file() and effective_path.is_file()):
+        raise ValueError("repeat_design resume requires the original journal.sqlite and config.yaml")
     data = DataStore(output / "data")
     context, parts, trial, policy, budget, effective = lower_configured_repeat_design(cfg, data=data, seed=repeat.seed)
     _check_native_dependencies(parts)
@@ -267,17 +271,35 @@ def run_configured_repeat_design(cfg, repeat):
             output.mkdir(parents=True)
         except FileExistsError as exc:
             raise ValueError("repeat_design needs a new output directory or an explicit resume of its journal") from exc
-    with Runtime(parts, root=output, data=data, budgets={"evaluation": budget}) as runtime:
-        effective_path = output / "effective_config.json"
+    with Runtime(parts, root=output, data=data, budgets={"evaluation": budget},
+                 require_existing=resume) as runtime:
         if not resume:
-            atomic_json(effective_path, effective)
-        result = DesignRun(context.system, context.initial, trial, policy, runtime).run()
-        attempts = runtime.attempts()
-        summary = {"owner": OWNER, "selected": str(result.manifest.selected_summary),
-                   "journal": str(result.manifest.journal), "config": str(effective_path),
-                   "completed_work": sum(record.status == "completed" for record in runtime.history.records),
-                   "attempts": len(attempts),
-                   "evaluations": sum(item.status == "completed" and item.key.named_round.endswith("/predict")
-                                      for item in attempts)}
-        atomic_json(output / "repeat_design.json", summary)
+            effective.update(out_dir=str(output), repeat_index=repeat.index, repeats=repeat.total)
+            with atomic_text_writer(effective_path) as stream:
+                OmegaConf.save(OmegaConf.create(effective), stream)
+        provenance_path = output / "provenance.json"
+        provenance_args = OmegaConf.merge(OmegaConf.load(effective_path), {
+            "named_files": {"coordinate_archive": effective["system"]["coordinates"]},
+        })
+        terminal = resume and (run_config_lifecycle._load_provenance(provenance_path) or {}).get("state") == "completed"
+        if not resume:
+            run_config_lifecycle.start_run_provenance(provenance_args)
+        try:
+            result = DesignRun(context.system, context.initial, trial, policy, runtime).run()
+            attempts = runtime.attempts()
+            summary = {"owner": OWNER, "selected": str(result.manifest.selected_summary),
+                       "journal": str(result.manifest.journal), "config": str(effective_path),
+                       "provenance": str(provenance_path),
+                       "completed_work": sum(record.status == "completed" for record in runtime.history.records),
+                       "attempts": len(attempts),
+                       "evaluations": sum(item.status == "completed" and item.key.named_round.endswith("/predict")
+                                          for item in attempts)}
+            atomic_json(output / "repeat_design.json", summary)
+        except BaseException as error:
+            if not terminal:
+                state = "interrupted" if isinstance(error, KeyboardInterrupt) else "failed"
+                run_config_lifecycle.finish_run_provenance(provenance_args, state, error=error)
+            raise
+        if not terminal:
+            run_config_lifecycle.finish_run_provenance(provenance_args, "completed")
         return summary

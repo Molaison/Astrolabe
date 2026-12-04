@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 
 import numpy as np
+from omegaconf import OmegaConf
 
 from astrolabe.design.configured_repeat_design import lower_configured_repeat_design
 from astrolabe.design.runtime import Runtime
@@ -24,7 +25,8 @@ def atoms(data, artifact):
 
 def examine(root, name, expected, expected_sites, *, repack=None, optional=False):
     output = root / name
-    config = json.loads((output / "effective_config.json").read_text())
+    overview = json.loads((output / "repeat_design.json").read_text())
+    config = OmegaConf.load(overview["config"])
     data = DataStore(output / "data")
     _, _, trial, _, _, _ = lower_configured_repeat_design(config, data=data, seed=config["seed"])
     operation_by_role = {

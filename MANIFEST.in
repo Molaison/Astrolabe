@@ -3,6 +3,7 @@
 recursive-include config *.yaml
 include CITATION.cff THIRD_PARTY_LICENSES.md
 include examples/01_cpu_reproduce.py examples/input/9TP_cid.cif
+include examples/input/repeat_design_A.pdb
 exclude config/env_local*.yaml
 exclude config/env/env_local*.yaml
 exclude config/env.auto*.yaml

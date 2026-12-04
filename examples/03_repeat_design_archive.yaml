@@ -1,4 +1,4 @@
-# Run from a source checkout with the coordinate reader (Gemmi) installed.
+# Requires the coordinate reader (Gemmi).
 # Standalone paths resolve from this file. Choose a new out_dir for each run.
 task_name: repeat_design_archive
 out_dir: ../outputs/repeat-design-archive
@@ -6,7 +6,7 @@ seed: 17
 steps: 2
 system:
   assembly: monomer
-  coordinates: ../tests/fixtures/daily_task_config/assets/tiny_chain_A.pdb
+  coordinates: input/repeat_design_A.pdb
   chain_variables: {A: shared}
 components:
   begin: {family: initializer, type: structure_archive}
