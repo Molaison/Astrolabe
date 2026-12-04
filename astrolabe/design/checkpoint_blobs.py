@@ -1,0 +1,138 @@
+"""Packed object storage for new native AstroLabe checkpoints."""
+
+from contextlib import closing, contextmanager
+import os
+import sqlite3
+
+STORAGE_ENV = "ASTROLABE_FRAMEWORK_STORAGE"
+
+
+def _is_checkpoint_root(root):
+    return root is not None and root.name == "data" and root.parent.name == ".framework"
+
+
+def _published_layout(root):
+    database = root.with_suffix(".sqlite")
+    directory = root.exists() or root.is_symlink()
+    packed = database.exists() or database.is_symlink()
+    if directory and packed:
+        raise ValueError(f"Mixed checkpoint object layouts at {root.parent}")
+    if packed:
+        if not database.is_file() or database.is_symlink():
+            raise ValueError(f"Packed checkpoint storage is not a regular file: {database}")
+        return "sqlite"
+    if directory and not root.is_dir():
+        raise ValueError(f"Checkpoint object directory is not a directory: {root}")
+    return "directory" if directory else None
+
+
+def checkpoint_db(root):
+    if not _is_checkpoint_root(root):
+        return None
+    layout = _published_layout(root)
+    # Existing checkpoints always keep their original layout, including on resume.
+    if layout is None:
+        layout = os.environ.get(STORAGE_ENV, "directory")
+        if layout not in ("directory", "sqlite"):
+            raise ValueError(f"{STORAGE_ENV} must be directory or sqlite, got {layout!r}")
+    if layout == "sqlite":
+        return root.with_suffix(".sqlite")
+    return None
+
+
+@contextmanager
+def publish_layout(root, *, packed):
+    """Serialize the first object write; reject a stale writer of the other layout."""
+    if not _is_checkpoint_root(root):
+        yield
+        return
+
+    requested = "sqlite" if packed else "directory"
+
+    def check_layout():
+        layout = _published_layout(root)
+        if layout is not None and layout != requested:
+            raise ValueError(
+                f"Checkpoint at {root.parent} uses {layout}, not {requested}; reopen the store"
+            )
+        return layout
+
+    if check_layout() is not None:
+        # Once published, the directory or database owns the layout. Writers of
+        # the same layout use the usual object or transaction synchronization.
+        yield
+        return
+
+    import fcntl
+
+    root.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(
+        root.parent / "data-layout.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600,
+    )
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        if check_layout() is None:
+            yield
+            return
+    finally:
+        os.close(descriptor)
+    yield
+
+
+@contextmanager
+def _connect(path, *, write=False):
+    if write:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+        os.close(fd)
+    # Do not silently create an empty DB when reading an incomplete checkpoint.
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    # Rollback journaling (not WAL) works across Lustre nodes with file locks.
+    # Open read operations in rw mode so SQLite can recover a hot journal.
+    with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=rw", uri=True, timeout=60)) as connection:
+        yield connection
+
+
+def load(path, reference):
+    if not path.exists():
+        return None
+    with _connect(path) as connection:
+        row = connection.execute(
+            "SELECT payload FROM objects WHERE codec=? AND digest=?",
+            (reference.codec, reference.identity.digest),
+        ).fetchone()
+    return row[0] if row else None
+
+
+def persist(path, objects):
+    if not objects:
+        return
+    path = path.absolute()
+    with _connect(path, write=True) as connection:
+        connection.execute("PRAGMA synchronous=EXTRA")
+        connection.execute("BEGIN IMMEDIATE")
+        with connection:
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS objects ("
+                "codec TEXT NOT NULL, digest TEXT NOT NULL, payload BLOB NOT NULL, "
+                "PRIMARY KEY(codec, digest)) WITHOUT ROWID"
+            )
+            for reference, payload in objects.items():
+                key = (reference.codec, reference.identity.digest)
+                cursor = connection.execute(
+                    "INSERT INTO objects VALUES (?, ?, ?) "
+                    "ON CONFLICT (codec, digest) DO NOTHING", (*key, payload)
+                )
+                if not cursor.rowcount:
+                    existing, = connection.execute(
+                        "SELECT payload FROM objects WHERE codec=? AND digest=?", key
+                    ).fetchone()
+                    if existing != payload:
+                        raise ValueError(f"Conflicting checkpoint object: {key}")
+    # Runtime publishes its references in journal.sqlite only after this returns.
+    descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)

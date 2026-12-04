@@ -351,6 +351,13 @@ Use affected-owner tests and real CPU boundary probes before broad checks. Decis
   RNG and charged attempts remain authoritative. Files, futures and logs
   cannot authorize replay. Arbitrary cross-version checkpoint migration and
   all-backend recovery are unsupported.
+- The DataStore for a new durable framework checkpoint uses a directory at
+  .framework/data by default. ASTROLABE_FRAMEWORK_STORAGE=sqlite packs those
+  objects in .framework/data.sqlite instead. The existing on-disk layout
+  takes precedence on reopen; mixed layouts are rejected. The Runtime still
+  commits the referenced objects before publishing their journal references.
+  This setting does not change trajectory or posthoc sample stores. See the
+  [checkpoint restoration record](development/06_unified_framework_implementation.md#archived-checkpoint-storage).
 
 The release CPU suite includes protocol fault injection, raw-only Score
 recovery and child-owner cleanup checks. Native scientific qualification and

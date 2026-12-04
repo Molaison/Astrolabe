@@ -178,7 +178,7 @@ def runtime_command(root, argv, profile, environment=None, cwd=None):
             if key in env:
                 values[key] = env[key]
     for key in (*profile.get("forward_env", []), "GH_DALPHABALL", "ASTROLABE_PROFILE_SESSION",
-                GPU_ADMISSION_WAIT_ENV):
+                "ASTROLABE_FRAMEWORK_STORAGE", GPU_ADMISSION_WAIT_ENV):
         if key in env:
             values[key] = env[key]
     if cpu_only:
