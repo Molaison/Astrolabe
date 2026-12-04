@@ -4,6 +4,15 @@
 
 源码基线为本地 `main@15ae92f`。用户指定的 [Codex 走读](codex://threads/01a23020-195f-7073-99a3-ad047c9a4021)使用另一个带本地改动的工作树；其组件清单用于定位，迁移以下面标注的主线源码为准。上层职责见[仓库架构](../repository_mental_model.md#scoring-architecture)。
 
+<a id="producer-metric-references"></a>
+### 统一生产者数值引用与 Proton 能量（2026-12-05，待实施）
+
+用户要求按组件类别、alias、复合物/物理链/残基等 identity 和 metric 引用已发布数值，并在可无歧义解析时支持简写；静态可知的错误在模型加载前拒绝。结构和数值引用的公共方向及动态检查边界见[跨模块引用合同](module_handoffs.md#references)。精确语法、简写与命名冲突规则仍待决定，不把示意路径当成已可执行语法。
+
+当前 [`evaluation_metric_reference.py`](../../astrolabe/evaluation_metric_reference.py) 解析 `<oligomer>.<evaluator_alias>.<metric>` 形式的已发布 Evaluator 标量；[`expression_typecheck.py`](../../astrolabe/expression_typecheck.py) 对静态表达式做启动检查。标准 [`Scores`](../../astrolabe/evaluators/scores.py) 将数值分为 overall、per_residue、residue_pair，结构独立存于 artifacts。它们是扩展的现有 owner，不证明 Mutator 数值已经能按新方案被引用。
+
+具体例子：[`ProtonPottsMPNNRunner`](../../astrolabe/mutators/wrappers/proton_pottsmpnn_runner.py) 返回 `selected` 和可选 `seed_energies`；[`ProtonPottsMPNNMutator`](../../astrolabe/mutators/proton_pottsmpnn.py) 将它们保存在 proposal telemetry，当前 capability 声明 `outputs_scores=False`。现有编辑元组还使用 `selected.get("final_potts_energy") or 0.0`：缺值会变成 0，不能把该兼容投影当作可靠的逐残基能量或统一数值发布。迁移时须从实际原生结果界定该值对应的候选、结构、质子化状态、请求、单位、计算方法及是否真有残基轴；没有证据的轴和单位保持未知，不将总能量复制为各残基独立测量。缺值不能默认为 0，也不能为满足引用隐式触发额外打分。`score_states` 的独立固定结构状态打分有自己的请求和状态身份，不得混为同一值。
+
 <a id="metric-design"></a>
 ## 指标设计：增加的到底是什么
 

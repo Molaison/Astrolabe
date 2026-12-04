@@ -227,6 +227,8 @@ cursor. See [request coordinate binding](architecture_convergence.md#rapidock-re
 <a id="scoring-architecture"></a>
 ## 评分架构：观测、指标与接受分开
 
+**统一来源引用方向（2026-12-05，待实施）：**结构来源包含 Evaluator、Predocker、Mutator、Initializer 和 `named_files`；数值来源不限 Evaluator，也包括组件实际发布的原生测量。用户可按来源类别、alias、物理对象和指标引用，静态可知的错误在模型加载前拒绝。精确语法和无歧义简写仍待定；动态身份、样本和数值须在消费前核验。结构集合选样及现有接口见[引用合同](development/module_handoffs.md#references)，Proton 能量现状见[数值迁移](development/loss.md#producer-metric-references)。
+
 **指标回答“对哪个对象测到了什么”，目标回答“如何使用这些测量”，接受规则回答“哪个候选成为父状态”。** 先由发布者给证据，再由 Selector 定对象/投影、Score 定计算方法，最后由 Loss/Policy 定跨观测聚合、变换、权重与门槛；同样的数据可给不同阶段或报告消费，无须复制指标。方法自身需要的数学归约仍是指标定义的一部分；不因两个公式都含平均值就把它们移到目标函数。运行失败、证据缺失和定义内的数值零不得互换。
 
 **需要原始证据的计算不能晚于证据释放。** 仍保存足量证据时，下游可以重新测量；只保留摘要时，生产者须在仍持有计算所需证据时完成有界默认项和额外声明项。保存哪些证据，就决定交付后还能回答哪些问题。PAE 是这一规则的实例：新协议在预测侧计算并发布覆盖清单，后续只消费冻结结果。已发布旧协议不据此改变选样、数值或恢复行为。
