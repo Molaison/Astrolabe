@@ -55,6 +55,35 @@
 
 **Beam 的具体用法：**一次 generation 从当前 frontier 按既定 `width`、`proposals_per_parent`、预算与约束生成可独立评价的候选；只要候选准备完成且属于已批准的评价范围，立即进入 CPU→GPU→Score 的流水线，不要求等本批所有候选先完成 CPU 准备。多个请求可在设备资格允许时同卡并行。各候选结果按身份汇总，Beam 用原定义的评分、tie-break、预算和 generation 边界选择下一代，不按任务完成先后选父代。当前 [`branching`](../../astrolabe/design/branching.py)、[`configured_refinement`](../../astrolabe/design/configured_refinement.py) 和 [`_ScoreHandoff`](../../astrolabe/design/parallel_refinement.py) 已有前沿、`evaluation_width`、`score_queue_size` 和有界 Raw 交接；实际 CPU 前处理跨 GPU 的重叠、worker 状态隔离及每后端的同卡并发仍须沿这些 owner 逐一接通和验证。
 
+#### 分阶段工作如何由 Beam 和资源 owner 接起来（2026-12-05，设计分析）
+
+本小节为 `main@7f503a56` 的源码与既有验收记录核对；没有实际启动 CPU/GPU 任务，目标能力仍待实施和逐后端验证。
+
+**当前 Beam 在做什么。** [`BranchingPolicy`](../../astrolabe/design/branching.py) 从当前 parents 生成有 parent、generation、slot、proposal ID 和 seed 的工作；`pipeline` 允许 proposal 尚未全部完成时派发已就绪评价。其 `_dispatch_plan` 按 `evaluation_width` 与 `score_queue_size` 预留预测/Raw 和 Score 容量，默认选择按 score 降序、member ID 升序处理同分；`_advance_generation` 在该策略许可的工作收集完成后选择下一代。并行 owner 使用 [`BranchExecutor(ordered_results=True)`](../../astrolabe/design/branch_execution.py)，同一 phase 较早 ID 未完成时不能向策略发布其后结果；`_ScoreHandoff` 可独立发布预测完成/Score 准入等 credit，不等整个结果有序交付。完成 credit 与 Beam 选择是两个边界，不能推断 head-of-line 等待完全不会耗尽有界缓冲或影响 GPU 补位。
+
+当前配置限制还耦合了几个不同数量：[`configured_refinement`](../../astrolabe/design/configured_refinement.py) 要求 `search.execution.in_flight <= workers`，isolated 模式要求 `fixed_request` RNG；[`run_parallel_native_refinement`](../../astrolabe/design/parallel_refinement.py) 为预测池和独立 Score 池使用同一个 `workers` 数。`proposal_batch_size` 是提案工作批次，`width` 是 Beam 保留的成员数量，`in_flight` 是已有路径的评价在途上限，`score_queue_size` 是 Score 交接容量；它们都不是每张 GPU 的真实前向并发数。不能只增大 `width` 或 `workers` 就宣称 CPU 预处理和 GPU 计算并行。迁移应在既有 Search、worker 和资源 owner 中拆开需要独立控制的容量，不添加第二个 Search 或预算 owner。
+
+**CPU 提前准备的输入和现有限制。** 一条工作只有在所属 Beam parent、generation、candidate、物理链/约束、结构来源、模型设置和 seed 已确定，且不依赖未完成的接受结果时，才能冻结其输入并提前准备；动态 Selector/Predocker 所依赖的状态也必须先绑定。AF3 的 [`prepare_input`](../../astrolabe/evaluators/alphafold3.py) 把逐候选信息写入实例 `self.kwargs`，`predict_structure` 中 `featurisation.featurise_input` 又进入 [`featurisation_environment`](../../astrolabe/af3_featurisation_settings.py) 的进程内锁；同实例并发有覆盖风险（尚未复现），同进程多线程也不能仅靠增加线程数突破被锁住的 featurisation。可复用已存在的隔离 worker/进程，在实际 adapter 内改为候选私有输入及明确的环境/RNG 所有权；CPU worker 不应为了准备每个候选都加载一份 GPU 模型。共享不可变 MSA/template 项必须按实际输入与配置核对，不能以相同长度判定可复用。
+
+CPU 完成的请求只占有已计量的 host RAM/队列容量；纯 host 准备不应提前占用每请求的 GPU 执行槽或无关 GPU 工作区。设备上传及之后实际使用 GPU 的步骤仍须准入，模型常驻权重与请求中间量各自计费。已准备特征与 Score/输出回压都需按候选数 **和字节数**有界；不应为了消除一次队列空窗无限预生成。以 CPU 准备平均 6 秒、单个 GPU 请求 4 秒、每任务恰占一个 CPU 槽为**假设示例**：单 GPU 并发 1 时理想 GPU 需求为 `1/4=0.25` 候选/秒，两个并发为 `2/4=0.5`；3 个 CPU 准备槽理论上才有 `3/6=0.5` 候选/秒。这里未计 Score、I/O、模型加载和竞争，且同卡两请求的耗时可能不再是 4 秒，故需实测余量，不能据此设置生产默认。
+
+**同一 GPU 的两种不同并发实现。** 一是多个请求共享一个常驻模型 owner，只有后端能隔离 request state、RNG 和设备流时才能并行；二是同一物理卡上的多个 owner/进程，每个可能重复持有权重，需把所有常驻权重与工作区一起计入。原生模型 tensor batching 是第三种不同的计算方法，不能把它等同于并行多个原请求；仅在后端支持且样本/seed/数值协议经过核对时才可显式采用。资源准入按物理 GPU、模型与形状估计/实测每请求增量和设备剩余，计算时不能把已反映在设备空闲量中的驻留内存再次扣除；为内存波动和已有作业留余量，actual device completion 后才释放执行槽，仍存活的 output/workspace 容量要持有到真实释放。
+
+现有 [`runtime/admission.py`](../../astrolabe/runtime/admission.py) 能管理 CPU/GPU 租约、驻留/临时容量和安全围栏；默认未经资格核验的 GPU 计算保守串行，并允许对固定 AF3 配置、形状和两 owner 做显式同卡资格试验。[`runtime/evaluation.py`](../../astrolabe/runtime/evaluation.py) 另有 AF3 request-local 自适应 owner，但当前它与资源 broker 组合会在启动时拒绝，因为并发准入和失败 drain 未获资格；不是调整参数就能把两套控制一起启用。目标应扩展既有资源 owner，在获得同模型/形状/设备的资源与正确性证据后，在用户授权上限内按准备队列、吞吐、显存和共享负载进行受限增减；缺证据或内存不足时说明限流原因，不绕过 broker、改科学输入或打断已有独占作业。
+
+**乱序完成与 Beam 提交。** GPU 任意候选完成后，其真实计算槽和已释放的工作区应可补位；候选结果则暂存在有界结果区，按 Search 所需顺序和 generation/比较上下文提交。不得为了保持确定性让所有 GPU 一直等待最早 ID 的 CPU Score；反过来也不得让最快完成者直接成为下一代。当前有序输出与预测/Score credits 已是局部基础，`evaluation_width + score_queue_size` 会约束 pending 总量，缓冲满时正确的反压可能让 GPU 等待；需在复用同一条流水的同时核对 head-of-line 和 byte cap，不能无界暂存。多 Evaluator 时每个候选可以有多个独立 `(candidate, alias, request)`；Beam 可按既有预算继续处理其他已批准候选，但某候选的必需依赖、预期均值或 generation 选择条件未满足前不能提交该候选为有效成员。
+
+**失败、重试和 unknown 的候选级处理（目标，尚未实现）：**
+
+| 位置/状态 | 动作与边界 |
+| --- | --- |
+| CPU 准备前的配置/能力错误 | 不派发 GPU；按必需/可选能力规则报告。不得把候选当作被评价后拒绝。 |
+| 已确认终态的暂时性准备或模型故障 | 按待用户确定的次数/错误类别重试**同一候选和原请求**，关联失败 attempt；能复用已核对的 CPU 输入时避免重复准备。不得改变模型、权重、精度、种子和原生采样数量；同 seed 在非确定性后端也不保证结果逐位相同。OOM 或设备异常先确认请求和设备终态，待资源安全释放后再按已授权容量调整并发；不据此静默减样本或换后端。 |
+| 已发送模型请求，终态 unknown | 保留同一候选、alias 和请求身份，联系原 owner 对账，不自动重投或占用另一个 slot 冒充新样本。已批准且无依赖的候选可继续，但同一 generation 需要该必需结果时不得选择下一代；若错误使共享 owner/GPU 被隔离，必须等真实释放或核对，不能保证同卡继续。已发出的其他请求也须核对，不能因停止等待当作取消。 |
+| 预测 Raw 完整，私有无副作用 CPU Score 确认失败 | 仅在对应现有恢复合同支持、Raw 和评分输入核对一致时重做 Score，不再跑 GPU；有外部副作用或已发出且结果未知的 Score 仍由原 owner 核对。 |
+
+当前 [`refinement_worker`](../../astrolabe/design/refinement_worker.py) 在写出 issued 之后、发布完整 Raw 之前遇到异常，会保守抛 `OutcomeUnknown`；因此不是所有表面异常目前都能识别为可重试终态。[`Runtime`](../../astrolabe/design/runtime.py) 重进同一已失败 slot 会抛 `RecordedFailure`；现有 `recover_completed` 只针对完成后结果丢失，不是通用失败重试。未来要支持有限技术重试，必须扩展现有 attempt owner，以独立关联的 attempt 保存原失败与资源开销，并等原 owner 可证明终态；不能另启第二个重试器。当前 [`BranchExecutor`](../../astrolabe/design/branch_execution.py) 对已观察到的错误向上抛出，不能声称已具备“一个 unknown 只暂停一个候选、其他候选自动继续”的完整能力。如何定义确认终态、可重试错误和默认次数尚待决定。
+
 **已有可量化的同卡证据，不是普遍两倍：**历史 f102 RTX 3090 的同条件 AF3 验收中，两个进程的四轮前向确有重叠，12 份输出与单 worker 对照。包含首轮的推理窗口，单 worker 完成 4 次用 19.17 s，双 worker 完成 8 次用 27.60 s，吞吐比约 `(8/27.60)/(4/19.17)=1.39`；排除各 owner 首轮的对应窗口为 `3/7.98` 对 `6/14.34`，约 1.11 倍。各为一批次，计时仅是所定义的 infer 窗口，不是整条 Beam 端到端吞吐或所有配置的预期。[原验收记录](#实施验收) 说明同卡多任务有时可提高利用率，也说明要实际测量并发等级，不能根据 worker 数承诺翻倍。
 
 Proposer 一次生成很多候选，不自动决定必须全部评价、最早完成胜出或 best-of-N：若策略明确要求评价一个固定批次，就按该批次、预算及既定停止规则评价；如果是依赖接受状态的顺序轨迹，父态变化可使未派发旧候选失效，预派发上限和可计入结果由策略显式决定。真实未派发、已发出、已完成和终态不明分别处理，保留原候选与 attempt 对应。队列只是执行方式，不擅自改变数据、模型、权重、seed、原生 sample、目标、接受顺序或预算。
