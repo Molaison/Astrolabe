@@ -221,6 +221,50 @@ NeMO 要求一个活动复合物中有一条带完整 N/CA/C/O 的蛋白链；�
 默认临时 raw 目录遵守 Astrolabe 的成功清理规则。
 
 <a id="mutator-downstream-acceptance"></a>
+<a id="membrane-composition-replay"></a>
+## 离线复核 LigandMPNN 膜组成
+
+`astrolabe posthoc membrane-composition` 读取已经保留的 LigandMPNN
+`input.json`、原生张量、提案清单、模板和当轮配置，核对样本顺序、种子、
+温度、固定掩码及采样概率，再输出 JSON。命令不调用模型、不提交作业，
+不写回原运行。默认只在当时的设计位置统计；
+`--surface-only` 用原参考坐标和 PyRosetta 蛋白链表面选区，把固定表面位点也计入
+窗口分母。至少传入两个不同序列的原生样本编号。提供 `--targets` 才计算目标偏差和
+bias 建议；`--bias-update capped` 为默认，`inverse` 沿用旧的概率反算。
+`--selected-structures` 的坐标数和顺序须与 `--selected` 一致，程序还会核对原提案
+序列和坐标的残基编号。PyTorch 以 CPU 模式读原生张量；表面分支才需要 PyRosetta。
+容器 profile 须能访问配置中引用的原参考坐标。
+
+~~~bash
+astrolabe posthoc membrane-composition \
+  --native-input INPUT_JSON --stats STATS_PT --proposal PROPOSAL_JSON \
+  --structure TEMPLATE_PDB --config ROUND_CONFIG --targets TARGETS_JSON \
+  --selected 12 13 --bias-update inverse
+~~~
+
+**2026-12-04 归档恢复验收。** a0e00a3 退出 2，拒绝该子命令。按
+`1b6cfa2` 恢复只读审计，由 `posthoc.membrane_composition` 读取输入，
+继续复用 PyRosetta 的 LayerSelector，不改主线普通 surface selector 的默认选区。
+不恢复旧 MembraneMPNN 采样循环、NeMO/LigandMPNN 与 AF3 的项目专用调度器，
+也不重新下载 OPM 参考。NeMO 的全局膜标签不变。
+
+f102 即时 CPU，`Astrolabe_a13_schema_runtime_20261118.sif` 的
+`/alphafold3_venv/bin/python`，外部目录用 run profile 的 CPU fallback。
+原记录在 `/xcf26/zpzeng/project_run_log/zewu_task/004_optimize_tmregion_and_pocket/runs`，
+验收在 `/tmp/astrolabe-archive-restore.dVggCy/evidence`。
+
+| 原配置与实际输入 | 复验结果 |
+| --- | --- |
+| `BL1-MembraneAF3.v1`，原 `membrane-feedback-af3-f102/round-07/composition.log` 引用的 20 条原生样本、126 个设计位置；seed 20261118、温度 0.1，选样本 12、13 | 8 个窗口的原生计数、目标和停止判断一致（分数 50、停止）。共同数值字段最大绝对偏差 `2.22e-16`。重复选 12、12 被拒绝。 |
+| `BL1-MembraneAF3.v2-cSurfaceSplitWY`，原 `membrane-feedback-af3-surface-wy-f102/round-01/closest-samples-composition.json` 引用的 20 条原生样本、66 个设计位置；同 seed、温度，选 12、10，带 `--surface-only --project-fixed-targets --require-presence W W_outer Y Y_outer` | 10 个窗口的表面计数、固定计数和允许区间一致；`K_outer` 受固定残基限制。共同数值字段零差异，复现 12.5 和不停止。原选中的两份 AF3 样本坐标已裁剪（`*-catalog.json`）；另外用公开目录中同两条序列的现存代表坐标，验证 `--selected-structures` 的身份和输出，不把代表坐标当作原样本。 |
+
+| 验收条款 | 状态 |
+| --- | --- |
+| B1–B4、D1–D2、D6–D7、F1、F4–F5、G1–G3 | PASS。基线拒绝、同输入报告、外部目录的 CLI 及明确拒绝如上；唯一输出入口是 `astrolabe posthoc membrane-composition`。 |
+| E1–E3、E5–E6、E8 | PASS。分别按原报告及公开 Uplift catalog 锁定输入与分母；未交付新预测，不把两个对照合成同一科学比较。 |
+| F2–F3、G4、G6 | PASS。隔离分支 `codex/restore-membrane-composition-audit`；`git diff --check`；仅 f102 即时 CPU，没有推理或生产变更。 |
+| A1–A6、C1–C7、D3–D5、E4、E7、E9、G5 | N/A。在已保留材料上复算，不引入新的模型请求、安装、科学筛选或续跑，不交付新结构。 |
+
 ## Daemon 与逐步验收
 
 **所有统一后的 Mutator，包括纯 CPU MCMC，都通过 daemon 请求执行。** 复用已有家族 owner 和资产；不为每个 alias 或每个候选重新启动进程、加载模型。回执关联请求、实际输入、编辑/分布及失败状态。调用方负责聚合、抽样、预算核对及交给 Trial；daemon 不提交候选。已发请求结果未知时按当前 owner 的恢复规则处理，不冒充空结果或自动重复抽样。
