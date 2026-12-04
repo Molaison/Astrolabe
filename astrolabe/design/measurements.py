@@ -685,9 +685,9 @@ class MeasurementOperationRegistry(OperationOwner):
     def build_operation(
         cls, name: str, *, alias: str, options: dict, context
     ):
-        data = _store_data(context)
         normalized = str(name).strip().lower()
         if normalized in {"measurement", "materialize"}:
+            data = _store_data(context)
             return operation(
                 alias,
                 MeasurementProjectionRequest,
@@ -699,6 +699,7 @@ class MeasurementOperationRegistry(OperationOwner):
                 options=options,
             )
         if normalized in {"reduction", "reduce"}:
+            data = _store_data(context)
             return operation(
                 alias,
                 MeasurementReductionRequest,
@@ -712,7 +713,7 @@ class MeasurementOperationRegistry(OperationOwner):
                 version="measurements/reduce/v1",
                 options=options,
             )
-        raise ValueError(f"MeasurementOperationRegistry: unknown operation {name!r}")
+        return super().build_operation(normalized, alias=alias, options=options, context=context)
 
 
 __all__ = [

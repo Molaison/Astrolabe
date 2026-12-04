@@ -174,10 +174,33 @@ def selects_proposal_only(cfg: Any) -> bool:
     return bool(cfg.get("proposal_only", False))
 
 
+def selects_repeat_design(cfg: Any) -> bool:
+    """Select a typed stage, independently of the search algorithm."""
+    stages = cfg.get("stages")
+    if not isinstance(stages, Mapping):
+        return False
+    for name, stage in stages.items():
+        if not isinstance(stage, Mapping) or "trial" not in stage:
+            continue
+        trial = stage["trial"]
+        if (name != "default" or not isinstance(trial, Mapping)
+                or trial.get("type") != "repeat_design"):
+            raise ValueError("Only stages.default.trial.type='repeat_design' is supported")
+        if len(stages) != 1:
+            raise ValueError("repeat_design requires one default stage")
+        return True
+    return False
+
+
 def validate_execution_selection(cfg: Any) -> SearchAlgorithm | None:
     """Validate trajectory/search routing before planning or model execution."""
 
     algorithm = selected_search_target(cfg)
+    if selects_repeat_design(cfg) and (
+        algorithm not in (SearchAlgorithm.SEQUENTIAL, SearchAlgorithm.BEAM)
+        or selects_proposal_only(cfg)
+    ):
+        raise ValueError("repeat_design requires explicit sequential or beam search and a scored Trial")
     if selects_proposal_only(cfg) and (
         algorithm is not None or cfg.get("recovery") is not None
     ):
@@ -264,6 +287,12 @@ def dispatch_selected_search(cfg: Any, repeat: Any) -> bool:
     """Dispatch fixed imports at the call site; never mutate a factory registry."""
 
     algorithm = validate_execution_selection(cfg)
+    if selects_repeat_design(cfg):
+        from astrolabe.design.configured_repeat_design import run_configured_repeat_design
+
+        result = run_configured_repeat_design(cfg, repeat)
+        print(json.dumps(result, allow_nan=False))
+        return True
     if algorithm is None or algorithm == SearchAlgorithm.SEQUENTIAL:
         return False
     search = cfg.get("search")

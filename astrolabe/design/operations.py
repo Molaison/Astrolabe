@@ -236,7 +236,7 @@ class Components:
                 raise ValueError("Component alias does not match its descriptor")
 
     @classmethod
-    def from_config(cls, config, *, owners=None, context=None):
+    def from_config(cls, config, *, owners=None, context=None, sampling=None):
         from pathlib import Path
         if isinstance(config, (str, Path)):
             import yaml
@@ -253,7 +253,7 @@ class Components:
                 raise ValueError(f"No owning registry for component family {family!r}")
             bindings[alias] = owners[family].build_operation(specification["type"],
                 alias=alias, options=specification.get("options", {}), context=context)
-        return cls(bindings)
+        return cls(bindings, sampling=sampling)
 
     def operation(self, alias: str, request: type[I], result: type[O]):
         component = self._bindings[alias]

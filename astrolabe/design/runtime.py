@@ -5,7 +5,7 @@ the existing model owners/PipelineExecutor underneath its invocation boundary.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from concurrent.futures.process import BrokenProcessPool
 from copy import deepcopy
 import fcntl
@@ -604,13 +604,28 @@ class Runtime:
         return self._deliver(operation, self.data.get(reference, descriptor.result_codec))
 
     def attempts(self, work_id=None):
+        return self._decode_attempts(self.data, self._records("attempt"), work_id)
+
+    @classmethod
+    def inspect_attempts(cls, root, *, work_id=None):
+        """Read committed attempts without resuming, restoring RNG or taking an owner lock."""
+        root = Path(root).resolve(strict=True)
+        data = DataStore(root / "data")
+        data.register(design_codec)
+        with closing(sqlite3.connect((root / "journal.sqlite").as_uri() + "?mode=ro", uri=True)) as journal:
+            rows = {name: json.loads(value) for name, value in
+                    journal.execute("SELECT name,value FROM records WHERE kind=?", ("attempt",))}
+        return cls._decode_attempts(data, rows, work_id)
+
+    @staticmethod
+    def _decode_attempts(data, rows, work_id):
         results = []
-        for identity, row in self._records("attempt").items():
-            key = self.data.get(_blob(row["key"]), design_codec)
+        for identity, row in rows.items():
+            key = data.get(_blob(row["key"]), design_codec)
             if work_id is None or key.work_id == work_id:
                 results.append(Attempt(identity, key, "unknown" if row["status"] == "issued" else row["status"],
                                        _blob(row["result"]),
-                                       self.data.get(_blob(row["rng"]), design_codec) if row["rng"] else None))
+                                       data.get(_blob(row["rng"]), design_codec) if row["rng"] else None))
         return tuple(results)
 
     def reconcile(self, attempt):
