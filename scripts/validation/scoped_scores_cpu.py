@@ -192,6 +192,7 @@ def review_counterexamples(output, archive, source, positions):
         derived, chain_a="A", chain_b="B",
     )["ABC"], 85.0)
     receipt["derived_pae_axis"] = "172x172; independent column reversal restored by labels"
+    receipt["second_review"] = second_review_counterexamples(output, source, positions)
 
     if archive is not None:
         scores = read_refold_sample_scores(archive, backend="af3", step=0, oligo="ABC")
@@ -213,6 +214,191 @@ def review_counterexamples(output, archive, source, positions):
         receipt["retained_archive"] = {"path": str(archive), "producer": "af3", "request_id": evidence.request_id,
                                         "samples": sample_rows, "coordinate_bytes": "unchanged",
                                         "boundary": "existing 9TP coordinate archive; no native confidence metrics or inference"}
+    return receipt
+
+
+def second_review_counterexamples(output, source, positions):
+    """Replay the second review through public consumers on declared inputs."""
+    from astrolabe.evaluators.score_snapshot import build_standard_score_snapshot
+    from astrolabe.evaluators.contract import SampleKey, SamplePrediction, StatePrediction
+    from astrolabe.losses.confidence import (
+        _resolve_residue_level_pae_matrices, ipsae, pae_min, plddt, target_hotspot_plddt,
+    )
+    from astrolabe.losses.interaction import compute_interface_pae
+
+    receipt = {"kind": "literal confidence values on API inputs and real 9TP coordinates; no model inference"}
+
+    def measured(label, actual, expected):
+        if not np.allclose(actual, expected, rtol=0, atol=1e-12):
+            raise RuntimeError(f"{label}: expected {expected}, observed {actual}")
+        return actual
+
+    def rejected_hotspot(scores, target):
+        try:
+            target_hotspot_plddt(scores, target)
+        except ValueError as error:
+            return str(error)
+        raise RuntimeError(f"Ambiguous/stale hotspot was accepted: {target}")
+
+    hotspot = {}
+    for label, assembly_value in (("scalar", 0.5), ("unlabelled_vector", np.array([0.5]))):
+        scores = Scores(names=["A"], plddt={"A": [assembly_value]}, per_proto_scores={"A": [[0.9, 0.1]]})
+        hotspot[label + "_and_protomer_A2"] = measured(label, target_hotspot_plddt(scores, "A:2")["A"], 0.1)
+        measured(label + " clone/filter", target_hotspot_plddt(scores.clone().filter_by_oligomer(["A"]), "A:2")["A"], 0.1)
+    scores = Scores(names=["A"], plddt={"A": [np.array([0.9, 0.1])]})
+    hotspot["sole_unlabelled_A2"] = measured("sole vector", target_hotspot_plddt(scores, "A:2")["A"], 0.1)
+    overall = Scores(names=["A"])
+    overall.overall.publish("plddt", "A", [np.array([0.9, 0.1])], unit="fraction", axes=(Axis("summary_component"),))
+    hotspot["sole_overall_vector_A2"] = measured("overall vector", target_hotspot_plddt(overall, "A:2")["A"], 0.1)
+    independent = Scores.merge([scores, Scores(names=["A"], ptm={"A": [0.7]})])
+    hotspot["sole_vector_other_metric_merge"] = measured("unchanged vector", target_hotspot_plddt(independent, "A:2")["A"], 0.1)
+    if scores.per_residue.axes.get("plddt") or overall.overall.axes["plddt"]["A"][0].labels is not None:
+        raise RuntimeError("The sole-vector compatibility path fabricated canonical labels")
+    hotspot["multiple_vectors_rejected"] = rejected_hotspot(Scores(
+        names=["A"], plddt={"A": [np.array([0.9, 0.1]), np.array([0.8, 0.2])]},
+    ), "A:2")
+    hotspot["multiple_chains_rejected"] = rejected_hotspot(Scores(
+        names=["AB"], plddt={"AB": [np.array([0.9, 0.1])]},
+    ), "A:2")
+    many_samples = Scores(names=["A"], plddt={"A": [np.array([0.9, 0.1])]})
+    native = tuple(SamplePrediction(SampleKey(str(index), 17), source, ()) for index in range(2))
+    many_samples.bind_predictions((StatePrediction("A", native, native[0].key),), producer="literal", request_id="many-native-samples")
+    hotspot["multiple_bound_native_samples_rejected"] = rejected_hotspot(many_samples, "A:2")
+    copies = Scores(names=["AA"], plddt={"AA": [0.5]}, per_proto_scores={"A": [[0.9, 0.1], [0.8, 0.2]]})
+    hotspot["copy_B2"] = measured("second copy", target_hotspot_plddt(copies, "chain:B:2")["AA"], 0.2)
+    hotspot["both_copies_2"] = measured("both copies", target_hotspot_plddt(copies, "protomer:A:2")["AA"], 0.15)
+    old = Scores(names=["A"], plddt={"A": [0.5]}, per_proto_scores={"A": [[0.9, 0.1]]})
+    hotspot["retained_old_projection_rejected"] = rejected_hotspot(Scores.merge([
+        old, Scores(names=["A"], plddt={"A": [0.3]}),
+    ]), "A:2")
+    old.per_residue.protomer_origins["A"] = ScoreOrigin("boltz", "stale-request")
+    old.bind_producer("boltz", "current-request")
+    hotspot["different_request_rejected"] = rejected_hotspot(old, "A:2")
+    receipt["hotspot"] = hotspot
+
+    percent = Scores(names=["A"])
+    percent.per_residue.publish("plddt", "A", [np.full(2, 80.)], unit="percent", axes=(Axis("unmapped_position"),))
+    percent.per_residue.protomer_plddt = {"A": [np.full(2, 80.)]}
+    percent.per_residue.protomer_metrics = {"A": {"plddt": [np.full(2, 80.)]}}
+    merged = Scores.merge([percent, Scores(names=["A"], plddt={"A": [0.1]})])
+    units = {}
+    units["original_percent_hotspot_A2"] = measured("percent protomer hotspot", target_hotspot_plddt(percent, "A:2")["A"], 0.8)
+    for label, scores in (("merged", merged), ("clone_filter", merged.clone().filter_by_oligomer(["A"]))):
+        report = build_standard_score_snapshot(scores)
+        units[label] = {
+            "overall": measured(label + " overall", plddt(scores)["A"], 0.1),
+            "protomer_mean": measured(label + " protomer mean", report["per_residue_plddt_mean"], 0.8),
+            "raw_protomer": measured(label + " raw projection", scores.per_proto_scores["A"][0], [0.8, 0.8]).tolist(),
+            "unit": scores.per_residue.units["plddt"],
+        }
+    data = DataStore(output / "retained-protomer-store")
+    blob = snapshot_scores(merged, data)
+    data.persist((blob,))
+    cold = restore_scores(blob, DataStore(data.root), output / "retained-protomer-restored").clone().filter_by_oligomer(["A"])
+    units["cold_report"] = measured("cold retained projection", build_standard_score_snapshot(cold)["per_residue_plddt_mean"], 0.8)
+    replacement = percent.clone()
+    replacement.plddt = {"A": [0.1]}
+    units["legacy_property_report"] = measured("property retained projection", build_standard_score_snapshot(replacement)["per_residue_plddt_mean"], 0.8)
+    canonical_summary = Scores(names=["A"])
+    canonical_summary.overall.publish("plddt", "A", [0.1], unit="fraction")
+    canonical_merge = Scores.merge([percent, canonical_summary])
+    units["canonical_summary_report"] = measured("canonical summary retained projection", build_standard_score_snapshot(canonical_merge)["per_residue_plddt_mean"], 0.8)
+    measured("canonical summary overall", plddt(canonical_merge)["A"], 0.1)
+    measured("source projection unchanged", percent.per_proto_scores["A"][0], [80., 80.])
+    receipt["retained_protomer_units"] = units
+
+    sidecar_dir = output / "current-pae-sidecar"
+    sidecar_dir.mkdir()
+    structure = sidecar_dir / "step_000_ABC_model.cif"
+    structure.write_bytes(source.read_bytes())
+    confidence = sidecar_dir / "step_000_ABC_confidences.json"
+    payload = {"token_res_ids": [label.residue_index for label in positions],
+               "token_chain_ids": [label.chain_id for label in positions],
+               "pae": np.full((len(positions), len(positions)), 2.).tolist()}
+    confidence.write_text(json.dumps(payload))
+    current = Scores(names=["ABC"], pae={"ABC": [2.]}, complex_paths={"ABC": structure})
+    matrices = _resolve_residue_level_pae_matrices(current, oligo_name="ABC")
+    if len(matrices) != 1 or matrices[0].shape != (172, 172):
+        raise RuntimeError("Current matching sidecar did not supply one 172x172 matrix")
+    measured("current sidecar matrix", matrices[0], np.full((172, 172), 2.))
+    sidecar = {
+        "matrices": len(matrices), "shape": list(matrices[0].shape),
+        "pae_min": measured("current sidecar PAE minimum", pae_min(current, chain_a="A", chain_b="B")["ABC"], 2.),
+        "ipsae": measured("current sidecar ipSAE", ipsae(current, chain_a="A", chain_b="B")["ABC"], 0.7382241251517785),
+        "interface_pae": measured("current sidecar interface PAE", compute_interface_pae(
+            current, chain_a="A", chain_b="B",
+        )["ABC"], 2.),
+    }
+    if len(_resolve_residue_level_pae_matrices(current.clone().filter_by_oligomer(["ABC"]), oligo_name="ABC")) != 1:
+        raise RuntimeError("Clone/filter lost the current sidecar publication")
+    sidecar["rejected"] = []
+    mismatched = current.clone()
+    mismatched.overall.origins = {"pae": {"ABC": ScoreOrigin("af3", "new-request")}}
+    unknown = Scores(names=["ABC"], pae={"ABC": [2.]}, complex_paths={"ABC": structure}, origins={})
+    old_artifact_boundary = current.clone()
+    old_artifact_boundary.artifacts.origins = {}
+    old_artifact_boundary.bind_producer("af3", "known-request")
+    # Represent a pre-provenance snapshot: a known current metric request does
+    # not retroactively attest the retained structure's unknown publication.
+    old_artifact_boundary.artifacts.origins = {}
+    unrelated = Scores(names=["A"], plddt={"A": [0.7]})
+    if len(_resolve_residue_level_pae_matrices(Scores.merge([current, unrelated]), oligo_name="ABC")) != 1:
+        raise RuntimeError("Unrelated assembly publication suppressed the current sidecar")
+    for label, scores in (
+        ("stale_structure_after_merge", Scores.merge([current, Scores(names=["ABC"], pae={"ABC": [2.]})])),
+        ("different_request", mismatched), ("unknown_boundary", unknown),
+        ("unknown_structure_publication", old_artifact_boundary),
+    ):
+        if _resolve_residue_level_pae_matrices(scores, oligo_name="ABC"):
+            raise RuntimeError(f"Unproven PAE sidecar was accepted: {label}")
+        sidecar["rejected"].append(label)
+    for label, changed in (
+        ("incomplete_matrix", {**payload, "pae": [[2.]]}),
+        ("wrong_residue_labels", {**payload, "token_chain_ids": ["Z"] * 172}),
+    ):
+        confidence.write_text(json.dumps(changed))
+        if _resolve_residue_level_pae_matrices(current, oligo_name="ABC"):
+            raise RuntimeError(f"Invalid PAE sidecar was accepted: {label}")
+        sidecar["rejected"].append(label)
+    confidence.write_text(json.dumps(payload))
+    ordered_matrix = np.arange(172 * 172, dtype=float).reshape(172, 172)
+    confidence.write_text(json.dumps({**payload, "pae": ordered_matrix.tolist()}))
+    ordered = _resolve_residue_level_pae_matrices(current, oligo_name="ABC")[0]
+    measured("sidecar aggregated labels to physical order", ordered, ordered_matrix)
+    sidecar["physical_order_entries"] = [float(ordered[0, 1]), float(ordered[1, 0])]
+    confidence.write_text(json.dumps(payload))
+    # The exported alias structure must have the same bytes as the native
+    # structure to which the sidecar is adjacent.
+    alias_root = output / "alias-sidecar"
+    alias_structure = alias_root / "structures/evaluators/af3/step_000_ABC_model.cif"
+    alias_structure.parent.mkdir(parents=True)
+    native_dir = alias_root / "raw_model_results/evaluators/af3/alphafold3/step_000_ABC"
+    native_dir.mkdir(parents=True)
+    native_structure = native_dir / "step_000_ABC_model.cif"
+    native_structure.write_bytes(source.read_bytes())
+    (native_dir / "step_000_ABC_confidences.json").write_text(json.dumps(payload))
+    alias_structure.write_bytes(source.read_bytes())
+    alias_scores = Scores(names=["ABC"], pae={"ABC": [2.]}, complex_paths={"ABC": alias_structure})
+    if len(_resolve_residue_level_pae_matrices(alias_scores, oligo_name="ABC")) != 1:
+        raise RuntimeError("Matching exported-alias sidecar was rejected")
+    alias_structure.write_bytes(source.read_bytes() + b"\n# different publication\n")
+    if _resolve_residue_level_pae_matrices(alias_scores, oligo_name="ABC"):
+        raise RuntimeError("Mismatched exported/native coordinates were accepted")
+    sidecar["rejected"].append("exported_native_structure_mismatch")
+    alias_structure.write_bytes(source.read_bytes())
+    data = DataStore(output / "current-sidecar-store")
+    blob = snapshot_scores(current, data)
+    data.persist((blob,))
+    cold = restore_scores(blob, DataStore(data.root), output / "current-sidecar-restored", preserve_paths=True)
+    if len(_resolve_residue_level_pae_matrices(cold, oligo_name="ABC")) != 1:
+        raise RuntimeError("Cold preserve-path read lost the current publication")
+    sidecar["cold_preserve_paths"] = "one matrix; publication and structure origins retained"
+    # Explicit, independently labelled direct matrices keep priority over sidecars.
+    direct = current.clone()
+    axis = Axis("residue", tuple(positions))
+    direct.residue_pair.publish("pae", "ABC", [np.full((172, 172), 3.)], unit="angstrom", axes=(axis, axis))
+    sidecar["direct_matrix_priority"] = measured("direct PAE priority", pae_min(direct, chain_a="A", chain_b="B")["ABC"], 3.)
+    receipt["pae_sidecar"] = sidecar
     return receipt
 
 

@@ -119,6 +119,11 @@ CPU evidence and remaining scientific boundaries are recorded in the
 的摘要与位点量可以共存，原生样本保留明确身份。Confidence 选区使用观测自身
 的行、列轴；旧映射不能覆盖 canonical 轴。Loss、快照和表达式标量共享显式单位
 换算，原始 percent provenance 保留。归档 request 身份通过 `ScoreOrigin` 恢复。
+同次发布的 protomer 残基观测优先供 hotspot 使用；单链唯一无标签数组只保留
+旧位置语义，不生成 canonical 轴。PAE 摘要可消费与本次发布及结构匹配的完整
+sidecar；结构来源随 artifact 保存，未知或跨请求来源不得补齐。合并保留的
+protomer pLDDT 按来源单位换算，防止新摘要的 fraction 单位套到旧 percent 数值。
+验收和撤回的旧 PASS 范围见[第二轮审查修复](architecture_convergence.md#scoped-score-second-review-fixes)。
 
 数值评分的唯一 owner 是 [`evaluators/scores.py`](../astrolabe/evaluators/scores.py) 的 `Scores`：整体、逐残基/原生位点、残基对分别存储，结构位于 `artifacts`。`CoreEvaluation.scores`、Loss 和阶段读取共享这个合同。旧 `StandardScores` 仅为弃用导入别名，旧字段仅做委派投影；不再有第二个扁平存储类。原生轴可以是 residue/token/atom，未验证标签保持缺失，原生分布的辅助轴保留。详见[合同与迁移边界](development/08_evaluator_score_execution.md#canonical-scoped-scores)及[本批验收](architecture_convergence.md#scoped-score-migration)。
 

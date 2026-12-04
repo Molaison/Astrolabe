@@ -42,11 +42,24 @@ pLDDT/PAE/PDE 在同一发布中同时有整体摘要和位点量时，默认优
 percent/fraction/angstrom 单位转换消费值。Loss、默认快照、调用标量及表达式
 使用同一换算，pLDDT 的消费值为 fraction。`read` 和持久记录保留原始值及
 percent provenance；已声明 fraction 的生产者不再次缩放，不按数值大小猜单位。
+合并保留的 protomer pLDDT/命名 pLDDT 按来源单位换算到目标 scope 的单位，
+旧对象的数值和 provenance 保持原样；兼容属性替换也执行此换算。
 缺失或部分置信度不能作为 0 进入普通 confidence Loss。
 选区 Loss 逐条读取观测自身的 canonical 轴，分别构建行、列索引；已有 canonical
 轴时，旧 `residue_order` 不得覆盖。缺标签、重复标签或选中位置缺失直接拒绝。
-派生 PAE 消费者按两条轴分别投影到结构中的物理残基顺序；已有标量或
-unsupported 发布时，不从更早的 sidecar 恢复矩阵。
+hotspot 首先消费同次发布、覆盖所选链副本的 protomer 残基观测；整体摘要或
+无标签 assembly 数组不能屏蔽这些观测。缺少此投影时，assembly 残基数组须有
+canonical 轴。唯一例外为单链、单条、无标签的旧数组，且不能绑定多个原生
+样本；沿用其既有位置语义，但不发布新的残基标签或样本身份。
+派生 PAE 消费者按两条轴分别投影到结构中的物理残基顺序。同次发布的 PAE
+摘要可与完整的当前 sidecar 共存：核对 score/结构发布来源、原生与交付结构
+内容、矩阵完整性和残基覆盖，再将 sidecar 聚合得到的标签重排到物理结构顺序。
+旧请求的结构、未知发布边界、不同内容、残缺或缺位点的 sidecar 均不补齐当前
+摘要；missing/unsupported 也不能由 sidecar 补成已观测值。
+新发布的 `ScoreOrigin.publication_id` 仅标识一个 Scores 发布容器，不是 request、
+SampleKey 或 residue 轴；clone/filter/merge 和持久化保留它。结构来源单独保存在
+`artifacts.origins`，避免新摘要重新给旧结构绑定来源。旧记录缺少这些字段时
+保留未知值，不能通过恢复或合并补造发布来源。
 逐样本 Loss 从 canonical scope 取指标，并核对其原始 artifact 与 sample
 坐标一致；现有选择、等样本归约和接受策略由原 owner 保持。
 

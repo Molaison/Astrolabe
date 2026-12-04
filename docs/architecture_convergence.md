@@ -2456,6 +2456,12 @@ scripts/validation/scoped_scores_cpu.py
 <a id="scoped-score-review-fixes"></a>
 ### Independent-review fixes — 2026-12-04
 
+**Second-review correction:** the R3–R5 commands below exercised their recorded
+inputs, but did not qualify scalar-plus-protomer hotspot precedence, a current
+scalar-plus-sidecar PAE publication, or retained protomer units after merge.
+All three failed at `a399a6a`. The former broad A2/F6/G2/G3/G6 PASS claims are
+withdrawn below; current evidence is [R6–R8](#scoped-score-second-review-fixes).
+
 Source parent: `9ea0eca` (initial implementation `575cee8`, archive follow-up
 `aee7c2d`), same `codex/arch-six-scores` worktree. The former archive-constructor
 claim and blanket confidence acceptance were false: the exact review inputs
@@ -2558,7 +2564,7 @@ installed, no failed attempt was counted as another sample, and old logs remain.
 
 | Gate | Status | Evidence / remaining boundary |
 | --- | --- | --- |
-| A2 | PASS | R3/R5: scopes, producer/request, raw units, explicit sample/axes and real downstream Loss/report/scalars |
+| A2 | FAIL | R3/R5 covered the listed inputs only; second review reproduced three consumer regressions at a399a6a. Superseded by R6 below |
 | A5 | BLOCKED | R3: replacement, value reuse and cold restore pass; selective per-consumer dependency cache remains unimplemented by its owner |
 | B1 | PASS | Pre-edit branch/worktree/Beads/owner inventory; existing scopes, provenance, readers, Loss and CLI reused |
 | B5 | PASS | Compatibility writes delegate to the same scopes; replacement clears stale metadata; original native/legacy boundaries remain documented |
@@ -2572,15 +2578,164 @@ installed, no failed attempt was counted as another sample, and old logs remain.
 | F3 | PASS | git diff --check and staged diff check; only owned source/validation/docs staged, no runtime/vendor/test artifacts |
 | F4 | BLOCKED | Current affected docs/API/commands updated; pre-existing flat-dataclass test assumptions remain for integration owner, unit-test edits/runs prohibited |
 | F5 | PASS | R3–R5 exercise real entry behavior, literal negative/zero cases and cold consumers, not file existence or hashes |
-| F6 | PASS | Four reported defects corrected; sibling audit and inherited cache/native/test boundaries named |
+| F6 | FAIL | The prior sibling audit missed the three second-review cases; the class-wide closure claim is withdrawn. Superseded by R6 below |
 | G1 | PASS | Implemented changes plus real CLI/generated-structure execution |
-| G2 | PASS | Sibling replacement, units, legacy writes, native crops, hotspot and derived PAE covered as listed above |
-| G3 | PASS | Original exact failures retained; corrected results match expected values/baseline without fallback or synthetic inference |
+| G2 | FAIL | Earlier hotspot/PAE/unit checks did not exercise co-publication and retained projections. Superseded by the explicit R6 audit below |
+| G3 | FAIL | Original exact cases passed, but consumer precedence and retained-unit root causes remained at a399a6a. Superseded by R6 below |
 | G5 | PASS | Read existing completed slot; no re-dispatch, retry of unknown work or mutation-attempt changes |
-| G6 | PASS | Commands, input/env, results and explicit unverified boundaries recorded here and in receipts |
+| G6 | FAIL | R3–R5 logs remain valid; blanket consumer acceptance and audit coverage overstated their evidence. Superseded by R6–R8 below |
 
 A1/A3/A4/A6, B2–B4, C1–C6, D1–D5, E1/E2/E4/E6–E9 and G4 are N/A:
 no new backend/CLI/config/device/scheduling, scientific comparison or delivered
 design collection. Native model/GPU/cluster behavior, numerical equivalence of
 new model inference, performance, full crash recovery and the inherited unit
 suite remain unverified. No unit tests or hash checks were written or run.
+
+<a id="scoped-score-second-review-fixes"></a>
+### Second independent-review fixes — 2026-12-04
+
+Source parent: `a399a6a5db008f6ace0ae3bad52fdefcea6fa24d`, same active
+`codex/arch-six-scores` branch in `/tmp/astrolabe-six/scores`. This receipt
+supersedes the broad R3–R5 PASS claims identified above. R1–R5 remain evidence
+for their exact historical inputs only. The following are engineering
+counterexamples with declared literal confidence values; the 9TP coordinates
+are real, but the constant PAE matrix is not a new model prediction.
+
+The owning surfaces are `Scores.merge`, compatibility field replacement,
+`target_hotspot_plddt`, the shared derived-PAE resolver, and the existing
+snapshot codec. Branch/worktree and Beads inventory retained the existing
+owners (`Astrolabe-8pm.5.1`, `Astrolabe-8pm.5.2`, `Astrolabe-8pm.8.1`
+remain OPEN). No new backend, registry, task, search loop or CLI was added.
+
+| Exact counterexample | Observed at a399a6a | Corrected public consumer result |
+| --- | --- | --- |
+| `plddt={'A':[0.5]}, per_proto_scores={'A':[[0.9,0.1]]}`, hotspot A:2 | scalar-summary rejection | 0.1; same result with an unlabelled assembly vector present |
+| One unlabelled `[0.9,0.1]` array, one chain, hotspot A:2 | verified-axis rejection | 0.1, including an overall summary-component array; no canonical labels added |
+| 9TP A85/B87/CCD C, PAE scalar 2.0 plus matching full 172×172 sidecar | zero matrices | one matrix; `pae_min(A,B)=2.0` Å, ipSAE 0.7382241251517785, interface PAE 2.0 Å |
+| Percent array/protomer/named protomer `[80,80]`, then fraction scalar 0.1 | overall 0.1 but protomer report 80.0, raw 80 with fraction unit | overall 0.1; retained raw projections and report means 0.8 with fraction unit; original percent source remains 80/percent |
+
+Fresh publications have a `ScoreOrigin.publication_id` and independent
+`artifacts.origins`. These identify one publication container, not a request,
+sample or residue axis. Merge freezes metric, protomer and structure origins
+before combining other metadata; clone/filter and the existing scoped snapshot
+carry them. Old scoped payloads without these optional fields still restore,
+but missing structure/publication provenance stays unknown. Known request and
+producer identity can establish compatibility; explicit conflicting requests
+always fail. A new scalar never gives the retained old structure a new origin.
+
+Retained protomer pLDDT and named pLDDT are converted from each source's actual
+declared unit to the merged scope's unit. Legacy pLDDT replacement uses the same
+conversion helper. This preserves old source arrays and the existing first
+protomer/last named-metric merge policy; it does not choose a different sample.
+
+The hotspot audit covered summary/vector plus protomer data, clone/filter,
+chain:B versus protomer:A over repeated A copies, multiple unlabelled series,
+multiple physical chains, multiple bound native samples, stale retained
+projections and explicit conflicting requests. Protomer observations must
+cover all selected copies. Assembly-level residue observations still require
+their verified canonical axis; the sole single-chain legacy vector retains
+its position convention without gaining labels or native sample identity.
+
+The PAE audit covered `pae_min`, ipSAE, interface PAE and their shared resolver.
+A current direct matrix takes precedence over a sidecar. The sidecar path must
+bind the published structure; exported and native structure bytes must agree,
+the token matrix must be full and finite, and aggregated labels must cover the
+physical polymer residues. The aggregation's returned labels, including its
+lexical ordering, are projected into structure order. Stale structure after a
+new PAE scalar, different request, unknown publication or structure origin,
+incomplete matrix, wrong residue labels and exported/native mismatch all reject.
+An unrelated assembly merge, clone/filter, and a cold read preserving the
+original paths continue to consume the current sidecar.
+
+**R6 — CPU SIF generated-structure and public Loss/Score counterexamples, exit 0.**
+Executed on f102 from `/tmp` with the existing Python 3.11.14, NumPy 1.26.4,
+Biopython 1.86 and OmegaConf 2.3.0; no queue, GPU or package installation:
+
+```bash
+/xcf26/zpzeng/.gh_container/envs/_gh_apptainer/bin/apptainer exec --cleanenv \
+  --bind /tmp:/tmp --bind /xcf26:/xcf26 \
+  --env PYTHONPATH=/tmp/astrolabe-six/scores:/xcf26/zpzeng/.gh_container/envs/astrolabe-startup-deps-20261106 \
+  --env OMP_NUM_THREADS=1 --env OPENBLAS_NUM_THREADS=1 \
+  /xcf26/zpzeng/.gh_container/images/Astrolabe_a13_schema_runtime_20261118.sif \
+  /alphafold3_venv/bin/python \
+  /tmp/astrolabe-six/scores/scripts/validation/scoped_scores_cpu.py \
+  --output /tmp/astrolabe-six/scores/.score-acceptance/second-review/scoped-final-v3 \
+  --review-archive /tmp/astrolabe-scores-independent.ZeR9mC/refold
+```
+
+The existing `GeneratedStructureEvaluator.evaluate_core` path still measures
+the original 9TP coordinates: B-factor mean 83.85216735253756, >80 accepted,
+>90 rejected, and the same value after stage snapshot and fresh-store restore.
+The 172-site/172×172 measured distances and original request/sample bindings
+survive. The retained completed 9TP archive is read with its original af3
+request; it contains no native confidence values and is not counted as a new
+prediction. R3's exact axis/unit/merge/replacement/native-crop counterexamples
+also run in R6. Outputs are
+`.score-acceptance/second-review/scoped-final-v3/receipt.json` and
+`.score-acceptance/second-review/scoped-final-v3.log`; the nested
+`review_counterexamples.second_review` records the new cases. The receipt's
+commit is the source parent; this run includes this fix's working-tree diff.
+
+**R7 — real public CPU sequence CLI, exit 0.** From `/tmp`, reuse the existing
+Python 3.11.10 environment and the same declared PYTHONPATH/OMP/OPENBLAS values:
+
+```bash
+/xcf26/zpzeng/miniconda/envs/alphafold3/bin/python -m astrolabe.cli run \
+  -t profiling_cpu_example --seed 17 \
+  --overrides 'task_name=score_contract_eval_only out_dir=/tmp/astrolabe-six/scores/.score-acceptance/second-review/sequence steps=0 profiling.enabled=false raw_model_results_dir=/tmp/astrolabe-six/scores/.score-acceptance/second-review/sequence-raw'
+```
+
+`sequence.log` and `sequence/score_contract_eval_only/001_run/scores.csv` under
+the same evidence directory retain one accepted initial row, unchanged
+20-residue sequence and `A.fraction=weighted_score=0.1`. Saved configuration
+and provenance remain alongside the CSV. This is sequence scoring, not model
+inference. The original failures are retained in `second-review/before.log`;
+`scoped-01`, `scoped-02`, `scoped-final` and `scoped-final-v2` are intermediate engineering
+replays, not extra scientific samples. The final replay also covers canonical
+overall-only publication after percent protomer data; its report mean is 0.8.
+The percent-source hotspot also returns 0.8. A nonconstant 172×172 sidecar
+with physical-order values `arange(172*172)` survives aggregation's lexical
+residue ordering and the projection back to physical order; entries (0,1) and
+(1,0) remain 1 and 172 respectively.
+The retained first-review public API command
+`bash /tmp/astrolabe-six/scores/.score-acceptance/review-fixes/review-counterexamples.sh`
+also exited 0 in the host CPU environment; `second-review/public-api.log`
+records its original axis, unit, scope and completed-archive results.
+
+**R8 — hygiene and owned diff.** `git diff --check` and the staged diff check
+pass. Only the three source owners, existing CPU validation workflow and three
+affected development documents are part of this fix. Runtime artifacts remain
+ignored. Commit stays on the same branch; no main integration, push, vendor
+edit, subagent or Beads state change is part of this delivery.
+
+| Gate | Status | Evidence and scope |
+| --- | --- | --- |
+| A2 | PASS | R6: actual public hotspot/PAE/report consumers, source/sample/axis/structure boundaries, generated-structure entry and cold archive reads |
+| A5 | BLOCKED | R6 replacement and cold reuse pass; selective per-consumer dependency caching remains outside this fix, with its original owner |
+| B1 | PASS | Pre-edit branches/worktrees and three existing Beads tasks inspected; existing Score, Loss and codec owners reused |
+| B5 | PASS | Legacy field replacement and scoped codec delegate to the existing owner; old metadata restores as unknown rather than gaining an axis/publication |
+| C7 | BLOCKED | R6 completed-slot and fresh-store reads pass; native interruption/unknown-dispatch recovery was not executed |
+| D6 | PASS | R6/R7 retain source parent, exact input/env/seed distinction, new origin metadata, saved CLI config/provenance/CSV and output paths |
+| D7 | PASS | R6/R7 executed outside the repository from declared existing environments and bundled input |
+| E3 | PASS | Literal metrics, real coordinate measurements, old archive and sequence CLI remain separate contexts; no new native sample inferred |
+| E5 | PASS | Counterexample table states baseline, literal inputs, consumer and exact corrected values; no scientific/performance claim |
+| F1 | PASS | Scores owns scope/protomer/artifact provenance and conversion; existing derived-PAE consumer and snapshot codec reused |
+| F2 | PASS | Same score branch/worktree retained; other worktrees/main are unchanged |
+| F3 | PASS | R8 owned diff and staged whitespace check; runtime, tests, vendor and other task changes excluded |
+| F4 | BLOCKED | Affected contract, mental model and ledger corrected; inherited flat-dataclass test migration remains for the integrator, with unit tests prohibited in this task |
+| F5 | PASS | R6/R7 verify actual values, rejection, stage and restore behavior, beyond file existence or exit codes |
+| F6 | PASS | All three reported regressions and the listed sibling paths fixed/checked; prior false PASS claims explicitly withdrawn |
+| G1 | PASS | Implemented code and executed public CPU/SIF consumers plus real CLI/generated-structure path |
+| G2 | PASS | Explicit hotspot/sidecar/unit sibling cases listed above and retained in R6's receipt |
+| G3 | PASS | All three failures retained at a399a6a; corrected counterexamples pass without model fallback or invented inference |
+| G5 | PASS | Existing completed archive read only; no unknown-work retry, new prediction or production attempt modification |
+| G6 | PASS | This receipt distinguishes literal confidence, measured coordinates, CLI behavior and the unverified boundaries below |
+
+A1/A3/A4/A6, B2–B4, C1–C6, D1–D5, E1/E2/E4/E6–E9 and G4 are N/A:
+no new backend/config/CLI/device/scheduling, benchmark, delivered design
+collection or remote execution. Native Boltz/AF3/other model inference, GPU,
+cluster behavior, native numerical equivalence, throughput and complete crash
+recovery remain unverified. A cold read with preserved original sidecar paths
+does not qualify exporting sidecars into a new directory. Unit tests and hash
+checks were neither written nor run; the old cache/native/test boundaries do
+not represent remaining instances of these three consumer regressions.

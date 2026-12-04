@@ -670,6 +670,8 @@ def _decode_value(
             allowed.extend((prior, prior - {"evaluator_alias", "scalar_scores"}))
         elif kind == "DerivedStructure":
             allowed.append(_LEGACY_DERIVED_STRUCTURE_FIELDS)
+        elif kind == "ScoreOrigin":
+            allowed.append(expected - {"publication_id"})
         if not isinstance(members, dict) or set(members) not in allowed:
             raise ValueError("evaluator evidence fields changed")
         return factory(**{
@@ -786,6 +788,7 @@ def snapshot_scores(
         "availability": tuple((metric, subject, status) for (metric, subject), status in scores.availability.items()),
         "sample_artifacts": scores.artifacts.samples,
         "selected_predictions": scores.artifacts.selected_predictions,
+        "structure_origins": scores.artifacts.origins,
     }))
     extensions.sort(key=lambda item: item[0])
     if scores.complex_poses is not None and not (
@@ -1019,14 +1022,16 @@ def _restore_scores(
         restored = Scores(**{name: values[name] for name in expected_fields}, _normalized=True)
     else:
         expected = {"schema", "overall", "per_residue", "residue_pair", "origins", "availability", "sample_artifacts", "selected_predictions"}
-        if not isinstance(scoped, dict) or set(scoped) != expected or scoped["schema"] != "astrolabe.scores/scoped-v1":
+        if (not isinstance(scoped, dict) or set(scoped) not in (expected, expected | {"structure_origins"})
+                or scoped["schema"] != "astrolabe.scores/scoped-v1"):
             raise ValueError("Invalid scoped score contract wire metadata")
         evidence = {name: values[name] for name in expected_fields[12:]}
         restored = Scores(
             names=values["names"], overall=scoped["overall"], per_residue=scoped["per_residue"],
             residue_pair=scoped["residue_pair"], origins=scoped["origins"],
             availability={(metric, subject): status for metric, subject, status in scoped["availability"]},
-            artifacts=ScoreArtifacts(values["complex_paths"], values["complex_poses"], scoped["sample_artifacts"], scoped["selected_predictions"]),
+            artifacts=ScoreArtifacts(values["complex_paths"], values["complex_poses"], scoped["sample_artifacts"], scoped["selected_predictions"],
+                                     scoped.get("structure_origins", {})),
             **evidence,
         )
     for row in extensions:

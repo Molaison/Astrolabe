@@ -2,6 +2,7 @@ from collections.abc import Sequence
 import json
 import logging
 from numbers import Integral
+from pathlib import Path
 
 import numpy as np
 import sys
@@ -13,7 +14,7 @@ from astrolabe.core.chain_resolution import (
     resolve_selector_chain_ids,
 )
 from astrolabe.evaluators.confidence_sidecar import resolve_af3_confidence_path
-from astrolabe.evaluators.scores import confidence_scale
+from astrolabe.evaluators.scores import ScoreOrigin, confidence_scale, same_score_publication
 from astrolabe.loss_config import resolve_confidence_selectors
 from astrolabe.losses.base import loss_registry
 from astrolabe.losses.sample_confidence import selected_sample_confidence
@@ -188,8 +189,52 @@ def _resolve_plddt_arrays_for_selector(eval_result, *, oligo_name: str, selector
         return []
 
     publication = eval_result.confidence.read("plddt", oligo_name)
+    if ("plddt", oligo_name) in eval_result.availability:
+        publication.require()
+    origin = eval_result.metric_origin(publication.scope, "plddt", oligo_name)
+    ordered_chain_ids = chain_ids_for_oligo(oligo_name)
+    chain_slots = {}
+    proto_counts = {}
+    for chain_id, proto in zip(ordered_chain_ids, str(oligo_name)):
+        chain_slots[chain_id] = (proto, proto_counts.get(proto, 0))
+        proto_counts[proto] = proto_counts.get(proto, 0) + 1
+
+    # The legacy projection already describes protomer residue positions. An
+    # assembly summary or unmapped assembly vector must not suppress it, but a
+    # retained projection from another publication cannot repair a newer score.
+    resolved = []
+    for chain_id in chain_ids:
+        proto, occurrence = chain_slots[chain_id]
+        records = eval_result.per_residue.protomer_observations("plddt", proto)
+        proto_origin = eval_result.protomer_origin("plddt", proto, oligo_name)
+        if occurrence >= len(records) or not same_score_publication(origin, proto_origin):
+            break
+        observation = records[occurrence].metric
+        array = np.asarray(observation.values, dtype=float)
+        if array.ndim != 1 or not array.size or not np.all(np.isfinite(array)):
+            raise ValueError("target_hotspot_plddt requires complete protomer residue observations")
+        resolved.append(array * confidence_scale("plddt", observation.unit))
+    if len(resolved) == len(chain_ids):
+        return resolved
+
     if publication.observations or ("plddt", oligo_name) in eval_result.availability:
         records = publication.require()
+        # Preserve the sole single-chain legacy vector without publishing a
+        # residue axis or inferring correspondence among multiple native samples.
+        if len(records) == len(ordered_chain_ids) == 1:
+            observation = records[0].metric
+            array = np.asarray(observation.values)
+            native_samples = {(record.producer, record.request_id, record.sample)
+                              for record in eval_result.per_residue.native
+                              if record.subject == oligo_name and record.metric.name in eval_result.confidence.native_names["plddt"]}
+            native_samples.update((artifact.producer, artifact.request_id, artifact.sample)
+                                  for artifact in eval_result.artifacts.samples if artifact.assembly == oligo_name)
+            if (array.ndim == 1 and all(axis.labels is None and axis.kind in {"unmapped_position", "summary_component"}
+                                       for axis in observation.axes)
+                    and len(native_samples) <= 1
+                    and (origin.publication_id is not None
+                         or (origin.producer is not None and origin.request_id is not None))):
+                return [array * confidence_scale("plddt", observation.unit)]
         if publication.scope != "per_residue":
             raise ValueError("target_hotspot_plddt requires per-residue confidence, not a scalar summary")
         arrays = []
@@ -209,27 +254,7 @@ def _resolve_plddt_arrays_for_selector(eval_result, *, oligo_name: str, selector
                 arrays.append(np.asarray(observation.values)[indices] * confidence_scale("plddt", observation.unit))
         return arrays
 
-    per_proto_scores = eval_result.per_residue.protomer_plddt or {}
-    ordered_chain_ids = chain_ids_for_oligo(oligo_name)
-    chain_slots: dict[str, tuple[str, int]] = {}
-    proto_counts: dict[str, int] = {}
-    for chain_id, proto_name in zip(ordered_chain_ids, str(oligo_name)):
-        occ = proto_counts.get(proto_name, 0)
-        chain_slots[chain_id] = (proto_name, occ)
-        proto_counts[proto_name] = occ + 1
-
-    resolved: list[np.ndarray] = []
-    for chain_id in chain_ids:
-        proto_name, occ = chain_slots.get(chain_id, (None, None))
-        if proto_name is None:
-            continue
-        proto_scores = per_proto_scores.get(proto_name) or []
-        if occ is None or occ >= len(proto_scores):
-            continue
-        resolved.append(np.asarray(proto_scores[occ], dtype=float) * confidence_scale(
-            "plddt", eval_result.per_residue.units.get("plddt", "fraction"),
-        ))
-    return resolved
+    return []
 
 
 def _mean_summary_array(
@@ -512,6 +537,8 @@ def _maybe_get_global_config_value(name: str):
 def _load_af3_residue_level_pae_matrices(
     oligo_name: str, *, structure_path=None
 ) -> list[np.ndarray]:
+    if structure_path is None or not Path(structure_path).name.endswith("_model.cif"):
+        return []
     raw_model_results_dir = _maybe_get_global_config_value("raw_model_results_dir")
     step_value = _maybe_get_global_config_value("step")
     step_value = 0 if step_value is None else int(step_value)
@@ -525,10 +552,20 @@ def _load_af3_residue_level_pae_matrices(
     if confidence_path is None:
         return []
 
+    # Filename discovery alone cannot bind another request's coordinates.
+    native_path = confidence_path.with_name(confidence_path.name.removesuffix("_confidences.json") + "_model.cif")
+    if (not native_path.is_file() or not Path(structure_path).is_file()
+            or native_path.read_bytes() != Path(structure_path).read_bytes()):
+        return []
+
     try:
         with confidence_path.open("r", encoding="utf-8") as handle:
             confidence_finegrain = json.load(handle)
-        pae_residue, _ = pae_residue_aggregation(
+        token_count = len(confidence_finegrain["token_res_ids"])
+        if (len(confidence_finegrain["token_chain_ids"]) != token_count
+                or np.asarray(confidence_finegrain["pae"]).shape != (token_count, token_count)):
+            return []
+        pae_residue, residue_labels = pae_residue_aggregation(
             confidence_finegrain["token_res_ids"],
             confidence_finegrain["token_chain_ids"],
             confidence_finegrain["pae"],
@@ -543,8 +580,15 @@ def _load_af3_residue_level_pae_matrices(
         return []
 
     arr = np.asarray(pae_residue, dtype=float)
-    if arr.ndim != 2 or arr.shape[0] != arr.shape[1] or arr.shape[0] < 2:
+    if (arr.ndim != 2 or arr.shape[0] != arr.shape[1] or arr.shape[0] < 2
+            or not np.all(np.isfinite(arr))):
         return []
+    physical = _structure_residue_order(structure_path)
+    labels = [(str(chain), int(position)) for chain, position in residue_labels]
+    if not set(physical) <= set(labels) or arr.shape != (len(labels), len(labels)):
+        return []
+    indices = [labels.index(label) for label in physical]
+    arr = arr[np.ix_(indices, indices)]
     return [arr]
 
 
@@ -553,8 +597,9 @@ def _resolve_residue_level_pae_matrices(eval_result, *, oligo_name: str) -> list
     if publication.observations or ("pae", oligo_name) in eval_result.availability:
         records = publication.require()
         if publication.scope != "residue_pair":
-            # A later scalar must not revive a historical matrix sidecar.
-            return []
+            # A current summary can coexist with a full current sidecar. The
+            # score and structure must belong to the same publication/request.
+            return _current_pae_sidecar(eval_result, oligo_name, publication.scope)
         structure_path = eval_result.artifacts.structures.get(oligo_name)
         matrices = []
         for record in records:
@@ -580,9 +625,16 @@ def _resolve_residue_level_pae_matrices(eval_result, *, oligo_name: str) -> list
                 matrix = matrix[np.ix_(*indices)]
             matrices.extend(_stack_pae_matrices([matrix]))
         return matrices
-    complex_paths = eval_result.artifacts.structures
+    return _current_pae_sidecar(eval_result, oligo_name, publication.scope)
+
+
+def _current_pae_sidecar(eval_result, oligo_name, scope):
+    origin = eval_result.metric_origin(scope, "pae", oligo_name)
+    structure_origin = eval_result.artifacts.origins.get(oligo_name, ScoreOrigin())
+    if not same_score_publication(origin, structure_origin):
+        return []
     return _load_af3_residue_level_pae_matrices(
-        str(oligo_name), structure_path=(complex_paths or {}).get(oligo_name)
+        str(oligo_name), structure_path=eval_result.artifacts.structures.get(oligo_name),
     )
 
 

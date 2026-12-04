@@ -12,6 +12,7 @@ import typing
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, ClassVar
+from uuid import uuid4
 
 import numpy as np
 
@@ -46,6 +47,24 @@ class ScoreOrigin:
     producer: str | None = None
     request_id: str | None = None
     definition: str = "evaluation view; native sample correspondence unavailable"
+    # One Scores publication, not a native sample, request or residue identity.
+    # Old snapshots leave this unknown rather than acquiring a fresh identity.
+    publication_id: str | None = None
+
+
+def same_score_publication(left: ScoreOrigin, right: ScoreOrigin) -> bool:
+    if ((left.producer is not None and right.producer is not None and left.producer != right.producer)
+            or (left.request_id is not None and right.request_id is not None and left.request_id != right.request_id)):
+        return False
+    if left.publication_id is not None and right.publication_id is not None:
+        return left.publication_id == right.publication_id
+    return (left.request_id is not None and left.request_id == right.request_id
+            and left.producer is not None and left.producer == right.producer)
+
+
+def _convert_plddt_series(values, source_unit, target_unit):
+    scale = confidence_scale("plddt", source_unit) / confidence_scale("plddt", target_unit)
+    return values if scale == 1 else [None if value is None else np.asarray(value) * scale for value in values]
 
 
 @dataclass(frozen=True)
@@ -77,6 +96,7 @@ class ScoreArtifacts:
     samples: tuple[ScoreArtifact, ...] = ()
     # Original native selection, never a claim about a later derived delivery.
     selected_predictions: dict[str, tuple[str | None, str, SampleKey]] = field(default_factory=dict)
+    origins: dict[str, ScoreOrigin] = field(default_factory=dict)
 
 
 @dataclass
@@ -307,7 +327,12 @@ class Scores:
         self.per_residue = per_residue if per_residue is not None else PerResidueScores()
         self.residue_pair = residue_pair if residue_pair is not None else ResiduePairScores()
         self.artifacts = artifacts if artifacts is not None else ScoreArtifacts()
-        self.origins = dict(origins or {})
+        if isinstance(self.artifacts, ScoreArtifacts) and not hasattr(self.artifacts, "origins"):
+            self.artifacts = copy(self.artifacts)
+            self.artifacts.origins = {}
+        publication_id = uuid4().hex if origins is None and not _normalized else None
+        self.origins = (dict(origins) if origins is not None else
+                        {name: ScoreOrigin(publication_id=publication_id) for name in self.names})
         self.availability = dict(availability or {})
         if score_contributions is not None or overall is None:
             self.score_contributions = score_contributions
@@ -331,9 +356,20 @@ class Scores:
             self.complex_poses = complex_poses
             if not _normalized:
                 self._normalize_legacy()
+        if publication_id is not None:
+            for assembly in self.artifacts.structures:
+                self.artifacts.origins.setdefault(assembly, self.origins.get(assembly, ScoreOrigin()))
         self.validate()
         if producer:
             self.bind_producer(producer)
+
+    def metric_origin(self, scope: str, metric: str, subject: str) -> ScoreOrigin:
+        return self.scopes[scope].origins.get(metric, {}).get(subject, self.origins.get(subject, ScoreOrigin()))
+
+    def protomer_origin(self, metric: str, protomer: str, assembly: str, *, named: bool = False) -> ScoreOrigin:
+        origins = (self.per_residue.protomer_metric_origins.get(protomer, {}) if named else
+                   self.per_residue.protomer_origins)
+        return origins.get(metric if named else protomer, self.origins.get(assembly, ScoreOrigin()))
 
     @property
     def scopes(self) -> dict[str, ScoreScope]:
@@ -436,6 +472,8 @@ class Scores:
             elif previous is not None:
                 origin = dataclasses.replace(previous, producer=producer, request_id=request_id)
             self.origins[name] = origin
+            if name in self.artifacts.structures:
+                self.artifacts.origins[name] = retain_declared(self.artifacts.origins.get(name), origin)
             for owner in self.scopes.values():
                 for metric, mapping in owner.metrics.items():
                     if mapping is not None and name in mapping:
@@ -445,8 +483,10 @@ class Scores:
                 mapping_origins = self.overall.origins.setdefault(metric, {})
                 mapping_origins[name] = retain_declared(mapping_origins.get(name), origin)
         requests = {context.request_id for context in self.origins.values()}
+        publications = {context.publication_id for context in self.origins.values()}
         origin = ScoreOrigin(producer, request_id if request_id is not None else
-                             next(iter(requests)) if len(requests) == 1 else None)
+                             next(iter(requests)) if len(requests) == 1 else None,
+                             publication_id=next(iter(publications)) if len(publications) == 1 else None)
         for proto in self.per_residue.protomer_plddt or {}:
             self.per_residue.protomer_origins[proto] = retain_declared(self.per_residue.protomer_origins.get(proto), origin)
         for proto, metrics in (self.per_residue.protomer_metrics or {}).items():
@@ -492,6 +532,7 @@ class Scores:
         result = dataclasses.replace(self, **scopes, artifacts=copy(self.artifacts))
         result.artifacts.structures = dict(self.artifacts.structures)
         result.artifacts.selected_predictions = dict(self.artifacts.selected_predictions)
+        result.artifacts.origins = dict(self.artifacts.origins)
         result.per_residue.protomer_origins = dict(self.per_residue.protomer_origins)
         result.per_residue.protomer_metric_origins = {proto: dict(mapping) for proto, mapping in self.per_residue.protomer_metric_origins.items()}
         declared = {member.name for member in fields(self)}
@@ -547,6 +588,7 @@ class Scores:
         result.per_residue.protomer_origins = {name: value for name, value in self.per_residue.protomer_origins.items() if name in protomers}
         result.per_residue.protomer_metric_origins = {name: value for name, value in self.per_residue.protomer_metric_origins.items() if name in protomers}
         result.artifacts.structures = {name: path for name, path in self.artifacts.structures.items() if name in allowed}
+        result.artifacts.origins = {name: origin for name, origin in self.artifacts.origins.items() if name in allowed}
         result.artifacts.samples = tuple(item for item in self.artifacts.samples if item.assembly in allowed)
         result.artifacts.selected_predictions = {name: value for name, value in self.artifacts.selected_predictions.items() if name in allowed}
         poses = self.artifacts.poses
@@ -589,6 +631,7 @@ class Scores:
             return results[0]
         result = cls(names=[])
         protomer_plddt, protomer_metrics, chain_pairs = {}, {}, {}
+        protomer_units, protomer_metric_units = {}, {}
         contributions = []
         poses = {}
         for item in results:
@@ -639,14 +682,21 @@ class Scores:
             for proto, values in (item.per_residue.protomer_plddt or {}).items():
                 if proto not in protomer_plddt:
                     protomer_plddt[proto] = values
-                    result.per_residue.protomer_origins[proto] = item.per_residue.protomer_origins.get(proto, ScoreOrigin())
+                    assembly = next((name for name in item.names if proto in name), "")
+                    result.per_residue.protomer_origins[proto] = item.protomer_origin("plddt", proto, assembly)
+                    protomer_units[proto] = item.per_residue.units.get("plddt", "fraction")
             for proto, metrics in (item.per_residue.protomer_metrics or {}).items():
                 protomer_metrics.setdefault(proto, {}).update(metrics)
                 for metric in metrics:
-                    result.per_residue.protomer_metric_origins.setdefault(proto, {})[metric] = item.per_residue.protomer_metric_origins.get(proto, {}).get(metric, ScoreOrigin())
+                    assembly = next((name for name in item.names if proto in name), "")
+                    result.per_residue.protomer_metric_origins.setdefault(proto, {})[metric] = item.protomer_origin(metric, proto, assembly, named=True)
+                    if metric == "plddt":
+                        protomer_metric_units[proto] = item.per_residue.units.get(metric, "fraction")
             chain_pairs.update(item.overall.chain_pair_metrics or {})
             contributions.extend(normalize_score_contributions(item.score_contributions))
             result.artifacts.structures.update(item.artifacts.structures)
+            for assembly in item.artifacts.structures:
+                result.artifacts.origins[assembly] = item.artifacts.origins.get(assembly, ScoreOrigin())
             result.artifacts.samples += item.artifacts.samples
             result.artifacts.selected_predictions.update(item.artifacts.selected_predictions)
             item_poses = item.artifacts.poses
@@ -654,7 +704,18 @@ class Scores:
                 poses.update(item_poses.poses if hasattr(item_poses, "poses") else item_poses)
             result.origins.update(item.origins)
             result.availability.update(item.availability)
-        result.per_residue.protomer_plddt = protomer_plddt or None
+        # Retained projections can outlive their assembly summary. Convert from
+        # each source's declared unit to the destination scope's effective unit.
+        unit = result.per_residue.units.get("plddt", "fraction")
+        if protomer_plddt or protomer_metric_units:
+            result.per_residue.units["plddt"] = unit
+        result.per_residue.protomer_plddt = {
+            proto: _convert_plddt_series(values, protomer_units[proto], unit)
+            for proto, values in protomer_plddt.items()
+        } or None
+        for proto, source_unit in protomer_metric_units.items():
+            protomer_metrics[proto] = dict(protomer_metrics[proto])
+            protomer_metrics[proto]["plddt"] = _convert_plddt_series(protomer_metrics[proto]["plddt"], source_unit, unit)
         result.per_residue.protomer_metrics = protomer_metrics or None
         result.overall.chain_pair_metrics = chain_pairs or None
         result.score_contributions = contributions or None
@@ -685,6 +746,7 @@ class Scores:
     @complex_paths.setter
     def complex_paths(self, value):
         self.artifacts.structures = value
+        self.artifacts.origins = {name: self.origins.get(name, ScoreOrigin()) for name in value or {}}
 
     @property
     def complex_poses(self):
@@ -907,6 +969,17 @@ def _ranked_metric_property(metric: str, detailed_scope: str, rank: int):
         # A legacy replacement declares no canonical axis or unit metadata.
         # Do not attach the previous publication's labels/percent unit to it.
         for owner in (scores.overall, scores.scopes[detailed_scope]):
+            if metric == "plddt" and owner is scores.per_residue:
+                source_unit = owner.units.get(metric, "fraction")
+                if owner.protomer_plddt is not None:
+                    owner.protomer_plddt = {proto: _convert_plddt_series(values, source_unit, "fraction")
+                                           for proto, values in owner.protomer_plddt.items()}
+                if owner.protomer_metrics is not None:
+                    owner.protomer_metrics = {
+                        proto: {name: _convert_plddt_series(values, source_unit, "fraction") if name == "plddt" else values
+                                for name, values in metrics.items()}
+                        for proto, metrics in owner.protomer_metrics.items()
+                    }
             owner.axes.pop(metric, None)
             owner.origins.pop(metric, None)
             if mapping:
