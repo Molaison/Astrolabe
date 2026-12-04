@@ -178,6 +178,13 @@ def validate_execution_selection(cfg: Any) -> SearchAlgorithm | None:
     """Validate trajectory/search routing before planning or model execution."""
 
     algorithm = selected_search_target(cfg)
+    if selects_proposal_only(cfg) and (
+        algorithm is not None or cfg.get("recovery") is not None
+    ):
+        raise ValueError(
+            "proposal_only=true (--proposal-only) requires a run without search "
+            "or recovery. Set proposal_only=false or remove search and recovery."
+        )
     beam_search = _mapping_field(cfg, "beam_search")
     if algorithm is not None:
         if algorithm in (SearchAlgorithm.FEYNMAN_KAC, SearchAlgorithm.MCTS):

@@ -3120,5 +3120,16 @@ missing components fail before output. Planning and execution share
 initialization, one default-stage initial evaluation or validated cache reuse,
 one bounded batch or single proposal and its receipt followed by return. It omits
 trajectory stages, proposal evaluation and candidate acceptance.
+The shared `configuration.validate_execution_selection` boundary rejects
+`proposal_only=true` with any explicitly selected search algorithm or non-null
+recovery configuration. The CLI flag only sets the same effective configuration;
+CLI composition, startup validation, planning and search dispatch consume that
+single conflict condition before rendering or execution.
+Third-fix CPU replay on `Astrolabe-8pm.9.1` verified the same exit-2 diagnostic
+for beam and durable recovery through explain, print-config/dry-run and real run
+with both proposal-only spellings. Conflicting requests wrote no stdout and
+created no requested output directories. The valid two-proposal sequential
+batch retained identical CLI/config plans and effective YAML, including its
+`proposals.json` return. Native proposal generation was not run in this check.
 These descriptions establish no native-model, concurrency,
 numerical-equivalence or performance evidence.

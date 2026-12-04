@@ -796,10 +796,11 @@ def _cmd_run(ns: argparse.Namespace, *, configure=None) -> int:
         with open_dict(cfg):
             OmegaConf.update(cfg, "profiling.enabled", True, force_add=True)
     if getattr(ns, "proposal_only", False):
-        if cfg.get("search") is not None or cfg.get("recovery") is not None:
-            raise ValueError("--proposal-only requires a run without search or recovery.")
         with open_dict(cfg):
             cfg.proposal_only = True
+
+    from astrolabe.configuration import validate_execution_selection
+    validate_execution_selection(cfg)
 
     from astrolabe.initializers.config import normalize_construction_config
     normalize_construction_config(cfg)

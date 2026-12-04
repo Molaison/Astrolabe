@@ -327,6 +327,8 @@ PyRosetta、Torch/JAX 或其他可选 backend 的 import 拖垮。
 `selects_proposal_only` 选择函数，只描述初始化、默认阶段的初评估、一次有界
 提案及 `proposals.json` 回执；未配置 proposal batch 时描述单次提案和
 `proposal.json`。回执写出后返回，不进入优化轮次、评估提案或接受候选。
+两种写法都由 `validate_execution_selection` 拒绝与显式 `search.algorithm`
+或非 null 的 `recovery` 配置组合，在计划、配置输出和实际派发前返回同一冲突诊断。
 Feynman-Kac、MCTS、缺失必需字段和无效组件在计划输出前报错。RNA 计划和执行
 共用固定 AF3 seed、起始序列、初始化方式和 reference selection 的静态约束。
 

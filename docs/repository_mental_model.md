@@ -251,6 +251,10 @@ unsupported or contradictory overrides before constructing a model. Equivalent
 controls can share a public name only when their semantics match; native
 translation stays with the backend. A sampling count is not a mutation count,
 and an inference recycle count is not an optimizer step count.
+`configuration.validate_execution_selection` owns the conflict between
+`proposal_only=true` and an explicit search algorithm or non-null recovery
+configuration. CLI flags translate into that same configuration before validation;
+planning, startup and dispatch reuse the boundary.
 
 `component_config.merge_component_config` merges defaults and an alias before
 resolving its interpolations into an independent snapshot. That is appropriate
