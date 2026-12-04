@@ -345,9 +345,13 @@ initializer、decision context、component registry 和 output helper
   scores.csv
   logs/
   structures/
-  sequences/
+  sequences/       # internal native-input/MSA workspace, not final sequence delivery
   raw_model_results/   # 仅当显式/回退到 run dir 时
 ```
+
+`sequences/` 保留给需要磁盘 FASTA、YAML、MSA 或模板的 Evaluator 使用。最终设计
+序列由 `scores.csv`、接受记录和对应 summary 提供；不要把整个工作区当作交付
+清单。
 
 关键 consumer：
 

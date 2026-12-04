@@ -507,8 +507,8 @@ GPU、外部 daemon 或网络的任务，在 expensive run 前做一个缩小 st
 
 1. 进程退出状态为 0；
 2. run 日志含 `Pipeline completed successfully`；
-3. run 目录存在 `config.yaml`、`scores.csv`、`structures/`、`sequences/` 和
-   `logs/`（具体 backend 可能有额外 raw artifacts）；
+3. run 目录存在 `config.yaml`、`scores.csv`、`structures/` 和 `logs/`
+   （具体 backend 可能有额外 raw artifacts）；
 4. `scores.csv` 非空，step、stage、oligo 和 decision 记录与配置相符；
 5. 结构/序列文件非空且数量与任务合同相符；
 6. 没有把失败目录、部分重试目录或仅有日志的目录当作成功结果。
@@ -521,10 +521,14 @@ GPU、外部 daemon 或网络的任务，在 expensive run 前做一个缩小 st
 │   ├── config.yaml
 │   ├── scores.csv
 │   ├── structures/
-│   ├── sequences/
+│   ├── sequences/      # internal native-input/MSA workspace, if used
 │   └── logs/
 └── runs.lock
 ```
+
+顶层 `sequences/` 是部分 Evaluator 的原生输入、MSA、模板和中间文件工作区，
+不是最终设计序列的交付合同。最终序列从 `scores.csv`、接受记录及对应 summary
+读取。
 
 大模型临时中间物默认分配到 `/tmp/gh_<run_name>`，`/tmp` 不可用时才退回 run
 目录内的 `raw_model_results/`；自动管理的目录在成功后清理、失败时保留。需要
