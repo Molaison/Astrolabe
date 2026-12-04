@@ -826,18 +826,21 @@ def _cmd_run(ns: argparse.Namespace, *, configure=None) -> int:
 
     explain = bool(getattr(ns, "explain", False))
     if explain or ns.dry_run:
+        from astrolabe.design.repeats import materialize_repeat, plan_repeat_runs
         from astrolabe.startup_validation import validate_startup_config
 
+        preview_repeats = planned_repeats if planned_repeats is not None else plan_repeat_runs(cfg)
         preview_messages = []
-        validate_startup_config(
-            cfg, check_dependencies=False, resolve_environment=False,
-            preview_messages=preview_messages,
-        )
+        for repeat in preview_repeats:
+            validate_startup_config(
+                materialize_repeat(cfg, repeat), check_dependencies=False, resolve_environment=False,
+                preview_messages=preview_messages,
+            )
         for message in preview_messages:
             print(f"[astrolabe] {message}", file=sys.stderr)
         from astrolabe.planning import build_execution_plan
 
-        plan = build_execution_plan(cfg, repeats=planned_repeats, gpus=gpus)
+        plan = build_execution_plan(cfg, repeats=preview_repeats, gpus=gpus)
     if planned_repeats is not None:
         for repeat in planned_repeats:
             gpu = f", GPU {gpus[repeat.index % len(gpus)]}" if gpus is not None else ""

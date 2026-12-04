@@ -946,7 +946,7 @@ def _run_rna_scientific_composition(
     )
     from astrolabe.design.runtime import ContractConflict, Runtime
     from astrolabe.design.store import DataStore, design_codec
-    from astrolabe.evaluators.utils import construct_evaluators, _merge_conf_with_defaults
+    from astrolabe.evaluators.utils import construct_evaluators
     from astrolabe.mutators.base import build_mutators
     from astrolabe.utils.base import construct_standard_input
     from run import initialize_global_config, setup_protomers
@@ -959,17 +959,9 @@ def _run_rna_scientific_composition(
         if initialization == "archived":
             start = args.beam_search.archived_starts[int(args.beam_search.get("archived_start", 0))]
         args.seqs.A = _bivalent_start_statement(initialization, args.seqs, start)
-    _validate_sequence_statements({name: statement for name, statement in args.seqs.items()
-                                   if not bivalent or name != "A"})
-    selection = _execution_selection(args)
+    selection = _validate_static_inputs(args, bivalent=bivalent)
     evaluator_alias = selection["evaluator"]
     mutator_alias = selection["mutator"]
-    af3_conf = _merge_conf_with_defaults(args.evaluator, "alphafold3",
-                                       args.evaluator.evaluator_terms[evaluator_alias], alias=evaluator_alias)
-    if int(af3_conf.num_seeds) != 1:
-        raise ValueError("Archived RNA beam search uses exactly one fixed AF3 seed")
-    if args.get("reference_selection") is not None:
-        raise ValueError("RNA beam search re-predicts its starting sequence; remove reference_selection")
 
     output = Path(out_dir).expanduser().resolve()
     args._set_flag("allow_objects", True)
@@ -1375,7 +1367,7 @@ def _run_rna_scientific_composition(
 
 
 def _archived_start_options(search, repeat, initialization):
-    start = repeat.start if repeat.start is not None else search.get("start")
+    start = repeat.start if repeat is not None and repeat.start is not None else search.get("start")
     archived_starts = search.get("archived_starts")
     archived_start = search.get("archived_start", 0)
     if start is not None and initialization != "archived":
@@ -1438,7 +1430,27 @@ def _execution_selection(cfg):
     return dict(evaluator=evaluator, mutator=mutator, requested_oligo=requested, oligo=oligo)
 
 
-def execution_plan_settings(cfg) -> dict:
+def _validate_static_inputs(cfg, *, bivalent):
+    """Check native RNA inputs without initializing sequences or models."""
+    from astrolabe.component_config import merge_component_config
+
+    _validate_sequence_statements({name: statement for name, statement in cfg.seqs.items()
+                                   if not bivalent or name != "A"})
+    selection = _execution_selection(cfg)
+    alias = selection["evaluator"]
+    # Only the seed constraint is needed here. Unrelated environment paths
+    # remain lazy for read-only planning and resolve at the evaluator boundary.
+    af3_conf = merge_component_config(cfg.evaluator, "alphafold3",
+                                      cfg.evaluator.evaluator_terms[alias],
+                                      resolve=False, family="evaluator")
+    if int(af3_conf.num_seeds) != 1:
+        raise ValueError("Archived RNA beam search uses exactly one fixed AF3 seed")
+    if cfg.get("reference_selection") is not None:
+        raise ValueError("RNA beam search re-predicts its starting sequence; remove reference_selection")
+    return selection
+
+
+def execution_plan_settings(cfg, *, repeat=None) -> dict:
     """Resolve the configured controls shared by preview and execution."""
     if cfg is None or not hasattr(cfg, "get"):
         raise TypeError("cfg must be a composed configuration")
@@ -1483,11 +1495,22 @@ def execution_plan_settings(cfg) -> dict:
     else:
         raise ValueError("cfg.search.measurement must be confidence or bivalent_geometry")
 
+    starts, index = _archived_start_options(search, repeat, initialization)
+    if measurement == "bivalent_geometry":
+        start = starts[int(index)] if initialization == "archived" and starts else None
+        _bivalent_start_statement(initialization, cfg.seqs, start)
+    if repeat is not None:
+        if repeat.output is None:
+            raise ValueError("RepeatRun.output is required for configured refinement")
+        if search.get("resume", False) and (repeat.total != 1 or repeat.index != 0):
+            raise ValueError("search.resume=true requires exactly one repeat")
+    selection = _validate_static_inputs(cfg, bivalent=measurement == "bivalent_geometry")
+
     return dict(**_branching_policy_settings(width, proposals_per_parent,
                                              max_evaluations, proposal_request_budget),
                 measurement=measurement, initialization=initialization,
                 objective_weights=objective_weights,
-                **_execution_selection(cfg))
+                **selection)
 
 
 def run_configured_refinement(cfg, repeat: RepeatRun) -> dict:
@@ -1501,7 +1524,7 @@ def run_configured_refinement(cfg, repeat: RepeatRun) -> dict:
 
     if not isinstance(repeat, RepeatRun):
         raise TypeError("repeat must be a design.repeats.RepeatRun")
-    controls = execution_plan_settings(cfg)
+    controls = execution_plan_settings(cfg, repeat=repeat)
     search = cfg.search
     width = controls["width"]
     proposals_per_parent = controls["proposals_per_parent"]
@@ -1536,20 +1559,10 @@ def run_configured_refinement(cfg, repeat: RepeatRun) -> dict:
                 translated.seqs = {}
             translated.seqs[target] = value
 
-    if measurement == "bivalent_geometry" and initialization == "archived" and archived_starts is None:
-        raise ValueError(
-            "archived bivalent_geometry refinement requires start or archived_starts"
-        )
     objective_weights = controls["objective_weights"]
 
     output = repeat.output
-    if output is None:
-        raise ValueError("RepeatRun.output is required for configured refinement")
     resume = search.get("resume", False)
-    if type(resume) is not bool:
-        raise ValueError("search.resume must be boolean")
-    if resume and (repeat.total != 1 or repeat.index != 0):
-        raise ValueError("search.resume=true requires exactly one repeat")
 
     persisted = copy.deepcopy(cfg)
     selected_start = None

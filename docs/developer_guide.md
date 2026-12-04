@@ -313,11 +313,18 @@ PyRosetta、Torch/JAX 或其他可选 backend 的 import 拖垮。
 所有 runtime consumer 只读组合后的 config。
 
 `astrolabe run --explain` 只输出自然语言执行计划并退出，不启动模型、worker 或
-分配运行目录。计划读取同一份组合配置及 repeat selection，并标出每条陈述的
-配置字段或解析 owner。内容覆盖初始化、各阶段 Mutator 顺序、原生样本设置、
+分配运行目录。计划通过执行端的 `materialize_repeat` 逐次应用 seed、start、
+初始序列和输出路径，再解析该 repeat 的配置引用，并标出每条陈述的配置字段
+或解析 owner。内容覆盖初始化、各阶段 Mutator 组合、原生样本设置、
 提案和评估预算、Evaluator、Loss 表达式、排名、beam/pool、并行限制、停止
 条件与输出位置。依赖当前候选的选区、突变位点数和自动 pool selection 明示
-为 unavailable。Feynman-Kac、MCTS、缺失必需字段和无效组件在计划输出前报错。
+为 unavailable。缺失的环境变量保留原始引用并标出 unavailable，不阻止预览；
+已知字段仍独立解析。Evaluator 的 samples、recycles 和 diffusion_steps 通过
+推理参数合同显示为后端实际消费的字段名，包括嵌套字段。
+`proposal_batch.mode: sequential` 或 `stack` 按阶段顺序传递编辑；`pool` 和
+`unordered` 从同一父状态独立准备提案，再由 supply owner 合并与抽样。
+Feynman-Kac、MCTS、缺失必需字段和无效组件在计划输出前报错。RNA 计划和执行
+共用固定 AF3 seed、起始序列、初始化方式和 reference selection 的静态约束。
 
 | 调用 | stdout | stderr | 执行模型 |
 |---|---|---|---|
