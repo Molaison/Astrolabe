@@ -210,6 +210,13 @@ def _run_worker(request, python_bin, evidence_dir=None):
     from contextlib import nullcontext
     from astrolabe.propka_runtime import endpoint_worker_env
 
+    kind = request["kind"]
+    env = endpoint_worker_env(kind)
+    if kind in {"proton", "design"}:
+        # These settings belong to the isolated worker, including native
+        # feature preparation and its HBPLUS subprocesses.
+        env.update(HBPLUS_PATH=str(request["proton_config"]["hbplus_bin"]),
+                   EV6_HIS_PROB_THR="0.30", EV6_ACID_PROB_THR="0.06")
     workspace = (tempfile.TemporaryDirectory(prefix="astrolabe-ph-endpoint-")
                  if evidence_dir is None else nullcontext(evidence_dir))
     with workspace as directory:
@@ -219,7 +226,7 @@ def _run_worker(request, python_bin, evidence_dir=None):
             json.dump(request, stream, allow_nan=False, indent=2)
         proc = subprocess.run([str(python_bin), "-B", str(Path(__file__).resolve()),
                                str(source), str(root / "result.json")],
-                              cwd=root, env=endpoint_worker_env(request["kind"]), capture_output=True, text=True)
+                              cwd=root, env=env, capture_output=True, text=True)
         if evidence_dir is not None:
             (root / "stdout.log").write_text(proc.stdout)
             (root / "stderr.log").write_text(proc.stderr)
@@ -227,7 +234,7 @@ def _run_worker(request, python_bin, evidence_dir=None):
             path = root / "worker_failure.json"
             diagnostic = json.loads(path.read_text()) if path.is_file() else {}
             detail = diagnostic.get("error") or proc.stderr[-12000:] or proc.stdout[-2000:]
-            raise RuntimeError(f"{request['kind']} worker exited {proc.returncode}: {detail}")
+            raise RuntimeError(f"{kind} worker exited {proc.returncode}: {detail}")
         return json.loads((root / "result.json").read_text())
 
 
@@ -431,9 +438,6 @@ def _rosetta_worker(request):
 def _init_endpoint_proton(cfg):
     repo = Path(cfg["repo_path"])
     sys.path[:0] = [str(repo / "foundry/src"), str(repo / "foundry/models/mpnn/src")]
-    os.environ["HBPLUS_PATH"] = str(cfg["hbplus_bin"])
-    os.environ["EV6_HIS_PROB_THR"] = "0.30"
-    os.environ["EV6_ACID_PROB_THR"] = "0.06"
     import torch
     from mpnn.potts_inference import load_model, _resolve_device
     from mpnn.transforms.feature_aggregation.token_encodings import POTTS_MPNN_V6_TOKEN_ENCODING

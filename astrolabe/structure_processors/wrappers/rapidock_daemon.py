@@ -4,13 +4,12 @@
 from __future__ import annotations
 
 import argparse
-import json
 import pathlib
 import sys
-from typing import Any, Dict
 
 from astrolabe.model_execution import KernelStages, kernel_handler
 from astrolabe.mutators.state_protocol import file_reference
+from astrolabe.stdio_daemon import json_line_stdout, serve_json_lines
 
 try:
     from .rapidock_runtime import build_rapidock_runtime
@@ -18,7 +17,7 @@ except ImportError:
     from rapidock_runtime import build_rapidock_runtime
 
 
-_PROTOCOL_STDOUT = sys.stdout
+_PROTOCOL_STDOUT = None  # Optional stream for in-process callers.
 
 
 def _parse_args() -> argparse.Namespace:
@@ -31,20 +30,6 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--device")
     parser.add_argument("--isolated-bytecode-prefix")
     return parser.parse_args()
-
-
-def _write(obj: Dict[str, Any]) -> None:
-    _PROTOCOL_STDOUT.write(json.dumps(obj) + "\n")
-    _PROTOCOL_STDOUT.flush()
-
-
-def _error_response(message: Dict[str, Any], exc: Exception) -> Dict[str, Any]:
-    return {
-        "type": "error",
-        "id": message.get("id"),
-        "error_type": type(exc).__name__,
-        "message": str(exc),
-    }
 
 
 def _create_runtime_handler(runtime, device):
@@ -80,6 +65,11 @@ def _create_runtime_handler(runtime, device):
 
 def main() -> int:
     args = _parse_args()
+    with json_line_stdout() as protocol:
+        return _serve(args, protocol if _PROTOCOL_STDOUT is None else _PROTOCOL_STDOUT)
+
+
+def _serve(args, output) -> int:
     if args.isolated_bytecode_prefix is not None and (
         getattr(sys, "pycache_prefix", None) != args.isolated_bytecode_prefix
         or not sys.dont_write_bytecode
@@ -121,53 +111,29 @@ def main() -> int:
         # initialized or unadmitted runtime as ready.
         load_error = f"{type(exc).__name__}: {exc}"
 
-    for raw in sys.stdin:
-        line = raw.strip()
-        if not line:
-            continue
+    def dispatch(message):
+        message_type = message.get("type")
+        if message_type == "ping":
+            status = runtime.status()
+            if load_error is not None:
+                status = dict(status, model_ready=False, message=load_error)
+            return {"type": "pong", **status}
+        if message_type != "dock":
+            raise ValueError(f"unknown type: {message_type}")
 
-        message: Dict[str, Any] = {}
-        try:
-            decoded = json.loads(line)
-            if not isinstance(decoded, dict):
-                raise ValueError("JSONL request must be an object.")
-            message = decoded
-            message_type = message.get("type")
-            if message_type == "ping":
-                status = runtime.status()
-                if load_error is not None:
-                    status = dict(status, model_ready=False, message=load_error)
-                _write(
-                    {
-                        "type": "pong",
-                        "id": message.get("id"),
-                        **status,
-                    }
-                )
-                continue
-            if message_type == "shutdown":
-                _write({"type": "ok", "id": message.get("id"), "message": "bye"})
-                return 0
-            if message_type != "dock":
-                raise ValueError(f"unknown type: {message_type}")
+        if handler is None:
+            raise RuntimeError(f"RAPiDock model is not ready: {load_error}")
+        response = handler({"operation": "infer", "payload": message,
+                            "random_state": {}})
+        if not response["ok"]:
+            return {"type": "error", "error_type": response["error_type"],
+                    "message": response["error"]}
+        for result in response["result"]:
+            for candidate in result["candidates"]:
+                candidate["reference"] = file_reference(candidate["peptide_pdb"])
+        return {"type": "result", "results": response["result"]}
 
-            if handler is None:
-                raise RuntimeError(f"RAPiDock model is not ready: {load_error}")
-            response = handler({"operation": "infer", "payload": message,
-                                "random_state": {}})
-            if not response["ok"]:
-                _write({"type": "error", "id": message.get("id"),
-                        "error_type": response["error_type"],
-                        "message": response["error"]})
-            else:
-                for result in response["result"]:
-                    for candidate in result["candidates"]:
-                        candidate["reference"] = file_reference(candidate["peptide_pdb"])
-                _write({"type": "result", "id": message.get("id"),
-                        "results": response["result"]})
-        except Exception as exc:
-            _write(_error_response(message, exc))
-    return 0
+    return serve_json_lines(dispatch, output=output, redirect_stdout_to_stderr=False)
 
 
 if __name__ == "__main__":

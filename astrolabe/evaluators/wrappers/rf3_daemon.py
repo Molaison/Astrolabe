@@ -7,7 +7,6 @@ import os
 import random
 import subprocess
 import sys
-from contextlib import nullcontext, redirect_stdout
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +17,8 @@ import numpy as np
 _ASTROLABE_ROOT = str(Path(__file__).resolve().parents[3])
 if _ASTROLABE_ROOT not in sys.path:
     sys.path.insert(0, _ASTROLABE_ROOT)
+
+from astrolabe.stdio_daemon import serve_json_lines
 
 _REQUEST_ONLY_META_KEYS = frozenset(
     {
@@ -89,11 +90,6 @@ def _accepts_keyword(callable_obj: Any, keyword: str) -> bool:
     return keyword in signature.parameters
 
 
-def _write(obj: dict[str, Any]) -> None:
-    sys.stdout.write(json.dumps(obj) + "\n")
-    sys.stdout.flush()
-
-
 def _capture_rng_state():
     import torch
 
@@ -127,25 +123,12 @@ def main() -> int:
     engine_cache: dict[str, dict[str, Any]] = {}
     bound_request, provider_report = None, None
 
-    for raw in sys.stdin:
-        line = raw.strip()
-        if not line:
-            continue
-        try:
-            message = json.loads(line)
-        except json.JSONDecodeError as exc:
-            _write({"type": "error", "message": f"invalid json: {exc}"})
-            continue
-
+    def dispatch(message):
+        nonlocal bound_request, provider_report
         msg_type = message.get("type")
-        if msg_type == "shutdown":
-            _write({"type": "ok", "message": "bye"})
-            return 0
         if msg_type != "infer":
-            _write({"type": "error", "message": f"unknown type: {msg_type}"})
-            continue
+            return {"type": "error", "message": f"unknown type: {msg_type}"}
 
-        request_id = str(message.get("id") or "")
         config = dict(message.get("config") or {})
         config.pop("python_bin", None)
         for key in _REQUEST_ONLY_META_KEYS:
@@ -154,15 +137,11 @@ def main() -> int:
             config.pop("fallback_conformer_to_input_coords", None)
         repo_path = config.pop("repo_path", None)
         if not repo_path:
-            _write(
-                {
-                    "type": "result",
-                    "id": request_id,
-                    "status": "failed",
-                    "error": "ValueError: RF3 config requires `repo_path`.",
-                }
-            )
-            continue
+            return {
+                "type": "result",
+                "status": "failed",
+                "error": "ValueError: RF3 config requires `repo_path`.",
+            }
 
         try:
             provider_request = message.get("execution_provider")
@@ -170,33 +149,29 @@ def main() -> int:
                 raise ValueError("RF3 provider changed after the first model initialization")
             cache_key = _config_cache_key({"repo_path": str(repo_path), **config})
             cached = engine_cache.get(cache_key)
-            # A provider may print its activation lines to stdout. Keep the
-            # existing JSON request protocol distinct from those diagnostics.
-            diagnostics = redirect_stdout(sys.stderr) if provider_request else nullcontext()
             if cached is None:
                 from astrolabe.evaluators.runtime_stages import resident_engine_kernel
 
-                with diagnostics:
-                    if provider_request is None:
-                        build_engine = _load_rf3_inference_engine(repo_path)
-                    else:
-                        _require_stock_repo(repo_path, provider_request)
+                if provider_request is None:
+                    build_engine = _load_rf3_inference_engine(repo_path)
+                else:
+                    _require_stock_repo(repo_path, provider_request)
 
-                        def build_engine(**settings):
-                            import rosettafold3_opt
+                    def build_engine(**settings):
+                        import rosettafold3_opt
 
-                            engine_cls = _load_rf3_inference_engine(repo_path, patched_interpreter=True)
-                            engine = engine_cls(**settings)
-                            _require_patched_engine(rosettafold3_opt, engine)
-                            return engine
+                        engine_cls = _load_rf3_inference_engine(repo_path, patched_interpreter=True)
+                        engine = engine_cls(**settings)
+                        _require_patched_engine(rosettafold3_opt, engine)
+                        return engine
 
-                    activation_request = provider_request if provider_report is None else None
-                    engine, kernel = resident_engine_kernel(
-                        build_engine, config, provider_request=activation_request,
-                    )
-                    if activation_request is not None:
-                        provider_report = kernel.metadata["execution_provider"]
-                        bound_request = provider_request
+                activation_request = provider_request if provider_report is None else None
+                engine, kernel = resident_engine_kernel(
+                    build_engine, config, provider_request=activation_request,
+                )
+                if activation_request is not None:
+                    provider_report = kernel.metadata["execution_provider"]
+                    bound_request = provider_request
                 cached = {
                     "engine": engine,
                     "kernel": kernel,
@@ -218,32 +193,28 @@ def main() -> int:
                 run_kwargs["add_missing_atoms"] = bool(
                     message.get("add_missing_atoms", True)
                 )
-            with diagnostics:
-                replace_selections = message.get("ground_truth_conformer_replace")
-                if replace_selections:
-                    from astrolabe.evaluators.wrappers.rf3_conformer import prepare_replaced_conformers
+            replace_selections = message.get("ground_truth_conformer_replace")
+            if replace_selections:
+                from astrolabe.evaluators.wrappers.rf3_conformer import prepare_replaced_conformers
 
-                    prepare_replaced_conformers(run_kwargs, replace_selections)
-                cached["kernel"](run_kwargs)
+                prepare_replaced_conformers(run_kwargs, replace_selections)
+            cached["kernel"](run_kwargs)
             evidence = {}
             if os.environ.get("ASTROLABE_MODEL_REQUEST_TRACE_PATH"):
                 evidence["runtime_lifecycle"] = cached["kernel"].metadata["runtime_lifecycle"]
-            _write({
-                "type": "result", "id": request_id, "status": "success",
+            return {
+                "type": "result", "status": "success",
                 **({"execution_provider": provider_report} if provider_report is not None else {}),
                 **evidence,
-            })
+            }
         except Exception as exc:
-            _write(
-                {
-                    "type": "result",
-                    "id": request_id,
-                    "status": "failed",
-                    "error": f"{type(exc).__name__}: {exc}",
-                }
-            )
+            return {
+                "type": "result",
+                "status": "failed",
+                "error": f"{type(exc).__name__}: {exc}",
+            }
 
-    return 0
+    return serve_json_lines(dispatch, legacy_controls=True, normalize_id=lambda value: str(value or ""))
 
 
 if __name__ == "__main__":
