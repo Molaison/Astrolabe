@@ -384,7 +384,95 @@ worker 的“不重复评分”以完整 `.score.json` 发布为界。发布前�
 旧 codec 内容仍由既有读取器解释，但旧运行不能跳过 owner/protocol 核对而直接续跑。
 历史科学输出和失败回执保持原身份。
 
+## Runtime 调用账本与轨迹检查点
+
+`Runtime` 只为显式指定 `root` 的实例写持久记录。普通 native 流程默认构造
+`root=None`，其 Runtime attempts 和 DataStore 只在当前进程存活；
+`ControlRun(runtime=None)` 也不提供跨进程恢复。普通轨迹只有选择
+`recovery.mode=durable` 时才使用 `OUT/.trajectory/journal.sqlite`。其它调用方
+是否持久，取决于其 owner 是否向 Runtime 提供持久 root，不能从输出目录或
+`execution.json` 是否存在推断。
+
+普通轨迹的首个 evaluator 调用使用 `native_prediction/0` 这一稳定轮次。Runtime
+先冻结请求、输入清单、组件身份、付费边界及 RNG before，写入 `reserved`；
+派发前先提交 `issued`。Sequence evaluator 返回后，Runtime 保存 typed result 和
+`RNGReceipt(before, after, protocol)`，再把 attempt 提交为 `completed`。恢复时，
+相同轮次和请求读取原 result，并恢复 after RNG，不再调用 evaluator。
+
+attempt 状态的含义如下。
+
+| 状态 | 含义和下一步 |
+| --- | --- |
+| `reserved` | 请求与预算边界已固定，外部调用尚未派发。相同绑定可以继续派发。 |
+| `issued` | 派发前已持久提交。尚无可验证终态时，不得再次发送。 |
+| `failed` | 原 owner 按其错误合同确认调用已终止。再次进入只返回 `RecordedFailure`。 |
+| `unknown` | 超时、断连、中断或终态记录失败使外部效果不确定。Runtime 拒绝重发，保留原预算占用。 |
+| `completed` | typed 结果与匹配的 RNG receipt 已提交，可按原请求重用。 |
+
+`issued` 与 `unknown` 不同。`Runtime.inspect_attempts(ROOT)` 是公共检查入口，
+直接读取已提交的真实状态，所以可在关闭模型 owner 后检查持久运行。`Runtime.attempts()`
+用于活动 Runtime 的恢复控制，会把尚未完成的 `issued` 投影为 `unknown`；
+下一次相同请求还会把磁盘状态提交为 `unknown` 并抛出 `OutcomeUnknown`。
+该方法用只读事务打开 journal，不执行 owner 操作或修改 attempt 行；它按注册 codec
+读取关联 payload，不需要构造执行 owner、模型或组件。
+
+`Runtime.reconcile(attempt_id)` 只调用该 attempt 所属组件的 `reconcile`。
+组件必须返回同一 attempt 的 `Reconciliation`；其 owner proof 必须匹配原 binding。
+完成或失败证明还必须携带与原 before、当前 scientific contract 匹配的 RNG receipt；
+完成证明必须引用可按该组件 result codec 解码的 result。缺少或不匹配的证明拒绝
+更新 attempt。Reconcile 只核验 owner 已观察到的终态，不调用 evaluator 或 mutator。
+没有 reconcile owner 或没有匹配证明时，非终态仍被围栏：原始磁盘记录可以仍为
+`issued`，活动 Runtime 会将其投影为 `unknown`；不会重发请求，也不会退还预算。
+
+`journal.sqlite` 中的 `attempt` 行只负责组件请求身份、付费边界、状态、结果引用
+与 RNG 收据。`checkpoint` 行另存 `trajectory/initial`、`trajectory/state/<digest>`
+等恢复边界；候选 checkpoint 保存已接受候选、Decision 历史、stage 引用、proposal
+供给游标和可恢复的 Mutator 状态。checkpoint 让搜索控制从已接受状态继续，attempt
+让科学调用避免重复或回收原结果。两类记录由 Runtime 写入同一 SQLite 文件，但
+职责不同。请求准备时的 `preflight` 只保存在活动 Runtime 内，并在恢复时从当前
+组件合同重新计算，不再写入没有读取方的 checkpoint。
+
+`control_journal.py` 保存更高一层的 policy 状态、pending request 和 Trial 结果/RNG
+回执。它处理 ask/tell 之间的中断，不替代 Runtime 的 component attempt。普通日志
+用于人读诊断，不证明调用是否发送或完成。`execution.json` 是终态摘要；每条
+attempt 记录都包含 component、boundary 和 status。只有 Runtime 有持久 `root`，且
+记录身份能匹配 `runtime.attempts()` 返回的持久记录时，摘要才会附上 attempt ID、
+work ID 和 call 名，并以持久记录的状态覆盖摘要状态。`root=None` 的进程生命周期
+运行不写这些 ID。原记录状态为 `failed` 且带有错误文本时，摘要会附上 `error`。
+显式重新评估记录会附上 `recovery`、`result_source=explicit_reevaluation` 和
+`budget_charge`。该摘要不是恢复授权。`execution_audit.json` 记录评估
+invocation、stage transition、cache reuse 和观察错误，也不是精确恢复账本。
+不要从日志或 audit 推断 issued 请求可以重发。
+
 ## 测试与验收标准
+
+需要验收 Runtime 账本时，先运行 typed CPU owner 生命周期探针，再运行真实
+Sequence evaluator 和现有 trajectory owner 回放；后者不构造替代搜索循环。
+为避免覆盖证据，两条命令都要求各自输出目录尚不存在。
+
+~~~bash
+python -B scripts/validation/runtime_journal_replay.py /tmp/runtime-journal-replay
+python -B verification/runtime_recovery/trajectory_replay.py run /tmp/trajectory-replay
+~~~
+
+第一条命令使用有限 CPU FunctionOperation 检查完成结果与 RNG 复用、已确认失败、子进程在 owner 回执后中断、
+issued 到 unknown 的状态迁移、owner binding 校验、未知调用预算，以及内存 Runtime。
+第二条命令通过公开 astrolabe run 入口比较无中断与中断恢复的接受状态、分数、
+RNG 和 CSV。它还检查完整结果复用、显式重评、恢复过程再次中断及 unknown 不重发。
+两条命令写入新建的 scratch 目录，不运行单元测试或哈希测试。
+
+需要查看现有 durable run 的真实 Runtime 状态时，调用公开检查入口：
+
+~~~python
+from astrolabe.design.runtime import Runtime
+
+attempts = Runtime.inspect_attempts("OUT/.trajectory")
+for attempt in attempts:
+    print(attempt.identity, attempt.key.work_id, attempt.key.named_round, attempt.status)
+~~~
+
+该方法读取已提交状态，且不构造执行 owner。issued 会保持为 issued；
+运行中的 Runtime.attempts() 则将该状态投影成 unknown，供恢复控制使用。
 
 以下是既有 CI 和恢复检查清单，不代替 [E0–E4 下游验收](#evaluator-downstream-acceptance)；任务禁止单元测试或哈希测试时不运行相应清单。
 
