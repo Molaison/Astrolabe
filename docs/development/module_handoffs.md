@@ -36,14 +36,14 @@ Posthoc filter、collect CSV 导出和 Raw 归档由 `Publication` 按目标 man
 <a id="predocker-delivery"></a>
 ### Predocker 逐步交付
 
-`run_nested_predocker_on_structures_result` 按配置顺序为每个装配记录 `DerivedStructure`。旧的结构入口继续返回装配到坐标的映射。分数兼容入口在克隆的 `StandardScores.derived_structures` 追加记录，保留原评估路径、分数和调用来源。每条记录绑定处理器 alias、装配、输入角色、输入与输出的坐标版本，以及实际使用的装配参考或命名坐标。下一步从上一条交付取得坐标。Mutator 读取前检查装配、角色和当前文件内容。`primary` 和 `structure_start_reference` 各自运行配置的步骤和消费各自的交付。旧三字段记录仍以原路径交接，其来源验证状态为空。
+`run_nested_predocker_on_structures_result` 按配置顺序为每个装配记录 `DerivedStructure`。旧的结构入口继续返回装配到坐标的映射。分数兼容入口在克隆的 `StandardScores.derived_structures` 追加记录，保留原评估路径、分数和调用来源。每条记录绑定处理器 alias、装配、输入角色、输入和输出坐标，以及处理器实际读取的参考坐标。坐标由绝对路径和文件 SHA-256 表示，不另设 revision。Mutator 读取前检查别名次序、装配、角色、输入、参考和最终输出坐标。`primary` 和 `structure_start_reference` 各自运行配置步骤并消费各自的交付。旧三字段记录仍以原路径交接，其来源验证状态为空。
 
-每个 alias 和输入角色发布独立的 `predocker/delivery-*/receipt.json`。`success`、`skipped` 和 `fallback` 都须提供可消费的坐标。条件未满足时保留进入该步骤的坐标，HADDOCK3 已有接触时交付原有复制件。回退坐标遵循各后端现有策略。Vina 显式 policy 继续用原回执核对当次选中的 pose 或授权回退。`error` 和 `unknown` 的失败行没有输出坐标，整次调用抛出原错误，后续 alias 不再执行。是否可以恢复或重发仍由实际执行和恢复 owner 判定。
+每个 alias 和输入角色发布独立的 `predocker/delivery-*/receipt.json`。records 只保留有行为读取方或恢复持久化读取方的字段，不再写诊断标签或未读取的协议键。`success`、`skipped` 和 `fallback` 都须通过坐标校验后才能消费。条件未满足时保留进入该步骤的坐标，HADDOCK3 已有接触时交付原有复制件。回退坐标遵循各后端现有策略。Vina policy 继续用原生回执核对所选 pose 或授权回退。`error` 和 `unknown` 的失败行没有输出坐标，整次调用抛出原错误，后续 alias 不再执行。是否可以恢复或重发仍由执行和恢复 owner 判定。字段与状态的实测映射见[Predocker 字段审计](../../verification/trial/composition-supply.md#predocker-delivery-field-audit)。
 
 普通 Mutator 输入准备与 proposal batch adapter 都先进入
 `mutation_structure_input()`：仅处理本次有效装配，核对配置步骤的完整交付后才构造 native
 特征。适配器内的兼容调用只能取得本次已准备的同一输入或其装配子集，不再推进一次候选池。
-delivery JSON 外壳只保留 `protocol` 和 `records`，状态、操作、角色与坐标以每条 record 为准。
+delivery JSON 外壳只保留 `records`，状态、操作、角色与坐标以每条 record 为准。
 字段实际读取方、CPU 正反例和共享类型清理边界见[本次交付审计](../../verification/trial/composition-supply.md)。
 
 <a id="incremental-preparation"></a>

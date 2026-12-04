@@ -458,7 +458,7 @@ def _evaluator_evidence_types():
     types = {name: getattr(evidence, name) for name in (
         "CandidateGroup", "DerivedStructure", "EvaluationRecord", "InputObservation", "ScopedScalar",
     )}
-    for name in ("StructureCoordinate", "StructureReference"):
+    for name in ("StructureCoordinate",):
         value = getattr(evidence, name, None)
         if value is not None:
             types[name] = value
@@ -657,10 +657,24 @@ def _decode_value(
         if not isinstance(record, dict) or set(record) != {"type", "fields"}:
             raise ValueError("invalid evaluator evidence record")
         kind = record["type"]
+        members = record["fields"]
         factory = _evaluator_evidence_types().get(kind) if isinstance(kind, str) else None
+        if kind == "StructureReference":
+            if (not isinstance(members, dict)
+                    or set(members) != {"role", "name", "coordinate"}
+                    or not isinstance(members["role"], str)
+                    or not isinstance(members["name"], str)):
+                raise ValueError("invalid legacy structure reference evidence")
+            coordinate = _decode_value(
+                members["coordinate"], data, destination, active_blobs, preserve_paths=preserve_paths
+            )
+            from astrolabe.evaluators.evidence import StructureCoordinate
+
+            if not isinstance(coordinate, StructureCoordinate):
+                raise ValueError("legacy structure reference has no coordinate")
+            return coordinate
         if factory is None:
             raise ValueError("unknown evaluator evidence type")
-        members = record["fields"]
         expected = {field.name for field in fields(factory)}
         # Old envelopes can still restore their dispatch observations; they
         # cannot supply qualified metrics that were not captured at dispatch.
@@ -670,10 +684,13 @@ def _decode_value(
             allowed.extend((prior, prior - {"evaluator_alias", "scalar_scores"}))
         elif kind == "DerivedStructure":
             allowed.append(_LEGACY_DERIVED_STRUCTURE_FIELDS)
+            allowed.append(expected | {"detail"})
         elif kind == "ScoreOrigin":
             allowed.append(expected - {"publication_id"})
         if not isinstance(members, dict) or set(members) not in allowed:
             raise ValueError("evaluator evidence fields changed")
+        if kind == "DerivedStructure" and "detail" in members:
+            members = {name: item for name, item in members.items() if name != "detail"}
         return factory(**{
             name: _decode_value(item, data, destination, active_blobs, preserve_paths=preserve_paths)
             for name, item in members.items()

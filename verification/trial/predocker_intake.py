@@ -7,12 +7,12 @@ coordinate input and assembly filtering, separately from model qualification.
 import argparse
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 from omegaconf import OmegaConf
 
 from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import Protomer, SegmentManager
+from astrolabe.core.protomer_config_parser import ParsedFile
 from astrolabe.evaluators.utils import ComplexPoses, StandardScores
 from astrolabe.mutators.ligandmpnn import LigandMPNNMutator
 from astrolabe.mutators.proteinmpnn import MultistateProteinMPNNMutator
@@ -23,14 +23,35 @@ from astrolabe.structure_processors.base import initialize_predockers, run_neste
 
 def multistate_intake(protomers, source):
     protomers["C"] = Protomer("C", protomers["B"].sequence, "protein")
+    reference_ac = Path(global_config.out_dir) / "reference-AC.pdb"
+    with source.open(encoding="utf-8") as original, reference_ac.open("w", encoding="utf-8") as extended:
+        for line in original:
+            if line.startswith(("ATOM  ", "HETATM")) and line[21:22] == "B":
+                extended.write(line[:21] + "C" + line[22:])
+            extended.write(line)
+    global_config.named_files["intake_AB"] = ParsedFile(str(source))
+    global_config.named_files["intake_AC"] = ParsedFile(str(reference_ac))
+    from astrolabe.structure_references import StructureReferences
+
+    global_config.init_const("structure_references", StructureReferences({
+        "positive_reference": {
+            "file": "intake_AB", "chain_map": {"A": "A", "B": "B"},
+            "oligo": "AB",
+        },
+        "negative_reference": {
+            "file": "intake_AC", "chain_map": {"A": "A", "C": "C"},
+            "oligo": "AC",
+        },
+    }))
     names = ["AB", "AC", "BA", "AD"]
-    scores = StandardScores(names, {name: [0.9] for name in names}, {name: source for name in names})
-    global_config.init_const("structure_start", SimpleNamespace(reference_scores=scores.clone()))
+    paths = {name: source for name in names}
+    paths["AC"] = reference_ac
+    scores = StandardScores(names, {name: [0.9] for name in names}, paths)
     runtime = {"oligo": ["AB", "AC", "BA"], "ignored_complexes": ["BA"],
                "negative_design_complexes": ["AC"]}
     mutator = MultistateProteinMPNNMutator(
         sequence_model_runner=None, predocker=["Prepare"],
-        supplemental_structures=["structure_start_reference"],
+        supplemental_structures=["positive_reference", "negative_reference"],
     )
     with mutation_structure_input(mutator, scores, runtime) as prepared:
         features = mutator.prepare_mutation_input(protomers, prepared, runtime)
@@ -45,17 +66,32 @@ def multistate_intake(protomers, source):
             if (path == source or path != record.output_path or supplement_path == source
                     or feature["_multistate_beta"] != (-1.0 if name == "AC" else 1.0)):
                 raise RuntimeError(f"{name}: consumed an unprepared or incorrectly signed state")
-            pose = ComplexPoses.construct_complex_poses(SimpleNamespace(complex_paths={name: path})).poses[name]
+            pose = ComplexPoses.construct_complex_poses(
+                StandardScores(names=[name], plddt={}, complex_paths={name: path})
+            ).poses[name]
             if set(pose.sequence()) != {"A"}:
                 raise RuntimeError(f"{name}: delivered coordinate is not AllAlanine")
             consumed[name] = {"pdb_path": str(path), "beta": feature["_multistate_beta"],
                               "supplemental_path": str(supplement_path), "sequence": pose.sequence(),
                               "delivery_receipt": str(record.receipt)}
-        if (any(path != source for path in scores.complex_paths.values()) or scores.derived_structures
+        if (scores.complex_paths != paths or scores.derived_structures
                 or scores.plddt != {name: [0.9] for name in names}):
             raise RuntimeError("Preparation mutated original Evaluator evidence")
     return {"states": consumed, "prepared_assemblies": ["AB", "AC"],
             "ignored_or_out_of_stage": ["BA", "AD"], "native_model_calls": 0}
+
+
+def serialize_exclusions(value):
+    return {
+        "excluded_pos_per_proto": {
+            protomer: list(positions)
+            for protomer, positions in value["excluded_pos_per_proto"].items()
+        },
+        "segments_per_template": {
+            protomer: [segment.name for segment in segments]
+            for protomer, segments in value["segments_per_template"].items()
+        },
+    }
 
 
 def surface_intake(protomers, source):
@@ -87,8 +123,9 @@ def surface_intake(protomers, source):
         result = {"delivered_path": str(prepared.complex_paths["AB"]),
                   "original_sequence": original_poses.poses["AB"].sequence(),
                   "delivered_sequence": rebuilt.complex_poses.poses["AB"].sequence(),
-                  "stale_exclusions": stale, "observed_exclusions": observed,
-                  "rebuilt_exclusions": expected, "native_model_calls": 0}
+                  "stale_exclusions": serialize_exclusions(stale),
+                  "observed_exclusions": serialize_exclusions(observed),
+                  "rebuilt_exclusions": serialize_exclusions(expected), "native_model_calls": 0}
     # A selected subset must not reintroduce the original poses during merge.
     mixed = StandardScores(["AB", "BA"], {"AB": [0.9], "BA": [0.9]}, {"AB": source, "BA": source})
     mixed.complex_poses = ComplexPoses.construct_complex_poses(mixed)
@@ -107,7 +144,7 @@ def surface_intake(protomers, source):
                 or mixed.complex_paths != {"AB": source, "BA": source} or mixed.derived_structures):
             raise RuntimeError("Partial merge did not rebuild the delivered coordinate view")
         result["partial_merge_invalidated"] = True
-        result["partial_merge_exclusions"] = observed
+        result["partial_merge_exclusions"] = serialize_exclusions(observed)
     return result
 
 
@@ -118,17 +155,22 @@ def main():
     parser.add_argument("--case", choices=("ligand", "multistate", "surface"), default="ligand")
     args = parser.parse_args()
     args.output.mkdir()
+    source = args.source.resolve(strict=True)
     global_config.init_const("out_dir", args.output.resolve())
     global_config.init_const("is_debug", False)
     global_config.init_const("named_files", {})
     global_config.init_const("segments", {})
     global_config.init_const("segment_manager", SegmentManager())
-    protomers = {"A": Protomer("A", "ACDEFGHIKLMNP", "protein"),
-                 "B": Protomer("B", "QRSTFGHIKTVWY", "protein")}
+    if args.case == "multistate":
+        parsed_source = ParsedFile(str(source))
+        protomers = {name: Protomer(name, parsed_source[name][1], "protein")
+                     for name in ("A", "B")}
+    else:
+        protomers = {"A": Protomer("A", "ACDEFGHIKLMNP", "protein"),
+                     "B": Protomer("B", "QRSTFGHIKTVWY", "protein")}
     global_config.init_const("protomers", protomers)
     global_config.set_variable("step", 1)
     initialize_predockers(OmegaConf.create({"predocker_terms": {"Prepare": {"_type": "all_alanine"}}}))
-    source = args.source.resolve(strict=True)
     if args.case != "ligand":
         import pyrosetta
         from astrolabe.utils.pyrosetta_init import ensure_pyrosetta_initialized

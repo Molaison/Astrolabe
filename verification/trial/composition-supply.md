@@ -79,7 +79,7 @@ pytest，加入上述已登记路径后通过。recovery-inspection.log / -v2.lo
 | A3 | PASS | 三种 intake、四个公开 CLI 场景、真实 batch payload 检查 | CPU 特征/采样/预算；未执行 MPNN 权重前向。 |
 | A5 | PASS | surface intake 的直接 Predocker、完整/部分 assembly 消费 | 仅派生 view 的 pose 失效；原分数不变。 |
 | B1 | PASS | git worktree list、git branch -a、bd show Astrolabe-8pm.4.1/.6.1/.7.2、已有 owner/registry/调用族检查 | 只读盘点；不关闭任务。 |
-| B5 | PASS | base 和迁移模块 import；rg 核对旧单路径 runner 调用方 | 不扩大共享 evidence label 清理范围。 |
+| B5 | PASS | 原 import/runner 检查；本次 delivery field audit 与旧 envelope 的 native DataStore codec round-trip | 本次只覆盖仓库内 Predocker 消费者及其留存 score codec。 |
 | C7 | PASS | runtime_cut → 普通 CLI resume → payload/有序候选/请求检查 | 本轮仅复跑 completed-batch，unknown 沿用之前证据。 |
 | D6 | PASS | proposal-only 保留诊断，Trial batch 不持久化该字段；消费者检查 | 不主张任意跨版本迁移。 |
 | D7 | PASS | composition_replay 在仓库外场景目录启动真实 CLI | 显式源码、任务和既有 SIF。 |
@@ -106,7 +106,7 @@ Predocker/Mutator、GPU/集群、PTM/共价、跨后端数值等价和生产吞�
 | 任务 | 本分支交付 | 尚未认证／集成依赖 |
 | --- | --- | --- |
 | `Astrolabe-8pm.4.1` | `Mutator._mutate_steps` 和 batch `_adapter` 共用 `mutation_structure_input`；先准备并核对 Predocker 交付，再进入 native 特征准备。已准备输入支持实际装配过滤；同作用域再次请求不再抽一次池。MCMC 不再丢弃已有 `predocker` 参数。 | AllAlanine、实际 LigandMPNN 特征入口已验证；其他原生 Predocker/Mutator 仍需各后端验收。 |
-| `.4.2` | 审计实际消费者，删除无人调用的单路径 runner、按类名挂接函数，以及 delivery 外壳六项重复/无读取字段；不增加 revision/role/alias 层。 | `StructureReference.role/name` 和 `DerivedStructure.detail` 尚无控制行为读取方；位于共享 Evaluator 证据类型，遵守本任务禁止修改该类型的边界，交其 owner 清理。不是宣称所有元数据已清完。 |
+| `.4.2` | 审计实际消费者，移除 delivery JSON 无人读取的协议键、诊断 detail 和 reference role/name；保留输入/输出坐标身份、可消费状态、别名、装配、输入角色和恢复 sidecar。 | 旧 durable score envelope 中的字段在读取时折叠；不另增 revision。公开 CPU Trial 实测 success/skipped/fallback/error/unknown、参考坐标和 assembly/input_role fences；没有执行 durable recovery，因为该普通 MCMC Predocker 轨迹不通过 durable-preflight。见本节。 |
 | `.6.1` | 显式 `sequential` 默认剩余预算；`pool` 按实际供给数量和声明熵/父 pLDDT 加权。确定的联合方案条件熵 0，不因缺概率行排除；每抽保留选择和 RNG，重复候选按 draw 计数。旧 stack/unordered 默认保持。 | 实测 MCMC/XMix；未运行原生 vdM 库、DPLM、MPNN 推理、联合坐标生成或 PTM/共价化学。vdM `sample_bank` 等原先仅能 stack 的 profile 仍仅支持 stack/sequential，没有扩大未验证能力。 |
 | `.6.2` | 现有 `TrajectoryProposalSupply` 提供最多 count 个 ready draw；`ready_draws` 由实际消费端读取。已有 ready draw 直接走游标；只在空池、父态/阶段/证据/输入失效时补货。prefetch 至多一个原 owner 的 pending batch；dispatch_count 限制原 Evaluator lookahead。 | 不新增 scheduler，不声称 GPU 吞吐提升或总内存有界。prefetch 仍在最后一个有效 draw 发出后启动，count 不是原生运行总请求配额。|
 | `.7.2` | 检查实际 SQLite attempt 字段的恢复/对账读取方；completed/failed 重用前核对 RNGReceipt 的 before/protocol，再恢复 after。未知状态不能当 reserved 重新执行。prefetch 错误用共享异常链分类。 | 未扩展自动重试或 exactly-once。终态失败的原生 resolver、显式 linked retry 仍由既有执行 owner 管理，本次未做原生终态 reconcile/重试验收。 |
@@ -191,19 +191,72 @@ seed、composition RNG 前后内容和科学 assessment 列相同。它隔离派
 override 为 `mutator.proposal_batch.mode=pool` 和 `++stages.retry.acceptance_gate=1==1`；
 生效配置、step 回执和重复 step 行都保留在 `stage/mutator_composition/001_run/`。
 
-## 保留字段与真实读取方
+<a id="predocker-delivery-field-audit"></a>
+## Predocker 交付字段审计
 
-delivery 外壳删去重复的 operation/input_role/step/总 status/request_id/generation；
-记录仍由 `PredockerInvocation.publish` 写入已有 DerivedStructure，不新造镜像合同。
+本节的字段收敛 follow-up 在 codex/arch-b3-predocker、基线 02eb62ae 上完成，实跑证据根为
+/tmp/astrolabe-predocker-8pm-4-2/；上文 2026-12-04 的 owner、路径和回归记录属于其原有历史范围。
+
+delivery JSON 只写有读取方的坐标交付证据；记录由 PredockerInvocation.publish 写进已有 DerivedStructure，没有第二种坐标交付对象。
 
 | 字段 | 读取方／改变的行为 |
 | --- | --- |
-| operation、assembly、input_role、status | `mutation_structure_input` 核对配置 alias 顺序；`verify_delivery` 按装配、角色及 success/skipped/fallback 决定是否可消费；不是只看路径非空。 |
+| operation | mutation_structure_input 与配置 alias 逐项对照，错序时在 Mutator 派发前拒绝。 |
+| assembly | PredockerResult.verified_paths 与 verify_delivery 核对装配；每个输入角色只准备其包含的已选装配。 |
+| input_role | verify_delivery 核对 primary 或 supplemental 来源，防止把一个来源的坐标用于另一个来源。 |
+| status | verify_delivery 只接受 success、skipped、fallback；error 和 unknown 保留为失败记录，不能被下游消费。 |
 | source_path、input_coordinate | 准备边界核对当前输入和上一步输出，验证来源坐标；错误来源或已被改写的来源拒绝。 |
-| output_path、output_coordinate | `PredockerResult.verified_paths`、Mutator 输入准备、`verify_score_structure_inputs` 验证实际读取坐标。 |
-| references.coordinate | `PredockerInvocation.apply` 及新准备边界验证实际引用坐标。 |
-| receipt、native_receipt | `DurableTrajectory.predocker` 把实际 sidecar 放入 DataStore，恢复时核对原 sidecar；坐标状态恢复与原始 Native receipt 保留各自职责。 |
-| references.role/name、DerivedStructure.detail | 仅标注/诊断，目前没有控制行为消费者；共享证据类型 owner 待清理，未假造读取方。 |
+| output_path、output_coordinate | PredockerResult.verified_paths、Mutator 输入准备、verify_score_structure_inputs 核验即将读取的路径与内容。 |
+| references | PredockerInvocation.apply 核对运行时使用的参考坐标；mutation_structure_input 在 Mutator 前再次核对。仅含路径与 SHA-256。 |
+| receipt、native_receipt | DurableTrajectory.predocker 将 sidecar 字节存入 DataStore；重用结果时逐字节核对原文件。 |
+| revision（未引入） | 没有独立版本字段或读取方；StructureCoordinate 的绝对路径和 SHA-256 已区分坐标来源文件和内容。 |
+| references 中旧 StructureReference.role/name | 无行为读取方；新记录只写坐标。legacy score envelope 读取时校验旧 wrapper 并把其坐标折叠为 StructureCoordinate。 |
+| DerivedStructure.detail | 无记录消费者，已从派生证据与 delivery JSON 删除。不同的瞬时 StructureDelivery.detail 仍用于 condition_false 判定。 |
+| delivery 顶层 protocol | 没有解析器、恢复读取方或另行声明的外部 schema 合同，已从 JSON 删除。 |
+
+准备阶段先为 primary 和每个有效 supplemental 准备结构，再验证坐标后才交给 Mutator。supplemental 只需覆盖它实际包含的已选装配（例如 positive AB 和 negative AC），不会被错误要求同时提供所有装配。ComplexPoses 也保留旧 complex_paths 视图入口，供现有 selector pose intake 使用。
+
+本机 CPU runtime 的 11 个公共 CLI 案例均按预期退出：trial success、skipped、fallback 各交付 4 条且各派发 4 个真实 CPU MCMC 请求；error、unknown 各写失败记录且 0 请求；reference 改写、assembly 改写、role 改写分别以 CLI 2 拒绝且 0 请求；无结构和绕过 Predocker 两例在派发前以 CLI 2 拒绝；另一个普通 Predocker 案例完成 1 proposal request/4 draws。fallback 案例通过注入 RPXDock 依赖错误再读取配置的原生 input fallback，不代表实际 RPXDock 执行或后端认证。receipt 检查器对成功、跳过、fallback 在派发时核对输入／输出／参考的 SHA-256；后运行的 source 文件可能已被 Dummy writer 覆盖，所以不以终态 source 重读替代派发时快照。
+
+独立 owner-intake CPU 检查以 Trial 真实 PDB 输入：LigandMPNN 原生特征只准备 AB 并排除 BA/AC；multistate 为 AB/AC 分别准备对应 supplemental，忽略 BA/AD；surface selector 确认 stale pose exclusion 重建、partial merge 失效。三者均为 0 次原生模型调用。另用真实 Predocker receipt 经 native score DataStore envelope/field codec 做 snapshot/restore：保留当前坐标和 receipt、旧完整 evidence 的 reference wrapper 归一化且 detail 丢弃、旧三字段记录可读但状态未知且不获交付资格。
+
+八例 CLI 输出在 /tmp/astrolabe-predocker-8pm-4-2/cpu-suite-final/，另三例在 /tmp/astrolabe-predocker-8pm-4-2/cpu-suite-cases/；两目录的 runs.json、receipt-inspection.json、各 case cli.log 和 command.txt 均保留。owner-intake JSON 分别在 intake-ligand/intake.json、intake-multistate-v5/intake.json、intake-surface-final/intake.json；artifact codec 重放在 verification/trial/native_scores_roundtrip.py，receipt 及输出保留在 native-codec-final/。这些检查不是 durable trajectory recovery round-trip，也不是科学有效性、实际 RPXDock、原生模型推理或 GPU 验收。
+
+### 本次 Predocker 字段收敛的可复跑命令
+
+以下复跑需指定一个新的空 OUT；环境、真实输入、运行参数与本次证据相同。公共 CPU
+CLI 采用 11 个已检查案例，intake 各运行一次，随后从 multistate intake 的真实 receipt
+执行 native score envelope/field codec 重放。每个 CLI 案例还保存独立命令与日志。
+
+~~~bash
+OUT=/tmp/astrolabe-predocker-8pm-4-2/rerun
+INPUT=/tmp/astrolabe-predocker-8pm-4-2/cpu-suite/predocker-trial/raw/repeat_001/evaluators/alias-Sequence/dummy/AB_dummy.pdb
+runpy() {
+  /xcf26/zpzeng/.gh_container/envs/_gh_apptainer/bin/apptainer exec --bind /xcf26,/tmp \
+    --env PYTHONPATH=/tmp/astrolabe-b3/predocker --env CUDA_VISIBLE_DEVICES= \
+    --env OMP_NUM_THREADS=1 --env OPENBLAS_NUM_THREADS=1 \
+    /xcf26/zpzeng/.gh_container/images/Astrolabe_a13_schema_runtime_20261118.sif \
+    /alphafold3_venv/bin/python "$@"
+}
+runpy verification/trial/composition_replay.py "$OUT/cpu-suite-final" --cases \
+  predocker-trial predocker-skipped predocker-fallback predocker-error predocker-unknown \
+  predocker-reference-change predocker-assembly-change predocker-role-change
+runpy verification/trial/composition_replay.py "$OUT/cpu-suite-final" --inspect-only
+runpy verification/trial/composition_replay.py "$OUT/cpu-suite-cases" --cases \
+  predocker predocker-missing predocker-bypass
+runpy verification/trial/composition_replay.py "$OUT/cpu-suite-cases" --inspect-only
+runpy verification/trial/predocker_intake.py "$INPUT" "$OUT/intake-ligand" --case ligand
+runpy verification/trial/predocker_intake.py "$INPUT" "$OUT/intake-multistate" --case multistate
+runpy verification/trial/predocker_intake.py "$INPUT" "$OUT/intake-surface" --case surface
+RECEIPT=$(python3.11 -c 'import json,sys; print(json.load(open(sys.argv[1]))["states"]["AB"]["delivery_receipt"])' \
+  "$OUT/intake-multistate/intake.json")
+runpy verification/trial/native_scores_roundtrip.py "$RECEIPT" "$OUT/native-codec"
+~~~
+
+本次已经生成的完整证据仍位于前述 cpu-suite-final/、cpu-suite-cases/、intake-*/
+与 native-codec-final/；命令块中的 /rerun 只作新运行目录示例，不覆盖这些产物。
+
+## Runtime 回执字段审计
 
 实际 SQLite completed attempt 的 11 项字段全部保留，有以下现存读取方；error 仅失败/未知时出现。
 
@@ -229,6 +282,7 @@ issued/unknown 不进入该重试分支。本次没有扩展其语义或宣称�
 ## Gates 和未验证边界
 
 逐项状态见 [composition-gates.tsv](composition-gates.tsv)。PASS 仅限表中 CPU／内容检查范围。
-共享 evidence label 清理、真实 vdM/MPNN/Proton/RFD4 生成、GPU、PTM/共价化学、跨后端科学
-等价、原生终态失败 reconcile/linked retry 与生产吞吐仍 pending。没有用配置预演或这组
+本次 Predocker 共享 evidence 字段收敛已实现并由 CPU receipt/codec 检查；真实
+vdM/MPNN/Proton/RFD4 生成、GPU、PTM/共价化学、跨后端科学等价、原生终态失败
+reconcile/linked retry 与生产吞吐仍 pending。没有用配置预演或这组
 MCMC/XMix 控制运行代替这些验收；不关闭 Beads，不推送或合并其他分支。

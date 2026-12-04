@@ -764,7 +764,14 @@ class ComplexPoses:
             allow_mmcif_pdb_fallback = bool(global_config.allow_mmcif_pdb_fallback)
         except RuntimeError:
             allow_mmcif_pdb_fallback = False
-        for oligo_name, complex_path in eval_result.artifacts.structures.items():
+        artifacts = getattr(eval_result, "artifacts", None)
+        if artifacts is not None:
+            structures = artifacts.structures
+        elif hasattr(eval_result, "complex_paths"):
+            structures = eval_result.complex_paths
+        else:
+            raise AttributeError("evaluation result has no structure view")
+        for oligo_name, complex_path in structures.items():
             complex_path_str = str(complex_path)
             pose = load_pose_with_optional_mmcif_pdb_fallback(
                 pyrosetta,

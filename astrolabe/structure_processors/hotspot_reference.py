@@ -147,7 +147,7 @@ class HotspotReferenceAlignmentProcessor(StructureProcessor):
         self.last_reference_reason = reason
 
         reference_path = invocation.paths[reference_oligo]
-        reference = invocation.reference("assembly", reference_oligo, reference_path)
+        reference = invocation.reference(reference_path)
         reference_structure = self._load_structure(reference_path)
         reference_model = next(reference_structure.get_models())
         ref_spec = self.target_hotspots[reference_oligo]

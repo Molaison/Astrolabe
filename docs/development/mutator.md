@@ -118,10 +118,10 @@ gate 参考输入有独立准备作用域，原始 Evaluator 分数不随坐标�
 MCMC 的既有 `predocker` 参数现在保留并被此边界消费；带 Predocker 的 MCMC 不允许
 request-local CPU prefetch，因为其结构准备可能随步改变。
 
-delivery 的 JSON 外壳只保留协议与 records；删除没有读取方的外壳 operation、input_role、
-step、总 status、request_id、generation 重复字段，以及无调用者的旧单路径 runner 和
-按 Mutator 名称挂接的 assign 函数。实际坐标交付仍由 `DerivedStructure` 表达，字段审计
-和不能在本工作流内修改的共享证据类型边界见[验收记录](../../verification/trial/composition-supply.md)。
+delivery 的 JSON 外壳只写 records。`DerivedStructure` 保留别名、装配、输入角色、状态、
+输入和输出坐标、参考坐标及恢复所需回执。角色和名称标签、诊断 detail 与未读取的
+协议键不写入记录。坐标以路径和 SHA-256 内容身份绑定，不另存 revision。
+字段消费者与状态实测见[验收记录](../../verification/trial/composition-supply.md)。
 
 在普通 `run` 中，启用 `mutator.proposal_batch` 的所有已接入 Mutator 使用同一个 Trial
 供给器。Trial 按抽取顺序每次只消费一个候选，不选 best-of-N。父修订、评估证据、工作序列、

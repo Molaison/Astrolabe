@@ -74,9 +74,13 @@ def mutation_structure_input(mutator, scores, runtime=None):
     inputs["primary"] = scores, primary
     for source in normalize_supplemental_structures(getattr(owner, "supplemental_structures", None)):
         original = _resolve_supplemental_structure_scores(scores, source, mutator.name)
+        role_assemblies = [name for name in selected if name in original.names]
+        if not role_assemblies:
+            continue
         inputs[source] = original, prepare(original, source)
     for role, (original, prepared) in inputs.items():
-        paths = {name: (original.complex_paths or {}).get(name) for name in selected}
+        role_assemblies = [name for name in selected if name in original.names]
+        paths = {name: (original.complex_paths or {}).get(name) for name in role_assemblies}
         if any(path is None for path in paths.values()) or not set(paths) <= set(prepared.complex_paths or {}):
             raise ValueError("Predocker must deliver every selected Mutator structure before mutation")
         for assembly, path in paths.items():
@@ -91,7 +95,7 @@ def mutation_structure_input(mutator, scores, runtime=None):
                 record.verify_delivery(assembly, record.output_path, input_role=role)
                 record.input_coordinate.verify(record.source_path)
                 for reference in record.references:
-                    reference.coordinate.verify(reference.coordinate.path)
+                    reference.verify(reference.path)
                 previous = Path(record.output_path).absolute()
             if previous != Path(prepared.complex_paths[assembly]).absolute():
                 raise ValueError(f"{assembly}: Mutator coordinates bypass the last Predocker")
