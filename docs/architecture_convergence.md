@@ -1450,7 +1450,9 @@ precedence. The derived `mutator.selectors` map is not a second public selector
 namespace. The retired `selector.selector_terms` namespace is removed from
 base/example configs and generated fixtures and rejected at startup. Other
 top-level `selector` values may supply OmegaConf interpolations to actual
-consumers. Callable leaves come from `SelectorRegistry`.
+consumers. Startup checks the effective `selector` mapping's keys, including
+when the node itself is interpolated, without resolving its leaves or unrelated
+missing values. Callable leaves come from `SelectorRegistry`.
 
 | Sequence/MCMC control (PyRosetta global flag off) | `86c4f76` plan | New plan |
 | --- | --- | --- |
@@ -3032,7 +3034,13 @@ evaluation. See [commands, results, acceptance IDs and limits](../verification/s
 The independent-review correction narrows startup rejection to
 `selector.selector_terms`; the same public `run --dry-run` accepts a top-level
 `selector.expression` interpolated by active MCMC and rejects the retired path
-before model initialization. The linked record retains both regression inputs
-and before/after commands. No `parent_bound` declaration or consumer changed.
+before model initialization. A further re-review at `79118c8` found that a
+mapping-valued interpolation for the top-level node bypassed this check. Startup
+now selects only the effective `selector` node with OmegaConf and checks its
+keys without resolving values. The linked record retains the exact four
+re-review commands: direct and interpolated valid selectors exit 0; both forms
+of the retired namespace exit 2. A public dry-run also preserves explicit `???`
+and unresolved references inside the mapping and an unrelated section.
+No `parent_bound` declaration or consumer changed.
 No native structure backend, GPU, unit or hash test was run. Beads remain open;
 the assigned worktree is ready for integration, not merged or pushed.

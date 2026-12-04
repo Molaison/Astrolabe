@@ -231,3 +231,87 @@ selectors and Mutator expression/identity validation remain in their owners.
 The broader original consumer review and its recorded limits remain as documented
 above. This correction does not rerun its native or trajectory evidence. Beads
 remain open; no subagents, unit tests, hash checks, vendor edits or push occurred.
+
+## Independent re-review: effective selector mapping (2026-12-04)
+
+Baseline `79118c859a01c9e12c1383708e5278d3587df471` passed the two direct-mapping
+controls above but missed `selector_terms` when the entire top-level `selector`
+was an interpolation. The original reviewer evidence is retained in
+`/tmp/astrolabe-selector-rereview.FH6VSMJX/commands.txt` and
+`raw-vs-effective.txt`. The latter shows the raw string `${selector_source}`
+and the effective mapping containing `selector_terms: {}`. Before editing,
+the exact aliased-retired public command below again exited 0; its printed
+config is retained as `baseline-aliased-retired.log`.
+
+The only implementation change is in
+`startup_validation.py::validate_startup_config`. It uses
+`OmegaConf.select(cfg, "selector", throw_on_resolution_failure=False)` for an
+OmegaConf config and retains ordinary mapping access for plain mappings.
+Selection dereferences that one node; it does not resolve its mapping leaves
+or the rest of the config. Membership is checked through `selector.keys()`:
+unlike `DictConfig` value membership, the key view does not resolve a value or
+hide a present key whose value is `???`. An unavailable selector reference is
+left to its actual consumer, preserving the existing selected-component boundary.
+Only a mapping with the retired key receives this namespace error.
+
+Environment: f102.hn.org, existing
+`/xcf26/zpzeng/miniconda/envs/alphafold3/bin/python`, Python 3.11.10;
+public module entry imports the assigned worktree. Inputs remain the checked-in
+Sequence/MCMC fixture (20 residues, seed 17, two steps, one repeat, one-edit
+budget), the two unchanged overlays, and the reviewer's exact dotlist values.
+The scope is startup validation; no trajectory or model is executed.
+New raw logs and exit-code receipts are retained under
+`/tmp/astrolabe-six/selector/.codex-tasks/selector-effective-node/` (ignored).
+The reviewer's input and output path arguments are unchanged; redirections
+below store the new logs separately without overwriting reviewer evidence.
+
+All four commands were executed from `/tmp/astrolabe-six/selector`:
+
+```bash
+/xcf26/zpzeng/miniconda/envs/alphafold3/bin/python -B -m astrolabe run --standalone tests/fixtures/daily_task_config/valid_protein.yaml --overlay verification/selector/startup-interpolation.yaml --no-chdir --print-config --dry-run -- out_dir=/tmp/astrolabe-selector-rereview.FH6VSMJX/valid-out raw_model_results_dir=/tmp/astrolabe-selector-rereview.FH6VSMJX/valid-raw > .codex-tasks/selector-effective-node/valid.log 2>&1
+
+/xcf26/zpzeng/miniconda/envs/alphafold3/bin/python -B -m astrolabe run --standalone tests/fixtures/daily_task_config/valid_protein.yaml --overlay verification/selector/startup-retired-terms.yaml --no-chdir --print-config --dry-run -- out_dir=/tmp/astrolabe-selector-rereview.FH6VSMJX/retired-out raw_model_results_dir=/tmp/astrolabe-selector-rereview.FH6VSMJX/retired-raw > .codex-tasks/selector-effective-node/retired.log 2>&1
+
+/xcf26/zpzeng/miniconda/envs/alphafold3/bin/python -B -m astrolabe run --standalone tests/fixtures/daily_task_config/valid_protein.yaml --no-chdir --print-config --dry-run -- 'selector=${selector_source}' 'selector_source.expression=positions(2)' 'mutator.mutator_terms.MCMC.position_selector.identity=chain' 'mutator.mutator_terms.MCMC.position_selector.expression=${selector.expression}' out_dir=/tmp/astrolabe-selector-rereview.FH6VSMJX/aliased-valid-out raw_model_results_dir=/tmp/astrolabe-selector-rereview.FH6VSMJX/aliased-valid-raw > .codex-tasks/selector-effective-node/aliased-valid.log 2>&1
+
+/xcf26/zpzeng/miniconda/envs/alphafold3/bin/python -B -m astrolabe run --standalone tests/fixtures/daily_task_config/valid_protein.yaml --no-chdir --print-config --dry-run -- 'selector=${selector_source}' 'selector_source.expression=positions(2)' 'mutator.mutator_terms.MCMC.position_selector.identity=chain' 'mutator.mutator_terms.MCMC.position_selector.expression=${selector.expression}' 'selector_source.selector_terms={}' out_dir=/tmp/astrolabe-selector-rereview.FH6VSMJX/aliased-retired-out raw_model_results_dir=/tmp/astrolabe-selector-rereview.FH6VSMJX/aliased-retired-raw > .codex-tasks/selector-effective-node/aliased-retired.log 2>&1
+```
+
+| Public input | Baseline `79118c8` / reviewer | Fixed result | New evidence |
+| --- | --- | --- | --- |
+| Direct `selector.expression`, active MCMC reference | Exit 0 | Exit 0; both configured expressions retained | `valid.log`, `valid.exit.tsv` |
+| Direct `selector.selector_terms: {}` | Exit 2 | Exit 2; `selector.selector_terms: obsolete namespace` | `retired.log`, `retired.exit.tsv` |
+| `selector=${selector_source}`, valid expression and active MCMC reference | Exit 0 | Exit 0; mapping interpolation and active expression retained | `aliased-valid.log`, `aliased-valid.exit.tsv` |
+| Same interpolation plus `selector_source.selector_terms={}` | Exit 0 (defect); reproduced before editing | Exit 2; same retired-path diagnostic as the direct case | `baseline-aliased-retired.log`, `aliased-retired.log`, `aliased-retired.exit.tsv` |
+
+The two negative commands fail in `cli.py::_cmd_run` during startup validation,
+before the dry-run return and `_run_from_config` model initialization path.
+None of the eight requested output/raw paths was created. Success prints the
+config with unresolved backend asset references retained.
+
+The following additional public dry-run checks the explicit requirement to
+preserve missing values and unrelated references, including unused values in
+the effective selector mapping itself. It exited 0 and printed `pending: ???`,
+`deferred: ${not_provided}`, `required: ???`, and
+`deferred: ${also_not_provided}` unchanged; neither output path was created.
+
+```bash
+/xcf26/zpzeng/miniconda/envs/alphafold3/bin/python -B -m astrolabe run --standalone tests/fixtures/daily_task_config/valid_protein.yaml --no-chdir --print-config --dry-run -- 'selector=${selector_source}' 'selector_source.expression=positions(2)' 'selector_source.pending=???' 'selector_source.deferred=${not_provided}' 'unrelated.required=???' 'unrelated.deferred=${also_not_provided}' 'mutator.mutator_terms.MCMC.position_selector.identity=chain' 'mutator.mutator_terms.MCMC.position_selector.expression=${selector.expression}' out_dir=/tmp/astrolabe-six/selector/.codex-tasks/selector-effective-node/missing-out raw_model_results_dir=/tmp/astrolabe-six/selector/.codex-tasks/selector-effective-node/missing-raw > .codex-tasks/selector-effective-node/missing-values.log 2>&1
+git diff --check
+```
+
+| Applicable ID | Status | Executed command / entry and result | Evidence / limit |
+| --- | --- | --- | --- |
+| B1 / F1 | PASS | `git log -6 --oneline`, `git branch -a`, `git worktree list`, both original `bd show` records and scoped `rg` inspection reuse the sole startup owner | No new registry, preset, execution path or task; Beads stay open |
+| B5 / C6 / D1 / D2 | PASS | Four exact public CLI dry-runs above exit 0 / 2 / 0 / 2; the retired key produces the existing actionable startup diagnostic | Logs and individual exit receipts; rejection occurs before model initialization |
+| F2 / F3 | PASS | Assigned branch/worktree retained; `git status --short`, scoped `git diff`, `git diff --check` | Only startup code and three documentation/evidence files; raw logs ignored, no integration or push |
+| F4 | PASS | Selector contract and implementation ledger describe effective-node selection and match the actual printed configs/diagnostics | `09_selector.md`, `architecture_convergence.md`, unchanged direct overlays and this record |
+| F5 / G1 / G3 | PASS | Reproduced aliased-retired exit 0 before editing; exact replay exits 2 after fixing; both positive controls still pass | Baseline/fixed logs plus all four public dry-runs; no unit tests or hash checks |
+| F6 / G2 | PASS | Scoped `rg` over startup validation, Selector, Mutator, Loss and config found the sole top-level retired-key check; inspected OmegaConf node selection and key-view behavior | Both literal and interpolated mappings use one guard; registry, consumers and `parent_bound` untouched |
+| G6 | PASS | Inputs, exact commands, environment, results and retained missing values documented | `missing-values.log`, exit receipts, no-output check and this record |
+| A1–A6 / B2–B4 / C1–C5 / C7 / D3–D7 / E1–E9 / G4–G5 | N/A | No component, scoring, search, model/runtime, installation, output schema, scientific result or uncertain work changes | No new native-model, GPU, trajectory, numerical-equivalence, performance or production qualification |
+
+Prior selector behavior and `parent_bound` declarations/consumers are preserved;
+the broader consumer evidence remains scoped to its original commits and inputs.
+No unit tests or hash checks were written or run. No vendor edit, subagent,
+queue, main merge, push or Beads closure was performed.

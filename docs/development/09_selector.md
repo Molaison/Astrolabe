@@ -96,7 +96,10 @@ position/atom)`；`chain` 的聚合物键是 `(protomer, sequence position)`；
 | Loss 聚合和搜索保留 | `losses/base.py::LossEngine.compute_loss`、`design/{search,branching}.py` | 前者消费 Loss 的数值结果，后者消费已评分候选；没有另一个 Selector 集合接口，也没有 Selector 直接选父代/保留成员的路径。 |
 
 表达式配置只保留 `expression`、`identity` 和由对应 Loss 支持的 `source`。
-旧 `selector.selector_terms` 命名空间没有消费者，启动时拒绝。
+旧 `selector.selector_terms` 命名空间没有消费者，启动时拒绝，
+包括顶层 `selector` 经 OmegaConf 插值取得映射的情况。
+此检查只解引用 `selector` 节点并读取映射的键，不解析叶值或其他配置，
+因此未使用的 `???` 和插值保持原样。
 顶层 `selector` 可保存 OmegaConf 插值来源，例如 Mutator 的
 `position_selector.expression: ${selector.expression}`，不因此被拒绝；
 可调用叶子来自 `SelectorRegistry`，配置不能创建别名或声明 `parent_bound`。
