@@ -290,12 +290,27 @@ def validate_startup_config(
             "Callable leaves are registered in SelectorRegistry, not config aliases"
         )
 
-    from astrolabe.configuration import SearchAlgorithm, validate_execution_selection
+    from astrolabe.configuration import SearchAlgorithm, selects_repeat_design, validate_execution_selection
 
     try:
         search_target = validate_execution_selection(cfg)
     except (ValueError, TypeError) as exc:
         raise StartupValidationError(f"Startup configuration errors:\n- {exc}") from exc
+
+    if selects_repeat_design(cfg):
+        from jsonschema import ValidationError
+        from astrolabe.design.configured_repeat_design import validate_configured_repeat_design
+
+        try:
+            validate_configured_repeat_design(
+                cfg, preview_messages=preview_messages,
+                inspect_coordinates=resolve_environment or preview_messages is not None,
+                require_inputs=require_inputs,
+            )
+        except (ImportError, KeyError, OSError, RuntimeError, TypeError, ValueError,
+                OmegaConfBaseException, ValidationError) as exc:
+            raise StartupValidationError(f"repeat_design: {exc}") from exc
+        return {}
 
     explicit_core_plan = None
     if raw.get("explicit_core") is not None:

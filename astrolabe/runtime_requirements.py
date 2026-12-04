@@ -174,6 +174,14 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
     # Native operation descriptors validate selected options before execution.
     req_imports.add("jsonschema")
 
+    from astrolabe.configuration import selects_repeat_design
+    if selects_repeat_design(task_cfg):
+        from astrolabe.design.configured_repeat_design import uses_rosetta_transform
+
+        req_imports.add("gemmi")
+        require_software("gemmi", "repeat_design reads its input coordinate archive")
+        task_cfg = {"enable_pyrosetta": uses_rosetta_transform(task_cfg)}
+
     enable_pyrosetta = bool(task_cfg.get("enable_pyrosetta", True)) if isinstance(task_cfg, dict) else True
     post_eval_hooks = (task_cfg.get("post_eval_hooks") or {}) if isinstance(task_cfg, dict) else {}
     binding_site_cfg = task_cfg.get("binding_site") if isinstance(task_cfg, dict) else None

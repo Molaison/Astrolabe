@@ -1,0 +1,44 @@
+# Run from a source checkout with the coordinate reader (Gemmi) installed.
+# Standalone paths resolve from this file. Choose a new out_dir for each run.
+task_name: repeat_design_archive
+out_dir: ../outputs/repeat-design-archive
+seed: 17
+steps: 2
+system:
+  assembly: monomer
+  coordinates: ../tests/fixtures/daily_task_config/assets/tiny_chain_A.pdb
+  chain_variables: {A: shared}
+components:
+  begin: {family: initializer, type: structure_archive}
+  replay: {family: evaluator, type: coordinate_replay, options: {coordinate_frame: true}}
+  shift: {family: processor, type: translate_bank, options: {offsets: [[1, 0, 0], [2, 0, 0]]}}
+  choose: {family: artifact_selection, type: indexed}
+  sites:
+    family: selector
+    type: physical_positions
+    options: {identity: complex, expression: 'positions([2], chain="A")'}
+  frame: {family: conditioning, type: coordinate_frame, options: {chain: A, position: 2}}
+  pack: {family: packing, type: mapped_coordinates}
+  propose: {family: mutator, type: retain_packed_geometry}
+  measure: {family: measurement, type: coordinate_geometry, options: {metric: centroid_distance}}
+  score: {family: objective, type: scalar, options: {quantity: centroid_distance}}
+stages:
+  default:
+    mutation_num: 0
+    trial:
+      type: repeat_design
+      rounds: 2
+      artifact_index: 1
+      components:
+        initialize: begin
+        predict: replay
+        transform: shift
+        choose: choose
+        select: sites
+        pack: pack
+        propose: propose
+        condition: frame
+        measure: measure
+        assess: score
+search:
+  algorithm: sequential

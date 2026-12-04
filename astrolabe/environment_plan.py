@@ -105,6 +105,10 @@ def selected_configuration(cfg, *, runner_commands: dict[str, str] | None = None
     from astrolabe.initializers.config import normalize_construction_config
     normalize_construction_config(cfg)
     raw = OmegaConf.to_container(cfg, resolve=False)
+    from astrolabe.configuration import selects_repeat_design
+    if selects_repeat_design(raw):
+        # These are typed coordinate operations, not ordinary trajectory models.
+        return {key: raw[key] for key in ("stages", "components")}
     hook = (raw.get("pre_eval_hooks") or {}).get("af3_antibody_msa_cache")
     if isinstance(hook, dict):
         options = cfg.pre_eval_hooks.af3_antibody_msa_cache

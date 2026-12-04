@@ -196,6 +196,19 @@ def build_execution_plan(cfg, *, repeats=None, gpus=None) -> ExecutionPlan:
 
 def _repeat_facts(cfg, repeat):
     """Read the stage owner's selection properties without activating a stage."""
+    from astrolabe.configuration import selects_repeat_design
+    if selects_repeat_design(cfg):
+        from astrolabe.design.configured_repeat_design import _search
+
+        trial = cfg.stages.default.trial
+        policy, evaluations, _ = _search(cfg, rounds_per_work=trial.rounds, seed=repeat.seed)
+        return [
+            PlanFact("DesignRun / RepeatDesignTrial", f"Read {cfg.system.coordinates}; "
+                     f"{trial.rounds} complete coordinate rounds per Work, mutation_num=0."),
+            PlanFact("DesignRun / shared policy", f"{policy.kind}, evaluation budget={evaluations}, "
+                     f"max Work including the root={policy.max_work}."),
+        ]
+
     from astrolabe.core.global_config import RuntimeContext, RuntimeState
     from astrolabe.stage_manager import StageManager
 
