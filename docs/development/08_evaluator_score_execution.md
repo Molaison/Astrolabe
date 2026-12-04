@@ -47,6 +47,8 @@ pLDDT/PAE/PDE 同时有整体摘要和位点量时，默认优先位点量；整
 scope、单位、轴、origin、选样与原生坐标。扁平 wire 行是兼容投影，不是第二个
 运行时 owner。旧 v2 无 scoped payload 时只做一次翻译，不重复缩放，不补样本。
 新 scoped 扩展要求当前读取器；不承诺旧版本读取新增扩展或完整旧 checkpoint 迁移。
+旧扁平高阶 tensor 若没有足够轴声明、不能表达为合法 scope，会明确拒绝；不会
+猜测额外维度是 sample。Chai 当前生产者显式拆分其原生 candidate batch。
 
 `design.legacy.scores_to_evidence` 从 scope 生成 `Measurement`，保留声明的轴、
 单位和 producer。旧 `samples=` 的按位置映射已拒绝；内部调用已移除该参数。

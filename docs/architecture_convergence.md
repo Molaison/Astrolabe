@@ -2106,3 +2106,346 @@ and proposal-only entry. All four commands exited 0; the full durable CSV
 matched the retained `7aa2924` baseline, and terminal recovery preserved the
 original execution/proposal receipts. R12 in the correction record gives the
 new output paths and the audited sibling consumers.
+
+
+<a id="scoped-score-migration"></a>
+## Scoped score owner migration — score worktree
+
+Implementation: `575cee82b0d86b703837f2caf588ba9f10b8470b`, followed by
+archive-source attribution fix `aee7c2d987a464be7c3d8e9cb22c58ea535b4afa`;
+final R1/R2 executions are on `aee7c2d`. Based on
+`7aa2924192a18a76989d3236ff8a58b5e37ae24a`, branch `codex/arch-six-scores`,
+worktree `/tmp/astrolabe-six/scores`. This section qualifies the bounded CPU
+paths below. It does not qualify native-model numerical equivalence, GPU work,
+throughput, or complete checkpoint/crash recovery. Beads `Astrolabe-8pm.5.1`,
+`Astrolabe-8pm.5.2`, and `Astrolabe-8pm.8.1` remain OPEN for the integrating owner.
+No push, task close, subagent, unit test, hash check, or `vendor/protenix` edit
+was performed.
+
+### Owner and field migration
+
+`evaluators/scores.py::Scores` now owns numerical storage. The former
+`utils.StandardScores` class body/storage was deleted; module `__getattr__`
+returns the same `Scores` type with a deprecation warning. Legacy constructors,
+properties, pickle state and v2 wire fields translate/delegate; they are not a
+second live container. Native `Metric`, `Axis`, `CoordinateLabel` and `SampleKey`
+are reused from `evaluators/contract.py`, rather than introducing another native
+metric type. `CoreEvaluation.scores` is this same owner.
+
+| Former field | Canonical location / interpretation |
+| --- | --- |
+| `names` | Root assembly identity list; stable union when merging overlapping states |
+| `plddt` | `overall.metrics` for scalar summaries, `per_residue.metrics` for per-site series; confidence reads explicit units |
+| `ptm`, `iptm` | `overall.metrics`; real 0 is present |
+| `pae`, `pde` | `overall.metrics` for scalar/summary components; `residue_pair.metrics` for two-site matrices; never label a summary vector as residue data |
+| `chain_pair_scores` | `overall.chain_pair_metrics`; known units retained, physical chain labels absent in legacy views remain unknown |
+| `per_proto_scores` | `per_residue.protomer_plddt`; unknown physical occurrence, assembly and sample remain unknown |
+| `per_proto_score_terms` | `per_residue.protomer_metrics`; separate origins from the other protomer projection, preserving first-wins versus per-term last-wins merge behavior |
+| `complex_paths`, `complex_poses` | `artifacts.structures`, `artifacts.poses`; never mixed into numerical metric dictionaries |
+| Native samples / selected native key | `scope.native`, `artifacts.samples`, `artifacts.selected_predictions`; explicit producer/request/SampleKey and original coordinate artifact |
+| `score_contributions` | `overall.contributions`; retain original contribution records and their existing scope/definition; that legacy protocol itself has no physical-unit field |
+| `candidate_scores` | Root list of canonical `Scores`; selection policy unchanged |
+| Hook reports, derived structures, invocation records, candidate groups | Existing root evidence records/helpers; no inferred sample alignment |
+| `residue_order` | Existing explicit evidence extension; observations may use it only as declared and dimensionally valid; no length-based guess |
+
+Canonical scopes contain typed units, axis and origin metadata. Residue, token,
+atom and unmapped positions keep their actual names. Auxiliary native axes such
+as RhoFold's distance bins remain alongside the two site axes. Missing values,
+partial values and unsupported confidence remain distinguishable from numerical
+zero. Scalar summaries and resolved pLDDT/PAE/PDE can coexist and remain explicitly
+addressable by scope. Evaluation series are not automatically joined to native
+samples, structures or request samples by index.
+
+### Actual producers and consumers
+
+| Family | Migration / evidence level |
+| --- | --- |
+| `evaluators/base.py`, `contract.py`, `evidence.py` | Producer/request/native sample publication into the one owner; direct dispatch attribution preserves already-declared metric origins; sample-loss coordinate rebinding republishes the same explicit keys |
+| Sequence and generated-structure Evaluators | Actual CPU entry points executed. Neither supplies invented confidence placeholders. Generated structures publish artifacts separately |
+| AF2 and Boltz | Direct scoped publication; Boltz preserves the existing legacy B-factor projection normalization at ingestion. Static source review/compilation only; no native inference executed |
+| AF3, Protenix, Chai, ESMFold/2, RNA, RhoFold, Mol1, RF3, BioEmu, Rosetta, OpenDDE, dummy | Use the canonical class. Existing legacy field adapters translate at construction; no old storage class survives. Chai explicitly separates its native candidate-batch PAE/PDE into unbound matrix series. Native model runs remain unverified |
+| `losses/confidence.py`, `design_screening.py`, `sample_confidence.py` | Unified confidence access; common missing confidence/chain confidence no longer becomes fabricated zero. Sample metrics come from canonical scopes and must reference the same original coordinates as the explicit sample evidence |
+| Structural/interaction Loss families | Canonical `artifacts` / scope access; numerical formulas and registered objectives retained |
+| `LossEngine`, default `score_snapshot`, invocation scalar publication, `DecisionScoreContext` | Canonical type at the real Loss/stage boundary; missing confidence is excluded from default snapshots or explicitly rejected by an objective |
+| `stage_transition.py`, `structure_start.py` | Stage snapshots clone the contract and rebind only delivery coordinates. Reference coordinates no longer get placeholder pLDDT=1. Actual accept/reject gates and stage snapshot consumption executed below |
+| `design/native_scores.py` | Existing v2 envelope accepts one versioned `scoped_score_contract` payload (`astrolabe.scores/scoped-v1`); typed arrays, units, axes, origins, selected native key and sample-coordinate bytes survive a fresh DataStore read. `preserve_paths=True` validates and retains original native paths as well as current delivery paths |
+| `design/legacy.py` | `scores_to_evidence` projects scope observations and actual producers. `_samples_for` and shape-based synthetic residue axes were removed. Legacy `samples=` positional binding is rejected; native callers no longer pass it. Explicit `native_sample_bindings` is required for design Sample attribution; a missing native seed is not replaced with 0 |
+| `posthoc/refold_samples.py` | Archive restoration retains its already-validated backend and original request ID instead of dropping known producer context. Constructor/schema checked; real native refold archive replay is not qualified by R1/R2 |
+| Native prediction/refinement/portable score seams | Canonical imports/type checks and converter delegation. `copy.copy` clones scope containers while sharing underlying numerical arrays; the private-score path walker understands the new containers. No new proposal/search loop or budget owner |
+| Mutator files | Imports, annotations/type checks/type-name diagnostics only. No mutation algorithm, ordering, budget or sampling change |
+| `protein_beam.py` | Mechanical score-write repair: resolved PAE goes through `residue_pair.publish`; it cannot mutate a detached legacy property projection. No Beam policy or loss-formula change |
+
+The v2 compatibility reader is one-way translation of representable legacy
+fields, with no repeated pLDDT normalization and no fabricated provenance.
+Unknown higher-rank flat tensors without declared axes fail explicitly. New
+scoped extensions require the current reader. This is not a claim that every old
+checkpoint or arbitrary Python extension can be migrated.
+
+### Reproducible CPU acceptance on the implementation commit
+
+Host: `f102.hn.org`. Parent interpreter:
+`/xcf26/zpzeng/miniconda/envs/alphafold3/bin/python` (Python 3.11.10),
+NumPy 2.1.3, Biopython 1.78, OmegaConf 2.3.0. Both final commands ran from `/tmp`,
+outside the repository, using only the declared checkout, bundled input and
+environment. No shared package installation/environment change was made.
+
+Declared environment for both commands:
+
+```bash
+export PYTHONPATH=/tmp/astrolabe-six/scores:/xcf26/zpzeng/.gh_container/envs/astrolabe-startup-deps-20261106
+export OMP_NUM_THREADS=1
+export OPENBLAS_NUM_THREADS=1
+cd /tmp
+```
+
+**R1 — actual coordinate Evaluator → canonical scopes → actual Loss/default
+snapshot/stage gates → durable restore → actual Loss, exit 0:**
+
+```bash
+/xcf26/zpzeng/miniconda/envs/alphafold3/bin/python \
+  /tmp/astrolabe-six/scores/scripts/validation/scoped_scores_cpu.py \
+  --output /tmp/astrolabe-six/scores/.score-acceptance/final-aee7c2d/scoped
+```
+
+Input is the committed `examples/input/9TP_cid.cif`: protein A85, protein B87,
+CCD 9TP on C. Request seed list is `[17]`; `GeneratedStructureEvaluator` reports
+its actual native key `initial`, seed **None**, rather than pretending that an
+input RNG seed describes a new inference sample. Metrics published in this run
+are actual CA-coordinate measurements, with explicit physical labels and
+Angstrom units: overall CA-distance mean, 172 per-residue nearest-partner CA
+distances and a 172×172 CA-distance matrix. Distance is not called PAE/PDE.
+
+Observed results from `scoped/receipt.json`:
+
+- `bfactor_mean = 83.85216735253756` on the supplied coordinates, exactly the same
+  after the stage snapshot and fresh-DataStore restore. This is a B-factor readout,
+  not a reinterpretation as prediction pLDDT.
+- Stage expression `stored_bfactor > 80` accepts; `> 90` rejects.
+- Two public `compute_loss` calls on unchanged explicit input yield 1 hit / 1 miss
+  and the same returned value. The separate **literal contract input** ptm=0
+  returns 0; changing only that value to 1 recomputes 1 (2 misses total), and the
+  repeated call hits once. These literal inputs are not model predictions.
+- Missing ipTM raises `missing confidence in overall`; residue-pair pTM raises
+  `ptm belongs in overall, not residue_pair`; declared unsupported PAE stays
+  `unsupported`. Actual source confidence is missing, not a generated zero.
+- Cold restore retains all measured arrays, physical axes, native key/unknown
+  seed, native artifact content, selection, and requested original paths.
+- Scope observations project into 5 design Measurements, without fabricating a
+  design Sample from the request's sample list or the unknown native seed.
+
+Earlier bounded runs on `575cee8` are retained separately in
+`.score-acceptance/final-575cee8/`; they are not substituted for the final-head
+results above.
+
+Final artifacts/logs are under
+`/tmp/astrolabe-six/scores/.score-acceptance/final-aee7c2d/`:
+`commands.json`, `scoped.log`, `scoped/receipt.json`, `scoped/store/`,
+`scoped/restored/`, `scoped/stage/`. These local runtime artifacts are ignored by
+Git; the reproducible program and bundled input are tracked.
+
+**R2 — public CLI SequenceEvaluator → same owner → actual registered Loss →
+ordinary initial decision/export, exit 0:**
+
+```bash
+/xcf26/zpzeng/miniconda/envs/alphafold3/bin/python -m astrolabe.cli run \
+  -t profiling_cpu_example --seed 17 \
+  --overrides 'task_name=score_contract_eval_only out_dir=/tmp/astrolabe-six/scores/.score-acceptance/final-aee7c2d/sequence steps=0 profiling.enabled=false raw_model_results_dir=/tmp/astrolabe-six/scores/.score-acceptance/final-aee7c2d/sequence-raw'
+```
+
+`steps=0` deliberately verifies evaluation/decision, not Mutator/Search behavior.
+Saved sequence is `ACDEFGHIKLMNPQRSTVWY`, A/G fraction is `0.1`; `scores.csv` has
+one accepted initial row, `weighted_score=0.1`, `A.fraction=0.1`, length 20, stage
+`default`, with no fabricated confidence columns. Evidence is `sequence.log` and
+`sequence/score_contract_eval_only/001_run/{scores.csv,config.yaml,provenance.json}`.
+
+**Hygiene/static checks:** all 81 changed Python files compiled using the declared
+Python, and the archive-attribution follow-up was recompiled; `git diff --check` and staged `git diff --cached --check` passed. No test
+runner, pytest wrapper or hash comparison command was used. These checks do not
+establish native-model scientific equivalence.
+
+### Preserved failures and qualification limits
+
+- Preflight exposed incompatible default Python 3.9 / a bare Python 3.11 without
+  NumPy. The registered alphafold3 environment above was selected explicitly.
+  An exploratory `DataStore(codecs=...)` call was invalid for the existing API;
+  actual validation uses the owning `DataStore(root)` API, without a new shim.
+- The first direct CLI attempt stopped before the pipeline because the selected
+  parent environment lacked `jsonschema`. Its existing, declared startup-deps
+  directory was supplied via PYTHONPATH; no package was installed.
+- A preliminary `profiling_cpu_example` **three-step** run completed initial
+  evaluation and actual fraction scoring (`0.1`), then exited 1 on the first
+  mutation: the configured native child failed startup with
+  `ModuleNotFoundError: No module named 'torch'`. This is not a passing
+  three-step run. Original attempt
+  `015e7f0a823de522a3063e87629b2cee2fc3f78fe77484634de00809e5f2e97e` remains
+  `OutcomeUnknown` in its existing owner; it was not resubmitted or relabeled.
+  Original records remain under `.score-acceptance/sequence/profiling_cpu/001_run/`,
+  `/tmp/gh_profiling_cpu_001_run_4`, and
+  `/tmp/astrolabe-model-daemon-x5gjqvqv/owner.jsonl`. The independent R2 evaluation-only
+  run is not a resume or replacement of that mutation. Native child environment
+  repair belongs to the Mutator/runtime owner and was not attempted here.
+- Native model, GPU and interrupted distributed/long-running recovery runs were
+  not performed. Historical code/model behaviors are not inferred from this CPU
+  acceptance or static adapter migration.
+
+### Applicable Gate status
+
+All PASS entries below are restricted to the actual bounded paths/inputs and
+committed implementation above; BLOCKED entries do not imply that unperformed
+checks passed. The operator's requested CPU acceptance bar is fulfilled without
+adding a new approval or expanding into other owners.
+
+| Gate | Status | Command/evidence and boundary |
+| --- | --- | --- |
+| A2 | PASS | R1 canonical output/scopes/axes/artifact cold-read and actual Loss/stage consumers; explicit zero/missing/wrong-scope observations |
+| A5 | BLOCKED | R1 storage granularity and actual Loss request hit/miss/value invalidation pass. Existing cache is still whole-evaluation/all-active-losses; selective only-affected-consumer caching is not implemented or claimed by this storage change. Loss/cache owner integration remains pending |
+| B1 | PASS | Pre-edit branch/worktree/task/registry and old consumer inventory; reuse existing Core Metric, Loss registry, native score codec and stage owners; no new backend/task/search path |
+| B5 | PASS | Old owner deleted; old import/fields/pickle/wire delegate or translate; real consumers use Scores. Remaining semantic/compatibility callers listed below |
+| C7 | BLOCKED | R1 durable fresh-store restore and preserve-path behavior pass; full native crash/resume/re-inference fencing qualification was not executed. No claim that CPU serialization proves full recovery |
+| D6 | PASS | R1 receipt/commands include commit, declared configuration/input/seed distinction, dependencies, host, paths and observed values; R2 saved config/provenance/CSV consumed |
+| D7 | PASS | Both final commands executed in `/tmp` with explicit PYTHONPATH/interpreter and bundled input; no hidden developer intermediate or package installation |
+| E3 | PASS | Real coordinate readout, literal API inputs, sequence CLI and failed mutation run are separate contexts; no cross-batch/sample-index join or denominator substitution |
+| F1 | PASS | One Scores owner plus immutable native/evidence records; fixed source/task identity and no other task owner modified |
+| F2 | PASS | Score branch active with implementation commit; other five worktrees retained under their own owners, no merge/push/cleanup/Beads close |
+| F3 | PASS | Purpose-grouped implementation commit; exact file list below; ignored local runtime output; no tests/vendor modifications; clean diff checks |
+| F4 | BLOCKED | Current docs/API/CLI/links are synchronized; unit-test assumptions that introspect old flat dataclass fields remain for the test/integration owner. User explicitly prohibited writing/running unit tests in this task |
+| F5 | PASS | Actual R1/R2 entry execution plus values, axes/artifact round-trip and true stage accept/reject, beyond exit-code checks; failure evidence retained |
+| F6 | PASS | Field/consumer migration table, retired owner evidence and pending owner/criteria table below; Beads stay OPEN rather than asserting blanket native coverage |
+| G1 | PASS | Actual public CLI and Evaluator/Loss/stage execution on implementation commit; no plan-only deliverable |
+| G2 | PASS | Family-wide type/import audit, all structural Loss accesses, default/stage consumers, Chai native batch, RhoFold auxiliary axes, clone/copy/path-walk and per-field origin merge reviewed; no unsupported native equivalence claim |
+| G3 | BLOCKED | Parent preflight issues resolved by explicit environment; original child-Torch startup failure retained and diagnosed, not fixed by unrelated Mutator/runtime edits. R1/R2 score paths pass |
+| G5 | PASS | Original unknown mutation attempt preserved, not retried; R2 is explicitly a separate evaluate-only task with no mutation |
+| G6 | PASS | Exact commands/results/source/input/env/artifact scope and unverified boundaries recorded here; no claim that every Gate or native backend passed |
+
+A1/A3/A4/A6, B2–B4, C1–C6, D1–D5, E1/E2/E4–E9 and G4 are N/A to this
+bounded storage/consumer migration: no new model/backend, scientific comparison,
+public command, concurrency/device mode, resource submission, subagent or design
+review collection was introduced. Existing input coordinates are validation
+inputs/copies, not newly delivered scientific designs; this is not an ad-hoc
+replacement for a `structset` catalog.
+
+### Pending consumers, owners and acceptance criteria
+
+| Status / owner | Remaining item | Completion criterion / dependency |
+| --- | --- | --- |
+| pending · Loss/cache integration owner | Whole-evaluation cache remains coarse | Explicit dependency graph and two-request evidence that unrelated consumers remain reusable; do not infer it from this schema migration |
+| pending · backend owners + integrating owner | AF2/Boltz direct scoped producers and other translated producers lack native-model/GPU evidence | Actual fixed-input/weight/precision/seed runs through each selected backend and relevant real Loss; preserve source sample/axes/units and compare under declared conditions |
+| pending · native runtime/recovery owner | Full durable crash/resume/old checkpoint coverage | Formal owner recovery with issued-unknown and completed-Raw boundaries, no added inference, original attempt linkage; CPU cold restore is only a sub-check |
+| pending · Mutator/runtime owner | Preliminary child lacks Torch | Repair the selected child environment via its owning deployment path; reconcile the original unknown attempt before any authorized retry |
+| pending · test/integration owner | `tests/test_evidence_boundaries.py` and related old StandardScores flat-field assumptions | Update to canonical fields/delegation assertions in a separately authorized testing task; no tests were edited/run here |
+| pending · Score/backend consumers | `binder_ptm`, `binder_iptm`, `chain_pair_iptm`, HalluDesign/ligand summary losses retain legacy chain-order conventions; `ipsae`/`pae_min` can read historical AF3 sidecars | Require verified per-source labels/request/artifact mapping for stricter native-only semantics; current metadata honestly keeps absent labels unknown. No native sample correspondence was invented to bypass this gap |
+| compatibility retained · integrating owner | Model adapters still using legacy kwargs; `rna_beam.py`, `explicit_core.py`, posthoc/refold and structure-processor consumers still reading field projections; Mutator field accesses beyond mechanical type migration | Move each caller to scopes/artifacts in its own owning task, verify the native method, then retire the external property/kwargs alias only after consumer/saved-run inventory. They already share the same numerical owner |
+| explicit boundary · design Sample bridge owner | Native seed None cannot be guessed into design `Sample(seed: int)` | Supply actual qualified mapping via `native_sample_bindings` or extend the owning identity contract; until then keep design Subject.sample absent and preserve native identity in canonical records/axis metadata |
+| explicit boundary · contribution source owners | Legacy ScoreContribution has no physical-unit slot | Preserve original objects/definition; producer must supply qualified units before claiming physical-unit normalization of those legacy quantities |
+
+Potential integration overlaps are the Mutator type/import-only edits,
+`design/{native_core_prediction,native_prediction,native_flow,portable_native_flow,
+refinement_worker,native_refinement_runtime,portable_native_state}.py` score seams,
+`protein_beam.py`'s required score-write adaptation, shared docs and the updated
+canonical-score instruction in `AGENTS.md`. No independent Mutator/Search
+functionality was added.
+
+Read-only final six-worktree inventory (other owners may advance independently):
+
+| Active branch / worktree suffix | Observed commit | Decision |
+| --- | --- | --- |
+| `codex/arch-six-domain` · `domain` | `8198d5b` | retain; no writes |
+| `codex/arch-six-initializer` · `initializer` | `7aa2924` | retain; no writes |
+| `codex/arch-six-mutator` · `mutator` | `c56338f` | retain; type-import overlap only in this score branch |
+| `codex/arch-six-scores` · `scores` | `aee7c2d` implementation, plus this documentation receipt | retain for integration; no push |
+| `codex/arch-six-search` · `search` | `cf9b879` | retain; no writes |
+| `codex/arch-six-selector` · `selector` | `e518aca` | retain; no writes |
+
+The exact 85-file main implementation inventory from
+`git show --format= --name-only 575cee8` is retained below. Follow-up `aee7c2d`
+only adjusts the already-listed `astrolabe/posthoc/refold_samples.py`. The later documentation
+receipt commit only updates this ledger, the canonical-score instruction in
+AGENTS, and the explicit legacy tensor compatibility note.
+
+```text
+.gitignore
+astrolabe/decision_context.py
+astrolabe/decision_maker.py
+astrolabe/design/configured_frozen_af3.py
+astrolabe/design/configured_refinement.py
+astrolabe/design/legacy.py
+astrolabe/design/native_core_prediction.py
+astrolabe/design/native_flow.py
+astrolabe/design/native_mutation.py
+astrolabe/design/native_prediction.py
+astrolabe/design/native_refinement.py
+astrolabe/design/native_refinement_runtime.py
+astrolabe/design/native_scores.py
+astrolabe/design/native_support.py
+astrolabe/design/portable_native_flow.py
+astrolabe/design/portable_native_state.py
+astrolabe/design/refinement_worker.py
+astrolabe/evaluation_metric_reference.py
+astrolabe/evaluators/alphafold2.py
+astrolabe/evaluators/alphafold3.py
+astrolabe/evaluators/base.py
+astrolabe/evaluators/bioemu2.py
+astrolabe/evaluators/boltz.py
+astrolabe/evaluators/chai1.py
+astrolabe/evaluators/contract.py
+astrolabe/evaluators/dummy.py
+astrolabe/evaluators/esmfold.py
+astrolabe/evaluators/esmfold2.py
+astrolabe/evaluators/evidence.py
+astrolabe/evaluators/generated_structure.py
+astrolabe/evaluators/mol1.py
+astrolabe/evaluators/opendde.py
+astrolabe/evaluators/protenix.py
+astrolabe/evaluators/rf3.py
+astrolabe/evaluators/rhofold.py
+astrolabe/evaluators/rna.py
+astrolabe/evaluators/rosetta_crystal.py
+astrolabe/evaluators/score_snapshot.py
+astrolabe/evaluators/scores.py
+astrolabe/evaluators/sequence.py
+astrolabe/evaluators/utils.py
+astrolabe/losses/base.py
+astrolabe/losses/binding_site.py
+astrolabe/losses/channel_hole.py
+astrolabe/losses/confidence.py
+astrolabe/losses/cyclic.py
+astrolabe/losses/cyclic_closure.py
+astrolabe/losses/design_screening.py
+astrolabe/losses/interaction.py
+astrolabe/losses/interface_holes.py
+astrolabe/losses/interface_motif.py
+astrolabe/losses/peptide_plug.py
+astrolabe/losses/ph_binding_endpoint.py
+astrolabe/losses/ph_core.py
+astrolabe/losses/ph_sensitive.py
+astrolabe/losses/repeat_symmetry.py
+astrolabe/losses/rfd4_feedback.py
+astrolabe/losses/rfd4_native.py
+astrolabe/losses/sample_confidence.py
+astrolabe/losses/structure.py
+astrolabe/mutators/carbondesign.py
+astrolabe/mutators/dplm.py
+astrolabe/mutators/esm2.py
+astrolabe/mutators/esm3.py
+astrolabe/mutators/esm_if1.py
+astrolabe/mutators/ligandmpnn.py
+astrolabe/mutators/motif_breaker.py
+astrolabe/mutators/na_mpnn.py
+astrolabe/mutators/proposal_batch.py
+astrolabe/mutators/proton_pottsmpnn.py
+astrolabe/mutators/random_substitution.py
+astrolabe/mutators/structure_inputs.py
+astrolabe/mutators/x_mix.py
+astrolabe/posthoc/hipae.py
+astrolabe/posthoc/refold_samples.py
+astrolabe/protein_beam.py
+astrolabe/stage_transition.py
+astrolabe/structure_processors/haddock3.py
+astrolabe/structure_processors/hotspot_reference.py
+astrolabe/structure_start.py
+docs/development/08_evaluator_score_execution.md
+docs/development/loss.md
+docs/repository_mental_model.md
+run.py
+scripts/validation/scoped_scores_cpu.py
+```

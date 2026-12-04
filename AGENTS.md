@@ -55,7 +55,7 @@ Preserve shared Segment identity, fixed/locked/PTM/covalent constraints, mutator
 
 `RuntimeState` owns registered storage; the legacy facade forwards to the active store and explicit `RuntimeContext` instances stay bound to their store. Legacy global consumers are still process-scoped. Do not infer concurrent-trajectory safety from the new context type.
 
-Use `StandardScores.score_field_names()` for numerical fields and the evidence helpers for metadata. Do not invent sample correspondence from array positions or equal sequence strings. Original prediction evidence and derived structures are distinct.
+Use canonical `Scores` scopes for numerical values, `Scores.artifacts` for structures/Pose handles, and the evidence helpers for metadata. Legacy field names and `score_field_names()` are compatibility wire projections, not new storage or a numerical-field registry. Do not invent sample correspondence from array positions or equal sequence strings. Original prediction evidence and derived structures are distinct.
 
 Reuse family registries and explicit resource ownership. Parallel implementation uses isolated worktrees and one integrator for shared orchestration. Scheduling must not silently replace K=1 with best-of-N or first-completed search.
 
