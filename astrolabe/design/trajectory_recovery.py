@@ -6,7 +6,6 @@ companion data store. Neither entry is a human event log.
 """
 from __future__ import annotations
 
-import builtins
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
 from importlib.metadata import PackageNotFoundError, version
@@ -385,10 +384,8 @@ class DurableTrajectory:
         reference_codecs = PORTABLE_NATIVE_REFERENCE_CODECS + LEGACY_REFERENCE_CODECS + GENERATED_STRUCTURE_REFERENCE_CODECS + (
             FOLDING_INPUT_CODEC, CORE_CONDITIONS_CODEC, TYPED_FOLDING_INPUT_CODEC,
         ) + DEFAULT_CONFIDENCE_CODECS
-        names = ("native_prediction", "native_proposal_batch")
         settings = _batch_settings(args.mutator)
-        if settings is not None and settings.dispatch_count > 1:
-            names += ("native_proposal_lookahead",)
+        names = ("native_prediction", "native_proposal_batch")
         self.operations = {name: operation(
             name, PreparedTrajectoryCall if name == "native_prediction" else TrajectoryCall, Blob, self._invoke,
             version="ordinary-trajectory/v1", model_identity=self.identity,
@@ -725,50 +722,6 @@ class DurableTrajectory:
         return self._bind_generated(result, sequences, seed=request.seed, attempt=attempt,
                                     index_path=index), generated.cache_hit
 
-    def _snapshot_lookahead(self, prepared):
-        from .native_scores import snapshot_scores
-
-        results, input_files = prepared
-        payload = {"input_files": input_files}
-        if isinstance(results, Exception):
-            if type(results).__module__ != "builtins":
-                raise TypeError("Cannot persist an external Evaluator exception") from results
-            payload["error"] = (type(results).__name__, results.args)
-        else:
-            payload["scores"] = [snapshot_scores(item, self.data) for item in results]
-        return payload
-
-    def _restore_lookahead(self, payload):
-        if "error" in payload:
-            name, args = payload["error"]
-            error_class = getattr(builtins, name, None)
-            if not isinstance(error_class, type) or not issubclass(error_class, (OSError, ValueError, TypeError, KeyError)):
-                raise ValueError(f"Unsupported durable lookahead error class {name!r}")
-            results = error_class(*args)
-        else:
-            results = [self._restore_scores(blob) for blob in payload["scores"]]
-        return results, tuple(tuple(stamp) for stamp in payload["input_files"])
-
-    def proposal_lookahead(self, function, work_items):
-        from astrolabe.evaluators.evidence import observe_evaluation_inputs
-        from astrolabe.execution_audit import _json_value
-
-        journal = global_config.evaluation_journal
-        begin = len(journal.invocations)
-
-        def produce():
-            prepared = self._snapshot_lookahead(function(work_items))
-            return {"prepared": prepared, "invocations": _json_value(journal.invocations[begin:])}
-
-        result = self._record("native_proposal_lookahead", [
-            (item.step, item.stage, item.evaluator_alias, item.oligo_names, item.detail,
-             _json_value(observe_evaluation_inputs(item.inputs)))
-            for item in work_items
-        ], produce)
-        if len(journal.invocations) == begin:
-            journal.invocations.extend(result["invocations"])
-        return self._restore_lookahead(result["prepared"])
-
     def proposal_refill(self, function, parent, scores, step):
         from astrolabe.mutators.state_protocol import file_reference, validate_reference
         from astrolabe.proposal_input_files import (
@@ -950,9 +903,6 @@ class DurableTrajectory:
                 )
             }
             state["generated"] = self._retained_generation
-        if self.supply is not None and self.supply.evaluations:
-            state["lookahead"] = {str(step): self._snapshot_lookahead(prepared)
-                                  for step, prepared in self.supply.evaluations.items()}
         reference = self.data.put(state, design_codec)
         self.runtime.save(f"trajectory/state/{reference.identity.digest}", state)
         self._live = _project(self.current, translated, self.data, self.decisions,
@@ -996,10 +946,6 @@ class DurableTrajectory:
         supply = read_numeric_tree(self.data, state["supply"])
         if self.supply is not None:
             self.supply.restore_checkpoint(supply, current, final=final)
-            self.supply.evaluations.update({
-                int(step): self._restore_lookahead(prepared)
-                for step, prepared in state.get("lookahead", {}).items()
-            })
         elif supply is not None:
             raise ContractConflict("This trajectory checkpoint has a different proposal supply")
         self.runtime_config.clear()

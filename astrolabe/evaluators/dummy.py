@@ -38,8 +38,8 @@ class DummyEvaluator(Evaluator):
         )
 
     @property
-    def supports_proposal_lookahead(self):
-        return not self._write_structure
+    def supports_candidate_input_preparation(self):
+        return True
 
     @staticmethod
     def _ensure_pyrosetta_initialized():
@@ -85,6 +85,10 @@ class DummyEvaluator(Evaluator):
         if slot := runtime_config.get("_trajectory_coordinate_slot"):
             # The durable owner retains each invocation's original coordinates.
             structure_dir = pathlib.Path(slot)
+        elif proposal_slot := runtime_config.get("proposal_supply_slot"):
+            # Keep each published Evaluator result immutable. A later rejected
+            # candidate must not overwrite the accepted parent's input file.
+            structure_dir = structure_dir / "proposal_slots" / str(proposal_slot["slot_id"])
         structure_dir.mkdir(parents=True, exist_ok=True)
 
         protein_chains = list(getattr(input_obj, "protein_chains", []) or [])

@@ -34,7 +34,7 @@ No implementation, GPU run, or new performance qualification is claimed here.
 | Fresh root raw import | Explicit `root_prediction_receipt`, original worker validation, new raw/import/Score evidence; root inference count zero. | Not checkpoint migration; fresh isolated fixed-request root only, unchanged prediction inputs/assets. Child predictions and old unknown fences unchanged. |
 | Predocker structure boundary | Assembly-keyed structures in/out; `small_molecule.method` selects the existing engine, optional AutoDock all-alanine preprocessing, one HADDOCK3 default block, and shared `align(...)` expressions. New operations do not consume confidence arrays. | The historical score-selected hotspot adapter is kept explicitly for compatibility. Existing Vina penalty metadata and HADDOCK3 dynamic binding-site behavior stay on their existing owner paths. |
 | Static expression preflight (`Astrolabe-8pm.9.4`) | Shared type/signature contracts and cached ASTs for active score dependencies, stage/Predocker/reference gates, Selectors and posthoc filters. Parameter contracts distinguish scalar arguments, container elements and nesting; integer operations preserve their type. Posthoc numeric functions forward the declared parameter element contracts; NumPy clip keyword bounds accept null when exposed by the installed signature. Known unsupported constants fail before model construction. Original evaluators and decision policy remain authoritative. | [Contracts and runtime boundaries](development/expression_typecheck.md). Static acceptance does not establish native numerical equivalence, GPU execution or throughput. |
-| Mutator preparation and composition supply (`Astrolabe-8pm.4.1/.4.2/.6.1/.6.2/.7.2`) | Common verified Predocker preparation before native feature construction; explicit sequential/pool modes; bounded ready-draw cursor and nonblocking speculative failure check; completed Runtime replay validates RNG binding. | [CPU CLI, intake, crash/resume and unknown-fence evidence](../verification/trial/composition-supply.md). Shared evidence label cleanup requires the Evaluator type owner; no native vdM/model/GPU, full failure reconciliation, PTM chemistry or performance qualification. Beads remain open for integration. |
+| Mutator preparation and composition supply (`Astrolabe-8pm.4.1/.4.2/.6.1/.6.2/.7.2`) | `dispatch_count` bounds candidate-input preparation, never speculative Evaluator calls; the fixed Trial budget and sequential Decision path are preserved. Parent/stage/input changes revoke unused permissions while retaining completed execution observations. | [CPU CLI replay harness](../verification/trial/composition_replay.py) covers matched Sequence and Predocker/all-alanine/Dummy CPU controls, candidate draws, score/budget parity, stale-slot handling, and isolated candidate coordinates. Historical acceptance material remains available: [composition report](../verification/trial/composition-supply.md), [gate matrix](../verification/trial/composition-gates.tsv), [same-parent supply](../verification/trial/common-parent-supply.md), [prefetch](../verification/trial/proposal-prefetch.md), and [vdM bank](../verification/trial/vdm-bank-supply.md). No native vdM/model/GPU, interrupted-resume, broad Mutator, PTM chemistry, or performance qualification. |
 
 <a id="canonical-initialization"></a>
 ### Canonical initialization and shared references — Astrolabe-8pm.3.1/.3.2
@@ -369,7 +369,7 @@ negative-state preparation; invalidate derived poses through partial assembly
 merges; migrate the retired runner caller; omit diagnostic composition RNG from
 Trial recovery. AB/AC intake, real PyRosetta surface selection, imports, four
 bounded CPU CLI cases and completed-batch recovery passed, with zero new proposal
-requests on resume. [Commands, receipts and limits](../verification/trial/composition-supply.md#review-fixes-20261204).
+requests on resume. The retained CPU CLI harness is [composition_replay.py](../verification/trial/composition_replay.py). The dated, detailed predecessor evidence is retained in the [composition report](../verification/trial/composition-supply.md#review-fixes-20261204) and its [acceptance matrix](../verification/trial/composition-gates.tsv); those receipts document their original runs, not new qualification of the current implementation.
 No MPNN weights, GPU, cluster, PTM or production throughput qualification; Beads
 remain open and this branch remains active for integration.
 
@@ -591,8 +591,8 @@ records only when `recovery.mode=durable` selects `.trajectory`.
 The current refill producer always writes `input_files`, `mutators` and
 `generated`; the checkpoint always writes `dynamic_binding_site` and
 `mutators`. Their consumers now require those fields rather than silently
-substituting empty historical state. Optional `generated`, `lookahead` and
-`transition_gate` checkpoint records still correspond to real conditional
+substituting empty historical state. Optional `generated` and `transition_gate`
+checkpoint records still correspond to real conditional
 producers. Existing portable-native Decision and native Score codecs have
 real portable-flow, refinement and archived-result consumers and are retained.
 This change does not add a codec conversion path. Source identity already
@@ -746,10 +746,11 @@ MCMC/XMix 无序 CPU 预取仍由原 worker 异步发送。每个槽由同一个
 排他领取，发送前和返回后分别记录状态，
 重启后以同父身份和原请求输入重新接上前台领取。完成槽交付原结果，保留原报告中的
 request ID。已发而缺终态的槽变为 `unknown`，后续 alias 仍可辨认为尚未发送。
-Sequence 与关闭 `write_structure` 的 Dummy 支持 `dispatch_count > 1`。提前评价的
-siblings 沿用候选消费顺序，独立保存原始评价、调用记录和实际输入文件状态；接受或换阶段时
-按原规则失效。只有实际领取的候选进入 Decision。已发而无终态的评价仍需原请求对账。
-补货回执同时记录实际观测的外部文件状态，恢复沿用记录时验证原路径。
+普通 Trial 的 `dispatch_count > 1` 只为 Sequence、GeneratedStructure 和 Dummy 准备候选
+Evaluator 输入。准备与当前候选的真实评价和最终化重叠；没有 sibling 提前进入 Evaluator，
+也没有额外 prediction journal 操作。接受或换阶段时撤销旧槽资格，slot 回执保留其状态；
+实际观测只来自 Trial 正常派发的 Evaluator 调用。补货回执同时记录实际观测的外部文件状态，
+恢复沿用记录时验证原路径。
 接受或换阶段后只结算原父槽的状态，候选不再有派发资格。普通单次提案的已准备输入、
 结果与调用后 RNG 可独立恢复，原采样和编辑应用负责消费完成结果。活 transition-consistency
 gate 随阶段记录保存引用、回退和 seed 分数，以及活动尝试次数。AF3 原生 daemon
@@ -1025,7 +1026,7 @@ declare whether they read only the bound parent. Attempt-local schedules,
 feedback, and Predocker consumption keep the next request step-local.
 Ligand vdM now supplies a separate combination per draw from its existing
 geometry pool. Neither asynchronous refill eligibility nor K=1 evaluation
-changed. See the [native CPU acceptance](../verification/trial/common-parent-supply.md).
+changed. See the [CPU composition replay harness](../verification/trial/composition_replay.py) and the [historical same-parent CPU acceptance](../verification/trial/common-parent-supply.md).
 
 ### Sampled vdM placement bank
 
@@ -1035,7 +1036,7 @@ keeps one bounded, exact-input bank and records its remaining indices. The
 existing Trial supply consumes ready branches in order, and must stop
 dispatching old-parent branches after acceptance or a change of evidence.
 Proton receives one request on each selected graft. This does not enable
-asynchronous refill or change K=1 evaluation. See the [executed CPU replay](../verification/trial/vdm-bank-supply.md).
+asynchronous refill or change K=1 evaluation. See the [vdM intake harness](../verification/trial/vdm_bank_intake.py) and the [historical vdM bank CPU replay](../verification/trial/vdm-bank-supply.md).
 
 ### BioEmu2 isolation preflight
 
@@ -2077,33 +2078,35 @@ previous rollback control. The ESM-IF1 Predocker replay also retained
 the source and prepared path binding on this tree. Release receipts:
 `/tmp/astrolabe-all-mutators-main.CAm230FY/`.
 
-### Ordinary Trial dependency checks and multiple dispatches
+### Ordinary Trial candidate-input preparation
 
-`mutator.proposal_batch.dispatch_count` limits how many same-parent candidates
-can be sent to a compatible Evaluator before a Decision. The default is `1`.
-Each completed Decision keeps its original step and an accepted revision or
-stage change disqualifies the unused suffix. `execution_audit.json` marks the
-early invocations and links their IDs to assessments only when consumed. See the
-[supply contract](development/module_handoffs.md#proposal-supply).
+`mutator.proposal_batch.dispatch_count` bounds candidate inputs prepared in
+advance, not Evaluator calls or speculative Decisions. The current step alone
+enters the Evaluator; Loss, finalization, and acceptance remain sequential and
+within the fixed run budget. Readiness and overlap metrics describe preparation,
+not throughput. Parent, stage, or input changes revoke unused slots while
+preserving recorded execution observations. See the
+[supply contract](development/module_handoffs.md#proposal-supply) and
+[CPU CLI replay harness](../verification/trial/composition_replay.py).
 
-The f102 CPU replay used the existing a13 runtime and the ordinary CLI. Raw
-receipts are in `/tmp/astrod.mdsm4x`. Structural initial inputs remain fixed
-in the reject-only controls.
-
-| Scenario | Observed behavior |
-|---|---|
-| Sequence/MCMC, `count: 3`, `dispatch_count: 3` | Three candidates evaluated before the first Decision. Four consecutive rejections used draws `(1,0), (1,1), (1,2), (4,0)`. The default serial control retained the same draw order and consumed the existing async refill. |
-| First acceptance or stage entry | Each control kept two speculative old-parent or old-stage invocations in its audit with no matching assessment. Step 2 used draw 0 from a new supply. The stage-entry control also retained the ordinary Dummy stage reassessment. |
-| DynamicMPNN and conditional alignment | The existing native CPU worker consumed two fresh proposal inputs. The Predocker was skipped at step 1 and supplied the aligned coordinates at step 2. Both supply records named `Dynamic.predocker` as the reason to prepare per step. |
-| LigandMPNN label map | The effective interface label map and the native per-residue membrane model produced six designed positions. The shadowed, unregistered legacy selector did not block batching. |
-| Native HOLE reference change | After the first rejected draw, an instrumented Sequence Evaluator replaced only a scratch copy of the reference spheres. The baseline dispatched draw 1 from the old batch. The repair reached the native selector at step 2 and stopped on the invalid file before dispatch. |
-| Ligand vdM stage change | Both versions prepared the same three combinations at step 1. After a stage change on the same rejected parent, only the repaired Trial could draw its previously undispatched second combination. The geometry pool remained warm. |
-
-This replay covered Sequence and Dummy dispatch, real CPU Mutator paths, and a
-native HOLE scan with a synthetic input. The frozen `vdm_proton` consumer now
-uses the same file observation mechanism at its validated reads. Frozen
-handoff and GeneratedStructure multi-dispatch were not requalified end to end
-in this replay. No native structure prediction or GPU concurrency was measured.
+Sequence and Predocker/all-alanine/Dummy CPU controls exercise matched
+`dispatch_count=1` and `4` configurations. Each matched pair verifies unchanged
+draws, sequences, scores, and five Evaluator calls/assessments (the initial
+state plus four Trial candidates), plus parent invalidation and isolated
+per-slot coordinates. In the reproduced paired run, Sequence preparation had
+7/10 candidate slots ready across four handoffs and three fully ready handoffs
+(readiness ratios 0.70 per requested slot and 0.75 per handoff); the recorded
+preparation barrier wait was 0.379 ms with 26.682 ms overlapping the evaluation
+window. Predocker/all-alanine recorded the same readiness counts, 0.317 ms of
+barrier wait, and 50.273 ms of preparation overlap. Summed proposal-request
+latency was 3.050 s serial vs 2.946 s with preparation for Sequence, and
+3.421 s vs 3.020 s for Predocker/all-alanine. Each arm had five Evaluator
+calls and five assessments; Sequence used two proposal requests per run,
+Predocker one. One run per arm is not a stable performance estimate or
+evidence of general speedup. These are CPU preparation and handoff observations,
+not native folding, GPU, interrupted-resume, or general Mutator-family
+qualification. Exact readiness and receipt values are in the run's
+`proposal_steps/readiness.json`; the temporary replay outputs are not committed.
 
 ## AF3-TurboAb in the trajectory evaluator
 

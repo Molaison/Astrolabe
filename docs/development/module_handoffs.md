@@ -45,6 +45,7 @@ Posthoc filter、collect CSV 导出和 Raw 归档由 `Publication` 按目标 man
 特征。适配器内的兼容调用只能取得本次已准备的同一输入或其装配子集，不再推进一次候选池。
 delivery JSON 外壳只保留 `records`，状态、操作、角色与坐标以每条 record 为准。
 字段实际读取方、CPU 正反例和共享类型清理边界见[本次交付审计](../../verification/trial/composition-supply.md)。
+这一运行路径的可复现 CPU 组成回放见[验收 harness](../../verification/trial/composition_replay.py)。
 
 <a id="incremental-preparation"></a>
 ### 冷启动准备支持跨迭代增量复用
@@ -116,7 +117,7 @@ delivery JSON 外壳只保留 `records`，状态、操作、角色与坐标以�
 
 `run --proposal-only` 先通过 Evaluator 取得父状态所需的结构或分数，再返回同源提案。此入口在评估候选或计算目标函数前结束。普通 Trial 按顺序消费并对新父状态失效；[显式开启 `proposal_batch.prefetch`](mutator.md#trial-proposal-prefetch) 后，受支持的 CPU Mutator 可以在 Evaluator 处理当前批最后一个候选时，给同一父状态补一个请求批次。既有 `async_mutator` 仍是另一路单 live proposal；两条入口都不由此获得持久恢复或通用多后端补货。
 
-`design ph-binder` 的显式 `placement.sample_count` 使用同一个普通 Trial 供给器。vdM daemon 只缓存一个精确输入的几何池（输入结构和库的内容标识、当前序列、实际选区、配对门槛、可变位点及预算，另绑定父修订、阶段和评估证据），从未抽取的方案补位。同父拒绝时，静态选区允许前台继续领取已就绪候选；动态选区则在该步重新准备输入，再决定能否复用几何池。队列资格失效不会重标已派发候选；没有启用异步预取。见 [vdM 候选供给回放](../../verification/trial/vdm-bank-supply.md)。
+`design ph-binder` 的显式 `placement.sample_count` 使用同一个普通 Trial 供给器。vdM daemon 只缓存一个精确输入的几何池（输入结构和库的内容标识、当前序列、实际选区、配对门槛、可变位点及预算，另绑定父修订、阶段和评估证据），从未抽取的方案补位。同父拒绝时，静态选区允许前台继续领取已就绪候选；动态选区则在该步重新准备输入，再决定能否复用几何池。队列资格失效不会重标已派发候选；没有启用异步预取。结构供给 intake 脚本见 [vdM intake harness](../../verification/trial/vdm_bank_intake.py)。
 
 普通 Trial 不再按 Mutator 类型决定是否复用批次。Selector 的注册项默认为不保证只读父证据；
 只有声明 `parent_bound` 的叶子可以跨步复用已解析的选区，外部实现不能默认继承该保证。
@@ -130,15 +131,20 @@ HOLE 与冻结 `vdm_proton` 记录本次读到的外部文件，领取时复查�
 已抽中的组合，只有进入当前步评价的组合消耗父池。换阶段后，旧批尾部仍可按新阶段条件重新抽取。
 
 `mutator.proposal_batch.count` 是一次最多准备的抽样位置数。另设 `dispatch_count`
-可让普通 Trial 在当前步判定前派发同父的后续候选，默认为 `1`，上限是 `count`。
-例如 `count: 6`、`dispatch_count: 3` 表示一批准备最多六个抽样位置，每轮最多提前评价
-三个候选（含当前候选）。Sequence、GeneratedStructure 和不写坐标的 Dummy 支持此入口。
+为普通 Trial 可提前准备的**候选输入槽**数设上限，默认为 `1`，上限是 `count`。
+例如 `count: 6`、`dispatch_count: 3` 表示一次最多准备六个抽样位置；Trial 在当前候选评价期间
+最多并行准备当前及后续两份候选输入。它不增加 Evaluator 调用数：候选仍逐步按原预算进入 Evaluator，
+Loss 与接受决策仍按顺序发生。Sequence、GeneratedStructure 和支持隔离 proposal-slot 坐标的 Dummy 支持此入口。
 `design ph-binder` 从 task 继承 `dispatch_count`，也可与 protocol 中的 `placement.sample_count`
-一起使用。`--proposal-only` 和持久恢复要求单候选派发设置。
+一起使用。`--proposal-only` 要求单候选派发；普通 Trial 可以记录多槽运行，完成态 durable journal 不等于已验证中断恢复。
 
-提前派发沿用各候选原定的步号，只运行原始 Evaluator 调用。Loss、结构后处理、接受和阶段切换
-仍在该候选进入正式步时按顺序运行。换父、换阶段或输入失效后，原始调用保留在
-`execution_audit.json`，提前调用标为 `speculative: true`，只在实际判定时关联 assessment。
-提前派发可以增加执行次数，例如同父三个候选已评价、首个被接受时，另外两次评价不会进入判定。
+提前准备沿用候选原定的步号，只物化候选和 Evaluator 输入；Evaluator 不会在候选正式轮到时之前
+收到这些输入。每步最多按现有预算调用 Evaluator 一次，并顺序执行 Loss、结构后处理、接受和阶段切换。
+换父、换阶段或输入失效后，未使用槽撤销派发资格，已记录的提案/执行观察保留。此机制不应产生
+额外 Evaluator 调用或 `speculative` 执行记录。
+就绪度、供给等待和 request latency 是不同的量；`proposal_request_latency_total_ns`
+是候选请求用时累计，不是端到端运行时。Readiness JSON 对 handoff、Evaluator window 和失败事件
+各最多保留 128 条并记录省略数；异步 producer 的 overlap 也最多按 128 个窗口取样，单独记录
+取样和省略数量，截断时不得把取样值当完整 overlap。终态 slot 从内存索引移除，但耐久回执保留。
 
-验收用同一后端、输入、seed、预算和接受策略，对照不开与开启提前供给：核对拒绝继续使用同父、接受后不再派发旧候选、晚到响应仍被记账、恢复后不重发或改变抽样及接受结果。另计 Mutator 生产耗时、Evaluator 等候候选的空闲时间、就绪队列峰值与因过期未派发的候选数；若只是多生成并丢弃候选，没有缩短等候，不算消除了 Mutator 瓶颈。队列深度、预生成上限及策略允许额外生产多少尚无通用默认。
+验收用同一后端、输入、seed、预算和接受策略，对照不开与开启提前准备：核对拒绝后可继续使用同父候选、接受后旧父未使用槽失效、抽样和接受顺序不变，以及 Evaluator 调用/assessment 数仍等于预算。记录候选输入就绪度、准备与 Evaluator 窗口的实际重叠、供给等待和失效槽数；这些数值不等同模型推理加速。只有同条件对照测得端到端时间减少，才可声称缩短了工作流时间。

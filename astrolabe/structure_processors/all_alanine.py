@@ -32,6 +32,10 @@ def write_alanine_structure(input_path, output_path, included_chains=None) -> st
 class AllAlanineStructureProcessor(StructureProcessor):
     """Compatibility for configurations that use this independently of AutoDock."""
 
+    @property
+    def supports_parent_batch_reuse(self):
+        return self._condition is None
+
     def __init__(self, **kwargs: Any):
         super().__init__(**kwargs)
         included_chains = kwargs.get("included_chains")

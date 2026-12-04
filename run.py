@@ -32,7 +32,8 @@ import time
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, is_dataclass, replace
+from enum import Enum
 from typing import TYPE_CHECKING, Any, Callable, Dict, Tuple
 from uuid import uuid4
 
@@ -1943,14 +1944,19 @@ def _build_evaluation_work_items(
     step: int,
     oligo_names: list[str] | None,
     loss_computer: LossEngine | None,
+    *,
+    sequence_overrides=None,
+    stage_override=None,
 ) -> list[EvaluationWorkItem]:
     evaluator_alias = _evaluator_event_alias(evaluator)
-    stage = _current_stage_name()
+    stage = _current_stage_name() if stage_override is None else stage_override
     if _should_evaluate_oligomers_incrementally(args, oligo_names, loss_computer):
         work_items = []
         for oligo_name in list(oligo_names or []):
             item_oligos = [str(oligo_name)]
-            inputs = construct_standard_input(item_oligos, args.seed)
+            inputs = construct_standard_input(
+                item_oligos, args.seed, sequence_overrides=sequence_overrides,
+            )
             one_runtime = make_evaluation_runtime_config(
                 step,
                 inputs,
@@ -1972,7 +1978,9 @@ def _build_evaluation_work_items(
             )
         return work_items
 
-    inputs = construct_standard_input(oligo_names, args.seed)
+    inputs = construct_standard_input(
+        oligo_names, args.seed, sequence_overrides=sequence_overrides,
+    )
     work_runtime = make_evaluation_runtime_config(step, inputs, runtime_config)
     return [
         EvaluationWorkItem(
@@ -2174,6 +2182,113 @@ def _evaluation_journal():
         return None
 
 
+def _proposal_slot(runtime_config):
+    slot = runtime_config.get("proposal_supply_slot") if isinstance(runtime_config, Mapping) else None
+    return slot if isinstance(slot, Mapping) and slot.get("slot_id") else None
+
+
+def _proposal_identity_value(value):
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, np.generic):
+        return _proposal_identity_value(value.item())
+    if isinstance(value, np.ndarray):
+        if value.dtype.hasobject:
+            content = _proposal_identity_value(value.tolist())
+            return {"array_dtype": value.dtype.str, "array_shape": list(value.shape), "values": content}
+        return {
+            "array_dtype": value.dtype.str,
+            "array_shape": list(value.shape),
+            "array_sha256": hashlib.sha256(value.tobytes(order="C")).hexdigest(),
+        }
+    if isinstance(value, Enum):
+        return {"enum": f"{type(value).__module__}.{type(value).__qualname__}", "value": value.value}
+    if isinstance(value, pathlib.Path):
+        path_value = {"path": str(value)}
+        try:
+            if value.is_file():
+                digest = hashlib.sha256()
+                with value.open("rb") as handle:
+                    for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                        digest.update(chunk)
+                path_value["sha256"] = digest.hexdigest()
+            else:
+                path_value["exists"] = value.exists()
+        except OSError as exc:
+            path_value["unreadable"] = f"{type(exc).__name__}:{exc.errno}"
+        return path_value
+    if is_dataclass(value) and not isinstance(value, type):
+        return {
+            "dataclass": f"{type(value).__module__}.{type(value).__qualname__}",
+            "fields": {field.name: _proposal_identity_value(getattr(value, field.name)) for field in fields(value)},
+        }
+    if isinstance(value, Mapping):
+        return {str(key): _proposal_identity_value(item) for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))}
+    if isinstance(value, (list, tuple)):
+        return [_proposal_identity_value(item) for item in value]
+    if isinstance(value, (set, frozenset)):
+        return sorted((_proposal_identity_value(item) for item in value), key=repr)
+    if isinstance(value, bytes):
+        return {"bytes_sha256": hashlib.sha256(value).hexdigest(), "length": len(value)}
+    raise TypeError(f"Unsupported evaluator-input identity value: {type(value).__module__}.{type(value).__qualname__}")
+
+
+def _proposal_input_identity(observations, inputs=None, *, evaluator=None, stage=None, step=None):
+    if observations is None:
+        return None
+    payload = {
+        "observations": [
+            {"oligomer": item.oligomer, "chains": item.chains, "rng_seeds": item.rng_seeds}
+            for item in observations
+        ],
+        "inputs": _proposal_identity_value(inputs) if inputs is not None else None,
+        "evaluator": (
+            f"{type(evaluator).__module__}.{type(evaluator).__qualname__}:{_evaluator_event_alias(evaluator)}"
+            if evaluator is not None else None
+        ),
+        "stage": stage,
+        "step": step,
+    }
+    return hashlib.sha256(json.dumps(payload, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+
+
+def _proposal_work_item_identity(work_items):
+    identities = _proposal_work_item_identities(work_items)
+    return hashlib.sha256(json.dumps(identities, separators=(",", ":")).encode()).hexdigest()
+
+
+def _proposal_work_item_identities(work_items):
+    from astrolabe.evaluators.evidence import observe_evaluation_inputs
+
+    return [
+        _proposal_input_identity(
+            observe_evaluation_inputs(item.inputs), item.inputs, evaluator=item.evaluator,
+            stage=item.stage, step=item.step,
+        )
+        for item in work_items
+    ]
+
+
+def _record_proposal_evaluation(runtime_config, *, status, input_identity=None,
+                                invocation_id=None, error=None):
+    slot = _proposal_slot(runtime_config)
+    if slot is None:
+        return
+    try:
+        supply = global_config.get_const("proposal_supply")
+    except RuntimeError:
+        return
+    complete = supply.record_evaluation(
+        slot["slot_id"], status=status, input_identity=input_identity,
+        invocation_id=invocation_id, error=error,
+    )
+    if status == "evaluated" and complete and isinstance(runtime_config, dict):
+        # A stage-entry/reassessment can evaluate the unchanged parent again
+        # after this candidate slot is complete. Do not attach that separate
+        # execution to a consumed proposal permission.
+        runtime_config.pop("proposal_supply_slot", None)
+
+
 def _execution_stage_name():
     journal = _evaluation_journal()
     if journal is not None and journal.has_execution_stage:
@@ -2213,21 +2328,38 @@ def _observe_evaluation(
     journal = _evaluation_journal()
     observations = None
     invocation = None
+    slot = _proposal_slot(runtime_config)
+    input_identity = None
     publish_hipae_pae = bool(runtime_config.get("publish_hipae_pae"))
-    if journal is not None or evaluator_alias or publish_hipae_pae:
+    if journal is not None or evaluator_alias or publish_hipae_pae or slot is not None:
         try:
             observations = observe_evaluation_inputs(outgoing)
+            if slot is not None:
+                input_identity = _proposal_input_identity(
+                    observations, outgoing, evaluator=evaluator, stage=committed_stage, step=step,
+                )
+                global_config.get_const("proposal_supply").verify_evaluator_input(
+                    slot["slot_id"], input_identity,
+                )
             if journal is not None:
                 invocation = journal.begin(
                     step=step, committed_stage=committed_stage,
                     execution_stage=execution_stage,
                     backend_alias=backend_alias,
                     inputs=observations,
-                    speculative=detail == "same_parent_lookahead",
+                    speculative=False,
+                    proposal_slot_id=None if slot is None else slot["slot_id"],
+                    proposal_input_identity=input_identity,
                 )
         except Exception as exc:
             if journal is not None:
                 journal.record_error("begin_evaluation_observation", exc)
+            if slot is not None:
+                _record_proposal_evaluation(
+                    runtime_config, status="failed", input_identity=input_identity,
+                    error=exc,
+                )
+                raise
             logger.exception("Could not observe evaluator input; evaluation continues")
     with event_span(
         logger=logger, component="evaluator", alias=backend_alias,
@@ -2260,6 +2392,11 @@ def _observe_evaluation(
         except BaseException as exc:
             if invocation is not None:
                 journal.finish(invocation, error=exc)
+            _record_proposal_evaluation(
+                runtime_config, status="failed", input_identity=input_identity,
+                invocation_id=None if invocation is None else invocation.invocation_id,
+                error=exc,
+            )
             raise
         if isinstance(evaluation_result, Scores) and observations is not None:
             try:
@@ -2279,6 +2416,10 @@ def _observe_evaluation(
                 logger.exception("Could not attach evaluator evidence; returning scientific result")
         if invocation is not None:
             journal.finish(invocation, result=evaluation_result)
+        _record_proposal_evaluation(
+            runtime_config, status="evaluated", input_identity=input_identity,
+            invocation_id=None if invocation is None else invocation.invocation_id,
+        )
         span.finish(
             artifact=_evaluation_artifact_summary(evaluation_result),
             **_evaluation_result_event_fields(evaluation_result),
@@ -2310,84 +2451,162 @@ def perform_evaluation(
     return _merge_evaluation_result_items(result_items)
 
 
-def _evaluate_proposal_sibling(work_items):
-    """Run isolated raw evaluations, leaving hooks and the Decision to their own step."""
-    from astrolabe.proposal_input_files import observe_proposal_input_files
-
-    with observe_proposal_input_files() as input_files:
-        try:
-            results = [
-                _execute_evaluation_work_item(item, evaluate=_observe_evaluation).evaluation_result
-                for item in work_items
-            ]
-        except (OSError, ValueError, TypeError, KeyError) as error:
-            # The opted-in evaluators are local reads. An unused sibling's
-            # missing or invalid data cannot fail an earlier Decision.
-            return error, tuple(input_files.values())
-    return results, tuple(input_files.values())
-
-
 def _evaluate_trajectory_proposal(
     args, supply, stage_manager, runtime_config, step, loss_computer,
 ):
-    from astrolabe.design.native_flow import native_proposal_lookahead
     from astrolabe.mutator_config import ProposalBatchConfig
-    from astrolabe.proposal_input_files import file_stamp
 
     settings = ProposalBatchConfig.parse(args.mutator.proposal_batch)
     evaluator = stage_manager.current_evaluator
     oligos = stage_manager.current_oligo
-    if settings.dispatch_count == 1:
-        return perform_evaluation(args, evaluator, runtime_config, step, oligos,
-                                  loss_computer=loss_computer)
-    if not evaluator.supports_proposal_lookahead:
+    if settings.dispatch_count > 1 and not evaluator.supports_candidate_input_preparation:
         raise ValueError("Current Evaluator does not support mutator.proposal_batch.dispatch_count > 1")
-
+    slot = _proposal_slot(runtime_config)
+    if slot is None:
+        raise RuntimeError("Trajectory Evaluator has no bound proposal supply slot")
     prepared = supply.evaluations.pop(step, None)
-    if prepared is not None:
-        results, input_files = prepared
-        if all(file_stamp(stamp[0]) == stamp for stamp in input_files):
-            if isinstance(results, Exception):
-                raise results
-            work_items = _build_evaluation_work_items(
-                args, evaluator, runtime_config, step, oligos, loss_computer,
-            )
-            return _merge_evaluation_result_items([
-                _finalize_evaluation_result_item(
-                    args, EvaluationResultItem(work, result), loss_computer,
-                )
-                for work, result in zip(work_items, results, strict=True)
-            ])
-
-    evaluation = perform_evaluation(
-        args, evaluator, runtime_config, step, oligos, loss_computer=loss_computer,
+    if prepared is not None and prepared["slot_id"] == slot["slot_id"]:
+        work_items = prepared["work_items"]
+        if prepared["input_identity"] != _proposal_work_item_identity(work_items):
+            raise RuntimeError(f"Prepared Evaluator slot changed before dispatch: {slot['slot_id']}")
+    else:
+        if prepared is not None:
+            raise RuntimeError(f"Prepared Evaluator slot does not match current proposal: {slot['slot_id']}")
+        work_items = _build_evaluation_work_items(
+            args, evaluator, runtime_config, step, oligos, loss_computer,
+        )
+    input_identity = _proposal_work_item_identity(work_items)
+    input_identities = _proposal_work_item_identities(work_items)
+    supply.bind_evaluator_input(
+        slot["slot_id"], input_identity=input_identity, input_identities=input_identities,
+        stage=stage_manager.current_stage,
+        evaluator=stage_manager.execution_setting.evaluator, step=step,
     )
+
+    # dispatch_count bounds ready proposal/evaluator input slots, not calls to
+    # the Evaluator. Only the current Trial step is evaluated here.
     pending = min(settings.dispatch_count - 1, args.steps - step - 1,
                   supply.ready_draws)
-    for offset in range(pending):
-        if not supply.inputs_current():
-            break
-        sibling_step = step + offset + 1
-        if sibling_step in supply.evaluations:
-            continue
-        sibling_runtime = dict(runtime_config)
-        with supply.preview(
-            stage_manager, sibling_runtime, step=sibling_step, draw=supply.next_draw + offset,
-        ) as rejected:
-            if rejected is not None:
+    capacity = 1 + pending
+    ready_siblings = sum(
+        step < sibling_step <= step + pending
+        for sibling_step in supply.evaluations
+    )
+    supply.record_evaluator_handoff(
+        step, ready_slots=1 + ready_siblings, dispatch_capacity=capacity,
+        configured_dispatch_count=settings.dispatch_count,
+    )
+
+    preparation_intervals = []
+
+    def prepare_siblings():
+        for offset in range(pending):
+            if not supply.inputs_current():
                 break
-            work_items = _build_evaluation_work_items(
-                args, evaluator, sibling_runtime, sibling_step, oligos, loss_computer,
+            sibling_step = step + offset + 1
+            if sibling_step in supply.evaluations:
+                continue
+            preparation_started_ns = time.monotonic_ns()
+            sibling_slot = None
+            try:
+                sibling_runtime = dict(runtime_config)
+                sibling_draw = supply.next_draw + offset
+                rejected, candidate, sibling_slot = supply._prepare_draw(
+                    stage_manager, sibling_runtime, sibling_step, sibling_draw,
+                )
+                if rejected is not None:
+                    continue
+                sibling_items = _build_evaluation_work_items(
+                    args, evaluator, sibling_runtime, sibling_step, oligos, loss_computer,
+                    sequence_overrides=candidate["sequences"],
+                    stage_override=stage_manager.current_stage,
+                )
+                sibling_identity = _proposal_work_item_identity(sibling_items)
+                sibling_input_identities = _proposal_work_item_identities(sibling_items)
+                supply.bind_evaluator_input(
+                    sibling_slot["slot_id"], input_identity=sibling_identity,
+                    input_identities=sibling_input_identities,
+                    stage=stage_manager.current_stage,
+                    evaluator=stage_manager.execution_setting.evaluator, step=sibling_step,
+                )
+                supply.evaluations[sibling_step] = {
+                    "slot_id": sibling_slot["slot_id"],
+                    "input_identity": sibling_identity,
+                    "work_items": sibling_items,
+                }
+            except Exception as exc:
+                if sibling_slot is not None:
+                    try:
+                        supply.record_evaluation(
+                            sibling_slot["slot_id"], status="failed", error=exc,
+                        )
+                    except BaseException as record_error:
+                        exc.add_note(f"Could not record failed proposal slot: {record_error!r}")
+                try:
+                    supply.record_preparation_failure(
+                        step=sibling_step, slot_id=None if sibling_slot is None else sibling_slot["slot_id"],
+                        error=exc,
+                    )
+                except BaseException as record_error:
+                    exc.add_note(f"Could not record proposal preparation failure: {record_error!r}")
+                raise
+            finally:
+                preparation_intervals.append((preparation_started_ns, time.monotonic_ns()))
+
+    started_ns = time.monotonic_ns()
+    preparation_future = None
+    executor = None
+    if pending:
+        executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="proposal-inputs")
+        preparation_future = executor.submit(prepare_siblings)
+    evaluator_finished_ns = started_ns
+    evaluation_error = None
+    try:
+        result_items = _execute_evaluation_work_items(args, work_items, loss_computer)
+        return _merge_evaluation_result_items(result_items)
+    except BaseException as exc:
+        evaluation_error = exc
+        raise
+    finally:
+        evaluator_finished_ns = time.monotonic_ns()
+        deferred_error = None
+        if preparation_future is not None:
+            barrier_wait_started_ns = time.monotonic_ns()
+            try:
+                preparation_future.result()
+            except BaseException as prep_error:
+                if evaluation_error is None:
+                    deferred_error = prep_error
+                else:
+                    evaluation_error.add_note(f"Lookahead input preparation failed: {prep_error!r}")
+            try:
+                executor.shutdown(wait=True)
+            except BaseException as shutdown_error:
+                target_error = evaluation_error or deferred_error
+                if target_error is None:
+                    deferred_error = shutdown_error
+                else:
+                    target_error.add_note(f"Could not join proposal-input preparation: {shutdown_error!r}")
+            try:
+                supply.record_preparation_barrier_wait(time.monotonic_ns() - barrier_wait_started_ns)
+            except BaseException as metric_error:
+                target_error = evaluation_error or deferred_error
+                if target_error is None:
+                    deferred_error = metric_error
+                else:
+                    target_error.add_note(f"Could not publish preparation barrier timing: {metric_error!r}")
+        try:
+            supply.record_evaluator_window(
+                step, started_ns, evaluator_finished_ns, preparation_intervals,
             )
-            prepared = native_proposal_lookahead(
-                _evaluate_proposal_sibling, [
-                    replace(item, detail="same_parent_lookahead") for item in work_items
-                ],
-            )
-            supply.evaluations[sibling_step] = prepared
-            if isinstance(prepared[0], Exception):
-                break
-    return evaluation
+        except BaseException as metric_error:
+            target_error = evaluation_error or deferred_error
+            if target_error is None:
+                deferred_error = metric_error
+            else:
+                target_error.add_note(f"Could not publish proposal readiness timing: {metric_error!r}")
+        if evaluation_error is None and deferred_error is not None:
+            raise deferred_error
 
 
 def load_or_evaluate_initial(
@@ -3208,6 +3427,12 @@ def _advance_optimization_state(
             supply.invalidate()
         raise
     if supply is not None:
+        assessments = getattr(decisions, "assessments", ()) or ()
+        assessment_id = getattr(assessments[-1], "assessment_id", None) if assessments else None
+        supply.consume_current(
+            supply.active_slot_id, step=step, accepted=is_accepted,
+            assessment_id=assessment_id,
+        )
         if is_accepted:
             supply.invalidate("accepted")
         elif preceding_stage != stage_manager.current_stage:

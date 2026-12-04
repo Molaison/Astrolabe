@@ -24,7 +24,7 @@ from astrolabe.proposal_input_files import observe_proposal_input_file
 
 class GeneratedStructureEvaluator(Evaluator):
     preserves_generated_coordinates = True
-    supports_proposal_lookahead = True
+    supports_candidate_input_preparation = True
     core_contract = EvaluatorContract(
         frozenset(), CoreExecution.CONTROL,
         frozenset({CoreInputField.PROTEIN, CoreInputField.RNA, CoreInputField.DNA, CoreInputField.CCD}),

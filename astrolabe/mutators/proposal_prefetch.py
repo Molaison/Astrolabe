@@ -7,6 +7,7 @@ import hashlib
 import pickle
 from pathlib import Path
 from threading import Event
+import time
 from typing import Any
 import uuid
 
@@ -48,6 +49,7 @@ class FrozenCpuProposal:
 
 def _execute(client, dispatch, requests, request_ids, stop_sending, journal=None, path=None):
     """Dispatch frozen inputs until the coordinator revokes further sends."""
+    producer_started_ns = time.monotonic_ns()
     results, outcomes = {}, []
     for index, (request, proposal_id) in enumerate(zip(requests, request_ids, strict=True)):
         send = not stop_sending.is_set()
@@ -79,14 +81,14 @@ def _execute(client, dispatch, requests, request_ids, stop_sending, journal=None
             outcomes.append({**details, "outcome": "unknown" if unknown else "failed",
                              "error_type": type(error).__name__, "error": str(error)})
             outcomes.extend({"outcome": "not_sent"} for _ in requests[len(outcomes):])
-            return results, outcomes, error
+            return results, outcomes, error, producer_started_ns, time.monotonic_ns()
         if result is None:
             outcomes.append({"outcome": "not_sent"})
             continue
         results[request.alias] = result
         receipt = result.requests[-1]
         outcomes.append({**receipt, "runtime_request_id": receipt["request_id"], "outcome": "completed"})
-    return results, outcomes, None
+    return results, outcomes, None, producer_started_ns, time.monotonic_ns()
 
 
 @dataclass
@@ -97,8 +99,10 @@ class _Pending:
     scores: Any
     requests: tuple[FrozenCpuProposal, ...]
     stop_sending: Event
-    future: Future[tuple[dict[str, AliasProposal], list[dict], BaseException | None]]
+    future: Future[tuple[dict[str, AliasProposal], list[dict], BaseException | None, int, int]]
+    evaluator_windows: list[tuple[int, int, int]]
     discard_reason: str | None = None
+    evaluator_windows_omitted: int = 0
 
 
 class ProposalPrefetch:
@@ -109,7 +113,7 @@ class ProposalPrefetch:
         self.journal = None
 
     def start(self, *, path, parent, scores, parent_receipt, step, requests, client, dispatch,
-              discard_reason=None):
+              dispatch_count=1, discard_reason=None):
         if self.pending is not None:
             raise RuntimeError("A speculative proposal batch is already outstanding")
         if not requests:
@@ -121,6 +125,7 @@ class ProposalPrefetch:
             journal_path, request_ids = self.journal.plan(step, parent_receipt["parent_digest"], requests)
         receipt = {
             **parent_receipt, "status": "pending", "trigger_step": step - 1, "step": step,
+            "dispatch_count": dispatch_count,
             "requests": [{**request.receipt(proposal_id), "outcome": "pending"}
                          for request, proposal_id in zip(requests, request_ids, strict=True)],
         }
@@ -136,13 +141,15 @@ class ProposalPrefetch:
             Context().run, _execute, client, dispatch, requests, request_ids, stop_sending,
             self.journal, journal_path,
         )
-        self.pending = _Pending(path, receipt, parent, scores, requests, stop_sending, future, discard_reason)
+        self.pending = _Pending(path, receipt, parent, scores, requests, stop_sending, future,
+                                [], discard_reason)
 
     def checkpoint(self):
         if (pending := self.pending) is None:
             return None
         return {
             "path": pending.path, "parent": pending.parent, "step": pending.receipt["step"],
+            "dispatch_count": pending.receipt.get("dispatch_count", 1),
             "parent_receipt": {key: value for key, value in pending.receipt.items()
                                if key not in {"status", "trigger_step", "step", "requests"}},
             "requests": tuple(asdict(request) for request in pending.requests),
@@ -169,6 +176,7 @@ class ProposalPrefetch:
         pending = self.pending
         if pending is None:
             return {}
+        claim_started_ns = time.monotonic_ns()
         if step != pending.receipt["step"]:
             self.discard("step_changed")
         elif parent != pending.parent:
@@ -177,7 +185,14 @@ class ProposalPrefetch:
             self.discard("evidence_changed")
         elif requests != pending.requests:
             self.discard("input_changed")
-        return self._settle()
+        return self._settle(claim_started_ns=claim_started_ns)
+
+    def record_evaluator_window(self, step, started_ns, finished_ns):
+        if self.pending is not None:
+            if len(self.pending.evaluator_windows) < 128:
+                self.pending.evaluator_windows.append((int(step), int(started_ns), int(finished_ns)))
+            else:
+                self.pending.evaluator_windows_omitted += 1
 
     def require_verified(self):
         """Surface known detached failures without waiting for unfinished supply.
@@ -189,19 +204,37 @@ class ProposalPrefetch:
         if pending is not None and pending.future.done() and pending.future.result()[2] is not None:
             self._settle()
 
-    def _settle(self):
+    def _settle(self, *, claim_started_ns=None):
         pending = self.pending
-        results, outcomes, error = pending.future.result()
+        results, outcomes, error, producer_started_ns, producer_finished_ns = pending.future.result()
         self.pending = None
         reason = pending.discard_reason
         if error is not None:
             status = "unknown" if outcome_is_unknown(error) else "failed"
         else:
-            status = "discarded" if reason is not None else "consumed"
+            status = "discarded" if reason is not None else "ready"
         terminal = {
             **pending.receipt, "status": status, "reason": reason,
             "requests": [{**planned, **actual} for planned, actual in
                          zip(pending.receipt["requests"], outcomes, strict=True)],
+            "timing": {
+                "producer_started_ns": producer_started_ns,
+                "producer_finished_ns": producer_finished_ns,
+                "producer_duration_ns": max(0, producer_finished_ns - producer_started_ns),
+                "evaluator_windows": [
+                    {"step": step, "started_ns": started, "finished_ns": finished}
+                    for step, started, finished in pending.evaluator_windows
+                ],
+                "evaluator_overlap_sample_ns": sum(
+                    max(0, min(producer_finished_ns, finished) - max(producer_started_ns, started))
+                    for _, started, finished in pending.evaluator_windows
+                ),
+                "evaluator_windows_omitted": pending.evaluator_windows_omitted,
+                "claim_wait_ns": (
+                    max(0, producer_finished_ns - claim_started_ns)
+                    if claim_started_ns is not None else 0
+                ),
+            },
         }
         try:
             self.publish(pending.path, terminal)

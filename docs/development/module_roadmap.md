@@ -109,7 +109,7 @@ Beads 的 `Astrolabe-izo` 有 78 个子工单，76 个已关闭，`.54` 阻塞�
 | # | 要求 | 状态 | 实际入口与边界 |
 | --- | --- | --- | --- |
 | 01 | 配置预检、执行和保存采用同一选中组件与搜索路由 | 通过 | 历史 CPU 验收保存配置重读仍选中 Dummy、seed 17。当前搜索选择为唯一 `search.algorithm`；旧 owner 报错并按[迁移表](../developer_guide.md#search-algorithms)显式编辑。[配置路由](../../astrolabe/configuration.py) |
-| 02 | 候选保留共享变量、物理链副本和工作状态身份 | 通过 | typed 教程在两份状态共享序列赋值，固定尾段保持不变。普通 CPU 轨迹两条链同一共享位置同步变化，独立编辑数为 1。[typed 教程](../../examples/02_composable_sequence_search.py) · [Trial 回放](../../verification/trial/proposal-supply.md) |
+| 02 | 候选保留共享变量、物理链副本和工作状态身份 | 通过 | typed 教程在两份状态共享序列赋值，固定尾段保持不变。普通 CPU 轨迹两条链同一共享位置同步变化，独立编辑数为 1。[typed 教程](../../examples/02_composable_sequence_search.py) · [Trial CPU replay harness](../../verification/trial/composition_replay.py) |
 | 03 | 同一 typed Trial 可由多种策略调用 | 通过 | 正式 `DesignRun` CPU 示例跑通 trajectory、beam、population。已完成的 beam 可重新读取同一选择。[组合接口](../../astrolabe/design/composition.py) · [示例](../../examples/02_composable_sequence_search.py) |
 | 04 | 各家族的初始化、结构变换、选取、conditioning、packing 和提案可组成完整 typed 任务 | 固定归档路径已迁入；原生联合路径未验收 | `stages.default.trial.type: repeat_design` 接入现有 sequential／beam；单体、C3、Rosetta repack 通过。未恢复退役的 `search.owner`、AF3 typed 初猜或 LigandMPNN 原生 packed 提案。[用法](05_unified_framework_usage.md#fixed-archive-repeat_design) · [复验](06_unified_framework_implementation.md#remaining-archive-restoration) |
 | 05 | 默认轨迹、直接组合、branch 和 collection 共用搜索驱动 | 通过 | Dummy/Sequence 的 `execution.json` 记录 `astrolabe.design.coordinator`。兼容入口和 branch/collection 从配置或 `ControlRun` 汇入 `drive()`。[入口矩阵](07_repository_control_audit.md) · [驱动](../../astrolabe/design/coordinator.py) |
@@ -167,13 +167,13 @@ Beads 的 `Astrolabe-izo` 有 78 个子工单，76 个已关闭，`.54` 阻塞�
 | 37 | M0–M3 提案批使用统一 daemon 请求、预算和序列–结构 handoff | 通过 | 公开 `--proposal-only` 与普通 Trial 有 CPU、原生家族及已记录的 RFD4 GPU 实测。无序顺序对照和有序 stack 能核对实际下游候选。重构资格按长度范围管理。[提案批家族实测](../architecture_convergence.md#all-mutator-proposal-adapters) |
 | 38 | M4／框架全量迁移完成后退役仍使用旧共享状态的提案入口 | 默认路径通过，旧入口可显式使用 | 22 对普通 CLI 对照保留抽样、预算、接受和阶段结果。新增原生复验覆盖 DynamicMPNN、NA-MPNN、DPLM、CarbonDesign、MotifBreaker、Proton、vdM 及 RFD4，包括动态候选、固定链、pre-update、状态诊断和阶段 gate。p10 按原 47 位点实跑 vdM 和 Proton v6，两条路径生成相同的三处联合编辑，原 gate 与 Decision 结果一致。C7 仍待 #06 提供显式重试与原尝试的关联回执，由 `Astrolabe-izo.86` 跟踪。仍可显式选择 `trajectory_mode: legacy`，完整退役待剩余框架调用方迁移。[Mutator 迁移验收](mutator.md#mutator-downstream-acceptance) · [p10 与最终验收](../architecture_convergence.md#all-mutator-proposal-adapters) · [框架退役范围](03_unified_framework.md#完整能力迁移与退役) |
 | 39 | M2 三档 MPNN 使用本档真实输入和样本口径 | 通过 | 同两份结构和 ProteinMPNN 资产的 CPU 对照中，`probability` 各状态消费两批共六样本，`tied` 一次原生调用交付六份联合样本，`logits` 两次条件打分且无原生抽样。其他 MPNN 按各自支持范围拒绝切档。[三档实测](../architecture_convergence.md#mutator-daemon-audit-follow-up) |
-| 40 | M3 同父供给、预取和换父停发保持 Trial 顺序 | 通过 | CPU 开关对照每组派发四次，候选、顺序和接受一致。历史记录含接受后停发、已发未知不重发及阶段回退。已验收预取限无序 sequence-only MCMC/XMix。[预取回放](../../verification/trial/proposal-prefetch.md) |
+| 40 | M3 同父供给、预取和换父停发保持 Trial 顺序 | CPU 范围已验 | 真实 CLI Sequence 与 Predocker/all-alanine/Dummy 的 dispatch_count=1/4 配对；各 arm 五次 Evaluator/assessment（初始状态+四候选），draws、sequences、scores 匹配。Sequence 7/10 槽就绪、3/4 handoffs 全就绪；barrier 0.379 ms、preparation overlap 26.682 ms、proposal latency 3.050 s serial / 2.946 s prepared。Predocker 同为 7/10、3/4；barrier 0.317 ms、overlap 50.273 ms、latency 3.421 s / 3.020 s。各配对为单次实跑，不构成性能结论。历史 accept/reject/stage/unknown-change async 对照见旧回执。仅限 CPU 路径，不是 GPU、resume、其他 Mutator 家族或推理吞吐资格。[Trial composition replay](../../verification/trial/composition_replay.py) · [历史 prefetch harness](../../verification/trial/prefetch/replay.py) 和[回执](../../verification/trial/proposal-prefetch.md) |
 
 ### 状态提交与发布
 
 | # | 要求 | 状态 | 实际入口与边界 |
 | --- | --- | --- | --- |
-| 41 | 候选接受和阶段试进分别提交，试进失败保留当前父证据 | 通过 | 普通 Trial 的阶段 gate 对照核对父修订和实际供给，阶段回退续读原评价，已接受变体仍由 Decision 持有。[阶段事务](../../astrolabe/stage_transaction.py) · [真实 CLI 回放](../../verification/trial/proposal-supply.md) |
+| 41 | 候选接受和阶段试进分别提交，试进失败保留当前父证据 | 通过 | 普通 Trial 的阶段 gate 对照核对父修订和实际供给，阶段回退续读原评价，已接受变体仍由 Decision 持有。[阶段事务](../../astrolabe/stage_transaction.py) · [真实 CLI replay harness](../../verification/trial/composition_replay.py) · [prior proposal-supply receipts](../../verification/trial/proposal-supply.md) |
 | 42 | Posthoc 输出、回执与源数据库有独立的发布边界 | 通过 | 已执行公共入口的并发发布、`PARTIAL`、源 SQLite/sidecar 防覆盖和 CSV 失败时保留已提交 refold JSONL 的对照。[发布合同](module_handoffs.md#artifact-contract) · [实施台账](../architecture_convergence.md) |
 
 本轮使用 f102 已登记的 Python 和 a13 CPU 镜像，运行公开 CLI 预检和现有 typed Raw 回放，并核对上轮在同一运行源码上的实际轨迹、Selector、USalign 与 Predocker 回执。实测和预检日志分别登记在

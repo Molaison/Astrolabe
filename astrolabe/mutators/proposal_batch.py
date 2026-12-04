@@ -13,6 +13,8 @@ from pathlib import Path
 import random
 import re
 import shutil
+import threading
+import time
 import uuid
 
 import numpy as np
@@ -54,6 +56,7 @@ from astrolabe.structure_processors.base import proposal_condition_scores
 
 _CPU_FACTORY = "astrolabe.mutators.proposal_batch:mcmc_daemon_factory"
 _PROTOCOL = "astrolabe-mutator-proposal/1"
+_READINESS_EVENT_LIMIT = 128
 
 
 def mcmc_daemon_factory(settings):
@@ -1276,10 +1279,14 @@ def _parent_batch_blockers(mutators):
                 blockers.append(f"{alias}.{option}")
         if not is_parent_bound_selector(getattr(mutator, "center_selector", None), default_identity="complex"):
             blockers.append(f"{alias}.center_selector")
-        if getattr(owner, "predocker", None):
-            # Even on identical coordinates, a Predocker invocation can consume
-            # a new cached alternative or reevaluate a step-dependent condition.
-            blockers.append(f"{alias}.predocker")
+        predocker_names = getattr(owner, "predocker", None)
+        if predocker_names:
+            names = (predocker_names,) if isinstance(predocker_names, str) else tuple(predocker_names)
+            predockers = global_config.predockers
+            for name in names:
+                processor = predockers.get(name)
+                if processor is None or not getattr(processor, "supports_parent_batch_reuse", False):
+                    blockers.append(f"{alias}.predocker:{name}.not_parent_batch_reusable")
         if (getattr(mutator, "feedback", None) or {}).get("repair_unsatisfied_attempts", False):
             blockers.append(f"{alias}.attempt_feedback")
         if isinstance(mutator, PoreBlockingSubstitutionMutator) and (
@@ -1305,14 +1312,30 @@ def _proposal_parent_files(mutators, scores):
 class TrajectoryProposalSupply:
     """Bounded ready draws for the existing Trial/Evaluator consumer.
 
-    count caps retained draw attempts, dispatch_count caps speculative raw
-    evaluations. A ready draw is taken by cursor without waiting for refill;
-    only an empty/invalid pool needs producer work. Decisions remain serial.
+    count caps retained draw attempts, dispatch_count caps candidate evaluator
+    inputs prepared for bounded handoff. Preparation never invokes the Evaluator;
+    its calls and Decisions remain serial and within the configured run budget.
     """
 
     def __init__(self, *, prefetch=False):
         self.daemons = ProposalDaemonPool()
-        self.prefetch = ProposalPrefetch(self._publish) if prefetch else None
+        self.prefetch = ProposalPrefetch(self._publish_prefetch) if prefetch else None
+        self.slot_records = {}
+        self._slot_lock = threading.RLock()
+        self.readiness = {"requests": 0, "queue_empty_requests": 0,
+                          "proposal_request_latency_ns": 0,
+                          "preparation_barrier_wait_ns": 0,
+                          "prefetch_claim_wait_ns": 0,
+                          "producer_overlap_sample_ns": 0, "producer_windows_omitted": 0,
+                          "producer_window_samples": 0, "producer_duration_ns": 0,
+                          "preparation_overlap_ns": 0,
+                          "evaluator_handoffs": 0, "ready_handoffs": 0,
+                          "ready_slot_total": 0, "dispatch_capacity_total": 0,
+                          "evaluator_windows": [], "handoffs": [],
+                          "preparation_failures": [],
+                          "evaluator_windows_omitted": 0, "handoffs_omitted": 0,
+                          "preparation_failures_omitted": 0}
+        self.slot_dir = None
         self._clear_pool()
 
     def _clear_pool(self):
@@ -1324,6 +1347,8 @@ class TrajectoryProposalSupply:
         self.next_draw = 0
         self.input_files = ()
         self.evaluations = {}
+        self.parent_identity = None
+        self.active_slot_id = None
 
     @property
     def ready_draws(self):
@@ -1335,14 +1360,31 @@ class TrajectoryProposalSupply:
             "parent": self.parent, "receipt": self.receipt,
             "selector_contexts": self.selector_contexts, "next_draw": self.next_draw,
             "input_files": self.input_files,
+            "parent_identity": self.parent_identity,
         }
         if self.prefetch is None:
-            return pool
+            return {**(pool or {}), "slot_records": self.slot_records,
+                    "readiness": self.readiness}
         return {"pool": pool, "cpu_requests": tuple(asdict(request) for request in self.cpu_requests),
-                "pending": self.prefetch.checkpoint()}
+                "pending": self.prefetch.checkpoint(), "slot_records": self.slot_records,
+                "readiness": self.readiness}
 
     def restore_checkpoint(self, state, current_scores, *, final=False):
         self._clear_pool()
+        if state is not None:
+            self.slot_records = {
+                slot_id: slot for slot_id, slot in state.get("slot_records", {}).items()
+                if slot.get("state") not in {"consumed", "stale", "proposal_rejected", "failed"}
+            }
+            restored_readiness = state.get("readiness", {})
+            self.readiness = {
+                **self.readiness,
+                **restored_readiness,
+                **{name: list(restored_readiness.get(name, ()))[:_READINESS_EVENT_LIMIT]
+                   for name in ("evaluator_windows", "handoffs", "preparation_failures")},
+                **{f"{name}_omitted": max(0, int(restored_readiness.get(f"{name}_omitted", 0)))
+                   for name in ("evaluator_windows", "handoffs", "preparation_failures")},
+            }
         if self.prefetch is not None and state is not None:
             if state["pending"] is not None:
                 self.prefetch.restore(
@@ -1350,23 +1392,47 @@ class TrajectoryProposalSupply:
                     client=self.daemons.client("mcmc_proposal", _CPU_FACTORY),
                     dispatch=_dispatch_cpu_proposal, final=final,
                 )
-            state, cpu_requests = state["pool"], state["cpu_requests"]
+            cpu_requests = state["cpu_requests"]
             self.cpu_requests = tuple(FrozenCpuProposal(**request) for request in cpu_requests)
         if state is None:
             return
-        self.parent = state["parent"]
-        self.receipt = state["receipt"]
-        self.selector_contexts = state["selector_contexts"]
-        self.next_draw = state["next_draw"]
-        self.input_files = state.get("input_files", ())
+        pool = state.get("pool") if self.prefetch is not None else state
+        if pool is not None and "parent" not in pool:
+            pool = None
+        if pool is None:
+            return
+        self.parent = pool["parent"]
+        self.receipt = pool["receipt"]
+        self.selector_contexts = pool["selector_contexts"]
+        self.next_draw = pool["next_draw"]
+        self.input_files = pool.get("input_files", ())
+        self.parent_identity = pool.get("parent_identity")
         if not 0 <= self.next_draw <= len(self.receipt["draw_attempts"]):
             raise ValueError("Invalid trajectory proposal draw cursor")
         self.scores = current_scores
 
     def invalidate(self, reason="run_failed"):
+        self._stale_unconsumed_slots(reason)
         self._clear_pool()
         if self.prefetch is not None:
             self.prefetch.discard(reason)
+
+    def _stale_unconsumed_slots(self, reason):
+        for record in tuple(self.slot_records.values()):
+            if record.get("state") in {"proposal_staged", "ready", "evaluated"}:
+                self._transition_slot(record["slot_id"], "stale", reason=reason)
+        self.evaluations.clear()
+
+    def _pool_invalidation_reason(self, parent, scores):
+        if not self.inputs_current() or (self.parent is not None and self.parent[8] != parent[8]):
+            return "input_changed"
+        if self.parent is not None and self.parent[1] != parent[1]:
+            return "stage_changed"
+        if self.parent is not None and self.parent[0] != parent[0]:
+            return "parent_changed"
+        if self.scores is not scores:
+            return "evidence_changed"
+        return "proposal_context_changed"
 
     def shutdown(self, reason="run_ended"):
         if self.prefetch is not None:
@@ -1379,6 +1445,7 @@ class TrajectoryProposalSupply:
             yield
         except BaseException as error:
             try:
+                self.invalidate("run_failed")
                 self.shutdown("run_failed")
             except BaseException as late_error:
                 error.add_note(f"Speculative proposal also failed during drain: {late_error!r}")
@@ -1386,18 +1453,284 @@ class TrajectoryProposalSupply:
                     error.add_note(note)
             raise
         else:
+            self.invalidate("run_ended")
             self.shutdown()
 
     @staticmethod
     def _publish(path, payload):
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
         with atomic_text_writer(path) as stream:
             json.dump(payload, stream, indent=2, allow_nan=False)
             stream.write("\n")
+
+    def _publish_prefetch(self, path, payload):
+        self._publish(path, payload)
+        if payload.get("status") in {"ready", "discarded", "unknown", "failed"}:
+            self._record_prefetch_metrics(payload)
+
+    @staticmethod
+    def _identity(value):
+        payload = json.dumps(value, separators=(",", ":"), sort_keys=True,
+                             default=str, allow_nan=False)
+        return hashlib.sha256(payload.encode()).hexdigest()
+
+    def _slot_path(self, slot_id):
+        return self.slot_dir / f"{slot_id}.json"
+
+    def _write_slot(self, slot):
+        with self._slot_lock:
+            if self.slot_dir is not None:
+                self._publish(self._slot_path(slot["slot_id"]), slot)
+            if slot["state"] in {"consumed", "stale", "proposal_rejected", "failed"}:
+                self.slot_records.pop(slot["slot_id"], None)
+            else:
+                self.slot_records[slot["slot_id"]] = slot
+
+    def _transition_slot(self, slot_id, state, *, reason=None, **details):
+        with self._slot_lock:
+            slot = self.slot_records.get(slot_id)
+            if slot is None:
+                return
+            previous = slot["state"]
+            if previous in {"consumed", "stale", "proposal_rejected", "failed"}:
+                return
+            slot = {**slot, **details, "state": state}
+            if reason is not None:
+                slot["reason"] = reason
+            slot.setdefault("transitions", []).append({
+                "state": state, "reason": reason, "time_ns": time.monotonic_ns(),
+            })
+            self._write_slot(slot)
+
+    def _record_readiness_event(self, name, event):
+        events = self.readiness.setdefault(name, [])
+        if len(events) < _READINESS_EVENT_LIMIT:
+            events.append(event)
+        else:
+            omitted = f"{name}_omitted"
+            self.readiness[omitted] = self.readiness.get(omitted, 0) + 1
+
+    def record_evaluation(self, slot_id, *, status, input_identity=None,
+                          invocation_id=None, error=None):
+        with self._slot_lock:
+            slot = self.slot_records.get(slot_id)
+            if slot is None:
+                return False
+            if status == "failed":
+                details = {}
+                if input_identity is not None:
+                    details["observed_evaluator_input_identity"] = input_identity
+                if invocation_id is not None:
+                    details["evaluation_invocation_ids"] = [
+                        *slot.get("evaluation_invocation_ids", ()), invocation_id,
+                    ]
+                if error is not None:
+                    details["evaluation_error"] = {"type": type(error).__name__, "message": str(error)}
+                self._transition_slot(slot_id, "failed", **details)
+                return False
+            remaining = list(slot.get("remaining_evaluator_input_identities", ()))
+            if input_identity not in remaining:
+                self._transition_slot(
+                    slot_id, "failed", reason="evaluator_input_mismatch",
+                    observed_evaluator_input_identity=input_identity,
+                )
+                return False
+            remaining.remove(input_identity)
+            invocation_ids = list(slot.get("evaluation_invocation_ids", ()))
+            if invocation_id is not None:
+                invocation_ids.append(invocation_id)
+            state = "evaluated" if not remaining else "ready"
+            self._transition_slot(
+                slot_id, state,
+                remaining_evaluator_input_identities=remaining,
+                observed_evaluator_input_identity=input_identity,
+                evaluation_invocation_ids=invocation_ids,
+            )
+            return state == "evaluated"
+
+    def bind_evaluator_input(self, slot_id, *, input_identity, input_identities,
+                             stage, evaluator, step):
+        with self._slot_lock:
+            slot = self.slot_records.get(slot_id)
+            if slot is None or slot["state"] not in {"proposal_staged", "ready", "evaluated"}:
+                raise RuntimeError(f"Evaluator request has no ready proposal slot: {slot_id}")
+            if (slot["evaluation_step"] != step or slot["stage"] != stage
+                    or slot["evaluator"] != evaluator):
+                raise RuntimeError(f"Evaluator request does not match proposal slot {slot_id}")
+            previous = slot.get("evaluator_input_identity")
+            if previous is not None and previous != input_identity:
+                self._transition_slot(slot_id, "failed", reason="evaluator_input_changed",
+                                      evaluator_input_identity=input_identity)
+                raise RuntimeError(f"Evaluator input changed for proposal slot {slot_id}")
+            remaining = list(slot.get("remaining_evaluator_input_identities", input_identities))
+            if not remaining and slot.get("state") != "evaluated":
+                remaining = list(input_identities)
+            self._transition_slot(
+                slot_id, "ready", evaluator_input_identity=input_identity,
+                expected_evaluator_input_identities=list(input_identities),
+                remaining_evaluator_input_identities=remaining,
+                evaluator_ready=True,
+            )
+
+    def verify_evaluator_input(self, slot_id, input_identity):
+        with self._slot_lock:
+            slot = self.slot_records.get(slot_id)
+            remaining = () if slot is None else slot.get("remaining_evaluator_input_identities", ())
+            if input_identity not in remaining:
+                raise RuntimeError(f"Evaluator input does not match proposal slot {slot_id}")
+
+    def consume_current(self, slot_id, *, step, accepted, assessment_id=None):
+        if slot_id is not None:
+            self._transition_slot(slot_id, "consumed", decision_step=step,
+                                  accepted=bool(accepted), assessment_id=assessment_id)
+
+    def record_evaluator_window(self, step, started_ns, finished_ns, preparation_intervals=()):
+        if self.prefetch is not None:
+            self.prefetch.record_evaluator_window(step, started_ns, finished_ns)
+        clipped_intervals = sorted(
+            (max(started_ns, prep_start), min(finished_ns, prep_end))
+            for prep_start, prep_end in preparation_intervals
+            if prep_start < finished_ns and prep_end > started_ns
+        )
+        overlap_ns = 0
+        union_end = started_ns
+        for prep_start, prep_end in clipped_intervals:
+            if prep_end > union_end:
+                overlap_ns += prep_end - max(prep_start, union_end)
+                union_end = prep_end
+        with self._slot_lock:
+            self.readiness["preparation_overlap_ns"] += overlap_ns
+            self._record_readiness_event("evaluator_windows", {
+                "step": int(step), "started_ns": int(started_ns),
+                "finished_ns": int(finished_ns), "preparation_overlap_ns": overlap_ns,
+            })
+            self._write_readiness()
+
+    def record_preparation_barrier_wait(self, wait_ns):
+        with self._slot_lock:
+            self.readiness["preparation_barrier_wait_ns"] += max(0, int(wait_ns))
+            self._write_readiness()
+
+    def record_evaluator_handoff(self, step, *, ready_slots, dispatch_capacity, configured_dispatch_count):
+        with self._slot_lock:
+            self.readiness["evaluator_handoffs"] += 1
+            self.readiness["ready_handoffs"] += int(ready_slots >= dispatch_capacity)
+            self.readiness["ready_slot_total"] += ready_slots
+            self.readiness["dispatch_capacity_total"] += dispatch_capacity
+            self._record_readiness_event("handoffs", {
+                "step": int(step), "ready_slots": int(ready_slots),
+                "dispatch_capacity": int(dispatch_capacity),
+                "configured_dispatch_count": int(configured_dispatch_count),
+                "supply_slot_id": self.active_slot_id,
+            })
+            self._write_readiness()
+
+    def record_preparation_failure(self, *, step, slot_id, error):
+        with self._slot_lock:
+            self._record_readiness_event("preparation_failures", {
+                "step": int(step), "slot_id": slot_id,
+                "error_type": type(error).__name__, "error": str(error),
+                "time_ns": time.monotonic_ns(),
+            })
+            self._write_readiness()
+
+    def _write_readiness(self):
+        with self._slot_lock:
+            if self.slot_dir is None:
+                return
+            requests = self.readiness["requests"]
+            handoffs = self.readiness["evaluator_handoffs"]
+            capacity = self.readiness["dispatch_capacity_total"]
+            producer_duration = self.readiness["producer_duration_ns"]
+            metric = {
+                "queue_empty_ratio": self.readiness["queue_empty_requests"] / requests if requests else 0.0,
+                "evaluator_request_slots": requests,
+                "queue_empty_slots": self.readiness["queue_empty_requests"],
+                "proposal_request_latency_total_ns": self.readiness["proposal_request_latency_ns"],
+                "preparation_barrier_wait_ns": self.readiness["preparation_barrier_wait_ns"],
+                "prefetch_claim_wait_ns": self.readiness["prefetch_claim_wait_ns"],
+                "producer_overlap_sample_ns": self.readiness["producer_overlap_sample_ns"],
+                "producer_duration_ns": producer_duration,
+                "producer_window_samples": self.readiness["producer_window_samples"],
+                "producer_windows_omitted": self.readiness["producer_windows_omitted"],
+                "preparation_overlap_ns": self.readiness["preparation_overlap_ns"],
+                "producer_overlap_sample_ratio": (
+                    self.readiness["producer_overlap_sample_ns"] / producer_duration
+                    if producer_duration else 0.0
+                ),
+                "evaluator_handoffs": handoffs,
+                "fully_ready_handoffs": self.readiness["ready_handoffs"],
+                "evaluator_ready_slot_ratio": (
+                    self.readiness["ready_slot_total"] / capacity if capacity else 0.0
+                ),
+                "fully_ready_handoff_ratio": (
+                    self.readiness["ready_handoffs"] / handoffs if handoffs else 0.0
+                ),
+                "mean_ready_slots": self.readiness["ready_slot_total"] / handoffs if handoffs else 0.0,
+                "mean_dispatch_capacity": capacity / handoffs if handoffs else 0.0,
+                "diagnostic_event_limit": _READINESS_EVENT_LIMIT,
+                "omitted_diagnostic_events": {
+                    name: self.readiness.get(f"{name}_omitted", 0)
+                    for name in ("evaluator_windows", "handoffs", "preparation_failures")
+                },
+            }
+            payload = {
+                "metric": metric,
+                "evaluator_windows": self.readiness.get("evaluator_windows", ()),
+                "handoffs": self.readiness.get("handoffs", ()),
+                "preparation_failures": self.readiness.get("preparation_failures", ()),
+            }
+            self._publish(self.slot_dir.parent / "readiness.json", payload)
+
+    def _new_slot(self, *, candidate, attempt, draw, step, source):
+        with self._slot_lock:
+            candidate_identity = self._identity({
+                "sequences": None if candidate is None else candidate["sequences"],
+                "edits": attempt.get("edits"),
+                "native_samples": attempt.get("native_samples"),
+                "generated": None if candidate is None else candidate.get("generated"),
+            })
+            slot_id = self._identity((self.parent_identity, self.stage_identity,
+                                      self.receipt["step"], draw, candidate_identity))[:24]
+            state = "proposal_rejected" if candidate is None else "proposal_staged"
+            existing = self.slot_records.get(slot_id)
+            slot = {
+                **(existing or {}),
+                "slot_id": slot_id,
+                "parent_identity": self.parent_identity,
+                "parent_revision": self.parent_revision,
+                "stage": self.stage_identity,
+                "evaluator": self.evaluator_identity,
+                "batch_step": self.receipt["step"],
+                "evaluation_step": step,
+                "draw": draw,
+                "candidate_identity": candidate_identity,
+                "source": source if existing is None else "reused",
+                "state": state if existing is None else existing["state"],
+                "evaluator_ready": bool(existing and existing.get("evaluator_ready")),
+            }
+            slot.setdefault("transitions", []).append({
+                "state": slot["state"], "event": "supply_reused" if existing else "supply_created",
+                "time_ns": time.monotonic_ns(),
+            })
+            self._write_slot(slot)
+            return slot
+
+    def _record_prefetch_metrics(self, receipt):
+        timing = receipt.get("timing", {})
+        with self._slot_lock:
+            self.readiness["producer_duration_ns"] += timing.get("producer_duration_ns", 0)
+            self.readiness["producer_overlap_sample_ns"] += timing.get("evaluator_overlap_sample_ns", 0)
+            self.readiness["producer_windows_omitted"] += timing.get("evaluator_windows_omitted", 0)
+            self.readiness["producer_window_samples"] += len(timing.get("evaluator_windows", ()))
+            self.readiness["prefetch_claim_wait_ns"] += timing.get("claim_wait_ns", 0)
+            self._write_readiness()
 
     def inputs_current(self):
         return all(file_stamp(stamp[0]) == stamp for stamp in self.input_files)
 
     def stage_next(self, args, stage_manager, scores, runtime, *, step, accepted_revision):
+        request_started_ns = time.monotonic_ns()
         manager = global_config.segment_manager
         current = _Base(global_config.protomers, manager)
         settings = ProposalBatchConfig.parse(args.mutator.proposal_batch)
@@ -1430,22 +1763,36 @@ class TrajectoryProposalSupply:
             current_mutation_count(), tuple(current.sequences.items()), tuple(current.segment_sequences.items()),
             tuple(parent_receipt["parent_evaluation_invocation_ids"]), tuple(sorted(current.protected)),
         )
+        parent_identity = self._identity(parent)
+        parent_receipt["parent_identity"] = parent_identity
         if self.prefetch is not None:
-            parent_inputs = parent
-            parent_receipt["parent_digest"] = hashlib.sha256(
-                json.dumps(parent_inputs, separators=(",", ":"), allow_nan=False).encode(),
-            ).hexdigest()
+            parent_receipt["parent_digest"] = parent_identity
             parent = (*parent, parent_receipt["parent_digest"])
         out = Path(args.out_dir) / "proposal_steps"
-        out.mkdir(exist_ok=True)
-        if (not reusable or self.parent != parent or self.scores is not scores or self.receipt is None
-                or not self.inputs_current()
-                or self.ready_draws <= 0):
+        self.slot_dir = out / "slots"
+        self.slot_dir.mkdir(parents=True, exist_ok=True)
+        self.parent_revision = accepted_revision
+        self.stage_identity = stage_manager.current_stage
+        self.evaluator_identity = stage_manager.execution_setting.evaluator
+        same_pool = (
+            reusable and self.parent == parent and self.scores is scores and self.receipt is not None
+            and self.inputs_current() and self.ready_draws > 0
+        )
+        queue_empty = not same_pool
+        refilled = False
+        prefetch_claimed = False
+        if not same_pool:
+            refilled = True
+            if self.receipt is not None and self.ready_draws:
+                reason = self._pool_invalidation_reason(parent, scores)
+                self._stale_unconsumed_slots(reason)
             self._clear_pool()
             contexts = []
             live_refill = False
 
             def claim_cpu_refill(requests):
+                nonlocal prefetch_claimed
+                prefetch_claimed = self.prefetch.pending is not None
                 results = self.prefetch.claim(step=step, parent=parent, scores=scores, requests=requests)
                 self.cpu_requests = requests
                 return results
@@ -1484,8 +1831,10 @@ class TrajectoryProposalSupply:
             if self.prefetch is not None:
                 self.cpu_requests = tuple(FrozenCpuProposal(**request) for request in result[2])
                 if not live_refill:
+                    prefetch_claimed = self.prefetch.pending is not None
                     self.prefetch.claim(step=step, parent=parent, scores=scores, requests=self.cpu_requests)
             self.parent = parent
+            self.parent_identity = parent_identity
             self.scores = scores
             input_digests = ({"input_digests": {request.alias: request.input_digest for request in self.cpu_requests}}
                              if self.prefetch is not None else {})
@@ -1495,11 +1844,22 @@ class TrajectoryProposalSupply:
             })
         draw = self.next_draw
         self.next_draw += 1
-        rejection, candidate = self._stage_draw(current, stage_manager, runtime, step, draw)
+        source = ("prefetch" if prefetch_claimed else
+                  "batch_refill" if refilled else "batch_reuse")
+        rejection, candidate, slot = self._stage_draw(
+            current, stage_manager, runtime, step, draw, source=source,
+        )
         if record_pore_draw and self.receipt["proposal_calls"]:
             mutators[0].record_proposal_activation(step)
         if rejection is not None:
+            runtime.pop("proposal_supply_slot", None)
             return rejection
+        request_latency_ns = time.monotonic_ns() - request_started_ns
+        with self._slot_lock:
+            self.readiness["requests"] += 1
+            self.readiness["queue_empty_requests"] += int(queue_empty)
+            self.readiness["proposal_request_latency_ns"] += request_latency_ns
+        self.active_slot_id = slot["slot_id"]
         for branch in candidate.get("steps", ()):
             if "proposal_call" not in branch:
                 continue
@@ -1512,6 +1872,9 @@ class TrajectoryProposalSupply:
         self._publish(out / f"step-{step:06d}.json", {
             **parent_receipt,
             "supply_step": self.receipt["step"], "draw": draw, "candidate": candidate,
+            "proposal_slot_id": slot["slot_id"], "proposal_slot_source": slot["source"],
+            "queue_empty_on_request": queue_empty,
+            "proposal_request_latency_ns": request_latency_ns,
             **({"pore_activation": mutators[0].last_mutation_telemetry["metrics"]}
                if (len(mutators) == 1 and isinstance(mutators[0], PoreBlockingSubstitutionMutator)
                    and self.receipt["proposal_calls"]) else {}),
@@ -1529,13 +1892,16 @@ class TrajectoryProposalSupply:
                 path=out / f"prefetch-{next_step:06d}.json", parent=parent, scores=scores,
                 parent_receipt=parent_receipt, step=next_step, requests=requests,
                 client=self.daemons.client("mcmc_proposal", _CPU_FACTORY), dispatch=_dispatch_cpu_proposal,
+                dispatch_count=settings.dispatch_count,
             )
+        self._write_readiness()
         return None
 
-    def _stage_draw(self, current, stage_manager, runtime, step, draw):
+    def _prepare_draw(self, stage_manager, runtime, step, draw, *, source="batch_reuse"):
         attempt = self.receipt["draw_attempts"][draw]
         if attempt["candidate_index"] is None:
-            return ProposalInfeasible(attempt["reason"], "unified mutator produced no viable joint proposal"), None
+            slot = self._new_slot(candidate=None, attempt=attempt, draw=draw, step=step, source=source)
+            return ProposalInfeasible(attempt["reason"], "unified mutator produced no viable joint proposal"), None, slot
         candidate = {
             **self.receipt["candidates"][attempt["candidate_index"]],
             "edits": attempt["edits"],
@@ -1546,7 +1912,32 @@ class TrajectoryProposalSupply:
                 candidate[field] = attempt[field]
         if (getattr(stage_manager.current_evaluator, "preserves_generated_coordinates", False)
                 and set(stage_manager.current_oligo) - candidate["generated"].keys()):
-            return ProposalInfeasible("joint_proposal_conflict", "no generated geometry for this candidate"), None
+            slot = self._new_slot(candidate=None, attempt=attempt, draw=draw, step=step, source=source)
+            return ProposalInfeasible("joint_proposal_conflict", "no generated geometry for this candidate"), None, slot
+        slot = self._new_slot(candidate=candidate, attempt=attempt, draw=draw, step=step, source=source)
+        runtime.pop("proposal_supply_slot", None)
+        runtime["proposal_supply_slot"] = {
+            key: slot[key] for key in (
+                "slot_id", "parent_identity", "parent_revision", "stage", "evaluator",
+                "batch_step", "evaluation_step", "draw", "candidate_identity", "source",
+            )
+        }
+        runtime["mutator_selector_score_contexts"] = list(self.selector_contexts[draw])
+        runtime["generated_structure_records"] = {}
+        if candidate["generated"]:
+            runtime["generated_structure_records"] = {
+                assembly: {**record, "step": step, "origin_step": record["step"]}
+                for assembly, record in candidate["generated"].items()
+            }
+        return None, candidate, slot
+
+    def _stage_draw(self, current, stage_manager, runtime, step, draw, *, source="batch_reuse"):
+        rejection, candidate, slot = self._prepare_draw(
+            stage_manager, runtime, step, draw, source=source,
+        )
+        if rejection is not None:
+            runtime.pop("proposal_supply_slot", None)
+            return rejection, None, slot
         edits = {
             (edit["segment"], edit["position"] - 1): edit["to"] for edit in candidate["edits"]
         }
@@ -1557,15 +1948,8 @@ class TrajectoryProposalSupply:
         ) or any(current.segment_sequences[name] != item["from"]
                  for name, item in candidate["reconstruction"].items())):
             raise RuntimeError("proposal no longer matches its working sequence")
-        runtime["mutator_selector_score_contexts"] = list(self.selector_contexts[draw])
-        runtime["generated_structure_records"] = {}
-        if candidate["generated"]:
-            runtime["generated_structure_records"] = {
-                assembly: {**record, "step": step, "origin_step": record["step"]}
-                for assembly, record in candidate["generated"].items()
-            }
         _queue_draw(global_config.segment_manager, current, Draw(edits=edits, reconstruction=reconstruction))
-        return None, candidate
+        return None, candidate, slot
 
     @contextmanager
     def preview(self, stage_manager, runtime, *, step, draw):
@@ -1577,7 +1961,7 @@ class TrajectoryProposalSupply:
                 global_config.set_variable("step", step)
                 manager.clear_mutations()
                 current = _Base(global_config.protomers, manager)
-                rejection, _ = self._stage_draw(current, stage_manager, runtime, step, draw)
+                rejection, _, _ = self._stage_draw(current, stage_manager, runtime, step, draw)
                 yield rejection
             finally:
                 global_config.set_variable("step", previous_step)
