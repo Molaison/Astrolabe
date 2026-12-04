@@ -49,7 +49,7 @@ Beads 的 `Astrolabe-izo` 有 78 个子工单，76 个已关闭，`.54` 阻塞�
 
 | # | 要求 | 状态 | 实际入口与边界 |
 | --- | --- | --- | --- |
-| 01 | 配置预检、执行和保存采用同一选中组件与搜索路由 | 通过 | `run --dry-run` 对缺 `search.owner` 和非法 Evaluator alias 退出 2。实际 CPU 运行保存的配置重读仍选中 Dummy、seed 17。[配置路由](../../astrolabe/configuration.py) |
+| 01 | 配置预检、执行和保存采用同一选中组件与搜索路由 | 通过 | 历史 CPU 验收保存配置重读仍选中 Dummy、seed 17。当前搜索选择为唯一 `search.algorithm`；旧 owner 报错并按[迁移表](../developer_guide.md#search-algorithms)显式编辑。[配置路由](../../astrolabe/configuration.py) |
 | 02 | 候选保留共享变量、物理链副本和工作状态身份 | 通过 | typed 教程在两份状态共享序列赋值，固定尾段保持不变。普通 CPU 轨迹两条链同一共享位置同步变化，独立编辑数为 1。[typed 教程](../../examples/02_composable_sequence_search.py) · [Trial 回放](../../verification/trial/proposal-supply.md) |
 | 03 | 同一 typed Trial 可由多种策略调用 | 通过 | 正式 `DesignRun` CPU 示例跑通 trajectory、beam、population。已完成的 beam 可重新读取同一选择。[组合接口](../../astrolabe/design/composition.py) · [示例](../../examples/02_composable_sequence_search.py) |
 | 04 | 各家族的初始化、结构变换、选取、conditioning、packing 和提案可组成完整 typed 任务 | 实现不完整 | `PackRequest`、`ChooseArtifactRequest` 已有类型，完整配置示例的 `repeat_design` 及其通用操作 factory 无对应运行入口。现有核心和指定组合可执行。[目标用法](05_unified_framework_usage.md) · [运行 factory](../../astrolabe/configuration.py) |

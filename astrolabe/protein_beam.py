@@ -32,8 +32,7 @@ from astrolabe.profiling import event as profile_event, profiled, span
 METRICS = ("interface_ipae", "interface_ipsae", "interface_sc", "interface_holes", "interface_buns")
 _RUNTIME = None
 PRESERVE_FIXED_TARGET_HOMOLOGY = True
-PROTEIN_BEAM_SEARCH_ALGORITHM = "branching"
-PROTEIN_BEAM_SEARCH_OWNER = "isolated_native"
+PROTEIN_BEAM_SEARCH_ALGORITHM = "protein_beam"
 _EXECUTION_FIELDS = frozenset(
     {
         "socket_path",
@@ -46,7 +45,6 @@ _EXECUTION_FIELDS = frozenset(
 _SEARCH_FIELDS = frozenset(
     {
         "algorithm",
-        "owner",
         "execution",
         "summary_format",
     }
@@ -65,6 +63,7 @@ from astrolabe.design.io import atomic_json
 from astrolabe.configuration import (
     load_composed_config as load_config,
     selected_search_target,
+    validate_execution_selection,
 )
 
 
@@ -221,6 +220,7 @@ def _validate_branching_selection(cfg):
         return None
     if not isinstance(search, Mapping):
         raise TypeError("search configuration must be a mapping")
+    selection = validate_execution_selection(cfg)
     unknown_search_fields = set(search.keys()) - _SEARCH_FIELDS
     if unknown_search_fields:
         raise ValueError(
@@ -229,19 +229,12 @@ def _validate_branching_selection(cfg):
         )
     _search_summary_format(search)
 
-    selection = selected_search_target(cfg)
     if selection is None:
         raise ValueError("configured protein beam requires an explicit search selection")
-    algorithm, owner = selection
-    if algorithm != PROTEIN_BEAM_SEARCH_ALGORITHM:
+    if selection != PROTEIN_BEAM_SEARCH_ALGORITHM:
         raise ValueError(
             "configured protein beam requires "
             f"search.algorithm={PROTEIN_BEAM_SEARCH_ALGORITHM!r}"
-        )
-    if owner != PROTEIN_BEAM_SEARCH_OWNER:
-        raise ValueError(
-            "configured protein beam requires "
-            f"search.owner={PROTEIN_BEAM_SEARCH_OWNER!r}"
         )
 
     beam_search = cfg.get("beam_search")
@@ -251,7 +244,7 @@ def _validate_branching_selection(cfg):
         if beam_search:
             raise ValueError(
                 "Legacy beam_search cannot be combined with explicit "
-                "search.algorithm and search.owner"
+                "search.algorithm"
             )
     return search
 
@@ -340,7 +333,6 @@ def _canonical_replay_config(
             del replay.repeat_plan
         canonical_search = {
             "algorithm": PROTEIN_BEAM_SEARCH_ALGORITHM,
-            "owner": PROTEIN_BEAM_SEARCH_OWNER,
             "execution": {
                 "socket_path": (
                     None if isinstance(current_search, Mapping)
@@ -380,9 +372,7 @@ def _saved_protein_beam_selection(cfg):
     search = cfg.get("search") if cfg is not None and hasattr(cfg, "get") else None
     if search is None or not hasattr(search, "get"):
         return None
-    algorithm = str(search.get("algorithm", "")).strip()
-    owner = str(search.get("owner", "")).strip()
-    return algorithm, owner
+    return selected_search_target(cfg)
 
 
 def _validate_historical_output_resume(output, *, resume):
@@ -397,12 +387,9 @@ def _validate_historical_output_resume(output, *, resume):
         saved = OmegaConf.load(config_path)
         selection = _saved_protein_beam_selection(saved)
         if selection is not None:
-            if selection != (
-                PROTEIN_BEAM_SEARCH_ALGORITHM,
-                PROTEIN_BEAM_SEARCH_OWNER,
-            ):
+            if selection != PROTEIN_BEAM_SEARCH_ALGORITHM:
                 raise ValueError(
-                    "saved protein beam output selects another search owner"
+                    "saved protein beam output selects another search algorithm"
                 )
             return
     entries = {path.name for path in output.iterdir()}

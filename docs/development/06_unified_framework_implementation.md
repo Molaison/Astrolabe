@@ -114,8 +114,9 @@ generic 实现位于 `astrolabe.design.collection` 和 `collection_search`。
 - legacy scientific translation、score/evidence adapter 与输出 consumer。
 
 兼容入口可以保留原有名称和输出格式，但不能恢复第二份控制循环或第二个预算
-owner。配置入口通过 `(search.algorithm, search.owner)` 注册表选择工厂；
-未知选择报错。repeat 的起始序列、seed 优先级和目录模板归共享生命周期处理，
+owner。配置入口只通过 `search.algorithm` 的固定 typed 分派选择现有实现；
+旧 owner 的显式迁移表和不可用算法见[搜索配置合同](../developer_guide.md#search-algorithms)。
+未知或不可用选择在加载模型前报错。repeat 的起始序列、seed 优先级和目录模板归共享生命周期处理，
 paper 不再维护专属分派或重复执行循环。
 
 ## 恢复边界

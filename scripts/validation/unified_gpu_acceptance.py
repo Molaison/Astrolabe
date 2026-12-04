@@ -559,8 +559,7 @@ def _apply_generic_search(cfg: Any) -> Any:
 
     with open_dict(cfg):
         cfg.search = {
-            "algorithm": "branching",
-            "owner": "native_refinement",
+            "algorithm": "beam",
             "width": 1,
             "proposals_per_parent": 1,
             "max_evaluations": MAX_EVALUATIONS,
@@ -2711,8 +2710,7 @@ def _run_native_generic_reference(cfg: Any) -> None:
             )
         payload = {
             "routing": {
-                "algorithm": "branching",
-                "owner": "native_refinement",
+                "algorithm": "beam",
                 "reference_mode": "native-generic-reference",
             },
             "reference_protocol": protocol,

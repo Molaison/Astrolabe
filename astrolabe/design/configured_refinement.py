@@ -22,6 +22,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from astrolabe.configuration import SearchAlgorithm, validate_execution_selection
 from astrolabe.design.refinement_execution import refinement_model_sharing
 from astrolabe.design.repeats import RepeatRun
 from astrolabe.design.owner import SCIENTIFIC_OWNER
@@ -33,7 +34,6 @@ from astrolabe.runtime_requirements import task_requirements
 _SEARCH_KEYS = frozenset(
     {
         "algorithm",
-        "owner",
         "width",
         "proposals_per_parent",
         "max_evaluations",
@@ -219,15 +219,11 @@ def _search_settings(cfg: Any) -> _SearchSettings:
     search = cfg.get("search")
     if not isinstance(search, Mapping):
         raise TypeError("cfg.search must be a mapping")
+    if validate_execution_selection(cfg) != SearchAlgorithm.BEAM:
+        raise ValueError("configured refinement requires search.algorithm='beam'")
     unknown = set(str(key) for key in search) - _SEARCH_KEYS
     if unknown:
         raise ValueError(f"cfg.search has unsupported fields: {sorted(unknown)!r}")
-    if str(search.get("algorithm", "")).strip() != "branching":
-        raise ValueError("configured refinement requires search.algorithm='branching'")
-    if str(search.get("owner", "")).strip() != "native_refinement":
-        raise ValueError(
-            "configured refinement requires search.owner='native_refinement'"
-        )
 
     raw_measurement = search.get("measurement")
     measurement = (
@@ -1426,8 +1422,7 @@ def _canonical_config(cfg: Any, repeat: RepeatRun, search: _SearchSettings) -> A
         value.repeat_index = repeat.index
         value.out_dir = str(Path(repeat.output).expanduser())
         value.search = {
-            "algorithm": "branching",
-            "owner": "native_refinement",
+            "algorithm": "beam",
             "width": search.width,
             "proposals_per_parent": search.proposals_per_parent,
             "max_evaluations": search.max_evaluations,
@@ -2470,8 +2465,7 @@ def _run_configured_refinement_locked(
                     event(
                         "search_started",
                         {
-                            "algorithm": "branching",
-                            "owner": "native_refinement",
+                            "algorithm": "beam",
                             "seed": repeat.seed,
                             "width": search.width,
                             "proposals_per_parent": search.proposals_per_parent,
@@ -2591,8 +2585,7 @@ def _run_configured_refinement_locked(
                 summary = {
                     "out_dir": str(output),
                     "routing": {
-                        "algorithm": "branching",
-                        "owner": "native_refinement",
+                        "algorithm": "beam",
                     },
                     "seed": repeat.seed,
                     "repeats": 1,

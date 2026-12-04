@@ -839,8 +839,7 @@ evaluator:
     run_data_pipeline: false
     flash_attention_implementation: cudnn
 search:
-  algorithm: branching
-  owner: archived_refinement
+  algorithm: rna_beam
   width: 8
   proposals_per_parent: 4
   max_evaluations: 200

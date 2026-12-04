@@ -11,7 +11,7 @@ from pathlib import Path
 import tarfile
 
 from astrolabe import cli_command_definitions as cli_defs
-from astrolabe.configuration import validate_execution_selection
+from astrolabe.configuration import SearchAlgorithm, validate_execution_selection
 
 # One inventory supplies parser choices, completion, and the reader-facing list.
 PROTOCOLS = {
@@ -317,10 +317,10 @@ def _validate_deprecated_paper_engine(cfg) -> None:
 
 def preview_protocol_inputs(cfg):
     """Select the paper protocol's effective inputs for CPU preflight."""
+    algorithm = validate_execution_selection(cfg)
     search = cfg.get("search")
     if isinstance(search, Mapping) and (
-        str(search.get("owner", "")).strip() == "archived_refinement"
-        and str(search.get("algorithm", "")).strip() == "branching"
+        algorithm == SearchAlgorithm.RNA_BEAM
         and str(search.get("measurement", "")).strip().lower() == "bivalent_geometry"
     ):
         from astrolabe.rna_beam import bivalent_preview_config

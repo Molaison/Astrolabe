@@ -1,30 +1,26 @@
-"""Configuration-selected scientific factories.
+"""Explicit search algorithms and fixed, lazy scientific dispatch.
 
-The catalog stores owner-qualified module targets.  Routing imports a selected
-target only at execution time and contains no task or protocol branches.
+``search.algorithm`` is the only public search selector. Domain-specific beam
+variants retain their existing scientific adapters; none is FK or MCTS.
 """
 from __future__ import annotations
 
-import importlib
+from enum import Enum
 import json
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Mapping
 
 
-SearchFactory = Callable[[Any, Any], Any]
+class SearchAlgorithm(str, Enum):
+    """Scientific algorithms, including explicitly named beam variants."""
 
-SEARCH_FACTORY_CATALOG: dict[tuple[str, str], str | SearchFactory] = {
-    (
-        "branching",
-        "isolated_native",
-    ): "astrolabe.protein_beam:run_configured_branching",
-    ("branching", "native_refinement"):
-        "astrolabe.design.configured_refinement:run_configured_refinement",
-    (
-        "branching",
-        "archived_refinement",
-    ): "astrolabe.rna_beam:run_configured_refinement",
-}
+    SEQUENTIAL = "sequential"
+    BEAM = "beam"
+    PROTEIN_BEAM = "protein_beam"
+    RNA_BEAM = "rna_beam"
+    FEYNMAN_KAC = "feynman_kac"
+    MCTS = "mcts"
+
 
 # Migration guard only: never use this set to infer an execution factory.
 _LEGACY_RNA_MEASUREMENTS = frozenset({"confidence", "bivalent_geometry"})
@@ -48,40 +44,6 @@ _PROTEIN_BEAM_EXECUTION_KEYS = frozenset({
     "width",
 })
 _MISSING = object()
-
-
-def register_search_factory(
-    algorithm: str,
-    owner: str,
-    target: str | SearchFactory,
-    *,
-    replace: bool = False,
-) -> None:
-    """Register one ``(algorithm, owner)`` implementation."""
-
-    key = (str(algorithm).strip(), str(owner).strip())
-    if not all(key):
-        raise ValueError("search algorithm and owner must be non-empty")
-    if key in SEARCH_FACTORY_CATALOG and not replace:
-        raise ValueError(f"Search factory already registered for {key!r}")
-    if not isinstance(target, str):
-        if not callable(target):
-            raise TypeError("search factory target must be module:function or callable")
-    SEARCH_FACTORY_CATALOG[key] = target
-
-
-def _target_callable(target: str) -> SearchFactory:
-    module_name, separator, attribute = target.partition(":")
-    if not separator or not module_name or not attribute:
-        raise ValueError(
-            f"Search factory target must use module:function, got {target!r}"
-        )
-    value = importlib.import_module(module_name)
-    for part in attribute.split("."):
-        value = getattr(value, part)
-    if not callable(value):
-        raise TypeError(f"Search factory target {target!r} is not callable")
-    return value
 
 
 def load_composed_config(path: str | Path) -> Any:
@@ -119,12 +81,22 @@ def load_composed_config(path: str | Path) -> Any:
         return merge_configs(base, standalone)
 
 
-def selected_search_target(cfg: Any) -> tuple[str, str] | None:
-    """Return one fully explicit owner-qualified search selection."""
+def selected_search_target(cfg: Any) -> SearchAlgorithm | None:
+    """Read the algorithm, rejecting retired selectors with a migration recipe.
+
+    Omitted/null search retains the ordinary sequential trajectory. Old configs
+    must be edited explicitly; accepting owner here would keep a second public
+    selector and hide the migration from printed/saved configs.
+    """
 
     if cfg is None or not hasattr(cfg, "get"):
         return None
     if "search" not in cfg:
+        if "search" in cfg.keys():
+            raise ValueError(
+                "search is mandatory but missing; configure search.algorithm "
+                "or explicitly use search: null for the default trajectory"
+            )
         return None
     search = cfg.get("search")
     if search is None:
@@ -132,15 +104,44 @@ def selected_search_target(cfg: Any) -> tuple[str, str] | None:
     if not isinstance(search, Mapping):
         raise TypeError("search configuration must be a mapping")
     if not search:
-        raise ValueError("search configuration must select a non-empty factory")
+        raise ValueError("search configuration must select search.algorithm")
+    if "owner" in search.keys():
+        owner = search.get("owner") if "owner" in search else None
+        replacement = {
+            "native_refinement": "beam",
+            "isolated_native": "protein_beam",
+            "archived_refinement": "rna_beam",
+        }.get(owner) if isinstance(owner, str) else None
+        if (replacement is not None and "algorithm" in search
+                and search.get("algorithm") == "branching"):
+            raise ValueError(
+                "search.owner is retired. Migrate this config explicitly: set "
+                f"search.algorithm='{replacement}' and remove search.owner; "
+                "keep all other scientific/execution fields unchanged. "
+                "See docs/developer_guide.md#search-algorithms."
+            )
+        raise ValueError(
+            "search.owner is retired and cannot be combined with another "
+            "algorithm. Remove it and explicitly select search.algorithm: "
+            "sequential, beam, protein_beam or rna_beam. Legacy branching "
+            "migration: native_refinement -> beam; isolated_native -> "
+            "protein_beam; archived_refinement -> rna_beam."
+        )
     algorithm = _required_selection_text(search, "algorithm")
-    owner = _required_selection_text(search, "owner")
-    if not algorithm or not owner:
-        raise ValueError("search algorithm and owner must be non-empty")
-    return algorithm, owner
+    try:
+        return SearchAlgorithm(algorithm)
+    except ValueError:
+        raise ValueError(
+            f"search.algorithm={algorithm!r} is unknown. Choose one of: "
+            + ", ".join(item.value for item in SearchAlgorithm)
+            + ". Legacy 'branching' requires an explicit migration; "
+            "see docs/developer_guide.md#search-algorithms."
+        ) from None
 
 
 def _required_selection_text(search: Mapping, key: str) -> str:
+    if key in search.keys() and key not in search:
+        raise ValueError(f"search.{key} is mandatory but missing")
     value = search.get(key, _MISSING)
     if value is _MISSING or value is None:
         raise ValueError(f"search.{key} is required")
@@ -168,40 +169,59 @@ def _has_protein_beam_execution(cfg: Any) -> bool:
     )
 
 
-def validate_execution_selection(cfg: Any) -> tuple[str, str] | None:
+def validate_execution_selection(cfg: Any) -> SearchAlgorithm | None:
     """Validate trajectory/search routing before planning or model execution."""
 
-    key = selected_search_target(cfg)
+    algorithm = selected_search_target(cfg)
     beam_search = _mapping_field(cfg, "beam_search")
-    if key is not None:
-        if key not in SEARCH_FACTORY_CATALOG:
-            raise ValueError(f"search.algorithm / search.owner: unknown selected search factory {key!r}")
+    if algorithm is not None:
+        if algorithm in (SearchAlgorithm.FEYNMAN_KAC, SearchAlgorithm.MCTS):
+            raise ValueError(
+                f"search.algorithm='{algorithm.value}' is unavailable: no "
+                "implementation is installed in Astrolabe. Select sequential "
+                "or an explicit beam variant, or implement this algorithm "
+                "through the shared coordinator before selecting it. "
+                "No model was initialized and no fallback will run."
+            )
         if beam_search:
             raise ValueError(
                 "Legacy beam_search cannot be combined with explicit "
-                "search.algorithm and search.owner"
+                "search.algorithm"
             )
         if (
-            key != ("branching", "isolated_native")
+            algorithm != SearchAlgorithm.PROTEIN_BEAM
             and _has_protein_beam_execution(cfg)
         ):
             raise ValueError(
                 "protein_beam execution settings conflict with selected "
-                f"search owner {key[1]!r}; use search.owner='isolated_native'"
+                f"algorithm {algorithm.value!r}; use search.algorithm='protein_beam'"
             )
         search = cfg.get("search")
+        if algorithm == SearchAlgorithm.SEQUENTIAL:
+            unknown = set(search) - {"algorithm"}
+            if unknown:
+                raise ValueError(
+                    "search.algorithm='sequential' accepts only algorithm; "
+                    f"remove beam-only fields {sorted(unknown)!r}. Configure "
+                    "sequential steps/stages/acceptance at their normal locations."
+                )
+        elif cfg.get("use_metropolis_acceptance", False):
+            raise ValueError(
+                f"search.algorithm='{algorithm.value}' uses beam selection, "
+                "not Metropolis acceptance. Set use_metropolis_acceptance=false "
+                "or select search.algorithm='sequential'."
+            )
         measurement = search.get("measurement")
         if (
-            key == ("branching", "native_refinement")
+            algorithm == SearchAlgorithm.BEAM
             and isinstance(measurement, str)
             and measurement.strip().lower() in _LEGACY_RNA_MEASUREMENTS
         ):
             raise ValueError(
-                "RNA measurement configs must migrate search.owner from "
-                "'native_refinement' to 'archived_refinement'; refusing "
+                "RNA measurement configs must select search.algorithm='rna_beam'; refusing "
                 "silent routing to the generic refinement adapter"
             )
-        return key
+        return algorithm
 
     paper_protocol = _mapping_field(cfg, "paper_protocol")
     engine = None if paper_protocol is None else paper_protocol.get("engine")
@@ -211,32 +231,28 @@ def validate_execution_selection(cfg: Any) -> tuple[str, str] | None:
     if normalized_engine not in {None, "trajectory"}:
         raise ValueError(
             f"paper_protocol.engine={engine!r} is deprecated; explicit "
-            "search.algorithm and search.owner are required"
+            "search.algorithm is required"
         )
 
     if beam_search:
         raise ValueError(
             "Legacy beam_search configuration has no execution route; "
-            "migrate it to explicit search.algorithm and search.owner"
+            "migrate it to an explicit search.algorithm"
         )
 
     if _has_protein_beam_execution(cfg):
         raise ValueError(
             "Protein-beam execution settings require explicit "
-            "search.algorithm and search.owner"
+            "search.algorithm='protein_beam'"
         )
     return None
 
 
 def dispatch_selected_search(cfg: Any, repeat: Any) -> bool:
-    """Run a selected search factory, returning whether search was handled.
+    """Dispatch fixed imports at the call site; never mutate a factory registry."""
 
-    An unknown key or malformed catalog target raises.  There is no fallback to
-    a different algorithm after selection.
-    """
-
-    key = validate_execution_selection(cfg)
-    if key is None:
+    algorithm = validate_execution_selection(cfg)
+    if algorithm is None or algorithm == SearchAlgorithm.SEQUENTIAL:
         return False
     search = cfg.get("search")
     summary_format = search.get("summary_format")
@@ -247,21 +263,27 @@ def dispatch_selected_search(cfg: Any, repeat: Any) -> bool:
                 "search.summary_format must be null or 'json', "
                 f"got {search.get('summary_format')!r}"
             )
-    target = SEARCH_FACTORY_CATALOG.get(key)
-    if target is None:
-        raise ValueError(f"search.algorithm / search.owner: unknown selected search factory {key!r}")
-    factory = _target_callable(target) if isinstance(target, str) else target
-    result = factory(cfg, repeat)
+    match algorithm:
+        case SearchAlgorithm.BEAM:
+            from astrolabe.design.configured_refinement import run_configured_refinement
+            result = run_configured_refinement(cfg, repeat)
+        case SearchAlgorithm.PROTEIN_BEAM:
+            from astrolabe.protein_beam import run_configured_branching
+            result = run_configured_branching(cfg, repeat)
+        case SearchAlgorithm.RNA_BEAM:
+            from astrolabe.rna_beam import run_configured_refinement
+            result = run_configured_refinement(cfg, repeat)
+        case _:
+            raise ValueError(f"Unavailable search algorithm: {algorithm.value}")
     if summary_format == "json":
         print(json.dumps(result, default=str, allow_nan=False))
     return True
 
 
 __all__ = [
-    "SEARCH_FACTORY_CATALOG",
+    "SearchAlgorithm",
     "dispatch_selected_search",
     "load_composed_config",
-    "register_search_factory",
     "selected_search_target",
     "validate_execution_selection",
 ]

@@ -504,8 +504,7 @@ def _rna_scientific_config(
         else None
     )
     raw["search"] = {
-        "algorithm": "branching",
-        "owner": "archived_refinement",
+        "algorithm": "rna_beam",
         "width": beam_width,
         "proposals_per_parent": proposals_per_parent,
         "max_evaluations": max_evaluations,
@@ -779,12 +778,12 @@ def _validate_archived_search(cfg):
     search = cfg.get("search")
     if search is None:
         return
-    from astrolabe.configuration import selected_search_target
+    from astrolabe.configuration import validate_execution_selection
 
-    if selected_search_target(cfg) != ("branching", "archived_refinement"):
-        raise ValueError("archived refinement requires search.owner=archived_refinement")
+    if validate_execution_selection(cfg) != "rna_beam":
+        raise ValueError("archived refinement requires search.algorithm='rna_beam'")
     unknown = set(search) - {
-        "algorithm", "owner", "policy", "width", "proposals_per_parent",
+        "algorithm", "policy", "width", "proposals_per_parent",
         "max_evaluations", "measurement", "initialization", "start",
         "archived_starts", "archived_start", "objective_weights", "summary_format",
         "resume", "max_proposal_requests",
@@ -1035,8 +1034,7 @@ def _run_rna_scientific_composition(
         legacy_search = args.get("beam_search", {})
         with open_dict(persisted_config):
             persisted_config.search = {
-                "algorithm": "branching",
-                "owner": "archived_refinement",
+                "algorithm": "rna_beam",
                 "width": beam_width,
                 "proposals_per_parent": proposals_per_parent,
                 "max_evaluations": max_evaluations,
@@ -1544,12 +1542,7 @@ def run_configured_refinement(cfg, repeat: RepeatRun) -> dict:
         persisted.out_dir = str(output)
         if "repeat_plan" in persisted:
             del persisted.repeat_plan
-        persisted.search.algorithm = str(
-            persisted.search.get("algorithm", "branching")
-        )
-        persisted.search.owner = str(
-            persisted.search.get("owner", "archived_refinement")
-        )
+        persisted.search.algorithm = "rna_beam"
         if selected_start is not None:
             persisted.search.start = selected_start
             persisted.search.archived_start = 0

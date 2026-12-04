@@ -29,7 +29,8 @@
   现通用 factory 直接组合既有组件和 loss；档案协议使用显式 factory 身份，
   不再冒充通用默认。
 - 原入口缺少 `search` 或只提供一部分字段时，可能误选默认轨迹或 RNA。
-  现完整、已注册的 `search.algorithm` / `search.owner` 才能选择搜索；
+  现由 `search.algorithm` 的固定 typed 分派选择搜索；旧 `search.owner` 配置
+  按[迁移表](../developer_guide.md#search-algorithms)报错并显式编辑；
   未迁移的执行字段和冲突选择明确报错。
 - 原旧 engine 校验只在 paper 入口生效。现所有配置执行入口在 repeat
   规划和模型加载前共享同一校验，物化后的 repeat 也再次校验。

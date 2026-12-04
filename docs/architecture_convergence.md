@@ -1523,3 +1523,136 @@ the installed path from `env_local.yaml`, and a saved config retained it.
 Native CPU search and AF3 featurisation consumed 10,891 and 11,137 alignment
 rows for one VHH and one IgG query, respectively. These checks stop at
 featurisation. Evidence in `/tmp/astrolabe-turboab-setup.4xPjYs/`.
+
+<a id="explicit-search-algorithm-20261204"></a>
+
+## Explicit search algorithms and owner retirement (2026-12-04)
+
+Scope: `Astrolabe-8pm.1.1`–`.1.5`, branch `codex/arch-six-search`, pinned base
+`7aa2924`. This work does not close those Beads records or integrate/push the
+branch. The branch and worktree remain active for the integrator.
+
+`configuration.py` now owns an explicit `SearchAlgorithm` and fixed lazy imports
+at the dispatch call site. The mutable catalog, registration API and dynamic
+string lookup are removed. `search.algorithm` alone selects `sequential`, generic
+`beam`, `protein_beam` or `rna_beam`; the latter two are named beam variants with
+their original adapters, not new algorithms or control loops. FK and MCTS have
+explicit vocabulary entries but no implementation; both fail before runner/model
+imports. Old `branching`/`owner` configs are rejected with the exact manual
+replacement, including mixed or mandatory-missing old owner fields. They do not
+remain accepted aliases. See the [algorithm and migration contract](developer_guide.md#search-algorithms).
+
+Actual consumers migrated: repeat planning/materialization, common and isolated
+startup checks, protein/RNA/configured-refinement routing, bivalent paper preview,
+canonical saved configs, routing receipts and GPU acceptance-command fixtures.
+`coordinator.drive`, BranchingPolicy, Decisions, `run.py` and `base.yaml` are
+unchanged. The owning guide now describes finished → ask → optional admit →
+pending checkpoint → perform → tell → completed checkpoint → selected, with
+policy RNG purity and the original Runtime/budget boundary.
+
+Metropolis already reads the configured switch, temperature and NumPy RNG in
+the real serial Trial. No acceptance implementation or default was changed:
+`use_metropolis_acceptance` stays false; its temperature formula, last-accepted
+comparison, gates and RNG consumption remain intact. All beam variants now
+explicitly reject this incompatible acceptance switch in common preflight,
+including variants that previously could ignore it.
+
+### Executed evidence and its limits
+
+Evidence root: `/tmp/astrolabe-six/search/outputs/search-control-acceptance/`.
+`COMMANDS.md` contains the exact CLI commands, runtime-prefix arguments, input
+files, observer source and diagnostic boundaries; `exit-codes.tsv`,
+`negative-receipts.json`, `missing-receipts.json` and `environment.json` retain
+the machine-readable results. These are ignored validation artifacts, not new
+production batches or extra design versions.
+
+Environment: f102 immediate CPU, existing a13 schema SIF,
+`/alphafold3_venv/bin/python` 3.11.14, NumPy 1.26.4, Torch 2.7.1+cu126,
+`CUDA_VISIBLE_DEVICES=''`; config-only CLI checks also use the existing CPU
+Python 3.11.10. All edited source and retained verification inputs/outputs belong
+to the specified worktree.
+No unit tests, hash checks, GPU inference, queue, subagent or vendor change.
+
+- The five migrated presets and explicit sequential/config overlays pass real
+  `astrolabe run --print-config --dry-run`. The legacy overlay retained alongside
+  its edited replacement fails with the exact `algorithm: beam` migration.
+- Fifteen recorded public CLI negative cases, plus four missing/empty selection
+  cases, exit 2 before importing the runner, Torch or any search implementation.
+  They cover FK/MCTS (including non-dry startup), retired/mixed owners, unknown
+  algorithms and incompatible config. Protein and RNA beam also reject enabled
+  Metropolis through their actual CLI configurations.
+- The live CPU beam uses actual daemon-backed MCMC, SequenceEvaluator and
+  sequence-residue-fraction Loss at seed 17, width 2, two proposals, evaluation
+  budget 3 including root and generation limit 1. It scores root/children
+  `0.1, 0.05, 0.05`, retains evaluation IDs `0, 1`, and stops with
+  `generation_limit`, `budget_complete=true`. Standard cProfile records exactly
+  one selected dispatch, one configured refinement and one `coordinator.drive`;
+  ask/admit/tell each execute seven times. Ordered events and actual outputs are
+  in `beam-live/profiling_cpu/001_run/{01_evaluations.jsonl,03_final_beam.json}`.
+  The final-source-head run from the saved configuration additionally exercises
+  CLI repeat planning/materialization with `--repeats 1 --seed 17`; the same
+  counts, numeric results and actual selected sequences are retained in
+  `final-head-evidence.json` and `beam-final-head/search_head/001_run/`.
+- Re-executing the saved owner-free configuration in a fresh process with
+  container cwd `/` reproduces its actual sequence/score/parent/generation and
+  selected-member projection. Configs and provenance are retained in each run.
+  This is fresh execution, not checkpoint migration or a hash-based comparison.
+- Separate-process serial CLI observations use seed 17 and the same first
+  proposal (A2:A→F, fraction 1→0.95). With T0=100, T(1)=104.71285480508993 and
+  p=0.9995226176902013, draw 0.31388748900192964 accepts; T0=0.0001 gives
+  p=7.994382871365138e-239 and rejects with the same draw. Full NumPy states
+  verify exactly one uniform in both cases. With the switch off, it rejects
+  without RNG consumption. A separate improving-score case (0.1→0.15) accepts
+  without an acceptance draw. Exact argv, locals and complete states are in
+  `rng-isolated-{hot,cold,off,better}.json`; the profiler only observes real CLI
+  calls, without replacing components, return values or RNG.
+- Repeat consumers materialize RNA starts without owner and keep separate
+  protein/RNA output roots with seeds 17/18. Bivalent paper preview selects its
+  existing copy-based input adapter. This is configuration evidence only; no
+  protein/RNA predictor is claimed as exercised.
+
+An initial small-environment run failed at MCMC daemon startup for missing Torch;
+the original failure/unknown receipt is retained and was never resumed or
+overwritten. The same validation case was executed in the existing complete CPU
+image in a fresh namespace after confirming startup failure. A repeat-planning
+probe without required out_dir failed as expected for that incomplete input;
+the recorded successful CLI supplies out_dir. Neither is counted as a scientific
+observation. The preliminary repeated-in-process RNG observation is retained but
+is not used for matched-seed conclusions; the independent-process records above
+are authoritative.
+
+### Applicable Gate results
+
+Each grouped ID below has the stated status, commands/entry point, input,
+environment and evidence scope above; exact argv and absolute artifact paths are
+in the evidence root's `COMMANDS.md` and JSON receipts.
+
+| IDs | Status | Actual check and evidence |
+| --- | --- | --- |
+| A6 | PASS | Real CLI beam and serial Trials; ordered events, cProfile single-loop counts, configured acceptance and full RNG observations. |
+| B1 | PASS | Before edits: branch/worktree inventory, Beads parent/leaf records, mental-model baseline and scoped source/preset/registry inventory. Existing three adapters reused. |
+| B3 | PASS | No new control loop or budget owner; real call path dispatch → refinement → existing BranchingPolicy → drive, with source owner files unchanged. |
+| B4, C6 | PASS | Real CLI unavailable/unknown/missing/legacy/conflict negatives before runner, Torch and selected implementation imports; all expected exit 2. |
+| B5 | PASS | Complete consumer/config/fixture migration, explicit legacy error recipes and owner-free saved-config replay. No compatibility execution route. |
+| D1, D2 | PASS | Existing canonical `astrolabe run`, preset/overlay print-config dry-runs, explicit enum/default/unavailable behavior, saved effective config. No second CLI. |
+| D6 | PASS | `config.yaml`, `provenance.json` and public routing receipts save algorithm-only selection; fresh saved-config execution reproduces the actual sequence/score projection. |
+| D7 | PASS | Fresh public CLI run from container cwd `/` using declared image/dependencies and absolute input/output paths; no source-directory cwd dependence. |
+| E5, E8 | PASS | Claims confined to CPU control/config/acceptance; actual configs, seeds, runtime versions, inputs and provenance retained per run. No structural or performance inference. |
+| F1, F2 | PASS | One search selector and dispatch owner, original single coordinator; branch/worktree retained active for integrator, no main/foreign-tree edit or push. |
+| F3, F4 | PASS | Scoped diff/status and `git diff --check`; examples, implementation ledger, owner docs and acceptance-command fixtures updated; artifacts/vendor excluded. |
+| F5, F6, G1, G2 | PASS | Actual requested entries executed; all known owner consumers audited; unsupported FK/MCTS explicitly rejected, existing science implementations reused. Beads remain open for integrator. |
+| G3, G5 | PASS | Missing-Torch daemon startup diagnosed; original failed/unknown attempt preserved, no replay/resume; complete CPU environment and distinct run identity used for the technical rerun. |
+| G6 | PASS | Implemented behavior, commands, failures, supported/unavailable algorithms and evidence boundaries recorded here and in delivery. |
+| A1–A5, B2, C1–C5, C7, D3–D5, E1–E4, E6–E7, E9, G4 | N/A | No evaluator/mutator/scoring contract, component backend, residency/cache/performance, device/seed algorithm, completion/install, scientific benchmark, structural delivery, production recovery, GPU/cluster or delegation change. Existing native/GPU/checkpoint qualifications are not re-established. |
+
+Changed files: `astrolabe/{configuration,task_startup,startup_validation,paper,protein_beam,rna_beam}.py`,
+`astrolabe/design/{repeats,configured_refinement}.py`,
+`config/{beam_refinement,binder_interface_beam}.yaml`,
+`config/paper/{bivalent_rna,rna_oligomer_4,rna_oligomer_5}.yaml`,
+`scripts/validation/{unified_gpu_acceptance,rna_archived_gpu_acceptance}.py`,
+`docs/{developer_guide,beam_refinement,repository_mental_model,architecture_convergence}.md`,
+and `docs/development/{06_unified_framework_implementation,07_repository_control_audit,11_engineering_acceptance_rules,module_roadmap}.md`.
+FK/MCTS implementation and old-journal migration remain unavailable; native
+protein/RNA model, GPU/cluster, numerical-equivalence and performance qualification
+are outside this CPU acceptance. Those require their actual backends/resources;
+this branch does not substitute sequence-only execution for such evidence.

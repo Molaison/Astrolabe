@@ -292,6 +292,13 @@ def validate_startup_config(
     if not isinstance(raw, dict):
         raise StartupValidationError("config: expected a mapping")
 
+    from astrolabe.configuration import SearchAlgorithm, validate_execution_selection
+
+    try:
+        search_target = validate_execution_selection(cfg)
+    except (ValueError, TypeError) as exc:
+        raise StartupValidationError(f"Startup configuration errors:\n- {exc}") from exc
+
     explicit_core_plan = None
     if raw.get("explicit_core") is not None:
         from astrolabe.design.repeats import configured_repeat_count
@@ -1018,15 +1025,13 @@ def validate_startup_config(
         except Exception as exc:
             errors.append(f"seed: {exc}")
 
-    from astrolabe.configuration import validate_execution_selection
     from astrolabe.design.refinement_execution import validate_evaluator_isolation
     from astrolabe.evaluator_startup import initialization_options, validate_independent_plan
     from astrolabe.mutator_config import validate_proposal_batch
     evaluator_isolation_preview = None
     try:
-        search_target = validate_execution_selection(cfg)
         # Native refinement evaluates only the alias selected by its static stage.
-        if search_target == ("branching", "native_refinement") and default_evaluator_kind is not None:
+        if search_target == SearchAlgorithm.BEAM and default_evaluator_kind is not None:
             evaluator_isolation_preview = validate_evaluator_isolation(
                 cfg.search.get("execution", {}),
                 alias=default_evaluator_alias,

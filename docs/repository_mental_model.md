@@ -39,6 +39,15 @@ uses Runtime to bind an evaluator invocation or proposal refill to its work,
 input, result and RNG. The selected continuation binds the shared Segment
 candidate, Decisions, stage references, proposal cursor and Predocker cache.
 
+`search.algorithm` is the sole search selector: `sequential`, generic `beam`,
+`protein_beam` and `rna_beam` select their existing scientific adapters through
+fixed lazy imports. `feynman_kac` and `mcts` are named but unavailable and fail
+before model initialization. No mutable search registry or string factory lookup
+remains. Old `branching`/`owner` configs must follow the explicit
+[migration table](developer_guide.md#search-algorithms); new configs and receipts
+save only the algorithm. This does not migrate historical journals. All paths
+retain `coordinator.drive` as the single ask/admit/checkpoint/perform/tell loop.
+
 ```text
 CLI / Hydra -> Astrolabe.run -> run_repeats -> _run_pipeline
   -> RuntimeState + shared Protomer / Segment graph

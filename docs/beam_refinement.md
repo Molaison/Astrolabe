@@ -1,7 +1,9 @@
 # 通用 Beam refinement
 
-通过 `beam_refinement` 显式选择 `branching/native_refinement`；`base.yaml`
+通过 `beam_refinement` 显式选择 `search.algorithm: beam`；`base.yaml`
 保留日常轨迹入口。示例的宽度、预算和并行参数是演示值，不是最优值。
+旧 `branching` + `owner: native_refinement` 必须显式改为 `algorithm: beam`
+并删除 `owner`；完整算法和迁移表见[开发者手册](developer_guide.md#search-algorithms)。
 
 ```bash
 astrolabe run -t beam_refinement --dry-run env=env

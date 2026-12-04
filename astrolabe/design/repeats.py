@@ -336,12 +336,14 @@ def plan_repeat_runs(base_cfg: Any, *, seed: str | None = None) -> tuple[RepeatR
 
 def plan_cli_repeats(cfg: Any, *, count: int | None, seed: str | None) -> tuple[RepeatRun, ...]:
     """Apply CLI controls and isolate fresh repeats that share an output root."""
+    from astrolabe.configuration import SearchAlgorithm, validate_execution_selection
+
+    algorithm = validate_execution_selection(cfg)
     if count is not None:
         with open_dict(cfg):
             cfg.repeats = count
             if OmegaConf.select(cfg, "repeat_plan.count") is not None:
                 cfg.repeat_plan.count = count
-    search = cfg.get("search") or {}
     resuming = any(
         OmegaConf.select(cfg, key) is True for key in (
             "search.resume", "search.execution.resume", "recovery.resume",
@@ -359,7 +361,9 @@ def plan_cli_repeats(cfg: Any, *, count: int | None, seed: str | None) -> tuple[
         return planned
 
     namespace = f"batch_{uuid4().hex}"
-    if len(planned) > 1 and search.get("owner") in {"isolated_native", "archived_refinement"}:
+    if len(planned) > 1 and algorithm in {
+        SearchAlgorithm.PROTEIN_BEAM, SearchAlgorithm.RNA_BEAM,
+    }:
         plan = cfg.get("repeat_plan") or {}
         if not (plan.get("output") or plan.get("output_pattern")):
             planned = tuple(
@@ -400,13 +404,12 @@ def materialize_repeat(base_cfg: Any, repeat: RepeatRun) -> Any:
                     "repeat start requires an explicit search route; "
                     "materialize_repeat will not create search"
                 )
-            if not str(search.get("algorithm", "")).strip():
+            from astrolabe.configuration import SearchAlgorithm, validate_execution_selection
+
+            algorithm = validate_execution_selection(run_cfg)
+            if algorithm is None or algorithm == SearchAlgorithm.SEQUENTIAL:
                 raise ValueError(
-                    "repeat start requires an explicit search.algorithm"
-                )
-            if not str(search.get("owner", "")).strip():
-                raise ValueError(
-                    "repeat start requires an explicit search.owner"
+                    "repeat start requires an explicit beam search.algorithm"
                 )
             run_cfg.search.start = dict(repeat.start)
             run_cfg.search.archived_start = 0

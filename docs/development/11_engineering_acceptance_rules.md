@@ -100,7 +100,7 @@ python scripts/validation/release_cpu.py --suite execution -q
 
 ### B2. 新后端与组件接入顺序（`extension`）
 
-1. 复用既有 registry（`EvaluatorRegistry`、`MutatorRegistry`、`SEARCH_FACTORY_CATALOG` 等）、请求、结果、采样、loss、score 与输出合同。
+1. 复用既有组件 registry（`EvaluatorRegistry`、`MutatorRegistry` 等）、搜索的固定 typed 分派、请求、结果、采样、loss、score 与输出合同；搜索不支持运行期 factory 注册。
 2. 只实现 Adapter、轻量延迟加载 factory、注册项、能力声明与必要测试。
 3. 在真实最小输入上核对实际消费字段与输出；配置声明不能代替真实模型能力验收。
 

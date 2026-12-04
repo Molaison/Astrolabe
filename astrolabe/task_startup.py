@@ -22,11 +22,7 @@ _BOOLEAN_FIELDS = (
     "use_metropolis_acceptance", "dynamic_binding_site_enabled",
 )
 _MISSING = object()
-_SEQUENCE_SEARCHES = frozenset({
-    ("branching", "isolated_native"),
-    ("branching", "native_refinement"),
-    ("branching", "archived_refinement"),
-})
+_SEQUENCE_SEARCHES = frozenset({"sequential", "beam", "protein_beam", "rna_beam"})
 _EXECUTION_FIELDS = frozenset({
     "socket_path", "workers", "in_flight", "resume", "retry_interrupted",
 })
@@ -150,16 +146,18 @@ def validate_task_config(cfg, *, raw, resolve_environment=True, require_inputs=F
 
     for key in _BOOLEAN_FIELDS:
         boolean(read(key), key)
+    algorithm = read("search", "algorithm")
+    if isinstance(algorithm, str):
+        algorithm = algorithm.strip()
     root_receipt = read("root_prediction_receipt")
     if root_receipt is not _MISSING and root_receipt is not None:
         path_value(root_receipt, "root_prediction_receipt")
-        if (read("search", "algorithm") != "branching"
-                or read("search", "owner") != "native_refinement"
+        if (algorithm != "beam"
                 or read("search", "execution", "mode") != "isolated"
                 or read("search", "prediction_rng") != "fixed_request"
                 or read("search", "resume") is True
                 or read("repeats") not in (_MISSING, 1)):
-            fail("root_prediction_receipt", "requires one fresh native_refinement isolated fixed_request run")
+            fail("root_prediction_receipt", "requires one fresh beam isolated fixed_request run")
     name = read("task_name")
     if name is not _MISSING and (name is not None or require_inputs):
         if not isinstance(name, str) or not name.strip():
@@ -202,9 +200,8 @@ def validate_task_config(cfg, *, raw, resolve_environment=True, require_inputs=F
         search = read("search")
         sequence_driven = "search" not in raw or search is None
         if isinstance(search, Mapping):
-            algorithm, owner = read("search", "algorithm"), read("search", "owner")
-            if isinstance(algorithm, str) and isinstance(owner, str):
-                sequence_driven = (algorithm.strip(), owner.strip()) in _SEQUENCE_SEARCHES
+            if isinstance(algorithm, str):
+                sequence_driven = algorithm in _SEQUENCE_SEARCHES
         if sequence_driven and "seqs" not in raw:
             required_errors.append("seqs: required for a built-in sequence-driven workflow")
     seqs = mapping("seqs")
@@ -374,18 +371,17 @@ def validate_task_config(cfg, *, raw, resolve_environment=True, require_inputs=F
 
     search = mapping("search", nullable=True)
     if search:
-        for key in ("algorithm", "owner"):
-            value = read("search", key)
-            if value is _MISSING and key not in search:
-                fail(f"search.{key}", "required for explicit search selection")
-            elif value is not _MISSING and (not isinstance(value, str) or not value.strip()):
-                fail(f"search.{key}", "expected a non-empty selection string")
+        value = read("search", "algorithm")
+        if value is _MISSING and "algorithm" not in search:
+            fail("search.algorithm", "required for explicit search selection")
+        elif value is not _MISSING and (not isinstance(value, str) or not value.strip()):
+            fail("search.algorithm", "expected a non-empty selection string")
     # Summary and resume are consumed by generic routing/repeat planning.
     summary = read("search", "summary_format")
     if summary is not _MISSING and summary is not None and str(summary).strip().lower() != "json":
         fail("search.summary_format", "expected null or 'json'")
     boolean(read("search", "resume"), "search.resume")
-    native = read("search", "algorithm") == "branching" and read("search", "owner") == "native_refinement"
+    native = algorithm == "beam"
     if native:
         generations = read("search", "max_generations")
         if generations is not _MISSING and generations is not None and (type(generations) is not int or generations < 0):
@@ -409,20 +405,20 @@ def validate_task_config(cfg, *, raw, resolve_environment=True, require_inputs=F
                     fail("search.resume", f"missing durable run files under {root}: {', '.join(missing)}")
             if read("repeats") not in (_MISSING, 1):
                 fail("search.resume", "requires exactly one repeat")
-    isolated = read("search", "algorithm") == "branching" and read("search", "owner") == "isolated_native"
+    isolated = algorithm == "protein_beam"
     if isolated:
         execution = read("search", "execution")
         if execution is _MISSING:
             if "execution" not in search.keys():
-                fail("search.execution", "required execution mapping for isolated_native")
+                fail("search.execution", "required execution mapping for protein_beam")
         elif not isinstance(execution, Mapping):
-            fail("search.execution", "expected an execution mapping for isolated_native")
+            fail("search.execution", "expected an execution mapping for protein_beam")
         else:
             configured_fields = set(execution.keys())
             for key in sorted(_EXECUTION_FIELDS - configured_fields):
-                fail(f"search.execution.{key}", "required execution field for isolated_native")
+                fail(f"search.execution.{key}", "required execution field for protein_beam")
             for key in sorted(configured_fields - _EXECUTION_FIELDS, key=str):
-                fail(f"search.execution.{key}", "unknown execution field for isolated_native")
+                fail(f"search.execution.{key}", "unknown execution field for protein_beam")
         counts = {}
         for key in ("workers", "in_flight"):
             value = read("search", "execution", key)
@@ -439,7 +435,7 @@ def validate_task_config(cfg, *, raw, resolve_environment=True, require_inputs=F
             fail("search.execution.retry_interrupted", "requires search.execution.resume=true")
         socket = read("search", "execution", "socket_path")
         if require_inputs and socket is None:
-            fail("search.execution.socket_path", "required non-empty socket path for an actual isolated_native run")
+            fail("search.execution.socket_path", "required non-empty socket path for an actual protein_beam run")
         elif socket is not _MISSING and socket is not None and (not isinstance(socket, str) or not socket.strip()):
             fail("search.execution.socket_path", "expected a non-empty socket path or null before service binding")
         settings = mapping("protein_beam", nullable=True)

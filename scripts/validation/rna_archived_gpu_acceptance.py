@@ -210,10 +210,8 @@ def _assert_archived_profile(profile: Mapping[str, Any]) -> None:
         != MAX_NAMPNN_REQUESTS_PER_ARM
     ):
         failures.append("max_proposal_requests")
-    if profile["search"]["algorithm"] != "branching":
+    if profile["search"]["algorithm"] != "rna_beam":
         failures.append("algorithm")
-    if profile["search"]["owner"] != "archived_refinement":
-        failures.append("owner")
     if profile["search"]["initialization"] != "archived":
         failures.append("initialization")
     if profile["archive_start"]["seed"] != ARCHIVED_SEED:

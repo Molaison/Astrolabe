@@ -204,19 +204,61 @@ lifecycle”。例如：
 `ProcessResources` 中的 Pose、模型和 live score handle 属于当前进程，
 不能随科学快照持久化。
 
-[configuration.py](../astrolabe/configuration.py) 的
-`SEARCH_FACTORY_CATALOG` 选择搜索实现。
-evaluator 和 mutator 的 family registry 选择组件工厂。
-两类 registry 分别拥有搜索与组件的配置职责。
+[configuration.py](../astrolabe/configuration.py) 的 `SearchAlgorithm` 和固定
+`match` 分派选择搜索实现，只在选中分支直接导入对应函数。搜索不接受运行期注册、
+替换 factory 或 `module:function` 字符串。evaluator 和 mutator 仍由各自的
+family registry 选择组件工厂。
 [design/native_registry.py](../astrolabe/design/native_registry.py)
 将选中组件接入 typed operation，并绑定配置、源码和资产身份。
 构造和预检不加载模型。
 
-[coordinator.drive](../astrolabe/design/coordinator.py) 执行
-`ask`、`perform`、`tell`。policy 拥有选择、预算和停止条件，
-trial 执行一次有界操作。policy transition 不消耗共享 RNG。
+[coordinator.drive](../astrolabe/design/coordinator.py) 是唯一搜索循环：
+先检查 `finished(state)`，再由 `ask(state)` 产生有声明类型的请求；可选
+`admit(state, request)` 提交本轮准入状态，Trial 的 `checkpoint` 在执行前保存
+状态和 pending 请求。`perform(request)` 完成一次有界操作，结果类型核对后，
+`tell(state, result)` 提交候选保留、拒绝、预算及下一轮状态，再保存无 pending
+请求的 checkpoint。循环结束才调用 `selected(state)`。policy 决定父代、扩展、
+保留和停止，Trial/Runtime 执行科学调用并记录实际付费预算；两者不另设搜索循环。
+所有 policy transition 不消耗共享 RNG，违例会恢复调用前 RNG 并报错；随机提案
+和 Metropolis 决策仍在 Trial 的有界调用中。持久运行由原 Runtime/journal 核对
+已完成结果，不能把未知调用当作可重发请求。
 新增搜索策略复用该控制循环，新增 backend 复用组件 registry。
 具体路径与限制见[控制流复查](development/07_repository_control_audit.md)。
+
+<a id="search-algorithms"></a>
+
+### 搜索算法与旧配置迁移
+
+`search.algorithm` 是唯一搜索选择键；它属于任务科学意图，执行并发仍属于
+`search.execution`。省略或设 `search: null` 保持历史串行默认，不改变 seed、
+steps、mutation budget 或接受规则。
+该字段大小写敏感，只有下表列出的枚举值，无数值单位或增减方向；未知值、
+尚未实现的算法和冲突字段均在启动预检拒绝。
+
+| 值 | 实际实现与边界 |
+| --- | --- |
+| `sequential` | 普通 `NativeFlow` / `AcceptedSuccessorPolicy`，由 Trial 中的 `Decisions` 处理接受、阶段和可选 Metropolis。`search` 中只放 `algorithm`；steps、stages、接受设置仍在原位置。 |
+| `beam` | 通用静态阶段 refinement：既有 Mutator/Evaluator/LossEngine → `NativeRefinementSpec` → `BranchingPolicy`，按分数保留 beam。 |
+| `protein_beam` | 隔离 protein-interface beam 适配器，保留其 AF3 owner、calibration、metric/gate、weighted/Pareto 选择和 `protein_beam` 执行配置。 |
+| `rna_beam` | RNA 档案科学适配器，保留 confidence/bivalent measurement、初始化和归档起点，复用 `NativeRefinementSpec` / `BranchingPolicy`。 |
+| `feynman_kac`、`mcts` | 已命名但未实现；配置预检在加载模型前报 unavailable，提示选择现有算法，不借用 beam/population 冒充。 |
+
+三个 beam 变体都不执行 Metropolis；显式开启时在启动预检拒绝。单一算法名同时
+选定现有领域适配器，不增加另一个 `owner`、`implementation` 或 `profile` 选择键。
+
+旧 `search.owner` 一律报错，不能与新算法并用。迁移只改下表所列字段，保留其余
+科学与执行设置，然后用 `astrolabe run --standalone FILE --print-config --dry-run`
+核对，再启动新运行。错误消息给出该旧配置的确切替换值。
+
+| 旧配置 | 新配置 |
+| --- | --- |
+| `algorithm: branching` + `owner: native_refinement` | `algorithm: beam`，删除 `owner` |
+| `algorithm: branching` + `owner: isolated_native` | `algorithm: protein_beam`，删除 `owner` |
+| `algorithm: branching` + `owner: archived_refinement` | `algorithm: rna_beam`，删除 `owner` |
+
+仅有 `branching` 而没有旧 owner 时不猜测适配器。新打印/保存配置和 routing 回执只
+写算法名；迁移配置用于新运行，不承诺旧 journal/checkpoint 的跨版本恢复，不要
+改写原运行证据。
 
 ## 2. 从 `astrolabe` 到输出的真实数据流
 
@@ -874,8 +916,14 @@ Hard gate 只用于明确的无效态或不可继续态，例如缺 required met
 - **Backend sampling temperature**：mutator/evaluator 生成 proposal 的随机性，由该
   backend config 拥有。
 - **Decision temperature**：`decision_maker` 在 Metropolis acceptance 中接受较差
-  proposal 的概率；只有 `use_metropolis_acceptance` 启用才生效，历史
-  `initial_temperature` 属于该兼容路径。
+  proposal 的概率；串行路径显式设 `use_metropolis_acceptance: true` 时读取
+  `initial_temperature`。默认仍为 `false`。现有公式保持
+  `T(step) = T0 * exp(log(T0) / 100) ** step`；`T0 <= 0` 时温度为零。
+  分数越高越好，较差或同分候选使用 `exp(-(last_accepted - current) / T)` 与
+  NumPy 全局 RNG 的一次 uniform 抽样比较。较好候选不为 Metropolis 抽样；
+  关闭开关或温度为零也不为它消耗 RNG。hard gate、stage-change 和已有 soft
+  acceptance 的优先级保持不变。原生 portable builder 保留自己的显式接受适配，
+  不把 backend sampling temperature 当成 decision temperature。
 
 新参数必须用能看出 owner 的名字，不能用一个全局 `temperature` 同时影响 proposal
 与 accept/reject。比较实验中也不能一边改 sampling、一边改 decision temperature。
