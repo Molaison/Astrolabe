@@ -17,7 +17,8 @@ from omegaconf.errors import InterpolationResolutionError, MissingMandatoryValue
 from astrolabe.backend_startup import validate_backend_settings
 from astrolabe.scoring_startup import validate_scoring_settings
 from astrolabe.component_config import merge_component_config
-from astrolabe.evaluation_metric_reference import SCALAR_METRICS, parse_score_expression
+from astrolabe.evaluation_metric_reference import SCALAR_METRICS, inspect_score_expression, parse_score_expression
+from astrolabe.expression_typecheck import BOOLEAN, SCALAR, validate_score_expressions
 from astrolabe.loss_config import loss_needs_sample_evidence, loss_parameter_errors
 from astrolabe.mutator_config import MUTATOR_DEFAULTS, effective_mutator_fields, mutator_implementation
 from astrolabe.predocker_config import merge_predocker_config, predocker_implementation, validate_predocker_options
@@ -44,25 +45,6 @@ def _literal_names(path, decorator):
             except (ValueError, TypeError):
                 pass
     return names
-
-
-def _check_expression(expression, path, errors, *, qualified=None):
-    if expression is None:
-        return None
-    if expression == "???":
-        errors.append(f"{path}: mandatory value is missing")
-        return None
-    try:
-        parsed = parse_score_expression(expression)
-    except SyntaxError as exc:
-        errors.append(f"{path}: {exc.msg}")
-        return None
-    except ValueError as exc:
-        errors.append(f"{path}: {exc}")
-        return None
-    if qualified is not None and parsed.references:
-        qualified[path] = parsed.references
-    return parsed
 
 
 def _check_stage_metric_references(stages, expression_dependencies, qualified, errors):
@@ -485,7 +467,7 @@ def validate_startup_config(
         if isinstance(gate, dict) and gate.get("evaluator"):
             selected["evaluator"].add(str(gate["evaluator"]))
         for key in STAGE_EXPRESSIONS & stage.keys():
-            stage_expressions[name, key] = _check_expression(
+            stage_expressions[name, key] = inspect_score_expression(
                 stage[key], f"stages.{name}.{key}", errors, qualified=qualified_references,
             )
 
@@ -544,6 +526,7 @@ def validate_startup_config(
     active_mutators = []
     active_mutator_configs = {}
     active_alignments = {}
+    extra_expressions = []
     active_predocker_aliases = set()
     active_loss_names = set()
     default_stage = stages.get("default") or {}
@@ -732,10 +715,12 @@ def validate_startup_config(
                     kind = predocker_implementation(kind, resolved)
                     validate_predocker_options(kind, resolved)
                     condition = resolved.get("_condition")
-                    if isinstance(condition, str) and (resolve_environment or "${" not in condition):
-                        _check_expression(
+                    if condition is not None and (resolve_environment or not isinstance(condition, str) or "${" not in condition):
+                        parsed_condition = inspect_score_expression(
                             condition, path + "._condition", errors, qualified=qualified_references,
                         )
+                        if parsed_condition is not None:
+                            extra_expressions.append((path + "._condition", condition, (BOOLEAN,)))
                     if kind == "align":
                         expression = resolved.get("expression")
                         if resolve_environment or not isinstance(expression, str) or "${" not in expression:
@@ -807,7 +792,7 @@ def validate_startup_config(
             try:
                 expression = resolve(cfg["loss"]["expression_terms"][name], f"loss.expression_terms.{name}")
                 expression_values[name] = expression
-                parsed = _check_expression(
+                parsed = inspect_score_expression(
                     expression, f"loss.expression_terms.{name}", errors, qualified=qualified_references,
                 )
                 if parsed is not None:
@@ -926,8 +911,13 @@ def validate_startup_config(
             if config and config.mode == "soft_select" and any(kind not in {"alphafold3", "protenix"} for _alias, kind, _unused, _options in active_evaluators):
                 errors.append("reference soft_select requires an Evaluator that publishes candidate_scores (alphafold3 or protenix)")
             if config and config.hotspot_gate.enabled:
-                _check_expression(config.hotspot_gate.expression, "reference_selection.hotspot_gate.expression",
-                                  errors, qualified=qualified_references)
+                parsed_hotspot = inspect_score_expression(
+                    config.hotspot_gate.expression, "reference_selection.hotspot_gate.expression",
+                    errors, qualified=qualified_references,
+                )
+                if parsed_hotspot is not None:
+                    extra_expressions.append(("reference_selection.hotspot_gate.expression",
+                                              config.hotspot_gate.expression, SCALAR))
         # Reference names are checked for all declared Mutator consumers before
         # their factories are allowed to initialize a native model.
         for _alias, _kind, options in active_mutators:
@@ -966,6 +956,22 @@ def validate_startup_config(
                     f"{path}: {ref}: unsupported scalar metric; available: {', '.join(SCALAR_METRICS)}"
                 )
     _check_stage_metric_references(stages, dependencies, qualified_references, errors)
+    from astrolabe.structure_reference_config import REFERENCE_SCORE_SYMBOLS
+    from astrolabe.per_residue_scores import mutator_selector_expression_symbols
+    errors.extend(validate_score_expressions(
+        stages=stages, expression_terms=expression_values,
+        loss_names=set(active_losses) | loss_names, oligomers=oligos,
+        protomers=(reference_info.get("protomers") or raw.get("seqs") or {}),
+        metric_references=qualified_references, extra_expressions=extra_expressions,
+        runtime_symbols=REFERENCE_SCORE_SYMBOLS if raw.get("reference_selection") else (),
+        decision_symbols=mutator_selector_expression_symbols(
+            selected["mutator"], raw.get("seqs") or {}, raw.get("per_residue_scores") or {},
+        ),
+        required_loss_parameters={name: required for name, required in source_specs["loss"].items()
+                                  if required and name not in active_losses},
+        invalid_paths={f"stages.{name}.{field}" for (name, field), value in stage_expressions.items()
+                       if value is None and stages[name].get(field) is not None},
+    ))
 
     from astrolabe.structure_only_startup import validate_structure_only_scores
     errors.extend(validate_structure_only_scores(

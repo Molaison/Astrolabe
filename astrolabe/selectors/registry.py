@@ -8,6 +8,7 @@ from inspect import signature
 from typing import Callable
 
 from astrolabe.design.operations import OperationOwner
+from astrolabe.expression_typecheck import FunctionSpec
 from astrolabe.selectors import backends
 from astrolabe.selectors.backends import SelectorBackend
 
@@ -23,6 +24,7 @@ class SelectorRegistration:
     # Read by the Trial's sibling supply and recovery preflight, not select().
     # True promises no step/activation/provider state outside the bound parent.
     parent_bound: bool = False
+    expression: FunctionSpec | None = None
 
 
 class SelectorRegistry(OperationOwner):
@@ -35,6 +37,7 @@ class SelectorRegistry(OperationOwner):
     """
 
     _registrations: dict[str, SelectorRegistration] = {}
+    expression_revision: int = 0
 
     @classmethod
     def register(
@@ -48,6 +51,7 @@ class SelectorRegistry(OperationOwner):
         path_only: bool = False,
         backend: SelectorBackend | Callable[..., SelectorBackend] | None = None,
         parent_bound: bool = False,
+        expression: FunctionSpec | None = None,
     ) -> SelectorRegistration:
         if not name or not module or not class_name:
             raise ValueError("selector name, module, and class_name are required")
@@ -65,8 +69,10 @@ class SelectorRegistry(OperationOwner):
                 backends.ROSETTA if pose_required and not path_only else backends.SEQUENCE
             ),
             parent_bound=parent_bound,
+            expression=expression,
         )
         cls._registrations[name] = registration
+        cls.expression_revision += 1
         return registration
 
     @classmethod

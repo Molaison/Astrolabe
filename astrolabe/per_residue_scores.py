@@ -590,6 +590,20 @@ def _safe_detail_label(value: str) -> str:
     return label or "unknown"
 
 
+def mutator_selector_expression_symbols(aliases, protomers, config):
+    """Declare decision fields without computing masks or per-residue scores."""
+    terms = _score_term_specs(config)
+    fields = {"selected_count"}
+    fields.update(f"{term}_{suffix}" for term in terms
+                  for suffix in ("before_mean", "after_mean", "delta"))
+    prefixes = []
+    for alias in aliases:
+        prefix = f"mutator_selector_{_safe_detail_label(alias)}"
+        prefixes.append(prefix)
+        prefixes.extend(f"{prefix}_p{_safe_detail_label(proto)}" for proto in protomers)
+    return tuple(f"{prefix}_{field}" for prefix in prefixes for field in sorted(fields))
+
+
 def _add_before_after_delta(
     details: dict[str, float],
     *,

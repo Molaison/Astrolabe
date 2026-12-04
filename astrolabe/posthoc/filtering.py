@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+from copy import deepcopy
 import csv
 import json
 import math
@@ -10,11 +11,18 @@ import shlex
 import shutil
 import time
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import lru_cache
+from inspect import Parameter, Signature
 from pathlib import Path
 from typing import Any, Dict, List
 
 from omegaconf import OmegaConf
+from astrolabe.evaluation_metric_reference import score_function
+from astrolabe.expression_typecheck import (
+    ANY, BOOLEAN, ExpressionChecker, ExpressionContract, ExpressionTypeError,
+    FunctionSpec, expression_source, parse_expression,
+)
 
 from astrolabe.posthoc.db import (
     database_paths,
@@ -41,34 +49,6 @@ _ALLOWED_EXPR_FUNCS = {
     "exists": lambda value: value is not _MISSING,
     "missing": lambda value: value is _MISSING,
 }
-_ALLOWED_AST_NODES = (
-    ast.Expression,
-    ast.BoolOp,
-    ast.BinOp,
-    ast.UnaryOp,
-    ast.Compare,
-    ast.Call,
-    ast.Load,
-    ast.Name,
-    ast.Constant,
-    ast.And,
-    ast.Or,
-    ast.Not,
-    ast.Add,
-    ast.Sub,
-    ast.Mult,
-    ast.Div,
-    ast.Mod,
-    ast.Pow,
-    ast.USub,
-    ast.UAdd,
-    ast.Eq,
-    ast.NotEq,
-    ast.Gt,
-    ast.GtE,
-    ast.Lt,
-    ast.LtE,
-)
 _OP_SYMBOLS = {
     "gt": ">",
     "ge": ">=",
@@ -205,23 +185,34 @@ class _MetricAttrTransformer(ast.NodeTransformer):
         )
 
 
-class _FilterExprValidator(ast.NodeVisitor):
-    def generic_visit(self, node: ast.AST) -> None:
-        if not isinstance(node, _ALLOWED_AST_NODES):
-            raise ValueError(
-                f"Unsupported syntax in filter expression: {ast.dump(node, include_attributes=False)}"
-            )
-        super().generic_visit(node)
+def _filter_function(name):
+    if name not in _ALLOWED_EXPR_FUNCS:
+        return None
+    if name in {"exists", "missing"}:
+        return FunctionSpec(
+            Signature([Parameter("value", Parameter.POSITIONAL_ONLY)]),
+            output_type=BOOLEAN, parameter_types=(("value", (ANY,)),),
+        )
+    spec = score_function(name)
+    return replace(
+        spec, signature=spec.signature.replace(parameters=[
+            parameter.replace(kind=Parameter.POSITIONAL_ONLY)
+            if parameter.kind == Parameter.POSITIONAL_OR_KEYWORD else parameter
+            for parameter in spec.signature.parameters.values()
+            if parameter.kind != Parameter.KEYWORD_ONLY
+        ]),
+    )
 
-    def visit_Call(self, node: ast.Call) -> None:
-        if not isinstance(node.func, ast.Name) or node.func.id not in _ALLOWED_EXPR_FUNCS:
-            raise ValueError(
-                f"Unsupported function in filter expression: {ast.dump(node.func, include_attributes=False)}"
-            )
-        if node.keywords:
-            raise ValueError("Keyword arguments are not supported in filter expressions")
-        for arg in node.args:
-            self.visit(arg)
+
+FILTER_EXPRESSION = ExpressionContract(
+    output_types=(BOOLEAN,), reference=lambda name: ANY, function=_filter_function,
+    allowed_nodes=(
+        ast.Expression, ast.BoolOp, ast.BinOp, ast.UnaryOp, ast.Compare, ast.Call,
+        ast.Load, ast.Name, ast.Constant, ast.And, ast.Or, ast.Not, ast.Add, ast.Sub,
+        ast.Mult, ast.Div, ast.Mod, ast.Pow, ast.USub, ast.UAdd, ast.Eq, ast.NotEq,
+        ast.Gt, ast.GtE, ast.Lt, ast.LtE,
+    ),
+)
 
 
 class _OptionalMetricCollector(ast.NodeVisitor):
@@ -679,21 +670,22 @@ def load_preset(path: Path) -> Preset:
     return Preset(name=name, rules=tuple(rules))
 
 
+@lru_cache(maxsize=256)
 def compile_filter_expression(expr: str) -> CompiledFilterExpression:
-    source = str(expr or "").strip()
-    if not source:
-        raise ValueError("Empty filter expression")
+    source = expression_source(expr, path="posthoc.filter_expr").strip()
 
     prepared_expr, backtick_refs = _replace_backtick_metric_refs(source)
     try:
-        tree = ast.parse(prepared_expr, mode="eval")
+        tree = deepcopy(parse_expression(prepared_expr))
     except SyntaxError as exc:
-        raise ValueError(f"Invalid filter expression: {source!r}") from exc
+        raise ExpressionTypeError(
+            "posthoc.filter_expr", "E_SYNTAX", f"{exc.msg} at column {exc.offset or 1}",
+        ) from exc
 
     transformer = _MetricAttrTransformer(existing=backtick_refs)
     tree = transformer.visit(tree)
     ast.fix_missing_locations(tree)
-    _FilterExprValidator().visit(tree)
+    ExpressionChecker(FILTER_EXPRESSION).check(source, path="posthoc.filter_expr", tree=tree)
 
     symbol_to_metric = dict(transformer.symbol_to_metric)
     for node in ast.walk(tree):

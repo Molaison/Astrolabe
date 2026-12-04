@@ -9,6 +9,7 @@ from typing import Any, List, Optional
 from omegaconf import OmegaConf
 
 from astrolabe.core import global_config
+from astrolabe.expression_typecheck import parse_expression
 from astrolabe.stage_config import STAGE_EXPRESSIONS, expression_text, resolve_mutation_num
 from astrolabe.losses.base import LossEngine
 from astrolabe.stage_transition import (
@@ -56,7 +57,7 @@ def _extract_missing_var_names(exc: Exception) -> set[str]:
 def _extract_attribute_roots(expr: str | None) -> set[str]:
     if not expr:
         return set()
-    tree = ast.parse(expression_text(expr), mode="eval")
+    tree = parse_expression(expression_text(expr))
     roots: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):

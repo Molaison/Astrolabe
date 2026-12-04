@@ -5,6 +5,13 @@ import re
 from dataclasses import dataclass
 from typing import Any
 from omegaconf import OmegaConf
+from astrolabe.expression_typecheck import expression_source
+
+REFERENCE_SCORE_SYMBOLS = (
+    "reference_tmscore", "reference_gate_passed", "reference_tmscore_threshold",
+    "reference_soft_select_candidate_count", "reference_soft_select_selected_index",
+    "reference_hotspot_score", "reference_hotspot_threshold", "reference_hotspot_passed",
+)
 
 @dataclass(frozen=True)
 class ReferenceTmScoreConfig:
@@ -182,8 +189,11 @@ class ReferenceSelectionConfig:
             raise ValueError("reference_selection.hotspot_gate.enabled must be boolean")
         hotspot_gate = HotspotGateConfig(
             enabled=bool(hotspot_raw.get("enabled", False)),
-            expression=str(hotspot_raw.get("expression", "pair_hotspot_support")).strip()
-            or "pair_hotspot_support",
+            expression=(expression_source(
+                hotspot_raw.get("expression", "pair_hotspot_support"),
+                path="reference_selection.hotspot_gate.expression",
+            ) if hotspot_raw.get("enabled", False) else
+                str(hotspot_raw.get("expression", "pair_hotspot_support")).strip() or "pair_hotspot_support"),
             floor=_float_in_unit_interval(
                 hotspot_raw.get("floor", 0.25),
                 field="reference_selection.hotspot_gate.floor",

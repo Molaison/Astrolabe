@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 from collections.abc import Mapping
 from copy import copy
+from dataclasses import replace
 from functools import lru_cache
 import importlib
 import io
@@ -20,6 +21,10 @@ import numpy as np
 from astrolabe.selectors.registry import SelectorRegistry
 from astrolabe.selectors.selection import Selection, SelectionContext
 from astrolabe.selectors.spec import resolve_selector_spec, selector_expression
+from astrolabe.expression_typecheck import (
+    INTEGER, MAPPING, NONE, NUMBER, SELECTION, SEQUENCE, STRING, ExpressionChecker,
+    ExpressionContract, parse_expression, source_function_spec,
+)
 
 
 _OPERATORS = {
@@ -42,41 +47,109 @@ def _arguments(node):
     return args, kwargs
 
 
-@lru_cache(maxsize=64)
+def _provider_spec(module, name, skip):
+    # Built-in registrations point to source shipped with this package. Reading
+    # signatures avoids importing the Rosetta/HOLE providers during preflight.
+    if module.startswith("astrolabe."):
+        path = Path(__file__).parents[1].joinpath(*module.split(".")[1:]).with_suffix(".py")
+    else:
+        path = Path(importlib.util.find_spec(module).origin)
+    spec = source_function_spec(str(path), name, skip)
+    types = dict(spec.parameter_types)
+    elements = {}
+    for parameter in spec.signature.parameters:
+        if parameter in {"chain", "protomer", "complex", "source", "partner", "ids", "names", "ligand_targets"}:
+            types[parameter] = (STRING, SEQUENCE, NONE)
+            elements[parameter] = (STRING,)
+        elif parameter in {"name", "alias", "motif", "sec_struct_sign", "binder_chain", "partner_chain", "term", "metric"}:
+            types[parameter] = (STRING,)
+        elif parameter == "cdr_proto_name":
+            types[parameter] = (STRING, SEQUENCE)
+            elements[parameter] = (STRING,)
+        elif name == "bfactor" and parameter in {"lower_bound", "upper_bound"}:
+            types[parameter] = (NUMBER, NONE)
+        elif parameter == "indices":
+            types[parameter] = (INTEGER, STRING, SEQUENCE, NONE)
+            elements[parameter] = (INTEGER,)
+        elif parameter in {"min_sasa", "minimum", "min_energy"}:
+            types[parameter] = (NUMBER, NONE)
+        elif parameter == "options" and spec.signature.parameters[parameter].kind.name != "VAR_KEYWORD":
+            types[parameter] = (MAPPING,)
+    return replace(spec, parameter_types=tuple(types.items()),
+                   parameter_element_types=tuple(elements.items()))
+
+
+def _validate_selector_call(node):
+    name = node.func.id
+    args, kwargs = _arguments(node)
+    if name in {"membrane", "surface"}:
+        from astrolabe.selectors.leaves import membrane_provider, validate_surface_region
+
+        if name == "membrane":
+            provider = membrane_provider(kwargs.get("region", "outer"), kwargs.get("backend"))
+            forwarded = {key: value for key, value in kwargs.items() if key not in {"region", "backend"}}
+            expression = f"{provider}(" + ", ".join(f"{key}={value!r}" for key, value in forwarded.items()) + ")"
+            _parse(expression)
+        else:
+            validate_surface_region(kwargs.get("region", "solvent"))
+    if name == "buried_unsat":
+        target = kwargs.get("target", "polymer")
+        if target not in {"polymer", "ligand_neighbors"}:
+            raise ValueError("target must be polymer or ligand_neighbors")
+        provider = "legacy_buried_unsat" if target == "polymer" else "ligand_unsat"
+        forwarded = {key: value for key, value in kwargs.items() if key not in {"backend", "target"}}
+        _parse(f"{provider}(" + ", ".join(f"{key}={value!r}" for key, value in forwarded.items()) + ")")
+    for key in ("chain", "protomer", "complex", "source", "partner", "ids", "names"):
+        value = kwargs.get(key)
+        if value is None:
+            continue
+        labels = (value,) if isinstance(value, str) else value
+        if not isinstance(labels, (tuple, list, set)) or not labels or not all(
+            isinstance(label, str) and label.strip() for label in labels
+        ):
+            raise ValueError(f"{key} requires nonempty labels")
+    if name == "sequence":
+        motif = args[0] if args else kwargs.get("motif")
+        if not isinstance(motif, str) or re.fullmatch(r"[A-Za-z]+", motif) is None:
+            raise ValueError("motif must be a nonempty literal polymer sequence")
+    if name == "sse" and (args[0] if args else kwargs.get("sec_struct_sign")) not in {"H", "E", "L"}:
+        raise ValueError("sec_struct_sign must be H, E or L")
+
+
+def _selector_function(name):
+    if name not in SelectorRegistry.list_available():
+        return None
+    registration = SelectorRegistry.get(name)
+    if registration.expression is not None:
+        return registration.expression
+    module, provider = registration.module, registration.class_name
+    skip = 2 if registration.context == "evaluation_result,protomers" else 1
+    if name in {"hole_surface", "pore_bottleneck"}:
+        provider = {"hole_surface": "HoleSurfacePositionSelector", "pore_bottleneck": "PoreBottleneckPositionSelector"}[name]
+    elif name == "hipae_interface":
+        provider, skip = "_selected_positions", 2
+    spec = _provider_spec(module, provider, skip)
+    if name in {"surface", "hipae_interface"}:
+        hidden = "options" if name == "surface" else "context"
+        spec = replace(spec, signature=spec.signature.replace(parameters=[
+            parameter for parameter in spec.signature.parameters.values() if parameter.name != hidden
+        ]))
+    return replace(spec, validate=_validate_selector_call)
+
+
+SELECTOR_EXPRESSION = ExpressionContract(
+    output_types=(SELECTION,), function=_selector_function, selection=True,
+)
+
+
+@lru_cache(maxsize=4)
+def _selector_checker(registry_revision):
+    return ExpressionChecker(SELECTOR_EXPRESSION)
+
+
 def _parse(expression):
-    def validate(node):
-        if isinstance(node, ast.Constant) and (node.value is None or type(node.value) is bool):
-            return
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            name = node.func.id
-            SelectorRegistry.get(name)
-            args, kwargs = _arguments(node)
-            if name in {"membrane", "surface"}:
-                from astrolabe.selectors.leaves import membrane_provider, validate_surface_region
-
-                if args:
-                    raise ValueError(f"{name}() only accepts keyword arguments")
-                if name == "membrane":
-                    membrane_provider(kwargs.get("region", "outer"), kwargs.get("backend"))
-                else:
-                    validate_surface_region(kwargs.get("region", "solvent"))
-            return
-        if isinstance(node, ast.BinOp) and type(node.op) in _OPERATORS:
-            validate(node.left)
-            validate(node.right)
-            return
-        if isinstance(node, ast.BoolOp):
-            for value in node.values:
-                validate(value)
-            return
-        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.Not, ast.Invert)):
-            validate(node.operand)
-            return
-        raise ValueError(f"Unsupported selector expression: {ast.unparse(node)!r}")
-
-    tree = ast.parse(expression, mode="eval").body
-    validate(tree)
-    return tree
+    _selector_checker(SelectorRegistry.expression_revision).check(expression, path="selector.expression")
+    return parse_expression(expression).body
 
 
 def _validated_expression(spec, *, default_identity=None, mutation=False):
