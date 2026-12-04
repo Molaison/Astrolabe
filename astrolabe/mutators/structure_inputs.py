@@ -51,9 +51,7 @@ def mutation_structure_input(mutator, scores, runtime=None):
         yield scores
         return
     names = (aliases,) if isinstance(aliases, str) else tuple(aliases)
-    excluded = set((runtime or {}).get("ignored_complexes") or ())
-    excluded.update((runtime or {}).get("negative_design_complexes") or ())
-    selected = [name for name in scores.names if name not in excluded]
+    selected = owner.structure_input_assemblies(scores, runtime)
     if not selected:
         yield scores
         return
@@ -65,6 +63,9 @@ def mutation_structure_input(mutator, scores, runtime=None):
             return delivered
         combined = original.clone()
         combined.complex_paths = {**(original.complex_paths or {}), **(delivered.complex_paths or {})}
+        # A partial pose mapping is also unsafe: legacy selectors treat any
+        # nonempty mapping as the complete coordinate view. Rebuild on demand.
+        combined.complex_poses = None
         combined.derived_structures = {**(original.derived_structures or {}), **(delivered.derived_structures or {})}
         return combined
 

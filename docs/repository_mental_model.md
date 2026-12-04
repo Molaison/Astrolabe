@@ -131,6 +131,12 @@ protomer pLDDT 按来源单位换算，防止新摘要的 fraction 单位套到�
 
 数值评分的唯一 owner 是 [`evaluators/scores.py`](../astrolabe/evaluators/scores.py) 的 `Scores`：整体、逐残基/原生位点、残基对分别存储，结构位于 `artifacts`。`CoreEvaluation.scores`、Loss 和阶段读取共享这个合同。旧 `StandardScores` 仅为弃用导入别名，旧字段仅做委派投影；不再有第二个扁平存储类。原生轴可以是 residue/token/atom，未验证标签保持缺失，原生分布的辅助轴保留。详见[合同与迁移边界](development/08_evaluator_score_execution.md#canonical-scoped-scores)及[本批验收](architecture_convergence.md#scoped-score-migration)。
 
+Mutator 的 Predocker 准备范围由各适配器决定：tied MPNN 包括负设计状态，
+LigandMPNN 排除它们。变换坐标及部分 assembly 合并都会使派生 view 的旧 poses
+失效，原始 Evaluator evidence 保留。Trial 恢复依赖 Runtime RNGReceipt 和 draw
+游标；本地 composition RNG 仅留在 proposal-only 诊断中。对应审查复跑见
+[Mutator CPU 记录](../verification/trial/composition-supply.md#review-fixes-20261204)。
+
 架构收敛以 `b537b8a` 为基线，合入 `2a8b72a`；后续运行时整合保留了本地验收的 `25a2b3a` 和共同发布树 `261b240` 的来源。引用旧验收前核对当前提交、[运行时验收范围](adaptive_runtime.md#qualified-release-boundary)和[实施台账](architecture_convergence.md)，不从目标合同推断当前代码已支持。
 
 `configuration.py` also routes explicit typed search to `design/`, whose durable

@@ -1049,7 +1049,8 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
 
     purpose = "stack" if settings.mode == "sequential" else settings.mode
     rng = np.random.default_rng(seeded(f"{purpose}-composition"))
-    rng_before = copy.deepcopy(rng.bit_generator.state)
+    diagnostic_rng = not runtime.get("proposal_trial")
+    rng_before = copy.deepcopy(rng.bit_generator.state) if diagnostic_rng else None
     atomic_draws = AtomicDraws(rng)
     duplicates = 0
     draw_order = []
@@ -1237,8 +1238,11 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
             else "structure" if any(candidate["structures"] for candidate in candidates) else "no_edit"
         ),
         "seed": args.seed, "step": step, "before_sequences": base.sequences,
-        "composition_rng": {"seed": seeded(f"{purpose}-composition"),
-                            "before": rng_before, "after": rng.bit_generator.state},
+        # Trial recovery uses Runtime's RNGReceipt and the retained draw cursor.
+        # This local generator has completed; its state is diagnostic only.
+        **({"composition_rng": {"seed": seeded(f"{purpose}-composition"),
+                              "before": rng_before, "after": rng.bit_generator.state}}
+           if diagnostic_rng else {}),
         "requested_candidates": settings.count, "returned_candidates": len(candidates),
         "duplicate_draws": duplicates, "global_mutation_budget": total,
         "stage_budgets": budgets,

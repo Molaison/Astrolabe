@@ -351,6 +351,15 @@ The remaining native-model, multi-GPU, residency/cleanup, hotspot and durable
 recovery qualification stays with the owners and exit criteria already listed
 above. These four corrections do not establish any of those capabilities.
 
+Mutator review fixes (2026-12-04, accepted predecessor c56338f): retain tied MPNN
+negative-state preparation; invalidate derived poses through partial assembly
+merges; migrate the retired runner caller; omit diagnostic composition RNG from
+Trial recovery. AB/AC intake, real PyRosetta surface selection, imports, four
+bounded CPU CLI cases and completed-batch recovery passed, with zero new proposal
+requests on resume. [Commands, receipts and limits](../verification/trial/composition-supply.md#review-fixes-20261204).
+No MPNN weights, GPU, cluster, PTM or production throughput qualification; Beads
+remain open and this branch remains active for integration.
+
 ### Predocker unification acceptance
 
 Baseline `34f498b`, f102, 2026-12-01; actual f102 CPU runtime and three

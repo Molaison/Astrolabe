@@ -366,6 +366,10 @@ class StructureProcessor(ABC):
         result = self._publish_transform(scores.complex_paths, input_role, transform)
         updated = updated.clone()
         updated.complex_paths = result.verified_paths(input_role=input_role)
+        if any(record.input_coordinate != record.output_coordinate for record in result.records):
+            # clone() shares Evaluator poses. Keep that evidence on the source
+            # and let structure selectors load this view's delivered coordinates.
+            updated.complex_poses = None
         derived = {assembly: list(records) for assembly, records in (updated.derived_structures or {}).items()}
         for record in result.records:
             derived.setdefault(record.assembly, []).append(record)

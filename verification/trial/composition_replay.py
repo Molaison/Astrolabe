@@ -20,6 +20,41 @@ SOURCE = Path(__file__).resolve().parents[2]
 TASK = SOURCE / "verification/trial/composition.yaml"
 
 
+def inspect_trial_payload(run):
+    """Read the retained batch and Runtime RNG through their owning codecs."""
+    from astrolabe.design.portable_native_state import read_numeric_tree
+    from astrolabe.design.store import DataStore, design_codec
+    from astrolabe.design.types import Blob, Key, RNGReceipt
+
+    root = run / ".trajectory"
+    with sqlite3.connect(f"file:{root / 'journal.sqlite'}?mode=ro", uri=True) as connection:
+        attempts = [json.loads(row[0]) for row in connection.execute(
+            "SELECT value FROM records WHERE kind='attempt'")]
+    data = DataStore(root / "data")
+
+    def read(reference):
+        return data.get(Blob(Key(reference["identity"]), reference["codec"]), design_codec)
+
+    batches = []
+    for attempt in attempts:
+        if attempt["component"] != "native_proposal_batch" or attempt["status"] != "completed":
+            continue
+        result = data.get(read(attempt["result"]), design_codec)
+        receipt = read_numeric_tree(data, result["batch"])[0]
+        if "composition_rng" in receipt:
+            raise RuntimeError("Trial recovery payload retained diagnostic composition_rng")
+        rng = read(attempt["rng"])
+        if not isinstance(rng, RNGReceipt):
+            raise RuntimeError("Trial batch has no Runtime RNGReceipt")
+        data.get(rng.before, design_codec)
+        data.get(rng.after, design_codec)
+        batches.append({"step": receipt["step"], "draws": len(receipt["draw_attempts"]),
+                        "composition_rng_present": False, "runtime_rng_readable": True})
+    if not batches:
+        raise RuntimeError("No completed Trial proposal batch to inspect")
+    return {"recovery_batches": batches}
+
+
 def inspect_receipts(output):
     """Reconcile actual CLI inputs, budgets, supply cursors and daemon requests."""
     runs = json.loads((output / "runs.json").read_text())
@@ -79,6 +114,8 @@ def inspect_receipts(output):
             findings[name] = {"proposal_requests": len(starts), "evaluations": 5,
                               "assessments": len(assessments),
                               "supply_draws": [[row["supply_step"], row["draw"]] for row in steps]}
+            if (run / ".trajectory/journal.sqlite").exists():
+                findings[name].update(inspect_trial_payload(run))
     if {"pool", "pool-repeat"} <= proposals.keys():
         for field in ("candidates", "draw_attempts", "composition_rng"):
             if proposals["pool"][field] != proposals["pool-repeat"][field]:

@@ -184,6 +184,21 @@ class MultistateProteinMPNNMutator(ProteinMPNNMutator):
             oligo: beta / state_count for oligo, beta in state_betas.items()
         }
 
+    def structure_input_assemblies(self, scores, runtime_config):
+        runtime = runtime_config or {}
+        ignored = set(runtime.get("ignored_complexes") or ())
+        stage_oligos = runtime.get("oligo")
+        if stage_oligos is None:
+            stage_oligos = scores.names
+        self._infer_state_contract(
+            str(oligo) for oligo in stage_oligos if str(oligo) not in ignored
+        )
+        missing = set(self.state_oligos) - set(scores.names)
+        if missing:
+            raise ValueError(f"MultistateProteinMPNN is missing state structures: {sorted(missing)!r}")
+        # Signed states participate in one native job, including negative beta.
+        return [name for name in scores.names if name in self.state_oligos]
+
     def prepare_mutation_input(
         self,
         protomers,
@@ -191,15 +206,7 @@ class MultistateProteinMPNNMutator(ProteinMPNNMutator):
         runtime_config: dict[str, Any] | None,
     ):
         input_runtime_config = dict(runtime_config or {})
-        ignored_complexes = set(input_runtime_config.get("ignored_complexes") or [])
-        stage_oligos = input_runtime_config.get("oligo")
-        if stage_oligos is None:
-            stage_oligos = evaluation_scores.names
-        self._infer_state_contract(
-            oligo for oligo in stage_oligos if str(oligo) not in ignored_complexes
-        )
-        assert self.state_oligos is not None
-        configured_states = set(self.state_oligos)
+        configured_states = set(self.structure_input_assemblies(evaluation_scores, input_runtime_config))
         negative_design_complexes = list(
             input_runtime_config.get("negative_design_complexes") or []
         )

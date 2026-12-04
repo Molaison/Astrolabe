@@ -32,6 +32,13 @@ class Mutator:
     position_selector = None
     capabilities = MutatorCapabilities()
 
+    def structure_input_assemblies(self, scores, runtime_config):
+        """Assemblies consumed by this adapter's structure preparation."""
+        runtime = runtime_config or {}
+        excluded = set(runtime.get("ignored_complexes") or ())
+        excluded.update(runtime.get("negative_design_complexes") or ())
+        return [name for name in scores.names if name not in excluded]
+
     def shutdown(self) -> None:
         """Release external resources held by the mutator."""
         return None

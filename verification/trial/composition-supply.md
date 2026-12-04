@@ -7,6 +7,100 @@ Owner：`codex/arch-six-mutator`，工作树 `/tmp/astrolabe-six/mutator`，基�
 没有新建环境、子代理、GPU 作业、模型权重下载、unit test 或 hash test；没有修改
 其他工作树、`vendor/protenix`、Evaluator score 类型或 Beads 状态。
 
+<a id="review-fixes-20261204"></a>
+## 2026-12-04 审查修复与独立复跑
+
+接续已接受的 c56338f，保留原八文件工作差异。生产修复仍由 Mutator、
+mutation_structure_input、StructureProcessor.transform_scores 和原 Trial supply
+拥有，没有增加控制循环或后端。工作树保持 active，留在 codex/arch-six-mutator
+等待集成；本次只提交，不合入 main、不推送、不关闭 Beads。
+
+本轮证据根为 /tmp/astrolabe-six/mutator/output_arch_mutator/review-final-20261204/。
+环境与上文一致：f102 即时 CPU，PyRosetta 2026.03，seed 17，空 CUDA visibility。
+结构输入固定为先前 reviewer 留存的
+/tmp/astrolabe-six-review-c56338f/raw-predocker/repeat_001/evaluators/alias-Sequence/dummy/AB_dummy.pdb，
+两条链各 13 残基。该 Dummy 坐标只用于准备与 Selector 回归，不是预测质量证据。
+
+| 检查与入口 | 实际结果 | 本轮证据（相对证据根） |
+| --- | --- | --- |
+| predocker_intake.py --case multistate | 退出 0；AB/AC 的 primary 与 supplemental 特征消费 AllAlanine 交付，beta 分别 +1/-1；BA ignored、AD 阶段外，均不准备；原路径、pLDDT、derived evidence 不变。 | multistate/intake.json |
+| predocker_intake.py --case ligand | 退出 0；只准备 AB 一次，忽略的 BA 和负设计 AC 不进入 LigandMPNN 特征。序列模型调用 0。 | ligand/intake.json |
+| predocker_intake.py --case surface | 退出 0；真实 PyRosetta 的旧 pose 排除 A/B 的索引 5（第 6 残基），交付/重建 pose 均不排除。partial merge 清除旧 pose 映射，按 AB 交付路径和 BA 保留路径重建，实际 exclusions 与重建一致；原 scores 未改。 | surface/intake.json |
+| base、intake、迁移后的 symmetry 模块 import | 退出 0；定义 43 个测试函数，执行 0 个。源码、verification、tests、scripts 已无旧 run_nested_predocker 调用。 | commands/import-with-declared-tools.log |
+| sequential / pool proposal-only | 均退出 0；各 2 次真实 CPU sampler 请求、4 draws，唯一候选分别 1/2；预算 2、固定端和共享 Segment 检查通过，保留 composition_rng 诊断。 | cli/receipt-inspection.json、各例 command.txt |
+| sequential / pool ordinary Trial | 均退出 0；各 2 次 sampler 请求、5 次评价、5 条 assessment；同父 supply step 1 的 draws 0–3 被消费。已持久化 batch 没有 composition_rng，Runtime RNGReceipt 的 before/after 可读。 | cli/receipt-inspection.json |
+| completed-batch 中断 / 普通 CLI resume | 注入退出 86；恢复退出 0，无新 Mutator 请求。恢复 payload 无 composition_rng；4 个候选、draw、父修订与未中断 pool 对照相同，assessment 5 条。各目录分别绑定自身的 evaluation-000001。 | commands/cut-payload-before.json、commands/cut-resume.log、recovery-inspection.json |
+
+以下参数与实跑一致；运行目录为 /tmp/astrolabe-six/mutator。各命令的 stdout/stderr
+保存在本轮 commands/，组合 CLI 的完整子命令另保存在各场景 command.txt。
+再次执行需使用新的输出目录。公共前缀为：
+
+~~~bash
+/xcf26/zpzeng/.gh_container/envs/_gh_apptainer/bin/apptainer exec --bind /xcf26,/tmp --env CUDA_VISIBLE_DEVICES= --env PYTHONPATH=/tmp/astrolabe-six/mutator --env OMP_NUM_THREADS=1 --env OPENBLAS_NUM_THREADS=1 /xcf26/zpzeng/.gh_container/images/Astrolabe_a13_schema_runtime_20261118.sif /alphafold3_venv/bin/python
+~~~
+
+以 INPUT 指代上述完整结构输入路径，OUT 指代本轮完整证据根。公共前缀之后的实跑参数为：
+
+~~~bash
+verification/trial/predocker_intake.py INPUT OUT/multistate --case multistate
+verification/trial/predocker_intake.py INPUT OUT/surface --case surface
+verification/trial/predocker_intake.py INPUT OUT/ligand --case ligand
+verification/trial/composition_replay.py OUT/cli --cases sequential pool trial-sequential trial-pool
+verification/trial/composition_replay.py OUT/cli --inspect-only
+verification/trial/runtime_cut.py run --standalone verification/trial/composition.yaml --no-chdir -- out_dir=OUT/cut raw_model_results_dir=OUT/raw-cut ananas_path=null mutator.proposal_batch.mode=pool ++recovery.mode=durable ++recovery.resume=false
+-m astrolabe run --standalone verification/trial/composition.yaml --no-chdir -- out_dir=OUT/cut/mutator_composition/001_run raw_model_results_dir=OUT/raw-cut ananas_path=null mutator.proposal_batch.mode=pool ++recovery.mode=durable ++recovery.resume=true
+~~~
+
+resume 的公共前缀另加 --env ASTROLABE_MODEL_REQUEST_TRACE_PATH=OUT/resume-requests.jsonl。
+import 使用同一前缀，在 PYTHONPATH 加入已登记的只读
+/xcf26/zpzeng/practice_arena/224_astrolabe_architecture_handoff/scratch/001_execution_architecture/01_shared_contracts/27_development_contracts/test-tools，执行：
+
+~~~bash
+-c 'import importlib, runpy; importlib.import_module("astrolabe.structure_processors.base"); importlib.import_module("verification.trial.predocker_intake"); module = runpy.run_path("tests/test_predocker_symmetry.py", run_name="migration_import_only"); print("PASS: base, intake, migrated module imported;", sum(name.startswith("test_") for name in module), "test functions defined; zero tests executed")'
+~~~
+
+composition_replay.inspect_trial_payload(run) 用已有 DataStore / numeric-tree codec
+读真实持久化 batch 和 RNGReceipt；本轮新增该内容检查，并接入现有 Trial 检查器。
+恢复核对逐条比较四个 proposal_steps/step-NNNNNN.json，分别验证各目录的父 evaluation
+ID 后比较其余所有字段；读取 scores.csv 计数及显式开启的请求 trace，结果见
+commands/recovery-inspection-scoped.log。没有进行文件哈希相等检查。
+
+失败证据原样保留：surface-before.log 证明 40 Å² 下两份 pose 的 exclusions 都为空；
+surface-geometry.log 的原生 LayerSelector 掩码显示固定 80 Å² 可区分该输入的 Gly/Ala，
+因此只调整回归的 Selector 条件，不改生产默认值或科学阈值。import.log 记录 SIF 缺
+pytest，加入上述已登记路径后通过。recovery-inspection.log / -v2.log 是验收命令转义
+错误；-final.log 是跨目录直接比较 invocation 路径的检查错误；-scoped.log 通过，
+未重投或更换运行输入。上述文件均位于本轮 commands/。
+
+本轮适用 Gate 状态只覆盖四项审查修复，不替换原实现的原生模型待验边界：
+
+| ID | 状态 | 命令／实际消费入口与证据 | 限制 |
+| --- | --- | --- | --- |
+| A3 | PASS | 三种 intake、四个公开 CLI 场景、真实 batch payload 检查 | CPU 特征/采样/预算；未执行 MPNN 权重前向。 |
+| A5 | PASS | surface intake 的直接 Predocker、完整/部分 assembly 消费 | 仅派生 view 的 pose 失效；原分数不变。 |
+| B1 | PASS | git worktree list、git branch -a、bd show Astrolabe-8pm.4.1/.6.1/.7.2、已有 owner/registry/调用族检查 | 只读盘点；不关闭任务。 |
+| B5 | PASS | base 和迁移模块 import；rg 核对旧单路径 runner 调用方 | 不扩大共享 evidence label 清理范围。 |
+| C7 | PASS | runtime_cut → 普通 CLI resume → payload/有序候选/请求检查 | 本轮仅复跑 completed-batch，unknown 沿用之前证据。 |
+| D6 | PASS | proposal-only 保留诊断，Trial batch 不持久化该字段；消费者检查 | 不主张任意跨版本迁移。 |
+| D7 | PASS | composition_replay 在仓库外场景目录启动真实 CLI | 显式源码、任务和既有 SIF。 |
+| E5 | PASS | intake、CLI 和恢复计数逐项留存 | 无速度或模型质量结论。 |
+| F1 | PASS | 原 Mutator/Predocker/Trial owner；mental model、台账同步 | 单一实现。 |
+| F2 | PASS | 保留指定 active 分支与工作树，交付提交 ID | 不合并或推送。 |
+| F3 | PASS | git diff --check、明确 owned paths 暂存、提交后 git status --short | 运行产物忽略；保护其他工作树与 vendor。 |
+| F4 | PASS | 旧调用 inventory、import、文档与实际入口核对 | 无全站文档或单位测试。 |
+| F5 | PASS | 指定真实 CPU 回归、持久化 payload、公开 CLI/恢复 | 无 unit/hash tests。 |
+| F6 | PASS | 审查 Multistate/Ligand/Grouped/Dynamic helper、完整/部分 merge、ordinary/batch 和迁移调用方 | 未认证后端边界保留。 |
+| G1 | PASS | 实现、指定回归、差异检查及 coherent commit | 不以计划代替运行。 |
+| G2 | PASS | per-adapter assembly 选择和变换/合并处 pose 失效 | 无新搜索 owner。 |
+| G3 | PASS | 旧 pose 对照与交付坐标重建；纠正无判别力的旧验收条件 | 未吞异常或伪造模型成功。 |
+| G5 | PASS | 在 completed Runtime attempt 后中断并恢复，零新请求 | 未执行 unknown 重试。 |
+| G6 | PASS | 本节输入、环境、命令、结果、失败与未验证边界 | 不宣称原生/GPU/生产验收完成。 |
+
+其他 IDs 为 N/A：A1/A2/A4/A6、B2/B3/B4、C1–C6、D1–D5、E1–E4/E6–E9、G4。
+本轮不改这些协议、后端类型、调度、资源准入、安装、科学输出或性能条件。
+真实 PyRosetta/AllAlanine 已执行；ProteinMPNN/LigandMPNN 权重前向、其他原生
+Predocker/Mutator、GPU/集群、PTM/共价、跨后端数值等价和生产吞吐未验证。
+
 ## 实现与任务边界
 
 | 任务 | 本分支交付 | 尚未认证／集成依赖 |

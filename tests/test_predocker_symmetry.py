@@ -26,7 +26,7 @@ from astrolabe.core.repeat_symmetry import (
     rotation_axis,
 )
 from astrolabe.mutators.wrappers.ligandmpnn_utils import parse_PDB
-from astrolabe.structure_processors.base import initialize_predockers, run_nested_predocker
+from astrolabe.structure_processors.base import initialize_predockers, run_nested_predocker_on_structures
 from astrolabe.structure_processors import symmetry as symmetry_mod
 from astrolabe.structure_processors.symmetry import (
     SymmetryRescueProcessor,
@@ -1839,7 +1839,7 @@ def test_initialize_predockers_alias_level_rpxdock_overrides_win(tmp_path: Path)
     assert predocker.rpxdock_timeout_s == 321
 
 
-def test_run_nested_predocker_passes_runtime_oligo_without_mutating_registered_predocker(tmp_path: Path) -> None:
+def test_structure_chain_passes_runtime_oligo_without_mutating_registered_predocker(tmp_path: Path) -> None:
     _setup_protomers(tmp_path, {"A": "AAAA"})
     predocker = SymmetryRescueProcessor(
         cache_enabled=False,
@@ -1849,18 +1849,17 @@ def test_run_nested_predocker_passes_runtime_oligo_without_mutating_registered_p
     )
     seen: list[str] = []
 
-    def _fake_run(input_file):
-        seen.append(predocker.oligo)
-        return input_file
-
     runtime_clone = predocker.runtime_clone(oligo="AA")
-    runtime_clone.run = lambda input_file: (seen.append(runtime_clone.oligo), input_file)[1]  # type: ignore[method-assign]
+    runtime_clone.run = lambda input_file, **kwargs: (seen.append(runtime_clone.oligo), input_file)[1]  # type: ignore[method-assign]
     predocker.runtime_clone = lambda **kwargs: runtime_clone  # type: ignore[method-assign]
     global_config.init_const("predockers", {"symmetry": predocker})
 
-    output = run_nested_predocker(["symmetry"], str(tmp_path / "input.pdb"), runtime_oligo="AA")
+    input_pdb = _write_backbone_pdb(
+        tmp_path / "input.pdb", {"A": np.zeros((4, 3)), "B": np.ones((4, 3))},
+    )
+    output = run_nested_predocker_on_structures(["symmetry"], {"AA": input_pdb})
 
-    assert output == str(tmp_path / "input.pdb")
+    assert output == {"AA": input_pdb}
     assert seen == ["AA"]
     assert predocker.oligo == ""
 

@@ -225,17 +225,7 @@ class LigandMPNNMutator(Mutator):
         evaluation_scores: Scores,
         runtime_config: Dict[str, Any],
     ):
-        excluded_complexes = set()
-        if runtime_config is not None and hasattr(runtime_config, "get"):
-            excluded_complexes.update(runtime_config.get("ignored_complexes") or [])
-            excluded_complexes.update(
-                runtime_config.get("negative_design_complexes") or []
-            )
-        active_oligos = [
-            oligo_name
-            for oligo_name in evaluation_scores.names
-            if oligo_name not in excluded_complexes
-        ]
+        active_oligos = self.structure_input_assemblies(evaluation_scores, runtime_config)
         active_scores = (
             evaluation_scores.filter_by_oligomer(active_oligos)
             if active_oligos != list(evaluation_scores.names)
