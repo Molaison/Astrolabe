@@ -23,6 +23,7 @@ from astrolabe.core import global_config
 from astrolabe.evaluation_metric_reference import (
     EvaluatorMetricReferenceError, parse_score_expression,
 )
+from astrolabe.expression_typecheck import parse_expression
 from astrolabe.evaluators.evidence import resolve_evaluation_scalar
 from astrolabe.evaluators.scores import Scores
 from astrolabe.loss_config import (
@@ -100,7 +101,7 @@ def extract_best_namespace_terms(expr):
     """Extract leaf metric names referenced through the `best` namespace."""
     if not expr:
         return set()
-    tree = ast.parse(expression_text(expr), mode="eval")
+    tree = parse_expression(expression_text(expr))
     chains: list[tuple[str, ...]] = []
 
     def _attribute_chain(node: ast.Attribute) -> tuple[str, ...] | None:

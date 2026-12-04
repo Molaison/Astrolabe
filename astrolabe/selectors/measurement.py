@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from astrolabe.selectors.selection import AtomName, SelectionContext
+from astrolabe.expression_typecheck import parse_expression
 from astrolabe.selectors.spec import EVALUATION, resolve_selector_spec
 from astrolabe.selectors.utils import select, validate_selector_occurrences
 
@@ -24,7 +25,7 @@ def whole_chain_selector(spec):
     """Only allow scopes which can be known to select complete chains before loading."""
     parsed = evaluation_metric_selector(spec)
     try:
-        expression = ast.parse(parsed.expression, mode="eval").body
+        expression = parse_expression(parsed.expression).body
     except SyntaxError as exc:
         raise ValueError("Invalid whole-chain Selector expression") from exc
 
@@ -48,7 +49,7 @@ def whole_chain_selector(spec):
 
 
 def _validate_named_ligand_atoms(parsed, context):
-    for node in ast.walk(ast.parse(parsed.expression, mode="eval")):
+    for node in ast.walk(parse_expression(parsed.expression)):
         if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name) or node.func.id != "ligand_atoms":
             continue
         for keyword in node.keywords:

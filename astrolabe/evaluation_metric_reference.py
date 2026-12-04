@@ -2,10 +2,17 @@
 from __future__ import annotations
 
 import ast
+from copy import deepcopy
 from dataclasses import dataclass
 from functools import lru_cache
+from inspect import Parameter, Signature, signature
+import math
 from types import CodeType
 
+from astrolabe.expression_typecheck import (
+    ANY, BOOLEAN, INTEGER, MAPPING, NONE, NUMBER, SCALAR, SEQUENCE, STRING,
+    ExpressionContract, ExpressionTypeError, FunctionSpec, expression_source, parse_expression,
+)
 from astrolabe.stage_config import expression_text
 
 
@@ -137,10 +144,28 @@ def parse_score_expression(expression: str | int | float) -> ScoreExpression:
     return _parse_score_text(expression_text(expression))
 
 
+def inspect_score_expression(expression, path, errors, *, qualified=None):
+    """Collect dependency metadata with the shared config diagnostic format."""
+    if expression is None:
+        return None
+    try:
+        parsed = parse_score_expression(expression_source(expression, path=path))
+    except SyntaxError as exc:
+        code = "E_SYNTAX" if exc.lineno else "E_PARAMETER"
+        errors.append(str(ExpressionTypeError(path, code, exc.msg)))
+        return None
+    except (ExpressionTypeError, ValueError) as exc:
+        errors.append(str(exc))
+        return None
+    if qualified is not None and parsed.references:
+        qualified[path] = parsed.references
+    return parsed
+
+
 @lru_cache(maxsize=256)
 def _parse_score_text(expression: str) -> ScoreExpression:
     parser = _ExpressionParser()
-    tree = parser.visit(ast.parse(expression, mode="eval"))
+    tree = parser.visit(deepcopy(parse_expression(expression)))
     return ScoreExpression(
         code=compile(ast.fix_missing_locations(tree), "<score expression>", "eval"),
         references=tuple(dict.fromkeys(parser.references)),
@@ -149,3 +174,135 @@ def _parse_score_text(expression: str) -> ScoreExpression:
         loss_attributes=frozenset(parser.loss_attributes),
         best_direct_terms=frozenset(parser.best_direct_terms),
     )
+
+
+@lru_cache(maxsize=128)
+def score_function(name):
+    """Static signatures for the operations exposed by LossEngine."""
+    import builtins
+
+    owner, _, leaf = name.partition(".")
+    known_numeric = True
+    if owner == "math" and leaf and not leaf.startswith("_"):
+        function = getattr(math, leaf, None)
+        if not callable(function):
+            return None
+        output = BOOLEAN if leaf in {"isclose", "isfinite", "isinf", "isnan"} else NUMBER
+        if leaf in {"ceil", "floor", "trunc", "factorial", "comb", "perm", "gcd", "lcm", "isqrt"}:
+            output = INTEGER
+        if leaf in {"modf", "frexp"}:
+            output = SEQUENCE
+    elif owner == "np" and leaf and all(not part.startswith("_") for part in leaf.split(".")):
+        import numpy as np
+
+        function = np
+        for part in leaf.split("."):
+            function = getattr(function, part, None)
+        if not callable(function):
+            return None
+        known_numeric = leaf in {
+            "mean", "std", "sum", "min", "max", "minimum", "maximum", "clip",
+            "median", "exp", "log", "sqrt", "tanh", "abs", "linalg.norm",
+        }
+        output = NUMBER if known_numeric else ANY
+        if leaf in {"array", "asarray", "zeros", "ones", "empty", "arange", "linspace", "stack", "concatenate"}:
+            output = SEQUENCE
+        if leaf in {"isfinite", "isnan", "isinf", "all", "any", "isclose", "allclose"}:
+            output = BOOLEAN
+    elif name in {"abs", "max", "min", "sum", "len", "round"}:
+        function = getattr(builtins, name)
+        output = INTEGER if name == "len" else NUMBER
+    elif name in {"exp", "log", "sqrt", "tanh", "sigmoid"}:
+        function, output = getattr(math, name if name != "sigmoid" else "exp"), NUMBER
+    else:
+        return None
+    try:
+        parameters = (Signature([Parameter("x", Parameter.POSITIONAL_OR_KEYWORD)])
+                      if name == "sigmoid" else signature(function))
+    except (ValueError, TypeError):
+        if name in {"min", "max"}:
+            parameters = Signature([
+                Parameter("values", Parameter.VAR_POSITIONAL),
+                Parameter("default", Parameter.KEYWORD_ONLY, default=None),
+                Parameter("key", Parameter.KEYWORD_ONLY, default=None),
+            ])
+        elif name in {"log", "math.log"}:
+            parameters = Signature([Parameter("x", Parameter.POSITIONAL_ONLY),
+                                    Parameter("base", Parameter.POSITIONAL_ONLY, default=math.e)])
+        elif name == "math.hypot":
+            parameters = Signature([Parameter("coordinates", Parameter.VAR_POSITIONAL)])
+        elif name in {"np.array", "np.asarray"}:
+            keyword_defaults = (
+                (("copy", True), ("order", "K"), ("subok", False), ("ndmin", 0), ("like", None))
+                if leaf == "array" else (("order", None), ("like", None))
+            )
+            array_parameters = [
+                Parameter("object" if leaf == "array" else "a", Parameter.POSITIONAL_OR_KEYWORD),
+                Parameter("dtype", Parameter.POSITIONAL_OR_KEYWORD, default=None),
+            ]
+            array_parameters.extend(Parameter(key, Parameter.KEYWORD_ONLY, default=default)
+                                    for key, default in keyword_defaults)
+            parameters = Signature(array_parameters)
+        elif hasattr(function, "nin"):
+            parameters = Signature([Parameter(f"x{i}", Parameter.POSITIONAL_ONLY)
+                                    for i in range(function.nin)])
+        else:
+            return None
+    types = []
+    for parameter in parameters.parameters.values():
+        accepted = SCALAR if known_numeric else (ANY,)
+        if name == "sum" or owner == "np" and known_numeric:
+            accepted = (*SCALAR, SEQUENCE)
+        if owner == "math" and leaf in {"fsum", "prod", "dist"} and parameter.name not in {"start"}:
+            accepted = (SEQUENCE,)
+        if owner == "math" and leaf in {"factorial", "comb", "perm", "gcd", "lcm", "isqrt"}:
+            accepted = (INTEGER,)
+        if name == "math.perm" and parameter.name == "k":
+            accepted = (INTEGER, NONE)
+        if name == "math.ldexp" and parameter.name == "i":
+            accepted = (INTEGER,)
+        if name == "len":
+            accepted = (SEQUENCE, MAPPING, STRING)
+        if name == "sum" and parameter.name == "iterable":
+            accepted = (SEQUENCE,)
+        if parameter.name == "axis":
+            accepted = (INTEGER, SEQUENCE, NONE)
+        elif parameter.name == "ndigits":
+            accepted = (INTEGER, NONE)
+        elif owner == "np" and parameter.name == "ord":
+            accepted = (*SCALAR, STRING, NONE)
+        elif owner == "np" and parameter.name in {"a_min", "a_max", "initial"}:
+            accepted = (*SCALAR, SEQUENCE, NONE)
+        elif parameter.name == "keepdims":
+            accepted = (BOOLEAN,)
+        elif name in {"np.array", "np.asarray"}:
+            accepted = {
+                "copy": (BOOLEAN,), "subok": (BOOLEAN,), "ndmin": (INTEGER,),
+                "order": (STRING, NONE),
+            }.get(parameter.name, accepted)
+        elif parameter.name in {"out", "dtype", "where"}:
+            accepted = (ANY,)
+        elif parameter.name == "key":
+            accepted = (NONE,)
+        types.append((parameter.name, accepted))
+    return FunctionSpec(
+        parameters, output, tuple(types),
+        minimum_args=1 if name in {"min", "max"} else 0,
+        single_argument_types=(SEQUENCE,) if name in {"min", "max"} else None,
+        sequence_element_types=SCALAR if known_numeric and name != "len" else None,
+    )
+
+
+def score_expression_contract(reference, *, output_types=SCALAR):
+    def function(name):
+        parts = name.split(".")
+        if len(parts) == 3 and _is_oligomer_identifier(parts[0]) and reference(name) is not None:
+            return FunctionSpec(Signature([
+                Parameter(key, Parameter.KEYWORD_ONLY, default=None)
+                for key in ("reference_state", "replicate", "reduction")
+            ]), parameter_types=(("reference_state", (STRING,)),
+                                 ("replicate", (INTEGER,)), ("reduction", (STRING,))),
+                literal_arguments=True)
+        return score_function(name)
+
+    return ExpressionContract(output_types=output_types, reference=reference, function=function)

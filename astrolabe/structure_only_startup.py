@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Mapping
+from astrolabe.expression_typecheck import parse_expression
 
 
 _CONFIDENCE_LOSSES = frozenset({
@@ -31,7 +32,7 @@ def validate_structure_only_scores(*, active_evaluators, active_mutators,
 
     def variables(expression):
         try:
-            return {node.id for node in ast.walk(ast.parse(str(expression), mode="eval"))
+            return {node.id for node in ast.walk(parse_expression(str(expression)))
                     if isinstance(node, ast.Name)}
         except SyntaxError:
             return set()  # The coordinator owns syntax diagnostics.
