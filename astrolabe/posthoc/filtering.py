@@ -10,7 +10,7 @@ import re
 import shutil
 import time
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from inspect import Parameter, Signature
 from pathlib import Path
@@ -193,14 +193,13 @@ def _filter_function(name):
             output_type=BOOLEAN, parameter_types=(("value", (ANY,)),),
         )
     spec = score_function(name)
-    return FunctionSpec(
-        spec.signature.replace(parameters=[
+    return replace(
+        spec, signature=spec.signature.replace(parameters=[
             parameter.replace(kind=Parameter.POSITIONAL_ONLY)
             if parameter.kind == Parameter.POSITIONAL_OR_KEYWORD else parameter
             for parameter in spec.signature.parameters.values()
             if parameter.kind != Parameter.KEYWORD_ONLY
-        ]), parameter_types=spec.parameter_types, minimum_args=spec.minimum_args,
-        single_argument_types=spec.single_argument_types, parameter_element_types=spec.parameter_element_types,
+        ]),
     )
 
 
