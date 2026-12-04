@@ -18,6 +18,8 @@ from typing import Any
 
 import numpy as np
 
+from astrolabe.core.identity import SegmentRef
+
 from .native_scores import (
     NATIVE_SCORES_ENVELOPE_CODEC,
     NATIVE_SCORES_REFERENCE_CODECS,
@@ -103,6 +105,8 @@ class NumericTreeCodec:
             return {"$path": value.as_posix()}
         if isinstance(value, bytes):
             return {"$bytes": base64.b64encode(value).decode("ascii")}
+        if type(value) is SegmentRef:
+            return {"$segment_ref": value.name}
         if isinstance(value, tuple):
             return {
                 "$tuple": [
@@ -197,6 +201,8 @@ class NumericTreeCodec:
             return Path(value["$path"])
         if set(value) == {"$bytes"}:
             return base64.b64decode(value["$bytes"].encode("ascii"), validate=True)
+        if set(value) == {"$segment_ref"}:
+            return SegmentRef(value["$segment_ref"])
         if set(value) == {"$tuple"}:
             return tuple(
                 self._decode(item, path=f"{path}[{index}]")

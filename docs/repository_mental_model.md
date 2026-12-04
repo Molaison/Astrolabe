@@ -63,6 +63,12 @@ retain the v1 Polymer/Occurrence/Domain tags. Their old Python imports are
 aliases to the same classes; first-party scientific consumers use the canonical
 names. No historic paid request is renamed just to change vocabulary. This
 codec compatibility is not a claim of arbitrary cross-version run recovery.
+The numeric-tree persistence owner also recognizes `SegmentRef` as an explicit
+leaf: it stores only the stable name and decodes that name back to `SegmentRef`.
+Ordinary MCMC and both PoreBlocker preparation branches retain typed references;
+existing v1 numeric-tree envelopes and design class tags keep their encodings.
+`molecule_kind()` maps the structural reader's `ligand` and canonical `chemical`
+to the same chemical leaf, alongside the existing CCD/SMILES encodings.
 
 For selectors, `identity: protomer` addresses a physical copy using `complex`
 and `chain` filters; `identity: segment` synchronizes the shared interval.
@@ -73,10 +79,19 @@ mutation selection that differs between copies of a shared Segment fails;
 callers must explicitly request Segment synchronization or use independent
 Segments. `identity: complex` still cannot be projected into a mutable template
 mask. Chemical atoms need an explicit atom map, not inferred residue positions.
+For `complex` and physical `protomer` identity, required ligand atom mappings
+cover the explicitly selected copies. Only `chain` and `segment` expand that
+requirement to other copies sharing the selected template identity. An explicitly
+selected but unmapped copy must not disappear merely because it yielded no sites.
 
 Verified residue score axes now publish v2 ordered maps with canonical JSON
 address labels, input tokens and placement provenance. Explicit residue-shaped
-ScoreContributions, and verified confidence arrays, use that producer. Selector
+ScoreContributions, and verified confidence arrays, use that producer only when
+the actual evaluation input observations match the Candidate's ordered physical
+chains, molecular types and full sequences. Missing or conflicting observations,
+including same-length ADK/VDK inputs, leave the arrays as `legacy_position`.
+Confidence arrays additionally require an explicit matching `residue_order`;
+their length alone cannot establish an axis. Selector
 `measurement_selection()` checks the declared Complex, Segment mapping and
 input sequence before creating a typed measurement mask. Measurement
 materialization subsets both labels and identity entries. Unmapped native axes

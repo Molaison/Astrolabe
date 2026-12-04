@@ -77,18 +77,18 @@ def ligand_atoms(evaluator, *, ids=None, names=None, protomer=None, chain=None, 
         missing = set(canonical) - {context.ligand_atom_ids[site] for site in sites}
         if missing:
             raise ValueError(f"Unknown explicitly mapped ligand atom IDs in this sample: {sorted(missing)}")
-        ids_by_protomer = {}
+        ids_by_template = {}
         for site in sites:
             entry = context.by_chain[site.complex, site.chain]
-            ids_by_protomer.setdefault(entry.protomer, set()).add(context.ligand_atom_ids[site])
-        # Shared identity expands to all copies of the same ligand protomer;
-        # an unmapped copy must not silently vanish from the selection.
-        copies = chains if evaluator.identity == "complex" else context.chains
+            ids_by_template.setdefault(entry.protomer, set()).add(context.ligand_atom_ids[site])
+        # Only shared identities expand beyond the explicitly selected copies.
+        # Atom IDs remain scoped to their ligand template in either case.
+        copies = context.chains if evaluator.identity in {"chain", "segment"} else chains
         mapped = {}
         for site, atom_id in context.ligand_atom_ids.items():
             mapped.setdefault((site.complex, site.chain), set()).add(atom_id)
         for entry in copies:
-            missing = ids_by_protomer.get(entry.protomer, set()) - mapped.get(entry.key, set())
+            missing = ids_by_template.get(entry.protomer, set()) - mapped.get(entry.key, set())
             if missing:
                 raise ValueError(f"Missing explicit ligand atom IDs on {entry.key}: {sorted(missing)}")
     return sites

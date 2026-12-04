@@ -6,6 +6,11 @@ Scope: the [canonical graph and mapping rules](../../docs/repository_mental_mode
 implemented in the existing config/parser, typed design, evaluator, Selector and
 Mutator owners. No alternative scientific loop or budget owner was added.
 
+The [independent-review corrections below](#independent-review-corrections)
+supersede the initial evidence for canonical score-axis promotion and add the
+previously missing ordinary durable-MCMC coverage. The canonical hierarchy and
+v1 design-wire compatibility remain unchanged.
+
 ## Executed environment and inputs
 
 Host `f102.hn.org`, immediate CPU only, Python 3.11.14 / NumPy 1.26.4 in the
@@ -16,8 +21,8 @@ Read-only startup dependency overlay:
 The source is explicitly bound to `/workspace` for the replay and the launcher's
 normal `/opt/Astrolabe` for public CLI commands. One CPU thread per numerical
 library; no GPU, scheduler, model weights, subagent, unit-test runner or file-hash
-check was used. The scoped worktree instruction takes precedence over writing
-the shared environment-use registry; these are the actual environment records.
+check was used. The continuation also records this environment's use in
+`~/.agents/environment-paths.md`; the runtime paths above remain unchanged.
 
 [`case.yaml`](case.yaml) fixes seed 37, a single shared-site mutation budget,
 two complexes `AAB` and `ACD`, and four sequence templates. `A_1` is parsed as
@@ -254,3 +259,278 @@ verification/domain_identity/case.yaml
 verification/domain_identity/input.pdb
 verification/domain_identity/replay.py
 ```
+
+<a id="independent-review-corrections"></a>
+## Independent-review corrections
+
+2026-12-04; reviewed head `8198d5b2b02565b6043d2412144ccbb94b94801c`;
+same branch/worktree and immediate-CPU environment as above. Task
+`Astrolabe-8pm.2.1` remains open. The accepted graph, design class tags, stored
+placement fields, mutation budget owner and RNG/acceptance policy are unchanged.
+Only the files listed by this correction's commit are included; the existing
+untracked `.domain-validation/` directory remains outside the commit.
+
+### Four fixes and sibling-owner audit
+
+1. `design/portable_native_state.py`: the existing numeric-tree owner explicitly
+   encodes `SegmentRef(name)` as `{"$segment_ref": name}` and reconstructs the
+   typed reference on decode. It does not accept arbitrary dataclasses. The
+   ordinary trajectory's existing prepared-input persistence and the MCMC/Pore
+   consumers remain intact. The replay persists real MCMC prepared features,
+   cold-reads them through a fresh DataStore, and feeds the restored typed
+   reference to the real probability consumer. Both active and inactive
+   PoreBlocker preparation branches also round-trip and compute. Old numeric-tree
+   v1 payload decoding/encoding and the existing design-wire checks pass.
+2. `design/legacy.py`: `_verified_oligo_axes()` compares the Candidate's ordered
+   physical chain IDs, molecular types and complete sequences with the actual
+   EvaluationRecord inputs and any bound sample input. Missing observations or
+   any conflicting observation prevent promotion. Explicit residue contributions
+   retain `legacy_position` when the binding cannot be established. The sibling
+   pLDDT/PAE/PDE adapter uses the same check and also requires matching explicit
+   `residue_order`; shape or length cannot supply the missing order. The replay
+   now captures actual dispatch inputs before invoking the evaluator and attaches
+   them with the existing evidence owner. It never uses the consumer Candidate
+   as a substitute for an evaluation observation.
+3. `selectors/leaves.py`: only the shared `chain`/`segment` identity modes check
+   mappings on unselected copies of a selected template. Physical `protomer`
+   and `complex` check the copies explicitly selected. A selected copy of a
+   mapped template must not silently vanish when its mapping is missing. Atom
+   IDs stay scoped to each ligand template: a query naming different atoms on
+   independent L and M templates does not require L's atom IDs on M or vice
+   versa. Once both L copies have explicit maps, shared identities still expand
+   to both copies. `SelectionContext.project()`
+   continues to validate explicit maps and preserve concrete `ProtomerRef`s.
+4. `core/identity.py`: the same `molecule_kind()` owner accepts structural
+   `ligand` and canonical `chemical`. Its parser Segment/Protomer and Selector
+   Chain callers were inspected; existing short/full protein, DNA, RNA,
+   CCD/SMILES spellings remain unchanged. `from_structures()` reuses the existing
+   `verification/selector/AB.pdb` fixture and returns chemical for chain L.
+
+No second graph, selection projector, proposal loop, recovery path or codec
+registry was added. Aggregate per-template values remain unmapped. No edits to
+`design/types.py`, `design/store.py`, `vendor/protenix`, other worktrees or Beads
+state were made.
+
+### Exact correction commands and observed results
+
+The following assignments are explicit command arguments, not application
+defaults:
+
+```bash
+DOMAIN_ROOT=/tmp/astrolabe-six/domain
+DOMAIN_RUNTIME="$DOMAIN_ROOT/.domain-validation/runtime.json"
+```
+
+**R7 — the review's actual public durable MCMC repro, cwd `/tmp`:**
+
+```bash
+ASTROLABE_RUNTIME_CONFIG="$DOMAIN_RUNTIME" "$DOMAIN_ROOT/scripts/astrolabe" run \
+  --standalone "$DOMAIN_ROOT/verification/domain_identity/case.yaml" --no-chdir \
+  named_files.source="$DOMAIN_ROOT/verification/domain_identity/input.pdb" \
+  'mutator.mutator_terms.substitutions.position_selector="True"' \
+  '+recovery={mode: durable, resume: false, owner: trajectory}' \
+  out_dir="$DOMAIN_ROOT/.domain-validation/review-final-durable-v2"
+```
+
+The seed 37, two steps (initial observation plus one proposal), mutation budget
+1, sequences, shared Segment, SequenceEvaluator and objective are fixed by
+`case.yaml`. The selector override is the review's legacy `True` expression;
+it is present in the retained original review config. Before the fix, the same
+command using `review-before-durable` as the output root exited 2 with
+`unsupported numeric-tree value at $.segments_per_template.A[0]:
+astrolabe.core.identity.SegmentRef`. This agrees with the retained review run
+`/tmp/astrolabe-six-domain-independent-durable-8198d5b2`.
+
+After the fix, R7 exits 0. Log `.domain-validation/review-final-durable-v2.log`;
+public records under `review-final-durable-v2/domain_identity/001_run/` report
+`state: completed`, two completed evaluation attempts and one completed proposal
+attempt. The proposal receipt records budget 1 and one edit, `A_1:1 A→K`;
+template views become `KDK`/`KDKGG`, then the existing decision owner rejects
+the proposal at alanine fraction 0 versus initial 1/3. RNA/DNA and fixed GG
+are unchanged. The one shared edit appears in both template views; it is not
+two independent mutations.
+
+The review baseline `7aa2924` already completed. Its public CSV and R7's full
+CSV, including the initial row, rejected row and sequence columns, are identical:
+
+```bash
+diff -u \
+  /tmp/astrolabe-six-domain-independent-durable-7aa2924/domain_identity/001_run/scores.csv \
+  "$DOMAIN_ROOT/.domain-validation/review-final-durable-v2/domain_identity/001_run/scores.csv"
+```
+
+Exit 0, no differences. This compares actual numerical/decision rows, not hashes.
+
+**R8 — cold terminal recovery, cwd `/tmp`, same fixed implementation:**
+
+```bash
+ASTROLABE_RUNTIME_CONFIG="$DOMAIN_RUNTIME" "$DOMAIN_ROOT/scripts/astrolabe" run \
+  --standalone "$DOMAIN_ROOT/verification/domain_identity/case.yaml" --no-chdir \
+  named_files.source="$DOMAIN_ROOT/verification/domain_identity/input.pdb" \
+  'mutator.mutator_terms.substitutions.position_selector="True"' \
+  '+recovery={mode: durable, resume: true, owner: trajectory}' \
+  out_dir="$DOMAIN_ROOT/.domain-validation/review-final-durable-v2/domain_identity/001_run"
+```
+
+Exit 0; log `.domain-validation/review-final-resume-v2.log`. No evaluator or Mutator
+invocation occurs. The public execution and proposal receipts were copied before
+resume as `review-final-execution-before-resume-v2.json` and
+`review-final-proposal-before-resume-v2.json`; ordinary `diff -u` against the
+post-resume receipts exits 0 for both. The same three completed attempts and
+original request IDs remain. An earlier resume across intervening implementation
+edits was correctly refused with `ContractConflict` before dispatch; log
+`review-after-resume.log`. That source-bound refusal was not bypassed. This
+checks prepared-input persistence, cold decoding and completed-run recovery;
+it is not an injected mid-request crash or unknown-work qualification.
+
+**R9 — bounded component/consumer repros for all four findings:**
+
+```bash
+/xcf26/zpzeng/.gh_container/envs/_gh_apptainer/bin/apptainer exec --cleanenv \
+  --bind "$DOMAIN_ROOT:/workspace" \
+  --bind /xcf26/zpzeng/.gh_container/envs/astrolabe-startup-deps-20261106:/opt/startup:ro \
+  --env PYTHONPATH=/workspace:/opt/startup --env OMP_NUM_THREADS=1 \
+  --env OPENBLAS_NUM_THREADS=1 --env MKL_NUM_THREADS=1 --pwd /workspace \
+  /xcf26/zpzeng/.gh_container/images/GuidedHallucination_af3_licensed_a13_20260722.sif \
+  /alphafold3_venv/bin/python -B verification/domain_identity/replay.py \
+  --output /workspace/.domain-validation/review-final-components-v2
+```
+
+Exit 0; log `.domain-validation/review-final-components-v2.log`; public replay
+receipt `.domain-validation/review-final-components-v2/receipt.json`:
+
+- Cold-read MCMC prepared reference type is `SegmentRef`; PoreBlocker active
+  branches are `[true, false]`, and both consumers run.
+- Actual ADK EvaluationRecords paired with the same-length VDK Candidate yield
+  `legacy_position`, with no token/address entries relabelled as V. The canonical
+  measurement-selection consumer rejects that axis. Missing and conflicting
+  ADK/VDK records also stay unmapped. Matching input/declared order retains
+  canonical axes; pLDDT/PAE/PDE conversion controls with stale input, reversed
+  order or missing order stay unmapped. These adapter controls reuse measured
+  sequence indicators and elementary arrays; they are not model confidence or
+  distance predictions and are not evidence of native numerical correctness.
+- With only `AB.L.O1 → reference-O` mapped, physical-protomer selection of AB.L
+  returns exactly `AB.L.O1`. The unselected AC.L needs no map. Shared `chain`
+  and `segment` selections still reject the missing AC.L map. Explicitly
+  selecting both copies also rejects; adding AC.L's explicit map restores
+  two-copy synchronization for shared identity modes. A query selecting atom
+  IDs from independent L and M templates returns the three mapped physical
+  atoms for every identity without requiring one template's IDs on the other.
+- `SelectionContext.from_structures({"AB": existing_AB_pdb})` returns
+  `.by_chain["AB", "L"].kind == "chemical"`; both `molecule_kind("chemical")`
+  and `molecule_kind("ligand")` return `chemical`.
+- Existing matching-input measurement identity, concrete-copy selection,
+  same-length edit invalidation, old design-wire decode and System/Candidate
+  round-trip controls still pass. No unit-test runner or hash test was used.
+
+**R10 — existing public proposal entry after correction, cwd the worktree:**
+
+```bash
+ASTROLABE_RUNTIME_CONFIG="$DOMAIN_RUNTIME" "$DOMAIN_ROOT/scripts/astrolabe" run \
+  --standalone "$DOMAIN_ROOT/verification/domain_identity/case.yaml" \
+  --no-chdir --proposal-only 'mutator.proposal_batch={count: 1}' \
+  out_dir="$DOMAIN_ROOT/.domain-validation/review-final-proposal"
+```
+
+Exit 0; `review-final-proposal/domain_identity/001_run/proposals.json` reports
+one of one requested candidates, budget 1 and the original `A_1:1 A→F` shared
+edit (`FDK`/`FDKGG`). This separate proposal path keeps its existing RNG order;
+its mutation is not asserted equal to the ordinary R7 proposal.
+
+**R11 — change hygiene and retained ownership:** scoped AST parsing,
+`git diff --check`, documentation-link/anchor and checklist-TSV validation,
+`git status --short`, path-limited diff review, unchanged vendor paths and an
+explicitly staged correction commit. No unit tests, file-hash checks, GPU,
+queue, subagent, push, merge or Beads closure.
+
+**R12 — independent continuation after the prior agent handle was lost:**
+
+On 2026-12-04, starting at 15:15 +08:00, the continuation inspected branch/status,
+the complete uncommitted diff, the existing failure/completion logs and public
+receipts before rerunning. The code already addressed all four findings, so
+the four implementation-file diffs and the bounded replay were retained. Only
+this record and the implementation ledger needed continuation updates. R10's
+previously written `-v2` output suffix had no matching run and is corrected
+above to its actual retained path. No previous run was overwritten or retried
+as unknown work.
+
+R7–R10 were independently re-executed with the exact same commands, inputs,
+seed 37, budget 1, selector overrides, CPU runtime and working directories,
+changing only these output paths (and using matching `recovered-*.log` names):
+
+| Command | Output argument relative to `$DOMAIN_ROOT/.domain-validation/` | Exit / observed result |
+|---|---|---|
+| R7 | `recovered-durable` | 0; completed, two evaluation attempts and one proposal attempt; `A_1:1 A→K`, `KDK`/`KDKGG`, rejected at 0 versus initial 1/3 |
+| R8 | `recovered-durable/domain_identity/001_run` | 0; completed terminal recovery, original execution and proposal receipts unchanged |
+| R9 | `/workspace/.domain-validation/recovered-components` (container path) | 0; `receipt.json` reports PASS, typed SegmentRef cold read, both Pore branches, ADK/VDK and native-axis controls, AB.L/AC.L and structural chemical kind |
+| R10 | `recovered-proposal` | 0; one of one requested candidates, budget 1, `A_1:1 A→F`, `FDK`/`FDKGG` |
+
+The R8 execution receipt and the single proposal receipt were copied before
+resume to `recovered-execution-before-resume.json` and
+`recovered-proposal-before-resume.json`. These exact ordinary comparisons
+exit 0 with no differences (cwd `$DOMAIN_ROOT`):
+
+```bash
+diff -u \
+  /tmp/astrolabe-six-domain-independent-durable-7aa2924/domain_identity/001_run/scores.csv \
+  .domain-validation/recovered-durable/domain_identity/001_run/scores.csv
+diff -u .domain-validation/recovered-execution-before-resume.json \
+  .domain-validation/recovered-durable/domain_identity/001_run/execution.json
+diff -u .domain-validation/recovered-proposal-before-resume.json \
+  .domain-validation/recovered-durable/domain_identity/001_run/mutation_proposals/000001/00.json
+```
+
+The continuation rechecked the three prepared-reference producers in
+`random_substitution.py`, the `trajectory_recovery` numeric-tree boundary,
+both callers of `_verified_oligo_axes()`, all `molecule_kind()` callers, and
+`SelectionContext.project()` / `measurement_selection()` consumers. It added
+no second implementation or broader native-model claim. Final R11 checks
+cover the eight explicitly staged paths; `.domain-validation/` remains
+untracked and preserved. The source commit before the correction is
+`8198d5b`; the effective code is its reviewed correction diff, recorded dirty
+by the public run provenance.
+
+### Correction Gate disposition
+
+Each PASS below is limited to the actual inputs/environment and records above,
+including the independently executed R12 continuation.
+R7/R8 execute the installed runtime through the checkout's public CLI from
+repository-external `/tmp`; R9 calls the existing component entry points. The
+four retained review examples are fixed without claiming native qualification.
+
+| ID | Status | Command / entry / result | Evidence / boundary |
+|---|---|---|---|
+| A2 | PASS | R9 matching and ADK/VDK contribution/axis consumer paths | `review-final-components-v2/receipt.json`; sample identity remains unavailable |
+| A3 | PASS | R7/R10 budget-1 shared proposal; R9 typed MCMC/Pore consumers | Public proposal receipts; no sampling or budget policy change |
+| A5 | PASS | R9 repeated input, same-length edit, stale/missing/conflicting input and order controls | Canonical versus legacy axes; no backend-cache claim |
+| B1 | PASS | Before-edit branch/worktree inventory, `bd show Astrolabe-8pm.2.1`, existing owner inspection | Same graph/codec/projector/CLI reused; task remains open |
+| B5 | PASS | R9 old v1 design and numeric-tree decode/encode | Explicit new leaf only; no arbitrary dataclass reconstruction |
+| C7 | PASS | R7 persistence, R9 cold typed read, R8 completed-run recovery and source-change refusal | No new requests on terminal resume; mid-request crash/unknown behavior not changed or newly qualified |
+| D6 | PASS | R7/R10 config/provenance/execution/proposal records; R9 axes/codec | Existing paths/v1 payloads preserved; additive typed leaf |
+| D7 | PASS | R7/R8 from `/tmp` with explicit runtime/input arguments | No developer path added to implementation |
+| E1 | PASS | R7 fixed seed/input/budget and full retained-baseline CSV comparison | Control-flow equivalence only, not a scientific benchmark |
+| E3 | PASS | R9 rejects canonical promotion for stale/mixed dispatch inputs | No cross-context canonical value publication |
+| F1 | PASS | Four existing owners plus shared canonical graph | No second identity or scientific-control owner |
+| F2 | PASS | Original worktree/branch retained for integration | No main change, push or worktree retirement |
+| F3 | PASS | R11 path-limited diff/staging and diff check | Runtime artifacts and original untracked files excluded |
+| F4 | PASS | Updated mental model, existing ledger and this record; R11 links/TSV | Commands and retained input sources match execution |
+| F5 | PASS | R7–R10 actual public/component behavior and R11 | No unit/hash-test substitute; native boundaries below |
+| F6 | PASS | Sibling-owner audit and explicit unverified conditions above | All four findings covered; Beads left open |
+| G1 | PASS | Implemented changes plus R7–R10 observed behavior | Same authorized branch; correction committed |
+| G2 | PASS | MCMC/Pore leaf producers, all legacy residue-axis producers, all molecule-kind callers and shared/local atom projections | Class-wide owner audit described above |
+| G3 | PASS | R7 retained pre-fix serialization failure and fixed run; R9 discriminatory counterexamples | No swallowed exception, silent retry or invented prediction |
+| G6 | PASS | This record separates real CLI, CPU adapter controls and unverified boundaries | Exact commands, original failure and final results retained |
+
+N/A: A1/A4/A6 (no evaluator capability, joint generation or search-policy change);
+B2/B3/B4 (no backend, path or capability added); C1–C6 (no model lifecycle,
+scheduling, resources, performance, feature cache or startup change);
+D1–D5 (CLI/install/default/repeat/completion interfaces unchanged);
+E2/E4–E9 (no scientific success rate, final evaluation, scientific claim,
+representative structure selection, structure batch or ensemble delivered);
+G4/G5 (no subagent/GPU/cluster dispatch or ambiguous issued work).
+
+Remaining boundaries: real native-backend confidence/PAE/PDE numerics, GPU and
+cluster execution, feature-cache behavior, performance, mid-request crash or
+unknown-work recovery and arbitrary cross-version run recovery were not run.
+They are not required to establish these four CPU identity/serialization fixes.
+Recovery still binds implementation sources and refuses an incompatible run.

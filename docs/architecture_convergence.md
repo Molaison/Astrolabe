@@ -1755,3 +1755,26 @@ aggregate template scores remain explicitly unmapped; this migration cannot
 recover absent physical-copy or sample attribution. Beads stays open. This
 worktree remains active for the operator's integration; no merge or push is
 performed by this task.
+
+Independent review of `8198d5b` found four regressions in these consumers; the
+[review correction record](../verification/domain_identity/acceptance.md#independent-review-corrections)
+supersedes the original unqualified axis-promotion result. Numeric-tree
+persistence now stores and restores the explicit `SegmentRef` leaf without
+changing existing v1 encodings. Canonical residue axes require matching actual
+dispatch chains, kinds and sequences; native numerical fields also require
+matching declared residue order. Unbound, stale or conflicting inputs retain
+`legacy_position`. Physical ligand selection requires mappings only on selected
+copies, while shared `chain`/`segment` identity still requires complete mappings
+on the copies it expands to. Structural `ligand` and canonical `chemical` both
+resolve to the chemical leaf. The accepted type graph and v1 design tags remain
+unchanged. The retained replay covers same-length ADK/VDK, AB.L/AC.L, the existing
+ligand coordinate reader and both PoreBlocker preparation branches. Public
+durable MCMC uses the review's seed 37 and mutation budget 1; the record separates
+full trajectory completion and recovery from CPU score-axis conversion controls.
+After the previous agent handle was lost, an independent continuation inspected
+the pending diff and retained evidence, kept the four owner fixes, and reran
+the public durable trajectory, cold terminal recovery, bounded component replay
+and proposal-only entry. All four commands exited 0; the full durable CSV
+matched the retained `7aa2924` baseline, and terminal recovery preserved the
+original execution/proposal receipts. R12 in the correction record gives the
+new output paths and the audited sibling consumers.

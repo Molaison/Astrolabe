@@ -67,6 +67,7 @@ def molecule_kind(legacy_type: str) -> MoleculeKind:
             "p": "protein", "protein": "protein", "prot": "protein",
             "d": "dna", "dna": "dna", "r": "rna", "rna": "rna",
             "s": "chemical", "smiles": "chemical", "c": "chemical", "ccd": "chemical",
+            "ligand": "chemical", "chemical": "chemical",
         }[legacy_type.lower()]
     except (AttributeError, KeyError) as error:
         raise ValueError(f"Unknown molecular type {legacy_type!r}") from error

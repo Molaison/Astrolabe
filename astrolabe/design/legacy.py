@@ -1721,8 +1721,19 @@ def _verified_oligo_axes(
     value: Any,
     *,
     label: str,
+    scores: Any,
 ) -> tuple[Any, ...] | None:
-    """Build residue axes only from a complete, verified ordered occurrence map."""
+    """Bind an ordered occurrence map to the actual evaluated chain inputs."""
+
+    observations = [
+        record.input for record in scores.evaluation_records or ()
+        if record.input.oligomer == assembly
+    ]
+    sample_evidence = (getattr(scores, "sample_loss_evidence", None) or {}).get(assembly)
+    if sample_evidence is not None:
+        observations.append(sample_evidence.input)
+    if not observations:
+        return None
 
     try:
         import numpy as np
@@ -1759,6 +1770,7 @@ def _verified_oligo_axes(
     entries: list[dict[str, Any]] = []
     expected = 0
     copy_offsets: dict[Any, int] = {}
+    chain_inputs: dict[str, tuple[str, list[str]]] = {}
     for start, stop, occurrence, payload in ordered:
         assignment = assignments.get(occurrence.variable)
         copy_range = payload.get("protomer_range")
@@ -1777,6 +1789,10 @@ def _verified_oligo_axes(
             or copy_range[1] - copy_range[0] != len(assignment.tokens)
         ):
             return None
+        kind, tokens = chain_inputs.setdefault(occurrence.chain, (assignment.kind, []))
+        if kind != assignment.kind:
+            return None
+        tokens.extend(assignment.tokens)
         copy_offsets[occurrence.protomer] = copy_range[1]
         modifications = dict(assignment.modifications)
         for position, token in enumerate(assignment.tokens):
@@ -1799,6 +1815,14 @@ def _verified_oligo_axes(
             entries.append(entry)
         expected = stop
     if not entries or any(dimension != len(entries) for dimension in shape):
+        return None
+    chain_types = {"protein": "ProteinChain", "dna": "DnaChain", "rna": "RnaChain"}
+    expected_input = tuple(
+        (chain, chain_types[kind], "".join(tokens))
+        for chain, (kind, tokens) in chain_inputs.items()
+    )
+    if any(observation.oligomer != assembly or observation.chains != expected_input
+           for observation in observations):
         return None
 
     from .types import Axis
@@ -1832,8 +1856,10 @@ def _score_axes(
     value: Any,
     *,
     field: str,
+    scores: Any,
 ) -> tuple[Any, ...]:
-    if field in {"plddt", "pae", "pde"}:
+    order = (getattr(scores, "residue_order", None) or {}).get(assembly)
+    if field in {"plddt", "pae", "pde"} and order is not None:
         verified = _verified_oligo_axes(
             data,
             system,
@@ -1841,9 +1867,15 @@ def _score_axes(
             assembly,
             value,
             label=f"{field}:{assembly}",
+            scores=scores,
         )
         if verified is not None:
-            return verified
+            entries = data.get(verified[0].index_map, _JSON)["entries"]
+            expected_order = tuple(
+                (entry["chain"], entry["identity"]["position"]) for entry in entries
+            )
+            if tuple(order) == expected_order:
+                return verified
     return _legacy_axes(data, value, label=f"{field}:{assembly}")
 
 
@@ -2058,6 +2090,7 @@ def standard_scores_to_evidence(
                             assembly,
                             value,
                             field=field,
+                            scores=scores,
                         ),
                         provenance=(
                             f"StandardScores.{field}[{assembly}]"
@@ -2170,9 +2203,10 @@ def standard_scores_to_evidence(
             axes = _verified_oligo_axes(
                 data, system, candidate, str(contribution.entity), contribution.value,
                 label=f"contribution:{contribution.metric_name}",
+                scores=scores,
             )
             if axes is None:
-                raise UnsupportedLegacyState("Residue contribution needs a complete declared Segment mapping")
+                axes = _legacy_axes(data, contribution.value, label=f"contribution:{contribution.metric_name}")
         else:
             axes = _legacy_axes(data, contribution.value, label=f"contribution:{contribution.metric_name}")
         measurements.append(
