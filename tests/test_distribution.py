@@ -58,8 +58,7 @@ def wheel_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
     subprocess.run([sys.executable, str(EXPORT_SCRIPT), str(source)], check=True)
     for relative in ("config/env/env_local.yaml", "config/d.local.overlay.yaml"):
         (source / relative).write_text("local_only: true\n")
-    # Keep a private hint from an older checkout out of exported source.
-    (source / "config/env/.gh_python_path").write_text("/private/python\n")
+    (source / "config/env/.astrolabe_python_path").write_text("/private/python\n")
     # Setuptools writes its build tree and egg-info in the source checkout.
     with _chdir(source):
         return out_dir / build_meta.build_wheel(str(out_dir))
@@ -107,7 +106,7 @@ def test_wheel_excludes_vendor_overlays_and_generated_artifacts(wheel_names: lis
     assert not [
         name
         for name in wheel_names
-        if name.endswith(("env_local.yaml", ".gh_python_path", ".astrolabe_python_path"))
+        if name.endswith(("env_local.yaml", ".astrolabe_python_path"))
         or (name.startswith("config/d.") and name.endswith(".overlay.yaml"))
     ]
 

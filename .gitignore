@@ -39,8 +39,6 @@ config/env/env_local.yaml
 config/env/env_local*.yaml
 config/env/runtime_local.json
 config/env/.astrolabe_python_path
-# Keep a private legacy hint left by older checkouts out of commits; the launcher never reads it.
-config/env/.gh_python_path
 config/env.auto*.yaml
 config/env.merged*.yaml
 

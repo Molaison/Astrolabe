@@ -7,8 +7,6 @@ exclude config/env_local*.yaml
 exclude config/env/env_local*.yaml
 exclude config/env.auto*.yaml
 exclude config/env.merged*.yaml
-# Prevent a private hint left by an older checkout from entering a source release.
-exclude config/env/.gh_python_path
 exclude config/env/.astrolabe_python_path
 exclude config/d.*.overlay.yaml
 exclude config/*.un~
