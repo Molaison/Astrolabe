@@ -7,6 +7,7 @@ confidence. Reference selection and its gates are consumers of this registry.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 import json
@@ -132,13 +133,13 @@ class NamedStructureReference:
             self._source_coordinate = StructureCoordinate.read(path)
         else:
             self._source_coordinate.verify(path)
+        self.validate_sequences()
         return path
 
     @property
     def mutator_path(self):
         """PDB projection retaining author identities for existing Mutator APIs."""
         source = self.source_path
-        self.validate_sequences()
         if source.suffix.lower() == ".pdb":
             return source
         if self._mutator_path is None:
@@ -159,8 +160,25 @@ class NamedStructureReference:
                 raise ValueError(f"structure_references.{self.name}: unknown protomer {proto!r}")
             reference = _chain_sequence_for_alias(self.file, chain)
             current = global_config.protomers[proto].sequence
-            if len(reference) != len(current) or self.sequence_policy == "strict" and reference != current:
-                raise ValueError(f"structure_references.{self.name}: sequence mismatch for {chain}->{proto} ({self.sequence_policy})")
+            if len(reference) != len(current) or (self.sequence_policy == "strict" and reference != current):
+                detail = f"reference length {len(reference)}, current length {len(current)}"
+                action = "Check the reference chain_map and protomer sequence; both policies require equal lengths."
+                if len(reference) == len(current):
+                    position = next(
+                        i for i, pair in enumerate(zip(reference, current), 1) if pair[0] != pair[1]
+                    )
+                    detail += (
+                        f", first difference at position {position}: "
+                        f"reference {reference[position - 1]}, current {current[position - 1]}"
+                    )
+                    action = (
+                        "Check the reference chain_map and protomer sequence; "
+                        "use sequence_policy=length_only for intentional same-length redesign."
+                    )
+                raise ValueError(
+                    f"structure_references.{self.name}: sequence mismatch for {chain}->{proto} "
+                    f"({self.sequence_policy}): {detail}. {action}"
+                )
 
     def scores(self):
         from astrolabe.evaluators.utils import StandardScores
@@ -173,7 +191,6 @@ class NamedStructureReference:
             raise ValueError(f"structure_references.{self.name}.oligo is required by this consumer")
         spec = StructureReferenceSpec(self.oligo, self.file, self.chain_map)
         chains = _ordered_input_chains(spec)
-        self.validate_sequences()
         directory = Path(global_config.out_dir) / "structure_references" / _safe_label(self.name)
         path = directory / "reference.pdb"
         _write_normalized_reference_structure(source_path=source, input_chains=chains, output_path=path)
@@ -188,6 +205,30 @@ class NamedStructureReference:
         return self._scores
 
 
+class _NamedStructurePaths(Mapping):
+    """Resolve and validate only the reference a named-file consumer reads."""
+
+    def __init__(self, named_files, references):
+        self.named_files = named_files
+        self.references = references
+
+    def __iter__(self):
+        return iter(dict.fromkeys((*self.named_files, *self.references)))
+
+    def __len__(self):
+        return len(self.named_files.keys() | self.references.keys())
+
+    def __getitem__(self, name):
+        if name in self.references:
+            source = self.references[name].source_path
+            if name in self.named_files and named_structure_path(name, self.named_files) != source:
+                raise ValueError(f"Ambiguous named file / structure reference {name!r}")
+            return source
+        if name in self.named_files:
+            return named_structure_path(name, self.named_files)
+        raise KeyError(name)
+
+
 class StructureReferences:
     def __init__(self, specs):
         self.references = {name: NamedStructureReference(name=name, **spec) for name, spec in (specs or {}).items()}
@@ -200,13 +241,7 @@ class StructureReferences:
 
     def named_paths(self, named_files):
         """Expose reference names to named-file consumers without re-registering files."""
-        paths = {alias: named_structure_path(alias, named_files) for alias in named_files}
-        for name, reference in self.references.items():
-            source = reference.source_path
-            if name in paths and paths[name] != source:
-                raise ValueError(f"Ambiguous named file / structure reference {name!r}")
-            paths[name] = source
-        return paths
+        return _NamedStructurePaths(named_files, self.references)
 
     def scores_for(self, names):
         from astrolabe.evaluators.utils import StandardScores

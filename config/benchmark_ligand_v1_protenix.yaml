@@ -30,7 +30,8 @@ ligand_resnames: {}
 steps: 20
 
 initializer:
-  mode: dplm
+  kind: generator
+  generator: dplm
 initial_temperature: 0.03
 
 predocker:

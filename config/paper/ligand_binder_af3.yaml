@@ -18,7 +18,8 @@ seqs:
 types:
   B: ???
 initializer:
-  mode: dplm
+  kind: generator
+  generator: dplm
 predocker:
   predocker_terms:
     alanine:

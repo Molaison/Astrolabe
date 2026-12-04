@@ -61,8 +61,12 @@ class StructureSequenceInitializer(Initializer):
         initializer_cfg = getattr(args, "initializer", None)
         if not (isinstance(initializer_cfg, dict) or OmegaConf.is_dict(initializer_cfg)):
             raise ValueError(
-                f"initializer.mode={self.mode!r} requires an initializer mapping."
+                "Initial construction requires an initializer mapping."
             )
+        self.config_path = (
+            f"structure_references.{initializer_cfg.get('structure')}"
+            if self.mode == "from_mutator" else "initializer.rfd3"
+        )
         self.sequence_designer_alias = str(
             initializer_cfg.get("mutator") or ""
         ).strip()
@@ -81,7 +85,7 @@ class StructureSequenceInitializer(Initializer):
         normalized_mode_config = to_plain(mode_config)
         if not isinstance(normalized_mode_config, dict):
             raise ValueError(
-                f"initializer.mode={self.mode!r} requires initializer.{self.mode}."
+                f"Initial construction requires a mapping at {self.config_path}."
             )
         self.mode_config = dict(normalized_mode_config)
         self.chain_entries = self._normalize_chain_map(self.mode_config.get("chain_map"))
@@ -99,7 +103,7 @@ class StructureSequenceInitializer(Initializer):
             return normalize_chain_map(raw)
         except ValueError as exc:
             raise ValueError(
-                f"initializer.{self.mode}.{exc}"
+                f"{self.config_path}.{exc}"
             ) from exc
 
     def _validate_segment_plan(self) -> None:
@@ -107,7 +111,7 @@ class StructureSequenceInitializer(Initializer):
         unknown = sorted(mapped_protomers - set(global_config.protomers))
         if unknown:
             raise ValueError(
-                f"initializer.{self.mode}.chain_map references unknown protomer(s): "
+                f"{self.config_path}.chain_map references unknown protomer(s): "
                 + ", ".join(unknown)
             )
         nonprotein = sorted(
@@ -117,12 +121,12 @@ class StructureSequenceInitializer(Initializer):
         )
         if nonprotein:
             raise ValueError(
-                f"initializer.mode={self.mode!r} only supports protein protomers; got: "
+                f"{self.config_path} only supports protein protomers; got: "
                 + ", ".join(nonprotein)
             )
         if not mapped_protomers.intersection(self.segment_plan):
             raise ValueError(
-                f"initializer.{self.mode}.chain_map must include at least one protomer "
+                f"{self.config_path}.chain_map must include at least one protomer "
                 "with mutable protein positions."
             )
 

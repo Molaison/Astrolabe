@@ -12,7 +12,7 @@ from astrolabe.core import global_config
 from astrolabe.mutation_budget import current_mutation_count
 from astrolabe.mutator_config import (
     MUTATOR_DEFAULTS, PROTEIN_MPNN_MODEL_TYPES, effective_mutator_fields,
-    mutator_implementation, mutator_position_selector,
+    mpnn_mutator_variant, mutator_implementation, mutator_position_selector,
 )
 from astrolabe.model_execution import ExecutionMode, execution_mode
 from astrolabe.mutators.capabilities import (
@@ -386,16 +386,15 @@ def _build_canonical_mpnn_mutator(term_conf, *, alias, mutator_conf, raw_model_r
     from astrolabe.mutators.proteinmpnn import MultistateProteinMPNNMutator
 
     term_conf = dict(term_conf)
+    variant = mpnn_mutator_variant(term_conf)
     mode = term_conf.pop("multistate", "probability")
-    if mode not in ("probability", "logits", "tied"):
-        raise ValueError("MPNN multistate must be probability, logits or tied.")
-    if mode == "tied":
-        mutator_cls = MultistateProteinMPNNMutator
+    mutator_cls = {
+        "ligandmpnn": LigandMPNNMutator,
+        "mpnn_logits": LogitMPNNMutator,
+        "multistateproteinmpnn": MultistateProteinMPNNMutator,
+    }[variant]
+    if variant == "multistateproteinmpnn":
         term_conf = _as_proteinmpnn_term_conf(term_conf)
-    else:
-        if "state_betas" in term_conf or "translation_x" in term_conf:
-            raise ValueError("MPNN state_betas and translation_x require multistate: tied.")
-        mutator_cls = LogitMPNNMutator if mode == "logits" else LigandMPNNMutator
     mutator = _build_mpnn_mutator(
         mutator_cls,
         term_conf,

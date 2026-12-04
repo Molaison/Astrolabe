@@ -140,16 +140,19 @@ are explicit worktree-local directories. No site path was added to production co
 | A2 | PASS | At the reference boundary, the actual shared consumer has coordinates and no prediction confidence; soft-select returns the real chosen candidate. Native evaluator numerical output is not revalidated. |
 | A3, A4 | BLOCKED | Mutator initialization and RFD3 native sequence/structure integration are implemented; real native MPNN/RFD3 outputs and joint request/cache canaries were not run. This does not extend the worker's required CPU acceptance bar. |
 | A5 | BLOCKED | Same-owner reference reuse and distinct-geometry consumers are checked; cross-process invalidation is not established, and no hash-only test is substituted. |
-| B1, B3, B5 | PASS | Owner/caller inventory, one canonical registry/normalizer/reference store, legacy delegation and explicit unsupported mappings. |
+| B1, B3 | PASS | Existing owner inventory and one canonical registry/normalizer/reference store; no second search loop. |
+| B5 | FAIL at reviewed `75e4d23` | Independent review found rejection of a real baseline-saved all-A configuration and stale live XMix interpolations. The hand-authored legacy sampling fixture did not cover the saved default structure block. Corrected by the review-fix acceptance below. |
 | B2 | BLOCKED | Public previews, actual CPU sampling and real reference consumption pass; model-backed native dispatch/output remains unverified. |
-| B4, C6 | PASS | At the selected config boundary, unknown/ambiguous kinds, unsupported capability, redraw, unregistered path, conflicting reference owner, and malformed chain keys fail before model dispatch. Parallel-init scheduling is unchanged. |
+| B4, C6 | FAIL at reviewed `75e4d23` | The listed negative cases passed, but alias-only capability checking incorrectly rejected the supported default canonical `mpnn` variant. Alignment also bypassed strict shared-reference validation; the previous reference probe used `length_only`. Corrected below. Parallel-init scheduling is unchanged. |
 | C1 | BLOCKED | No real two-request DPLM/RFD3/MPNN residency/cleanup run. No load-count, performance or device-release claim. |
 | C2–C5 | N/A | No queue, device admission, compile/feature cache or performance change is claimed. |
 | C7 | BLOCKED | Canonical config/initializer payload and unsupported-profile guards are migrated; interruption/resume is not revalidated. Existing serialized result fields are retained. |
-| D1, D2, D6, D7 | PASS | At the CPU/public boundary: launcher and parser, canonical saved config, documented knobs, real receipt consumers and repository-external cwd run. Installed model environments are not certified. |
+| D1, D7 | PASS | Launcher/parser and the recorded repository-external CPU run; installed model environments are not certified. |
+| D2, D6 | FAIL at reviewed `75e4d23` | Earlier canonical fixture runs did not establish baseline-saved-config reload or live XMix parameter consumption. Both real caller paths failed independent review and are corrected below. |
 | D4 | BLOCKED | Compose field hints and partial-overlay checks are migrated; interactive and Bash/Zsh completion round trips are not run. |
 | D3, D5, E1–E9 | N/A | Repeat/device seed assignment and installation are unchanged; no scientific comparison, success-rate claim or scientific structure bundle. Targeted known worker files are read only as acceptance/debug evidence; no private structset scan. |
-| F1–F6, G1–G3, G6 | PASS | Within this scope: coherent owner migration, retained active worktree, scoped commit, existing docs, real positive/negative checks and explicit unresolved items. |
+| F1–F3, G1, G3 | PASS | Existing owners, retained active worktree, scoped implementation commit and recorded real positive/negative checks. |
+| F4–F6, G2, G6 | FAIL at reviewed `75e4d23` | The caller/variant/reference audit was incomplete; broad PASS claims exceeded the executed fixtures. Historical commands and failures are retained, with corrected coverage and native limits recorded below. |
 | G4 | N/A | No subagents or GPU/cluster dispatch. |
 | G5 | PASS | The operator reported the prior agent's HTTP 503 and loss of its replacement handle. Existing diffs, logs and receipts were inspected before continuing; new CPU checks use separate run directories. No unknown native request was replayed. The 503 is an agent-service failure reported by the operator, not a model result. |
 
@@ -223,6 +226,129 @@ not silently passed.
 Legacy direct paths/partial structure mappings, DPLM post-Mutator composition
 without coordinates, and model-backed durable recovery are explicitly
 unsupported rather than pending hidden fallbacks. Beads stays open for integrator review.
+
+**2026-12-04 independent-review corrections (parent `75e4d23`).** All four
+findings are fixed on the same active `codex/arch-six-initializer` branch.
+The three mechanisms and the existing sampling, native-model, search and
+acceptance algorithms are retained. Evidence is in the existing untracked
+`acceptance/initializer/review-fixes/` directory (`R` below). No unit tests,
+hash checks, subagents, queued jobs or native model calls were used.
+The historical FAIL rows above describe the reviewed head, not the corrected
+CPU results below. Original failures and intermediate checks remain available.
+
+The environment is the existing f102 a13 SIF and JSON-schema site described
+above, with immediate CPU resources, empty CUDA visibility and one thread.
+The exact prefix for the commands below is:
+
+```bash
+/xcf26/zpzeng/.gh_container/envs/_gh_apptainer/bin/apptainer exec --cleanenv --bind /tmp:/tmp \
+  --env 'PATH=/alphafold3_venv/bin:/usr/local/bin:/usr/bin:/bin,PYTHONPATH=/tmp/astrolabe-six/initializer:/xcf26/zpzeng/practice_arena/224_astrolabe_architecture_handoff/config/001_execution_architecture/01_shared_contracts/10_evaluator_stage_real_validation/af3_cli_env/lib/python3.11/site-packages,ASTROLABE_PY=/alphafold3_venv/bin/python,ASTROLABE_RUNTIME_ACTIVE=1,CUDA_VISIBLE_DEVICES=,OMP_NUM_THREADS=1,OPENBLAS_NUM_THREADS=1,MKL_NUM_THREADS=1' \
+  /xcf26/zpzeng/.gh_container/images/GuidedHallucination_af3_licensed_a13_20260722.sif
+```
+
+`ASTROLABE_PY` and `ASTROLABE_RUNTIME_ACTIVE` bind the already selected
+interpreter; they avoid dispatching a second container from a site launcher.
+The initial baseline attempt without them failed during site runtime setup
+because an inherited model mount was unavailable; its log is retained as
+`R/baseline-generate.log`. The corrected baseline run used the same prefix
+with `PYTHONPATH=/xcf26/zpzeng/gitrepo/Astrolabe:<same schema site>`, source
+`7aa2924`, and the absolute baseline launcher and `R/baseline-input.yaml`.
+It exited 0 and actually saved the legacy all-A configuration, including the
+inert default structure block, under
+`R/baseline-runs/review_baseline_all_a/001_run/config.yaml`.
+
+| Required public/CPU reproduction (after prefix) | Exit and observed result | Evidence |
+|---|---|---|
+| `./scripts/astrolabe run --standalone acceptance/initializer/review-fixes/baseline-runs/review_baseline_all_a/001_run/config.yaml --print-config --dry-run` | 0; canonical `sequence_sampling`, `method: aa_set`, `aa_set: A`, empty structure registry and no initial structure selection. | `R/final-baseline-saved.log` |
+| `./scripts/astrolabe run --standalone acceptance/initializer/review-fixes/xmix-canonical.yaml` | 0; real SequenceEvaluator CPU trajectory constructs and calls XMix. The fixture takes its initializer and XMix term directly from the live preset; seed 17, length 12, steps 2. | `R/after-xmix-canonical.log`; `R/runs/review_xmix_canonical/001_run/config.yaml` and `scores.csv` |
+| `/alphafold3_venv/bin/python acceptance/initializer/review-fixes/reference-consumers.py` | 0; actual registered AlignmentProcessor, `mutator_path` and `scores()` all reject strict C→A against 93 A residues with the same actionable mismatch. | `R/final-reference.log` |
+| `./scripts/astrolabe run --standalone acceptance/initializer/review-fixes/mpnn.yaml --print-config --dry-run` | 0; `from_mutator`, alias `initial_mpnn`, `_type: mpnn`, default probability variant is accepted. Unsupported tied/backend variants still exit 2. | `R/final-mpnn.log`; `R/public-previews.json` |
+
+The XMix old-interpolation fixture also runs through the real CPU trajectory:
+`./scripts/astrolabe run --standalone acceptance/initializer/review-fixes/xmix.yaml`
+exits 0 (`R/after-xmix-legacy.log`). Actual `build_mutators` readback via
+`/alphafold3_venv/bin/python acceptance/initializer/review-fixes/xmix-readback.py`
+exits 0 and reports `XMixMutator`, `x_fraction=0.8`, `aa_set=null`, and the
+19 allowed residues (C excluded) for both fixtures. Their saved configs use
+only canonical sampling interpolations. Both original trajectories produced
+`XXQXXXXXWXIX` at initialization and selected zero mutation sites at step 1;
+these establish interpolation consumption and invocation, not nonzero-edit
+or native-model qualification. The absolute canonical command was also run
+from `/tmp` with `--no-chdir`, exit 0 (`R/final-xmix-outside.log`).
+
+The structure probe has five declared controls, all observed: strict mismatch
+at length 93, permissive same-length redesign, length-only mismatch at 92,
+strict exact sequence, and a strict reference cached before changing the
+current sequence to 93 A residues. The three consumers agree in every case.
+The mismatch includes reference `seed_reference`, mapping `C->A`, lengths
+93/93, first difference 1 (M/A), and the instruction to check sequence/mapping
+or explicitly select `length_only` for intentional same-length redesign.
+`R/before-reference-reset.log` preserves the original alignment bypass and
+the cached-score bypass; `R/before-reference.log` retains the initial driver
+failure from omitting the required RuntimeState reset, corrected before use.
+
+**Sibling audit.** The implementation reuses the existing configuration
+normalizer, registry, MPNN factory and shared reference owner. All 63 live
+preset blocks using old modes (including archived paper recipes) now declare
+canonical mechanisms; the only live parameter interpolations are canonical
+XMix references. Two child sampling presets explicitly clear inherited DPLM.
+`/alphafold3_venv/bin/python acceptance/initializer/review-fixes/preset-inventory.py`
+uses the actual composed-config loader and normalizer for all 66 presets
+declaring initializer. `R/presets-before.json` and `R/presets-final.json` have
+identical effective initializer configurations and no errors; the intermediate
+two inheritance failures remain in `R/presets-after.json`. The changed preset
+paths are recorded in `R/migrated-presets.json`.
+
+Searches covered `config`, `docs`, `tests/fixtures`, `astrolabe` and `run.py`.
+Legacy input fields remain in the compatibility defaults, migration boundary
+and fixtures that exercise old inputs/invalid aliases; no fixture contains a
+live interpolation into deleted top-level sampling fields. The explicitly
+unimplemented framework sketch remains a proposal. The RFD3 environment guide
+and structure-initializer diagnostics now use canonical public field names.
+Shared-reference consumers audited are ExistingStructureInitializer, Mutator
+supplemental score projection, AlignmentProcessor, reference-selection score
+construction, and the TM/hotspot/soft-select consumers of that validated score
+snapshot. `source_path` validates sequence policy on each read; lazy named-path
+resolution avoids validating unrelated declarations, and cached `scores()`
+rechecks the source/sequence contract before reuse. No raw shared-reference
+path bypass remains in these consumers.
+
+`/alphafold3_venv/bin/python acceptance/initializer/review-fixes/public-previews.py`
+exits 0 for 22 public CLI cases: 15 MPNN configurations (8 supported variants
+accepted, 7 unsupported or invalid configurations rejected), six active or
+malformed legacy structure requests rejected, and the real saved all-A config
+accepted. The six structure requests change source, chain_map, partial mapping,
+unknown fields, numeric false, or null chain_map separately; none is discarded
+as an inactive default. A real complete legacy source/map still migrates:
+`./scripts/astrolabe run --standalone acceptance/initializer/review-fixes/legacy-active-structure.yaml --print-config --dry-run`
+exits 0 (`R/legacy-active-structure.log`).
+The initial 20-case preview attempt had two incorrect positive expectations:
+logits with the default side-chain context is invalid. Its 18 matching cases
+and two failures are preserved in `R/public-previews-initial.json`; the final
+22 cases retain those rejections and add explicit valid logits controls with
+`ligand_mpnn_use_side_chain_context=0`. They are separate configurations, not
+additional independent scientific samples. No failures were deleted.
+
+| Checklist IDs | Current status | Evidence / boundary |
+|---|---|---|
+| A1, A2, A4, A6 | N/A | No Evaluator projection/output, joint-generator algorithm or search-control change in these review fixes. |
+| A3 | BLOCKED (native); CPU boundary PASS | Real XMix instance/config consumption and MPNN pre-dispatch variant selection above; native MPNN initialization/proposal output is not run. |
+| A5 | BLOCKED (full); in-process guard PASS | Cached strict-score/current-sequence reproduction passes; cross-process content/mapping invalidation is not qualified. |
+| B1 | PASS | Branch/worktree inventory, read-only `bd show Astrolabe-8pm.3.1`, caller/preset/source inventory, retained existing owners. |
+| B2, B3 | N/A | No new backend, task path, registry family or control loop. |
+| B4, B5, C6 | PASS | Four reproductions, full 22-case startup denominator, complete legacy mapping control, and canonical/legacy real XMix consumption. No native dispatch in rejected CLI cases. |
+| C1–C5, C7 | N/A | No lifecycle, resource, performance or recovery changes or claims. |
+| D1, D3–D5 | N/A | No new CLI surface, GPU repeats, completion, installation or bootstrap implementation. Existing installation is not recertified. |
+| D2, D6, D7 | PASS (CPU scope) | 66 composed initializer configs unchanged, actual saved legacy reload, canonical saved XMix interpolations, and repository-external CPU run. |
+| E1–E4, E6–E9 | N/A | Engineering config/coordinate controls only; no scientific batch, benchmark rate, selected structure set or figure delivered. |
+| E5 | PASS | Claims are confined to exact CPU fixtures and preflight; no native-model, speedup or scientific-efficacy claim. |
+| F1, F2 | PASS | Same single owners and active requested branch/worktree; Beads remains open, no merge/push or production entry change. |
+| F3–F6, G1–G3, G6 | PASS | Scoped source/preset/docs changes; four real reproductions and sibling audit; historical claims corrected; `git diff --check` and syntax/document checks recorded in R. |
+| G4, G5 | N/A | CPU-only immediate work, no subagents/cluster/native requests or unknown issued work. |
+
+The remaining native-model, multi-GPU, residency/cleanup, hotspot and durable
+recovery qualification stays with the owners and exit criteria already listed
+above. These four corrections do not establish any of those capabilities.
 
 ### Predocker unification acceptance
 

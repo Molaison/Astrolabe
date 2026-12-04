@@ -55,7 +55,8 @@ types:
 homologies:
   B: ???
 initializer:
-  mode: dplm
+  kind: generator
+  generator: dplm
 exclude_AA:
 - C
 dynamic_binding_site_enabled: false

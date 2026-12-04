@@ -10,10 +10,12 @@ seqs:
   A: 20-30@repeat_1 5-5@loop_1 repeat_1 loop_1 repeat_1 loop_1 repeat_1 loop_1 repeat_1
     loop_1
 initializer:
-  mode: aa_set
-  aa_set:
-    segments:
-      loop_1: GSTNQPD
+  kind: sequence_sampling
+  sampling:
+    method: aa_set
+    aa_set:
+      segments:
+        loop_1: GSTNQPD
 predocker:
   predocker_terms: {}
 mutator:

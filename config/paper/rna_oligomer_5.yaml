@@ -15,7 +15,9 @@ oligo:
 - AAAAA
 homologies: {}
 initializer:
-  mode: random
+  kind: sequence_sampling
+  sampling:
+    method: random
 mutator:
   selector_expression: null
   mutator_terms:

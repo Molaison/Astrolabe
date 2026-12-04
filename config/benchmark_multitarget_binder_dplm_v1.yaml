@@ -17,7 +17,8 @@ homologies:
 
 
 initializer:
-  mode: dplm
+  kind: generator
+  generator: dplm
 
 binding_site:
   AB:

@@ -15,7 +15,9 @@ types:
 seqs:
   A: "80-80"
 initializer:
-  mode: random
+  kind: sequence_sampling
+  sampling:
+    method: random
 evaluator:
   evaluator_terms:
     Alphafold3:

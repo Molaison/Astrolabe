@@ -48,9 +48,17 @@ class MutatorRegistry(OperationOwner):
         return sorted(cls._registry.keys())
 
     @classmethod
-    def supports_structure_initialization(cls, name: str) -> bool:
-        """Read a factory capability without importing its native model owner."""
+    def supports_structure_initialization(cls, name: str, options=None) -> bool:
+        """Read the effective variant's capability without loading native models."""
         key = cls._key(name)
+        if key == "mpnn":
+            from astrolabe.mutator_config import mpnn_mutator_variant
+
+            key = mpnn_mutator_variant(options or {})
+            # LogitMPNN inherits LigandMPNN's initial sequence design method
+            # and capability; the tied ProteinMPNN variant explicitly opts out.
+            if key == "mpnn_logits":
+                key = "ligandmpnn"
         if key in cls._registry:
             return bool(getattr(cls._registry[key], "initialization_from_structure", False))
         # Match startup's source-based inventory until first-party factories

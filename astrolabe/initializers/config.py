@@ -62,6 +62,16 @@ def normalize_initializer(raw, *, legacy_dplm=False):
         raise ValueError("initializer must be a mapping")
     raw = _plain(raw)
     raw = {key: value for key, value in raw.items() if value is not None}
+    # Older saved configs always include this block, even for pure sampling.
+    # Discard only default-valued fields; an explicit structure request must
+    # still participate in mechanism conflict checks or legacy migration.
+    structure = raw.get("structure")
+    inactive_structure = {"source": None, "chain_map": {}, "allow_partial_mapping": False}
+    if isinstance(structure, dict) and all(
+        key in inactive_structure and type(value) is type(inactive_structure[key])
+        and value == inactive_structure[key] for key, value in structure.items()
+    ):
+        raw.pop("structure")
     mode = raw.pop("mode", None)
     kind = raw.get("kind")
     if mode is not None and kind is not None:
@@ -147,6 +157,8 @@ def normalize_initializer(raw, *, legacy_dplm=False):
             raise ValueError("pssm cannot be combined with another sampling method")
         if sampling.get("aa_set") is not None and method not in {"aa_set", "mask_mix"}:
             raise ValueError("aa_set requires aa_set or mask_mix sampling")
+        if method == "aa_set":
+            sampling.setdefault("aa_set", None)
         return {"kind": kind, "sampling": sampling}
     if raw.get("sampling") is not None:
         raise ValueError(f"initializer.kind={kind} cannot also configure sampling")
@@ -276,6 +288,26 @@ def normalize_construction_config(cfg):
     updates = {"initializer": init, "structure_references": references, "reference_selection": selection}
     if mutator is not None:
         updates["mutator"] = mutator
+    # Saved legacy callers can reference the old sampling fields. Translate
+    # those references along with their producer, without retaining aliases.
+    def migrate_sampling_references(value):
+        if isinstance(value, dict):
+            return {key: migrate_sampling_references(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [migrate_sampling_references(item) for item in value]
+        if isinstance(value, str):
+            for key in ("aa_set", "pssm", "mask_fraction", "x_fraction"):
+                old_reference = "${initializer." + key + "}"
+                canonical_reference = "${initializer.sampling." + key + "}"
+                value = value.replace(old_reference, canonical_reference)
+        return value
+
+    updates = migrate_sampling_references(updates)
+    for key, value in raw.items():
+        if key not in updates:
+            translated = migrate_sampling_references(value)
+            if translated != value:
+                updates[key] = translated
     if OmegaConf.is_config(cfg):
         with open_dict(cfg):
             for key, value in updates.items():

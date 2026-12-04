@@ -13,7 +13,9 @@ seqs:
 homologies:
   B: ???
 initializer:
-  mode: random
+  kind: sequence_sampling
+  sampling:
+    method: random
 use_metropolis_acceptance: true
 initial_temperature: 0.03
 enable_pyrosetta: true

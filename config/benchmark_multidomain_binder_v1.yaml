@@ -16,7 +16,8 @@ homologies:
 
 steps: 50
 initializer:
-  mode: dplm
+  kind: generator
+  generator: dplm
 initial_temperature: 0.03
 
 mutator:

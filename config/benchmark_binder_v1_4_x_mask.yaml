@@ -3,16 +3,20 @@ defaults:
   - _self_
 
 initializer:
-  mode: x_mix
-  x_fraction: 0.8
+  kind: sequence_sampling
+  generator: null  # Clear the parent preset's DPLM selection.
+  sampling:
+    method: aa_set
+    x_fraction: 0.8
+    aa_set: null
 
 
 mutator:
   mutator_terms:
     x_mask:
       _type: XMix
-      x_fraction: ${initializer.x_fraction}
-      aa_set: ${initializer.aa_set}
+      x_fraction: ${initializer.sampling.x_fraction}
+      aa_set: ${initializer.sampling.aa_set}
 
 loss:
   loss_terms:

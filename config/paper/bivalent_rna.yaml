@@ -819,7 +819,9 @@ homologies:
       - 95
   C: *id001
 initializer:
-  mode: random
+  kind: sequence_sampling
+  sampling:
+    method: random
 mutator:
   selector_expression: null
   mutator_terms:

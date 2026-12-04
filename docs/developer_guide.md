@@ -585,6 +585,11 @@ initializer:
 
 `random`、`aa_set`、`mask_mix`、`pssm` 是同一采样机制的参数。
 `all_a` 对应 `aa_set: A`；`x_mix` 对应 `aa_set` 的 `x_fraction`。
+预设和调用方只引用 `initializer.sampling.aa_set/x_fraction/mask_fraction/pssm`。
+例如 XMix 使用 `${initializer.sampling.x_fraction}` 和 `${initializer.sampling.aa_set}`；
+`aa_set: null` 表示沿用允许的随机字母表。迁移边界同时翻译旧保存配置中的对应插值，
+不保留另一组顶层参数。旧配置的 `structure: {source: null, chain_map: {}, allow_partial_mapping: false}`
+不选择结构机制；非默认 source、chain_map、allow_partial_mapping 或未知字段仍须迁移或报冲突。
 采样继续使用 run seed 和已有 numeric Segment 构造的 RNG，不创建第二个 seed owner。
 `mask_mix` 保留原有按 protomer 取固定 mask 数的逻辑，`x_fraction` 是逐位置 Bernoulli 概率。
 只有数值长度声明的可变蛋白 segment 被采样；fixed、locked、PTM 和 covalent endpoint
@@ -654,6 +659,12 @@ Predocker 的 `align(<seed_reference>, AB, by={X,A})` 和 reference gate/soft-se
 `structure_start.py` 不再拥有状态或循环，只保留旧 score-context import 的委托。
 `from_mutator` 在构建原生 Mutator 前也通过共享引用核对链、长度及 `sequence_policy`；
 `strict` 要求当前初始序列相同，`length_only` 允许在相同长度的骨架上重新设计序列。
+每次消费共享引用都核对当前序列，包括 alignment 取得 named path 和 `scores()` 返回已缓存的坐标；
+严格模式下的序列差异统一报告引用 ID、chain→protomer 映射、两侧长度、首个差异和修正动作。
+未使用的引用不因另一个 alignment 请求而提前加载或校验。
+初始化能力按合并默认值和 alias 后的实际 Mutator 变体检查：`mpnn` 的默认
+`multistate: probability` 使用 LigandMPNN，`logits` 继承相同初始序列接口；
+两者仍须满足各自参数约束，`tied` 的 ProteinMPNN 变体不支持该初始化接口。
 原有 USalign 双向归一化 TM-score、hotspot expression 和阈值公式、稳定 candidate-index
 排序、decision-context 字段继续由 `reference_selection.py` 消费，不是配置占位。
 Soft-select 需要发布 candidate scores 的 AF3/Protenix 路径；sequence-only evaluator 不能提供 TM 坐标。

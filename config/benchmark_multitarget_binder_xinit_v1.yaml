@@ -17,8 +17,11 @@ homologies:
 
 
 initializer:
-  mode: mask_mix
-  mask_fraction: 0.99
+  kind: sequence_sampling
+  generator: null  # Clear the parent preset's DPLM selection.
+  sampling:
+    method: mask_mix
+    mask_fraction: 0.99
 
 evaluator:
   evaluator_terms:

@@ -16,7 +16,8 @@ homologies:
   C: ???
 enable_pyrosetta: true
 initializer:
-  mode: dplm
+  kind: generator
+  generator: dplm
 evaluator:
   evaluator_terms:
     Alphafold3:

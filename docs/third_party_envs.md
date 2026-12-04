@@ -629,11 +629,12 @@ absolute interpreter symlinks it binds the venv, its original shebang path, and
 the uv base interpreter prefix; resolving the symlink to a bare base Python
 would lose Foundry's site-packages and is rejected by the runtime smoke.
 
-`initializer.mode: rfd3` invokes RFD3 in that isolated environment, writes the
-generated PDB under the run's `structures/rfd3_initializer/` directory, and then
-passes it to `initializer.sequence_designer`. The sequence designer is a normal
-mutator alias, typically `_type: LigandMPNN` with `model_type: protein_mpnn` or
-`ligand_mpnn`. The nested `initializer.rfd3.specification` accepts native RFD3
+`initializer: {kind: generator, generator: rfd3}` invokes RFD3 in that isolated
+environment and writes the generated PDB under the run's
+`structures/rfd3_initializer/` directory. Set `initializer.mutator` to compose
+a normal Mutator alias after generation, typically `_type: mpnn` with
+`model_type: protein_mpnn` or `ligand_mpnn`. Without that alias, RFD3 must
+provide its native sequence head. The nested `initializer.rfd3.specification` accepts native RFD3
 fields. Astrolabe fills missing length/contig fields from `seqs`, maps fixed `+` motifs
 through `motif_map` or an unambiguous input-sequence match, and preserves fields
 such as `select_hotspots`, `select_fixed_atoms`, and `infer_ori_strategy`.

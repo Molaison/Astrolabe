@@ -96,6 +96,21 @@ def effective_mutator_fields(term):
     return fields
 
 
+def mpnn_mutator_variant(term):
+    """Select the effective canonical MPNN class before native initialization."""
+    mode = term.get("multistate", "probability")
+    variants = {
+        "probability": "ligandmpnn",
+        "logits": "mpnn_logits",
+        "tied": "multistateproteinmpnn",
+    }
+    if not isinstance(mode, str) or mode not in variants:
+        raise ValueError("MPNN multistate must be probability, logits or tied.")
+    if mode != "tied" and ("state_betas" in term or "translation_x" in term):
+        raise ValueError("MPNN state_betas and translation_x require multistate: tied.")
+    return variants[mode]
+
+
 MEMBRANE_SELECTOR_MUTATORS = MPNN_PROPOSAL_TYPES | {"dynamicmpnn"}
 
 MOTIFBREAKER_SELECTOR_DEFAULTS = {

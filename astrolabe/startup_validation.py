@@ -531,6 +531,7 @@ def validate_startup_config(
     resource_literals = {}
     active_evaluators = []
     active_mutators = []
+    active_mutator_configs = {}
     active_alignments = {}
     active_predocker_aliases = set()
     active_loss_names = set()
@@ -698,6 +699,7 @@ def validate_startup_config(
                     errors.append(f"{path}: {exc}")
             if family == "mutator":
                 active_mutators.append((alias, kind, resolved))
+                active_mutator_configs[alias] = merged_cfg
                 if kind.strip().lower() not in mutator_names:
                     errors.append(f"{path}._type: unknown mutator {kind!r}")
                 chain = resolved.get("predocker")
@@ -877,10 +879,17 @@ def validate_startup_config(
             if alias not in selected["mutator"]:
                 errors.append(f"initializer.mutator: unavailable alias {alias!r}")
             else:
-                kind = str((terms_by_family["mutator"].get(alias) or {}).get("_type", "")).lower()
                 from astrolabe.mutators.registry import MutatorRegistry
-                if not MutatorRegistry.supports_structure_initialization(kind):
-                    errors.append(f"initializer.mutator: {kind!r} does not declare initialization from structure")
+                effective = active_mutator_configs.get(alias)
+                if effective is not None:
+                    kind = str(effective["_type"]).lower()
+                    if not MutatorRegistry.supports_structure_initialization(kind, effective):
+                        variant = (f", multistate={effective.get('multistate', 'probability')!r}"
+                                   if kind == "mpnn" else "")
+                        errors.append(
+                            f"initializer.mutator: {kind!r}{variant} "
+                            "does not declare initialization from structure"
+                        )
         if initializer.get("generator") == "dplm":
             from astrolabe.initializers.config import dplm_runner_configuration
             dplm_runner_configuration(cfg, resolve=False)

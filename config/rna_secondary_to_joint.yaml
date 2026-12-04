@@ -16,7 +16,9 @@ types:
   A: rna
 oligo: [AA]
 initializer:
-  mode: random
+  kind: sequence_sampling
+  sampling:
+    method: random
 
 # These are illustrative settings, not a calibrated design criterion.
 rna_secondary:

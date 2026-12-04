@@ -36,9 +36,11 @@ homologies:
   B: ???
   C: ???
 initializer:
-  mode: x_mix
-  x_fraction: 1.0
-  aa_set: null
+  kind: sequence_sampling
+  sampling:
+    method: aa_set
+    x_fraction: 1.0
+    aa_set: null
 mutator:
   selector_expression: null
   mutator_terms:

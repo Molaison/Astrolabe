@@ -32,7 +32,9 @@ homologies:
   A: null
   B: null
 initializer:
-  mode: random
+  kind: sequence_sampling
+  sampling:
+    method: random
 mutator:
   mutator_terms:
     ligandmpnn:

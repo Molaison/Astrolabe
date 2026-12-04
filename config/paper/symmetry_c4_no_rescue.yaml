@@ -9,8 +9,8 @@ seqs:
 homologies:
   A: null
 initializer:
-  mode: dplm
-  aa_set: null
+  kind: generator
+  generator: dplm
 predocker:
   predocker_terms: {}
 mutator:

@@ -55,7 +55,9 @@ types:
 homologies:
   B: ???
 initializer:
-  mode: random
+  kind: sequence_sampling
+  sampling:
+    method: random
 exclude_AA:
 - C
 dynamic_binding_site_enabled: false

@@ -13,7 +13,8 @@ seqs:
 homologies:
   B: ???
 initializer:
-  mode: dplm
+  kind: generator
+  generator: dplm
 use_metropolis_acceptance: false
 enable_pyrosetta: true
 mutator:
