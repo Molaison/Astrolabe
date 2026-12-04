@@ -56,22 +56,27 @@ def _provider_spec(module, name, skip):
         path = Path(importlib.util.find_spec(module).origin)
     spec = source_function_spec(str(path), name, skip)
     types = dict(spec.parameter_types)
+    elements = {}
     for parameter in spec.signature.parameters:
         if parameter in {"chain", "protomer", "complex", "source", "partner", "ids", "names", "ligand_targets"}:
             types[parameter] = (STRING, SEQUENCE, NONE)
+            elements[parameter] = (STRING,)
         elif parameter in {"name", "alias", "motif", "sec_struct_sign", "binder_chain", "partner_chain", "term", "metric"}:
             types[parameter] = (STRING,)
         elif parameter == "cdr_proto_name":
             types[parameter] = (STRING, SEQUENCE)
+            elements[parameter] = (STRING,)
         elif name == "bfactor" and parameter in {"lower_bound", "upper_bound"}:
             types[parameter] = (NUMBER, NONE)
         elif parameter == "indices":
             types[parameter] = (INTEGER, STRING, SEQUENCE, NONE)
+            elements[parameter] = (INTEGER,)
         elif parameter in {"min_sasa", "minimum", "min_energy"}:
             types[parameter] = (NUMBER, NONE)
         elif parameter == "options" and spec.signature.parameters[parameter].kind.name != "VAR_KEYWORD":
             types[parameter] = (MAPPING,)
-    return replace(spec, parameter_types=tuple(types.items()))
+    return replace(spec, parameter_types=tuple(types.items()),
+                   parameter_element_types=tuple(elements.items()))
 
 
 def _validate_selector_call(node):

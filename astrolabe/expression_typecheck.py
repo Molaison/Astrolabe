@@ -60,10 +60,15 @@ def literal_type(value):
     if isinstance(value, str):
         return STRING
     if isinstance(value, (list, tuple, set, frozenset)):
+        for item in value:
+            literal_type(item)
         return SEQUENCE
     if isinstance(value, dict):
+        for key, item in value.items():
+            literal_type(key)
+            literal_type(item)
         return MAPPING
-    return ANY
+    raise TypeError(f"unsupported literal type {type(value).__name__}")
 
 
 def expression_source(value, *, path):
@@ -88,7 +93,9 @@ class FunctionSpec:
     validate: Callable | None = None
     minimum_args: int = 0
     single_argument_types: tuple[str, ...] | None = None
-    sequence_element_types: tuple[str, ...] | None = None
+    parameter_element_types: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    nested_parameters: tuple[str, ...] = ()
+    result_type: Callable | None = None
 
 
 @dataclass(frozen=True)
@@ -154,7 +161,10 @@ class ExpressionChecker:
                 fail("E_TYPE", "expression constants must be finite")
             if self.contract.selection and (node.value is None or type(node.value) is bool):
                 return SELECTION
-            return literal_type(node.value)
+            try:
+                return literal_type(node.value)
+            except TypeError as exc:
+                fail("E_TYPE", str(exc))
         if isinstance(node, (ast.Name, ast.Attribute)):
             name = dotted_name(node)
             result = self.inputs.get(name)
@@ -185,6 +195,7 @@ class ExpressionChecker:
             except TypeError as exc:
                 fail("E_PARAMETER", f"{name}(): {exc}; expected {name}{function.signature}")
             parameter_types = dict(function.parameter_types)
+            element_types = dict(function.parameter_element_types)
             for parameter, argument in bound.arguments.items():
                 kind = function.signature.parameters[parameter].kind
                 expected = parameter_types.get(parameter, (ANY,))
@@ -198,7 +209,10 @@ class ExpressionChecker:
                             literal = ast.literal_eval(item)
                         except (ValueError, TypeError):
                             fail("E_PARAMETER", f"{name}(): {parameter} must be a literal")
-                        actual = literal_type(literal)
+                        try:
+                            actual = literal_type(literal)
+                        except TypeError as exc:
+                            fail("E_TYPE", str(exc))
                         if isinstance(literal, float) and not math.isfinite(literal):
                             fail("E_PARAMETER", f"{name}(): {parameter} must be finite")
                         if isinstance(literal, str) and (not literal.strip() or literal == "???"):
@@ -206,19 +220,34 @@ class ExpressionChecker:
                     else:
                         actual = infer(item)
                     require(actual, expected, f"{name}().{parameter}")
-                    if function.sequence_element_types and isinstance(item, (ast.List, ast.Tuple, ast.Set)):
-                        def check_elements(container):
-                            for element in container.elts:
-                                if isinstance(element, (ast.List, ast.Tuple, ast.Set)):
-                                    check_elements(element)
+                    if parameter in element_types and isinstance(item, (ast.List, ast.Tuple, ast.Set)):
+                        def check_elements(container, context):
+                            for index, element in enumerate(container.elts):
+                                element_context = f"{context}[{index}]"
+                                if parameter in function.nested_parameters and isinstance(element, (ast.List, ast.Tuple, ast.Set)):
+                                    check_elements(element, element_context)
                                 else:
-                                    require(infer(element), function.sequence_element_types, f"{name}().{parameter} element")
-                        check_elements(item)
+                                    if function.literal_arguments:
+                                        try:
+                                            element_type = literal_type(ast.literal_eval(element))
+                                        except TypeError as exc:
+                                            fail("E_TYPE", str(exc))
+                                    else:
+                                        element_type = infer(element)
+                                    require(element_type, element_types[parameter], element_context)
+                        check_elements(item, f"{name}().{parameter}")
             if function.validate is not None:
                 try:
                     function.validate(node)
                 except (ValueError, TypeError, SyntaxError) as exc:
                     fail("E_PARAMETER", f"{name}(): {exc}")
+            if function.result_type is not None:
+                try:
+                    return function.result_type(bound.arguments, infer)
+                except ExpressionTypeError:
+                    raise
+                except (TypeError, ValueError) as exc:
+                    fail("E_TYPE", f"{name}(): {exc}")
             return function.output_type
         if isinstance(node, (ast.List, ast.Tuple, ast.Set)) and not self.contract.selection:
             for item in node.elts:
@@ -245,6 +274,15 @@ class ExpressionChecker:
                 return STRING
             require(left, SCALAR, "arithmetic")
             require(right, SCALAR, "arithmetic")
+            if left in (INTEGER, BOOLEAN) and right in (INTEGER, BOOLEAN):
+                if isinstance(node.op, ast.Pow):
+                    try:
+                        exponent = ast.literal_eval(node.right)
+                    except (ValueError, TypeError):
+                        return NUMBER
+                    return INTEGER if isinstance(exponent, int) and exponent >= 0 else NUMBER
+                if not isinstance(node.op, ast.Div):
+                    return INTEGER
             return NUMBER
         if isinstance(node, ast.BoolOp):
             values = [infer(item) for item in node.values]
@@ -256,7 +294,7 @@ class ExpressionChecker:
             if len(set(values)) == 1:
                 return values[0]
             if all(value in NUMERIC for value in values):
-                return NUMBER
+                return INTEGER if all(value in (INTEGER, BOOLEAN) for value in values) else NUMBER
             fail("E_TYPE", f"boolean operands disagree: {' and '.join(values)}")
         if isinstance(node, ast.UnaryOp):
             result = infer(node.operand)
@@ -267,7 +305,7 @@ class ExpressionChecker:
                 return BOOLEAN
             if isinstance(node.op, (ast.UAdd, ast.USub)) and not self.contract.selection:
                 require(result, SCALAR, "unary arithmetic")
-                return NUMBER
+                return INTEGER if result in (INTEGER, BOOLEAN) else NUMBER
         if isinstance(node, ast.Compare) and not self.contract.selection:
             left = infer(node.left)
             for op, item in zip(node.ops, node.comparators):
