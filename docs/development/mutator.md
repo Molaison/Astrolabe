@@ -265,6 +265,24 @@ f102 即时 CPU，`Astrolabe_a13_schema_runtime_20261118.sif` 的
 | F2–F3、G4、G6 | PASS。隔离分支 `codex/restore-membrane-composition-audit`；`git diff --check`；仅 f102 即时 CPU，没有推理或生产变更。 |
 | A1–A6、C1–C7、D3–D5、E4、E7、E9、G5 | N/A。在已保留材料上复算，不引入新的模型请求、安装、科学筛选或续跑，不交付新结构。 |
 
+<a id="guided-membranempnn"></a>
+
+## 引导式 MembraneMPNN
+
+在 `mutator.mutator_terms` 选择 `_type: MembraneMPNN`，将 alias 配为
+阶段唯一的 Mutator。提供可读的全长定向 `membrane_reference`，
+`membrane_reference_chain` 默认为 `A`。使用 LigandMPNN 原生
+`per_residue_label_membrane_mpnn` 权重，默认温度 0.1、每轮 20 个原生样本，
+最多 `membrane_rounds: 12` 轮。五层频率使用随组件登记的冻结参考。
+
+`position_selector` 只缩小可编辑掩码；膜标签由参考框架和表面坐标计算，
+不是 NeMO 的全局 0/1 标签。固定、锁定、PTM 和选择器排除的位点不可编辑，
+但可计入原表面组成分母。阶段 `mutation_num` 必须覆盖合并后的全部可编辑位点；
+不足时报不可行，不采样。每次只发布一个同时通过五层和十个窗口的完整原生样本，
+不把样本截成符合预算的局部改动。没有通过样本时保留不可行原因，不返回近似样本。
+本组件不接受 proposal 批组合、概率混合或持久恢复，不替代原 raw NeMO。
+见[实际入口与原 BL1 回执](06_unified_framework_implementation.md#remaining-archive-restoration)。
+
 ## Daemon 与逐步验收
 
 **所有统一后的 Mutator，包括纯 CPU MCMC，都通过 daemon 请求执行。** 复用已有家族 owner 和资产；不为每个 alias 或每个候选重新启动进程、加载模型。回执关联请求、实际输入、编辑/分布及失败状态。调用方负责聚合、抽样、预算核对及交给 Trial；daemon 不提交候选。已发请求结果未知时按当前 owner 的恢复规则处理，不冒充空结果或自动重复抽样。

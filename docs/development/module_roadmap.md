@@ -52,7 +52,7 @@ Beads 的 `Astrolabe-izo` 有 78 个子工单，76 个已关闭，`.54` 阻塞�
 | 01 | 配置预检、执行和保存采用同一选中组件与搜索路由 | 通过 | 历史 CPU 验收保存配置重读仍选中 Dummy、seed 17。当前搜索选择为唯一 `search.algorithm`；旧 owner 报错并按[迁移表](../developer_guide.md#search-algorithms)显式编辑。[配置路由](../../astrolabe/configuration.py) |
 | 02 | 候选保留共享变量、物理链副本和工作状态身份 | 通过 | typed 教程在两份状态共享序列赋值，固定尾段保持不变。普通 CPU 轨迹两条链同一共享位置同步变化，独立编辑数为 1。[typed 教程](../../examples/02_composable_sequence_search.py) · [Trial 回放](../../verification/trial/proposal-supply.md) |
 | 03 | 同一 typed Trial 可由多种策略调用 | 通过 | 正式 `DesignRun` CPU 示例跑通 trajectory、beam、population。已完成的 beam 可重新读取同一选择。[组合接口](../../astrolabe/design/composition.py) · [示例](../../examples/02_composable_sequence_search.py) |
-| 04 | 各家族的初始化、结构变换、选取、conditioning、packing 和提案可组成完整 typed 任务 | 实现不完整 | 归档 `audit-04-sol` 的 `135dfc1`／`42cb5d3` 曾通过固定序列的 CPU 几何组合和 Rosetta repack，原生 packed 提案和联合验收仍缺。公开配置使用现已退役的 `search.owner`；不恢复第二个搜索选择器。[目标用法](05_unified_framework_usage.md) · [运行 factory](../../astrolabe/configuration.py) |
+| 04 | 各家族的初始化、结构变换、选取、conditioning、packing 和提案可组成完整 typed 任务 | 固定归档路径已迁入；原生联合路径未验收 | `stages.default.trial.type: repeat_design` 接入现有 sequential／beam；单体、C3、Rosetta repack 通过。未恢复退役的 `search.owner`、AF3 typed 初猜或 LigandMPNN 原生 packed 提案。[用法](05_unified_framework_usage.md#fixed-archive-repeat_design) · [复验](06_unified_framework_implementation.md#remaining-archive-restoration) |
 | 05 | 默认轨迹、直接组合、branch 和 collection 共用搜索驱动 | 通过 | Dummy/Sequence 的 `execution.json` 记录 `astrolabe.design.coordinator`。兼容入口和 branch/collection 从配置或 `ControlRun` 汇入 `drive()`。[入口矩阵](07_repository_control_audit.md) · [驱动](../../astrolabe/design/coordinator.py) |
 | 06 | 含普通提案批和 Predocker 的轨迹可跨进程恢复，保留父状态、RNG 和请求 | 15/16，活 Pose 阻塞 | MCMC/XMix CPU 预取及 Sequence 有序评价共用 Runtime。普通 ProteinMPNN、活阶段 gate、AF3 GPU、HADDOCK3 动态位点与缓存、按原生排名建立的 Vina 多 pose 缓存、定长和变长 RFD4 均有跨进程对照。Vina 场景 07 冷恢复沿用原 bank，领取顺序与连续运行一致，零新增 Vina 调用。活 Pose 场景 09 等待同修订的原生序列化构建与往返验收，由 `Astrolabe-izo.85` 跟踪。[恢复合同和验收](../architecture_convergence.md#ordinary-trajectory-recovery) |
 
@@ -134,9 +134,10 @@ Beads 的 `Astrolabe-izo` 有 78 个子工单，76 个已关闭，`.54` 阻塞�
 | `c99d02b`：SQLite checkpoint 打包与重开 | 恢复到 DataStore。目录仍是新运行默认；两种布局实跑重开且不新增提案或评价。[台账](06_unified_framework_implementation.md#archived-checkpoint-storage) |
 | `534e15f`、`a283923`：注册类型的 posthoc refold 与 Protenix 请求范围坐标 | 恢复注册派发和归档边界；当前主线的原生模型多样本仍未复跑。[台账](08_evaluator_score_execution.md#refold-core-samples) |
 | `1b6cfa2`：离线膜组成 | 恢复公开 `posthoc membrane-composition`。两批原生统计均复算；原始 NeMO 全局标签保留。[台账](mutator.md#membrane-composition-replay) |
-| 旧引导式 MembraneMPNN、NeMO/LigandMPNN/AF3 联合反馈、OPM 参考重建 | 有原 BL1 实跑，不等于当前 raw NeMO。前两项依赖旧 LigandMPNN 原生 batch statistics、固定掩码和独立反馈控制；须先在当前 Mutator／Trial 验收同一批次的样本身份、预算和停止语义。参考重建器未恢复；本次仅消费原冻结参考，不重新抓取或生成参考分布。 |
-| `135dfc1`、`42cb5d3`：typed repeat design | 未恢复旧配置入口；见第 04 项。需在现行 typed Trial 下显式装配，不绕过 `search.algorithm`。 |
-| `8103e85`：Boltz-1／RF3 样本物理轴 | 两个后端各两原生样本的历史证据在归档 `audit-15` 的 `evidence/15/README.md`。完整原始验收目录已不在登记位置，本次未把旧侧车捕获移入现行 adapter；需在固定原生布局复验逐样本坐标和 PAE／PDE 的同源物理轴，不能按矩阵形状补标签。 |
+| 引导式 MembraneMPNN | 恢复到原生独占 Mutator；原 BL1 冻结参考、设计掩码及第二轮选中序列复现。[边界](mutator.md#guided-membranempnn) |
+| NeMO/LigandMPNN/AF3 联合反馈、OPM 参考重建 | 未迁入；不把原项目调度器当作普通 Mutator，不重新抓取参考。现行 raw NeMO 仍只用原生全局标签。 |
+| `135dfc1`、`42cb5d3`：typed repeat design | 已迁入，使用现行 Trial 和 `search.algorithm`，见第 04 项。 |
+| `8103e85`：Boltz-1／RF3 样本物理轴 | 已迁入并按原单链配置核对各两份原生样本。CIF 原子身份、PAE／PDE 两条物理轴及冷读沿用原生对应，不按矩阵形状补标签。[复验](06_unified_framework_implementation.md#remaining-archive-restoration) |
 | 已有主线等价能力 | ESMFold2 MSA／链级 pTM／样本坐标（`ccd952f`、`2dc7df4`、`c912ffe`）、AF2 物理链标签（`0f7455b`）、HiPAE 配对复折叠（`009af73`）、Predocker 逐步坐标（`a45fce5`）、RF3 全准备控制（`939e4bb`）、逐通道 HOLE（`a8aaf65`）已到对应消费者，不重复合并。 |
 
 该复查没有切换生产入口；也没有启用未发布的搜索算法、把待验收的性能实验当作

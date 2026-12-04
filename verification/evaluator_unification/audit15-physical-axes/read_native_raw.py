@@ -80,7 +80,15 @@ def examine(catalog_path, backend):
                 raise ValueError("Retained sample does not contain the original 167 atoms / 20 physical residues")
             native_coordinates.append(atoms)
             metrics = {metric.name: metric for metric in sample.metrics}
-            pair_shapes = {}
+            local, = [metric for metric in metrics.values()
+                      if metric.name in {"plddt", "token_plddt", "residue_plddt"}]
+            local_axis, = local.axes
+            local_values = runtime.data.get(local.values, ArrayCodec())
+            if ([(label.chain_id, label.residue_index) for label in local_axis.labels] != expected_labels
+                    or local_values.shape != (20,) or not np.isfinite(local_values).all()
+                    or local.unit != "fraction" or ((local_values < 0) | (local_values > 1)).any()):
+                raise ValueError(f"{sample.key}: pLDDT is not bound to the physical residue axis")
+            shapes = {"plddt": list(local_values.shape)}
             for pair in ("pae", "pde"):
                 metric = metrics[pair]
                 labels = [[(label.chain_id, label.residue_index) for label in axis.labels]
@@ -89,7 +97,7 @@ def examine(catalog_path, backend):
                 if (labels != [expected_labels, expected_labels] or values.shape != (20, 20)
                         or not np.isfinite(values).all() or metric.unit != "angstrom"):
                     raise ValueError(f"{sample.key}: {pair} is not bound to both physical axes")
-                pair_shapes[pair] = list(values.shape)
+                shapes[pair] = list(values.shape)
             representative_difference = None
             if sample.key == state.selected:
                 if set(atoms) != set(selected_coordinate):
@@ -102,7 +110,7 @@ def examine(catalog_path, backend):
                 if representative_difference > limit:
                     raise ValueError("Selected raw and delivered representative coordinates differ")
             rows.append({"native_id": sample.key.native_id, "native_seed": sample.key.seed,
-                         "atoms": len(atoms), "axes": pair_shapes,
+                         "atoms": len(atoms), "axes": shapes,
                          "axis_domain": "A:1..20",
                          "selected": sample.key == state.selected,
                          "representative_max_component_difference_angstrom": representative_difference})

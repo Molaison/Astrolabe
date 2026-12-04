@@ -85,6 +85,26 @@ Configuration supplies root/round sample identities and validates artifact multi
 `measurement_view(metric, runtime.data).between(left, right, left_axis='left_site', right_axis='right_site').reduce(reduction)` selects ordered mapped axes. Unique names distinguish equal kinds; subject/mapping mismatch fails. Partial/unavailable data uses explicit status/masks, never zero. Region-in-complex selection differs from extracting a region and recomputing its SASA. Raw measurements remain immutable; reductions produce derived identity/provenance.
 New operations register descriptors, typed request/result codecs, requirements and private adapters at their actual family owner. Adding a chemical conditioner or gradient method does not edit Runtime, Trial or an Intent enum. A real gradient adapter owns live tensors and bounded lifetime internally; absent capability fails preflight. No speculative universal gradient session is exposed. Independent tables have shared typed sampling operations; joint/AR/direct proposals return Proposals. Packing, probability mixture and log fusion are distinct registered operations, with applied-transform identity and decoding-boundary checks.
 
+## Fixed-archive repeat_design
+
+Run the three-residue example from a source checkout with Gemmi installed:
+`astrolabe run --standalone examples/03_repeat_design_archive.yaml`. Choose an
+unused `out_dir` for a new run; `--dry-run` shows the selected component contracts.
+The single stage declares `trial.type: repeat_design` and `mutation_num: 0`:
+physical chain occurrences may share one fixed sequence variable. No
+`search.owner` is used. For `search.algorithm: sequential`, `steps` includes the root
+and counts whole Work items. For `beam`, set `max_generations` and
+`max_evaluations` explicitly; the latter includes the root and every
+`trial.rounds` prediction per admitted Work. An incomplete Work cannot be selected.
+
+The run records `config.yaml`, `provenance.json`, `repeat_design.json`,
+`selected.json` and the Runtime journal. Use `recovery.mode: durable` and
+`recovery.resume: true` for sequential continuation; use `search.resume: true`
+for beam, with the original output path and scientific settings. Archive replay
+and fixed-sequence Rosetta `repack` are registered; Rosetta `repack` still rejects
+resume without portable native state. This recipe does not dispatch AF3 initial
+guesses or native LigandMPNN packed proposals.
+
 ## Two-round crash/resume contract
 1. Preflight records every possible component/capability and codecs before loading. Root, work-entry candidate/history/RNG and policy checkpoint are durable.
 2. Round 0 completes: each named call durably commits typed output and RNG receipt before returning. Budget reservations/issue/terminal transitions share one runtime owner.

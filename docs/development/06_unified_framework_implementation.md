@@ -191,6 +191,116 @@ profiling.enabled=false，让当前恢复入口能核实无权重的组件清单
 | F2、F3、G4、G6 | PASS。隔离分支 codex/restore-archived-capabilities，只提交本次负责的文件；使用本机即时 CPU，未修改其他运行或工作树。核对命令 git diff --check、git status --short 及本地 main 祖先。 |
 | A1–A6、C1–C5、D3–D5、E2–E4、E6–E9 | N/A。没有改变搜索、模型、样本或评分合同，不交付科学预测、结构批次或性能结果。 |
 
+<a id="remaining-archive-restoration"></a>
+
+## 2026-12-05 · repeat_design、引导式 MembraneMPNN 与原生物理轴
+
+归档源是 `135dfc1`／`42cb5d3`（typed repeat design）、
+`1b6cfa2`（引导膜组成）和 `8103e85`（逐样本物理轴）。以
+`1e78c36a` 对照归档补丁、现有注册表及消费者，合并候选还保留
+`8dcad4ba` 引入的共用 RF3 stdio 控制。该主线提交将两段未解冲突
+写进 `astrolabe/cli.py`，两次 Uplift 启动在创建模型前均报语法错误。
+修复后只保留 `b3ac720c` 迁移后的 `posthoc refold-export`／`refold-run`
+及注册后端，不复活旧 DB 一键 CLI 或解释器提示文件。另有一处启动表达式校验
+仍引用已移除的 `source_specs`，改为读取同轮启动使用的 `loss_index()`；
+两次同源失败的回执同样保留在 `integration/*-attempt2.json`，未发出模型请求。
+
+完整证据在 `/tmp/astrolabe-remaining-restore.kJ3AA1/evidence`。CPU 与 GPU 验收均使用 f102 即时资源，
+主程序 Python 为
+`Astrolabe_a13_schema_runtime_20261118.sif:/alphafold3_venv/bin/python`；
+RF3 继续使用原 stock Foundry 独立解释器。所有路径指向验证目录或只读原输入，
+未提交生产作业。
+
+### 固定归档 repeat_design
+
+入口为 `astrolabe run --standalone CONFIG`。配置选
+`stages.default.trial.type: repeat_design`，由现行 `DesignRun`、
+`Runtime`、sequential/beam 预算和各家族注册操作执行。样例用一个两轮 Work，
+算上根评价共 3 次评价、22 次带 RNG 回执的调用。C3 中 A/B/C 共 216 残基，
+共享一个固定序列变量；packing 映射选中 A:2、B:2、C:2，以 B:2 为锚。
+
+| 实际配置或控制 | 审查结果 |
+| --- | --- |
+| 三残基 PDB，sequential，seed 17 | 质心距 3.8／5.8／7.8 Å；完成后以 `recovery.resume=true` 重开，仍是原 22 次调用，改变平移参数拒绝。 |
+| `01_C3_seed2503_step024_reference.cif`，beam，seed 17 | 质心距 0.89290149／2.47846184／4.41455242 Å。 |
+| 同 C3，固定序列 PyRosetta 2026.3 repack | 两轮 216 个 Cα 最大坐标位移为 0 Å；每轮 792 个共有侧链原子中 702 个移动超过 0.01 Å。只验证几何和门槛，不声称 Rosetta 能量逐值重放。高能量门槛对照两轮为 `threshold_skipped`，公开 resume 拒绝无可移植原生状态。 |
+| 归档 evaluator 未启用 `coordinate_frame` | 可选时两轮均保留显式 skip，质心距 3.8／3.8／3.8 Å；必需时退出 2，不创建已完成运行。 |
+| C3 的 beam 预算改为 2 | 退出 2，因为根和一份两轮 Work 至少需要 3 次评价。 |
+
+原 recipe、选中项、有效配置、Git／环境与输入身份见 `repeat_design.json`、
+`config.yaml`、`provenance.json`。完整交互在 `landing-final/` 的逐项配置、
+CLI 日志与 `retained-receipts.jsonl`；后者由
+[`read_receipt.py`](../../verification/trial/repeat-design/read_receipt.py)
+从 Runtime 读取，不恢复 RNG。未把原生 AF3 初猜或 LigandMPNN packed 提案伪装成
+坐标回放；两项能力仍未迁入。`combined-cpu/` 保留实际 `setup` 对
+Gemmi／PyRosetta 的依赖计划，以及普通 `container_smoke` 的 Dummy 对照（seed 17，
+一条 assessment，pLDDT 0.9，目标值 0）。
+
+### 引导式 MembraneMPNN
+
+`BL1-MembraneAF3.v4-cFiveLayerComposition / trial-001` 的原 PDB、定向参考、
+单 CCD 链 B、A:13 共价端点、原 checkpoint、seed 20261118、温度 0.1、
+每轮 20 条、最多 12 轮均保留。以
+`uplift run astrolabe ... --backend local --gpu-admission shared --gpu-admission-wait no-wait`
+调用现行 `astrolabe run --standalone` 的 `proposal_only`。
+同一 daemon 加载权重一次、完成两轮：66 个编辑位点和原膜标签一致，
+联合通过数为 0/20 与 17/20；第二轮原生第 19 条与归档逐位一致，
+61 个编辑都在掩码内，A:13 未动。原生结果没有裁剪。
+合并候选 `7e20e8f4` 重新通过同一比较；运行
+`0f8c22ac39354551a595e7909964f05e` 的对照、公开目录和两次模型请求在
+`qualified-main/guided.compare.json`、`guided.catalog.json`、
+`guided-model-requests.jsonl`。
+
+把预算改为 65 的专门反例返回 `membrane_composition_budget_insufficient`，
+`after_sequences=null`，模型 request_started 为 0；
+错误使用全局标签权重在实际配置入口退出 2。见 `membrane/controls/`。
+首两次启动分别因 trace 路径不可见和归档单 CCD 的旧 AF3-only 守卫失败，
+均未发出模型采样，不计为原生样本。修复只允许 `generated_structure`
+验证已给定的单 CCD 坐标，不给非 AF3 模型开启新的化学输入。没有启动后续 AF3
+评价或恢复旧联合调度器。
+
+### Boltz-1／RF3
+
+从 `audit-15` 的记录和原命令恢复单链 `ACDEFGHIKLMNPQRSTVWY`、
+请求 seed 17、原 checkpoint、两份 diffusion 样本和 `source: sample`
+的 A:1／A:2 Loss。Boltz-1（`cb04aec`）是 1 recycle / 2 diffusion
+steps，PAE 与 PDE 写出开启；RF3 stock Foundry（`4010e3e2e`）是 3 / 50。
+其中只将已退役的路由语法换成 `search.algorithm: beam`；两个本机 GPU
+使用原分配，各 18000 MiB 准入预算。原命令、环境和完成任务的回执分别
+在 `axes/*.command.txt`、`axes/*.runtime.json`、`axes/*-status.json`；
+主线新增 RF3 stdio 协议后的合并候选 `7e20e8f4` 用原条件再次通过。
+最终两次命令、公开回执、逐样本冷读及 Structset 记录在 `qualified-main/`。
+
+| 后端与合并候选 Uplift run ID | 原生 Raw 冷读 | Structset 的原目标值 |
+| --- | --- | --- |
+| Boltz-1 · `cbc72f2ce10d449b8c562cb2823480b3` | 2/2 均为 167 个原子，pLDDT 及 PAE/PDE 的各条轴都是 A:1…20。保留原生 ranks 0/1 和缺失的样本 seed；选 rank 0，代表 CIF 对齐原子后最大分量差 0.0005000000001018634 Å。 | 0.4604797512292862 |
+| RF3 · `73c87cefa23f4922af9839cbe76a39bd` | 2/2 均为 167 个原子，pLDDT 及 PAE/PDE 的各条轴都是 A:1…20。保留 seed 17 的 sample-0/1；选 sample-0，代表 CIF 最大分量差 0 Å。 | 0.6877439548373222 |
+
+两值均与归档一致。每份矩阵的两条轴来自同一原生样本，未按形状猜标签。
+用 [`read_native_raw.py`](../../verification/evaluator_unification/audit15-physical-axes/read_native_raw.py)
+在新 CPU 进程核对持久 Raw：通过交付的 `native_beam` 公开回执定位确切的原运行，
+用 Runtime/DataStore 所有者读工作结果，未扫描 results 或重调模型。原 CLI
+用关闭 PDE 写出的对照在模型派发前拒绝必需 PDE，并未填 0。
+本轮不认证其他 Boltz/Foundry 版本、复杂多链、混合聚合物、压缩布局或性能。
+
+现用 Uplift 仍用旧 `branching/owner=native_refinement` 识别 beam，
+因而在原生退出 0 后误找 `scores.csv`。隔离的 Uplift adapter 识别
+`routing.algorithm: beam`，对原两次尝试执行
+`uplift collect OUT --revalidate --results all --keep-worker-attempts`，
+保持 attempt 不变、不重新推理；随后 `structset ingest uplift OUT --managed --batch NAME`、
+`batch show NAME --tasks`、`scores list NAME --by-structure` 均走公开入口。
+补丁与原诊断保存在 `axes/uplift-beam-route.patch`、
+`axes/*-attempt1.json`。未修改全局 Uplift 或切换生产入口。
+
+| 验收条款 | 状态与实际范围 |
+| --- | --- |
+| A1–A3、A6、B1–B5 | PASS（上述固定配置）。公开 CLI 实跑及持久读回证明组件映射、候选／样本身份、可选跳过、原生预算和必需拒绝。 |
+| C1、C3、C6 | PASS（一个驻留 LigandMPNN 的两次请求、本机 shared/no-wait、错误权重和缺失 PDE 拒绝）。不把一次 GPU 校验推广为多卡并行或性能资格。 |
+| C7、G5 | PASS（完成态重开、现有尝试重新验证、技术失败保留）；BLOCKED（本轮未注入新的中断，不重认证未知请求或跨节点恢复）。 |
+| D1–D2、D5–D7、E1–E3、E5、E7–E8 | PASS。正式入口、有效配置和外部目录；无网络构建 wheel 并安装到空目标目录，安装版真实跑完单体样例、包含 MembraneMPNN preset 和参考资源（`wheel/`）。分别用原条件比较；Uplift 交付和 Structset 数值限于经修复的隔离收集器。 |
+| F1–F6、G1–G4、G6 | PASS（本次目标）。各能力只合入实际拥有者；Git 冲突诊断和原生失败保留；`git diff --check`，只暂存本任务的改动。 |
+| A4–A5、C2、C4–C5、D3–D4、E4、E6、E9 | N/A。未改联合结构生成、缓存调度、并行重复、CLI 补全或跨复制样本统计，不引入新排序规则或性能声明。 |
+
 ## 已记录的历史验证
 
 以下数字来自原交付记录。文档同步没有重新运行这些测试；

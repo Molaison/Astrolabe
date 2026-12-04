@@ -227,6 +227,14 @@ AF3 owner 的 cyclic 配置固定。请求配置不同必须显式报错，不�
 
 ## Raw、Score 与成员提交
 
+Boltz-1 的 Core 样本用实际 writer 的原生 rank、tokenizer 和 CIF 同源标记；
+没有公布的样本 seed 继续留空。RF3 用同一次 native confidence 编译的
+atom-to-token、原子标记及 CIF B-factor 校验原生样本。只有可核对的物理标签
+才能被 `source: sample` Loss 读取。Boltz-1 使用 mmCIF 时，按需开启
+`write_full_pae`／`write_full_pde`；没有写出的矩阵不能用摘要或 0 代替。
+原两样本的 GPU 和持久化复验见
+[归档恢复台账](06_unified_framework_implementation.md#remaining-archive-restoration)。
+
 显式 [TypedRefinementTrial](../../astrolabe/design/native_typed_trial.py) 可组合
 [无 PAE 文件预测](loss.md#default-confidence)、冻结 Score 和现有搜索策略。
 预测 owner 在 Raw 发布前计算每个样本的衍生值，保存样本坐标、分数所用标签及

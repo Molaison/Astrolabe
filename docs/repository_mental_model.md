@@ -390,6 +390,16 @@ deployment evidence are recorded for the exact release separately.
 
 ## Configured search limits and budget snapshots
 
+`stages.default.trial.type: repeat_design` selects a fixed-sequence typed Trial,
+not a search algorithm. The public config lowers its registered coordinate,
+selection, packing, conditioning and assessment operations into `DesignRun`
+and its existing Runtime. Sequential and beam reuse the respective shared
+policies; budget the root and all predictions of an admitted Work before
+entering its coordinate rounds. Optional unsupported conditioning leaves an
+explicit skipped dependency; a required unsupported mechanism prevents execution.
+`Runtime.inspect_attempts` reads committed receipts without restoring RNG or
+bypassing the native-asset checks required for actual resume.
+
 Configured native branching stops normally when its `search.proposal_cap` is
 exhausted, even when deduplication or scientific rejection leaves fewer than
 `search.max_evaluations` scored members. `steps` remains the evaluation-budget
@@ -411,6 +421,13 @@ refinement journal/measurement schema; RNA-specific or incompatible old codecs
 are not converted.
 
 ## Scientific restoration and initialization protocols
+
+Guided `MembraneMPNN` is an exclusive native sequence Mutator. It derives
+per-residue membrane labels from the declared full-chain reference and its
+surface geometry. The position selector only narrows the editable mask;
+fixed surface residues still count toward layer composition. A stage allocation
+must cover the entire editable mask before the first native draw. Commit exactly
+one passing native sample, untrimmed. This is separate from the NeMO global tag.
 
 For `bivalent_geometry` under `rna_beam`, the RNA adapter selects
 the repeat's starting statement from `seqs.A`, the seeded random initializer,
