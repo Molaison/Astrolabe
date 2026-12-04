@@ -407,17 +407,17 @@ class Selection:
         return masks
 
     def by_protomer(self, context: SelectionContext) -> dict[str, np.ndarray]:
-<<<<<<< HEAD
-        """v1 alias: these masks address design templates, not physical copies."""
-        return self.by_design_template(context)
-
-    def by_design_template(self, context: SelectionContext) -> dict[str, np.ndarray]:
-||||||| parent of e518aca (refactor(selector): prune unused configuration and reuse metadata)
         """v1 alias: these masks address design templates, not physical copies."""
         return self.by_design_template(context)
 
     def by_design_template(self, context: SelectionContext) -> dict[str, np.ndarray]:
         """Mutator projection; complex-local choices cannot be collapsed safely."""
+        if self.identity == "complex":
+            raise ValueError("Mutator protomer masks cannot represent complex-local identity")
+        if self.identity == "protomer":
+            # A shared sequence cannot be edited on just one physical copy.
+            # Reject that projection instead of silently changing its siblings.
+            selected = self.sites
             decisions = {}
             for site in context.universe():
                 residue = context.residue_identity(site)

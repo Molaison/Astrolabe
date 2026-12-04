@@ -263,18 +263,20 @@ def dispatch_selected_search(cfg: Any, repeat: Any) -> bool:
                 "search.summary_format must be null or 'json', "
                 f"got {search.get('summary_format')!r}"
             )
-    match algorithm:
-        case SearchAlgorithm.BEAM:
-            from astrolabe.design.configured_refinement import run_configured_refinement
-            result = run_configured_refinement(cfg, repeat)
-        case SearchAlgorithm.PROTEIN_BEAM:
-            from astrolabe.protein_beam import run_configured_branching
-            result = run_configured_branching(cfg, repeat)
-        case SearchAlgorithm.RNA_BEAM:
-            from astrolabe.rna_beam import run_configured_refinement
-            result = run_configured_refinement(cfg, repeat)
-        case _:
-            raise ValueError(f"Unavailable search algorithm: {algorithm.value}")
+    if algorithm is SearchAlgorithm.BEAM:
+        from astrolabe.design.configured_refinement import run_configured_refinement
+
+        result = run_configured_refinement(cfg, repeat)
+    elif algorithm is SearchAlgorithm.PROTEIN_BEAM:
+        from astrolabe.protein_beam import run_configured_branching
+
+        result = run_configured_branching(cfg, repeat)
+    elif algorithm is SearchAlgorithm.RNA_BEAM:
+        from astrolabe.rna_beam import run_configured_refinement
+
+        result = run_configured_refinement(cfg, repeat)
+    else:
+        raise ValueError(f"Unavailable search algorithm: {algorithm.value}")
     if summary_format == "json":
         print(json.dumps(result, default=str, allow_nan=False))
     return True
