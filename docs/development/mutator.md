@@ -164,6 +164,23 @@ Evaluator 时，可以同时把下一步的同父候选请求交给已常驻的 
 已经发送的结果归原 owner 记账，不能把未知请求重发。运行结尾不为不存在的下一步发送请求。
 运行回放见[普通 Trial CPU 预取](../../verification/trial/proposal-prefetch.md)。
 
+## MPNN 原生执行与参数兼容盘点（2026-12-05）
+
+本节是对 `main@6f81a63d` 的源码与默认配置盘点，不是新接口已经实现的声明，也不撤销上方用户决定。**同一原生 runner、统一配置入口和共同 Mutator 交接是三个不同边界。** 用户要求先比较代码和参数，再决定后端归并；Q6 的 backend/model 层级和 Q7 的顶层入口仍待用户决定。本轮未运行模型或验证数值等价。
+
+| 方法 | 当前原生执行与结果 | 可共享的参数或交接 | 必须保留的差异和未验收范围 |
+| --- | --- | --- | --- |
+| LigandMPNN、ProteinMPNN、SolubleMPNN、原生 MembraneMPNN | 同一个 [`LigandMPNN` runner](../../astrolabe/mutators/wrappers/ligandmpnn_run.py) 按 `model_type` 选择五种 checkpoint 并构造同一个 `ProteinMPNN` 类；逐残基和全局膜标签是两种模型类型。runner 输出原生样本和采样概率。 | 结构、链/位点、固定掩码、温度、batch/批数、bias、seed 和请求生命周期可先在共同边界核对，再由模型类型投影。 | ligand 使用原子上下文；protein/soluble 使用蛋白特征；膜类型使用膜特征。不同 checkpoint、膜标签和条件不是等价值。`probability`、`logits`、`tied` 的实际支持矩阵需要逐模型验证，不能从共享类推断。 |
+| 引导式 MembraneMPNN | [`MembraneMPNNMutator`](../../astrolabe/mutators/membranempnn.py) 继承 LigandMPNN 适配器，使用逐残基膜权重，并在原生请求周围计算参考膜几何、表面组成、偏置和多轮筛选。 | 原生 runner 与逐残基膜模型复用；按已确认决定，以额外参数表达引导。 | 默认原生膜用法不能增加引导、多轮采样或组成筛选。引导路径当前需要单活动复合物和设计链、完整选区预算，交付完整样本；不支持批组合或持久恢复。哪些限制可放开须另有实际证据。 |
+| NeMO | 独立 [`NeMORunner`](../../astrolabe/mutators/wrappers/nemo_runner.py) 和 [`nemo_multimer` worker](../../astrolabe/mutators/wrappers/nemo_worker.py)，使用外部源、解释器和 checkpoint；NeMO 采用 ProteinMPNN encoder，但不是仓库 LigandMPNN runner 的模型类型。 | 需要父结构、设计选区、固定掩码、seed、温度、样本计数和资源生命周期；选区及预算可以共享 Astrolabe owner。 | `membrane_protein` 是全局标签；原生温度可为列表，batch size 固定 1；当前仅单链、独占，Trial 消费第一个完整原生样本。不支持以概率重组、截断或替代膜标签模拟其他后端。通用三模式未验收。 |
+| NA-MPNN | 独立 [`NAMPNNRunner`](../../astrolabe/mutators/wrappers/na_mpnn_runner.py) 调用上游 NA-MPNN 的原生推理与 checkpoint；[`NAMPNNMutator`](../../astrolabe/mutators/na_mpnn.py) 将蛋白、RNA、DNA 的序列及概率映射到各自位置。 | 结构、设计链、固定位点、seed、温度、batch 和批数有可对照的含义，可共享请求身份及选区合同。 | 字母表及 `design_na_only`、`parse_na_only`、`na_shared_tokens` 不能套成蛋白 MPNN；普通入口选择原生 FASTA 的 best entry，统一 proposal 路径保留多样本 ID 和 specificity，不可擅自换选样。三个蛋白多状态模式未验收。 |
+| DynamicMPNN | 独立 [`DynamicMPNNRunner`](../../astrolabe/mutators/wrappers/dynamicmpnn_run.py)；内置 [multi-chain 工厂](../../astrolabe/mutators/wrappers/dynamicmpnn_multichain.py) 加载指定上游和 GVP-GNN checkpoint，以联合构象执行原生解码。 | 通过 LigandMPNN 的结构/固定位置 helper 准备输入；温度、seed、样本数和逐位置概率可以在有已验证轴时交给共同提案合同。 | 内置工厂要求两份不同构象及可核验共享目标轴，`num_samples` 是原生抽样数；其他自定义工厂能力不同。原生联合解码不是 Far apart、逐状态概率平均或条件 logits 平均；不得自动替换。 |
+| Proton-PottsMPNN | 独立 [`ProtonPottsMPNNRunner`](../../astrolabe/mutators/wrappers/proton_pottsmpnn_runner.py) 和 pH 引擎；[`ProtonPottsMPNNMutator`](../../astrolabe/mutators/proton_pottsmpnn.py) 校验完整联合选择。 | 父坐标、链身份、固定位置、预算、seed 和请求状态可接共同合同。 | v6 使用 30-token 质子化词表、binder、centres、Potts/网络 criteria 和专用 checkpoint；`criteria.temperature` 属于其设计算法，不能仅凭名称等同其他模型温度。输出是联合选择而非普通概率行，不允许拆样本配预算；通用三模式未验收。 |
+
+**参数归属建议，待用户选择配置边界：**在 `stages.*.mutation_num`、Selector、父结构引用和 Runtime 中复用已存在的预算、选区、坐标与请求身份；只有实际语义一致的温度、seed、批量或 bias 才用相同公开字段，且保留各自默认、取值和采样含义。膜标签、核酸词表、构象集合、质子化状态和原生样本类型由各模型适配器保留。是否把这些独立 runner 暴露在同一 `_type: mpnn` 下，与是否合并原生执行代码分别决定。
+
+**后续核验：**若用户授权实施，Mutator 配置与 factory owner 应用每个保留的旧配置和有效新配置，从预检到真实原生请求核对模型/权重、输入、样本、采样顺序、预算及下游消费；对不支持的参数或模式组合核对加载前拒绝。将后端列入共同入口不证明完成这些核验。
+
 ## 家族与三档 MPNN multistate
 
 `_type: mcmc` 可显式选择 `mode: pore_blocker`；历史 `pore_blocker_mcmc` 保留原激活和空选区语义。MPNN 可写为 `_type: mpnn`，通过 `backend` 选择 `ligandmpnn`、`proteinmpnn`、`dynamicmpnn`、`nampnn`、`nemo` 或 `proton_pottsmpnn`；旧的启用类型名仍生效。下列三档属于 LigandMPNN/ProteinMPNN 实现；其他后端不接收该参数，也不退回普通 MPNN。**multistate 是选择执行语义，不是三个名字互换。**
