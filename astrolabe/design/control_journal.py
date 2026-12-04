@@ -1,9 +1,10 @@
-"""Checkpoint and delivery authority for typed control compositions.
+"""Persist policy state separately from Runtime's component-call attempts.
 
-The state and pending request are one atomic checkpoint. Completed bounded
-requests have an independent result/RNG receipt, closing the result-before-tell
-window. An issued request without a receipt requires its owner's explicit
-reconciliation; the coordinator never assumes external jobs have stopped.
+``control/state`` stores the policy state, pending typed request and entry RNG
+as one checkpoint. ``control/issued`` marks delivery to the Trial;
+``control/result`` stores its typed result and post-call RNG. The Trial's
+``recover`` method owns reconciliation of an issued request. This layer does not
+replace the per-component ``attempt`` records written by ``Runtime.call``.
 """
 from __future__ import annotations
 

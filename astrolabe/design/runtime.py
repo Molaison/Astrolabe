@@ -5,7 +5,7 @@ the existing model owners/PipelineExecutor underneath its invocation boundary.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from concurrent.futures.process import BrokenProcessPool
 from copy import deepcopy
 import fcntl
@@ -345,7 +345,6 @@ class Runtime:
         self._declared = frozenset(r.component for r in requirements)
         self._preflight = Preflight(key_for((requirements, self.scientific_contract)),
                                     requirements, self.scientific_contract)
-        self.save("preflight", self._preflight)
         return self._preflight
 
     @contextmanager
@@ -613,6 +612,41 @@ class Runtime:
                                        self.data.get(_blob(row["rng"]), design_codec) if row["rng"] else None))
         return tuple(results)
 
+    @staticmethod
+    def inspect_attempts(root: Path | str, work_id: str | None = None) -> tuple[Attempt, ...]:
+        """Read persisted attempt receipts without opening an execution owner.
+
+        Unlike ``attempts()``, this inspection reports the exact committed
+        status. In particular, ``issued`` stays distinct from ``unknown``
+        until a resumed call observes the missing terminal receipt.
+        """
+        root = Path(root).expanduser().resolve()
+        journal = root / "journal.sqlite"
+        if not journal.is_file():
+            raise FileNotFoundError(f"No Runtime journal at {journal}")
+        data = DataStore(root / "data")
+        data.register(design_codec)
+        data.register(ArrayCodec())
+        attempts = []
+        with closing(sqlite3.connect(f"{journal.as_uri()}?mode=ro", uri=True)) as connection:
+            connection.execute("BEGIN")
+            records = connection.execute(
+                "SELECT name, value FROM records WHERE kind='attempt' ORDER BY name"
+            ).fetchall()
+            for identity, encoded in records:
+                row = json.loads(encoded)
+                key = data.get(_blob(row["key"]), design_codec)
+                if work_id is not None and key.work_id != work_id:
+                    continue
+                status = row["status"]
+                if status not in {"reserved", "issued", "unknown", "failed", "completed"}:
+                    raise ContractConflict(f"Invalid recorded attempt status: {status!r}")
+                attempts.append(Attempt(
+                    identity, key, status, _blob(row["result"]),
+                    data.get(_blob(row["rng"]), design_codec) if row["rng"] else None,
+                ))
+        return tuple(attempts)
+
     def reconcile(self, attempt):
         with self._claim_slot(attempt, attempt):
             return self._reconcile_owned(attempt)
@@ -630,13 +664,17 @@ class Runtime:
         # Only the owning adapter can verify a native terminal receipt. Arbitrary
         # caller files or a transport timeout are not terminal evidence.
         terminal = resolver(attempt, dict(row), self.data)
-        if terminal.attempt != attempt or terminal.status not in ("completed", "failed", "unknown"):
+        if (not isinstance(terminal, Reconciliation) or terminal.attempt != attempt
+                or terminal.status not in ("completed", "failed", "unknown")):
             raise ValueError("Invalid reconciliation")
         proof = self.data.get(terminal.evidence, self._json)
-        if proof.get("binding") != row["binding"]:
+        if not isinstance(proof, dict) or proof.get("binding") != row["binding"]:
             raise ContractConflict("Terminal evidence does not match the issued request")
         if terminal.status != "unknown":
-            rng = _blob(proof["rng"])
+            try:
+                rng = _blob(proof["rng"])
+            except (KeyError, TypeError) as error:
+                raise ContractConflict("Terminal evidence has no RNG receipt") from error
             receipt = self.data.get(rng, design_codec)
             if (not isinstance(receipt, RNGReceipt) or receipt.before != _blob(row["before"])
                     or receipt.protocol != self.scientific_contract):
@@ -644,6 +682,8 @@ class Runtime:
             self.data.get(receipt.after, design_codec)
             result = _blob(proof.get("result"))
             if terminal.status == "completed":
+                if result is None:
+                    raise ContractConflict("Completed terminal evidence has no result")
                 self.data.get(result, component.descriptor.result_codec)
             self._durable(terminal.evidence, rng, result)
             row.update(status=terminal.status, result=_blob_record(result), rng=_blob_record(rng),

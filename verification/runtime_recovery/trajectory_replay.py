@@ -61,6 +61,19 @@ def records(run):
                 connection.execute("SELECT kind,name,value FROM records")}
 
 
+def inspect_attempts(run):
+    from astrolabe.design.runtime import Runtime
+    return Runtime.inspect_attempts(run / ".trajectory")
+
+
+def completed_prediction(run, rows):
+    views = {attempt.identity: attempt for attempt in inspect_attempts(run)}
+    return next((name, row) for (kind, name), row in rows.items()
+                if kind == "attempt" and row["component"] == "native_prediction"
+                and name in views and views[name].status == "completed"
+                and views[name].key.work_id != "root")
+
+
 def store(run):
     from astrolabe.design.portable_native_state import PORTABLE_NATIVE_REFERENCE_CODECS
     from astrolabe.design.store import ArrayCodec, DataStore, JSONCodec, design_codec
@@ -89,8 +102,9 @@ def snapshot(run):
                    if dep.role == "trajectory-state")
     state = data.get(reference(rows["checkpoint", f"trajectory/state/{checkpoint.digest}"]))
     decisions = data.get(state["decisions"], DECISION_STATE_CODEC)
-    attempts = [{"id": name, "component": row["component"], "status": row["status"]}
-                for (kind, name), row in rows.items() if kind == "attempt"]
+    attempts = [{"id": attempt.identity, "work": attempt.key.work_id,
+                 "call": attempt.key.named_round, "status": attempt.status}
+                for attempt in inspect_attempts(run)]
     return {
         "used": policy.used, "rounds": policy.rounds, "seed": policy.seed,
         "step": state["step"], "stage": state["stage"],
@@ -221,10 +235,7 @@ def replay(output, old_baseline=None):
     execute(output, "missing-cut", command("missing-cut", cut="result"), 86)
     damaged = run_dir("missing-cut")
     rows = records(damaged)
-    attempt, row = next((name, row) for (kind, name), row in rows.items()
-                        if kind == "attempt" and row["component"] == "native_prediction"
-                        and row["status"] == "completed"
-                        and store(damaged).get(reference(row["key"])).work_id != "root")
+    attempt, row = completed_prediction(damaged, rows)
     # Use the owning store's exact reference path; never scan the blob directory.
     path = store(damaged)._path_for(reference(row["result"]))
     backup = output / "missing-original.blob"
@@ -249,7 +260,8 @@ def replay(output, old_baseline=None):
                   if kind == "attempt" and item.get("recovery", {}).get("original_attempt") == attempt]
         require(len(linked) == 1, "Recovery did not create exactly one linked attempt")
         new_id, replacement = linked[0]
-        require(new_id != attempt and replacement["status"] == "completed",
+        statuses = {item.identity: item.status for item in inspect_attempts(damaged)}
+        require(new_id != attempt and statuses[new_id] == "completed",
                 "Recovery attempt is not a separate completed attempt")
         for field in ("key", "request", "inputs", "before", "boundary", "binding", "references"):
             require(replacement[field] == row[field], f"Recovery changed original {field}")
@@ -301,13 +313,14 @@ def replay(output, old_baseline=None):
     execute(output, "unknown-cut", command("unknown-cut", cut="issued"), 86)
     unknown = run_dir("unknown-cut")
     before = records(unknown)
+    before_attempt_ids = {attempt.identity for attempt in inspect_attempts(unknown)}
     code = execute(output, "unknown-resume", command("unknown-cut", resume=True), None)
     after = records(unknown)
-    unknown_rows = [row for (kind, _), row in after.items()
-                    if kind == "attempt" and row["status"] == "unknown"]
+    resumed_attempts = inspect_attempts(unknown)
+    unknown_rows = [attempt for attempt in resumed_attempts if attempt.status == "unknown"]
     require(len(unknown_rows) == 1, "Unknown request fence was lost")
-    require(len([key for key in before if key[0] == "attempt"])
-            == len([key for key in after if key[0] == "attempt"]), "Unknown created another attempt")
+    require(before_attempt_ids == {attempt.identity for attempt in resumed_attempts},
+            "Unknown created another attempt")
     require("automatic replay is blocked" in (output / "unknown-resume.log").read_text(),
             "Unknown call was not explicitly fenced")
     require(trace_count(output / "unknown-resume-requests.jsonl") == 0, "Unknown resent a proposal")
@@ -323,10 +336,7 @@ def replay(output, old_baseline=None):
         execute(output, f"{cut}-initial", command(cut, cut="result"), 86)
         interrupted = run_dir(cut)
         initial_rows = records(interrupted)
-        old_id, old = next((name, item) for (kind, name), item in initial_rows.items()
-                           if kind == "attempt" and item["component"] == "native_prediction"
-                           and item["status"] == "completed"
-                           and store(interrupted).get(reference(item["key"])).work_id != "root")
+        old_id, old = completed_prediction(interrupted, initial_rows)
         original_path = store(interrupted)._path_for(reference(old["result"]))
         original_backup = output / f"{cut}-original.blob"
         original_path.rename(original_backup)
@@ -348,7 +358,8 @@ def replay(output, old_baseline=None):
                     and trace_count(output / f"{cut}-resume-requests.jsonl") == 0,
                     "Interrupted recovery resent work")
             if cut == "recovery-issued":
-                require(resumed["attempt", new_id]["status"] == "unknown",
+                statuses = {attempt.identity: attempt.status for attempt in inspect_attempts(interrupted)}
+                require(statuses[new_id] == "unknown",
                         "Issued recovery did not retain its unknown fence")
             findings[cut] = {"exit": code, "new_evaluations": 0, "second_retries": 0,
                              "original_attempt": old_id, "recovery_attempt": new_id}

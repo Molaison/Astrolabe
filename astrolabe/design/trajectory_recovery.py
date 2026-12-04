@@ -1,4 +1,9 @@
-"""Durable continuation of the ordinary Trial."""
+"""Durable continuation of an ordinary Trial through Runtime-owned records.
+
+The ``.trajectory/journal.sqlite`` file stores request attempts and named
+checkpoints. Content-addressed candidate and evidence payloads live in its
+companion data store. Neither entry is a human event log.
+"""
 from __future__ import annotations
 
 import builtins
@@ -349,7 +354,11 @@ class PreparedTrajectoryCall:
 
 
 class DurableTrajectory:
-    """Journal actual calls and reconnect coordinator successors to native state."""
+    """Persist component calls and accepted trajectory state for resume.
+
+    Runtime owns call binding, budget/RNG receipts and completed-result reuse.
+    This owner stores trajectory snapshots and rebuilds native runtime state.
+    """
 
     fail_fast = True
 

@@ -161,6 +161,24 @@ response has distinct invocation identity and explicit provenance. This does
 not migrate checkpoints across versions. See the
 [boundary and consumer inventory](architecture_convergence.md#trajectory-recovery-boundaries).
 
+Run logs provide human diagnostics. `execution.json` summarizes attempt IDs,
+statuses and failures. `execution_audit.json` records observed evaluation
+invocations, stage transitions, cache reuse and observation errors. Neither file
+decides whether a scientific call can be replayed. The Runtime attempt record
+owns request binding, budget charge, result and RNG receipt. Named candidate
+checkpoints own accepted sequence, Decision history, stage references and
+proposal state. They share a Runtime store but have separate recovery roles.
+
+Only a Runtime created with a durable root persists these records. The ordinary
+native path defaults to process-lifetime state. Ordinary trajectory recovery
+uses `OUT/.trajectory/journal.sqlite` only when `recovery.mode=durable` is
+selected. Read its committed attempt statuses with
+`Runtime.inspect_attempts("OUT/.trajectory")`. That public inspection API
+does not create an execution owner or invoke a model. It reports on-disk `issued` separately from `unknown`;
+recovery treats a missing terminal receipt for either state as unknown and never
+resends it. Reconciliation requires the owning component's matching request
+binding, result and RNG proof. See [Runtime attempt semantics](development/08_evaluator_score_execution.md#runtime-调用账本与轨迹检查点).
+
 `search.algorithm` is the sole search selector: `sequential`, generic `beam`,
 `protein_beam` and `rna_beam` select their existing scientific adapters through
 fixed lazy imports. `feynman_kac` and `mcts` are named but unavailable and fail

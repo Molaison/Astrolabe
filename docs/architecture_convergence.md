@@ -551,6 +551,31 @@ The field/consumer audit selected the following durable boundary.
 | `chain2proto` and `oligo2complex` scratch entries | `make_evaluation_runtime_config` inserts unset mapping placeholders on this route; it receives no explicit mapping, and mutation consumers derive mappings from restored input/evidence | Reconstruct as needed, without storing unset placeholders |
 | `generated_structure_records` | Evaluator request binding checks the generated candidate's coordinate publication | Keep as an explicit checkpoint field |
 
+#### 2026-12-04 Runtime attempt journal audit
+
+`Runtime` owns typed component attempts, their call binding, paid-boundary
+accounting, and RNG receipts. `DurableTrajectory` owns accepted candidates and
+search progress. `ControlRun` owns policy state and pending Trial work. These
+records share a Runtime store on durable runs, but each owner controls its own
+recovery decision.
+
+| Persisted Runtime field | Consumer and reason | Decision |
+| --- | --- | --- |
+| `key` and `binding` | `_call_owned_slot` checks work, named round, component, input manifest, request, paid boundary, and immutable references before it reuses an attempt | Retain; changed inputs conflict |
+| `request`, `inputs`, and `references` | Operation preparation binds the frozen request and required evidence; completed recovery verifies the original references | Retain |
+| `before` and `rng` | `Runtime.call`, `_terminal_rng`, and `recover_completed` restore or verify entry and terminal random state | Retain |
+| `status`, `result`, and `error` | `Runtime.call` reuses completed results, reports recorded failure, resumes reserved work, or fences uncertain issued work | Retain; issued work is never resent automatically |
+| Owner `Reconciliation.evidence` and optional `recovery` metadata | `_reconcile_owned` validates the owner proof, persists its evidence blob before publishing a terminal status, and records any linked completed-result recovery for idempotent reuse | Retain the owner evidence before terminal commit and the recovery metadata |
+| `budget_charge` | Resume accounting keeps reserved, issued, failed, unknown, and completed calls charged; explicit recovery has zero additional charge | Retain |
+| Persisted `preflight` checkpoint | No restore or runtime consumer reads it; `Runtime.preflight` rebuilds declarations from the active operations and contract | Remove the write; retain live preflight validation |
+
+`Runtime.inspect_attempts(root)` exposes committed statuses without creating an
+execution owner. It differs from `Runtime.attempts()`, which projects an issued
+call to unknown for active recovery. `execution.json`, `execution_audit.json`,
+and logs remain reports and diagnostics, not replay authority. Memory-only
+Runtime state lasts for the process; the ordinary trajectory persists Runtime
+records only when `recovery.mode=durable` selects `.trajectory`.
+
 The current refill producer always writes `input_files`, `mutators` and
 `generated`; the checkpoint always writes `dynamic_binding_site` and
 `mutators`. Their consumers now require those fields rather than silently
@@ -588,6 +613,86 @@ envelope, public execution receipt and evaluation audit identify the new
 response. The evaluation invocation ID contains `reevaluation-of-<original>`.
 A lost recovery result never creates a second recovery attempt; an
 issued/unknown recovery attempt retains the same zero-resend fence.
+
+
+#### 2026-12-05 Runtime journal owner audit — Astrolabe-8pm.7.2
+
+Worktree `codex/arch-b3-journal`, baseline `02eb62ae5d36ae9cffe06499863332f3fc4b5a12`.
+This change retains the existing `Runtime` attempt owner and adds the public
+`Runtime.inspect_attempts(root, work_id=None)` reader. It removes only the unused
+persisted `preflight` checkpoint; live preflight validation remains. The reader
+reports exact committed status, including `issued`, and decodes key/RNG through
+registered codecs without creating an execution owner. Packed checkpoint-object reads
+may let SQLite perform normal hot-journal recovery; the guarantee is no attempt-row
+write or owner/model execution, not absolute filesystem immutability.
+
+The CPU runs used the existing a13 container and startup dependencies, with CUDA
+hidden and numerical libraries single-threaded. No model weights, GPU, cluster queue
+or new dependency was used.
+
+| Gate | Result | Evidence and limit |
+| --- | --- | --- |
+| B1, B3 | PASS | Existing Runtime, trajectory and control owners retained; persisted fields and consumers audited; acceptance uses the public Runtime reader rather than SQL for attempt status. |
+| C7 | BLOCKED (formal checklist) | Real public-CLI crash/resume and no-resend cases passed below. The prescribed release execution suite and Runtime hash/self-test include prohibited tests, so formal C7 output was not run or claimed. |
+| F1 | PASS | One attempt owner; trajectory checkpoints and ControlRun policy journal remain separate owners. |
+| F3 | PASS | Scoped source/doc change; no evidence, logs, caches or other worktrees committed. |
+| F4 | PASS | API, lifecycle, config distinctions and portable scratch commands match the implementation. |
+| F5 | PASS (scoped) | Real CPU public-entry lifecycle and interruption/recovery exercised; limits are explicit. |
+| G1 | PASS | Durable and memory-only public CPU lifecycles completed; interrupted trajectory resumed. |
+| G5 | PASS | Issued/unknown fences, retained attempts and no-resend behavior checked; expected fault exits retained in scratch logs. |
+| G6 | PASS | Commands, environment, evidence locations, expected rejections and unverified boundaries are recorded. |
+
+The unchanged `config/profiling_cpu_example.yaml` ran through the public
+`scripts/astrolabe run` entry. The durable arm selected
+`recovery.mode=durable`, `recovery.resume=false` and
+`recovery.owner=trajectory`; it exited 0 and exposed five completed attempts
+with RNG receipts through the public reader. The same CPU configuration without
+those overrides exited 0 with matching outcomes and no `.trajectory` journal.
+
+The typed harness `python -B scripts/validation/runtime_journal_replay.py SCRATCH`
+exited 0: completed result/RNG reuse, terminal failure reuse, child interruption
+after an fsynced owner receipt, `issued -> unknown -> completed` reconciliation,
+proof rejection, retained budget, no resend and memory-only behavior passed. This is
+supplementary typed CPU evidence, not a model or distributed-owner qualification.
+
+The real trajectory replay `python -B verification/runtime_recovery/trajectory_replay.py run SCRATCH`
+exited 0. Uninterrupted and cut/resumed runs matched accepted state, scores, RNG and
+CSV rows for pool (5), ordinary (5) and numeric-stage (6). Completed results reused;
+explicit missing-result reevaluation retained the original attempt and created one
+linked attempt with zero extra sample budget and explicit provenance. Unknown original
+and interrupted recovery calls made zero repeat requests/evaluations. Expected fault
+and rejection outcomes included cut exit 86, missing-data exit 2, unknown-fence exit 1,
+unsupported-backend exit 2, and interrupted-recovery resume exit 1 or 2; these were
+intentional controls, not unexpected failures. Outputs remain outside the repository.
+
+
+Exact commands (all outputs were written only under the evidence root):
+
+~~~bash
+/xcf26/zpzeng/.gh_container/envs/_gh_apptainer/bin/apptainer exec --bind /tmp,/xcf26 --env PYTHONPATH=/tmp/astrolabe-b3/journal:/xcf26/zpzeng/.gh_container/envs/astrolabe-startup-deps-20261106 --env CUDA_VISIBLE_DEVICES= --env OMP_NUM_THREADS=1 --env OPENBLAS_NUM_THREADS=1 --env MKL_NUM_THREADS=1 /xcf26/zpzeng/.gh_container/images/Astrolabe_a13_schema_runtime_20261118.sif /alphafold3_venv/bin/python -B scripts/validation/runtime_journal_replay.py /tmp/astrolabe-b3/journal-evidence/runtime-replay-v2
+
+/xcf26/zpzeng/.gh_container/envs/_gh_apptainer/bin/apptainer exec --bind /tmp,/xcf26 --env PYTHONPATH=/tmp/astrolabe-b3/journal:/xcf26/zpzeng/.gh_container/envs/astrolabe-startup-deps-20261106 --env CUDA_VISIBLE_DEVICES= --env OMP_NUM_THREADS=1 --env OPENBLAS_NUM_THREADS=1 --env MKL_NUM_THREADS=1 /xcf26/zpzeng/.gh_container/images/Astrolabe_a13_schema_runtime_20261118.sif /alphafold3_venv/bin/python -B verification/runtime_recovery/trajectory_replay.py run /tmp/astrolabe-b3/journal-evidence/trajectory-replay-final3
+
+/xcf26/zpzeng/.gh_container/envs/_gh_apptainer/bin/apptainer exec --bind /tmp,/xcf26 --pwd /tmp/astrolabe-b3/journal --env ASTROLABE_RUNTIME_ACTIVE=1 --env PYTHONPATH=/tmp/astrolabe-b3/journal:/xcf26/zpzeng/.gh_container/envs/astrolabe-startup-deps-20261106 --env CUDA_VISIBLE_DEVICES= --env OMP_NUM_THREADS=1 --env OPENBLAS_NUM_THREADS=1 --env MKL_NUM_THREADS=1 /xcf26/zpzeng/.gh_container/images/Astrolabe_a13_schema_runtime_20261118.sif /tmp/astrolabe-b3/journal/scripts/astrolabe run -t profiling_cpu_example --no-chdir --overrides out_dir=/tmp/astrolabe-b3/journal-evidence/cli-durable raw_model_results_dir=/tmp/astrolabe-b3/journal-evidence/raw ++recovery.mode=durable ++recovery.resume=false ++recovery.owner=trajectory
+
+/xcf26/zpzeng/.gh_container/envs/_gh_apptainer/bin/apptainer exec --bind /tmp,/xcf26 --pwd /tmp/astrolabe-b3/journal --env ASTROLABE_RUNTIME_ACTIVE=1 --env PYTHONPATH=/tmp/astrolabe-b3/journal:/xcf26/zpzeng/.gh_container/envs/astrolabe-startup-deps-20261106 --env CUDA_VISIBLE_DEVICES= --env OMP_NUM_THREADS=1 --env OPENBLAS_NUM_THREADS=1 --env MKL_NUM_THREADS=1 /xcf26/zpzeng/.gh_container/images/Astrolabe_a13_schema_runtime_20261118.sif /tmp/astrolabe-b3/journal/scripts/astrolabe run -t profiling_cpu_example --no-chdir --overrides out_dir=/tmp/astrolabe-b3/journal-evidence/cli-memory raw_model_results_dir=/tmp/astrolabe-b3/journal-evidence/raw-memory
+~~~
+
+CLI durable and process-lifetime runs both exited 0. Their three score rows and
+proposal decisions were identical (0.10 initial, 0.10 rejected, 0.05 rejected);
+Runtime inspection returned five completed durable attempts, while the memory-mode
+execution summary's 15 entries include non-Runtime coordinator receipts. A direct
+inspection check returned five completed attempts, one `root` match, verified the
+journal mtime and SHA-256 were unchanged, and confirmed a missing journal path was
+not created. The replay's first scratch attempt (`trajectory-replay-final2`) found
+an acceptance-helper selector bug (a proposal attempt was selected instead of a
+completed prediction). The selector was narrowed to the persisted prediction
+component and successful `trajectory-replay-final3` rerun above; failed logs remain
+in `trajectory-replay-final2` and were not overwritten.
+
+Not established: formal C7 checklist output, unit/hash suites, GPU or native-model
+numerical behavior, remote reconciliation, cross-version migration, and absolute
+filesystem immutability during SQLite packed-blob hot-journal recovery.
 
 The [CPU replay instructions](../verification/runtime_recovery/trajectory-acceptance.md)
 define the real interrupted/recovery comparisons and negative controls.
