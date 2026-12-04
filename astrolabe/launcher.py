@@ -13,6 +13,9 @@ import subprocess
 import sys
 
 
+_CPU_POSTHOC = {("posthoc", "ph-batch"), ("posthoc", "membrane-composition")}
+
+
 def command_words(argv):
     """Skip supported global options without searching arbitrary option values."""
     i = 0
@@ -55,7 +58,7 @@ def runtime_profile(root, argv, env):
             run_profile = profile
     # Existing container installations already configure the CPU dependencies
     # through "run". An explicit posthoc profile still takes precedence.
-    if words[:2] in (["posthoc", "ph-batch"], ["design", "ph-binder"]):
+    if tuple(words[:2]) in _CPU_POSTHOC or words[:2] == ["design", "ph-binder"]:
         return run_profile
     return None
 
@@ -121,22 +124,31 @@ def _input_mounts(argv, cwd):
         "-o", "--overrides-file", "--mutable-positions", "--spheres", "--msa",
         "--ligand-conformer", "--manifest", "--config-yaml", "--from-results", "--out-html", "--protocol",
     }
+    membrane_audit = words[:2] == ["posthoc", "membrane-composition"]
+    if membrane_audit:
+        path_options.update(("--native-input", "--stats", "--proposal", "--config", "--targets"))
     for i, argument in enumerate(argv):
         key, equal, value = argument.partition("=")
-        if key not in path_options and key.lstrip("+") not in {
+        if membrane_audit and key == "--selected-structures":
+            values = [value] if equal else []
+            for item in argv[i + 1:]:
+                if item.startswith("-"):
+                    break
+                values.append(item)
+        elif key in path_options or key.lstrip("+") in {
             "out_dir", "raw_model_results_dir", "profiling.output_dir",
             "evaluator.alphafold3.jax_compilation_cache_dir",
         }:
+            values = [value] if equal else argv[i + 1:i + 2]
+        else:
             continue
-        if not equal:
-            if i + 1 >= len(argv):
-                continue
-            value = argv[i + 1]
         base = cwd if key in ("--standalone", "--config-dir", "--protocol") else run_cwd
-        if key == "--target-homology" and not (base / Path(value).expanduser()).exists():
-            # The native homology parser also accepts file.json:chain.
-            value = value.rsplit(":", 1)[0]
-        if value and not value.startswith("-"):
+        for value in values:
+            if not value or value.startswith("-"):
+                continue
+            if key == "--target-homology" and not (base / Path(value).expanduser()).exists():
+                # The native homology parser also accepts file.json:chain.
+                value = value.rsplit(":", 1)[0]
             for resolve in (True, False):
                 directory = _existing_directory(value, base, resolve=resolve)
                 # A missing path immediately under / must not bind the whole host.
@@ -165,8 +177,8 @@ def runtime_command(root, argv, profile, environment=None, cwd=None):
     # attest those same IDs through /proc; a private PID namespace cannot.
     containment = ["--contain", "--ipc"] if profile.get("host_pid_namespace") else ["--containall"]
     command = [engine, "exec", *containment, "--cleanenv", "--no-home", "--no-mount", "cwd", "--pwd", str(cwd)]
-    ph_batch = command_words(argv)[:2] == ["posthoc", "ph-batch"]
-    cpu_only = ph_batch or any(a in ("--prepare-only", "--dry-run", "--help", "-h", "--service-socket") or a.startswith("--service-socket=") for a in argv)
+    words = command_words(argv)
+    cpu_only = tuple(words[:2]) in _CPU_POSTHOC or any(a in ("--prepare-only", "--dry-run", "--help", "-h", "--service-socket") or a.startswith("--service-socket=") for a in argv)
     values = dict(profile.get("env", {}))
     if cpu_only:
         values.update(CUDA_VISIBLE_DEVICES="", JAX_PLATFORMS="cpu")
@@ -185,7 +197,6 @@ def runtime_command(root, argv, profile, environment=None, cwd=None):
         values.update(CUDA_VISIBLE_DEVICES="", JAX_PLATFORMS="cpu")
     values["ASTROLABE_RUNTIME_ACTIVE"] = "1"
     values["PYTHONPATH"] = container_root + (":" + values["PYTHONPATH"] if values.get("PYTHONPATH") else "")
-    words = command_words(argv)
     if words[:1] == ["run"] or words[:2] == ["design", "ph-binder"]:
         from astrolabe.git_provenance import GIT_PROVENANCE_ENV, encode_host_git_provenance
 
