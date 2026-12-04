@@ -170,7 +170,7 @@ def read_refold_sample_scores(
         coordinates = TemporaryDirectory(prefix="astrolabe-refold-read-")
         try:
             predictions = _restore_sample_predictions(archive.states, data, Path(coordinates.name))
-            scores = Scores(names=[oligo], plddt={}, complex_paths={})
+            scores = Scores(names=[oligo], producer=backend, request_id=archive.request_id)
             core = CoreEvaluation(archive.request_id, scores, predictions, ())
             return bind_sample_loss_evidence(core, archive.observations, coordinates=coordinates)
         except BaseException:
