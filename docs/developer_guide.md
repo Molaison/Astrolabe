@@ -312,6 +312,25 @@ PyRosetta、Torch/JAX 或其他可选 backend 的 import 拖垮。
 不要从参数在命令行中的书写顺序猜优先级，也不要在 backend 中重新读取原始 YAML。
 所有 runtime consumer 只读组合后的 config。
 
+`astrolabe run --explain` 只输出自然语言执行计划并退出，不启动模型、worker 或
+分配运行目录。计划读取同一份组合配置及 repeat selection，并标出每条陈述的
+配置字段或解析 owner。内容覆盖初始化、各阶段 Mutator 顺序、原生样本设置、
+提案和评估预算、Evaluator、Loss 表达式、排名、beam/pool、并行限制、停止
+条件与输出位置。依赖当前候选的选区、突变位点数和自动 pool selection 明示
+为 unavailable。Feynman-Kac、MCTS、缺失必需字段和无效组件在计划输出前报错。
+
+| 调用 | stdout | stderr | 执行模型 |
+|---|---|---|---|
+| run --explain | 执行计划 | 配置诊断 | 否 |
+| run --dry-run | 组合后的 YAML | 执行计划和配置诊断 | 否 |
+| run --print-config --explain | 组合后的 YAML | 执行计划和配置诊断 | 否 |
+| run --print-config | 先打印组合后的 YAML，随后正常执行 | 运行日志 | 是 |
+
+`--explain` 是布尔展示选项，默认 false，由 CLI 消费，无单位或优化方向。
+它不保存到科学配置，也不更改 seed、预算、组件别名或输出规则。
+`--print-config` 保持原有 YAML 视图；需要停止执行时同时指定 `--dry-run` 或
+`--explain`。计划不表示已运行模型，也不证明配置的 worker 数等于实际并发。
+
 ### 2.2 公共 Python API
 
 配置运行传入已经组合完成的 Hydra `DictConfig`。

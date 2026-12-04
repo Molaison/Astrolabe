@@ -3101,3 +3101,16 @@ and unresolved references inside the mapping and an unrelated section.
 No `parent_bound` declaration or consumer changed.
 No native structure backend, GPU, unit or hash test was run. Beads remain open;
 the assigned worktree is ready for integration, not merged or pushed.
+
+## Source-labelled execution plans
+
+Astrolabe-8pm.9.1, baseline a0e00a3. The run CLI now exposes --explain as a
+read-only plan and adds the same plan to dry-run stderr while preserving YAML
+stdout. StageManager, component merging, repeat planning and existing beam
+adapter settings retain ownership. Candidate-dependent sites and automatic
+pool choices remain unavailable; unsupported searches and missing components
+fail before output. Exact commands, selected Gate IDs, retained CLI artifacts
+and the partial CPU execution boundary are recorded in
+[execution plan acceptance](../verification/cli/execution-plan.md).
+No native model, GPU, cluster, numerical-equivalence or performance claim is
+made. The worker commit remains on its assigned branch for integration.

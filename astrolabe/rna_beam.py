@@ -961,8 +961,9 @@ def _run_rna_scientific_composition(
         args.seqs.A = _bivalent_start_statement(initialization, args.seqs, start)
     _validate_sequence_statements({name: statement for name, statement in args.seqs.items()
                                    if not bivalent or name != "A"})
-    evaluator_alias = _single_component(args.evaluator.evaluator_terms, "alphafold3")
-    mutator_alias = _single_component(args.mutator.mutator_terms, "nampnn")
+    selection = _execution_selection(args)
+    evaluator_alias = selection["evaluator"]
+    mutator_alias = selection["mutator"]
     af3_conf = _merge_conf_with_defaults(args.evaluator, "alphafold3",
                                        args.evaluator.evaluator_terms[evaluator_alias], alias=evaluator_alias)
     if int(af3_conf.num_seeds) != 1:
@@ -980,15 +981,8 @@ def _run_rna_scientific_composition(
         args.evaluator.enabled_aliases = [evaluator_alias]
         if bivalent:
             args.seqs.A = _normalize_bivalent_sequence_statement(str(args.seqs.A))
-    oligos = args.get("oligo") or ["".join(str(name) for name in args.seqs)]
-    if len(oligos) != 1:
-        raise ValueError("RNA beam search refines exactly one configured oligomer")
-    requested_oligo = str(oligos[0])
-    oligo = (
-        "ABCDE"[: len(requested_oligo)]
-        if set(requested_oligo) == {"A"}
-        else requested_oligo
-    )
+    requested_oligo = selection["requested_oligo"]
+    oligo = selection["oligo"]
     protocol = _rna_protocol(
         args,
         seed=seed,
@@ -1225,18 +1219,13 @@ def _run_rna_scientific_composition(
             "beam_search.max_proposal_requests must be a positive integer"
         )
     policy = BranchingPolicy(
-        width=beam_width,
-        proposals_per_parent=proposals_per_parent,
-        max_evaluations=max_evaluations,
-        proposal_cap=10 * max_evaluations,
-        proposal_request_budget=proposal_request_budget,
+        **_branching_policy_settings(beam_width, proposals_per_parent,
+                                     max_evaluations, proposal_request_budget),
         seed=seed,
         evaluation_seed=seed,
         proposal_seed=proposal_seed,
         quota_mode="attempts",
         expansion="round_robin",
-        proposal_batch_size=1,
-        evaluation_width=1,
         pipeline=False,
         immediate_evaluation=True,
         cap_error=True,
@@ -1431,17 +1420,26 @@ def _archived_start_options(search, repeat, initialization):
     return archived_starts, archived_start
 
 
-def run_configured_refinement(cfg, repeat: RepeatRun) -> dict:
-    """Configured assembly adapter from canonical search fields to RNA science.
+def _branching_policy_settings(width, proposals_per_parent, max_evaluations, request_budget):
+    return dict(width=width, proposals_per_parent=proposals_per_parent,
+                max_evaluations=max_evaluations, proposal_cap=10 * max_evaluations,
+                proposal_request_budget=request_budget,
+                proposal_batch_size=1, evaluation_width=1)
 
-    Routing/configuration owns selection of this factory. This function only
-    translates the fixed canonical RNA refinement fields into the existing
-    scientific adapter and invokes the same generic ``NativeRefinementSpec`` +
-    ``BranchingPolicy`` path as the legacy public entry points.
-    """
 
-    if not isinstance(repeat, RepeatRun):
-        raise TypeError("repeat must be a design.repeats.RepeatRun")
+def _execution_selection(cfg):
+    evaluator = _single_component(cfg.evaluator.evaluator_terms, "alphafold3")
+    mutator = _single_component(cfg.mutator.mutator_terms, "nampnn")
+    oligos = cfg.get("oligo") or ["".join(str(name) for name in cfg.seqs)]
+    if len(oligos) != 1:
+        raise ValueError("RNA beam search refines exactly one configured oligomer")
+    requested = str(oligos[0])
+    oligo = "ABCDE"[:len(requested)] if set(requested) == {"A"} else requested
+    return dict(evaluator=evaluator, mutator=mutator, requested_oligo=requested, oligo=oligo)
+
+
+def execution_plan_settings(cfg) -> dict:
+    """Resolve the configured controls shared by preview and execution."""
     if cfg is None or not hasattr(cfg, "get"):
         raise TypeError("cfg must be a composed configuration")
     search = cfg.get("search")
@@ -1476,6 +1474,41 @@ def run_configured_refinement(cfg, repeat: RepeatRun) -> dict:
         raise ValueError(
             "cfg.search.initialization must be configured, random, or archived"
         )
+    if measurement == "confidence":
+        if initialization != "configured":
+            raise ValueError("RNA confidence refinement supports configured initialization only")
+        objective_weights = None
+    elif measurement == "bivalent_geometry":
+        objective_weights = validate_bivalent_objective_weights(search.get("objective_weights"))
+    else:
+        raise ValueError("cfg.search.measurement must be confidence or bivalent_geometry")
+
+    return dict(**_branching_policy_settings(width, proposals_per_parent,
+                                             max_evaluations, proposal_request_budget),
+                measurement=measurement, initialization=initialization,
+                objective_weights=objective_weights,
+                **_execution_selection(cfg))
+
+
+def run_configured_refinement(cfg, repeat: RepeatRun) -> dict:
+    """Configured assembly adapter from canonical search fields to RNA science.
+
+    Routing/configuration owns selection of this factory. This function only
+    translates the fixed canonical RNA refinement fields into the existing
+    scientific adapter and invokes the same generic ``NativeRefinementSpec`` +
+    ``BranchingPolicy`` path as the legacy public entry points.
+    """
+
+    if not isinstance(repeat, RepeatRun):
+        raise TypeError("repeat must be a design.repeats.RepeatRun")
+    controls = execution_plan_settings(cfg)
+    search = cfg.search
+    width = controls["width"]
+    proposals_per_parent = controls["proposals_per_parent"]
+    max_evaluations = controls["max_evaluations"]
+    proposal_request_budget = controls["proposal_request_budget"]
+    measurement = controls["measurement"]
+    initialization = controls["initialization"]
 
     translated = copy.deepcopy(cfg)
     legacy_search = {"initialization": initialization}
@@ -1503,24 +1536,11 @@ def run_configured_refinement(cfg, repeat: RepeatRun) -> dict:
                 translated.seqs = {}
             translated.seqs[target] = value
 
-    if measurement == "confidence":
-        if initialization != "configured":
-            raise ValueError(
-                "RNA confidence refinement supports configured initialization only"
-            )
-        objective_weights = None
-    elif measurement == "bivalent_geometry":
-        if initialization == "archived" and archived_starts is None:
-            raise ValueError(
-                "archived bivalent_geometry refinement requires start or archived_starts"
-            )
-        objective_weights = validate_bivalent_objective_weights(
-            search.get("objective_weights")
-        )
-    else:
+    if measurement == "bivalent_geometry" and initialization == "archived" and archived_starts is None:
         raise ValueError(
-            "cfg.search.measurement must be confidence or bivalent_geometry"
+            "archived bivalent_geometry refinement requires start or archived_starts"
         )
+    objective_weights = controls["objective_weights"]
 
     output = repeat.output
     if output is None:

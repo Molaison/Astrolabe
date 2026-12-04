@@ -745,7 +745,7 @@ def _run_finalization_requested(ns: argparse.Namespace) -> bool:
             raise ValueError("--finalize-run and --finalize-output must be supplied together")
         run_options = any(getattr(ns, field, None) for field in (
             "task", "standalone", "overlay", "overrides", "overrides_file",
-            "hydra_overrides", "config_dir", "print_config", "autoselect_gpu", "proposal_only",
+            "hydra_overrides", "config_dir", "print_config", "explain", "autoselect_gpu", "proposal_only",
         ))
         repeat_options = any(getattr(ns, field, None) is not None for field in ("gpus", "repeats", "seed"))
         if run_options or repeat_options or not getattr(ns, "chdir", True):
@@ -777,6 +777,7 @@ def _cmd_run(ns: argparse.Namespace, *, configure=None) -> int:
             getattr(ns, "overrides_file", None),
             bool(getattr(ns, "print_config", False)),
             bool(getattr(ns, "dry_run", False)),
+            bool(getattr(ns, "explain", False)),
             list(getattr(ns, "hydra_overrides", []) or []),
         ]
     ):
@@ -823,7 +824,8 @@ def _cmd_run(ns: argparse.Namespace, *, configure=None) -> int:
             validate_gpu_repeat_config(cfg, gpus)
         planned_repeats = plan_cli_repeats(cfg, count=repeats, seed=seed)
 
-    if ns.dry_run:
+    explain = bool(getattr(ns, "explain", False))
+    if explain or ns.dry_run:
         from astrolabe.startup_validation import validate_startup_config
 
         preview_messages = []
@@ -833,6 +835,9 @@ def _cmd_run(ns: argparse.Namespace, *, configure=None) -> int:
         )
         for message in preview_messages:
             print(f"[astrolabe] {message}", file=sys.stderr)
+        from astrolabe.planning import build_execution_plan
+
+        plan = build_execution_plan(cfg, repeats=planned_repeats, gpus=gpus)
     if planned_repeats is not None:
         for repeat in planned_repeats:
             gpu = f", GPU {gpus[repeat.index % len(gpus)]}" if gpus is not None else ""
@@ -840,14 +845,18 @@ def _cmd_run(ns: argparse.Namespace, *, configure=None) -> int:
                 f"[astrolabe] Repeat {repeat.number}/{repeat.total}: seed {repeat.seed}{gpu}",
                 file=sys.stderr,
             )
+    if explain or ns.dry_run:
+        print(plan.render(), file=sys.stderr if ns.print_config or ns.dry_run else sys.stdout)
     if ns.print_config or ns.dry_run:
         from astrolabe.loss_config import canonicalize_legacy_loss_selectors
 
         effective = OmegaConf.to_container(cfg, resolve=False)
         canonicalize_legacy_loss_selectors(effective, cfg)
         print(OmegaConf.to_yaml(effective, resolve=False))
-        if ns.dry_run:
+        if explain or ns.dry_run:
             return 0
+    if explain:
+        return 0
 
     if planned_repeats is None:
         _run_from_config(cfg, autoselect_gpu=autoselect_gpu)
@@ -7151,9 +7160,14 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Print the composed config (after layering) before running.",
     )
     run_p.add_argument(
+        "--explain",
+        action="store_true",
+        help="Explain the effective execution plan and exit without loading models. With --print-config, write the plan to stderr.",
+    )
+    run_p.add_argument(
         "--dry-run",
         action="store_true",
-        help="Print the config and any CLI repeat plan without starting workers or loading models.",
+        help="Print YAML to stdout and the execution plan to stderr, without starting workers or loading models.",
     )
     run_p.add_argument(
         "--proposal-only",
@@ -8409,6 +8423,7 @@ def _preinitialize_cuda_driver(ns: argparse.Namespace) -> None:
         os.environ.get("GH_CUDA_PREINITIALIZE") != "1"
         or not getattr(ns, "_cuda_preinitialize", False)
         or getattr(ns, "dry_run", False)
+        or getattr(ns, "explain", False)
     ):
         return
     import ctypes

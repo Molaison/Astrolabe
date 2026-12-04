@@ -691,12 +691,33 @@ def controlled_pool(on_abort=None, **kwargs):
             raise
 
 
+def execution_plan_settings(cfg):
+    """Expose the configured owner's controls without starting its service."""
+    validate_config(cfg)
+    execution = _configured_branching_execution(cfg)
+    return {**_branching_policy_settings(cfg.protein_beam, execution["workers"]),
+            **execution}
+
+
+def _branching_policy_settings(settings, workers):
+    return dict(
+        width=int(settings["width"]),
+        proposals_per_parent=int(settings["proposals_per_parent"]),
+        max_evaluations=int(settings["max_evaluations"]),
+        proposal_cap=int(settings["max_evaluations"]) * 10,
+        proposal_batch_size=int(settings.get("proposal_batch_size", workers)),
+        selection=str(settings.get("selection", "weighted")),
+        holes_ranking=str(settings.get("holes_ranking", "raw_sum")),
+    )
+
+
 def run_beam(cfg, output, socket_path, *, workers=3, in_flight=3, resume=False, retry_interrupted=False, on_abort=None, before_root=None):
     from omegaconf import OmegaConf
     validate_config(cfg)
     settings = cfg.protein_beam
-    width, per_parent, budget = (int(settings[k]) for k in ("width", "proposals_per_parent", "max_evaluations"))
-    proposal_batch_size=int(settings.get('proposal_batch_size',workers))
+    controls = _branching_policy_settings(settings, workers)
+    width, per_parent, budget = (controls[k] for k in ("width", "proposals_per_parent", "max_evaluations"))
+    proposal_batch_size = controls["proposal_batch_size"]
     if min(width, per_parent, budget, workers, in_flight) < 1 or in_flight > workers:
         raise ValueError("Beam/budget/workers must be positive; in_flight <= workers")
     seed = int(cfg.seed)
@@ -708,8 +729,8 @@ def run_beam(cfg, output, socket_path, *, workers=3, in_flight=3, resume=False, 
     if cfg.get("search") is not None:
         _configured_branching_execution(cfg, socket_path=socket_path)
     from astrolabe.protein_beam_policy import pareto_select, candidate_rejections
-    holes_ranking=str(settings.get('holes_ranking','raw_sum'))
-    selection=(lambda candidates,width:pareto_select(candidates,width,holes_ranking)) if str(settings.get('selection','weighted'))=='pareto' else select_beam
+    holes_ranking = controls["holes_ranking"]
+    selection=(lambda candidates,width:pareto_select(candidates,width,holes_ranking)) if controls["selection"]=='pareto' else select_beam
     gates=settings.get('gates') or {}
     def mark_candidates(state):
         root=next((r for r in state['records'] if r['id']==0 and r['status']=='done'),None)
@@ -982,7 +1003,7 @@ def run_beam(cfg, output, socket_path, *, workers=3, in_flight=3, resume=False, 
                 atomic_json(checkpoint, state)
 
             policy = BranchingPolicy(width=width, proposals_per_parent=per_parent,
-                max_evaluations=budget, proposal_cap=budget*10, seed=seed,
+                max_evaluations=budget, proposal_cap=controls["proposal_cap"], seed=seed,
                 evaluation_seed=seed, quota_mode="admitted", expansion="balanced",
                 proposal_batch_size=proposal_batch_size, evaluation_width=in_flight,
                 pipeline=bool(settings.get("pipeline_proposals", False)),

@@ -1,0 +1,255 @@
+"""Read-only execution descriptions from effective configuration and its owners.
+
+No candidate is initialized, model factory called or output directory allocated.
+Runtime-dependent selections remain explicitly unresolved.
+"""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+import json
+
+from omegaconf import OmegaConf
+from omegaconf.errors import OmegaConfBaseException
+
+from astrolabe.component_config import merge_component_config
+from astrolabe.configuration import SearchAlgorithm, validate_execution_selection
+from astrolabe.mutator_config import (
+    MUTATOR_DEFAULTS, ProposalBatchConfig, effective_mutator_fields,
+    mutator_implementation,
+)
+
+
+@dataclass(frozen=True)
+class PlanFact:
+    source: str
+    text: str
+
+
+@dataclass(frozen=True)
+class ExecutionPlan:
+    facts: tuple[PlanFact, ...]
+
+    def render(self) -> str:
+        return "Execution plan (configuration preview; no models run).\n" + "\n".join(
+            f"- {fact.text} [{fact.source}]" for fact in self.facts
+        )
+
+
+def _value(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True,
+                      default=lambda node: OmegaConf.to_container(
+                          node, resolve=True, throw_on_missing=True))
+
+
+def _component(cfg, family, alias):
+    section = cfg[family]
+    term = section[f"{family}_terms"][alias]
+    kind = str(term["_type"])
+    if family == "mutator":
+        implementation = mutator_implementation(term)
+        override = OmegaConf.merge(term, effective_mutator_fields(term))
+        defaults = MUTATOR_DEFAULTS.get(implementation, ())
+    else:
+        defaults = ({"mol-1": "mol1"}.get(kind.lower(), kind.lower()),)
+        override = term
+    effective = merge_component_config(section, defaults, override, resolve=False, family=family)
+    fields = []
+    for field in ("backend", "model_type", "position_selector", "num_sequences", "batch_size",
+                  "number_of_batches", "num_batches", "num_samples", "samples", "samples_per_sequence",
+                  "num_diffusion_samples", "num_recycles", "recycles", "sampling_temp"):
+        if field not in effective.keys():
+            continue
+        try:
+            value = _value(effective[field])
+        except OmegaConfBaseException:
+            value = "unavailable until its configuration reference is resolved"
+        fields.append(f"{field}={value}")
+    return f"{alias} ({kind})" + (f" with {', '.join(fields)}" if fields else "")
+
+
+def _search_facts(cfg, algorithm):
+    facts = []
+    def add(source, text):
+        facts.append(PlanFact(source, text))
+
+    if algorithm == SearchAlgorithm.BEAM:
+        from astrolabe.design.configured_refinement import _search_settings, _UNSUPPORTED_STAGE_FIELDS
+
+        settings = _search_settings(cfg)
+        stages = {name: stage for name, stage in cfg.stages.items() if stage is not None}
+        if set(stages) != {"default"}:
+            raise ValueError("Plan unavailable: beam requires exactly one static stages.default; use sequential for stage transitions.")
+        for field in _UNSUPPORTED_STAGE_FIELDS:
+            if stages["default"].get(field) not in (None, "", [], {}):
+                raise ValueError(f"Plan unavailable: beam cannot consume stages.default.{field}; use sequential or remove it.")
+        add("configured_refinement._search_settings / BranchingPolicy",
+            f"Beam keeps up to {settings.width} eligible candidates, ranked by descending weighted score then ascending member id; "
+            f"expand each parent with up to {settings.proposals_per_parent} proposal attempts in round-robin order.")
+        add("search / configured_refinement._search_settings",
+            f"The evaluation budget is {settings.max_evaluations}, including the root; the proposal draw cap is {settings.proposal_cap}, "
+            f"including duplicate attempts; proposal_batch_size={settings.proposal_batch_size}.")
+        add("search.execution / configured_refinement._search_settings",
+            f"Execution uses mode={settings.execution_mode}, workers={settings.workers}, in_flight={settings.evaluation_width}, "
+            f"model_sharing={settings.model_sharing}, score_queue_size={settings.score_queue_size}, resume={_value(settings.resume)}; these are configured limits, not measured concurrency.")
+        add("search / BranchingPolicy",
+            f"Stop on evaluation budget exhaustion, proposal_cap exhaustion, no expandable parents or "
+            f"max_generations={_value(settings.max_generations)} (null disables that limit).")
+    elif algorithm == SearchAlgorithm.PROTEIN_BEAM:
+        from astrolabe.protein_beam import execution_plan_settings
+
+        settings = execution_plan_settings(cfg)
+        add("protein_beam.execution_plan_settings / select_beam / pareto_select",
+            f"Protein beam uses width={settings['width']}, proposals_per_parent={settings['proposals_per_parent']}, "
+            f"max_evaluations={settings['max_evaluations']} including the root, proposal_batch_size={settings['proposal_batch_size']}; "
+            f"selection={settings['selection']}, holes_ranking={settings['holes_ranking']}.")
+        ranking = ("Rank nondominated metric fronts, then descending range-normalized crowding distance, ascending total mutations and id; deduplicate sequences by earliest id."
+                   if settings['selection'] == 'pareto' else
+                   "Rank descending objective then ascending id; deduplicate sequences by best score then earliest id.")
+        add("protein_beam.select_beam / protein_beam_policy.pareto_select", ranking)
+        add("search.execution / protein_beam._configured_branching_execution",
+            f"Execution uses workers={settings['workers']}, in_flight={settings['in_flight']}, resume={_value(settings['resume'])}, "
+            f"retry_interrupted={_value(settings['retry_interrupted'])}; one AF3 service owns prediction.")
+        add("protein_beam / BranchingPolicy",
+            f"Stop at the evaluation budget, proposal cap={settings['proposal_cap']}, parent exhaustion, "
+            f"max_generations={_value(cfg.protein_beam.get('max_generations'))} or "
+            f"af3_call_budget={_value(cfg.protein_beam.get('af3_call_budget'))}; null disables the corresponding limit.")
+        add("protein_beam / candidate_rejections / sequence_rejections",
+            f"Eligibility uses gates={_value(cfg.protein_beam.get('gates'))} and "
+            f"max_total_mutations={_value(cfg.protein_beam.get('max_total_mutations'))}.")
+    elif algorithm == SearchAlgorithm.RNA_BEAM:
+        from astrolabe.rna_beam import execution_plan_settings
+
+        settings = execution_plan_settings(cfg)
+        add("rna_beam.execution_plan_settings / BranchingPolicy",
+            f"RNA beam uses width={settings['width']}, proposals_per_parent={settings['proposals_per_parent']}, "
+            f"max_evaluations={settings['max_evaluations']} including the root, proposal_batch_size={settings['proposal_batch_size']}, "
+            f"workers={settings['evaluation_width']}, in_flight={settings['evaluation_width']}; "
+            f"initialization={settings['initialization']}, measurement={settings['measurement']}.")
+        add("rna_beam._measure_native_scores / BranchingPolicy",
+            "Keep eligible members by descending measured objective then ascending id; the delivered structure uses AF3 ranking_score.")
+        add("rna_beam._execution_selection / _run_rna_scientific_composition",
+            f"The native RNA stage selects Mutator {_component(cfg, 'mutator', settings['mutator'])}, "
+            f"Evaluator {_component(cfg, 'evaluator', settings['evaluator'])} and complex {_value(settings['oligo'])}. "
+            "Its mutation budget is the sum of current protomer mutable lengths, unavailable until initialization; trajectory stage controls do not select this native objective.")
+        measurement = ("The Loss objective is mean pLDDT across all diffusion samples and residues."
+                       if settings['measurement'] == 'confidence' else
+                       f"The Loss objective uses the ranking-selected sample contact/PAE terms with weights={_value(settings['objective_weights'])}.")
+        add("search.measurement / rna_beam._measure_native_scores", measurement)
+        add("search.max_proposal_requests / rna_beam / BranchingPolicy",
+            f"Stop at evaluation budget exhaustion, parent exhaustion, proposal cap={settings['proposal_cap']} or "
+            f"max_proposal_requests={_value(settings['proposal_request_budget'])} (null disables the request limit).")
+    else:
+        add("steps / native_flow.AcceptedSuccessorPolicy",
+            f"Sequential search evaluates the initial candidate, then runs up to max(0, steps - 1) mutation/evaluation rounds with steps={_value(cfg.get('steps'))}.")
+        add("use_metropolis_acceptance / Decisions",
+            f"Selection compares each candidate with the last accepted candidate using the higher-is-better stage objective and hard gates; "
+            f"use_metropolis_acceptance={_value(cfg.get('use_metropolis_acceptance'))}.")
+        add("run._run_pipeline / mutator.proposal_batch",
+            "One trajectory owns stage commits; beam retention is not selected. Evaluator worker/in_flight counts are unavailable for this route; proposal dispatch limits are listed separately.")
+        add("steps / native_flow / StageManager",
+            "Stop when the round budget is exhausted or the active stage early_stopping or prefix_early_stopping expression succeeds.")
+    return facts
+
+
+def build_execution_plan(cfg, *, repeats=None, gpus=None) -> ExecutionPlan:
+    """Read the stage owner's selection properties without activating a stage."""
+    from astrolabe.core.global_config import RuntimeContext, RuntimeState
+    from astrolabe.design.repeats import plan_repeat_runs
+    from astrolabe.stage_manager import StageManager
+
+    class StagePlanView(StageManager):
+        # StageManager owns parsing, inheritance and weights. A preview only
+        # changes the viewed stage; it cannot configure Loss or resolve a
+        # mutation budget against a candidate that does not yet exist.
+        def set_stage(self, stage_name):
+            self.current_stage = stage_name
+            self.current_setting = self.stage_args[stage_name]
+
+    algorithm = validate_execution_selection(cfg)
+    facts = [PlanFact("search.algorithm / validate_execution_selection",
+                      f"Search selects {(algorithm or SearchAlgorithm.SEQUENTIAL).value}.")]
+    facts.extend(_search_facts(cfg, algorithm))
+    if algorithm != SearchAlgorithm.RNA_BEAM:
+        initializer = cfg.get("initializer")
+        if not initializer or not initializer.get("kind"):
+            raise ValueError("Plan unavailable: initializer.kind is required; select sequence_sampling, from_mutator or generator.")
+        facts.append(PlanFact("initializer / normalize_construction_config",
+                              f"Initialize using {_value(initializer)}."))
+        if initializer.get("kind") == "from_mutator":
+            facts.append(PlanFact("initializer.mutator / mutator.mutator_terms",
+                                  f"The initialization Mutator is {_component(cfg, 'mutator', initializer['mutator'])}."))
+    if cfg.get("root_prediction_receipt") is not None:
+        facts.append(PlanFact("root_prediction_receipt / configured_refinement._prepare_root_prediction_import",
+                              f"The configured root prediction receipt is {_value(cfg.root_prediction_receipt)}; the execution owner validates it before importing the root."))
+    facts.append(PlanFact("seqs / types",
+                          f"Input sequence statements are {_value(cfg.get('seqs'))}; molecular types are {_value(cfg.get('types'))}."))
+    repeat_owner = "plan_cli_repeats" if repeats is not None else "plan_repeat_runs"
+    effective_repeats = repeats if repeats is not None else plan_repeat_runs(cfg)
+    facts.append(PlanFact(repeat_owner, f"Run {len(effective_repeats)} planned repeats."))
+    for repeat in effective_repeats:
+        gpu = gpus[repeat.index % len(gpus)] if gpus is not None else None
+        facts.append(PlanFact(repeat_owner,
+                              f"Repeat {repeat.number}/{repeat.total} uses seed={repeat.seed}, "
+                              f"output base={_value(str(repeat.output) if repeat.output else None)}, GPU={_value(gpu)}, "
+                              f"start={_value(repeat.start)}, initial_sequence={_value(repeat.initial_sequence)}."))
+
+    manager = None
+    if algorithm != SearchAlgorithm.RNA_BEAM:
+        context = RuntimeContext(RuntimeState())
+        stages = cfg.get("stages")
+        if not stages or "default" not in stages:
+            raise ValueError("Plan unavailable: stages.default is required; configure its mutators, evaluator, mutation_num and weighted_score_expression.")
+        manager = StagePlanView(OmegaConf.to_container(stages, resolve=True, throw_on_missing=True),
+                                loss_computer=None, runtime_context=context)
+    for name in manager.stage_names if manager is not None else ():
+        manager.set_stage(name)
+        prefix = f"Stage {name}"
+        aliases = list(manager.current_mutator_weights)
+        mutators = " -> ".join(_component(cfg, "mutator", alias) for alias in aliases)
+        facts.append(PlanFact(f"stages.{name} / StageManager",
+                              f"{prefix} selects Mutators in order {mutators}; weights={_value(manager.current_mutator_weights)}. "
+                              f"The mutation_num policy is {_value(manager._resolve_stage_mutation_value())}; "
+                              "the eligible selected sites and realized sequence differences are unavailable until each proposal."))
+        evaluator = manager.resolve_stage_evaluator(manager.execution_setting)
+        facts.append(PlanFact(f"stages.{name} / evaluator.evaluator_terms",
+                              f"{prefix} evaluates complexes {_value(manager.current_oligo)} with {_component(cfg, 'evaluator', evaluator)}."))
+        facts.append(PlanFact(f"stages.{name}.weighted_score_expression / loss / StageManager",
+                              f"{prefix} computes Loss expression {_value(manager.current_weighted_score_expression)}; "
+                              f"active_loss_terms={_value(manager.current_active_loss_terms)}. "
+                              f"Configured Loss definitions and expression aliases are {_value(_loss_configuration(cfg, manager.current_active_loss_terms))}."))
+        facts.append(PlanFact(f"stages.{name} / StageManager",
+                              f"{prefix} enters when _entrance={_value(manager.execution_setting._entrance)}; "
+                              f"acceptance_gate={_value(manager.current_acceptance_gate)}, acceptance_threshold={_value(manager.current_acceptance_threshold)}, "
+                              f"early_stopping={_value(manager.current_early_stopping)}, prefix_early_stopping={_value(manager.current_prefix_early_stopping)}; "
+                              "null means no expression at that boundary."))
+        gate = manager.get_transition_consistency_gate(name)
+        if gate is not None:
+            facts.append(PlanFact(f"stages.{name}.transition_consistency_gate / StageManager",
+                                  f"{prefix} applies transition consistency gate {_value(asdict(gate))}."))
+
+    batch = (cfg.get("mutator") or {}).get("proposal_batch")
+    if batch is not None:
+        settings = ProposalBatchConfig.parse(batch)
+        facts.append(PlanFact("mutator.proposal_batch / ProposalBatchConfig.parse",
+                              f"Draw up to {settings.count} composed proposals per refill with mode={settings.mode}, selection={settings.selection}, "
+                              f"rank_by={_value(settings.rank_by)}, rank_temperature={settings.rank_temperature}, dispatch_count={settings.dispatch_count}, "
+                              f"prefetch={_value(settings.prefetch)}; draws and native sample counts are separate budgets."))
+        if settings.selection == "auto":
+            facts.append(PlanFact("proposal_batch.run_proposal_batch",
+                                  "Automatic pool selection is unavailable until live Mutator capabilities and stage weights are known; the runtime owner resolves it before drawing."))
+    else:
+        facts.append(PlanFact("mutator.proposal_batch / run._run_pipeline",
+                              "No proposal_batch pool is configured; proposal supply follows the selected search and Mutator owners. Native samples are not extra search evaluations."))
+    facts.append(PlanFact("out_dir / task_name / argparser.create_run_directory",
+                          f"The configured output destination is {_value(cfg.get('out_dir'))}, task_name={_value(cfg.get('task_name'))}; "
+                          "the final allocated run directory is unavailable before execution unless fixed by the repeat plan."))
+    return ExecutionPlan(tuple(facts))
+
+
+def _loss_configuration(cfg, active):
+    loss = cfg.get("loss") or {}
+    return {
+        "loss_terms": {alias: term for alias, term in (loss.get("loss_terms") or {}).items()
+                       if term is not None and (active is None or alias in active)},
+        "expression_terms": loss.get("expression_terms") or {},
+    }
