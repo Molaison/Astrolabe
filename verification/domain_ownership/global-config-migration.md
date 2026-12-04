@@ -54,3 +54,49 @@ Statuses are bounded to the specific evidence above; they do not imply all adapt
 - `CoreInput` conditions are projected before dispatch; unsupported required conditions reject, optional unsupported conditions emit receipts, and projected folds do not retain unsupported conditions.
 - The runtime `structure_start` owner is retired; structure references belong to the initializer/reference path. PTM aliases, ligand aliases, and custom CCD are separate owner fields; a ligand-only alias is rejected when parsed as a protein PTM.
 - No claim is made here that every native backend supports every condition. Adapter-specific unsupported conditions must reject before dispatch or provide explicit optional-condition receipts.
+
+## Proposal-time mutation-budget correction (2026-12-05)
+
+The prior implementation of `current_mutation_count()` read `stage_manager`,
+`mutation_num`, `mutable_protomers`, and `protomers` as flattened attributes.
+`core.global_config` now exposes only registered owner names, so those lookups
+fell through to defaults and resolved the configured budget as zero. The fix
+builds/uses a `RuntimeContext`, reads the stage manager from
+`context.components`, the current eligible graph from `context.design_state`,
+and stores the resolved value in `context.current_run_state`. This reuses the
+existing budget owner; it adds no proposal loop or policy.
+
+The actual caller is `Mutator.n_mutations()` →
+`current_mutation_count(runtime=global_config)`. The completed public CLI run
+below exercised that proposal path with the existing `domain_identity` input,
+seed 37, sequence evaluator, MCMC mutator, and `stages.default.mutation_num: 1`:
+
+```bash
+apptainer exec --cleanenv \
+  --bind /tmp/astrolabe-b3/global:/workspace --bind /tmp:/tmp --pwd /workspace \
+  --env CUDA_VISIBLE_DEVICES=,PYTHONDONTWRITEBYTECODE=1,OMP_NUM_THREADS=1,OPENBLAS_NUM_THREADS=1 \
+  /xcf26/zpzeng/.gh_container/images/Astrolabe_a13_schema_runtime_20261118.sif \
+  /alphafold3_venv/bin/python -m astrolabe.cli run \
+  --standalone verification/domain_identity/case.yaml --no-chdir \
+  --overrides 'out_dir=/tmp/astrolabe-8pm92-fix-cpu seed=37'
+```
+
+It returned 0 on f102 CPU (Apptainer image above; CPython 3.11.14). The public
+receipt `/tmp/astrolabe-8pm92-fix-cpu/domain_identity/001_run/mutation_proposals/000001/00.json`
+records `budget: 1` and one queued edit, shared segment `A_1`, position 1,
+`A`→`K`; the resulting shared edit appears in both A and B sequences.
+`execution.json` reports `state: completed`, one advance, and a completed
+`native_proposal`. The sequence evaluator then scored the proposal and the
+existing decision logic rejected it; this verifies budget lookup and proposal
+execution, not mutation efficacy or acceptance. The input PDB is
+`verification/domain_identity/input.pdb`. The run's `provenance.json` records
+the branch, source commit, seed, input identity, CPU visibility and output path.
+
+The `--proposal-only` variant was also invoked with this same config and returned
+2 at its documented precondition because this mode requires the
+`generated_structure` evaluator. It did not reach proposal generation and is not
+counted as proposal evidence. `git diff --check` and an `ast.parse` syntax check
+of `astrolabe/mutation_budget.py` passed. No pytest/unit test was run; the
+unrequested untracked test file is not part of the commit. Native model, GPU,
+convergence, concurrency, and broader mutation-contract coverage remain outside
+this check.

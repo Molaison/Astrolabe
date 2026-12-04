@@ -3280,6 +3280,9 @@ input factory, nonstandard-residue, initializer/reference, resource, component,
 decision, current-run, and selector owners. `RuntimeContext` continues to bind
 to the state from which it was created across reset. The legacy module facade
 is a compatibility bridge, not a license to add generic scientific storage.
+Proposal-time mutation-budget resolution reads the stage manager, eligible
+protomers, segments and resolved budget from those typed owners rather than
+relying on removed flattened `RuntimeContext` attributes.
 The bridge explicitly maps legacy protomer and segment state to `DesignState`,
 which fixed the first real CPU run's `UnsupportedLegacyState` failure. PTM
 aliases, ligand aliases, and custom CCD remain separate; ligand-only aliases
