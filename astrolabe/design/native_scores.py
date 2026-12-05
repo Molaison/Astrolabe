@@ -16,14 +16,19 @@ import math
 import os
 from pathlib import Path, PurePath
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .store import ArrayCodec, DataStore, DataclassCodec
 from .types import Blob, Key
 
+if TYPE_CHECKING:
+    from astrolabe.evaluators.scores import Scores
+
 
 _SCHEMA = "astrolabe.design.native-scores-envelope/v2"
 _FIELDS_SCHEMA = "astrolabe.design.native-scores-fields/v2"
+_SCOPED_FIELD = "scoped_score_contract"
+_SCOPED_SCHEMA = "astrolabe.scores/scoped-v1"
 _FROZEN_AF3_FIELD = "frozen_af3_raw"
 _FROZEN_AF3_ADDENDUM_FIELD = "frozen_af3_addendum"
 _FROZEN_AF3_REGION_FIELD = "frozen_af3_region_ipsae2"
@@ -777,7 +782,7 @@ def _extension_items(
 
 
 def snapshot_scores(
-    scores: Any,
+    scores: Scores,
     data: DataStore,
     *,
     _active: set[int] | None = None,
@@ -789,17 +794,17 @@ def snapshot_scores(
 
     if not isinstance(data, DataStore):
         raise TypeError("data must be a design DataStore")
-    from astrolabe.evaluators.scores import LEGACY_SCORE_FIELDS, Scores
+    from astrolabe.evaluators.scores import Scores
 
     if type(scores) is not Scores:
         raise TypeError("scores must be a Scores instance")
     scores.validate()
     canonical_fields = tuple(member.name for member in fields(Scores))
     extensions = _extension_items(scores, canonical_fields)
-    if any(name == "scoped_score_contract" for name, _ in extensions):
-        raise UnsupportedNativeScoresState("scoped_score_contract is a reserved wire field")
-    extensions.append(("scoped_score_contract", {
-        "schema": "astrolabe.scores/scoped-v1",
+    if any(name == _SCOPED_FIELD for name, _ in extensions):
+        raise UnsupportedNativeScoresState(f"{_SCOPED_FIELD} is a reserved wire field")
+    extensions.append((_SCOPED_FIELD, {
+        "schema": _SCOPED_SCHEMA,
         "overall": scores.overall, "per_residue": scores.per_residue,
         "residue_pair": scores.residue_pair, "origins": scores.origins,
         "availability": tuple((metric, subject, status) for (metric, subject), status in scores.availability.items()),
@@ -808,9 +813,8 @@ def snapshot_scores(
         "structure_origins": scores.artifacts.origins,
     }))
     extensions.sort(key=lambda item: item[0])
-    if scores.complex_poses is not None and not (
-        isinstance(scores.complex_poses, dict) and not scores.complex_poses
-    ):
+    poses = scores.artifacts.poses
+    if poses is not None and not (isinstance(poses, dict) and not poses):
         raise UnsupportedNativeScoresState(
             "complex_poses contains live/arbitrary objects; a real pose codec is "
             "required before this score state can be persisted"
@@ -822,8 +826,7 @@ def snapshot_scores(
         rows: list[NativeScoreField] = []
         # Historical fields are a translation for old persisted readers. All
         # live consumers and new restoration use the canonical scoped payload.
-        for name in LEGACY_SCORE_FIELDS:
-            value = getattr(scores, name)
+        for name, value in scores.legacy_fields().items():
             if name == "complex_paths":
                 encoded = _encode_complex_paths(value, data, structures)
             else:
@@ -987,15 +990,27 @@ def _restore_scores(
     active_blobs: set[Blob],
     *,
     preserve_paths: bool = False,
-) -> Any:
+) -> Scores:
     envelope = data.get(blob, NATIVE_SCORES_ENVELOPE_CODEC)
     if not isinstance(envelope, NativeScoresEnvelope):
         raise TypeError("native score envelope decoded to an unexpected type")
 
-    from astrolabe.evaluators.scores import LEGACY_SCORE_FIELDS, ScoreArtifacts, Scores
+    from astrolabe.evaluators.scores import LEGACY_NUMERICAL_FIELDS, LEGACY_SCORE_FIELDS, ScoreArtifacts, Scores
 
     expected_fields = LEGACY_SCORE_FIELDS
     extensions = _validate_field_layout(envelope, expected_fields)
+    scoped_row = next((row for row in extensions if row.name == _SCOPED_FIELD), None)
+    scoped = None
+    if scoped_row is not None:
+        encoded = data.get(scoped_row.value, NATIVE_SCORES_FIELD_CODEC)
+        scoped = _decode_value(encoded, data, destination, active_blobs, preserve_paths=preserve_paths)
+        expected = {"schema", "overall", "per_residue", "residue_pair", "origins", "availability",
+                    "sample_artifacts", "selected_predictions"}
+        if (not isinstance(scoped, dict)
+                or set(scoped) not in (expected, expected | {"structure_origins"})
+                or scoped["schema"] != _SCOPED_SCHEMA):
+            raise ValueError("Invalid scoped score contract wire metadata")
+
     if preserve_paths:
         targets = tuple(Path(item.original_path) for item in envelope.structures)
         for target, item in zip(targets, envelope.structures, strict=True):
@@ -1006,7 +1021,12 @@ def _restore_scores(
     else:
         targets = _restore_structures(envelope, data, destination)
     values: dict[str, Any] = {}
+    # A scoped envelope stores these legacy fields for older readers. Decode
+    # them only when restoring an envelope without the canonical payload.
+    scoped_projections = LEGACY_NUMERICAL_FIELDS - {"names", "complex_paths", "complex_poses"}
     for row in envelope.fields:
+        if scoped is not None and (row is scoped_row or row.name in scoped_projections):
+            continue
         encoded = data.get(row.value, NATIVE_SCORES_FIELD_CODEC)
         if row.name == "complex_paths":
             value = _decode_complex_paths(
@@ -1032,17 +1052,12 @@ def _restore_scores(
             )
         values[row.name] = value
 
-    scoped = values.pop("scoped_score_contract", None)
     if scoped is None:
         # Legacy payloads are already normalized. Do not heuristically rescale
         # a second time, and do not invent missing producer/sample/axis labels.
         restored = Scores(**{name: values[name] for name in expected_fields}, _normalized=True)
     else:
-        expected = {"schema", "overall", "per_residue", "residue_pair", "origins", "availability", "sample_artifacts", "selected_predictions"}
-        if (not isinstance(scoped, dict) or set(scoped) not in (expected, expected | {"structure_origins"})
-                or scoped["schema"] != "astrolabe.scores/scoped-v1"):
-            raise ValueError("Invalid scoped score contract wire metadata")
-        evidence = {name: values[name] for name in expected_fields[12:]}
+        evidence = {name: values[name] for name in expected_fields if name not in LEGACY_NUMERICAL_FIELDS}
         restored = Scores(
             names=values["names"], overall=scoped["overall"], per_residue=scoped["per_residue"],
             residue_pair=scoped["residue_pair"], origins=scoped["origins"],
@@ -1052,7 +1067,7 @@ def _restore_scores(
             **evidence,
         )
     for row in extensions:
-        if row.name != "scoped_score_contract":
+        if row is not scoped_row:
             object.__setattr__(restored, row.name, values[row.name])
     restored.validate()
     return restored
@@ -1065,7 +1080,7 @@ def restore_scores(
     *,
     _active_blobs: set[Blob] | None = None,
     preserve_paths: bool = False,
-) -> Any:
+) -> Scores:
     """Restore score fields, optionally verify and retain original coordinates."""
 
     if not isinstance(blob, Blob):
