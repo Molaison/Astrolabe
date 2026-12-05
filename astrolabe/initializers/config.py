@@ -18,6 +18,7 @@ from astrolabe.generation import generator_capabilities
 
 KINDS = ("sequence_sampling", "from_mutator", "generator")
 SAMPLING_METHODS = ("random", "aa_set", "x_mix", "mask_mix", "pssm")
+_RFD3_SAMPLE_DEFAULTS = {"n_batches": 1, "diffusion_batch_size": 1, "sample_index": 0}
 # The backend catalog imports these names for discovery and generator lookup.
 # Configuration acceptance is owned by normalize_initializer below.
 _ALIASES = {
@@ -236,6 +237,35 @@ def dplm_runner_configuration(cfg, *, resolve=False):
     return plain
 
 
+def validate_rfd3_sample_selection(options):
+    """Check the selected zero-based sample against the native request size.
+
+    The initializer submits one specification; each native batch produces
+    diffusion_batch_size samples. Actual output coverage is still checked
+    after generation, since a planned sample is not proof of delivery.
+    """
+    counts = {}
+    for field, minimum in _RFD3_SAMPLE_DEFAULTS.items():
+        if field == "diffusion_batch_size" and field not in options:
+            # Composed tasks declare this in initializer/rfd3.yaml. A direct
+            # caller may leave it to the native engine; do not guess its default.
+            continue
+        value = options.get(field, minimum)
+        if type(value) is not int or value < minimum:
+            raise ValueError(f"initializer.rfd3.{field}: expected integer >= {minimum}; got {value!r}")
+        counts[field] = value
+    if "diffusion_batch_size" not in counts:
+        return
+    planned = counts["n_batches"] * counts["diffusion_batch_size"]
+    if counts["sample_index"] >= planned:
+        raise ValueError(
+            f"initializer.rfd3.sample_index={counts['sample_index']} is outside the "
+            f"{planned} planned native samples (n_batches={counts['n_batches']} * "
+            f"diffusion_batch_size={counts['diffusion_batch_size']}); "
+            f"select a zero-based index from 0 to {planned - 1}"
+        )
+
+
 def normalize_construction_config(cfg):
     """Publish canonical effective construction fields without model execution.
 
@@ -251,6 +281,17 @@ def normalize_construction_config(cfg):
     else:
         raise ValueError("reinitialize_random_segments_with_dplm must be a boolean")
     init = normalize_initializer(raw.get("initializer"), legacy_dplm=legacy_flag)
+    if init.get("generator") == "rfd3":
+        # Resolve only these public controls, leaving inactive assets and model
+        # settings untouched. This also validates interpolated request sizes.
+        source = cfg if OmegaConf.is_config(cfg) else OmegaConf.create(cfg)
+        validate_rfd3_sample_selection({
+            field: OmegaConf.select(
+                source, f"initializer.rfd3.{field}", default=default, throw_on_missing=True,
+            )
+            for field, default in _RFD3_SAMPLE_DEFAULTS.items()
+            if field != "diffusion_batch_size" or field in (init.get("rfd3") or {})
+        })
     if init.get("generator") == "dplm":
         alias = select_dplm_alias(raw.get("mutator") or {}, init)
         if alias:

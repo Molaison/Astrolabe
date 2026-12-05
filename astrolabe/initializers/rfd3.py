@@ -5,6 +5,7 @@ from typing import Any
 
 from omegaconf import OmegaConf
 
+from astrolabe.initializers.config import validate_rfd3_sample_selection
 from astrolabe.initializers.rfd3_spec import RFD3SpecificationBuilder
 from astrolabe.initializers.structure import (
     PreparedStructure,
@@ -38,6 +39,7 @@ class RFD3Initializer(StructureSequenceInitializer):
             segment_plan=segment_plan,
             mode_config=rfd3_cfg,
         )
+        validate_rfd3_sample_selection(self.mode_config)
 
         plan = RFD3SpecificationBuilder(
             mode_config=self.mode_config,
@@ -49,12 +51,8 @@ class RFD3Initializer(StructureSequenceInitializer):
         ).build()
         self.specification = plan.specification
         self.specification_details = plan.details
-        self.n_batches = int(self.mode_config.get("n_batches", 1))
-        self.sample_index = int(self.mode_config.get("sample_index", 0))
-        if self.n_batches < 1:
-            raise ValueError("initializer.rfd3.n_batches must be at least 1.")
-        if self.sample_index < 0:
-            raise ValueError("initializer.rfd3.sample_index must be non-negative.")
+        self.n_batches = self.mode_config.get("n_batches", 1)
+        self.sample_index = self.mode_config.get("sample_index", 0)
         self.runner = runner_cls(plan.engine_config)
 
     def prepare_structure(self) -> PreparedStructure:
