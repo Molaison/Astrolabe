@@ -7,6 +7,7 @@ evaluator:
     ESMFold2:
       _type: ESMFold2
   esmfold2:
+    model_name: biohub/ESMFold2  # Reproduce the original paper protocol, not the current default.
     recycles: 3
     diffusion_steps: 50
     samples: 1

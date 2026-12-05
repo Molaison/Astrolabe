@@ -12,6 +12,15 @@ from astrolabe.af3_turboab_assets import RELEASE, RELEASE_URL
 from astrolabe.rna_backend_catalog import RNA_BACKENDS
 
 
+# Each Biohub v3.5.1 checkpoint bundles its own ESMC backbone.
+ESMFOLD2_MODEL_REVISIONS = {
+    "biohub/ESMFold2.1": "3d5aa4942daeadab5a45d5485193e59848a62100",
+    "biohub/ESMFold2.1-Fast": "73e24c78cc3e437bb9b151a80abd375f24030c60",
+}
+ESMFOLD2_CCD_REPO = "biohub/ESMFold2"
+ESMFOLD2_CCD_REVISION = "1ebf0e3481a5184eb6171d40615c79e384b48796"
+
+
 @dataclass(frozen=True)
 class SoftwareSpec:
     name: str
@@ -328,14 +337,14 @@ SOFTWARE: dict[str, SoftwareSpec] = {
     ),
     "esmfold2": SoftwareSpec(
         "esmfold2",
-        "Biohub ESMFold2 subprocess evaluator",
+        "Biohub ESMFold2.1 subprocess evaluator",
         "gated",
-        "Vendored Biohub code plus biohub/ESMFold2 on Hugging Face",
+        "Biohub esm v3.5.1, bundled ESMFold2.1 checkpoint and shared CCD",
         host_envs=("esmfold2",),
-        submodules=("vendor/biohub_esm", "vendor/biohub_transformers"),
+        submodules=("vendor/biohub_esm",),
         license_id="esmfold2-aup",
-        asset_urls=("https://huggingface.co/biohub/ESMFold2",),
-        revision="1ebf0e3481a5184eb6171d40615c79e384b48796",
+        asset_urls=("https://huggingface.co/biohub/ESMFold2.1", "https://huggingface.co/biohub/ESMFold2"),
+        revision=ESMFOLD2_MODEL_REVISIONS["biohub/ESMFold2.1"],
     ),
     "rapidock": SoftwareSpec(
         "rapidock",

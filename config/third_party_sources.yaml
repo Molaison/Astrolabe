@@ -64,7 +64,7 @@ components:
     patch_group: null
     fork_candidate: false
     migration_status: upstream_owned
-    reason: Official ESMFold2 input/complex utilities used by the subprocess evaluator.
+    reason: Official ESMFold2.1 model, input builder and decoder used by the subprocess evaluator.
 
   biohub_transformers:
     path: vendor/biohub_transformers
@@ -73,7 +73,7 @@ components:
     patch_group: null
     fork_candidate: false
     migration_status: upstream_owned
-    reason: Official ESMFold2 Hugging Face model implementation isolated in a subprocess.
+    reason: Legacy ESMFold2.0 model implementation for explicitly pinned legacy runtimes; not used by ESMFold2.1.
 
   boltz:
     path: vendor/boltz

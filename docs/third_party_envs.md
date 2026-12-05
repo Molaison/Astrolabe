@@ -566,9 +566,11 @@ is required by ESMFold. It is path-loaded rather than compiled as a second
 OpenFold package, avoiding another Torch/CUDA ABI stack.
 
 Astrolabe exposes `esmfold` plus an independent `esmfold2` evaluator type. `esmfold2`
-uses the official Biohub ESMFold2 model (`biohub/ESMFold2`) through a subprocess,
-because it needs the Biohub ESM package and Biohub's newer/forked transformers
-implementation. Configure it with an evaluator term such as `_type: esmfold2`;
+defaults to `biohub/ESMFold2.1` (Full) through Biohub's native
+[`esm` v3.5.1](https://github.com/Biohub/esm/releases/tag/v3.5.1) implementation
+in an isolated Python 3.12 process. The 2.1 checkpoint includes its ESMC backbone;
+do not install the old Biohub Transformers fork or load separate ESMC weights.
+Configure it with an evaluator term such as `_type: esmfold2`;
 options live under `evaluator.esmfold2` in `config/components/evaluator/esmfold2.yaml`.
 Leave `recycles`, `diffusion_steps`, and `samples` unset or null to use the
 installed Biohub `ESMFold2InputBuilder.fold` defaults. Their values can differ
@@ -582,14 +584,27 @@ in `uplift catalog OUT --format json`.
 Initialize the source and runtime env:
 
 ```bash
-git submodule update --init --recursive vendor/biohub_esm vendor/biohub_transformers
+git submodule update --init vendor/biohub_esm
 python3 scripts/installation/env_setup.py --only esmfold2 -y
 ```
 
-For a site-managed runtime, export `GH_ESMFOLD2_PYTHON`,
-`GH_ESMFOLD2_ESM_REPO`, and `GH_ESMFOLD2_TRANSFORMERS_REPO`. Override
-`evaluator.esmfold2.model_name` to `biohub/ESMFold2-Fast` for the faster
-single-sequence variant, or to a local Hugging Face model directory.
+For a site-managed install, set `GH_ESMFOLD2_PYTHON` to the interpreter with
+`esm==3.5.1` (Torch ≥2.11, Transformers ≥5.16); it does not need a source checkout.
+Select `evaluator.esmfold2.model_name: biohub/ESMFold2.1-Fast` for the
+single-sequence checkpoint. Both Hub IDs use the model revisions recorded in
+`astrolabe/software_catalog.py`. The default asset installer stages Full's six
+shards and index, plus **only** the shared `ccd.pkl` from the original ESMFold2
+release. For offline Full inference, set `GH_ESMFOLD2_1_MODEL_SNAPSHOT` to the
+2.1 Full snapshot and `ESMCFOLD_CCD_PATH` to that CCD file. Stage the Fast
+revision separately if using Fast offline, or point
+`GH_ESMFOLD2_1_FAST_MODEL_SNAPSHOT` at an existing 2.1 Fast snapshot.
+
+To replay 2.0, explicitly select `biohub/ESMFold2` or `biohub/ESMFold2-Fast`
+and its original Python environment (including its original Biohub source and
+Transformers fork). Do not replace an existing 2.0 environment in place.
+The old `GH_ESMFOLD2_MODEL_SNAPSHOT` and `GH_ESMFOLD2_ESMC_SNAPSHOT` are not
+2.1 weights. The pinned Anthropic `exact` kit is a **2.0** provider, not a
+2.1 execution mode.
 
 Run:
 

@@ -77,8 +77,8 @@ subprocess_envs:
     pdb_to_xyzrn_bin: ${oc.env:GH_SURFPRO_PDB_TO_XYZRN,/tools/surfpro/pdb_to_xyzrn/pdb_to_xyzrn}
   esmfold2:
     python_bin: ${oc.env:GH_ESMFOLD2_PYTHON,/opt/esmfold2/bin/python}
-    esm_repo_path: ${oc.env:GH_ESMFOLD2_ESM_REPO,/workspace/vendor/biohub_esm}
-    transformers_repo_path: ${oc.env:GH_ESMFOLD2_TRANSFORMERS_REPO,/workspace/vendor/biohub_transformers}
+    esm_repo_path: ${oc.env:GH_ESMFOLD2_ESM_REPO,null}
+    transformers_repo_path: ${oc.env:GH_ESMFOLD2_TRANSFORMERS_REPO,null}
   rapidock:
     python_bin: ${oc.env:GH_RAPIDOCK_PYTHON,null}
     repo_path: ${oc.env:GH_RAPIDOCK_REPO,null}

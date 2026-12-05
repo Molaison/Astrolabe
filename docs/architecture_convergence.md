@@ -4179,3 +4179,31 @@ the DPLM defaults. No DPLM Mutator alias was added. B3/C6/D1/D2/F5 PASS for
 these actual CLI paths; cross-role resident reuse is not established. Exact
 commands, outputs and the retained failed attempt:
 `/tmp/astrolabe-4o9-init-f101/outputs/02_dplm_initializer_dependencies/08_acceptance.md`.
+
+## 2026-12-06 · Biohub ESMFold2.1 (Astrolabe-7xn)
+
+The existing `esmfold2` evaluator now defaults to Full, not the Fast checkpoint or
+the legacy exact kit. Biohub [esm v3.5.1](https://github.com/Biohub/esm/releases/tag/v3.5.1)
+owns the staged native forward and decode; the six 2.1 shards include ESMC. Only
+the CCD dictionary comes from the original release. Explicit 2.0 IDs and the two
+paper reproduction presets retain the old model identity. Source, environment
+and offline selection are documented in [third-party environments](third_party_envs.md).
+
+**Evidence.** Baseline `3fbc4708`; f101 RTX 3090, esm 3.5.1, Torch 2.11.0+cu126,
+Transformers 5.16.0. Evidence root `R=/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-7xn`.
+`03_evaluator.yaml` specifies two fixed single-chain states (20 and 12 residues),
+task seed 17, one loop, two sampling steps and one sample per state; it does
+not specify a model name. The run used the version-pinned Full snapshot and
+local CCD, with Hub networking disabled. The separate direct Uplift check used
+the same 20-residue input, seed 17, one loop, two steps and **two** samples.
+These are interface checks, not a quality or numerical-equivalence benchmark.
+
+| Gates | Status and exercised boundary |
+| --- | --- |
+| B1, B3, F1 | PASS: existing evaluator registry, subprocess runner, installer catalog and Uplift pool retained. The explicit model ID selects the native implementation; no second design loop. Git source pin and checkpoint revisions are distinct. |
+| A1, A2, B4, B5, C6 | PASS for Full proteins and sample/state binding: `uplift run astrolabe --input "$R/03_evaluator.yaml" --output "$R/10_evaluator" --config "$R/04_host.json" --hosts local --backend local --devices 0 --gpu-admission-wait no-wait` used the a13 application profile `16_profile.json` and the isolated model interpreter. One delivered task, two structures. CPU native preparation additionally exercised a two-chain MSA and SEP; Fast rejected supplied MSA before daemon creation. The old exact kit does not serve 2.1. No new molecular input capability is claimed. |
+| D2, D6, D7, F4 | PASS for effective defaults, local execution and provenance: `astrolabe run --standalone "$R/03_evaluator.yaml" --print-config --dry-run` selects Full 2.1, whereas `-t paper/evaluate_esmfold2` selects 2.0. The delivered native provenance records 1/2/1 for A and B. `python scripts/installation/asset_prefetch.py --software esmfold2 --hf-cache PATH --dry-run` selects six shards, index, config and the separate CCD. |
+| E7, F5, G1, G4 | PASS for the above real GPU routes. `uplift catalog OUT --format json` and `structset ingest uplift OUT --managed --batch BATCH` → `structset scores list BATCH --by-structure`: `evaluator-full-2-1` has two structures and ten measurements; `direct-full-2-1` has two structures and eight measurements. Public receipts: `R/19_direct_tasks.json` through `23_direct_scores.json`, `R/29_eval_tasks.json` through `33_eval_scores.json`. No queued runs. |
+| F3, G2, G3, G5 | PASS: the Astrolabe canary kept the same input and run ID through two terminal failures. Its first application interpreter lacked jsonschema; the next attempt received a daemon write error because a relative result path was interpreted under the read-only source checkout. The native process exited and Uplift reported no live, unknown or delivered task before explicit retry. The client now resolves output paths before both dispatch modes. Success: attempt `67e013af5ff242a497e18d23373a6de6`; all three attempts remain in `R/29_eval_tasks.json`. They are one task, not replicates. Owned paths only; `git diff --check` clean. |
+| C1, D5 | BLOCKED beyond this scope: this run does not measure load count across separate daemon requests, and the full container bootstrap was not rebuilt. Actual inference used a fresh model environment and the existing a13 application image. |
+| F6, G6 | PASS for disclosure: Fast has a distinct checkpoint and offline asset preflight; the above GPU receipts are Full only. Legacy 2.0 GPU replay, all remote deployments and speed/accuracy comparisons were not exercised. No production job or saved paper baseline was migrated. |

@@ -2857,8 +2857,8 @@ def _run_selected_host_import_smoke(
         ),
         "esmfold2": (
             esmfold2_python,
-            [REPO_ROOT / "vendor" / "biohub_esm", REPO_ROOT / "vendor" / "biohub_transformers"],
-            "import esm, torch, transformers",
+            [REPO_ROOT / "vendor" / "biohub_esm"],
+            "from esm.models.esmfold2 import EsmFold2Model, ESMFold2InputBuilder",
         ),
         "rapidock": (
             rapidock_python,
@@ -3056,7 +3056,7 @@ def _validate_selected_assets(
                 )
             _validate_single_exact_asset(marker, approved[actual])
     snapshot_components = {
-        "esmfold2": ("esmfold2", "esmfold2-esmc"),
+        "esmfold2": ("esmfold2", "esmfold2-ccd"),
     }
     for selected_name in set(selected) & set(HF_SNAPSHOT_REQUIRED_FILES):
         for name in snapshot_components.get(selected_name, (selected_name,)):
@@ -3299,7 +3299,7 @@ def _asset_markers(
         ]
     markers["esmfold2"] = [
         *markers["esmfold2"],
-        *markers["esmfold2-esmc"],
+        *markers["esmfold2-ccd"],
     ]
     return markers
 
@@ -5989,7 +5989,7 @@ def main(argv: list[str] | None = None) -> int:
         for name, env_key in (
             ("esm3", "GH_ESM3_MODEL_SNAPSHOT"),
             ("dplm", "GH_DPLM_MODEL_SNAPSHOT"),
-            ("esmfold2", "GH_ESMFOLD2_MODEL_SNAPSHOT"),
+            ("esmfold2", "GH_ESMFOLD2_1_MODEL_SNAPSHOT"),
         ):
             if name in selected_set:
                 relative_snapshot = hf_runtime_snapshot_path(
@@ -5999,11 +5999,11 @@ def main(argv: list[str] | None = None) -> int:
                     Path("/models/huggingface") / relative_snapshot
                 )
         if "esmfold2" in selected_set:
-            esmc_snapshot = hf_runtime_snapshot_path(
-                hf_cache, "esmfold2-esmc"
+            ccd_snapshot = hf_runtime_snapshot_path(
+                hf_cache, "esmfold2-ccd"
             ).relative_to(hf_cache)
-            env_defaults["GH_ESMFOLD2_ESMC_SNAPSHOT"] = str(
-                Path("/models/huggingface") / esmc_snapshot
+            env_defaults["ESMCFOLD_CCD_PATH"] = str(
+                Path("/models/huggingface") / ccd_snapshot / "ccd.pkl"
             )
     if selected_required("rhofold"):
         if not args.dry_run:
@@ -6231,9 +6231,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     if selected_required("esmfold2"):
         env_defaults["GH_ESMFOLD2_ESM_REPO"] = f"{args.container_repo_root}/vendor/biohub_esm"
-        env_defaults["GH_ESMFOLD2_TRANSFORMERS_REPO"] = (
-            f"{args.container_repo_root}/vendor/biohub_transformers"
-        )
 
     if selected_required("surfdesign"):
         _require_path(

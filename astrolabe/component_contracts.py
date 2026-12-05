@@ -7,7 +7,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from copy import deepcopy
+from math import isfinite
 import os
+
+from astrolabe.software_catalog import ESMFOLD2_MODEL_REVISIONS
 
 
 INFERENCE_FIELDS = {
@@ -27,7 +30,9 @@ INFERENCE_FIELDS = {
                  "diffusion_steps": "num_sampling_steps"},
 }
 _INFERENCE_NAMES = frozenset({"recycles", "samples", "diffusion_steps"})
-_ESMFOLD2_UNUSED = frozenset({
+ESMFOLD2_DEFAULT_MODEL = "biohub/ESMFold2.1"
+ESMFOLD2_FAST_MODEL = "biohub/ESMFold2.1-Fast"
+ESMFOLD2_FOLD_OVERRIDES = frozenset({
     "lm_dropout", "msa_max_depth", "msa_column_mask_rate", "lm_mask_pct",
     "noise_scale", "step_scale", "max_inference_sigma",
 })
@@ -35,7 +40,7 @@ _ESMFOLD2_ARGUMENTS = frozenset({
     "python_bin", "esm_repo_path", "transformers_repo_path", "model_name",
     "cache_dir", "device", "esmc_precision", "seed", "chunk_size", "kernel_backend",
     "local_files_only", "timeout_seconds", "execution_mode", "early_exit",
-    *INFERENCE_FIELDS["esmfold2"].values(),
+    *INFERENCE_FIELDS["esmfold2"].values(), *ESMFOLD2_FOLD_OVERRIDES,
 })
 _ABSENT = object()
 PROTENIX_CONSTRAINT_CHECKPOINT_KEY = "weight_path.protenix_constraint"
@@ -140,15 +145,43 @@ def normalize_evaluator_options(kind, options, *, path="evaluator"):
 
 def esmfold2_request_errors(options, *, path):
     errors = []
-    for key in sorted(_ESMFOLD2_UNUSED & options.keys()):
-        if options[key] is not None:
-            errors.append(f"{path}.{key}: the staged ESMFold2 evaluator does not apply this override")
+    model = options.get("model_name", ESMFOLD2_DEFAULT_MODEL)
+    if not isinstance(model, str) or not model.strip():
+        return [f"{path}.model_name: expected a nonempty checkpoint ID or local path"]
+    native = model in ESMFOLD2_MODEL_REVISIONS
+    for key in sorted(ESMFOLD2_FOLD_OVERRIDES & options.keys()):
+        value = options[key]
+        if value is None:
+            continue
+        if not native:
+            errors.append(f"{path}.{key}: the legacy ESMFold2 evaluator does not apply this override")
+        elif model == ESMFOLD2_FAST_MODEL and key in {"msa_max_depth", "msa_column_mask_rate"}:
+            errors.append(f"{path}.{key}: {model} has no MSA encoder")
+        elif key == "msa_max_depth":
+            if type(value) is not int or value < 1:
+                errors.append(f"{path}.{key}: expected a positive integer or null")
+        elif type(value) not in (int, float) or not isfinite(value):
+            errors.append(f"{path}.{key}: expected a finite number or null")
+        elif key in {"lm_dropout", "lm_mask_pct", "msa_column_mask_rate"} and not 0 <= value <= 1:
+            errors.append(f"{path}.{key}: expected a fraction in [0, 1]")
+        elif value < 0 or (key == "max_inference_sigma" and value == 0):
+            errors.append(f"{path}.{key}: invalid sampler scale {value}")
     if options.get("early_exit") is not None and options["early_exit"] is not False:
         errors.append(f"{path}.early_exit: this adapter requires false or null")
     for key in INFERENCE_FIELDS["esmfold2"].values():
         value = options.get(key)
-        if value is not None and (type(value) is not int or value < 1):
-            errors.append(f"{path}.{key}: expected a positive integer or null")
+        minimum = 0 if native and key == "num_loops" else 1
+        if value is not None and (type(value) is not int or value < minimum):
+            errors.append(f"{path}.{key}: expected an integer >= {minimum} or null")
+    if native:
+        seed = options.get("seed")
+        if seed is not None and (type(seed) is not int or not 0 <= seed < 2**32):
+            errors.append(f"{path}.seed: Biohub seeds NumPy as well as Torch; expected a uint32 or null")
+        if options.get("esmc_precision", "bf16") not in ("bf16", "fp8", "fp32"):
+            errors.append(f"{path}.esmc_precision: expected bf16, fp8 or fp32")
+        chunk = options.get("chunk_size")
+        if chunk is not None and (type(chunk) is not int or chunk <= 0):
+            errors.append(f"{path}.chunk_size: expected a positive integer or null")
     return errors
 
 
@@ -165,7 +198,7 @@ def component_ownership_errors(family, kind, options, *, path, runtime=False, al
     errors = []
     kind = str(kind).lower()
     if family == "evaluator" and kind == "esmfold2":
-        unknown = options.keys() - _ESMFOLD2_ARGUMENTS - _ESMFOLD2_UNUSED - {"_type"}
+        unknown = options.keys() - _ESMFOLD2_ARGUMENTS - {"_type"}
         for key in sorted(unknown):
             errors.append(f"{path}.{key}: unknown ESMFold2 evaluator setting")
         known = options

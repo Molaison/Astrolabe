@@ -335,44 +335,17 @@ envs:
         value: "$GH_PROTON_POTTSMPNN_HBPLUS"
         env_var: GH_PROTON_POTTSMPNN_HBPLUS
 
-  # Optional: isolated Biohub ESMFold2 runner env. This backend uses the official
-  # Biohub ESMFold2 model and a forked/newer transformers package, so keep it out
-  # of the main `gh` interpreter.
+  # Biohub v3.5.1 production implementation (not the legacy transformers fork).
   - name: esmfold2
     manager: micromamba
     python: "3.12"
     channels: ["conda-forge"]
     conda:
       - "pip"
-      - "numpy>=1.26,<2"
-      - "pytorch-gpu==2.7.1"
-      - "rdkit"
-      - "biotite>=1.4.0"
-      - "biopython"
-      - "pandas"
-      - "scikit-learn"
-      - "zstandard"
     pip:
-      - "-e {{REPO_ROOT}}/vendor/biohub_transformers --no-deps"
-      - "-e {{REPO_ROOT}}/vendor/biohub_esm --no-deps"
-      - "tokenizers>=0.22,<0.23"
-      - "huggingface-hub>=0.34,<1.0"
-      - "safetensors>=0.7.0"
-      - "accelerate"
-      - "regex"
-      - "attrs"
-      - "boto3"
-      - "ipython"
-      - "ipywidgets"
-      - "py3dmol"
-      - "zstd"
-      - "msgpack-numpy"
-      - "cloudpathlib"
-      - "httpx"
-      - "tenacity"
-      - "pydssp"
-      - "pygtrie"
-      - "dna_features_viewer"
+      - "torch==2.11.0+cu126 --extra-index-url https://download.pytorch.org/whl/cu126"
+      - "transformers==5.16.0"
+      - "-e {{REPO_ROOT}}/vendor/biohub_esm"
     export:
       subprocess_envs.esmfold2.python_bin:
         value: "{{PREFIX}}/bin/python"
@@ -380,9 +353,6 @@ envs:
       subprocess_envs.esmfold2.esm_repo_path:
         value: "{{REPO_ROOT}}/vendor/biohub_esm"
         env_var: GH_ESMFOLD2_ESM_REPO
-      subprocess_envs.esmfold2.transformers_repo_path:
-        value: "{{REPO_ROOT}}/vendor/biohub_transformers"
-        env_var: GH_ESMFOLD2_TRANSFORMERS_REPO
 
   # Optional: DPLM runner env (invoked via subprocess; points to `python_bin` in mutator.DPLM config).
   # You still need to follow the upstream DPLM/byprot GitHub instructions to install the correct package(s).

@@ -424,7 +424,7 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
             os.environ.get('ASTROLABE_MODEL_PROVIDERS')
             or (isinstance(cfg.get('execution_env'), Mapping)
                 and 'ASTROLABE_MODEL_PROVIDERS' in cfg['execution_env'])
-            or (kind == 'esmfold2' and os.environ.get('ESMFOLD2_OPT'))
+            or (kind == 'esmfold2' and (os.environ.get('ESMFOLD2_OPT') or os.environ.get('ESMFOLD2_OPT_FORCE')))
         )):
             from astrolabe.optimized_backends import OptimizedBackendError
             from astrolabe.provider_runtime import validate_evaluator_provider
@@ -743,6 +743,8 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
         elif kind == 'rhofold':
             asset('checkpoint', required=True, base=child_base)
         elif kind == 'esmfold2':
+            from astrolabe.software_catalog import ESMFOLD2_MODEL_REVISIONS
+
             if value('python_bin') not in _MISSING:
                 asset('python_bin', executable=True)
             if value('local_files_only') is True and value('cache_dir') not in _MISSING:
@@ -753,7 +755,10 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
             choice('execution_mode', {'daemon', 'subprocess'}, 'daemon')
             if value('kernel_backend') not in _MISSING:
                 choice('kernel_backend', {'fused'})
-            for field in ('esm_repo_path', 'transformers_repo_path'):
+            fields = ('esm_repo_path',)
+            if isinstance(model, str) and model not in ESMFOLD2_MODEL_REVISIONS:
+                fields += ('transformers_repo_path',)
+            for field in fields:
                 if value(field) not in _MISSING:
                     asset(field, kind='dir')
         elif kind in {'mol1', 'mol-1'}:

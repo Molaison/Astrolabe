@@ -8,16 +8,22 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 from tempfile import mkdtemp
 from typing import Any
+import warnings
 
 
-from astrolabe.evaluators.runtime_stages import (
-    DirectKernel,
+from astrolabe.component_contracts import (
+    ESMFOLD2_DEFAULT_MODEL,
+    ESMFOLD2_FAST_MODEL,
+    ESMFOLD2_FOLD_OVERRIDES,
 )
+from astrolabe.evaluators.runtime_stages import DirectKernel
+from astrolabe.software_catalog import ESMFOLD2_CCD_REPO, ESMFOLD2_CCD_REVISION, ESMFOLD2_MODEL_REVISIONS
 
 
 _DAEMON_FACTORY = "astrolabe.evaluators.wrappers.esmfold2:daemon_factory"
@@ -43,10 +49,64 @@ def _prepend_path(path: str | None) -> None:
         sys.path.insert(0, path)
 
 
+def _native_snapshot(model_name: str, variable: str, snapshot: str) -> Path:
+    """Verify the local release layout without opening any tensor files."""
+    source = Path(snapshot).expanduser().resolve()
+    label = f"{variable} ({model_name}): {source}"
+    if source.parent.name == "snapshots" and source.parent.parent.name.startswith("models--"):
+        if (source.parent.parent.name != "models--" + model_name.replace("/", "--")
+                or source.name != ESMFOLD2_MODEL_REVISIONS[model_name]):
+            raise ValueError(f"{label} is not the pinned Hugging Face snapshot")
+
+    def metadata(filename):
+        path = source / filename
+        if not path.is_file():
+            raise FileNotFoundError(f"{label} lacks {filename}")
+        value = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(value, dict):
+            raise ValueError(f"{label} has an invalid {filename}")
+        return value
+
+    config = metadata("config.json")
+    msa_enabled = model_name == ESMFOLD2_DEFAULT_MODEL
+    esmc = config.get("esmc_config")
+    msa = config.get("msa_encoder")
+    if (config.get("type") != "release" or config.get("model_type") != "esmfold2"
+            or not isinstance(esmc, dict) or esmc.get("model_type") != "esmc"):
+        raise ValueError(f"{label} requires a release checkpoint with bundled esmc_config")
+    if (not isinstance(msa, dict) or msa.get("enabled") is not msa_enabled
+            or config.get("disable_msa_features") is not (model_name == ESMFOLD2_FAST_MODEL)):
+        raise ValueError(f"{label} has incompatible MSA settings (expected msa_encoder.enabled={msa_enabled})")
+    weights = metadata("model.safetensors.index.json").get("weight_map")
+    if (not isinstance(weights, dict) or not any(k.startswith("esmc.") for k in weights)
+            or not any(k.startswith("folding_trunk.") for k in weights)
+            or any(k.startswith("msa_encoder.") for k in weights) != msa_enabled):
+        raise ValueError(f"{label} has an incompatible ESMC/trunk/MSA weight index")
+    shards = set()
+    for shard in weights.values():
+        if not isinstance(shard, str):
+            raise ValueError(f"{label} has an invalid shard name {shard!r}")
+        shards.add(shard)
+    for shard in sorted(shards):
+        if Path(shard).name != shard or not shard.endswith(".safetensors"):
+            raise ValueError(f"{label} has an invalid shard name {shard!r}")
+        path = source / shard
+        if not path.is_file() or path.stat().st_size == 0:
+            raise FileNotFoundError(f"{label} is missing indexed shard {shard} or the file is empty")
+    return source
+
+
 def _resolve_model_source(model_name: str) -> tuple[str, bool]:
-    pinned_snapshot = os.environ.get("GH_ESMFOLD2_MODEL_SNAPSHOT")
-    if pinned_snapshot and model_name == "biohub/ESMFold2":
-        return pinned_snapshot, True
+    if model_name in ESMFOLD2_MODEL_REVISIONS:
+        variable = ("GH_ESMFOLD2_1_FAST_MODEL_SNAPSHOT" if model_name == ESMFOLD2_FAST_MODEL
+                    else "GH_ESMFOLD2_1_MODEL_SNAPSHOT")
+        snapshot = os.environ.get(variable)
+        if snapshot:
+            return str(_native_snapshot(model_name, variable, snapshot)), True
+    elif model_name == "biohub/ESMFold2":
+        snapshot = os.environ.get("GH_ESMFOLD2_MODEL_SNAPSHOT")
+        if snapshot:
+            return snapshot, True
     return model_name, False
 
 
@@ -161,27 +221,49 @@ def _model_identity(payload: dict[str, Any]) -> dict[str, Any]:
     kernel_backend = payload.get("kernel_backend")
     if kernel_backend not in (None, "fused"):
         raise ValueError("ESMFold2 kernel_backend must be null or 'fused'")
-    model_name, pinned_snapshot = _resolve_model_source(payload["model_name"])
-    esmc_snapshot_path = _resolve_esmc_snapshot_path()
-    model_kwargs = _model_load_kwargs(payload, pinned_snapshot=pinned_snapshot)
-    ccd_cache_dir = _ccd_cache_dir(
-        model_name,
-        pinned_snapshot=pinned_snapshot,
-        local_files_only=bool(payload.get("local_files_only", False)),
-    )
-    return {
-        "model_name": model_name,
-        "requested_model_name": payload["model_name"],
+    requested_model = payload["model_name"]
+    source, pinned_snapshot = _resolve_model_source(requested_model)
+    identity = {
+        "model_name": source,
+        "requested_model_name": requested_model,
         "pinned_snapshot": pinned_snapshot,
         "device": payload.get("device"),
-        "model_kwargs": model_kwargs,
-        "esmc_snapshot_path": (
-            str(esmc_snapshot_path) if esmc_snapshot_path is not None else None
-        ),
-        "ccd_cache_dir": str(ccd_cache_dir) if ccd_cache_dir is not None else None,
         "chunk_size": payload.get("chunk_size"),
         **({"kernel_backend": kernel_backend} if kernel_backend is not None else {}),
         "esm_repo_path": payload.get("esm_repo_path"),
+    }
+    if requested_model in ESMFOLD2_MODEL_REVISIONS:
+        model_kwargs = {
+            # Both 2.1 releases bundle ESMC. Never fetch or attach another one.
+            "load_esmc": False, "esmc_precision": payload.get("esmc_precision", "bf16"),
+            "local_files_only": bool(payload.get("local_files_only")) or pinned_snapshot,
+        }
+        if not pinned_snapshot:
+            model_kwargs["revision"] = ESMFOLD2_MODEL_REVISIONS[requested_model]
+        if payload.get("cache_dir"):
+            model_kwargs["cache_dir"] = str(Path(payload["cache_dir"]).expanduser())
+        ccd_path = os.environ.get("ESMCFOLD_CCD_PATH")
+        if ccd_path:
+            ccd = Path(ccd_path).expanduser().absolute()
+            if not ccd.is_file() or ccd.stat().st_size == 0:
+                raise FileNotFoundError(f"ESMCFOLD_CCD_PATH is missing or empty: {ccd}")
+            ccd_path = str(ccd)
+        return {
+            **identity, "model_kwargs": model_kwargs, "ccd_path": ccd_path,
+            "ccd_hub": None if ccd_path else {
+                "repo_id": ESMFOLD2_CCD_REPO, "filename": "ccd.pkl", "revision": ESMFOLD2_CCD_REVISION,
+            },
+        }
+
+    esmc_snapshot_path = _resolve_esmc_snapshot_path()
+    ccd_cache_dir = _ccd_cache_dir(
+        source, pinned_snapshot=pinned_snapshot,
+        local_files_only=bool(payload.get("local_files_only")),
+    )
+    return {
+        **identity, "model_kwargs": _model_load_kwargs(payload, pinned_snapshot=pinned_snapshot),
+        "esmc_snapshot_path": str(esmc_snapshot_path) if esmc_snapshot_path is not None else None,
+        "ccd_cache_dir": str(ccd_cache_dir) if ccd_cache_dir is not None else None,
         "transformers_repo_path": payload.get("transformers_repo_path"),
     }
 
@@ -189,12 +271,11 @@ def _model_identity(payload: dict[str, Any]) -> dict[str, Any]:
 def _fold_request(payload: dict[str, Any], identity: dict[str, Any]) -> dict[str, Any]:
     _validate_scientific_knobs(payload)
     fold_kwargs = {"seed": payload.get("seed")}
-    for key in _FOLD_COUNTS:
-        if payload.get(key) is not None:
-            fold_kwargs[key] = int(payload[key])
-    for key in ("early_exit", "noise_scale", "step_scale", "max_inference_sigma"):
+    for key in (*_FOLD_COUNTS, *ESMFOLD2_FOLD_OVERRIDES):
         if payload.get(key) is not None:
             fold_kwargs[key] = payload[key]
+    if identity["requested_model_name"] not in ESMFOLD2_MODEL_REVISIONS and payload.get("early_exit") is not None:
+        fold_kwargs["early_exit"] = payload["early_exit"]
     return {
         "model_identity": identity,
         "output_dir": payload["output_dir"],
@@ -203,9 +284,12 @@ def _fold_request(payload: dict[str, Any], identity: dict[str, Any]) -> dict[str
     }
 
 
-def _resolve_native_fold_counts(options: dict[str, Any], native_fold) -> dict[str, Any]:
+def _resolve_native_fold_options(options: dict[str, Any], native_fold, *, native_21: bool) -> dict[str, Any]:
     """Match the installed public fold API while executing its stages separately."""
-    missing = [key for key in _FOLD_COUNTS if options.get(key) is None]
+    defaults = _FOLD_COUNTS
+    if native_21:
+        defaults += ("lm_dropout", "msa_max_depth", "msa_column_mask_rate", "include_embeddings")
+    missing = [key for key in defaults if options.get(key) is None]
     if not missing:
         return options
     parameters = inspect.signature(native_fold).parameters
@@ -213,11 +297,10 @@ def _resolve_native_fold_counts(options: dict[str, Any], native_fold) -> dict[st
     for key in missing:
         parameter = parameters.get(key)
         default = parameter.default if parameter is not None else inspect.Parameter.empty
-        if type(default) is not int or default <= 0:
-            raise ValueError(
-                f"Biohub fold does not declare a positive integer default for {key}; "
-                f"set {key} explicitly for this backend"
-            )
+        minimum = 0 if native_21 and key == "num_loops" else 1
+        if (default is inspect.Parameter.empty
+                or (key in _FOLD_COUNTS and (type(default) is not int or default < minimum))):
+            raise ValueError(f"Installed Biohub builder.fold() lacks the expected default for {key}")
         resolved[key] = default
     return resolved
 
@@ -230,28 +313,54 @@ def _validate_scientific_knobs(options: dict[str, Any]) -> None:
         raise ValueError("\n".join(errors))
 
 
-def _job_result(result: Any, *, name: str, output_dir: str) -> dict[str, Any]:
-    if isinstance(result, list):
-        result = result[0]
-    directory = Path(output_dir).expanduser().resolve()
-    directory.mkdir(parents=True, exist_ok=True)
-    structure_path = directory / f"{name}_model.cif"
-    structure_path.write_text(result.complex.to_mmcif(), encoding="utf-8")
+def _validate_jobs(payload):
+    model = payload["model_name"]
+    if model not in ESMFOLD2_MODEL_REVISIONS:
+        return
+    for job in payload["jobs"]:
+        _validate_scientific_knobs({"model_name": model, "seed": job.get("seed")})
+        for chain in job["chains"]:
+            if chain.get("paired_msa"):
+                raise ValueError("ESMFold2 does not accept a separate paired MSA")
+            a3m = chain.get("unpaired_msa")
+            if not a3m:
+                continue
+            if model == ESMFOLD2_FAST_MODEL:
+                raise ValueError(f"{model} is single-sequence only; remove the MSA or select the full model")
+            # Biohub pairs any matching taxonomy keys, even in a nominally
+            # unpaired file. Never reinterpret unpaired input as a paired MSA.
+            for line in a3m.splitlines():
+                if line.lstrip().startswith(">") and (key := re.search(r"key=(-?\d+)", line)) and int(key[1]) != -1:
+                    raise ValueError("ESMFold2 unpaired_msa contains a native MSA pairing key")
+
+
+def _sample_confidence(sample, output, index, count):
+    def head(name):
+        batch = output.get(name)
+        if batch is None:
+            return None
+        if batch.shape[0] != count:
+            raise ValueError(f"ESMFold2 {name} sample axis does not match the {count} decoded structures")
+        return batch[index]
+
+    pde = getattr(sample, "pde", None)
     return {
-        "name": name,
-        "structure_path": str(structure_path),
-        "plddt": _to_python(result.plddt),
-        "plddt_mean": _mean_float(result.plddt),
-        "ptm": _mean_float(result.ptm),
-        "iptm": _mean_float(result.iptm),
-        "pae": _to_python(getattr(result, "pae", None)),
-        "pde": _to_python(getattr(result, "pde", None)),
+        "plddt": _to_python(sample.plddt),
+        "plddt_mean": _mean_float(sample.plddt),
+        "residue_plddt": _to_python(sample.complex.plddt),
+        "complex_plddt": _mean_float(head("complex_plddt")),
+        "ptm": _mean_float(sample.ptm),
+        "iptm": _mean_float(sample.iptm),
+        "pair_chains_iptm": _to_python(getattr(sample, "pair_chains_iptm", None)),
+        "pae": _to_python(getattr(sample, "pae", None)),
+        # The 3.5.1 decoder does not copy PDE into MolecularComplexResult.
+        # Like its coordinates and PAE, output["pde"][i] belongs to sample i.
+        "pde": _to_python(pde if pde is not None else head("pde")),
     }
 
 
-def _core_sample_evidence(decoded: Any, prepared, representative_path: Path) -> dict[str, Any]:
+def _core_sample_evidence(samples, prepared, representative_path: Path, *, native_21) -> dict[str, Any]:
     """Retain the coordinates and confidence from each native decoded sample."""
-    samples = decoded if isinstance(decoded, list) else [decoded]
     token_coordinates = None
     residue_coordinates = None
     chain_coordinates = None
@@ -289,31 +398,21 @@ def _core_sample_evidence(decoded: Any, prepared, representative_path: Path) -> 
     sample_directory = representative_path.parent / "samples" / representative_path.stem
     for index, sample in enumerate(samples):
         structure_path = representative_path
-        row = {
-            "native_id": f"diffusion:{index}",
-            "residue_plddt": _to_python(sample.complex.plddt),
-        }
+        row = {"native_id": f"diffusion:{index}"}
         if index != 0:
             sample_directory.mkdir(parents=True, exist_ok=True)
             structure_path = sample_directory / f"diffusion-{index}_model.cif"
             structure_path.write_text(sample.complex.to_mmcif(), encoding="utf-8")
-            row.update(
-                plddt=_to_python(sample.plddt),
-                plddt_mean=_mean_float(sample.plddt),
-                ptm=_mean_float(sample.ptm),
-                iptm=_mean_float(sample.iptm),
-                pae=_to_python(getattr(sample, "pae", None)),
-            )
+            row.update(_sample_confidence(sample, prepared.output, index, len(samples)))
+        elif not native_21:
+            # Keep the historical representative row readable by old consumers.
+            row["residue_plddt"] = _to_python(sample.complex.plddt)
+            row["pair_chains_iptm"] = _to_python(getattr(sample, "pair_chains_iptm", None))
+            pde = getattr(sample, "pde", None)
+            if pde is None and prepared.output.get("pde") is not None:
+                pde = prepared.output["pde"][index]
+            row["pde"] = _to_python(pde)
         row["structure_path"] = str(structure_path)
-        # Some upstream processors do not copy PDE from the confidence head
-        # into the decoded object. The head's leading axis is the same sample
-        # axis that decode uses for coordinates, pLDDT, PAE and pTM.
-        pde = getattr(sample, "pde", None)
-        pde_batch = prepared.output.get("pde")
-        if pde is None and pde_batch is not None and pde_batch.shape[0] == len(samples):
-            pde = pde_batch[index]
-        row["pde"] = _to_python(pde)
-        row["pair_chains_iptm"] = _to_python(getattr(sample, "pair_chains_iptm", None))
         rows.append(row)
 
     return {
@@ -332,14 +431,14 @@ def _chain_ptm_from_logits(output: dict[str, Any], features: dict[str, Any]) -> 
 
     Use each chain's length for d0 and the maximum per-alignment mean,
     matching the AF3 chain-pTM aggregation. This is not the diagonal of
-    ESMFold2's pair_chains_iptm, which uses a global d0 and pairwise mean.
+    ESMFold2's native pair_chains_iptm, which uses a global d0.
     """
     import torch
 
     logits = output.get("pae_logits")
     if logits is None or logits.shape[0] < 1:
         raise ValueError("ESMFold2 chain pTM requires PAE logits")
-    # _job_result likewise selects the first decoded sample.
+    # Legacy chain scores describe the representative (first decoded sample).
     logits = logits[0].float()
     asym = features["asym_id"][0]
     mask = features["token_attention_mask"][0].bool()
@@ -361,25 +460,37 @@ def _chain_ptm_from_logits(output: dict[str, Any], features: dict[str, Any]) -> 
     return scores
 
 
-def _protein_inputs(chains: list[dict[str, Any]]) -> list[Any]:
-    from Bio import SeqIO
+def _protein_inputs(chains: list[dict[str, Any]], *, native_21: bool) -> list[Any]:
     from esm.models.esmfold2 import ProteinInput
-    from esm.utils.msa import MSA
-    from esm.utils.parsing import FastaEntry
 
     inputs = []
     for chain in chains:
         msa_text = chain.get("unpaired_msa")
         msa = None
         if msa_text:
-            records = list(SeqIO.parse(StringIO(msa_text), "fasta"))
-            if not records or str(records[0].seq) != str(chain["sequence"]):
+            if native_21:
+                from esm.models.esmfold2 import MSA
+
+                msa = MSA.from_a3m(StringIO(msa_text))
+                query = msa.query
+            else:
+                from Bio import SeqIO
+                from esm.utils.msa import MSA
+                from esm.utils.parsing import FastaEntry
+
+                records = list(SeqIO.parse(StringIO(msa_text), "fasta"))
+                query = str(records[0].seq) if records else None
+                msa = MSA([FastaEntry(r.description, str(r.seq)) for r in records])
+            if query != chain["sequence"]:
                 raise ValueError("ESMFold2 MSA query does not match its chain sequence")
-            msa = MSA([FastaEntry(r.description, str(r.seq)) for r in records])
         mods = {}
         if chain.get("ccd_modifications"):
-            from esm.models.esmfold2.prepare_input import get_ligand_ccd_atoms_with_charges
-            from esm.utils.structure.input_builder import Modification
+            if native_21:
+                from esm.models.esmfold2 import Modification
+                from esm.models.esmfold2.conformers import get_ligand_ccd_atoms_with_charges
+            else:
+                from esm.models.esmfold2.prepare_input import get_ligand_ccd_atoms_with_charges
+                from esm.utils.structure.input_builder import Modification
 
             modifications = []
             for ccd, position in chain["ccd_modifications"]:
@@ -423,6 +534,10 @@ class _ESMFold2Worker:
     def metadata(self):
         return self._kernel.metadata
 
+    @property
+    def native_21(self):
+        return self.identity["requested_model_name"] in ESMFOLD2_MODEL_REVISIONS
+
     def __call__(self, payload: dict[str, Any]) -> dict[str, Any]:
         if payload.get("operation") == "describe":
             return self._kernel.handle(payload)
@@ -439,6 +554,9 @@ class _ESMFold2Worker:
             raise RuntimeError("ESMFold2 inference requires the staged runtime")
         result = {"model_name": self.identity["model_name"],
                   "device": self.device, "jobs": []}
+        if self.native_21:
+            result["model_identity"] = self.identity
+            result["model_class"] = f"{type(self.model).__module__}.{type(self.model).__qualname__}"
         if self.provider_report is not None:
             result["execution_provider"] = self.provider_report
         stdout, stderr = [], []
@@ -488,18 +606,20 @@ class _ESMFold2Worker:
         if len(request["jobs"]) != 1:
             raise ValueError("ESMFold2 stages require exactly one job per request")
         options = request["fold_kwargs"]
-        _validate_scientific_knobs(options)
-        supported = {"seed", "num_loops", "num_sampling_steps", "num_diffusion_samples",
-                     "early_exit", "noise_scale", "step_scale", "max_inference_sigma"}
+        _validate_scientific_knobs({**options, "model_name": self.identity["requested_model_name"]})
+        supported = {"seed", *_FOLD_COUNTS, *ESMFOLD2_FOLD_OVERRIDES}
+        if not self.native_21:
+            supported.add("early_exit")
         unknown = options.keys() - supported
         if unknown:
             raise ValueError(f"Unsupported Biohub ESMFold2 fold options: {sorted(unknown)}")
-        options = _resolve_native_fold_counts(options, self.builder.fold)
+        options = _resolve_native_fold_options(options, self.builder.fold, native_21=self.native_21)
         request = {**request, "fold_kwargs": options}
         job = request["jobs"][0]
+        _validate_jobs({"model_name": self.identity["requested_model_name"], "jobs": [job]})
         prepared = _PreparedESMFold2(request, None, None, capture_logs)
         with prepared.logs():
-            chains = _protein_inputs(job["chains"])
+            chains = _protein_inputs(job["chains"], native_21=self.native_21)
             seed = options.get("seed")
             # Native preparation restores actual RNG state when explicitly
             # seeded. Preserve only the runtime's virtual CUDA receipt around it.
@@ -517,9 +637,17 @@ class _ESMFold2Worker:
 
         options = dict(prepared.request["fold_kwargs"])
         seed = options.pop("seed", None)
+        if self.native_21:
+            from esm.models.esmfold2.processor import _lm_dropout_context
+
+            # This fold argument changes the LM config only for this forward.
+            # Passing it as a model kwarg would not implement builder.fold().
+            dropout = _lm_dropout_context(self.model, options.pop("lm_dropout"))
+        else:
+            dropout = nullcontext()
         with prepared.logs(), torch.no_grad():
             with preserve_remote_cuda_state() if seed is not None else nullcontext():
-                with _seed_context(seed) if seed is not None else nullcontext():
+                with (_seed_context(seed) if seed is not None else nullcontext()), dropout:
                     # One complete Biohub forward: ESMC, all recycles, diffusion,
                     # and prediction heads. No decoding, scoring, or D2H here.
                     prepared.output = self.model(**prepared.features, **options)
@@ -549,12 +677,31 @@ class _ESMFold2Worker:
                 num_diffusion_samples=request["fold_kwargs"]["num_diffusion_samples"],
                 complex_id=str(job["name"]),
             )
-            result = _job_result(decoded, name=str(job["name"]), output_dir=request["output_dir"])
+            samples = decoded if isinstance(decoded, list) else [decoded]
+            count = len(samples)
+            expected = request["fold_kwargs"]["num_diffusion_samples"]
+            if count != expected:
+                raise ValueError(f"Biohub decoded {count} samples; expected {expected}")
+            directory = Path(request["output_dir"]).expanduser().resolve()
+            directory.mkdir(parents=True, exist_ok=True)
+            path = directory / f"{job['name']}_model.cif"
+            path.write_text(samples[0].complex.to_mmcif(), encoding="utf-8")
+            result = {
+                "name": job["name"], "structure_path": str(path),
+                **_sample_confidence(samples[0], prepared.output if self.native_21 else {}, 0, count),
+            }
             result["fold_counts"] = {key: request["fold_kwargs"][key] for key in _FOLD_COUNTS}
+            if self.native_21:
+                result["fold_kwargs"] = request["fold_kwargs"]
+                result["decoded_samples"] = count
+                result["representative"] = "diffusion:0"
+                result["msa_encoder_enabled"] = self.model.msa_encoder is not None
+                result["supplied_msa_chains"] = [c["id"] for c in job["chains"] if c.get("unpaired_msa")]
+                result["prepared_msa_rows"] = int(prepared.features["msa"].shape[1])
             result["chain_ptm"] = _chain_ptm_from_logits(prepared.output, prepared.features)
-            if job.get("include_sample_evidence"):
+            if job.get("include_sample_evidence") or (self.native_21 and count > 1):
                 result["sample_evidence"] = _core_sample_evidence(
-                    decoded, prepared, Path(result["structure_path"]),
+                    samples, prepared, path, native_21=self.native_21,
                 )
         if prepared.capture_logs:
             result = {"result": result, "stdout": prepared.stdout.getvalue(),
@@ -565,32 +712,56 @@ class _ESMFold2Worker:
 
 
 def _load_worker(identity, device):
-    from esm.models.esmfold2 import ESMFold2InputBuilder
-    from transformers.models.esmfold2.modeling_esmfold2 import ESMFold2Model
+    if identity["requested_model_name"] in ESMFOLD2_MODEL_REVISIONS:
+        import esm
 
-    identity["model_kwargs"] = dict(identity["model_kwargs"])
-    esmc_snapshot_path = identity.get("esmc_snapshot_path")
+        if getattr(esm, "__version__", None) != "3.5.1":
+            raise ImportError(f"{identity['requested_model_name']} requires esm v3.5.1, got {esm.__file__}")
+        from esm.models.esmfold2 import ESMFold2InputBuilder, EsmFold2Model
 
-    model = _load_esmfold2_model(
-        ESMFold2Model,
-        identity["model_name"],
-        identity["model_kwargs"],
-        esmc_snapshot_path=(
-            Path(esmc_snapshot_path) if esmc_snapshot_path is not None else None
-        ),
-    )
-    if device != "cpu":
-        model = model.to(device)
-    if identity.get("kernel_backend") == "fused":
-        model.set_kernel_backend("fused")
+        ccd_cache = None
+        if not identity["ccd_path"]:
+            from huggingface_hub import hf_hub_download
+
+            # The two checkpoints bundle ESMC, not CCD. The builder takes
+            # a directory containing ccd.pkl (or reads ESMCFOLD_CCD_PATH).
+            ccd_file = hf_hub_download(
+                **identity["ccd_hub"],
+                cache_dir=identity["model_kwargs"].get("cache_dir"),
+                local_files_only=identity["model_kwargs"]["local_files_only"],
+            )
+            ccd_cache = Path(ccd_file).parent
+        builder = ESMFold2InputBuilder(ccd_cache=ccd_cache)
+        model = EsmFold2Model.from_pretrained(
+            identity["model_name"], device=device, **identity["model_kwargs"],
+        ).eval()
+        model.set_kernel_backend(identity.get("kernel_backend"))
         model.set_chunk_size(identity["chunk_size"])
-    elif identity.get("chunk_size") is not None and hasattr(model, "set_chunk_size"):
-        model.set_chunk_size(identity["chunk_size"])
+    else:
+        # Historical model + explicit historical ESM/transformers runtime.
+        from esm.models.esmfold2 import ESMFold2InputBuilder
+        from transformers.models.esmfold2.modeling_esmfold2 import ESMFold2Model
 
-    ccd_cache_dir = identity.get("ccd_cache_dir")
-    builder = ESMFold2InputBuilder(
-        ccd_cache=Path(ccd_cache_dir) if ccd_cache_dir is not None else None
-    )
+        esmc = identity.get("esmc_snapshot_path")
+        if identity["model_name"] in ("biohub/ESMFold2", "biohub/ESMFold2-Fast"):
+            warnings.warn(
+                "The legacy HF name alone does not pin the original checkpoint. "
+                "For 2.0 reproduction use your recorded local model and ESMC snapshots.",
+                RuntimeWarning,
+            )
+        model = _load_esmfold2_model(
+            ESMFold2Model, identity["model_name"], identity["model_kwargs"],
+            esmc_snapshot_path=Path(esmc) if esmc is not None else None,
+        )
+        if device != "cpu":
+            model = model.to(device)
+        if identity.get("kernel_backend") == "fused":
+            model.set_kernel_backend("fused")
+            model.set_chunk_size(identity["chunk_size"])
+        elif identity.get("chunk_size") is not None and hasattr(model, "set_chunk_size"):
+            model.set_chunk_size(identity["chunk_size"])
+        ccd_cache = identity.get("ccd_cache_dir")
+        builder = ESMFold2InputBuilder(ccd_cache=Path(ccd_cache) if ccd_cache is not None else None)
     return _ESMFold2Worker(
         model=model,
         builder=builder,
@@ -600,18 +771,26 @@ def _load_worker(identity, device):
 
 
 def daemon_factory(settings: dict[str, Any]) -> _ESMFold2Worker:
-    from astrolabe.provider_runtime import validate_staged_esmfold2_provider
+    from astrolabe.provider_runtime import esmfold2_exact_variant, validate_staged_esmfold2_provider
 
     loaded = []
     identity = dict(settings["identity"])
-    if os.environ.get("ESMFOLD2_OPT", "").strip().lower() not in {"", "off"}:
+    if (os.environ.get("ESMFOLD2_OPT", "").strip().lower() not in {"", "off"}
+            or os.environ.get("ESMFOLD2_OPT_FORCE", "").strip() not in {"", "0"}):
         validate_staged_esmfold2_provider(identity["requested_model_name"], identity)
     request = settings.get("_provider_request") or {}
-    uses_kit = request.get("provider") == "anthropic" and request.get("mode") == "exact"
+    uses_kit = request.get("provider") == "anthropic" and request.get("mode") != "off"
+    if uses_kit:
+        esmfold2_exact_variant(identity["requested_model_name"], request.get("mode"))
     if uses_kit and identity.get("device") == "cpu":
         raise ValueError("ESMFold2 exact requires a supported CUDA device, not an explicit CPU device")
 
-    _prepend_path(_path_with_optional_src(identity["transformers_repo_path"]))
+    if identity["requested_model_name"] in ESMFOLD2_MODEL_REVISIONS:
+        if identity["ccd_path"]:
+            # v3.5.1 snapshots this file setting on conformers module import.
+            os.environ["ESMCFOLD_CCD_PATH"] = identity["ccd_path"]
+    else:
+        _prepend_path(_path_with_optional_src(identity["transformers_repo_path"]))
     _prepend_path(_path_with_optional_src(identity["esm_repo_path"]))
 
     def loader(raw_settings):
@@ -649,6 +828,7 @@ def _worker_run(payload: dict[str, Any]) -> dict[str, Any]:
     from astrolabe.model_daemon import DaemonSpec
     from astrolabe.provider_runtime import activate_child_provider, prepare_provider_spec
 
+    _validate_jobs(payload)
     identity = _model_identity(payload)
     request = _fold_request(payload, identity)
     settings = {"identity": identity, "residency": "one_shot"}
@@ -682,7 +862,7 @@ class ESMFold2Runner:
         python_bin: str | None = None,
         esm_repo_path: str | None = None,
         transformers_repo_path: str | None = None,
-        model_name: str = "biohub/ESMFold2",
+        model_name: str = ESMFOLD2_DEFAULT_MODEL,
         cache_dir: str | None = None,
         device: str | None = None,
         esmc_precision: str = "bf16",
@@ -691,11 +871,12 @@ class ESMFold2Runner:
         num_diffusion_samples: int | None = None,
         seed: int | None = None,
         lm_dropout: float | None = None,
+        lm_mask_pct: float | None = None,
         msa_max_depth: int | None = None,
         msa_column_mask_rate: float | None = None,
         noise_scale: float | None = None,
         step_scale: float | None = None,
-        max_inference_sigma: int | None = None,
+        max_inference_sigma: float | None = None,
         early_exit: bool | None = None,
         chunk_size: int | None = 64,
         kernel_backend: str | None = None,
@@ -719,6 +900,7 @@ class ESMFold2Runner:
         self.num_diffusion_samples = num_diffusion_samples
         self.seed = seed
         self.lm_dropout = lm_dropout
+        self.lm_mask_pct = lm_mask_pct
         self.msa_max_depth = msa_max_depth
         self.msa_column_mask_rate = msa_column_mask_rate
         self.noise_scale = noise_scale
@@ -766,6 +948,7 @@ class ESMFold2Runner:
             "num_diffusion_samples": self.num_diffusion_samples,
             "seed": self.seed,
             "lm_dropout": self.lm_dropout,
+            "lm_mask_pct": self.lm_mask_pct,
             "msa_max_depth": self.msa_max_depth,
             "msa_column_mask_rate": self.msa_column_mask_rate,
             "noise_scale": self.noise_scale,
@@ -820,7 +1003,9 @@ class ESMFold2Runner:
     def prepare_shared_model(self):
         if self.execution_mode != "daemon":
             return None
-        return self._ensure_daemon(_model_identity(self._payload([], Path("."))))
+        payload = self._payload([], Path("."))
+        _validate_scientific_knobs(payload)
+        return self._ensure_daemon(_model_identity(payload))
 
     @property
     def pid(self) -> int | None:
@@ -843,15 +1028,12 @@ class ESMFold2Runner:
         stdout_log: Path,
         stderr_log: Path,
     ) -> dict[str, Any]:
-        response = self._ensure_daemon(identity).request(
-            {
-                **payload,
-                "model_identity": identity,
-                "output_dir": payload["output_dir"],
-                "jobs": payload["jobs"],
-                "fold_kwargs": _fold_request(payload, identity)["fold_kwargs"],
-            }
-        )
+        request = _fold_request(payload, identity)
+        if len(payload["jobs"]) == 1:
+            job = payload["jobs"][0]
+            request["state"] = job["name"]
+            request["rng_seed"] = payload["seed"] if payload["seed"] is not None else job.get("seed")
+        response = self._ensure_daemon(identity).request(request)
         if not isinstance(response, dict) or "result" not in response:
             raise RuntimeError(f"Unexpected ESMFold2 daemon response: {response!r}")
         stdout_log.write_text(str(response.get("stdout") or ""), encoding="utf-8")
@@ -885,7 +1067,7 @@ class ESMFold2Runner:
         if not shutil.which(python_bin) and not Path(python_bin).exists():
             raise FileNotFoundError(f"ESMFold2 python_bin not found: {python_bin}")
         env = os.environ.copy()
-        if env.get("ASTROLABE_MODEL_PROVIDERS") or env.get("ESMFOLD2_OPT"):
+        if env.get("ASTROLABE_MODEL_PROVIDERS") or env.get("ESMFOLD2_OPT") or env.get("ESMFOLD2_OPT_FORCE"):
             from astrolabe.provider_runtime import validate_staged_esmfold2_provider
 
             validate_staged_esmfold2_provider(payload["model_name"], payload)
@@ -924,12 +1106,17 @@ class ESMFold2Runner:
         return json.loads(output_json.read_text(encoding="utf-8"))
 
     def run(self, jobs: list[dict[str, Any]], output_dir: Path) -> dict[str, Any]:
-        output_dir = Path(output_dir)
+        # The daemon runs from the source checkout, not the caller's job directory.
+        output_dir = Path(output_dir).expanduser().resolve()
         output_dir.mkdir(parents=True, exist_ok=True)
         if any(job.get("include_sample_evidence") for job in jobs):
             output_dir = Path(mkdtemp(prefix="core-", dir=output_dir))
+        elif (self.model_name in ESMFOLD2_MODEL_REVISIONS
+              and type(self.num_diffusion_samples) is int and self.num_diffusion_samples > 1):
+            output_dir = Path(mkdtemp(prefix="fold-", dir=output_dir))
         payload = self._payload(jobs, output_dir)
         _validate_scientific_knobs(payload)
+        _validate_jobs(payload)
         identity = _model_identity(payload)
         input_json = output_dir / "esmfold2_input.json"
         output_json = output_dir / "esmfold2_output.json"

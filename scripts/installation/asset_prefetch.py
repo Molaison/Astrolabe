@@ -21,6 +21,7 @@ sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 from astrolabe.asset_download import download_url, sha256_file, validate_file
+from astrolabe.software_catalog import ESMFOLD2_CCD_REPO, ESMFOLD2_CCD_REVISION
 from installation.software_catalog import SOFTWARE, resolve_software
 
 
@@ -71,16 +72,14 @@ BOLTZ_SHA256 = {
 }
 HF_REPOS = {
     "dplm": ("airkingbd/dplm_150m", str(SOFTWARE["dplm"].revision)),
-    "esmfold2": ("biohub/ESMFold2", str(SOFTWARE["esmfold2"].revision)),
+    "esmfold2": ("biohub/ESMFold2.1", str(SOFTWARE["esmfold2"].revision)),
 }
-ESMFOLD2_ESMC_REPO = "biohub/ESMC-6B"
-ESMFOLD2_ESMC_REVISION = "45b0fa5d7fb06faefbd5e3b89bdcef35d564e79a"
 ESM3_REPO = "EvolutionaryScale/esm3-sm-open-v1"
 ESM3_REVISION = str(SOFTWARE["esm3"].revision)
 HF_SNAPSHOT_REPOS = {
     **HF_REPOS,
     "esm3": (ESM3_REPO, ESM3_REVISION),
-    "esmfold2-esmc": (ESMFOLD2_ESMC_REPO, ESMFOLD2_ESMC_REVISION),
+    "esmfold2-ccd": (ESMFOLD2_CCD_REPO, ESMFOLD2_CCD_REVISION),
 }
 HF_SNAPSHOT_REQUIRED_FILES = {
     "dplm": (
@@ -91,23 +90,11 @@ HF_SNAPSHOT_REQUIRED_FILES = {
         "vocab.txt",
     ),
     "esmfold2": (
-        "ccd.pkl",
         "config.json",
-        "model.safetensors",
-    ),
-    "esmfold2-esmc": (
-        "config.json",
-        "model-00001-of-00006.safetensors",
-        "model-00002-of-00006.safetensors",
-        "model-00003-of-00006.safetensors",
-        "model-00004-of-00006.safetensors",
-        "model-00005-of-00006.safetensors",
-        "model-00006-of-00006.safetensors",
         "model.safetensors.index.json",
-        "special_tokens_map.json",
-        "tokenizer.json",
-        "tokenizer_config.json",
+        *(f"model-{index:05d}-of-00006.safetensors" for index in range(1, 7)),
     ),
+    "esmfold2-ccd": ("ccd.pkl",),
     "esm3": (
         "data/hyperplanes_8bit_58641.npz",
         "data/uniref90_and_mgnify90_residue_annotations_gt_1k_proteins.csv",
@@ -125,10 +112,8 @@ HF_SNAPSHOT_FILE_SPECS = {
         "tokenizer_config.json": (1_126, "7d849f80e0f87303b55f370737e3475390c61ae55f4326db1de310711bd6c7e6"),
         "vocab.txt": (93, "0b82cc0a7c7cf9e567b1e5892d793285b9fbae822c964ca48696f7db44598e03"),
     },
-    "esmfold2": {
+    "esmfold2-ccd": {
         "ccd.pkl": (417_306_584, "9ff44b1927c6b9198e38ffe0928706827a09a350c15530beeeabebfa88038fc5"),
-        "config.json": (2_337, "e9ec2496ec433a1dce18627ed4bf3785b4ce0c1d69e4bb4663dad1ab895da012"),
-        "model.safetensors": (939_505_228, "138fd4350d6892b81ce6be7ff9bf5a93ae9d4d3751f46a27438a3f9f0dcefa0e"),
     },
     "esm3": {
         "data/hyperplanes_8bit_58641.npz": (30_026_086, "25e680def9abb366a31bdea8fe26720828c778dce80689294744afdbe341e13e"),
@@ -138,19 +123,14 @@ HF_SNAPSHOT_FILE_SPECS = {
         "data/weights/esm3_structure_decoder_v0.pth": (1_237_213_098, "3b726258a44274792b40ce7ea307e10c5da09936368a4ffa2970264d909da65b"),
         "data/weights/esm3_structure_encoder_v0.pth": (62_349_276, "467acbaee703ba3ccde6e75241a912a316952e5ff071355f85c1d33c68704f40"),
     },
-    "esmfold2-esmc": {
-        "config.json": (341, "c5566fab6a17fd674141331fe75de917b7904d99fb7a410d2b1593c21e576913"),
-        "model-00001-of-00006.safetensors": (4_864_457_920, "bd90149ff223e6ac1a0cac6147a5ae0df20d3a21df4f65356a1f19cd14f4aa8a"),
-        "model-00002-of-00006.safetensors": (4_971_211_344, "f75e2144d8269fe2eb4b3e0823fb089b94f176d8024153e85b8fb573a42294fa"),
-        "model-00003-of-00006.safetensors": (4_863_752_992, "f699f01ecc9691d9c6470492765fe54b8b5d2e9f277c139e89427433ffdfe0b2"),
-        "model-00004-of-00006.safetensors": (4_971_211_344, "46add1b7be098bbfdc3073884851ba3057f1b33ea23a158b650a37007dabd13d"),
-        "model-00005-of-00006.safetensors": (4_863_752_992, "1e1cb62f060a34e18f54a31a76683ef888b8cec59e73315f5b31d25d45a1f88c"),
-        "model-00006-of-00006.safetensors": (873_762_296, "56c73e13ae96e777ce65eee99364056069ef93b646470f352f83c5f1037b1b18"),
-        "model.safetensors.index.json": (97_349, "6846456e20e6ee2c37461f7bfc21d316d69bdaf165b925691afcb39e583244da"),
-        "special_tokens_map.json": (171, "0b7245ec86c8c3aeaf61523ba70dfa79be137e6283f127bd651adc30b4f15c74"),
-        "tokenizer.json": (2_879, "8d3447b278176e65fb3ef0224472927bf5fee3be46ea2bd77fad0111423cee1f"),
-        "tokenizer_config.json": (1_392, "e8d8e40c9f92b334f0272e80bb65ed4043cb9836523cbae899e9859e8cbb8833"),
-    }
+    "esmfold2": {
+        "model-00001-of-00006.safetensors": (4_955_672_788, "14f888b5bce1e52b44865e46344116e11493fecf2ee4d3497d6588b1f80dfebb"),
+        "model-00002-of-00006.safetensors": (4_971_194_264, "1af1615f6f6d1b3c0a24a63d9052a0ecad5b3831d1513c1a5fea73870c1bec73"),
+        "model-00003-of-00006.safetensors": (4_997_460_576, "357b55ec56192fd01a1cfc39a5260caf2242503ac7c554f614e43c7a469f0ced"),
+        "model-00004-of-00006.safetensors": (4_979_069_192, "f065aca1a13308bce41b78f728c28a0a29e3a9db6af531a74a258dbb06f8721b"),
+        "model-00005-of-00006.safetensors": (4_934_556_472, "e0c507dce5b2ddb22f77305607b4332506137850c5378e98e9729345264668b7"),
+        "model-00006-of-00006.safetensors": (1_481_396_616, "90015eb13bbeab54237b18d6748dbd47f4bfd108fdf45704d66e5c3a93f8df7c"),
+    },
 }
 HF_SNAPSHOT_MANIFEST_DIR = "gh-snapshots"
 
@@ -628,10 +608,10 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 if name == "esmfold2":
                     _prefetch_hf_repo(
-                        ESMFOLD2_ESMC_REPO,
-                        ESMFOLD2_ESMC_REVISION,
+                        ESMFOLD2_CCD_REPO,
+                        ESMFOLD2_CCD_REVISION,
                         args.hf_cache,
-                        software="esmfold2-esmc",
+                        software="esmfold2-ccd",
                         dry_run=args.dry_run,
                     )
     return 0

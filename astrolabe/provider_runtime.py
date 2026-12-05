@@ -126,7 +126,9 @@ def validate_evaluator_provider(backend, options):
     from astrolabe.model_daemon import DaemonSpec
 
     if backend == "esmfold2":
-        validate_staged_esmfold2_provider(options.get("model_name") or "biohub/ESMFold2", options)
+        from astrolabe.component_contracts import ESMFOLD2_DEFAULT_MODEL
+
+        validate_staged_esmfold2_provider(options.get("model_name") or ESMFOLD2_DEFAULT_MODEL, options)
         return
     configured_env = options.get("execution_env") or {}
     if not isinstance(configured_env, Mapping):
@@ -164,6 +166,8 @@ def validate_evaluator_provider(backend, options):
 
 def prepare_provider_spec(spec: Any) -> Any:
     """Validate provider selection and prepare child startup without activating it."""
+    if getattr(spec, "backend", None) == "esmfold2":
+        _require_esmfold2_owned_mode({**os.environ, **(getattr(spec, "env", None) or {})})
     config = _provider_config(spec)
     if config is None:
         return spec
@@ -172,8 +176,6 @@ def prepare_provider_spec(spec: Any) -> Any:
     backend = _backend_name(getattr(spec, "backend", None))
     if backend == "opendde" and spec.settings.get("model_name") == "opendde_v2":
         _validate_opendde_v2_served(config, spec.settings)
-    if backend == "esmfold2":
-        _require_esmfold2_owned_mode({**os.environ, **(getattr(spec, "env", None) or {})})
     if config.provider == "anthropic":
         if backend in {"rf3", "chai1"} and config.mode not in {"off", "exact"}:
             raise ProviderConfigError(f"The resident {backend} evaluator only supports kit mode 'exact'")
@@ -383,26 +385,30 @@ def _activate_selection(config, selection, *, bind_model=None):
     )
 
 
+def esmfold2_exact_variant(model_name, mode="exact"):
+    variants = {"biohub/ESMFold2": "full_msa", "biohub/ESMFold2-Fast": "fast"}
+    if model_name not in variants:
+        raise ProviderConfigError(
+            f"The ESMFold2 exact kit is qualified only for the 2.0 models, not {model_name!r}; "
+            "select the native provider for 2.1"
+        )
+    if mode != "exact":
+        raise ProviderConfigError("The staged ESMFold2 evaluator only supports kit mode 'exact'")
+    return variants[model_name]
+
+
 def _resolve_model_provider_config(spec, config):
     if (getattr(spec, "backend", None) != "esmfold2" or config.provider != "anthropic"
             or config.mode == "off"):
         return config
-    if config.mode != "exact":
-        raise ProviderConfigError("The staged ESMFold2 evaluator only supports kit mode 'exact'")
-    variant_by_model = {
-        "biohub/ESMFold2": "full_msa",
-        "biohub/ESMFold2-Fast": "fast",
-    }
     identity = (getattr(spec, "settings", None) or {}).get("identity", {})
+    model_name = identity.get("requested_model_name")
+    variant = esmfold2_exact_variant(model_name, config.mode)
     if identity.get("kernel_backend") != "fused" or identity.get("chunk_size") is not None:
         raise ProviderConfigError(
             "ESMFold2 kit exact is relative to the upstream fused, unchunked baseline; "
             "requires explicit kernel_backend='fused' and chunk_size=null"
         )
-    model_name = identity.get("requested_model_name")
-    variant = variant_by_model.get(model_name)
-    if variant is None:
-        raise ProviderConfigError(f"No exact ESMFold2 variant is known for model {model_name!r}")
     if config.model_variant not in {None, variant}:
         raise ProviderConfigError(
             f"ESMFold2 model {model_name!r} requires exact variant {variant!r}; "

@@ -380,11 +380,7 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
             required_commands[f"mutator.mutator_terms.{alias}.git"] = "git"
 
     if any(t.lower() == "esmfold2" for t in evaluator_types_used):
-        req_env_keys |= {
-            "subprocess_envs.esmfold2.python_bin",
-            "subprocess_envs.esmfold2.esm_repo_path",
-            "subprocess_envs.esmfold2.transformers_repo_path",
-        }
+        req_env_keys.add("subprocess_envs.esmfold2.python_bin")
     if any(t.lower() == "esmfold" for t in evaluator_types_used):
         req_imports |= {"esm2", "torch"}
 
@@ -740,13 +736,6 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
         _note_env(
             ["subprocess_envs.esmfold2.python_bin"],
             "required by Biohub ESMFold2 subprocess runtime",
-        )
-        _note_env(
-            [
-                "subprocess_envs.esmfold2.esm_repo_path",
-                "subprocess_envs.esmfold2.transformers_repo_path",
-            ],
-            "required by vendored Biohub ESMFold2 source",
         )
     if any(t.lower() in {"mol1", "mol-1"} for t in evaluator_types_used):
         _note_env(["weight_path.mol1", "weight_path.mol1_base", "weight_path.mol1_constraint"],

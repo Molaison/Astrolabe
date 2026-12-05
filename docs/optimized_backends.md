@@ -151,7 +151,9 @@ forward and publish it as `execution_provider` in the native output. The raw
 report's `alloc.alloc_export` records whether the allocator policy was exported.
 Select `esmfold2` through `ASTROLABE_MODEL_PROVIDERS`. Raw
 `ESMFOLD2_OPT` activation and the kit's force override are not accepted.
-The existing `biohub/ESMFold2` and `biohub/ESMFold2-Fast` model names select
+The pinned kit is for **2.0 only**; the default `biohub/ESMFold2.1` and
+`biohub/ESMFold2.1-Fast` use Biohub's v3.5.1 implementation without this kit.
+The legacy `biohub/ESMFold2` and `biohub/ESMFold2-Fast` model names select
 the kit variants `full_msa` and `fast` respectively; both request kit **mode**
 `exact` and retain the evaluator's inputs and fold controls. Use an editable
 kit install from the selected checkout in the worker interpreter. The kit

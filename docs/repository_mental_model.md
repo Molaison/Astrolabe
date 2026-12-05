@@ -386,7 +386,11 @@ configuration boundary.
   its original staged and 1.1.1 served paths; neither v1 checkpoint nor the
   Anthropic exact kit is a substitute for v2. See the
   [OpenDDE v2 configuration](optimized_backends.md#native-opendde-v2-served-runner).
-- ESMFold2 may receive an unpaired target MSA via the existing homology input.
+- ESMFold2 defaults to Biohub's 2.1 Full checkpoint with bundled ESMC. The
+  2.1 Fast checkpoint, the separate-backbone 2.0 models and the 2.0-only
+  optimization kit have distinct model identities. See the
+  [ESMFold2 environment](third_party_envs.md) for replay and offline setup.
+  Full may receive an unpaired target MSA via the existing homology input.
   The opt-in `preserveA3m` mode requires a wholly fixed chain and preserves the
   input A3M rows, headers and insertions; a separate paired MSA is rejected.
   `ipsae_min` is the minimum over both directions and all selected chain pairs.

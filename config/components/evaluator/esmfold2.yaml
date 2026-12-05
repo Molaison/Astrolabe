@@ -3,11 +3,14 @@
 python_bin: ${subprocess_envs.esmfold2.python_bin}
 esm_repo_path: ${subprocess_envs.esmfold2.esm_repo_path}
 transformers_repo_path: ${subprocess_envs.esmfold2.transformers_repo_path}
-model_name: biohub/ESMFold2
+# Fast is a separate single-sequence checkpoint: biohub/ESMFold2.1-Fast.
+model_name: biohub/ESMFold2.1
 cache_dir: null
 device: null
 esmc_precision: bf16
 seed: null
+# Null inherits builder.fold() defaults (2.1: 0.3, 1024, 0.1).
+# Set lm_dropout to 0 to disable it. Fast does not accept MSA overrides.
 lm_dropout: null
 msa_max_depth: null
 msa_column_mask_rate: null
@@ -15,7 +18,7 @@ chunk_size: 64
 kernel_backend: null
 local_files_only: false
 timeout_seconds: null
-# Null inherits the installed Biohub fold defaults.
+# Null inherits the installed builder.fold(), not model.forward() or config.json.
 recycles: null
 samples: null
 diffusion_steps: null
