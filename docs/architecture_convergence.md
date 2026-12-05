@@ -4494,3 +4494,26 @@ and hard-crash unknown recovery remain unqualified. The canary attempt
 `58de7ea1...` remains unknown after an earlier mapping failure; it was not
 retried. Full conditions, commands, gates and evidence:
 `/tmp/astrolabe-4o9-rejection-decay-selection-evidence/11_handoff.md`.
+
+### RNA final summary and original-record recovery (Astrolabe-4o9.11)
+
+The independent no-wait run `18dfbc6cbbf2448bb67d19971f39680d` recorded two
+completed evaluations but failed at final summary with `NameError: af3_conf`;
+Uplift delivered no task and Structset received no structures or measurements.
+`main@383928fa` reads the sample count from the existing validated merged AF3
+configuration instead. The real original configuration preview reports five
+samples and two evaluations, but the affected final-summary path has **not**
+completed on the fixed source; the code change is partial, not an end-to-end
+qualification.
+
+Native resume correctly rejects the changed source identity before dispatch.
+The original checkpoint has eight completed calls and a drained two-member
+frontier, but `rna/prepared/v1` did not persist independently verifiable
+original config/source/asset manifests, and the Scores did not persist native
+request/sample and selected-prediction bindings. A real read-only finalization
+attempt explicitly rejected export without creating output; ranking files are
+not a substitute for the missing committed identities. The original Uplift
+failure and all unknown fences remain unchanged. D1/F5 and full finalization
+remain BLOCKED for the fixed final-summary behavior; the original record's
+provenance cannot be recovered by inventing bindings. Evidence:
+`/tmp/astrolabe-4o9-rna-summary-config-evidence/26_finalization_delivery.md`.
