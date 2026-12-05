@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from astrolabe.core.protomer_config_parser import get_aa_order
-from astrolabe.mutators.proposal_contract import AtomicSample, Site, StructureProposal
+from astrolabe.mutators.proposal_contract import AtomicSample, Site, StructureProposal, probability_entropy
 
 
 @dataclass
@@ -173,8 +173,7 @@ def _retain_claim(draw, claim):
 
 
 def proposal_entropy(row):
-    positive = row[row > 0]
-    return float(-np.sum(positive * np.log2(positive)))
+    return float(probability_entropy(row))
 
 
 def _probability_row(result, base, site):
@@ -183,7 +182,7 @@ def _probability_row(result, base, site):
     row = np.asarray(result.distributions[site], dtype=float)
     alphabet = get_aa_order(base.site_kind[site])
     if (row.shape != (len(alphabet),) or not np.isfinite(row).all()
-            or (row < 0).any() or row.sum() <= 0):
+            or (row < 0).any() or not np.isclose(row.sum(), 1.0, rtol=1e-5, atol=1e-7)):
         raise ValueError(f"{result.alias!r}: invalid probabilities at {site!r}")
     return row / row.sum()
 
@@ -191,7 +190,7 @@ def _probability_row(result, base, site):
 def realized_pool_draw(results, base, rng, atomic_draws, *, total=None):
     """Realize each alias independently, then arbitrate overlapping edits.
 
-    Entropy is measured in bits from this alias's supplied sampling row.
+    Entropy is measured in nats from this alias's supplied sampling row.
     Missing rows never become zero-entropy evidence for a concrete sample.
     A point-site atomic sample applies the cutoff only to its realized edits.
     """
@@ -201,8 +200,10 @@ def realized_pool_draw(results, base, rng, atomic_draws, *, total=None):
     for result in sorted(results, key=lambda item: item.alias):
         cutoff = result.entropy_cutoff
         if cutoff is not None and (not np.isfinite(cutoff) or cutoff < 0):
-            raise ValueError(f"{result.alias!r}: entropy_cutoff must be finite non-negative bits")
+            raise ValueError(f"{result.alias!r}: entropy_cutoff must be finite non-negative nats")
         rows = {site: _probability_row(result, base, site) for site in sorted(result.distributions)}
+        if cutoff is not None and result.budget > 0 and not rows:
+            raise ValueError(f"{result.alias!r}: entropy_cutoff requires real sampling probabilities; none were supplied")
 
         def excluded(site):
             if cutoff is None:
@@ -219,7 +220,7 @@ def realized_pool_draw(results, base, rng, atomic_draws, *, total=None):
             blocked = [site for site in sorted(claim.edits) if excluded(site)]
             if blocked:
                 logging.getLogger(__name__).warning(
-                    "Mutator %r rejected its whole joint sample: entropy exceeds %s bits at %s",
+                    "Mutator %r rejected its whole joint sample: entropy exceeds %s nats at %s",
                     result.alias, cutoff, blocked,
                 )
                 continue
@@ -251,7 +252,7 @@ def realized_pool_draw(results, base, rng, atomic_draws, *, total=None):
             available.append((proposal_entropy(row), float(rng.random()), site, row))
         if blocked:
             logging.getLogger(__name__).warning(
-                "Mutator %r excluded independent sites: entropy exceeds %s bits at %s",
+                "Mutator %r excluded independent sites: entropy exceeds %s nats at %s",
                 result.alias, cutoff, sorted(blocked),
             )
         available.sort(key=lambda item: (item[0], item[1], item[2]))
@@ -269,7 +270,7 @@ def realized_pool_draw(results, base, rng, atomic_draws, *, total=None):
             if row is not None:
                 draw.eligibility.append({
                     "alias": result.alias, "sites": [[site[0], site[1] + 1]],
-                    "entropy_bits": proposal_entropy(row), "residue": residue,
+                    "entropy_nats": proposal_entropy(row), "residue": residue,
                     "sampling_probability": float(row[list(get_aa_order(base.site_kind[site])).index(residue)])
                     if residue != "X" else None,
                 })

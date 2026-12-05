@@ -177,6 +177,7 @@ def effective_mutator_fields(term):
     if public == "mpnn" and term.get("multistate") == "tied":
         raise ValueError("MPNN multistate: tied is retired; use multistate: far_apart with the same backend, state_betas and translation_x")
     kind = mutator_implementation(term)
+    validate_mutator_entropy_cutoff(term)
     fields = {"_type": kind} if kind != public else {}
     if public == "mpnn":
         backend = str(term["backend"]).strip().lower()
@@ -186,6 +187,27 @@ def effective_mutator_fields(term):
         if term.get("multistate") == "far_apart":
             fields["multistate"] = "tied"
     return fields
+
+
+def validate_mutator_entropy_cutoff(term):
+    """Only qualified native probability producers can filter by entropy."""
+    cutoff = term.get("entropy_cutoff")
+    if cutoff is None:
+        return
+    if (isinstance(cutoff, bool) or not isinstance(cutoff, (int, float))
+            or not math.isfinite(cutoff) or cutoff < 0):
+        raise ValueError("entropy_cutoff must be null (disabled) or a finite non-negative number in nats (natural logarithm)")
+    kind = str(term.get("_type") or "").strip().lower()
+    backend = str(term.get("backend") or "").strip().lower()
+    if (kind != "mpnn" or backend not in MPNN_MODEL_TYPES
+            or term.get("membrane_reference") not in (None, "")
+            or term.get("multistate", "probability") != "probability"):
+        raise ValueError(
+            "entropy_cutoff requires real mapped sampling probabilities; this backend/mode "
+            "has no qualified entropy distribution. Disable it with entropy_cutoff: null. "
+            "Qualified producers are mpnn ligandmpnn/proteinmpnn/solublempnn/native membranempnn "
+            "with multistate: probability; empirical frequencies and confidence scores are not entropy."
+        )
 
 
 def mpnn_mutator_variant(term):

@@ -25,6 +25,9 @@ parse_atoms_with_zero_occupancy: 1
 save_stats: 0
 seed: ${seed}
 temperature: 0.3
+# Shannon entropy of this alias's sampling probabilities, in nats (-sum(p*ln(p))).
+# null disables filtering; only entropy strictly greater than the cutoff is excluded.
+entropy_cutoff: null
 verbose: 0
 zero_indexed: 0
 fixed_residues: ''

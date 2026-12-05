@@ -14,6 +14,7 @@ from astrolabe.mutation_budget import current_mutation_count
 from astrolabe.mutator_config import (
     MPNN_MODEL_TYPES, MUTATOR_DEFAULTS, effective_mutator_fields, retired_mpnn_error,
     mpnn_mutator_variant, mutator_implementation, mutator_position_selector, mutator_sequence_visibility,
+    validate_mutator_entropy_cutoff,
 )
 from astrolabe.model_execution import ExecutionMode, execution_mode
 from astrolabe.mutators.capabilities import (
@@ -259,6 +260,7 @@ def build_mutators(mutator_conf, raw_model_results_dir: "pathlib.Path", *,
             if canonical:
                 conf = OmegaConf.merge(conf, canonical)
             conf = OmegaConf.to_container(merge_component_config(mutator_conf, default_keys, conf), resolve=True)
+            validate_mutator_entropy_cutoff(conf)
             name = conf.pop("_type", None)
             if not name:
                 raise ValueError(f"Mutator name must be specified for {alias} in `_type`")
@@ -370,7 +372,12 @@ def _build_mpnn_mutator(
 
     term_conf = dict(term_conf)
     mode_value = term_conf.pop("execution_mode", None)
+    entropy_cutoff = term_conf.pop("entropy_cutoff", None)
     runner_conf, mutator_kwargs = _merge_runner_conf(mutator_conf.LigandMPNN, term_conf)
+    # This filters proposals after inference; it is not a native model option.
+    runner_conf.pop("entropy_cutoff", None)
+    if entropy_cutoff is not None:
+        mutator_kwargs["entropy_cutoff"] = entropy_cutoff
     if runner_conf.model_type == "global_label_membrane_mpnn":
         mutator_kwargs["global_transmembrane_label"] = runner_conf.global_transmembrane_label
     supported = set()

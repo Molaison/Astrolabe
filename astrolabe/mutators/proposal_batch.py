@@ -711,6 +711,7 @@ def _result_payload(result, base):
             result.committed, base, {site: [result.alias] for site in result.committed},
         ),
         "distribution_sites": len(result.distributions),
+        "entropy_cutoff": result.entropy_cutoff, "entropy_unit": "nats",
         "distribution": [
             {
                 "segment": site[0], "position": site[1] + 1, "from": base.before[site],

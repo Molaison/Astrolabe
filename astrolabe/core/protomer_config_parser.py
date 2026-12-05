@@ -384,8 +384,12 @@ class Segment:
         else:
             average_scores = np.mean(self.scores, axis=0)
 
-        entropy = -np.sum(average_probs * np.log2(average_probs + 1e-10), axis=1)
-        entropy = np.where(np.isclose(entropy, 0), 0.0, entropy)
+        from astrolabe.mutators.proposal_contract import probability_entropy
+
+        # Fully masked rows are not distributions and produce no proposal.
+        entropy = np.full(len(average_probs), np.inf)
+        available = row_sums[:, 0] > 0
+        entropy[available] = probability_entropy(average_probs[available])
 
         sorted_indices = np.argsort(entropy)
 

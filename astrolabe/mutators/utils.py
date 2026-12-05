@@ -14,6 +14,7 @@ except Exception:  # pragma: no cover
 
 from astrolabe.core import global_config
 from astrolabe.mutation_budget import current_mutation_count
+from astrolabe.mutators.proposal_contract import probability_entropy
 from astrolabe.core.protomer_config_parser import MutableTypes, ProtomerTypes
 from astrolabe.selectors.utils import construct_position_selector
 from astrolabe.per_residue_scores import (
@@ -504,12 +505,10 @@ def select_mutation_sites(
                 "select_mutation_sites requires `torch`, but torch is not installed."
             ) from exc
 
-        probabilities = proto_probabilities[proto].squeeze().cpu()
-        probabilities = torch.clamp(probabilities, min=1e-5)
-        probabilities /= probabilities.sum(-1, keepdim=True)
+        probabilities = proto_probabilities[proto].reshape(-1, len(aa_order)).cpu()
 
         # Calculate entropy for each position (higher entropy = more uncertainty)
-        entropy_values = -torch.sum(probabilities * torch.log(probabilities), axis=-1)
+        entropy_values = probability_entropy(probabilities.numpy())
         sorted_indices = (
             entropy_values.argsort().tolist()
         )  # Sort from lowest to highest entropy
@@ -523,9 +522,15 @@ def select_mutation_sites(
         ]
         if entropy_cutoff is not None:
             cutoff = float(entropy_cutoff)
+            blocked = [i for i in sorted_indices if float(entropy_values[i]) > cutoff]
             sorted_indices = [
                 i for i in sorted_indices if float(entropy_values[i]) <= cutoff
             ]
+            if blocked:
+                logging.warning(
+                    "Protomer %s excluded independent sites: entropy exceeds %s nats at %s",
+                    proto, cutoff, [i + 1 for i in blocked],
+                )
 
         to_shuffle_end = 0
         for i, idx in enumerate(sorted_indices):
@@ -1715,6 +1720,10 @@ def sample_mutations_by_aa_probs(
         protomer_type=protomer_type,
         runtime_config=runtime_config,
     )
+    if entropy_cutoff is not None and not proto_probabilities:
+        raise ValueError(
+            f"{mutation_alias!r}: entropy_cutoff requires real sampling probabilities; none were supplied"
+        )
     proto_log_probabilities = None
     if enforce_mutation_num:
         proto_log_probabilities = collect_proto_probabilities(
@@ -1761,9 +1770,9 @@ def sample_mutations_by_aa_probs(
             key=lambda item: item[1][-2],
         )
 
-    def shuffle_mutations_by_entropy(mutations, threshold=1.5):
+    def shuffle_mutations_by_entropy(mutations, threshold=1.5 * np.log(2)):
         """
-        Shuffle the low-entropy prefix and keep the full mutation list.
+        Keep the historical 1.5-bit shuffle boundary, expressed in nats.
         """
         # split by threshold
         to_shuffle, not_shuffle = [], []
@@ -1784,12 +1793,11 @@ def sample_mutations_by_aa_probs(
         sorted_mutations = [
             mutation for mutation in sorted_mutations if float(mutation[1][-2]) <= cutoff
         ]
-        logging.debug(
-            "Entropy cutoff %.3f kept %d/%d mutation candidates",
-            cutoff,
-            len(sorted_mutations),
-            before_count,
-        )
+        if len(sorted_mutations) < before_count:
+            logging.warning(
+                "Mutator %r entropy cutoff %s nats kept %d/%d independent mutation candidates",
+                mutation_alias, cutoff, len(sorted_mutations), before_count,
+            )
 
     shuffled_mutations = shuffle_mutations_by_entropy(sorted_mutations)
 

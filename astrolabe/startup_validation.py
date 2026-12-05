@@ -22,7 +22,7 @@ from astrolabe.evaluation_metric_reference import SCALAR_METRICS, inspect_score_
 from astrolabe.expression_typecheck import BOOLEAN, SCALAR, validate_score_expressions
 from astrolabe.loss_config import loss_needs_sample_evidence, loss_parameter_errors
 from astrolabe.loss_metadata import loss_index
-from astrolabe.mutator_config import MUTATOR_DEFAULTS, effective_mutator_fields, mutator_implementation
+from astrolabe.mutator_config import MUTATOR_DEFAULTS, effective_mutator_fields, mutator_implementation, validate_mutator_entropy_cutoff
 from astrolabe.predocker_config import merge_predocker_config, predocker_implementation, validate_predocker_options
 from astrolabe.stage_config import STAGE_EXPRESSIONS, resolve_mutation_num
 from astrolabe.task_startup import validate_task_config
@@ -721,6 +721,7 @@ def validate_startup_config(
                     if canonical:
                         selected_term_cfg = OmegaConf.merge(selected_term_cfg, canonical)
                     merged_cfg = merge_component_config(section_cfg, MUTATOR_DEFAULTS.get(raw_kind, ()), selected_term_cfg, resolve=resolve_environment)
+                    validate_mutator_entropy_cutoff(merged_cfg)
                     resolved = OmegaConf.to_container(merged_cfg, resolve=resolve_environment)
                 elif family == "predocker":
                     merged_cfg = merge_predocker_config(section_cfg, selected_term_cfg, resolve=resolve_environment)

@@ -13,6 +13,18 @@ import numpy as np
 Site = tuple[str, int]
 
 
+def probability_entropy(probabilities):
+    """Shannon entropy in nats of actual probability rows; zero contributes zero."""
+    rows = np.asarray(probabilities, dtype=float)
+    if (rows.ndim < 1 or rows.shape[-1] == 0 or not np.isfinite(rows).all()
+            or (rows < 0).any()
+            or not np.allclose(rows.sum(axis=-1), 1.0, rtol=1e-5, atol=1e-7)):
+        raise ValueError("Entropy requires finite normalized probability rows, not logits, log probabilities or frequencies")
+    terms = np.zeros_like(rows)
+    np.log(rows, out=terms, where=rows > 0)
+    return -np.sum(rows * terms, axis=-1)
+
+
 @dataclass(frozen=True)
 class ConfirmedSequenceEdit:
     producer: str
