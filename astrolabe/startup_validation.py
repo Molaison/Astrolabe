@@ -976,9 +976,8 @@ def validate_startup_config(
             options = initializer.get("rfd3") or {}
             if not isinstance(options.get("chain_map"), dict) or not options["chain_map"]:
                 errors.append("initializer.rfd3.chain_map must be non-empty")
-            for key, minimum in (("n_batches", 1), ("sample_index", 0)):
-                if type(options.get(key, minimum)) is not int or options.get(key, minimum) < minimum:
-                    errors.append(f"initializer.rfd3.{key}: expected integer >= {minimum}")
+            # normalize_construction_config already validates the resolved RFD3
+            # sampling controls; preview options intentionally retain interpolations.
             if not alias and options.get("read_sequence_from_sequence_head", True) is not True:
                 errors.append("RFD3 without a post-generator Mutator requires read_sequence_from_sequence_head=true")
         selection = raw.get("reference_selection")
