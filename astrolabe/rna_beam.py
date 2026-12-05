@@ -794,6 +794,13 @@ def _validate_archived_search(cfg):
         raise ValueError(f"unsupported archived search fields: {sorted(unknown)!r}")
     if cfg.get("beam_search"):
         raise ValueError("legacy beam_search conflicts with explicit search")
+    if (str(search.get("measurement", "")).strip().lower() == "confidence"
+            and search.get("objective_weights") is not None):
+        raise ValueError(
+            "search.objective_weights is only supported by "
+            "search.measurement='bivalent_geometry'. Confidence uses mean pLDDT; "
+            "remove search.objective_weights or set it to null."
+        )
     summary_format = search.get("summary_format")
     if summary_format is not None and str(summary_format).strip().lower() != "json":
         raise ValueError("search.summary_format must be null or 'json'")
