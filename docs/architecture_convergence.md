@@ -4428,3 +4428,17 @@ rooted request, not reconciliation of the old one. Neither unknown was
 retried. A2/B1/B3/C3, D1/D6, E1/E2/E3/E8 and F1–F5 pass only for the actual
 root path; C7 and full Beam remain blocked. Commands, resource and evidence:
 `/tmp/astrolabe-4o9-rna-raw-binding-evidence/31_delivery.md`.
+
+### RFD3 planned sample selection (Astrolabe-4o9.10)
+
+`main@b83814c0` validates the RFD3 batch counts and selected zero-based index
+before constructing a native runner. With an explicitly known diffusion batch
+size, the bound is the requested `n_batches * diffusion_batch_size`; actual
+output count is still checked after generation. `main@d56e3f69` removes a
+duplicate startup check on unresolved interpolation text and uses the resolved
+configuration owner's validation instead. Real CLI preview on integrated main
+accepted a valid interpolated index and rejected an index outside one planned
+sample. The runner's bound was inspected in the original source, not proven
+by GPU inference; no new RFD3 role or model output was qualified. B1/B3/B4,
+D1/D2 and F1–F5 pass for these startup paths. Evidence and all controls:
+`/tmp/astrolabe-4o9-generation-role-contract/outputs/02_rfd3_interpolation/12_verification.json`.
