@@ -41,6 +41,11 @@ Loss 注册项显式声明实际返回作用域：按复合物键返回的映射
 
 **多 Mutator 目标方向（待实施）：**由各 Mutator 控制是否读取上游工作序列；每个 Mutator 先形成实际突变方案，不先跨 Mutator 平均概率。系统不预分配位点；用户需要指定范围时使用 Position Selector。线性组合中前面已突变的位点不再给后续 Mutator 突变，池中重叠的方案随机选一个。缺少可比评分时不自动跨模型排名。重复拒绝降权默认关闭；显式启用时配置衰减系数和窗口，只统计同父态完整方案或组合的确定性拒绝，不直接归罪单个突变。高熵 cutoff 默认关闭，使用真实分布的自然对数熵，缺少真实分布时明确报错；启用后只排除超阈值的独立位点，不可拆联合方案含超阈值位点时整份拒绝。不能把这些决定当成现有路径均已实现；差异及迁移边界见[Mutator 盘点](development/mutator.md#mutator-proposal-direction)。
 
+重复拒绝降权目前只在普通轨迹的单 MCMC/XMix、`pool`/`realized`、多份
+完整序列样本路径可用；其他模式启动拒绝。窗口计已评分的 mutation 决定，
+只对同父态完整方案的确定性拒绝累计；批次准备时冻结历史和权重，已准备
+的 draw 在恢复时沿用原游标。结构联合、多 alias 及原生执行中崩溃尚未验收。
+
 **Beam 评价流水线方向（2026-12-05，待实施）：**在既有 Search/Trial 和资源 owner 中，让不同候选的 CPU 准备、GPU 前向及 CPU Score 重叠；资源和后端资格允许时一张 GPU 可执行多个请求并及时补位。保持候选身份、预算、Beam 选择与 unknown 围栏；是否自动重试及次数仍待用户决定。源码缺口、各 owner 和验收条件见[待解决清单](development/10_evaluator_unification_remaining.md#beam-evaluator-open-work)。
 
 BioEmu2 的 daemon 共享声明与冷启动接线已沿真实 configured Beam 验证一个 root

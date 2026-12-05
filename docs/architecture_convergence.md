@@ -4467,3 +4467,30 @@ indivisible joint samples with qualified per-site distributions, GPU and
 recovery remain unverified; they are not exposed as qualified capabilities.
 Full commands, failures, environment and Gates:
 `/tmp/astrolabe-4o9-entropy-evidence/08_delivery.md`.
+
+### Complete-plan rejection weighting (Astrolabe-4o9.9)
+
+`main@2434325e` records classified deterministic rejections and actual parent
+assessment/revision, stage, alias and complete sequence plan in the existing
+DecisionState. `main@df08f045` connects the existing sample choice to weights
+`exp(-decay*n)`, disabled by default. Enabling requires explicit positive finite
+decay and a positive window of completed scored mutation decisions. Only
+matching deterministic rejections contribute to `n`; stochastic rejections
+age the window but do not increment it. A new parent does not inherit the old
+parent's count. Existing request and sample index are recorded without inventing
+a SampleKey. One batch freezes its history and resumes through its existing
+supply cursor; no candidate is redrawn or budget trimmed.
+
+The qualified configuration is deliberately narrow: ordinary trajectory,
+one MCMC or XMix alias, `pool`/`realized`, at least two concrete sequence samples;
+unsupported distributions, joint structures, multi-alias, prefetch and search
+modes fail explicitly. Real seed-29 CPU controls verified unchanged default-off
+CSV and Python/NumPy/Torch RNG, an enabled batch with n=[3,0,3,3] at decay=0.7
+and window=3, exclusion of 12 random Metropolis rejections, parent reset and
+checkpoint/cursor recovery after a committed step. Integrated main completed
+the same enabled 13-step real CLI input. A3/A6, B1/B3/B4, C6/C7, D1/D2,
+E1/E5/E8 and F1–F5 pass only for these paths; GPU, multi-alias, structure/joint
+and hard-crash unknown recovery remain unqualified. The canary attempt
+`58de7ea1...` remains unknown after an earlier mapping failure; it was not
+retried. Full conditions, commands, gates and evidence:
+`/tmp/astrolabe-4o9-rejection-decay-selection-evidence/11_handoff.md`.
