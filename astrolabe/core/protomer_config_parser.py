@@ -358,7 +358,7 @@ class Segment:
 
         self.scores.append(scores)
 
-    def sample_mutations(self, *, rng=None) -> Tuple[int, str, str, float, float]:
+    def sample_mutations(self, *, rng=None, legacy_entropy_bits=None) -> Tuple[int, str, str, float, float]:
         if (
             self.probs is None
             or len(self.probs) == 0
@@ -391,7 +391,14 @@ class Segment:
         available = row_sums[:, 0] > 0
         entropy[available] = probability_entropy(average_probs[available])
 
-        sorted_indices = np.argsort(entropy)
+        # Preserve the original sampling order and argmax/choice boundary.
+        # This epsilon/zero collapse controls legacy RNG consumption only;
+        # the returned entropy and cutoff keep the true probability entropy.
+        sampling_entropy = -np.sum(average_probs * np.log2(average_probs + 1e-10), axis=1)
+        sampling_entropy = np.where(np.isclose(sampling_entropy, 0), 0.0, sampling_entropy)
+        if legacy_entropy_bits is not None:
+            legacy_entropy_bits.update(enumerate(sampling_entropy))
+        sorted_indices = np.argsort(sampling_entropy)
 
         result = []
 
@@ -407,7 +414,7 @@ class Segment:
             position_probs = average_probs[idx]
             if np.isclose(np.sum(position_probs), 0):
                 continue
-            if np.isclose(entropy[idx], 0):
+            if np.isclose(sampling_entropy[idx], 0):
                 to_base = self.aa_order[int(np.argmax(position_probs))]
             else:
                 to_base = (np.random if rng is None else rng).choice(self.aa_order, p=position_probs)
@@ -1093,12 +1100,15 @@ class SegmentManager:
             self.primary_names[segment_id] = name
         self.segments[name] = segment
 
-    def collect_mutations(self) -> List[(Tuple[str, Tuple[int, str, str, float, float]])]:
-        """Collect mutations from all segments."""
+    def collect_mutations(self, *, legacy_entropy_bits=None) -> List[(Tuple[str, Tuple[int, str, str, float, float]])]:
+        """Collect mutations, optionally returning invocation-local sampling keys."""
         mutations = []
         for segment_id, segment in self.unique_segments.items():
             name = self.primary_names[segment_id]
-            segment_mutations = segment.sample_mutations()
+            entropies = {} if legacy_entropy_bits is not None else None
+            segment_mutations = segment.sample_mutations(legacy_entropy_bits=entropies)
+            if legacy_entropy_bits is not None:
+                legacy_entropy_bits[name] = entropies
             segment_mutations = list(
                 zip([name] * len(segment_mutations), segment_mutations)
             )

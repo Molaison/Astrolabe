@@ -505,10 +505,17 @@ def select_mutation_sites(
                 "select_mutation_sites requires `torch`, but torch is not installed."
             ) from exc
 
-        probabilities = proto_probabilities[proto].reshape(-1, len(aa_order)).cpu()
-
         # Calculate entropy for each position (higher entropy = more uncertainty)
-        entropy_values = probability_entropy(probabilities.numpy())
+        if entropy_cutoff is None:
+            # This retained helper historically sampled the floored distribution.
+            # Preserve that behavior only when the native-probability cutoff is off.
+            probabilities = proto_probabilities[proto].squeeze().cpu()
+            probabilities = torch.clamp(probabilities, min=1e-5)
+            probabilities /= probabilities.sum(-1, keepdim=True)
+            entropy_values = -torch.sum(probabilities * torch.log(probabilities), axis=-1)
+        else:
+            probabilities = proto_probabilities[proto].reshape(-1, len(aa_order)).cpu()
+            entropy_values = probability_entropy(probabilities.numpy())
         sorted_indices = (
             entropy_values.argsort().tolist()
         )  # Sort from lowest to highest entropy
@@ -1757,27 +1764,30 @@ def sample_mutations_by_aa_probs(
         else:
             protomer.propagating_probs(sorted_probs, segments=segments)
     manager = global_config.design_state.segment_manager
-    mutations = (sampling_manager if sampling_manager is not None else manager).collect_mutations()
+    legacy_entropy_bits = {}
+    mutations = (sampling_manager if sampling_manager is not None else manager).collect_mutations(
+        legacy_entropy_bits=legacy_entropy_bits,
+    )
 
     # todo filter out by position_selector
 
     def sort_by_entropy(mutations):
         """
-        Sort mutations by entropy in ascending order.
+        Preserve legacy sampling order without publishing its rounded bits as evidence.
         """
         return sorted(
             mutations,
-            key=lambda item: item[1][-2],
+            key=lambda item: legacy_entropy_bits[item[0]][item[1][0]],
         )
 
-    def shuffle_mutations_by_entropy(mutations, threshold=1.5 * np.log(2)):
+    def shuffle_mutations_by_entropy(mutations, threshold=1.5):
         """
-        Keep the historical 1.5-bit shuffle boundary, expressed in nats.
+        Keep the historical 1.5-bit sampling boundary and tie order.
         """
         # split by threshold
         to_shuffle, not_shuffle = [], []
         for i, mutation in enumerate(mutations):
-            if mutation[1][-2] < threshold:
+            if legacy_entropy_bits[mutation[0]][mutation[1][0]] < threshold:
                 to_shuffle.append(mutation)
             else:
                 not_shuffle.append(mutation)
