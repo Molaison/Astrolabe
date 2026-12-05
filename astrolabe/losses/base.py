@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import ast
 import copy
 import functools
@@ -7,9 +9,9 @@ import logging
 import math
 from collections import defaultdict
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import PurePath
-from typing import Dict, List, Any
+from typing import TYPE_CHECKING, Dict, List, Any, Literal
 
 import numpy as np
 try:
@@ -25,7 +27,8 @@ from astrolabe.evaluation_metric_reference import (
 )
 from astrolabe.expression_typecheck import parse_expression
 from astrolabe.evaluators.evidence import resolve_evaluation_scalar
-from astrolabe.evaluators.scores import Scores
+from astrolabe.evaluators.contract import SampleKey
+from astrolabe.evaluators.scores import ScoreObservation, Scores
 from astrolabe.loss_config import (
     INTRINSIC_PARAMS, PAIR_PAE_LOSSES, SAMPLE_SELECTOR_LOSSES, TMSCORE_LOSSES,
     loss_needs_sample_evidence, loss_oligomers, loss_parameter_errors,
@@ -42,6 +45,9 @@ from astrolabe.selectors.spec import SAMPLE
 from astrolabe.stage_config import expression_text
 from astrolabe.selectors.utils import selector_backends
 from astrolabe.utils.log_events import event_span, summarize_event_items
+
+if TYPE_CHECKING:
+    from astrolabe.stage_manager import StageState
 
 # Global registry instance
 loss_registry = LossRegistry()
@@ -61,20 +67,94 @@ class ScoreBinding:
     tmscore_templates: tuple = ()
 
 
+@dataclass(frozen=True)
+class LossMeasurement:
+    """Typed result of one configured loss term at an explicit object scope.
+
+    ``unit='objective'`` describes the value returned to the weighted objective;
+    any source measurement retains its physical unit on its ``ScoreObservation``.
+    A sample stays unset unless the loss implementation returns a bound native
+    sample, so an aggregate is never presented as a per-sample observation.
+    """
+
+    term: str
+    producer: str
+    object_id: str | None
+    sample: SampleKey | None
+    unit: str
+    scope: Literal["object", "aggregate"]
+    status: Literal["present", "partial", "unavailable", "failed"]
+    value: float | None
+    reason: str | None = None
+
+    def record(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+class LossMeasurementUnavailable(ValueError):
+    def __init__(self, measurement: LossMeasurement):
+        self.measurement = measurement
+        super().__init__(
+            f"Loss term {measurement.term!r} is {measurement.status}: "
+            f"producer={measurement.producer!r}, object={measurement.object_id!r}, "
+            f"sample={measurement.sample!r}, scope={measurement.scope!r}, "
+            f"unit={measurement.unit!r}, reason={measurement.reason or 'not reported'}"
+        )
+
+
+def scoped_score_observations(
+    scores: Scores,
+    metric: str,
+    object_id: str,
+    *,
+    scope: str,
+    producer: str | None = None,
+    request_id: str | None = None,
+    sample: SampleKey | None = None,
+) -> tuple[ScoreObservation, ...]:
+    """Read a score only through its declared scope and provenance.
+
+    Chain summaries have their own typed producer because they are not residue
+    pairs. Lists in an evaluation view remain unbound to samples; a requested
+    native sample therefore returns no match instead of being paired by index.
+    """
+    if not isinstance(scores, Scores):
+        raise TypeError("Loss score inputs must use the typed Scores contract")
+    if scope not in scores.scopes:
+        raise ValueError(f"Unknown score scope {scope!r}")
+    chain_metrics = (scores.overall.chain_pair_metrics or {}).get(object_id, {})
+    if scope == "overall" and metric in chain_metrics:
+        observations = scores.overall.chain_observations(metric, object_id)
+        return tuple(
+            item for item in observations
+            if (producer is None or item.producer == producer)
+            and (request_id is None or item.request_id == request_id)
+            and (sample is None or item.sample == sample)
+        )
+    return scores.observations(
+        scope, metric, object_id, producer=producer, request_id=request_id, sample=sample
+    )
+
+
 class _ScoreContext(dict):
     """Keep dispatch evidence separate from legacy score/report keys."""
 
     def __init__(self, values=(), *, evaluation_records=()):
         super().__init__(values)
         self.evaluation_records = getattr(values, "evaluation_records", evaluation_records)
+        self.loss_measurements = getattr(values, "loss_measurements", {})
 
     def copy(self):
-        return type(self)(self)
+        result = type(self)(self)
+        result.loss_measurements = self.loss_measurements
+        return result
 
     @classmethod
-    def from_evaluation(cls, values, evaluation):
+    def from_evaluation(cls, values, evaluation, *, loss_measurements=None):
         records = tuple(getattr(evaluation, "evaluation_records", None) or ())
-        return cls(values, evaluation_records=records)
+        result = cls(values, evaluation_records=records)
+        result.loss_measurements = dict(loss_measurements or {})
+        return result
 
 
 def _evaluate_score_expression(expression, env, context, globals_):
@@ -194,6 +274,9 @@ class LossEngine:
             loss_config.get("expression_terms", {}) or {}
         )
         self.active_loss_terms = None
+        self.stage_state: StageState | None = None
+        self._last_loss_measurements: dict[str, LossMeasurement] = {}
+        self._last_loss_measurement_records: dict[str, dict[str, Any]] = {}
 
     def needs_sample_loss_evidence(self, oligomers) -> bool:
         # A later stage's entrance expression can read the current evaluation
@@ -220,6 +303,7 @@ class LossEngine:
         validate_config: bool = True,
         prefix_early_stopping=None,
         active_loss_terms: List[str] | None = None,
+        stage_state: "StageState | None" = None,
     ):
         # `loss_specs` can change across stages; invalidate any cached score extraction
         # results so the next call recomputes with the updated registry specs.
@@ -227,6 +311,9 @@ class LossEngine:
         self.active_loss_terms = (
             set(active_loss_terms) if active_loss_terms is not None else None
         )
+        self.stage_state = stage_state
+        self._last_loss_measurements = {}
+        self._last_loss_measurement_records = {}
 
         # Store expressions
         (
@@ -392,7 +479,12 @@ class LossEngine:
 
     def _event_context(self) -> tuple[str | None, int]:
         stage_manager = self.runtime_context.components.stage_manager
-        return getattr(stage_manager, "current_stage", None), self.runtime_context.current_run_state.step
+        stage_name = (
+            self.stage_state.stage_name
+            if self.stage_state is not None
+            else getattr(stage_manager, "current_stage", None)
+        )
+        return stage_name, self.runtime_context.current_run_state.step
 
     def compute_loss(self, eval_result: Scores, runtime_config):
         """Compute loss and record one aggregate execution unit."""
@@ -426,7 +518,7 @@ class LossEngine:
             **default_symbols,
             **per_oligo_scores,
             **per_terms_score,
-        }, eval_result)
+        }, eval_result, loss_measurements=self._last_loss_measurement_records)
         self._merge_reference_symbols(total_env, reference_symbols)
         self._merge_score_contribution_symbols(total_env, contribution_symbols)
         required_expression_terms = self._ordered_expression_terms_for_expressions(
@@ -455,6 +547,7 @@ class LossEngine:
         default_symbols = self._default_expression_symbols()
         total_env = _ScoreContext.from_evaluation(
             {**default_symbols, **per_oligo_scores, **per_terms_score}, eval_result,
+            loss_measurements=self._last_loss_measurement_records,
         )
         return self.weighted_score(total_env, score_expression)
 
@@ -483,6 +576,7 @@ class LossEngine:
         per_oligo_scores, per_terms_score = self._extract_scores_with_registry(eval_result)
         total_env = _ScoreContext.from_evaluation(
             {**per_oligo_scores, **per_terms_score}, eval_result,
+            loss_measurements=self._last_loss_measurement_records,
         )
         self._merge_score_contribution_symbols(
             total_env,
@@ -503,6 +597,7 @@ class LossEngine:
         )
         return _ScoreContext.from_evaluation(
             {**per_oligo_scores, **per_terms_score}, eval_result,
+            loss_measurements=self._last_loss_measurement_records,
         )
 
     def weighted_score(self, total_env, expression):
@@ -526,6 +621,25 @@ class LossEngine:
 
         # Extract variables from the expression and validate availability
         variables = extract_variables(expression)
+        referenced_terms = variables | set(extract_loss_terms([expression]))
+        for term_name in referenced_terms:
+            record = augmented_env.loss_measurements.get(term_name)
+            if record is None:
+                continue
+            aggregate = record.get("aggregate", {})
+            if aggregate.get("status") != "present":
+                measurement = LossMeasurement(
+                    term=term_name,
+                    producer=aggregate.get("producer", term_name),
+                    object_id=aggregate.get("object_id"),
+                    sample=aggregate.get("sample"),
+                    unit=aggregate.get("unit", "objective"),
+                    scope=aggregate.get("scope", "aggregate"),
+                    status=aggregate.get("status", "unavailable"),
+                    value=aggregate.get("value"),
+                    reason=aggregate.get("reason"),
+                )
+                raise LossMeasurementUnavailable(measurement)
         allowed_symbols = set(augmented_env.keys()) | set(__builtins__.keys()) | set(
             basic_operations.keys()
         )
@@ -811,7 +925,11 @@ class LossEngine:
             # Unbound inputs bypass reuse. The Loss still owns diagnostics
             # for missing inputs, including TM-score references.
             return self._extract_scores_from_specs(eval_result, self.loss_specs)
-        result = self._extract_scores_with_registry_cached(eval_result, binding)
+        result, measurements, records = self._extract_scores_with_registry_cached(
+            eval_result, binding
+        )
+        self._last_loss_measurements = copy.deepcopy(measurements)
+        self._last_loss_measurement_records = copy.deepcopy(records)
         # Callers own their result mappings, never the memoized instance.
         return copy.deepcopy(result)
 
@@ -865,13 +983,16 @@ class LossEngine:
     @functools.lru_cache(maxsize=4)
     def _extract_scores_with_registry_cached(self, eval_result, binding) -> tuple:
         """Extract scores using registered loss functions."""
-        return self._extract_scores_from_specs(
+        result = self._extract_scores_from_specs(
             eval_result, self.loss_specs, tmscore_templates=dict(binding.tmscore_templates),
         )
+        return result, self._last_loss_measurements, self._last_loss_measurement_records
 
     def _extract_scores_from_specs(self, eval_result, loss_specs, *, tmscore_templates=None) -> tuple:
         """Extract scores using an explicit set of loss specs."""
         loss_per_term_per_oligo = {}
+        measurement_records: dict[str, dict[str, Any]] = {}
+        measurement_values: dict[str, LossMeasurement] = {}
         selector_context = None
         stage, step = self._event_context()
 
@@ -879,6 +1000,11 @@ class LossEngine:
             # Never mutate `params`: `self.loss_specs` is reused across steps and
             # this method is cached.
             oligomer_specific = params.get("oligomer_specific", None)
+            requested_oligomers = (
+                [oligomer_specific] if isinstance(oligomer_specific, str)
+                else list(oligomer_specific) if oligomer_specific is not None
+                else list(eval_result.names)
+            )
             call_params = {k: v for k, v in params.items() if k not in INTRINSIC_PARAMS}
             if tmscore_templates and loss_name in tmscore_templates:
                 call_params["_template_snapshots"] = tmscore_templates[loss_name]
@@ -890,13 +1016,9 @@ class LossEngine:
                 else eval_result
             )
             oligo_names = list(getattr(this_eval_result, "names", None) or [])
+            no_matching_object = oligomer_specific is not None and not oligo_names
             oligo = summarize_event_items(oligo_names)
             if oligo is None and oligomer_specific is not None:
-                requested_oligomers = (
-                    oligomer_specific
-                    if isinstance(oligomer_specific, (list, tuple, set))
-                    else [oligomer_specific]
-                )
                 oligo = summarize_event_items(requested_oligomers)
             with event_span(
                 logger=logger,
@@ -908,24 +1030,19 @@ class LossEngine:
                 detail=spec,
             ) as span:
                 if sample_loss:
-                    missing = sorted(set(oligomer_specific or ()) - set(oligo_names))
-                    if missing:
-                        raise ValueError(
-                            f"Loss {loss_name!r} requires sample confidence, "
-                            f"but the evaluation is missing oligomers {missing!r}"
-                        )
-                    if not oligo_names:
-                        raise ValueError(
-                            f"Loss {loss_name!r} requires sample confidence, but the evaluation has no oligomers"
-                        )
                     call_params["selector_protomers"] = self.runtime_context.design_state.protomers
                     if spec in PAIR_PAE_LOSSES:
                         call_params["loss_alias"] = loss_name
                 if spec in {"frozen_af3_region_ipsae2", "frozen_af3_mixed_ipsae2", "frozen_af3_mixed_ipsae2_summary"}:
                     call_params["loss_alias"] = loss_name
-                if oligomer_specific is not None and not oligo_names:
-                    scores = {}
-                    span.skip(result="no_matching_oligomer", result_count=0)
+                if no_matching_object:
+                    scores = {str(name): None for name in requested_oligomers}
+                    span.skip(
+                        result="unavailable",
+                        measurement_status="unavailable",
+                        reason="no_matching_evaluation_object",
+                        object_ids=requested_oligomers,
+                    )
                 else:
                     if (not sample_loss and call_params.get("selector") is not None
                             and "selector_context" in inspect.signature(loss_func).parameters):
@@ -945,25 +1062,105 @@ class LossEngine:
                             raise
                         raise ValueError(f"Loss {loss_name!r}: {exc}") from exc
                     if isinstance(scores, dict):
-                        values = list(scores.values())
+                        values = [float(value) for value in scores.values() if value is not None]
+                        complete = bool(scores) and len(values) == len(scores)
                         span.finish(
                             result="per_oligomer",
                             result_count=len(scores),
-                            result_mean=float(np.mean(values)) if values else 0.0,
+                            result_mean=float(np.mean(values)) if values else None,
+                            measurement_status=(
+                                "present" if complete else "partial" if values else "unavailable"
+                            ),
                         )
                     else:
+                        try:
+                            scalar_value = None if scores is None else float(scores)
+                        except (TypeError, ValueError, OverflowError):
+                            scalar_value = None
+                        if scalar_value is not None and not math.isfinite(scalar_value):
+                            scalar_value = None
                         span.finish(
                             result="scalar",
-                            result_value=float(scores),
+                            result_value=scalar_value,
+                            measurement_status="present" if scalar_value is not None else "unavailable",
                         )
-            loss_per_term_per_oligo[loss_name] = scores
+            if isinstance(scores, dict):
+                expected_objects = requested_oligomers or list(scores)
+                object_values: dict[str, float | None] = {}
+                object_records: dict[str, dict[str, Any]] = {}
+                for object_id in expected_objects:
+                    raw_value = scores.get(object_id)
+                    try:
+                        value = None if raw_value is None else float(raw_value)
+                        if value is not None and not math.isfinite(value):
+                            value = None
+                    except (TypeError, ValueError, OverflowError):
+                        value = None
+                    status = "present" if value is not None else (
+                        "unavailable" if no_matching_object or object_id not in scores
+                        else "failed"
+                    )
+                    reason = None if value is not None else (
+                        "no_matching_evaluation_object" if no_matching_object
+                        else "no_loss_value_for_object" if object_id not in scores or raw_value is None
+                        else "non_scalar_or_non_finite_result"
+                    )
+                    object_values[str(object_id)] = value
+                    object_records[str(object_id)] = LossMeasurement(
+                        term=loss_name, producer=spec, object_id=str(object_id), sample=None,
+                        unit="objective", scope="object", status=status, value=value,
+                        reason=reason,
+                    ).record()
+                observed = [value for value in object_values.values() if value is not None]
+                aggregate_value = float(np.mean(observed)) if observed else None
+                aggregate_status = (
+                    "present" if observed and len(observed) == len(object_values)
+                    else "partial" if observed else "unavailable"
+                )
+                aggregate_reason = None if aggregate_status == "present" else (
+                    "incomplete_object_coverage" if observed
+                    else "no_matching_evaluation_object" if no_matching_object
+                    else "no_loss_measurement"
+                )
+                aggregate = LossMeasurement(
+                    term=loss_name, producer=spec, object_id=None, sample=None,
+                    unit="objective", scope="aggregate", status=aggregate_status,
+                    value=aggregate_value, reason=aggregate_reason,
+                )
+                measurement_values[loss_name] = aggregate
+                measurement_records[loss_name] = {
+                    "aggregate": aggregate.record(), "objects": object_records,
+                }
+                loss_per_term_per_oligo[loss_name] = object_values
+            else:
+                try:
+                    scalar = None if scores is None else float(scores)
+                    if scalar is not None and not math.isfinite(scalar):
+                        scalar = None
+                except (TypeError, ValueError, OverflowError):
+                    scalar = None
+                aggregate = LossMeasurement(
+                    term=loss_name, producer=spec, object_id=None, sample=None,
+                    unit="objective", scope="aggregate",
+                    status="present" if scalar is not None else "unavailable",
+                    value=scalar,
+                    reason=None if scalar is not None else "no_loss_measurement",
+                )
+                measurement_values[loss_name] = aggregate
+                measurement_records[loss_name] = {
+                    "aggregate": aggregate.record(), "objects": {},
+                }
+                loss_per_term_per_oligo[loss_name] = scalar
+
+        self._last_loss_measurements = measurement_values
+        self._last_loss_measurement_records = measurement_records
 
         mean_scores = {}
         for loss in loss_specs.keys():
             scores = loss_per_term_per_oligo[loss]
             if isinstance(scores, dict):
-                values = list(scores.values())
-                mean_scores[loss] = float(np.mean(values)) if values else 0.0
+                values = [value for value in scores.values() if value is not None]
+                mean_scores[loss] = float(np.mean(values)) if values else None
             else:
                 mean_scores[loss] = scores
 

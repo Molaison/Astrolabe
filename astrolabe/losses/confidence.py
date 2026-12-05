@@ -16,10 +16,26 @@ from astrolabe.core.chain_resolution import (
 from astrolabe.evaluators.confidence_sidecar import resolve_af3_confidence_path
 from astrolabe.evaluators.scores import ScoreOrigin, confidence_scale, same_score_publication
 from astrolabe.loss_config import resolve_confidence_selectors
-from astrolabe.losses.base import loss_registry
+from astrolabe.losses.base import loss_registry, scoped_score_observations
 from astrolabe.losses.sample_confidence import selected_sample_confidence
 from astrolabe.losses.utils import pae_residue_aggregation
 from astrolabe.selectors.spec import SAMPLE
+
+
+def _chain_pair_values(eval_result, assembly, metric):
+    """Read chain summaries through the typed overall-score scope."""
+    observations = scoped_score_observations(
+        eval_result, metric, assembly, scope="overall"
+    )
+    values = []
+    for observation in observations:
+        value = np.asarray(observation.metric.values)
+        if metric in {"chain_pair_iptm", "chain_ptm"}:
+            value = value * confidence_scale("iptm" if metric.endswith("iptm") else "ptm", observation.metric.unit)
+        elif metric.endswith(("pae", "pae_min", "pde", "pde_min", "gpde", "gpde_min")):
+            value = value * confidence_scale("pae", observation.metric.unit)
+        values.append(value)
+    return values
 
 
 def _selected_confidence(eval_result, metric, selector, *, rank, selector_context):
@@ -320,14 +336,10 @@ def binder_iptm(eval_result, binder_chain: str | None = None):
       - This is a *complex* metric; binder-only single-chain folds do not define an interface.
       - If binder_chain is not provided, we try to infer it from global_config.input_factory.binding_site (binder.chain).
     """
-    chain_pair_scores = eval_result.overall.chain_pair_metrics
-    if not chain_pair_scores:
-        raise ValueError("No chain confidence observations were published")
-
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
         selector = binder_chain or _infer_binder_selector_for_oligo(oligo_name) or "B"
-        mats = (chain_pair_scores.get(oligo_name) or {}).get("chain_pair_iptm")
+        mats = _chain_pair_values(eval_result, oligo_name, "chain_pair_iptm")
         if not mats:
             raise ValueError(f"Missing confidence observations, coordinates or selected chain values for {oligo_name!r}")
         averaged = _mean_chain_pair_matrix(
@@ -359,13 +371,9 @@ def binder_iptm(eval_result, binder_chain: str | None = None):
     supports_oligomer_specific=True,
 )
 def chain_pair_iptm(eval_result, chain_a, chain_b):
-    chain_pair_scores = eval_result.overall.chain_pair_metrics
-    if not chain_pair_scores:
-        raise ValueError("No chain confidence observations were published")
-
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
-        mats = (chain_pair_scores.get(oligo_name) or {}).get("chain_pair_iptm")
+        mats = _chain_pair_values(eval_result, oligo_name, "chain_pair_iptm")
         if not mats:
             raise ValueError(f"Missing confidence observations, coordinates or selected chain values for {oligo_name!r}")
         averaged = _mean_chain_pair_matrix(
@@ -397,14 +405,10 @@ def binder_ptm(eval_result, binder_chain: str | None = None):
     This aligns to AF3/Protenix-style `chain_ptm` arrays, where `chain_ptm[i]`
     corresponds to chain i (A=0, B=1, ...).
     """
-    chain_pair_scores = eval_result.overall.chain_pair_metrics
-    if not chain_pair_scores:
-        raise ValueError("No chain confidence observations were published")
-
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
         selector = binder_chain or _infer_binder_selector_for_oligo(oligo_name) or "B"
-        mats = (chain_pair_scores.get(oligo_name) or {}).get("chain_ptm")
+        mats = _chain_pair_values(eval_result, oligo_name, "chain_ptm")
         if not mats:
             raise ValueError(f"Missing confidence observations, coordinates or selected chain values for {oligo_name!r}")
         averaged = _mean_chain_vector(
