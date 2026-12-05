@@ -144,6 +144,10 @@ def mutator_implementation(term):
     )):
         raise ValueError("Guided membranempnn options require membrane_reference; omit them for native membrane labels")
     if backend == "membranempnn":
+        normalize_membrane_label_selectors(
+            term.get("membrane_label_selectors"),
+            membrane_selector=term.get("membrane_selector"),
+        )
         model_type = term.get("model_type") or MPNN_MODEL_TYPES[backend][0]
         if model_type == "global_label_membrane_mpnn":
             label = term.get("global_transmembrane_label", 0)
@@ -248,7 +252,7 @@ MOTIFBREAKER_SELECTOR_DEFAULTS = {
 }
 
 
-def normalize_membrane_label_selectors(raw) -> dict[str, str]:
+def normalize_membrane_label_selectors(raw, *, membrane_selector=None) -> dict[str, str]:
     if raw is None:
         return {}
     if isinstance(raw, str) and raw in ("", "None"):
@@ -266,9 +270,20 @@ def normalize_membrane_label_selectors(raw) -> dict[str, str]:
             )
         if expression in (None, "", "None"):
             continue
+        if label_name in result:
+            raise ValueError(
+                f"membrane_label_selectors repeats normalized label {label_name!r}; "
+                "provide one selector per label."
+            )
         if isinstance(expression, Mapping) and "source" in expression:
             raise ValueError(f"membrane_label_selectors.{label_name}: Mutator selectors do not support 'source'")
         result[label_name] = str(expression)
+    if result and membrane_selector not in (None, "", "None"):
+        raise ValueError(
+            "MPNN membrane_selector and membrane_label_selectors cannot both be active; "
+            "use membrane_selector with membrane_label for one label, or "
+            "membrane_label_selectors for explicit per-label selectors."
+        )
     return result
 
 

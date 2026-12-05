@@ -67,7 +67,7 @@ class LigandMPNNMutator(Mutator):
         if self.membrane_label not in {"interface", "buried"}:
             raise ValueError("membrane_label must be 'interface' or 'buried'.")
         self.membrane_label_selectors = normalize_membrane_label_selectors(
-            membrane_label_selectors
+            membrane_label_selectors, membrane_selector=membrane_selector,
         )
         self.global_transmembrane_label = global_transmembrane_label
         self.predocker = predocker
