@@ -4406,3 +4406,25 @@ workers exited. The fixed-seed results match the valid baseline. B1/B3/C6,
 D1/D6, E1/E2/E5 and F1–F5 pass for these CPU startup controls; hung startup,
 GPU, saturated backpressure and unknown recovery remain unqualified. Evidence:
 `/tmp/astrolabe-4o9-cpu-backpressure-evidence/11_delivery.md`.
+
+### RNA bivalent raw publication binding (Astrolabe-4o9.11)
+
+`main@d4f8c5a3` binds the actual selected AF3 evaluator alias, Candidate ID,
+and ranking-selected model/confidence publication into Scores before relocation;
+the geometry consumer checks that binding, producer, publication directory and
+restored structure instead of inferring the producer from a restored filename.
+One independent no-wait f101 RTX3090 qualification completed the real AF3
+root evaluation and geometry ScoreReceipt, including native Scores persistence
+and restore. This publication is not a native SampleKey or request identity;
+sample identity remains unavailable. The root objective was 1.8586804277657487
+and `structure_review_pass=false`; no structural quality claim follows.
+
+The complete Beam failed before its child candidate: the NA-MPNN checkout's
+resident-patch version did not match its adapter. The new qualification run
+`153ef63e345c4aa2a310ffdfe3b14b33` left proposal slot `b319920b...` unknown;
+the earlier run `d3fdb4f5f2014e1ba0d5b9ff43f7c75f` retains its own unknown
+Score slot `bc21a071...`. The same slot string in the new Runtime is a distinct
+rooted request, not reconciliation of the old one. Neither unknown was
+retried. A2/B1/B3/C3, D1/D6, E1/E2/E3/E8 and F1–F5 pass only for the actual
+root path; C7 and full Beam remain blocked. Commands, resource and evidence:
+`/tmp/astrolabe-4o9-rna-raw-binding-evidence/31_delivery.md`.
