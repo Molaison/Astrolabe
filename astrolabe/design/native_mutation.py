@@ -38,6 +38,7 @@ from .native_mutation_state import (
     NativeScoreContribution,
     UnsupportedMutationContext,
     bind_native_mutation_context,
+    bind_native_mutation_result,
     capture_native_mutation_context,
     capture_native_mutation_contexts,
     native_mutation_segments,
@@ -53,7 +54,6 @@ from .types import (
     Dependency,
     EvidenceUse,
     Key,
-    Proposal,
     Proposals,
     ProposeRequest,
     SamplingPolicy,
@@ -380,6 +380,9 @@ class NativeMutationOperation(FunctionOperation[ProposeRequest, Proposals]):
         if self.prepare_native and not callable(prepare_native):
             raise TypeError("prepared native owner must provide prepare_native_mutation()")
         if callable(prepare_native):
+            # The stored request supplies a fresh working copy for legacy
+            # callbacks, including nested config values.
+            runtime_config = data.get(runtime_blob, _RUNTIME_CONFIG_CODEC)
             runtime_config.setdefault("seed", request.sample.seed)
             if self.native_invoke is not None:
                 raise UnsupportedNativeMutation(
@@ -595,10 +598,6 @@ class NativeMutationOperation(FunctionOperation[ProposeRequest, Proposals]):
             with activation:
                 candidate, drafts, generation = self._run_native(request, prepared)
 
-        parents = tuple(item.identity for item in request.parents)
-        used_evidence = tuple(
-            use.evidence.identity for use in request.evidence
-        )
         artifacts = tuple(
             bind_native_mutation_context(
                 draft,
@@ -615,28 +614,24 @@ class NativeMutationOperation(FunctionOperation[ProposeRequest, Proposals]):
                 generation, data=data, system=request.system, base=request.working,
                 proposed=candidate, sample=request.sample, inputs=prepared.inputs,
             ),)
-        identity_payload = (
-            "proposal/native-mutation/v1",
-            self.descriptor.identity,
-            prepared.inputs,
-            parents,
-            request.working.identity,
-            candidate.identity,
-            used_evidence,
-            request.sampling.identity,
+        return Proposals((bind_native_mutation_result(
+            request, candidate, artifacts,
+            component=self.descriptor.identity, inputs=prepared.inputs,
+        ),))
+
+    def validate_result(
+        self, prepared: _Prepared[ProposeRequest], result: Proposals,
+    ) -> None:
+        """Check the same proposal binding on delivery and Runtime replay."""
+        if not isinstance(result, Proposals) or len(result.items) != 1:
+            raise ValueError("native mutation must deliver one proposal")
+        proposal, = result.items
+        expected = bind_native_mutation_result(
+            prepared.request, proposal.candidate, proposal.artifacts,
+            component=self.descriptor.identity, inputs=prepared.inputs,
         )
-        if artifacts:
-            identity_payload += (artifacts,)
-        proposal = Proposal(
-            identity=key_for(identity_payload),
-            parents=parents,
-            base=request.working.identity,
-            candidate=candidate,
-            used_evidence=used_evidence,
-            protocol=request.sampling.identity,
-            artifacts=artifacts,
-        )
-        return Proposals((proposal,))
+        if proposal != expected:
+            raise ValueError("native mutation result differs from the issued proposal request")
 
     def shutdown(self) -> None:
         with self._execution_lock:
@@ -775,6 +770,7 @@ def make_mutator_operation(
 
     implementations = [
         NativeMutationOperation,
+        bind_native_mutation_result,
         LazyNativeOwner,
         factory,
     ]

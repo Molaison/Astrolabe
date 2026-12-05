@@ -1,9 +1,12 @@
 """Request-local proposals with the ordinary trajectory's sampling order."""
 
+from __future__ import annotations
+
 from dataclasses import asdict, dataclass, replace
 import json
 from pathlib import Path
 import random
+from typing import TYPE_CHECKING
 import uuid
 
 import numpy as np
@@ -12,7 +15,7 @@ from astrolabe.core import global_config
 from astrolabe.design.continuation import complete
 from astrolabe.design.native_flow import native_call
 from astrolabe.design.proposal_rejection import ProposalInfeasible
-from astrolabe.design.runtime import outcome_is_unknown
+from astrolabe.design.runtime import ContractConflict, outcome_is_unknown
 from astrolabe.design.types import key_for
 from astrolabe.model_daemon import RequestOutcomeUnknown
 from astrolabe.model_execution import NativeModelClient, capture_native_proposal_requests, kernel_handler
@@ -26,6 +29,9 @@ from astrolabe.mutators.utils import (
 )
 from astrolabe.mutators.x_mix import XMixMutator
 from astrolabe.runtime_support import atomic_text_writer
+
+if TYPE_CHECKING:
+    from astrolabe.evaluators.scores import Scores
 
 
 TRAJECTORY_PROPOSAL_PROTOCOL = "astrolabe-mutator-trajectory/1"
@@ -43,10 +49,19 @@ class OrdinaryProposalBinding:
     alias: str
     implementation: str
     phase: str
-    working_sequences: tuple
-    pending_segments: tuple
+    working_sequences: tuple[tuple[str, str], ...]
+    pending_segments: tuple[tuple[str, str | None, tuple[tuple[int, str, str], ...]], ...]
     execution_stage: str | None
     evaluation_invocations: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class PreparedOrdinaryProposal:
+    """Bind the prepared native inputs to one phase of the working proposal."""
+
+    binding: OrdinaryProposalBinding
+    features: object
+    scores: Scores
 
 
 @dataclass(frozen=True)
@@ -54,6 +69,20 @@ class OrdinaryProposalComputation:
     output: object
     requests: tuple
     infeasible: tuple[str, str] | None = None
+
+
+@dataclass(frozen=True)
+class _CPUProposalResult:
+    output: object
+    random_state: tuple
+
+
+def _pending_segments(manager):
+    return tuple(
+        (manager.primary_names[key], segment.pending_sequence,
+         tuple((int(i), str(old), str(new)) for i, old, new, *_ in segment.mutations or ()))
+        for key, segment in manager.unique_segments.items()
+    )
 
 
 def sample_trajectory_proposal(request):
@@ -107,12 +136,16 @@ class OrdinaryMutationProposals:
         self.cpu_client = None
         self.journal = journal
 
-    def _compute_request(self, binding, prepared, scores, mutator, produce):
+    def _compute_request(
+        self, request: PreparedOrdinaryProposal, mutator, produce,
+    ) -> OrdinaryProposalComputation:
         if self.journal is None:
             return produce()
-        return self.journal.ordinary_proposal(binding, prepared, scores, mutator, produce)
+        return self.journal.ordinary_proposal(
+            request.binding, request.features, request.scores, mutator, produce,
+        )
 
-    def _request(self, alias, policy, payload):
+    def _request(self, alias, policy, payload, *, random_state) -> _CPUProposalResult:
         if self.cpu_client is None:
             self.cpu_client = NativeModelClient(
                 "mcmc_proposal", _CPU_FACTORY, {}, poolable=False, explicit_seed_only=True,
@@ -122,14 +155,14 @@ class OrdinaryMutationProposals:
         request_id = uuid.uuid4().hex
         reply = client.request({
             "protocol": TRAJECTORY_PROPOSAL_PROTOCOL, "request_id": request_id,
-            "alias": alias, "policy": policy, **payload,
+            "alias": alias, "policy": policy, "random_state": random_state, **payload,
         })
         if (not isinstance(reply, dict)
                 or (reply.get("request_id"), reply.get("alias"), reply.get("policy"))
                 != (request_id, alias, policy)
                 or not {"result", "random_state"} <= reply.keys()):
             raise RequestOutcomeUnknown(f"Unverified ordinary Mutator reply for {request_id}")
-        return reply["result"], reply["random_state"]
+        return _CPUProposalResult(reply["result"], reply["random_state"])
 
     def mutate(self, mutator, protomers, scores, runtime, *, slot, stage, accepted_revision):
         manager = global_config.design_state.segment_manager
@@ -150,13 +183,12 @@ class OrdinaryMutationProposals:
             def compute(features):
                 mutator._project_probabilities(features, segments=local.segments)
                 propagate_evaluation_scores_to_protomers(scores, runtime, segments=local.segments)
-                edits, state = self._request(mutator.alias, policy, {
+                sampled = self._request(mutator.alias, policy, {
                     "segments": tuple((local.primary_names[key], segment)
                                       for key, segment in local.unique_segments.items()),
-                    "random_state": np.random.get_state(),
-                })
-                np.random.set_state(state)
-                return edits
+                }, random_state=np.random.get_state())
+                np.random.set_state(sampled.random_state)
+                return sampled.output
 
             def apply(edits, _protomers, _scores, _runtime):
                 nonlocal budget
@@ -166,11 +198,12 @@ class OrdinaryMutationProposals:
             policy = "xmix"
 
             def compute(features):
-                (output, telemetry), state = self._request(mutator.alias, policy, {
+                sampled = self._request(mutator.alias, policy, {
                     "features": features, "x_fraction": mutator.x_fraction,
-                    "residue_set": mutator.residue_set, "random_state": random.getstate(),
-                })
-                random.setstate(state)
+                    "residue_set": mutator.residue_set,
+                }, random_state=random.getstate())
+                output, telemetry = sampled.output
+                random.setstate(sampled.random_state)
                 return output, telemetry, sum(len(entry["sampled_positions"]) for entry in features.values())
 
             def apply(output, protomers, scores, runtime):
@@ -229,32 +262,32 @@ class OrdinaryMutationProposals:
                     return None
                 return result
 
-        working = {name: str(proto.sequence) for name, proto in global_config.design_state.protomers.items()}
+        working = tuple(
+            (name, str(proto.sequence)) for name, proto in global_config.design_state.protomers.items()
+        )
         gate = runtime.get("transition_consistency_gate_context")
         binding = OrdinaryProposalBinding(
             int(runtime["step"]), stage, accepted_revision, slot, mutator.alias,
-            mutator.proposal_kind, "primary", tuple(working.items()),
-            tuple(
-                (manager.primary_names[key], segment.pending_sequence,
-                 tuple((int(i), str(old), str(new)) for i, old, new, *_ in segment.mutations or ()))
-                for key, segment in manager.unique_segments.items()
-            ),
+            mutator.proposal_kind, "primary", working, _pending_segments(manager),
             gate.target_stage if gate is not None else stage,
         )
-        pending = {key: len(segment.mutations or ()) for key, segment in manager.unique_segments.items()}
+        pending = {name: len(edits) for name, _, edits in binding.pending_segments}
 
         def compute_prepared(phase, prepared, input_scores, compute_sync):
             evaluations = tuple(dict.fromkeys(
                 row.invocation_id for row in getattr(input_scores, "evaluation_records", ()) or ()
             ))
-            identity = replace(binding, phase=phase, evaluation_invocations=evaluations)
+            request = PreparedOrdinaryProposal(
+                replace(binding, phase=phase, evaluation_invocations=evaluations),
+                prepared, input_scores,
+            )
 
             def produce():
                 infeasible = None
                 output = None
                 with capture_native_proposal_requests(require_daemon=False) as native_requests:
                     try:
-                        output = compute_sync(prepared)
+                        output = compute_sync(request.features)
                     except ProposalInfeasible as error:
                         if outcome_is_unknown(error):
                             raise
@@ -262,14 +295,14 @@ class OrdinaryMutationProposals:
                 return OrdinaryProposalComputation(output, tuple(native_requests), infeasible)
 
             result = native_call(
-                "mutation", self._compute_request, identity, prepared, input_scores, mutator, produce,
+                "mutation", self._compute_request, request, mutator, produce,
             )
             if not isinstance(result, OrdinaryProposalComputation):
-                raise RequestOutcomeUnknown(f"Unverified ordinary Mutator computation for {identity!r}")
+                raise RequestOutcomeUnknown(f"Unverified ordinary Mutator computation for {request.binding!r}")
             requests.extend(result.requests)
             phase_record = {
                 "phase": phase, "requests": list(result.requests),
-                "proposal_id": key_for((TRAJECTORY_PROPOSAL_PROTOCOL, identity)).digest,
+                "proposal_id": key_for((TRAJECTORY_PROPOSAL_PROTOCOL, request.binding)).digest,
                 "evaluation_invocations": evaluations,
             }
             if kind == "dynamicmpnn" and mutator.runner.builtin_multichain:
@@ -293,6 +326,9 @@ class OrdinaryMutationProposals:
                 raise
             rejection = error
         else:
+            if _pending_segments(manager) != binding.pending_segments:
+                raise ContractConflict("The working mutation queue changed while preparing a proposal")
+            # Stage the edits for the existing scoring and acceptance boundary.
             manager.apply_proposal_queue(local)
         diagnostic = None
         if rejection is None and state_conflict_diagnostics_enabled(runtime):
@@ -302,16 +338,16 @@ class OrdinaryMutationProposals:
         directory = Path(global_config.runtime_resources.out_dir) / "mutation_proposals" / f"{binding.step:06d}"
         directory.mkdir(parents=True, exist_ok=True)
         queued = [
-            {"segment": manager.primary_names[key], "position": int(position) + 1,
+            {"segment": name, "position": int(position) + 1,
              "from": str(current), "to": str(replacement)}
-            for key, segment in manager.unique_segments.items()
-            for position, current, replacement, _, _ in (segment.mutations or ())[pending[key]:]
+            for name in pending
+            for position, current, replacement, _, _ in (manager.segments[name].mutations or ())[pending[name]:]
         ]
         with atomic_text_writer(directory / f"{slot:02d}.json") as stream:
             json.dump({
                 "protocol": TRAJECTORY_PROPOSAL_PROTOCOL, "step": binding.step,
                 "alias": mutator.alias, "policy": policy, "budget": budget, "requests": requests,
-                "working_sequences": working, "queued_edits": queued,
+                "working_sequences": dict(binding.working_sequences), "queued_edits": queued,
                 "proposed_sequences": {name: proto.mutated_sequence for name, proto in protomers.items()},
                 "complete_segment_proposals": {
                     manager.primary_names[key]: segment.pending_sequence
