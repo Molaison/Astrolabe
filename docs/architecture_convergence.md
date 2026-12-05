@@ -4392,3 +4392,17 @@ dispatch. This is a CPU control, not real model inference; pretrained models
 and interrupted/unknown recovery remain unqualified. B1/B3/B4/C6, D1/D6 and
 F1–F5 pass for this bounded configuration fix. Commands and evidence:
 `/tmp/astrolabe-4o9-refold-config-evidence/09_handoff.md`.
+
+### CPU Score worker readiness (Astrolabe-4o9.5)
+
+`main@3a71f4a2` waits for all existing CPU Score pool residents to initialize
+before candidate dispatch, while allowing their initialization to overlap model
+bootstrap. A failed initializer surfaces its cause instead of letting a candidate
+reach a broken pool; cleanup releases startup barriers. On f101 with two Score
+workers, the original runtime completed three candidates and four proposals;
+the integrated main repeated this real CPU Beam. A separate deliberately
+missing-package control failed before dispatch, with no producer reservation and
+workers exited. The fixed-seed results match the valid baseline. B1/B3/C6,
+D1/D6, E1/E2/E5 and F1–F5 pass for these CPU startup controls; hung startup,
+GPU, saturated backpressure and unknown recovery remain unqualified. Evidence:
+`/tmp/astrolabe-4o9-cpu-backpressure-evidence/11_delivery.md`.
