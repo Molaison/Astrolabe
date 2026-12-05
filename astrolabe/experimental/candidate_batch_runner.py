@@ -746,15 +746,6 @@ class ProcessCandidateWorker:
     def __call__(self, task: CandidateTask) -> CandidateResult:
         if self.config.dry_run:
             spec = self.execution_spec(task)
-            config_path = Path(spec.config_yaml)
-            config_path.parent.mkdir(parents=True, exist_ok=True)
-            config_path.write_text(
-                OmegaConf.to_yaml(
-                    OmegaConf.create(spec.final_config),
-                    resolve=False,
-                ),
-                encoding="utf-8",
-            )
             return CandidateResult(
                 task=task,
                 status="completed",
@@ -1278,7 +1269,11 @@ def add_candidate_batch_arguments(parser: argparse.ArgumentParser) -> argparse.A
             "Unset by default so slow candidates can carry forward past collection windows."
         ),
     )
-    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview candidate collection without executing candidates or writing files.",
+    )
     parser.add_argument(
         "--resume",
         action="store_true",
