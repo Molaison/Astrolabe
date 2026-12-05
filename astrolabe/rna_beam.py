@@ -16,7 +16,6 @@ from dataclasses import dataclass
 import json
 import math
 from pathlib import Path
-import re
 
 from astrolabe.design.legacy import (
     capture_legacy_candidate,
@@ -40,7 +39,6 @@ class _RNAPreparedCheckpoint:
 
 @dataclass(frozen=True)
 class _BivalentRawOutput:
-    identifier: str
     model_path: Path
     confidence_path: Path
 
@@ -296,70 +294,68 @@ def _same_structure_representation(left: Path, right: Path) -> bool:
     return left_bytes == right_bytes
 
 
+def _bind_bivalent_raw_output(
+    scores, *, evaluator, evaluator_alias: str, candidate_id: str, step: int, assembly: str,
+) -> None:
+    """Retain this invocation's native ranking output before Score relocation."""
+
+    if getattr(evaluator, "alias", None) != evaluator_alias:
+        raise ValueError("bivalent raw output requires the selected evaluator's actual alias")
+    # AlphaFold3Evaluator.prepare_output writes the ranking-selected model and
+    # its confidence together under this invocation's step/assembly job. This
+    # is a publication address, not a native SampleKey or request identity.
+    identifier = f"step_{step:03d}_{assembly}"
+    directory = Path(evaluator.output_dir) / identifier
+    scores.bind_producer(evaluator_alias)
+    scores.rna_beam_raw_outputs = {assembly: {
+        "producer": evaluator_alias,
+        "candidate_id": candidate_id,
+        "model_path": str(directory / f"{identifier}_model.cif"),
+        "confidence_path": str(directory / f"{identifier}_confidences.json"),
+    }}
+
+
 def _resolve_bivalent_raw_output(
-    model_path: Path,
-    assembly: str,
+    scores, *, assembly: str, evaluator_alias: str, candidate_id: str,
     raw_model_results_dir: Path,
 ) -> _BivalentRawOutput:
-    """Resolve a restored structure to one atom-identical AF3 raw run."""
+    """Validate the producer-bound raw publication of a restored Score."""
 
-    model_name = model_path.stem
-    if model_name.endswith("_model"):
-        model_name = model_name[: -len("_model")]
-    if not model_name:
-        raise ValueError("bivalent model path does not contain an output identifier")
+    from urllib.parse import quote
 
-    candidates = [model_name]
-    if model_path.parent.name.startswith("measurement-input_"):
-        safe_assembly = re.sub(
-            r"[^A-Za-z0-9_.-]+",
-            "_",
-            assembly,
-        ).strip("._") or "assembly"
-        transport_prefix = f"{safe_assembly}-"
-        if model_name.startswith(transport_prefix):
-            stripped = model_name[len(transport_prefix) :]
-            if stripped and stripped not in candidates:
-                candidates.append(stripped)
+    bindings = getattr(scores, "rna_beam_raw_outputs", None)
+    binding = bindings.get(assembly) if isinstance(bindings, Mapping) else None
+    if (not isinstance(binding, Mapping)
+            or set(binding) != {"producer", "candidate_id", "model_path", "confidence_path"}
+            or binding["producer"] != evaluator_alias
+            or binding["candidate_id"] != candidate_id):
+        raise ValueError(f"{assembly}: missing or conflicting bivalent raw output binding")
+    origin = scores.origins.get(assembly)
+    if origin is None or origin.producer != evaluator_alias:
+        raise ValueError(f"{assembly}: bivalent raw output does not match the Score producer")
 
-    matches = []
-    refreshed = model_path
-    raw_root = Path(raw_model_results_dir) / "alphafold3"
-    for identifier in candidates:
-        raw_model = raw_root / identifier / f"{identifier}_model.cif"
-        raw_confidence = (
-            raw_root / identifier / f"{identifier}_confidences.json"
-        )
-        if (
-            raw_model.is_file()
-            and raw_confidence.is_file()
-            and _same_structure_representation(raw_model, refreshed)
-        ):
-            matches.append(
-                _BivalentRawOutput(
-                    identifier=identifier,
-                    model_path=raw_model,
-                    confidence_path=raw_confidence,
-                )
-            )
-
-    if not matches:
-        raise ValueError(
-            "no content-matching AlphaFold 3 raw output for restored "
-            f"{model_path.name!r}; candidates={candidates!r}"
-        )
-    if len(matches) > 1:
-        raise ValueError(
-            "ambiguous AlphaFold 3 raw output for restored "
-            f"{model_path.name!r}; candidates={[match.identifier for match in matches]!r}"
-        )
-    return matches[0]
+    raw_model = Path(binding["model_path"])
+    raw_confidence = Path(binding["confidence_path"])
+    raw_root = (Path(raw_model_results_dir) / "evaluators"
+                / ("alias-" + quote(evaluator_alias, safe="")) / "alphafold3")
+    if (raw_model.parent.parent.resolve() != raw_root.resolve()
+            or raw_confidence.parent != raw_model.parent
+            or raw_model.name != f"{raw_model.parent.name}_model.cif"
+            or raw_confidence.name != f"{raw_model.parent.name}_confidences.json"):
+        raise ValueError(f"{assembly}: bivalent raw output is outside the selected evaluator publication")
+    if not raw_model.is_file() or not raw_confidence.is_file():
+        raise ValueError(f"{assembly}: bound AlphaFold 3 raw model or confidence is missing")
+    if not _same_structure_representation(raw_model, Path(scores.complex_paths[assembly])):
+        raise ValueError(f"{assembly}: bound AlphaFold 3 raw model differs from the restored structure")
+    return _BivalentRawOutput(raw_model, raw_confidence)
 
 
 def _measure_native_scores(
     *,
     scores,
     candidate_label: str,
+    candidate_id: str,
+    evaluator_alias: str,
     oligo: str,
     raw_model_results_dir: Path,
     objective_weights,
@@ -383,9 +379,8 @@ def _measure_native_scores(
     if bivalent:
         model_path = Path(scores.complex_paths[oligo])
         raw_output = _resolve_bivalent_raw_output(
-            model_path,
-            oligo,
-            raw_model_results_dir,
+            scores, assembly=oligo, evaluator_alias=evaluator_alias,
+            candidate_id=candidate_id, raw_model_results_dir=raw_model_results_dir,
         )
         metrics.update(
             measure_bivalent_model(
@@ -1196,15 +1191,23 @@ def _run_rna_scientific_composition(
         proposal_id,
     ):
         global_config.current_run_state.step = step
-        return evaluator.evaluate(
+        scores = evaluator.evaluate(
             construct_standard_input(list(assemblies), seed),
             {},
         )
+        if bivalent:
+            _bind_bivalent_raw_output(
+                scores, evaluator=evaluator, evaluator_alias=evaluator_alias,
+                candidate_id=candidate.identity.digest, step=step, assembly=oligo,
+            )
+        return scores
 
     def measure(candidate, scores, job):
         return _measure_native_scores(
             scores=scores,
             candidate_label=label_candidate(candidate),
+            candidate_id=candidate.identity.digest,
+            evaluator_alias=evaluator_alias,
             oligo=oligo,
             raw_model_results_dir=args.raw_model_results_dir,
             objective_weights=objective_weights,
