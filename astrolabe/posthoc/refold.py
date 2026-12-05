@@ -770,8 +770,7 @@ def _load_optional_cfg_node(cfg: Any, key: str) -> Any:
     node = getattr(cfg, key, None)
     if node is None:
         return None
-    raw = OmegaConf.to_container(node, resolve=True)
-    return raw
+    return OmegaConf.to_container(node, resolve=True) if OmegaConf.is_config(node) else node
 
 
 def _manifest_or_cfg_node(
