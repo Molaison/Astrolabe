@@ -4270,3 +4270,18 @@ and `/tmp/astrolabe-4o9-dplm-share-parent/outputs/05_dplm_shared_final/03_accept
 | F4/F6/G1/G2/G3/G6 | PARTIAL: this ledger and Beads record the CPU path and open work; the shared generator hierarchy, other backends and failure/recovery behavior are not closed by this DPLM case. |
 | G4 | PASS for the immediate f101 CPU execution and recorded owners; no GPU or queue was used for these controls. |
 | A1/A2/A4/A5/A6/B2/B5/C2–C5/D3–D5/E4/E6/E7 | N/A to this bounded sequence-only owner-reuse change; no Evaluator, joint generator, search policy, structure delivery, benchmark or performance claim was introduced. The wider generation migration remains open. |
+
+### Candidate-batch dry-run files (Astrolabe-4o9.8)
+
+`main@a68bdd91` removes the experimental candidate-batch dry-run's unused
+per-candidate configuration writes; normal execution and recovery still keep
+their required configurations and receipts. On f101, the real CLI using
+`verification/trial/composition.yaml`, two candidates and the existing a13
+CPU container exited 0 on the integrated tree without creating the fresh
+output root. The previous baseline wrote two configurations; the worker also
+verified that preview against an existing output did not alter those files.
+The preview's completed candidates and scores are simulated, not model runs.
+Applicable B1/B3, D1/D2/D6, F1–F5 and G1/G2/G3/G6 pass for this bounded
+change; D7 clean-room installation and other legacy retirement remain outside
+this check. Commands, controls, environment and full Gate boundary:
+`/tmp/astrolabe-4o9-dry-run-files-evidence/04_handoff.md`.
