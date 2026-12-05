@@ -4207,3 +4207,32 @@ These are interface checks, not a quality or numerical-equivalence benchmark.
 | F3, G2, G3, G5 | PASS: the Astrolabe canary kept the same input and run ID through two terminal failures. Its first application interpreter lacked jsonschema; the next attempt received a daemon write error because a relative result path was interpreted under the read-only source checkout. The native process exited and Uplift reported no live, unknown or delivered task before explicit retry. The client now resolves output paths before both dispatch modes. Success: attempt `67e013af5ff242a497e18d23373a6de6`; all three attempts remain in `R/29_eval_tasks.json`. They are one task, not replicates. Owned paths only; `git diff --check` clean. |
 | C1, D5 | BLOCKED beyond this scope: this run does not measure load count across separate daemon requests, and the full container bootstrap was not rebuilt. Actual inference used a fresh model environment and the existing a13 application image. |
 | F6, G6 | PASS for disclosure: Fast has a distinct checkpoint and offline asset preflight; the above GPU receipts are Full only. Legacy 2.0 GPU replay, all remote deployments and speed/accuracy comparisons were not exercised. No production job or saved paper baseline was migrated. |
+
+### DPLM Initializer and Mutator execution owner
+
+`main@c45641d7` reuses the Initializer's DPLM daemon for the selected DPLM
+Mutator only when both explicitly use CPU and match on native model, paths,
+sampling parameters, timeout, cache and subprocess environment. Other
+configurations keep separate owners. An Initializer lease transfers the sole
+cleanup responsibility to the Mutator; a failed cleanup is not automatically
+repeated by a second owner. No model, generation loop or sample bank is copied.
+
+The actual f101 CLI with the original 48-aa/8-mask input, DPLM-150M weights,
+seed 17, 500 iterations and temperature 1.0 made two distinct requests on
+one model process. Against the prior two-process baseline, Initializer and
+proposal records matched after removing only request/model/PID identities;
+the composition RNG record and native seeds matched. A separate actual control
+with Initializer temperature 1.0 and Mutator temperature 0.9 used two distinct
+model processes, as required. The final matching control was also executed
+on the subsequently published `main@6efbbe6a` base; it exited 0 and its model
+process was no longer present after completion. The mismatch control was not
+repeated after that unrelated `run.py` refactor.
+
+Across baseline, preliminary and final controls there were six workflows and
+12 native DPLM requests. These are engineering controls, not independent
+scientific samples or a throughput/convergence claim. A3/B3/D1/D2/E1/F5 PASS
+for the specified CPU paths; C7 and full A4/B5 remain BLOCKED for forced
+failure/unknown recovery, GPU sharing and the wider generator migration.
+Actual commands, sample/request identities and comparisons:
+`/tmp/astrolabe-4o9-dplm-clean-integration/outputs/07_dplm_combined/03_acceptance.md`
+and `/tmp/astrolabe-4o9-dplm-share-parent/outputs/05_dplm_shared_final/03_acceptance.md`.

@@ -695,3 +695,9 @@ Protein Beam can consume shared `search` width/proposal/evaluation controls;
 its original protocol still owns native request inputs, gates and budgets.
 The old protein Beam settings and other Beam entry points remain active until
 their protocol and migration contracts are independently verified.
+
+DPLM's Initializer and selected Mutator can share one explicitly CPU-only
+native execution owner when their model, native settings, cache and subprocess
+environment match. Role-level sampling remains separate and owner cleanup is
+transferred once. This does not establish GPU, concurrent inference or
+interrupted-recovery compatibility.
