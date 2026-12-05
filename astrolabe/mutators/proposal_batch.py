@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, replace
 import hashlib
 import json
+import logging
 from pathlib import Path
 import random
 import re
@@ -29,11 +30,13 @@ from astrolabe.mutation_budget import (
     current_mutation_count, exceeded_stack_reference_budget, proposal_allocation, stack_reference_constraints,
 )
 from astrolabe.mutator_config import (
-    PROPOSAL_ADAPTERS, ProposalBatchConfig, is_sequence_proposal_selector, structure_source_alias, supports_ranked_pool,
+    PROPOSAL_ADAPTERS, ProposalBatchConfig, is_sequence_proposal_selector, structure_source_alias,
 )
 from astrolabe.mutators.native_daemons import NativeSequenceRunner, proposal_daemon_receipt
-from astrolabe.mutators.proposal_composition import AtomicDraws, Draw, combine_atomic, ranked_pool_draw
-from astrolabe.mutators.proposal_contract import AliasProposal, AtomicSample, ProposalRequest, StructureProposal
+from astrolabe.mutators.proposal_composition import AtomicDraws, Draw, proposal_entropy, realized_pool_draw
+from astrolabe.mutators.proposal_contract import (
+    AliasProposal, AtomicSample, MutationSequenceProvenance, ProposalRequest, StructureProposal, mutation_sequence_view,
+)
 from astrolabe.mutators.proposal_prefetch import FrozenCpuProposal, ProposalPrefetch
 from astrolabe.mutators.random_substitution import (
     PoreBlockingSubstitutionMutator, RandomSubstitutionMutator, generate_aa_freqs,
@@ -41,6 +44,7 @@ from astrolabe.mutators.random_substitution import (
 from astrolabe.mutators.vdm import VDM_PAIR_DAEMON_FACTORY, _structure_sequences
 from astrolabe.mutators.x_mix import XMixMutator
 from astrolabe.mutators.utils import (
+    EmptyMutationSelection,
     aggregate_per_proto_scores,
     build_mutator_runtime_config,
     collect_proto_probabilities,
@@ -662,73 +666,15 @@ def _commit_confident_rows(result, base, threshold):
         index = int(np.argmax(row))
         residue = str(get_aa_order(base.site_kind[site])[index])
         if (row[index] >= threshold and residue != base.before[site]
-                and (result.entropy_cutoff is None or _entropy(row) <= result.entropy_cutoff)):
+                and (result.entropy_cutoff is None or proposal_entropy(row) <= result.entropy_cutoff)):
             confident.append((-float(row[index]), site, residue))
     available = max(0, result.budget - len(result.committed))
     committed = {**result.committed, **{site: residue for _, site, residue in sorted(confident)[:available]}}
-    return replace(result, committed=committed,
-                   distributions={site: row for site, row in result.distributions.items() if site not in committed})
+    return replace(result, committed=committed)
 
 
-def _entropy(row):
-    supported = row[row > 0]
-    return float(-np.sum(supported * np.log2(supported)))
-
-
-def _draw(results, base, rng, atomic_draws):
-    # Give each alias one row per site, regardless of its native sample count.
-    pools = defaultdict(dict)
-    selected_samples = []
-    for result in results:
-        if result.atomic_samples:
-            selected_samples.append((result.alias, result.budget, atomic_draws.next(result)))
-            continue
-        sampled = dict(result.committed)
-        if result.samples:
-            sampled.update(result.samples[int(rng.integers(len(result.samples)))])
-        for site, residue in sorted(sampled.items()):
-            pools[site][result.alias] = residue
-        available = []
-        for site, row in sorted(result.distributions.items()):
-            if site in sampled:
-                continue
-            alphabet = get_aa_order(base.site_kind[site])
-            if not row[alphabet != base.before[site]].any():
-                continue
-            entropy = _entropy(row)
-            if result.entropy_cutoff is None or entropy <= result.entropy_cutoff:
-                available.append((entropy, float(rng.random()), site, row))
-        available.sort(key=lambda item: (item[0], item[1], item[2]))
-        for _, _, site, row in available[:max(0, result.budget - len(sampled))]:
-            pools[site][result.alias] = row
-
-    draw = Draw()
-    combine_atomic(draw, selected_samples, pools, base, rng)
-    for site, by_alias in sorted(pools.items()):
-        if not by_alias:
-            continue
-        alphabet = list(get_aa_order(base.site_kind[site]))
-        values = tuple(by_alias.values())
-        if "X" in [value for value in values if isinstance(value, str)] and "X" not in alphabet:
-            alphabet.append("X")
-        rows = []
-        for value in values:
-            if isinstance(value, str):
-                if value not in alphabet:
-                    raise ValueError(f"unexpected sampled identity {value!r} at {site!r}")
-                rows.append(np.equal(alphabet, value).astype(float))
-            else:
-                rows.append(np.pad(value, (0, len(alphabet) - len(value))))
-        probabilities = np.mean(rows, axis=0)
-        probabilities /= probabilities.sum()
-        index = int(rng.choice(len(probabilities), p=probabilities))
-        residue = str(alphabet[index])
-        if residue != base.before[site]:
-            draw.edits[site] = residue
-            sources = draw.sources.setdefault(site, [])
-            sources.extend(alias for alias, row in zip(by_alias, rows, strict=True)
-                           if row[index] > 0 and alias not in sources)
-    return draw
+def _draw(results, base, rng, atomic_draws, *, total=None):
+    return realized_pool_draw(results, base, rng, atomic_draws, total=total)
 
 
 def _edits_payload(edits, base, sources):
@@ -880,7 +826,12 @@ def _adapter(request):
 
     # The composition owner prepares the selected coordinates before any
     # adapter can build native features, including in sequential branches.
-    with mutation_structure_input(request.mutator, request.scores, request.runtime) as prepared:
+    working = request.runtime.get("mutator_visible_upstream_sequences")
+    structure_kwargs = {} if working is None else {
+        "working_sequences": working,
+        "sequence_binding": request.runtime.get("mutator_visible_upstream_binding"),
+    }
+    with mutation_structure_input(request.mutator, request.scores, request.runtime, **structure_kwargs) as prepared:
         return _prepared_adapter(replace(request, scores=prepared))
 
 
@@ -888,9 +839,10 @@ def _prepared_adapter(request):
     mutator = request.mutator
     family = PROPOSAL_ADAPTERS[mutator.proposal_kind]
     if family == "local":
+        payload = _cpu_payload(request)
         client = request.pool.client("mcmc_proposal", _CPU_FACTORY)
         return _dispatch_cpu_proposal(client, mutator.alias, request.budget, request.count,
-                                      request.seed, _cpu_payload(request))
+                                      request.seed, payload)
     if family == "mpnn":
         return _mpnn_proposal(
             mutator, request.base, request.scores, request.runtime, request.budget,
@@ -936,19 +888,16 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
     settings = ProposalBatchConfig.parse(args.mutator.proposal_batch)
     manager = global_config.design_state.segment_manager
     mutators = stage_manager.current_mutators
-    if settings.selection == "auto":
-        independent = (
-            settings.mode == "unordered" and not settings.structure_refs and not settings.prefetch
-            and len(mutators) > 1 and not stage_manager.has_explicit_mutator_weights
-            and all(
-                supports_ranked_pool(mutator.proposal_kind, pair_count=getattr(mutator, "requested_pair_count", None))
-                for mutator in mutators
-            )
-        )
-        if independent:
-            settings = replace(settings, selection="ranked_pool", rank_by="parent_plddt_when_available")
-        else:
-            settings = replace(settings, selection="allocated")
+    raw_settings = args.mutator.proposal_batch
+    if ("rank_by" in raw_settings or "rank_temperature" in raw_settings
+            or raw_settings.get("selection") == "ranked_pool"):
+        raise ValueError("Cross-Mutator ranking is unsupported: remove rank_by, rank_temperature and "
+                         "selection: ranked_pool; realized pool overlaps are resolved randomly")
+    if settings.selection == "auto" and stage_manager.has_explicit_mutator_weights:
+        settings = replace(settings, selection="allocated")
+    elif settings.selection in {"auto", "ranked_pool"}:
+        settings = replace(settings, selection="remaining" if settings.mode in {"stack", "sequential"}
+                           else "realized", rank_by=None)
     for mutator in mutators:
         declare = getattr(mutator, "declare_variable_topology", None)
         if callable(declare):
@@ -972,22 +921,33 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
     frames = {}
     failures = []
     pool_failures = []
+    empty_selections = set()
 
     def allocated_budget(mutator, remaining=None):
-        if settings.selection in {"ranked_pool", "remaining"}:
+        if settings.selection in {"realized", "remaining"}:
             limit = total if remaining is None else remaining
             maximum = getattr(mutator, "max_mutations", None)
             return limit if maximum is None else min(limit, maximum)
-        return current_mutation_count(
+        budget = current_mutation_count(
             alias=mutator.alias, maximum=getattr(mutator, "max_mutations", None),
             unordered=(settings.mode == "unordered"),
         )
+        return budget if remaining is None else min(budget, remaining)
 
-    def prepare_request(mutator, current, structures, handoff, draw_index, budget):
+    def prepare_request(mutator, current, structures, handoff, draw_index, budget, sequence_binding=None):
         contexts = []
         alias_runtime = {
             **runtime, **handoff, "proposal_selector_protomers": current.protomers,
+            "mutator_visible_upstream_sequences": (
+                current.sequences if current.sequences != base.sequences
+                and mutator.see_previous_mutations is not False else None
+            ),
+            "proposal_protected_positions": {
+                name: [position for position, site in enumerate(current.sites[name]) if site in current.protected]
+                for name in current.mutable_protomers
+            },
             "current_mutator_alias": mutator.alias, "mutator_selector_score_contexts": contexts,
+            "mutator_visible_upstream_binding": sequence_binding,
         }
         reference = settings.structure_refs.get(mutator.alias)
         if reference:
@@ -1001,13 +961,16 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
         )
         return request, contexts
 
-    def obtain(mutator, current, structures, handoff, handoff_keys, draw_index, *, prepared=None, remaining=None):
-        budget = allocated_budget(mutator, remaining) if prepared is None else prepared[0].budget
+    def obtain(mutator, current, structures, handoff, handoff_keys, draw_index, *, prepared=None, remaining=None,
+               sequence_binding=None):
+        budget = (min(allocated_budget(mutator, remaining), len(current.before.keys() - current.protected))
+                  if prepared is None else prepared[0].budget)
         key = (
-            mutator.alias, budget, tuple(current.segment_sequences.items()),
+            mutator.alias, budget, tuple(current.segment_sequences.items()), tuple(sorted(current.protected)),
             tuple((alias, name, str(bound.path), bound.request_id)
                   for alias, items in structures.items() for name, bound in items.items()),
             tuple(handoff_keys),
+            () if sequence_binding is None else sequence_binding.edits,
             # The Designer adapter emits one combination per request. Its
             # native geometry pool already reuses the same search across draws.
             draw_index if mutator.proposal_kind == "vdm_ligand" else None,
@@ -1018,7 +981,7 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
                 raise cached
             return cached
         if prepared is None:
-            request, contexts = prepare_request(mutator, current, structures, handoff, draw_index, budget)
+            request, contexts = prepare_request(mutator, current, structures, handoff, draw_index, budget, sequence_binding)
         else:
             request, contexts, frozen, result = prepared
         with capture_native_proposal_requests() as receipts, proposal_condition_scores(scores), proposal_allocation(mutator.alias, budget):
@@ -1027,6 +990,10 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
                     result = _adapter(request)
                 elif result is None:
                     result = frozen.dispatch(pool.client("mcmc_proposal", _CPU_FACTORY), _dispatch_cpu_proposal)
+            except EmptyMutationSelection:
+                empty_selections.add(mutator.alias)
+                frames[key] = None
+                return None
             except ProposalInfeasible as error:
                 if receipts and not getattr(error, "proposal_request", None):
                     error.proposal_request = receipts[-1]
@@ -1110,27 +1077,40 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
     def stack_candidate(draw_index):
         steps = []
         last_source = {}
+        occupied = set()
         sequence_constraints = []
         structures, handoff, generated, native_samples, reconstructions = {}, {}, {}, {}, set()
         handoff_keys = []
         contexts = []
         with _stack_workspace(manager):
+            sequence_provenance = MutationSequenceProvenance(manager)
             for mutator in mutators:
-                current = _Base(global_config.design_state.protomers, manager)
-                remaining = None
+                working = _Base(global_config.design_state.protomers, manager)
+                consumed = sum(working.before[site] != letter for site, letter in base.before.items()
+                               if site[0] not in reconstructions)
+                remaining = total - consumed
                 if settings.selection == "remaining":
-                    consumed = sum(current.before[site] != letter for site, letter in base.before.items()
-                                   if site[0] not in reconstructions)
-                    remaining = total - consumed
                     if remaining == 0:
                         steps.append({"alias": mutator.alias, "status": "skipped_budget_exhausted", "edits": []})
                         continue
-                result, selected_contexts, call = obtain(
-                    mutator, current, structures, handoff, handoff_keys, draw_index, remaining=remaining,
-                )
+                parent_view = base.segment_sequences if mutator.see_previous_mutations is False else None
+                with mutation_sequence_view(manager, parent_sequences=parent_view, occupied=occupied):
+                    current = _Base(global_config.design_state.protomers, manager)
+                    current.protected.update(occupied)
+                    frame = obtain(
+                        mutator, current, structures, handoff, handoff_keys, draw_index, remaining=remaining,
+                        sequence_binding=(sequence_provenance.binding(occupied) if parent_view is None else None),
+                    )
+                    if frame is None:
+                        steps.append({"alias": mutator.alias, "status": "skipped_empty_selection"})
+                        continue
+                    result, selected_contexts, call = frame
+                    selected = _draw((result,), current, rng, atomic_draws, total=remaining)
                 contexts.extend(selected_contexts)
-                selected = _draw((result,), current, rng, atomic_draws)
-                step_payload = _candidate_payload(current, selected, result.budget)
+                occupied.update(selected.edits)
+                occupied.update((name, position) for name, sequence in selected.reconstruction.items()
+                                for position in range(len(sequence)))
+                step_payload = _candidate_payload(working, selected, result.budget)
                 sequence_constraints.extend(selected.reference_constraints)
                 check_reference_budget(sequence_constraints, step_payload,
                                        request=result.requests[-1] if result.requests else None)
@@ -1153,8 +1133,9 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
                 native_samples.update(selected.native_samples)
                 handoff.update(selected.handoff)
                 handoff_keys.extend(selected.handoff_keys)
-                _queue_draw(manager, current, selected)
-                manager.apply_mutations()
+                _queue_draw(manager, working, selected)
+                sequence_provenance.record_pending(manager, f"{step}:{call}:{mutator.alias}")
+                sequence_provenance.apply(manager)
             final = _Base(global_config.design_state.protomers, manager)
             net = Draw(
                 edits={site: residue for site, residue in final.before.items()
@@ -1184,16 +1165,22 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
     else:
         with _stack_workspace(manager):
             try:
-                ordered = ([] if settings.selection == "ranked_pool" and total == 0
+                ordered = ([] if settings.selection == "realized" and total == 0
                            else sorted(mutators, key=lambda item: item.alias))
                 prepared = {}
+                skipped_aliases = set()
                 if claim_cpu_refill is not None:
                     for mutator in ordered:
                         request, contexts = prepare_request(mutator, base, {}, {}, 0, allocated_budget(mutator))
-                        with proposal_condition_scores(scores), proposal_allocation(mutator.alias, request.budget):
-                            frozen = FrozenCpuProposal.prepare(
-                                mutator.alias, request.budget, request.count, request.seed, _cpu_payload(request),
-                            )
+                        try:
+                            with proposal_condition_scores(scores), proposal_allocation(mutator.alias, request.budget):
+                                frozen = FrozenCpuProposal.prepare(
+                                    mutator.alias, request.budget, request.count, request.seed, _cpu_payload(request),
+                                )
+                        except EmptyMutationSelection:
+                            empty_selections.add(mutator.alias)
+                            skipped_aliases.add(mutator.alias)
+                            continue
                         prepared[mutator.alias] = request, contexts, frozen
                     # Check the entire next batch against actual next-step inputs
                     # before composing or issuing any replacement alias request.
@@ -1201,10 +1188,14 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
                     prepared = {alias: (*item, claimed.get(alias)) for alias, item in prepared.items()}
                 frames_for_draw = []
                 for mutator in ordered:
+                    if mutator.alias in skipped_aliases:
+                        continue
                     try:
-                        frames_for_draw.append(obtain(mutator, base, {}, {}, (), 0, prepared=prepared.get(mutator.alias)))
+                        frame = obtain(mutator, base, {}, {}, (), 0, prepared=prepared.get(mutator.alias))
+                        if frame is not None:
+                            frames_for_draw.append(frame)
                     except ProposalInfeasible as error:
-                        if settings.selection != "ranked_pool":
+                        if settings.selection != "realized":
                             raise
                         pool_failures.append({"alias": mutator.alias, "reason": error.reason,
                                               "request": getattr(error, "proposal_request", None)})
@@ -1214,12 +1205,7 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
                 proposals = [frame[0] for frame in frames_for_draw]
                 contexts = [item for frame in frames_for_draw for item in frame[1]]
                 for _ in range(count):
-                    if settings.selection == "ranked_pool":
-                        selected = ranked_pool_draw(proposals, base, scores, rng, total,
-                                                    rank_by=settings.rank_by, temperature=settings.rank_temperature,
-                                                    weighted=settings.mode == "pool")
-                    else:
-                        selected = _draw(proposals, base, rng, atomic_draws)
+                    selected = _draw(proposals, base, rng, atomic_draws, total=total)
                     candidate = _candidate_payload(base, selected, total)
                     try:
                         check_reference_budget(selected.reference_constraints, candidate)
@@ -1229,6 +1215,8 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
                         retain(candidate, contexts)
             except ProposalInfeasible as error:
                 reject(error)
+    if mutators and len(empty_selections) == len(mutators) and not proposal_calls:
+        logging.warning("All Mutators at step %s have empty Position Selectors; no mutation was proposed.", step)
     rejection = failures[0] if failures and not candidates else None
     return {
         "protocol": _PROTOCOL, "status": "proposed" if rejection is None else "infeasible",
@@ -1309,6 +1297,49 @@ def _proposal_parent_files(mutators, scores):
     return tuple(file_stamp(path) for path in sorted(paths))
 
 
+class ProposalSupplyRouter:
+    """Route evaluator receipts to the parent-local proposal supply that issued them."""
+
+    def __init__(self):
+        self._owners = {}
+        self._lock = threading.RLock()
+
+    def register(self, supply, slot_id):
+        with self._lock:
+            existing = self._owners.get(slot_id)
+            if existing is not None and existing is not supply:
+                raise ValueError(f"proposal slot {slot_id!r} has multiple supply owners")
+            self._owners[slot_id] = supply
+
+    def _owner(self, slot_id):
+        with self._lock:
+            try:
+                return self._owners[slot_id]
+            except KeyError:
+                raise KeyError(f"proposal slot {slot_id!r} has no registered supply owner") from None
+
+    def owner_for(self, slot_id):
+        return self._owner(slot_id)
+
+    def verify_evaluator_input(self, slot_id, input_identity):
+        return self._owner(slot_id).verify_evaluator_input(slot_id, input_identity)
+
+    def bind_evaluator_input(self, slot_id, **kwargs):
+        return self._owner(slot_id).bind_evaluator_input(slot_id, **kwargs)
+
+    def record_evaluation(self, slot_id, **kwargs):
+        return self._owner(slot_id).record_evaluation(slot_id, **kwargs)
+
+    def consume_current(self, slot_id, **kwargs):
+        return self._owner(slot_id).consume_current(slot_id, **kwargs)
+
+    def invalidate(self, reason="invalidated"):
+        with self._lock:
+            owners = tuple(dict.fromkeys(self._owners.values()))
+        for supply in owners:
+            supply.invalidate(reason)
+
+
 class TrajectoryProposalSupply:
     """Bounded ready draws for the existing Trial/Evaluator consumer.
 
@@ -1317,8 +1348,14 @@ class TrajectoryProposalSupply:
     its calls and Decisions remain serial and within the configured run budget.
     """
 
-    def __init__(self, *, prefetch=False):
-        self.daemons = ProposalDaemonPool()
+    def __init__(self, *, prefetch=False, daemons=None, supply_id=None):
+        if supply_id is not None and (not isinstance(supply_id, str) or not supply_id
+                                      or supply_id in {".", ".."}
+                                      or Path(supply_id).name != supply_id):
+            raise ValueError("supply_id must be one path component")
+        self.daemons = daemons if daemons is not None else ProposalDaemonPool()
+        self.supply_id = supply_id
+        self.last_refilled = False
         self.prefetch = ProposalPrefetch(self._publish_prefetch) if prefetch else None
         self.slot_records = {}
         self._slot_lock = threading.RLock()
@@ -1729,11 +1766,15 @@ class TrajectoryProposalSupply:
     def inputs_current(self):
         return all(file_stamp(stamp[0]) == stamp for stamp in self.input_files)
 
-    def stage_next(self, args, stage_manager, scores, runtime, *, step, accepted_revision):
+    def stage_next(self, args, stage_manager, scores, runtime, *, step, accepted_revision,
+                   draw_limit=None):
+        self.last_refilled = False
         request_started_ns = time.monotonic_ns()
         manager = global_config.design_state.segment_manager
         current = _Base(global_config.design_state.protomers, manager)
         settings = ProposalBatchConfig.parse(args.mutator.proposal_batch)
+        if draw_limit is not None and (type(draw_limit) is not int or draw_limit < 1):
+            raise ValueError("proposal draw_limit must be a positive integer")
         mutators = stage_manager.current_mutators
         if self.prefetch is not None and not all(_prefetch_compatible(mutator) for mutator in mutators):
             raise ValueError("mutator.proposal_batch.prefetch: runtime requires exact MCMC/XMix with sequence-only Selectors")
@@ -1769,6 +1810,8 @@ class TrajectoryProposalSupply:
             parent_receipt["parent_digest"] = parent_identity
             parent = (*parent, parent_receipt["parent_digest"])
         out = Path(args.out_dir) / "proposal_steps"
+        if self.supply_id is not None:
+            out = out / self.supply_id
         self.slot_dir = out / "slots"
         self.slot_dir.mkdir(parents=True, exist_ok=True)
         self.parent_revision = accepted_revision
@@ -1810,7 +1853,11 @@ class TrajectoryProposalSupply:
                 receipt = run_proposal_batch(
                     args, stage_manager, scores, proposal_runtime,
                     step=step, pool=self.daemons, selector_contexts=contexts,
-                    draw_limit=None if reusable else 1,
+                    draw_limit=(
+                        min(settings.count, draw_limit)
+                        if reusable and draw_limit is not None
+                        else None if reusable else 1
+                    ),
                     claim_cpu_refill=claim_cpu_refill if self.prefetch is not None else None,
                 )
                 result = receipt, tuple(contexts)
@@ -1828,6 +1875,7 @@ class TrajectoryProposalSupply:
             if not self.inputs_current():
                 raise RuntimeError("An external proposal input changed while preparing the batch")
             self.receipt, self.selector_contexts = result[:2]
+            self.last_refilled = True
             if self.prefetch is not None:
                 self.cpu_requests = tuple(FrozenCpuProposal(**request) for request in result[2])
                 if not live_refill:

@@ -28,9 +28,11 @@ mutator:
     MCMC:
       _type: MCMC
     LMPNN_wo_center:
-      _type: LigandMPNN
+      _type: mpnn
+      backend: ligandmpnn
     LMPNN_wt_center:
-      _type: LigandMPNN
+      _type: mpnn
+      backend: ligandmpnn
       predocker: [
         dimer_interface,
         autodock

@@ -273,6 +273,21 @@ Metropolis，且拒绝彼此专有的选择字段。共用公开参数包括 `wi
 | `search.selection_rule` / MCTS selection | 树选取规则；枚举，无方向 | 固定 `uct` | 仅 `mcts` 接受；未访问 child 优先 |
 | `search.exploration_constant` / MCTS UCT | exploration/exploitation tradeoff；无量纲正系数；增加倾向探索低访问 child | 有限正实数，默认 √2 | UCT=`mean_score + c*sqrt(log(parent_visits)/child_visits)`；仅 `mcts` |
 | `search.resume` / journal owner | 读取已保存运行；boolean，无方向 | boolean，默认 false | 验证现有 run identity/asset manifest 后恢复；不改 scientific inputs |
+| `search.execution.workers` / isolated prediction pool | 候选准备与预测进程数；进程个数；增加可并行准备候选 | 正整数；serial 为 1，isolated 默认可用 CPU 数与 2 中的较小值 | 进程数不授予额外 GPU 推理容量；设备仍经共享准入 |
+| `search.execution.score_workers` / isolated Score pool | CPU Score 进程数；进程个数；增加允许更多并行后处理 | 正整数；默认与 `workers` 相同 | 仅 isolated/shared 允许独立于 `workers` 设置；serial 必须为 1；解析值保存在配置、journal 和 summary |
+| `search.execution.in_flight` / BranchingPolicy admission | 允许在途的候选数；候选个数；增加准备与执行重叠窗口 | 正整数，默认 `workers`；serial 必须为 1 | 可大于准备进程数，但仍受评价预算、队列反压与资源准入限制 |
+| `search.execution.score_queue_size` / Raw-to-Score handoff | 等待 Score 的回执容量；回执个数；增加缓冲能力 | 非负整数，默认 0 | 非零值需要 isolated/shared；这是数量上限，不是 Raw 文件字节或 RSS 上限 |
+
+`mutator.proposal_batch.count` 表示同父态原生提案供给，不增加
+`search.max_evaluations`。不同父节点的供给后缀分别绑定候选、阶段和评价来源；
+换代或换阶段撤销旧的消费许可，但不删除已完成观测。分支搜索不消费普通 Trial
+专用的 `prefetch` 或 `dispatch_count`，因此显式拒绝这些组合。`count > 1` 的
+configured-search 崩溃恢复尚未取得资格，`search.resume` 在派发前拒绝该组合。
+
+纯 CPU 准备先于 GPU 请求内存和 infer 槽准入；infer 完成后释放执行槽，CPU
+collect/Score 不继续占用执行槽。仍存活的模型、输入和输出保留各自资源所有权。
+AF3 的同实例 facade 仍串行；request-local AF3 与共享 broker 的未验收组合继续拒绝。
+增加 worker、队列或在途候选数不能绕过这些边界。
 
 新运行中的旧 `search.owner` 一律报错，不能与新算法并用。迁移只改下表所列字段，保留其余
 科学与执行设置，然后用 `astrolabe run --standalone FILE --print-config --dry-run`
@@ -1347,16 +1362,20 @@ posthoc collect/filter/refold smoke。只有修改覆盖该边界时才运行；
 | 修改 | 本开发树中的验证起点 | 要检查的结果 |
 | --- | --- | --- |
 | 配置和运行身份 | `tests/test_run_provenance.py`、`tests/test_configuration_routing.py` | 实际路由、配置保存、拒绝行为、终态和身份范围 |
-| 组件接入 | `tests/test_design_native_registry.py`、`tests/test_native_registry_seams.py` | 选中配置、延迟加载、alias、typed 请求和未知类型错误 |
-| score 与 loss | `tests/test_standard_score_snapshot.py`、`tests/test_sequence_losses.py`、对应公式测试 | scope、单位、shape、缺失值、缓存失效及独立数值参考 |
+| 组件接入 | `tests/test_design_native_registry.py`、`tests/test_evaluator_startup.py` | 选中配置、延迟加载、alias、typed 请求和未知类型错误 |
+| score 与 loss | `tests/test_design_native_scores.py`、`tests/test_sequence_losses.py`、对应公式测试 | scope、单位、shape、缺失值、缓存失效及独立数值参考 |
 | 搜索与预算 | `tests/test_design_coordinator.py`、`tests/test_default_coordinator.py`、`tests/test_design_branching.py` | 候选、次序、选择、预算、RNG 与失败传播 |
 | 持久恢复 | `tests/test_native_refinement_recovery.py`、`tests/test_candidate_recovery.py` | 已完成工作不重复、unknown 不重发、回执与控制状态对齐 |
-| 包与公共 CLI | `tests/test_distribution.py`、`tests/test_release_cli.py`、`tests/test_cli_run_dry_configs.py` | 安装产物、仓库外入口、配置解析和错误输出 |
+| 包与公共 CLI | `tests/test_distribution.py`、`tests/test_release_cli.py`、`tests/test_cli_command_families.py` | 安装产物、仓库外入口、配置解析和错误输出 |
 | 验证入口与依赖锁定 | `tests/test_release_validation.py`、`tests/test_install.py` | 实际 pytest 选择与退出码、声明依赖和关键运行时版本、逐项哈希 |
 | CPU 结果流转 | `tests/test_cpu_release_example.py` | 独立坐标计算、CSV、SQLite、筛选与报告 |
 
 共享行为优先在已有参数化测试中增加 case。
 后端特有输入处理和数值语义使用针对性的测试。
+2026-12-05 合并多工作树删减后，当前 `main` 测试集由 342 个文件、1,662 个测试函数
+压缩为 133 个文件、504 个测试函数。相对原始 4,073 个函数，当前保留 12.4%。
+删除项只覆盖无效或重复的 unit、smoke 和实现细节；`main` 在裁剪后新增的 45 个测试
+保持保留。新增测试仍须说明它能拦截的具体行为回归，不以模块配额或覆盖计数保留。
 上述文件存在不代表发布 CI 已执行它们。
 实际发布 CPU 清单由
 [release_cpu.py](../scripts/validation/release_cpu.py)维护。

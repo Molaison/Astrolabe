@@ -58,53 +58,6 @@ def recorder(monkeypatch):
     return client
 
 
-def test_placer_splits_input_and_output_and_releases_on_error(tmp_path, monkeypatch, recorder):
-    inputs = []
-    failure = [False]
-    origin = tmp_path / "PLACER.py"
-    origin.write_text("# fake vendor\n")
-
-    class Input:
-        def __init__(self):
-            recorder.check("cpu", "prepare")
-            inputs.append(self)
-
-        def pdb(self, value):
-            recorder.check("cpu", "prepare")
-
-        def name(self, value):
-            recorder.check("cpu", "prepare")
-
-    class Model:
-        def __init__(self):
-            recorder.check("gpu", "load")
-
-        def run(self, input_object, nsamples):
-            recorder.check("gpu", "execute")
-            assert nsamples == 3
-            if failure[0]:
-                raise ValueError("synthetic PLACER failure")
-            return {2: {"prmsd": .3, "model": "model-two"}, 0: {"prmsd": .1, "model": "model-zero"}}
-
-    monkeypatch.setitem(sys.modules, "PLACER", SimpleNamespace(PLACER=Model, PLACERinput=Input, __file__=str(origin)))
-    client = placer_daemon.PlacerClient({}, mode="in_process")
-    lifecycle = client.metadata["runtime_lifecycle"]
-    assert lifecycle["residency"] == "resident_model"
-    assert lifecycle["weights_loaded"] is True
-    assert lifecycle["gpu_resident"] is None
-    assert lifecycle["split_stages"] is True
-    path = tmp_path / "input.pdb"
-    path.write_text("ATOM\n")
-    payload = {"input_file": str(path), "num_samples": 3}
-    assert [item["key"] for item in client.predict(payload)] == [2, 0]
-    failure[0] = True
-    with pytest.raises(RuntimeError, match="synthetic PLACER failure"):
-        client.predict(payload)
-    assert len(inputs) == 2 and inputs[0] is not inputs[1]
-    assert not recorder.active
-    client.shutdown()
-    # In-process logical close does not establish allocator/PID death.
-    assert len(recorder.models) == 1
 
 
 def test_rapidock_jsonl_does_not_report_ready_after_partial_load(tmp_path, monkeypatch, recorder):

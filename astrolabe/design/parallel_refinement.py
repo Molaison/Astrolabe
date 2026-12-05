@@ -70,7 +70,7 @@ def _shared_models(owner, enabled):
     seen, clients, lifecycle = set(), {}, {}
 
     def collect(value, depth=0):
-        if id(value) in seen or depth > 4:
+        if value is None or id(value) in seen or depth > 4:
             return
         seen.add(id(value))
         if isinstance(value, NativeModelClient):
@@ -89,6 +89,9 @@ def _shared_models(owner, enabled):
         elif isinstance(value, (list, tuple)):
             children = value
         elif value is evaluator:
+            prepare = getattr(value, "prepare_shared_model", None)
+            if callable(prepare):
+                collect(prepare(), depth + 1)
             children = vars(value).values()
         else:
             prepare = getattr(value, "prepare_shared_model", None)
@@ -99,7 +102,7 @@ def _shared_models(owner, enabled):
             collect(child, depth + 1)
 
     collect(evaluator)
-    if not clients and not isinstance(evaluator, DummyEvaluator):
+    if not clients and evaluator is not None and not isinstance(evaluator, DummyEvaluator):
         raise ValueError(
             "Selected evaluator has no shareable native model client; use a "
             "daemon adapter or explicit replicated workers"
@@ -684,6 +687,7 @@ class ParallelRefinementOwner(DurableNativeRefinementOwner):
 
 def run_parallel_native_refinement(
     spec, *, policy, protocol, runtime, config_yaml, workers, worker_output,
+    score_workers=None,
     model_sharing="replicated", score_queue_size=0, prediction_width=None,
     async_mutator=False,
     loss_order=None,
@@ -701,6 +705,9 @@ def run_parallel_native_refinement(
         raise ValueError("Isolated refinement requires rooted runtime and data")
     initargs = (config_yaml, str(spec.data.root), spec.assemblies,
                 spec.translation.state, str(worker_output))
+    score_workers = workers if score_workers is None else score_workers
+    if type(score_workers) is not int or score_workers < 1:
+        raise ValueError("score_workers must be a positive integer")
     context = mp.get_context("spawn")
     score_pool = None
     handoff = None
@@ -711,7 +718,7 @@ def run_parallel_native_refinement(
         if share_models:
             role = "prediction"
             score_pool = ProcessPoolExecutor(
-                max_workers=workers, mp_context=context, initializer=initialize,
+                max_workers=score_workers, mp_context=context, initializer=initialize,
                 initargs=(*initargs, "score"),
             )
             # Spawn every CPU resident before bootstrap/model load, but do not
@@ -721,7 +728,7 @@ def run_parallel_native_refinement(
             try:
                 os.environ.update(CUDA_VISIBLE_DEVICES="", JAX_PLATFORMS="cpu",
                                   GH_CUDA_PREINITIALIZE="0")
-                warm = [score_pool.submit(ready) for _ in range(workers)]
+                warm = [score_pool.submit(ready) for _ in range(score_workers)]
             finally:
                 for name, value in previous.items():
                     if value is None:

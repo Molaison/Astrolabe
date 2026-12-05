@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -8,6 +9,7 @@ from typing import Any, Iterable
 
 from astrolabe.core import global_config
 from astrolabe.evaluators.scores import Scores
+from astrolabe.mutators.proposal_contract import VisibleSequenceBinding
 from astrolabe.structure_processors.base import run_nested_predocker_on_scores
 from astrolabe.structure_processors.delivery import verify_score_structure_inputs
 
@@ -21,7 +23,7 @@ def prepared_predocker_input(aliases, scores, input_role):
     if active is None:
         return None
     expected, inputs = active
-    names = (aliases,) if isinstance(aliases, str) else tuple(aliases)
+    names = (aliases,) if isinstance(aliases, str) else tuple(aliases or ())
     if names != expected or input_role not in inputs:
         raise ValueError("Mutator attempted to bypass its declared Predocker input preparation")
     original, prepared = inputs[input_role]
@@ -38,27 +40,52 @@ def prepared_predocker_input(aliases, scores, input_role):
 
 
 @contextmanager
-def mutation_structure_input(mutator, scores, runtime=None):
-    """Prepare primary/supplemental coordinates before entering Mutator code.
+def mutation_structure_input(mutator, scores, runtime=None, *, working_sequences: Mapping[str, str] | None = None,
+                             sequence_binding: VisibleSequenceBinding | None = None):
+    """Prepare coordinates; synchronize only explicitly bound visible sequences.
 
     Existing adapters may ask for their Predocker again; that request resolves
     to this verified delivery rather than advancing a native candidate bank.
     The scope is per invocation, never a reusable cross-parent cache.
+    Explicit working_sequences must match the effective protomers supplied to
+    Selector/model preparation through proposal_selector_protomers. Coordinates
+    are synchronized after verified Predocker delivery, without a new prediction.
+    Omitting working_sequences preserves the existing input preparation and
+    downstream sequence/coordinate mismatch errors; runtime state alone never
+    authorizes sequence synchronization.
+    Sequence differences additionally require the composition owner's explicit
+    parent constraints and materialized edit provenance in sequence_binding.
     """
     owner = getattr(mutator, "proposal_input_owner", mutator)
     aliases = getattr(owner, "predocker", None)
-    if not aliases:
+    if working_sequences is None and not aliases:
         yield scores
         return
-    names = (aliases,) if isinstance(aliases, str) else tuple(aliases)
+    names = (aliases,) if isinstance(aliases, str) else tuple(aliases or ())
     selected = owner.structure_input_assemblies(scores, runtime)
     if not selected:
         yield scores
         return
 
+    if working_sequences is not None:
+        if not isinstance(working_sequences, Mapping):
+            raise ValueError("Mutator working_sequences must map protomer names to visible sequences")
+        protomers = (runtime or {}).get("proposal_selector_protomers", global_config.design_state.protomers)
+        working_sequences = dict(working_sequences)
+        required = {name for assembly in selected for name in assembly}
+        if required - working_sequences.keys() or working_sequences.keys() - protomers.keys():
+            raise ValueError("Mutator working_sequences do not cover the selected protomer identities")
+        if any(not isinstance(working_sequences[name], str) or working_sequences[name] != protomers[name].sequence
+               for name in required):
+            raise ValueError("Mutator working_sequences disagree with the visible Selector protomers")
+        if sequence_binding is not None:
+            if not isinstance(sequence_binding, VisibleSequenceBinding):
+                raise ValueError("Mutator sequence_binding must be a VisibleSequenceBinding")
+            sequence_binding.validate(protomers, working_sequences)
+
     def prepare(original, role):
         active = original if selected == list(original.names) else original.filter_by_oligomer(selected)
-        delivered = run_nested_predocker_on_scores(names, active, input_role=role)
+        delivered = run_nested_predocker_on_scores(names, active, input_role=role) if names else active
         if active is original:
             return delivered
         combined = original.clone()
@@ -79,6 +106,8 @@ def mutation_structure_input(mutator, scores, runtime=None):
             continue
         inputs[source] = original, prepare(original, source)
     for role, (original, prepared) in inputs.items():
+        if not names:
+            continue
         role_assemblies = [name for name in selected if name in original.names]
         paths = {name: (original.complex_paths or {}).get(name) for name in role_assemblies}
         if any(path is None for path in paths.values()) or not set(paths) <= set(prepared.complex_paths or {}):
@@ -99,6 +128,16 @@ def mutation_structure_input(mutator, scores, runtime=None):
                 previous = Path(record.output_path).absolute()
             if previous != Path(prepared.complex_paths[assembly]).absolute():
                 raise ValueError(f"{assembly}: Mutator coordinates bypass the last Predocker")
+    if working_sequences is not None:
+        from astrolabe.mutators.structure_sync import synchronize_working_structure_scores
+
+        for role, (original, prepared) in inputs.items():
+            inputs[role] = original, synchronize_working_structure_scores(
+                prepared, protomers, [name for name in selected if name in prepared.names],
+                working_sequences=working_sequences, sequence_binding=sequence_binding,
+                input_role=role, runtime=runtime,
+            )
+    primary = inputs["primary"][1]
     token = _PREPARED_INPUT.set((names, inputs))
     try:
         yield primary
@@ -196,7 +235,7 @@ def _resolve_supplemental_structure_scores(
 ) -> Scores:
     active = _PREPARED_INPUT.get()
     if active is not None and source in active[1]:
-        return active[1][source][0]
+        return active[1][source][1]
     references = global_config.initializer_state.structure_references
     reference = references.resolve(source)
     scores = reference.scores()

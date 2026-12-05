@@ -39,8 +39,8 @@ mutator:
       mutation_method: frequency_adjusted
       select_positions: random
     ligand_mpnn_refine:
-      _type: LigandMPNN
-      model_type: protein_mpnn
+      _type: mpnn
+      backend: proteinmpnn
       temperature: 0.3
       predocker: ["symmetry"]
 

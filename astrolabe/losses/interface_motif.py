@@ -66,6 +66,8 @@ def reference_interface_positions(reference_complex, reference_binder_chain='A',
 
 
 @loss_registry.register(
+    result_scope="object",
+    unit="angstrom",
     name='interface_motif_rmsd',
     required_params=['reference_complex', 'binder_chain'],
     optional_params=['reference_binder_chain', 'reference_target_chains', 'contact_cutoff', 'selector'],
@@ -114,6 +116,8 @@ def interface_motif_rmsd(eval_result, reference_complex, binder_chain,
 
 
 @loss_registry.register(
+    result_scope="object",
+    unit="dimensionless",
     name='interface_motif_rmsd_norm',
     required_params=['reference_complex', 'binder_chain'],
     optional_params=['reference_binder_chain', 'reference_target_chains', 'contact_cutoff', 'best', 'worst', 'selector'],

@@ -278,7 +278,8 @@ def validate_task_config(cfg, *, raw, resolve_environment=True, require_inputs=F
 
     stages = mapping("stages", nullable=True)
     default = selected("stages", "default")
-    if sequence_driven and not isinstance(default, Mapping):
+    needs_default_stage = sequence_driven and algorithm != "rna_beam"
+    if needs_default_stage and not isinstance(default, Mapping):
         required_errors.append("stages.default: required for a built-in sequence-driven workflow")
     default = default if isinstance(default, Mapping) else {}
     for name in stages:
@@ -319,8 +320,25 @@ def validate_task_config(cfg, *, raw, resolve_environment=True, require_inputs=F
         if isinstance(mutation_num, bool):
             fail(f"{prefix}.mutation_num", "expected numeric count or percentage, not boolean")
         evaluator = read("stages", name, "evaluator")
-        if evaluator is not _MISSING and evaluator is not None and (not isinstance(evaluator, str) or not evaluator.strip()):
-            fail(f"{prefix}.evaluator", "expected a non-empty evaluator alias string")
+        if evaluator is not _MISSING and evaluator is not None:
+            if is_list(evaluator):
+                seen_aliases = set()
+                evaluator_terms = read("evaluator", "evaluator_terms")
+                enabled = read("evaluator", "enabled_aliases")
+                for index, alias in enumerate(evaluator):
+                    path = f"{prefix}.evaluator.{index}"
+                    if not isinstance(alias, str) or not alias.strip():
+                        fail(path, "expected a non-empty evaluator alias string")
+                        continue
+                    if alias in seen_aliases:
+                        fail(path, f"duplicate evaluator alias {alias!r}")
+                    seen_aliases.add(alias)
+                    if not isinstance(evaluator_terms, Mapping) or evaluator_terms.get(alias) is None:
+                        fail(path, f"undefined/disabled evaluator alias {alias!r}")
+                    if is_list(enabled) and alias not in enabled:
+                        fail(path, f"evaluator alias {alias!r} is not enabled")
+            elif not isinstance(evaluator, str) or not evaluator.strip():
+                fail(f"{prefix}.evaluator", "expected a non-empty evaluator alias string or list")
         weights = stage.get("mutator_weights", _MISSING)
         if weights is _MISSING or weights is None:
             continue
@@ -400,6 +418,8 @@ def validate_task_config(cfg, *, raw, resolve_environment=True, require_inputs=F
                 fail("search.resume", "requires exactly one repeat")
     isolated = algorithm == "protein_beam"
     if isolated:
+        from astrolabe.protein_beam import _COMMON_BEAM_CONTROLS
+
         execution = read("search", "execution")
         if execution is _MISSING:
             if "execution" not in search.keys():
@@ -427,15 +447,14 @@ def validate_task_config(cfg, *, raw, resolve_environment=True, require_inputs=F
         if read("search", "execution", "retry_interrupted") is True and read("search", "execution", "resume") is not True:
             fail("search.execution.retry_interrupted", "requires search.execution.resume=true")
         socket = read("search", "execution", "socket_path")
-        if require_inputs and socket is None:
-            fail("search.execution.socket_path", "required non-empty socket path for an actual protein_beam run")
-        elif socket is not _MISSING and socket is not None and (not isinstance(socket, str) or not socket.strip()):
-            fail("search.execution.socket_path", "expected a non-empty socket path or null before service binding")
+        if socket is not _MISSING and socket is not None and (not isinstance(socket, str) or not socket.strip()):
+            fail("search.execution.socket_path", "expected a non-empty socket path or null for a private owner")
         settings = mapping("protein_beam", nullable=True)
         for key in ("width", "proposals_per_parent", "max_evaluations", "max_generations", "max_total_mutations", "proposal_batch_size", "workers", "in_flight"):
-            value = read("protein_beam", key)
+            source = "search" if key in _COMMON_BEAM_CONTROLS and key in search else "protein_beam"
+            value = read(source, key)
             if value is not None or key in {"width", "proposals_per_parent", "max_evaluations", "workers", "in_flight"}:
-                number(value, f"protein_beam.{key}", minimum=1, integer=True)
+                number(value, f"{source}.{key}", minimum=1, integer=True)
         boolean(read("protein_beam", "pipeline_proposals"), "protein_beam.pipeline_proposals")
         for key, supported in (("selection", {"weighted", "pareto"}), ("holes_ranking", {"raw_sum", "per_atom"})):
             value = read("protein_beam", key)

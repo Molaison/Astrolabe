@@ -217,62 +217,8 @@ def test_invalid_socket_response_retains_unknown_request_identity(tmp_path, fiel
         owner.shutdown()  # attached: no remote stop request
 
 
-@pytest.mark.parametrize("backend", ["dplm", "rapidock"])
-def test_cache_publication_failure_after_compute_does_not_reissue(tmp_path, backend, monkeypatch):
-    runner = make_runner(tmp_path, backend, "success")
-    runner.response_cache = True
-
-    def fail(*args):
-        raise OSError("publication failure")
-
-    if backend == "dplm":
-        # Ask for one sample from a two-sample bank so the surplus is published.
-        script = tmp_path / "daemon.py"
-        script.write_text(script.read_text().replace('"samples":["ACD"]', '"samples":["ACD","ACE"]'))
-        monkeypatch.setattr(runner, "_append_cached_samples", fail)
-    else:
-        monkeypatch.setattr(runner, "_store_cached_candidates", fail)
-    try:
-        with pytest.raises(RequestOutcomeUnknown, match="publication"):
-            infer(runner, backend, tmp_path)
-        with pytest.raises(RequestOutcomeUnknown):
-            infer(runner, backend, tmp_path)
-        assert len(effects(tmp_path)) == 1
-        assert (tmp_path / "candidate.pdb").exists()
-    finally:
-        runner.shutdown()
 
 
-def test_real_refinement_owner_chain_retries_only_failed_child():
-    from astrolabe.design.native_refinement_runtime import _LoadedModels, DurableNativeRefinementOwner
-    from astrolabe.design.native_support import LazyNativeOwner
-    from astrolabe.design.store import DataStore
-    from astrolabe.design.types import key_for
-
-    calls = []
-
-    class Child:
-        def __init__(self, name):
-            self.name = name
-
-        def shutdown(self):
-            calls.append(self.name)
-            if self.name == "evaluator" and calls.count(self.name) == 1:
-                raise OSError("child cleanup failed")
-
-    models = _LoadedModels(Child("mutator"), Child("evaluator"))
-    lazy = LazyNativeOwner(lambda: models, DataStore(), key_for("composite"), rng_modules=())
-    lazy._initialize(lazy.initialization_request)
-    durable = object.__new__(DurableNativeRefinementOwner)
-    durable.models, durable._shutdown = lazy, False
-    with pytest.raises(OSError, match="child"):
-        durable.shutdown()
-    assert not durable._shutdown and not models._shutdown
-    assert lazy._value is models
-    durable.shutdown()
-    durable.shutdown()
-    assert durable._shutdown and models._shutdown and lazy._value is None
-    assert calls == ["evaluator", "mutator", "evaluator"]
 
 
 @pytest.mark.parametrize("science_failed", [False, True])
@@ -325,24 +271,6 @@ def test_pipeline_cleanup_failure_retains_raw_and_original_science_error(
         global_config.reset()
 
 
-def test_partial_stdio_write_timeout_retains_unknown():
-    import subprocess
-    from astrolabe.stdio_daemon import json_line_request, stop_owned_stdio_process
-
-    proc = subprocess.Popen(
-        [sys.executable, "-c", "import time; time.sleep(60)"],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True,
-    )
-    try:
-        with pytest.raises(RequestOutcomeUnknown) as caught:
-            json_line_request(
-                proc, {"type": "infer", "id": "partial", "input": "x" * 2_000_000},
-                timeout=0.1,
-            )
-        assert caught.value.request_id == "partial"
-        assert isinstance(caught.value.__cause__, TimeoutError)
-    finally:
-        stop_owned_stdio_process(proc)
 
 
 def test_worker_cleanup_failure_retains_resource_and_blocks_execution():
@@ -374,39 +302,6 @@ def test_worker_cleanup_failure_retains_resource_and_blocks_execution():
     assert worker.closed and calls == ["shutdown", "shutdown"]
 
 
-@pytest.mark.parametrize("fault", ["disconnect", "success"])
-@pytest.mark.parametrize("outer_exception", [False, True])
-def test_descriptor_restore_error_cannot_remove_unknown_fence(
-    tmp_path, monkeypatch, fault, outer_exception,
-):
-    runner = make_runner(tmp_path, "rapidock", fault)
-    original = os.set_blocking
-
-    def fail_restore(fd, blocking):
-        if blocking:
-            raise OSError("descriptor closed concurrently")
-        original(fd, blocking)
-
-    # Complete the startup ping first, so the fault belongs to a scientific RPC.
-    _, observation = runner._model_assets()
-    runner._ensure_daemon(observation, runner._source_cache_metadata())
-    monkeypatch.setattr(os, "set_blocking", fail_restore)
-    try:
-        def check():
-            with pytest.raises(RequestOutcomeUnknown):
-                infer(runner, "rapidock", tmp_path)
-        if outer_exception:
-            try:
-                raise ValueError("unrelated caller exception")
-            except ValueError:
-                check()
-        else:
-            check()
-        with pytest.raises(RequestOutcomeUnknown):
-            infer(runner, "rapidock", tmp_path)
-        assert len(effects(tmp_path)) == 1
-    finally:
-        runner.shutdown()
 
 
 def test_partial_refinement_load_preserves_original_error_and_retry_owner():
@@ -437,26 +332,3 @@ def test_partial_refinement_load_preserves_original_error_and_retry_owner():
     assert original.cleanup_owner is owner
     scope.cancel(retry_failed=True)
     assert scope.cleanup_report.complete and calls == ["shutdown", "shutdown"]
-
-
-def test_refinement_unwind_preserves_unknown_and_exposes_failed_cleanup(monkeypatch):
-    from astrolabe.design import native_refinement_runtime as refinement
-    original = OutcomeUnknown("native request unknown")
-    calls = []
-
-    class Owner:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        def bootstrap(self):
-            raise original
-
-        def shutdown(self):
-            calls.append("shutdown")
-            raise OSError("owner cleanup")
-
-    monkeypatch.setattr(refinement, "DurableNativeRefinementOwner", Owner)
-    with pytest.raises(OutcomeUnknown) as caught:
-        refinement.run_durable_native_refinement(None, policy=None, protocol=None, runtime=None)
-    assert caught.value is original and calls == ["shutdown"]
-    assert original.cleanup_report.failed

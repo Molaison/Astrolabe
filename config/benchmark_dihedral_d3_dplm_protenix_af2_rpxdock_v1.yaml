@@ -51,8 +51,8 @@ mutator:
       _type: DPLM
       temperature: 1
     mpnn_dn:
-      _type: LigandMPNN
-      model_type: soluble_mpnn
+      _type: mpnn
+      backend: solublempnn
       temperature: 0.30
       predocker: ["allala", "symmetry"]
 

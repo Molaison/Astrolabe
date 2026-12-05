@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 _SCHEMA = "astrolabe.design.native-scores-envelope/v2"
 _FIELDS_SCHEMA = "astrolabe.design.native-scores-fields/v2"
 _SCOPED_FIELD = "scoped_score_contract"
-_SCOPED_SCHEMA = "astrolabe.scores/scoped-v1"
+_SCOPED_SCHEMA = "astrolabe.scores/scoped-v2"
 _FROZEN_AF3_FIELD = "frozen_af3_raw"
 _FROZEN_AF3_ADDENDUM_FIELD = "frozen_af3_addendum"
 _FROZEN_AF3_REGION_FIELD = "frozen_af3_region_ipsae2"
@@ -396,7 +396,10 @@ def _encode_value(
                 entries.append([key, _encode_value(item, data, active)])
             return {"$dict": entries}
 
-    from astrolabe.evaluators.scores import ScoreArtifact, Scores
+    from astrolabe.evaluators.scores import ScoreArtifact, Scores, SourceStructure
+
+    if type(value) is SourceStructure:
+        value.verify()
 
     if type(value) is ScoreArtifact:
         content = data.put(Path(value.path).read_bytes(), NATIVE_STRUCTURE_BYTES_CODEC)
@@ -470,7 +473,7 @@ def _evaluator_evidence_types():
     from astrolabe.evaluators import contract, scores
 
     for module, names in ((contract, ("Axis", "CoordinateLabel", "Metric", "SampleKey")),
-                          (scores, ("ScoreOrigin", "ScoreObservation", "OverallScores", "PerResidueScores", "ResiduePairScores"))):
+                          (scores, ("ScoreOrigin", "ScoreObservation", "OverallScores", "PerResidueScores", "ResiduePairScores", "SourceStructure"))):
         types.update({name: getattr(module, name) for name in names})
     return types
 
@@ -687,11 +690,18 @@ def _decode_value(
         if kind == "EvaluationRecord":
             prior = expected - {"scoped_scalars"}
             allowed.extend((prior, prior - {"evaluator_alias", "scalar_scores"}))
+            # Pre-publication snapshots retain unknown PAE correspondence.
+            allowed.append(prior - {"evaluator_alias", "scalar_scores", "pae_publication"})
         elif kind == "DerivedStructure":
             allowed.append(_LEGACY_DERIVED_STRUCTURE_FIELDS)
             allowed.append(expected | {"detail"})
         elif kind == "ScoreOrigin":
             allowed.append(expected - {"publication_id"})
+        elif kind == "Metric":
+            allowed.append(expected - {"definition"})
+        elif kind == "ScoreObservation":
+            allowed.append(expected - {"producer_kind", "candidate_id", "proposal_id", "reduction",
+                                       "availability", "input_origins"})
         if not isinstance(members, dict) or set(members) not in allowed:
             raise ValueError("evaluator evidence fields changed")
         if kind == "DerivedStructure" and "detail" in members:
@@ -811,6 +821,7 @@ def snapshot_scores(
         "sample_artifacts": scores.artifacts.samples,
         "selected_predictions": scores.artifacts.selected_predictions,
         "structure_origins": scores.artifacts.origins,
+        "structure_sources": scores.artifacts.sources,
     }))
     extensions.sort(key=lambda item: item[0])
     poses = scores.artifacts.poses
@@ -1007,8 +1018,9 @@ def _restore_scores(
         expected = {"schema", "overall", "per_residue", "residue_pair", "origins", "availability",
                     "sample_artifacts", "selected_predictions"}
         if (not isinstance(scoped, dict)
-                or set(scoped) not in (expected, expected | {"structure_origins"})
-                or scoped["schema"] != _SCOPED_SCHEMA):
+                or not expected <= set(scoped)
+                or set(scoped) - expected - {"structure_origins", "structure_sources"}
+                or scoped["schema"] not in {"astrolabe.scores/scoped-v1", _SCOPED_SCHEMA}):
             raise ValueError("Invalid scoped score contract wire metadata")
 
     if preserve_paths:
@@ -1063,7 +1075,7 @@ def _restore_scores(
             residue_pair=scoped["residue_pair"], origins=scoped["origins"],
             availability={(metric, subject): status for metric, subject, status in scoped["availability"]},
             artifacts=ScoreArtifacts(values["complex_paths"], values["complex_poses"], scoped["sample_artifacts"], scoped["selected_predictions"],
-                                     scoped.get("structure_origins", {})),
+                                     scoped.get("structure_origins", {}), scoped.get("structure_sources", ())),
             **evidence,
         )
     for row in extensions:

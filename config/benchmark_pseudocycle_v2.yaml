@@ -35,8 +35,8 @@ mutator:
       mutation_method: frequency_adjusted
       select_positions: random
     ligand_mpnn_refine:
-      _type: LigandMPNN
-      model_type: soluble_mpnn
+      _type: mpnn
+      backend: solublempnn
       temperature: 0.3
       predocker: ["symmetry"]
 

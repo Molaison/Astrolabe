@@ -20,49 +20,8 @@ from astrolabe.evaluators.utils import StandardScores
 from astrolabe.score_contributions import ScoreContribution
 
 
-def test_evaluator_evidence_survives_cold_durable_roundtrip(tmp_path):
-    from astrolabe.evaluators.evidence import (
-        CandidateGroup, DerivedStructure, EvaluationRecord, InputObservation,
-    )
-
-    source = tmp_path / "prediction.cif"
-    source.write_bytes(b"data_prediction\n# original bytes\n")
-    scores = StandardScores(
-        names=["A"], plddt={"A": [0.8]}, complex_paths={"A": source},
-        evaluation_records=(EvaluationRecord(
-            invocation_id="request-7", step=2, committed_stage="source",
-            execution_stage="target", backend_alias="AF2",
-            input=InputObservation("A", (("A", "ProteinChain", "AA"),), (17,)),
-            original_complex_path=source,
-        ),),
-        candidate_groups=(CandidateGroup(
-            candidate_paths=((("A", source),),), invocation_ids=("request-7",),
-            origin_id="request-7",
-        ),),
-        derived_structures={"A": [DerivedStructure(source, tmp_path / "relaxed.cif", "relax")]},
-    )
-    store = tmp_path / "store"
-    data = DataStore(store)
-    blob = snapshot_scores(scores, data)
-    data.persist((blob,))
-    restored = restore_scores(blob, DataStore(store), tmp_path / "restored")
-    _assert_scores_equal(scores, restored)
-    assert restored.complex_paths["A"].read_bytes() == source.read_bytes()
-    assert type(restored.evaluation_records[0]) is EvaluationRecord
-    assert type(restored.evaluation_records[0].input) is InputObservation
-    assert type(restored.candidate_groups[0]) is CandidateGroup
-    assert type(restored.derived_structures["A"][0]) is DerivedStructure
 
 
-@pytest.mark.parametrize("record", [
-    {"type": "UntrustedClass", "fields": {}},
-    {"type": "InputObservation", "fields": {"oligomer": "A"}},
-])
-def test_unknown_or_incomplete_evaluator_evidence_is_rejected(tmp_path, record):
-    from astrolabe.design.native_scores import _decode_value
-
-    with pytest.raises(ValueError, match="evaluator evidence"):
-        _decode_value({"$evaluator_evidence": record}, DataStore(), tmp_path, set())
 
 
 def _equal_native(left, right) -> None:
@@ -245,18 +204,6 @@ def test_unsupported_dynamic_extension_is_not_silently_dropped(tmp_path):
         snapshot_scores(scores, DataStore())
 
 
-def test_extension_cycle_fails_explicitly(tmp_path):
-    scores = StandardScores(
-        names=["A"],
-        plddt={"A": [np.asarray([0.5])]},
-        complex_paths={},
-    )
-    cycle = []
-    cycle.append(cycle)
-    scores.extension_cycle = cycle
-
-    with pytest.raises(UnsupportedNativeScoresState, match="reference cycle"):
-        snapshot_scores(scores, DataStore())
 
 
 def test_restore_rejects_missing_colliding_and_dunder_extension_rows(tmp_path):

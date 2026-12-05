@@ -6,14 +6,11 @@ defaults:
 - _self_
 
 initializer:
-  # Null mode is compatibility input only; effective configs contain kind.
+  # An unspecified kind selects sequence_sampling with method: random.
+  # Sampling methods: random, aa_set, x_mix, mask_mix, pssm.
   kind: null
-  mode: null
   sampling: null
   generator: null
   mutator: null
-  aa_set: null
-  pssm: null
   dplm_alias: null
-  sequence_designer: null
   structure: null

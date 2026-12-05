@@ -127,7 +127,7 @@ def hotspot(evaluator, alias):
         if chain.sequence is None:
             continue
         if chain.protomer not in masks:
-            protomer = evaluator.context.design_state.protomers.get(chain.protomer)
+            protomer = evaluator.context.protomers.get(chain.protomer)
             if protomer is None:
                 raise ValueError("hotspot() requires Astrolabe segment aliases; use positions() for direct inputs")
             mask = np.asarray(protomer.select_residues_by_alias(alias))
@@ -233,6 +233,10 @@ def interface_energy(evaluator, *, term, source, partner, min_energy, side="sour
 
 
 def bfactor(evaluator, lower_bound=0.0, upper_bound=100.0, *, backend="native"):
+    from astrolabe.selectors.structure import require_bfactor_measurement
+
+    for assembly, path in evaluator.context.structures.items():
+        require_bfactor_measurement(path, evaluation=evaluator.context.evaluation_result, assembly=assembly)
     if bfactor_backend(backend) == ROSETTA:
         return evaluator.local_sites("legacy_bfactor", lower_bound, upper_bound)
     lower_bound = 0.0 if lower_bound is None else lower_bound

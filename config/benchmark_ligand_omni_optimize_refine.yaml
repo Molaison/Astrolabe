@@ -35,15 +35,16 @@ mutator:
   stack_pre_update_max_entropy: null
   mutator_terms:
     LigandMPNN_pocket_unsat_repair:
-      _type: LigandMPNN
+      _type: mpnn
+      backend: ligandmpnn
       temperature: 0.30
       predocker: null
       position_selector: >-
         ligand_unsat(ligand_targets=['B'], distance_min=3.5, distance_max=7.5)
         or ligand_contact(ligand_targets=['B'], distance_min=4.5, distance_max=7.0)
     LigandMPNN_quality_repair:
-      _type: LigandMPNN
-      model_type: soluble_mpnn
+      _type: mpnn
+      backend: solublempnn
       temperature: 0.22
       predocker: null
       position_selector: >-
@@ -51,8 +52,8 @@ mutator:
         or cavity_neighbor(holes_threshold=40.0, neighbor_distance=5.0, method='packstat'))
         and not ligand_contact(ligand_targets=['B'], distance_max=4.5)
     LigandMPNN_surface_cleanup:
-      _type: LigandMPNN
-      model_type: soluble_mpnn
+      _type: mpnn
+      backend: solublempnn
       temperature: 0.30
       predocker: null
       position_selector: >-

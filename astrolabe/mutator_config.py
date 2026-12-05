@@ -57,11 +57,42 @@ PROPOSAL_ADAPTERS = {
 MPNN_BACKENDS = {
     "ligandmpnn": "mpnn",
     "proteinmpnn": "mpnn",
-    "dynamicmpnn": "dynamicmpnn",
+    "solublempnn": "mpnn",
+    "membranempnn": "mpnn",
     "nemo": "nemo",
-    "nampnn": "nampnn",
-    "proton_pottsmpnn": "proton_pottsmpnn",
 }
+MPNN_MODEL_TYPES = {
+    "ligandmpnn": ("ligand_mpnn",),
+    "proteinmpnn": ("protein_mpnn",),
+    "solublempnn": ("soluble_mpnn",),
+    "membranempnn": ("per_residue_label_membrane_mpnn", "global_label_membrane_mpnn"),
+}
+RETIRED_MPNN_TYPES = {
+    "ligandmpnn": "backend: ligandmpnn (or the backend matching the former model_type)",
+    "proteinmpnn": "backend: proteinmpnn",
+    "solublempnn": "backend: solublempnn",
+    "membranempnn": "backend: membranempnn; retain membrane_reference for guided sampling",
+    "nemo": "backend: nemo",
+    "grouped_ligandmpnn": "an explicit backend and supported multistate mode; grouped native scheduling has no equivalent alias",
+    "multistateproteinmpnn": "backend: proteinmpnn and multistate: far_apart",
+    "multistate_proteinmpnn": "backend: proteinmpnn and multistate: far_apart",
+    "faraparttiedmultitargetligandmpnn": "backend: proteinmpnn or solublempnn and multistate: far_apart",
+    "far_apart_tied_multitarget_ligandmpnn": "backend: proteinmpnn or solublempnn and multistate: far_apart",
+}
+
+
+def retired_mpnn_error(kind):
+    return ValueError(
+        f"Mutator _type: {kind} is retired; use _type: mpnn with {RETIRED_MPNN_TYPES[kind]}"
+    )
+
+
+def mutator_sequence_visibility(options, *, alias):
+    """None inherits the entry's sequence view; booleans override per alias."""
+    value = options.get("see_previous_mutations")
+    if value is not None and not isinstance(value, bool):
+        raise ValueError(f"mutator.mutator_terms.{alias}.see_previous_mutations: expected true, false or null")
+    return value
 
 
 def mutator_implementation(term):
@@ -69,50 +100,144 @@ def mutator_implementation(term):
     kind = str(term.get("_type") or "").strip().lower()
     if kind in DISABLED_MUTATOR_TYPES:
         raise ValueError(f"Mutator {kind!r} is disabled")
-    if kind != "mpnn" or term.get("backend") is None:
+    if kind != "mpnn":
         return kind
-    backend = str(term["backend"]).strip().lower()
+    backend = str(term.get("backend") or "").strip().lower()
     if backend in DISABLED_MUTATOR_TYPES:
         raise ValueError(f"Mutator {backend!r} is disabled")
     if backend not in MPNN_BACKENDS:
-        raise ValueError(f"mpnn.backend: expected one of {sorted(MPNN_BACKENDS)}")
+        if backend in {"dynamicmpnn", "nampnn", "proton_pottsmpnn"}:
+            raise ValueError(f"mpnn.backend={backend} is retired; use _type: {backend} with its native options")
+        raise ValueError(f"mpnn.backend: set an explicit backend from {sorted(MPNN_BACKENDS)}")
     implementation = MPNN_BACKENDS[backend]
-    if implementation != "mpnn" and term.get("multistate") is not None:
-        raise ValueError(f"mpnn.backend={backend} does not implement the LigandMPNN multistate switch")
-    if backend == "proteinmpnn" and term.get("model_type") not in (None, "protein_mpnn"):
-        raise ValueError("mpnn.backend=proteinmpnn requires model_type: protein_mpnn")
-    if backend == "ligandmpnn" and term.get("model_type") == "protein_mpnn":
-        raise ValueError("mpnn.backend=ligandmpnn conflicts with model_type: protein_mpnn")
-    if backend == "ligandmpnn" and term.get("multistate") == "tied":
-        raise ValueError("mpnn.backend=ligandmpnn does not implement the native ProteinMPNN tied mode")
+    if any(term.get(key) for key in (
+        "transmembrane_buried", "transmembrane_interface",
+        "transmembrane_buried_multi", "transmembrane_interface_multi",
+    )):
+        raise ValueError("MPNN aliases do not consume request-local membrane residue strings; use backend: membranempnn with membrane_label_selectors for native labels or membrane_reference for guided sampling")
+    guided = backend == "membranempnn" and term.get("membrane_reference") not in (None, "")
+    if implementation == "nemo" or guided:
+        if term.get("multistate") is not None:
+            raise ValueError(f"mpnn.backend={backend} does not support multistate in this native sequence mode")
+        if implementation == "nemo" and term.get("model_type") is not None:
+            raise ValueError("mpnn.backend=nemo uses its own checkpoint, not LigandMPNN model_type")
+        if guided:
+            if term.get("model_type") not in (None, "per_residue_label_membrane_mpnn"):
+                raise ValueError("Guided membranempnn requires model_type: per_residue_label_membrane_mpnn")
+            if term.get("global_transmembrane_label"):
+                raise ValueError("Guided membranempnn owns per-residue membrane labels; remove global_transmembrane_label")
+            return "membranempnn"
+        return implementation
+    allowed = MPNN_MODEL_TYPES[backend]
+    if term.get("model_type") not in (None, *allowed):
+        raise ValueError(f"mpnn.backend={backend} requires model_type: {' or '.join(allowed)}")
+    mode = term.get("multistate", "probability")
+    mpnn_mutator_variant(term)
+    if backend != "membranempnn" and any(term.get(key) for key in (
+        "membrane_reference", "membrane_reference_chain", "membrane_rounds",
+        "membrane_selector", "membrane_label", "membrane_label_selectors", "transmembrane_buried",
+        "transmembrane_interface", "global_transmembrane_label",
+    )):
+        raise ValueError(f"mpnn.backend={backend} does not consume membrane labels or guidance; use backend: membranempnn")
+    if backend == "membranempnn" and any(term.get(key) is not None for key in (
+        "membrane_reference_chain", "membrane_rounds",
+    )):
+        raise ValueError("Guided membranempnn options require membrane_reference; omit them for native membrane labels")
+    if backend == "membranempnn":
+        model_type = term.get("model_type") or MPNN_MODEL_TYPES[backend][0]
+        if model_type == "global_label_membrane_mpnn":
+            label = term.get("global_transmembrane_label", 0)
+            if type(label) is not int or label not in (0, 1):
+                raise ValueError("Global-label membranempnn requires integer global_transmembrane_label: 0 (soluble) or 1 (transmembrane)")
+        if model_type == "global_label_membrane_mpnn" and any(term.get(key) for key in (
+            "membrane_selector", "membrane_label_selectors", "transmembrane_buried",
+            "transmembrane_interface", "transmembrane_buried_multi", "transmembrane_interface_multi",
+        )):
+            raise ValueError("Global-label membranempnn does not consume per-residue labels; use model_type: per_residue_label_membrane_mpnn")
+        if model_type == "per_residue_label_membrane_mpnn" and term.get("global_transmembrane_label"):
+            raise ValueError("Per-residue membranempnn does not consume a global label; use model_type: global_label_membrane_mpnn")
+    if mode in {"far_apart", "tied"}:
+        if backend not in {"proteinmpnn", "solublempnn"}:
+            raise ValueError(f"mpnn.backend={backend} does not support multistate: far_apart; use proteinmpnn or solublempnn")
+        return "faraparttiedmultitargetligandmpnn"
+    if mode == "logits" and backend == "membranempnn":
+        raise ValueError("mpnn.backend=membranempnn does not support multistate: logits")
     return implementation
 
 
 def effective_mutator_fields(term):
     """Canonical overrides applied before resolving interpolations."""
+    public = str(term.get("_type") or "").strip().lower()
+    if public in RETIRED_MPNN_TYPES:
+        raise retired_mpnn_error(public)
+    if public == "mpnn" and term.get("multistate") == "tied":
+        raise ValueError("MPNN multistate: tied is retired; use multistate: far_apart with the same backend, state_betas and translation_x")
     kind = mutator_implementation(term)
-    public = str(term.get("_type") or "").strip()
-    fields = {"_type": kind} if kind != public.lower() else {}
-    if kind == "mpnn" and term.get("model_type") is None and (
-        str(term.get("backend")).strip().lower() == "proteinmpnn" or term.get("multistate") == "tied"
-    ):
-        fields["model_type"] = "protein_mpnn"
+    fields = {"_type": kind} if kind != public else {}
+    if public == "mpnn":
+        backend = str(term["backend"]).strip().lower()
+        fields["backend"] = backend
+        if backend in MPNN_MODEL_TYPES:
+            fields["model_type"] = term.get("model_type") or MPNN_MODEL_TYPES[backend][0]
+        if term.get("multistate") == "far_apart":
+            fields["multistate"] = "tied"
     return fields
 
 
 def mpnn_mutator_variant(term):
     """Select the effective canonical MPNN class before native initialization."""
+    if term.get("backend") == "nemo":
+        return "nemo"
+    if term.get("backend") == "membranempnn" and term.get("membrane_reference"):
+        return "membranempnn"
     mode = term.get("multistate", "probability")
     variants = {
         "probability": "ligandmpnn",
         "logits": "mpnn_logits",
+        "far_apart": "multistateproteinmpnn",
         "tied": "multistateproteinmpnn",
     }
     if not isinstance(mode, str) or mode not in variants:
-        raise ValueError("MPNN multistate must be probability, logits or tied.")
-    if mode != "tied" and ("state_betas" in term or "translation_x" in term):
-        raise ValueError("MPNN state_betas and translation_x require multistate: tied.")
+        raise ValueError("MPNN multistate must be probability, logits or far_apart.")
+    if mode not in {"tied", "far_apart"} and ("state_betas" in term or "translation_x" in term):
+        raise ValueError("MPNN state_betas and translation_x require multistate: far_apart.")
+    if mode in {"tied", "far_apart"}:
+        if "state_oligos" in term or "shared_protomer" in term:
+            raise ValueError("MPNN far_apart infers states and the shared protomer from stages.*.oligo; remove state_oligos and shared_protomer")
+        translation = float(term.get("translation_x", 5000.0))
+        if not math.isfinite(translation) or translation < 1000:
+            raise ValueError("MPNN far_apart requires finite translation_x >= 1000 Angstrom")
+        betas = term.get("state_betas")
+        if betas is not None and (not isinstance(betas, Mapping) or not betas or any(
+            not math.isfinite(float(beta)) or float(beta) == 0 for beta in betas.values()
+        )):
+            raise ValueError("MPNN far_apart state_betas must map stage oligos to finite nonzero signed weights")
     return variants[mode]
+
+
+def validate_mpnn_state_contract(state_oligos, state_betas=None):
+    """Return the shared protomer for the native two-state Far apart layout."""
+    if len(state_oligos) != 2 or len(set(state_oligos)) != 2:
+        raise ValueError(
+            "MPNN far_apart requires exactly two distinct non-ignored stage oligos; "
+            f"got {state_oligos!r}"
+        )
+    shared = [
+        protomer for protomer in dict.fromkeys(state_oligos[0])
+        if protomer != "+" and all(oligo.count(protomer) == 1 for oligo in state_oligos)
+    ]
+    if len(shared) != 1:
+        raise ValueError(
+            "MPNN far_apart requires exactly one shared protomer appearing once in each state; "
+            f"oligos={state_oligos!r}, candidates={shared!r}"
+        )
+    if state_betas is not None and set(state_betas) != set(state_oligos):
+        raise ValueError(
+            "MPNN far_apart state_betas keys must match the non-ignored stage oligos; "
+            f"missing={sorted(set(state_oligos) - set(state_betas))!r}, "
+            f"unexpected={sorted(set(state_betas) - set(state_oligos))!r}"
+        )
+    return shared[0]
 
 
 MEMBRANE_SELECTOR_MUTATORS = MPNN_PROPOSAL_TYPES | {"dynamicmpnn"}
@@ -180,8 +305,18 @@ class ProposalBatchConfig:
 
     @classmethod
     def parse(cls, raw):
+        if isinstance(raw, Mapping):
+            retired = sorted(set(raw) & {"rank_by", "rank_temperature"})
+            if raw.get("selection") == "ranked_pool":
+                retired.append("selection: ranked_pool")
+            if retired:
+                raise ValueError(
+                    "mutator.proposal_batch: cross-Mutator ranking is retired; remove "
+                    + ", ".join(retired)
+                    + ". Use mode: pool without ranking to resolve realized proposal overlaps randomly."
+                )
         optional = {"mode", "structure_refs", "commit_probability", "prefetch", "dispatch_count",
-                    "selection", "rank_by", "rank_temperature"}
+                    "selection"}
         if not isinstance(raw, Mapping) or set(raw) - {"count"} - optional:
             raise ValueError(f"mutator.proposal_batch: expected count and optional {', '.join(sorted(optional))}")
         count = raw.get("count")
@@ -211,27 +346,16 @@ class ProposalBatchConfig:
             raise ValueError("mutator.proposal_batch.prefetch: expected true or false")
         if prefetch and (mode != "unordered" or references):
             raise ValueError("mutator.proposal_batch.prefetch: requires unordered mode without structure_refs")
-        selection = raw.get("selection", "ranked_pool" if mode == "pool" or "rank_by" in raw
+        selection = raw.get("selection", "realized" if mode == "pool"
                             else "remaining" if mode == "sequential" else "auto")
-        if selection not in ("auto", "allocated", "remaining", "ranked_pool"):
-            raise ValueError("mutator.proposal_batch.selection: expected auto, allocated, remaining or ranked_pool")
+        if selection not in ("auto", "allocated", "remaining", "realized"):
+            raise ValueError("mutator.proposal_batch.selection: expected auto, allocated, remaining or realized")
         if selection == "remaining" and mode not in ("stack", "sequential"):
             raise ValueError("remaining selection requires an ordered stack")
-        rank_by = raw.get("rank_by", "entropy" if mode == "pool" else None)
-        rank_temperature = raw.get("rank_temperature", 1.0)
-        if selection == "ranked_pool":
-            if mode not in ("unordered", "pool") or references or prefetch:
-                raise ValueError("ranked_pool requires pool/unordered mode without prefetch or structure_refs")
-            if rank_by not in ("entropy", "parent_plddt"):
-                raise ValueError("ranked_pool requires rank_by: entropy or parent_plddt")
-            if type(rank_temperature) not in (int, float) or not math.isfinite(rank_temperature) or rank_temperature <= 0:
-                raise ValueError("rank_temperature must be positive and finite")
-        elif rank_by is not None or "rank_temperature" in raw:
-            raise ValueError("rank_by and rank_temperature apply only to ranked_pool")
-        if mode == "pool" and selection != "ranked_pool":
-            raise ValueError("pool mode requires ranked_pool selection")
-        return cls(count, mode, dict(references), threshold, prefetch, selection, rank_by,
-                   float(rank_temperature), dispatch_count)
+        if selection == "realized" and mode not in ("pool", "unordered"):
+            raise ValueError("realized selection requires pool or unordered mode")
+        return cls(count, mode, dict(references), threshold, prefetch, selection,
+                   dispatch_count=dispatch_count)
 
 
 def ordinary_mutation_mode(mutator):
@@ -249,6 +373,9 @@ def validate_proposal_batch(cfg, stages, terms, evaluator_terms, *,
     mutator = cfg.get("mutator") or {}
     ordinary_mutation_mode(mutator)
     raw = mutator.get("proposal_batch") if isinstance(mutator, Mapping) else None
+    batch = None if raw is None else ProposalBatchConfig.parse(raw)
+    for alias, options in (effective_mutators or {}).items():
+        mutator_sequence_visibility(options, alias=alias)
     exclusive = {
         "nemo": "NeMO",
         "membranempnn": "MembraneMPNN",
@@ -264,18 +391,27 @@ def validate_proposal_batch(cfg, stages, terms, evaluator_terms, *,
             raise ValueError(f"{methods} supports ordinary runs and single proposals, not proposal_batch, typed search or durable recovery")
         if (cfg.get("initializer") or {}).get("sequence_designer") in exclusive_aliases:
             raise ValueError(f"{methods} needs a bound parent sequence and backbone; it cannot initialize sequences")
-        default = stages.get("default") or {}
-        for stage, options in stages.items():
-            if not isinstance(options, Mapping):
+    default = stages.get("default") or {}
+    for stage, options in stages.items():
+        if not isinstance(options, Mapping):
+            continue
+        effective = {**default, **{key: value for key, value in options.items() if value is not None}}
+        aliases = effective.get("mutators") or []
+        aliases = [aliases] if isinstance(aliases, str) else aliases
+        selected = [exclusive_aliases[alias] for alias in aliases if alias in exclusive_aliases]
+        if selected and (len(aliases) != 1 or effective.get("transition_consistency_gate")):
+            raise ValueError(f"stages.{stage}: {selected[0]} requires an exclusive stage without probability blending")
+        for alias in aliases:
+            term = (effective_mutators or {}).get(alias) or terms.get(alias) or {}
+            if term.get("multistate") not in ("far_apart", "tied"):
                 continue
-            effective = {**default, **{key: value for key, value in options.items() if value is not None}}
-            aliases = effective.get("mutators") or []
-            aliases = [aliases] if isinstance(aliases, str) else aliases
-            selected = [exclusive_aliases[alias] for alias in aliases if alias in exclusive_aliases]
-            if not selected:
-                continue
-            if len(aliases) != 1 or effective.get("transition_consistency_gate"):
-                raise ValueError(f"stages.{stage}: {selected[0]} requires an exclusive stage without probability blending")
+            marked = effective.get("oligo") or []
+            states = [oligo.removeprefix("-") for oligo in marked if not oligo.startswith("~")]
+            betas = term.get("state_betas")
+            validate_mpnn_state_contract(states, betas)
+            negative = {oligo[1:] for oligo in marked if oligo.startswith("-")}
+            if betas is not None and any((float(betas[state]) < 0) != (state in negative) for state in states):
+                raise ValueError(f"stages.{stage}: MPNN far_apart state_betas signs must match '-' negative-design markers")
     if raw is None:
         for alias, term in (effective_mutators or {}).items():
             if mutator_implementation(term) == "vdm_pair" and (term.get("parameters") or {}).get("sample_bank"):
@@ -283,13 +419,36 @@ def validate_proposal_batch(cfg, stages, terms, evaluator_terms, *,
             if _uses_placed_residues(term):
                 raise ValueError(f"{alias!r} requires a stack to consume an upstream placement")
         return
-    batch = ProposalBatchConfig.parse(raw)
     if batch.prefetch and cfg.get("proposal_only"):
         raise ValueError("mutator.proposal_batch.prefetch: requires an ordinary Trial with an Evaluator")
     if batch.dispatch_count > 1 and cfg.get("proposal_only"):
         raise ValueError("mutator.proposal_batch.dispatch_count > 1 requires an ordinary Trial with an Evaluator")
-    if cfg.get("search") is not None:
-        raise ValueError("mutator.proposal_batch: explicit search is not supported")
+    search = cfg.get("search")
+    if search is not None:
+        algorithm = search.get("algorithm") if isinstance(search, Mapping) else None
+        if algorithm not in {"beam", "feynman_kac", "mcts"}:
+            raise ValueError(
+                "mutator.proposal_batch: explicit search requires beam, feynman_kac or mcts"
+            )
+        if batch.prefetch or batch.dispatch_count != 1:
+            raise ValueError(
+                "Branch search owns candidate prefetch/dispatch: use search.proposal_batch_size "
+                "and search.execution.in_flight; proposal_batch.prefetch must be false "
+                "and dispatch_count must be 1"
+            )
+        if batch.count > 1 and search.get("resume", False):
+            raise ValueError(
+                "mutator.proposal_batch.count > 1 cannot resume a configured branching search"
+            )
+        if batch.count > 1:
+            execution = search.get("execution", {})
+            if not isinstance(execution, Mapping):
+                raise ValueError("search.execution must be a mapping")
+            if execution.get("async_mutator", False) or execution.get("reuse_durable_closures", False):
+                raise ValueError(
+                    "mutator.proposal_batch.count > 1 requires synchronous proposal "
+                    "production without durable closure reuse; isolated Evaluator/Score workers are supported"
+                )
     if cfg.get("recovery") is not None:
         from astrolabe.design.trajectory_recovery import validate_trajectory_recovery
 
@@ -325,21 +484,24 @@ def supports_ranked_pool(kind, *, pair_count=None):
 
 def _validate_batch_stage(batch, mutator, stage, terms, evaluator_terms, effective_mutators,
                           effective_evaluators, *, trajectory):
+    from astrolabe.evaluators.aggregation import evaluator_aliases
+
     if stage.get("transition_consistency_gate"):
         raise ValueError("mutator.proposal_batch: stack pre-update, state diagnostics and transition gates are not supported")
     aliases = stage.get("mutators") or []
     aliases = [aliases] if isinstance(aliases, str) else aliases
     kinds = [mutator_implementation(terms.get(alias) or {}) for alias in aliases if isinstance(alias, str)]
-    if batch.selection in {"remaining", "ranked_pool"} and len(aliases) > 1 and stage.get("mutator_weights") is not None:
+    if batch.selection in {"remaining", "realized"} and len(aliases) > 1 and stage.get("mutator_weights") is not None:
         raise ValueError(f"{batch.selection} does not accept per-alias mutation quotas")
-    evaluator_alias = stage.get("evaluator")
+    selected_evaluators = evaluator_aliases(stage.get("evaluator"))
+    evaluator_alias = selected_evaluators[0] if len(selected_evaluators) == 1 else None
     evaluator = evaluator_terms.get(evaluator_alias) or {}
     evaluator_kind = str(evaluator.get("_type", "")).strip().lower()
-    if batch.dispatch_count > 1 and evaluator_kind not in {
+    if batch.dispatch_count > 1 and selected_evaluators and evaluator_kind not in {
         "sequence", "generated_structure", "dummy",
     }:
-        raise ValueError("mutator.proposal_batch.dispatch_count > 1 requires Sequence, GeneratedStructure "
-                         "or Dummy in every stage")
+        raise ValueError("mutator.proposal_batch.dispatch_count > 1 requires evaluator: [], "
+                         "generated_structure or dummy in every stage")
     if trajectory and evaluator_kind == "generated_structure" and kinds != ["rfd4"]:
         raise ValueError("generated_structure Trial needs an exclusive RFD4 producer for every candidate")
     references_in_use = set()
@@ -378,8 +540,6 @@ def _validate_batch_stage(batch, mutator, stage, terms, evaluator_terms, effecti
                 raise ValueError("vdm_pair sample_bank needs Proton to consume the selected placement's structure")
         if kind == "rfd4" and len(aliases) != 1:
             raise ValueError("RFD4 is an exclusive native generator; it cannot mix with other Mutators in a stage")
-        if batch.selection == "ranked_pool" and not supports_ranked_pool(kind, pair_count=term.get("pair_count")):
-            raise ValueError("ranked_pool cannot split generation or dependent proposals; standalone vdM requires pair_count")
         if kind == "vdm_ligand" and (
             batch.mode not in ("stack", "sequential") or len(aliases) != 1 or term.get("multi_site") is not True
         ):

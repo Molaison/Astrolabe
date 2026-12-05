@@ -111,6 +111,7 @@ def _interface_feedback_scores(
     optional_params=["hbond_energy_cutoff", "interface_distance", "buried_sasa_cutoff", "sasa_probe_radius", "left", "right"],
     description="Rosetta whole-group shape complementarity scalar; measured empty interface is zero",
     supports_oligomer_specific=True,
+    result_scope="object",
 )
 def interface_shape_complementarity(eval_result, binder_chains, target_chains, **options):
     return _interface_feedback_scores(
@@ -124,6 +125,7 @@ def interface_shape_complementarity(eval_result, binder_chains, target_chains, *
     optional_params=["hbond_energy_cutoff", "interface_distance", "buried_sasa_cutoff", "sasa_probe_radius", "left", "right"],
     description="Count qualifying Rosetta HBondSet donor-H/acceptor observations across binder/target groups once each; no per-residue double counting",
     supports_oligomer_specific=True,
+    result_scope="object", unit="count",
 )
 def interface_hbond_count(eval_result, binder_chains, target_chains, **options):
     return _interface_feedback_scores(
@@ -137,6 +139,7 @@ def interface_hbond_count(eval_result, binder_chains, target_chains, **options):
     optional_params=["hbond_energy_cutoff", "interface_distance", "buried_sasa_cutoff", "sasa_probe_radius", "empty_interface_score", "left", "right"],
     description="Interface polar heavy-atom fraction with any actual qualifying HB, including same-chain; not valence-complete saturation; empty denominator maps to configurable objective-only score, default 0",
     supports_oligomer_specific=True,
+    result_scope="object", unit="dimensionless",
 )
 def interface_polar_satisfaction(eval_result, binder_chains, target_chains, empty_interface_score=0.0, **options):
     """Map an undefined raw fraction only for the objective. None requests an error."""
@@ -152,6 +155,7 @@ def interface_polar_satisfaction(eval_result, binder_chains, target_chains, empt
     optional_params=["hbond_energy_cutoff", "interface_distance", "buried_sasa_cutoff", "sasa_probe_radius", "left", "right"],
     description="Signed ref2015 crossgroup EnergyGraph pair-energy sum; excludes long-range/nonpair terms; not binding ddG",
     supports_oligomer_specific=True,
+    result_scope="object",
 )
 def short_range_interface_pair_energy(eval_result, binder_chains, target_chains, left=None, right=None, **options):
     return _interface_feedback_scores(

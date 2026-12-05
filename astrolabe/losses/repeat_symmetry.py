@@ -5,7 +5,6 @@ import os
 import re
 import shutil
 import subprocess
-import warnings
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -200,19 +199,15 @@ def ananas_rmsd_wrapper(
         )
 
     try:
-        return _parse_ananas_rmsd(result.stdout or "")
+        rmsd_value = _parse_ananas_rmsd(result.stdout or "")
+        if not math.isfinite(rmsd_value) or rmsd_value < 0:
+            raise ValueError("AnAnaS RMSD must be finite and nonnegative")
+        return rmsd_value
     except ValueError as exc:
-        if missing_rmsd is not None:
-            warnings.warn(
-                "AnAnaS did not report a parseable RMSD for "
-                f"{structure_path} with group {symmetry_group}; using {missing_rmsd}.",
-                RuntimeWarning,
-                stacklevel=2,
-            )
-            return float(missing_rmsd)
         raise RuntimeError(
-            f"AnAnaS output did not contain a parseable RMSD for {structure_path} "
-            f"with group {symmetry_group}. stdout: {_tail(result.stdout)}"
+            f"AnAnaS output did not contain a finite, nonnegative RMSD for {structure_path} "
+            f"with group {symmetry_group}; missing_rmsd={missing_rmsd!r} cannot replace "
+            f"an unavailable measurement. stdout: {_tail(result.stdout)}"
         ) from exc
 
 
@@ -380,7 +375,7 @@ def _residue_pair_contact_count(
     coords_a, residue_idx_a = _chain_contact_metric_inputs(residues_a, atom_mode=atom_mode)
     coords_b, residue_idx_b = _chain_contact_metric_inputs(residues_b, atom_mode=atom_mode)
     if coords_a.size == 0 or coords_b.size == 0:
-        return 0
+        raise ValueError("Paired contact count requires selected atom coordinates in both chains")
     tree_a = cKDTree(coords_a)
     tree_b = cKDTree(coords_b)
     raw_pairs = tree_a.query_ball_tree(tree_b, r=float(cutoff))
@@ -402,7 +397,7 @@ def _minimum_interchain_atom_distance(
     coords_a, _ = _chain_contact_metric_inputs(residues_a, atom_mode=atom_mode)
     coords_b, _ = _chain_contact_metric_inputs(residues_b, atom_mode=atom_mode)
     if coords_a.size == 0 or coords_b.size == 0:
-        return math.inf
+        raise ValueError("Paired atom distance requires selected atom coordinates in both chains")
     tree_a = cKDTree(coords_a)
     dists, _ = tree_a.query(coords_b, k=1)
     return float(np.min(np.asarray(dists, dtype=np.float64)))
@@ -524,6 +519,7 @@ def _pseudocycle_metrics(
     optional_params=["included_protomer", "selector"],
     description="Mean pairwise CA RMSD between internally repeated units after Kabsch alignment.",
     supports_oligomer_specific=True,
+    result_scope="object", unit="angstrom",
 )
 def repeat_unit_rmsd_raw(eval_result, included_protomer=None, selector=None):
     scores: dict[str, float] = {}
@@ -538,6 +534,7 @@ def repeat_unit_rmsd_raw(eval_result, included_protomer=None, selector=None):
     optional_params=["included_protomer", "best", "worst", "selector"],
     description="Normalized internal repeat quality in [0,1]; higher is better.",
     supports_oligomer_specific=True,
+    result_scope="object", unit="dimensionless",
 )
 def repeat_unit_rmsd_norm(eval_result, included_protomer=None, best=0.0, worst=1.0, selector=None):
     raw = repeat_unit_rmsd_raw(eval_result, included_protomer=included_protomer, selector=selector)
@@ -552,6 +549,7 @@ def repeat_unit_rmsd_norm(eval_result, included_protomer=None, best=0.0, worst=1
     optional_params=["included_protomer", "selector"],
     description="Absolute deviation (degrees) from ideal 360/N repeat rotation for pseudocycles.",
     supports_oligomer_specific=True,
+    result_scope="object", unit="degree",
 )
 def pseudocycle_rotation_raw(eval_result, included_protomer=None, selector=None):
     scores: dict[str, float] = {}
@@ -566,6 +564,7 @@ def pseudocycle_rotation_raw(eval_result, included_protomer=None, selector=None)
     optional_params=["included_protomer", "best", "worst", "selector"],
     description="Normalized pseudocycle rotation quality in [0,1]; higher is better.",
     supports_oligomer_specific=True,
+    result_scope="object", unit="dimensionless",
 )
 def pseudocycle_rotation_norm(
     eval_result,
@@ -586,6 +585,7 @@ def pseudocycle_rotation_norm(
     optional_params=["included_protomer", "selector"],
     description="Absolute screw-axis rise (Angstrom) for pseudocycle closure.",
     supports_oligomer_specific=True,
+    result_scope="object", unit="angstrom",
 )
 def pseudocycle_rise_raw(eval_result, included_protomer=None, selector=None):
     scores: dict[str, float] = {}
@@ -600,6 +600,7 @@ def pseudocycle_rise_raw(eval_result, included_protomer=None, selector=None):
     optional_params=["included_protomer", "best", "worst", "selector"],
     description="Normalized pseudocycle rise quality in [0,1]; higher is better.",
     supports_oligomer_specific=True,
+    result_scope="object", unit="dimensionless",
 )
 def pseudocycle_rise_norm(
     eval_result,
@@ -649,6 +650,7 @@ def _pseudocycle_closure_bad(
     ],
     description="Paper-style pseudocycle closure score where 0 is best.",
     supports_oligomer_specific=True,
+    result_scope="object", unit="dimensionless",
 )
 def pseudocycle_closure_raw(
     eval_result,
@@ -685,6 +687,7 @@ def pseudocycle_closure_raw(
     ],
     description="Normalized pseudocycle closure quality in [0,1]; higher is better.",
     supports_oligomer_specific=True,
+    result_scope="object", unit="dimensionless",
 )
 def pseudocycle_closure_norm(
     eval_result,
@@ -712,6 +715,7 @@ def pseudocycle_closure_norm(
     optional_params=["point_group", "order", "selector"],
     description="Point-group orbit CA RMSD in Angstrom after fitting a Cn/Dn ideal operator layout.",
     supports_oligomer_specific=True,
+    result_scope="object", unit="angstrom",
 )
 def point_group_orbit_rmsd_raw(eval_result, point_group="C", order=None, selector=None):
     scores: dict[str, float] = {}
@@ -730,6 +734,7 @@ def point_group_orbit_rmsd_raw(eval_result, point_group="C", order=None, selecto
     optional_params=["point_group", "order", "selector"],
     description="Point-group orbit CA RMSD divided by assembly radius for Cn/Dn assemblies.",
     supports_oligomer_specific=True,
+    result_scope="object", unit="dimensionless",
 )
 def point_group_orbit_rmsd_ratio(eval_result, point_group="C", order=None, selector=None):
     scores: dict[str, float] = {}
@@ -748,6 +753,7 @@ def point_group_orbit_rmsd_ratio(eval_result, point_group="C", order=None, selec
     optional_params=["point_group", "order", "selector"],
     description="Mean protomer orientation residual in degrees against fitted Cn/Dn operators.",
     supports_oligomer_specific=True,
+    result_scope="object", unit="degree",
 )
 def point_group_rotation_raw(eval_result, point_group="C", order=None, selector=None):
     scores: dict[str, float] = {}
@@ -775,6 +781,7 @@ def point_group_rotation_raw(eval_result, point_group="C", order=None, selector=
     ],
     description="Combined Cn/Dn point-group quality in [0,1] from orbit RMSD ratio and orientation residual.",
     supports_oligomer_specific=True,
+    result_scope="object", unit="dimensionless",
 )
 def point_group_symmetry_norm(
     eval_result,
@@ -816,6 +823,7 @@ def point_group_symmetry_norm(
     optional_params=["point_group", "order", "ananas_path", "timeout_s", "missing_rmsd", "selector"],
     description="AnAnaS symmetry RMSD for a requested Cn/Dn point group.",
     supports_oligomer_specific=True,
+    result_scope="object",
 )
 def ananas_rmsd_raw(
     eval_result,
@@ -886,6 +894,7 @@ def _write_ananas_selection(scope, path):
     optional_params=["point_group", "order", "ananas_path", "timeout_s", "best", "worst", "missing_rmsd", "selector"],
     description="Normalized AnAnaS symmetry RMSD in [0,1]; higher is better.",
     supports_oligomer_specific=True,
+    result_scope="object", unit="dimensionless",
 )
 def ananas_rmsd_norm(
     eval_result,
@@ -918,6 +927,7 @@ def ananas_rmsd_norm(
     optional_params=["order", "selector"],
     description="Dn adjacent-ring COM distance coefficient of variation.",
     supports_oligomer_specific=True,
+    result_scope="object", unit="dimensionless",
 )
 def dihedral_ring_sep_cv_raw(eval_result, order=None, selector=None):
     scores: dict[str, float] = {}
@@ -945,6 +955,7 @@ def dihedral_ring_sep_cv_raw(eval_result, order=None, selector=None):
     optional_params=["order", "selector"],
     description="Dn C2-paired COM distance coefficient of variation.",
     supports_oligomer_specific=True,
+    result_scope="object", unit="dimensionless",
 )
 def dihedral_pair_sep_cv_raw(eval_result, order=None, selector=None):
     scores: dict[str, float] = {}
@@ -969,6 +980,7 @@ def dihedral_pair_sep_cv_raw(eval_result, order=None, selector=None):
     optional_params=["order", "contact_cutoff", "atom_mode", "reduction", "selector"],
     description="Residue-pair contact count across Dn C2-paired protomers on evaluator-predicted structures.",
     supports_oligomer_specific=True,
+    result_scope="object", unit="count",
 )
 def dihedral_pair_contact_count_raw(
     eval_result,
@@ -1007,6 +1019,7 @@ def dihedral_pair_contact_count_raw(
     optional_params=["order", "contact_cutoff", "atom_mode", "target", "reduction", "selector"],
     description="Normalized Dn C2-pair contact count in [0,1]; higher rewards paired-chain contact.",
     supports_oligomer_specific=True,
+    result_scope="object", unit="dimensionless",
 )
 def dihedral_pair_contact_count_norm(
     eval_result,
@@ -1039,6 +1052,7 @@ def dihedral_pair_contact_count_norm(
     optional_params=["order", "contact_cutoff", "atom_mode", "min_contacts", "selector"],
     description="Fraction of Dn C2-paired protomer pairs with at least min_contacts residue contacts.",
     supports_oligomer_specific=True,
+    result_scope="object", unit="fraction",
 )
 def dihedral_pair_contact_fraction_raw(
     eval_result,
@@ -1074,6 +1088,7 @@ def dihedral_pair_contact_fraction_raw(
     optional_params=["order", "contact_cutoff", "atom_mode", "min_contacts", "target", "selector"],
     description="Normalized Dn C2-pair interface coverage in [0,1]; higher means more paired interfaces are present.",
     supports_oligomer_specific=True,
+    result_scope="object", unit="dimensionless",
 )
 def dihedral_pair_contact_fraction_norm(
     eval_result,
@@ -1106,6 +1121,7 @@ def dihedral_pair_contact_fraction_norm(
     optional_params=["order", "atom_mode", "reduction", "selector"],
     description="Minimum atom distance across Dn C2-paired protomers on evaluator-predicted structures.",
     supports_oligomer_specific=True,
+    result_scope="object", unit="angstrom",
 )
 def dihedral_pair_min_distance_raw(
     eval_result,
@@ -1127,7 +1143,7 @@ def dihedral_pair_min_distance_raw(
         )
         finite = [float(v) for v in min_distances if math.isfinite(float(v))]
         if not finite:
-            scores[oligo_name] = math.inf
+            raise ValueError(f"No measured paired-chain atom distances for {oligo_name!r}")
         elif reduce_mode == "mean":
             scores[oligo_name] = float(np.mean(np.asarray(finite, dtype=np.float64)))
         elif reduce_mode in {"max", "worst"}:
@@ -1144,6 +1160,7 @@ def dihedral_pair_min_distance_raw(
     optional_params=["order", "atom_mode", "best", "worst", "reduction", "selector"],
     description="Normalized Dn C2-pair atom-distance compactness in [0,1]; higher is closer contact.",
     supports_oligomer_specific=True,
+    result_scope="object", unit="dimensionless",
 )
 def dihedral_pair_min_distance_norm(
     eval_result,
@@ -1172,6 +1189,7 @@ def dihedral_pair_min_distance_norm(
     optional_params=["selector"],
     description="Mean pairwise CA RMSD across heterooligomer shared-core regions after Kabsch alignment.",
     supports_oligomer_specific=True,
+    result_scope="object", unit="angstrom",
 )
 def protomer_rmsd_raw(eval_result, selector=None):
     scores: dict[str, float] = {}
@@ -1198,6 +1216,7 @@ def protomer_rmsd_raw(eval_result, selector=None):
     optional_params=["m", "s", "best", "worst", "selector"],
     description="Normalized shared-core protomer agreement in [0,1]; higher is better.",
     supports_oligomer_specific=True,
+    result_scope="object", unit="dimensionless",
 )
 def protomer_rmsd_norm(eval_result, m=2.0, s=2.0, best=None, worst=None, selector=None):
     raw = protomer_rmsd_raw(eval_result, selector=selector)

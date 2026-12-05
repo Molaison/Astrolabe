@@ -24,12 +24,12 @@ allow_mmcif_pdb_fallback: true
 mutator:
   mutator_terms:
     LigandMPNN_itf:
-      _type: LigandMPNN
+      _type: mpnn
+      backend: ligandmpnn
       temperature: 0.1
       position_selector: interface(interface_distance=10.0)
       fallback_to_all_mutable_if_selector_empty: false
       enforce_mutation_num: true
-      model_type: ligand_mpnn
       ligand_mpnn_use_side_chain_context: 1
       enforce_mutation_distribution: sampling_probs
 evaluator:

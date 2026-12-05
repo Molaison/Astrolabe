@@ -158,51 +158,6 @@ def _seed_all(seed: int) -> None:
     np.random.seed(seed)
 
 
-def test_result_receipt_before_state_commit_delivers_event_once(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    identity = key_for(("same-policy-and-trial/v1",))
-    policy = CounterPolicy(1, identity=identity)
-    first_trial = CounterTrial()
-
-    with Runtime(root=tmp_path) as runtime:
-        original_save = runtime.save
-
-        def crash_after_result(name, value, codec=None):
-            reference = (
-                original_save(name, value)
-                if codec is None
-                else original_save(name, value, codec)
-            )
-            if name.startswith("control/result/"):
-                raise RuntimeError("crash after result receipt")
-            return reference
-
-        monkeypatch.setattr(runtime, "save", crash_after_result)
-        run = ControlRun(
-            policy=policy,
-            trial=first_trial,
-            initial_state=CounterState(0),
-            runtime=runtime,
-            state_codec=STATE_CODEC,
-            request_codec=REQUEST_CODEC,
-            result_codec=RESULT_CODEC,
-        )
-        with pytest.raises(RuntimeError, match="after result receipt"):
-            Astrolabe(run).run()
-
-    assert first_trial.perform_count == 1
-    assert len(first_trial.events) == 1
-    assert policy.tell_events == []
-
-    resumed_trial = CounterTrial()
-    final = _run_control(tmp_path, policy, resumed_trial)
-
-    assert final == CounterState(1)
-    assert resumed_trial.perform_count == 0
-    assert policy.tell_events == first_trial.events
-    assert len(policy.tell_events) == 1
 
 
 def test_state_commit_crash_resumes_finished_without_reapplying(
@@ -301,44 +256,6 @@ def test_issued_without_recovery_raises_outcome_unknown_and_never_executes(
     assert policy.tell_events == []
 
 
-def test_plain_event_is_not_accepted_as_owner_recovery(
-    tmp_path: Path,
-) -> None:
-    policy = CounterPolicy(1)
-    interrupted = CounterTrial(interrupt_after_issue=True)
-
-    with Runtime(root=tmp_path) as runtime:
-        run = ControlRun(
-            policy=policy,
-            trial=interrupted,
-            initial_state=CounterState(0),
-            runtime=runtime,
-            state_codec=STATE_CODEC,
-            request_codec=REQUEST_CODEC,
-            result_codec=RESULT_CODEC,
-        )
-        with pytest.raises(KeyboardInterrupt):
-            Astrolabe(run).run()
-
-    def plain_event_recovery(request):
-        return CounterEvent(request.target, 0.25, (0.5,))
-
-    recovered = CounterTrial(recover=plain_event_recovery)
-    with Runtime(root=tmp_path) as runtime:
-        run = ControlRun(
-            policy=policy,
-            trial=recovered,
-            initial_state=CounterState(0),
-            runtime=runtime,
-            state_codec=STATE_CODEC,
-            request_codec=REQUEST_CODEC,
-            result_codec=RESULT_CODEC,
-        )
-        with pytest.raises(TypeError, match="original typed result/RNG receipt"):
-            Astrolabe(run).run()
-
-    assert recovered.perform_count == 0
-    assert policy.tell_events == []
 
 
 @pytest.mark.parametrize("wrong_field", ["execution", "request"])

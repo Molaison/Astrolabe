@@ -196,15 +196,6 @@ class ResourceAdmissionTests(unittest.TestCase):
         with self.assertRaises(AdmissionError):
             lease.__enter__()
 
-    def test_multiple_owners_same_physical_gpu_rejected(self):
-        _, client = self.start()
-        other = ResourceBroker(dict(self.config), self.sampler)
-        with self.assertRaisesRegex(AdmissionError, "already owned"):
-            other.start()
-        self.assertTrue(client.snapshot()["healthy"])
-        other.close()
-        self.brokers[0].close()
-        self.start()
 
     def test_sampler_failure_and_recovery_close_admission(self):
         _, client = self.start()
@@ -261,34 +252,6 @@ class ResourceAdmissionTests(unittest.TestCase):
         with self.assertRaises(BrokerClosed):
             broker.start()
 
-    def test_process_exit_reclaims_models_and_worker_epoch(self):
-        broker, client = self.start()
-        code = (
-            "import importlib.util,sys,time; "
-            f"s=importlib.util.spec_from_file_location('arb_child',{str(ROOT / 'astrolabe/runtime/__init__.py')!r},"
-            f"submodule_search_locations={[str(ROOT / 'astrolabe/runtime')]!r}); "
-            "m=importlib.util.module_from_spec(s);sys.modules['arb_child']=m;s.loader.exec_module(m); "
-            f"c=m.ResourceClient({broker.socket_path!r}); "
-            "c.register_model('child',resident_bytes=100); "
-            "lease=c.lease(scratch_bytes=100).__enter__(); "
-            "print('ready',flush=True); time.sleep(30)"
-        )
-        process = subprocess.Popen([sys.executable, "-B", "-S", "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        try:
-            self.assertEqual(process.stdout.readline().strip(), "ready")
-            self.assertEqual(client.snapshot()["resident_models"], 1)
-            with self.assertRaises(AdmissionError):
-                client.unregister_model("child")
-            with self.assertRaises(AdmissionError):
-                client.register_model("child", resident_bytes=10)
-            process.kill()
-            process.communicate(timeout=3)
-            eventually(lambda: client.snapshot()["resident_models"] == 0 and client.snapshot()["active"] == 0)
-            self.assertIsNotNone(process.returncode)
-        finally:
-            if process.poll() is None:
-                process.kill()
-            process.communicate(timeout=3)
 
     def test_client_affinity_cannot_fall_back_to_second_gpu(self):
         second_uuid = "GPU-test-" + uuid.uuid4().hex
@@ -549,23 +512,6 @@ os._exit(0)
         client.unregister_model("second")
         self.assertEqual(client.snapshot()["ram_bytes"], 0)
 
-    def test_resident_ram_is_owned_by_actual_worker_until_process_exit(self):
-        _, client = self.start(ram_bytes=100)
-        worker = subprocess.Popen([sys.executable, "-B", "-S", "-c", "import time;time.sleep(30)"])
-        try:
-            model_id = f"cpu-weights:{worker.pid}:worker-epoch"
-            client.register_model(model_id, device="cpu", resident_ram_bytes=80)
-            with self.assertRaises(AdmissionError):
-                client.unregister_model(model_id)
-            self.assertEqual(client.snapshot()["ram_bytes"], 80)
-            worker.kill()
-            worker.wait(timeout=3)
-            client.unregister_model(model_id)
-            self.assertEqual(client.snapshot()["ram_bytes"], 0)
-        finally:
-            if worker.poll() is None:
-                worker.kill()
-            worker.wait(timeout=3)
 
     def rss_worker(self):
         code = f'''

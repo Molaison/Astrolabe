@@ -179,6 +179,8 @@ def _selected_pair_pae(eval_result, kind, options, *, protomers, alias):
     required_params=["left", "right", "direction", "reduction"],
     optional_params=["direction_reduction", "contact_method", "cutoff"],
     supports_oligomer_specific=True,
+    result_scope="object",
+    unit="angstrom",
 )
 def contact_pae(
     eval_result, *, left, right, direction, reduction, direction_reduction=None,
@@ -206,6 +208,8 @@ def contact_pae(
     description="Mean or minimum PAE over the selected interchain block in one or both directions",
     required_params=["left", "right", "direction", "reduction"],
     supports_oligomer_specific=True,
+    result_scope="object",
+    unit="angstrom",
 )
 def interchain_pae(
     eval_result, *, left, right, direction, reduction, selector_protomers=None, loss_alias=None,

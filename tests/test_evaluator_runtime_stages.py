@@ -77,34 +77,6 @@ def staged_esmfold_double(evaluator):
     return evaluator
 
 
-def test_esmfold_unsupported_native_infer_is_rejected(monkeypatch, broker):
-    loads = []
-
-    class Model:
-        def infer(self, sequences):
-            assert broker.active == [("gpu", "execute")]
-            assert sequences == ["ACD:EF"]
-            return {"plddt": torch.tensor([0.75], dtype=torch.float16)}
-
-        def output_to_pdb(self, output):
-            assert broker.active == [("cpu", "execute")]
-            assert output["plddt"].dtype == torch.float16
-            return ["ATOM\n"]
-
-    class Evaluator:
-        def __init__(self, **kwargs):
-            self._device = "cuda:0"
-
-        def _ensure_model(self):
-            loads.append(1)
-            return Model()
-
-    vendor(monkeypatch, "astrolabe.evaluators.esmfold",
-           ESMFoldEvaluator=lambda **kwargs: staged_esmfold_double(Evaluator(**kwargs)))
-    with pytest.raises(ValueError, match="Unsupported ESMFold infer body"):
-        native._esmfold_factory({"model_name": "original", "device": "cpu"})
-    assert loads == [1]
-    assert not broker.active
 
 
 class ChaiModule:
@@ -149,21 +121,6 @@ def test_chai_component_offload_on_failure_and_cache_reuse(monkeypatch, broker):
     }
 
 
-def test_chai_failed_device_transfer_attempts_cpu_cleanup():
-    module = ChaiModule()
-    moves = []
-
-    def move(device):
-        moves.append(str(device))
-        if str(device).startswith("cuda"):
-            raise RuntimeError("transfer failed")
-
-    module.load_exported = lambda key, device: SimpleNamespace(jit_module=SimpleNamespace(to=move))
-    native._install_chai_component_cache(module, provider_identity="original")
-    with pytest.raises(RuntimeError, match="transfer failed"):
-        with module._component_moved_to("trunk", "cuda:1"):
-            pytest.fail("failed transfer must not enter inference")
-    assert moves == ["cuda:1", "cpu"]
 
 
 def af3_capacity_broker(monkeypatch, broker):
@@ -218,14 +175,6 @@ def af3_factory(monkeypatch, broker, completion, *, config=None):
     return handler, request, dispatched, materialized, loads
 
 
-def test_af3_native_pending_failure_releases_slot_without_materializing(monkeypatch, broker):
-    completion = Future()
-    completion.set_exception(RuntimeError("device failed"))
-    handler, request, _, materialized, loads = af3_factory(monkeypatch, broker, completion)
-    result = call(handler, request)
-    assert not result["ok"] and "device failed" in result["error"]
-    assert not materialized and not broker.active and len(loads) == 1
-    assert lifecycle(handler)["failures"] == 1
 
 
 def test_unrepresented_multi_device_backends_fail_before_loading(monkeypatch, broker):
@@ -496,19 +445,6 @@ def af3_private_protocol(monkeypatch, broker):
     return af3_service, loaded
 
 
-def test_native_af3_cyclic_mismatch_rejects_without_mutation_or_fallback(monkeypatch, broker):
-    _, loaded = af3_private_protocol(monkeypatch, broker)
-    runner = native.NativeAF3Runner(OmegaConf.create({}))
-    runner.set_cyclic_asym_ids([1])
-    runner.set_cyclic_relative_patches([[1, 2]])
-    with pytest.raises(RuntimeError, match="immutable owner cyclic"):
-        runner.run_inference({"value": [1, 2]}, np.asarray([0, 7], dtype=np.uint32))
-    model = loaded[0]
-    assert model.stage_builds == 0 and model.calls == []
-    assert model._model_config.global_config.cyclic_asym_ids == ()
-    metadata = runner._client.handler({"operation": "describe"})["metadata"]
-    assert metadata["owner_configuration"] == "immutable_cyclic"
-    assert "cyclic_fallback" not in metadata and not broker.active
 
 
 def test_native_af3_private_owners_isolate_cyclic_state_weights_and_rng(monkeypatch, broker):

@@ -2,7 +2,9 @@ seed: 17
 seqs:
   A: AGG
 initializer:
-  mode: random
+  kind: sequence_sampling
+  sampling:
+    method: random
 execution:
   mode: legacy
 search:

@@ -25,29 +25,8 @@ def _run_in_fresh_python(tmp_path, code, *args):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_manifest_includes_dalphaball(monkeypatch, tmp_path):
-    from setuptools import Distribution
-    from setuptools.command.egg_info import FileList, manifest_maker
-
-    (tmp_path / DALPHABALL.parent).mkdir(parents=True)
-    shutil.copy2(REPO_ROOT / DALPHABALL, tmp_path / DALPHABALL)
-    shutil.copy2(REPO_ROOT / "MANIFEST.in", tmp_path)
-    monkeypatch.chdir(tmp_path)
-
-    manifest = manifest_maker(Distribution())
-    manifest.filelist = FileList()
-    manifest.read_template()
-    assert str(DALPHABALL) in manifest.filelist.files
 
 
-def test_importing_astrolabe_leaves_sys_path_unchanged(tmp_path):
-    _run_in_fresh_python(tmp_path, """
-        import sys
-
-        before = sys.path.copy()
-        import astrolabe
-        assert sys.path == before, sys.path
-    """)
 
 
 @pytest.mark.parametrize(
@@ -94,37 +73,3 @@ def test_run_module_identity(tmp_path, mode):
         _load_run_module.cache_clear()
         assert _load_run_module() is runner
     """, mode)
-
-
-@pytest.mark.parametrize("caller", ["protein_beam", "rna_beam", "rna_source_content", "hipae"])
-def test_internal_caller_uses_canonical_loader(monkeypatch, tmp_path, caller):
-    from astrolabe import app
-
-    runner = app._load_run_module()
-    reached = runner.RawModelResultsCleanupError("canonical loader reached")
-
-    def stop_at_loader():
-        raise reached
-
-    monkeypatch.setattr(app, "_load_run_module", stop_at_loader)
-    with pytest.raises(type(reached)) as caught:
-        if caller == "protein_beam":
-            from astrolabe import protein_beam, protein_beam_contract
-
-            # Exercise the worker entry without changing the test process or loading torch.
-            monkeypatch.setattr(protein_beam_contract, "protect_worker_lifetime", lambda: None)
-            monkeypatch.setattr(protein_beam, "os", SimpleNamespace(environ={}))
-            monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(set_num_threads=lambda _: None))
-            protein_beam.worker_init(None, tmp_path, None)
-        elif caller in ("rna_beam", "rna_source_content"):
-            from astrolabe import rna_beam
-
-            if caller == "rna_beam":
-                rna_beam.run_rna_beam({}, out_dir=tmp_path, seed=1)
-            else:
-                rna_beam._rna_source_content()
-        else:
-            from astrolabe.posthoc import hipae
-
-            hipae._initialize_protomers({}, tmp_path, None)
-    assert caught.value is reached

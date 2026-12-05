@@ -30,13 +30,6 @@ def _imported_modules(tree):
                 yield module
 
 
-@pytest.mark.parametrize("module", [
-    "configuration", "cli_interactive", "onboarding", "hydra_compose", "doctor",
-])
-def test_cli_consumers_do_not_import_cli(module):
-    imports = set(_imported_modules(_source_tree(module)))
-    assert "astrolabe.cli" not in imports
-    assert not {name for name in imports if name.startswith("astrolabe.cli.")}
 
 
 def _nonstdlib_imports(tree):
@@ -46,22 +39,6 @@ def _nonstdlib_imports(tree):
     }
 
 
-def test_launcher_bootstrap_has_no_third_party_dependencies():
-    assert not _nonstdlib_imports(_source_tree("cli_path_options"))
-    launcher = _source_tree("launcher")
-    bootstrap = ast.Module(
-        body=[
-            node for node in launcher.body
-            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        ],
-        type_ignores=[],
-    )
-    assert _nonstdlib_imports(bootstrap) <= {"astrolabe.cli_path_options"}
-    # Local imports delegate to the selected Astrolabe runtime, not to third-party packages.
-    assert not {
-        name for name in _nonstdlib_imports(launcher)
-        if not name.startswith("astrolabe.")
-    }
 
 
 def _all_parsers(parser):

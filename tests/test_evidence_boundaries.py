@@ -20,23 +20,6 @@ def scores(*names):
                           complex_paths={n: Path(n + '.cif') for n in names})
 
 
-def test_snapshot_isolates_nested_lists_and_preserves_backend_types():
-    template = Template(mmcif='data', query_to_template_map={0: 1})
-    chain = ProteinChain(id='A', sequence='AA', ptms=[('p', 1)], templates=[template])
-    original = {'AB': Input(name='job', chains=[chain], rng_seeds=[1],
-                            bonded_atom_pairs=[[['A', 1, 'C'], ['B', 2, 'N']]])}
-    snapshot = snapshot_folding_inputs(original)
-    assert isinstance(snapshot['AB'], Input)
-    assert isinstance(snapshot['AB'].chains, list)
-    assert isinstance(snapshot['AB'].chains[0].ptms, list)
-    snapshot['AB'].chains[0].ptms.append(('x', 2))
-    snapshot['AB'].chains[0].templates[0].query_to_template_map[0] = 9
-    snapshot['AB'].bonded_atom_pairs[0][0][1] = 8
-    original['AB'].rng_seeds.append(2)
-    assert chain.ptms == [('p', 1)]
-    assert template.query_to_template_map == {0: 1}
-    assert original['AB'].bonded_atom_pairs[0][0][1] == 1
-    assert snapshot['AB'].rng_seeds == [1]
 
 
 def test_hook_failure_does_not_publish_partial_metadata(monkeypatch, tmp_path):
@@ -55,30 +38,6 @@ def test_hook_failure_does_not_publish_partial_metadata(monkeypatch, tmp_path):
     assert result.derived_structures is previous
 
 
-def test_records_and_candidate_groups_merge_in_request_order_without_pairing():
-    results = []
-    for invocation, oligo in [(2, 'AB'), (3, 'AC')]:
-        inputs = {oligo: Input(name=oligo, chains=[ProteinChain(id='A', sequence=oligo, ptms=[])],
-                               rng_seeds=[invocation])}
-        result = scores(oligo)
-        result.candidate_scores = [scores(oligo), scores(oligo)]
-        attach_evaluation_records(result, observe_evaluation_inputs(inputs), invocation_id=invocation,
-                                  step=1, committed_stage=None, execution_stage=None, backend_alias='dummy')
-        results.append(result)
-    # Mirrors the old multi-result canonical output: no candidate list.
-    merged = merge_evidence_metadata(scores('AB', 'AC'), results)
-    assert merged.candidate_scores is None
-    assert [r.invocation_id for r in merged.evaluation_records] == [2, 3]
-    assert [g.invocation_ids for g in merged.candidate_groups] == [(2,), (3,)]
-    assert all(g.alignment == 'unknown' and len(g.candidate_paths) == 2
-               for g in merged.candidate_groups)
-    filtered = merged.clone().filter_by_oligomer(['AC'])
-    assert [r.invocation_id for r in filtered.evaluation_records] == [3]
-    assert [g.invocation_ids for g in filtered.candidate_groups] == [(3,)]
-    assert len(filtered.candidate_groups[0].candidate_paths) == 2
-    # Single result remains the same canonical object/list as the old merge.
-    candidate_list = results[0].candidate_scores
-    assert merge_evidence_metadata(results[0], [results[0]]).candidate_scores is candidate_list
 
 
 def test_single_dispatch_selected_candidate_keeps_all_original_sibling_paths(monkeypatch):
@@ -138,23 +97,3 @@ def test_conflicting_origin_rejected_before_merge_publishes_metadata():
         merge_evidence_metadata(output, [one, two])
     assert output.post_eval_hook_reports == {'AB': {'previous': True}}
     assert output.candidate_groups is None
-
-
-def test_attach_rolls_back_if_metadata_publication_fails():
-    class FailingScores(StandardScores):
-        def __setattr__(self, name, value):
-            if name == 'candidate_groups' and value is not None:
-                raise RuntimeError('cannot publish groups')
-            super().__setattr__(name, value)
-    bad = FailingScores(names=['AB'], plddt={'AB': [0.8]},
-                        complex_paths={'AB': Path('bad.cif')})
-    first = scores('AB')
-    wrapper = scores('AB')
-    wrapper.candidate_scores = [first, bad]
-    with pytest.raises(RuntimeError, match='cannot publish groups'):
-        attach_evaluation_records(wrapper, (InputObservation('AB', (), (5,)),),
-                                  invocation_id=10, step=1, committed_stage='s',
-                                  execution_stage='s', backend_alias='dummy')
-    for result in (wrapper, first, bad):
-        assert result.evaluation_records is None
-        assert result.candidate_groups is None

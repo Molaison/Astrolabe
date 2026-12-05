@@ -5,9 +5,9 @@ import copy
 import functools
 import hashlib
 import inspect
+import json
 import logging
 import math
-from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import PurePath
@@ -27,8 +27,8 @@ from astrolabe.evaluation_metric_reference import (
 )
 from astrolabe.expression_typecheck import parse_expression
 from astrolabe.evaluators.evidence import resolve_evaluation_scalar
-from astrolabe.evaluators.contract import SampleKey
-from astrolabe.evaluators.scores import ScoreObservation, Scores
+from astrolabe.evaluators.contract import Metric, SampleKey
+from astrolabe.evaluators.scores import ScoreObservation, ScoreOrigin, Scores
 from astrolabe.loss_config import (
     INTRINSIC_PARAMS, PAIR_PAE_LOSSES, SAMPLE_SELECTOR_LOSSES, TMSCORE_LOSSES,
     loss_needs_sample_evidence, loss_oligomers, loss_parameter_errors,
@@ -71,8 +71,8 @@ class ScoreBinding:
 class LossMeasurement:
     """Typed result of one configured loss term at an explicit object scope.
 
-    ``unit='objective'`` describes the value returned to the weighted objective;
-    any source measurement retains its physical unit on its ``ScoreObservation``.
+    The registry declares the returned value's unit; unreviewed units remain
+    unknown. Source measurements retain their own units on ScoreObservation.
     A sample stays unset unless the loss implementation returns a bound native
     sample, so an aggregate is never presented as a per-sample observation.
     """
@@ -143,6 +143,9 @@ class _ScoreContext(dict):
         super().__init__(values)
         self.evaluation_records = getattr(values, "evaluation_records", evaluation_records)
         self.loss_measurements = getattr(values, "loss_measurements", {})
+        self.loss_publication = getattr(values, "loss_publication", {
+            "status": "pending", "reason": "explicit_candidate_or_proposal_binding_required",
+        })
 
     def copy(self):
         result = type(self)(self)
@@ -158,8 +161,13 @@ class _ScoreContext(dict):
 
 
 def _evaluate_score_expression(expression, env, context, globals_):
+    parsed = parse_score_expression(expression)
+    for name in parsed.names:
+        record = getattr(env, "loss_measurements", {}).get(name)
+        if record is not None and record["aggregate"]["status"] != "present":
+            raise LossMeasurementUnavailable(LossMeasurement(**record["aggregate"]))
     resolver = functools.partial(resolve_evaluation_scalar, getattr(env, "evaluation_records", ()))
-    return parse_score_expression(expression).evaluate(globals_, context, resolver)
+    return parsed.evaluate(globals_, context, resolver)
 
 
 def extract_loss_terms(
@@ -551,6 +559,108 @@ class LossEngine:
         )
         return self.weighted_score(total_env, score_expression)
 
+    def publish_results(
+        self, scores: Scores, terms, weighted_score, *, candidate_id, system_id, request_id,
+        proposal_id=None, source_scores=None,
+    ) -> None:
+        """Publish reviewed Loss results against an explicit caller-owned binding.
+
+        The computation must finish before publication. Unreviewed registry
+        outputs remain pending rather than acquiring guessed scope or units.
+        No evaluation view, native sample or artifact is rewritten.
+        """
+        if not (candidate_id or proposal_id) or not system_id or not request_id:
+            raise ValueError("Loss publication requires candidate/proposal, system and request identities")
+        source = scores if source_scores is None else source_scores
+        origins = list(source.origins.values())
+        for owner in source.scopes.values():
+            for mapping in owner.origins.values():
+                origins.extend(mapping.values())
+            origins.extend(
+                ScoreOrigin(record.producer, record.request_id,
+                            record.metric.definition or record.definition)
+                for record in owner.native if record.producer_kind != "loss"
+            )
+        origins.extend(source.artifacts.origins.values())
+        input_origins = tuple(dict.fromkeys(origins))
+        records = []
+        pending = {}
+        stage, _ = self._event_context()
+
+        def observation(alias, name, value, unit, definition, *, object_id=None,
+                        reduction, status="present"):
+            return ScoreObservation(
+                metric=Metric(name, value if status == "present" else None, unit,
+                              definition=definition),
+                subject=system_id if object_id is None else object_id,
+                subject_kind="system" if object_id is None else "assembly",
+                producer=alias, producer_kind="loss", request_id=request_id,
+                candidate_id=candidate_id, proposal_id=proposal_id,
+                reduction=reduction, availability=status, input_origins=input_origins,
+                definition="Loss result from the bound scoring input snapshot; no native sample attribution",
+            )
+
+        for alias, record in terms.loss_measurements.items():
+            definition = record.get("definition")
+            if definition is None:
+                pending[alias] = "registry_result_scope_not_reviewed"
+                continue
+            if any(result["status"] == "failed" for result in record["objects"].values()):
+                pending[alias] = "failed_result_requires_canonical_failure_status"
+                continue
+            for object_id, result in record["objects"].items():
+                records.append(observation(
+                    alias, "value", result["value"], result["unit"], definition,
+                    object_id=object_id, reduction="loss_result", status=result["status"],
+                ))
+            aggregate = record["aggregate"]
+            records.append(observation(
+                alias, "value", aggregate["value"], aggregate["unit"], definition,
+                reduction="mean_over_objects" if record["objects"] else "loss_result",
+                status=aggregate["status"],
+            ))
+        for alias in self._ordered_expression_terms_for_expressions([
+            self.weighted_score_expression, self.early_stopping, self.acceptance_threshold,
+            self.acceptance_gate, self.prefix_early_stopping,
+        ]):
+            value = terms[alias]
+            if isinstance(value, np.generic):
+                value = value.item()
+            if type(value) not in (int, float) or not math.isfinite(value):
+                pending[alias] = "expression_is_not_a_finite_numeric_scalar"
+                continue
+            definition = json.dumps({
+                "kind": "expression", "stage": stage,
+                "expression": expression_text(self.expression_terms[alias]),
+            }, sort_keys=True)
+            records.append(observation(
+                alias, "value", value, "unknown", definition, reduction="expression",
+            ))
+        records.append(observation(
+            "objective", "weighted_score", weighted_score, "objective",
+            json.dumps({
+                "kind": "objective", "stage": stage,
+                "expression": expression_text(self.weighted_score_expression),
+                "configuration": OmegaConf.to_container(
+                    OmegaConf.create(self.objective_configuration()), resolve=True,
+                ),
+            }, sort_keys=True), reduction="weighted_expression",
+        ))
+        # Validate all records on a clone before replacing this owner's slots.
+        publication = scores.clone()
+        for record in records:
+            publication.publish_observation("overall", record, replace=True)
+        scores.overall.native = publication.overall.native
+        terms.loss_publication = {
+            "status": "partial" if pending else "present",
+            "published": len(records), "pending_terms": pending,
+        }
+        if pending:
+            logger.warning(
+                "Loss publication pending for aliases and reasons %s",
+                pending,
+            )
+
     def eval_condition(self, total_env, condition_expression) -> bool:
         """Evaluate a condition expression against the evaluation result."""
         result = self.weighted_score(total_env, condition_expression)
@@ -619,27 +729,8 @@ class LossEngine:
         )
         augmented_env.update(expr_symbols)
 
-        # Extract variables from the expression and validate availability
+        # Bare terms consume aggregates; object LossTerms check their own values.
         variables = extract_variables(expression)
-        referenced_terms = variables | set(extract_loss_terms([expression]))
-        for term_name in referenced_terms:
-            record = augmented_env.loss_measurements.get(term_name)
-            if record is None:
-                continue
-            aggregate = record.get("aggregate", {})
-            if aggregate.get("status") != "present":
-                measurement = LossMeasurement(
-                    term=term_name,
-                    producer=aggregate.get("producer", term_name),
-                    object_id=aggregate.get("object_id"),
-                    sample=aggregate.get("sample"),
-                    unit=aggregate.get("unit", "objective"),
-                    scope=aggregate.get("scope", "aggregate"),
-                    status=aggregate.get("status", "unavailable"),
-                    value=aggregate.get("value"),
-                    reason=aggregate.get("reason"),
-                )
-                raise LossMeasurementUnavailable(measurement)
         allowed_symbols = set(augmented_env.keys()) | set(__builtins__.keys()) | set(
             basic_operations.keys()
         )
@@ -657,7 +748,7 @@ class LossEngine:
 
         try:
             return _evaluate_score_expression(expression, augmented_env, context, {})
-        except EvaluatorMetricReferenceError:
+        except (EvaluatorMetricReferenceError, LossMeasurementUnavailable):
             raise
         except Exception as exc:
             raise RuntimeError(
@@ -824,7 +915,7 @@ class LossEngine:
                 value = _evaluate_score_expression(expr, env, context, {"__builtins__": {}})
                 results[name] = value
                 context[name] = value
-            except EvaluatorMetricReferenceError:
+            except (EvaluatorMetricReferenceError, LossMeasurementUnavailable):
                 raise
             except Exception as exc:
                 raise RuntimeError(
@@ -919,7 +1010,16 @@ class LossEngine:
         try:
             # Reuse the native score codec: arrays, evidence and referenced
             # structure bytes all enter the identity. No file is persisted.
-            raw_identity = snapshot_scores(eval_result, DataStore()).identity
+            score_inputs = eval_result.clone()
+            published_aliases = set(self.loss_specs) | set(self.expression_terms) | {"objective"}
+            # This extraction's published results are outputs, not cache inputs.
+            for owner in score_inputs.scopes.values():
+                owner.native = tuple(
+                    record for record in owner.native
+                    if not (getattr(record, "producer_kind", None) == "loss"
+                            and record.producer in published_aliases)
+                )
+            raw_identity = snapshot_scores(score_inputs, DataStore()).identity
             binding = self._score_cache_token(raw_identity, oligomers=eval_result.names)
         except (TypeError, ValueError, OSError, RecursionError):
             # Unbound inputs bypass reuse. The Loss still owns diagnostics
@@ -974,7 +1074,7 @@ class LossEngine:
             ),
             working_sequences=sequences,
             dynamic_binding_site=_freeze_cache_value(
-                self.runtime_context.input_factory.dynamic_binding_site
+                self.runtime_context.current_run_state.dynamic_binding_site
             ) if uses_dynamic_binding else None,
             raw_identity=raw_identity,
             tmscore_templates=tuple(tmscore_templates),
@@ -997,6 +1097,21 @@ class LossEngine:
         stage, step = self._event_context()
 
         for loss_name, (spec, loss_func, params) in loss_specs.items():
+            metadata = self.registry.get_metadata(spec)
+            definition = None
+            if metadata.result_scope is not None:
+                effective_params = {
+                    name: parameter.default
+                    for name, parameter in inspect.signature(loss_func).parameters.items()
+                    if parameter.default is not inspect.Parameter.empty
+                    and name not in {"selector_context", "selector_protomers"}
+                }
+                effective_params.update(params)
+                definition = json.dumps({
+                    "method": spec, "stage": stage,
+                    "implementation": f"{loss_func.__module__}.{loss_func.__qualname__}",
+                    "parameters": OmegaConf.to_container(OmegaConf.create(effective_params), resolve=True),
+                }, sort_keys=True)
             # Never mutate `params`: `self.loss_specs` is reused across steps and
             # this method is cached.
             oligomer_specific = params.get("oligomer_specific", None)
@@ -1037,6 +1152,11 @@ class LossEngine:
                     call_params["loss_alias"] = loss_name
                 if no_matching_object:
                     scores = {str(name): None for name in requested_oligomers}
+                    logger.warning(
+                        "Loss %r skipped at stage=%r step=%s: requested complexes %s are absent; "
+                        "the term remains unavailable",
+                        loss_name, stage, step, requested_oligomers,
+                    )
                     span.skip(
                         result="unavailable",
                         measurement_status="unavailable",
@@ -1061,6 +1181,13 @@ class LossEngine:
                         if not sample_loss:
                             raise
                         raise ValueError(f"Loss {loss_name!r}: {exc}") from exc
+                    if metadata.result_scope is not None and (
+                        isinstance(scores, dict) != (metadata.result_scope == "object")
+                    ):
+                        raise ValueError(
+                            f"Loss {loss_name!r} returned a result outside its declared "
+                            f"{metadata.result_scope!r} scope"
+                        )
                     if isinstance(scores, dict):
                         values = [float(value) for value in scores.values() if value is not None]
                         complete = bool(scores) and len(values) == len(scores)
@@ -1097,7 +1224,7 @@ class LossEngine:
                     except (TypeError, ValueError, OverflowError):
                         value = None
                     status = "present" if value is not None else (
-                        "unavailable" if no_matching_object or object_id not in scores
+                        "unavailable" if no_matching_object or object_id not in scores or raw_value is None
                         else "failed"
                     )
                     reason = None if value is not None else (
@@ -1108,7 +1235,7 @@ class LossEngine:
                     object_values[str(object_id)] = value
                     object_records[str(object_id)] = LossMeasurement(
                         term=loss_name, producer=spec, object_id=str(object_id), sample=None,
-                        unit="objective", scope="object", status=status, value=value,
+                        unit=metadata.unit, scope="object", status=status, value=value,
                         reason=reason,
                     ).record()
                 observed = [value for value in object_values.values() if value is not None]
@@ -1124,12 +1251,13 @@ class LossEngine:
                 )
                 aggregate = LossMeasurement(
                     term=loss_name, producer=spec, object_id=None, sample=None,
-                    unit="objective", scope="aggregate", status=aggregate_status,
+                    unit=metadata.unit, scope="aggregate", status=aggregate_status,
                     value=aggregate_value, reason=aggregate_reason,
                 )
                 measurement_values[loss_name] = aggregate
                 measurement_records[loss_name] = {
                     "aggregate": aggregate.record(), "objects": object_records,
+                    "definition": definition,
                 }
                 loss_per_term_per_oligo[loss_name] = object_values
             else:
@@ -1141,7 +1269,7 @@ class LossEngine:
                     scalar = None
                 aggregate = LossMeasurement(
                     term=loss_name, producer=spec, object_id=None, sample=None,
-                    unit="objective", scope="aggregate",
+                    unit=metadata.unit, scope="aggregate",
                     status="present" if scalar is not None else "unavailable",
                     value=scalar,
                     reason=None if scalar is not None else "no_loss_measurement",
@@ -1149,6 +1277,7 @@ class LossEngine:
                 measurement_values[loss_name] = aggregate
                 measurement_records[loss_name] = {
                     "aggregate": aggregate.record(), "objects": {},
+                    "definition": definition,
                 }
                 loss_per_term_per_oligo[loss_name] = scalar
 
@@ -1164,18 +1293,24 @@ class LossEngine:
             else:
                 mean_scores[loss] = scores
 
-        loss_per_oligo_per_term = defaultdict(dict)
+        loss_per_oligo_per_term = {name: {} for name in eval_result.names}
         for loss_name, scores in loss_per_term_per_oligo.items():
             if isinstance(scores, dict):
                 for oligo_name, score in scores.items():
-                    loss_per_oligo_per_term[oligo_name][loss_name] = score
-            else:
-                # If the loss function returns a single value, assign it to all oligomers
-                for oligo_name in eval_result.names:
-                    loss_per_oligo_per_term[oligo_name][loss_name] = scores
+                    loss_per_oligo_per_term.setdefault(oligo_name, {})[loss_name] = score
 
         return (
-            LossTerms({k: LossTerms(v) for k, v in loss_per_oligo_per_term.items()}),
+            LossTerms({
+                object_id: LossTerms(values, object_id=object_id, aggregate_terms={
+                    term for term, result in loss_per_term_per_oligo.items()
+                    if not isinstance(result, dict)
+                }, measurements={
+                    term: record["objects"][object_id]
+                    for term, record in measurement_records.items()
+                    if object_id in record["objects"]
+                })
+                for object_id, values in loss_per_oligo_per_term.items()
+            }),
             LossTerms(mean_scores),
         )
 
@@ -1302,6 +1437,23 @@ _VALID_LOSSES = (
 
 
 class LossTerms(dict):
+    def __init__(self, values=(), *, measurements=None, aggregate_terms=(), object_id=None):
+        super().__init__(values)
+        object.__setattr__(self, "_measurements", measurements or {})
+        object.__setattr__(self, "_aggregate_terms", frozenset(aggregate_terms))
+        object.__setattr__(self, "_object_id", object_id)
+
+    def __getitem__(self, item):
+        if item in vars(self).get("_aggregate_terms", ()):
+            raise ValueError(
+                f"Loss term {item!r} is aggregate-only; use {item} instead of "
+                f"{self._object_id}.{item}. It was not measured independently per complex."
+            )
+        record = vars(self).get("_measurements", {}).get(item)
+        if record is not None and record["status"] != "present":
+            raise LossMeasurementUnavailable(LossMeasurement(**record))
+        return super().__getitem__(item)
+
     def __getattr__(self, item):
         try:
             return self[item]

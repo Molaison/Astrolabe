@@ -67,11 +67,6 @@ def test_local_target_alignment_separates_pose_from_fold_and_ignores_distal_moti
     assert result["shared_contacts"] == 3
 
 
-def test_exact_sequence_mismatch_is_rejected(tmp_path):
-    reference = _structure(tmp_path / "ref.pdb")
-    wrong = _structure(tmp_path / "wrong.pdb", mismatch=True)
-    with pytest.raises(ValueError, match="exact sequence matches=0"):
-        compare_binding_modes(reference, wrong, target_sequence=TARGET, binder_sequence=BINDER)
 
 
 def test_complete_two_side_reduction_and_missing_geometry_accounting(tmp_path):

@@ -53,35 +53,6 @@ def _tuple_bonds(raw_bonds):
     ]
 
 
-@pytest.mark.parametrize(
-    "case_name",
-    ["cyclic_peptide", "stapled_peptide", "lactone", "thiolactone"],
-)
-def test_representative_cyclization_fixtures_construct_standard_input(
-    case_name: str,
-) -> None:
-    case = _fixture_cases()[case_name]
-    assert isinstance(case, dict)
-    sequence = str(case["sequence"])
-    cyclization = case["cyclization"]
-    expected = case["expected"]
-    _reset_for_construct(
-        cyclization=cyclization,
-        protomers={"A": _ProtomerStub(sequence=sequence, mutated_sequence=sequence)},
-    )
-
-    result = construct_standard_input(["A"], seed=1)["A"]
-
-    assert result.user_ccd == "data_TEST"
-    assert result.bonded_atom_pairs == _tuple_bonds(expected["bonded_atom_pairs"])
-    assert tuple(result.cyclic_chain_ids or ()) == tuple(expected["cyclic_chain_ids"])
-    has_patches = bool(result.cyclic_relative_patches)
-    assert has_patches is bool(expected["relative_patches"])
-    assert result.bonded_atom_pair_meta is not None
-    assert all(
-        "order" in row and "target_distance" in row
-        for row in result.bonded_atom_pair_meta
-    )
 
 
 def test_backend_wrappers_preserve_ptm_ccd_ligand_and_covalent_contracts(

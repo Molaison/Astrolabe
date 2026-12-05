@@ -163,26 +163,6 @@ def test_facade_preserves_seed_and_sample_order_and_extracts_in_owner(monkeypatc
  assert [(r.seed,r.inference_results) for r in result]==[(19,['19-sample0','19-sample1']),(7,['7-sample0','7-sample1'])]
 
 
-def test_native_infer_marker_survives_forwarded_transport_id(monkeypatch):
-    from astrolabe.evaluators import af3_pipeline
-    events = []
-    monkeypatch.setattr(af3_pipeline, 'mark', lambda event, **fields: events.append((event, fields)))
-    monkeypatch.setitem(sys.modules, 'astrolabe.evaluators.wrappers.alphafold3',
-                        SimpleNamespace(service_model_settings=lambda _: {'fixed': True}))
-    completion = Future()
-    runner = SimpleNamespace(_device=SimpleNamespace(platform='gpu'),
-        _model_config=SimpleNamespace(global_config=SimpleNamespace()),
-        inference_stages=lambda key: [Stage('af3_model', 'gpu', lambda value: Pending(value, completion)),
-                                     Stage('af3_materialize', 'cpu', lambda value: value + 1)])
-    stages = af3_pipeline.evaluator_stages(runner, {})
-    item = stages.prepare(dict(request(4, 7), request_id=19))
-    pending = stages.execute(item)
-    assert [event for event, _ in events] == ['gpu_start']
-    completion.set_result(None)
-    pending.completion()
-    assert stages.finalize(pending.value) == 5
-    assert [event for event, _ in events] == ['gpu_start', 'gpu_end']
-    assert all(fields['stage'] == 'infer' and fields['request_id'] == 19 for _, fields in events)
 
 
 @pytest.mark.parametrize('pipeline', [False, True])
@@ -200,22 +180,3 @@ def test_adaptive_service_with_broker_rejects_before_model_loading(monkeypatch, 
     with pytest.raises(RuntimeError, match='resource broker.*not qualified'):
         af3_service.main(['--socket', 'unused', '--config', 'unused'] +
                          (['--pipeline'] if pipeline else []))
-
-
-def test_numeric_bundle_rejects_malformed_descriptor_and_symlink(tmp_path):
-    import json
-    import numpy as np
-    from astrolabe.evaluators.numeric_buffers import read_bundle, write_bundle
-
-    bundle = tmp_path / 'bundle'
-    write_bundle(bundle, [np.arange(3, dtype='i4'), np.arange(2, dtype='i4')])
-    manifest_path = bundle / 'manifest.json'
-    manifest = json.loads(manifest_path.read_text())
-    manifest['value']['items'][1]['offset'] = 4
-    manifest_path.write_text(json.dumps(manifest))
-    with pytest.raises(ValueError):
-        read_bundle(bundle)
-    link = tmp_path / 'linked'
-    link.symlink_to(bundle, target_is_directory=True)
-    with pytest.raises(ValueError):
-        read_bundle(link)

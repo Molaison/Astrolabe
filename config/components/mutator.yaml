@@ -18,6 +18,10 @@ defaults:
 - _self_
 
 mutator:
+  # MPNN aliases require _type: mpnn and an explicit backend:
+  # ligandmpnn, proteinmpnn, solublempnn, membranempnn or nemo.
+  # membrane_reference enables the guided recipe; native membrane labels omit it.
+  # multistate: probability, logits or far_apart selects distinct native semantics.
   # Explicit composition: {count: 4, mode: sequential} or {count: 4, mode: pool}.
   # count bounds producer draws, not evaluations or the stage's site budget.
   proposal_batch: null

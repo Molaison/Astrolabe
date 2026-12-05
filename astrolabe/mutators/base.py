@@ -1,3 +1,4 @@
+import inspect
 import logging
 import math
 import pathlib
@@ -11,8 +12,8 @@ from astrolabe.runtime_support import ResourceOwner
 from astrolabe.core import global_config
 from astrolabe.mutation_budget import current_mutation_count
 from astrolabe.mutator_config import (
-    MUTATOR_DEFAULTS, PROTEIN_MPNN_MODEL_TYPES, effective_mutator_fields,
-    mpnn_mutator_variant, mutator_implementation, mutator_position_selector,
+    MPNN_MODEL_TYPES, MUTATOR_DEFAULTS, effective_mutator_fields, retired_mpnn_error,
+    mpnn_mutator_variant, mutator_implementation, mutator_position_selector, mutator_sequence_visibility,
 )
 from astrolabe.model_execution import ExecutionMode, execution_mode
 from astrolabe.mutators.capabilities import (
@@ -21,6 +22,7 @@ from astrolabe.mutators.capabilities import (
 )
 from astrolabe.mutators.registry import MutatorRegistry, register_mutator_factory
 from astrolabe.mutators.utils import (
+    EmptyMutationSelection,
     get_transition_consistency_gate_context,
     mutation_output_supports_sampling_probs,
 )
@@ -30,6 +32,7 @@ from astrolabe.component_config import merge_component_config
 
 class Mutator:
     position_selector = None
+    see_previous_mutations = None
     capabilities = MutatorCapabilities()
 
     def structure_input_assemblies(self, scores, runtime_config):
@@ -70,7 +73,9 @@ class Mutator:
         sentinel = object()
         previous_alias = sentinel
         previous_record_flag = sentinel
+        previous_source_scores = sentinel
         if runtime_config is not None:
+            runtime_config.pop("mutator_skip_reason", None)
             previous_alias = runtime_config.get("current_mutator_alias", sentinel)
             previous_record_flag = runtime_config.get(
                 "record_mutator_selector_scores", sentinel
@@ -81,14 +86,29 @@ class Mutator:
                 or type(self).__name__
             )
             runtime_config["record_mutator_selector_scores"] = record_selector_scores
+            previous_source_scores = runtime_config.get("mutator_source_scores", sentinel)
+            runtime_config["mutator_source_scores"] = evaluation_scores
         try:
             with span("proposal.prepare", part="input", backend=type(self).__name__) if cooperative else nullcontext():
                 from astrolabe.mutators.structure_inputs import mutation_structure_input
 
-                with mutation_structure_input(self, evaluation_scores, runtime_config) as prepared_scores:
+                working = (runtime_config or {}).get("mutator_visible_upstream_sequences")
+                structure_kwargs = {} if working is None else {
+                    "working_sequences": working,
+                    "sequence_binding": (runtime_config or {}).get("mutator_visible_upstream_binding"),
+                }
+                with mutation_structure_input(self, evaluation_scores, runtime_config, **structure_kwargs) as prepared_scores:
                     input_feat = prepare_input(protomer, prepared_scores, runtime_config)
+        except EmptyMutationSelection as skipped:
+            if runtime_config is not None:
+                runtime_config["mutator_skip_reason"] = skipped.reason
+            return None
         finally:
             if runtime_config is not None:
+                if previous_source_scores is sentinel:
+                    runtime_config.pop("mutator_source_scores", None)
+                else:
+                    runtime_config["mutator_source_scores"] = previous_source_scores
                 if previous_alias is sentinel:
                     runtime_config.pop("current_mutator_alias", None)
                 else:
@@ -127,7 +147,7 @@ class Mutator:
             try:
                 with span("proposal.prepare", part="reference_input", backend=type(self).__name__) if cooperative else nullcontext():
                     with mutation_structure_input(self, transition_consistency_gate_context.reference_scores,
-                                                  runtime_config) as prepared_scores:
+                                                  runtime_config, **structure_kwargs) as prepared_scores:
                         extra_input_feat = prepare_input(protomer, prepared_scores, runtime_config)
             finally:
                 if runtime_config is not None:
@@ -240,11 +260,10 @@ def build_mutators(mutator_conf, raw_model_results_dir: "pathlib.Path", *,
                 conf = OmegaConf.merge(conf, canonical)
             conf = OmegaConf.to_container(merge_component_config(mutator_conf, default_keys, conf), resolve=True)
             name = conf.pop("_type", None)
-            if is_mpnn_family:
-                # The family discriminator is not a native inference argument.
-                conf.pop("backend", None)
             if not name:
                 raise ValueError(f"Mutator name must be specified for {alias} in `_type`")
+            visibility = mutator_sequence_visibility(conf, alias=alias)
+            conf.pop("see_previous_mutations", None)
 
             selector, _ = mutator_position_selector(
                 alias, name, conf, getattr(mutator_conf, "selectors", None)
@@ -254,16 +273,16 @@ def build_mutators(mutator_conf, raw_model_results_dir: "pathlib.Path", *,
                 conf["position_selector"] = selector
 
             try:
-                factory = MutatorRegistry.get(name)
+                factory = MutatorRegistry.get("mpnn" if is_mpnn_family else name)
             except KeyError as exc:
                 available = ", ".join(MutatorRegistry.list_available()) or "<none>"
                 raise ValueError(
                     f"Unknown mutator name {name!r}. Available mutator types: {available}"
                 ) from exc
 
-            planned.append((alias, raw_kind, conf, factory))
+            planned.append((alias, raw_kind, conf, factory, visibility))
 
-        for alias, raw_kind, conf, factory in planned:
+        for alias, raw_kind, conf, factory, visibility in planned:
             mutator = factory(
                 conf,
                 alias=alias,
@@ -273,6 +292,7 @@ def build_mutators(mutator_conf, raw_model_results_dir: "pathlib.Path", *,
             owner.add(mutator, f"mutators.{alias}")
             mutator.alias = str(alias)
             mutator.proposal_kind = raw_kind
+            mutator.see_previous_mutations = visibility
             try:
                 protomers = global_config.design_state.protomers
             except RuntimeError:
@@ -351,6 +371,19 @@ def _build_mpnn_mutator(
     term_conf = dict(term_conf)
     mode_value = term_conf.pop("execution_mode", None)
     runner_conf, mutator_kwargs = _merge_runner_conf(mutator_conf.LigandMPNN, term_conf)
+    if runner_conf.model_type == "global_label_membrane_mpnn":
+        mutator_kwargs["global_transmembrane_label"] = runner_conf.global_transmembrane_label
+    supported = set()
+    for cls in mutator_cls.__mro__:
+        parameters = inspect.signature(cls.__init__).parameters
+        supported.update(key for key, parameter in parameters.items()
+                         if parameter.kind not in (parameter.VAR_KEYWORD, parameter.VAR_POSITIONAL))
+        if not any(parameter.kind == parameter.VAR_KEYWORD for parameter in parameters.values()):
+            break
+    supported.difference_update({"self", "sequence_model_runner"})
+    unsupported = mutator_kwargs.keys() - supported
+    if unsupported:
+        raise ValueError(f"{mutator_cls.__name__} does not support options {sorted(unsupported)}")
     if mutator_cls.multistate == "logits":
         if mutator_kwargs.get("enforce_mutation_num"):
             raise ValueError("MPNN logits does not support exact-count sampling.")
@@ -389,11 +422,26 @@ def _build_mpnn_mutator(
 
 @register_mutator_factory("mpnn")
 def _build_canonical_mpnn_mutator(term_conf, *, alias, mutator_conf, raw_model_results_dir):
+    term_conf = dict(term_conf)
+    mutator_implementation({"_type": "mpnn", **term_conf})
+    backend = str(term_conf.pop("backend")).strip().lower()
+    if backend in MPNN_MODEL_TYPES:
+        term_conf["model_type"] = term_conf.get("model_type") or MPNN_MODEL_TYPES[backend][0]
+    if backend == "nemo":
+        return _build_nemo_mutator(
+            term_conf, alias=alias, mutator_conf=mutator_conf,
+            raw_model_results_dir=raw_model_results_dir,
+        )
+    if backend == "membranempnn" and term_conf.get("membrane_reference"):
+        return _build_membranempnn_mutator(
+            term_conf, alias=alias, mutator_conf=mutator_conf,
+            raw_model_results_dir=raw_model_results_dir,
+        )
+
     from astrolabe.mutators.ligandmpnn import LigandMPNNMutator
     from astrolabe.mutators.mpnn_logits import LogitMPNNMutator
     from astrolabe.mutators.proteinmpnn import MultistateProteinMPNNMutator
 
-    term_conf = dict(term_conf)
     variant = mpnn_mutator_variant(term_conf)
     mode = term_conf.pop("multistate", "probability")
     mutator_cls = {
@@ -401,8 +449,6 @@ def _build_canonical_mpnn_mutator(term_conf, *, alias, mutator_conf, raw_model_r
         "mpnn_logits": LogitMPNNMutator,
         "multistateproteinmpnn": MultistateProteinMPNNMutator,
     }[variant]
-    if variant == "multistateproteinmpnn":
-        term_conf = _as_proteinmpnn_term_conf(term_conf)
     mutator = _build_mpnn_mutator(
         mutator_cls,
         term_conf,
@@ -415,19 +461,10 @@ def _build_canonical_mpnn_mutator(term_conf, *, alias, mutator_conf, raw_model_r
 
 
 @register_mutator_factory("ligandmpnn", initialization_from_structure=True)
-def _build_ligandmpnn_mutator(term_conf, *, alias, mutator_conf, raw_model_results_dir):
-    from astrolabe.mutators.ligandmpnn import LigandMPNNMutator
-
-    return _build_mpnn_mutator(
-        LigandMPNNMutator,
-        term_conf,
-        mutator_conf=mutator_conf,
-        raw_model_results_dir=raw_model_results_dir,
-        output_name="LigandMPNN",
-    )
+def _retired_ligandmpnn_mutator(*args, **kwargs):
+    raise retired_mpnn_error("ligandmpnn")
 
 
-@register_mutator_factory("membranempnn")
 def _build_membranempnn_mutator(term_conf, *, alias, mutator_conf, raw_model_results_dir):
     from astrolabe.mutators.membranempnn import MembraneMPNNMutator
 
@@ -437,7 +474,6 @@ def _build_membranempnn_mutator(term_conf, *, alias, mutator_conf, raw_model_res
     )
 
 
-@register_mutator_factory("nemo")
 def _build_nemo_mutator(term_conf, *, alias, mutator_conf, raw_model_results_dir):
     from astrolabe.mutators.nemo import NeMOMutator
     from astrolabe.mutators.wrappers.nemo_runner import NeMORunner
@@ -449,73 +485,40 @@ def _build_nemo_mutator(term_conf, *, alias, mutator_conf, raw_model_results_dir
 
 
 @register_mutator_factory("grouped_ligandmpnn", initialization_from_structure=True)
-def _build_grouped_ligandmpnn_mutator(
-    term_conf, *, alias, mutator_conf, raw_model_results_dir
-):
-    from astrolabe.mutators.ligandmpnn import GroupedLigandMPNNMutator
-
-    return _build_mpnn_mutator(
-        GroupedLigandMPNNMutator,
-        term_conf,
-        mutator_conf=mutator_conf,
-        raw_model_results_dir=raw_model_results_dir,
-        output_name="GroupedLigandMPNN",
-    )
-
-
-def _as_proteinmpnn_term_conf(term_conf, family="proteinmpnn"):
-    term_conf = dict(term_conf)
-    model_type = str(term_conf.get("model_type") or "protein_mpnn").lower()
-    allowed = PROTEIN_MPNN_MODEL_TYPES[family]
-    if model_type not in allowed:
-        raise ValueError(
-            f"ProteinMPNN mutators require model_type: {' or '.join(allowed)}, "
-            f"got {model_type!r}."
-        )
-    term_conf["model_type"] = model_type
-    return term_conf
+def _retired_grouped_ligandmpnn_mutator(*args, **kwargs):
+    raise retired_mpnn_error("grouped_ligandmpnn")
 
 
 @register_mutator_factory("ProteinMPNN")
-def _build_proteinmpnn_mutator(
-    term_conf, *, alias, mutator_conf, raw_model_results_dir
-):
-    from astrolabe.mutators.proteinmpnn import ProteinMPNNMutator
+def _retired_proteinmpnn_mutator(*args, **kwargs):
+    raise retired_mpnn_error("proteinmpnn")
 
-    return _build_mpnn_mutator(
-        ProteinMPNNMutator,
-        _as_proteinmpnn_term_conf(term_conf),
-        mutator_conf=mutator_conf,
-        raw_model_results_dir=raw_model_results_dir,
-        output_name=f"ProteinMPNN_{alias}",
-    )
+
+@register_mutator_factory("solublempnn")
+def _retired_solublempnn_mutator(*args, **kwargs):
+    raise retired_mpnn_error("solublempnn")
+
+
+@register_mutator_factory("nemo")
+def _retired_nemo_mutator(*args, **kwargs):
+    raise retired_mpnn_error("nemo")
+
+
+@register_mutator_factory("membranempnn")
+def _retired_membranempnn_mutator(*args, **kwargs):
+    raise retired_mpnn_error("membranempnn")
 
 
 @register_mutator_factory("MultistateProteinMPNN")
 @register_mutator_factory("multistate_proteinmpnn")
-def _build_multistate_proteinmpnn_mutator(
-    term_conf, *, alias, mutator_conf, raw_model_results_dir, family="multistateproteinmpnn"
-):
-    from astrolabe.mutators.proteinmpnn import MultistateProteinMPNNMutator
-
-    return _build_mpnn_mutator(
-        MultistateProteinMPNNMutator,
-        _as_proteinmpnn_term_conf(term_conf, family),
-        mutator_conf=mutator_conf,
-        raw_model_results_dir=raw_model_results_dir,
-        output_name=f"MultistateProteinMPNN_{alias}",
-    )
+def _retired_multistate_proteinmpnn_mutator(*args, **kwargs):
+    raise retired_mpnn_error("multistateproteinmpnn")
 
 
 @register_mutator_factory("FarApartTiedMultitargetLigandMPNN")
 @register_mutator_factory("far_apart_tied_multitarget_ligandmpnn")
-def _build_archived_tied_ligandmpnn_mutator(
-    term_conf, *, alias, mutator_conf, raw_model_results_dir
-):
-    return _build_multistate_proteinmpnn_mutator(
-        term_conf, alias=alias, mutator_conf=mutator_conf, raw_model_results_dir=raw_model_results_dir,
-        family="faraparttiedmultitargetligandmpnn",
-    )
+def _retired_archived_tied_ligandmpnn_mutator(*args, **kwargs):
+    raise retired_mpnn_error("faraparttiedmultitargetligandmpnn")
 
 
 @register_mutator_factory("proton_pottsmpnn")

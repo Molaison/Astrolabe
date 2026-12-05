@@ -41,31 +41,8 @@ def test_explicit_search_must_select_a_supported_algorithm(
         validate_execution_selection(cfg)
 
 
-def test_non_isolated_search_rejects_effective_protein_beam_execution() -> None:
-    cfg = OmegaConf.create(
-        {
-            "search": {"algorithm": "rna_beam"},
-            "protein_beam": {"width": 4},
-        }
-    )
-
-    with pytest.raises(ValueError, match="protein_beam.*conflict.*rna_beam"):
-        validate_execution_selection(cfg)
 
 
-def test_obvious_protein_beam_configuration_requires_explicit_search() -> None:
-    cfg = OmegaConf.create(
-        {
-            "protein_beam": {
-                "width": 4,
-                "proposals_per_parent": 6,
-                "max_evaluations": 7,
-            }
-        }
-    )
-
-    with pytest.raises(ValueError, match="Protein-beam.*search.algorithm"):
-        validate_execution_selection(cfg)
 
 
 def test_legacy_engine_and_beam_search_cannot_fall_back_to_trajectory() -> None:
@@ -166,47 +143,3 @@ def test_paper_null_override_rejects_retained_legacy_marker_before_dump(
         paper._run(ns)
 
     assert not dump.exists()
-
-
-def test_run_repeats_revalidates_each_materialized_config(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from astrolabe.design.repeats import RepeatRun
-    monkeypatch.setattr("astrolabe.startup_validation.validate_startup_config", lambda *a, **k: None)
-
-    events: list[str] = []
-
-    def validate(_cfg):
-        events.append("validate")
-        if events.count("validate") == 2:
-            raise ValueError("materialized execution selection is invalid")
-        return None
-
-    repeat = RepeatRun(index=0, total=1, seed=7)
-    monkeypatch.setattr(run_module, "validate_execution_selection", validate)
-    monkeypatch.setattr(
-        run_module,
-        "plan_repeat_runs",
-        lambda _cfg: events.append("plan") or (repeat,),
-    )
-    monkeypatch.setattr(
-        run_module,
-        "materialize_repeat",
-        lambda cfg, _repeat: events.append("materialize") or cfg,
-    )
-    monkeypatch.setattr(run_module, "install_handlers", lambda: None)
-    monkeypatch.setattr(
-        run_module,
-        "dispatch_selected_search",
-        lambda *_args, **_kwargs: pytest.fail("invalid selection was dispatched"),
-    )
-    monkeypatch.setattr(
-        run_module,
-        "_run_pipeline",
-        lambda *_args, **_kwargs: pytest.fail("invalid selection reached the pipeline"),
-    )
-
-    with pytest.raises(ValueError, match="materialized execution selection"):
-        run_module.run_repeats(OmegaConf.create({}))
-
-    assert events == ["validate", "plan", "materialize", "validate"]

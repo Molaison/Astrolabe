@@ -618,6 +618,59 @@ class DataStore:
             raise TypeError("codec.references() must return tuple[Blob, ...]")
         return value
 
+    def import_references(
+        self, source: DataStore, references: tuple[Blob, ...],
+    ) -> tuple[Blob, ...]:
+        """Stage an exact referenced closure from an explicit source store.
+
+        Only registered codec references are followed. Shared objects keep
+        their identities and original bytes, including historical encodings.
+        All source objects are validated before destination objects are staged.
+        Persistence remains explicit through persist or Runtime.save. Importing
+        does not transfer source ownership or resolve a native request/attempt.
+        """
+        if not isinstance(source, DataStore):
+            raise TypeError("source must be a design DataStore")
+        if not isinstance(references, tuple) or any(
+            not isinstance(reference, Blob) for reference in references
+        ):
+            raise TypeError("references must be tuple[Blob, ...]")
+
+        pending = deque(references)
+        staged: dict[Blob, tuple[Codec[Any], bytes]] = {}
+        while pending:
+            reference = pending.popleft()
+            if reference in staged:
+                continue
+            codec = source._codecs.get(reference.codec)
+            if codec is None:
+                raise KeyError(f"cannot import unknown source codec {reference.codec!r}")
+            if self.root is not None and getattr(codec, "persistent", True) is False:
+                raise ValueError("Process-local resources cannot enter a durable DataStore")
+            encoded = source._load_bytes(reference)
+            if hashlib.sha256(encoded).hexdigest() != reference.identity.digest:
+                raise ValueError(
+                    f"content digest mismatch for imported {reference.codec}:{reference.identity.digest}"
+                )
+            value = codec.decode(encoded)
+            children = codec.references(value)
+            if not isinstance(children, tuple) or any(
+                not isinstance(child, Blob) for child in children
+            ):
+                raise TypeError("codec.references() must return tuple[Blob, ...]")
+            staged[reference] = (codec, encoded)
+            pending.extend(children)
+
+        for reference, (codec, encoded) in staged.items():
+            self.register(codec)
+            existing = self._memory.get(reference)
+            if existing is not None and existing != encoded:
+                raise ValueError("import conflicts with destination bytes for the same reference")
+        self._memory.update(
+            {reference: encoded for reference, (_, encoded) in staged.items()}
+        )
+        return references
+
     @profiled("datastore.persist")
     def persist(self, references: tuple[Blob, ...]) -> None:
         """Validate and durably write the complete referenced-closure."""

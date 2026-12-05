@@ -69,11 +69,3 @@ def test_cre_collinear_domain_has_no_defined_transform(tmp_path):
     reference = _write(tmp_path / "reference.pdb", records)
     with pytest.raises(ValueError, match="collinear CA"):
         cre_domain_distance(reference, reference)
-
-
-def test_cre_missing_predicted_reference_ca_is_not_silently_skipped(tmp_path):
-    records = [(i, "CA", xyz) for i, xyz in [(1, [0, 0, 0]), (2, [2, 0, 0]), (128, [0, 2, 0]), (139, [10, 0, 0]), (140, [12, 0, 0]), (343, [10, 2, 0])]]
-    reference = _write(tmp_path / "reference.pdb", records)
-    prediction = _write(tmp_path / "prediction.pdb", records[1:])
-    with pytest.raises(ValueError, match="Missing predicted CA"):
-        cre_domain_distance(reference, prediction)

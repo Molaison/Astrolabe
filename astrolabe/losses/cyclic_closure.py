@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import functools
+import logging
 import math
 import pathlib
 
@@ -15,6 +16,9 @@ from astrolabe.core.cyclization import (
 )
 from astrolabe.losses.base import loss_registry
 from astrolabe.selectors.measurement import CoordinateSelection
+
+
+logger = logging.getLogger(__name__)
 
 
 def _as_path(path_like) -> pathlib.Path:
@@ -121,24 +125,34 @@ def _selected_distances(
 
     path_like = (eval_result.artifacts.structures or {}).get(str(oligo_name))
     if path_like is None:
+        logger.warning(
+            "Cyclic closure unavailable for complex %r: no published structure for configured bonds",
+            oligo_name,
+        )
         return [(float(bond.target_distance), None) for bond in selected]
     atom_index = _load_atom_index(_as_path(path_like))
-    return [
+    distances = [
         (
             float(bond.target_distance),
             _distance(atom_index, bond.atom1, bond.atom2),
         )
         for bond in selected
     ]
+    if any(observed is None for _, observed in distances):
+        logger.warning(
+            "Cyclic closure unavailable for complex %r: configured endpoint atoms are missing from %s",
+            oligo_name, path_like,
+        )
+    return distances
 
 
-def _max_excess(distances: list[tuple[float, float | None]]) -> float:
+def _max_excess(distances: list[tuple[float, float | None]]) -> float | None:
     if not distances:
         return 0.0
     excesses: list[float] = []
     for target_distance, observed_distance in distances:
         if observed_distance is None:
-            return math.inf
+            return None
         excesses.append(float(observed_distance) - float(target_distance))
     return float(max(excesses)) if excesses else 0.0
 
@@ -146,6 +160,7 @@ def _max_excess(distances: list[tuple[float, float | None]]) -> float:
 @loss_registry.register(
     optional_params=["sigma", "aggregate", "selector"],
     description="Normalized cyclic closure quality in [0,1] using Gaussian distance penalty on configured cyclization bonds.",
+    result_scope="object", unit="dimensionless",
 )
 def cyclic_closure_norm(
     eval_result,
@@ -161,13 +176,14 @@ def cyclic_closure_norm(
             f"cyclic_closure_norm aggregate must be 'min' or 'mean', got {aggregate!r}"
         )
 
-    out: dict[str, float] = {}
+    out: dict[str, float | None] = {}
     for oligo_name in eval_result.names:
+        distances = _selected_distances(eval_result, str(oligo_name), selector=selector)
+        if any(dist is None for _, dist in distances):
+            out[str(oligo_name)] = None
+            continue
         q_values: list[float] = []
-        for target, dist in _selected_distances(eval_result, str(oligo_name), selector=selector):
-            if dist is None:
-                q_values.append(0.0)
-                continue
+        for target, dist in distances:
             delta = float(dist) - target
             q = math.exp(-(delta * delta) / (2.0 * float(sigma) * float(sigma)))
             q_values.append(float(max(0.0, min(1.0, q))))
@@ -183,9 +199,10 @@ def cyclic_closure_norm(
 
 @loss_registry.register(
     description="Maximum direct distance excess over configured cyclization bonds in Angstrom; lower is better.",
+    result_scope="object", unit="angstrom",
 )
 def cyclic_closure_max_excess(eval_result, selector=None):
-    out: dict[str, float] = {}
+    out: dict[str, float | None] = {}
     for oligo_name in eval_result.names:
         out[str(oligo_name)] = _max_excess(
             _selected_distances(eval_result, str(oligo_name), selector=selector)
@@ -196,33 +213,35 @@ def cyclic_closure_max_excess(eval_result, selector=None):
 @loss_registry.register(
     optional_params=["margin", "selector"],
     description="Binary direct cyclic closure status; 1 when every configured bond has observed distance <= target_distance + margin.",
+    result_scope="object", unit="dimensionless",
 )
 def cyclic_all_bonds_closed(eval_result, margin: float = 0.30, selector=None):
     margin_value = float(margin)
     if margin_value < 0:
         raise ValueError(f"cyclic_all_bonds_closed margin must be >= 0, got {margin}")
-    out: dict[str, float] = {}
+    out: dict[str, float | None] = {}
     for oligo_name in eval_result.names:
         max_excess = _max_excess(_selected_distances(eval_result, str(oligo_name), selector=selector))
-        out[str(oligo_name)] = float(math.isfinite(max_excess) and max_excess <= margin_value)
+        out[str(oligo_name)] = (
+            None if max_excess is None
+            else float(math.isfinite(max_excess) and max_excess <= margin_value)
+        )
     return out
 
 
 @loss_registry.register(
-    description="Maximum absolute bond-length error in Angstrom across every configured cyclization bond, independent of encoding scope; missing endpoint atoms give infinity.",
+    description="Maximum absolute bond-length error in Angstrom across every configured cyclization bond, independent of encoding scope; missing endpoint atoms leave the result unavailable.",
+    result_scope="object", unit="angstrom",
 )
 def cyclic_max_bond_error(eval_result, selector=None):
-    out: dict[str, float] = {}
+    out: dict[str, float | None] = {}
     for oligo_name in eval_result.names:
         distances = _selected_distances(
             eval_result, str(oligo_name), all_configured=True, selector=selector,
         )
-        out[str(oligo_name)] = max(
-            (
-                math.inf if observed is None else abs(observed - target)
-                for target, observed in distances
-            ),
-            default=0.0,
+        out[str(oligo_name)] = (
+            None if any(observed is None for _, observed in distances)
+            else max((abs(observed - target) for target, observed in distances), default=0.0)
         )
     return out
 
@@ -230,6 +249,7 @@ def cyclic_max_bond_error(eval_result, selector=None):
 @loss_registry.register(
     optional_params=["margin", "selector"],
     description="Publication closure endpoint: 1 when all configured bonds have endpoint atoms and absolute bond-length error <= margin, independent of encoding scope.",
+    result_scope="object", unit="dimensionless",
 )
 def cyclic_all_bonds_within_error(eval_result, margin: float = 0.30, selector=None):
     margin_value = float(margin)
@@ -238,7 +258,7 @@ def cyclic_all_bonds_within_error(eval_result, margin: float = 0.30, selector=No
             f"cyclic_all_bonds_within_error margin must be >= 0, got {margin}"
         )
     return {
-        name: float(math.isfinite(error) and error <= margin_value)
+        name: None if error is None else float(math.isfinite(error) and error <= margin_value)
         for name, error in cyclic_max_bond_error(eval_result, selector=selector).items()
     }
 
@@ -246,6 +266,7 @@ def cyclic_all_bonds_within_error(eval_result, margin: float = 0.30, selector=No
 @loss_registry.register(
     optional_params=["margin", "selector"],
     description="Direct cyclic closure quality in [0,1] from distance excess; 1 means no bond exceeds target distance, 0 means at least one bond exceeds target distance by margin or more.",
+    result_scope="object", unit="dimensionless",
 )
 def cyclic_closure_distance_score(eval_result, margin: float = 0.30, selector=None):
     margin_value = float(margin)
@@ -253,11 +274,11 @@ def cyclic_closure_distance_score(eval_result, margin: float = 0.30, selector=No
         raise ValueError(
             f"cyclic_closure_distance_score margin must be > 0, got {margin}"
         )
-    out: dict[str, float] = {}
+    out: dict[str, float | None] = {}
     for oligo_name in eval_result.names:
         max_excess = _max_excess(_selected_distances(eval_result, str(oligo_name), selector=selector))
-        if not math.isfinite(max_excess):
-            out[str(oligo_name)] = 0.0
+        if max_excess is None:
+            out[str(oligo_name)] = None
         else:
             score = 1.0 - max(0.0, max_excess) / margin_value
             out[str(oligo_name)] = float(max(0.0, min(1.0, score)))

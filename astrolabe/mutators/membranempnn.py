@@ -85,7 +85,7 @@ class MembraneMPNNMutator(LigandMPNNMutator):
         proteins = [
             (int_id_to_str_id(index), name)
             for index, name in enumerate(assembly, 1)
-            if global_config.protomers[name].type == ProtomerTypes.PROTEIN
+            if global_config.design_state.protomers[name].type == ProtomerTypes.PROTEIN
         ]
         if len(proteins) != 1 or proteins[0][1] not in protomers:
             raise ValueError("MembraneMPNN requires one designable protein chain.")
@@ -111,7 +111,7 @@ class MembraneMPNNMutator(LigandMPNNMutator):
         if surface.shape != (protein.length,) or depths.shape != surface.shape:
             raise ValueError("MembraneMPNN cannot map surface and depth to parent positions.")
 
-        selector_runtime = {**runtime, "proposal_selector_protomers": global_config.protomers}
+        selector_runtime = {**runtime, "proposal_selector_protomers": global_config.design_state.protomers}
         if runtime.get("record_mutator_selector_scores"):
             selector_runtime["mutator_selector_score_contexts"] = runtime.setdefault(
                 "mutator_selector_score_contexts", [],
@@ -141,13 +141,13 @@ class MembraneMPNNMutator(LigandMPNNMutator):
                 f"{len(mutable)} designable sites, allocation {budget}.",
             )
         uses = Counter(
-            id(global_config.segments[component])
-            for protomer in global_config.protomers.values() for component in protomer.components
+            id(global_config.design_state.segments[component])
+            for protomer in global_config.design_state.protomers.values() for component in protomer.components
         )
         if any(designable[list(indices)].any() for indices in protein.tied_positions if len(indices) > 1):
             raise ValueError("MembraneMPNN does not edit tied positions.")
         for component, region in zip(protein.components, protein.components_slices, strict=True):
-            if uses[id(global_config.segments[component])] > 1 and designable[region].any():
+            if uses[id(global_config.design_state.segments[component])] > 1 and designable[region].any():
                 raise ValueError("MembraneMPNN does not edit shared Segment positions.")
         if "proposal_site_exclusions" in runtime:
             runtime["proposal_site_exclusions"][name] = np.flatnonzero(~designable).tolist()
@@ -436,7 +436,7 @@ class MembraneMPNNMutator(LigandMPNNMutator):
         protomer = protomers[name]
         if str(protomer.sequence) != parent:
             raise ValueError("MembraneMPNN proposal does not bind the current working sequence.")
-        manager = global_config.segment_manager
+        manager = global_config.design_state.segment_manager
         queue = mutation_manager if mutation_manager is not None else manager.sampling_copy(include_pending=True)
         edits = []
         for component, region in zip(protomer.components, protomer.components_slices, strict=True):

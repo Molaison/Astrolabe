@@ -2,7 +2,9 @@ seed: 17
 types: {A: p, B: p}
 seqs: {A: AG, B: G}
 initializer:
-  mode: random
+  kind: sequence_sampling
+  sampling:
+    method: random
 execution:
   mode: resident_serial
   devices: []

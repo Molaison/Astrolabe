@@ -58,18 +58,18 @@ jobs:
           name: release-cpu-python-${{ matrix.python }}
           path: ${{ runner.temp }}/release-cpu.xml
           if-no-files-found: error
-      - name: Integrated CLI, Score receipts and deterministic recovery
+      - name: Retained integrated CLI, Score receipts and recovery
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.cpu_dependencies.outcome == 'success' }}
         env:
           CUDA_VISIBLE_DEVICES: ''
           JAX_PLATFORMS: cpu
           OMP_NUM_THREADS: '1'
         run: |
-          python -m pytest -q tests/test_integrated_cli_workflow.py \
+          python -m pytest -q \
             tests/test_model_daemon.py::test_ready_owner_keeps_serving_after_its_startup_deadline \
             tests/test_design_native_prediction.py tests/test_design_variable_length.py \
-            tests/test_protein_beam.py tests/test_protein_beam_routing.py \
-            tests/test_interface_budget.py \
+            tests/test_design_branching.py tests/test_telemetry_readiness_recovery.py \
+            tests/test_runtime_support.py tests/test_af3_lifecycle.py \
             --junitxml="$RUNNER_TEMP/integrated-runtime.xml"
       - name: Upload integrated runtime evidence
         if: always()

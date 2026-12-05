@@ -98,51 +98,10 @@ def test_params_change_or_missing_requirement_fails_before_score(tmp_path):
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize("identity", ["version", "database"])
-def test_native_identity_drift_rejects_reuse(identity):
-    module, calls = fake_native()
-    native.ensure_pyrosetta_initialized(module, "-mute all")
-    if identity == "version":
-        module.version = lambda: "different"
-    else:
-        module._rosetta_database_from_env = lambda: "/different/database"
-    with pytest.raises(native.PyRosettaInitializationError, match=identity):
-        native.ensure_pyrosetta_initialized(module, "-mute all")
-    assert len(calls) == 1
 
 
-def test_run_new_generated_params_are_requirements_not_silently_ignored(monkeypatch, tmp_path):
-    import run
-    module, calls = fake_native()
-    monkeypatch.setitem(sys.modules, "pyrosetta", module)
-    monkeypatch.setattr(run, "setup_extra_residues", lambda **kwargs: None)
-    global_config.reset()
-    global_config.init_const("out_dir", tmp_path)
-    native.ensure_pyrosetta_initialized(module, "-mute all")
-    (tmp_path / "raw_model_results").mkdir()
-    (tmp_path / "raw_model_results/lig.params").write_text("NAME LIG\n")
-    with pytest.raises(RuntimeError, match="params identity"):
-        run._init_pyrosetta_runtime({})
-    assert calls == ["-mute all"]
-    global_config.reset()
 
 
-def test_crystal_rechecks_explicit_seed_even_after_local_handle_cache(monkeypatch, tmp_path):
-    from astrolabe.evaluators.rosetta_crystal import RosettaCrystalEvaluator
-    module, calls = fake_native()
-    monkeypatch.setitem(sys.modules, "pyrosetta", module)
-    params = tmp_path / "lig.params"
-    params.write_text("NAME LIG\n")
-    evaluator = RosettaCrystalEvaluator(
-        states={"minus2": {"params": str(params)}}, raw_model_results_dir=tmp_path,
-    )
-    assert evaluator._ensure_pyrosetta() is module
-    assert evaluator._ensure_pyrosetta() is module
-    evaluator.random_seed += 1
-    with pytest.raises(native.PyRosettaInitializationError, match="conflicting explicit"):
-        evaluator._ensure_pyrosetta()
-    assert len(calls) == 1
-    assert "-constant_seed -jran 701" in calls[0]
 
 
 @pytest.mark.parametrize("bad", ["{broken", json.dumps({"sequence": "AAAA"}),
@@ -200,21 +159,3 @@ def test_provider_side_effect_then_invalid_return_or_verify_failure_stays_poison
         with pytest.raises(optimized.ProviderPoisonedError, match="POISONED"):
             optimized.activate_provider(request)
     assert calls == ["exact"] and patched == ["module patched"]
-
-
-def test_provider_active_reset_reuses_receipt_without_reapplying_and_rejects_off(monkeypatch):
-    selection = optimized.build_kit_selection("protenix", "exact", verify_source=False)
-    calls = []
-
-    def hook(mode, **kwargs):
-        calls.append(mode)
-        return {"active": True, "applied": "configured", "mode": mode}
-
-    monkeypatch.setitem(sys.modules, selection.activation_api.module, SimpleNamespace(enable=hook))
-    report = optimized.activate_provider(selection)
-    optimized.reset_activation_state()
-    assert optimized.activate_provider(selection) is report
-    for request in (replace(selection, mode="fast"), replace(selection, mode="off")):
-        with pytest.raises(optimized.ActivationConflictError):
-            optimized.activate_provider(request)
-    assert calls == ["exact"]

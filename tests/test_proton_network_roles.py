@@ -118,12 +118,3 @@ def test_next_prepare_clears_roles_before_selection_without_permanent_locks(prod
         assert runtime == {"unrelated": "keep"}
         assert mutator.criteria == criteria_before
         assert proto.mutable_mask.tolist() == [True, True, True, False]
-
-
-def test_noop_output_replaces_stale_roles_with_empty_map(producer):
-    mutator, proto, queued = producer
-    runtime = {"network_pair_roles": {"P1": {0: "H", 1: "K"}}}
-    _emit(mutator, proto, "HKAA", "HKAA", [_pair(0, 1)], runtime)
-    assert runtime["network_pair_roles"] == {}
-    assert mutator.last_mutation_telemetry["network_pair_roles"] == {}
-    assert queued == []

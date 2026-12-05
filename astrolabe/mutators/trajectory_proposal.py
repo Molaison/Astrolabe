@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, replace
-import json
-from pathlib import Path
+from dataclasses import dataclass, replace
 import random
 from typing import TYPE_CHECKING
 import uuid
@@ -16,19 +14,14 @@ from astrolabe.design.continuation import complete
 from astrolabe.design.native_flow import native_call
 from astrolabe.design.proposal_rejection import ProposalInfeasible
 from astrolabe.design.runtime import ContractConflict, outcome_is_unknown
-from astrolabe.design.types import key_for
 from astrolabe.model_daemon import RequestOutcomeUnknown
 from astrolabe.model_execution import NativeModelClient, capture_native_proposal_requests, kernel_handler
 from astrolabe.mutator_config import MPNN_PROPOSAL_TYPES, PROPOSAL_ADAPTERS
 from astrolabe.mutators.random_substitution import (
     PoreBlockingSubstitutionMutator, RandomSubstitutionMutator,
 )
-from astrolabe.mutators.utils import (
-    propagate_evaluation_scores_to_protomers, state_conflict_diagnostics_enabled,
-    state_conflict_output_path,
-)
+from astrolabe.mutators.utils import propagate_evaluation_scores_to_protomers
 from astrolabe.mutators.x_mix import XMixMutator
-from astrolabe.runtime_support import atomic_text_writer
 
 if TYPE_CHECKING:
     from astrolabe.evaluators.scores import Scores
@@ -167,10 +160,7 @@ class OrdinaryMutationProposals:
     def mutate(self, mutator, protomers, scores, runtime, *, slot, stage, accepted_revision):
         manager = global_config.design_state.segment_manager
         local = manager.sampling_copy(include_pending=True)
-        requests = []
-        phases = []
         compute = prepare = None
-        budget = None
         kind = mutator.proposal_kind
         if kind not in PROPOSAL_ADAPTERS:
             raise ValueError(f"{mutator.alias!r} has no ordinary proposal adapter for {kind!r}")
@@ -191,8 +181,7 @@ class OrdinaryMutationProposals:
                 return sampled.output
 
             def apply(edits, _protomers, _scores, _runtime):
-                nonlocal budget
-                budget = mutator._stage_ranked_mutations(edits, mutation_manager=local)
+                mutator._stage_ranked_mutations(edits, mutation_manager=local)
 
         elif type(mutator) is XMixMutator:
             policy = "xmix"
@@ -207,24 +196,19 @@ class OrdinaryMutationProposals:
                 return output, telemetry, sum(len(entry["sampled_positions"]) for entry in features.values())
 
             def apply(output, protomers, scores, runtime):
-                nonlocal budget
-                sequences, mutator.last_mutation_telemetry, budget = output
+                sequences, mutator.last_mutation_telemetry, _ = output
                 return mutator.prepare_mutation_output(
                     sequences, protomers, scores, runtime, mutation_manager=local,
                 )
 
         elif kind in MPNN_PROPOSAL_TYPES or kind in {"esm2", "esmif", "esm3"}:
-            policy = mutator.multistate if kind in MPNN_PROPOSAL_TYPES else kind
-
             def apply(output, _protomers, scores, runtime):
-                nonlocal budget
                 edits, budget = mutator._sample_mutation_output(
                     output, scores, runtime, sampling_manager=local,
                 )
                 local.add_mutations(edits, budget)
 
         elif kind == "rfd4":
-            policy = kind
             prepare = mutator.prepare_native_mutation
             compute = mutator.generate_prepared
 
@@ -233,7 +217,6 @@ class OrdinaryMutationProposals:
                 return mutator.apply_prepared_generation(output, local)
 
         else:
-            policy = kind
             if kind == "vdm_pair":
                 mutator.begin_mutation(runtime)
 
@@ -253,12 +236,10 @@ class OrdinaryMutationProposals:
                 compute = compute_ordinary_dynamic
 
             def apply(output, protomers, scores, runtime):
-                nonlocal budget
                 result = mutator.prepare_mutation_output(
                     output, protomers, scores, runtime, mutation_manager=local,
                 )
                 if kind in {"carbondesign", "dynamicmpnn", "motifbreaker"}:
-                    budget = result
                     return None
                 return result
 
@@ -271,7 +252,6 @@ class OrdinaryMutationProposals:
             mutator.proposal_kind, "primary", working, _pending_segments(manager),
             gate.target_stage if gate is not None else stage,
         )
-        pending = {name: len(edits) for name, _, edits in binding.pending_segments}
 
         def compute_prepared(phase, prepared, input_scores, compute_sync):
             evaluations = tuple(dict.fromkeys(
@@ -299,17 +279,6 @@ class OrdinaryMutationProposals:
             )
             if not isinstance(result, OrdinaryProposalComputation):
                 raise RequestOutcomeUnknown(f"Unverified ordinary Mutator computation for {request.binding!r}")
-            requests.extend(result.requests)
-            phase_record = {
-                "phase": phase, "requests": list(result.requests),
-                "proposal_id": key_for((TRAJECTORY_PROPOSAL_PROTOCOL, request.binding)).digest,
-                "evaluation_invocations": evaluations,
-            }
-            if kind == "dynamicmpnn" and mutator.runner.builtin_multichain:
-                phase_record["native_sampling"] = {
-                    assembly: output["native_sampling"] for assembly, output in (result.output or {}).items()
-                }
-            phases.append(phase_record)
             if result.infeasible is not None:
                 raise ProposalInfeasible(*result.infeasible)
             return result.output
@@ -330,35 +299,6 @@ class OrdinaryMutationProposals:
                 raise ContractConflict("The working mutation queue changed while preparing a proposal")
             # Stage the edits for the existing scoring and acceptance boundary.
             manager.apply_proposal_queue(local)
-        diagnostic = None
-        if rejection is None and state_conflict_diagnostics_enabled(runtime):
-            path = state_conflict_output_path(runtime)
-            if path.is_file():
-                diagnostic = str(path)
-        directory = Path(global_config.runtime_resources.out_dir) / "mutation_proposals" / f"{binding.step:06d}"
-        directory.mkdir(parents=True, exist_ok=True)
-        queued = [
-            {"segment": name, "position": int(position) + 1,
-             "from": str(current), "to": str(replacement)}
-            for name in pending
-            for position, current, replacement, _, _ in (manager.segments[name].mutations or ())[pending[name]:]
-        ]
-        with atomic_text_writer(directory / f"{slot:02d}.json") as stream:
-            json.dump({
-                "protocol": TRAJECTORY_PROPOSAL_PROTOCOL, "step": binding.step,
-                "alias": mutator.alias, "policy": policy, "budget": budget, "requests": requests,
-                "working_sequences": dict(binding.working_sequences), "queued_edits": queued,
-                "proposed_sequences": {name: proto.mutated_sequence for name, proto in protomers.items()},
-                "complete_segment_proposals": {
-                    manager.primary_names[key]: segment.pending_sequence
-                    for key, segment in manager.unique_segments.items() if segment.pending_sequence is not None
-                },
-                "binding": asdict(binding), "phases": phases,
-                "state_conflict_diagnostics": diagnostic,
-                "status": "completed" if rejection is None else "infeasible",
-                "reason": None if rejection is None else rejection.reason,
-            }, stream, indent=2, allow_nan=False)
-            stream.write("\n")
         if rejection is not None:
             raise rejection
         return result

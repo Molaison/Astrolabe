@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from contextvars import ContextVar, Token
 from enum import Enum
 from pathlib import Path
+import threading
+from numbers import Integral
 from typing import TYPE_CHECKING, Any, Mapping
 from uuid import uuid4
 
@@ -181,6 +184,95 @@ class EvaluationRequest:
 
 
 @dataclass(frozen=True, slots=True)
+class EvaluationDispatchReceipt:
+    request_id: str
+    evaluation_request_id: str
+    sequence: int
+    seed: int | None
+    input_identity: str
+    status: str
+    error: str | None = None
+    daemon_sequence: int | None = None
+    outcome_unknown: bool = False
+
+
+class EvaluationDispatchContext:
+    """Bind native requests to the frozen Core request that produced them."""
+
+    def __init__(self, request: EvaluationRequest, inputs: Mapping[str, CoreInput]):
+        self.request_id = request.request_id
+        self._inputs = {
+            state: (f"{request.request_id}/{state}/{fold.name}", tuple(fold.rng_seeds))
+            for state, fold in inputs.items()
+        }
+        self._aliases = {}
+        ambiguous = set()
+        for state, fold in inputs.items():
+            aliases = {state, fold.name}
+            aliases.update(chain.id for chain in fold.chains)
+            for alias in aliases:
+                if alias in self._aliases and self._aliases[alias] != state:
+                    ambiguous.add(alias)
+                else:
+                    self._aliases[alias] = state
+        for alias in ambiguous:
+            self._aliases.pop(alias, None)
+        self._lock = threading.Lock()
+        self._sequence = 0
+        self._receipts: list[EvaluationDispatchReceipt] = []
+
+    def reserve(self, payload: Mapping[str, Any]) -> EvaluationDispatchReceipt:
+        candidate = payload.get("target_name", payload.get("state"))
+        state = self._aliases.get(candidate, candidate) if isinstance(candidate, str) else None
+        if state not in self._inputs and len(self._inputs) == 1:
+            state = next(iter(self._inputs))
+        input_identity, seeds = self._inputs.get(
+            state, (f"{self.request_id}/unresolved/{state or 'unknown'}", ()),
+        )
+        seed = payload.get("rng_seed")
+        if seed is None and len(seeds) == 1:
+            seed = seeds[0]
+        if seed is not None and isinstance(seed, Integral) and not isinstance(seed, bool):
+            seed = int(seed)
+        elif seed is not None:
+            raise TypeError("Evaluator request seeds must be integers")
+        with self._lock:
+            sequence = self._sequence
+            self._sequence += 1
+        return EvaluationDispatchReceipt(
+            request_id=f"{self.request_id}:model:{sequence:04d}",
+            evaluation_request_id=self.request_id, sequence=sequence, seed=seed,
+            input_identity=input_identity, status="queued",
+        )
+
+    def record(self, receipt: EvaluationDispatchReceipt) -> None:
+        with self._lock:
+            self._receipts.append(receipt)
+
+    @property
+    def receipts(self) -> tuple[EvaluationDispatchReceipt, ...]:
+        with self._lock:
+            return tuple(sorted(self._receipts, key=lambda receipt: receipt.sequence))
+
+
+_EVALUATION_DISPATCH: ContextVar[EvaluationDispatchContext | None] = ContextVar(
+    "astrolabe_evaluation_dispatch", default=None,
+)
+
+
+def current_evaluation_dispatch() -> EvaluationDispatchContext | None:
+    return _EVALUATION_DISPATCH.get()
+
+
+def set_evaluation_dispatch(context: EvaluationDispatchContext) -> Token:
+    return _EVALUATION_DISPATCH.set(context)
+
+
+def reset_evaluation_dispatch(token: Token) -> None:
+    _EVALUATION_DISPATCH.reset(token)
+
+
+@dataclass(frozen=True, slots=True)
 class ConditionReceipt:
     state: str
     index: int
@@ -233,12 +325,27 @@ class Metric:
     values: Any
     unit: str
     axes: tuple[Axis, ...] = ()
+    # None preserves historical metrics whose scientific definition is unknown.
+    definition: str | None = None
+
+    def __setstate__(self, state):
+        """Restore the former four-slot pickle without inventing a definition."""
+        names = ("name", "values", "unit", "axes", "definition")
+        if not isinstance(state, (list, tuple)) or len(state) not in {4, 5}:
+            raise ValueError("Invalid Metric pickle fields")
+        for name, value in zip(names, state):
+            object.__setattr__(self, name, value)
+        if len(state) == 4:
+            object.__setattr__(self, "definition", None)
+        self.__post_init__()
 
     def __post_init__(self):
         import numpy as np
 
         if not self.name or not self.unit or any(not axis.kind for axis in self.axes):
             raise ValueError("Metrics require a name, unit and named axes")
+        if self.definition is not None and (not isinstance(self.definition, str) or not self.definition.strip()):
+            raise ValueError("Metric definitions must be nonempty strings when declared")
         if self.values is None:
             return
         shape = np.shape(self.values)
@@ -276,3 +383,4 @@ class CoreEvaluation:
     scores: Scores
     predictions: tuple[StatePrediction, ...]
     condition_receipts: tuple[ConditionReceipt, ...]
+    dispatch_receipts: tuple[EvaluationDispatchReceipt, ...] = ()

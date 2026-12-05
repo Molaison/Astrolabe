@@ -77,8 +77,9 @@ class CarbonDesignMutator(Mutator):
             [self.backend_aa_order.index(aa) for aa in self.aa_order], dtype=torch.long
         )
         self._pdb_parser = PDBParser(QUIET=True)
-        self._inputs_root = pathlib.Path(self.runner.output_dir) / "inputs"
-        self._inputs_root.mkdir(parents=True, exist_ok=True)
+        self._inputs_root = (
+            pathlib.Path(self.runner.output_dir) / "inputs" if self.runner is not None else None
+        )
 
     # ------------------------------- helpers ------------------------------ #
     @staticmethod
@@ -183,6 +184,20 @@ class CarbonDesignMutator(Mutator):
         proposal_cleanup=None,
         predocked=False,
     ):
+        # Ordinary output decoding consumes the original Scores, even when a
+        # Predocker supplies different coordinates for native preparation.
+        selector_scores = (runtime_config or {}).get("mutator_source_scores", evaluation_scores)
+        prepare_exclude_sites(
+            self.position_selector, selector_scores, protomers,
+            runtime_config={**(runtime_config or {}), "record_mutator_selector_scores": False},
+            mutator_alias=getattr(self, "alias", self.name),
+        )
+        inputs_root = self._inputs_root
+        if inputs_root is None:
+            raw_dir = (runtime_config or {}).get("raw_model_results_dir")
+            if raw_dir is None:
+                raise ValueError("Nonempty CarbonDesign preparation requires a runner or raw_model_results_dir")
+            inputs_root = pathlib.Path(raw_dir) / "CarbonDesign" / "inputs"
         pdb_paths = {k: pathlib.Path(v) for k, v in evaluation_scores.complex_paths.items()}
         if self.predocker is not None and not predocked:
             predocked_scores = run_nested_predocker_on_scores(
@@ -199,7 +214,7 @@ class CarbonDesignMutator(Mutator):
         proposal = proposal_names is not None
         for oligo_name in (proposal_names if proposal else evaluation_scores.names):
             sanitized = self._sanitize(oligo_name)
-            job_dir = self._inputs_root / f"{sanitized}_{uuid.uuid4().hex}"
+            job_dir = inputs_root / f"{sanitized}_{uuid.uuid4().hex}"
             if proposal_cleanup is not None:
                 proposal_cleanup.callback(shutil.rmtree, job_dir, ignore_errors=True)
             structure_path = pdb_paths.get(oligo_name)

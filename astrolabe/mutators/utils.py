@@ -994,6 +994,12 @@ def build_mutator_runtime_config(
     return former_config
 
 
+class EmptyMutationSelection(Exception):
+    """A valid explicit Selector has no editable sites for this Mutator."""
+
+    reason = "empty_position_selector"
+
+
 def prepare_exclude_sites(
     position_selector,
     evaluation_result,
@@ -1001,7 +1007,7 @@ def prepare_exclude_sites(
     runtime_config: Mapping[str, Any] | None = None,
     mutator_alias: str | None = None,
     *,
-    fallback_to_all_mutable_if_selector_empty: bool = True,
+    fallback_to_all_mutable_if_selector_empty: bool = False,
 ):
     """Prepare a list of sites to exclude from mutation.
 
@@ -1013,7 +1019,14 @@ def prepare_exclude_sites(
 
     Returns:
         Dictionary mapping protomers to lists of positions to exclude from mutation
+
+    Raises:
+        EmptyMutationSelection: A valid explicit Selector has no editable positions
+            across the supplied protomers. A partially empty selection stays local
+            to that protomer; an omitted Selector keeps the existing mutable mask.
     """
+    if fallback_to_all_mutable_if_selector_empty:
+        raise ValueError("Position Selector fallback to all mutable positions is no longer supported")
     # Get mask of positions that can be mutated based on position_selector criteria
     # The occurrence context needs non-editable participants (including
     # ligands); the mutation projection below still uses only target protomers.
@@ -1046,7 +1059,10 @@ def prepare_exclude_sites(
     mutable_mask_wt_selector = aggregate_bools(
         [mutable_mask_selector, mutable_mask_protomer]
     )
-    mutable_mask_wo_selector = aggregate_bools([mutable_mask_protomer])
+    protected = _runtime_get(runtime_config, "proposal_protected_positions", {})
+    for name, positions in protected.items():
+        if name in mutable_mask_wt_selector:
+            mutable_mask_wt_selector[name][list(positions)] = False
     if runtime_config is not None and bool(
         runtime_config.get("record_mutator_selector_scores", False)
     ):
@@ -1067,31 +1083,27 @@ def prepare_exclude_sites(
     # 3. Positions excluded by the position_selector
 
     # todo aggregate across different segments
-    for mask in [mutable_mask_wt_selector, mutable_mask_wo_selector]:
-        for name, protomer in protomers.items():
-            mask[name] = protomer.aggregate_bool(mask[name])
+    for name, mask in mutable_mask_wt_selector.items():
+        mutable_mask_wt_selector[name] = protomers[name].aggregate_bool(mask)
+
+    explicit = position_selector is not None and position_selector != "None"
+    if explicit and not any(np.any(mask) for mask in mutable_mask_wt_selector.values()):
+        alias = mutator_alias or _runtime_get(runtime_config, "current_mutator_alias", "mutator")
+        stage = getattr(global_config.components.stage_manager, "current_stage", None)
+        message = (
+            f"Skipping Mutator {alias!r} in stage {stage!r}, step "
+            f"{_runtime_get(runtime_config, 'step', global_config.current_run_state.step)}: "
+            "explicit Position Selector has no editable positions in "
+            f"{list(mutable_mask_wt_selector)}; continuing with subsequent Mutators."
+        )
+        logging.warning(message)
+        raise EmptyMutationSelection(message)
 
     final_excluded_positions = {}
     for name, protomer in protomers.items():
         if protomer.type not in MutableTypes:
             continue
-        if (
-            sum(mutable_mask_wt_selector[name]) == 0
-            and fallback_to_all_mutable_if_selector_empty
-            and not isinstance(position_selector, Mapping)
-        ):
-            logging.warning(
-                "Position selector for protomer %s selected no mutable positions; "
-                "falling back to all mutable positions.",
-                name,
-            )
-            final_excluded_positions[name] = list(
-                np.where(~mutable_mask_wo_selector[name])[0]
-            )
-        else:
-            final_excluded_positions[name] = list(
-                np.where(~mutable_mask_wt_selector[name])[0]
-            )
+        final_excluded_positions[name] = list(np.where(~mutable_mask_wt_selector[name])[0])
     return final_excluded_positions
 
 

@@ -34,8 +34,6 @@ mutator:
 
 evaluator:
   evaluator_terms:
-    sequence:
-      _type: sequence
     tertiary:
       _type: Alphafold3
   alphafold3:
@@ -57,7 +55,7 @@ loss:
 stages:
   default:
     oligo: [AA]
-    evaluator: sequence
+    evaluator: []
     mutators: [random_rna]
     mutation_num: 1
     active_loss_terms: [defect]

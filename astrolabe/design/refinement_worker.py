@@ -232,21 +232,9 @@ def import_root_prediction(path, *, source_sha256, task, data, output_root):
     if complete.exists() or issued.exists():
         raise ContractConflict("root prediction import requires an unissued fresh request")
     # Copy only the reachable immutable raw/RNG closure, not a checkpoint tree.
-    pending = [_blob(receipt[name]) for name in ("raw_scores", "prediction_after_rng")]
-    seen = set()
-    while pending:
-        reference = pending.pop()
-        if reference in seen:
-            continue
-        seen.add(reference)
-        codec = source._codecs[reference.codec]
-        value = source.get(reference, codec)
-        data.register(codec)
-        copied = data.put(value, codec)
-        if copied != reference:
-            raise ContractConflict("raw codec changed imported immutable bytes")
-        pending.extend(codec.references(value))
-    data.persist(tuple(seen))
+    references = tuple(_blob(receipt[name]) for name in ("raw_scores", "prediction_after_rng"))
+    data.import_references(source, references)
+    data.persist(references)
     raw = root / "requests" / task["_request_hash"] / "raw_model_results"
     shutil.copytree(receipt["job_raw_dir"], raw)
     sidecars = _sidecars(raw, sync=True)
@@ -337,12 +325,16 @@ class _Worker:
             if tuple(self.stages.current_oligo) != self.assemblies:
                 raise ContractConflict("worker assemblies differ from configured stage")
             if role != "score":
-                alias = self.stages.execution_setting.evaluator
+                from astrolabe.evaluators.aggregation import evaluator_aliases
+
+                aliases = evaluator_aliases(
+                    self.stages.resolve_stage_evaluator(self.stages.execution_setting)
+                )
                 self.evaluators = self.run.construct_evaluators(
                     self.args.evaluator,
                     self.args.raw_model_results_dir,
                     self.stages.all_oligos,
-                    enabled_aliases=[alias],
+                    enabled_aliases=list(aliases),
                 )
                 self.constructor_count += 1
                 global_config.components.evaluators = self.evaluators
@@ -628,6 +620,8 @@ class _Worker:
                             self.loss, scores, runtime_config, self.assemblies, data=self.data,
                             frozen_request_id=request_id if self.prediction_artifact is not None else None,
                             sample_plan=self.sample_plan, sample_request_id=request_id,
+                            candidate_id=candidate.identity.digest, system_id=candidate.system.digest,
+                            request_id=task["_request_hash"],
                         )
                     finally:
                         # Poses are process-local scratch, not transport state.
@@ -672,6 +666,14 @@ class _Worker:
             raise ValueError("worker step must be a nonnegative integer")
         if type(task["seed"]) is not int or not 1 <= task["seed"] <= 2**32 - 1:
             raise ValueError("worker seed must be in 1..2**32-1")
+        # Score and replay consume the same verified Candidate/System as prediction.
+        candidate = self.data.get(_blob(task["candidate_blob"]), design_codec)
+        if not isinstance(candidate, Candidate):
+            raise TypeError("worker candidate_blob does not contain a Candidate")
+        for name, key in (("candidate_identity", candidate.identity), ("system_identity", candidate.system)):
+            if task[name] not in (key.digest, asdict(key)):
+                raise ContractConflict(f"worker {name} mismatch")
+        self.translation.system.edit(candidate, (), data=self.data)
         with self.lock:
             complete = self.receipts / f"{request_hash}.json"
             issued = self.receipts / f"{request_hash}.issued.json"
@@ -695,13 +697,6 @@ class _Worker:
                 if _json(prior.get("request")) != _json(task):
                     raise ContractConflict("issued worker request identity changed")
                 raise OutcomeUnknown(str(issued))
-            candidate = self.data.get(_blob(task["candidate_blob"]), design_codec)
-            if not isinstance(candidate, Candidate):
-                raise TypeError("worker candidate_blob does not contain a Candidate")
-            for name, key in (("candidate_identity", candidate.identity), ("system_identity", candidate.system)):
-                if task[name] not in (key.digest, asdict(key)):
-                    raise ContractConflict(f"worker {name} mismatch")
-            self.translation.system.edit(candidate, (), data=self.data)
             try:
                 descriptor = os.open(issued, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             except FileExistsError as error:

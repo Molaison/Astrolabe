@@ -508,8 +508,6 @@ class ImmutableMeasurementView:
             raise ValueError("a measurement without values cannot have a valid mask")
         if measurement.values is None and measurement.missing == "present":
             raise ValueError("present measurements require values")
-        if measurement.values is None and measurement.missing == "partial":
-            raise ValueError("partial measurements require values")
         if measurement.values is not None and measurement.missing == "unavailable":
             raise ValueError("unavailable measurements cannot contain values")
         if measurement.values is None:

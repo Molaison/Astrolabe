@@ -1,9 +1,11 @@
+from __future__ import annotations
+
 from astrolabe.runtime_support import atomic_text_writer
 import logging
 import csv
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Tuple
 
 import numpy as np
 try:
@@ -16,7 +18,6 @@ from astrolabe.decision_context import (
     build_decision_score_context,
     component_deltas,
     get_reference_gate_result,
-    get_transition_consistency_gate_result,
 )
 from astrolabe.evaluators.score_snapshot import (
     flatten_score_details,
@@ -27,7 +28,7 @@ from astrolabe.evaluators.evidence import (
     CandidateGroup, DerivedStructure, EvaluationRecord, InputObservation,
 )
 from astrolabe.losses.base import LossTerms
-from astrolabe.utils.base import calculate_temperature
+from astrolabe.stage_transition import transition_consistency_gate_assessment_context
 from astrolabe.utils.log_events import (
     build_component_score_summary,
     build_weighted_score_summary,
@@ -38,6 +39,29 @@ from astrolabe.utils.logging_utils import (
     format_metric_value,
     to_numeric,
 )
+
+if TYPE_CHECKING:
+    from astrolabe.stage_manager import StageState
+
+
+def _current_stage_state() -> StageState | None:
+    stage_manager = getattr(global_config.components, "stage_manager", None)
+    return None if stage_manager is None else stage_manager.stage_state
+
+
+def _current_stage_name(default: str = "unknown") -> str:
+    stage_state = _current_stage_state()
+    return default if stage_state is None else stage_state.stage_name
+
+
+def _include_typed_transition_assessment(
+    scores_detail: dict, stage_state: StageState | None
+) -> None:
+    if stage_state is None:
+        return
+    assessment = stage_state.transition_consistency_gate_assessment
+    if assessment is not None:
+        scores_detail.update(transition_consistency_gate_assessment_context(assessment))
 
 
 def _copy_evidence(value):
@@ -310,17 +334,26 @@ class Decisions:
         loss_computer: "LossEngine",
         scores_detail: dict,
     ) -> bool:
-        expression = getattr(loss_computer, "prefix_early_stopping", None)
+        stage_state = _current_stage_state()
+        expression = (
+            stage_state.prefix_early_stopping
+            if stage_state is not None
+            else getattr(loss_computer, "prefix_early_stopping", None)
+        )
         if not expression:
             return False
-        method = getattr(loss_computer, "is_prefix_early_stopping", None)
-        if not callable(method):
-            raise TypeError(
-                "Configured prefix_early_stopping requires "
-                "loss_computer.is_prefix_early_stopping()."
-            )
         best_context = self._build_prefix_best_score_context(through_step=step)
-        triggered = bool(method(scores_detail, best_context))
+        if stage_state is not None:
+            triggered = global_config.decision_policy.evaluate_prefix_early_stopping(
+                stage_state,
+                loss_computer,
+                scores_detail,
+                best_context,
+            )
+        else:
+            triggered = bool(
+                loss_computer.is_prefix_early_stopping(scores_detail, best_context)
+            )
         scores_detail["prefix_early_stop_triggered"] = (
             1.0 if triggered else 0.0
         )
@@ -495,7 +528,7 @@ class Decisions:
                 for name, p in global_config.design_state.protomers.items()
             }
         }
-        current_stage = getattr(global_config.components.stage_manager, "current_stage", "default")
+        current_stage = _current_stage_name("default")
         return cls(
             sequences=sequences,
             scores={0: score},
@@ -537,7 +570,8 @@ class Decisions:
         scores_detail = context.scores_detail
         self.scores[step] = context.weighted_score
         self.scores_detail[step] = context.scores_detail
-        current_stage = getattr(global_config.components.stage_manager, "current_stage", "unknown")
+        current_stage = _current_stage_name()
+        _include_typed_transition_assessment(scores_detail, _current_stage_state())
         self.stage_history[step] = current_stage
         self.sequences[step] = {
             f"{p.type.value}{name}": p.mutated_sequence
@@ -574,7 +608,7 @@ class Decisions:
         Returns:
             Tuple of (early_stop, last_accepted_eval_result, accepted)
         """
-        current_stage = getattr(global_config.components.stage_manager, "current_stage", "unknown")
+        current_stage = _current_stage_name()
         with event_span(
             component="decision_maker",
             alias=self.__class__.__name__,
@@ -614,7 +648,7 @@ class Decisions:
         """Record an attempted proposal that never reached the evaluator."""
         logging.info("step=%s decision=reject reason=%s detail=%s", step, rejection.reason, rejection)
         global_config.design_state.segment_manager.clear_mutations()
-        self.stage_history[step] = getattr(global_config.components.stage_manager, "current_stage", "unknown")
+        self.stage_history[step] = _current_stage_name()
         self.scores_detail[step] = {"proposal_rejection": rejection.reason}
         self.sequences[step] = {
             f"{p.type.value}{name}": p.sequence for name, p in global_config.design_state.protomers.items()
@@ -654,6 +688,7 @@ class Decisions:
         previous_step = self.last_accepted
         previous_weighted = self.scores.get(previous_step)
         previous_scores_detail = dict(self.scores_detail.get(previous_step, {}) or {})
+        stage_state = _current_stage_state()
         context = build_decision_score_context(
             eval_result=eval_result,
             loss_computer=loss_computer,
@@ -663,16 +698,33 @@ class Decisions:
             stage_entry=stage_entry,
             include_mutator_selector_deltas=True,
             include_previous_delta=True,
+            evaluate_decision_flags=stage_state is None,
+            evaluate_acceptance_gate=stage_state is None,
         )
         score = context.weighted_score
         scores_detail = context.scores_detail
-        standard_early_stop = context.early_stop
-        soft_accepted = context.soft_accepted
-        hard_gate_passed = context.hard_gate_passed
+        if stage_state is None:
+            standard_early_stop = context.early_stop
+            soft_accepted = context.soft_accepted
+            hard_gate_passed = context.hard_gate_passed
+        else:
+            (
+                standard_early_stop,
+                soft_accepted,
+                hard_gate_passed,
+            ) = global_config.decision_policy.evaluate_stage_conditions(
+                stage_state,
+                scores_detail,
+                loss_computer,
+            )
+            scores_detail["acceptance_gate_passed"] = (
+                1.0 if hard_gate_passed else 0.0
+            )
         self.evaluation_results[step] = eval_result
         self.scores[step] = score
         self.scores_detail[step] = scores_detail
-        current_stage = getattr(global_config.components.stage_manager, "current_stage", "unknown")
+        current_stage = _current_stage_name()
+        _include_typed_transition_assessment(scores_detail, stage_state)
         self.stage_history[step] = current_stage
         self.sequences[step] = {
             f"{p.type.value}{name}": p.mutated_sequence
@@ -687,7 +739,14 @@ class Decisions:
         )
         last_score_text = format_metric_value(self.scores[self.last_accepted])
         current_score_text = format_metric_value(score)
-        consistency = get_transition_consistency_gate_result(runtime_config)
+        consistency_assessment = (
+            None
+            if stage_state is None
+            else stage_state.transition_consistency_gate_assessment
+        )
+        consistency = (
+            None if consistency_assessment is None else consistency_assessment.result
+        )
         gate_active = bool(getattr(consistency, "gate_active", False))
         reference_gate = get_reference_gate_result(runtime_config)
         reference_gate_active = bool(getattr(reference_gate, "gate_active", False))
@@ -780,14 +839,8 @@ class Decisions:
                 f"previous={last_score_text} current={current_score_text}"
             )
         else:
-            mh_enabled = bool(
-                global_config.decision_policy.use_metropolis_acceptance
-            )
             accepted_by_mh = False
-            if mh_enabled:
-                temperature = calculate_temperature(step)
-            else:
-                temperature = 0.0
+            temperature = global_config.decision_policy.temperature(step)
             if temperature > 0:
                 acceptance_probability = np.exp(-delta / temperature)
                 if np.random.uniform(0, 1) < acceptance_probability:
@@ -817,7 +870,7 @@ class Decisions:
     def recompute_last_score(self, loss_computer, runtime_config, eval_result=None):
         """Recalculate the last accepted score under the current stage setup."""
         step = self.last_accepted
-        current_stage = getattr(global_config.components.stage_manager, "current_stage", "unknown")
+        current_stage = _current_stage_name()
         previous_stage = self.stage_history.get(step)
         stage_changed = bool(previous_stage and previous_stage != current_stage)
         if stage_changed:

@@ -6,7 +6,7 @@ initializer:
   kind: sequence_sampling
   generator: null  # Clear the parent preset's DPLM selection.
   sampling:
-    method: aa_set
+    method: x_mix
     x_fraction: 0.8
     aa_set: null
 

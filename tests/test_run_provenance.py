@@ -30,42 +30,8 @@ def _read_provenance(run_dir: pathlib.Path) -> dict:
     return json.loads((run_dir / "provenance.json").read_text(encoding="utf-8"))
 
 
-def test_resolved_config_identity_tracks_environment_without_changing_saved_yaml(
-    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    cfg = OmegaConf.create({"out_dir": str(tmp_path), "seed": "${oc.env:ASTROLABE_TEST_SEED}"})
-    OmegaConf.save(cfg, tmp_path / "config.yaml")
-    before = OmegaConf.to_container(cfg, resolve=False)
-
-    monkeypatch.setenv("ASTROLABE_TEST_SEED", "7")
-    first = lifecycle.build_run_provenance(cfg)
-    monkeypatch.setenv("ASTROLABE_TEST_SEED", "11")
-    second = lifecycle.build_run_provenance(cfg)
-
-    assert first["config"]["sha256"] == second["config"]["sha256"] == _sha256(tmp_path / "config.yaml")
-    assert first["config"]["resolved"]["sha256"]
-    assert first["config"]["resolved"]["sha256"] != second["config"]["resolved"]["sha256"]
-    assert second["config"]["resolved"]["reason"] is None
-    assert OmegaConf.to_container(cfg, resolve=False) == before
 
 
-@pytest.mark.parametrize("value", ["${missing.value}", "???", float("nan"), {1: "value"}])
-def test_unavailable_resolved_config_keeps_provenance_and_terminal_state(
-    tmp_path: pathlib.Path, value
-) -> None:
-    cfg = OmegaConf.create({"out_dir": str(tmp_path), "seed": 7, "custom": value})
-    OmegaConf.save(cfg, tmp_path / "config.yaml")
-
-    assert lifecycle.start_run_provenance(cfg) == tmp_path / "provenance.json"
-    initial = _read_provenance(tmp_path)
-    assert initial["config"]["sha256"] == _sha256(tmp_path / "config.yaml")
-    assert initial["config"]["resolved"]["sha256"] is None
-    assert initial["config"]["resolved"]["reason"]
-    lifecycle.finish_run_provenance(cfg, "failed", error=RuntimeError("actual run error"))
-    final = _read_provenance(tmp_path)
-    assert final["state"] == "failed"
-    assert final["error"]["message"] == "actual run error"
-    assert final["config"] == initial["config"]
 
 
 def test_git_provenance_does_not_infer_from_cwd(

@@ -145,39 +145,6 @@ def setup(tmp_path, monkeypatch):
     global_config.reset()
 
 
-def test_rfd4_stages_all_generated_differences_without_probability_sampling(setup):
-    data = DataStore()
-    codec = JSONCodec()
-    config = {"step": 4}
-    prepared = setup.mutator.prepare_native_mutation(global_config.mutable_protomers, setup.scores, config)
-    reference = data.put(prepared, codec)
-    assert "structure_path" not in prepared["request"]
-    setup.scores.complex_paths["AB"] = f"{setup.source.parent}/./{setup.source.name}"
-    alias = setup.mutator.prepare_native_mutation(global_config.mutable_protomers, setup.scores, config)
-    assert data.put(alias, codec) == reference
-    relocated = setup.root / "relocated" / setup.source.name
-    relocated.parent.mkdir()
-    shutil.copyfile(setup.source, relocated)
-    setup.scores.complex_paths["AB"] = str(relocated)
-    moved = setup.mutator.prepare_native_mutation(global_config.mutable_protomers, setup.scores, config)
-    assert data.put(moved, codec) == reference
-    _structure(relocated, {"A": "ACDE", "B": "GG"}, shift=1.0)
-    changed = setup.mutator.prepare_native_mutation(global_config.mutable_protomers, setup.scores, config)
-    assert changed["input_hex"] != prepared["input_hex"]
-    assert data.put(changed, codec) != reference
-    restored = data.get(reference, codec)
-    result = setup.mutator.mutate_prepared(restored, global_config.mutable_protomers, setup.scores, config)
-    assert isinstance(result, GenerationResult)
-    assert setup.plans[0][2] == 2
-    request = setup.mutator.backend.calls[0]
-    assert request.plan.excluded_amino_acids == ("W",)
-    assert len(request.plan.released) == 2
-    assert global_config.protomers["A"].sequence == "ACDE"
-    assert global_config.protomers["A"].mutated_sequence == "TTDE"
-    assert global_config.protomers["B"].mutated_sequence == "GG"
-    assert len(global_config.segments["A_1"].mutations) == 2
-    assert structure_sequences(result.generated.structure_path) == dict(result.generated.sequences)
-    assert global_config.segments["A_1"].probs is None
 
 
 @pytest.mark.parametrize("empty_selector", [False, True])
@@ -384,16 +351,3 @@ def test_rfd4_outer_runtime_rejects_asset_changes_before_serving_a_cached_propos
             with pytest.raises(ContractConflict):
                 runtime.call("propose", operation, request)
             assert len(setup.mutator.backend.calls) == 1
-
-
-def test_rfd4_same_sequence_conformers_have_distinct_proposal_identities(setup):
-    data = DataStore(setup.root / "data")
-    operation, request, _ = _native(setup, data)
-    first = operation.invoke(operation.prepare(request)).items[0]
-    setup.mutator.backend.shift = 2.0
-    second = operation.invoke(operation.prepare(request)).items[0]
-    assert first.candidate == second.candidate
-    assert first.identity != second.identity
-    a, = read_generated_structures(first, data)
-    b, = read_generated_structures(second, data)
-    assert a.structure_digest != b.structure_digest

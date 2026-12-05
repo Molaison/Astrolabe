@@ -36,13 +36,13 @@ mutator:
     MCMC:
       _type: MCMC
     LigandMPNN_centroid:
-      _type: LigandMPNN
-      model_type: ligand_mpnn
+      _type: mpnn
+      backend: ligandmpnn
       temperature: 0.3
       predocker: [centroid]
     LigandMPNN_vina:
-      _type: LigandMPNN
-      model_type: ligand_mpnn
+      _type: mpnn
+      backend: ligandmpnn
       temperature: 0.3
       predocker: [vina]
 

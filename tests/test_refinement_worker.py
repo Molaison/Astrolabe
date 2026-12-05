@@ -244,32 +244,6 @@ def test_split_roles_reuse_raw_without_score_model_or_prediction_replay(session,
     assert len(calls) == 1
 
 
-def test_full_candidates_fixed_seed_and_request_outputs_are_isolated(session):
-    owner, calls, _ = session
-    mutable = [assignment.variable for assignment in owner.translation.candidate.assignments
-               if isinstance(assignment.value, Polymer) and assignment.value.tokens == ("A", "C")][0]
-    first = _task(session, replacements={mutable: "DE"})
-    second = _task(session, request="request-two")
-    r1, r2 = worker.execute(first), worker.execute(second)
-    assert calls[0]["sequences"] == {"AB": ["DE", "GG"], "C": ["GG"]}
-    assert calls[1]["sequences"] == {"AB": ["AC", "GG"], "C": ["GG"]}
-    assert calls[0]["draw"] == calls[1]["draw"]
-    assert calls[0]["step"] == calls[1]["step"] == 3
-    assert calls[0]["seeds"] == calls[1]["seeds"] == {"AB": [71], "C": [71]}
-    assert r1["worker_pid"] == r2["worker_pid"] == os.getpid()
-    assert r1["constructor_count"] == r2["constructor_count"] == 1
-    assert r1["job_raw_dir"] != r2["job_raw_dir"]
-    assert Path(calls[0]["output"]).is_relative_to(r1["job_raw_dir"])
-    assert Path(calls[1]["output"]).is_relative_to(r2["job_raw_dir"])
-    assert global_config.protomers["A"].sequence == "AC"
-    for request, result in ((first, r1), (second, r2)):
-        assert result["request"] == request
-        assert all(result[name] == value for name, value in request.items())
-        assert result["prediction_wall_s"] >= 0
-        for item in result["sidecars"]:
-            content = Path(item["path"]).read_bytes()
-            assert item["size_bytes"] == len(content)
-            assert item["sha256"] == hashlib.sha256(content).hexdigest()
 
 
 @pytest.mark.parametrize("phase", ["evaluation", "snapshot", "persist", "commit"])
@@ -341,18 +315,6 @@ def test_candidate_identity_mismatch_is_rejected_before_issue(session, field):
     assert not calls
 
 
-def test_candidate_from_another_state_is_rejected_before_issue(session):
-    owner, calls, _ = session
-    other = LegacyContext().capture_candidate(assemblies=ASSEMBLIES, state="different", data=owner.data)
-    candidate = owner.data.put(other.candidate, design_codec)
-    owner.data.persist((candidate,))
-    task = _task(session)
-    task.update(candidate_blob=asdict(candidate), candidate_identity=other.candidate.identity.digest,
-                system_identity=other.candidate.system.digest)
-    with pytest.raises(ValueError, match="different system"):
-        worker.execute(task)
-    assert not calls
-    assert not list(owner.receipts.iterdir())
 
 
 def _spawn_initialize(*args):

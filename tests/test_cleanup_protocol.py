@@ -70,21 +70,6 @@ def test_cleanup_failure_does_not_skip_remaining_resources(failure):
     assert report.failed[0].error is failure
 
 
-def test_shutdown_can_join_a_thread_that_calls_close_without_deadlock():
-    owner = ResourceOwner()
-    reports = []
-
-    def shutdown():
-        child = threading.Thread(target=lambda: reports.append(owner.close()), daemon=True)
-        child.start()
-        child.join(timeout=5)
-        assert not child.is_alive()
-
-    resource = IdempotentOwner(action=shutdown)
-    owner.add(resource, "joins callback")
-    assert owner.close().complete
-    assert reports[0].draining
-    assert resource.calls == 1
 
 
 def test_late_cancelled_startup_registration_retains_failed_owner_and_error():

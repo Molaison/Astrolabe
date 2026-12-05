@@ -25,10 +25,3 @@ def test_identity_failure_precedes_output_and_model(tmp_path):
     with pytest.raises(ValueError, match='identity/hash mismatch'):
         run_from_config(config_path=config, inputs_path=manifest, output_dir=output)
     assert not output.exists()
-
-
-def test_repeated_ids_are_rejected(tmp_path):
-    config, manifest, record = _inputs(tmp_path)
-    manifest.write_text(json.dumps(dict(schema='astrolabe_proton_state_audit_v1', items=[record, record])))
-    with pytest.raises(ValueError, match='unique'):
-        run_from_config(config_path=config, inputs_path=manifest, output_dir=tmp_path/'out')

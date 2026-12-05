@@ -21,12 +21,14 @@ mutator:
   selector_expression: null
   mutator_terms:
     LigandMPNN_itf:
-      _type: LigandMPNN
+      _type: mpnn
+      backend: ligandmpnn
       temperature: 0.5
       position_selector: interface(interface_distance=10.0)
       fallback_to_all_mutable_if_selector_empty: false
     LigandMPNN_noitf:
-      _type: LigandMPNN
+      _type: mpnn
+      backend: ligandmpnn
       temperature: 0.3
       position_selector: not interface(interface_distance=10.0)
       fallback_to_all_mutable_if_selector_empty: false

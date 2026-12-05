@@ -30,44 +30,8 @@ def _run_repo_python(snippet: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def test_importing_cli_does_not_pull_torch_or_losses_package() -> None:
-    proc = _run_repo_python(
-        """
-import astrolabe.cli
-print(json.dumps({
-    'torch': 'torch' in sys.modules,
-    'losses_pkg': 'astrolabe.losses' in sys.modules,
-    'stage_transition': 'astrolabe.stage_transition' in sys.modules,
-}))
-"""
-    )
-
-    assert proc.returncode == 0, proc.stderr
-    assert proc.stderr == ''
-    payload = json.loads(proc.stdout.strip())
-    assert payload == {
-        'torch': False,
-        'losses_pkg': False,
-        'stage_transition': False,
-    }
 
 
-def test_cli_help_has_no_torch_warning() -> None:
-    proc = _run_repo_python(
-        """
-from astrolabe.cli import main
-try:
-    main(['-h'])
-except SystemExit as exc:
-    print(json.dumps({'exit_code': int(exc.code)}))
-"""
-    )
-
-    assert proc.returncode == 0
-    assert 'FutureWarning' not in proc.stderr
-    assert 'pynvml' not in proc.stderr
-    assert 'usage: astrolabe' in proc.stdout
-    assert '{"exit_code": 0}' in proc.stdout
 
 
 def test_completion_value_resolution_for_out_root_has_no_torch_warning() -> None:

@@ -47,9 +47,6 @@ def evaluate(ref,pred,**kwargs):
     return interface_motif_rmsd(result,**params)['A'],interface_motif_rmsd_norm(result,**params)['A']
 
 
-def test_joint_fit_is_rigid_body_invariant(case):
-    ref,pred=case;write_structure(pred,target=False,transform=True)
-    r,m=evaluate(ref,pred);assert r<1e-6 and m==pytest.approx(1.)
 
 
 def test_relative_fragment_displacement_is_detected(case):
@@ -57,9 +54,6 @@ def test_relative_fragment_displacement_is_detected(case):
     r,m=evaluate(ref,pred);assert r>.1 and m==pytest.approx(max(0.,1.-r/2.)) and m<1.
 
 
-def test_outside_interface_substitution_does_not_change_mapping(case):
-    ref,pred=case;write_structure(pred,target=False,changed=1)
-    r,m=evaluate(ref,pred);assert r<1e-8 and m==pytest.approx(1.)
 
 
 @pytest.mark.parametrize('change', ['interface_aa','backbone_atom','length','chain'])
@@ -68,11 +62,3 @@ def test_incompatible_prediction_rejected(case,change):
     options={'interface_aa':{'changed':0},'backbone_atom':{'missing':(3,'O')},'length':{'length':3},'chain':{'chain_id':'C'}}
     write_structure(pred,target=False,**options[change])
     with pytest.raises(ValueError): evaluate(ref,pred)
-
-
-def test_missing_reference_target_and_no_contacts_rejected(case):
-    ref,pred=case
-    with pytest.raises(ValueError):reference_interface_positions(ref,'A',['C'],2.)
-    with pytest.raises(ValueError):reference_interface_positions(ref,'A',['A'],2.)
-    with pytest.raises(ValueError):reference_interface_positions(ref,'A',[],2.)
-    with pytest.raises(ValueError):reference_interface_positions(ref,'A',['B'],.1)

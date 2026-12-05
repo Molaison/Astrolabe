@@ -1,16 +1,22 @@
 from __future__ import annotations
 
+from astrolabe.generation import generator_capabilities
 from astrolabe.initializers.base import Initializer, InitializerResult
 
 
 class SequenceSamplingInitializer(Initializer):
     """One mechanism; distributions and mask policies are parameters."""
 
-    def __init__(self, apply_fn):
-        self.apply_fn = apply_fn
+    def __init__(self, *, args, callbacks):
+        self.args = args
+        self.callbacks = callbacks
 
     def apply(self):
-        self.apply_fn()
+        method = self.args.initializer.sampling.method
+        # XMix uses the existing per-site Bernoulli + uniform alphabet sampler.
+        # Random keeps the draws already made by numeric Segment construction.
+        callback = "aa_set" if method == "x_mix" else "sequence_sampling"
+        self.callbacks[callback](self.args)
         return InitializerResult(mode="sequence_sampling")
 
 
@@ -20,6 +26,9 @@ class GeneratorInitializer(Initializer):
     def __init__(self, *, args, mutators, segment_plan, callbacks):
         config = args.initializer
         self.generator = config.generator
+        self.capabilities = generator_capabilities(self.generator, role="initializer")
+        if config.get("mutator"):
+            self.capabilities.require_structure()
         if self.generator == "dplm":
             self.apply_fn = lambda: callbacks["dplm"](args)
         else:

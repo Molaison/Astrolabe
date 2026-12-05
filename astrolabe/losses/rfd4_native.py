@@ -9,6 +9,7 @@ from astrolabe.losses.base import loss_registry
     required_params=["python_bin", "source_dir"],
     description="Native small-molecule search terminal reward: min(PLIP HB pairs, 6) + 0.5 * hydrophobic pairs",
     supports_oligomer_specific=True,
+    result_scope="object",
 )
 def rfd4_native_ligand_reward(eval_result, python_bin, source_dir):
     from astrolabe.mutators.rfd4_backend import native_interaction_metrics

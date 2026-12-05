@@ -4,9 +4,10 @@ This module owns configuration preflight, model-free pipeline preparation,
 explicit initializer recovery, source/asset identity, cold native operations,
 and construction of the frozen portable flow.  The scientific decision math is
 injected only after the contract is fixed because the current ``Decisions``
-implementation spans ``run._initialize_optimization_state`` and the mutation,
-evaluation, and stage-entry portions of ``run._advance_optimization_state``.
-No formula from that implementation is copied here.
+implementation is owned by ``native_flow.initialize_optimization`` and
+``native_flow.decide_evaluated``; mutation and stage transactions retain their
+domain owners. The run.py compatibility helpers contain no scientific logic.
+No formula from those implementations is copied here.
 """
 
 from __future__ import annotations

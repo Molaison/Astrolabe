@@ -149,7 +149,12 @@ class ESMFold2Evaluator(Evaluator):
         local_files_only: bool = False,
         timeout_seconds: float | None = None,
         execution_mode: str = "daemon",
+        runtime_context: global_config.RuntimeContext | None = None,
     ) -> None:
+        self._runtime_context = global_config.build_runtime_context() if runtime_context is None else runtime_context
+        if (not isinstance(self._runtime_context, global_config.RuntimeContext)
+                or not isinstance(self._runtime_context.state, global_config.RuntimeState)):
+            raise TypeError("runtime_context must be a RuntimeContext bound to a RuntimeState")
         self._model_name = model_name
         self._device = device
         self._evaluation_lock = RLock()
@@ -201,7 +206,7 @@ class ESMFold2Evaluator(Evaluator):
                     raise ValueError("ESMFold2 Core input requires unique physical chain IDs")
             else:
                 if not all(
-                    global_config.design_state.protomers[chain_id].type == ProtomerTypes.PROTEIN
+                    self._runtime_context.design_state.protomers[chain_id].type == ProtomerTypes.PROTEIN
                     for chain_id in oligo_name
                 ):
                     raise ValueError("ESMFold2 currently supports protein chains only")
@@ -237,10 +242,26 @@ class ESMFold2Evaluator(Evaluator):
             jobs.append(job)
         return jobs
 
+    def _chain_spans(self, oligo_name, core_inputs=None):
+        design = self._runtime_context.design_state
+        protomers = design.protomers
+        if core_inputs is None:
+            return [(chain_id, protomers[chain_id].length_for_segments(design.segments))
+                    for chain_id in oligo_name]
+        fold = core_inputs[oligo_name]
+        # Do not infer legacy mapping from arbitrary Core state labels or PTMs.
+        return (
+            [(proto, len(chain.sequence)) for proto, chain in zip(oligo_name, fold.chains)]
+            if fold.name == oligo_name and len(oligo_name) == len(fold.chains)
+            and all(proto in protomers for proto in oligo_name)
+            and all(not chain.ptms for chain in fold.chains)
+            else ()
+        )
+
     def run_function(self, input_feat):
         raw_dir = self.raw_model_results_dir
         if raw_dir is None:
-            raw_dir = global_config.runtime_resources.out_dir / "raw_model_results" / "esmfold2"
+            raw_dir = self._runtime_context.runtime_resources.out_dir / "raw_model_results" / "esmfold2"
         raw_dir.mkdir(parents=True, exist_ok=True)
         return self.runner.run(input_feat, raw_dir)
 
@@ -251,7 +272,7 @@ class ESMFold2Evaluator(Evaluator):
     def prepare_output(self, output, inputs, runtime_config, *, sample_directory=None):
         core = sample_directory is not None
         names = [job["name"] for job in output["jobs"]]
-        structure_dir = structure_directory(global_config.runtime_resources.out_dir, getattr(self, "alias", None))
+        structure_dir = structure_directory(self._runtime_context.runtime_resources.out_dir, getattr(self, "alias", None))
 
         complex_paths = {}
         plddt = {}
@@ -261,7 +282,7 @@ class ESMFold2Evaluator(Evaluator):
         pde = {}
         chain_pair_scores = {}
         per_proto_scores = defaultdict(list)
-        journal = global_config.build_runtime_context().components.evaluation_journal
+        journal = self._runtime_context.components.evaluation_journal
 
         for job in output["jobs"]:
             oligo_name = job["name"]
@@ -269,18 +290,18 @@ class ESMFold2Evaluator(Evaluator):
                 if journal is not None:
                     alias = getattr(self, "alias", "esmfold2")
                     journal.esmfold2_fold_counts.setdefault(alias, {})[oligo_name] = dict(job["fold_counts"])
-                if global_config.current_run_state.step == 0:
+                if self._runtime_context.current_run_state.step == 0:
                     logging.info("ESMFold2 effective fold counts for %s: %s", oligo_name, job["fold_counts"])
             if core and (device := (job.get("sample_evidence") or {}).get("native_token_device")) is not None:
                 logging.info("ESMFold2 Core native token features for %s used %s", oligo_name, device)
-            jobname = f"step_{global_config.current_run_state.step:03d}_{oligo_name}"
+            jobname = f"step_{self._runtime_context.current_run_state.step:03d}_{oligo_name}"
             source_path = Path(job["structure_path"])
             target_path = structure_dir / f"{jobname}_model.cif"
             sample_path = sample_directory / target_path.name if core else target_path
             _prepare_cif(source_path, sample_path)
             if core:
                 copyfile(sample_path, target_path)
-            project_structure(target_path, global_config.runtime_resources.out_dir, getattr(self, "alias", None))
+            project_structure(target_path, self._runtime_context.runtime_resources.out_dir, getattr(self, "alias", None))
             complex_paths[oligo_name] = target_path
 
             residue_plddt = _as_array(job["plddt"])
@@ -297,20 +318,7 @@ class ESMFold2Evaluator(Evaluator):
                 chain_pair_scores[oligo_name] = {"chain_ptm": [_as_array(job["chain_ptm"])]}
 
             offset = 0
-            if core:
-                fold = inputs[oligo_name]
-                # Do not infer a legacy protomer mapping from an arbitrary
-                # Core state label. Match the legacy name and runtime entries.
-                protomers = global_config.build_runtime_context().protomers
-                chain_spans = (
-                    [(proto, len(chain.sequence)) for proto, chain in zip(oligo_name, fold.chains)]
-                    if fold.name == oligo_name and len(oligo_name) == len(fold.chains)
-                    and all(proto in protomers for proto in oligo_name)
-                    and all(not chain.ptms for chain in fold.chains)
-                    else ()
-                )
-            else:
-                chain_spans = [(chain_id, global_config.design_state.protomers[chain_id].length) for chain_id in oligo_name]
+            chain_spans = self._chain_spans(oligo_name, inputs if core else None)
             for chain_id, chain_len in chain_spans:
                 per_proto_scores[chain_id].append(residue_plddt[offset : offset + chain_len])
                 offset += chain_len
@@ -334,7 +342,7 @@ class ESMFold2Evaluator(Evaluator):
             prepared = self.prepare_input(inputs, runtime_config, core=True)
             output = self.run_function(prepared)
             if sample_directory is None:
-                root = structure_directory(global_config.runtime_resources.out_dir, getattr(self, "alias", None))
+                root = structure_directory(self._runtime_context.runtime_resources.out_dir, getattr(self, "alias", None))
                 sample_directory = Path(mkdtemp(prefix="core-", dir=root))
             scores = self.prepare_output(output, inputs, runtime_config, sample_directory=sample_directory)
             return scores, tuple(

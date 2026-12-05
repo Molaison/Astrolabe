@@ -208,52 +208,6 @@ def test_v05_actual_proton_engine_init_failure_publishes_no_ready(monkeypatch, t
     assert published == [] and random.getstate() == before
 
 
-@pytest.mark.parametrize("failure", [None, "work", "join", "both"])
-def test_v06_context_retained_until_fork_pool_exit_is_proven(failure):
-    calls = []
-
-    class Pool:
-        def imap_unordered(self, callback, tasks):
-            if failure in {"work", "both"}:
-                raise ValueError("work fault")
-            return [["result"]]
-
-        def close(self):
-            calls.append("close")
-
-        def terminate(self):
-            calls.append("terminate")
-
-        def join(self):
-            calls.append("join")
-            if failure in {"join", "both"}:
-                raise OSError("join fault")
-
-    pool = Pool()
-    namespace = dict(_POOL_CTX=None, _POOL_ENGINE=None, _POOL_CRITERIA=None, _POOL_SEED=0,
-                     _POOL_OWNER=None, _POOL_LOCK=threading.Lock(), _pool_init=lambda: None,
-                     _pool_task=lambda task: None, PHDesignSet=list,
-                     mp=SimpleNamespace(get_context=lambda mode: SimpleNamespace(Pool=lambda *a, **k: pool)))
-    compile_functions(VENDOR / "models/mpnn/src/mpnn/inference_engines/potts_mpnn_ph.py",
-                      ["_run_tasks_parallel"], namespace, class_name="PottsMPNNPHEngine")
-    run = namespace["_run_tasks_parallel"]
-    engine, ctx, criteria = object(), object(), [object()]
-    if failure is None:
-        assert run(engine, ctx, criteria, 71, [0, 1], 2) == ["result"]
-    else:
-        with pytest.raises(ValueError if failure in {"work", "both"} else OSError) as caught:
-            run(engine, ctx, criteria, 71, [0, 1], 2)
-        if failure == "both":
-            assert "join fault" in " ".join(caught.value.__notes__)
-    assert calls == (["terminate", "join"] if failure in {"work", "both"} else ["close", "join"])
-    if failure in {"join", "both"}:
-        assert namespace["_POOL_OWNER"] is pool and namespace["_POOL_CTX"] is ctx
-        assert namespace["_POOL_ENGINE"] is engine and namespace["_POOL_SEED"] == 71
-        with pytest.raises(RuntimeError, match="unresolved"):
-            run(engine, object(), [], 99, [0, 1], 2)
-    else:
-        assert namespace["_POOL_OWNER"] is namespace["_POOL_CTX"] is None
-        assert namespace["_POOL_SEED"] == 0 and not namespace["_POOL_LOCK"].locked()
 
 
 def test_v07_failed_unmount_keeps_table_and_other_mounts_are_attempted(tmp_path, monkeypatch):

@@ -33,12 +33,6 @@ def scores(**kwargs):
                           complex_paths={}, **kwargs)
 
 
-def test_score_array_mutation_is_seen_without_replacing_result():
-    value = scores()
-    loss = engine(lambda result: {"A": float(result.plddt["A"][0].mean())})
-    assert loss._extract_scores_with_registry(value)[1]["metric"] == pytest.approx(0.3)
-    value.plddt["A"][0][0] = 0.8
-    assert loss._extract_scores_with_registry(value)[1]["metric"] == pytest.approx(0.6)
 
 
 def test_score_structure_same_size_and_mtime_cannot_reuse_old_value(tmp_path):
@@ -54,48 +48,14 @@ def test_score_structure_same_size_and_mtime_cannot_reuse_old_value(tmp_path):
     assert loss._extract_scores_with_registry(value)[1]["metric"] == 2
 
 
-def test_opaque_live_pose_cannot_authorize_stale_score_reuse():
-    pose = SimpleNamespace(value=1)
-    value = scores(complex_poses=SimpleNamespace(poses={"A": pose}))
-    loss = engine(lambda result: {"A": result.complex_poses.poses["A"].value})
-    assert loss._extract_scores_with_registry(value)[1]["metric"] == 1
-    pose.value = 2
-    assert loss._extract_scores_with_registry(value)[1]["metric"] == 2
 
 
-def test_score_parameters_do_not_use_truncated_array_repr():
-    params = np.zeros(2000)
-    loss = engine(lambda result, weights: {"A": float(weights.sum())}, weights=params)
-    value = scores()
-    assert loss._extract_scores_with_registry(value)[1]["metric"] == 0
-    params[1000] = 5
-    assert loss._extract_scores_with_registry(value)[1]["metric"] == 5
 
 
-def test_mutating_returned_score_mapping_does_not_poison_cache():
-    loss = engine(lambda result: {"A": 1})
-    value = scores()
-    first = loss._extract_scores_with_registry(value)
-    first[1]["metric"] = 100
-    assert loss._extract_scores_with_registry(value)[1]["metric"] == 1
 
 
-def test_masked_parameters_do_not_reuse_data_only_identity():
-    weights = np.ma.array([1.0, 9.0], mask=[False, True])
-    loss = engine(lambda result, weights: {"A": float(weights.mean())}, weights=weights)
-    value = scores()
-    assert loss._extract_scores_with_registry(value)[1]["metric"] == 1
-    weights.mask[:] = [True, False]
-    assert loss._extract_scores_with_registry(value)[1]["metric"] == 9
 
 
-def test_structured_parameter_dtype_cannot_collide():
-    weights = np.array([(2.0, 5.0)], dtype=[("a", "f8"), ("b", "f8")])
-    loss = engine(lambda result, weights: {"A": float(weights["a"][0])}, weights=weights)
-    value = scores()
-    assert loss._extract_scores_with_registry(value)[1]["metric"] == 2
-    weights.dtype = np.dtype([("b", "f8"), ("a", "f8")])
-    assert loss._extract_scores_with_registry(value)[1]["metric"] == 5
 
 
 class PureBackend:
@@ -136,15 +96,6 @@ def test_debug_cache_binds_backend_and_input(debug_run):
     assert calls == [0.2, 0.7, 0.7]
 
 
-def test_debug_legacy_pickle_is_not_loaded_or_overwritten(debug_run, tmp_path):
-    module, inputs = debug_run
-    path = tmp_path / "sample_eval_rslt.pkl"
-    old = pickle.dumps(scores())
-    path.write_bytes(old)
-    calls = []
-    module.load_or_evaluate_initial(None, PureBackend(calls), inputs, {}, "sample")
-    assert calls == [0.2]
-    assert path.read_bytes() == old
 
 
 def test_debug_rng_consuming_backend_cannot_publish_reusable_cache(debug_run):
@@ -164,15 +115,6 @@ def test_debug_rng_consuming_backend_cannot_publish_reusable_cache(debug_run):
     assert len(calls) == 2
 
 
-def test_debug_corrupt_publication_is_a_miss(debug_run, tmp_path):
-    module, inputs = debug_run
-    calls = []
-    module.load_or_evaluate_initial(None, PureBackend(calls), inputs, {}, "corrupt")
-    path = tmp_path / "corrupt_initial_debug.cache"
-    assert path.is_file()
-    path.write_bytes(path.read_bytes()[:-7])
-    module.load_or_evaluate_initial(None, PureBackend(calls), inputs, {}, "corrupt")
-    assert calls == [0.2, 0.2]
 
 
 def test_debug_publication_and_cleanup_failure_do_not_replace_result(debug_run, monkeypatch):

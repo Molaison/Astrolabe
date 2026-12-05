@@ -8,13 +8,25 @@ import pytest
 
 import run as run_mod
 from astrolabe.core import global_config
+from astrolabe.design import native_flow
 from astrolabe.evaluators.utils import StandardScores
 from astrolabe.losses.base import LossEngine
 from astrolabe.stage_manager import StageManager
 from astrolabe.stage_transition import compute_reference_consistency
 from astrolabe.structure_start import ReferenceGateResult
+from native_flow_test_support import _project as project_test_scores
 from native_flow_test_support import native_flow_test_projections
-from test_run_stage_transition import stage_score_projection
+
+
+@pytest.fixture(autouse=True)
+def stage_score_projection(native_flow_test_projections, monkeypatch):
+    def project(scores, translation, data, decisions, stage_manager, history, *, process_resource):
+        return project_test_scores(
+            scores, translation, data, None, decisions, stage_manager,
+            len(history.records), history,
+        )
+
+    monkeypatch.setattr(native_flow, "_project", project)
 
 
 pytestmark = pytest.mark.usefixtures("stage_score_projection")

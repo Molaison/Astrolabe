@@ -28,6 +28,7 @@ from astrolabe.selectors.measurement import CoordinateSelection
     required_params=["reference_complex", "binder_chain", "target_chain"],
     optional_params=["contact_cutoff", "selector"],
     supports_oligomer_specific=True,
+    result_scope="object", unit="angstrom",
 )
 def interface_backbone_rmsd(
     eval_result, reference_complex: str, binder_chain: str, target_chain: str,
@@ -740,6 +741,7 @@ def tmalign(
     description="Mean binder-chain TM-score between two predicted oligomers using USalign",
     required_params=["oligo_a", "oligo_b"],
     optional_params=["binder_chain", "query_selector", "reference_selector"],
+    result_scope="object", unit="dimensionless",
 )
 def binder_pair_tmscore(
     eval_result, oligo_a: str, oligo_b: str, binder_chain: str | None = None,
@@ -755,8 +757,6 @@ def binder_pair_tmscore(
     path_a = complex_paths.get(str(oligo_a))
     path_b = complex_paths.get(str(oligo_b))
     if path_a is None or path_b is None:
-        if binder_chain is not None:
-            return {name: 0.0 for name in getattr(eval_result, "names", [])}
         side, name = ("query", oligo_a) if path_a is None else ("reference", oligo_b)
         raise ValueError(f"binder_pair_tmscore {side} {name!r}: missing evaluation coordinates")
 
@@ -824,6 +824,7 @@ def snapshot_tmscore_templates(template_files, template_file_alias):
     ],
     description="USalign TM-score against template/reference structures",
     supports_oligomer_specific=True,
+    result_scope="object", unit="dimensionless",
 )
 def tmscore(
     eval_result,
@@ -874,7 +875,7 @@ def calculate_contact_order(coordinates, cutoff=6.0):
 
 def _radius_of_gyration_from_coords(coords: np.ndarray) -> float:
     if coords.size == 0:
-        return 0.0
+        raise ValueError("Radius of gyration requires selected atom coordinates")
     centroid = coords.mean(axis=0)
     squared_distances = np.sum((coords - centroid) ** 2, axis=1)
     return float(np.sqrt(squared_distances.mean()))
@@ -922,7 +923,7 @@ def compute_single_chain_rog(eval_result, included_protomers):
             for chain in included_chains:
                 chain_idx = chain_id_to_index.get(chain)
                 if chain_idx is None:
-                    continue
+                    raise ValueError(f"Radius of gyration found no chain {chain!r} in {oligo_name!r}")
                 # PyRosetta-based Rg from all atoms.
                 coords = []
                 ch_pose = chains[chain_idx]
@@ -933,20 +934,23 @@ def compute_single_chain_rog(eval_result, included_protomers):
                         coords.append([atom_xyz.x, atom_xyz.y, atom_xyz.z])
                 rog = _radius_of_gyration_from_coords(np.asarray(coords, dtype=np.float64))
                 chain2rog[chain] = rog
-            result[oligo_name] = float(np.mean(list(chain2rog.values()))) if chain2rog else 0.0
+            if not chain2rog:
+                raise ValueError(f"Radius of gyration selected no chains in {oligo_name!r}")
+            result[oligo_name] = float(np.mean(list(chain2rog.values())))
             continue
 
         # Fallback: compute Rg from the predicted structure file (mmCIF/PDB), no PyRosetta.
         path = complex_paths.get(oligo_name)
         if not path:
-            result[oligo_name] = 0.0
-            continue
+            raise ValueError(f"Radius of gyration for {oligo_name!r}: missing evaluation coordinates")
 
         chain2rog = {}
         for chain in included_chains:
             coords = _chain_coords_from_structure_file(str(path), chain)
             chain2rog[chain] = _radius_of_gyration_from_coords(coords)
-        result[oligo_name] = float(np.mean(list(chain2rog.values()))) if chain2rog else 0.0
+        if not chain2rog:
+            raise ValueError(f"Radius of gyration selected no chains in {oligo_name!r}")
+        result[oligo_name] = float(np.mean(list(chain2rog.values())))
 
     return result
 
@@ -976,6 +980,8 @@ def _selected_chain_radii(eval_result, selector, selector_context, *, atom_mode)
         radii = [
             _radius_of_gyration_from_coords(values) for values in coordinates
         ]
+        if not radii:
+            raise ValueError(f"Radius of gyration Selector selected no atom coordinates in {name!r}")
         scores[name] = float(np.mean(radii))
     return scores
 
@@ -983,6 +989,7 @@ def _selected_chain_radii(eval_result, selector, selector_context, *, atom_mode)
 @loss_registry.register(
     optional_params=["included_protomers", "selector"],
     description="Calculate radius of gyration for included protomers",
+    result_scope="object", unit="angstrom",
 )
 def single_chain_rog(eval_result, included_protomers: str | None = None, selector=None, *, selector_context=None):
     """Calculate single chain radius of gyration."""
@@ -995,6 +1002,7 @@ def single_chain_rog(eval_result, included_protomers: str | None = None, selecto
     optional_params=["included_protomers", "selector"],
     description="Mean C-alpha radius of gyration of included protein chains",
     supports_oligomer_specific=True,
+    result_scope="object", unit="angstrom",
 )
 def single_chain_ca_rog(eval_result, included_protomers: str | None = None, selector=None, *, selector_context=None):
     if selector is not None:
@@ -1065,6 +1073,7 @@ def _selected_dssp(eval_result, name, selector, context):
     required_params=["sse_type"],
     optional_params=["included_protomers", "selector"],
     description="Compute DSSP fraction of a specific SSE type (E/H/L) for protomers",
+    result_scope="object", unit="fraction",
 )
 def secondary_structure_fraction(
     eval_result,
@@ -1094,8 +1103,7 @@ def secondary_structure_fraction(
     for oligo_name in eval_result.names:
         path = eval_result.artifacts.structures.get(oligo_name)
         if path is None:
-            result[oligo_name] = 0.0
-            continue
+            raise ValueError(f"DSSP fraction for {oligo_name!r}: missing evaluation coordinates")
         path_obj = pathlib.Path(str(path))
         fractions = []
         for idx, proto in enumerate(oligo_name):
@@ -1104,13 +1112,14 @@ def secondary_structure_fraction(
             chain_id = int_id_to_str_id(idx + 1)
             dssp_list = _dssp_list_for_chain_subset(path_obj, [chain_id])
             if not dssp_list:
-                fractions.append(0.0)
-                continue
+                raise ValueError(f"DSSP found no assignments for {oligo_name!r} chain {chain_id!r}")
             collapsed = [_collapse_dssp_symbol(x) for x in dssp_list]
             fractions.append(
                 float(sum(1 for x in collapsed if x == sse_type) / len(collapsed))
             )
-        result[oligo_name] = float(sum(fractions) / len(fractions)) if fractions else 0.0
+        if not fractions:
+            raise ValueError(f"DSSP fraction selected no chains in {oligo_name!r}")
+        result[oligo_name] = float(sum(fractions) / len(fractions))
 
     return result
 
@@ -1119,6 +1128,7 @@ def secondary_structure_fraction(
     required_params=["sse_type"],
     optional_params=["included_protomers", "selector"],
     description="Compute longest contiguous DSSP run fraction for protomers",
+    result_scope="object", unit="fraction",
 )
 def longest_secondary_structure_run_fraction(
     eval_result,
@@ -1148,8 +1158,7 @@ def longest_secondary_structure_run_fraction(
     for oligo_name in eval_result.names:
         path = eval_result.artifacts.structures.get(oligo_name)
         if path is None:
-            result[oligo_name] = 0.0
-            continue
+            raise ValueError(f"DSSP longest run for {oligo_name!r}: missing evaluation coordinates")
         path_obj = pathlib.Path(str(path))
         fractions = []
         for idx, proto in enumerate(oligo_name):
@@ -1157,8 +1166,12 @@ def longest_secondary_structure_run_fraction(
                 continue
             chain_id = int_id_to_str_id(idx + 1)
             dssp_list = _dssp_list_for_chain_subset(path_obj, [chain_id])
+            if not dssp_list:
+                raise ValueError(f"DSSP found no assignments for {oligo_name!r} chain {chain_id!r}")
             fractions.append(_longest_sse_run_fraction_from_chunk(dssp_list, sse_type))
-        result[oligo_name] = float(max(fractions)) if fractions else 0.0
+        if not fractions:
+            raise ValueError(f"DSSP longest run selected no chains in {oligo_name!r}")
+        result[oligo_name] = float(max(fractions))
 
     return result
 
@@ -1166,12 +1179,18 @@ def longest_secondary_structure_run_fraction(
 @loss_registry.register(
     required_params=["EHL_fractions"], optional_params=["selector"],
     description="Minimum DSSP fractions for helices, beta strands, and other structures",
+    result_scope="object", unit="fraction",
 )
 def min_dssp_fractions(eval_result, EHL_fractions, selector=None):
     """Compute minimum DSSP fraction for each oligo."""
     result = {}
     min_frac_helix, min_frac_beta, min_frac_other = EHL_fractions.split(",")
-    for oligo_name, path in eval_result.artifacts.structures.items():
+    if all(value == "None" for value in (min_frac_helix, min_frac_beta, min_frac_other)):
+        raise ValueError("min_dssp_fractions requires at least one target fraction")
+    for oligo_name in eval_result.names:
+        path = eval_result.artifacts.structures.get(oligo_name)
+        if path is None:
+            raise ValueError(f"DSSP fractions for {oligo_name!r}: missing evaluation coordinates")
         # calculate dssp for each pose
         dssp_list = dssp_wrapper(str(path))
         if selector is not None:
@@ -1186,6 +1205,8 @@ def min_dssp_fractions(eval_result, EHL_fractions, selector=None):
                          if region.includes_residue(residue)]
             if len(dssp_list) != sum(len(labels) for labels in wanted.values()):
                 raise ValueError(f"Selector sites are missing DSSP assignments in {oligo_name!r}")
+        if not dssp_list:
+            raise ValueError(f"DSSP found no selected assignments for {oligo_name!r}")
         fraction_beta, fraction_helix, fraction_other = calculate_dssp_fractions(dssp_list)
         frac_delta = []
         if min_frac_helix is not None and min_frac_helix != "None":

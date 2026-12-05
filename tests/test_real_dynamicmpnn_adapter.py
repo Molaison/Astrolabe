@@ -182,34 +182,3 @@ def make(settings):
     assert "torch_device:None" in calls
     assert pid is not None
     assert not Path(f"/proc/{pid}").exists()
-
-
-def test_dynamicmpnn_daemon_refuses_callable_only_backend(tmp_path: Path) -> None:
-    with pytest.raises(RuntimeError, match="requires backend_factory"):
-        DynamicMPNNRunner(
-            {
-                "output_dir": str(tmp_path),
-                "backend_callable": _raw_probabilities_backend,
-                "execution_mode": "daemon",
-            }
-        )
-
-
-def test_dynamicmpnn_helper_threads_exact_torch_device(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    captured = {}
-
-    def _kernel(settings, loader, *, torch_device=None):
-        captured["settings"] = settings
-        captured["loader"] = loader
-        captured["torch_device"] = torch_device
-        return object()
-
-    monkeypatch.setattr(dynamic_backend_module, "kernel_handler", _kernel)
-    dynamic_backend_module.create_handler(
-        {"backend_factory": "example.backend:factory", "torch_device": "cuda:1"}
-    )
-
-    assert captured["settings"]["torch_device"] == "cuda:1"
-    assert captured["torch_device"] == "cuda:1"

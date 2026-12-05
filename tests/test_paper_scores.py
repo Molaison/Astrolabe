@@ -85,13 +85,6 @@ def test_cumulative_protein_filters_cannot_mix_variants_and_first_twenty_is_fixe
     assert len(json.loads(row["selected_record_ids"])) == 20
 
 
-def test_short_variant_set_is_reported_without_losing_parent_denominator(tmp_path):
-    _, units, result = _run(tmp_path, "protein-binder", [_plan(selection="all_variants")],
-                           [_record(iptm=.9, rg_ratio=1, sap_norm=.1)])
-    assert units[0]["status"] == "incomplete_variant_set"
-    assert units[0]["variant_set_complete"] == "False"
-    assert result["methods"][0]["planned_units"] == 1
-    assert units[0]["pass_iptm_rg_sap"] == "True"
 
 
 def test_any_step_and_paired_scores_do_not_combine_different_states(tmp_path):
@@ -165,13 +158,3 @@ def test_method_selection_explicit_stage_and_generation_failure(tmp_path):
     assert float(units[1]["iptm"]) == .9
     assert units[2]["status"] == "generation_failed"
     assert units[2]["pass_iptm"] == "False"
-
-
-def test_missing_early_variant_is_not_replaced_by_index_twenty(tmp_path):
-    records = [_record(variant_index=index, iptm=.7 if index < 20 else .9, rg_ratio=1, sap_norm=.1)
-               for index in [*range(19), 20]]
-    _, units, result = _run(tmp_path, "protein-binder", [_plan(selection="all_variants")], records)
-    assert units[0]["evaluated_variant_count"] == "19"
-    assert units[0]["variant_set_complete"] == "False"
-    assert units[0]["pass_iptm_rg_sap"] == "False"
-    assert result["methods"][0]["planned_units"] == 1

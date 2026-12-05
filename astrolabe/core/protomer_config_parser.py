@@ -696,8 +696,12 @@ class Protomer:
     @property
     def length(self) -> int:
         """Get the total length of the sequence."""
+        return self.length_for_segments(global_config.design_state.segments)
+
+    def length_for_segments(self, segments) -> int:
+        """Read length from the explicitly supplied design's segments."""
         return (
-            sum(len(global_config.design_state.segments[name].sequence) for name in self.components)
+            sum(len(segments[name].sequence) for name in self.components)
             if self.type in MutableTypes
             else 1
         )

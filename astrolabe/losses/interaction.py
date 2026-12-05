@@ -422,6 +422,8 @@ def _jaccard(left: set[int], right: set[int]) -> float:
 
 
 @loss_registry.register(
+    result_scope="object",
+    unit="dimensionless",
     name="cd47_antibody_like_epitope_score",
     description=(
         "CD47 antibody-like target-epitope score: consensus-contact Jaccard, "
@@ -533,7 +535,6 @@ def compute_interface_pae(
         structure_path = complex_paths.get(oligo_name)
         mats = _resolve_residue_level_pae_matrices(eval_result, oligo_name=oligo_name)
         if structure_path is None or not mats:
-            ipae[oligo_name] = float("nan")
             continue
 
         if chain_a is None and chain_b is None:
@@ -552,8 +553,9 @@ def compute_interface_pae(
                 )
                 for matrix in mats
             ]
-            finite = [value for value in values if not math.isnan(float(value))]
-            ipae[oligo_name] = float(np.mean(finite)) if finite else float("nan")
+            finite = [value for value in values if math.isfinite(float(value))]
+            if finite:
+                ipae[oligo_name] = float(np.mean(finite))
             continue
 
         chain_pairs = _resolve_interface_chain_pairs_from_structure(
@@ -581,16 +583,13 @@ def compute_interface_pae(
                 )
                 for matrix in mats
             ]
-            finite = [value for value in vals if not math.isnan(float(value))]
+            finite = [value for value in vals if math.isfinite(float(value))]
             if finite:
                 pair_values.append(float(np.mean(finite)))
             else:
                 missing_pair = True
-        ipae[oligo_name] = (
-            float(np.mean(pair_values))
-            if pair_values and not missing_pair
-            else float("nan")
-        )
+        if pair_values and not missing_pair:
+            ipae[oligo_name] = float(np.mean(pair_values))
     return ipae
 
 
@@ -2119,9 +2118,10 @@ def normalize_contact_molecular_surface(
     midpoint_value: float = 0.8,
     lower_scale: float = 150.0,
     upper_scale: float = 75.0,
-) -> float:
+) -> float | None:
+    """Preserve unavailable native input, distinct from a measured surface of zero."""
     if raw_value is None:
-        return 0.0
+        return None
 
     value = max(0.0, float(raw_value))
     midpoint = max(1e-6, float(midpoint))
@@ -2138,6 +2138,8 @@ def normalize_contact_molecular_surface(
 
 
 @loss_registry.register(
+    result_scope="object",
+    unit="angstrom",
     description="Interfacial predicted aligned error (iPAE) score",
     supports_oligomer_specific=True,
 )
@@ -2163,6 +2165,8 @@ def ipae(
 
 
 @loss_registry.register(
+    result_scope="object",
+    unit="angstrom",
     name="ipae_min",
     description="Mean contact-pair iPAE using min(PAE[i,j], PAE[j,i]) for each cross-chain contact pair",
     optional_params=["contact_method", "sc_cutoff", "ca_cutoff", "chain_a", "chain_b"],
@@ -2190,6 +2194,8 @@ def ipae_min(
 
 
 @loss_registry.register(
+    result_scope="object",
+    unit="angstrom",
     name="ipae_minimal",
     description="Minimal contact-pair iPAE over min(PAE[i,j], PAE[j,i]) values",
     optional_params=["contact_method", "sc_cutoff", "ca_cutoff", "chain_a", "chain_b"],
@@ -2216,6 +2222,8 @@ def ipae_minimal(
 
 
 @loss_registry.register(
+    result_scope="object",
+    unit="angstrom",
     name="ipae_max",
     description="Mean contact-pair iPAE using max(PAE[i,j], PAE[j,i]) for each cross-chain contact pair",
     optional_params=["contact_method", "sc_cutoff", "ca_cutoff", "chain_a", "chain_b"],
@@ -2363,6 +2371,7 @@ def calculate_ddg_loss(complex_poses, protomer, normalize_factor=5.0):
 
 
 @loss_registry.register(
+    result_scope="object",
     name="protomer_shape_complementarity",
     description="Rosetta shape complementarity between two protomers",
     optional_params=[
@@ -2384,6 +2393,7 @@ def protomer_shape_complementarity(
     left=None,
     right=None,
 ):
+    """Map measured complexes; missing or failed pairs are unavailable, not zero."""
     _require_pyrosetta()
     complex_poses = eval_result.artifacts.poses
     if complex_poses is None or complex_poses.poses is None:
@@ -2407,17 +2417,15 @@ def protomer_shape_complementarity(
         if chain_a is None or chain_b is None or chain_a == chain_b:
             if strict:
                 raise ValueError("Missing/invalid shape complementarity chain pair")
-            scores[oligo_name] = 0.0
             continue
 
         sc_value = (
             _compute_shape_complementarity_between_chains(pose, chain_a, chain_b, strict=True)
             if strict else _compute_shape_complementarity_between_chains(pose, chain_a, chain_b)
         )
-        if sc_value is None or sc_value < 0.0:
+        if sc_value is None or not math.isfinite(sc_value) or sc_value < 0.0:
             if strict:
                 raise ValueError("Shape complementarity calculation did not return a valid value")
-            scores[oligo_name] = 0.0
             continue
 
         scores[oligo_name] = sc_value
@@ -2426,6 +2434,7 @@ def protomer_shape_complementarity(
 
 
 @loss_registry.register(
+    result_scope="object",
     name="ligand_shape_complementarity",
     description="Mean Rosetta shape complementarity between ligand chain(s) and protein chain(s)",
     optional_params=["ligand_targets", "selector"],
@@ -2451,7 +2460,6 @@ def ligand_shape_complementarity(
             ligands = [(proto, chain) for proto, chain in ligands if chain in chains]
         protein_chains = _protein_chains_for_oligo(oligo_name)
         if not ligands or not protein_chains:
-            scores[oligo_name] = 0.0
             continue
 
         values = []
@@ -2460,13 +2468,15 @@ def ligand_shape_complementarity(
                 value = _compute_shape_complementarity_between_chains(
                     pose, protein_chain, ligand_chain
                 )
-                if value is not None and value >= 0.0:
+                if value is not None and math.isfinite(value) and value >= 0.0:
                     values.append(float(value))
-        scores[oligo_name] = float(np.mean(values)) if values else 0.0
+        if values:
+            scores[oligo_name] = float(np.mean(values))
     return scores
 
 
 @loss_registry.register(
+    result_scope="object",
     name="contact_molecular_surface",
     description="Rosetta contact molecular surface between two protomer/chain groups",
     optional_params=[
@@ -2494,6 +2504,7 @@ def contact_molecular_surface(
     left=None,
     right=None,
 ):
+    """Map native surface values by complex, omitting unavailable measurements."""
     _require_pyrosetta()
     complex_poses = eval_result.artifacts.poses
     pose_map = getattr(complex_poses, "poses", None) if complex_poses is not None else None
@@ -2526,7 +2537,6 @@ def contact_molecular_surface(
         else:
             chains_a, chains_b = _resolve_contact_chain_groups(oligo_name, protomer_a, protomer_b)
         if not chains_a or not chains_b:
-            scores[oligo_name] = 0.0
             continue
 
         cms_value = _compute_contact_molecular_surface_between_chains(
@@ -2539,12 +2549,15 @@ def contact_molecular_surface(
             protomer_b_residues=protomer_b_residues,
             residue_selectors=selectors,
         )
-        scores[oligo_name] = max(0.0, float(cms_value)) if cms_value is not None else 0.0
+        if cms_value is not None and math.isfinite(cms_value):
+            scores[oligo_name] = max(0.0, float(cms_value))
 
     return scores
 
 
 @loss_registry.register(
+    result_scope="object",
+    unit="dimensionless",
     name="contact_molecular_surface_norm",
     description="Normalized Rosetta contact molecular surface score with cms=400 mapped to 0.8",
     optional_params=[
@@ -2605,6 +2618,7 @@ def contact_molecular_surface_norm(
 
 
 @loss_registry.register(
+    result_scope="object",
     name="interface_buried_unsatisfied_hbonds",
     description=(
         "Interface-induced buried unsatisfied H-bond count between two "
@@ -2747,6 +2761,8 @@ def _resolve_chain_pair(
 
 
 @loss_registry.register(
+    result_scope="object",
+    unit="dimensionless",
     name="ligand_protein_hbond",
     description="Saturated count of ligand–protein hydrogen bonds",
     optional_params=["ligand_targets", "saturation_constant", "left", "right"],
@@ -2785,7 +2801,6 @@ def ligand_protein_hbond(
         ligand_chains = [chain for _, chain in ligands]
         ligand_res_indices = _residue_indices_for_chains(pose, ligand_chains)
         if not ligand_res_indices:
-            scores[oligo_name] = 0.0
             continue
 
         ligand_residue_set = set(ligand_res_indices)
@@ -2852,7 +2867,6 @@ def compute_hotspot_delta_sasa(
             continue
         weights = hotspot_weights.get(oligo_name)
         if weights is None:
-            delta_sasa[oligo_name] = 0.0
             continue
 
         sasa_bound, sasa_unbound = _bound_and_unbound_residue_sasa(
@@ -2871,6 +2885,7 @@ def compute_hotspot_delta_sasa(
 
 
 @loss_registry.register(
+    result_scope="object",
     optional_params=["select_expression", "normalize_factor", "selector"],
     description="Hotspot delta SASA calculation",
 )
@@ -2997,6 +3012,8 @@ def _selected_bound_and_unbound_exposed_sasa(
 
 
 @loss_registry.register(
+    result_scope="object",
+    unit="dimensionless",
     name="hotspot_buried_ratio",
     optional_params=["select_expression", "sidechain_only", "selector"],
     description="Selected hotspot buried ratio defined as 1 - bound_exposed_sasa / unbound_exposed_sasa",
@@ -3007,7 +3024,7 @@ def hotspot_buried_ratio(
     sidechain_only: bool = True,
     selector=None,
 ):
-    """Return selected hotspot buried ratio defined as 1 - bound/unbound exposure."""
+    """Return 1 - bound/unbound exposure; omit absent or undefined measurements."""
     _require_pyrosetta()
 
     if (select_expression is None) == (selector is None):
@@ -3020,7 +3037,6 @@ def hotspot_buried_ratio(
     for oligo_name, pose in eval_result.artifacts.poses.poses.items():
         selector = selectors.get(oligo_name)
         if selector is None:
-            buried_ratios[oligo_name] = 0.0
             continue
         if len(oligo_name) < 2:
             buried_ratios[oligo_name] = 0.0
@@ -3031,13 +3047,14 @@ def hotspot_buried_ratio(
             sidechain_only=sidechain_only,
         )
         if unbound_exposed <= 0.0:
-            buried_ratios[oligo_name] = 0.0
             continue
         buried_ratios[oligo_name] = float(1.0 - (bound_exposed / unbound_exposed))
     return buried_ratios
 
 
 @loss_registry.register(
+    result_scope="object",
+    unit="dimensionless",
     required_params=["buried_protomer"],
     optional_params=["selector"],
     description="Calculate buried contribution difference for a specific protomer",
@@ -3117,6 +3134,7 @@ def get_buried_contribution(pose, chain_id, buried_chain: str, offsets=None):
 
 
 @loss_registry.register(
+    result_scope="object",
     required_params=["buried_protomer"],
     optional_params=["selector"],
     description="Calculate holes difference for a specific protomer",
@@ -3160,6 +3178,8 @@ def calculate_holes_diff(complex_poses=None, buried_chain=None, structure_files=
 
 
 @loss_registry.register(
+    result_scope="object",
+    unit="dimensionless",
     name="ligand_delta_sasa_fraction",
     description="Fraction of ligand SASA buried upon binding",
     optional_params=["ligand_targets", "epsilon", "selector"],
@@ -3208,8 +3228,6 @@ def ligand_delta_sasa_fraction(
             fractions.append(min(1.0, buried / denom))
         if fractions:
             scores[oligo_name] = float(np.mean(fractions))
-        else:
-            scores[oligo_name] = 0.0
     return scores
 
 
@@ -3230,6 +3248,8 @@ def _selected_ligand_sasa(pose, atom_indices):
 
 
 @loss_registry.register(
+    result_scope="object",
+    unit="dimensionless",
     name="ligand_pocket_occupancy",
     optional_params=[
         "pocket_chain",
@@ -3396,6 +3416,8 @@ def protein_interface_ca_box(
 
 
 @loss_registry.register(
+    result_scope="object",
+    unit="dimensionless",
     name="ligand_protein_interface_ca90",
     optional_params=[
         "interface_chains", "ligand_targets", "interface_distance",
@@ -3466,6 +3488,8 @@ def _select_interface_residues(eval_result, name, residues, selector):
 
 
 @loss_registry.register(
+    result_scope="object",
+    unit="dimensionless",
     name="ligand_protein_interface_occupancy",
     optional_params=[
         "interface_chains",
@@ -3543,6 +3567,8 @@ def ligand_protein_interface_occupancy(
 
 
 @loss_registry.register(
+    result_scope="object",
+    unit="dimensionless",
     name="ligand_protein_interface_cb_alpha_shape_occupancy",
     optional_params=[
         "interface_chains",
@@ -3633,6 +3659,8 @@ def ligand_protein_interface_cb_alpha_shape_occupancy(
 
 
 @loss_registry.register(
+    result_scope="object",
+    unit="angstrom",
     name="ligand_aligned_reference_pose_distance",
     required_params=["reference_structure_path", "reference_ligand_path"],
     optional_params=[
@@ -3720,6 +3748,8 @@ def ligand_aligned_reference_pose_distance(
 
 
 @loss_registry.register(
+    result_scope="object",
+    unit="dimensionless",
     name="ligand_aligned_reference_pocket_box_occupancy",
     required_params=["reference_structure_path"],
     optional_params=[
@@ -3834,6 +3864,8 @@ def ligand_aligned_reference_pocket_box_occupancy(
 
 
 @loss_registry.register(
+    result_scope="object",
+    unit="dimensionless",
     name="ligand_aligned_reference_pocket_cb_alpha_shape_occupancy",
     required_params=["reference_structure_path"],
     optional_params=[
@@ -3960,6 +3992,7 @@ def _reference_pocket_selection(evaluation, name, selector):
 
 
 @loss_registry.register(
+    result_scope="object",
     name="ligand_protein_iptm",
     description="Mean iPTM between ligand and protein chains",
     optional_params=["ligand_targets"],
@@ -4015,6 +4048,8 @@ def ligand_protein_iptm(
 
 
 @loss_registry.register(
+    result_scope="object",
+    unit="dimensionless",
     name="ligand_local_holes",
     description="Local Holes/packstat penalty in ligand environment",
     optional_params=["ligand_targets", "neighbor_distance", "saturation_constant", "selector"],
@@ -4055,12 +4090,12 @@ def ligand_local_holes(
         if local_scores:
             avg_raw = float(np.mean(local_scores))
             scores[oligo_name] = _saturating_fraction(avg_raw, saturation_constant)
-        else:
-            scores[oligo_name] = 0.0
     return scores
 
 
 @loss_registry.register(
+    result_scope="object",
+    unit="dimensionless",
     name="ligand_buried_unsat_hbonds",
     description="Buried unsatisfied polar groups in the ligand local environment",
     optional_params=["ligand_targets", "neighbor_distance", "saturation_constant", "selector"],
@@ -4092,7 +4127,6 @@ def ligand_buried_unsat_hbonds(
             selection, _ = _native_scope(eval_result, oligo_name, pose, selector)
             labels = selection.residue_labels(whole_ligand_residues=True)
         if not ligands:
-            scores[oligo_name] = 0.0
             continue
 
         local_scores = []
@@ -4124,8 +4158,6 @@ def ligand_buried_unsat_hbonds(
         if local_scores:
             avg_raw = float(np.mean(local_scores))
             scores[oligo_name] = _saturating_fraction(avg_raw, saturation_constant)
-        else:
-            scores[oligo_name] = 0.0
     return scores
 
 
@@ -4209,6 +4241,8 @@ def remove_chain_from_pose(pose, removed_chain):
 
 
 @loss_registry.register(
+    result_scope="object",
+    unit="dimensionless",
     required_params=["buried_protomer"],
     optional_params=["selector"],
     description="Calculate buried fraction for a specific protomer",
@@ -4291,6 +4325,8 @@ def calculate_buried_fraction(
 
 
 @loss_registry.register(
+    result_scope="object",
+    unit="dimensionless",
     required_params=["buried_protomer"],
     optional_params=["selector"],
     description="Calculate buried fraction using all-alanine reference",
@@ -4386,6 +4422,8 @@ def get_residue_center(res):
 
 
 @loss_registry.register(
+    result_scope="object",
+    unit="angstrom",
     required_params=["buried_protomer"],
     optional_params=["left", "right"],
     description="Calculate center of mass distance for a specific protomer",

@@ -402,46 +402,56 @@ def _metric_loss(metric_name: str):
     return loss
 
 
-for _loss_name, _metric_name, _description in [
+# Units describe the returned metric: occupancy fractions and normalized
+# products are dimensionless; only the terminal CA distance retains Angstrom.
+for _loss_name, _metric_name, _description, _unit in [
     (
         "peptide_pore_occlusion",
         "pore_occlusion",
         "Fraction of the target pore cross-section occupied by peptide heavy atoms.",
+        "dimensionless",
     ),
     (
         "peptide_pore_occlusion_score",
         "pore_occlusion_score",
         "Peptide pore occlusion normalized to a configurable target.",
+        "dimensionless",
     ),
     (
         "peptide_terminal_same_side",
         "terminal_same_side",
         "Binary score requiring peptide termini to lie on the same side of the pore center.",
+        "dimensionless",
     ),
     (
         "peptide_terminal_mouth_score",
         "terminal_mouth_score",
         "Score for keeping both peptide termini in a target pore-mouth half-space.",
+        "dimensionless",
     ),
     (
         "peptide_terminal_outward_score",
         "terminal_outward_score",
         "Score for peptide terminal tangents pointing toward the shared pore-mouth side.",
+        "dimensionless",
     ),
     (
         "peptide_scaffoldability",
         "scaffoldability",
         "Same-side, mouth-accessible, outward-terminal peptide scaffoldability score.",
+        "dimensionless",
     ),
     (
         "peptide_plug_score",
         "plug_score",
         "Combined peptide pore-occlusion and scaffoldability score.",
+        "dimensionless",
     ),
     (
         "peptide_terminal_distance",
         "terminal_distance",
         "Distance between peptide terminal CA atoms.",
+        "angstrom",
     ),
 ]:
     _registered_loss = loss_registry.register(
@@ -451,6 +461,8 @@ for _loss_name, _metric_name, _description in [
         )],
         description=_description,
         supports_oligomer_specific=True,
+        result_scope="object",
+        unit=_unit,
     )(_metric_loss(_metric_name))
     _registered_loss.__name__ = _loss_name
     globals()[_loss_name] = _registered_loss

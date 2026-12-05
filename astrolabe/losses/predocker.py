@@ -12,6 +12,7 @@ def _autodock_penalty_metadata_path(*, out_dir: Path, step: int, oligo_name: str
 
 
 @loss_registry.register(
+    result_scope="object",
     optional_params=["penalty_value"],
     description="Fixed penalty when AutoDock predocker recorded a soft docking failure for the current step.",
 )

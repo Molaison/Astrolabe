@@ -203,7 +203,12 @@ class ESMFoldEvaluator(Evaluator):
         model: Any | None = None,
         model_name: str = "esmfold_3B_v1",
         device: str | None = None,
+        runtime_context: global_config.RuntimeContext | None = None,
     ):
+        self._runtime_context = global_config.build_runtime_context() if runtime_context is None else runtime_context
+        if (not isinstance(self._runtime_context, global_config.RuntimeContext)
+                or not isinstance(self._runtime_context.state, global_config.RuntimeState)):
+            raise TypeError("runtime_context must be a RuntimeContext bound to a RuntimeState")
         self._model = model
         self._model_name = model_name
         self._device = device
@@ -387,7 +392,7 @@ class ESMFoldEvaluator(Evaluator):
                 if any(not chain.sequence or ":" in chain.sequence for chain in v.chains):
                     raise ValueError("ESMFold Core input requires nonempty sequences without chain delimiters")
             elif not all(
-                global_config.design_state.protomers[c].type == ProtomerTypes.PROTEIN for c in k
+                self._runtime_context.design_state.protomers[c].type == ProtomerTypes.PROTEIN for c in k
             ):
                 raise ValueError("ESMFold can only handle protein sequences")
             input_feat[k] = ":".join(c.sequence for c in v.protein_chains)
@@ -420,6 +425,20 @@ class ESMFoldEvaluator(Evaluator):
             return Axis("residue")
         return Axis("residue", tuple(labels))
 
+    def _chain_spans(self, oligo_name, core_inputs=None):
+        design = self._runtime_context.design_state
+        protomers = design.protomers
+        if core_inputs is None:
+            return [(chain_id, protomers[chain_id].length_for_segments(design.segments))
+                    for chain_id in oligo_name]
+        fold = core_inputs[oligo_name]
+        return (
+            [(proto, len(chain.sequence)) for proto, chain in zip(oligo_name, fold.chains)]
+            if fold.name == oligo_name and len(oligo_name) == len(fold.chains)
+            and all(proto in protomers for proto in oligo_name)
+            else ()
+        )
+
     @local_evaluator_guard("esmfold", "_model")
     def run_function(self, input_feat, *, core_inputs=None):
         with torch.no_grad():
@@ -436,14 +455,14 @@ class ESMFoldEvaluator(Evaluator):
                 })
             output, residue_plddt = result["output"], result["residue_plddt"]
             pdbs = result["pdbs"]
-        structure_path = structure_directory(global_config.runtime_resources.out_dir, getattr(self, "alias", None))
+        structure_path = structure_directory(self._runtime_context.runtime_resources.out_dir, getattr(self, "alias", None))
         results = defaultdict(dict)
         predictions = []
         for i, oligo_name in enumerate(names):
-            jobname = f"step_{global_config.current_run_state.step:03d}_{oligo_name}"
+            jobname = f"step_{self._runtime_context.current_run_state.step:03d}_{oligo_name}"
             with open(structure_path / f"{jobname}_model.pdb", "w") as f:
                 f.write(renumber_each_chain(pdbs[i]))
-            project_structure(structure_path / f"{jobname}_model.pdb", global_config.runtime_resources.out_dir, getattr(self, "alias", None))
+            project_structure(structure_path / f"{jobname}_model.pdb", self._runtime_context.runtime_resources.out_dir, getattr(self, "alias", None))
             results["complex_paths"][oligo_name] = (
                 structure_path / f"{jobname}_model.pdb"
             )
@@ -455,17 +474,9 @@ class ESMFoldEvaluator(Evaluator):
             results["per_proto_scores"][oligo_name] = per_residue
             res_idx = 0
             results["per_proto_scores"] = defaultdict(list)
-            if core_inputs is None:
-                chain_spans = [(chain_id, global_config.design_state.protomers[chain_id].length) for chain_id in oligo_name]
-            else:
+            chain_spans = self._chain_spans(oligo_name, core_inputs)
+            if core_inputs is not None:
                 fold = core_inputs[oligo_name]
-                protomers = global_config.build_runtime_context().protomers
-                chain_spans = (
-                    [(proto, len(chain.sequence)) for proto, chain in zip(oligo_name, fold.chains)]
-                    if fold.name == oligo_name and len(oligo_name) == len(fold.chains)
-                    and all(proto in protomers for proto in oligo_name)
-                    else ()
-                )
             for chain_id, chain_len in chain_spans:
                 results["per_proto_scores"][chain_id].append(
                     per_residue[res_idx : res_idx + chain_len]

@@ -871,6 +871,8 @@ def _proton_pair_scores(path, **options):
     required_params=["chains", "proton_config"],
     optional_params=["local_residues", "residue_types", "selector"],
     supports_oligomer_specific=True,
+    result_scope="object",
+    unit="model_energy",
 )
 def proton_state_gap(eval_result, chains, proton_config, local_residues=None, residue_types=("H",),
                      selector=None, selector_context=None):
@@ -890,6 +892,8 @@ def proton_state_gap(eval_result, chains, proton_config, local_residues=None, re
     required_params=["metric", "binder_chains", "target_chains"],
     optional_params=["seed", "proton_config", "wyman_python", "ph_window", "residue_types", "local_residues", "selector"],
     supports_oligomer_specific=True,
+    result_scope="object",
+    # The metric selects Rosetta scores, learned energies or a Wyman integral.
 )
 def ph_binding_endpoint(eval_result, metric, binder_chains, target_chains, local_residues=None,
                         seed=0, proton_config=None, wyman_python=None, ph_window=None, residue_types=None,

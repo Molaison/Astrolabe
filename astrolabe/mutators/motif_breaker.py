@@ -10,7 +10,8 @@ from astrolabe.evaluators.scores import Scores
 from astrolabe.mutator_config import MOTIFBREAKER_SELECTOR_DEFAULTS
 from astrolabe.mutators.base import Mutator
 from astrolabe.mutators.capabilities import PROTEIN_ONLY, MutatorCapabilities
-from astrolabe.selectors.utils import construct_position_selector
+from astrolabe.mutators.utils import EmptyMutationSelection, prepare_exclude_sites
+from astrolabe.selectors.utils import construct_position_selector, validate_selector
 from astrolabe.selectors.sse import _proto_secstruct_map
 
 
@@ -74,45 +75,64 @@ class MotifBreakerMutator(Mutator):
         evaluation_scores: Scores,
         runtime_config: Dict[str, Any],
     ) -> Dict[str, Any]:
-        targets: Dict[str, List[MotifTarget]] = {p: [] for p in protomers.keys()}
-        secstruct_map = _proto_secstruct_map(evaluation_scores.complex_poses)
         selector_protomers = (runtime_config or {}).get("proposal_selector_protomers")
         if selector_protomers is None:
             selector_protomers = global_config.build_runtime_context().design_state.protomers
-        if self.helix_selector not in (None, "None"):
-            helix_masks = construct_position_selector(
-                self.helix_selector,
-                evaluation_scores,
-                selector_protomers,
+        for spec in (self.helix_selector, self.loop_selector):
+            if spec not in (None, "None"):
+                validate_selector(spec, default_identity="chain", mutation=True)
+        masks = {
+            context: construct_position_selector(spec, evaluation_scores, selector_protomers)
+            for context, spec in (("helix", self.helix_selector), ("loop", self.loop_selector))
+            if spec not in (None, "None")
+        }
+        for context, mask in masks.items():
+            for name, proto in protomers.items():
+                if name not in mask or np.asarray(mask[name]).shape != (proto.length,):
+                    raise ValueError(f"MotifBreaker {context} Selector does not map to protomer {name!r}")
+        excluded = prepare_exclude_sites(
+            self.position_selector, evaluation_scores, protomers, runtime_config=runtime_config,
+            mutator_alias=getattr(self, "alias", self.name),
+        )
+        if not any(
+            np.any(mask[name] & proto.mutable_mask)
+            for mask in masks.values() for name, proto in protomers.items()
+            if proto.type in MutableTypes
+        ):
+            self._skip_empty(runtime_config, "helix/loop Selectors have no editable positions")
+        if not getattr(evaluation_scores.complex_poses, "poses", None):
+            raise ValueError(
+                "MotifBreaker requires coordinate-backed poses for secondary structure; "
+                "cannot infer empty targets"
             )
+        secstruct_map = _proto_secstruct_map(evaluation_scores.complex_poses)
+        targets: Dict[str, List[MotifTarget]] = {p: [] for p in protomers.keys()}
+        if "helix" in masks:
             helix_context_masks = self._context_masks_from_ss(
                 protomers,
                 secstruct_map,
                 target_ss="H",
+                selector_masks=masks["helix"],
             )
             self._collect_targets(
                 targets,
                 protomers,
-                helix_masks,
+                masks["helix"],
                 helix_context_masks,
                 min_run=self.helix_min_run,
                 motif=self.helix_break_motif,
                 context="helix",
             )
-        if self.loop_selector not in (None, "None"):
-            loop_masks = construct_position_selector(
-                self.loop_selector,
-                evaluation_scores,
-                selector_protomers,
-            )
+        if "loop" in masks:
             self._collect_targets(
                 targets,
                 protomers,
-                loop_masks,
+                masks["loop"],
                 self._context_masks_from_ss(
                     protomers,
                     secstruct_map,
                     target_ss="L",
+                    selector_masks=masks["loop"],
                 ),
                 min_run=self.loop_min_run,
                 motif=self.loop_break_motif,
@@ -120,7 +140,32 @@ class MotifBreakerMutator(Mutator):
                 require_proline=True,
             )
 
+        editable = False
+        for name, found in targets.items():
+            for target in found[: self.max_targets_per_proto]:
+                for position, residue in enumerate(target.motif, target.start):
+                    if protomers[name].sequence[position] == residue:
+                        continue
+                    if position in excluded[name]:
+                        raise ValueError(
+                            f"MotifBreaker {getattr(self, 'alias', self.name)!r}: centered {target.context} "
+                            f"motif edits {name}:{position + 1} outside Position Selector; "
+                            "cannot move or trim the motif without changing its definition"
+                        )
+                    editable = True
+        if not editable:
+            self._skip_empty(runtime_config, "no editable motif targets satisfy the helix/loop criteria")
         return {"motif_targets": targets}
+
+    def _skip_empty(self, runtime, reason):
+        stage = getattr(global_config.components.stage_manager, "current_stage", None)
+        message = (
+            f"Skipping Mutator {getattr(self, 'alias', self.name)!r} in stage {stage!r}, "
+            f"step {(runtime or {}).get('step', global_config.current_run_state.step)}: {reason}; "
+            "continuing with subsequent Mutators."
+        )
+        logging.warning(message)
+        raise EmptyMutationSelection(message)
 
     def prepare_mutation_output(
         self,
@@ -207,8 +252,8 @@ class MotifBreakerMutator(Mutator):
             context_mask = context_masks.get(
                 proto_name, np.zeros_like(mask, dtype=bool)
             )
-            if context_mask.shape[0] != protomer.length:
-                context_mask = np.resize(context_mask, protomer.length)
+            if context_mask.shape != (protomer.length,):
+                raise ValueError(f"MotifBreaker secondary-structure mask does not map to {proto_name!r}")
             runs = self._find_runs(
                 np.logical_and(context_mask, mutable_mask),
                 min_run,
@@ -286,17 +331,25 @@ class MotifBreakerMutator(Mutator):
         return None, None
 
     def _context_masks_from_ss(
-        self, protomers, proto2ss, target_ss: str
+        self, protomers, proto2ss, target_ss: str, *, selector_masks=None
     ) -> Dict[str, np.ndarray]:
         masks = {}
         for proto_name, protomer in protomers.items():
             length = protomer.length
             ss_strings = proto2ss.get(proto_name, [])
             if not ss_strings:
+                if selector_masks is not None and np.any(selector_masks[proto_name] & protomer.mutable_mask):
+                    raise ValueError(
+                        f"MotifBreaker has no secondary-structure mapping for selected protomer {proto_name!r}"
+                    )
                 masks[proto_name] = np.zeros(length, dtype=bool)
                 continue
             per_chain = []
             for ss in ss_strings:
+                if len(ss) != length:
+                    raise ValueError(
+                        f"MotifBreaker secondary structure does not map to {proto_name!r}: {len(ss)} vs {length}"
+                    )
                 arr = np.zeros(length, dtype=bool)
                 for idx, char in enumerate(ss[:length]):
                     if char == target_ss:

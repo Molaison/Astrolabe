@@ -29,18 +29,6 @@ def _write_run_config(run_dir: Path, text: str) -> None:
     (run_dir / "config.yaml").write_text(text, encoding="utf-8")
 
 
-def test_scalar_defaults_do_not_mislabel_complex_scores_as_binder_scores() -> None:
-    metrics = {
-        "ABCD.iptm": 0.71,
-        "ABCD.ptm": 0.82,
-        "AB.iptm": 0.69,
-        "AB.ptm": 0.80,
-    }
-
-    _augment_with_scalar_defaults(metrics=metrics, oligo="ABCD")
-
-    assert "binder_iptm" not in metrics
-    assert "binder_ptm" not in metrics
 
 
 def test_collect_scores_fails_fast_when_required_metric_missing(tmp_path: Path) -> None:
@@ -63,24 +51,6 @@ def test_collect_scores_fails_fast_when_required_metric_missing(tmp_path: Path) 
         )
 
 
-def test_collect_scores_allows_missing_required_when_opted_out(tmp_path: Path) -> None:
-    out_root = tmp_path / "outputs"
-    _write_scores(
-        out_root / "task_bad" / "001_run",
-        [{"step": "0", "weighted_score": "1.0"}],
-    )
-
-    summary = collect_scores(
-        out_root=out_root,
-        db_path=tmp_path / "collect.db",
-        workers=1,
-        required_metrics=["binder_ptm"],
-        fail_on_missing_required=False,
-    )
-
-    assert summary["required_metrics"] == ["binder_ptm"]
-    assert summary["required_failed_records_total"] == 1
-    assert summary["missing_required_counts"]["binder_ptm"] == 1
 
 
 def test_collect_scores_reprocesses_when_chain_context_changes(

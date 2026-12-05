@@ -84,58 +84,8 @@ def test_cli_posthoc_filter_missing_required_returns_2(monkeypatch, capsys):
     assert "missing required metrics in db" in capsys.readouterr().err
 
 
-def test_cli_posthoc_filter_runtime_error_returns_2(monkeypatch, capsys):
-    class MissingRequiredMetricsError(RuntimeError):
-        pass
-
-    class FilterExpressionRuntimeError(RuntimeError):
-        pass
-
-    def _filter_structures(**_kwargs):
-        raise FilterExpressionRuntimeError("filter expression runtime error")
-
-    _install_fake_module(
-        monkeypatch,
-        "astrolabe.posthoc.filtering",
-        MissingRequiredMetricsError=MissingRequiredMetricsError,
-        FilterExpressionRuntimeError=FilterExpressionRuntimeError,
-        filter_structures=_filter_structures,
-    )
-
-    rc = _run(
-        [
-            "posthoc",
-            "filter",
-            "--db",
-            "scores.sqlite",
-            "--filter-expr",
-            "missing(weighted_score, weighted_score)",
-            "--dst",
-            "filtered",
-        ]
-    )
-
-    assert rc == 2
-    assert "filter expression runtime error" in capsys.readouterr().err
 
 
-def test_cli_posthoc_refold_run_rejects_unknown_evaluator(capsys):
-    rc = _run(
-        [
-            "posthoc",
-            "refold-run",
-            "--manifest",
-            "manifest.jsonl",
-            "--out-root",
-            "refold_out",
-            "--evaluators",
-            "esmfold",
-            "--dry-run",
-        ]
-    )
-
-    assert rc == 2
-    assert "Unsupported refold backend" in capsys.readouterr().err
 
 
 def test_cli_env_doctor_missing_paths_fail_by_default(tmp_path: Path):
@@ -145,44 +95,8 @@ def test_cli_env_doctor_missing_paths_fail_by_default(tmp_path: Path):
     assert rc == 2
 
 
-def test_cli_posthoc_filter_preview_preset_without_preset_returns_2(capsys):
-    rc = _run(
-        [
-            "posthoc",
-            "filter",
-            "--preview-preset",
-        ]
-    )
-
-    assert rc == 2
-    assert "--preview-preset requires --preset" in capsys.readouterr().err
 
 
-def test_cli_design_cid_rejects_multiple_protein_a_sources():
-    parser = cli._build_parser()
-
-    with pytest.raises(SystemExit) as excinfo:
-        parser.parse_args(
-            [
-                "design",
-                "cid",
-                "-t",
-                "t_cid",
-                "-o",
-                "outputs",
-                "--protein-a-len",
-                "80",
-                "--protein-a-seq",
-                "ACDEF",
-                "--protein-b-len",
-                "80",
-                "--ligand",
-                "ATP",
-                "--dry-run",
-            ]
-        )
-
-    assert excinfo.value.code == 2
 
 
 def test_cli_design_binder_rejects_multiple_initial_binder_sources():

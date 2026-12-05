@@ -24,8 +24,8 @@ mutator:
   selector_expression: null
   mutator_terms:
     ligand_mpnn:
-      _type: LigandMPNN
-      model_type: protein_mpnn
+      _type: mpnn
+      backend: proteinmpnn
       temperature: 0.3
     dplm:
       _type: DPLM

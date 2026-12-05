@@ -14,6 +14,7 @@ Prediction calls always receive the repeat seed unchanged.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+import copy
 from dataclasses import dataclass
 import hashlib
 import json
@@ -26,9 +27,10 @@ from astrolabe.configuration import SearchAlgorithm, validate_execution_selectio
 from astrolabe.design.refinement_execution import refinement_model_sharing
 from astrolabe.design.repeats import RepeatRun
 from astrolabe.design.owner import SCIENTIFIC_OWNER
-from astrolabe.design.store import DataclassCodec, design_codec
+from astrolabe.design.store import BlobUnavailable, DataStore, DataclassCodec, design_codec
 from astrolabe.design.types import Blob, Candidate, Chemical, Key, SequenceEntity, key_for
 from astrolabe.runtime_requirements import task_requirements
+from astrolabe.evaluators.aggregation import evaluator_aliases
 
 
 _SEARCH_KEYS = frozenset(
@@ -139,6 +141,7 @@ class _SearchSettings:
     proposal_batch_size: int
     execution_mode: str
     workers: int
+    score_workers: int
     evaluation_width: int
     prediction_rng: str
     model_sharing: str
@@ -322,19 +325,24 @@ def _search_setting_values(cfg: Any, search: Mapping[str, Any]) -> _SearchSettin
         raise ValueError("cfg.search.proposal_cap must be a positive integer")
     execution = search.get("execution", {})
     mode, sharing, score_queue_size = refinement_model_sharing(execution)
-    unknown_execution = set(execution) - {"mode", "workers", "in_flight", "model_sharing",
+    unknown_execution = set(execution) - {"mode", "workers", "score_workers", "in_flight", "model_sharing",
                                             "reuse_durable_closures", "async_mutator", "score_queue_size"}
     if unknown_execution:
         raise ValueError(f"Unsupported search.execution fields: {sorted(unknown_execution)}")
     available_cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
     workers = execution.get("workers", min(2, available_cpus) if mode == "isolated" else 1)
+    score_workers = execution.get("score_workers", workers)
     in_flight = execution.get("in_flight", workers)
     if type(workers) is not int or workers < 1:
         raise ValueError("search.execution.workers must be a positive integer")
-    if type(in_flight) is not int or not 1 <= in_flight <= workers:
-        raise ValueError("search.execution.in_flight must be positive and <= workers")
-    if mode == "serial" and (workers != 1 or in_flight != 1):
+    if type(score_workers) is not int or score_workers < 1:
+        raise ValueError("search.execution.score_workers must be a positive integer")
+    if type(in_flight) is not int or in_flight < 1:
+        raise ValueError("search.execution.in_flight must be positive")
+    if mode == "serial" and (workers != 1 or in_flight != 1 or score_workers != 1):
         raise ValueError("Multiple evaluator workers require search.execution.mode='isolated'")
+    if score_workers != workers and (mode != "isolated" or sharing != "shared"):
+        raise ValueError("Independent score_workers requires isolated shared-model execution")
     for name in ("reuse_durable_closures", "async_mutator"):
         if type(execution.get(name, False)) is not bool:
             raise ValueError(f"search.execution.{name} must be a boolean")
@@ -386,6 +394,7 @@ def _search_setting_values(cfg: Any, search: Mapping[str, Any]) -> _SearchSettin
         proposal_batch_size=batch,
         execution_mode=mode,
         workers=workers,
+        score_workers=score_workers,
         evaluation_width=in_flight,
         prediction_rng=prediction_rng,
         model_sharing=sharing,
@@ -773,26 +782,16 @@ def _selected_asset_manifest(cfg: Any) -> _SelectedAssetManifest:
         components.append(component)
         files.extend(selected_files)
 
-    evaluator_alias = str(stage.get("evaluator") or "").strip()
-    evaluator_term = _resolved_mapping(
-        evaluator_terms.get(evaluator_alias)
-    )
-    evaluator_type = str(evaluator_term.get("_type") or "").strip()
-    evaluator_base = _matching_component_base(
-        evaluator_config,
-        evaluator_type,
-    )
-    evaluator_effective = _merge_component_mapping(
-        evaluator_base,
-        evaluator_term,
-    )
-    component, selected_files = _model_component_assets(
-        f"evaluator:{evaluator_alias}",
-        evaluator_type,
-        evaluator_effective,
-    )
-    components.append(component)
-    files.extend(selected_files)
+    for evaluator_alias in evaluator_aliases(stage.get("evaluator")):
+        evaluator_term = _resolved_mapping(evaluator_terms.get(evaluator_alias))
+        evaluator_type = str(evaluator_term.get("_type") or "").strip()
+        evaluator_base = _matching_component_base(evaluator_config, evaluator_type)
+        evaluator_effective = _merge_component_mapping(evaluator_base, evaluator_term)
+        component, selected_files = _model_component_assets(
+            f"evaluator:{evaluator_alias}", evaluator_type, evaluator_effective,
+        )
+        components.append(component)
+        files.extend(selected_files)
 
     initializer = _resolved_mapping(config.get("initializer"))
     initializer_mode = str(initializer.get("kind") or "sequence_sampling").strip().lower()
@@ -1023,7 +1022,13 @@ def _validate_configured_losses(run_module: Any, cfg: Any):
     frozen = search.get("prediction_artifact") == _FROZEN_AF3
     evaluator_section = cfg.get("evaluator") or {}
     evaluator_terms = evaluator_section.get("evaluator_terms") or {}
-    evaluator_term = evaluator_terms.get(stage.get("evaluator")) or {}
+    from astrolabe.evaluators.aggregation import evaluator_aliases
+
+    selected_evaluators = evaluator_aliases(stage.get("evaluator"))
+    evaluator_term = (
+        evaluator_terms.get(selected_evaluators[0]) or {}
+        if len(selected_evaluators) == 1 else {}
+    )
     evaluator_kind = str(evaluator_term.get("_type", "")).strip().lower()
     sample_options = None
     if evaluator_kind == "boltz":
@@ -1191,7 +1196,8 @@ def _validate_static_preflight(run_module: Any, args: Any):
     if _plain_mapping(args.get("search")).get("prediction_artifact") == _FROZEN_AF3:
         evaluator = _plain_mapping(args.get("evaluator"))
         terms = _plain_mapping(evaluator.get("evaluator_terms"))
-        alias = stage.get("evaluator")
+        aliases = evaluator_aliases(stage.get("evaluator"))
+        alias = aliases[0] if len(aliases) == 1 else None
         term = _plain_mapping(terms.get(alias))
         if str(term.get("_type", "")).strip().lower() != "alphafold3":
             raise ValueError(f"search.prediction_artifact={_FROZEN_AF3} requires an AlphaFold3 evaluator")
@@ -1377,7 +1383,11 @@ def _loss_context(
     )
     means: dict[str, float] = {}
     by_assembly: dict[str, dict[str, float]] = {}
+    measurements = getattr(terms, "loss_measurements", {})
     for name in loss_names:
+        record = measurements.get(name)
+        if record is not None and record["aggregate"]["status"] != "present":
+            continue
         numeric = _numeric_metric(terms.get(name))
         if numeric is not None:
             means[name] = numeric
@@ -1395,12 +1405,16 @@ def _loss_context(
     return {
         "mean": means,
         "by_assembly": by_assembly,
+        "measurements": copy.deepcopy(measurements),
+        "publication": copy.deepcopy(getattr(terms, "loss_publication", None)),
     }
 
 
 def measure_configured_scores(
     loss_computer, scores, runtime_config, assemblies, *, data=None, frozen_request_id=None,
     sample_plan=None, sample_request_id=None,
+    candidate_id=None, proposal_id=None, request_id=None, system_id=None,
+    comparison_context=None, producer=None,
 ) -> NativeMeasurement:
     """Keep registry order, reductions and the configured expression unchanged."""
     from contextlib import ExitStack
@@ -1423,18 +1437,161 @@ def measure_configured_scores(
             scores, data, request_id=sample_request_id, plan=sample_plan, frozen_af3=frozen_af3,
         ))
         weighted_score, terms = loss_computer.compute_loss(view, runtime_config)
-    score = float(weighted_score)
-    if not math.isfinite(score):
-        raise ValueError(f"configured refinement score is not finite: {score!r}")
+        score = float(weighted_score)
+        if not math.isfinite(score):
+            raise ValueError(f"configured refinement score is not finite: {score!r}")
+        if any(value is not None for value in (candidate_id, proposal_id, request_id, system_id)):
+            loss_computer.publish_results(
+                scores, terms, score, candidate_id=candidate_id, proposal_id=proposal_id,
+                request_id=request_id, system_id=system_id, source_scores=view,
+            )
     score_paths = _structure_paths(scores, assemblies)
+    metrics = {
+        "structure_paths": score_paths,
+        "loss": _loss_context(loss_computer, terms, assemblies),
+    }
+    if sample_plan is not None and sample_plan.metrics and comparison_context is not None:
+        from .configured_sample_confidence import saved_sample_evidence
+
+        metrics["raw_evidence"] = saved_sample_evidence(
+            scores, data, request_id=sample_request_id, plan=sample_plan,
+            candidate_id=candidate_id, system_id=system_id,
+            comparison_context=comparison_context, producer=producer,
+        )
     return NativeMeasurement(
         score=score,
-        metrics={
-            "structure_paths": score_paths,
-            "loss": _loss_context(loss_computer, terms, assemblies),
-        },
+        metrics=metrics,
         structure_path=next(iter(score_paths.values()), ""),
     )
+
+
+@dataclass(frozen=True)
+class _RawEvidenceRetention:
+    data: DataStore
+    references: tuple[Blob, ...]
+    resolved: bool
+    reason: str | None = None
+
+    def validate_cleanup(self, raw_dir: Path) -> None:
+        if not self.resolved or not self.references:
+            raise ValueError(self.reason or "best candidate native evidence has incomplete saved references/coverage")
+        root = self.data.root
+        if root is None or Path(root).resolve().is_relative_to(raw_dir.resolve()):
+            raise ValueError("retained evidence DataStore must be outside raw cleanup directory")
+
+
+def retain_best_sample_evidence(result, *, data, comparison_context, producer):
+    """Publish all scalar ties from one explicit configured comparison context.
+
+    The search frontier and recovery snapshots are left intact. Only references
+    already attached by measurement may enter this output selection.
+    """
+    from .native_scores import (
+        NATIVE_SCORES_ENVELOPE_CODEC, NATIVE_SCORES_FIELD_CODEC, _decode_score_reference,
+    )
+    from .configured_sample_confidence import CONFIGURED_SAMPLE_REFERENCE_CODECS
+
+    for codec in CONFIGURED_SAMPLE_REFERENCE_CODECS:
+        data.register(codec)
+
+    items = result.member_items()
+    if not items or any(not math.isfinite(member.score) for _, member in items):
+        raise ValueError("raw retention requires completed finite scalar measurements")
+    best = max(member.score for _, member in items)
+    retained = []
+    references = []
+    for evaluation_id, member in items:
+        if member.score != best:
+            continue
+        evidence = result.metrics(member).get("raw_evidence")
+        if evidence is None:
+            evidence = {
+                "availability": "unavailable", "raw": None,
+                "reason": "measurement has no explicitly bound native sample evidence",
+            }
+        else:
+            expected = {
+                "candidate_identity": member.candidate.identity.digest,
+                "system_identity": member.candidate.system.digest,
+                "comparison_context": comparison_context, "producer": producer,
+            }
+            if any(evidence.get(name) != value for name, value in expected.items()):
+                raise ValueError(f"evaluation {evaluation_id}: raw evidence identity/context mismatch")
+            reference = evidence.get("raw")
+            if reference is not None:
+                # Resolve the same Raw to check the request; never relabel it.
+                from .configured_sample_confidence import CONFIGURED_SAMPLE_RAW_CODECS
+
+                blob = Blob(Key(reference["identity"]), reference["codec"])
+                envelope = data.get(member.scores, NATIVE_SCORES_ENVELOPE_CODEC)
+                field = next((row for row in envelope.fields if row.name == "configured_sample_raw"), None)
+                saved = None if field is None else _decode_score_reference(
+                    data.get(field.value, NATIVE_SCORES_FIELD_CODEC), "configured_sample_raw", data,
+                )
+                if blob != saved:
+                    raise ValueError(f"evaluation {evaluation_id}: raw differs from its Scores snapshot")
+                codec = next((codec for codec in CONFIGURED_SAMPLE_RAW_CODECS
+                              if codec.identity == blob.codec), None)
+                if codec is None or data.get(blob, codec).request_id != evidence.get("request_id"):
+                    raise ValueError(f"evaluation {evaluation_id}: raw evidence request mismatch")
+                references.append(blob)
+        retained.append({
+            "evaluation_id": evaluation_id, "score": member.score,
+            "candidate_identity": member.candidate.identity.digest,
+            "system_identity": member.candidate.system.digest,
+            "evidence": evidence,
+        })
+    # Persist existing closures, without another per-candidate JSON/blob.
+    data.persist(tuple(references))
+    availability = {row["evidence"]["availability"] for row in retained}
+    summary = {
+        "rule": "scalar_best_with_all_ties", "comparison_context": comparison_context,
+        "producer": producer, "best_score": best, "retained": retained,
+        "availability": ("present" if availability == {"present"} else
+                         "unavailable" if availability == {"unavailable"} else "partial"),
+        "coverage": "saved configured native sample fields only; not all Loss inputs or new queries",
+        "pending": ["Pareto", "cross-stage comparison contexts", "additional filters",
+                    "other output owners and backend raw formats"],
+    }
+    resolved = len(references) == len(retained) and availability == {"present"}
+    return summary, _RawEvidenceRetention(data, tuple(references), resolved)
+
+
+def configured_sample_retention_output(result, *, execution_mode, sample_plan, data,
+                                       comparison_context, producer, raw_dir):
+    """Resolve the output handoff separately from scientific evaluation success."""
+    if not sample_plan.metrics:
+        return {
+            "availability": "not_applicable",
+            "reason": "no configured native sample retention required",
+        }, None
+    reason = f"native sample retention handoff pending for execution mode {execution_mode!r}"
+    summary = {
+        "availability": "unavailable", "reason": reason,
+        "comparison_context": comparison_context, "producer": producer,
+    }
+    retention = _RawEvidenceRetention(data, (), False, reason)
+    if execution_mode == "serial":
+        try:
+            summary, retention = retain_best_sample_evidence(
+                result, data=data, comparison_context=comparison_context, producer=producer,
+            )
+        except (OSError, BlobUnavailable) as error:
+            reason = f"saved native sample reference closure unavailable: {error}"
+            summary["reason"] = reason
+            retention = _RawEvidenceRetention(data, (), False, reason)
+    if raw_dir is not None:
+        path = Path(str(raw_dir))
+        try:
+            retention.validate_cleanup(path)
+        except (OSError, ValueError) as error:
+            summary["raw_cleanup"] = {
+                "action": "preserve", "availability": "unavailable",
+                "path": str(path), "reason": str(error),
+            }
+        else:
+            summary["raw_cleanup"] = {"action": "eligible", "path": str(path)}
+    return summary, retention
 
 
 def snapshot_score_context(runtime_config, data) -> Blob:
@@ -1515,6 +1672,7 @@ def _canonical_config(cfg: Any, repeat: RepeatRun, search: _SearchSettings) -> A
             "execution": {
                 "mode": search.execution_mode,
                 "workers": search.workers,
+                "score_workers": search.score_workers,
                 "in_flight": search.evaluation_width,
                 "reuse_durable_closures": search.reuse_durable_closures,
                 "async_mutator": search.async_mutator,
@@ -2125,6 +2283,7 @@ def _run_configured_refinement_locked(
 
     args = None
     runtime = None
+    raw_retention = None
     succeeded = False
     completed_existing = False
     global_config.reset()
@@ -2181,9 +2340,9 @@ def _run_configured_refinement_locked(
         data.reuse_durable_closures = search.reuse_durable_closures
         if search.prediction_artifact == _FROZEN_AF3 or sample_plan.metrics:
             from .configured_frozen_af3 import CONFIGURED_FROZEN_AF3_CODECS
-            from .configured_sample_confidence import CONFIGURED_SAMPLE_RAW_CODECS
+            from .configured_sample_confidence import CONFIGURED_SAMPLE_REFERENCE_CODECS
 
-            for codec in (*CONFIGURED_FROZEN_AF3_CODECS, *CONFIGURED_SAMPLE_RAW_CODECS):
+            for codec in (*CONFIGURED_FROZEN_AF3_CODECS, *CONFIGURED_SAMPLE_REFERENCE_CODECS):
                 data.register(codec)
         runtime = Runtime(
             root=runtime_root,
@@ -2198,9 +2357,11 @@ def _run_configured_refinement_locked(
         )
         if not mutator_aliases:
             raise ValueError("configured refinement stage selects no mutators")
-        evaluator_alias = str(stage.get("evaluator") or "")
-        if not evaluator_alias:
-            raise ValueError("configured refinement stage selects no evaluator")
+        selected_evaluators = evaluator_aliases(stage.get("evaluator"))
+        if len(selected_evaluators) > 1:
+            raise ValueError("configured refinement supports at most one Evaluator")
+        # This names the existing Score-only operation, not a model/backend.
+        evaluator_alias = selected_evaluators[0] if selected_evaluators else "score-only"
         assemblies = tuple(str(name) for name in (stage.get("oligo") or ()))
         if not assemblies:
             raise ValueError("configured refinement stage selects no assemblies")
@@ -2275,6 +2436,27 @@ def _run_configured_refinement_locked(
             if str(_plain_mapping(mutator_terms[alias]).get("_type", "")).lower() in STATEFUL_MUTATORS
         )
         mutator_state = MutatorStateJournal(runtime, protocol, stateful_aliases)
+        proposal_batch = getattr(getattr(args, "mutator", None), "proposal_batch", None)
+        if proposal_batch is not None:
+            from astrolabe.mutator_config import ProposalBatchConfig
+
+            if ProposalBatchConfig.parse(proposal_batch).count <= 1:
+                proposal_batch = None
+        proposal_supplies = None
+        proposal_daemons = None
+        proposal_router = None
+        proposal_scores_by_parent = {}
+        proposal_runtime_contexts = {}
+        proposal_evaluations_by_slot = {}
+        if proposal_batch is not None:
+            from astrolabe.mutators.proposal_batch import (
+                ProposalDaemonPool, ProposalSupplyRouter, TrajectoryProposalSupply,
+            )
+
+            proposal_supplies = {}
+            proposal_daemons = ProposalDaemonPool()
+            proposal_router = ProposalSupplyRouter()
+            global_config.components.proposal_supply = proposal_router
         translated_assembly_names = tuple(
             str(item.identity) for item in translation.assemblies
         )
@@ -2306,7 +2488,7 @@ def _run_configured_refinement_locked(
                 from .parallel_refinement import DeferredEvaluator
 
                 def deferred_factory(*_args, **_kwargs):
-                    return {evaluator_alias: DeferredEvaluator(evaluator_alias)}
+                    return {alias: DeferredEvaluator(alias) for alias in selected_evaluators}
 
                 overrides["evaluator_factory"] = deferred_factory
             session = _PipelineSession(
@@ -2327,12 +2509,9 @@ def _run_configured_refinement_locked(
                 raise ValueError(
                     "loaded stage assemblies differ from the prepared configuration"
                 )
-            if str(
-                session.stage_manager.resolve_stage_evaluator(
-                    session.stage_manager.execution_setting
-                )
-                or ""
-            ) != evaluator_alias:
+            if evaluator_aliases(session.stage_manager.resolve_stage_evaluator(
+                session.stage_manager.execution_setting
+            )) != selected_evaluators:
                 raise ValueError(
                     "loaded stage evaluator differs from the prepared configuration"
                 )
@@ -2361,7 +2540,7 @@ def _run_configured_refinement_locked(
             proposal_index: int,
             output: Path,
         ) -> NativeProposal:
-            del parent, generation, parent_id, proposal_index, output
+            del output
             set_random_seeds(seed)
             runtime_config["proposal_seed"] = seed
             global_config.current_run_state.step = int(step)
@@ -2381,18 +2560,82 @@ def _run_configured_refinement_locked(
             run_module._ensure_evaluation_complex_poses(
                 args, scores, session.loss_computer,
             )
+            mutator_state_committed = False
             try:
-                yield from run_module.execute_mutation_step_continuation(
-                    session.stage_manager.current_mutators, scores, runtime_config,
-                    int(step), cooperative=search.async_mutator,
-                )
+                # Candidate permissions and generated evidence belong to one
+                # proposal, never to the next parent restored by LegacyContext.
+                for name in ("proposal_supply_slot", "generated_structure_records",
+                             "mutator_selector_score_contexts"):
+                    runtime_config.pop(name, None)
+                if proposal_supplies is None:
+                    yield from run_module.execute_mutation_step_continuation(
+                        session.stage_manager.current_mutators, scores, runtime_config,
+                        int(step), cooperative=search.async_mutator,
+                    )
+                else:
+                    from astrolabe.mutator_config import ProposalBatchConfig
+                    from astrolabe.mutators.proposal_batch import ProposalInfeasible
+
+                    parent_key = (generation, parent_id, parent.identity,
+                                  session.stage_manager.current_stage, selected_evaluators)
+                    # Keep compatible parents within this generation. A new
+                    # generation/stage cannot inherit their unused draw suffix.
+                    for old_key in tuple(proposal_supplies):
+                        if old_key[0] != generation or old_key[3:] != parent_key[3:]:
+                            proposal_supplies.pop(old_key).invalidate("branch_context_changed")
+                            proposal_scores_by_parent.pop(old_key, None)
+                    supply = proposal_supplies.get(parent_key)
+                    if supply is None:
+                        supply = TrajectoryProposalSupply(
+                            daemons=proposal_daemons,
+                            supply_id=f"generation-{generation:06d}-parent-{parent_id:06d}",
+                        )
+                        proposal_supplies[parent_key] = supply
+                    # Restoring Scores for another sibling creates a new Python
+                    # object/path. Retain this parent's immutable evidence view
+                    # so the supply's semantic and file dependencies stay stable.
+                    batch_scores = proposal_scores_by_parent.setdefault(parent_key, scores)
+                    batch = ProposalBatchConfig.parse(proposal_batch)
+                    draw_limit = min(
+                        batch.count,
+                        search.proposals_per_parent - proposal_index,
+                        search.proposal_cap - step + 1,
+                    )
+                    if draw_limit < 1:
+                        raise RuntimeError("branch policy requested a proposal beyond its configured quota")
+                    rejection = supply.stage_next(
+                        args, session.stage_manager, batch_scores, runtime_config,
+                        step=int(step), accepted_revision=int(parent_id), draw_limit=draw_limit,
+                    )
+                    slot = runtime_config.get("proposal_supply_slot")
+                    if slot is not None:
+                        proposal_router.register(supply, slot["slot_id"])
+                    if supply.last_refilled:
+                        mutator_state.commit(global_config.components.mutators, step=int(step))
+                        mutator_state_committed = True
+                    if isinstance(rejection, ProposalInfeasible):
+                        raise rejection
+                    global_config.design_state.segment_manager.apply_mutations()
+                    proposal_runtime_contexts[int(step)] = copy.deepcopy(runtime_config)
+                    if search.execution_mode == "isolated":
+                        runtime.save(
+                            f"configured-refinement/score-context/{step}",
+                            snapshot_score_context(runtime_config, data),
+                        )
+                    child = context.capture_candidate(
+                        assemblies=assemblies,
+                        state=translation.state,
+                        data=data,
+                    ).candidate
+                    return NativeProposal(child, _candidate_label(child))
             except BaseException as error:
-                try:
-                    mutator_state.commit(global_config.components.mutators, step=int(step))
-                except BaseException as state_error:
-                    error.outcome_unknown = True
-                    error.scientific_state_error = state_error
-                    error.add_note(f"Mutator state publication also failed: {state_error}")
+                if not mutator_state_committed:
+                    try:
+                        mutator_state.commit(global_config.components.mutators, step=int(step))
+                    except BaseException as state_error:
+                        error.outcome_unknown = True
+                        error.scientific_state_error = state_error
+                        error.add_note(f"Mutator state publication also failed: {state_error}")
                 raise
             else:
                 # Consumption belongs to the proposal call, including a
@@ -2401,6 +2644,7 @@ def _run_configured_refinement_locked(
             # Mutators queue whole-step changes.  Apply them before translating
             # the child Candidate; pre-update stacks remain explicitly rejected.
             global_config.design_state.segment_manager.apply_mutations()
+            proposal_runtime_contexts[int(step)] = copy.deepcopy(runtime_config)
             if search.execution_mode == "isolated":
                 runtime.save(
                     f"configured-refinement/score-context/{step}",
@@ -2452,10 +2696,27 @@ def _run_configured_refinement_locked(
                 raise RuntimeError("pipeline session is not loaded") from None
             if evaluator.value is not session.stage_manager.current_evaluator:
                 raise ValueError("evaluation callback received another pipeline session")
+            evaluation_runtime = proposal_runtime_contexts.get(int(step), runtime_config)
+            slot = evaluation_runtime.get("proposal_supply_slot")
+            if proposal_router is not None and slot is not None:
+                supply = proposal_router.owner_for(slot["slot_id"])
+                work_items = run_module._build_evaluation_work_items(
+                    args, evaluator.value, evaluation_runtime, int(step), list(assemblies),
+                    session.loss_computer,
+                )
+                supply.bind_evaluator_input(
+                    slot["slot_id"],
+                    input_identity=run_module._proposal_work_item_identity(work_items),
+                    input_identities=run_module._proposal_work_item_identities(work_items),
+                    stage=session.stage_manager.current_stage,
+                    evaluator=session.stage_manager.execution_setting.evaluator,
+                    step=int(step),
+                )
+                proposal_evaluations_by_slot[slot["slot_id"]] = int(proposal_id)
             return run_module.perform_evaluation(
                 args,
                 evaluator.value,
-                runtime_config,
+                evaluation_runtime,
                 int(step),
                 list(assemblies),
                 loss_computer=session.loss_computer,
@@ -2478,10 +2739,18 @@ def _run_configured_refinement_locked(
             if active_assemblies != assemblies:
                 raise ValueError("measurement callback stage assemblies changed")
             request_id = confidence_request_id(job.id, candidate)
+            # Evaluation IDs are allocated only after deduplication. The
+            # proposal keeps its original step even when prior siblings were
+            # duplicates or rejected, as does its frozen scoring context.
+            proposal_step = 0 if job.proposal is None else job.proposal.id
+            measurement_runtime = proposal_runtime_contexts.get(int(proposal_step), runtime_config)
             return measure_configured_scores(
-                session.loss_computer, scores, runtime_config, active_assemblies, data=data,
+                session.loss_computer, scores, measurement_runtime, active_assemblies, data=data,
                 frozen_request_id=request_id if search.prediction_artifact == _FROZEN_AF3 else None,
                 sample_plan=sample_plan, sample_request_id=request_id,
+                candidate_id=candidate.identity.digest, system_id=candidate.system.digest,
+                request_id=job.identity,
+                comparison_context=protocol.digest, producer=evaluator_alias,
             )
 
         policy = BranchingPolicy(
@@ -2556,6 +2825,7 @@ def _run_configured_refinement_locked(
                             "execution": {
                                 "mode": search.execution_mode,
                                 "workers": search.workers,
+                                "score_workers": search.score_workers,
                                 "in_flight": search.evaluation_width,
                                 "reuse_durable_closures": search.reuse_durable_closures,
                                 "async_mutator": search.async_mutator,
@@ -2619,6 +2889,7 @@ def _run_configured_refinement_locked(
                         spec, policy=policy, protocol=protocol, runtime=runtime,
                         config_yaml=_worker_config_yaml(run_cfg),
                         workers=search.workers,
+                        score_workers=search.score_workers,
                         worker_output=output / ".prediction_workers",
                         model_sharing=search.model_sharing,
                         score_queue_size=search.score_queue_size,
@@ -2637,6 +2908,12 @@ def _run_configured_refinement_locked(
                     raise RuntimeError("configured refinement selected no candidate")
 
                 selected_ids = {member.id for member in result.selected}
+                if proposal_router is not None:
+                    for slot_id, evaluation_id in proposal_evaluations_by_slot.items():
+                        proposal_router.owner_for(slot_id).consume_current(
+                            slot_id, step=evaluation_id, accepted=evaluation_id in selected_ids,
+                            assessment_id=evaluation_id,
+                        )
                 evaluations = []
                 for evaluation_id, member in result.member_items():
                     metrics = result.metrics(member)
@@ -2686,6 +2963,7 @@ def _run_configured_refinement_locked(
                         "execution": {
                             "mode": search.execution_mode,
                             "workers": search.workers,
+                            "score_workers": search.score_workers,
                             "in_flight": search.evaluation_width,
                             "reuse_durable_closures": search.reuse_durable_closures,
                             "async_mutator": search.async_mutator,
@@ -2766,6 +3044,11 @@ def _run_configured_refinement_locked(
                         "selection_rule": search.selection_rule,
                         "exploration_constant": search.exploration_constant,
                     })
+                summary["raw_evidence_retention"], raw_retention = configured_sample_retention_output(
+                    result, execution_mode=search.execution_mode, sample_plan=sample_plan, data=data,
+                    comparison_context=protocol.digest, producer=evaluator_alias,
+                    raw_dir=getattr(args, "raw_model_results_dir", None),
+                )
                 _write_json(output / summary_path, summary)
                 if "search_completed" not in prior_events:
                     event(
@@ -2790,19 +3073,25 @@ def _run_configured_refinement_locked(
         raise
     finally:
         try:
-            run_module._shutdown_pipeline_resources()
+            proposal_router = locals().get("proposal_router")
+            if proposal_router is not None:
+                proposal_router.invalidate("configured_search_ended")
         finally:
             try:
-                run_module._cleanup_auto_managed_raw_dir(
-                    args=args,
-                    succeeded=succeeded,
-                )
+                run_module._shutdown_pipeline_resources()
             finally:
                 try:
-                    if runtime is not None:
-                        runtime.close()
+                    run_module._cleanup_auto_managed_raw_dir(
+                        args=args,
+                        succeeded=succeeded,
+                        raw_retention=raw_retention,
+                    )
                 finally:
-                    global_config.reset()
+                    try:
+                        if runtime is not None:
+                            runtime.close()
+                    finally:
+                        global_config.reset()
 
 
 __all__ = ["run_configured_refinement"]

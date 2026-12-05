@@ -13,6 +13,248 @@
 
 具体例子：[`ProtonPottsMPNNRunner`](../../astrolabe/mutators/wrappers/proton_pottsmpnn_runner.py) 返回 `selected` 和可选 `seed_energies`；[`ProtonPottsMPNNMutator`](../../astrolabe/mutators/proton_pottsmpnn.py) 将它们保存在 proposal telemetry，当前 capability 声明 `outputs_scores=False`。现有编辑元组还使用 `selected.get("final_potts_energy") or 0.0`：缺值会变成 0，不能把该兼容投影当作可靠的逐残基能量或统一数值发布。迁移时须从实际原生结果界定该值对应的候选、结构、质子化状态、请求、单位、计算方法及是否真有残基轴；没有证据的轴和单位保持未知，不将总能量复制为各残基独立测量。缺值不能默认为 0，也不能为满足引用隐式触发额外打分。`score_states` 的独立固定结构状态打分有自己的请求和状态身份，不得混为同一值。
 
+<a id="loss-data-structure-adaptation-20261205"></a>
+### Loss 打分数据结构与统一适配（2026-12-05，只读盘点与待实施方案）
+
+用户要求重点检查数值结构和如何统一适配；原盘点基于 `main@9aad42c2`，逐项源码索引基于 `main@d7487ffe`。其后 `main@0b9d4f02` 已改变 Loss 的缺失值处理，见下方基线更新；本方案不表示新合同已经全部实现。**建议保留现有 `Scores` 的分 scope 数值 owner、`Scores.artifacts` 结构 owner，扩展其生产者/请求/候选和样本绑定；复用既有 typed Evidence 作为搜索和恢复的等价交接，不再创建一套独立分数数据库。** 原始观测、可引用测量、目标表达式、搜索决定仍是不同的数据和职责。
+
+<a id="unified-score-concrete-plan"></a>
+#### 可执行的统一方案：先把实际结果发布，再让 Loss 和 Search 消费
+
+**目标边界：**凡是 Evaluator、Mutator、Predocker 或 Loss/Score 已对外产生的科学数值，即使本次目标表达式没有引用，也映射到当前候选或工作分支的同一个 `Scores` 数值合同；结构仍在 `Scores.artifacts`，执行失败、unknown、跳过、模型日志和进度计数归各自状态/诊断 owner，不伪造数值。原始大矩阵和分布在执行期间可寻址，持久化仍遵守用户已决定的按需保留、全部最佳候选及必要样本规则；“映射到数据结构”不要求每个内部中间对象落成额外文件，也不表示没有后查需求时要长期保存所有数组。
+
+**现有结构需要补什么：**扩展 [`ScoreScope`](../../astrolabe/evaluators/scores.py) 与 [`ScoreObservation`](../../astrolabe/evaluators/scores.py) 的现有 owner，让一条记录能绑定 `(producer 类型与 alias, 请求/attempt, 原候选或 proposal/工作分支, 复合物/链/残基等对象, metric 与方法定义, 样本或归约身份)`；数值、单位和原生轴沿用 `Metric`，结构路径和样本归 `ScoreArtifacts`，未产出/不可用单独携带状态。缺少真实样本、单位或结构时标未知，不伪造 ID。现在 `ScoreScope.metrics`/`origins` 和 `availability` 按指标/对象索引、`units` 按指标索引，不能无损区分多个 alias 或定义；**只扩引用解析器不够**，需要先扩实际存储键和缺失作用域。`overall` 承载整体/链对等无位点轴值，`per_residue` 承载一个残基/token/atom 位点轴，`residue_pair` 承载两个位点轴；其他原生维度及超过当前可表达范围的数据须扩展同一 owner、保留轴，不能压平或丢弃。
+
+**逻辑发布示意，不是当前可运行 API：**
+
+```text
+Scores 中的一条记录：
+  producer = (evaluator, af3)             # 也可以是 mutator/predocker/loss
+  context  = (candidate 或 proposal, stage, request, attempt)
+  subject  = (AB, chain/residue/atom 等按结果实际提供)
+  metric   = (名称, 定义/参数, 单位, 值或数组, 轴)
+  sample   = (原生 seed/sample) 或 (明确的归约及其输入集合)
+  state    = present / partial / unavailable 等实际结果状态
+```
+
+这是一条**可查询的数据合同，不是增加新的公共类型或独立存储的承诺**。同一个 proposal 的能量可以在结果阶段与最终候选建立来源关联，但如果后续 Mutator 又改变序列，不能把原方案分数重标成最终序列分数。各原始样本和归约结果必须分别有身份，不把数组位置、相同序列或同文件名当配对。
+
+**引用示意，目标语义而非现有全部可执行语法：**`evaluator.af3.AB.iptm` 定位 AF3 的 AB 分数，`mutator.proton.AB.final_potts_energy` 定位 Proton 对该方案实际发布的能量，`predocker.haddock.AB.contact_count` 定位相应放置结果的接触数，`loss.interface_score.AB.value` 定位一个已计算的 Loss 分项。它们须在当前候选/请求上下文中再绑定实际样本或已声明归约；配置中的 `AB.af3.iptm` 等简写只有含义唯一时才解析。多 Evaluator 的同名默认平均是**独立、明确的聚合值**，不是把限定引用混为一个来源。引用不存在、歧义、身份未产生及不支持分别诊断；精确语法仍须与已确认的结构 alias 和表达式解析器统一设计。
+
+| 生产/计算点 | 实际结果怎样进入现有结构 | 下游可怎样用 |
+| --- | --- | --- |
+| **Evaluator** | AF3 等的结构放 `artifacts`；每次原生样本的 ipTM 是 overall，逐残基 pLDDT 是 per-residue，PAE 是 residue-pair；保留该后端实际单位与 token/残基轴。兼容投影若没有样本对应，仍标未知。 | 可指定 alias/对象/样本；已选多 Evaluator 的可比同名项按各自已声明样本归约，再按预期 Evaluator 等权平均，原始分项仍可引用。 |
+| **Mutator** | 将真实 proposal 及其分数接入同一 `Scores`：如 Proton 返回的 `final_potts_energy` 是该 proposal 的整体值；实际给出的位点概率/熵保留各自位置轴和条件。单位未由后端证明时标未知；缺值不写 0。 | 可按 alias 引用或显式启用预测前筛选；若分数只适用于原方案，则只允许引用原方案而非经过额外修改的最终候选。 |
+| **Predocker** | 原始/派生结构与状态分别绑定；如 HADDOCK3 已计算的接触数、最小距离，可按实际输入或输出结构、cutoff 和单位发布。Vina 若实际结果没有发布某个能量，保持不可用，不能因路径存在就补造。 | 显式引用对应 alias、对象和结构；Predocker 跳过/失败是执行状态，不是零能量或候选拒绝。 |
+| **Evaluator 后的 Loss/Score** | `LossEngine` 执行已有 registry 方法后，将**每个实际算出的**逐对象分项、明确的聚合分项和表达式结果发布回同一 `Scores`；按已有 `_for`、样本、选区、结构和方法参数绑定。标量只有真实 global 作用域时按 global 发布，不伪装为逐复合物独立测量。 | 同一数值可用于目标、gate、Beam/Pareto、后续 Selector、Predocker 条件及输出；按用户已有规定默认只测 Evaluator 直接预测结构，其他结构须显式引用。 |
+| **目标与 Search** | 将阶段加权目标作为带 stage/表达式定义的数值发布；搜索的 `Assessment`、gate、接受/拒绝与 RNG 属于现有 Search/Decision owner，是绑定到这些值的决策及投影，不成为第二个独立可写的数值真源。 | 普通轨迹、Beam、Pareto、Feynman-Kac/MCTS 分别使用各自已声明的策略；不能让结构并发或新数据结构改变选样、方向、预算和提交顺序。 |
+
+**Loss 分项回写的执行顺序：**冻结本候选和所引用输入 → 各 producer 发布实际观测 → `LossEngine` 按依赖顺序计算、发布每个实际分项 → 解析表达式并发布目标 → Search/Decision 消费。Predocker 可在 Mutator 之前执行，所以这是**依赖图**而非固定模块调用顺序。计算与发布需绑定同一请求快照：不能让回写改变正在读取的输入、反复触发自身，也不能把上一次候选的分项留在当前候选；已完成值可按实际依赖安全复用。配置阶段检查循环、未知 alias、类型/单位/作用域及必需能力，运行时检查样本映射与真实可用性。
+
+**与当前实现的明确迁移差距：**`CoreEvaluation` 返回 `Scores` 及原生样本；现有 [`ScoreContribution`](../../astrolabe/score_contributions.py) 走另一表达式快照；[`LossEngine._extract_scores_from_specs`](../../astrolabe/losses/base.py) 将函数结果收集到 `LossTerms` 而不是按生产者发布到 `Scores`；[`RefinementMemberRecord`](../../astrolabe/design/native_refinement.py) 又持有快照和结果视图。迁移时扩展这些**现有 owner 的交接**，把调用方逐条切换到同一结构；过渡投影只能服务迁移，旧公共入口依用户决定直接报错并提示新写法，不能长期维护两个各自可写的分数来源。typed `Measurement`/`Evidence`、native codec 和必要的 CSV/posthoc 导出需逐生产者核对，格式是投影/交接，不把数值存储变成逐步 JSON。
+
+**必要的失败和状态适配：**`d7487ffe` 的 `LossEngine` 空分项可变 `0.0`，但 `0b9d4f02` 的相关路径已改为 `None` 和状态记录，见下文；Proton 兼容编辑元组仍可把缺失能量写 `0.0`；[`autodock_penalty`](../../astrolabe/losses/predocker.py) 找不到对应 sidecar 时也返回零。上述是不同路径，迁移需分别追溯真实值和状态：真实 0 保留；缺失、未运行、不可用和执行失败不得用相同 0 表示；已显式配置的罚分若作为目标变换使用，也要保留其定义，不能伪装成 Vina 原生能量。它们能否在实际配置出现及旧阈值怎样等价迁移，须沿真实调用方核对，本轮未做运行复现。
+
+**仓库盘点范围与逐项表：**对 `astrolabe/`、`run.py`、`config/`、`scripts/`、`examples/`、`tests/`、`docs/` 做评分生产/消费关键词和注册点索引；只读测试源码，没有编写或运行测试，不扫描运行产物、模型权重或 `vendor/` 外部实现。`astrolabe/losses/` 命中 **22 个文件、168 处 `@loss_registry.register` 装饰器文本**；另在 `peptide_plug.py` 发现循环动态注册的 8 个名称。装饰器自身也有动态名称，因此这不是实际唯一指标总数，也不能仅凭文本确定运行时加载情况。源码模式在 Evaluator、Mutator、Predocker、Loss、Selector、Design 和 posthoc 分别命中 28、12、3、23、3、15、4 个文件，数字只表示特定模式命中的文件。下面的静态索引覆盖已找到的注册项，但具体配置调用、后端真实输出及逐项单位、轴和全部消费者仍需核验，**不能称为所有数据已经完整审计或适配**。
+
+实施前必须在本合同增量维护逐项迁移表：每一注册方法/真实数值生产点记录 `文件/入口 → 原始字段及粒度/单位 → 目标 Scores scope、producer、对象/样本及定义 → Loss/Selector/Search/CSV/posthoc 消费 → 是否支持、缺失状态、迁移方式和验证结果`。除 registry 外还要按有效配置、数据传递、sidecar、telemetry、动态注册和写文件路径反向追查；检查 `run.py`、训练/批次入口、旧公开配置及测试中保存的行为，不凭关键词未命中认定不存在。非第一方 `vendor` 与归档产物按实际依赖定点核查，不把其所有文件当作本仓库拥有的可清理对象。
+
+| 现有结构 | 承担的角色 | 统一适配缺口 |
+| --- | --- | --- |
+| [`Metric` / `Axis` / `SamplePrediction` / `CoreEvaluation`](../../astrolabe/evaluators/contract.py) | 后端原生样本的数值、单位、轴、`SampleKey` 和原始结构。 | `Metric` 本身不携带完整 producer/candidate/方法定义；须结合真实请求和样本，不把同序号数组猜成同一条样本。非 Evaluator 的原生分数也应能投影到同一数值合同，但不伪造一次 Evaluator 预测。 |
+| [`Scores` / `ScoreScope` / `ScoreObservation`](../../astrolabe/evaluators/scores.py) | 数值按 `overall`、`per_residue`、`residue_pair` 保存，原生观测可携带 producer/request/sample；结构放 `artifacts`。 | 现有 evaluation view 主要按 `(metric, subject)` 存放，列表不代表样本身份；同名多生产者的 view 合并会被后发布覆盖。`ScoreOrigin` 有 producer/request/publication，但不是完整候选、语义或样本合同。须让各来源独立可寻址，并按用户决定计算独立的多 Evaluator 平均视图，不覆盖原值。 |
+| [`ScoreContribution`](../../astrolabe/score_contributions.py) | 当前可将组件数值以 global/oligo/protomer 加入评分上下文，支持若干归约。 | 投影按指标名展开，碰撞时报错；它缺少独立的样本/结构身份，不能按列表顺序补齐。应迁移实际生产者到同一 `Scores` 数值 owner，现有 contribution 作为迁移入口而不是永久平行存储；缺失单位/轴/来源保留未知，不能虚构。 |
+| [`EvaluationRecord` / `ScopedScalar`](../../astrolabe/evaluators/evidence.py) | 当前限定 Evaluator scalar 引用可以在绑定 evaluation 里定位 alias、对象、调用和部分 state/replicate/reduction。 | 不能覆盖任意生产者、残基数组和所有对象；统一解析要接真实数值 owner 和声明能力，不能仅将更多名字加入现有三段语法。 |
+| [`LossTerms` / `LossEngine`](../../astrolabe/losses/base.py) | 从已配置 Loss 函数读取或计算指标，组装对象分项、表达式和加权目标，供 gate/搜索消费。 | 当前同一 registry 混合原生观测读取、结构测量和目标变换；`LossTerms` 是计算用字典视图，不是有完整来源/样本身份的权威记录。迁移时将真实测量发布到同一数值合同，再由 Loss 显式组合，不复制公式或强制每个表达式都变成文件。 |
+| [`Measurement` / `Subject` / `Evidence` / `Assessment`](../../astrolabe/design/types.py) 与 [`native_scores`](../../astrolabe/design/native_scores.py) | typed Search/恢复可表达候选、对象、样本、轴、来源、缺失、输入依赖及目标判断；native codec 保存/恢复真实 `Scores`。 | 这些已有交接类型不是另开一个数据 owner 的许可；[`scores_to_evidence`](../../astrolabe/design/legacy.py) 当前对缺失样本或结构身份的旧数据保留未知。逐生产者验证 `Scores` 到 typed 消费的投影及 `Scores` 自身恢复的语义、缺失和轴，不能先默认两者已完整等价或必须双向还原。 |
+
+**一项可引用数值至少要说明什么：**① 哪个 producer 类别与 alias、哪次请求、哪个候选/工作分支及 stage；② 哪个复合物、物理链/共享 Segment、残基或原子；③ 原生样本/seed 与原始或派生结构（有则绑定，没有则明确未知）；④ 指标定义、方法参数、单位、数据轴及数据/缺失状态；⑤ 如已归约，哪些输入和归约方式。表达的是逻辑合同，不要求另造一个新类或逐项 JSON；固定数量的标量、带轴数组和其他可证明数据可以通过现有数据/交接 owner 承载。无法定位身份或单位的旧数据保持未知，不把它自动升级为逐样本值。
+
+**基线更新：空分项处理已变化，完整适配仍待核验。** `d7487ffe` 的 [`LossEngine._extract_scores_from_specs`](../../astrolabe/losses/base.py) 会将空字典归约为 `0.0`。随后合入的 `38c1f313` 在 `0b9d4f02` 已将该路径的空值改为 `None`，并引入 `LossMeasurement` 的 unavailable/partial 状态；这不证明所有生产者、表达式和搜索入口均已正确消费这些状态。迁移仍需从真实调用验证 `_for` 无匹配、部分缺失、真实数值零和必需目标的行为；可选跳过须报警，运行失败/unknown 仍与科学 gate 拒绝分开。
+
+**另一处粒度风险：**同一方法若返回一个 scalar，现有 `_extract_scores_from_specs` 会把它放到 evaluation 的每个 oligomer 名下；这是一种当前上下文投影，不证明方法实际逐复合物独立计算。迁移须先确认该值原来是全局值还是逐对象值；全局值不能伪装成每个对象都独立测量，旧表达式依赖的有效数值与归约要逐例迁移，不能静默改门槛。
+
+**适配顺序与真实入口：**
+
+1. **生产者发布：**Evaluator 将原生样本/数值接到 `Scores`；Mutator 将真实方案分数接到同一 owner；Predocker 的真实数值和独立结构测量按其实际作用域发布。保留来源、单位和缺失，不把 Vina 失败状态、Proton 缺值或外部文件路径当成数值。
+2. **引用与验证：**扩展 [`evaluation_metric_reference`](../../astrolabe/evaluation_metric_reference.py)、[`startup_validation`](../../astrolabe/startup_validation.py) 及实际消费者，解析生产者 alias、对象、样本和需要的归约；唯一时允许简写，多义列出完整引用。用户确认的多 Evaluator 可比同名平均是明确定义的聚合视图，不是任意生产者同名自动合并。
+3. **测量和目标：**将 `confidence.py`、结构/序列测量等 registry 方法按真实输入输出逐项适配；保留原生 PAE 的 Å 单位及已配置 Loss 的 `normalize_factor` 等变换，不将同名但不同定义强行平均。Loss 和 gate 读取同一绑定值，数组先明确选区与轴/归约，统一表达式语义，不让取值隐式启动另一个模型。
+4. **搜索和恢复：**普通 `Decisions`、Beam/Pareto、阶段入口、Predocker 条件与 Selector 使用同一候选/阶段绑定；保留加权表达式、Pareto 方向、tie、gate、样本和 RNG 的原科学定义。缓存按原始证据、结构/序列、选区、方法和阶段依赖失效；typed Evidence、native codec、CSV/posthoc 消费逐一迁移与核对，旧入口按已决定规则明确报错并提示新写法，不删除历史科学资产。
+
+**后续验收：**同一候选使用 AF3/另一 Evaluator 同名指标及 Proton 方案分数，逐个检查完整引用与默认平均；固定数据对照原生 PAE、单位变换、真实零、缺失、无匹配 `_for`、多样本及 score/结构错配，再从实际普通轨迹与 Beam 消费入口核对 Loss 分项、门槛和选择。输入、模型、权重、seed、样本数和阈值保持一致；若存在不等价定义先说明并由用户决定，不用短跑、mock 或文档称为已验证。预留详细证据沿现有 owner 管理，不引入非必要 JSON。
+
+<a id="score-producer-inventory-20261205"></a>
+### 仓库评分生产者与现有结构对应表（2026-12-05，静态盘点、待实施）
+
+本节以 `main@d7487ffe` 为源码基线。表中「目标」是迁移后的合同，**不是已经接通的功能**；同一行列出的字段是源码中可发现的输出或分支，并非每次运行均会产生。`O` 表示 `Scores.overall` 或其按真实 subject 扩展的数值记录，`R` 表示 `per_residue` 或有真实 atom/token 位点轴的记录，`P` 表示 `residue_pair` 或有两个真实位点轴的记录，`X` 表示现有 scope 无法无损容纳、须扩展同一数值 owner 的额外轴；`A` 表示 `Scores.artifacts`，`E` 表示既有 Evidence/结构交付/执行状态，`D` 表示诊断或原生中间数据。类型、单位或坐标不能从字段名或数组长度猜出。下表索引应与[分后端合同](08_evaluator_score_execution.md)和[Mutator 输入盘点](mutator.md#mutator-input-selector-audit-20261205)一起使用。
+
+**共同缺口和适配：**所有行都必须绑定生产者类别与 alias、实际候选/proposal、真实 subject、输入依赖及实际样本或明确归约；当前 `ScoreScope` 的 metric/subject 键不足以区分所有这些维度。先扩展存储和 codec，再由各生产者在真正有值时发布；现有消费入口最后迁移。不存在的值用 unavailable，不把文件、日志、计数或状态一律包装成科学评分。多份同名结果不覆盖；跨 Evaluator 平均只用于可比字段，单 evaluator 先归约样本，再按预期 evaluator 等权，来源缺失时聚合不可用。搜索和 CSV 所见是所绑定记录的视图，不能倒过来把投影当新的真源。
+
+**贯通例子（假设，不是实测或现有配置语法）：**候选 C 由 Proton 方案 P1 产生，AF3 和另一 Evaluator 分别预测其 AB 结构。P1 实际发布的 `final_potts_energy` 写入 P1 的 Mutator 数值记录；AF3 的每个已确认样本 `iptm`、PAE 和结构分别写 O、P、A，并保持相同样本身份。各 Evaluator 分别按声明归约得到 AB 的 ipTM，再生成单独的跨 Evaluator 等权汇总；如预期来源之一没有值，汇总 unavailable，两个 alias 已有值不丢。Loss 用指定的 AF3 结构和 PAE 计算 `contact_pae`，将原始输入和转换参数绑定到该 Loss 的 O 记录；stage 表达式再产生目标 O，Beam 根据同一候选的目标与 gate 做决定。若 P1 之后序列又变了，P1 的能量仍可追溯但不能冒充新序列的能量；如果配置依赖新序列的 Proton 能量，应重新实际计算或标不可用。以上数据在内存及必要的现有快照中交接，不要求逐项生成 JSON。
+
+#### Evaluator：模型实际交付与目标 scope
+
+| 后端与源码 | 静态可见的主要字段 → 目标 | 特别适配和缺口 |
+| --- | --- | --- |
+| AF3，[adapter](../../astrolabe/evaluators/af3_predictions.py) | `ptm`、`iptm`、`ranking_score`、`fraction_disordered`、`predicted_distance_error`、`ptm_iptm_average`、`ranking_confidence`、`ranking_confidence_pae` → O；`atom_plddt`、`residue_plddt` → R；`full_pae`、`full_pde`、`contact_probs` → P；chain-pair ipTM/PAE/PDE、intra/cross-chain 摘要 → O；结构 → A。 | `has_clash`、`reference_frame_mask` 保留布尔语义；token/atom/物理链映射及每个 seed/sample 的结构绑定必须有证据。部分兼容投影与输出选择使用的 seed 范围不同，不能按列表序号配对。 |
+| AF2，[adapter](../../astrolabe/evaluators/alphafold2.py) | `plddt`、`ptm`、`iptm`、`ranking_confidence`、`chain_ptm`、`chain_pair_iptm` → O 或依实际轴；`pae` → P；结构 → A。 | 不把整体置信度与逐残基数组混为同一值；实际链和样本映射待逐字段核验。 |
+| RF3，[adapter](../../astrolabe/evaluators/rf3.py) | `ptm`、`iptm`、`ranking_score`、`overall_plddt`、`overall_pae`、`overall_pde`、链对 PAE/PDE 摘要 → O；可用的 atom pLDDT、token PAE → R/P；结构 → A。 | 摘要不能冒充原始矩阵；额外样本字段只在适配器实际发布时可用。 |
+| Chai1，[adapter](../../astrolabe/evaluators/chai1.py) | `ranking_score`、`ptm`、`iptm`、`chain_ptm`、`chain_pair_iptm` → O；`token_plddt` → R；`pae`、`pde` → P；结构 → A。 | token 和链身份及样本必须来自该后端的真实映射，缺失时不虚构。 |
+| Boltz，[adapter](../../astrolabe/evaluators/boltz.py) | `ptm`、`iptm`、`ligand_iptm`、`protein_iptm`、`complex_plddt`、`complex_iplddt`、`complex_pde`、`complex_ipde`、从 `confidence_score` 得到的 ranking → O；可用 token pLDDT → R，PAE/PDE → P；结构 → A。 | 接口、全复合物和配体指标定义不同，不因名称相似合并。 |
+| Protenix，[adapter](../../astrolabe/evaluators/protenix.py) | `ptm`、`iptm`、`plddt`、`gpde`、`ranking_score`、`chain_ptm`、`chain_iptm`、`chain_plddt`、`chain_gpde`、各 chain-pair ipTM/pLDDT/gPDE/PAE-min → O；`atom_plddt`、可映射的 `residue_plddt` → R；token-pair PAE/PDE → P；结构 → A。 | 注意后端所发布的百分数与 fraction、Å 单位及真实轴；部分缺输入路径会补置信度零，迁移时不能当真实预测。 |
+| ESMFold / ESMFold2，[ESMFold](../../astrolabe/evaluators/esmfold.py)、[ESMFold2](../../astrolabe/evaluators/esmfold2.py) | pLDDT 平均、pTM，以及 ESMFold2 的 ipTM、链和链对摘要 → O；实际 token/残基 pLDDT → R；PAE、可用的 PDE → P；结构 → A。 | 逐后端判断是否实际包含 ipTM、PDE 和物理链映射，不以同族推断。 |
+| Mol1 / `mol-1`，[adapter](../../astrolabe/evaluators/mol1.py) | `plddt`、`ptm`、`iptm`、`gpde`、链对指标 → O；atom/残基 pLDDT → R；token-pair PAE/PDE → P；结构 → A。 | 两个注册名不是两个独立观测；依实际输出校验单位和 sample。 |
+| OpenDDE，[adapter](../../astrolabe/evaluators/opendde.py) | 当前输出路径中的 pLDDT、pTM、ipTM、PDE 和结构 → 按真实粒度 O/R/P、A。 | 兼容视图没有 PAE 不代表原始后端一定没有；原生额外字段及可用轴仍需核对，不凭名称补值。 |
+| RhoFold，[adapter](../../astrolabe/evaluators/rhofold.py) | `plddt` → R；`ss_prob_map` → P；`dist_n`、`dist_p`、`dist_c` 为距离 bin × 位点 × 位点 → X；原预测结构和后处理结构 → 各自 A/E。 | 距离 bin 是额外轴，不能压成单个残基对标量；原始结构与 Amber 后结构不是同一条证据。 |
+| RNA `drfold2`、`numonomer`、`zfold`、`rnabpflow`，[目录](../../astrolabe/rna_backend_catalog.py) | 结构 → A；后端实际提供的 pLDDT 才能按真实轴进入 O/R。 | 是动态注册的四个后端；DRfold2 没有原生置信度时不可补造，recycle/样本选择和模型可用性分别核验。 |
+| BioEmu2，[adapter](../../astrolabe/evaluators/bioemu2.py) | 结构 frame、代表构象 → A；可用的 `physicality_passed` → E 中布尔状态。 | frame、代表选择和随机 seed 不能自动当独立预测样本；没有 AF3 置信度就不发布。 |
+| Rosetta Crystal，[adapter](../../astrolabe/evaluators/rosetta_crystal.py)、[scoped metrics](../../astrolabe/evaluators/rosetta_crystal_metrics.py) | 实际 replicate、selected、state aggregate 的能量和统计 → O，按 state/replicate/reduction 绑定；结构 → A。 | `prepare_output` 中 pLDDT/pTM/ipTM 的零是占位，**不是** Rosetta 实测置信度。每个 Rosetta 键的 REU、方向和 state 身份按原定义保留。 |
+| `dummy`、`sequence`、`generated_structure`，[factory](../../astrolabe/evaluators/utils.py) | dummy 零值仅属于显式测试控制；后两者的已有序列/结构分别归输入或 A。 | 用户已决定退役 `sequence` 和 `generated_structure` Evaluator 入口；不要把转交已有数据冒充一次预测。历史数据保留。 |
+
+Rosetta Crystal 可进一步从现有注册表逐键定位：replicate 指标为 `protein_ca_rmsd`、`ligand_heavy_rmsd`、`ligand_heavy_atoms`、`total_score`、`interaction_energy`；选中 replicate 另发布 `interface_dg`、`interface_dsasa`、`shape_complementarity`、`contact_molecular_surface`、`interface_hbonds`、`buried_unsat_hbonds`、`packstat`；跨 replicate 的 `interaction_energy` 可指定 median/std，配对统计为 `paired_interaction_dde`、`paired_total_de`；跨 state 发布 `robust_interaction_dde`、`robust_total_de`、`robust_interface_dg`、`min_shape_complementarity`、`min_contact_molecular_surface`、`min_interface_hbonds`、`max_buried_unsat_hbonds`、`min_packstat`、`min_interface_dsasa`、`max_ligand_heavy_rmsd`、`max_protein_ca_rmsd`、`max_interaction_energy_std`。这些标量均进入 O，但 replicate/state/选中规则/统计口径是记录身份，Å、Å²、REU、count 或无量纲以 [单位表](../../astrolabe/evaluators/rosetta_crystal_metrics.py)为准。`per_residue_interface_dg` 是带残基轴的另一类值，不能通过当前 scalar 引用冒充上述标量；其真实产生和迁移单独验证。
+
+#### Mutator 与 Initializer：方案、概率和分数不能混同
+
+提案本体先对应 [`AliasProposal` / `AtomicSample`](../../astrolabe/mutators/proposal_contract.py)：真实替换、联合样本、预算、handoff 和输入身份属于 proposal；joint 结构进入 A 并记录 E；实际概率、熵和能量才进入对应 `Scores`。当前合同仍允许 `distributions`，用户决定的目标是每个 Mutator 产出真实突变方案；概率可作为证据，不再跨 Mutator 平均后作为唯一方案。下列是已找到的全部 27 个 factory 装饰器名称，逗号分组不是声明后端数值等价。
+
+| 已注册入口 / 源码 | 当前可见数据 → 目标 | 迁移和边界 |
+| --- | --- | --- |
+| `mpnn`、`ligandmpnn`、`grouped_ligandmpnn`、`ProteinMPNN`、`MultistateProteinMPNN`、`multistate_proteinmpnn`、`FarApartTiedMultitargetLigandMPNN`、`far_apart_tied_multitarget_ligandmpnn`，[factory](../../astrolabe/mutators/base.py)、[proposal](../../astrolabe/mutators/proposal_batch.py) | `sampling_probs` 等实际概率及字母表、位点/样本轴 → R/X；经采样的替换 → proposal；原生样本数等 → E/D。 | 按先前用户决定收敛到 `mpnn` 及明确 backend/mode；保留多状态和 far-apart/logits 的实际语义，不把不同后端 logits 当概率。 |
+| `membranempnn`，[实现](../../astrolabe/mutators/membranempnn.py) | 逐轮 `composition_score`、`count`、expected fraction、layer/window pass fraction、`entropy_mean_nats`、`predictive_perplexity` 等 → O/R/X（依真实对象）；选择样本和替换 → proposal。 | layer/window、round、selected/all mutable、样本归约分别标识；引导只是附加参数，不表示所有后端都实现它。 |
+| `nemo`，[实现](../../astrolabe/mutators/nemo.py) | 采样概率、实际序列及可计算的位点熵/选中字母概率 → R/X 和 proposal。 | 只有实际概率和字母表充分时才计算熵；单位与归约明确。 |
+| `proton_pottsmpnn`、`Proton-PottsMPNN`，[实现](../../astrolabe/mutators/proton_pottsmpnn.py) | `final_potts_energy`、可用的 Potts/contrast/selective energy、state observations、seed energies → O/X；替换 → proposal。 | 能量属于对应选中方案和模型状态，不是每个残基的独立能量。现有编辑元组中 `selected.get("final_potts_energy") or 0.0` 不能作为缺失值证据。 |
+| `dynamicmpnn`、`nampnn`、`carbondesign`、`esmif`、`esm2`、`esm3`，[factory](../../astrolabe/mutators/base.py) | 源码存在 `sampling_probs` 输出或消费 → R/X；实际采样替换 → proposal。 | 按每个实现发布的字母表、位置和样本轴适配；不能保证都提供 logits、结构或可比较的熵。 |
+| `dplm`，[实现](../../astrolabe/mutators/dplm.py) | 序列样本 → proposal；`quality_filter_stats`、`selection_score`、`entropy_norm` 等实际统计 → O/X 或 D。 | `selection_score` 为 kept/raw，不能当模型置信度；`entropy_norm_mean` 是质量过滤的序列组成统计，不能误称预测分布熵。 |
+| `rfd4`，[实现](../../astrolabe/mutators/rfd4.py) | 联合序列和结构 → atomic proposal + A；实际启用并计算的 interface feedback → O；结构关系 → E。 | 原始生成结构与后来重新预测结构分开；不能拆分不可拆联合样本。 |
+| `vdm_ligand`、`vdm_pair`、`vdm_proton`，[factory](../../astrolabe/mutators/base.py) | 实际 joint 结构/序列 → atomic proposal + A；实际 telemetry → E/D，确有科学数值时按定义入 O/R/P。 | 不能将角色、计数或参数当置信度；各实现具体输出字段和模型执行分支尚待逐项验证。 |
+| `mcmc`、`pore_blocker_mcmc`、`motifbreaker`、`xmix`，[factory](../../astrolabe/mutators/base.py) | 实际替换或样本 → proposal；存在且有定义的选择信号 → 对应数值 scope；过程/随机状态 → E/D。 | 未看到真实概率或能量时不补造；当前各分支全部数值字段及消费者待追踪。 |
+| Initializer，[RFD3](../../astrolabe/initializers/rfd3.py)、[DPLM 配置](../../astrolabe/initializers/config.py) 等 | 初始序列 → 初始状态，生成结构 → A；RFD3 可有原生 metadata，DPLM 可有质量筛选统计 → 先辨别后按 O/R/P 或 E/D。 | 模型既可初始化也可突变时，真实产物采用相同身份合同，但角色和候选上下文不同；未逐字段验证的 metadata 不假称均是评分。 |
+
+当前源码还有未在上述 factory 注册的 `surfdesign`、`surfpro` 和核酸设计实现；它们是否启用、输出可否到达公开入口须另核，不因存在文件就宣称是生产后端。不同 proposal 的模型能量、熵及困惑度只有定义、条件和校准相同时才可直接比较；不能自动跨模型排名。
+
+#### Predocker：结构交付、测量和失败状态分开
+
+`StructureDelivery` 当前承载 path/status/detail/native receipt；`PredockerResult.records` 是 `DerivedStructure`，不是统一的数值发布接口。以下 11 个注册名来自各 `@register_structure_processor`；仅有坐标的处理器不能凭结构文件推断自己提供了 docking score。
+
+| 入口 | 当前可见数据 → 目标 | 适配 |
+| --- | --- | --- |
+| `autodock_vina`、`autodock_gpu`，[实现](../../astrolabe/structure_processors/autodock.py) | 输出、fallback 或输入结构 → A/E；成功、跳过、失败、fallback → E；仅实际可读且有定义的原生数值 → O。 | 追查具体后端是否真的发布 binding energy，不能把旧 `autodock_penalty` 或缺 sidecar 的零当 Vina 能量。 |
+| `haddock3`，[实现](../../astrolabe/structure_processors/haddock3.py) | `contact_count`、`min_distance_angstrom`、`contact_cutoff_angstrom`、`candidate_count` 等依实际分支 → O/E；结构 → A。 | 记录 cutoff、作用的输入或输出结构和选择方法；候选数量是过程统计，不自动等于科学得分。 |
+| `ligand_fpocket_alignment`、`ligand_centroid_alignment`，[实现](../../astrolabe/structure_processors/autodock.py) | 结构 → A；fpocket center、rank、fallback 原因等 → 坐标几何的 X 或 E/D。 | center 是三维坐标，不是置信度；rank 的含义和失败分支需绑定输入和方法。 |
+| `dimer_interface_placer`、`chemnet_placer`，[实现](../../astrolabe/structure_processors/ligand_interface_placer.py) | 放置结构 → A；交付和可见诊断 → E/D。 | 具体调用是否公开数值需再查，不能假设模型内部得分已发布。 |
+| `symmetry_canonicalizer`，[实现](../../astrolabe/structure_processors/symmetry.py) | 变换结构 → A；实际 `contact_summary`、`heavy_contact_count` 等 → O/E。 | 接触定义、输入结构和变换后的结构分别绑定，不将过程 manifest 当额外科学结果。 |
+| `hotspot_reference_align`、`align`、`all_alanine`，[hotspot](../../astrolabe/structure_processors/hotspot_reference.py)、[align](../../astrolabe/structure_processors/alignment.py)、[all alanine](../../astrolabe/structure_processors/all_alanine.py) | 派生结构 → A；原结构、参考结构及操作 → E。 | 默认只承诺结构交付，不构造预测置信度或虚假能量。 |
+
+旧 `RAPiDock` 等未启用包装和 `small_molecule.method` 分发仍须按实际配置入口核对，不按磁盘上存在就当已注册。无需保存的中间 sidecar 在迁移实现并证明所有消费已转移后再处理；本盘点不删除任何已有产物。
+
+#### Loss：注册名称逐项索引与统一适配
+
+下表列出在 `astrolabe/losses/` 中静态找到的注册名称；每项默认按所属文件定义实际输入、选区、对象和返回值。它们**现在不因列在表里就已是 `Scores` 记录**：`LossEngine` 当前收集到 `LossTerms`，目标是函数实际返回的逐对象值按 subject 发布到 O，真正的全局 scalar 只在 global 发布；表达式和加权结果另附 stage/定义，布尔 gate 维持布尔状态。输入的 R/P 矩阵不能因最终 loss 是标量而丢掉原轴证据。不同方法对方向、归一化、阈值、selector 和单位的定义分别保留，尚未逐方法证实的单位标未知。
+
+| 源文件 | 静态注册名称；其实际结果 → 按上述合同 |
+| --- | --- |
+| [confidence.py](../../astrolabe/losses/confidence.py) | `pae`, `pde`, `ptm`, `plddt`, `iptm`, `binder_iptm`, `chain_pair_iptm`, `binder_ptm`, `target_hotspot_plddt`, `intra_contact_lis`, `intra_iptm`, `intra_lis`, `intra_pae_min`, `cross_contact_lis`, `cross_iptm`, `cross_lis`, `cross_pae_min`, `ipsae`, `ipsae_min`, `pae_min`, `scaled_pae_min`。原始置信度/PAE 的取值与经过 selector、归约及变换的 Loss 分开。 |
+| [pair_pae.py](../../astrolabe/losses/pair_pae.py) | `contact_pae`, `interchain_pae`。保留两个选区、接触定义、方向和样本。 |
+| [frozen_af3.py](../../astrolabe/losses/frozen_af3.py) | `frozen_af3_confidence`, `frozen_af3_region_ipsae2`, `frozen_af3_mixed_ipsae2`, `frozen_af3_mixed_ipsae2_summary`。保留 frozen 证据和各混合/区域归约定义。 |
+| [structure.py](../../astrolabe/losses/structure.py) | `interface_backbone_rmsd`, `binder_pair_tmscore`, `tmscore`, `single_chain_rog`, `single_chain_ca_rog`, `secondary_structure_fraction`, `longest_secondary_structure_run_fraction`, `min_dssp_fractions`。绑定参考结构和 query/reference 选区。 |
+| [interaction.py](../../astrolabe/losses/interaction.py) | `cd47_antibody_like_epitope_score`, `ipae`, `ipae_min`, `ipae_minimal`, `ipae_max`, `protomer_shape_complementarity`, `ligand_shape_complementarity`, `contact_molecular_surface`, `contact_molecular_surface_norm`, `interface_buried_unsatisfied_hbonds`, `ligand_protein_hbond`, `hotspot_dsasa`, `hotspot_buried_ratio`, `buried_contribution_diff`, `chain_holes_diff`, `ligand_delta_sasa_fraction`, `ligand_pocket_occupancy`, `ligand_protein_interface_ca90`, `ligand_protein_interface_occupancy`, `ligand_protein_interface_cb_alpha_shape_occupancy`, `ligand_aligned_reference_pose_distance`, `ligand_aligned_reference_pocket_box_occupancy`, `ligand_aligned_reference_pocket_cb_alpha_shape_occupancy`, `ligand_protein_iptm`, `ligand_local_holes`, `ligand_buried_unsat_hbonds`, `chain_buried_fraction`, `buried_fraction_allala`, `com_distance`。配体/蛋白侧、参考结构、面积或距离定义不能合并。 |
+| [design_screening.py](../../astrolabe/losses/design_screening.py) | `bfactor_mean`, `bfactor_mean_norm`, `plddt_mean_norm`, `plddt_mean`, `bindcraft_binder_plddt_norm`, `halludesign_plddt`, `halludesign_plddt_chain_A`, `halludesign_plddt_chain_B`, `halludesign_key_res_plddt`, `odesign_tmscore`, `complex_rmsd`, `binder_rmsd`, `binder_bound_unbound_binder_rmsd`, `clash_pairs`, `clash_pairs_ca`, `bindcraft_hotspot_rmsd`, `bindcraft_binder_rmsd`, `bindcraft_target_rmsd`, `bindcraft_binder_loop_pct`, `bindcraft_interface_loop_pct`, `bindcraft_interface_plddt_norm`, `bindcraft_ss_plddt_norm`, `halludesign_af3_iptm`, `halludesign_af3_ipae`, `physical_interface_score`, `sap_score`, `bindcraft_interface_sc`, `bindcraft_interface_dG`, `bindcraft_interface_dSASA`, `bindcraft_interface_nres`, `bindcraft_interface_interface_hbonds`, `bindcraft_interface_delta_unsat_hbonds`, `bindcraft_binder_score`, `bindcraft_surface_hydrophobicity`, `bindcraft_interface_hydrophobicity`, `bindcraft_interface_aa_count_{A,C,D,E,F,G,H,I,K,L,M,N,P,Q,R,S,T,V,W,Y}`, `ipae_mean`, `interchain_pae_block_min`。B-factor 不一定是 pLDDT；最后一个注册名与实现函数名不同，动态氨基酸族不是单一指标。 |
+| [sequence.py](../../astrolabe/losses/sequence.py) | `sequence_residue_fraction`, `sequence_region_identity`, `sequence_edge_region_identity`。绑定具体序列、参考和选区，不要求虚构结构。 |
+| [binding_site.py](../../astrolabe/losses/binding_site.py) | `binding_site_allowed_min_dist`, `dynamic_binding_site_allowed_min_dist`, `binder_target_min_dist`, `binding_site_framework_min_dist`。绑定所用几何与两侧选区。 |
+| [interface_motif.py](../../astrolabe/losses/interface_motif.py) | `interface_motif_rmsd`, `interface_motif_rmsd_norm`。参考模板、配准和归一化分别绑定。 |
+| [interface_holes.py](../../astrolabe/losses/interface_holes.py) | `interface_holes`。保留所用结构及方法配置。 |
+| [rfd4_feedback.py](../../astrolabe/losses/rfd4_feedback.py) | `interface_shape_complementarity`, `interface_hbond_count`, `interface_polar_satisfaction`, `short_range_interface_pair_energy`。这类结构测量与 RFD4 原生输出分别记录。 |
+| [rfd4_native.py](../../astrolabe/losses/rfd4_native.py) | `rfd4_native_ligand_reward`。实际依赖原生反馈，不能对没有该反馈的样本补零。 |
+| [rosetta_crystal.py](../../astrolabe/losses/rosetta_crystal.py) | `rosetta_crystal_metric`。具体 metric/state/replicate/reduction 是定义的一部分，不把 wrapper 名当唯一数值。 |
+| [ph_core.py](../../astrolabe/losses/ph_core.py) | `ph_core_network`。按实际化学状态和结构绑定。 |
+| [ph_sensitive.py](../../astrolabe/losses/ph_sensitive.py) | `ph_score`, `ph_histidine_cation_acceptors`, `ph_positive_charge_count`, `ph_dddg_elec`, `ph_histidine_hbond_energy`, `ph_histidine_hbond_depth`, `ph_histidine_pair_energy`, `ph_histidine_cation_contacts`。酸碱、质子化和能量定义须分别保留。 |
+| [ph_binding_endpoint.py](../../astrolabe/losses/ph_binding_endpoint.py) | `proton_state_gap`, `ph_binding_endpoint`。保留状态、结构、方法及端点的实际对应。 |
+| [rna_secondary.py](../../astrolabe/losses/rna_secondary.py) | `rna_ensemble_defect`, `nupack_ensemble_defect`, `rna_structure_probability`, `rna_ensemble_free_energy`。序列、目标结构、条件和外部方法不可丢。 |
+| [predocker.py](../../astrolabe/losses/predocker.py) | `autodock_penalty`。这是由运行状态转出的旧目标惩罚，不是后端原生 docking energy；已有显式迁移决定不能简单按同名数值替换。 |
+| [channel_hole.py](../../astrolabe/losses/channel_hole.py) | `channel_hole`, `best_channel_effective_path_len`, `best_channel_min_radius`, `channel_softplus_radius`。孔道、半径、归一化及方法参数保留。 |
+| [cyclic.py](../../astrolabe/losses/cyclic.py) | `circle_dual_cyclic`, `cyclic_radius_cv`, `cyclic_plane_rms_norm`, `cyclic_edge_cv`, `cyclic_symmetry_composite`, `separation_std`。环的成员、几何和归一化分别绑定。 |
+| [cyclic_closure.py](../../astrolabe/losses/cyclic_closure.py) | `cyclic_closure_norm`, `cyclic_closure_max_excess`, `cyclic_all_bonds_closed`, `cyclic_max_bond_error`, `cyclic_all_bonds_within_error`, `cyclic_closure_distance_score`。闭合判定与误差分数的类型和阈值不可混同。 |
+| [repeat_symmetry.py](../../astrolabe/losses/repeat_symmetry.py) | `repeat_unit_rmsd_raw`, `repeat_unit_rmsd_norm`, `pseudocycle_rotation_raw`, `pseudocycle_rotation_norm`, `pseudocycle_rise_raw`, `pseudocycle_rise_norm`, `pseudocycle_closure_raw`, `pseudocycle_closure_norm`, `point_group_orbit_rmsd_raw`, `point_group_orbit_rmsd_ratio`, `point_group_rotation_raw`, `point_group_symmetry_norm`, `ananas_rmsd_raw`, `ananas_rmsd_norm`, `dihedral_ring_sep_cv_raw`, `dihedral_pair_sep_cv_raw`, `dihedral_pair_contact_count_raw`, `dihedral_pair_contact_count_norm`, `dihedral_pair_contact_fraction_raw`, `dihedral_pair_contact_fraction_norm`, `dihedral_pair_min_distance_raw`, `dihedral_pair_min_distance_norm`, `protomer_rmsd_raw`, `protomer_rmsd_norm`。raw 与 norm 不能以同名自动归并。 |
+| [peptide_plug.py](../../astrolabe/losses/peptide_plug.py) | 循环动态注册 `peptide_pore_occlusion`, `peptide_pore_occlusion_score`, `peptide_terminal_same_side`, `peptide_terminal_mouth_score`, `peptide_terminal_outward_score`, `peptide_scaffoldability`, `peptide_plug_score`, `peptide_terminal_distance`。遮挡、端点方向和复合分数保留各自定义与选区。 |
+
+以上为注册点索引，不等于已逐一核对有效配置、全部字段及运行结果；同名注册的加载顺序、动态 import 和实际覆盖尤其要从真实入口确认，不能按表格顺序假定最终生效函数。
+
+#### 消费端、恢复与需要补齐的证据
+
+| 消费入口 | 静态现状及迁移动作 |
+| --- | --- |
+| [`LossEngine`](../../astrolabe/losses/base.py)、[`ScoreContribution`](../../astrolabe/score_contributions.py) | 前者收集 LossTerms、表达式和 weighted score，后者提供组件数值投影；逐项追溯读取并改为同一候选 `Scores` 记录，保留原表达式、 `_for` 和归约语义。旧基线的空 dict 零值处理已改变；global 值复制到多个 oligomer 的兼容投影仍需迁移，见上文。 |
+| [`evaluation_metric_reference`](../../astrolabe/evaluation_metric_reference.py)、[`startup_validation`](../../astrolabe/startup_validation.py) | 不只扩展语法，还要读取实际 producer 能力及拓展后的存储键；不存在、不支持、歧义、缺失分别报告，歧义列出完整引用。 |
+| [`design/native_scores.py`](../../astrolabe/design/native_scores.py)、[`design/legacy.py`](../../astrolabe/design/legacy.py)、[`design/types.py`](../../astrolabe/design/types.py) | 逐类核对 snapshot/restore 和 typed Evidence/Measurement 投影保留来源、缺失、单位和轴；未知来源维持未知，Assessment 只是决策快照。 |
+| [`design/configured_refinement.py`](../../astrolabe/design/configured_refinement.py)、[`design/native_refinement.py`](../../astrolabe/design/native_refinement.py)、搜索/决策入口 | Loss 上下文、候选记录、beam/Pareto、普通接受与 stage 重评估须绑定同一候选及阶段；不能因为新调度或缓存改变 RNG、样本选择或接受规则。各入口逐条验收，不假设一处改动覆盖全部搜索。 |
+| [`selectors`](../../astrolabe/selectors)、[`structure_processors`](../../astrolabe/structure_processors)、[`per_residue_scores.py`](../../astrolabe/per_residue_scores.py) | 检查数值引用、选区和结构来源；默认 Selector 跟随 Mutator 输入结构。下游配置看见前面修改时先同步派生结构，再对其选择，不能把原结构当已同步。 |
+| [`posthoc`](../../astrolabe/posthoc)、`run.py`、`config/`、`examples/`、`scripts/`、`tests/` | 以调用及数据流逐项追查导出、旧字段和配置；文档、示例及测试只证明源码预期，不证明模型运行产生这些值。旧公共入口未来明确报错并提示新写法，历史结果不可改写。 |
+
+**当前未闭合项：**本表是按源码注册点、部分实际 producer 和消费者完成的静态索引，并非逐条运行证明。尤其需要补齐每个 evaluator/Mutator 的条件输出和单位、每个 Loss 的真实返回值和有效配置、所有导出与旁路消费者、动态加载后的最终注册表，以及 codec 对新轴和多 alias 的可逆交接；其中需要模型、GPU 或外部后端的证据不能由静态阅读代替。以实际入口逐批建立“原字段 → subject/轴/单位 → 新记录 → 消费者 → 实测结果”核对表后才能声称迁移完整。本次不运行模型、不新增测试、不改代码、不提交。
+
+<a id="score-search-review-20261205"></a>
+### Score / Loss 如何统一引用并参与搜索（2026-12-05，分析及目标，待实施）
+
+**现状。** 这不是从零开始：[`Scores`](../../astrolabe/evaluators/scores.py) 已分 overall、per-residue、residue-pair 和结构 artifacts；[`LossEngine`](../../astrolabe/losses/base.py) 把已配置 Loss、表达式和部分运行时 contribution 组装成分数上下文。`<oligomer>.<evaluator_alias>.<metric>` 当前可读取 `plddt`、`ptm`、`iptm` 报表标量，**也支持 Rosetta 声明的 scoped scalar**：例如 reference state 与 replicate/reduction 限定。此前路线页误称只有前三者；已按 [`resolve_evaluation_scalar`](../../astrolabe/evaluators/evidence.py) 和 [`startup_validation`](../../astrolabe/startup_validation.py) 更正。该解析器仍面向 Evaluator 标量，不能据此声称任意 Mutator 数值、残基数组及其他 producer 已统一引用。
+
+[`ScoreContribution`](../../astrolabe/score_contributions.py) 已能携带来源名、global/oligo/protomer、值和归约，也可进入运行时表达式，但快照以 metric 或 `flatten_as` 展开，并对重复键报错；`source` 没有自动形成唯一的生产者引用，且该结构本身没有样本/结构槽（见 [`legacy.py`](../../astrolabe/design/legacy.py) 的显式限制）。它可作为迁移线索，不等于用户要求的候选、alias、对象和样本绑定已实现。不能仅凭相同序列或数组位置补出缺失身份。
+
+| 分数来源 | 当前或目标中的作用 | 必须保留的区别 |
+| --- | --- | --- |
+| Evaluator 原生观测，如 AF3 pLDDT、Rosetta 能量 | 按生产者 alias、对象与实际样本/已声明归约引用；多个 Evaluator 同名字段的平均遵守用户已定的预期来源与警告规则。 | 报表聚合值、单样本值和所选结构不一定来自同一样本；不能用报告均值冒充该结构的逐样本观测。 |
+| Mutator 方案分数，如 Proton 能量、位点熵 | 将真实输出绑定该 Mutator、该次方案和输入条件，再供明确选择的下游筛选或目标消费。 | 方案级能量不是逐位点能量；不同模型熵/能量口径不一定可比。线性组合中后续 Mutator 又改了序列时，先前方案分数仍属于其原方案，不能无条件称作最终候选的分数。 |
+| Score 结构测量，如界面形状互补性、TM-score | 对明确的结构、对象和方法计算后发布；默认结构来源遵守用户决定的 Evaluator 预测结构，其他来源由结构表达式显式指定。 | 结构测量可能需要另一个参考结构或额外计算；测量值属于实际输入结构，不能自动继承其他结构的模型置信度。 |
+| Loss / 搜索目标 | 用声明的数值、对象归约和权重组成目标；gate、排序、Pareto 和普通轨迹接受各消费其声明的结果。 | 目标值不是新的原生置信度；一个标量目标不能替代 Pareto 的多维指标，也不能把统一引用当作统一接受算法。 |
+
+**统一路径建议：**生产者发布有来源的原生值 → 共用引用解析器绑定候选、producer alias、对象与样本/已声明归约 → Score 按需从明确输入算测量 → Loss/策略明确选择筛选、组合或排序。`AB.Af3.iptm` 是现有限定 Evaluator 示例；其他生产者的完整形式和简写仍是目标语法，不能当成已支持的配置。静态可知的 alias、能力、作用域、类型错误在模型加载前拒绝；样本或实际值等运行时信息在消费前核对，歧义列出完整可用引用。数组进入标量目标前必须有合法且明示的对象选择/归约，不能按第一个值或长度猜测；不新增平行分数库或非必要 JSON。
+
+**进入搜索的几个位置不能混淆：**①在预测前用 Mutator 分数筛选/排序候选，会改变有限预算下哪些候选获得 GPU 评价；②评价后把指定分数和结构测量带入 Loss 或多目标排序，会改变选代或接受；③仅保存分数供观察和显式引用，不改变搜索。**用户选择 A：预测前按方案分数筛选只在显式配置时启用，默认不启用。**不同后端没有可比标尺时不能自动跨后端排队。高熵 cutoff、线性/池冲突规则和同父方案重复拒绝的降权遵循已有 Mutator 决定，不能由这里重新定义。已批准的算法应在相同上下文内比较候选；阶段、输入结构、方法或目标改变时，不能直接比较旧数值，应按其实际依赖重新测量或明确拒绝。
+
+**迁移和验收重点：**沿生产者、`Scores`/contribution、解析和静态检查、Loss、普通轨迹与 Beam 消费逐条核对；明确同名指标、多个 Evaluator 的完整引用与平均值、样本/残基轴、缺失值、单位及归约。对照真实配置 [`binder_interface_beam.yaml`](../../config/binder_interface_beam.yaml)：其 Pareto 有五个固定方向指标，不等价于同时存在的加权表达式；统一后应能明确配置和复现原选择。再对照 [`test_stages.yaml`](../../config/test_stages.yaml) 的跨阶段不同 Evaluator/目标，核对阶段重评估、目标及接受边界。技术失败/unknown 不当作不达标；缺失必需引用不得补零或自动换后端。上述是设计和将来的验收条件，本轮未改代码或运行模型。
+
+<a id="multi-evaluator-metric-membership"></a>
+### 多 Evaluator 同名指标：预期来源与可比性（2026-12-05，待实施）
+
+**已有决定：**同一候选和对象的可比同名指标，先各 Evaluator 按自身声明的样本规则归约，再对预期的 Evaluator 等权平均；配置阶段可能发生合并时警告；缺少任何预期来源则合并值不可用，完整限定值仍可用。这里的预期集合不能从成功返回的结果倒推，否则一个 Evaluator 失败就会静默改变分母。
+
+**实际缺口：**[`Scores.merge`](../../astrolabe/evaluators/scores.py) 当前对同对象同指标以较后发布覆盖，而非平均；[`EvaluatorContract`](../../astrolabe/evaluators/contract.py) 声明输入、条件和执行能力，但当前字段没有完整的输出指标能力表。`Scores.score_field_names()` 是旧字段词表，不是后端能力清单。现有 [`Metric`](../../astrolabe/evaluators/contract.py) 有名称、单位、轴，但单凭同名不能证明定义、对象范围或样本归约一致；例如 [`Protenix`](../../astrolabe/evaluators/protenix.py) 的输出含以 percent 表示的 pLDDT 摘要及以 fraction 表示的 atom pLDDT，需要按实际来源和轴核对转换，不能只对数值求平均。[`ESMFold`](../../astrolabe/evaluators/esmfold.py) 的该投影发布 pLDDT 和 pTM，因此不能只看“已配置 Evaluator”就假定所有模型都发布每项指标。
+
+还有一个具体迁移风险：Protenix 常规 `prepare_output` 在 `full_data` 或对应 summary 缺失时，部分 pTM/ipTM 路径使用 `0.0` 作为默认值。该结论来自源码，尚未复现真实缺失输入；统一平均前必须区分真实零和缺失，沿普通入口、原生样本及下游消费核对，不能让默认零冒充有效来源。其他后端同类缺失投影也需逐项审计。
+
+**示例（假设）：**指标 M 对当前对象有预期来源 A 和 B，两个已归约值为 0.8、0.6，则等权合并为 0.7；若 B 是预期来源但缺失，合并值不可用，A 的 0.8 仍可显式引用。若 B 从能力合同明确不发布 M，而最终规则仅将 A 列为预期来源，则 A 的值不是“少了一项的平均”；若 B 的能力未知，不能直接把未知当作不支持。
+
+**用户选择 A，待实施：**默认从各已配置 Evaluator 的已验证指标能力、当前对象和归约合同推导预期来源，必要时显式指定；能力未知时要求消除不确定性或显式声明，不因缺值缩减集合。显式声明不能使已知不支持或不兼容的指标变得有效，也不能把未验证当成通过。派发前警告可能的归约、拒绝静态可知的无效或不兼容声明，在运行时发现缺失时按既定规则标不可用。不能以默认归约规则掩盖不可比较的口径。
+
+**后续实现验收：**沿输出能力声明 → 配置预检及警告 → 绑定期望集合 → 原生输出及缺失状态 → 每来源归约 → 合并/限定引用 → Loss 和 Beam/轨迹，复用现有 owner；核对单位、对象、样本和定义，逐后端区分不支持与未验证。固定候选分别检查双来源完整、某来源缺失、已知不支持、能力未知、同名不同口径和有效零；同时保留用户已选择的可选 Evaluator 与失败/unknown 语义。这些是后续要求，不代表当前已实现或已运行。
+
+<a id="score-evidence-retention-review"></a>
+### 评分证据保留：预先算分与事后查询（2026-12-05，部分决定待细化）
+
+**当前两种路径不同。** [`confidence.py`](../../astrolabe/losses/confidence.py) 的部分 PAE 指标读取当前观测或与同一次发布绑定的 AF3 sidecar；[`native_confidence_prediction.py`](../../astrolabe/design/native_confidence_prediction.py) 的部分 AF3 frozen-confidence 路径在预测时计算已声明的分数，并按计划覆盖恢复。下方现有新协议规定不保存完整 PAE；它不代表所有现有入口都已切换，也不等于用户已明确同意禁止为事后新查询保存必要的原始证据。
+
+**具体影响：**假设运行时只计算并保存了链 A–B 的 PAE 平均，之后才要求计算 B–C 某段残基的 PAE；仅凭 A–B 的平均值不能还原 B–C 的结果。若没有同样本、带正确轴的完整矩阵或足够的已冻结覆盖，不能假装该分数可用，也不能静默重新预测；是否需要保留更完整的原始数据是工作流需求，不是创建逐步 JSON 的理由。
+
+**用户决定及后续澄清，待实施：**原始评分证据按需保留；没有后查等实际需要时，只保存必要的已声明分数和恢复身份。需要原始数据时，默认保留整次搜索中**所有最佳候选**的必要原始证据，不强行压成一份：可比标量存在并列时保留并列最佳；Pareto 存在多个互不支配的最佳候选时都保留；跨 stage 的目标或评估上下文不可比较时，保留各比较上下文中的最佳候选及对应证据。此前选择“整次搜索最佳候选的一份”已被本条澄清覆盖，不得只留一个。也允许配置筛选条件保留符合条件的对象，不强制 JSON 或重复副本。这个范围针对所需原始评分证据，不等于删除其他候选已需交付的结构/分数、检查点或历史结果。不能把派生结构当作原始预测，不因缺分静默重推，也不能用不同样本凑对应。可选保留尚不是当前通用能力。
+
+**现有选取发生在不同层级。** AF3 [`write_outputs`](../../astrolabe/evaluators/wrappers/alphafold3.py) 在一次请求的多个 seed/sample 中用原生 `ranking_score` 选择结构；`save_all_samples` 还可保存其他模型样本坐标。搜索侧 [`BranchingPolicy`](../../astrolabe/design/branching.py) 则根据策略选择一个或多个候选；[`protein_beam_policy`](../../astrolabe/protein_beam_policy.py) 的 Pareto 是多指标选取，不天然等于“加权总分最高”。因此模型内部最高 `ranking_score` 与搜索目标最高的候选不是同一选择；同一候选有多个 Evaluator 时也不能跨模型比较未声明可比的原生排名值。
+
+**筛选和数据生命周期：**无论最终选哪个层级，保留规则必须绑定原生产者、候选、样本、结构、数据轴及比较口径；显式筛选条件需要的分数要在作判断时已存在。比如最终搜索分数在 CPU Score 完成后才知道，而完整 PAE 可能在 GPU 输出后即将释放：必须在有界内存或必要的暂存中安全交接，直到可按规则决定；不能过早丢弃，也不能把每次候选额外写成长期 JSON。未知请求、未完成筛选及恢复依赖尚未解决时，不得误清必要证据。无有效可比排名、分数缺失、并列、Pareto 和流式资源边界的具体策略仍待明确；不把执行故障当作低分。
+
+**搜索最佳值与原始数据不能错配。** 普通轨迹的 [`Decisions`](../../astrolabe/decision_maker.py) 可以接受较差候选，因而最终接受态不一定是历史最高分；其 `best` 停止上下文对各字段分别取最大，可能来自不同候选，不能充当某一个真实候选。加权 Beam 可按可比目标选择全部并列最佳；Pareto 保留既定候选集合中完整的非支配最佳前沿，不因 Beam width 或稳定排序只取其中一个。不同 stage 若改变目标或评估来源，以各自比较上下文保留最佳及对应证据，而不是把不同口径强行排序。评估候选集合、目标及其对应证据必须明确；静态已知来源或规则无效时执行前报错，运行时才发现缺值或未知结果则不能猜测胜者或提早清掉所需证据。保留规则不得更改原搜索的选代、接受、预算或指标。
+
+**多 Evaluator 的后查范围：**只保留部分生产者或样本的原始证据时，不能承诺以后还可对所有 Evaluator 在新选区重算并合并；已冻结的合并值仍可按其覆盖读取。用户已决定按下节 A 默认保留已声明后查及评分归约所需的多个来源和样本，不得把一份数据代替另一份。筛选条件可能选中多个对象，不应静默收缩为一份；筛选对象、来源、样本与比较指标仍需结合真实使用场景设计。若选择可以后查原始矩阵，下方冻结分数的新协议须增加明确的按需保留能力或与其受管证据 owner 接通，同时保留无矩阵默认路径、已有冻结结果和恢复身份；未覆盖/未保留的结果仍不能靠隐式重新推理补齐。
+
+<a id="best-candidate-raw-sample-scope"></a>
+### 最佳候选的原始证据：需要保留哪些模型样本（2026-12-05，待实施）
+
+**源码证据：**最佳候选不等于一个模型样本。[`AF3 write_outputs`](../../astrolabe/evaluators/wrappers/alphafold3.py) 在一次请求的所有 seed/sample 中按 `ranking_score` 选结构，而同文件的 `get_af3_scores` 使用首个 seed 的样本生成已有分数投影；两者的样本集合可能不同。[`Scores`](../../astrolabe/evaluators/scores.py) 亦明确记录列表不天然是样本身份，[`StatePrediction`](../../astrolabe/evaluators/contract.py) 才分别携带样本及原生选中项。多个 Evaluator 的等权平均又先在各自样本内归约。因此候选的总分、所选坐标与某份 PAE 不一定来自同一原生样本，不能把一份矩阵当作所有样本或另一个 Evaluator 的证据。
+
+**假设示例：**最佳候选的两个 Evaluator 各有两个样本，用户希望以后对新选区复算各自样本平均、再做 Evaluator 等权平均。只保留每个 Evaluator 的最高排名样本，即使这两份结构都正确，也不足以复算原先的四样本口径；要完成该后查，须保留各原始参与样本的必要数据及轴。若用户只需查看模型选中结构的 PAE，保留更多样本则未必必要。这不改变用户决定的候选范围：只针对所有最佳候选或显式筛选出的候选。
+
+**用户选择 A，待实施：**对保留下来的最佳候选，默认保留所声明的评分归约和后查需求真正依赖的各 Evaluator/样本的原始证据，以便复算同口径的已选分析；不要求保留无关原始输出。这可能保留多份数据，但不是要求为没有后查需求的所有候选保存原始矩阵。明确所需数据的精确条件、所有权和实际成本仍需按后端核对；不用 JSON 数量冒充样本数，也不因模型未提供身份而猜测配对。
+
+**共同要求：**保留的每项必须对上候选、stage/比较上下文、Evaluator alias、原生 sample/seed、原始结构、数据轴和方法；跨 Evaluator 的原始文件不能互换。同一候选在不同 Stage 若用不同输入或模型重新评价，不能把其中一份证据重标成另一份。每个独立 repeat 是独立搜索执行，其身份也须保留；跨 repeat 的汇总规则尚未定义。未保留证据的新查询标不可用，不能静默重推；所选对象未知或仍在执行时，不提前清掉可能需要的数据。
+
 <a id="metric-design"></a>
 ## 指标设计：增加的到底是什么
 
@@ -66,7 +308,7 @@
 
 1. **请求前编计划。** 启动预检把所选 Evaluator、具名选区和所有阶段的 PAE 消费项编成带版本的请求计划，也包括不在权重里但应默认导出的分数。固定位置可先绑定；坐标依赖的 selector 在匹配样本的坐标可用时求值。跨结构/动态选区若需要同批其他坐标，可保留同批工作缓冲；若必须等以后阶段或尚未产生的输入，则该组合不能使用已释放的 PAE，不输出不完整的成功回执。
 2. **预测侧完成 PAE 评分，再发布 Raw。** 预测 owner 在原生样本提取之后、样本坐标/轴与矩阵仍同时可用时，调用一次共用 Score 方法。此步骤使用与 `CoreEvaluation` 相同的请求、复合物、`SampleKey`、原始坐标、指标和轴合同，不要求将所有入口切成 `evaluate_core()`。当前[常规入口](../../run.py)无额外条件时走 `evaluate()`，有条件时只取 Core 的 `scores`；在这两条路径实际发布前接通统一方法，保留后端条件校验、选样和 RNG。不依赖 `save_all_samples` 才能取得各样本的内存坐标；禁止用最佳 CIF 补齐其他样本。串行及隔离预测 worker 同样在 Raw 前发布冻结的评分结果，隔离 CPU Score 恢复 Raw 后才启动，不承担矩阵归约。GPU owner 的设备生命周期仍遵守 [Evaluator 执行合同](08_evaluator_score_execution.md#阶段的资源与数据生命周期)；Predocker 的派生坐标不能重标原 PAE。
-3. **新协议不留 PAE 文件。** 用户输出、sidecar、预测到 Score 的交接、持久 Raw/Score 和 checkpoint 不保留整张 PAE 或等价稠密数据。仅在**预测内部**允许模型 RPC 走作用域内的内存缓冲（包括私有 tmpfs，退出该请求后清理），不将这些缓冲当作可恢复产物；已存在 [AF3 buffers](../../astrolabe/evaluators/af3_buffers.py) 不等于所有适配器都通过验收。依赖磁盘原生临时文件的旧 adapter 保持兼容，只把临时文件当该次输入而不纳入新协议。既有文件和旧回执不删除。
+3. **当前无矩阵协议不留 PAE 文件；按需保留待扩展。** 现有该协议的用户输出、sidecar、预测到 Score 的交接、持久 Raw/Score 和 checkpoint 不保留整张 PAE 或等价稠密数据。仅在**预测内部**允许模型 RPC 走作用域内的内存缓冲（包括私有 tmpfs，退出该请求后清理），不将这些缓冲当作可恢复产物；已存在 [AF3 buffers](../../astrolabe/evaluators/af3_buffers.py) 不等于所有适配器都通过验收。用户已决定增加[按需保留](#score-evidence-retention-review)，具体选择范围待定，实现须避免把可选证据需求套用到现有无矩阵记录。依赖磁盘原生临时文件的旧 adapter 保持兼容，只把临时文件当该次输入而不纳入无矩阵协议。既有文件和旧回执不删除。
 4. **校验计划覆盖，再恢复或导入。** Raw 绑定协议版本、请求和样本、算法/参数（包括 PAE 轴、对象、方向和 cutoff）、selector 定义及解析后的对象/依赖证据；覆盖清单逐项记录值或明确不可用的状态，不能只有分数名。恢复核对原计划和已提交、已校验的 Raw，只用冻结值，不再扫描 `full_data.json`、找最佳 CIF 或重推。预测已发出但没有完整 Raw 仍是 `unknown`，按现有围栏处理。旧 [root prediction 导入](../../astrolabe/design/configured_refinement.py)允许改变 Loss 配置和阶段表达式；新协议仍允许只改权重或复用已覆盖的评分请求，但必须在导入预检及实际发布前核对新计划：所有所需 PAE 请求有同语义、同对象和来源的覆盖，必需值可用，可选缺项有明确状态。跨协议导入到无 PAE 路径，或新增未覆盖的选区/阈值/算法，则明确拒绝，不复制旧矩阵 sidecar、不补零、不自动重推。默认项不可用不阻塞无关 Loss；必需项不可用时报告配置或结果缺失。
 
 现有主线：[AF3 的逐样本证据](../../astrolabe/evaluators/af3_predictions.py)能输出 `full_pae` 和原生轴标签，但标签有不完整情形；[legacy 聚合](../../astrolabe/evaluators/alphafold3.py)的 pLDDT/PAE 不是同一类对象，常规最佳 CIF 与首 seed 的分数不保证来自同一样本。[当前 Score](../../astrolabe/losses/base.py)主要按配置抽取和归约；[旧 ipSAE 还能读取 AF3 sidecar](../../astrolabe/losses/confidence.py)。

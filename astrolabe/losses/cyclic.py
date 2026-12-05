@@ -103,7 +103,11 @@ def getCircle(p1, p2, p3):
     return center, r
 
 
-@loss_registry.register(required_params=["target_radius"], optional_params=["exclude_terminal_residues", "selector"])
+@loss_registry.register(
+    required_params=["target_radius"],
+    optional_params=["exclude_terminal_residues", "selector"],
+    result_scope="object", unit="angstrom",
+)
 def circle_dual_cyclic(eval_result, target_radius, exclude_terminal_residues=5, selector=None):
     result = {}
     for oligo in eval_result.names:
@@ -235,12 +239,7 @@ def calculate_cyclic_symmetry_components_single(oligo, eval_result, *, selector=
     coordinates = _ring_coordinates(oligo, eval_result, selector)
     _, protomer_coms = _ordered_chain_centroids(coordinates)
     if protomer_coms.shape[0] == 0:
-        return {
-            "radius_cv": 0.0,
-            "plane_rms_norm": 0.0,
-            "edge_cv": 0.0,
-            "composite": 0.0,
-        }
+        raise ValueError(f"Cyclic symmetry requires observed CA coordinates for {oligo!r}")
 
     global_com = protomer_coms.mean(axis=0)
     radii = np.linalg.norm(protomer_coms - global_com[None, :], axis=-1)
@@ -258,7 +257,10 @@ def calculate_cyclic_symmetry_components_single(oligo, eval_result, *, selector=
     }
 
 
-@loss_registry.register(description="Coefficient of variation of protomer-centroid radii about global COM.")
+@loss_registry.register(
+    description="Coefficient of variation of protomer-centroid radii about global COM.",
+    result_scope="object", unit="dimensionless",
+)
 def cyclic_radius_cv(eval_result, selector=None):
     return {
         oligo: calculate_cyclic_symmetry_components_single(oligo, eval_result, selector=selector)["radius_cv"]
@@ -266,7 +268,10 @@ def cyclic_radius_cv(eval_result, selector=None):
     }
 
 
-@loss_registry.register(description="Normalized RMS distance of protomer centroids to their best-fit plane.")
+@loss_registry.register(
+    description="Normalized RMS distance of protomer centroids to their best-fit plane.",
+    result_scope="object", unit="dimensionless",
+)
 def cyclic_plane_rms_norm(eval_result, selector=None):
     return {
         oligo: calculate_cyclic_symmetry_components_single(oligo, eval_result, selector=selector)["plane_rms_norm"]
@@ -274,7 +279,10 @@ def cyclic_plane_rms_norm(eval_result, selector=None):
     }
 
 
-@loss_registry.register(description="Coefficient of variation of adjacent protomer-centroid edge lengths.")
+@loss_registry.register(
+    description="Coefficient of variation of adjacent protomer-centroid edge lengths.",
+    result_scope="object", unit="dimensionless",
+)
 def cyclic_edge_cv(eval_result, selector=None):
     return {
         oligo: calculate_cyclic_symmetry_components_single(oligo, eval_result, selector=selector)["edge_cv"]
@@ -282,7 +290,10 @@ def cyclic_edge_cv(eval_result, selector=None):
     }
 
 
-@loss_registry.register(description="Composite cyclic symmetry mismatch from radius, plane, and edge regularity.", )
+@loss_registry.register(
+    description="Composite cyclic symmetry mismatch from radius, plane, and edge regularity.",
+    result_scope="object", unit="dimensionless",
+)
 def cyclic_symmetry_composite(eval_result, selector=None):
     return {
         oligo: calculate_cyclic_symmetry_composite_single(oligo, eval_result, selector=selector)
@@ -294,7 +305,10 @@ def calculate_cyclic_symmetry_composite_single(oligo, eval_result, *, selector=N
     return float(calculate_cyclic_symmetry_components_single(oligo, eval_result, selector=selector)["composite"])
 
 
-@loss_registry.register(description="Std of protomer COM radii about global COM.", )
+@loss_registry.register(
+    description="Std of protomer COM radii about global COM.",
+    result_scope="object", unit="angstrom",
+)
 def separation_std(eval_result, selector=None):
     result = {}
     for oligo in eval_result.names:
@@ -306,7 +320,7 @@ def calculate_separation_std_single(oligo, eval_result, *, selector=None):
     coordinates = _ring_coordinates(oligo, eval_result, selector)
     _, protomer_coms = _ordered_chain_centroids(coordinates)
     if protomer_coms.shape[0] == 0:
-        return 0.0
+        raise ValueError(f"Protomer separation requires observed CA coordinates for {oligo!r}")
 
     global_com = protomer_coms.mean(axis=0)
     radii = np.linalg.norm(protomer_coms - global_com[None, :], axis=-1)

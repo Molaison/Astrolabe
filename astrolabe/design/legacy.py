@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from copy import deepcopy
-from dataclasses import dataclass, fields
+from dataclasses import asdict, dataclass, fields
 import hashlib
 import json
 import math
@@ -1630,6 +1630,8 @@ def _make_measurement(
     missing: Literal["present", "partial", "unavailable", "failed"] = "present",
     value_codec: Any | None = None,
     producer_key: Key | None = None,
+    provenance_record: str | None = None,
+    definition_key: Key | None = None,
 ) -> Measurement:
     producer = producer_key or key_for(("astrolabe.legacy.standard-scores-producer/v1",))
     inputs = _measurement_inputs(
@@ -1641,7 +1643,7 @@ def _make_measurement(
         provenance=provenance,
         producer=producer,
     )
-    definition = key_for(
+    definition = definition_key or key_for(
         (
             "astrolabe.legacy.measurement-definition/v1",
             quantity,
@@ -1665,7 +1667,8 @@ def _make_measurement(
                 valid_mask = data.put(valid, ArrayCodec())
                 if missing != "failed":
                     missing = "partial"
-    missing = missing if values is not None else "unavailable"
+    if values is None and missing == "present":
+        missing = "unavailable"
     return Measurement(
         identity=key_for(
             (
@@ -1692,6 +1695,7 @@ def _make_measurement(
         missing=missing,
         valid_mask=valid_mask,
         inputs=inputs,
+        provenance=provenance_record,
     )
 
 
@@ -1944,19 +1948,75 @@ def scores_to_evidence(
                         producer_key=key_for(("score-producer/v1", observation.producer)),
                     ))
         for index, observation in enumerate(owner.native):
-            assembly = observation.subject
-            if assembly not in occurrences_by_assembly:
-                raise UnsupportedLegacyState(f"Native score references unknown assembly {assembly!r}")
-            sample = (native_sample_bindings or {}).get((assembly, observation.sample))
-            if sample is not None and not isinstance(sample, Sample):
-                raise TypeError("native_sample_bindings values must be design Sample values")
+            if (observation.candidate_id is not None
+                    and observation.candidate_id != candidate.identity.digest):
+                raise UnsupportedLegacyState(
+                    f"Native score candidate {observation.candidate_id!r} does not match "
+                    f"the evaluated candidate {candidate.identity.digest!r}"
+                )
+            if observation.proposal_id is not None and observation.candidate_id is None:
+                raise UnsupportedLegacyState(
+                    "Native score proposal has no verified candidate binding"
+                )
+            if observation.subject_kind == "system":
+                if observation.candidate_id is None:
+                    raise UnsupportedLegacyState(
+                        "Native system score has no verified candidate binding"
+                    )
+                if observation.subject != system.identity.digest:
+                    raise UnsupportedLegacyState(
+                        f"Native score system {observation.subject!r} does not match "
+                        f"the evaluated system {system.identity.digest!r}"
+                    )
+                subject = aggregate_subject(observation.subject)
+            elif observation.subject_kind in {"assembly", "complex"}:
+                assembly = observation.subject
+                if assembly not in occurrences_by_assembly:
+                    raise UnsupportedLegacyState(f"Native score references unknown assembly {assembly!r}")
+                sample = (native_sample_bindings or {}).get((assembly, observation.sample))
+                if sample is not None and not isinstance(sample, Sample):
+                    raise TypeError("native_sample_bindings values must be design Sample values")
+                subject = oligo_subject(assembly, sample)
+            else:
+                raise UnsupportedLegacyState(
+                    f"Native score subject kind {observation.subject_kind!r} has no typed projection"
+                )
+            metadata = {
+                "schema": "astrolabe.score.observation-provenance/v1",
+                "scope": scope, "producer": observation.producer,
+                "producer_kind": observation.producer_kind,
+                "candidate_id": observation.candidate_id, "proposal_id": observation.proposal_id,
+                "request_id": observation.request_id, "subject": observation.subject,
+                "subject_kind": observation.subject_kind, "reduction": observation.reduction,
+                "sample": None if observation.sample is None else asdict(observation.sample),
+                "metric": observation.metric.name, "metric_definition": observation.metric.definition,
+                "unit": observation.metric.unit, "definition": observation.definition,
+                "status": observation.status,
+                "input_origins": [asdict(origin) for origin in observation.input_origins],
+            }
+            provenance = json.dumps(metadata, sort_keys=True)
+            missing = (observation.status if observation.status in {"present", "partial"}
+                       else "unavailable")
+            value = observation.metric.values
+            if value is not None:
+                import numpy as np
+
+                value = np.asarray(value)
             measurements.append(_make_measurement(
                 data, system=system, candidate=candidate, state=state,
-                quantity=f"{producer_label}.{scope}.{observation.metric.name}.{assembly}.native_{index}",
-                units=observation.metric.unit, value=observation.metric.values,
-                subject=oligo_subject(assembly, sample), axes=_observation_axes(data, observation),
-                provenance=f"native; producer={observation.producer!r}; request={observation.request_id!r}; sample={observation.sample!r}",
-                producer_key=key_for(("score-producer/v1", observation.producer)),
+                quantity=f"{producer_label}.{scope}.{observation.metric.name}.{observation.subject}.native_{index}",
+                units=observation.metric.unit, value=value, missing=missing,
+                subject=subject, axes=_observation_axes(data, observation),
+                provenance=provenance,
+                producer_key=key_for(
+                    ("score-producer/v1", observation.producer) if observation.producer_kind is None
+                    else ("score-producer/v1", observation.producer_kind, observation.producer)
+                ),
+                provenance_record=provenance,
+                definition_key=(None if observation.metric.definition is None else key_for((
+                    "score-metric/v1", scope, observation.metric.name,
+                    observation.metric.definition, observation.metric.unit, observation.metric.axes,
+                ))),
             ))
 
     for assembly, metric_map in (scores.overall.chain_pair_metrics or {}).items():

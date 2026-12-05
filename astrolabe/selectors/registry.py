@@ -116,6 +116,7 @@ def _register_defaults() -> None:
         ("membrane_outer_surface", "astrolabe.selectors.ligand", "MembraneOuterSurfacePositionSelector", "complex_poses", True, True),
         ("long_helix_core", "astrolabe.selectors.sse", "LongHelixCorePositionSelector", "complex_poses", True, False),
         ("long_loop", "astrolabe.selectors.sse", "LongLoopPositionSelector", "complex_poses", True, False),
+        ("long_loop_terminal", "astrolabe.selectors.sse", "LongLoopTerminalPositionSelector", "complex_poses", True, False),
         ("rosetta_interface_energy", "astrolabe.selectors.rosetta_interface_energy", "RosettaInterfaceEnergyPositionSelector", "evaluation_result,protomers", False, False),
     )
     legacy_backends = {

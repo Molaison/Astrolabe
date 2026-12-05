@@ -11,12 +11,15 @@ from astrolabe.core.folding_input import CoreInput, snapshot_folding_inputs
 from astrolabe.evaluators.contract import (
     ConditionReceipt,
     CoreEvaluation,
+    EvaluationDispatchContext,
     CoreProjectionRejected,
     EvaluationRequest,
     EvaluatorContract,
     StatePrediction,
     UnsupportedCondition,
     populated_input_fields,
+    reset_evaluation_dispatch,
+    set_evaluation_dispatch,
     validate_condition_scope,
 )
 from astrolabe.profiling import span
@@ -93,17 +96,22 @@ class Evaluator:
                 else:
                     receipts.append(ConditionReceipt(state, index, condition.feature, "projected"))
             inputs[state] = projected
-        with span("evaluator.core_request", backend=type(self).__name__, request_id=request.request_id):
-            runtime_config = deepcopy(dict(request.runtime_config))
-            if evaluate_projected is not None:
-                scores, predictions = evaluate_projected(inputs, runtime_config)
-            elif sample_directory is None:
-                scores, predictions = self._evaluate_core_projected(inputs, runtime_config)
-            else:
-                scores, predictions = self._evaluate_core_projected_for_sample_loss(
-                    inputs, runtime_config, sample_directory,
-                    conditioned=any(fold.conditions for fold in source.values()),
-                )
+        dispatch = EvaluationDispatchContext(request, source)
+        token = set_evaluation_dispatch(dispatch)
+        try:
+            with span("evaluator.core_request", backend=type(self).__name__, request_id=request.request_id):
+                runtime_config = deepcopy(dict(request.runtime_config))
+                if evaluate_projected is not None:
+                    scores, predictions = evaluate_projected(inputs, runtime_config)
+                elif sample_directory is None:
+                    scores, predictions = self._evaluate_core_projected(inputs, runtime_config)
+                else:
+                    scores, predictions = self._evaluate_core_projected_for_sample_loss(
+                        inputs, runtime_config, sample_directory,
+                        conditioned=any(fold.conditions for fold in source.values()),
+                    )
+        finally:
+            reset_evaluation_dispatch(token)
         from astrolabe.evaluators.scores import Scores
 
         if not isinstance(scores, Scores) or set(scores.names) != set(inputs):
@@ -118,7 +126,9 @@ class Evaluator:
         producer = str(getattr(self, "alias", None) or type(self).__name__)
         scores.bind_producer(producer, request.request_id)
         scores.bind_predictions(predictions, producer=producer, request_id=request.request_id)
-        return CoreEvaluation(request.request_id, scores, predictions, tuple(receipts))
+        return CoreEvaluation(
+            request.request_id, scores, predictions, tuple(receipts), dispatch.receipts,
+        )
 
     def _project_core_condition(self, state, fold, value):
         """Translate one condition without dispatching the model."""

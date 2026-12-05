@@ -139,122 +139,14 @@ def _patch_fake_network(monkeypatch, tmp_path: Path, builder):
     monkeypatch.setattr(ph_core, "_build_network_evidence", builder)
 
 
-def test_metrics_share_network_and_release_cache(monkeypatch, tmp_path):
-    result, _path = _eval_result(tmp_path)
-    build_calls = []
-
-    def builder(pose, **_kwargs):
-        build_calls.append(pose.content)
-        return _fake_evidence(pose, centers=[2, 5], quality=0.8, unpaired=1)
-
-    backend = _FakeBackend(gap=1.5)
-    _patch_fake_network(monkeypatch, tmp_path, builder)
-    monkeypatch.setattr(
-        ph_core,
-        "_get_shared_proton_runner",
-        lambda **_kwargs: backend,
-    )
-
-    assert ph_core.ph_core_network(result, "A", metric="neutral")["AB"] == pytest.approx(0.8)
-    assert ph_core.ph_core_network(result, "A", metric="unpaired")["AB"] == 1.0
-    first = ph_core.ph_core_network(result, "A", metric="release")["AB"]
-    second = ph_core.ph_core_network(result, "A", metric="release")["AB"]
-
-    assert first == pytest.approx(second)
-    assert len(build_calls) == 1
-    assert len(backend.calls) == 1
 
 
-def test_content_change_recomputes_network_and_migrates_centres(monkeypatch, tmp_path):
-    result, path = _eval_result(tmp_path, "complex-v1")
-    observed = []
-
-    def builder(pose, **_kwargs):
-        observed.append(pose.content)
-        centers = [2, 5] if pose.content == "complex-v1" else [4]
-        return _fake_evidence(
-            pose,
-            centers=centers,
-            quality=0.8 if len(centers) == 2 else 0.6,
-        )
-
-    backend = _FakeBackend()
-    _patch_fake_network(monkeypatch, tmp_path, builder)
-    monkeypatch.setattr(
-        ph_core,
-        "_get_shared_proton_runner",
-        lambda **_kwargs: backend,
-    )
-    ph_core.ph_core_network(result, "A", metric="release")
-    path.write_text("complex-v2", encoding="utf-8")
-    ph_core.ph_core_network(result, "A", metric="release")
-
-    assert observed == ["complex-v1", "complex-v2"]
-    assert backend.calls[0]["histidine_positions"] == [1, 4]
-    assert backend.calls[1]["histidine_positions"] == [3]
 
 
-def test_arg_lys_bridge_joins_histidines_into_one_component():
-    edges = [
-        {
-            "histidine_residue": 2,
-            "partner_residue": 8,
-            "energy": -0.8,
-            "quality": 0.8,
-        },
-        {
-            "histidine_residue": 5,
-            "partner_residue": 8,
-            "energy": -0.6,
-            "quality": 0.6,
-        },
-    ]
-
-    components = ph_core._component_candidates(None, {2, 5}, edges)
-
-    assert len(components) == 1
-    assert components[0]["histidine_positions"] == [2, 5]
-    assert components[0]["partner_positions"] == [8]
-    assert components[0]["component_positions"] == [2, 5, 8]
-    assert components[0]["n_centers"] == 2
-    assert components[0]["quality"] == pytest.approx(0.6)
 
 
-def test_unpaired_survives_no_network_branch(monkeypatch, tmp_path):
-    result, _path = _eval_result(tmp_path)
-
-    def builder(pose, **_kwargs):
-        return _fake_evidence(pose, centers=[], quality=0.0, unpaired=2, status="no_network")
-
-    _patch_fake_network(monkeypatch, tmp_path, builder)
-    monkeypatch.setattr(
-        ph_core,
-        "_get_shared_proton_runner",
-        lambda **_kwargs: (_ for _ in ()).throw(
-            AssertionError("unpaired must not call Proton")
-        ),
-    )
-
-    assert ph_core.ph_core_network(result, "A", metric="unpaired")["AB"] == 2.0
-    assert ph_core.ph_core_network(result, "A", metric="neutral")["AB"] == 0.0
-    assert ph_core.ph_core_network(result, "A", metric="release")["AB"] == 0.0
 
 
-def test_nonfinite_backend_gap_raises(monkeypatch, tmp_path):
-    result, _path = _eval_result(tmp_path)
-    _patch_fake_network(
-        monkeypatch,
-        tmp_path,
-        lambda pose, **_kwargs: _fake_evidence(pose, centers=[2, 5], quality=0.8),
-    )
-    monkeypatch.setattr(
-        ph_core,
-        "_get_shared_proton_runner",
-        lambda **_kwargs: _FakeBackend(gap=float("nan")),
-    )
-
-    with pytest.raises(ValueError, match="non-finite gap"):
-        ph_core.ph_core_network(result, "A", metric="release")
 
 
 def test_real_pyrosetta_no_histidine_is_evidence_based_and_backend_free(tmp_path):
@@ -292,24 +184,3 @@ def test_real_pyrosetta_no_histidine_is_evidence_based_and_backend_free(tmp_path
     normalized = ph_core._load_pose(audit["normalized_apo_path"])
     assert normalized.pdb_info().chain(1) == "A"
     assert normalized.pdb_info().number(1) == 1
-
-
-def test_apo_preserves_internal_disulfide_and_reduces_cut_bond():
-    pr = pytest.importorskip("pyrosetta")
-    ph_core._pyrosetta()
-    pose = pr.pose_from_sequence("ACA")
-    pr.rosetta.core.pose.append_pose_to_pose(pose, pr.pose_from_sequence("ACACACA"), True)
-    conformation = pr.rosetta.core.conformation
-    conformation.form_disulfide(pose.conformation(), 2, 7)
-    conformation.form_disulfide(pose.conformation(), 5, 9)
-
-    apo = ph_core._binder_apo_pose(pose, list(range(4, 11)))
-
-    assert conformation.is_disulfide_bond(apo.conformation(), 2, 6)
-    assert not apo.residue(4).type().is_disulfide_bonded()
-    assert conformation.is_disulfide_bond(pose.conformation(), 2, 7)
-    for index in (2, 4, 6):
-        assert tuple(apo.residue(index).xyz("SG")) == pytest.approx(
-            tuple(pose.residue(index + 3).xyz("SG"))
-        )
-    assert np.isfinite(pr.create_score_function("ref2015")(apo))

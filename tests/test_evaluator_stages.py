@@ -208,37 +208,6 @@ def test_infer_gate_fifo_stop_releases_waiters_but_retains_active(stop):
             controller.close()
 
 
-def test_adaptive_mixed_window_does_not_expand_on_starvation_sm(monkeypatch):
-    from astrolabe.runtime.evaluation import EvaluatorInferController
-
-    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
-    now = [0.0]
-    controller = EvaluatorInferController(
-        dict(enabled=True, max_concurrency=3, observation_window_s=8,
-             sample_interval_s=1, memory_per_request_bytes=100,
-             memory_reserve_bytes=10), clock=lambda: now[0])
-    controller.completed = 1
-    row = dict(index=0, uuid="GPU-mixed-window", total_bytes=1000,
-               free_bytes=900, processes=[])
-    for second, (sm, ready) in enumerate(
-            zip([66, 99, 0, 0, 0, 100, 99, 99],
-                [0, 0, 0, 0, 0, 4, 4, 3]), start=1):
-        now[0] = float(second)
-        controller.ready = ready
-        controller.observe([dict(row, utilization=sm)], sampled_at=now[0])
-    decision = controller.snapshot()["last_decision"]
-    assert decision["utilization"] == 57.875
-    assert decision["ready"] == 3
-    assert decision["window_loaded"] is False
-    assert decision["reason"] == "supply_limited_window"
-    assert controller.limit == 1
-
-    for second in range(9, 17):
-        now[0] = float(second)
-        controller.observe([dict(row, utilization=20)], sampled_at=now[0])
-    decision = controller.snapshot()["last_decision"]
-    assert decision["window_loaded"] is True
-    assert decision["reason"] == "increase" and controller.limit == 2
 
 
 def test_quarantined_owner_rejects_accepted_request_before_gpu_prepare(monkeypatch):

@@ -62,6 +62,10 @@ def _value(value):
 
 
 def _component(cfg, family, alias):
+    if family == "evaluator" and (isinstance(alias, (list, tuple)) or OmegaConf.is_list(alias)):
+        if not alias:
+            return "no structure prediction (explicit evaluator: [])"
+        return "; ".join(_component(cfg, family, member) for member in alias)
     section = cfg[family]
     term = section[f"{family}_terms"][alias]
     kind = str(term["_type"])
@@ -242,7 +246,10 @@ def _repeat_facts(cfg, repeat):
         # changes the viewed stage; it cannot configure Loss or resolve a
         # mutation budget against a candidate that does not yet exist.
         def set_stage(self, stage_name):
-            self.current_stage = stage_name
+            if stage_name not in self.stage_names:
+                raise ValueError(f"Stage '{stage_name}' does not exist.")
+            self.last_stage = getattr(self, "_current_stage", None)
+            self._current_stage = stage_name
             self.current_setting = self.stage_args[stage_name]
 
     algorithm = validate_execution_selection(cfg)
@@ -324,18 +331,16 @@ def _repeat_facts(cfg, repeat):
         draw_scope = "in one bounded batch" if proposal_only else "per refill"
         facts.append(PlanFact("mutator.proposal_batch / ProposalBatchConfig.parse",
                               f"Draw up to {settings.count} composed proposals {draw_scope} with mode={settings.mode}, selection={settings.selection}, "
-                              f"rank_by={_value(settings.rank_by)}, rank_temperature={settings.rank_temperature}, dispatch_count={settings.dispatch_count}, "
+                              f"dispatch_count={settings.dispatch_count}, "
                               f"prefetch={_value(settings.prefetch)}; draws and native sample counts are separate budgets."))
         if proposal_only:
             facts.append(PlanFact("proposal_batch.run_proposal_batch",
                                   "Duplicate or infeasible draws can reduce the returned candidate count."))
-        if settings.selection == "ranked_pool":
-            facts.append(PlanFact("proposal_batch.run_proposal_batch / proposal_composition.ranked_pool_draw",
-                                  "Merge compatible offered edits and indivisible samples under the stage-wide mutation budget. "
-                                  f"Lower {settings.rank_by} values receive higher sampling weight at rank_temperature={settings.rank_temperature}; "
-                                  + ("pool mode also preserves proposal supply mass. " if settings.mode == "pool" else "")
-                                  + ("This ranks proposal supply for the output batch." if proposal_only else
-                                     "This ranks proposal supply before evaluation; the stage Loss governs candidate acceptance.")))
+        if settings.selection == "realized":
+            facts.append(PlanFact("proposal_batch.run_proposal_batch / proposal_composition.realized_pool_draw",
+                                  "Each Mutator supplies realized proposals; overlapping edits are resolved randomly "
+                                  "under the stage-wide mutation budget. Indivisible samples stay whole. "
+                                  "Mutators' probabilities are not averaged or ranked across models."))
         if settings.selection == "auto":
             facts.append(PlanFact("proposal_batch.run_proposal_batch",
                                   "Automatic pool selection is unavailable until live Mutator capabilities and stage weights are known; the runtime owner resolves it before drawing."))

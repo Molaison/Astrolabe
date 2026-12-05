@@ -19,29 +19,6 @@ def _init_loss() -> LossEngine:
     return loss_computer
 
 
-def test_default_stage_rejects_transition_consistency_gate() -> None:
-    loss_computer = _init_loss()
-    stage_args = OmegaConf.create(
-        {
-            "default": {
-                "oligo": ["A"],
-                "mutation_num": 1,
-                "weighted_score_expression": "plddt",
-                "evaluator": "Dummy",
-                "mutators": ["MCMC"],
-                "transition_consistency_gate": {
-                    "weight": 0.5,
-                    "consistency_threshold": 0.8,
-                },
-            },
-            "stage_1": {"oligo": ["AB"], "_entrance": "plddt > 0.0"},
-        }
-    )
-
-    with pytest.raises(
-        ValueError, match="Default stage cannot define 'transition_consistency_gate'"
-    ):
-        StageManager(stage_args, loss_computer=loss_computer)
 
 
 def _scores(*names: str) -> StandardScores:

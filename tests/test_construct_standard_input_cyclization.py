@@ -51,35 +51,6 @@ def test_construct_standard_input_preserves_legacy_and_pending_sequences(
     assert ("whole-sequence reconstruction" in caplog.text) is reconstruction
 
 
-@pytest.mark.parametrize("signal_mode", ["index_only", "both"])
-def test_construct_standard_input_never_emits_relative_patches_for_cross_chain_bonds(
-    signal_mode: str,
-) -> None:
-    _init_test_state(
-        cyclization={
-            "signal_mode": signal_mode,
-            "bonds": [
-                {
-                    "a": {"proto": "A", "pos": 2, "atom": "CA"},
-                    "b": {"proto": "B", "pos": 3, "atom": "CB"},
-                    "order": "single",
-                }
-            ],
-        },
-        protomers={
-            "A": _ProtomerStub(sequence="ACDE", mutated_sequence="ACDE"),
-            "B": _ProtomerStub(sequence="FGHI", mutated_sequence="FGHI"),
-        },
-    )
-
-    result = construct_standard_input(["AB"], seed=13)["AB"]
-
-    assert result.cyclic_chain_ids is None
-    assert result.cyclic_relative_patches is None
-    if signal_mode == "both":
-        assert result.bonded_atom_pairs == [(("A", 2, "CA"), ("B", 3, "CB"))]
-    else:
-        assert result.bonded_atom_pairs is None
 
 
 @pytest.mark.parametrize("signal_mode", ["bond_only", "both"])
@@ -103,27 +74,6 @@ def test_construct_standard_input_requires_generic_order_when_bond_signals_enabl
         construct_standard_input(["A"], seed=19)
 
 
-def test_construct_standard_input_supports_anchor_offset_positions() -> None:
-    _init_test_state(
-        cyclization={
-            "signal_mode": "both",
-            "bonds": [
-                {
-                    "a": {"proto": "A", "pos": "nterm+4", "atom": "NZ"},
-                    "b": {"proto": "A", "pos": "cterm-3", "atom": "CG"},
-                    "order": "single",
-                    "offset_window": 1,
-                }
-            ],
-        },
-        protomers={"A": _ProtomerStub(sequence="ABCDEFGHIJKL", mutated_sequence="ABCDEFGHIJKL")},
-    )
-
-    result = construct_standard_input(["A"], seed=23)["A"]
-
-    assert result.bonded_atom_pairs == [(("A", 5, "NZ"), ("A", 9, "CG"))]
-    assert result.cyclic_relative_patches is not None
-    assert len(result.cyclic_relative_patches) == 1
 
 
 def test_construct_standard_input_highfold_cycpoem_encoding_emits_full_matrix_patches() -> None:

@@ -420,6 +420,7 @@ class Measurement:
     missing: Literal["present", "partial", "unavailable", "failed"]
     valid_mask: Blob | None
     inputs: InputManifest
+    provenance: str | Blob | None = field(default=None, metadata={"omit_none": True})
 
 
 @dataclass(frozen=True)

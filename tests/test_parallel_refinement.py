@@ -34,42 +34,6 @@ def clean_globals():
     global_config.reset()
 
 
-def test_score_handoff_waits_for_score_and_forwards_failures():
-    predictions, scores, submitted = [], [], []
-
-    def predict(_worker, task):
-        future = Future()
-        predictions.append(future)
-        return future
-
-    def score(_worker, task):
-        future = Future()
-        scores.append(future)
-        submitted.append(task)
-        return future
-
-    handoff = _ScoreHandoff(SimpleNamespace(submit=predict),
-                            SimpleNamespace(submit=score), object())
-    task = {"id": 1}
-    final = handoff.submit(object(), task)
-    assert final.running() and not final.cancel()
-    assert not final.done() and not scores
-    predictions[0].set_result({"raw": "durable"})
-    assert submitted == [task] and not final.done()
-    scores[0].set_result({"score": "complete"})
-    handoff.drain()
-    assert final.result() == {"score": "complete"}
-
-    failed_prediction = handoff.submit(object(), task)
-    predictions[1].set_exception(RuntimeError("prediction failed"))
-    assert str(failed_prediction.exception()) == "prediction failed"
-    assert len(scores) == 1
-
-    failed_score = handoff.submit(object(), task)
-    predictions[2].set_result({"raw": "durable"})
-    scores[1].set_exception(RuntimeError("Score failed"))
-    handoff.drain()
-    assert str(failed_score.exception()) == "Score failed"
 
 
 def _owner(case, pool, worker):

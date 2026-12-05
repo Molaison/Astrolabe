@@ -15,11 +15,9 @@ enable_pyrosetta: false
 skip_complex_poses: true
 use_metropolis_acceptance: false
 initializer:
-  mode: random
-evaluator:
-  evaluator_terms:
-    Sequence:
-      _type: sequence
+  kind: sequence_sampling
+  sampling:
+    method: random
 mutator:
   proposal_batch:
     count: 1
@@ -42,7 +40,7 @@ loss:
 stages:
   default:
     oligo: [AB]
-    evaluator: Sequence
+    evaluator: []
     active_loss_terms: [WFrac]
     mutators: [MCMC]
     mutation_num: 1

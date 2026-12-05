@@ -12,7 +12,8 @@ mutator:
       model_name: airkingbd/dplm_650m
     mpnn:
       temperature: 0.5
-      _type: LigandMPNN
+      _type: mpnn
+      backend: ligandmpnn
 stages:
   complex:
     weighted_score_expression: iptm + 0.4 * ptm + plddt + 0.2 * interface_sc

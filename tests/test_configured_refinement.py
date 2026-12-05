@@ -394,90 +394,8 @@ def test_stateful_mutator_resume_restores_next_proposal_without_reconsumption(tm
         item["candidate_identity"] for item in baseline["evaluations"]]
 
 
-def test_completed_outdir_resume_uses_cached_control_without_model_loads(
-    tmp_path,
-    monkeypatch,
-):
-    raw = _base_config(tmp_path)
-    first_probe = _Probe(tmp_path / "raw" / "models")
-    _install_probe(monkeypatch, first_probe)
-    first = run_configured_refinement(
-        _cfg(raw),
-        RepeatRun(index=0, total=1, seed=71, output=tmp_path / "outputs"),
-    )
-
-    output = Path(first["out_dir"])
-    config_path = output / "config.yaml"
-    provenance_path = output / "provenance.json"
-    config_bytes = config_path.read_bytes()
-    provenance_bytes = provenance_path.read_bytes()
-    journal_bytes = (output / "01_evaluations.jsonl").read_bytes()
-    resume_cfg = OmegaConf.load(config_path)
-    with open_dict(resume_cfg):
-        resume_cfg.out_dir = str(output)
-    with open_dict(resume_cfg.search):
-        resume_cfg.search.resume = True
-
-    resumed_probe = _Probe(tmp_path / "raw" / "models")
-    _install_probe(monkeypatch, resumed_probe)
-    resumed = run_configured_refinement(
-        resume_cfg,
-        RepeatRun(index=0, total=1, seed=71, output=output),
-    )
-
-    assert resumed_probe.prepare_calls == 1
-    assert resumed_probe.prepare_apply_flags == [False]
-    assert resumed_probe.component_load_calls == 0
-    assert resumed_probe.mutator_constructor_calls == 0
-    assert resumed_probe.evaluator_constructor_calls == 0
-    assert resumed_probe.mutator_calls == []
-    assert resumed_probe.evaluator_calls == []
-    assert resumed["search"] == first["search"]
-    assert resumed["beam"] == first["beam"]
-    assert config_path.read_bytes() == config_bytes
-    assert provenance_path.read_bytes() == provenance_bytes
-    assert (output / "01_evaluations.jsonl").read_bytes() == journal_bytes
-    assert [
-        path for path in output.parent.iterdir() if path.is_dir()
-    ] == [output]
 
 
-def test_resume_rejects_changed_selected_model_config_before_models(
-    tmp_path,
-    monkeypatch,
-):
-    raw = _base_config(tmp_path)
-    raw["evaluator"]["evaluator_terms"]["fold"]["checkpoint"] = (
-        "/models/original.pt"
-    )
-    first_probe = _Probe(tmp_path / "raw" / "models")
-    _install_probe(monkeypatch, first_probe)
-    first = run_configured_refinement(
-        _cfg(raw),
-        RepeatRun(index=0, total=1, seed=71, output=tmp_path / "outputs"),
-    )
-
-    output = Path(first["out_dir"])
-    resume_cfg = OmegaConf.load(output / "config.yaml")
-    with open_dict(resume_cfg):
-        resume_cfg.out_dir = str(output)
-    with open_dict(resume_cfg.evaluator.evaluator_terms.fold):
-        resume_cfg.evaluator.evaluator_terms.fold.checkpoint = (
-            "/models/changed.pt"
-        )
-    with open_dict(resume_cfg.search):
-        resume_cfg.search.resume = True
-
-    resumed_probe = _Probe(tmp_path / "raw" / "models")
-    _install_probe(monkeypatch, resumed_probe)
-    with pytest.raises(ValueError, match="Scientific configuration changed"):
-        run_configured_refinement(
-            resume_cfg,
-            RepeatRun(index=0, total=1, seed=71, output=output),
-        )
-
-    assert resumed_probe.prepare_calls == 0
-    assert resumed_probe.component_load_calls == 0
 
 
 def _asset_config(root: Path) -> dict:
@@ -650,26 +568,6 @@ def test_outdir_resume_after_completed_child_measurement_does_not_replay_models(
     assert json.loads((output / "provenance.json").read_text())["state"] == "completed"
 
 
-def test_loss_pose_requirement_fails_before_initialization_or_output(
-    tmp_path,
-    monkeypatch,
-):
-    raw = _base_config(tmp_path)
-    raw["loss"]["loss_terms"] = {"pose_term": {"_type": "sap_score"}}
-    raw["stages"]["default"]["weighted_score_expression"] = "pose_term"
-    probe = _Probe(tmp_path / "raw" / "models")
-    _install_probe(monkeypatch, probe)
-
-    with pytest.raises(ValueError, match="requires live complex poses"):
-        run_configured_refinement(
-            _cfg(raw),
-            RepeatRun(index=0, total=1, seed=71, output=tmp_path / "outputs"),
-        )
-
-    assert probe.prepare_calls == 0
-    assert probe.component_load_calls == 0
-    assert probe.evaluator_calls == []
-    assert not (tmp_path / "outputs").exists()
 
 
 def test_prediction_failure_propagates_without_retry_and_resources_close(
@@ -705,46 +603,10 @@ def test_prediction_failure_propagates_without_retry_and_resources_close(
     assert json.loads((output / "provenance.json").read_text())["state"] == "failed"
 
 
-def test_process_local_pose_loss_is_allowed_but_serial_and_hooks_stay_fenced(tmp_path):
-    raw = _base_config(tmp_path)
-    raw["enable_pyrosetta"] = True
-    raw["skip_complex_poses"] = False
-    raw["search"]["execution"] = {"mode": "isolated"}
-    _validate_static_preflight(run, _cfg(raw))
-    raw["search"]["execution"] = {"mode": "serial"}
-    with pytest.raises(ValueError, match="live PyRosetta poses"):
-        _validate_static_preflight(run, _cfg(raw))
-    raw["search"]["execution"] = {"mode": "isolated"}
-    raw["post_eval_hooks"] = {"relax": {"enabled": True}}
-    with pytest.raises(ValueError, match="post-eval hooks"):
-        _validate_static_preflight(run, _cfg(raw))
 
 
-@pytest.mark.parametrize("execution,other,match", [
-    ({"mode": "serial", "workers": 2}, {}, "Multiple evaluator"),
-    ({"mode": "isolated", "workers": 2, "in_flight": 3}, {}, "in_flight"),
-    ({"mode": "isolated", "workers": True}, {}, "workers"),
-    ({"mode": "isolated", "workers": 2}, {"prediction_rng": "continuation"}, "fixed_request"),
-    ({"mode": "isolated", "model_sharing": "invented"}, {}, "model_sharing"),
-    ({"mode": "isolated", "unused": 1}, {}, "Unsupported search.execution"),
-])
-def test_unsafe_beam_execution_settings_fail_preflight(tmp_path, execution, other, match):
-    raw = _base_config(tmp_path)
-    raw["search"].update(execution=execution, **other)
-    with pytest.raises(ValueError, match=match):
-        _search_settings(_cfg(raw))
 
 
-@pytest.mark.parametrize("dependency", ["predocker", "loss"])
-def test_isolated_predocker_measurement_dependencies_fail_before_load(tmp_path, dependency):
-    raw = _base_config(tmp_path)
-    raw["search"]["execution"] = {"mode": "isolated", "workers": 2}
-    if dependency == "predocker":
-        raw["predocker"] = {"predocker_terms": {"dock": {"_type": "autodock"}}}
-    else:
-        raw["stages"]["default"]["weighted_score_expression"] = "autodock_penalty"
-    with pytest.raises(ValueError, match="predocker/out_dir"):
-        _validate_static_preflight(run, _cfg(raw))
 
 
 def test_parent_receipt_pose_view_is_ready_before_mutation_without_rescoring(

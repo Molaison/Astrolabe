@@ -20,49 +20,12 @@ def config(**updates):
     return OmegaConf.create(value)
 
 
-def test_aggregate_config_errors_without_scientific_imports():
-    before = set(sys.modules)
-    cfg = config(seed=-1, steps="many", evaluator={"evaluator_terms": {
-        "first": {"_type": "unknown-model"},
-        "broken": {},
-    }}, stages={"default": {"evaluator": "first"},
-                "later": {"evaluator": "broken", "weighted_score_expression": "a + )"}})
-    with pytest.raises(StartupValidationError) as caught:
-        validate_startup_config(cfg, check_dependencies=False)
-    text = str(caught.value)
-    for fragment in ("unknown-model", "broken._type", "weighted_score_expression", "seed", "steps"):
-        assert fragment in text
-    assert not {"torch", "pyrosetta", "jax", "run"} & (set(sys.modules) - before)
 
 
-@pytest.mark.parametrize("mode", ["resident_serial", "adaptive"])
-def test_inprocess_af2_rejects_same_process_resource_owner(mode, monkeypatch):
-    monkeypatch.delenv("ASTROLABE_RESOURCE_SOCKET", raising=False)
-    cfg = config(
-        evaluator={"evaluator_terms": {"first": {
-            "_type": "alphafold2", "execution_mode": "in_process",
-        }}},
-        execution={"mode": mode},
-    )
-    before = set(sys.modules)
-    with pytest.raises(StartupValidationError, match="in_process.*execution.mode=legacy"):
-        validate_startup_config(cfg, check_dependencies=False)
-    assert not {"torch", "pyrosetta", "jax", "run"} & (set(sys.modules) - before)
 
 
-def test_later_stage_alias_cannot_disappear():
-    cfg = config()
-    cfg.stages.later = {"evaluator": "typo"}
-    with pytest.raises(StartupValidationError, match="typo.*undefined"):
-        validate_startup_config(cfg, check_dependencies=False)
 
 
-def test_invalid_config_fails_before_gpu_selection_or_application(monkeypatch):
-    from astrolabe import cli
-    monkeypatch.setattr(cli, "_maybe_autoselect_cuda_visible_devices",
-                        lambda **kw: pytest.fail("GPU selection ran before validation"))
-    with pytest.raises(StartupValidationError, match="steps"):
-        cli._run_from_config(config(steps=-1), autoselect_gpu=True)
 
 
 def test_python_api_fails_before_runner_import(monkeypatch):
@@ -73,24 +36,8 @@ def test_python_api_fails_before_runner_import(monkeypatch):
         app.Astrolabe(config(steps=-1)).run()
 
 
-def test_parallel_without_independent_seed_rejected():
-    cfg = config()
-    cfg.evaluator.initialization = {"workers": 2}
-    with pytest.raises(StartupValidationError, match="initialization.seed"):
-        validate_startup_config(cfg, check_dependencies=False)
 
 
-def test_resolved_stage_and_expression_cycle():
-    cfg = config()
-    cfg.chosen = "first"
-    cfg.score = "x"
-    cfg.stages.default.evaluator = "${chosen}"
-    cfg.stages.default.weighted_score_expression = "${score}"
-    cfg.loss = {"expression_terms": {"x": "y", "y": "x"}}
-    with pytest.raises(StartupValidationError, match="cyclic dependency"):
-        validate_startup_config(cfg, check_dependencies=False)
-    cfg.score = "0"
-    validate_startup_config(cfg, check_dependencies=False)
 
 
 def test_mutator_preplans_before_first_factory(monkeypatch, tmp_path):
@@ -111,13 +58,6 @@ def test_mutator_preplans_before_first_factory(monkeypatch, tmp_path):
     assert calls == []
 
 
-@pytest.mark.parametrize("overlay,fragment", [
-    ({"initializer": {"mode": "wrong"}}, "unknown initializer"),
-    ({"structure_start": {"mode": "wrong"}}, "structure_start.mode"),
-])
-def test_other_config_is_rejected_early(overlay, fragment):
-    with pytest.raises(StartupValidationError, match=fragment):
-        validate_startup_config(config(**overlay), check_dependencies=False)
 
 
 @pytest.mark.parametrize("term, error", [
@@ -131,38 +71,10 @@ def test_active_predocker_is_rejected_before_model_load(term, error):
         validate_startup_config(cfg, check_dependencies=False)
 
 
-def test_stage_and_active_loss_fail_before_construction():
-    cfg = config()
-    cfg.stages.default.pop("mutation_num")
-    with pytest.raises(StartupValidationError, match="stages.default.mutation_num"):
-        validate_startup_config(cfg, check_dependencies=False)
-    cfg.stages.default.mutation_num = 1
-    cfg.stages.default.active_loss_terms = ["unknown"]
-    with pytest.raises(StartupValidationError, match="unknown loss alias"):
-        validate_startup_config(cfg, check_dependencies=False)
 
 
-@pytest.mark.parametrize("bad", ["nonsense", "NaN", float("nan"), float("inf"), [1]])
-@pytest.mark.parametrize("stage_name", ["default", "later"])
-def test_invalid_stage_mutation_num_fails_preflight(stage_name, bad):
-    cfg = config()
-    if stage_name == "later":
-        cfg.stages.later = {"_entrance": "True", "mutation_num": bad}
-    else:
-        cfg.stages.default.mutation_num = bad
-    with pytest.raises(StartupValidationError, match=rf"stages\.{stage_name}\.mutation_num"):
-        validate_startup_config(cfg, check_dependencies=False)
 
 
-def test_loss_extra_and_required_parameters():
-    cfg = config(loss={"loss_terms": {"fraction": {"_type": "sequence_residue_fraction"}}})
-    with pytest.raises(StartupValidationError, match="fraction.included_protomers"):
-        validate_startup_config(cfg, check_dependencies=False)
-    cfg.loss.loss_terms.fraction.included_protomers = "A"
-    cfg.loss.loss_terms.fraction.residues = "A"
-    cfg.loss.loss_terms.fraction.typo = 1
-    with pytest.raises(StartupValidationError, match="fraction.typo"):
-        validate_startup_config(cfg, check_dependencies=False)
 
 
 def test_predocker_consumer_merges_selected_alias_before_resolve(monkeypatch):

@@ -8,7 +8,9 @@ enable_pyrosetta: false
 skip_complex_poses: true
 ananas_path: null
 initializer:
-  mode: random
+  kind: sequence_sampling
+  sampling:
+    method: random
 evaluator:
   evaluator_terms:
     First:

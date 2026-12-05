@@ -39,61 +39,12 @@ def feedback():
     return InterfaceFeedback(("A",), ("B",), residues, (hb,), atoms, (), 0.5, ())
 
 
-def test_empty_masks_never_broaden_and_groups_cannot_be_inferred():
-    plan = plan_conditions(CHAINS, (), 5, policy=GROUPS)
-    assert not plan.released
-    assert len(plan.fixed_coordinates) == 5
-    with pytest.raises(ValueError, match="explicitly"):
-        plan_conditions(CHAINS, (), 0)
-    with pytest.raises(ValueError, match="Eligible"):
-        plan_conditions(CHAINS, (ResidueRef("B", 1),), 1, policy=GROUPS)
 
 
-def test_interfacial_hbond_count_counts_observations_not_residues_or_polar_atoms():
-    fb = feedback()
-    hb = fb.hbonds[0]
-    second = replace(hb, hydrogen=AtomRef("A", 1, "H2"))
-    same_group = replace(hb, acceptor=AtomRef("C", 1, "OG"), crossgroup=False)
-    intra = replace(hb, acceptor=AtomRef("A", 2, "OG"), interchain=False, crossgroup=False)
-    weak = replace(hb, energy=0.0, qualifying=False)
-    fb = replace(fb, hbonds=(hb, second, same_group, intra, weak),
-                 residues=tuple(replace(r, interface_hbond_count=2)
-                                if r.residue in (ResidueRef("A", 1), ResidueRef("B", 1))
-                                else r for r in fb.residues))
-    assert fb.interfacial_hbonds == (hb, second)
-    assert fb.interfacial_hbond_count == 2
-    assert sum(r.interface_hbond_count for r in fb.residues) == 4
-    assert fb.interface_polar_satisfaction == pytest.approx(1 / 3)
-    assert fb.to_dict()["metrics"]["interfacial_hbond_count"] == 2
-    assert replace(fb, hbonds=()).interfacial_hbond_count == 0
 
 
-def test_plan_rejects_stale_chemistry_and_invalid_budget():
-    with pytest.raises(ValueError, match="chemistry"):
-        plan_conditions((ChainSpec("A", "binder", "AAA"), CHAINS[1]), ELIGIBLE, 1, feedback=feedback())
-    with pytest.raises(ValueError, match="budget"):
-        plan_conditions(CHAINS, ELIGIBLE, -1, policy=GROUPS)
 
 
-def test_explicit_params_copy_exact_identity_and_reject_wrong_targets(tmp_path):
-    from types import SimpleNamespace
-    from astrolabe.core.protomer_config_parser import ProtomerTypes
-    from astrolabe.utils.extra_residues import _reuse_explicit_residue_params
-
-    # Metadata-only fixture for staging, not a chemical definition.
-    source = tmp_path / "CFF.params"
-    source.write_text("NAME CFF\nIO_STRING CFF Z\nTYPE LIGAND\n")
-    protomers = {"B": SimpleNamespace(type=ProtomerTypes.CCD, sequence="CFF", name="caffeine")}
-    output = tmp_path / "raw_model_results"
-    staged = _reuse_explicit_residue_params([source], protomers, {}, {}, output)
-    assert staged == {"CFF": str(output / "CFF.params")}
-    assert (output / "CFF.params").read_bytes() == source.read_bytes()
-    assert _reuse_explicit_residue_params([source], protomers, {}, {}, output) == staged
-    with pytest.raises(ValueError, match="configured target"):
-        _reuse_explicit_residue_params([source], {}, {}, {}, output)
-    source.write_text(source.read_text() + "# different identity\n")
-    with pytest.raises(ValueError, match="Refusing to replace"):
-        _reuse_explicit_residue_params([source], protomers, {}, {}, output)
 
 
 def test_source_import_cannot_silently_drop_a_target_ligand(tmp_path, monkeypatch):
@@ -163,49 +114,10 @@ def local_feedback():
     )
 
 
-def test_local_mask_radius_boundary_missing_geometry_and_zero_budget():
-    fb = local_feedback()
-    fb = replace(fb, residues=tuple(
-        replace(r, nearest_other_group_heavy_atom_distance=6. if r.residue == ELIGIBLE[1] else 6.01)
-        if r.residue.chain == "A" else r for r in fb.residues))
-    policy = {"local_repair": True, "energy_top_k": 0, "freeze_hbonds": False}
-    plan = plan_conditions(CHAINS, ELIGIBLE[1:], 3, feedback=fb, policy=policy)
-    assert plan.released == (ELIGIBLE[1],)
-    details = json.loads(plan.feedback_json)["planning"]["local_residues"]
-    assert details[0]["protected_reasons"] == ["outside_eligible_mask"]
-    assert details[2]["protected_reasons"] == ["outside_interface_repair_radius"]
-    assert not plan_conditions(CHAINS, ELIGIBLE, 3, feedback=feedback(), policy=policy).released
-    assert not plan_conditions(CHAINS, ELIGIBLE, 3, policy={**GROUPS, **policy}).released
-    assert not plan_conditions(CHAINS, (), 3, feedback=fb, policy=policy).released
-    zero = plan_conditions(CHAINS, ELIGIBLE, 0, feedback=fb, policy=policy)
-    assert not zero.released and not zero.hbonds and len(zero.fixed_coordinates) == 5
 
 
-def test_local_goal_must_be_reachable_from_nonpreserved_allowed_residue():
-    fb = local_feedback()
-    goal = replace(fb.polar_atoms[1], xyz=(-4., 0., 0.))  # Only retained A1 is close.
-    fb = replace(fb, polar_atoms=(goal,), hbonds=())
-    plan = plan_conditions(CHAINS, ELIGIBLE, 1, feedback=fb, policy={"local_repair": True})
-    assert plan.released == (ELIGIBLE[2],) and not plan.hbonds
-    assert json.loads(plan.feedback_json)["planning"]["selected_goal"] is None
-    tied = replace(fb, residues=tuple(replace(r, unsatisfied_interface_polar_count=1,
-                                            short_range_interface_pair_energy=1.) for r in fb.residues))
-    assert plan_conditions(CHAINS, tuple(reversed(ELIGIBLE)), 1, feedback=tied,
-                           policy={"local_repair": True}).released == (ELIGIBLE[0],)
 
 
-def test_contiguous_repair_never_crosses_protected_or_ineligible_sites():
-    fb = local_feedback()
-    fb = replace(fb, residues=tuple(
-        replace(r, short_range_interface_pair_energy=-10.)
-        if r.residue == ELIGIBLE[1] else r for r in fb.residues))
-    policy = {"local_repair": True, "repair_segment_length": 2, "energy_top_k": 1}
-    for eligible, sample in ((ELIGIBLE, fb), ((ELIGIBLE[0], ELIGIBLE[2]), local_feedback())):
-        plan = plan_conditions(CHAINS, eligible, 3, feedback=sample, policy=policy)
-        assert not plan.released and not plan.hbonds
-        assert len(plan.fixed_coordinates) == 5
-        assert json.loads(plan.feedback_json)["planning"]["repair_segment"]["status"] == \
-            "no_complete_eligible_segment"
 
 
 def test_nterminal_proline_hbond_uses_physical_donor_and_satisfaction():

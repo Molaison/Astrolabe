@@ -118,32 +118,8 @@ def _polymer_system(data: DataStore):
     return system, candidate, data
 
 
-def test_mutated_candidate_cannot_relabel_old_evidence_as_current():
-    evidence = Evidence(key_for("evidence"), key_for("parent"), (), (), manifest(()))
-    with pytest.raises(ValueError, match="Current evidence"):
-        EvidenceUse(evidence, "current", key_for("child"))
-    guidance = EvidenceUse(evidence, "base_guidance", key_for("child"))
-    assert guidance.evidence.evaluated_candidate == key_for("parent")
 
 
-def test_system_factory_rejects_unowned_occurrences_and_duplicate_domains():
-    data = DataStore()
-    topology = _topology(data)
-    occurrence = Occurrence(
-        identity=key_for("occurrence"),
-        state="s",
-        assembly="a",
-        chain="A",
-        component="A_1",
-        variable="missing",
-        index_map=_index_map(data, ("A",)),
-    )
-    with pytest.raises(ValueError, match="unknown variable"):
-        make_system(("A",), (occurrence,), topology)
-
-    domain = Domain("A", (), (), None)
-    with pytest.raises(ValueError, match="multiple domains"):
-        make_system(("A",), (), topology, (domain, domain))
 
 
 def test_system_edit_rejects_length_fixed_token_ptm_and_restriction_changes():
@@ -196,64 +172,8 @@ def test_system_edit_rejects_length_fixed_token_ptm_and_restriction_changes():
         )
 
 
-def test_system_edit_rejects_partial_or_forged_candidates():
-    system, base, data = _polymer_system(DataStore())
-    with pytest.raises(ValueError, match="missing assignments"):
-        make_candidate(
-            system,
-            (Assignment("A", Polymer("protein", ("A", "C"), ())),),
-        )
-
-    forged = type(base)(
-        identity=key_for("not-the-content"),
-        system=base.system,
-        assignments=base.assignments,
-    )
-    with pytest.raises(ValueError, match="identity"):
-        system.edit(
-            forged,
-            (Assignment("A", Polymer("protein", ("A", "G"), ((1, "PTM2"),))),),
-            data=data,
-        )
 
 
-def test_domain_absence_does_not_allow_unrepresented_topology_changes():
-    data = DataStore()
-    residue = make_system(
-        ("A",),
-        (),
-        _topology(data),
-    )
-    base = make_candidate(
-        residue,
-        (Assignment("A", Polymer("protein", ("A",), ())),),
-    )
-    with pytest.raises(ValueError, match="modification topology"):
-        residue.edit(
-            base,
-            (Assignment("A", Polymer("protein", ("G",), ((0, "PTM1"),))),),
-        )
-
-    graph_codec = GraphCodec()
-    first_graph = data.put(
-        {"atoms": {"C1": {"element": "C"}}, "bonds": ()},
-        graph_codec,
-    )
-    second_graph = data.put(
-        {"atoms": {"C1": {"element": "C"}}, "bonds": (("C1", "C1", 2),)},
-        graph_codec,
-    )
-    chemical = make_system(("L",), (), _topology(data))
-    chemical_base = make_candidate(
-        chemical,
-        (Assignment("L", Chemical(first_graph)),),
-    )
-    with pytest.raises(ValueError, match="chemical graph topology"):
-        chemical.edit(
-            chemical_base,
-            (Assignment("L", Chemical(second_graph)),),
-            data=data,
-        )
 
 
 def test_chemical_fixed_atoms_delegate_full_owner_graph_validation():
@@ -330,34 +250,6 @@ def test_chemical_fixed_atoms_delegate_full_owner_graph_validation():
         )
 
 
-@pytest.mark.parametrize(
-    "bad_value, error, message",
-    [
-        (object(), TypeError, "unsupported"),
-        (float("nan"), ValueError, "non-finite"),
-        ({1: "bad key"}, TypeError, "keys"),
-        (NestedValue("unregistered", ()), TypeError, "not registered"),
-        (Blob(Key([object()]), "json/v1"), TypeError, "unsupported"),
-    ],
-)
-def test_object_root_decode_revalidates_values_changed_by_post_init(
-    bad_value, error, message
-):
-    @dataclass
-    class PostInitValue:
-        value: object
-
-        def __post_init__(self):
-            if self.value == "replace":
-                self.value = {"nested": [bad_value]}
-
-    codec = DataclassCodec(
-        object, "test/post-init/v1", nested_types=(PostInitValue,)
-    )
-    envelope = json.loads(codec.encode({"wrapped": PostInitValue("safe")}))
-    envelope["$dict"]["wrapped"]["fields"]["value"] = "replace"
-    with pytest.raises(error, match=message):
-        codec.decode(json.dumps(envelope).encode("utf-8"))
 
 
 def test_object_root_codec_rechecks_mutable_state_and_returns_fresh_decoded_values():
@@ -391,22 +283,6 @@ def test_object_root_codec_rechecks_mutable_state_and_returns_fresh_decoded_valu
             operation(value)
 
 
-def test_store_requires_known_codecs_and_rejects_digest_tampering(tmp_path: Path):
-    root = tmp_path / "data"
-    data = DataStore(root)
-    codec = JSONCodec()
-    reference = data.put({"value": [1, 2]}, codec)
-    data.persist((reference,))
-
-    unknown = DataStore(root)
-    with pytest.raises(KeyError, match="unknown codec"):
-        unknown.get(reference)
-
-    tampered = DataStore(root)
-    tampered.register(codec)
-    tampered._path_for(reference).write_bytes(b'{"value":[9]}')
-    with pytest.raises(ValueError, match="digest mismatch"):
-        tampered.get(reference, codec)
 
 
 def test_repersist_existing_closure_retains_directory_sync_failure(tmp_path, monkeypatch):

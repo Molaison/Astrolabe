@@ -226,6 +226,7 @@ def _weighted_score(targets, metric, **settings) -> float:
 
 
 @loss_registry.register(required_params=["targets"],
+                        result_scope="aggregate", unit="dimensionless",
                         optional_params=["backend", "material", "celsius", "sodium", "magnesium", "ensemble"])
 def rna_ensemble_defect(eval_result, targets, backend="nupack", **settings):
     """Weighted normalized complex defect from current mutated RNA sequences."""
@@ -233,6 +234,7 @@ def rna_ensemble_defect(eval_result, targets, backend="nupack", **settings):
 
 
 @loss_registry.register(required_params=["targets"],
+                        result_scope="aggregate", unit="dimensionless",
                         optional_params=["material", "celsius", "sodium", "magnesium", "ensemble"])
 def nupack_ensemble_defect(eval_result, targets, **settings):
     """Explicit NUPACK-only alias of rna_ensemble_defect."""
@@ -240,6 +242,7 @@ def nupack_ensemble_defect(eval_result, targets, **settings):
 
 
 @loss_registry.register(required_params=["targets"],
+                        result_scope="aggregate", unit="dimensionless",
                         optional_params=["backend", "material", "celsius", "sodium", "magnesium", "ensemble"])
 def rna_structure_probability(eval_result, targets, backend="nupack", **settings):
     """Weighted target-structure probability, higher is better."""
@@ -247,6 +250,7 @@ def rna_structure_probability(eval_result, targets, backend="nupack", **settings
 
 
 @loss_registry.register(required_params=["targets"],
+                        result_scope="aggregate", unit="kcal/mol",
                         optional_params=["backend", "material", "celsius", "sodium", "magnesium", "ensemble"])
 def rna_ensemble_free_energy(eval_result, targets, backend="nupack", **settings):
     """Weighted complex ensemble free energy in kcal/mol."""

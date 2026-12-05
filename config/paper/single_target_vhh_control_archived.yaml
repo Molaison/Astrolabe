@@ -36,15 +36,15 @@ homologies:
 initializer:
   kind: sequence_sampling
   sampling:
-    method: aa_set
+    method: x_mix
     x_fraction: 1.0
     aa_set: null
 mutator:
   selector_expression: null
   mutator_terms:
     LigandMPNN:
-      _type: LigandMPNN
-      model_type: protein_mpnn
+      _type: mpnn
+      backend: proteinmpnn
       temperature: 0.15
 loss:
   loss_terms:

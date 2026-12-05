@@ -23,10 +23,13 @@ from astrolabe.selectors.spec import SAMPLE, SelectorSpec, resolve_selector_spec
 from astrolabe.selectors.utils import selector_backends
 
 from .native_core_prediction import (
+    CORE_CONDITIONS_CODEC, TYPED_FOLDING_INPUT_CODEC,
     CoreAttachment, CoreMetricRecord, CoreSampleRecord, CoreStateRecord,
     _check_receipts, _load_folding_inputs, _snapshot_predictions, bind_stored_sample_scores,
 )
-from .store import DataclassCodec
+from .native_prediction import FOLDING_INPUT_CODEC
+from .native_scores import NATIVE_STRUCTURE_BYTES_CODEC
+from .store import ArrayCodec, DataclassCodec
 from .types import Blob
 
 
@@ -86,6 +89,10 @@ CONFIGURED_SAMPLE_RAW_CODEC, CONFIGURED_SAMPLE_RAW_V2_CODEC = (
     for version in (1, 2)
 )
 CONFIGURED_SAMPLE_RAW_CODECS = (CONFIGURED_SAMPLE_RAW_CODEC, CONFIGURED_SAMPLE_RAW_V2_CODEC)
+CONFIGURED_SAMPLE_REFERENCE_CODECS = (
+    *CONFIGURED_SAMPLE_RAW_CODECS, TYPED_FOLDING_INPUT_CODEC, CORE_CONDITIONS_CODEC,
+    FOLDING_INPUT_CODEC, NATIVE_STRUCTURE_BYTES_CODEC, ArrayCodec(),
+)
 
 
 def configured_sample_metrics(kind, *, options=None):
@@ -285,6 +292,74 @@ def read_configured_sample_confidence(scores, data, *, request_id, frozen_af3=No
                     or (sample.coordinates is not None and row.coordinate_digest != sample.coordinates.content.identity.digest)):
                 raise ValueError(f"{query.state} {row.key}: invalid frozen PDE observation")
     return raw, folds, frozen
+
+
+def saved_sample_evidence(scores, data, *, request_id, plan, candidate_id, system_id,
+                          comparison_context, producer):
+    """Describe the existing Raw reference; do not create another metadata Blob.
+
+    Coverage concerns the retained native sample fields, not reconstruction of
+    every Loss or arbitrary future queries. Frozen scalar PDE queries are not
+    a retained PDE matrix. Missing samples/fields remain explicit.
+    """
+    reference = getattr(scores, "configured_sample_raw", None)
+    result = {
+        "candidate_identity": candidate_id, "system_identity": system_id,
+        "comparison_context": comparison_context, "producer": producer,
+        "request_id": request_id, "availability": "unavailable",
+        "raw": None if reference is None else {
+            "identity": reference.identity.digest, "codec": reference.codec,
+        },
+        "samples": [],
+    }
+    if not all((candidate_id, system_id, comparison_context, producer, request_id)):
+        result["reason"] = "explicit candidate, system, comparison context, producer and request required"
+        return result
+    if reference is None or data is None:
+        result["reason"] = "no saved configured native sample evidence"
+        return result
+    try:
+        raw, _, _ = read_configured_sample_confidence(scores, data, request_id=request_id)
+        for state in raw.states:
+            required = ({"plddt"} & plan.metrics) | {
+                query.metric for _, query in plan.required if query.state == state.state
+            }
+            if plan.retain_pde_matrix:
+                required.add("pde")
+            for sample in state.samples:
+                missing = []
+                if sample.coordinates is None:
+                    missing.append("original sample coordinates")
+                else:
+                    data.get(sample.coordinates.content)
+                names = set()
+                for metric in sample.metrics:
+                    values = data.get(metric.values, ArrayCodec())
+                    if tuple(values.shape) != tuple(len(axis.labels) for axis in metric.axes):
+                        raise ValueError(f"{state.state} {sample.key}: retained metric axes differ from values")
+                    names.add(next((name for name, aliases in (
+                        ("plddt", {"plddt", "residue_plddt", "token_plddt"}),
+                        ("pae", {"pae", "full_pae", "token_pair_pae"}),
+                        ("pde", {"pde", "full_pde", "token_pair_pde"}),
+                    ) if metric.name in aliases), metric.name))
+                missing.extend(f"native {name} array" for name in sorted(required - names))
+                result["samples"].append({
+                    "state": state.state, "native_id": sample.key.native_id,
+                    "seed": sample.key.seed, "metrics": sorted(names),
+                    "availability": "unavailable" if missing else "present",
+                    "missing": missing,
+                })
+            if not state.samples:
+                raise ValueError(f"{state.state}: no native samples saved")
+        samples = result["samples"]
+        present = sum(row["availability"] == "present" for row in samples)
+        result["availability"] = ("present" if samples and present == len(samples)
+                                  else "partial" if present else "unavailable")
+        if result["availability"] != "present":
+            result["reason"] = "retained fields do not cover all declared native samples/arrays"
+    except (OSError, KeyError, ValueError) as error:
+        result["reason"] = str(error)
+    return result
 
 
 def _covered_pde(frozen, state, selectors):

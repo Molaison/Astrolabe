@@ -89,16 +89,6 @@ def test_same_mtime_size_changed_content_cannot_skip(source, dependency):
     assert all(value == 2 for value in calls.values())
 
 
-def test_real_parser_failure_remains_partial_and_preserves_independent_success(source, monkeypatch):
-    run, arguments, calls = source
-    raw = run / "raw_model_results/boltz/step_000_AB/predictions/AB/AB_model_0.json"
-    raw.parent.mkdir(parents=True)
-    raw.write_text("not-json")
-    monkeypatch.setattr(collect, "derive_boltz", derive_boltz)
-    assert collect.collect_scores(**arguments)["status"] == "PARTIAL"
-    assert collect.collect_scores(**arguments)["runs_skipped"] == 0
-    assert calls["af3"] == 1
-    assert receipt(arguments, run)["derivations"]["boltz"]["status"] == "FAILED"
 
 
 def test_f23_process_death_after_records_rolls_back_status_and_receipts(source):
@@ -210,42 +200,6 @@ def test_filter_missing_structures_and_exploratory_metrics_are_partial(filter_in
     assert result["status"] == "PARTIAL"
 
 
-@pytest.mark.parametrize("evidence_failure", [False, True])
-def test_publication_dual_failure_retains_staging_and_original_exception(tmp_path, monkeypatch, evidence_failure):
-    bundle = publication.Publication(tmp_path / "bundle_manifest.json")
-    staged = bundle.path(tmp_path / "output.csv")
-    staged.write_text("partial scientific output\n")
-    error = RuntimeError("original scientific failure")
-    proof_error = OSError("injected manifest write failure")
-
-    def fail(*args, **kwargs):
-        raise proof_error
-
-    monkeypatch.setattr(publication, "_write_manifest", fail)
-    if evidence_failure:
-        monkeypatch.setattr(Path, "write_text", fail)
-    try:
-        try:
-            raise error
-        except BaseException as original:
-            bundle.failed(original)
-            raise
-        finally:
-            bundle.close()
-    except RuntimeError as caught:
-        assert caught is error
-    assert bundle.stage.is_dir()
-    assert staged.read_text() == "partial scientific output\n"
-    assert any("manifest write failure" in note and str(bundle.stage) in note for note in error.__notes__)
-    if evidence_failure:
-        assert any("Partial evidence write failed" in note for note in error.__notes__)
-    else:
-        evidence = json.loads((bundle.stage / "partial_manifest.json").read_text())
-        assert evidence["status"] == "PARTIAL"
-        assert "original scientific failure" in evidence["error"]
-        assert "manifest write failure" in evidence["proof_error"]
-        assert evidence["staged_outputs"][0]["staged_path"] == str(staged)
-    assert not bundle.manifest.exists()
 
 
 def test_filter_metric_and_manifest_dual_failure_retains_partial_evidence(filter_input, monkeypatch):

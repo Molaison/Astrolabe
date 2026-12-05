@@ -33,7 +33,8 @@ mutator:
   selector_expression: "sse('H') and interface() and positions('31-40', protomer='A')"
   mutator_terms:
     LigandMPNN:
-      _type: LigandMPNN
+      _type: mpnn
+      backend: ligandmpnn
       predocker: [dimer_interface, chemnet]
 
 evaluator:

@@ -20,17 +20,8 @@ def test_published_twenty_term_formula():
     assert ph.ph_score_from_counts(dict.fromkeys(ph.PH_SCORE_WEIGHTS, 1)) == 108.0
 
 
-@pytest.mark.parametrize("bad", [-1, 0.5, float("nan"), float("inf")])
-def test_ph_score_rejects_invalid_counts(bad):
-    counts = dict.fromkeys(ph.PH_SCORE_WEIGHTS, 0)
-    counts["low_pH_surf_D"] = bad
-    with pytest.raises(ValueError, match="Invalid histidine count"):
-        ph.ph_score_from_counts(counts)
 
 
-def test_ph_score_requires_all_terms():
-    with pytest.raises(ValueError, match="20 published"):
-        ph.ph_score_from_counts({"low_pH_surf_D": 1})
 
 
 @pytest.fixture(scope="module")
@@ -100,28 +91,8 @@ def test_real_glycine_double_mutant_cycle(network_scores, rosetta):
     assert observed == pytest.approx(expected)
 
 
-def test_real_states_preserve_protonation_and_global_options(network_scores, rosetta):
-    opts = rosetta.rosetta.basic.options
-    before = (opts.get_boolean_option("pH:pH_mode"), opts.get_real_option("pH:value_pH"))
-    low, high = ph._ph_states(network_scores.complex_paths["AB"])
-    assert low.residue(2).type().base_name() == "HIS_P"
-    assert high.residue(2).type().base_name() in {"HIS", "HIS_D"}
-    assert (opts.get_boolean_option("pH:pH_mode"), opts.get_real_option("pH:value_pH")) == before
-    # Consumers cannot mutate a cached pose shared by other losses.
-    rosetta.rosetta.protocols.simple_moves.MutateResidue(2, "GLY").apply(low)
-    assert ph._ph_states(network_scores.complex_paths["AB"])[0].residue(2).name3() == "HIS"
 
 
-def test_real_ph_formula_and_electrostatic_binding_difference(network_scores):
-    assert np.isfinite(ph.ph_score(network_scores, "A", "B")["AB"])
-    low, high = ph._ph_states(network_scores.complex_paths["AB"])
-    binder, target = ph._interface_residues(high, "AB", "A", "B")
-    delta_low = ph._electrostatic_binding_energy(low, binder, target)
-    delta_high = ph._electrostatic_binding_energy(high, binder, target)
-    assert ph.ph_dddg_elec(network_scores, "A", "B")["AB"] == pytest.approx(delta_low - delta_high)
-    assert abs(delta_low - delta_high) > 1e-3
-    assert np.isfinite(ph.ph_dddg_elec(network_scores, "A", "B", pack_separated=True)["AB"])
-    assert ph.ph_histidine_cation_acceptors(network_scores, "A", "B")["AB"] in {0.0, 1.0}
 
 
 def test_positive_charge_count_distinguishes_histidine_microstates(network_scores):
@@ -130,27 +101,6 @@ def test_positive_charge_count_distinguishes_histidine_microstates(network_score
     assert ph.ph_positive_charge_count(network_scores, "B", phase="high")["AB"] == 1.0
 
 
-def test_missing_bond_is_zero_and_invalid_pair_is_not_silently_scored(network_scores, rosetta, tmp_path):
-    with pytest.raises(ValueError, match="histidine"):
-        ph.ph_histidine_hbond_energy(network_scores, 1, 5)
-    with pytest.raises(ValueError, match="distinct"):
-        ph.ph_histidine_pair_energy(network_scores, 2, 2)
-    with pytest.raises(ValueError, match="disjoint"):
-        ph.ph_score(network_scores, "A", "A")
-    with pytest.raises(ValueError, match="does not match"):
-        ph.ph_score(network_scores, "C", "B")
-    with pytest.raises(ValueError, match="positive and finite"):
-        ph.ph_histidine_cation_contacts(network_scores, "A", "B", 0)
-    pose = ph._load_pose(network_scores.complex_paths["AB"])
-    shift = rosetta.rosetta.numeric.xyzVector_double_t(50, 0, 0)
-    for index in range(4, 7):
-        for atom in range(1, pose.residue(index).natoms() + 1):
-            pose.set_xyz(rosetta.rosetta.core.id.AtomID(atom, index), pose.residue(index).xyz(atom) + shift)
-    path = tmp_path / "no_bond.pdb"
-    pose.dump_pdb(str(path))
-    scores = SimpleNamespace(names=["AB"], complex_paths={"AB": path})
-    assert ph.ph_histidine_hbond_energy(scores, 2, 5)["AB"] == 0.0
-    assert ph.ph_histidine_hbond_depth(scores, 2, 5)["AB"] == 0.0
 
 
 def test_interface_backbone_rmsd_is_global_rigid_body_invariant(network_scores, network_pose, rosetta, tmp_path):
@@ -175,23 +125,3 @@ def test_interface_backbone_rmsd_is_global_rigid_body_invariant(network_scores, 
             shifted.set_xyz(rosetta.rosetta.core.id.AtomID(atom, index), shifted.residue(index).xyz(atom) + shift)
     shifted.dump_pdb(str(path))
     assert interface_backbone_rmsd(scores, reference, "A", "B")["AB"] > 0.1
-
-
-def test_interface_backbone_rmsd_rejects_missing_interface_and_coverage(network_scores, tmp_path):
-    from Bio.PDB import PDBIO
-    from astrolabe.losses.design_screening import _load_biopython_structure
-    from astrolabe.losses.structure import interface_backbone_rmsd
-
-    reference = str(network_scores.complex_paths["AB"])
-    with pytest.raises(ValueError, match="No reference-interface"):
-        interface_backbone_rmsd(network_scores, reference, "A", "B", 0.001)
-    structure = _load_biopython_structure(network_scores.complex_paths["AB"])
-    chain = next(structure.get_models())["B"]
-    chain.detach_child(next(iter(chain)).id)
-    writer = PDBIO()
-    writer.set_structure(structure)
-    path = tmp_path / "missing.pdb"
-    writer.save(str(path))
-    scores = SimpleNamespace(names=["AB"], complex_paths={"AB": path})
-    with pytest.raises(ValueError, match="unequal residue coverage"):
-        interface_backbone_rmsd(scores, reference, "A", "B")

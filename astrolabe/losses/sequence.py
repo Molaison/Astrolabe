@@ -164,7 +164,8 @@ def _parse_directed_edges(edges: str, *, loss_name: str) -> tuple[tuple[str, str
     return tuple(parsed)
 
 
-@loss_registry.register(required_params=["included_protomers", "residues"])
+@loss_registry.register(required_params=["included_protomers", "residues"],
+                        result_scope="aggregate", unit="fraction")
 def sequence_residue_fraction(eval_result, included_protomers: str, residues: str):
     protomer_names = _parse_included_protomers(included_protomers)
     residue_codes = _parse_residue_codes(residues)
@@ -183,7 +184,8 @@ def sequence_residue_fraction(eval_result, included_protomers: str, residues: st
     return matched_residues / total_residues
 
 
-@loss_registry.register(required_params=["included_protomers", "positions"])
+@loss_registry.register(required_params=["included_protomers", "positions"],
+                        result_scope="aggregate", unit="fraction")
 def sequence_region_identity(
     eval_result,
     included_protomers: str,
@@ -230,7 +232,8 @@ def sequence_region_identity(
     return matches / total
 
 
-@loss_registry.register(required_params=["edges", "m_positions", "n_positions"])
+@loss_registry.register(required_params=["edges", "m_positions", "n_positions"],
+                        result_scope="aggregate", unit="fraction")
 def sequence_edge_region_identity(
     eval_result,
     edges: str,

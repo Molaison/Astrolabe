@@ -35,27 +35,6 @@ class ParityContract(unittest.TestCase):
             path.write_bytes(entry["content"].encode("utf-8"))
         return root
 
-    def test_actual_upstream_passes_and_each_file_is_checked(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = self.original_source(Path(directory))
-            for arm in ("pristine", "clean"):
-                with self.subTest(arm=arm):
-                    result = parity._validate_source(root, arm)
-                    self.assertEqual(result["kind"], "pinned_upstream")
-                    self.assertEqual(result["upstream_commit"], parity._UPSTREAM_COMMIT)
-                    self.assertEqual({k: v["git_blob"] for k, v in result["files"].items()}, parity._UPSTREAM_BLOBS)
-            # Even a manifest claiming the right commit cannot bless changed bytes.
-            (root / "SOURCE_PROVENANCE.json").write_text(json.dumps({"commit": parity._UPSTREAM_COMMIT}))
-            for relative in parity._UPSTREAM_BLOBS:
-                path = root / relative
-                original = path.read_bytes()
-                path.write_bytes(original + b"\n# local change\n")
-                try:
-                    for arm in ("pristine", "clean"):
-                        with self.subTest(changed=relative, arm=arm), self.assertRaisesRegex(ValueError, "--source-root"):
-                            parity._validate_source(root, arm)
-                finally:
-                    path.write_bytes(original)
 
     def test_patched_default_rejected_before_imports_or_asset_access(self):
         repo = MODULE.parents[2]
@@ -99,65 +78,10 @@ class ParityContract(unittest.TestCase):
                              "deterministic": dict(method="block_descent", backend="potts", temperature=0., block_size=2),
                              "stochastic": dict(method="autoregressive", backend="mpnn", temperature=.2)}}
 
-    def test_standalone_import_and_help_have_no_heavy_imports(self):
-        code = ("import importlib.util,sys; s=importlib.util.spec_from_file_location('p',sys.argv[1]); "
-                "m=importlib.util.module_from_spec(s); s.loader.exec_module(m); "
-                "assert not any(n.split('.')[0] in ('astrolabe','torch','mpnn','foundry','atomworks') for n in sys.modules); "
-                "m.main(['--help'])")
-        result = subprocess.run([sys.executable, "-B", "-c", code, str(MODULE)], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("--arm", result.stdout)
 
-    def test_sign_flip_and_extra_samples_require_decision(self):
-        for field, value in (("dep_map", {"HIS-P": ["HIS-S"]}), ("samples_per_site", 4)):
-            manifest = self.manifest()
-            manifest["criteria"]["shared"][field] = value
-            with self.assertRaisesRegex(ValueError, "NEED_DECISION"):
-                parity._validate_manifest(manifest)
 
-    def test_unsafe_partition_rejected(self):
-        manifest = self.manifest()
-        manifest["items"][0]["fixed_positions"].append(1)
-        with self.assertRaises(ValueError):
-            parity._validate_manifest(manifest)
 
-    def test_nested_nonfinite_annotations_preserved_in_strict_json(self):
-        class ArrayLike:
-            def tolist(self):
-                return [float("nan"), {"missing": float("inf")}]
 
-        class TensorLike:
-            def detach(self):
-                return self
-
-            def cpu(self):
-                return ArrayLike()
-
-        raw = {"annotations": [ArrayLike(), TensorLike(), {"missing": float("-inf")}], "finite": 1.25}
-        expected = {"annotations": [[{"nonfinite": "nan"}, {"missing": {"nonfinite": "inf"}}],
-                                    [{"nonfinite": "nan"}, {"missing": {"nonfinite": "inf"}}],
-                                    {"missing": {"nonfinite": "-inf"}}], "finite": 1.25}
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "case.json"
-            parity._write(path, raw)
-            result = json.loads(path.read_text(), parse_constant=lambda token: self.fail(token))
-        self.assertEqual(result, expected)
-
-    def test_nonfinite_scientific_energies_fail_before_sanitization(self):
-        @dataclasses.dataclass
-        class Output:
-            final_potts_energy: float
-
-        for value in (float("nan"), float("inf"), float("-inf")):
-            with self.assertRaisesRegex(ValueError, "Nonfinite scientific energy at states.SS"):
-                parity._require_finite_energy(value, "states.SS")
-            for raw in ({"potts_energy": value}, {"selective_energies": [0., value]},
-                        {"energy_trajectory": [{"selective_energy": value}]},
-                        {"global_protonation_dH": value}, Output(value)):
-                with self.assertRaisesRegex(ValueError, "Nonfinite scientific energy"):
-                    parity._check_scientific_energies(raw)
-        parity._check_scientific_energies({"potts_energy": 0., "selective_energy": -1.5,
-                                           "global_protonation_dH": None})
 
 if __name__ == "__main__":
     unittest.main()

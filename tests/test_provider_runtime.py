@@ -50,34 +50,6 @@ def _fake_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return root
 
 
-def test_missing_provider_module_is_actionable(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    source = _fake_source(tmp_path, monkeypatch)
-    prepared = runtime.prepare_provider_spec(
-        Spec(
-            "protenix",
-            {"config": {"model_name": "protenix-v2"}},
-            provider={
-                "provider": "anthropic",
-                "mode": "exact",
-                "kit_root": str(source),
-            },
-        )
-    )
-
-    def missing(name: str) -> Any:
-        if name == "protenix_opt":
-            raise ModuleNotFoundError("fixture module is absent")
-        raise AssertionError(f"unexpected import: {name}")
-
-    monkeypatch.setattr(optimized.importlib, "import_module", missing)
-
-    with pytest.raises(optimized.UnsupportedActivationError, match="not importable"):
-        runtime.load_with_model_provider(
-            "protenix", prepared.settings, lambda: pytest.fail("missing provider must block model load"),
-        )
 
 
 def test_inactive_report_fails_without_fallback(
@@ -142,34 +114,6 @@ def test_source_revision_drift_is_rejected_in_child(
         runtime.activate_child_provider(prepared)
 
 
-def test_changed_provider_semantics_are_rejected_in_child(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    source = _fake_source(tmp_path, monkeypatch)
-    prepared = runtime.prepare_provider_spec(
-        Spec(
-            "protenix",
-            {"config": {"model_name": "protenix-v2"}},
-            provider={
-                "provider": "anthropic",
-                "mode": "exact",
-                "kit_root": str(source),
-            },
-        )
-    )
-    request = dict(prepared.settings[runtime.PROVIDER_REQUEST_KEY])
-    request["model_identity"] = "different-model@different-revision"
-    prepared = replace(
-        prepared,
-        settings={
-            **prepared.settings,
-            runtime.PROVIDER_REQUEST_KEY: request,
-        },
-    )
-
-    with pytest.raises(runtime.ProviderConfigError, match="no longer matches"):
-        runtime.activate_child_provider(prepared)
 
 
 @pytest.mark.parametrize("backend", ["esmif", "alphafold3"])

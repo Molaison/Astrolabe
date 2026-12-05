@@ -16,6 +16,8 @@
 5. **不生成或保留非必要的额外 JSON 等文件。** 用户澄清“不需要记录”指这类额外文件，不是取消运行时用于 alias、样本配对和恢复的必要身份。当前 [`EvaluationRecord`](../../astrolabe/evaluators/evidence.py) 是 `Scores` 中的结构化字段，不一定是单独文件；它保存 alias、输入与标量，现有 [`LossEngine`](../../astrolabe/losses/base.py)、Selector 和候选供给器有消费者。按统一结果 owner 审计重复字段和实际消费者，可移除无必要文件或重复机制，但不新增平行回执、不以记录为由生成非必要文件，也不未经确认删除已有运行证据或破坏已决定的限定引用与恢复。
 6. **接通统一结构与数值引用。** 沿[引用合同](module_handoffs.md#references)复用现有 owner，唯一含义才支持简写，歧义时 fail fast 列出可用完整引用；上面的 Evaluator 限定写法不能替代其他生产者的目标引用。
 
+**预期来源的后续决定，待实施：**用户选择根据已验证的后端指标能力、对象与归约合同自动确定预期 Evaluator，必要时显式声明；能力未知不能当成不支持，也不能因结果缺失缩减分母。声明语法、逐后端能力和不可比项诊断仍待落实。详见[多 Evaluator 指标来源](loss.md#multi-evaluator-metric-membership)。
+
 **本轮迁移入口盘点（只读，非完整工作量承诺）：**[`config/rna_secondary_to_joint.yaml`](../../config/rna_secondary_to_joint.yaml) 的初始阶段用 `sequence` 运行 RNA 二级结构 Loss，再切换 AF3；[`config/profiling_cpu_example.yaml`](../../config/profiling_cpu_example.yaml) 用 `sequence` 运行序列组成 Loss。这两条没有预测结构，不能迁移成隐式 AF3，也不能简单移除纯序列评分能力。[`config/rfd4_mol1_partial.yaml`](../../config/rfd4_mol1_partial.yaml) 声明但未启用 `generated_structure` 作为初始结构入口；应通过已确认的 named-files 结构引用衔接。当前 [`run.py::_propose_from_initial`](../../run.py) 的非批次 `--proposal-only` 要求 `generated_structure`；[`mutator_config.py`](../../astrolabe/mutator_config.py) 的提前派发和 RFD4 限制、[`trajectory_recovery.py`](../../astrolabe/design/trajectory_recovery.py) 的恢复分支、[`refold_receipts.py`](../../astrolabe/posthoc/refold_receipts.py) 的后处理控制类型、CLI/doctor/环境清单均依赖这两个名字，需要分别迁移或退役，不能只删除 factory。 [`design/generated_structure.py`](../../astrolabe/design/generated_structure.py) 包含真实生成结构与候选的绑定/校验，不是同名 Evaluator 本身；其各项内容是否必要，应按新接口的消费和恢复需要审计，不能按名称整文件删除。
 
 **用户确认的合并示例：**若同一候选的 `AB.Af3.plddt=0.8`、`AB.Rf3.plddt=0.6` 已各自完成样本归约且对象、单位和定义可比，则默认等权平均为 `0.7`；`AB.Af3.plddt` 和 `AB.Rf3.plddt` 分别仍为 `0.8` 和 `0.6`。如果 RF3 是该合并的预期来源但它的 pLDDT 缺失，合并值不可用，不能直接用 `0.8` 代替；AF3 的限定值仍可取。配置阶段只要存在这种归约的可能就必须提前警告，而不是等第一次推理后才提示。未限定名称代表明确定义的聚合，不冒充单个生产者简写；其余简写仍遵循唯一含义规则。平均是新科学口径，不能按完成顺序或不同原生样本数悄悄改变 Evaluator 权重；预期来源和不兼容项的具体诊断仍待定义。
@@ -486,7 +488,6 @@ for attempt in attempts:
 | 测试文件 | 验收标准 |
 | --- | --- |
 | `tests/test_evaluator_stages.py` | 内存和推理占用生命周期分开；Pending 完成前不 finalize；错误释放或隔离符合合同 |
-| `tests/test_kernel_stages.py` | 构造一次、请求 RNG 次序与失败后状态保留；阶段完成先于后续调用 |
 | `tests/test_evaluator_runtime_stages.py` | 调用真实 AF3 factory 和 adapter、使用 vendor doubles；保持原始输出类型，错误协议不准入且健康 owner 可继续 |
 | `tests/test_inference_pipeline.py` | 真实线程池、Pending 生命周期、错误传播与 RPC 响应；等待服务的 `service_ready` 后调用，socket 出现不代表权限设置已完成 |
 | `tests/test_af3_execution_boundary.py` | 实际 wrapper 的设备选择、权重放置、seed 转移和结构提取边界；synthetic devices，不加载权重 |
@@ -495,7 +496,6 @@ for attempt in attempts:
 | `tests/test_configured_refinement.py` | 实际配置 wiring、完整候选分配、科学配置与资产变更拒绝、已有回执恢复 |
 | `tests/test_resource_admission.py` | 真实本地 broker/RPC 与合成设备采样下的容量和清理合同 |
 | `tests/test_parallel_refinement.py` | 乱序完成、有序提交、评分身份转换、raw 恢复与不重推 |
-| `tests/test_shape_complementarity.py`、`test_shape_complementarity_loss.py` | SC 精确路径及不适用输入的原实现回退 |
 | `tests/test_design_data.py`、`test_design_runtime.py` | 编码校验、损坏数据、日志回滚与进程中断 |
 
 这些文件由[同一验证入口](../../scripts/validation/release_cpu.py)分层执行：

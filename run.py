@@ -53,8 +53,10 @@ if TYPE_CHECKING:  # pragma: no cover
 from astrolabe import run_config_lifecycle
 from astrolabe.core.folding_input import snapshot_folding_inputs
 from astrolabe.evaluators.contract import EvaluationRequest
+from astrolabe.evaluators.aggregation import evaluator_aliases
 from astrolabe.evaluators.evidence import (
-    attach_evaluation_records, merge_evidence_metadata, observe_evaluation_inputs,
+    attach_evaluation_records,
+    observe_evaluation_inputs,
 )
 from astrolabe.execution_audit import EvaluationJournal, write_execution_audit
 from astrolabe.runtime_support import CloseReport, ResourceOwner, ordered_cpu_overlap
@@ -71,9 +73,9 @@ from astrolabe.core.protomer_config_parser import (
     ProtomerTypes,
     SegmentManager,
 )
-from astrolabe.decision_context import passes_stage_entry_acceptance_gate
-from astrolabe.decision_maker import Decisions
-from astrolabe.design.native_flow import native_call, native_phase
+from astrolabe.design.native_flow import (
+    native_phase,
+)
 from astrolabe.design.owner import scientific_session
 from astrolabe.design.repeats import (
     RepeatRun,
@@ -86,7 +88,6 @@ from astrolabe.graceful_shutdown import install_handlers, stop_requested
 
 from astrolabe.losses.base import LossEngine
 from astrolabe.mutators.base import build_mutators
-from astrolabe.mutators.utils import build_mutator_runtime_config
 from astrolabe.mutators.wrappers.dplm_runner import DPLMRunner
 from astrolabe.mutators.wrappers.dplm_quality_filter import (
     build_quality_filter_config,
@@ -100,37 +101,15 @@ from astrolabe.per_residue_scores import (
     per_residue_scores_enabled,
     per_residue_scores_requires_complex_poses,
 )
-from astrolabe.score_contributions import normalize_score_contributions
 from astrolabe.stage_manager import StageManager
-from astrolabe.stage_transaction import (
-    begin_active_transition_gate_attempt,
-    begin_direct_stage_entry,
-    begin_seed_transition_gate_attempt,
-    begin_stage_entry_transaction,
-    clear_transition_gate_runtime,
-    finish_active_transition_gate_decision,
-    finish_direct_stage_entry_decision,
-    finish_seed_transition_gate_decision,
-    preserve_seed_transition_source,
-    resolve_active_transition_gate_decision,
-    resolve_already_accepted_direct_stage_entry_decision,
-    resolve_seed_transition_gate_decision,
-)
 from astrolabe.reference_selection import (
     build_reference_selection,
-    select_reference_candidate,
 )
 from astrolabe.utils.base import (
     construct_standard_input,
-    extract_secondary_structure_by_proto,
-    log_mutator_sequence_changes,
     make_evaluation_runtime_config,
-    snapshot_segment_mutation_site_metrics,
-    summarize_sequence_changes,
 )
 from astrolabe.utils.log_events import (
-    build_step_outcome_message,
-    build_step_start_message,
     event_span,
     log_event,
     summarize_event_items,
@@ -401,16 +380,11 @@ def _validate_nonstandard_backend_compat(args, stage_manager) -> None:
         return
 
     evaluator_terms = getattr(args.evaluator, "evaluator_terms", None) or {}
-    default_alias = getattr(stage_manager.default_setting, "evaluator", None)
     used_aliases: set[str] = set()
-    if default_alias:
-        used_aliases.add(str(default_alias))
-    for stage_name, stage_unit in stage_manager.stage_args.items():
-        if stage_name == "default":
-            continue
-        alias = getattr(stage_unit, "evaluator", None) or default_alias
-        if alias:
-            used_aliases.add(str(alias))
+    for stage_unit in (stage_manager.default_setting, *stage_manager.stage_args.values()):
+        selection = stage_manager.resolve_stage_evaluator(stage_unit)
+        if selection is not None:
+            used_aliases.update(evaluator_aliases(selection))
 
     ligand_only = all(entry.get("kind") == "ligand" for entry in aliases.values())
     unsupported: list[str] = []
@@ -1151,6 +1125,8 @@ def apply_initializer(args, *, mutators=None):
 
 
 def _uses_alphafold3_evaluator(args, stage_manager, *, current_only=False) -> bool:
+    from astrolabe.evaluators.aggregation import evaluator_aliases
+
     evaluator = getattr(args, "evaluator", None)
     if evaluator is None:
         return False
@@ -1170,7 +1146,6 @@ def _uses_alphafold3_evaluator(args, stage_manager, *, current_only=False) -> bo
         )
 
     used_aliases: set[str] = set()
-    default_alias = getattr(stage_manager.default_setting, "evaluator", None)
 
     units = (
         [stage_manager.current_setting]
@@ -1178,19 +1153,15 @@ def _uses_alphafold3_evaluator(args, stage_manager, *, current_only=False) -> bo
         else getattr(stage_manager, "stage_args", {}).values()
     )
     for unit in units:
-        alias = getattr(unit, "evaluator", None) or default_alias
-        if alias:
-            used_aliases.add(str(alias))
+        selection = stage_manager.resolve_stage_evaluator(unit)
+        if selection is not None:
+            used_aliases.update(evaluator_aliases(selection))
         gate = getattr(unit, "transition_consistency_gate", None)
         gate_alias = getattr(gate, "evaluator", None) if gate is not None else None
-        if gate_alias:
-            used_aliases.add(str(gate_alias))
+        if gate_alias is not None:
+            used_aliases.update(evaluator_aliases(gate_alias))
 
-    if not used_aliases:
-        raise ValueError(
-            "No evaluator aliases were selected by stages; expected at least one alias."
-        )
-
+    uses_alphafold3 = False
     for alias in used_aliases:
         conf = terms.get(alias)
         if conf is None:
@@ -1204,8 +1175,8 @@ def _uses_alphafold3_evaluator(args, stage_manager, *, current_only=False) -> bo
                 f"Invalid evaluator term for alias {alias!r}: expected mapping, got {type(conf).__name__}."
             )
         if str(conf.get("_type") or "").lower() == "alphafold3":
-            return True
-    return False
+            uses_alphafold3 = True
+    return uses_alphafold3
 
 
 def calculate_token_numbers(inputs: Dict[str, "Input"]) -> Dict[str, int]:
@@ -1802,6 +1773,16 @@ class LazyEvaluatorMap(Mapping):
         with self._construction_lock:
             return tuple(self._instances.items())
 
+    def select_evaluators(self, aliases, *, stage):
+        from astrolabe.evaluators.aggregation import EvaluatorGroup
+
+        backends = {}
+        for alias in aliases:
+            if alias not in self:
+                raise ValueError(f"stages.{stage}: unknown/disabled evaluator alias {alias!r}")
+            backends[alias] = str(self._config.evaluator_terms[alias].get("_type", "")).strip().lower()
+        return EvaluatorGroup(self, backends, stage=stage)
+
 
 def load_pipeline_components(
     args,
@@ -1857,24 +1838,9 @@ def initialize_pipeline_components(args) -> Tuple[Any, Any, Any, Dict[str, "Inpu
     return load_pipeline_components(args, prepared)
 
 
-@native_phase("prepare")
-def _prepare_reference_selection_runtime(
-    evaluation_result,
-    *,
-    timing: str,
-    loss_computer: LossEngine,
-    runtime_config: Dict,
-):
-    runtime_config.pop("reference_gate_result", None)
-    evaluation_result, result = select_reference_candidate(
-        evaluation_result,
-        timing=timing,
-        loss_computer=loss_computer,
-    )
-    if result is not None:
-        runtime_config["reference_gate_result"] = result
-    return evaluation_result
-
+def _prepare_reference_selection_runtime(evaluation_result, *, timing, loss_computer, runtime_config):
+    from astrolabe.design.native_flow import _prepare_reference_selection_runtime as prepare
+    return prepare(evaluation_result, timing=timing, loss_computer=loss_computer, runtime_config=runtime_config)
 
 def _current_stage_name() -> str | None:
     try:
@@ -1907,7 +1873,7 @@ class EvaluationWorkItem:
     item_id: str
     step: int
     stage: str | None
-    evaluator_alias: str
+    evaluator_alias: str | None
     evaluator: Any
     oligo_names: list[str] | None
     inputs: Dict
@@ -1938,7 +1904,7 @@ def _build_evaluation_work_items(
     sequence_overrides=None,
     stage_override=None,
 ) -> list[EvaluationWorkItem]:
-    evaluator_alias = _evaluator_event_alias(evaluator)
+    evaluator_alias = None if evaluator is None else _evaluator_event_alias(evaluator)
     stage = _current_stage_name() if stage_override is None else stage_override
     if _should_evaluate_oligomers_incrementally(args, oligo_names, loss_computer):
         work_items = []
@@ -2290,8 +2256,51 @@ def _execution_stage_name():
     return getattr(gate, "target_stage", None) if gate is not None else _current_stage_name()
 
 
+def _evaluate_with_observability(evaluator, inputs, runtime_config, **kwargs):
+    source = getattr(evaluator, "candidate_source", None)
+    if evaluator is None or source is not None:
+        from astrolabe.design.native_core_prediction import evaluate_candidate_source
+
+        if kwargs.get("capture") is not None or kwargs.get("sample_loss"):
+            raise ValueError("A candidate source cannot supply prediction sample evidence")
+        if runtime_config.get("publish_hipae_pae"):
+            raise ValueError("A candidate source cannot supply HiPAE prediction evidence")
+        slot = _proposal_slot(runtime_config)
+        input_identity = None
+        try:
+            if slot is not None:
+                input_identity = _proposal_input_identity(
+                    observe_evaluation_inputs(inputs), inputs, evaluator=evaluator,
+                    stage=_current_stage_name(), step=kwargs["step"],
+                )
+                global_config.components.proposal_supply.verify_evaluator_input(
+                    slot["slot_id"], input_identity,
+                )
+            if source is None:
+                scores = evaluate_candidate_source(None, EvaluationRequest(inputs, runtime_config), step=kwargs["step"])
+            else:
+                with event_span(
+                    logger=logger, component="structure_source", alias=source.producer,
+                    stage=_current_stage_name(), step=kwargs["step"],
+                    oligo=_format_oligo_names(list(inputs)), detail=kwargs.get("detail"),
+                ) as span:
+                    scores = evaluate_candidate_source(source, EvaluationRequest(inputs, runtime_config), step=kwargs["step"])
+                    span.finish(artifact=_evaluation_artifact_summary(scores), result="retained_structures",
+                                artifact_count=len(scores.artifacts.sources), sample_count=len(scores.artifacts.samples))
+        except Exception as exc:
+            _record_proposal_evaluation(
+                runtime_config, status="failed", input_identity=input_identity, error=exc,
+            )
+            raise
+        _record_proposal_evaluation(
+            runtime_config, status="evaluated", input_identity=input_identity,
+        )
+        return scores
+    return _predict_with_observability(evaluator, inputs, runtime_config, **kwargs)
+
+
 @native_phase("prediction")
-def _evaluate_with_observability(*args, **kwargs):
+def _predict_with_observability(*args, **kwargs):
     return _observe_evaluation(*args, **kwargs)
 
 
@@ -2306,7 +2315,20 @@ def _observe_evaluation(
     sample_loss: bool = False,
     capture=None,
     confidence_data=None,
+    native_request=None,
 ) -> Any:
+    from astrolabe.evaluators.aggregation import EvaluatorGroup
+
+    if isinstance(evaluator, EvaluatorGroup):
+        if sample_loss or capture is not None or confidence_data is not None or _proposal_slot(runtime_config) is not None:
+            raise ValueError(
+                "Multi-Evaluator execution does not yet support sample Loss, frozen-confidence "
+                "capture or proposal-supply identity; refusing before dispatch"
+            )
+        return evaluator.evaluate(inputs, runtime_config, dispatch=lambda member, request: _observe_evaluation(
+            member, request.inputs, request.runtime_config, step=step, oligo_names=oligo_names,
+            detail=detail, native_request=request,
+        ))
     outgoing = snapshot_folding_inputs(inputs)
     # The factory assigns the configured alias. Take it from this dispatch,
     # not from the active stage or the fallback event label.
@@ -2368,16 +2390,35 @@ def _observe_evaluation(
                     request_id=invocation.invocation_id if invocation is not None else uuid4().hex,
                     data=confidence_data,
                 )
-            elif sample_loss:
-                evaluation_result = evaluator.evaluate_for_sample_loss(
-                    EvaluationRequest(outgoing, runtime_config)
-                )
-            elif any(getattr(item, "conditions", ()) for item in outgoing.values()):
-                evaluation_result = evaluator.evaluate_core(
-                    EvaluationRequest(outgoing, runtime_config)
-                ).scores
             else:
-                evaluation_result = evaluator.evaluate(outgoing, runtime_config)
+                from astrolabe.design.native_core_prediction import evaluate_live_core
+                request = native_request or EvaluationRequest(
+                    outgoing, runtime_config,
+                    request_id=invocation.invocation_id if invocation is not None else uuid4().hex,
+                )
+                core = evaluate_live_core(evaluator, request, sample_loss=sample_loss)
+                # Consume the receipt before projecting its canonical Scores.
+                log_event(
+                    logger=logger, level=logging.INFO, event="core_evaluation",
+                    component="evaluator", alias=backend_alias, stage=committed_stage, step=step,
+                    request_id=core.request_id,
+                    result_type=type(core).__name__, score_type=type(core.scores).__name__,
+                    condition_receipts=json.dumps([{
+                        "state": receipt.state, "index": receipt.index,
+                        "feature": receipt.feature.value, "status": receipt.status,
+                        "detail": receipt.detail,
+                    } for receipt in core.condition_receipts]),
+                    dispatch_receipts=json.dumps([{
+                        field.name: getattr(receipt, field.name)
+                        for field in fields(receipt)
+                    } for receipt in core.dispatch_receipts], default=str),
+                    samples=json.dumps([{
+                        "state": prediction.state,
+                        "selected": str(prediction.selected) if prediction.selected is not None else None,
+                        "native_keys": [str(sample.key) for sample in prediction.samples],
+                    } for prediction in core.predictions]),
+                )
+                evaluation_result = core.scores
         except BaseException as exc:
             if invocation is not None:
                 journal.finish(invocation, error=exc)
@@ -2448,7 +2489,8 @@ def _evaluate_trajectory_proposal(
     settings = ProposalBatchConfig.parse(args.mutator.proposal_batch)
     evaluator = stage_manager.current_evaluator
     oligos = stage_manager.current_oligo
-    if settings.dispatch_count > 1 and not evaluator.supports_candidate_input_preparation:
+    if (settings.dispatch_count > 1 and evaluator is not None
+            and not evaluator.supports_candidate_input_preparation):
         raise ValueError("Current Evaluator does not support mutator.proposal_batch.dispatch_count > 1")
     slot = _proposal_slot(runtime_config)
     if slot is None:
@@ -2607,7 +2649,8 @@ def load_or_evaluate_initial(
     sample_loss = _needs_sample_loss_evidence(loss_computer, inputs)
     if capture is not None and sample_loss:
         raise ValueError("explicit_core does not support live sample-level Loss")
-    if (capture is None and os.getenv("DEBUG") == "1"
+    if (evaluator is not None and getattr(evaluator, "candidate_source", None) is None
+            and capture is None and os.getenv("DEBUG") == "1"
             and not sample_loss and not runtime_config.get("publish_hipae_pae")):
         from astrolabe.evaluators.debug_cache import InitialDebugCache
         cache = InitialDebugCache.prepare(task_name, evaluator, args, inputs, runtime_config)
@@ -2666,787 +2709,67 @@ def load_or_evaluate_initial(
     return _finalize_evaluation_result(args, evaluation_result, loss_computer)
 
 
-@timer("mutation step")
-def execute_mutation_step(mutators, evaluation_result, runtime_config: Dict, step: int, *,
+def execute_mutation_step(mutators, evaluation_result, runtime_config, step, *,
                           record_rejection=False, ordinary_proposals=None, accepted_revision=None):
-    """Existing synchronous entrypoint; same ordered mutation implementation."""
-    from astrolabe.design.continuation import complete
-    return complete(execute_mutation_step_continuation(
-        mutators, evaluation_result, runtime_config, step, cooperative=False,
-        record_rejection=record_rejection, ordinary_proposals=ordinary_proposals,
-        accepted_revision=accepted_revision,
+    """Compatibility bridge; scientific stack owner is design.native_mutation."""
+    from astrolabe.design.native_mutation import MutationStepRequest, execute_mutation
+    return execute_mutation(MutationStepRequest(
+        mutators, evaluation_result, runtime_config, step, False,
+        record_rejection, ordinary_proposals, accepted_revision,
+    )).rejection
+
+def execute_mutation_step_continuation(mutators, evaluation_result, runtime_config, step, *,
+    cooperative=True, record_rejection=False, ordinary_proposals=None, accepted_revision=None):
+    """Compatibility bridge; scientific stack owner is design.native_mutation."""
+    from astrolabe.design.native_mutation import MutationStepRequest, execute_mutation_continuation
+    result = yield from execute_mutation_continuation(MutationStepRequest(
+        mutators, evaluation_result, runtime_config, step, cooperative,
+        record_rejection, ordinary_proposals, accepted_revision,
     ))
+    return result.rejection
+
+def _finalize_mutator_stack_pre_update(runtime_config, accepted):
+    from astrolabe.design.native_mutation import finalize_mutation_stack
+    return finalize_mutation_stack(runtime_config, accepted)
 
 
-def execute_mutation_step_continuation(
-    mutators, evaluation_result, runtime_config: Dict, step: int, *,
-    cooperative=True, record_rejection=False, ordinary_proposals=None, accepted_revision=None,
-):
-    """Execute mutation for all mutators."""
-    from astrolabe.profiling import event as profile_event
-    from astrolabe.mutators.ligandmpnn import LigandMPNNMutator
-    from astrolabe.mutators.native_daemons import NativeSequenceRunner
-    from astrolabe.design.proposal_rejection import ProposalInfeasible
-    from astrolabe.design.runtime import outcome_is_unknown
-    from astrolabe.mutation_budget import exceeded_stack_reference_budget, stack_reference_constraints
+def _handle_stage_entry(*, args, step, evaluation_result, decisions, loss_computer, runtime_config, stage_manager):
+    """Legacy bridge; StageTransaction is the sole entry/rollback owner."""
+    from astrolabe.stage_transaction import StageEntryRequest, enter_stage
+    from astrolabe.design.native_flow import native_call
+    return native_call("stage", enter_stage, StageEntryRequest(args, step, evaluation_result, decisions, loss_computer,
+        runtime_config, stage_manager, perform_evaluation, _evaluation_journal())).scores
 
-    def invoke(mutator, slot):
-        try:
-            if ordinary_proposals is not None:
-                return ordinary_proposals.mutate(
-                    mutator, global_config.design_state.mutable_protomers, evaluation_result, runtime_config,
-                    slot=slot, stage=_current_stage_name(), accepted_revision=accepted_revision,
-                )
-            return mutator.mutate(global_config.design_state.mutable_protomers, evaluation_result, runtime_config)
-        except ProposalInfeasible as error:
-            if outcome_is_unknown(error):
-                raise
-            return error
+def _initialize_optimization_state(args, loss_computer, initial_evaluation_result, stage_manager, runtime_config):
+    """Legacy caller bridge; use native_flow.initialize_optimization for new code."""
+    from astrolabe.design.native_flow import NativeInitializationRequest, initialize_optimization
+    result = initialize_optimization(NativeInitializationRequest(
+        _native_scientific_context(args, loss_computer, stage_manager, runtime_config), initial_evaluation_result,
+    ))
+    return result.decisions, result.scores
 
-    eligible = (
-        cooperative and ordinary_proposals is None and len(mutators) == 1
-        and type(mutators[0]) is LigandMPNNMutator
-        and type(mutators[0].runner) is NativeSequenceRunner
-        and mutators[0].runner.supports_cooperative_transport
-        and not runtime_config.get("mutator_stack_pre_update", False)
-        and mutators[0].predocker is None
-    )
-    if cooperative:
-        profile_event("proposal.staged" if eligible else "proposal.synchronous_fallback",
-                      mutators=[type(item).__name__ for item in mutators],
-                      staged_count=int(eligible), synchronous_fallback_count=int(not eligible),
-                      step=step, reason=None if eligible else "unsupported_mutation_stack_or_remote_runner")
-    # Never carry a prior proposal forward, including sequence-identical proposals.
-    runtime_config["generated_structure_records"] = {}
-    runtime_config.pop("vdm_pair_roles", None)
-    runtime_config.pop("vdm_pair_preview", None)
-    if len(mutators) > 1 and any(
-        getattr(mutator, "requires_exclusive_mutation", False) for mutator in mutators
-    ):
-        raise ValueError("The selected joint mutator cannot run in a mutation stack")
-    pre_update = bool(runtime_config.get("mutator_stack_pre_update", False))
-    if len(mutators) > 1 and not pre_update and any(
-        getattr(mutator, "requires_pre_update_stack", False) for mutator in mutators
-    ):
-        raise ValueError("Proton-PottsMPNN mutation stacks require explicit pre-update.")
-    secondary_structure_by_proto = extract_secondary_structure_by_proto(evaluation_result)
-    runtime_config["mutator_selector_score_contexts"] = []
-    runtime_config.pop("mutator_stack_source_sequences", None)
-    if pre_update:
-        runtime_config["mutator_stack_source_sequences"] = {
-            name: str(protomer.sequence) for name, protomer in global_config.design_state.protomers.items()
-        }
-        global_config.design_state.segment_manager.begin_pre_update_step()
-    sequence_constraints = []
-    rejection = None
-    max_entropy = runtime_config.get("mutator_stack_pre_update_max_entropy")
-    max_entropy = None if max_entropy in (None, "null", "None") else float(max_entropy)
-    for index, mutator in enumerate(mutators):
-        runtime_config = build_mutator_runtime_config(
-            step=step,
-            outprefix="test",
-            former_config=runtime_config,
-        )
-        runtime_config["current_mutator_alias"] = (
-            getattr(mutator, "alias", None)
-            or getattr(mutator, "name", None)
-            or type(mutator).__name__
-        )
-        before_sequences = {
-            name: protomer.mutated_sequence
-            for name, protomer in global_config.design_state.protomers.items()
-        }
-        with event_span(
-            logger=logger,
-            component="mutator",
-            alias=getattr(mutator, "alias", getattr(mutator, "name", mutator.__class__.__name__)),
-            stage=_current_stage_name(),
-            step=step,
-            detail=getattr(mutator, "name", mutator.__class__.__name__),
-        ) as span:
-            if eligible:
-                mutation_result = yield from mutator.mutate_continuation(
-                    global_config.design_state.mutable_protomers, evaluation_result, runtime_config,
-                )
-            elif ordinary_proposals is not None:
-                # The prepared request is the native call. Its result is
-                # applied to the request-local queue after terminal delivery.
-                mutation_result = invoke(mutator, index)
-            else:
-                mutation_result = native_call("mutation", invoke, mutator, index)
-            if isinstance(mutation_result, ProposalInfeasible):
-                rejection = mutation_result
-                span.finish(result="infeasible", reason=rejection.reason)
-                break
-            sequence_constraints.extend(stack_reference_constraints(mutator))
-            if exceeded_stack_reference_budget(
-                sequence_constraints, lambda binder: str(global_config.design_state.protomers[binder].mutated_sequence),
-            ) is not None:
-                raise ValueError("Mutation stack exceeds the original-parent reference mutation budget.")
-            from astrolabe.design.native_flow import native_generated_publication
-            from astrolabe.mutators.rfd4_types import GenerationResult
+def _decide_evaluated_optimization_state(args, loss_computer, evaluation_result, stage_manager, runtime_config, decisions, step, *, finalize_mutations=True):
+    """Legacy caller bridge; use native_flow.decide_evaluated for new code."""
+    from astrolabe.design.native_flow import NativeStepRequest, decide_evaluated
+    result = decide_evaluated(NativeStepRequest(
+        _native_scientific_context(args, loss_computer, stage_manager, runtime_config),
+        evaluation_result, decisions, step, finalize_mutations,
+    ))
+    return result.scores, result.accepted, result.stopped
 
-            attempt = f"{step}:{runtime_config['current_mutator_alias']}"
-            generated_index = None
-            if isinstance(mutation_result, GenerationResult):
-                generated_index = native_generated_publication(
-                    mutation_result, pathlib.Path(global_config.runtime_resources.out_dir) / "generated_structures",
-                    attempt=attempt,
-                )
-            if generated_index is not None:
-                runtime_config["generated_structure_records"][mutation_result.assembly] = {
-                    "step": int(step),
-                    "attempt": attempt,
-                    "index_path": str(generated_index.resolve()),
-                    "request_digest": mutation_result.generated.request_digest,
-                    "structure_digest": mutation_result.generated.structure_digest,
-                }
-            after_sequences = {
-                name: protomer.mutated_sequence
-                for name, protomer in global_config.design_state.protomers.items()
-            }
-            mutation_summary = summarize_sequence_changes(
-                before_sequences,
-                after_sequences,
-            )
-            span.finish(
-                result=(
-                    "changed"
-                    if mutation_summary["changed_positions"] > 0
-                    else "unchanged"
-                ),
-                **mutation_summary,
-            )
-        site_metrics_snapshot = snapshot_segment_mutation_site_metrics()
-        telemetry = getattr(mutator, "last_mutation_telemetry", None)
-        if telemetry is None or not isinstance(telemetry, dict):
-            telemetry = {"metrics": {}}
-        else:
-            telemetry = dict(telemetry)
-            telemetry["metrics"] = dict(telemetry.get("metrics", {}) or {})
-        if site_metrics_snapshot:
-            telemetry["site_metrics_by_proto"] = site_metrics_snapshot
-        if secondary_structure_by_proto:
-            telemetry["metrics"]["secondary_structure"] = "computed"
-            telemetry["secondary_structure_by_proto"] = secondary_structure_by_proto
-        else:
-            telemetry["metrics"].setdefault("secondary_structure", "N/A")
-        log_mutator_sequence_changes(
-            mutator.name,
-            before_sequences,
-            after_sequences,
-            telemetry=telemetry,
-        )
-        if pre_update and index < len(mutators) - 1:
-            global_config.design_state.segment_manager.preapply_pending_mutations(
-                max_entropy=max_entropy
-            )
-            if getattr(mutator, "requires_pre_update_stack", False):
-                mutator._validate_input_contract(global_config.design_state.mutable_protomers)
+def _advance_optimization_state(args, loss_computer, evaluation_result, stage_manager, runtime_config, decisions, step):
+    """Legacy caller bridge; use native_flow.advance_optimization for new code."""
+    from astrolabe.design.native_flow import NativeStepRequest, advance_optimization
+    result = advance_optimization(NativeStepRequest(
+        _native_scientific_context(args, loss_computer, stage_manager, runtime_config),
+        evaluation_result, decisions, step,
+    ))
+    return result.scores, result.accepted, result.stopped
 
-    if rejection is not None and not record_rejection:
-        raise rejection
-    return rejection
-
-
-def _finalize_mutator_stack_pre_update(runtime_config: Dict, accepted: bool) -> None:
-    if not bool(runtime_config.get("mutator_stack_pre_update", False)):
-        return
-    global_config.design_state.segment_manager.finish_pre_update_step(accepted=bool(accepted))
-    runtime_config.pop("mutator_stack_source_sequences", None)
-
-
-def _make_native_decision(decisions, *args, **kwargs):
-    return native_call("decision", decisions.make_mutation_decision, *args, **kwargs)
-
-
-def _clone_eval_result(eval_result):
-    if hasattr(eval_result, "clone"):
-        return eval_result.clone()
-    return eval_result
-
-
-def _perform_stage_reevaluation(
-    *,
-    args,
-    stage_manager,
-    stage_unit,
-    runtime_config: Dict,
-    step: int,
-    oligo: list[str],
-    loss_computer: LossEngine | None = None,
-):
-    journal = _evaluation_journal()
-    stage_name = next(
-        (name for name, unit in getattr(stage_manager, "stage_args", {}).items()
-         if unit is stage_unit),
-        None,
-    )
-    scope = journal.execution_stage(stage_name) if journal is not None else nullcontext()
-    with scope:
-        return perform_evaluation(
-            args,
-            stage_manager.resolve_stage_evaluator_instance(stage_unit),
-            runtime_config,
-            step,
-            oligo,
-            loss_computer=loss_computer,
-        )
-
-
-def _handle_transition_gate_stage_entry(
-    *,
-    args,
-    step: int,
-    decisions: Decisions,
-    loss_computer: LossEngine,
-    runtime_config: Dict,
-    stage_manager,
-    stage_entry,
-):
-    transition_plan = stage_entry.plan
-    previous_stage_result = stage_entry.previous_stage_result
-    transition_runtime = stage_entry.decision_runtime(runtime_config)
-    target_stage_name = transition_plan.target_stage_name
-
-    preserved_source = preserve_seed_transition_source(
-        transition_plan,
-        previous_stage_result=previous_stage_result,
-        out_dir=global_config.runtime_resources.out_dir,
-        step=step,
-    )
-    if transition_plan.needs_stage_reevaluation:
-        journal = _evaluation_journal()
-        scope = journal.execution_stage(target_stage_name) if journal is not None else nullcontext()
-        with scope:
-            evaluation_result = perform_evaluation(
-                args,
-                stage_manager.resolve_transition_consistency_gate_evaluator_instance(
-                    target_stage_name
-                ),
-                transition_runtime,
-                step,
-                transition_plan.target_oligo,
-            )
-    else:
-        evaluation_result = _clone_eval_result(previous_stage_result)
-
-    gate_attempt = begin_seed_transition_gate_attempt(
-        transition_runtime,
-        stage_manager,
-        transition_plan,
-        previous_stage_result=preserved_source.previous_stage_result,
-        gate_seed_scores=evaluation_result,
-        artifact_root=preserved_source.artifact_root,
-        step=step,
-    )
-    gate_result = gate_attempt.gate_result
-    metadata = gate_attempt.metadata
-    if gate_result.passed:
-        if passes_stage_entry_acceptance_gate(
-            eval_result=evaluation_result,
-            runtime_config=transition_runtime,
-            loss_computer=loss_computer,
-        ):
-            logging.info(
-                "step=%s transition_consistency_gate seed_pass score=%.5f threshold=%.5f source_stage=%s target_stage=%s",
-                step,
-                float(getattr(gate_result, "score", 0.0)),
-                float(getattr(gate_result, "threshold", 0.0)),
-                metadata["source_stage"],
-                metadata["target_stage"],
-            )
-            seed_decision = finish_seed_transition_gate_decision(
-                transition_runtime,
-                stage_manager,
-                gate_attempt,
-                evaluation_result=evaluation_result,
-                is_accepted=True,
-            )
-            evaluation_result = resolve_seed_transition_gate_decision(
-                transition_runtime,
-                seed_decision,
-                evaluate_target=lambda: _perform_stage_reevaluation(
-                    args=args,
-                    stage_manager=stage_manager,
-                    stage_unit=transition_plan.target_stage_unit,
-                    runtime_config=transition_runtime,
-                    step=step,
-                    oligo=transition_plan.target_oligo,
-                    loss_computer=loss_computer,
-                ),
-                recompute_last_score=lambda target_result: decisions.recompute_last_score(
-                    loss_computer,
-                    transition_runtime,
-                    target_result,
-                ),
-            )
-        else:
-            logging.info(
-                "step=%s transition_consistency_gate seed_reject reason=acceptance_gate score=%.5f threshold=%.5f source_stage=%s target_stage=%s",
-                step,
-                float(getattr(gate_result, "score", 0.0)),
-                float(getattr(gate_result, "threshold", 0.0)),
-                metadata["source_stage"],
-                metadata["target_stage"],
-            )
-            seed_decision = finish_seed_transition_gate_decision(
-                transition_runtime,
-                stage_manager,
-                gate_attempt,
-                evaluation_result=evaluation_result,
-                is_accepted=False,
-            )
-            evaluation_result = seed_decision.evaluation_result
-    else:
-        seed_decision = finish_seed_transition_gate_decision(
-            transition_runtime,
-            stage_manager,
-            gate_attempt,
-            evaluation_result=evaluation_result,
-            is_accepted=False,
-        )
-        evaluation_result = seed_decision.evaluation_result
-
-    return evaluation_result
-
-
-def _handle_direct_stage_entry(
-    *,
-    args,
-    step: int,
-    decisions: Decisions,
-    loss_computer: LossEngine,
-    runtime_config: Dict,
-    stage_manager,
-    stage_entry,
-    source_evaluation_result,
-):
-    transition_plan = stage_entry.plan
-    previous_stage_result = stage_entry.previous_stage_result
-    transition_runtime = stage_entry.decision_runtime(runtime_config)
-    direct_attempt = begin_direct_stage_entry(
-        stage_manager,
-        transition_plan,
-        previous_stage_result=previous_stage_result,
-        evaluate_target=lambda: _perform_stage_reevaluation(
-            args=args,
-            stage_manager=stage_manager,
-            stage_unit=transition_plan.target_stage_unit,
-            runtime_config=runtime_config,
-            step=step,
-            oligo=transition_plan.target_oligo,
-            loss_computer=loss_computer,
-        ),
-        clone_result=_clone_eval_result,
-    )
-    evaluation_result = direct_attempt.evaluation_result
-    direct_decision = finish_direct_stage_entry_decision(
-        stage_manager,
-        direct_attempt,
-        previous_stage_result=previous_stage_result,
-        evaluation_result=evaluation_result,
-        is_accepted=passes_stage_entry_acceptance_gate(
-            eval_result=evaluation_result,
-            runtime_config=transition_runtime,
-            loss_computer=loss_computer,
-        ),
-    )
-    if not direct_decision.is_accepted:
-        # The transaction cloned the source before trying the target. On
-        # rollback that clone is not a new evaluation of the accepted parent.
-        return source_evaluation_result
-    return resolve_already_accepted_direct_stage_entry_decision(
-        direct_decision,
-        recompute_last_score=lambda result: decisions.recompute_last_score(
-            loss_computer,
-            transition_runtime,
-            result,
-        ),
-    )
-
-
-@native_phase("stage")
-def _handle_stage_entry(
-    *,
-    args,
-    step: int,
-    evaluation_result,
-    decisions: Decisions,
-    loss_computer: LossEngine,
-    runtime_config: Dict,
-    stage_manager,
-):
-    journal = _evaluation_journal()
-    source_stage = getattr(stage_manager, "current_stage", None)
-    transaction = None
-    error_type = None
-    try:
-        transaction = begin_stage_entry_transaction(
-            stage_manager,
-            evaluation_result,
-            loss_computer,
-            clone_result=_clone_eval_result,
-        )
-        if transaction is None:
-            return None
-
-        if transaction.target_stage_has_gate:
-            return _handle_transition_gate_stage_entry(
-                args=args,
-                step=step,
-                decisions=decisions,
-                loss_computer=loss_computer,
-                runtime_config=runtime_config,
-                stage_manager=stage_manager,
-                stage_entry=transaction,
-            )
-
-        return _handle_direct_stage_entry(
-            args=args,
-            step=step,
-            decisions=decisions,
-            loss_computer=loss_computer,
-            runtime_config=runtime_config,
-            stage_manager=stage_manager,
-            stage_entry=transaction,
-            source_evaluation_result=evaluation_result,
-        )
-    except BaseException as exc:
-        error_type = type(exc).__name__
-        raise
-    finally:
-        if journal is not None:
-            try:
-                assessments = getattr(decisions, "assessments", ()) or ()
-                journal.transitions.append({
-                    "step": int(step), "source_stage": source_stage,
-                    "target_stage": getattr(transaction, "target_stage_name", None),
-                    "committed_stage_after": getattr(stage_manager, "current_stage", None),
-                    "gate_active_after": getattr(stage_manager, "transition_consistency_gate_context", None) is not None,
-                    "accepted_step": getattr(decisions, "last_accepted", None),
-                    "accepted_revision": assessments[-1].accepted_revision if assessments else None,
-                    "error_type": error_type,
-                })
-            except Exception as exc:
-                journal.record_error("stage_entry_observation", exc)
-                logger.exception("Could not observe stage entry; scientific outcome is preserved")
-
-
-def _initialize_optimization_state(
-    args,
-    loss_computer: LossEngine,
-    initial_evaluation_result,
-    stage_manager,
-    runtime_config: Dict,
-) -> Tuple[Decisions, Any]:
-    """Initialize the root evaluation, decisions and step-zero stage state."""
-    initial_evaluation_result = _prepare_reference_selection_runtime(
-        initial_evaluation_result,
-        timing="step0",
-        loss_computer=loss_computer,
-        runtime_config=runtime_config,
-    )
-    decisions = Decisions.create(
-        initial_evaluation_result, runtime_config, loss_computer.compute_loss
-    )
-    global_config.components.decisions = decisions
-    step0_reference_gate = runtime_config.get("reference_gate_result")
-    if bool(getattr(step0_reference_gate, "gate_active", False)):
-        if not bool(getattr(step0_reference_gate, "passed", False)):
-            decisions.row_history[-1]["accepted"] = False
-            decisions.row_history[-1]["note"] = "reference gate failed"
-            decisions.reject_initial_assessment()
-            decisions.dump_results(global_config.runtime_resources.out_dir, incremental=True)
-            raise ValueError(
-                "reference_selection step0 reference gate failed: "
-                f"reference_tmscore={getattr(step0_reference_gate, 'score', None)} "
-                f"threshold={getattr(step0_reference_gate, 'threshold', None)} "
-                f"hotspot_score={getattr(step0_reference_gate, 'hotspot_score', None)} "
-                f"hotspot_threshold={getattr(step0_reference_gate, 'hotspot_threshold', None)} "
-                f"hotspot_passed={getattr(step0_reference_gate, 'hotspot_passed', None)}"
-            )
-        decisions.dump_results(global_config.runtime_resources.out_dir, incremental=True)
-
-    evaluation_result = initial_evaluation_result
-    global_config.current_run_state.step = 0
-    initial_stage_result = _handle_stage_entry(
-        args=args,
-        step=0,
-        evaluation_result=evaluation_result,
-        decisions=decisions,
-        loss_computer=loss_computer,
-        runtime_config=runtime_config,
-        stage_manager=stage_manager,
-    )
-    if initial_stage_result is not None:
-        evaluation_result = initial_stage_result
-    runtime_config.pop("reference_gate_result", None)
-
-    if int(args.steps) <= 1:
-        decisions.dump_results(global_config.runtime_resources.out_dir, incremental=False)
-
-    return decisions, evaluation_result
-
-
-def _decide_evaluated_optimization_state(
-    args, loss_computer, evaluation_result, stage_manager, runtime_config, decisions, step,
-    *, finalize_mutations: bool = True,
-):
-    """Apply native acceptance and stage entry to an already evaluated proposal."""
-    is_accepted = False
-    try:
-        # Decision making
-        gate_active = (
-            getattr(stage_manager, "transition_consistency_gate_context", None)
-            is not None
-        )
-        if gate_active:
-            gate_attempt = begin_active_transition_gate_attempt(
-                runtime_config,
-                stage_manager,
-                evaluation_result,
-            )
-            is_early_stop, evaluation_result, is_accepted = (
-                _make_native_decision(
-                    decisions,
-                    step,
-                    evaluation_result,
-                    loss_computer,
-                    runtime_config,
-                )
-            )
-            active_decision = finish_active_transition_gate_decision(
-                runtime_config,
-                stage_manager,
-                gate_attempt,
-                step=step,
-                evaluation_result=evaluation_result,
-                is_accepted=is_accepted,
-                decisions=decisions,
-            )
-            evaluation_result = resolve_active_transition_gate_decision(
-                active_decision,
-                evaluate_target=lambda: _perform_stage_reevaluation(
-                    args=args,
-                    stage_manager=stage_manager,
-                    stage_unit=gate_attempt.plan.target_stage_unit,
-                    runtime_config=runtime_config,
-                    step=step,
-                    oligo=gate_attempt.plan.target_oligo,
-                    loss_computer=loss_computer,
-                ),
-                recompute_last_score=lambda target_result: decisions.recompute_last_score(
-                    loss_computer,
-                    runtime_config,
-                    target_result,
-                ),
-                dump_results=lambda: decisions.dump_results(
-                    global_config.runtime_resources.out_dir,
-                    incremental=False,
-                ),
-            )
-        else:
-            is_early_stop, evaluation_result, is_accepted = (
-                _make_native_decision(
-                    decisions,
-                    step,
-                    evaluation_result,
-                    loss_computer,
-                    runtime_config,
-                )
-            )
-            prefix_early_stop = bool(
-                (getattr(decisions, "scores_detail", {}) or {})
-                .get(step, {})
-                .get("prefix_early_stop_triggered", 0.0)
-            )
-            stage_entry_result = _handle_stage_entry(
-                args=args,
-                step=step,
-                evaluation_result=evaluation_result,
-                decisions=decisions,
-                loss_computer=loss_computer,
-                runtime_config=runtime_config,
-                stage_manager=stage_manager,
-            )
-            if stage_entry_result is not None:
-                evaluation_result = stage_entry_result
-                if (
-                    getattr(stage_manager, "transition_consistency_gate_context", None)
-                    is not None
-                ):
-                    is_early_stop = prefix_early_stop
-                else:
-                    scores_detail = getattr(decisions, "scores_detail", {})
-                    latest_detail = scores_detail.get(
-                        getattr(decisions, "last_accepted", None),
-                        {},
-                    )
-                    is_early_stop = bool(
-                        prefix_early_stop
-                        or getattr(
-                            loss_computer,
-                            "is_early_stopping",
-                            lambda _detail: False,
-                        )(
-                            latest_detail
-                        )
-                    )
-        return evaluation_result, is_accepted, is_early_stop
-    finally:
-        if finalize_mutations:
-            _finalize_mutator_stack_pre_update(runtime_config, accepted=is_accepted)
-
-
-def _advance_optimization_state(
-    args,
-    loss_computer: LossEngine,
-    evaluation_result,
-    stage_manager,
-    runtime_config: Dict,
-    decisions: Decisions,
-    step: int,
-) -> Tuple[Any, bool, bool]:
-    """Advance one mutation, evaluation, decision and stage-entry step."""
-    clear_transition_gate_runtime(runtime_config)
-    runtime_config.pop("reference_gate_result", None)
-    logging.info(
-        build_step_start_message(
-            step=step,
-            total_steps=args.steps,
-            stage_name=getattr(stage_manager, "current_stage", None),
-        )
-    )
-    global_config.current_run_state.step = step
-    mutation_input_scores = (
-        stage_manager.current_transition_input_scores
-        if getattr(stage_manager, "transition_consistency_gate_context", None)
-        is not None
-        and getattr(stage_manager, "current_transition_input_scores", None) is not None
-        else evaluation_result
-    )
-    # Input preparation precedes native mutation: each proposal boundary
-    # verifies the configured Predocker deliveries before building features.
-    # Sequential composition repeats preparation for the current branch;
-    # original evaluator evidence remains the Decision's accepted baseline.
-    # Mutation phase
-    is_accepted = False
-    supply = None
-    preceding_stage = stage_manager.current_stage
-    try:
-        if getattr(getattr(args, "mutator", None), "proposal_batch", None) is not None:
-            supply = global_config.components.proposal_supply
-            runtime_config["generated_structure_records"] = {}
-            runtime_config["mutator_selector_score_contexts"] = []
-            runtime_config.pop("vdm_pair_roles", None)
-            runtime_config.pop("vdm_pair_preview", None)
-            rejection = supply.stage_next(
-                args, stage_manager, mutation_input_scores, runtime_config,
-                step=step, accepted_revision=decisions.last_accepted,
-            )
-        else:
-            ordinary_proposals = global_config.build_runtime_context().components.ordinary_mutation_proposals
-            rejection = execute_mutation_step(
-                stage_manager.current_mutators, mutation_input_scores, runtime_config, step,
-                record_rejection=True, ordinary_proposals=ordinary_proposals,
-                accepted_revision=decisions.last_accepted,
-            )
-        if rejection is not None:
-            _finalize_mutator_stack_pre_update(runtime_config, accepted=False)
-            native_call("decision", decisions.reject_infeasible_proposal, step, rejection)
-            early_stop = False
-            if stage_manager.transition_consistency_gate_context is None:
-                stage_result = _handle_stage_entry(
-                    args=args, step=step, evaluation_result=evaluation_result,
-                    decisions=decisions, loss_computer=loss_computer,
-                    runtime_config=runtime_config, stage_manager=stage_manager,
-                )
-                if stage_result is not None:
-                    evaluation_result = stage_result
-                    early_stop = bool(loss_computer.is_early_stopping(
-                        decisions.scores_detail.get(decisions.last_accepted, {})
-                    ))
-            logging.info(build_step_outcome_message(
-                step=step, accepted=False, early_stop=early_stop,
-                stage_name=stage_manager.current_stage,
-            ))
-            if supply is not None and preceding_stage != stage_manager.current_stage:
-                supply.invalidate("stage_changed")
-            return evaluation_result, False, early_stop
-
-        # Evaluation phase
-        if supply is None:
-            evaluation_result = perform_evaluation(
-                args, stage_manager.current_evaluator, runtime_config, step,
-                stage_manager.current_oligo, loss_computer=loss_computer,
-            )
-        else:
-            evaluation_result = _evaluate_trajectory_proposal(
-                args, supply, stage_manager, runtime_config, step, loss_computer,
-            )
-        evaluation_result = _prepare_reference_selection_runtime(
-            evaluation_result,
-            timing="pre_accept",
-            loss_computer=loss_computer,
-            runtime_config=runtime_config,
-        )
-
-    except BaseException:
-        if supply is not None:
-            global_config.design_state.segment_manager.clear_mutations()
-            supply.invalidate()
-        _finalize_mutator_stack_pre_update(runtime_config, accepted=False)
-        raise
-
-    # Decision owns finalization once it can accept the mutation. A later
-    # stage-entry failure must not undo that already committed acceptance.
-    try:
-        evaluation_result, is_accepted, is_early_stop = _decide_evaluated_optimization_state(
-            args, loss_computer, evaluation_result, stage_manager,
-            runtime_config, decisions, step,
-        )
-    except BaseException:
-        if supply is not None:
-            # A committed Decision already moved the accepted sequence and
-            # removed its queue; clearing here cannot undo that commit.
-            global_config.design_state.segment_manager.clear_mutations()
-            supply.invalidate()
-        raise
-    if supply is not None:
-        assessments = getattr(decisions, "assessments", ()) or ()
-        assessment_id = getattr(assessments[-1], "assessment_id", None) if assessments else None
-        supply.consume_current(
-            supply.active_slot_id, step=step, accepted=is_accepted,
-            assessment_id=assessment_id,
-        )
-        if is_accepted:
-            supply.invalidate("accepted")
-        elif preceding_stage != stage_manager.current_stage:
-            supply.invalidate("stage_changed")
-        elif supply.prefetch is not None and mutation_input_scores is not evaluation_result:
-            supply.invalidate("evidence_changed")
-
-    if is_early_stop:
-        logging.info("Metrics have converged. Early stopping triggered.")
-        logging.info(
-            build_step_outcome_message(
-                step=step,
-                accepted=is_accepted,
-                early_stop=is_early_stop,
-                stage_name=getattr(stage_manager, "current_stage", None),
-            )
-        )
-    else:
-        logging.info(
-            build_step_outcome_message(
-                step=step,
-                accepted=is_accepted,
-                early_stop=is_early_stop,
-                stage_name=getattr(stage_manager, "current_stage", None),
-            )
-        )
-    return evaluation_result, is_accepted, is_early_stop
+def _native_scientific_context(args, loss_computer, stage_manager, runtime_config):
+    from astrolabe.design.native_flow import NativeScientificContext
+    return NativeScientificContext(args, loss_computer, stage_manager, runtime_config,
+                                   perform_evaluation, _evaluate_trajectory_proposal)
 
 
 def run_optimization_loop(
@@ -3463,7 +2786,6 @@ def run_optimization_loop(
     if trajectory is not None:
         return trajectory.optimize(
             loss_computer, stage_manager, runtime_config, initial_loader=initial_loader,
-            initialize=_initialize_optimization_state, advance=_advance_optimization_state,
         )
     from astrolabe.design.native_flow import run_native_optimization
 
@@ -3474,8 +2796,8 @@ def run_optimization_loop(
         runtime_config=runtime_config,
         initial_evaluation_result=initial_evaluation_result,
         initial_loader=initial_loader,
-        initialize=_initialize_optimization_state,
-        advance=_advance_optimization_state,
+        evaluate=perform_evaluation,
+        evaluate_proposal=_evaluate_trajectory_proposal,
     )
 
 
@@ -3483,7 +2805,9 @@ def _shutdown_pipeline_resources() -> CloseReport:
     """Release explicitly owned component resources once per instance."""
     try:
         owner = global_config.components.resource_owner
-    except RuntimeError:
+    except (RuntimeError, AttributeError):
+        owner = None
+    if owner is None:
         owner = ResourceOwner()
         global_config.components.resource_owner = owner
     for family in ("mutators", "evaluators", "predockers"):
@@ -3529,10 +2853,20 @@ def _propose_from_initial(args, stage_manager, runtime_config, initial_loader):
             json.dump(receipt, stream, indent=2, allow_nan=False)
             stream.write("\n")
         return
-    term = args.evaluator.evaluator_terms[stage_manager.execution_setting.evaluator]
+    from astrolabe.candidate_sources import initial_structure_scores
+    from astrolabe.evaluators.aggregation import evaluator_aliases
+    from astrolabe.evaluators.utils import _merge_conf_with_defaults
+
+    aliases = evaluator_aliases(stage_manager.execution_setting.evaluator)
+    if len(aliases) != 1:
+        raise ValueError("Non-batch --proposal-only requires one explicitly configured initial structure source")
+    alias, = aliases
+    term = args.evaluator.evaluator_terms[alias]
     if str(term["_type"]).lower() != "generated_structure":
-        raise ValueError("--proposal-only requires the generated_structure evaluator.")
-    scores = initial_loader()
+        raise ValueError("Non-batch --proposal-only requires explicit initial_structures; select the existing generated_structure source until unified source configuration is available")
+    source = _merge_conf_with_defaults(args.evaluator, "generated_structure", term, alias=alias)
+    inputs = construct_standard_input(stage_manager.current_oligo, args.seed)
+    scores = initial_structure_scores(inputs, source.initial_structures, producer=alias)
     mutators = stage_manager.current_mutators
     initial = {name: str(proto.sequence) for name, proto in global_config.design_state.protomers.items()}
     global_config.current_run_state.step = 1
@@ -3744,7 +3078,7 @@ def _run_pipeline(cfg, *, explicit_core=None) -> None:
                 raise cleanup_error
 
 
-def _cleanup_auto_managed_raw_dir(*, args, succeeded: bool) -> None:
+def _cleanup_auto_managed_raw_dir(*, args, succeeded: bool, raw_retention=None) -> None:
     if args is None:
         return
     if not getattr(args, "_raw_model_results_dir_auto_managed", False):
@@ -3760,6 +3094,16 @@ def _cleanup_auto_managed_raw_dir(*, args, succeeded: bool) -> None:
     if raw_dir is None:
         return
     raw_dir = pathlib.Path(str(raw_dir))
+    if raw_retention is not None:
+        try:
+            raw_retention.validate_cleanup(raw_dir)
+        except (OSError, ValueError) as exc:
+            logging.warning(
+                "Keeping auto-managed raw_model_results_dir=%s: native sample retention "
+                "unavailable (%s); scientific evaluation status is unchanged",
+                raw_dir, exc,
+            )
+            return
 
     marker = getattr(args, "_raw_model_results_dir_marker", None)
     if not marker:
@@ -3788,7 +3132,6 @@ def _cleanup_auto_managed_raw_dir(*, args, succeeded: bool) -> None:
         raise RawModelResultsCleanupError(
             f"Failed to delete auto-managed raw_model_results_dir: {raw_dir}"
         ) from exc
-
 
 
 @scientific_session

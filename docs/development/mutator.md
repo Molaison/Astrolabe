@@ -6,11 +6,53 @@
 
 **2026-12-05 用户决定，实施待完成：**
 
+- 合法 Position Selector 空选区跳过该 Mutator、继续其他 Mutator，并发出可定位的警告；不能回退到所有可变位点。全部无方案须明确报告，不伪造突变或分数。项目级[跳过报警规则](../repository_mental_model.md#cross-module-development-rules)及实际源码差异见 [Selector 盘点](09_selector.md#selector-empty-review-20261205)。
 - 彻底退役普通 Mutator 的 `mutator.trajectory_mode: legacy` 路径；旧配置直接报错并给出迁移建议，不静默转译。先核查调用方、配置和依赖，迁移仍需支持的能力，完成行为与恢复边界对照，再移除旧路径。历史结果读取和旧 checkpoint 跨版本恢复不是此决定的隐含承诺。
 - 移除普通 Mutator 逐步生成的 `mutation_proposals/<step>/<slot>.json`。先核查真实消费者与恢复边界，必要信息由已有权威记录承载，不为替代它而默认新增另一套逐步文件。当前实现仍生成该文件；历史运行记录不因这个决定删除。
 - MPNN 使用统一的 `_type: mpnn`，通过 `backend: nemo`、`membranempnn`、`ligandmpnn`、`solublempnn` 或 `proteinmpnn` 选择对应后端。旧入口直接报错并提示新写法，不静默转译。保留原生模型、膜条件、权重、样本和约束的差异，不把名称统一解释为科学方法等价。现状是 NeMO 已支持 `_type: mpnn` 加 `backend: nemo`，MembraneMPNN 仍是独立 `_type`，soluble 模型仍通过 `model_type` 选择；五后端统一尚未实施和验收。
 - 引导式 MembraneMPNN 通过同一 `membranempnn` 后端的额外参数表达，与原生膜标签用法共用后端入口。保留原生膜条件和引导式的参考、组成筛选及完整样本语义；未启用引导时不得引入组成筛选或额外采样。
 - 双目标及多状态方式并入通用 MPNN 配置，由同一个模式参数选择 Far apart 原生联合推理、对各状态分别推理并按共享 identity 合并概率，或按共享 identity 合并条件 logits 后采样。归档 soluble 权重的 Far apart 路径也在保留范围；三种模式的采样、条件和输出不等价，迁移时保留原有方法并逐后端验收，未支持的组合在派发前明确拒绝。本段描述目标而不是已实现能力。
+
+<a id="mutator-input-selector-audit-20261205"></a>
+### 逐 Mutator：序列、结构与 Selector 一致性（2026-12-05，只读盘点）
+
+用户要求逐个核对序列可见性、结构来源与 Selector，不改代码。本表以本地 `main@9aad42c2` 的 [`base.py` 工厂注册](../../astrolabe/mutators/base.py)及实际准备路径为范围，斜杠分隔的旧名都是现有入口，不表示迁移后保留。表述是源码事实或限定范围内的推断，**不代表已经运行或已接入新 alias**；显式 proposal batch、普通 Trial、参考 gate 与原生后端还须分别验收。`proto.sequence` 是当时 segment 物化后的序列；普通 stack 的 `stack_pre_update` 是整体开关，不是每个 Mutator 已有自己的上游序列可见性参数。
+
+| 已注册入口 | 当前序列、结构与选区的实际关系；迁移要点 |
+| --- | --- |
+| [`mcmc`](../../astrolabe/mutators/random_substitution.py) | 原生随机替换不要求结构，使用当时 protomer 序列；`prepare_exclude_sites` 的位置 selector 可以依赖传入的结构/评分。普通调用未关闭该 helper 的历史空选区回退，显式 mapping 例外；要统一为空选区报警并跳过，不能把序列模型误认为其 Selector 永远不需要结构。 |
+| [`pore_blocker_mcmc`](../../astrolabe/mutators/random_substitution.py) | MCMC 的孔道模式，必须指定选区；按激活日程和本次孔道结构选择，并明确关闭全可变位置回退。结构或日程变化会影响选区，不能只因序列相同复用。 |
+| [`xmix`](../../astrolabe/mutators/x_mix.py) | 从当前 `proto.sequence` 和可编辑位点采样 X/指定字母；原生替换不需要结构，但配置的 selector 可能需要，且普通路径调用共享 helper。不要与 Initializer 模式共享状态或改变样本含义。 |
+| [`esm2`](../../astrolabe/mutators/esm2.py) | 用当前蛋白序列及 selector 排除位点构造掩码序列；原生前向不需要结构，但 selector 可用结构。多 Mutator 时仍要让序列掩码、已占位点和本 alias 的可见性一致。 |
+| [`esm3`](../../astrolabe/mutators/esm3.py) | 当前适配器构造掩码序列 prompt，再提取序列概率；不能因 ESM3 模型具备其他潜在模态就声称当前路径消费坐标。选区可依赖 evaluation，掩码与本 alias 所见序列要同源。 |
+| [`dplm`](../../astrolabe/mutators/dplm.py) | 从当前蛋白序列、selector 排除位点和预算构建序列生成输入，输出完整样本；原生模型不需要结构，但 selector 可以。初始化角色与 Mutator 的序列条件、样本和运行 owner 要单独绑定。 |
+| [`ligandmpnn`](../../astrolabe/mutators/ligandmpnn.py)、`mpnn` 的 probability 及相应 Ligand/soluble/protein 权重 | 准备主结构、可选 supplemental 结构、固定/对称位点与 selector；通用 `BaseMutator` 可先准备 Predocker。普通旧字符串 selector 空集可能回退。原生结构解析所见的残基、工作序列和坐标须逐模式验证，不能因统一后端名断言都消费相同的工作序列。 |
+| [`grouped_ligandmpnn`](../../astrolabe/mutators/ligandmpnn.py) | 复用 Ligand 结构和 selector 输入，按共享 protomer 分组多个状态；每个状态的来源及可编辑 identity 必须对齐，不能按同序列猜共享关系。 |
+| [`ProteinMPNN`](../../astrolabe/mutators/proteinmpnn.py) | ProteinMPNN 的现有适配继承 Ligand 结构/固定位置准备，模型权重不同；不能把同一入口内的不同权重当作相同输出或不同坐标可自动配对。 |
+| [`MultistateProteinMPNN` / `multistate_proteinmpnn`](../../astrolabe/mutators/proteinmpnn.py) 与 `FarApartTiedMultitargetLigandMPNN` / `far_apart_tied_multitarget_ligandmpnn` | 走多状态布局、坐标与状态权重，并在同步位置上形成联合输入；沿继承的结构和 selector 边界核对每状态实际顺序、映射及正负状态。Far apart 旧入口调用对应 tied 变体；不可把其联合推理当各状态概率平均。 |
+| [`mpnn` 的 logits 模式](../../astrolabe/mutators/mpnn_logits.py) | 继承结构/selector 准备，额外构造各链条件序列；proposal 的 `compute_proposal(..., working_sequences=...)` 已有显式工作序列入口，但普通入口与不同后端不因此自动具备独立可见性。按共享 Segment 校验残基，不改变已确定的 logits 科学口径。 |
+| [`nemo`](../../astrolabe/mutators/nemo.py)，含当前 `mpnn.backend: nemo` | 仅一个活动骨架装配和可设计蛋白链，selector 转成 editable mask，关闭空集回退；传递 `proto.sequence` 和坐标。其 [runner](../../astrolabe/mutators/wrappers/nemo_runner.py) 校验坐标链序列与 parent 一致；当前普通 stack 标记 exclusive，不能与别的 Mutator 直接串联。 |
+| 引导式 [`membranempnn`](../../astrolabe/mutators/membranempnn.py) | 单装配/蛋白链，当前序列必须与坐标残基一致；还从结构、膜参考、表面和深度求可编辑位置，与 selector 求交。当前普通 stack 标记 exclusive；不能将引导模式的选择/组成约束误当作所有原生膜标签模型行为。 |
+| [`dynamicmpnn`](../../astrolabe/mutators/dynamicmpnn.py) | 使用 Ligand helper 准备结构、固定位置和 selector，再送**独立 DynamicMPNN runner** 进行多个同步构象联合推理；其 Predocker owner 也是 helper。每一状态和共享位点都要绑定，不能仅改外层 alias 就声称工作序列及结构均已统一。 |
+| [`nampnn`](../../astrolabe/mutators/na_mpnn.py) | 当前 protomer 序列与选定坐标用于构建蛋白/RNA/DNA 物理链轴，selector 约束位点；需要明确的链/残基映射，且当前要求不同物理链有独立 protomer。普通和提案准备均有不同代码路径，逐路径核对 Predocker 和来源。 |
+| [`esmif`](../../astrolabe/mutators/esm_if1.py) | 以选定结构的 N/CA/C 坐标及当前序列的固定位置构造条件输入；selector 输出影响固定位置，不能只核对序列长度就认定结构/位置身份一致。其结构可以经过 Predocker。 |
+| [`carbondesign`](../../astrolabe/mutators/carbondesign.py) | 根据结构准备单链输入、模型返回概率后再用 selector 冻结位置；普通路径缺结构或模型时有警告并跳过。`BaseMutator` 的 input 准备可传 Predocker 结果，但 output 阶段又收到原 evaluation：如果 selector 依赖被 Predocker 改变的几何，模型与 selector 可能读不同结构；这是静态调用链推断，尚未复现。批次路径与普通路径需分别核对。 |
+| [`motifbreaker`](../../astrolabe/mutators/motif_breaker.py) | 读取结构二级结构及 `helix_selector`/`loop_selector` 生成 motif 编辑。普通类在初始化保存 `position_selector`，本文件的普通 prepare/output 没有消费它；[`proposal_batch._motif_proposal`](../../astrolabe/mutators/proposal_batch.py) 则显式应用该 selector。普通路径可否突破所配置选区需真实入口复现；迁移要消除两条路径差异，不静默忽略通用 selector。 |
+| [`rfd4`](../../astrolabe/mutators/rfd4.py) | 从当前装配序列与 `evaluation_scores.complex_paths` 构造联合生成请求，严格检查结构链序列与输入一致；常规局部生成读取 selector，但 variable reconstruction 目前明确拒绝 `position_selector`。该类覆写 `mutate()`，不能仅凭通用 `BaseMutator` 的 Predocker 包装推断它已支持相同结构来源；当前 ordinary stack 也标记 exclusive。 |
+| [`proton_pottsmpnn` / `Proton-PottsMPNN`](../../astrolabe/mutators/proton_pottsmpnn.py) | 当前序列、结构、可变掩码和 selector 形成联合完整提案，并对 binder、链映射、共享/固定等设置专门校验；普通多 Mutator stack 要求 pre-update。能量属于原方案及其输入状态，不能自动移给后续改变后的最终序列。 |
+| [`vdm_pair`](../../astrolabe/mutators/vdm.py) | 读取指定复合物、当前序列、坐标与 selector，并校验结构序列、binder 和位置映射；输出耦合编辑及 preview 结构。此 preview 与该方案是同一来源，后续消费不得配到其他候选。 |
+| [`vdm_ligand`](../../astrolabe/mutators/vdm_ligand.py) | 当前要求一条蛋白受体和固定 CCD 配体，selector 作用于受体位置；同时维护配体原子/共价约束。普通 stack 标记 exclusive，输出结构、位置及序列不得随意拆配。 |
+| [`vdm_proton`](../../astrolabe/mutators/vdm_proton.py) | 继承 Proton 的输入与 selector，并额外要求当前 `vdm_pair` roles/preview 或显式 packet；preview 坐标、配对身份、原始结构和工作序列要一起核对，不能自动用其他候选的 preview。 |
+
+**范围核对：**上述覆盖 `base.py` 中 27 个工厂装饰器（大小写/下划线旧别名合并显示）。当前 [`mutator_implementation`](../../astrolabe/mutator_config.py) 还将 `mpnn.backend` 的 `dynamicmpnn`、`nampnn`、`proton_pottsmpnn` 映射到各自工厂；它们当前使用的输入仍按上表对应独立后端核对，不因此改变用户选择的五后端目标或推断不同模型已归并。[`surfpro.py`](../../astrolabe/mutators/surfpro.py) 与 [`surfdesign.py`](../../astrolabe/mutators/surfdesign.py) 虽有类，但在 `mutator_config.py` 被明确禁用、不是可直接使用的已注册入口；[`nucleic_acid_design.py`](../../astrolabe/mutators/nucleic_acid_design.py) 是存在的类但本工厂清单未登记。不能因文件存在就当作已启用能力，也不能据此自行删除。
+
+**共同迁移问题：**① 为每个 Mutator 的上游序列可见性绑定同一份有效工作状态，并分别传给 selector、原生模型和结果对账；② 将所选结构 alias、Predocker 交付、Selector 使用的坐标和模型实际读取坐标同时核对；③ 保留联合样本及共享 Segment 身份；④ 对不支持的输入/模式在能确定时 fail fast，不静默替换模型、结构或未显式请求的预测；⑤ 用户已决定空选区跳过并报警，普通/批次/专用入口都要接入。NeMO、膜引导、RFD4、vdM-ligand 的 ordinary exclusive 标志与多 Mutator 目标存在明确差距，能否解除须逐后端验证原生预算、联合性及源数据，不能简单删除保护。
+
+**示例：**前一个序列 Mutator 将 A10 由 A 改为 V，后一个 NeMO 配置为读取前面的工作序列，但所选父结构 A10 仍为 A。当前 NeMO runner 发现序列与结构不一致会拒绝；RFD4 和引导膜后端也有明确的一致性检查。用户已纠正先前决定：目标行为不是因为这个不一致直接报错，而是先将所选结构同步为包含 A10V 的派生结构，再交给下游 Mutator 和默认 Selector。当前不支持的组合、无法安全映射或同步失败时仍明确报错，不得悄悄改用旧序列、伪造坐标或当成候选科学拒绝。
+
+**用户决定，待实施：**（1）Mutator 显式选择 Vina/RFD4 等输入结构时，依赖结构的 Selector 默认跟随同一份实际输入；可显式指定其他 selector 结构来源，两者各自核验并绑定。（2）Mutator 配置为看见上游序列时，若所选结构的序列落后，直接在该结构上应用对应修改，交付与工作序列一致的**派生结构**；此前“默认仅报错、不自动适配”的选择已由用户更正。没有看见上游序列的 Mutator 仍按其允许的序列和所选结构绑定，不能把其他分支编辑带入。此操作不是新结构预测，不把父预测的置信度重标给派生结构；不静默触发 AF3 等额外预测，不改写原始结构或已接受父状态。
+
+**直接改结构的实现线索与边界：**[`mutate_structure_to_sequence`](../../astrolabe/posthoc/rosetta_direct_channel.py) 已有 PyRosetta `MutateResidue` 的结构按序列修改路径；[`_thread_worker`](../../astrolabe/losses/ph_binding_endpoint.py) 在特定 posthoc 场景使用 `SimpleThreadingMover`，仅替换修改位点的侧链并保留主链和未编辑原子，且明确检查二硫键。这是已有实现线索，不表示任何一种方法已是 Mutator 通用入口或支持全部化学状态。应先检查位点/链与共享 Segment 映射、旧新氨基酸、固定/PTM/共价和配体约束，按后端真实需要生成正确残基与原子；保持未修改部分，避免将仅改残基名当作正确结构。同步产物绑定原结构、工作分支、应用的编辑和实际方法，在 Selector/Mutator 消费前核对序列与坐标；不支持的约束或无法可靠同步时显式拒绝。是否保留骨架、如何处理侧链构象和依赖后端的额外条件是待设计及逐后端验收，不把 posthoc 方法直接宣称为已验证的通用解。
 
 ### 普通提案请求与结果应用
 

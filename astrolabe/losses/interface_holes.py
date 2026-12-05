@@ -85,6 +85,7 @@ def native_interface_holes_details(pose, chains_a, chains_b, distance=10.0, *, s
 
 
 @loss_registry.register(
+    result_scope="object",
     name="interface_holes",
     description="Native full-pose HolesFilter score over both sides of a protein interface; lower is better",
     required_params=["protomer_a", "protomer_b"],

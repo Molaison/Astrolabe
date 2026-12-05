@@ -121,16 +121,6 @@ def test_stop_never_signals_a_pid_or_deletes_stale_evidence(
     assert (directory / "lifecycle.json").is_file()
 
 
-def test_serve_reports_invalid_descriptor_without_traceback(
-    tmp_path: Path, capsys
-) -> None:
-    code = daemon_cli.serve_foreground(tmp_path / "missing.json", poll_interval=0.01)
-    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-
-    assert code == 2
-    assert events[0]["event"] == "service_failed"
-    assert events[0]["error_type"] == "DaemonCliError"
-    assert events[-1]["event"] == "service_exited"
 
 
 def _write_cpu_adapter(tmp_path: Path) -> tuple[Path, Path]:

@@ -838,6 +838,8 @@ def _record_audit(eval_result, oligo_name: str, audit: Mapping[str, Any]) -> Non
         "runner_config",
     ],
     supports_oligomer_specific=True,
+    result_scope="object",
+    # Neutral/release are normalized scores; unpaired is a raw residue count.
 )
 def ph_core_network(
     eval_result,

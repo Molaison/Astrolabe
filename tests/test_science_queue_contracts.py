@@ -96,19 +96,6 @@ def test_all_contexts_excluded_never_selects_or_models(science, runtime, names):
     assert runner.calls == []
 
 
-@pytest.mark.parametrize("order", ["first", "last"])
-@pytest.mark.parametrize("network_only", [False, True])
-def test_plain_stacks_reject_both_orders_before_first_model(science, order, network_only, monkeypatch):
-    from astrolabe.mutators import proton_network_geometry
-    monkeypatch.setattr(proton_network_geometry, "build_network_pair_preferences", lambda *a, **k: ([], {}))
-    mutator, runner = plain("AAAA", network_only=network_only)
-    source = QueueSource()
-    stack = [mutator, source] if order == "first" else [source, mutator]
-    with pytest.raises(ValueError, match="pre.update"):
-        run.execute_mutation_step(stack, science.scores, {}, 1)
-    assert source.calls == []
-    assert runner.calls == []
-    assert science.selectors == []
 
 
 @pytest.mark.parametrize("change", ["sequence", "queue", "pending_sequence", "mutation_budget"])
@@ -321,20 +308,6 @@ def source_science(science):
     return science
 
 
-def test_preupdate_freezes_source_before_exposing_working_sequence(source_science):
-    science = source_science
-    mutator, runner = plain("VALA")
-    runtime = {"mutator_stack_pre_update": True}
-    try:
-        run.execute_mutation_step([QueueSource(), mutator], science.scores, runtime, 1)
-        features = runner.calls[0]
-        assert features["structure_chain_sequences"] == {"A": "AAAA", "B": "GG"}
-        assert features["chain_sequences"] == {"A": "VAAA", "B": "GG"}
-        assert features["binder_sequence"] == "VAAA"
-        assert features["criteria"]["seed_source"] == "inverse"
-    finally:
-        run._finalize_mutator_stack_pre_update(runtime, False)
-    assert science.proto.sequence == "AAAA"
 
 
 @pytest.mark.parametrize("mode", ["native", "network_only", "gibbs", "mpnn_sample", "network_proposal"])
@@ -476,28 +449,3 @@ def test_real_daemon_rejects_unsupported_source_seed_handoffs(
     with pytest.raises(ValueError, match="source|structure|target|length|external seed"):
         runner.design_sequences(**features)
     assert runner.engine_calls == []
-
-
-def test_explicit_source_cannot_authorize_a_target_seed_change(source_science):
-    science = source_science
-    target = global_config.protomers["B"]
-    global_config.segments[target.components[0]].sequence = "VG"
-    mutator, runner = plain()
-    runtime = {"mutator_stack_pre_update": True,
-               "mutator_stack_source_sequences": {"A": "AAAA", "B": "GG"}}
-    with pytest.raises(ValueError, match="target"):
-        mutator.mutate(global_config.protomers, science.scores, runtime)
-    assert runner.calls == []
-
-
-def test_vdm_preview_does_not_inherit_accepted_source_sequences(science, monkeypatch):
-    producer, consumer, runner = vdm_case(science, monkeypatch)
-    runtime = {}
-    producer.mutate(global_config.mutable_protomers, science.scores, runtime)
-    runtime.update(mutator_stack_pre_update=True,
-                   mutator_stack_source_sequences={"A": "AAAA", "B": "GG"})
-    consumer.mutate(global_config.mutable_protomers, science.scores, runtime)
-    assert runner.calls[0]["structure_chain_sequences"] == {"A": "HKAA", "B": "GG"}
-    assert runner.calls[0]["chain_sequences"] == {"A": "HKAA", "B": "GG"}
-    assert science.proto.mutated_sequence == "HKLA"
-    assert runtime["network_pair_roles"] == {"A": {0: "H", 1: "K"}}

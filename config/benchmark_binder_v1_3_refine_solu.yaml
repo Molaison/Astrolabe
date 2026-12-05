@@ -39,12 +39,13 @@ mutator:
   selector_expression: null
   mutator_terms:
     LigandMPNN_itf:
-      _type: LigandMPNN
+      _type: mpnn
+      backend: ligandmpnn
       temperature: 0.5
       position_selector: "interface(interface_distance=10.0)"
     LigandMPNN_noitf:
-      _type: LigandMPNN
-      model_type: soluble_mpnn
+      _type: mpnn
+      backend: solublempnn
       temperature: 0.3
       position_selector: "surface(backend='rosetta') and not interface(interface_distance=10.0)"
     dplm:

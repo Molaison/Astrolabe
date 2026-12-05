@@ -7,6 +7,7 @@ from pyrosetta.rosetta.core.pose import get_chain_from_chain_id
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
 from astrolabe.evaluators.utils import ComplexPoses
 from astrolabe.selectors.base import PositionSelector
+from astrolabe.selectors.structure import require_bfactor_measurement
 
 
 class BFactorPositionSelector(PositionSelector):
@@ -22,12 +23,12 @@ class BFactorPositionSelector(PositionSelector):
         super().__init__(complex_poses, merge=merge)
 
     def select_positions(self, **kwargs):
-
         self.sites = self.bfactor_selector(
             self.complex_poses.poses,
             self.lower_bound,
             self.upper_bound,
             self.merge_func,
+            complex_paths=getattr(self.complex_poses, "complex_paths", None),
         )
         return self.sites
 
@@ -41,10 +42,16 @@ class BFactorPositionSelector(PositionSelector):
         return lower_bound, upper_bound
 
     def bfactor_selector(
-        self, poses,  lower_bound=0.0, higher_bound=1.0, merge_func=np.any
+        self, poses, lower_bound=0.0, higher_bound=1.0, merge_func=np.any, *, complex_paths=None,
     ):
+        if complex_paths is None or not set(poses) <= complex_paths.keys():
+            raise ValueError(
+                "B-factor selector requires source coordinate paths; Pose-only inputs "
+                "cannot establish whether confidence was invalidated by structure synchronization"
+            )
         proto2bfactor = defaultdict(list)
         for oligo_name, pose in poses.items():
+            require_bfactor_measurement(complex_paths[oligo_name], assembly=oligo_name)
             bfactor_sele = (
                 pyrosetta.rosetta.core.select.residue_selector.BFactorSelector()
             )

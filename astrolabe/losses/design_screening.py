@@ -16,6 +16,7 @@ import numpy as np
 from astrolabe.losses.base import loss_registry
 from astrolabe.selectors.measurement import CoordinateSelection, pose_residue_indices, whole_chain_selector
 from astrolabe.selectors.selection import AtomName
+from astrolabe.selectors.structure import require_bfactor_measurement
 from astrolabe.utils.pyrosetta_init import ensure_pyrosetta_initialized
 
 
@@ -46,9 +47,11 @@ def _to_pdb_path(structure_path: Path) -> Path:
     return Path(f.name)
 
 
-def _mean_or_zero(values: Iterable[float]) -> float:
+def _mean_bfactor_values(values: Iterable[float]) -> float:
     values = list(values)
-    return float(sum(values) / len(values)) if values else 0.0
+    if not values:
+        raise ValueError("No atom B-factor observations are available for the requested region")
+    return float(sum(values) / len(values))
 
 
 def _all_chains_in_structure(path: Path) -> list[str]:
@@ -58,7 +61,8 @@ def _all_chains_in_structure(path: Path) -> list[str]:
     return []
 
 
-def _mean_bfactor(path: Path, *, chain_ids: Optional[set[str]] = None) -> float:
+def _mean_bfactor(path: Path, *, chain_ids: Optional[set[str]] = None, evaluation=None, assembly=None) -> float:
+    require_bfactor_measurement(path, evaluation=evaluation, assembly=assembly)
     st = _load_biopython_structure(path)
     b: list[float] = []
     for model in st:
@@ -66,38 +70,39 @@ def _mean_bfactor(path: Path, *, chain_ids: Optional[set[str]] = None) -> float:
             if chain_ids is not None and str(chain.id) not in chain_ids:
                 continue
             for atom in chain.get_atoms():
-                try:
-                    b.append(float(atom.bfactor))
-                except Exception:
-                    continue
+                b.append(float(atom.bfactor))
         break
-    return _mean_or_zero(b)
+    return _mean_bfactor_values(b)
 
 
 @loss_registry.register(
     name="bfactor_mean",
+    result_scope="object",
     description="Mean B-factor over all atoms (common pLDDT proxy for structure files)",
     supports_oligomer_specific=True,
 )
 def bfactor_mean(eval_result):
-    return {name: _mean_bfactor(Path(eval_result.artifacts.structures[name])) for name in eval_result.names}
+    return {name: _mean_bfactor(Path(eval_result.artifacts.structures[name]), evaluation=eval_result, assembly=name)
+            for name in eval_result.names}
 
 
 @loss_registry.register(
     name="bfactor_mean_norm",
+    result_scope="object",
     description="Mean B-factor normalized to [0,1] assuming 0..100 scale",
     supports_oligomer_specific=True,
 )
 def bfactor_mean_norm(eval_result):
     scores = {}
     for name in eval_result.names:
-        mean = _mean_bfactor(Path(eval_result.artifacts.structures[name]))
+        mean = _mean_bfactor(Path(eval_result.artifacts.structures[name]), evaluation=eval_result, assembly=name)
         scores[name] = float(mean / 100.0) if mean > 1.5 else float(mean)
     return scores
 
 
 @loss_registry.register(
     name="plddt_mean_norm",
+    result_scope="object", unit="fraction",
     description="Alias for mean pLDDT in [0,1] (model-native per-residue pLDDT)",
     supports_oligomer_specific=True,
 )
@@ -108,6 +113,7 @@ def plddt_mean_norm(eval_result):
 
 @loss_registry.register(
     name="plddt_mean",
+    result_scope="object", unit="fraction",
     description="Alias for mean pLDDT (same as plddt_mean_norm in this codebase)",
     supports_oligomer_specific=True,
 )
@@ -118,6 +124,7 @@ def plddt_mean(eval_result):
 # BindCraft uses average binder-chain pLDDT >= 0.8 (as B-factor-derived proxy in many pipelines).
 @loss_registry.register(
     name="bindcraft_binder_plddt_norm",
+    result_scope="object",
     description="BindCraft-aligned binder pLDDT normalized to [0,1] from B-factors",
     required_params=["binder_chain"],
     supports_oligomer_specific=True,
@@ -125,7 +132,8 @@ def plddt_mean(eval_result):
 def bindcraft_binder_plddt_norm(eval_result, binder_chain: str):
     scores = {}
     for name in eval_result.names:
-        mean = _mean_bfactor(Path(eval_result.artifacts.structures[name]), chain_ids={str(binder_chain)})
+        mean = _mean_bfactor(Path(eval_result.artifacts.structures[name]), chain_ids={str(binder_chain)},
+                             evaluation=eval_result, assembly=name)
         scores[name] = float(mean / 100.0) if mean > 1.5 else float(mean)
     return scores
 
@@ -137,33 +145,40 @@ def bindcraft_binder_plddt_norm(eval_result, binder_chain: str):
 
 @loss_registry.register(
     name="halludesign_plddt",
+    result_scope="object",
     description="HalluDesign-aligned average B-factor over all atoms (pLDDT proxy)",
     supports_oligomer_specific=True,
 )
 def halludesign_plddt(eval_result):
-    return {name: _mean_bfactor(Path(eval_result.artifacts.structures[name])) for name in eval_result.names}
+    return {name: _mean_bfactor(Path(eval_result.artifacts.structures[name]), evaluation=eval_result, assembly=name)
+            for name in eval_result.names}
 
 
 @loss_registry.register(
     name="halludesign_plddt_chain_A",
+    result_scope="object",
     description="HalluDesign-aligned average B-factor over chain A (pLDDT proxy)",
     supports_oligomer_specific=True,
 )
 def halludesign_plddt_chain_A(eval_result):
-    return {name: _mean_bfactor(Path(eval_result.artifacts.structures[name]), chain_ids={"A"}) for name in eval_result.names}
+    return {name: _mean_bfactor(Path(eval_result.artifacts.structures[name]), chain_ids={"A"},
+                              evaluation=eval_result, assembly=name) for name in eval_result.names}
 
 
 @loss_registry.register(
     name="halludesign_plddt_chain_B",
+    result_scope="object",
     description="HalluDesign-aligned average B-factor over chain B (pLDDT proxy)",
     supports_oligomer_specific=True,
 )
 def halludesign_plddt_chain_B(eval_result):
-    return {name: _mean_bfactor(Path(eval_result.artifacts.structures[name]), chain_ids={"B"}) for name in eval_result.names}
+    return {name: _mean_bfactor(Path(eval_result.artifacts.structures[name]), chain_ids={"B"},
+                              evaluation=eval_result, assembly=name) for name in eval_result.names}
 
 
 @loss_registry.register(
     name="halludesign_key_res_plddt",
+    result_scope="object",
     description="HalluDesign-aligned key-region pLDDT (mean protein atom B-factors within cutoff of ligand/binder atoms; duplicates allowed)",
     required_params=["protein_chain"],
     optional_params=["ligand_chains", "cutoff"],
@@ -179,6 +194,7 @@ def halludesign_key_res_plddt(
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
         path = Path(eval_result.artifacts.structures[oligo_name])
+        require_bfactor_measurement(path, evaluation=eval_result, assembly=oligo_name)
         pdb_path = _to_pdb_path(path)
         st = _load_biopython_structure(pdb_path)
 
@@ -198,14 +214,14 @@ def halludesign_key_res_plddt(
                 if cid in target_chain_ids:
                     for atom in chain.get_atoms():
                         prot_atoms.append(np.asarray(atom.coord, dtype=np.float64))
-                        prot_b.append(float(getattr(atom, "bfactor", 0.0)))
+                        prot_b.append(float(atom.bfactor))
                 elif cid in ligand_chain_ids:
                     for atom in chain.get_atoms():
                         lig_atoms.append(np.asarray(atom.coord, dtype=np.float64))
             break
 
         if not prot_atoms or not lig_atoms:
-            scores[oligo_name] = 0.0
+            logging.warning("halludesign_key_res_plddt unavailable for %s: requested protein or partner atoms are absent", oligo_name)
             continue
 
         prot_tree = cKDTree(np.stack(prot_atoms, axis=0))
@@ -214,7 +230,10 @@ def halludesign_key_res_plddt(
             idxs = prot_tree.query_ball_point(lig, r=float(cutoff))
             # duplicates allowed across ligand atoms
             b_factors_near.extend(prot_b[i] for i in idxs)
-        scores[oligo_name] = _mean_or_zero(b_factors_near)
+        if not b_factors_near:
+            logging.warning("halludesign_key_res_plddt unavailable for %s: no atom B-factors within the requested cutoff", oligo_name)
+            continue
+        scores[oligo_name] = _mean_bfactor_values(b_factors_near)
     return scores
 
 
@@ -296,6 +315,7 @@ def _run_odesign_tmscore(structure_a: Path, structure_b: Path, *, tmscore_bin: P
 
 @loss_registry.register(
     name="odesign_tmscore",
+    result_scope="object",
     description="ODesign TM-score (shells out to upstream TMscore.cpp; requires reference_structure)",
     required_params=["reference_structure"],
     optional_params=["tmscore_cpp", "tmscore_bin"],
@@ -425,6 +445,7 @@ def _pxdesign_binder_align_and_calculate_rmsd(
 
 @loss_registry.register(
     name="complex_rmsd",
+    result_scope="object", unit="angstrom",
     description="PXDesignBench-style CA-only Kabsch RMSD over all chains (requires reference_complex)",
     required_params=["reference_complex"],
     supports_oligomer_specific=True,
@@ -435,12 +456,16 @@ def complex_rmsd(eval_result, reference_complex: str):
     for oligo_name in eval_result.names:
         pred = Path(eval_result.artifacts.structures[oligo_name])
         v = _pxdesign_align_and_calculate_rmsd(pred, ref)
-        scores[oligo_name] = float(v) if v is not None else 1e6
+        if v is None:
+            logging.warning("complex_rmsd unavailable for %s: fewer than three corresponding C-alpha atoms", oligo_name)
+            continue
+        scores[oligo_name] = float(v)
     return scores
 
 
 @loss_registry.register(
     name="binder_rmsd",
+    result_scope="object", unit="angstrom",
     description="PXDesignBench-style CA-only RMSD for binder_unbound_structure vs binder chain in reference_complex",
     required_params=["binder_unbound_structure", "reference_complex", "binder_chain"],
     supports_oligomer_specific=True,
@@ -451,12 +476,16 @@ def binder_rmsd(eval_result, binder_unbound_structure: str, reference_complex: s
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
         v = _pxdesign_binder_align_and_calculate_rmsd(binder_unbound, ref, chain_id=str(binder_chain))
-        scores[oligo_name] = float(v) if v is not None else 1e6
+        if v is None:
+            logging.warning("binder_rmsd unavailable for %s: binder C-alpha atoms do not correspond to the reference chain", oligo_name)
+            continue
+        scores[oligo_name] = float(v)
     return scores
 
 
 @loss_registry.register(
     name="binder_bound_unbound_binder_rmsd",
+    result_scope="object", unit="angstrom",
     description="PXDesignBench-style CA-only RMSD for binder_unbound_structure vs binder chain in predicted complex",
     required_params=["binder_unbound_structure", "binder_chain"],
     supports_oligomer_specific=True,
@@ -467,7 +496,10 @@ def binder_bound_unbound_binder_rmsd(eval_result, binder_unbound_structure: str,
     for oligo_name in eval_result.names:
         pred = Path(eval_result.artifacts.structures[oligo_name])
         v = _pxdesign_binder_align_and_calculate_rmsd(binder_unbound, pred, chain_id=str(binder_chain))
-        scores[oligo_name] = float(v) if v is not None else 1e6
+        if v is None:
+            logging.warning("binder_bound_unbound_binder_rmsd unavailable for %s: binder C-alpha atoms do not correspond to the predicted chain", oligo_name)
+            continue
+        scores[oligo_name] = float(v)
     return scores
 
 
@@ -604,7 +636,10 @@ def _bindcraft_hotspot_residues(
     binder_atoms = [a for a in atoms if a.chain == str(binder_chain)]
     target_atoms = [a for a in atoms if a.chain == str(target_chain)]
     if not binder_atoms or not target_atoms:
-        return {}
+        raise ValueError(
+            f"Interface composition requires atoms in binder chain {binder_chain!r} "
+            f"and target chain {target_chain!r}"
+        )
 
     binder_coords = np.stack([a.coord for a in binder_atoms], axis=0)
     target_coords = np.stack([a.coord for a in target_atoms], axis=0)
@@ -658,14 +693,13 @@ def _bindcraft_interface_aa_summary(
     interface_nres = float(len(iface))
     hydrophobic = set("ACFILMPVWY")
     hydrophobic_count = float(sum(counts.get(aa, 0) for aa in hydrophobic))
-    interface_hydrophobicity = (
-        (hydrophobic_count / interface_nres) * 100.0 if interface_nres > 0 else 0.0
-    )
-
     out: dict[str, float] = {
         "bindcraft_interface_nres": interface_nres,
-        "bindcraft_interface_hydrophobicity": float(interface_hydrophobicity),
     }
+    if interface_nres > 0:
+        out["bindcraft_interface_hydrophobicity"] = float(
+            (hydrophobic_count / interface_nres) * 100.0
+        )
     for aa, n in counts.items():
         out[f"bindcraft_interface_aa_count_{aa}"] = float(n)
     return out
@@ -673,6 +707,7 @@ def _bindcraft_interface_aa_summary(
 
 @loss_registry.register(
     name="clash_pairs",
+    result_scope="object", unit="count",
     optional_params=["selector"],
     description="BindCraft-aligned heavy-atom inter-chain clash count (<=2.4Å)",
     supports_oligomer_specific=True,
@@ -690,6 +725,7 @@ def clash_pairs(eval_result, selector=None):
 
 @loss_registry.register(
     name="clash_pairs_ca",
+    result_scope="object", unit="count",
     optional_params=["selector"],
     description="BindCraft-aligned Cα clash count (<=2.5Å)",
     supports_oligomer_specific=True,
@@ -833,6 +869,7 @@ def _bindcraft_target_pdb_rmsd(
 
 @loss_registry.register(
     name="bindcraft_hotspot_rmsd",
+    result_scope="object", unit="angstrom",
     description="BindCraft-aligned hotspot RMSD (unaligned PyRosetta RMSDMetric on binder chain; requires bindcraft_trajectory_pdb)",
     required_params=["bindcraft_trajectory_pdb", "binder_chain"],
     optional_params=["pyrosetta_init"],
@@ -860,6 +897,7 @@ def bindcraft_hotspot_rmsd(
 
 @loss_registry.register(
     name="bindcraft_binder_rmsd",
+    result_scope="object", unit="angstrom",
     description="BindCraft-aligned binder RMSD (align binder-alone onto trajectory, then unaligned RMSD; requires bindcraft_trajectory_pdb + bindcraft_binder_alone_pdb)",
     required_params=["bindcraft_trajectory_pdb", "bindcraft_binder_alone_pdb", "binder_chain"],
     optional_params=["bindcraft_binder_alone_chain", "pyrosetta_init"],
@@ -896,6 +934,7 @@ def bindcraft_binder_rmsd(
 
 @loss_registry.register(
     name="bindcraft_target_rmsd",
+    result_scope="object", unit="angstrom",
     description="BindCraft-aligned target RMSD (CA-only; requires bindcraft_starting_pdb + bindcraft_starting_target_chains)",
     required_params=["bindcraft_starting_pdb", "bindcraft_starting_target_chains"],
     supports_oligomer_specific=True,
@@ -930,7 +969,10 @@ def _bindcraft_ss_metrics(
     dssp_path: str = "mkdssp",
     atom_distance_cutoff: float = 4.0,
     region=None,
+    require_confidence=True,
 ) -> dict[str, float]:
+    if require_confidence:
+        require_bfactor_measurement(structure_path)
     try:
         from Bio.PDB import DSSP, PDBParser  # type: ignore
         from Bio.PDB.Polypeptide import is_aa  # type: ignore
@@ -977,19 +1019,20 @@ def _bindcraft_ss_metrics(
 
         ss_counts[ss_type] += 1
 
-        if ss_type != "loop":
+        if require_confidence and ss_type != "loop":
             avg_plddt_ss = sum(atom.bfactor for atom in residue) / len(residue)
             plddts_ss.append(float(avg_plddt_ss))
 
         if residue_id in interacting_residues:
             ss_interface_counts[ss_type] += 1
-            avg_plddt_residue = sum(atom.bfactor for atom in residue) / len(residue)
-            plddts_interface.append(float(avg_plddt_residue))
+            if require_confidence:
+                avg_plddt_residue = sum(atom.bfactor for atom in residue) / len(residue)
+                plddts_interface.append(float(avg_plddt_residue))
 
     total_residues = int(sum(ss_counts.values()))
     total_interface_residues = int(sum(ss_interface_counts.values()))
-    if region is not None and not total_residues:
-        raise ValueError("BindCraft Selector has no native DSSP assignments")
+    if not total_residues:
+        raise ValueError("BindCraft binder region has no native DSSP assignments")
 
     def _pct(total: int, helix: int, sheet: int) -> tuple[float, float, float]:
         helix_percentage = round((helix / total) * 100, 2) if total > 0 else 0
@@ -1006,19 +1049,23 @@ def _bindcraft_ss_metrics(
         ss_interface_counts["sheet"],
     )
 
-    i_plddt = round(sum(plddts_interface) / len(plddts_interface) / 100, 2) if plddts_interface else 0
-    ss_plddt = round(sum(plddts_ss) / len(plddts_ss) / 100, 2) if plddts_ss else 0
-
-    return {
+    metrics = {
         "bindcraft_binder_helix_pct": helix_pct,
         "bindcraft_binder_sheet_pct": sheet_pct,
         "bindcraft_binder_loop_pct": loop_pct,
-        "bindcraft_interface_helix_pct": i_helix_pct,
-        "bindcraft_interface_sheet_pct": i_sheet_pct,
-        "bindcraft_interface_loop_pct": i_loop_pct,
-        "bindcraft_interface_plddt_norm": float(i_plddt),
-        "bindcraft_ss_plddt_norm": float(ss_plddt),
     }
+    if total_interface_residues:
+        metrics.update(
+            bindcraft_interface_helix_pct=i_helix_pct,
+            bindcraft_interface_sheet_pct=i_sheet_pct,
+            bindcraft_interface_loop_pct=i_loop_pct,
+        )
+    if require_confidence:
+        if plddts_interface:
+            metrics["bindcraft_interface_plddt_norm"] = float(round(sum(plddts_interface) / len(plddts_interface) / 100, 2))
+        if plddts_ss:
+            metrics["bindcraft_ss_plddt_norm"] = float(round(sum(plddts_ss) / len(plddts_ss) / 100, 2))
+    return metrics
 
 
 def _bindcraft_ss_field(
@@ -1027,18 +1074,26 @@ def _bindcraft_ss_field(
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
         path = Path(eval_result.artifacts.structures[oligo_name])
+        require_confidence = field in {"bindcraft_interface_plddt_norm", "bindcraft_ss_plddt_norm"}
+        if require_confidence:
+            require_bfactor_measurement(path, evaluation=eval_result, assembly=oligo_name)
         region = None
         if selector is not None:
             region = CoordinateSelection.from_evaluation(eval_result, oligo_name, selector)
             if region.polymer_residues().keys() != {binder_chain}:
                 raise ValueError("BindCraft DSSP Selector must stay within its binder chain")
-        vals = _bindcraft_ss_metrics(path, binder_chain=binder_chain, target_chain=target_chain, region=region)
-        scores[oligo_name] = float(vals.get(field, 0.0))
+        vals = _bindcraft_ss_metrics(path, binder_chain=binder_chain, target_chain=target_chain, region=region,
+                                     require_confidence=require_confidence)
+        if field not in vals:
+            logging.warning("%s unavailable for %s: no native DSSP/B-factor observations for the requested region", field, oligo_name)
+            continue
+        scores[oligo_name] = float(vals[field])
     return scores
 
 
 @loss_registry.register(
     name="bindcraft_binder_loop_pct",
+    result_scope="object", unit="percent",
     description="BindCraft-aligned binder loop% (DSSP; requires mkdssp)",
     required_params=["binder_chain", "target_chain"],
     optional_params=["selector"],
@@ -1050,6 +1105,7 @@ def bindcraft_binder_loop_pct(eval_result, binder_chain: str, target_chain: str,
 
 @loss_registry.register(
     name="bindcraft_interface_loop_pct",
+    result_scope="object", unit="percent",
     description="BindCraft-aligned interface loop% (DSSP; requires mkdssp)",
     required_params=["binder_chain", "target_chain"],
     optional_params=["selector"],
@@ -1061,6 +1117,7 @@ def bindcraft_interface_loop_pct(eval_result, binder_chain: str, target_chain: s
 
 @loss_registry.register(
     name="bindcraft_interface_plddt_norm",
+    result_scope="object",
     description="BindCraft-aligned interface pLDDT normalized to [0,1] (from B-factors)",
     required_params=["binder_chain", "target_chain"],
     supports_oligomer_specific=True,
@@ -1071,6 +1128,7 @@ def bindcraft_interface_plddt_norm(eval_result, binder_chain: str, target_chain:
 
 @loss_registry.register(
     name="bindcraft_ss_plddt_norm",
+    result_scope="object",
     description="BindCraft-aligned non-loop pLDDT normalized to [0,1] (from B-factors)",
     required_params=["binder_chain", "target_chain"],
     supports_oligomer_specific=True,
@@ -1106,6 +1164,7 @@ def _chain_pair_row_mean(
 
 @loss_registry.register(
     name="halludesign_af3_iptm",
+    result_scope="object",
     description="HalluDesign AF3 summary-style ipTM aggregation from chain_pair_iptm (row 0, cols 1..)",
     supports_oligomer_specific=True,
 )
@@ -1115,6 +1174,7 @@ def halludesign_af3_iptm(eval_result):
 
 @loss_registry.register(
     name="halludesign_af3_ipae",
+    result_scope="object",
     description="HalluDesign AF3 summary-style ipAE aggregation from chain_pair_pae_min (row 0, cols 1..)",
     supports_oligomer_specific=True,
 )
@@ -1237,35 +1297,32 @@ def _bindcraft_interface_scores(
         ):
             raise RuntimeError("Native per-residue dSASA does not sum to the full InterfaceAnalyzer dSASA")
         interface_dSASA = sum(native[index] for index in sorted(selected[0] | selected[1]))
-    interface_nres_raw = getattr(interfacescore, "interface_nres", 0)
+    interface_nres_raw = interfacescore.interface_nres
     # PyRosetta exposes `interface_nres` as a vector1<unsigned long> with entries like:
     #   [total, chain1, chain2, ...]
     # Use the total count (index 1 in Rosetta's 1-based vector).
     try:
         interface_nres = float(interface_nres_raw[1])  # type: ignore[index]
-    except Exception:
+    except (TypeError, IndexError):
+        interface_nres = float(interface_nres_raw)  # type: ignore[arg-type]
+
+    # Do not let an unrequested buried-unsat calculation fabricate a penalty
+    # or prevent publication of another, independently available native field.
+    interface_delta_unsat_hbonds = None
+    if field in {None, "bindcraft_interface_delta_unsat_hbonds"}:
+        buns_filter = XmlObjects.static_get_filter(
+            '<BuriedUnsatHbonds report_all_heavy_atom_unsats="true" scorefxn="scorefxn" '
+            'ignore_surface_res="false" use_ddG_style="true" dalphaball_sasa="1" probe_radius="1.1" '
+            'burial_cutoff_apo="0.2" confidence="0" />'
+        )
+        if selected is not None:
+            from astrolabe.losses.interaction import scoped_native_buns
+
+            buns_filter = scoped_native_buns(buns_filter, selected[0] | selected[1])
         try:
-            interface_nres = float(interface_nres_raw)  # type: ignore[arg-type]
-        except Exception:
-            interface_nres = 0.0
-
-    # Buried unsat H-bonds (same RosettaScripts filter snippet used by BindCraft).
-    buns_filter = XmlObjects.static_get_filter(
-        '<BuriedUnsatHbonds report_all_heavy_atom_unsats="true" scorefxn="scorefxn" '
-        'ignore_surface_res="false" use_ddG_style="true" dalphaball_sasa="1" probe_radius="1.1" '
-        'burial_cutoff_apo="0.2" confidence="0" />'
-    )
-    if selected is not None and field == "bindcraft_interface_delta_unsat_hbonds":
-        from astrolabe.losses.interaction import scoped_native_buns
-
-        buns_filter = scoped_native_buns(buns_filter, selected[0] | selected[1])
-    try:
-        interface_delta_unsat_hbonds = float(buns_filter.report_sm(pose))
-    except Exception as exc:
-        if selected is not None and field == "bindcraft_interface_delta_unsat_hbonds":
-            raise
-        logging.warning("BindCraft buried-unsat calculation failed: %s", exc)
-        interface_delta_unsat_hbonds = 1e6
+            interface_delta_unsat_hbonds = float(buns_filter.report_sm(pose))
+        except Exception as exc:
+            raise RuntimeError(f"BindCraft buried-unsat calculation failed for {structure_path}") from exc
 
     chain_design = ChainSelector(chain_b)
     if selected is not None and field == "bindcraft_binder_score":
@@ -1305,18 +1362,19 @@ def _bindcraft_interface_scores(
             exp_apol_count / total_count if total_count > 0 else float("nan")
         )
 
-    return {
+    results = {
         "bindcraft_interface_sc": float(round(interface_sc, 2)),
         "bindcraft_interface_dG": float(round(interface_dG, 2)),
         "bindcraft_interface_dSASA": float(round(interface_dSASA, 2)),
         "bindcraft_interface_nres": float(round(interface_nres, 2)),
         "bindcraft_interface_interface_hbonds": float(round(interface_interface_hbonds, 2)),
-        "bindcraft_interface_delta_unsat_hbonds": float(round(interface_delta_unsat_hbonds, 2)),
         "bindcraft_binder_score": float(round(binder_score, 2)),
-        "bindcraft_surface_hydrophobicity": float(round(surface_hydrophobicity, 4))
-        if isinstance(surface_hydrophobicity, float)
-        else 0.0,
     }
+    if interface_delta_unsat_hbonds is not None:
+        results["bindcraft_interface_delta_unsat_hbonds"] = float(round(interface_delta_unsat_hbonds, 2))
+    if math.isfinite(surface_hydrophobicity):
+        results["bindcraft_surface_hydrophobicity"] = float(round(surface_hydrophobicity, 4))
+    return results
 
 
 def _bindcraft_interface_field(
@@ -1343,7 +1401,10 @@ def _bindcraft_interface_field(
         vals = _bindcraft_interface_scores(
             path, chain_a=chain_a, chain_b=chain_b, init_opts=init_opts, field=field, regions=scopes,
         )
-        scores[oligo_name] = float(vals.get(field, 0.0))
+        if field not in vals:
+            logging.warning("%s unavailable for %s: no native observations for the requested region", field, oligo_name)
+            continue
+        scores[oligo_name] = float(vals[field])
     return scores
 
 
@@ -1361,6 +1422,7 @@ def _require_interface_analyzer_chains(evaluation, name, chain_a, chain_b, left,
 
 @loss_registry.register(
     name="physical_interface_score",
+    result_scope="object",
     description="Minimal physical interface score from InterfaceAnalyzerMover: normalized SC improvement minus normalized dG_separated increase.",
     required_params=["chain_a", "chain_b", "baseline_sc", "baseline_dg", "sc_scale", "dg_scale"],
     optional_params=["pyrosetta_init", "left", "right"],
@@ -1493,6 +1555,7 @@ def _sap_score_single(
 
 @loss_registry.register(
     name="sap_score",
+    result_scope="object",
     description="Rosetta SAP score (SapScoreMetric). Set included_protomers to restrict to a subset of protomers; empty/None scores the full complex. Lower is better.",
     optional_params=["included_protomers", "pyrosetta_init"],
 )
@@ -1504,22 +1567,19 @@ def sap_score(
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
         path = Path(eval_result.artifacts.structures[oligo_name])
-        try:
-            val = _sap_score_single(
-                path,
-                included_protomers=included_protomers,
-                oligo_name=str(oligo_name),
-                init_opts=pyrosetta_init,
-            )
-        except Exception as exc:
-            logging.warning("SAP score failed for %s (%s): %s", oligo_name, path, exc)
-            val = 1e6
+        val = _sap_score_single(
+            path,
+            included_protomers=included_protomers,
+            oligo_name=str(oligo_name),
+            init_opts=pyrosetta_init,
+        )
         scores[oligo_name] = float(round(val, 2))
     return scores
 
 
 @loss_registry.register(
     name="bindcraft_interface_sc",
+    result_scope="object",
     description="BindCraft-style interface shape complementarity (InterfaceAnalyzerMover sc_value)",
     required_params=["chain_a", "chain_b"],
     optional_params=["pyrosetta_init", "left", "right"],
@@ -1537,6 +1597,7 @@ def bindcraft_interface_sc(
 
 @loss_registry.register(
     name="bindcraft_interface_dG",
+    result_scope="object",
     description="BindCraft-style interface dG (InterfaceAnalyzerMover get_interface_dG)",
     required_params=["chain_a", "chain_b"],
     optional_params=["pyrosetta_init", "left", "right"],
@@ -1554,6 +1615,7 @@ def bindcraft_interface_dG(
 
 @loss_registry.register(
     name="bindcraft_interface_dSASA",
+    result_scope="object",
     description="BindCraft-style interface dSASA (InterfaceAnalyzerMover get_interface_delta_sasa)",
     required_params=["chain_a", "chain_b"],
     optional_params=["pyrosetta_init", "left", "right"],
@@ -1571,6 +1633,7 @@ def bindcraft_interface_dSASA(
 
 @loss_registry.register(
     name="bindcraft_interface_nres",
+    result_scope="object", unit="count",
     description="BindCraft-aligned interface residue count on binder chain (hotspot-residue definition)",
     required_params=["chain_a", "chain_b"],
     optional_params=["selector"],
@@ -1583,7 +1646,7 @@ def bindcraft_interface_nres(eval_result, chain_a: str, chain_b: str, selector=N
 def _bindcraft_interface_composition(evaluation, target_chain, binder_chain, selector, field):
     scores: dict[str, float] = {}
     for oligo_name in evaluation.names:
-        path = Path(evaluation.complex_paths[oligo_name])
+        path = Path(evaluation.artifacts.structures[oligo_name])
         selected_numbers = None
         if selector is not None:
             scope = CoordinateSelection.from_evaluation(evaluation, oligo_name, selector)
@@ -1598,12 +1661,16 @@ def _bindcraft_interface_composition(evaluation, target_chain, binder_chain, sel
             str(path), binder_chain=str(binder_chain), target_chain=str(target_chain),
             selected_numbers=selected_numbers,
         )
-        scores[oligo_name] = float(summary.get(field, 0.0))
+        if field not in summary:
+            logging.warning("%s unavailable for %s: no interface residues define the requested fraction", field, oligo_name)
+            continue
+        scores[oligo_name] = float(summary[field])
     return scores
 
 
 @loss_registry.register(
     name="bindcraft_interface_interface_hbonds",
+    result_scope="object",
     description="BindCraft-style interface hbonds (InterfaceAnalyzerMover interface_hbonds)",
     required_params=["chain_a", "chain_b"],
     optional_params=["pyrosetta_init", "left", "right"],
@@ -1621,6 +1688,7 @@ def bindcraft_interface_interface_hbonds(
 
 @loss_registry.register(
     name="bindcraft_interface_delta_unsat_hbonds",
+    result_scope="object",
     description="BindCraft-style buried unsatisfied HBonds (RosettaScripts BuriedUnsatHbonds ddG-style)",
     required_params=["chain_a", "chain_b"],
     optional_params=["pyrosetta_init", "left", "right"],
@@ -1638,6 +1706,7 @@ def bindcraft_interface_delta_unsat_hbonds(
 
 @loss_registry.register(
     name="bindcraft_binder_score",
+    result_scope="object",
     description="BindCraft-style binder chain energy score (TotalEnergyMetric)",
     required_params=["chain_a", "chain_b"],
     optional_params=["pyrosetta_init", "left", "right"],
@@ -1655,6 +1724,7 @@ def bindcraft_binder_score(
 
 @loss_registry.register(
     name="bindcraft_surface_hydrophobicity",
+    result_scope="object", unit="fraction",
     description="BindCraft-style binder surface hydrophobicity fraction (LayerSelector surface residues)",
     required_params=["chain_a", "chain_b"],
     optional_params=["pyrosetta_init", "left", "right"],
@@ -1672,6 +1742,7 @@ def bindcraft_surface_hydrophobicity(
 
 @loss_registry.register(
     name="bindcraft_interface_hydrophobicity",
+    result_scope="object", unit="percent",
     description="BindCraft-aligned interface hydrophobicity (percent hydrophobic AA among hotspot residues)",
     required_params=["chain_a", "chain_b"],
     optional_params=["selector"],
@@ -1687,6 +1758,7 @@ for _aa in "ACDEFGHIKLMNPQRSTVWY":
 
     @loss_registry.register(
         name=f"bindcraft_interface_aa_count_{_aa}",
+        result_scope="object", unit="count",
         description=f"BindCraft-aligned interface AA count for {_aa} (hotspot residues)",
         required_params=["chain_a", "chain_b"],
         optional_params=["selector"],
@@ -1714,10 +1786,11 @@ def _stack_pae_matrices(value) -> list[np.ndarray]:
     for m in mats:
         try:
             arr = np.asarray(m, dtype=float)
-        except Exception:
-            continue
-        if arr.ndim == 2 and arr.shape[0] == arr.shape[1] and arr.shape[0] >= 2:
-            out.append(arr)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Cross-chain PAE requires numeric matrix observations") from exc
+        if arr.ndim != 2 or arr.shape[0] != arr.shape[1] or arr.shape[0] < 2:
+            raise ValueError("Cross-chain PAE requires square matrix observations with at least two sites")
+        out.append(arr)
     return out
 
 
@@ -1736,7 +1809,7 @@ def _chain_residue_indices(structure_path: Path, chain_id: str) -> np.ndarray:
 
 def _ipae_from_pae_matrix(pae: np.ndarray, *, chain_a_idx: np.ndarray, chain_b_idx: np.ndarray) -> tuple[float, float]:
     if chain_a_idx.size == 0 or chain_b_idx.size == 0:
-        return 0.0, 0.0
+        raise ValueError("Cross-chain PAE requires residue observations for both requested chains")
     sub_ab = pae[np.ix_(chain_a_idx, chain_b_idx)]
     sub_ba = pae[np.ix_(chain_b_idx, chain_a_idx)]
     mean_val = float(np.mean([np.mean(sub_ab), np.mean(sub_ba)]))
@@ -1746,6 +1819,7 @@ def _ipae_from_pae_matrix(pae: np.ndarray, *, chain_a_idx: np.ndarray, chain_b_i
 
 @loss_registry.register(
     name="ipae_mean",
+    result_scope="object",
     description="Mean cross-chain PAE (AB+BA mean) from full PAE matrix",
     required_params=["chain_a", "chain_b"],
     supports_oligomer_specific=True,
@@ -1755,7 +1829,7 @@ def ipae_mean(eval_result, chain_a: str, chain_b: str):
     for oligo_name in eval_result.names:
         mats = _stack_pae_matrices((eval_result.residue_pair.metrics.get("pae") or {}).get(oligo_name))
         if not mats:
-            scores[oligo_name] = 0.0
+            logging.warning("ipae_mean unavailable for %s: no full PAE matrix observations", oligo_name)
             continue
         path = Path(eval_result.artifacts.structures[oligo_name])
         a_idx = _chain_residue_indices(path, str(chain_a))
@@ -1767,6 +1841,7 @@ def ipae_mean(eval_result, chain_a: str, chain_b: str):
 
 @loss_registry.register(
     name="interchain_pae_block_min",
+    result_scope="object",
     description="Mean of per-sample AB/BA block minima for two physical chain IDs, without a contact cutoff",
     required_params=["chain_a", "chain_b"],
     supports_oligomer_specific=True,
@@ -1776,7 +1851,7 @@ def ipae_min(eval_result, chain_a: str, chain_b: str):
     for oligo_name in eval_result.names:
         mats = _stack_pae_matrices((eval_result.residue_pair.metrics.get("pae") or {}).get(oligo_name))
         if not mats:
-            scores[oligo_name] = 0.0
+            logging.warning("interchain_pae_block_min unavailable for %s: no full PAE matrix observations", oligo_name)
             continue
         path = Path(eval_result.artifacts.structures[oligo_name])
         a_idx = _chain_residue_indices(path, str(chain_a))

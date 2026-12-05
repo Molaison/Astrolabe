@@ -78,7 +78,7 @@
 
 ```bash
 # 按受影响边界选取对应合同测试与执行层检查（示例命令，按需运行）
-python -m pytest -q tests/test_design_coordinator.py tests/test_standard_score_snapshot.py tests/test_sequence_losses.py
+python -m pytest -q tests/test_design_coordinator.py tests/test_design_native_scores.py tests/test_sequence_losses.py
 python scripts/validation/release_cpu.py -q
 python scripts/validation/release_cpu.py --suite execution -q
 ./scripts/astrolabe run --proposal-only ...
@@ -134,7 +134,7 @@ python scripts/validation/release_cpu.py --suite execution -q
 git branch -a && git worktree list
 ./scripts/astrolabe run --print-config --dry-run ...
 ./scripts/astrolabe run --proposal-only ...
-python -m pytest -q tests/test_design_native_registry.py tests/test_native_registry_seams.py
+python -m pytest -q tests/test_design_native_registry.py tests/test_evaluator_startup.py
 ```
 
 真实通过标准：

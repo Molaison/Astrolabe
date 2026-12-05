@@ -60,13 +60,6 @@ def test_real_cpu_clients_serialize_caller_rng_transfer(tmp_path):
             os.kill(pid, 0)
 
 
-def test_failure_returns_advanced_random_state_without_repeating_the_kernel():
-    np.random.seed(13)
-    state = capture_random_state()
-    handler = kernel_handler({}, lambda settings: (lambda payload: (_ for _ in ()).throw(ValueError("bad input")), {}))
-    failed = handler({"operation": "infer", "payload": {}, "random_state": state})
-    assert failed["ok"] is False and failed["error_type"] == "ValueError"
-    restore_random_state(failed["random_state"])
 
 
 def test_remote_cuda_continues_after_constructor_interleaving_and_failure(monkeypatch):

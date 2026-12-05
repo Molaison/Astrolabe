@@ -22,10 +22,6 @@ obabel_path: null
 ananas_path: null
 dssp_path: null
 usalign_path: null
-evaluator:
-  evaluator_terms:
-    sequence:
-      _type: sequence
 mutator:
   mutator_terms:
     MCMC:
@@ -38,7 +34,7 @@ loss:
       residues: A,G
 stages:
   default:
-    evaluator: sequence
+    evaluator: []
     oligo: [A]
     mutators: [MCMC]
     mutation_num: 1

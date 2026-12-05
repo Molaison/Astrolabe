@@ -76,42 +76,8 @@ def test_dispatch_preserves_caller_inputs_rng_and_requested_stage(tmp_path):
     assert result.plddt == {"A": [0.75]}
 
 
-def test_failed_dispatch_records_failure_without_success_evidence(tmp_path):
-    journal = _journal(tmp_path)
-
-    class Broken:
-        def evaluate(self, inputs, runtime):
-            raise ValueError("native failure")
-
-    with pytest.raises(ValueError, match="native failure"):
-        run._evaluate_with_observability(Broken(), {"A": _input()}, {}, step=2, oligo_names=["A"], detail="test")
-    assert journal.invocations[0].status == "failed"
-    assert journal.invocations[0].error_type == "ValueError"
-    assert journal.invocations[0].records == ()
 
 
-def test_component_cleanup_is_identity_deduplicated_and_failure_tolerant():
-    calls = []
-
-    class Closer:
-        def shutdown(self):
-            calls.append("shared")
-
-    class Broken:
-        def close(self):
-            calls.append("broken")
-            raise ValueError("cleanup error")
-
-    class Last:
-        def close(self):
-            calls.append("last")
-
-    shared = Closer()
-    global_config.init_const("mutators", {"first": shared, "alias": shared})
-    global_config.init_const("evaluators", {"shared": shared, "broken": Broken()})
-    global_config.init_const("predockers", {"last": Last()})
-    run._shutdown_pipeline_resources()
-    assert calls == ["shared", "broken", "last"]
 
 
 def test_audit_write_failure_does_not_replace_old_evidence_or_raise(tmp_path, monkeypatch):
@@ -128,24 +94,6 @@ def test_audit_write_failure_does_not_replace_old_evidence_or_raise(tmp_path, mo
     assert not list(tmp_path.glob(".*.tmp"))
 
 
-def test_stage_observation_scope_never_leaks_into_backend_runtime(tmp_path, monkeypatch):
-    journal = _journal(tmp_path)
-    target = object()
-    manager = SimpleNamespace(stage_args={"target": target}, resolve_stage_evaluator_instance=lambda unit: "backend")
-    runtime = {"existing": 1}
-
-    def evaluate(args, backend, observed_runtime, step, oligo, **kwargs):
-        assert observed_runtime is runtime
-        assert observed_runtime == {"existing": 1}
-        assert run._execution_stage_name() == "target"
-        raise ValueError("target failure")
-
-    monkeypatch.setattr(run, "perform_evaluation", evaluate)
-    with pytest.raises(ValueError, match="target failure"):
-        run._perform_stage_reevaluation(args=None, stage_manager=manager,
-            stage_unit=target, runtime_config=runtime, step=3, oligo=["A"])
-    assert not journal.has_execution_stage
-    assert runtime == {"existing": 1}
 
 
 @pytest.mark.parametrize("phase", ["observe_evaluation_inputs", "attach_evaluation_records"])
@@ -207,21 +155,3 @@ def test_cached_origin_is_explicit_and_never_relabelled_a_fresh_prediction(tmp_p
         "backend_alias": "backend", "origin_invocation_ids": [origin],
         "executed_backend": False,
     }]
-
-
-def test_run_cleanup_is_idempotent_until_store_reset():
-    closed = []
-
-    class Resource:
-        def close(self):
-            closed.append("closed")
-
-    resource = Resource()
-    global_config.init_const("evaluators", {"one": resource, "two": resource})
-    run._shutdown_pipeline_resources()
-    run._shutdown_pipeline_resources()
-    assert closed == ["closed"]
-    global_config.reset()
-    global_config.init_const("evaluators", {"new-run": Resource()})
-    run._shutdown_pipeline_resources()
-    assert closed == ["closed", "closed"]

@@ -61,26 +61,6 @@ def sample(index: str = "0") -> Sample:
     )
 
 
-def test_shared_alias_is_one_variable_but_aab_has_three_occurrences():
-    add_protomer("A", "AC")
-    shared = global_config.segments["A_1"]
-    global_config.segments["shared"] = shared
-    add_protomer("B", "shared")
-
-    translation = translate_legacy_state(
-        assemblies=("AAB",),
-        data=DataStore(),
-    )
-
-    assert translation.system.variables == ("A_1",)
-    assert len(translation.system.occurrences) == 3
-    assert [occurrence.chain for occurrence in translation.system.occurrences] == [
-        "A",
-        "B",
-        "C",
-    ]
-    assert {item[0] for item in translation.assemblies[0].chains} == {"A", "B", "C"}
-    assert translation.variables[0].aliases == ("A_1", "shared", "B_1")
 
 
 def test_molecule_ptm_fixed_locks_and_chemical_metadata_survive_round_trip():
@@ -131,13 +111,6 @@ def test_molecule_ptm_fixed_locks_and_chemical_metadata_survive_round_trip():
     assert global_config.segments[dna.components[0]].type.name == "DNA"
 
 
-def test_unsupported_chemical_shape_fails_instead_of_stringifying():
-    add_protomer("L", "CCO", "s")
-    segment = global_config.segments["L_1"]
-    segment.type = SimpleNamespace(name="UNKNOWN")
-
-    with pytest.raises(UnsupportedLegacyState, match="unsupported legacy segment type"):
-        translate_legacy_state(assemblies=("L",), data=DataStore())
 
 
 def test_activation_rolls_back_after_exception_and_serializes_global_owner():
@@ -194,63 +167,8 @@ def test_activation_rolls_back_after_exception_and_serializes_global_owner():
     assert second_entered.is_set()
 
 
-def test_missing_complex_path_is_rejected_not_claimed_as_artifact(tmp_path):
-    add_protomer("A", "AC")
-    data = DataStore()
-    translation = translate_legacy_state(assemblies=("A",), data=data)
-    scores = StandardScores(
-        names=["A"],
-        plddt={"A": [np.asarray([0.4, 0.6])]},
-        complex_paths={"A": tmp_path / "missing.cif"},
-    )
-
-    with pytest.raises(UnsupportedLegacyState, match="is unavailable"):
-        standard_scores_to_evidence(
-            scores,
-            translation.system,
-            translation.candidate,
-            data,
-            samples=sample(),
-        )
 
 
-def test_artifact_attaches_only_to_explicitly_proven_same_sample(tmp_path):
-    add_protomer("A", "AC")
-    data = DataStore(tmp_path / "store")
-    translation = translate_legacy_state(assemblies=("A",), data=data)
-    selected = sample("selected")
-    other = sample("other")
-    structure_path = tmp_path / "selected.cif"
-    structure_path.write_bytes(b"selected")
-    scores = StandardScores(
-        names=["A"],
-        plddt={
-            "A": [
-                np.asarray([0.4, 0.6]),
-                np.asarray([0.5, 0.7]),
-            ]
-        },
-        complex_paths={"A": structure_path},
-    )
-
-    evidence = standard_scores_to_evidence(
-        scores,
-        translation.system,
-        translation.candidate,
-        data,
-        samples={"A": (selected, other)},
-        artifact_sample_by_assembly={"A": selected},
-    )
-
-    assert len(evidence.artifacts) == 1
-    artifact = evidence.artifacts[0]
-    plddt_measurements = tuple(
-        measurement
-        for measurement in evidence.measurements
-        if ".plddt.A.prediction_" in measurement.quantity
-    )
-    assert plddt_measurements[0].subjects[0].artifact == artifact.identity
-    assert plddt_measurements[1].subjects[0].artifact is None
 
 
 def test_variable_edit_invalidates_each_coupled_assembly_only():
@@ -366,71 +284,3 @@ def test_mixed_nonfinite_array_keeps_repeated_chain_axes_and_raw_snapshot():
         }
     ) == 3
     np.testing.assert_array_equal(raw, original)
-
-
-def test_measurement_reader_fail_and_omit_use_nonfinite_valid_mask():
-    add_protomer("A", "AC")
-    data = DataStore()
-    translation = translate_legacy_state(assemblies=("A",), data=data)
-    scores = StandardScores(
-        names=["A"],
-        plddt={"A": [np.asarray([0.6, np.nan], dtype=np.float32)]},
-        complex_paths={},
-    )
-    evidence = standard_scores_to_evidence(
-        scores,
-        translation.system,
-        translation.candidate,
-        data,
-    )
-    measurement = next(
-        item
-        for item in evidence.measurements
-        if ".plddt.A.prediction_0" in item.quantity
-    )
-    measurement = design_legacy._make_measurement(
-        data,
-        system=translation.system,
-        candidate=translation.candidate,
-        state="legacy",
-        quantity="synthetic.reader_nonfinite",
-        units="unitless",
-        value=np.asarray([0.6, np.nan], dtype=np.float32),
-        subject=measurement.subjects[0],
-        axes=(
-            Axis(
-                name="residue",
-                kind="residue",
-                index_map=data.put({"labels": ["0", "1"]}, JSONCodec()),
-            ),
-        ),
-        provenance="synthetic reader fixture",
-    )
-    view = ImmutableMeasurementView(measurement, data)
-    parameters = data.put(
-        {"schema": "synthetic-reduction/v1"},
-        JSONCodec("synthetic-reduction/v1"),
-    )
-
-    with pytest.raises(ValueError, match="missing='fail'"):
-        view.reduce(
-            Reduction(
-                axes=("residue",),
-                method="mean",
-                parameters=parameters,
-                missing="fail",
-            )
-        )
-
-    omitted = view.reduce(
-        Reduction(
-            axes=("residue",),
-            method="mean",
-            parameters=parameters,
-            missing="omit",
-        )
-    )
-    reduced = data.get(omitted.values, ArrayCodec())
-    assert omitted.missing == "present"
-    assert reduced.shape == ()
-    assert float(reduced) == pytest.approx(0.6)

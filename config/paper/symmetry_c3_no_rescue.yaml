@@ -20,14 +20,14 @@ mutator:
       _type: DPLM
       temperature: 1
     mpnn_interface:
-      _type: LigandMPNN
-      model_type: protein_mpnn
+      _type: mpnn
+      backend: proteinmpnn
       position_selector: interface(interface_distance=10.0)
       temperature: 0.25
       predocker: []
     mpnn_surface:
-      _type: LigandMPNN
-      model_type: soluble_mpnn
+      _type: mpnn
+      backend: solublempnn
       position_selector: not interface(interface_distance=10.0)
       temperature: 0.15
       predocker: []

@@ -43,6 +43,8 @@ class LossMetadata:
     optional_params: List[str] = None
     description: str = ""
     supports_oligomer_specific: bool = False
+    result_scope: str | None = None
+    unit: str = "unknown"
 
 
 class DuplicateLossRegistrationError(ValueError):
@@ -65,6 +67,8 @@ class LossRegistry(OperationOwner):
         optional_params: Optional[List[str]] = None,
         description: str = "",
         supports_oligomer_specific: bool = False,
+        result_scope: str | None = None,
+        unit: str = "unknown",
     ):
         """
         Decorator to register a loss function.
@@ -76,9 +80,13 @@ class LossRegistry(OperationOwner):
             optional_params: Optional parameter names
             description: Function description
             supports_oligomer_specific: Whether supports <oligomer>.<loss> format
+            result_scope: Reviewed object mapping or aggregate scalar; None leaves publication pending
+            unit: Unit of the returned value after this Loss function's transforms
         """
 
         def decorator(func: Callable) -> Callable:
+            if result_scope not in {None, "object", "aggregate"}:
+                raise ValueError(f"Invalid Loss result scope {result_scope!r}")
             loss_name = name or func.__name__
             existing = self._loss_functions.get(loss_name)
             if existing is not None:
@@ -121,6 +129,8 @@ class LossRegistry(OperationOwner):
                 optional_params=optional_params_final,
                 description=description,
                 supports_oligomer_specific=supports_oligomer_specific,
+                result_scope=result_scope,
+                unit=unit,
             )
 
             # Store function

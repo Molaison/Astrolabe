@@ -2,6 +2,22 @@
 
 **Astrolabe 统一的是一次设计中各步骤交换的对象、允许的操作和提交规则，不是把不同方法改成同一种算法。** 同一个任务可以选不同的模型、结构方法和搜索策略；换执行位置不应改变这项实验，换科学方法则必须显式改变有效配置和结果来源。架构页定义职责与不变量；[逐模块路线](development/module_roadmap.md)定义交接顺序；模块文档定义方法和兼容条件；[实施台账](architecture_convergence.md)记录运行证据与未完成事项。
 
+**实际科学执行的 owner：**`design/native_mutation.py` 执行有序提案、预算和编辑应用；
+`design/native_flow.py` 执行初始化、单步推进和最后接受态判断；
+`stage_transaction.py` 执行阶段入口、重评估与回退。三者使用 typed request/result，
+`run.py` 的旧调用名只向这些 owner 转发，不再保存第二份科学实现。
+`design/native_core_prediction.py` 核验实际 `CoreEvaluation` 的请求、状态集合和 canonical
+`Scores`；原始条件、dispatch receipts 和样本身份先保留，再交付数值消费视图。
+`evaluator: []` 是无预测的候选来源路径，不构造 SequenceEvaluator 或虚构模型样本。
+Mutation 接受和阶段提交仍分开：阶段入口失败不能撤销已接受的编辑。
+
+Loss 注册项显式声明实际返回作用域：按复合物键返回的映射为 `object`，
+跨对象计算后返回的系统标量为 `aggregate`。这不是根据方法名或
+`supports_oligomer_specific` 猜测的作用域。单位没有证据时保留原生 `unknown`。
+缺键和显式 `None` 都是 unavailable；非标量、非有限结果和执行异常不作为数值零。
+依赖缺失项的必需目标不能继续计算，定义中真实的零仍有效。作用域迁移并不代表
+所有外部程序、物理能量或原生模型样本都已取得数值资格。
+
 <a id="design-model"></a>
 ## 设计对象、证据和提交
 
@@ -20,6 +36,13 @@
 **多 Mutator 目标方向（2026-12-05，待实施）：**由各 Mutator 控制是否读取上游工作序列；每个 Mutator 先形成实际突变方案，不先跨 Mutator 平均概率。系统不预分配位点；用户需要指定范围时使用 Position Selector。线性组合中前面已突变的位点不再给后续 Mutator 突变，池中重叠的方案随机选一个。缺少可比评分时不自动跨模型排名；对同父态重复未接受的完整方案或组合降权，而不直接归罪单个突变。高熵 cutoff 默认关闭；启用后只排除超阈值的独立位点，不可拆联合方案含超阈值位点时整份拒绝。指标、降权公式及 cutoff 熵口径和缺分行为尚待决定，不能把现有路径当成目标已实现。代码差异及迁移边界见[Mutator 盘点](development/mutator.md#mutator-proposal-direction)。
 
 **Beam 评价流水线方向（2026-12-05，待实施）：**在既有 Search/Trial 和资源 owner 中，让不同候选的 CPU 准备、GPU 前向及 CPU Score 重叠；资源和后端资格允许时一张 GPU 可执行多个请求并及时补位。保持候选身份、预算、Beam 选择与 unknown 围栏；是否自动重试及次数仍待用户决定。源码缺口、各 owner 和验收条件见[待解决清单](development/10_evaluator_unification_remaining.md#beam-evaluator-open-work)。
+
+BioEmu2 的 daemon 共享声明与冷启动接线已沿真实 configured Beam 验证一个 root
+及两个不同子候选。三次评价均用 repeat seed 17；在一次合成控制中观察到后续
+候选 CPU 准备与前一候选 infer 租约重叠，并保持有序交付。设备 infer 峰值为一。
+这一结果不证明同卡多 infer、CUDA kernel 重叠、吞吐提升或崩溃恢复。首次要求的
+不同 seed 候选不符合现有单 root/fixed-seed 合同；两次控制及失败记录见
+[Beam 验收记录](architecture_convergence.md#bioemu2-configured-beam-cold-start)。
 
 ### 分子身份层级与兼容边界
 
@@ -270,6 +293,10 @@ cursor. See [request coordinate binding](architecture_convergence.md#rapidock-re
 每个模块的算法、配置细节和当前验收状态仍由[逐模块开发路线](development/module_roadmap.md)及对应合同维护。
 
 **文件最小化规则（2026-12-05 用户决定）：**除非确有必要，不应生成或保留文件。新增或保留每种运行文件时，明确它被哪个实际消费者用于交付、恢复、安全对账或其他不可替代的用途；优先复用已有权威记录，不为同一信息另写逐步副本。运行中确需的临时文件在不再需要时清理；确需保留的科学结果、失败和未知状态证据、恢复数据及已有运行记录仍按各自合同保护。移除既有文件前核查消费者和恢复边界，不得以文件精简破坏科学可追溯性或删除历史数据。普通 Mutator 的 `mutation_proposals/<step>/<slot>.json` 是用户要求移除的具体候选；当前实现仍在生成，迁移前须核对其字段的真实消费者和必要信息的既有归属。
+
+**跳过必须报警（2026-12-05 用户决定，待实施）：**已纳入本次执行的组件或操作因空选区、条件或可选失败而跳过时，不能静默，须在现有运行输出中给出可见警告，说明对象/alias、阶段或候选、原因及后续行为；可按批汇总重复警告，但不得丢失可定位信息。明确未配置或未启用的组件不是本次执行中被跳过，无须逐项报警。报警不改变跳过、失败与候选拒绝的区别，也不要求新建额外 JSON 或通知外部人员；已发出但结果未知仍须按原 owner 对账。各入口的现状和验收另行核对，不表示当前实现已全部满足。
+
+**Loss 数值适配审视（2026-12-05，待实施）：**继续使用 `Scores` 分 scope 数值及独立 artifacts owner，typed `Measurement`/`Evidence` 是需要逐生产者核验的搜索/恢复交接；不另建平行分数库。各来源的候选、请求、样本、对象、轴、单位、定义和缺失要可绑定，Loss 再从这些值构成目标。旧基线的空分项归零在 `0b9d4f02` 已部分改变；当前状态与各数据结构的具体迁移见[Loss 盘点](development/loss.md#loss-data-structure-adaptation-20261205)。
 
 1. **统一语义，保留后端能力差异。** 公共输入表达实际能力的并集；适配器只投影本后端能消费的部分。必需条件不支持时提前失败，可选条件跳过要有回执；结果没有的字段不填零。名称相似不等于等价，例如共价键、数值距离和关注位点不互换。用实际后端和消费端确认新发现，不把第一批示例当白名单。
 2. **一份有效配置，一处解释。** `run`、启动预检、环境计划、保存配置和重放复用配置 owner 的解析与依赖判断；不按字符串另猜后端。区分任务意图、环境、后端不变量和实时状态。配置声明了条件可达的工具不表示该工具已执行；计划与实装分别记录。
@@ -646,3 +673,21 @@ unmatched groups. Optional native v6 Gibbs sequence design uses a separate
 explicit mutable mask and retains samples before validated Rosetta threading.
 Its terminal ledger distinguishes blocked preparation, failed individual
 metrics and finite scores with warnings. Uplift owns staging and collection.
+
+## Prediction-free candidate source boundary
+
+`stages.<stage>.evaluator: []` means no structure prediction; only Loss
+families with a verified sequence-only contract are allowed. It does not create
+an Evaluator record or prediction metric. Explicit initial and bound generated
+structures are artifacts rather than predictions; their source helper checks
+identity and sequence. Current runtime consumption records these in
+`Scores.artifacts.sources`; structure references keep imported original and
+derived coordinates distinct. The legacy `generated_structure` Evaluator still has
+consumers and is not yet retired. Multiple Evaluators are currently gated at
+startup until real native backend output and downstream Loss consumption have
+been verified; the aggregation implementation alone is not a capability claim.
+
+Protein Beam can consume shared `search` width/proposal/evaluation controls;
+its original protocol still owns native request inputs, gates and budgets.
+The old protein Beam settings and other Beam entry points remain active until
+their protocol and migration contracts are independently verified.

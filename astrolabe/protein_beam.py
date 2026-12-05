@@ -33,6 +33,9 @@ METRICS = ("interface_ipae", "interface_ipsae", "interface_sc", "interface_holes
 _RUNTIME = None
 PRESERVE_FIXED_TARGET_HOMOLOGY = True
 PROTEIN_BEAM_SEARCH_ALGORITHM = "protein_beam"
+_COMMON_BEAM_CONTROLS = (
+    "width", "proposals_per_parent", "max_evaluations", "proposal_batch_size",
+)
 _EXECUTION_FIELDS = frozenset(
     {
         "socket_path",
@@ -47,6 +50,7 @@ _SEARCH_FIELDS = frozenset(
         "algorithm",
         "execution",
         "summary_format",
+        *_COMMON_BEAM_CONTROLS,
     }
 )
 
@@ -92,8 +96,52 @@ def select_beam(candidates, width):
     return sorted(unique.values(), key=lambda c: (-c["score"], c["id"]))[:width]
 
 
+def _beam_settings(cfg):
+    """Lower common search controls to the existing native protocol settings.
+
+    The returned copy keeps native workers and recovery on their established
+    configuration shape. Search and protein_beam must not assign different
+    values to the same control. Protocol gates, selection and call accounting
+    remain in protein_beam and are never inferred from the shared controls.
+    """
+    from omegaconf import OmegaConf, open_dict, read_write
+
+    native = cfg.protein_beam
+    search = cfg.get("search") or {}
+    fields = OmegaConf.to_container(native, resolve=False)
+    controls = {}
+    for name in _COMMON_BEAM_CONTROLS:
+        if name in search:
+            value = search[name]
+            if type(value) is not int or value < 1:
+                raise ValueError(f"search.{name} must be a positive integer")
+            if name in native and native[name] != value:
+                raise ValueError(
+                    f"Conflicting search.{name} and protein_beam.{name}; "
+                    f"move the intended value to search.{name} and remove "
+                    f"protein_beam.{name}"
+                )
+            controls[name] = value
+        elif name in native:
+            controls[name] = native[name]
+    # Keep native field order stable and preserve the task's interpolation root.
+    resolved = copy.deepcopy(cfg)
+    with read_write(resolved), open_dict(resolved):
+        resolved.protein_beam = {
+            **{name: value for name, value in fields.items()
+               if name not in _COMMON_BEAM_CONTROLS},
+            **controls,
+        }
+    return resolved.protein_beam
+
+
 def validate_config(cfg):
     from omegaconf import OmegaConf
+    from astrolabe.component_config import merge_component_config
+    from astrolabe.mutator_config import (
+        MUTATOR_DEFAULTS, effective_mutator_fields, mpnn_mutator_variant,
+        mutator_implementation,
+    )
     _validate_branching_selection(cfg)
     if set(cfg.seqs) != {"A", "B"} or list(cfg.stages) != ["default"]:
         raise ValueError("Protein beam currently requires exactly binder A, fixed target B and one default stage")
@@ -118,8 +166,19 @@ def validate_config(cfg):
     if len(stage.mutators) != 1 or set(cfg.mutator.mutator_terms) != set(stage.mutators):
         raise ValueError("Exactly one LigandMPNN proposal route is required")
     term = cfg.mutator.mutator_terms[stage.mutators[0]]
-    if str(term._type).lower() != "ligandmpnn" or not term.position_selector or bool(term.get("fallback_to_all_mutable_if_selector_empty", True)):
-        raise ValueError("Use LigandMPNN with an explicit selector and no fallback to all mutable positions")
+    implementation = mutator_implementation(term)
+    term = merge_component_config(
+        cfg.mutator, MUTATOR_DEFAULTS.get(implementation, ()),
+        OmegaConf.merge(term, effective_mutator_fields(term)), resolve=False,
+    )
+    if (implementation != "mpnn" or term.get("backend") != "ligandmpnn"
+            or mpnn_mutator_variant(term) != "ligandmpnn"
+            or not term.position_selector or bool(term.get("fallback_to_all_mutable_if_selector_empty", True))):
+        raise ValueError(
+            "Protein beam requires _type: mpnn, backend: ligandmpnn, "
+            "multistate: probability, an explicit position_selector and "
+            "fallback_to_all_mutable_if_selector_empty=false"
+        )
     if not bool(term.get("enforce_mutation_num", False)):
         raise ValueError("LigandMPNN must enforce the explicit mutation budget")
     expected = dict(zip(METRICS, ("ipae", "ipsae", "protomer_shape_complementarity", "interface_holes", "interface_buried_unsatisfied_hbonds")))
@@ -131,7 +190,7 @@ def validate_config(cfg):
     objective = str(stage.weighted_score_expression)
     if not objective or "???" in objective:
         raise ValueError("Explicit objective is required")
-    settings=cfg.protein_beam
+    settings = _beam_settings(cfg)
     if min(int(settings[k]) for k in ("width", "proposals_per_parent", "max_evaluations")) < 1 or int(cfg.seed) < 1:
         raise ValueError("Positive beam/budget and explicit seed required")
     if str(settings.get('selection','weighted')) not in {'weighted','pareto'}:
@@ -318,6 +377,7 @@ def _canonical_replay_config(
 
     replay = OmegaConf.create(OmegaConf.to_container(cfg, resolve=False))
     replay._set_flag("allow_objects", True)
+    settings = _beam_settings(cfg)
     output = Path(output).expanduser().resolve()
     current_search = replay.get("search")
     summary_format = (
@@ -333,6 +393,8 @@ def _canonical_replay_config(
             del replay.repeat_plan
         canonical_search = {
             "algorithm": PROTEIN_BEAM_SEARCH_ALGORITHM,
+            **{name: settings[name] for name in _COMMON_BEAM_CONTROLS
+               if name in settings},
             "execution": {
                 "socket_path": (
                     None if isinstance(current_search, Mapping)
@@ -348,6 +410,9 @@ def _canonical_replay_config(
         }
         if summary_format is not None:
             canonical_search["summary_format"] = summary_format
+        for name in _COMMON_BEAM_CONTROLS:
+            if name in settings:
+                replay.protein_beam[name] = "${search." + name + "}"
         replay.search = canonical_search
     return replay
 
@@ -359,6 +424,7 @@ def _scientific_contract_config(cfg):
     contract_cfg = OmegaConf.create(OmegaConf.to_container(cfg, resolve=False))
     contract_cfg._set_flag("allow_objects", True)
     with open_dict(contract_cfg):
+        contract_cfg.protein_beam = _beam_settings(cfg)
         if contract_cfg.get("search") is not None:
             del contract_cfg.search
         if contract_cfg.get("repeat_plan") is not None:
@@ -427,6 +493,7 @@ def run_configured_branching(cfg, repeat):
 
     run_cfg = OmegaConf.create(OmegaConf.to_container(cfg, resolve=False))
     with open_dict(run_cfg):
+        run_cfg.protein_beam = _beam_settings(cfg)
         run_cfg.seed = repeat.seed
         run_cfg.repeats = 1
         run_cfg.out_dir = str(output)
@@ -579,7 +646,21 @@ def worker_task(task):
             if cfg.protein_beam.get('af3_call_budget'):
                 from astrolabe.protein_beam_budget import claim_call
                 claim_call(cfg.protein_beam.af3_call_budget,task)
-            scores = evaluator.evaluate(construct_standard_input(["AB"], int(task["seed"])), {})
+            from astrolabe.evaluators.contract import EvaluationRequest
+            scores = evaluator.evaluate_core(
+                EvaluationRequest(construct_standard_input(["AB"], int(task["seed"]))),
+            ).scores
+            from astrolabe.evaluators.scores import ScoreOrigin
+            producer, request_id, sample = scores.artifacts.selected_predictions["AB"]
+            observation, = scores.confidence.read(
+                "pae", "AB", sample=sample, producer=producer, request_id=request_id,
+                scope="residue_pair",
+            ).require()
+            scores.residue_pair.publish(
+                "pae", "AB", [observation.metric.values], unit=observation.metric.unit,
+                axes=observation.metric.axes,
+                origin=ScoreOrigin(producer, request_id, definition="AF3 ranking-selected native sample"),
+            )
         prediction_end = time.time()
         # Missing/invalid inputs must not become valid zero-valued ipSAE or Sc.
         from astrolabe.losses.confidence import _resolve_residue_level_pae_matrices
@@ -630,6 +711,22 @@ def execute_batch(pool, tasks, width):
     """Compatibility projection onto the shared bounded transport."""
     from astrolabe.design.branch_execution import gather_ordered
     return gather_ordered(pool, tasks, width, worker_task, identity=lambda task: task["id"])
+
+
+def _native_request_record(task):
+    identity_fields = {"id", "kind", "generation", "parent_id", "seed", "attempt",
+                       "attempt_history", "proposal_id", "af3_call_token"}
+    record = {key: value for key, value in task.items() if key in identity_fields}
+    record["inputs"] = {key: value for key, value in task.items()
+                        if key not in identity_fields | {"status", "_request_hash", "inputs"}}
+    return record
+
+
+def _native_worker_task(task):
+    inputs = task["inputs"]
+    if inputs.keys() & task.keys():
+        raise ValueError("Protein native inputs overlap request identity fields")
+    return worker_task({**inputs, **task})
 
 
 def _worker_ready():
@@ -696,7 +793,7 @@ def execution_plan_settings(cfg):
     """Expose the configured owner's controls without starting its service."""
     validate_config(cfg)
     execution = _configured_branching_execution(cfg)
-    return {**_branching_policy_settings(cfg.protein_beam, execution["workers"]),
+    return {**_branching_policy_settings(_beam_settings(cfg), execution["workers"]),
             **execution}
 
 
@@ -713,8 +810,11 @@ def _branching_policy_settings(settings, workers):
 
 
 def run_beam(cfg, output, socket_path, *, workers=3, in_flight=3, resume=False, retry_interrupted=False, on_abort=None, before_root=None):
-    from omegaconf import OmegaConf
+    from omegaconf import OmegaConf, open_dict, read_write
     validate_config(cfg)
+    cfg = copy.deepcopy(cfg)
+    with read_write(cfg), open_dict(cfg):
+        cfg.protein_beam = _beam_settings(cfg)
     settings = cfg.protein_beam
     controls = _branching_policy_settings(settings, workers)
     width, per_parent, budget = (controls[k] for k in ("width", "proposals_per_parent", "max_evaluations"))
@@ -899,14 +999,14 @@ def run_beam(cfg, output, socket_path, *, workers=3, in_flight=3, resume=False, 
                         from astrolabe.protein_beam_contract import verify_native_artifacts
                         verify_native_artifacts(parent["native_artifacts"])
                         task["parent_artifacts"] = parent["native_artifacts"]
-                    return task
+                    return _native_request_record(task)
                 if job.proposal is not None:
                     proposal = data.get(job.proposal.value, record_codec)
-                    return dict(proposal, id=job.id, proposal_id=job.proposal.id,
-                        kind="evaluate", generation=job.generation, seed=job.seed, status="pending")
+                    return _native_request_record(dict(proposal, id=job.id, proposal_id=job.proposal.id,
+                        kind="evaluate", generation=job.generation, seed=job.seed))
                 if job.source is None:
                     raise ValueError("Root job requires an immutable native input")
-                return dict(data.get(job.source, record_codec))
+                return _native_request_record(data.get(job.source, record_codec))
 
             def native_result(job, raw):
                 if job.phase == "propose":
@@ -915,6 +1015,9 @@ def run_beam(cfg, output, socket_path, *, workers=3, in_flight=3, resume=False, 
                         tuple(raw.get("proposal_rejections", ())))
                 if raw.get("status") != "done":
                     raise ValueError("Native evaluator returned a non-terminal record")
+                from astrolabe.protein_beam_calibration import validate_native_result
+                validate_native_result(trial.task_record(job), raw, output,
+                    require_geometry=bool(gates.get("geometry_max")), require_holes=holes_ranking == "per_atom")
                 if raw.get("native_artifacts"):
                     from astrolabe.protein_beam_contract import verify_native_artifacts
                     verify_native_artifacts(raw["native_artifacts"])
@@ -931,9 +1034,10 @@ def run_beam(cfg, output, socket_path, *, workers=3, in_flight=3, resume=False, 
                 if not result_file.is_file():
                     return None
                 raw = json.loads(result_file.read_text())
-                if job.phase == "evaluate" and calibration_enabled(cfg):
+                if job.phase == "evaluate":
                     from astrolabe.protein_beam_calibration import validate_native_result
-                    validate_native_result(task, raw, output)
+                    validate_native_result(task, raw, output,
+                        require_geometry=bool(gates.get("geometry_max")), require_holes=holes_ranking == "per_atom")
                 return raw
 
             def reserve_native(job, task):
@@ -967,7 +1071,8 @@ def run_beam(cfg, output, socket_path, *, workers=3, in_flight=3, resume=False, 
                         continue
                     admitted_task = trial.task_record(job)
                     task = native_task(job) if admitted_task is None else admitted_task
-                    task = dict(task, status="running" if job in current.pending else "pending")
+                    task = dict(task.get("inputs", {}), **task,
+                                status="running" if job in current.pending else "pending")
                     pending.append(task)
                     if job in current.pending:
                         records.append(task.copy())
@@ -1025,7 +1130,7 @@ def run_beam(cfg, output, socket_path, *, workers=3, in_flight=3, resume=False, 
                     transport.prime()
                     before_root()
                 trial = NativeBranchTrial(transport, runtime, identity=key_for(("isolated-native/v1", digest)),
-                    worker=worker_task, task_factory=native_task, result_factory=native_result,
+                    worker=_native_worker_task, task_factory=native_task, result_factory=native_result,
                     probe=native_probe, reserve=reserve_native, retry=retry_native, report=report_control,
                     charge_identity=lambda task: task.get("af3_call_token"))
                 try:

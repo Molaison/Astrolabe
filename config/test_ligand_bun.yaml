@@ -27,10 +27,12 @@ mutator:
     MCMC:
       _type: MCMC
     LMPNN_wo_center:
-      _type: LigandMPNN
+      _type: mpnn
+      backend: ligandmpnn
       position_selector: ligand_unsat()
     LMPNN_wt_center:
-      _type: LigandMPNN
+      _type: mpnn
+      backend: ligandmpnn
       position_selector: ligand_unsat()
       predocker: [dimer_interface, autodock]
 

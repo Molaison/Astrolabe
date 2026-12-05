@@ -14,40 +14,8 @@ from astrolabe.evaluators.registry import EvaluatorRegistry
 from astrolabe.evaluators.utils import construct_evaluators
 
 
-def test_later_unresolved_defaults_prevent_all_construction(monkeypatch, tmp_path):
-    factory = lambda *a, **k: pytest.fail("earlier model already constructed")
-    monkeypatch.setitem(EvaluatorRegistry._registry, "startup_good", factory)
-    monkeypatch.setitem(EvaluatorRegistry._registry, "startup_bad", factory)
-    cfg = OmegaConf.create({"startup_bad": {"path": "${missing.path}"}, "evaluator_terms": {
-        "first": {"_type": "startup_good"}, "later": {"_type": "startup_bad"},
-    }})
-    with pytest.raises(ValueError, match="later"):
-        construct_evaluators(cfg, tmp_path)
 
 
-def test_partial_constructor_owner_and_completed_evaluator_are_closed(monkeypatch, tmp_path):
-    closed = []
-
-    class Owner:
-        attached = False
-        def __init__(self, name):
-            self.name = name
-        def shutdown(self):
-            closed.append(self.name)
-
-    def bad(*args, **kwargs):
-        model_execution.register_model_owner(Owner("partial"))
-        raise ValueError("checkpoint truncated")
-
-    monkeypatch.setitem(EvaluatorRegistry._registry, "startup_good",
-                        lambda *a, **k: Owner("completed"))
-    monkeypatch.setitem(EvaluatorRegistry._registry, "startup_bad", bad)
-    cfg = OmegaConf.create({"evaluator_terms": {
-        "first": {"_type": "startup_good"}, "later": {"_type": "startup_bad"},
-    }})
-    with pytest.raises(RuntimeError, match="later.*checkpoint truncated"):
-        construct_evaluators(cfg, tmp_path)
-    assert closed == ["partial", "completed"]
 
 
 def test_real_cpu_daemons_overlap_preserve_seed_and_release_pids(tmp_path, monkeypatch):

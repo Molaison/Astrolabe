@@ -168,6 +168,34 @@ def read_generated_structures(proposal, data) -> tuple[GeneratedStructureRecord,
     return tuple(records)
 
 
+def read_generated_publication(index_path):
+    """Read an existing publication without producing files or loading a model."""
+    from astrolabe.proposal_input_files import observe_proposal_input_file
+
+    index_path = Path(index_path)
+    observe_proposal_input_file(index_path)
+    index = json.loads(index_path.read_text())
+    if index["validation"] != "generated_unrefolded":
+        raise ValueError("Expected an original unrefolded generated structure")
+    for field in ("assembly", "attempt", "request_digest", "structure_digest"):
+        if not isinstance(index[field], str) or not index[field]:
+            raise ValueError(f"Generated publication has no {field}")
+    sequences = dict(index["sequences"])
+    chains = tuple(ChainSpec(**chain) for chain in index["chains"])
+    if (len(sequences) != len(index["sequences"]) or len(chains) != len(sequences)
+            or {chain.chain for chain in chains} != sequences.keys()):
+        raise ValueError("Generated publication has incomplete or duplicate chain identities")
+    path = index_path.parent / "rfd4.generated.cif"
+    observe_proposal_input_file(path)
+    content = path.read_bytes()
+    file_record = index["files"][path.name]
+    digest = hashlib.sha256(content).hexdigest()
+    if (digest != index["structure_digest"] or digest != file_record["sha256"]
+            or len(content) != file_record["size"]):
+        raise ValueError("Generated structure content differs from its publication")
+    return index, path
+
+
 def _publish(directory, stem, *, structure, annotated, metadata, details):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)

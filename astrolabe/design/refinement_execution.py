@@ -14,8 +14,9 @@ class EvaluatorIsolation:
 
 
 _EVALUATOR_ISOLATION = {
-    # BioEmu2 lazily creates a private, non-poolable client in daemon mode.
-    "bioemu2": EvaluatorIsolation(("replicated",), "private"),
+    # Daemon requests can attach to the existing resident registry. Host
+    # preparation is bounded; DirectKernel still serializes device execution.
+    "bioemu2": EvaluatorIsolation(("replicated", "shared"), "private or registry-attached"),
 }
 
 
@@ -40,7 +41,9 @@ def refinement_model_sharing(execution: Mapping) -> tuple[str, str, int]:
     return mode, sharing, score_queue_size
 
 
-def validate_evaluator_isolation(execution: Mapping, *, alias: str, kind: str) -> str | None:
+def validate_evaluator_isolation(
+    execution: Mapping, *, alias: str, kind: str, options: Mapping | None = None,
+) -> str | None:
     capability = evaluator_isolation(kind)
     if capability is None:
         return None
@@ -59,4 +62,12 @@ def validate_evaluator_isolation(execution: Mapping, *, alias: str, kind: str) -
             f"search.execution.model_sharing={sharing!r} is unsupported. {description}. "
             "Set search.execution.model_sharing='replicated'."
         )
+    if kind == "bioemu2" and sharing == "shared":
+        settings = options or {}
+        model_mode = settings.get("execution") or settings.get("execution_mode") or "daemon"
+        if model_mode != "daemon":
+            raise ValueError(
+                f"evaluator.evaluator_terms.{alias}: shared BioEmu2 models require "
+                "execution_mode='daemon'; subprocess requests cannot attach to the resident owner"
+            )
     return description

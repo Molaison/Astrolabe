@@ -556,7 +556,10 @@ def _rna_selection_projection(
     mutator = _selected_mapping(projection.get("mutator"))
     nampnn = _selected_mapping(mutator.get("NAMPNN"))
     if nampnn.get("checkpoint") in (None, "", "null", "None"):
-        repo_path = _configured_path(nampnn.get("repo_path"))
+        # Resolve against the original configuration root before treating the
+        # value as a filesystem path.  The detached mapping retains OmegaConf
+        # interpolations, which otherwise become a relative literal here.
+        repo_path = _configured_path(OmegaConf.select(projection, "mutator.NAMPNN.repo_path"))
         if repo_path is not None:
             # Materialize the runner's actual default checkpoint in the
             # identity-only projection. The real mutator config is unchanged.

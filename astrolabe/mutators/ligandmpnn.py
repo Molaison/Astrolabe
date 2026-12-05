@@ -44,10 +44,11 @@ class LigandMPNNMutator(Mutator):
         self,
         sequence_model_runner,
         position_selector=None,
-        fallback_to_all_mutable_if_selector_empty=True,
+        fallback_to_all_mutable_if_selector_empty=False,
         membrane_selector=None,
         membrane_label="interface",
         membrane_label_selectors=None,
+        global_transmembrane_label=None,
         predocker=None,
         supplemental_structures=None,
         supplemental_structure_weight=1.0,
@@ -58,9 +59,9 @@ class LigandMPNNMutator(Mutator):
     ):
         self.runner = sequence_model_runner
         self.position_selector = position_selector
-        self.fallback_to_all_mutable_if_selector_empty = bool(
-            fallback_to_all_mutable_if_selector_empty
-        )
+        if fallback_to_all_mutable_if_selector_empty:
+            raise ValueError("Position Selector fallback to all mutable positions is no longer supported")
+        self.fallback_to_all_mutable_if_selector_empty = False
         self.membrane_selector = membrane_selector
         self.membrane_label = str(membrane_label or "interface").strip().lower()
         if self.membrane_label not in {"interface", "buried"}:
@@ -68,6 +69,7 @@ class LigandMPNNMutator(Mutator):
         self.membrane_label_selectors = normalize_membrane_label_selectors(
             membrane_label_selectors
         )
+        self.global_transmembrane_label = global_transmembrane_label
         self.predocker = predocker
         self.supplemental_structures = supplemental_structures
         self.supplemental_structure_weight = float(supplemental_structure_weight)
@@ -122,6 +124,11 @@ class LigandMPNNMutator(Mutator):
         return mutation_output
 
     def _design_continuation(self, features, cooperative):
+        if self.global_transmembrane_label is not None:
+            label = features.get("global_transmembrane_label", self.global_transmembrane_label)
+            if label != self.global_transmembrane_label:
+                raise ValueError("MPNN request global_transmembrane_label conflicts with the configured membrane condition")
+            features = {**features, "global_transmembrane_label": label}
         staged = getattr(self.runner, "design_sequences_continuation", None) if cooperative else None
         if staged is None:
             return self.runner.design_sequences(**features)
@@ -140,14 +147,16 @@ class LigandMPNNMutator(Mutator):
         chain_ids = [str(chain).strip() for chain in chains_to_design if str(chain).strip()]
         if not chain_ids:
             raise ValueError("Initial sequence design requires at least one structure chain.")
-        output = self.runner.design_sequences(
-            pdb_path=str(structure_path),
-            chains_to_design=",".join(chain_ids),
-            fixed_residues="",
-            redesigned_residues=str(redesigned_residues),
-            symmetry_residues=str(symmetry_residues or ""),
-            symmetry_weights=str(symmetry_weights or ""),
-        )
+        from astrolabe.design.continuation import complete
+
+        output = complete(self._design_continuation({
+            "pdb_path": str(structure_path),
+            "chains_to_design": ",".join(chain_ids),
+            "fixed_residues": "",
+            "redesigned_residues": str(redesigned_residues),
+            "symmetry_residues": str(symmetry_residues or ""),
+            "symmetry_weights": str(symmetry_weights or ""),
+        }, cooperative=False))
         generated = output.get("S")
         chain_letters = [str(chain) for chain in (output.get("chain_letters") or [])]
         if generated is None or not chain_letters:

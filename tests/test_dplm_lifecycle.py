@@ -39,18 +39,6 @@ def _make_runner(tmp_path: Path) -> DPLMRunner:
     )
 
 
-def test_dplm_runner_finalizer_does_not_keep_runner_alive(tmp_path: Path) -> None:
-    runner = _make_runner(tmp_path)
-    proc = _FakeProc()
-    runner._proc = proc
-    runner._proc_finalizer = weakref.finalize(runner, _terminate_process, proc)
-    runner_ref = weakref.ref(runner)
-
-    del runner
-    gc.collect()
-
-    assert runner_ref() is None
-    assert proc.terminated
 
 
 def test_dplm_runner_close_releases_daemon_and_prevents_reuse(

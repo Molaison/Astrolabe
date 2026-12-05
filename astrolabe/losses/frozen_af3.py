@@ -1,4 +1,9 @@
-"""Read exact AF3 confidence queries from verified, configured Raw evidence."""
+"""Read exact AF3 confidence queries from verified, configured Raw evidence.
+
+Registered queries return one equal-sample mean per requested state. Their
+quantity parameter can select a fraction or an angstrom-valued error, so the
+registry unit remains unknown rather than assigning one unit to both.
+"""
 
 from collections.abc import Sequence
 from contextlib import contextmanager
@@ -45,6 +50,13 @@ def _protein_direction_value(pair, query):
     return (direction.ipae if query.quantity == "ipae" else direction.score), direction.missing_reason
 
 
+def _mean_covered_values(values, *, context):
+    """No covered samples is unavailable, not a zero confidence score."""
+    if not values or any(value is None or not isfinite(value) for value in values):
+        raise ValueError(f"{context}: frozen AF3 requires finite covered sample values")
+    return fsum(values) / len(values)
+
+
 def covered_confidence(state, query, ipsae2=None):
     use_ipsae2 = ipsae2 is not None and query.quantity in {"ipsae", "ipsae_min", "ipae"}
     pairs = {}
@@ -65,7 +77,7 @@ def covered_confidence(state, query, ipsae2=None):
                 f"{state.state} {sample.key} {query}: {reason or 'required IPSAE2 value is unavailable'}"
             )
         values.append(value)
-    return fsum(values) / len(values)
+    return _mean_covered_values(values, context=f"{state.state} {query}")
 
 
 def contact_requests(states, name, options):
@@ -88,7 +100,7 @@ def covered_contact_pae(contacts, entry):
     if contacts is None or entry not in contacts.plan:
         raise ValueError(f"{entry.state}/{entry.name}: frozen AF3 Raw does not cover this contact PAE request")
     values = [row.value for row in contacts.rows if (row.state, row.name) == (entry.state, entry.name)]
-    return fsum(values) / len(values)
+    return _mean_covered_values(values, context=f"{entry.state}/{entry.name} contact PAE")
 
 
 def frozen_contact_scores(names, alias, options):
@@ -105,6 +117,7 @@ def frozen_contact_scores(names, alias, options):
     description="Equal-sample mean of an exact frozen AF3 query in its published unit",
     required_params=["quantity"], optional_params=["chains", "direction", "reduction", "cutoff"],
     supports_oligomer_specific=True,
+    result_scope="object",
 )
 def frozen_af3_confidence(eval_result, quantity, chains=(), direction=None, reduction=None, cutoff=None):
     current = _RAW.get()
@@ -140,13 +153,14 @@ def covered_region_ipsae2(regions, entry):
         if value is None:
             raise ValueError(f"{entry.state}/{entry.name} {row.sample}: {entry.quantity} is unavailable: {reason}")
         values.append(value)
-    return fsum(values) / len(values)
+    return _mean_covered_values(values, context=f"{entry.state}/{entry.name} region IPSAE2")
 
 
 @loss_registry.register(
     description="Equal-sample mean of a frozen AF3 standard-protein region IPSAE2 query",
     required_params=["quantity", "left", "right"], optional_params=["direction", "cutoff"],
     supports_oligomer_specific=True,
+    result_scope="object",
 )
 def frozen_af3_region_ipsae2(eval_result, quantity, left, right, direction=None, cutoff=10.0, *, loss_alias):
     from astrolabe.design.native_region_ipsae2 import region_requests
@@ -172,13 +186,14 @@ def covered_mixed_ipsae2(mixed, entry):
             reason = result.missing_reason or "the winning frame has zero eligible scored units"
             raise ValueError(f"{entry.state}/{entry.name} {row.sample}: {entry.quantity} is unavailable: {reason}")
         values.append(value)
-    return fsum(values) / len(values)
+    return _mean_covered_values(values, context=f"{entry.state}/{entry.name} mixed IPSAE2")
 
 
 @loss_registry.register(
     description="Equal-sample mean of an explicit mixed AF3 IPSAE2 direction from frozen Raw",
     required_params=["quantity", "left", "right", "direction"], optional_params=["cutoff"],
     supports_oligomer_specific=True,
+    result_scope="object",
 )
 def frozen_af3_mixed_ipsae2(eval_result, quantity, left, right, direction, cutoff=10.0, *, loss_alias):
     from astrolabe.design.native_mixed_ipsae2 import mixed_requests
@@ -216,13 +231,14 @@ def covered_mixed_summary(summary, entry):
         if value is None:
             raise ValueError(f"{entry.state}/{entry.name} {address.sample}: {entry.quantity} is unavailable: {reason}")
         values.append(value)
-    return fsum(values) / len(values)
+    return _mean_covered_values(values, context=f"{entry.state}/{entry.name} mixed IPSAE2 summary")
 
 
 @loss_registry.register(
     description="Equal-sample mean of a named mixed AF3 IPSAE2 pair or group from frozen Raw",
     required_params=["quantity", "left", "right"], optional_params=["direction", "cutoff"],
     supports_oligomer_specific=True,
+    result_scope="object",
 )
 def frozen_af3_mixed_ipsae2_summary(eval_result, quantity, left, right, direction=None, cutoff=10.0, *, loss_alias):
     from astrolabe.design.native_mixed_ipsae2_summary import mixed_summary_requests

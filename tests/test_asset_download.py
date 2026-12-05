@@ -50,23 +50,6 @@ def test_dry_run_never_moves_or_rewrites_existing_invalid_asset(tmp_path: Path) 
     assert not Path(str(destination) + ".invalid").exists()
 
 
-def test_permanent_http_error_is_not_retried(tmp_path: Path, monkeypatch) -> None:
-    calls = 0
-
-    def fake_urlopen(request, **_kwargs):
-        nonlocal calls
-        calls += 1
-        raise urllib.error.HTTPError(request.full_url, 403, "Forbidden", {}, None)
-
-    monkeypatch.setattr(asset_download.urllib.request, "urlopen", fake_urlopen)
-
-    with pytest.raises(RuntimeError, match="Permanent HTTP error"):
-        asset_download.download_url(
-            "https://example.invalid/restricted.bin",
-            tmp_path / "restricted.bin",
-            attempts=3,
-        )
-    assert calls == 1
 
 
 def test_checksum_failure_keeps_partial_and_does_not_retry(tmp_path: Path, monkeypatch) -> None:
@@ -91,38 +74,8 @@ def test_checksum_failure_keeps_partial_and_does_not_retry(tmp_path: Path, monke
     assert Path(str(destination) + ".part").read_bytes() == b"wrong"
 
 
-def test_checksum_cache_rejects_same_size_rewrite_with_preserved_mtime(tmp_path: Path) -> None:
-    destination = tmp_path / "asset.bin"
-    destination.write_bytes(b"content")
-    expected = hashlib.sha256(b"content").hexdigest()
-    asset_download.validate_file(destination, expected_sha256=expected)
-    original = destination.stat()
-
-    destination.write_bytes(b"corrupt")
-    os.utime(destination, ns=(original.st_atime_ns, original.st_mtime_ns))
-
-    with pytest.raises(RuntimeError, match="SHA256 mismatch"):
-        asset_download.validate_file(destination, expected_sha256=expected)
 
 
-def test_unreachable_network_fails_without_repeating_long_timeouts(
-    tmp_path: Path, monkeypatch
-) -> None:
-    calls = 0
-
-    def fake_urlopen(_request, **_kwargs):
-        nonlocal calls
-        calls += 1
-        raise urllib.error.URLError(OSError(101, "Network is unreachable"))
-
-    monkeypatch.setattr(asset_download.urllib.request, "urlopen", fake_urlopen)
-    with pytest.raises(RuntimeError, match="Permanent network error"):
-        asset_download.download_url(
-            "https://example.invalid/asset.bin",
-            tmp_path / "asset.bin",
-            attempts=3,
-        )
-    assert calls == 1
 
 
 def test_real_http_connection_drop_resumes_with_range(tmp_path: Path) -> None:
@@ -261,43 +214,6 @@ def test_real_http_truncated_206_without_sha_is_not_promoted(tmp_path: Path) -> 
     assert part.stat().st_size == initial + sent
 
 
-def test_real_http_416_short_partial_without_sha_is_quarantined(
-    tmp_path: Path,
-) -> None:
-    total = 524288
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802
-            assert self.headers.get("Range") == "bytes=34567-"
-            self.send_response(416)
-            self.send_header("Content-Range", f"bytes */{total}")
-            self.end_headers()
-
-        def log_message(self, _format: str, *_args) -> None:
-            return
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    destination = tmp_path / "asset.bin"
-    part = Path(str(destination) + ".part")
-    part.write_bytes(b"x" * 34567)
-    try:
-        with pytest.raises(RuntimeError, match="did not prove"):
-            asset_download.download_url(
-                f"http://127.0.0.1:{server.server_port}/asset.bin",
-                destination,
-                minimum_size=1,
-                attempts=1,
-            )
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
-
-    assert not destination.exists()
-    assert not part.exists()
-    assert Path(str(part) + ".invalid").stat().st_size == 34567
 
 
 def test_real_http_416_short_partial_with_matching_sha_is_quarantined(

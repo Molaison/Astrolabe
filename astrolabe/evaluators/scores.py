@@ -19,6 +19,9 @@ import numpy as np
 from astrolabe.evaluators.contract import Axis, CoordinateLabel, Metric, SampleKey
 from astrolabe.score_contributions import normalize_score_contributions
 
+if typing.TYPE_CHECKING:
+    from astrolabe.evaluators.evidence import StructureCoordinate
+
 SITE_AXIS_KINDS = frozenset({"residue", "token", "atom", "unmapped_position", "unmapped_protomer_position"})
 CONFIDENCE_ALIASES = {
     "plddt": frozenset({"plddt", "residue_plddt", "token_plddt", "atom_plddt", "complex_plddt", "plddt_mean"}),
@@ -69,6 +72,12 @@ def _convert_plddt_series(values, source_unit, target_unit):
 
 @dataclass(frozen=True)
 class ScoreObservation:
+    """One subject's observation; Metric.definition names its scientific method.
+
+    The older definition field describes the observation/view, not the metric.
+    Unknown historical identities stay None until an actual producer declares
+    a new publication; lookup never supplies missing identities from context.
+    """
     metric: Metric
     subject: str
     subject_kind: str
@@ -77,6 +86,86 @@ class ScoreObservation:
     sample: SampleKey | None = None
     definition: str = "native observation"
     artifact: ScoreArtifact | None = None
+    producer_kind: str | None = None
+    candidate_id: str | None = None
+    proposal_id: str | None = None
+    reduction: str | None = None
+    availability: str | None = None
+    input_origins: tuple[ScoreOrigin, ...] = ()
+
+    def __post_init__(self):
+        if not isinstance(self.metric, Metric):
+            raise TypeError("Score observation metric must be a Metric")
+        for name in ("subject", "subject_kind", "producer", "request_id", "producer_kind",
+                     "candidate_id", "proposal_id", "reduction"):
+            value = getattr(self, name)
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ValueError(f"Score observation {name} must be a nonempty string")
+        if not self.subject or not self.subject_kind:
+            raise ValueError("Score observations require a subject and subject_kind")
+        if self.sample is not None and not isinstance(self.sample, SampleKey):
+            raise TypeError("Score observation sample must be a SampleKey")
+        if self.sample is not None and (
+            not isinstance(self.sample.native_id, str) or not self.sample.native_id
+            or self.sample.seed is not None and type(self.sample.seed) is not int
+        ):
+            raise ValueError("Score observation sample must retain a native ID and an integer or unknown seed")
+        if self.sample is not None and self.reduction is not None:
+            raise ValueError("A native sample cannot impersonate a sample reduction")
+        if self.availability not in {None, "present", "missing", "unsupported", "partial", "unavailable", "not_applicable"}:
+            raise ValueError(f"Invalid score availability {self.availability!r}")
+        if self.availability == "present" and self.metric.values is None:
+            raise ValueError("A present score requires an actual value")
+        if self.availability == "present":
+            values = np.asarray(self.metric.values)
+            numeric = np.issubdtype(values.dtype, np.number) or np.issubdtype(values.dtype, np.bool_)
+            if not numeric or not values.size or not np.all(np.isfinite(values)):
+                raise ValueError("A present score requires finite numerical values")
+        if self.availability in {"missing", "unsupported", "unavailable", "not_applicable"} and self.metric.values is not None:
+            raise ValueError("An unavailable score cannot carry a numerical value")
+        if not isinstance(self.input_origins, tuple) or any(not isinstance(origin, ScoreOrigin) for origin in self.input_origins):
+            raise TypeError("Score input_origins must be a tuple of ScoreOrigin records")
+        if self.artifact is not None and (
+            self.subject_kind in {"assembly", "complex"} and self.artifact.assembly != self.subject
+            or self.artifact.sample != self.sample or self.artifact.producer != self.producer
+            or self.artifact.request_id != self.request_id
+        ):
+            raise ValueError("Score artifact does not belong to the observation's subject, producer, request and sample")
+
+    @property
+    def identity(self) -> tuple:
+        """Scientific address, excluding mutable value and availability.
+
+        Typed Axis.labels are tuples of frozen CoordinateLabel values, so the
+        typed address is hashable. Legacy label containers need not be; owner
+        operations compare addresses directly rather than requiring hashing.
+        """
+        return (self.producer_kind, self.producer, self.candidate_id, self.proposal_id,
+                self.subject_kind, self.subject, self.request_id, self.sample, self.reduction,
+                self.metric.name, self.metric.definition, self.metric.unit, self.metric.axes)
+
+    @property
+    def status(self) -> str:
+        if self.availability is not None:
+            return self.availability
+        if self.metric.values is None:
+            return "missing"
+        values = np.asarray(self.metric.values)
+        numeric = np.issubdtype(values.dtype, np.number) or np.issubdtype(values.dtype, np.bool_)
+        complete = numeric and values.size and np.all(np.isfinite(values))
+        return "present" if complete else "partial"
+
+
+class ScoreReferenceError(ValueError):
+    """A score address is absent or does not select a unique observation."""
+
+
+class MissingScoreReference(ScoreReferenceError):
+    pass
+
+
+class AmbiguousScoreReference(ScoreReferenceError):
+    pass
 
 
 @dataclass(frozen=True)
@@ -84,8 +173,29 @@ class ScoreArtifact:
     assembly: str
     path: Path
     producer: str | None
-    request_id: str
-    sample: SampleKey
+    request_id: str | None
+    sample: SampleKey | None
+
+
+@dataclass(frozen=True)
+class SourceStructure:
+    """An explicitly bound original input or generated sample, separate from delivery."""
+
+    artifact: ScoreArtifact
+    coordinate: StructureCoordinate
+    kind: str
+
+    def verify(self) -> None:
+        from astrolabe.evaluators.evidence import StructureCoordinate
+
+        if self.kind not in {"imported", "generated"}:
+            raise ValueError("Unknown structure source kind")
+        if self.kind == "imported" and self.artifact.sample is not None:
+            raise ValueError("An imported structure cannot claim a generated sample")
+        if self.kind == "generated" and (self.artifact.sample is None or not self.artifact.request_id):
+            raise ValueError("A generated source requires its actual request and sample")
+        if StructureCoordinate.read(self.artifact.path).sha256 != self.coordinate.sha256:
+            raise ValueError("Original source coordinates changed or were replaced")
 
 
 @dataclass
@@ -97,6 +207,7 @@ class ScoreArtifacts:
     # Original native selection, never a claim about a later derived delivery.
     selected_predictions: dict[str, tuple[str | None, str, SampleKey]] = field(default_factory=dict)
     origins: dict[str, ScoreOrigin] = field(default_factory=dict)
+    sources: tuple[SourceStructure, ...] = ()
 
 
 @dataclass
@@ -106,7 +217,8 @@ class ScoreScope:
     ``None`` (unsupported/unpublished field), an empty mapping, a missing subject,
     and numerical zero survive independently. Lists in metrics are *not* sample
     identities. The native records are a separate observation, not a zip with
-    these possibly reduced series.
+    these possibly reduced series. Explicit publications, including declared
+    sample reductions and non-Evaluator results, live only in native.
     """
 
     metrics: dict[str, dict[str, list[Any]] | None] = field(default_factory=dict)
@@ -115,6 +227,33 @@ class ScoreScope:
     origins: dict[str, dict[str, ScoreOrigin]] = field(default_factory=dict)
     native: tuple[ScoreObservation, ...] = ()
     scope: ClassVar[str]
+
+    def publish_observation(self, observation: ScoreObservation, *, replace: bool = False) -> None:
+        """Publish an explicitly bound record without changing evaluation views.
+
+        Replacement is opt-in and addresses exactly the same scientific identity.
+        A different producer, candidate, request, sample or definition coexists.
+        """
+        if not isinstance(observation, ScoreObservation):
+            raise TypeError("Expected a ScoreObservation")
+        observation.__post_init__()
+        observation.metric.__post_init__()
+        if (observation.producer_kind is None or observation.producer is None
+                or observation.candidate_id is None and observation.proposal_id is None
+                or observation.metric.definition is None or observation.availability is None):
+            raise ValueError("Publication requires producer kind/alias, candidate or proposal, metric definition and availability")
+        if observation.sample is not None and observation.request_id is None:
+            raise ValueError("Native sample publication requires its request identity")
+        _check_scope(self.scope, observation.metric)
+        matches = [index for index, record in enumerate(self.native) if record.identity == observation.identity]
+        if len(matches) > 1:
+            raise AmbiguousScoreReference(f"Duplicate stored score identity {self.scope}:{observation.identity!r}")
+        if matches and not replace:
+            raise ValueError(f"Score identity already published: {self.scope}:{observation.identity!r}")
+        if matches:
+            self.native = tuple(observation if index == matches[0] else record for index, record in enumerate(self.native))
+        else:
+            self.native += (observation,)
 
     def values(self, metric: str, subject: str) -> list[Any] | None:
         return (self.metrics.get(metric) or {}).get(subject)
@@ -391,8 +530,14 @@ class Scores:
                     for record in self.observations(owner.scope, metric, subject):
                         if record.metric.values is not None:
                             _check_scope(owner.scope, record.metric)
+            identities = []
             for record in owner.native:
+                record.__post_init__()
+                record.metric.__post_init__()
                 _check_scope(owner.scope, record.metric)
+                if record.identity in identities:
+                    raise AmbiguousScoreReference(f"Duplicate stored score identity {owner.scope}:{record.identity!r}")
+                identities.append(record.identity)
         for assembly, metrics in (self.overall.chain_pair_metrics or {}).items():
             for metric in metrics:
                 for record in self.overall.chain_observations(metric, assembly):
@@ -449,7 +594,57 @@ class Scores:
                                             origin.producer, origin.request_id, None, origin.definition))
         return tuple(records)
 
+    def publish_observation(self, scope: str, observation: ScoreObservation, *, replace: bool = False) -> None:
+        """Publish to the existing scoped owner; no identity is inferred."""
+        self.scopes[scope].publish_observation(observation, replace=replace)
+
+    def lookup(self, metric: str, *, scope: str | None = None, subject: str | None = None,
+               subject_kind: str | None = None, producer: str | None = None,
+               producer_kind: str | None = None, candidate_id: str | None = None,
+               proposal_id: str | None = None, request_id: str | None = None,
+               sample: SampleKey | None = None, reduction: str | None = None,
+               metric_definition: str | None = None, identity: tuple | None = None) -> ScoreObservation:
+        """Select one explicit record, using only the caller's effective context.
+
+        Omitted qualifiers are short references, accepted only when unique.
+        Pass scope and a record's identity for exact access, including unknown
+        historical fields. This never falls back to a legacy view or reduces
+        samples, objects or producers. An unavailable record is still a match;
+        its status must be consumed separately from reference resolution.
+        """
+        if scope is not None and scope not in self.scopes:
+            raise ValueError(f"Unknown score scope {scope!r}")
+        qualifiers = {
+            "subject": subject, "subject_kind": subject_kind, "producer": producer,
+            "producer_kind": producer_kind, "candidate_id": candidate_id, "proposal_id": proposal_id,
+            "request_id": request_id, "sample": sample, "reduction": reduction,
+        }
+        matches = []
+        for name, owner in self.scopes.items():
+            if scope is not None and name != scope:
+                continue
+            for record in owner.native:
+                if (record.metric.name == metric
+                        and (metric_definition is None or record.metric.definition == metric_definition)
+                        and (identity is None or record.identity == identity)
+                        and all(value is None or getattr(record, key) == value for key, value in qualifiers.items())):
+                    matches.append((name, record))
+        if not matches:
+            raise MissingScoreReference(f"No score observation for {metric!r} with scope={scope!r}, {qualifiers!r}")
+        if len(matches) != 1:
+            available = "; ".join(f"{name}:{record.identity!r}" for name, record in matches)
+            raise AmbiguousScoreReference(f"Ambiguous score reference {metric!r}; available exact identities: {available}")
+        return matches[0][1]
+
     def bind_producer(self, producer: str, request_id: str | None = None) -> None:
+        for name in self.names:
+            previous = self.origins.get(name)
+            if previous is not None and previous.producer not in {None, producer}:
+                raise ValueError(f"{name}: cannot overwrite score producer {previous.producer!r}")
+            if (previous is not None and previous.request_id is not None
+                    and request_id is not None and previous.request_id != request_id):
+                raise ValueError(f"{name}: cannot overwrite score request identity")
+
         def retain_declared(previous, context):
             if previous is None:
                 return context
@@ -463,11 +658,7 @@ class Scores:
         for name in self.names:
             previous = self.origins.get(name)
             origin = ScoreOrigin(producer, request_id)
-            if previous is not None and previous.producer not in {None, producer}:
-                raise ValueError(f"{name}: cannot overwrite score producer {previous.producer!r}")
             if previous is not None and previous.request_id is not None:
-                if request_id is not None and previous.request_id != request_id:
-                    raise ValueError(f"{name}: cannot overwrite score request identity")
                 origin = dataclasses.replace(previous, producer=producer)
             elif previous is not None:
                 origin = dataclasses.replace(previous, producer=producer, request_id=request_id)
@@ -513,10 +704,28 @@ class Scores:
                     _check_scope(scope, metric)
                     pending[scope].append(ScoreObservation(metric, prediction.state, "assembly", producer,
                                                            request_id, sample.key, artifact=artifact))
+        # Evidence capture can relocate this request's original coordinates.
+        # Keep every other publication, including bound proposal/Loss records.
+        combined = {}
         for scope, records in pending.items():
-            self.scopes[scope].native = tuple(records)
-        self.artifacts.samples = tuple(artifacts)
-        self.artifacts.selected_predictions = selections
+            retained = tuple(record for record in self.scopes[scope].native
+                             if not (record.producer == producer and record.request_id == request_id
+                                     and record.candidate_id is None and record.proposal_id is None))
+            combined[scope] = retained + tuple(records)
+            identities = [record.identity for record in combined[scope]]
+            if any(identity in identities[:index] for index, identity in enumerate(identities)):
+                raise ValueError(f"{scope}: duplicate prediction metric identities")
+        retained_selections = {state: selection for state, selection in self.artifacts.selected_predictions.items()
+                               if selection[:2] != (producer, request_id)}
+        for state, selection in selections.items():
+            if state in retained_selections:
+                raise AmbiguousScoreReference(f"{state}: selected predictions from multiple producers need explicit selection")
+            retained_selections[state] = selection
+        for scope, records in combined.items():
+            self.scopes[scope].native = records
+        self.artifacts.samples = tuple(item for item in self.artifacts.samples
+                                       if (item.producer, item.request_id) != (producer, request_id)) + tuple(artifacts)
+        self.artifacts.selected_predictions = retained_selections
 
     def legacy_fields(self) -> dict[str, Any]:
         """Translate to the historical wire schema; never owns score state."""
@@ -591,6 +800,7 @@ class Scores:
         result.artifacts.structures = {name: path for name, path in self.artifacts.structures.items() if name in allowed}
         result.artifacts.origins = {name: origin for name, origin in self.artifacts.origins.items() if name in allowed}
         result.artifacts.samples = tuple(item for item in self.artifacts.samples if item.assembly in allowed)
+        result.artifacts.sources = tuple(item for item in self.artifacts.sources if item.artifact.assembly in allowed)
         result.artifacts.selected_predictions = {name: value for name, value in self.artifacts.selected_predictions.items() if name in allowed}
         poses = self.artifacts.poses
         if poses is not None:
@@ -614,6 +824,124 @@ class Scores:
             result.evaluation_records = tuple(record for record in self.evaluation_records if record.input.oligomer in allowed)
         if self.candidate_groups is not None:
             result.candidate_groups = filter_candidate_groups(self.candidate_groups, allowed)
+        return result
+
+    @classmethod
+    def aggregate_evaluators(cls, results, *, contracts, assemblies, request_id, stage):
+        """Reduce verified native samples, then equally weight fixed sources.
+
+        ``contracts`` is frozen before execution. Missing results never define
+        membership. Original samples and qualified dispatches remain separate;
+        an unqualified structure or residue array has no cross-model meaning.
+        """
+        from astrolabe.evaluators.aggregation import SCALAR_CONTRACTS
+
+        if not contracts or any(contract not in SCALAR_CONTRACTS.values() for contract in contracts.values()):
+            raise ValueError("Evaluator aggregation requires verified native output contracts")
+        if set(results) - set(contracts):
+            raise ValueError("Evaluator result is not an expected source")
+        retained = []
+        reduced = {}
+        expected = {}
+        unqualified = set()
+        for alias, contract in contracts.items():
+            item = results.get(alias)
+            if item is not None:
+                if not isinstance(item, cls) or set(item.names) - set(assemblies):
+                    raise ValueError(f"{alias}: result contains an unexpected object")
+                for assembly, origin in item.origins.items():
+                    if origin.producer != alias or origin.request_id != request_id:
+                        raise ValueError(f"{alias}/{assembly}: result is not bound to this candidate request")
+                if item.candidate_scores or item.candidate_groups:
+                    raise ValueError("Multi-Evaluator candidate-group correspondence is unverified")
+                unqualified.update((metric, assembly) for owner in item.scopes.values()
+                                   for metric, mapping in owner.metrics.items() for assembly in mapping or {})
+                view = item.clone()
+                for owner in view.scopes.values():
+                    owner.metrics, owner.axes, owner.units, owner.origins = {}, {}, {}, {}
+                view.per_residue.protomer_plddt = view.per_residue.protomer_metrics = None
+                view.per_residue.protomer_origins = {}
+                view.per_residue.protomer_metric_origins = {}
+                view.overall.chain_pair_metrics = None
+                view.overall.contributions = None
+                view.artifacts.structures, view.artifacts.origins = {}, {}
+                view.artifacts.selected_predictions = {}
+                view.artifacts.poses = None
+                view.origins, view.availability = {}, {}
+                retained.append(view)
+            for metric, native_name, unit, definition in contract.metrics:
+                previous = expected.setdefault(metric, ([], unit, definition))
+                if previous[1:] != (unit, definition):
+                    raise ValueError(f"{metric}: incompatible object/unit/metric definition")
+                previous[0].append(alias)
+                for assembly in assemblies:
+                    value = None
+                    if item is not None:
+                        selection = item.artifacts.selected_predictions.get(assembly)
+                        if selection is not None:
+                            producer, invocation, sample = selection
+                            if (producer, invocation, sample.native_id) != (alias, request_id, contract.sample_id):
+                                raise ValueError(f"{alias}/{assembly}: native sample selection violates {contract.reduction}")
+                            records = [record for owner in item.scopes.values() for record in owner.native
+                                       if record.subject == assembly and record.subject_kind == "assembly"
+                                       and record.producer == alias and record.request_id == request_id
+                                       and record.sample == sample and record.metric.name == native_name]
+                            if len(records) > 1:
+                                raise ValueError(f"{alias}/{assembly}/{metric}: ambiguous native scalar")
+                            if records:
+                                observed = records[0]
+                                if (observed.metric.unit != unit or observed.metric.axes
+                                        or observed.metric.definition not in {None, definition}):
+                                    raise ValueError(f"{alias}/{assembly}/{metric}: incompatible unit, object scope or metric definition")
+                                if observed.status == "present":
+                                    array = np.asarray(observed.metric.values)
+                                    if array.ndim != 0:
+                                        raise ValueError(f"{alias}/{assembly}/{metric}: expected a native scalar")
+                                    native_value = float(array)
+                                    value = native_value if np.isfinite(native_value) else None
+                    reduced[alias, assembly, metric] = ScoreObservation(
+                        Metric(metric, value, unit, definition=definition), assembly, "assembly",
+                        producer=alias, producer_kind="evaluator", request_id=request_id,
+                        reduction=contract.reduction,
+                        availability="present" if value is not None else "unavailable",
+                    )
+        result = cls.merge(retained) if retained else cls(names=list(assemblies))
+        result.names = list(assemblies)
+        result.overall.native += tuple(reduced.values())
+        result.availability.update({key: "unsupported" for key in unqualified
+                                    if key[0] in Confidence.names and key[0] not in expected})
+        for assembly in assemblies:
+            result.availability["iptm", assembly] = "unsupported"
+        # Freeze the same native reduction into the existing qualified scalar
+        # records consumed by Loss and Predocker. No alternative lookup store.
+        result.evaluation_records = tuple(dataclasses.replace(
+            record, scalar_scores=tuple((metric, value) for metric, value in record.scalar_scores
+                                        if metric not in expected) + tuple(
+                (metric, observation.metric.values)
+                for (alias, assembly, metric), observation in reduced.items()
+                if alias == record.evaluator_alias and assembly == record.input.oligomer
+                and observation.status == "present"
+            ),
+        ) for record in result.evaluation_records or ()) or None
+        for metric, (aliases, unit, definition) in expected.items():
+            for assembly in assemblies:
+                sources = tuple(reduced[alias, assembly, metric] for alias in aliases)
+                missing = tuple(source.producer for source in sources if source.status != "present")
+                value = None if missing else float(np.mean([source.metric.values for source in sources]))
+                rule = f"equal weight expected Evaluators {tuple(aliases)}; missing={missing}; stage={stage}"
+                result.overall.publish(metric, assembly, [value], unit=unit,
+                                       origin=ScoreOrigin("evaluator_mean", request_id, rule))
+                if missing:
+                    result.availability[metric, assembly] = "missing"
+                else:
+                    result.availability.pop((metric, assembly), None)
+                result.overall.native += (ScoreObservation(
+                    Metric(metric, value, unit, definition=definition), assembly, "assembly",
+                    producer="evaluator_mean", producer_kind="evaluator_aggregate", request_id=request_id,
+                    reduction=rule, availability="unavailable" if missing else "present",
+                    input_origins=tuple(ScoreOrigin(alias, request_id, contracts[alias].reduction) for alias in aliases),
+                ),)
+        result.validate()
         return result
 
     @classmethod
@@ -679,7 +1007,13 @@ class Scores:
                     target.units[metric] = unit
                 for metric, mapping in owner.axes.items():
                     target.axes.setdefault(metric, {}).update(mapping)
-                target.native += owner.native
+                for record in owner.native:
+                    existing = next((previous for previous in target.native if previous.identity == record.identity), None)
+                    if existing is record:
+                        continue
+                    if existing is not None:
+                        raise ValueError(f"Cannot merge duplicate score identity {scope}:{record.identity!r}")
+                    target.native += (record,)
             for proto, values in (item.per_residue.protomer_plddt or {}).items():
                 if proto not in protomer_plddt:
                     protomer_plddt[proto] = values
@@ -699,6 +1033,7 @@ class Scores:
             for assembly in item.artifacts.structures:
                 result.artifacts.origins[assembly] = item.artifacts.origins.get(assembly, ScoreOrigin())
             result.artifacts.samples += item.artifacts.samples
+            result.artifacts.sources += item.artifacts.sources
             result.artifacts.selected_predictions.update(item.artifacts.selected_predictions)
             item_poses = item.artifacts.poses
             if item_poses is not None:

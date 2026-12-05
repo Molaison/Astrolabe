@@ -16,13 +16,13 @@ mutator:
   selector_expression: null
   mutator_terms:
     ligand_mpnn_sync:
-      _type: LigandMPNN
-      model_type: protein_mpnn
+      _type: mpnn
+      backend: proteinmpnn
       temperature: 0.3
       position_selector: ${paper_protocol.sync_selector}
     ligand_mpnn_patch:
-      _type: LigandMPNN
-      model_type: protein_mpnn
+      _type: mpnn
+      backend: proteinmpnn
       temperature: 0.5
       position_selector: ${paper_protocol.patch_selector}
     mcmc_patch:

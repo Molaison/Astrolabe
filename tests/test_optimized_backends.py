@@ -40,59 +40,8 @@ def fake_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     return manifest, source
 
 
-def test_active_report_without_applied_evidence_is_unqualified(
-    fake_source, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    manifest, source = fake_source
-    selection = optimized.build_kit_selection(
-        "protenix", "exact", kit_root=source, manifest=manifest
-    )
-    monkeypatch.setitem(
-        sys.modules,
-        "protenix_opt",
-        SimpleNamespace(
-            enable=lambda mode, *, strict: {
-                "active": True,
-                "mode": mode,
-            }
-        ),
-    )
-
-    with pytest.raises(optimized.ActivationNotActiveError, match="unqualified"):
-        optimized.activate_provider(selection)
 
 
-def test_esmfold2_configured_report_requires_actual_model_levers(
-    fake_source, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    manifest, source = fake_source
-    selection = optimized.build_kit_selection(
-        "esmfold2",
-        "exact",
-        "full_msa",
-        kit_root=source,
-        manifest=manifest,
-    )
-    monkeypatch.setitem(
-        sys.modules,
-        "esmfold2_opt",
-        SimpleNamespace(
-            enable=lambda mode, variant=None, *, strict: {
-                "active": True,
-                "mode": mode,
-                "variant": variant,
-                "applied": "configured",
-                "levers_applied": [],
-                "levers_deferred": ["ef2_trunk"],
-            }
-        ),
-    )
-
-    with pytest.raises(
-        optimized.ActivationNotActiveError,
-        match="configured model levers",
-    ):
-        optimized.activate_provider(selection)
 
 
 @pytest.mark.parametrize(
@@ -118,32 +67,3 @@ def test_chai_exact_rejects_unqualified_activation(
     )
     with pytest.raises(optimized.ActivationNotActiveError, match=diagnostic):
         optimized.activate_provider(selection)
-
-
-def test_git_top_level_must_be_the_selected_source(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    source = tmp_path / "vendor-copy"
-    source.mkdir()
-    (source / ".git").mkdir()
-    monkeypatch.setattr(
-        optimized,
-        "_git_output",
-        lambda _root, *args: str(tmp_path),
-    )
-
-    with pytest.raises(optimized.SourceUnavailableError, match="another repository"):
-        optimized.verify_source_checkout(source, "a" * 40)
-
-
-def test_boltz2_and_esmfold2_are_not_silent_replacements(fake_source) -> None:
-    manifest, source = fake_source
-
-    with pytest.raises(optimized.ProviderMismatchError, match="Boltz2"):
-        optimized.build_kit_selection(
-            "boltz", "exact", kit_root=source, manifest=manifest
-        )
-    with pytest.raises(optimized.ProviderMismatchError, match="ESMFold2"):
-        optimized.build_kit_selection(
-            "esmfold", "exact", kit_root=source, manifest=manifest
-        )

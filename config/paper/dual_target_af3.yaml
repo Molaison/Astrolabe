@@ -26,15 +26,15 @@ mutator:
   selector_expression: null
   mutator_terms:
     LigandMPNN_itf:
-      _type: LigandMPNN
+      _type: mpnn
+      backend: proteinmpnn
       temperature: 0.3
       position_selector: interface(interface_distance=5.0)
       ligand_mpnn_use_side_chain_context: 1
-      model_type: protein_mpnn
       fallback_to_all_mutable_if_selector_empty: false
     LigandMPNN_noitf:
-      _type: LigandMPNN
-      model_type: soluble_mpnn
+      _type: mpnn
+      backend: solublempnn
       temperature: 0.3
       position_selector: not interface(interface_distance=5.0)
       fallback_to_all_mutable_if_selector_empty: false

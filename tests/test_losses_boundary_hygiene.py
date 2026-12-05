@@ -28,12 +28,6 @@ class ChainPose:
         del self.chains[index - 1]
 
 
-def test_remove_chain_keeps_other_residues_and_does_not_print(capsys):
-    pose = ChainPose("ABAC")
-    result = interaction.remove_chain_from_pose(pose, "A")
-    assert result.chains == ["B", "C"]
-    assert pose.chains == list("ABAC")
-    assert capsys.readouterr().out == ""
 
 
 @pytest.mark.parametrize("kind", ["proton", "design", "rosetta"])

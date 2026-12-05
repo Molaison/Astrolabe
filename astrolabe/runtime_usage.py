@@ -60,7 +60,7 @@ def analyze_runtime_usage(task_cfg: Any) -> RuntimeUsage:
     evaluator_aliases = _used_evaluator_aliases(task_cfg)
     section = task_cfg.get("evaluator") or {}
     enabled = section.get("enabled_aliases") if isinstance(section, Mapping) else None
-    if not evaluator_aliases and isinstance(enabled, (list, tuple)):
+    if not evaluator_aliases and not task_cfg.get("stages") and isinstance(enabled, (list, tuple)):
         evaluator_aliases = enabled
     if evaluator_aliases or task_cfg.get("stages"):
         evaluator_terms = _select_terms(evaluator_terms, evaluator_aliases)
@@ -216,15 +216,16 @@ def _used_evaluator_aliases(task_cfg: Mapping[str, Any]) -> list[str]:
     seen: set[str] = set()
 
     def note(value: Any) -> None:
-        alias = str(value or "")
-        if alias and alias not in seen:
-            seen.add(alias)
-            ordered.append(alias)
+        for alias in _as_list(value):
+            if isinstance(alias, str) and alias and alias not in seen:
+                seen.add(alias)
+                ordered.append(alias)
 
     for stage_conf in stages.values():
         if not isinstance(stage_conf, Mapping):
             continue
-        note(stage_conf.get("evaluator") or default_alias)
+        selection = stage_conf.get("evaluator")
+        note(default_alias if selection is None else selection)
         gate = stage_conf.get("transition_consistency_gate")
         if isinstance(gate, Mapping):
             note(gate.get("evaluator"))

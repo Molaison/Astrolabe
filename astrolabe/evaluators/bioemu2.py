@@ -89,9 +89,14 @@ class BioEmu2Evaluator(Evaluator):
                 self._client = NativeModelClient(
                     "bioemu2", "astrolabe.evaluators.wrappers.bioemu2_worker:daemon_factory",
                     self.model_settings, python_bin=self.python_bin, env={"PYTHONPATH": ""},
-                    direct_payload=True, poolable=False,
+                    direct_payload=True,
                 )
             return self._client
+
+    def prepare_shared_model(self):
+        if self.execution_mode != "daemon":
+            raise ValueError("Shared BioEmu2 preparation requires execution_mode='daemon'")
+        return self._resident_client()
 
     def shutdown(self):
         with self._model_lock:
@@ -157,6 +162,8 @@ class BioEmu2Evaluator(Evaluator):
             log_path = directory / "worker.log"
             if self.execution_mode == "daemon":
                 daemon = self._resident_client()
+                if daemon.owner.attached and request["seed"] is None:
+                    raise ValueError("Shared BioEmu2 requests require an explicit configured or input seed")
                 log_path.write_text(f"Resident BioEmu2 worker PID {daemon.pid}\n")
                 daemon.request({"operation": "sample", "payload": request})
             else:

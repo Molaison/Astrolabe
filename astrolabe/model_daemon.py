@@ -61,6 +61,14 @@ class DaemonRequestFailed(ModelDaemonError):
         self.remote_type = remote_type
 
 
+class DaemonRequestCancelled(DaemonRequestFailed):
+    cancelled = True
+
+
+class DuplicateDaemonRequest(ModelDaemonError):
+    """An already admitted request identity cannot be executed a second time."""
+
+
 class RequestOutcomeUnknown(ModelDaemonError):
     outcome_unknown = True
 
@@ -521,10 +529,23 @@ class _Server:
         self.requests = 0
         self.completed = 0
         self.failed = 0
+        self.cancelled = 0
+        self.handler_closed = False
+        self.handler_close_error = None
         concurrency = getattr(handler, "max_concurrency", 1)
         if type(concurrency) is not int or concurrency < 1:
             raise ValueError("handler.max_concurrency must be a positive integer")
-        self.worker_count = min(concurrency, max_pending)
+        request_workers = getattr(handler, "request_workers", concurrency)
+        if type(request_workers) is not int or request_workers < 1:
+            raise ValueError("handler.request_workers must be a positive integer")
+        request_queue_certified = getattr(handler, "request_queue_certified", False)
+        if type(request_queue_certified) is not bool:
+            raise ValueError("handler.request_queue_certified must be boolean")
+        if request_workers > concurrency and not request_queue_certified:
+            raise ValueError(
+                "Evaluator request workers above device concurrency require explicit admission"
+            )
+        self.worker_count = min(request_workers, max_pending)
         self.io_timeout = io_timeout
         self.max_inflight = max_pending + self.worker_count
         # Inference, including queued work and blocked output, cannot consume
@@ -540,13 +561,16 @@ class _Server:
         self.output_frame_bytes = 0
         self.peak_output_responses = 0
         self.peak_output_frame_bytes = 0
-        # Key by the transport item, not client-supplied IDs: separate clients
-        # may use the same request_id with different generations.
+        # Transport items retain active IDs while the lifetime set fences a
+        # second admission of the same scientific request.
         self.active_requests: dict[int, str] = {}
+        self.seen_request_ids: set[str] = set()
         self.peak_active_requests = 0
         self.tasks: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=max_pending)
         self.admission = threading.RLock()
         self.available = threading.Condition(self.admission)
+        self.response_order = threading.Condition(threading.RLock())
+        self.next_response_sequence = 1
         self.drain_lock = threading.Lock()
         self.workers_stopped = False
         self.stopping = False
@@ -599,6 +623,7 @@ class _Server:
             "request_count": self.requests,
             "completed_count": self.completed,
             "failed_count": self.failed,
+            "cancelled_count": self.cancelled,
             "model_load_count": 1,
             "model_load_count_scope": "factory_initializations",
             "started_at": self.started_at,
@@ -622,6 +647,33 @@ class _Server:
     def _send_response(self, connection, response, max_frame_bytes):
         self._send_bytes(connection, _frame(response, max_frame_bytes))
 
+    def _send_ordered_response(self, item, frame: bytes) -> None:
+        sequence = item["queue_sequence"]
+        with self.response_order:
+            while sequence != self.next_response_sequence:
+                self.response_order.wait()
+            try:
+                self._send_bytes(item["connection"], frame)
+            except OSError:
+                # Delivery failure does not change the executed request or
+                # permit a replay. Release the next bounded response either way.
+                pass
+            finally:
+                self.next_response_sequence += 1
+                self.response_order.notify_all()
+                item["response_order_released"] = True
+
+    def _release_response_sequence(self, item) -> None:
+        if item.get("response_order_released") or item.get("queue_sequence") is None:
+            return
+        sequence = item["queue_sequence"]
+        with self.response_order:
+            while sequence != self.next_response_sequence:
+                self.response_order.wait()
+            self.next_response_sequence += 1
+            self.response_order.notify_all()
+            item["response_order_released"] = True
+
     def _worker(self) -> None:
         while True:
             with self.available:
@@ -641,21 +693,40 @@ class _Server:
                     return
                 request_id = item["request_id"]
                 generation = item["generation"]
+                cancelled = bool(item.get("cancelled"))
                 _event("inference_start", backend=self.backend, request_id=request_id,
-                       generation=generation)
-                try:
-                    from astrolabe.model_execution import model_kernel_context
-                    with model_kernel_context(self.backend, self.identity):
-                        result = self.handler(dict(item["payload"]))
-                    response = {"type": "result", "result": result}
-                except BaseException as error:
+                       generation=generation, cancelled=cancelled)
+                if cancelled:
                     response = {
                         "type": "error",
-                        "code": "inference_failed",
-                        "error_type": type(error).__name__,
-                        "message": str(error),
+                        "code": "request_cancelled",
+                        "error_type": "DaemonRequestCancelled",
+                        "message": "request was cancelled during daemon shutdown before execution",
                     }
-                    print(traceback.format_exc(), file=sys.stderr, flush=True)
+                else:
+                    try:
+                        from astrolabe.model_execution import model_kernel_context
+                        with model_kernel_context(self.backend, self.identity):
+                            result = self.handler(dict(item["payload"]))
+                        response = {"type": "result", "result": result}
+                    except BaseException as error:
+                        response = {
+                            "type": "error",
+                            "code": "inference_failed",
+                            "error_type": type(error).__name__,
+                            "message": str(error),
+                            "outcome_unknown": bool(getattr(error, "outcome_unknown", False)),
+                        }
+                        print(traceback.format_exc(), file=sys.stderr, flush=True)
+                result_value = response.get("result")
+                successful = (
+                    response["type"] == "result"
+                    and not (isinstance(result_value, dict) and result_value.get("ok") is False)
+                )
+                cancelled = (
+                    response.get("code") == "request_cancelled"
+                    or isinstance(result_value, Mapping) and result_value.get("cancelled") is True
+                )
                 envelope = {
                     "protocol": PROTOCOL,
                     "request_id": request_id,
@@ -663,14 +734,23 @@ class _Server:
                     "generation": generation,
                     "backend": self.backend,
                     "pid": os.getpid(),
+                    "queue_sequence": item.get("queue_sequence"),
+                    "client_sequence": item.get("client_sequence"),
+                    "evaluation_request_id": item.get("evaluation_request_id"),
+                    "seed": item.get("seed"),
+                    "input_identity": item.get("input_identity"),
+                    "device": item.get("device"),
+                    "request_status": (
+                        "cancelled" if cancelled else "completed" if successful else "failed"
+                    ),
                 }
-                successful = response["type"] == "result"
                 try:
                     frame = _frame({**envelope, **response}, self.max_frame_bytes)
                 except Exception as error:
                     successful = False
                     frame = _frame({
                         **envelope,
+                        "request_status": "failed",
                         "type": "error",
                         "code": "response_not_materializable",
                         "error_type": type(error).__name__,
@@ -682,11 +762,7 @@ class _Server:
                     response = None
                     result = None
                 try:
-                    self._send_bytes(item["connection"], frame)
-                except OSError:
-                    # The execution outcome is unchanged by delivery failure.
-                    # In particular, do not replay or send a second frame.
-                    pass
+                    self._send_ordered_response(item, frame)
                 finally:
                     del frame
                 _event(
@@ -702,12 +778,15 @@ class _Server:
                 successful = False
                 print(traceback.format_exc(), file=sys.stderr, flush=True)
             finally:
+                self._release_response_sequence(item)
                 if not item.get("stop"):
                     item["connection"].close()
                 with self.admission:
                     self.active_requests.pop(id(item), None)
                     if not item.get("stop"):
-                        if successful:
+                        if item.get("cancelled") or cancelled:
+                            self.cancelled += 1
+                        elif successful:
                             self.completed += 1
                         else:
                             self.failed += 1
@@ -781,25 +860,51 @@ class _Server:
             payload = request.get("payload")
             if not isinstance(payload, dict):
                 raise ProtocolError("infer payload must be a JSON object")
+            evaluation_request_id = request.get("evaluation_request_id")
+            input_identity = request.get("input_identity")
+            seed = request.get("seed")
+            client_sequence = request.get("client_sequence")
+            if evaluation_request_id is not None and not isinstance(evaluation_request_id, str):
+                raise ProtocolError("evaluation_request_id must be a string")
+            if input_identity is not None and not isinstance(input_identity, str):
+                raise ProtocolError("input_identity must be a string")
+            device = request.get("device")
+            if device is not None and not isinstance(device, str):
+                raise ProtocolError("device must be a string")
+            if seed is not None and type(seed) is not int:
+                raise ProtocolError("seed must be an integer")
+            if client_sequence is not None and (type(client_sequence) is not int or client_sequence < 0):
+                raise ProtocolError("client_sequence must be a nonnegative integer")
             item = {
                 "request_id": request_id,
                 "generation": generation,
                 "payload": payload,
+                "evaluation_request_id": evaluation_request_id,
+                "seed": seed,
+                "input_identity": input_identity,
+                "client_sequence": client_sequence,
+                "device": request.get("device"),
                 "done": threading.Event(),
                 "connection": connection,
             }
             with self.admission:
                 if self.stopping:
                     raise ProtocolError("daemon is stopping")
+                if request_id in self.seen_request_ids:
+                    raise DuplicateDaemonRequest(
+                        "request identity was already admitted; refusing replay"
+                    )
                 if not self.inflight_slots.acquire(blocking=False):
                     raise ModelDaemonError("daemon pending queue is full (including output)")
                 admitted = True
                 self.inflight += 1
-                self.requests += 1
+                item["queue_sequence"] = self.requests + 1
                 try:
                     self.tasks.put_nowait(item)
                 except queue.Full as error:
                     raise ModelDaemonError("daemon pending queue is full") from error
+                self.seen_request_ids.add(request_id)
+                self.requests += 1
                 self.available.notify()
             del request, payload
             item["done"].wait()
@@ -812,7 +917,8 @@ class _Server:
                     {
                         "protocol": PROTOCOL,
                         "type": "error",
-                        "code": "protocol_error",
+                        "code": ("duplicate_request" if isinstance(error, DuplicateDaemonRequest)
+                                 else "protocol_error"),
                         "request_id": request_id,
                         "generation": generation,
                         "identity": self.identity,
@@ -846,6 +952,25 @@ class _Server:
                         pending.shutdown(socket.SHUT_RDWR)
                     except OSError:
                         pass
+        # Requests already running finish normally; admitted but not yet started
+        # are converted to ordered cancellation receipts, never executed.
+        with self.available:
+            with self.tasks.mutex:
+                for pending in self.tasks.queue:
+                    if not pending.get("stop"):
+                        pending["cancelled"] = True
+            self.available.notify_all()
+        with self.admission:
+            close_handler = (
+                getattr(self.handler, "close", None) if not self.handler_closed else None
+            )
+            self.handler_closed = True
+        if callable(close_handler):
+            try:
+                close_handler()
+            except Exception as error:
+                self.handler_close_error = f"{type(error).__name__}: {error}"
+                print(traceback.format_exc(), file=sys.stderr, flush=True)
         _event("shutdown_received", backend=self.backend, request_id=request_id,
                generation=generation)
         # Only one caller may enqueue sentinels. A repeated stop must not leave
@@ -874,7 +999,7 @@ class _Server:
                     worker.join()
                 self.workers_stopped = True
             with self.admission:
-                completed, failed = self.completed, self.failed
+                completed, failed, cancelled = self.completed, self.failed, self.cancelled
             try:
                 self._send_response(
                     connection,
@@ -891,6 +1016,8 @@ class _Server:
                             "drained": True,
                             "completed_count": completed,
                             "failed_count": failed,
+                            "cancelled_count": cancelled,
+                            "handler_close_error": self.handler_close_error,
                         },
                     },
                     self.max_frame_bytes,
@@ -1467,8 +1594,49 @@ class OwnedModelDaemon:
                     request_id=request_id, generation=self.generation,
                 ) from error
             raise
+        if message.get("type") == "infer":
+            if response.get("type") == "error" and response.get("code") == "duplicate_request":
+                raise RequestOutcomeUnknown(
+                    f"{self.spec.backend} request identity was already admitted; not replayed",
+                    request_id=request_id, generation=self.generation,
+                )
+            for name in ("client_sequence", "evaluation_request_id", "seed",
+                         "input_identity", "device"):
+                if name in message and response.get(name) != message[name]:
+                    raise RequestOutcomeUnknown(
+                        f"{self.spec.backend} response lost evaluator {name}; not replayed",
+                        request_id=request_id, generation=self.generation,
+                    )
+            if "client_sequence" in message:
+                request_status = response.get("request_status")
+                result_value = response.get("result")
+                result_ok = not (
+                    isinstance(result_value, Mapping) and result_value.get("ok") is False
+                )
+                expected_status = (
+                    "cancelled" if response.get("code") == "request_cancelled" else
+                    "cancelled" if isinstance(result_value, Mapping)
+                    and result_value.get("cancelled") is True else
+                    "completed" if response.get("type") == "result" and result_ok else
+                    "failed"
+                )
+                if request_status != expected_status:
+                    raise RequestOutcomeUnknown(
+                        f"{self.spec.backend} response lost evaluator status; not replayed",
+                        request_id=request_id, generation=self.generation,
+                    )
         if response.get("type") == "error":
             code = response.get("code")
+            if response.get("outcome_unknown"):
+                raise RequestOutcomeUnknown(
+                    str(response.get("message") or "native request outcome unknown; not replayed"),
+                    request_id=request_id, generation=self.generation,
+                )
+            if code == "request_cancelled":
+                raise DaemonRequestCancelled(
+                    str(response.get("message") or "request cancelled before execution"),
+                    remote_type="DaemonRequestCancelled",
+                )
             if code == "identity_mismatch":
                 raise IdentityMismatch("daemon identity handshake failed")
             if code == "response_not_materializable":
@@ -1495,12 +1663,24 @@ class OwnedModelDaemon:
             if remaining <= 0:
                 self._startup_failed("describe exceeded startup deadline")
             timeout = remaining if timeout is None else min(timeout, remaining)
-        response = self._exchange(
-            {"type": "infer", "payload": dict(payload)},
-            timeout=timeout,
-        )
+        kernel_payload = {key: value for key, value in payload.items()
+                          if key != "_queue_receipt"}
+        request = {"type": "infer", "payload": kernel_payload}
+        queue_receipt = payload.get("_queue_receipt")
+        if queue_receipt is not None:
+            if not isinstance(queue_receipt, Mapping):
+                raise TypeError("_queue_receipt must be a mapping")
+            for name in ("request_id", "client_sequence",
+                         "evaluation_request_id", "seed", "input_identity", "device"):
+                if name in queue_receipt:
+                    request[name] = queue_receipt[name]
+        response = self._exchange(request, timeout=timeout)
         self._startup_request_complete = True
-        return response.get("result")
+        result = response.get("result")
+        if queue_receipt is not None and isinstance(result, dict):
+            result = dict(result)
+            result["queue_sequence"] = response.get("queue_sequence")
+        return result
 
     def status(self) -> dict[str, Any]:
         self._start()

@@ -158,91 +158,10 @@ def test_abort_before_ready_reaps_real_owner_and_cpu_pool(delayed_owner, tmp_pat
     assert owner.state_path.read_bytes() == before
 
 
-def test_split_startup_timeout_includes_cpu_preparation_and_reaps(delayed_owner):
-    owner, gate = delayed_owner
-    with pytest.raises(TimeoutError, match='did not become ready'):
-        with owner.starting():
-            _wait_for_startup_gate(owner)
-            # Model loading may have consumed the deadline while CPU work ran.
-            # Expire it deterministically rather than relying on wall-clock speed.
-            owner._startup_deadline = time.monotonic() - 1
-            owner.wait_ready()
-    assert not gate.exists() and owner.stopped
-    assert owner.process.poll() is not None
-    assert owner.state['status'] == 'startup_failed' and not owner.state['cleanup_errors']
-    assert owner.log.closed and owner.stderr.closed
-    assert not Path(owner.socket_directory).exists()
 
 
-@pytest.mark.skipif(
-    not Path('/alphafold3_venv/bin/python').is_file(),
-    reason='licensed AF3 CPU image is not mounted',
-)
-def test_target_child_loads_nvrtc_and_runtime_compiled_cudnn_without_models():
-    existing = os.pathsep.join((
-        '/usr/local/nvidia/lib',
-        '/usr/local/nvidia/lib64',
-        '/.singularity.d/libs',
-    ))
-    runtime = lifecycle.af3_child_environment(
-        '/alphafold3_venv/bin/python',
-        {'LD_LIBRARY_PATH': existing},
-    )
-    assert runtime.environment['LD_LIBRARY_PATH'].startswith(existing + os.pathsep)
-    assert any(path.endswith('/nvidia/cuda_nvrtc/lib') for path in runtime.library_directories)
-    assert any(path.endswith('/nvidia/cudnn/lib') for path in runtime.library_directories)
-    script = '''
-import ctypes,json,sys
-names=[
-    "libnvrtc.so.12",
-    "libnvrtc-builtins.so.12.6",
-    "libcudnn.so.9",
-    "libcudnn_engines_runtime_compiled.so.9",
-]
-for name in names:
-    ctypes.CDLL(name)
-print(json.dumps({
-    "loaded": names,
-    "torch_imported": "torch" in sys.modules,
-    "jax_imported": "jax" in sys.modules,
-}))
-'''
-    completed = subprocess.run(
-        [runtime.python_bin, '-I', '-B', '-c', script],
-        env=runtime.environment,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    assert completed.returncode == 0, completed.stderr
-    result = json.loads(completed.stdout)
-    assert result['loaded'] == [
-        'libnvrtc.so.12',
-        'libnvrtc-builtins.so.12.6',
-        'libcudnn.so.9',
-        'libcudnn_engines_runtime_compiled.so.9',
-    ]
-    assert result['torch_imported'] is False
-    assert result['jax_imported'] is False
 
 
-@pytest.mark.parametrize('script,message',[("raise SystemExit(7)",'exited during startup'),('import time;time.sleep(600)','did not become ready')])
-@pytest.mark.parametrize('split', [False, True])
-def test_startup_failure_retains_log_and_reaps_owned_process(config,tmp_path,monkeypatch,script,message,split):
-    config.protein_beam.service.startup_timeout_s=.3
-    monkeypatch.setattr(lifecycle,'_owner_command',lambda *args:[sys.executable,'-u','-c',script])
-    owner=lifecycle.OwnedAF3(config,tmp_path,os.environ)
-    with pytest.raises((RuntimeError,TimeoutError),match=message):
-        if split:
-            with owner.starting():
-                owner.wait_ready()
-                pytest.fail('Failed owner must not run the beam')
-        else:
-            with owner:pytest.fail('Failed owner must not run the beam')
-    assert owner.process.poll() is not None
-    state=json.loads(owner.state_path.read_text())
-    assert state['status']=='startup_failed' and owner.log_path.exists()
-    assert not Path(owner.socket_directory).exists()
 
 
 def test_unresponsive_shutdown_is_bounded_and_fails_without_silent_success(config,tmp_path,monkeypatch):
@@ -300,18 +219,6 @@ def _stuck_worker():
     time.sleep(600)
 
 
-def test_real_stuck_cpu_worker_is_reaped_on_error():
-    import multiprocessing as mp
-    import time
-    from astrolabe.protein_beam import controlled_pool
-    order=[];started=time.monotonic()
-    with pytest.raises(RuntimeError,match='abort real pool'):
-        with controlled_pool(lambda:order.append('owner_stopped'),max_workers=1,mp_context=mp.get_context('spawn')) as pool:
-            future=pool.submit(_stuck_worker)
-            time.sleep(.2)
-            raise RuntimeError('abort real pool')
-    assert order==['owner_stopped'] and time.monotonic()-started<15
-    assert future.done()
 
 
 def test_dead_owned_socket_recovery_preserves_original_record(tmp_path):

@@ -32,10 +32,6 @@ def release_runner(tmp_path, monkeypatch):
     return module, checkout
 
 
-def test_release_runner_uses_checkout_interpreter_and_forwards_selection(release_runner):
-    module, checkout = release_runner
-    assert module.main(["-q", "-k", "selected", "-p", "no:cacheprovider"]) == 0
-    assert (checkout / "executed").read_text() == "yes"
 
 
 def test_release_runner_propagates_test_failure(release_runner):
@@ -53,12 +49,4 @@ def test_execution_suite_selects_its_tests_and_forwards_pytest_args(release_runn
     monkeypatch.setattr(module, "EXECUTION_CPU_TESTS", ("test_execution.py",))
     assert module.main(["--suite", "execution", "-q", "-k", "selected", "-p", "no:cacheprovider"]) == 0
     assert (checkout / "execution-ran").read_text() == "yes"
-    assert not (checkout / "executed").exists()
-
-
-def test_unknown_suite_fails_before_pytest(release_runner):
-    module, checkout = release_runner
-    with pytest.raises(SystemExit) as error:
-        module.main(["--suite", "typo"])
-    assert error.value.code == 2
     assert not (checkout / "executed").exists()

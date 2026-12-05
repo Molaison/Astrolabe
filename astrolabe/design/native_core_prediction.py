@@ -455,3 +455,39 @@ def make_typed_evaluator_operation(alias, factory, bindings, *, version, model_i
     )
     operation.reference_codecs = codecs
     return operation
+
+
+
+def evaluate_live_core(evaluator, request: EvaluationRequest, *, sample_loss: bool = False) -> CoreEvaluation:
+    """Execute one live Core request and retain native request/sample/dispatch binding.
+
+    No sample is inferred from array order, filenames or equal sequences. The
+    caller may project Scores only after consuming the complete Core receipt.
+    """
+    from astrolabe.evaluators.evidence import bind_sample_loss_evidence, observe_evaluation_inputs
+    from astrolabe.evaluators.scores import Scores
+
+    coordinates = TemporaryDirectory(prefix="astrolabe-sample-loss-") if sample_loss else None
+    try:
+        core = (evaluator.evaluate_core(request, sample_directory=Path(coordinates.name))
+                if coordinates is not None else evaluator.evaluate_core(request))
+        if not isinstance(core, CoreEvaluation) or core.request_id != request.request_id:
+            raise ValueError("Core reply does not match the issued live request")
+        if not isinstance(core.scores, Scores) or set(core.scores.names) != set(request.inputs):
+            raise ValueError("Core reply states do not match the issued live request")
+        _check_receipts(request.inputs, core.condition_receipts)
+        if sample_loss:
+            bind_sample_loss_evidence(core, observe_evaluation_inputs(request.inputs), coordinates=coordinates)
+        return core
+    except BaseException:
+        if coordinates is not None:
+            coordinates.cleanup()
+        raise
+
+
+def evaluate_candidate_source(source, request: EvaluationRequest, *, step: int):
+    """An empty evaluator selection is candidate evidence, not a model or sample."""
+    from astrolabe.candidate_sources import sequence_candidate_scores
+    if source is None:
+        return sequence_candidate_scores(request.inputs)
+    return source.read(request.inputs, request.runtime_config, step=step)

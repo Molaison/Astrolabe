@@ -88,10 +88,9 @@ The implementation is covered by targeted tests:
 
 ```bash
 python -m pytest -q \
-  tests/test_structure_losses.py \
-  tests/test_repeat_symmetry.py \
-  tests/test_run_stage_transition.py \
-  tests/test_transition_consistency_gate.py
+  tests/test_run_transition_consistency_gate.py \
+  tests/test_sequence_losses.py \
+  tests/test_design_branching.py
 ```
 
 Task-level structural acceptance evidence for the D2/D3 runs is stored under:

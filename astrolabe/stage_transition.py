@@ -115,6 +115,30 @@ class TransitionConsistencyGateResult:
     comparisons: dict[str, float]
 
 
+@dataclass(frozen=True)
+class TransitionConsistencyGateAssessment:
+    """Typed decision evidence for one active stage-transition attempt."""
+
+    result: TransitionConsistencyGateResult
+    source_stage: str
+    target_stage: str
+    attempt: int
+
+
+def transition_consistency_gate_assessment_context(
+    assessment: TransitionConsistencyGateAssessment | None,
+) -> dict[str, object]:
+    """Project typed gate evidence to the legacy loss-expression vocabulary."""
+    if assessment is None:
+        return {}
+    return transition_consistency_gate_score_context(
+        assessment.result,
+        source_stage=assessment.source_stage,
+        target_stage=assessment.target_stage,
+        attempt=assessment.attempt,
+    )
+
+
 def transition_consistency_gate_score_context(
     result: TransitionConsistencyGateResult | Any | None,
     *,

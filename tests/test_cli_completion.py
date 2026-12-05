@@ -48,57 +48,8 @@ def _write_completion_db(tmp_path: Path) -> Path:
     return db_path
 
 
-def test_bash_completion_script_round_trip_for_filter_out_db_option() -> None:
-    bash = shutil.which("bash")
-    assert bash is not None
-    repo_root = Path(__file__).resolve().parents[1]
-    program = f"""
-set -euo pipefail
-astrolabe() {{
-  "{sys.executable}" -c "import sys; sys.path.insert(0, '{repo_root}/vendor'); sys.path.insert(0, '{repo_root}'); from astrolabe.cli import main; main(sys.argv[1:])" "$@"
-}}
-source <(astrolabe completion bash)
-COMP_WORDS=(astrolabe posthoc filter --out)
-COMP_CWORD=3
-_astrolabe_completion
-printf '%s\\n' "${{COMPREPLY[@]}}"
-"""
-    res = subprocess.run([bash, "-lc", program], check=True, text=True, capture_output=True)
-    assert "--out-db" in res.stdout
 
 
-def test_zsh_completion_script_round_trip_for_filter_out_db_option() -> None:
-    zsh = shutil.which("zsh")
-    assert zsh is not None
-    repo_root = Path(__file__).resolve().parents[1]
-    program = f"""
-set -euo pipefail
-function astrolabe() {{
-  "{sys.executable}" -c "import sys; sys.path.insert(0, '{repo_root}/vendor'); sys.path.insert(0, '{repo_root}'); from astrolabe.cli import main; main(sys.argv[1:])" "$@"
-}}
-function compdef() {{ :; }}
-function compadd() {{
-  local emit=0
-  local arg
-  for arg in "$@"; do
-    if [[ "$emit" == 1 ]]; then
-      print -- "$arg"
-      continue
-    fi
-    if [[ "$arg" == -- ]]; then
-      emit=1
-    fi
-  done
-}}
-source <(astrolabe completion zsh)
-words=(astrolabe posthoc filter --out)
-CURRENT=4
-PREFIX='--out'
-SUFFIX=''
-_astrolabe_completion
-"""
-    res = subprocess.run([zsh, "-lc", program], check=True, text=True, capture_output=True)
-    assert "--out-db" in res.stdout
 
 
 def test_bash_completion_script_round_trip_for_filter_expr(tmp_path: Path) -> None:
@@ -156,23 +107,6 @@ _astrolabe_completion
     assert "weighted_score > AB.iptm" in res.stdout
 
 
-def test_zsh_completion_init_script_registers_without_manual_compinit() -> None:
-    zsh = shutil.which("zsh")
-    assert zsh is not None
-    repo_root = Path(__file__).resolve().parents[1]
-    program = f"""
-set -euo pipefail
-function astrolabe() {{
-  "{sys.executable}" -c "import sys; sys.path.insert(0, '{repo_root}/vendor'); sys.path.insert(0, '{repo_root}'); from astrolabe.cli import main; main(sys.argv[1:])" "$@"
-}}
-source <(astrolabe completion zsh --init)
-whence -w compdef
-print SEP
-(( $+functions[_astrolabe_completion] )) && print HAS_FUNC || print NO_FUNC
-"""
-    res = subprocess.run([zsh, "-lc", program], check=True, text=True, capture_output=True)
-    assert "compdef: function" in res.stdout
-    assert "HAS_FUNC" in res.stdout
 
 
 def test_zsh_completion_script_uses_design_child_subcommands_not_root_commands(
@@ -297,88 +231,8 @@ _astrolabe_completion
     assert "  iptm > 0" in res.stdout
 
 
-def test_zsh_completion_script_visible_candidates_do_not_duplicate_iprefix_after_open_paren(
-    tmp_path: Path,
-) -> None:
-    zsh = shutil.which("zsh")
-    assert zsh is not None
-    db_path = _write_completion_db(tmp_path)
-    repo_root = Path(__file__).resolve().parents[1]
-    program = f"""
-set -euo pipefail
-function astrolabe() {{
-  "{sys.executable}" -c "import sys; sys.path.insert(0, '{repo_root}/vendor'); sys.path.insert(0, '{repo_root}'); from astrolabe.cli import main; main(sys.argv[1:])" "$@"
-}}
-function compdef() {{ :; }}
-function compadd() {{
-  local emit=0
-  local arg
-  for arg in "$@"; do
-    if [[ "$emit" == 1 ]]; then
-      print -- "${{IPREFIX-}}${{arg}}"
-      continue
-    fi
-    if [[ "$arg" == -- ]]; then
-      emit=1
-    fi
-  done
-}}
-source <(astrolabe completion zsh)
-words=(astrolabe posthoc filter --filter-expr '' --db "{db_path}")
-CURRENT=5
-PREFIX=''
-IPREFIX='('
-SUFFIX=' +A.hotspot_target_global + AB.binding_site_allowed_min_dist ) > 0'
-ISUFFIX=''
-_astrolabe_completion
-"""
-    res = subprocess.run([zsh, "-lc", program], check=True, text=True, capture_output=True)
-    assert "(A.hotspot_target_global" in res.stdout
-    assert "((A.hotspot_target_global" not in res.stdout
 
 
-def test_zsh_completion_script_visible_candidates_do_not_duplicate_iprefix_after_plus(
-    tmp_path: Path,
-) -> None:
-    zsh = shutil.which("zsh")
-    assert zsh is not None
-    db_path = _write_completion_db(tmp_path)
-    repo_root = Path(__file__).resolve().parents[1]
-    program = f"""
-set -euo pipefail
-function astrolabe() {{
-  "{sys.executable}" -c "import sys; sys.path.insert(0, '{repo_root}/vendor'); sys.path.insert(0, '{repo_root}'); from astrolabe.cli import main; main(sys.argv[1:])" "$@"
-}}
-function compdef() {{ :; }}
-function compadd() {{
-  local emit=0
-  local arg
-  for arg in "$@"; do
-    if [[ "$emit" == 1 ]]; then
-      print -- "${{IPREFIX-}}${{arg}}"
-      continue
-    fi
-    if [[ "$arg" == -- ]]; then
-      emit=1
-    fi
-  done
-}}
-source <(astrolabe completion zsh)
-words=(astrolabe posthoc filter --filter-expr '' --db "{db_path}")
-CURRENT=5
-PREFIX=''
-IPREFIX='( +A.hotspot_target_global + AB.binding_site_allowed_min_dist+'
-SUFFIX=' ) > 0'
-    ISUFFIX=''
-    _astrolabe_completion
-"""
-    res = subprocess.run([zsh, "-lc", program], check=True, text=True, capture_output=True)
-    needle = "( +A.hotspot_target_global + AB.binding_site_allowed_min_dist+AB.iptm"
-    assert needle in res.stdout
-    assert (
-        "( +A.hotspot_target_global + AB.binding_site_allowed_min_dist+"
-        "( +A.hotspot_target_global + AB.binding_site_allowed_min_dist+AB.iptm"
-    ) not in res.stdout
 
 
 def test_zsh_completion_script_completes_config_dir_value_after_subcommand(

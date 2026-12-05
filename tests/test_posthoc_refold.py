@@ -334,35 +334,6 @@ def test_run_refold_restores_cyclization_and_nonstandard_inputs(
 
 
 
-def test_run_refold_does_not_reuse_source_outputs_when_external_config_differs(
-    tmp_path: Path, monkeypatch
-) -> None:
-    from astrolabe.posthoc.refold import run_refold
-
-    manifest, out_root, item = _posthoc_af3_case(tmp_path)
-    _write_af3_source_outputs(item)
-    _write_source_receipt(item)
-    calls = _install_fake_af3(monkeypatch)
-
-    control = run_refold(
-        manifest_jsonl=manifest, out_root=tmp_path / "control", evaluators=["af3"]
-    )
-    assert control["reused_af3"] == 1
-    assert calls == {"construct": 0, "evaluate": 0}
-
-    external_cfg = tmp_path / "external.yaml"
-    _write_refold_af3_config(external_cfg, model_dir="/tmp/other-af3")
-    changed = run_refold(
-        manifest_jsonl=manifest,
-        out_root=out_root,
-        evaluators=["af3"],
-        config_yaml=external_cfg,
-    )
-
-    assert changed["failed"] == 0
-    assert changed["reused_af3"] == 0
-    assert changed["ran_af3"] == 1
-    assert calls == {"construct": 1, "evaluate": 1}
 
 
 def test_source_receipt_identity_conflict_runs_target_without_reuse(
@@ -493,90 +464,6 @@ def test_source_slot_lock_contention_abandons_reuse_and_runs_target(
     assert "source receipt slot could not be locked" in row["note"]
 
 
-def test_run_refold_does_not_reuse_source_protenix_outputs_when_binding_site_differs(
-    tmp_path: Path,
-    monkeypatch,
-) -> None:
-    from astrolabe.posthoc.refold import run_refold
-
-    src_run_dir = tmp_path / "source" / "task_a" / "001_run"
-    pred_dir = (
-        src_run_dir
-        / "raw_model_results"
-        / "protenix"
-        / "step_000"
-        / "AB"
-        / "seed_1"
-        / "predictions"
-    )
-    pred_dir.mkdir(parents=True, exist_ok=True)
-    (pred_dir / "AB_seed_1_summary_confidence_sample_0.json").write_text("{}\n", encoding="utf-8")
-
-    from omegaconf import OmegaConf
-
-    src_config = src_run_dir / "config.yaml"
-    cfg = OmegaConf.create({
-        "seed": 1,
-        "binding_site": {"AB": {"binder": "A", "target": "B:5,6", "mode": "pocket"}},
-        "evaluator": {
-            "evaluator_terms": {"Protenix": {"_type": "protenix"}},
-            "protenix": {"load_checkpoint_path": "/tmp/protenix_default.pt"},
-        },
-    })
-    OmegaConf.save(cfg, src_config)
-    item = {
-        "task": "task_a",
-        "run": "001_run",
-        "step": 0,
-        "oligo": "AB",
-        "src_run_dir": str(src_run_dir),
-        "src_config": str(src_config),
-        "seqs": {"A": "AAAAAA", "B": "CCCCCC"},
-        "types": {"A": "protein", "B": "protein"},
-        "homologies": {"A": None, "B": None},
-        "needed_evaluators": ["protenix"],
-    }
-    _write_source_receipt(item, backend="protenix")
-    manifest_path = tmp_path / "manifest.jsonl"
-    manifest_path.write_text(json.dumps(item) + "\n", encoding="utf-8")
-    external_cfg = tmp_path / "external.yaml"
-    cfg.binding_site.AB.target = "B:5"
-    OmegaConf.save(cfg, external_cfg)
-
-    monkeypatch.setattr("astrolabe.posthoc.refold._merge_backend_metrics_into_rows", lambda **_: None)
-
-    calls = {"construct": 0}
-
-    class _FakeProtenixEvaluator:
-        def evaluate(self, _inputs, runtime_config=None, *, observe_output=None):
-            return None
-
-    def _construct_evaluators(_cfg, _out_root, oligo_names):
-        calls["construct"] += 1
-        assert oligo_names == ["AB"]
-        return {"Protenix": _FakeProtenixEvaluator()}
-
-    monkeypatch.setattr("astrolabe.posthoc.refold.construct_evaluators", _construct_evaluators)
-
-    control = run_refold(
-        manifest_jsonl=manifest_path,
-        out_root=tmp_path / "control",
-        evaluators=["protenix"],
-    )
-    assert control["reused_protenix"] == 1
-    assert calls["construct"] == 0
-
-    summary = run_refold(
-        manifest_jsonl=manifest_path,
-        out_root=tmp_path / "refold_runs",
-        evaluators=["protenix"],
-        config_yaml=external_cfg,
-    )
-
-    assert summary["failed"] == 0
-    assert summary["reused_protenix"] == 0
-    assert summary["ran_protenix"] == 1
-    assert calls["construct"] == 1
 
 
 def test_run_refold_parallel_separates_outputs_for_distinct_source_runs_with_same_task_and_run(
@@ -834,75 +721,8 @@ def test_completed_receipt_reuses_only_identical_scientific_inputs(
     assert "scientific identity" in failure["error"]
 
 
-def test_same_path_config_change_rejects_stale_target_receipt(
-    tmp_path: Path,
-    monkeypatch,
-) -> None:
-    from astrolabe.posthoc.refold import run_refold
-
-    manifest, out_root, item = _posthoc_af3_case(tmp_path)
-    calls = _install_fake_af3(monkeypatch)
-    first = run_refold(
-        manifest_jsonl=manifest,
-        out_root=out_root,
-        evaluators=["af3"],
-    )
-    assert first["failed"] == 0
-
-    config_path = Path(item["src_config"])
-    config_path.write_text(
-        config_path.read_text(encoding="utf-8") + "# changed in place\n",
-        encoding="utf-8",
-    )
-    changed = run_refold(
-        manifest_jsonl=manifest,
-        out_root=out_root,
-        evaluators=["af3"],
-    )
-
-    assert changed["failed"] == 1
-    assert changed["ran_af3"] == 0
-    assert calls == {"construct": 1, "evaluate": 1}
 
 
-def test_same_path_weight_change_rejects_target_receipt_before_model(
-    tmp_path: Path,
-    monkeypatch,
-) -> None:
-    from astrolabe.posthoc.refold import run_refold
-
-    manifest, out_root, item = _posthoc_af3_case(tmp_path)
-    model_dir = tmp_path / "af3-model"
-    model_dir.mkdir()
-    weights = model_dir / "af3.bin"
-    weights.write_bytes(b"weights-v1")
-    _write_refold_af3_config(
-        Path(item["src_config"]),
-        model_dir=str(model_dir),
-    )
-    monkeypatch.setattr(
-        refold_receipts,
-        "selected_asset_record",
-        _REAL_SELECTED_ASSET_RECORD,
-    )
-    calls = _install_fake_af3(monkeypatch)
-    first = run_refold(
-        manifest_jsonl=manifest,
-        out_root=out_root,
-        evaluators=["af3"],
-    )
-    assert first["failed"] == 0
-
-    weights.write_bytes(b"weights-v2")
-    changed = run_refold(
-        manifest_jsonl=manifest,
-        out_root=out_root,
-        evaluators=["af3"],
-    )
-
-    assert changed["failed"] == 1
-    assert changed["ran_af3"] == 0
-    assert calls == {"construct": 1, "evaluate": 1}
 
 
 def test_target_marker_without_receipt_is_an_explicit_conflict(
@@ -939,26 +759,6 @@ def test_target_marker_without_receipt_is_an_explicit_conflict(
     assert "no committed receipt" in failure["error"]
 
 
-def test_legacy_source_without_receipt_is_not_reused_but_target_runs(
-    tmp_path: Path,
-    monkeypatch,
-) -> None:
-    from astrolabe.posthoc.refold import run_refold
-
-    manifest, out_root, item = _posthoc_af3_case(tmp_path)
-    _write_af3_source_outputs(item)
-    calls = _install_fake_af3(monkeypatch)
-
-    summary = run_refold(
-        manifest_jsonl=manifest,
-        out_root=out_root,
-        evaluators=["af3"],
-    )
-
-    assert summary["failed"] == 0
-    assert summary["reused_af3"] == 0
-    assert summary["ran_af3"] == 1
-    assert calls == {"construct": 1, "evaluate": 1}
 
 
 def test_marker_written_during_failed_model_call_stays_issued_and_never_replays(

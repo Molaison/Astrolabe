@@ -7,6 +7,25 @@
 
 消费者选择读已接受状态、工作分支、原始样本还是派生坐标，并交给 Selector。Selector 核验本次请求的位置和映射，在物理副本上执行叶子，按声明的 `complex/chain/segment` identity 运算再展开。它不决定编辑预算、配对距离的评分归约、结构变换或候选接受；选空与无法选区也不是一回事。
 
+<a id="selector-empty-review-20261205"></a>
+### Position Selector 空选区与多 Mutator（2026-12-05，用户决定待实施）
+
+**2026-12-05 实施进度：**逐 Mutator 的上游序列可见性，以及已确认点突变的派生结构同步，已在 `main@ff63d269` 接入。下游可见时，默认 Selector 与 Mutator 输入准备使用同一派生坐标；不显式绑定时不自动同步。派生结构的 B-factor 不能作为新序列的预测置信度，相关消费者会拒绝。实际普通入口、proposal batch、约束与残留缺口见[实施台账](../architecture_convergence.md#mutator-visibility-structure-sync)。以下空选区 skip/警告仍未全部实现，不能据此放宽对旧回退行为的判断。
+
+用户决定不由系统预分配 Mutator 位点；需要限定范围时，由用户显式配置 Position Selector。当前统一选区表达式可供 Mutator 与部分 Loss 使用，但两者投影不同：Mutator 取可编辑设计位置，逐样本 Loss 取该样本的物理位置和分数轴。相同表达式在不同结构、样本或 identity 下不保证选中相同位置，不能按相同序列或数组长度猜配。
+
+**发现的迁移风险（静态源码，未复现）：**[`LigandMPNNMutator`](../../astrolabe/mutators/ligandmpnn.py) 的 `fallback_to_all_mutable_if_selector_empty` 默认 `True`；其 [`prepare_exclude_sites`](../../astrolabe/mutators/utils.py) 对非 mapping 形式的 selector，在某 protomer 没有选中可变位点时会警告并回退到该 protomer 的全部可变位置。显式 mapping selector 不触发这个分支。NeMO、部分其他 Mutator 及 proposal batch 则明确关闭回退。这意味着同一目标在旧字符串写法和 mapping 写法之间可能得到不同编辑范围；如果用户用选区隔开 Mutator，回退可能突破其范围。统一 MPNN 及 selector 迁移时须逐调用路径审计，不能把该旧默认当作已满足用户要求。
+
+**建议的共同边界：**显式选区只允许其中可编辑且未被固定/锁定的位置；为空时不能自动扩大为全可变区域。非法表达式、未知来源或无法映射是错误，应在可确定时 fail fast；合法但当前选区为空是另一种状态，例如在线性组合中前面的 Mutator 已占用所有被选位置。未指定选区时，按实际约束使用可编辑位置，不视为显式空选区。
+
+**用户选择 A，待实施：**合法空选区跳过该 Mutator，继续其他可产生方案的 Mutator；同时必须依照[跳过报警规则](../repository_mental_model.md#cross-module-development-rules)发出可见警告，标明 Mutator alias、阶段或候选、空选区原因及继续行为。不得静默扩大用户选区。所有 Mutator 都无方案时明确报告无可用方案，不伪造突变或分数；是否将无方案按哪种现有策略计入搜索预算与历史，还需按 Search/Trial 消费边界设计，不能当作 Evaluator 执行失败。实际多 Mutator 路径、报警和各后端的空选区行为均待验收。
+
+**继续盘点：选区的序列和结构来源。** 当前 [`construct_position_selector`](../../astrolabe/selectors/utils.py) 从传入的 evaluation 建立选择上下文，[`SelectionContext.from_evaluation`](../../astrolabe/selectors/selection.py) 的 Mutator 路径读取当时的 protomer `sequence` 和该 evaluation 的结构路径；[`BaseMutator`](../../astrolabe/mutators/base.py) 在准备 Mutator 输入前可用 [`mutation_structure_input`](../../astrolabe/mutators/structure_inputs.py) 接入该 Mutator 的 Predocker 交付。普通 stack 的 `stack_pre_update` 可将上游编辑物化到工作序列后再调用后续 Mutator，不是每个 Mutator 独立配置是否看到上游序列，也不等于结构已经重新预测。
+
+迁移时需把用户已决定的每 Mutator 序列可见性与显式结构 alias 接到**实际 Selector 及原生 Mutator 输入**：序列相关选区读取该 Mutator 被允许看到的序列；依赖坐标的选区默认跟随 Mutator 实际输入结构，也可显式指定其他来源。若 Mutator 要看到上游序列而输入结构落后，先直接同步结构中的对应残基，默认 Selector 跟随同步后的派生结构；不能将修改冒充一次新预测。不能可靠同步或需要的结构/序列组合不受支持时明确报错，不能悄悄换回其他来源。固定两份不同结构和一次上游序列编辑，核对 Selector、模型实际输入、已占用位置及回退后的接受状态；这些是待实施验收，不代表现有路径已支持全部组合。
+
+逐工厂盘点在[Mutator 输入和选区表](mutator.md#mutator-input-selector-audit-20261205)。其中 CarbonDesign 的普通输入与输出阶段可能使用不同几何来源；MotifBreaker 普通路径与 proposal batch 对通用 `position_selector` 的处理不同。用户决定的跟随默认和可显式另选来源都待实施，不能根据当前调用链说已经支持。
+
 | 需求改变了什么 | 应扩展哪里 |
 | --- | --- |
 | **只换来源、对象、阈值或集合组合** | 复用已有叶子、参数和表达式。消费端解析所引用的结构/样本；不要按项目、新指标或 Mutator 名另写选区解析。 |

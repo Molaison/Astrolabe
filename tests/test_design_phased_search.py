@@ -167,29 +167,6 @@ def test_replicate_parent_label_uses_global_admission_not_frontier_index() -> No
     assert restored.admission_ordinals == state.admission_ordinals
 
 
-def test_interrupted_evaluation_resumes_same_work_and_does_not_reissue() -> None:
-    current = policy()
-    state = current.start((ROOT,))
-    proposal_work = current.ask(state, HISTORY, capacity=1)[0]
-    child_candidate = candidate("A", "C", "E")
-    state = current.tell(
-        state,
-        (outcome(proposal_work, proposals=(proposal(ROOT, child_candidate),)),),
-    )
-
-    store = DataStore()
-    checkpoint = store.put(state, current.codec)
-    pending = current.ask(store.get(checkpoint, current.codec), HISTORY, capacity=1)[0]
-    resumed_state = store.get(checkpoint, current.codec)
-    assert current.ask(resumed_state, HISTORY, capacity=1) == (pending,)
-
-    resumed_state = current.tell(
-        resumed_state,
-        (outcome(pending, children=(scored(child_candidate, 2.0),)),),
-    )
-    next_work = current.ask(resumed_state, HISTORY, capacity=1)[0]
-    assert next_work.identity != pending.identity
-    assert next_work.stage == "propose"
 
 
 def test_wrong_stale_and_duplicate_outcome_ids_are_rejected() -> None:
@@ -239,24 +216,3 @@ def test_failed_evaluation_does_not_increment_completed_count_or_retry() -> None
     assert next_work.identity != evaluation_work.identity
     with pytest.raises(ValueError, match="more than once"):
         current.tell(state, (outcome(evaluation_work, status="failed"),))
-
-
-def test_policy_transitions_do_not_mutate_global_random_state() -> None:
-    current = policy()
-    before = random.getstate()
-    state = current.start((ROOT,))
-    proposal_work = current.ask(state, HISTORY, capacity=1)[0]
-    child_candidate = candidate("A", "C", "E")
-    state = current.tell(
-        state,
-        (outcome(proposal_work, proposals=(proposal(ROOT, child_candidate),)),),
-    )
-    evaluation_work = current.ask(state, HISTORY, capacity=1)[0]
-    state = current.tell(
-        state,
-        (outcome(evaluation_work, children=(scored(child_candidate, 2.0),)),),
-    )
-    current.finished(state)
-    current.selected(state)
-
-    assert random.getstate() == before

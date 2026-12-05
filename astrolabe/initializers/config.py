@@ -1,4 +1,4 @@
-"""Single, model-free migration boundary for initial construction configuration.
+"""Single, model-free configuration boundary for initial construction.
 
 Task intent selects a mechanism; backend settings stay with their existing
 owners. This boundary is idempotent and runs before startup/dependency planning.
@@ -13,8 +13,13 @@ from pathlib import Path
 
 from omegaconf import OmegaConf, open_dict
 
+from astrolabe.generation import generator_capabilities
+
 
 KINDS = ("sequence_sampling", "from_mutator", "generator")
+SAMPLING_METHODS = ("random", "aa_set", "x_mix", "mask_mix", "pssm")
+# The backend catalog imports these names for discovery and generator lookup.
+# Configuration acceptance is owned by normalize_initializer below.
 _ALIASES = {
     "none": "random", "default": "random", "aa-set": "aa_set", "aaset": "aa_set",
     "mask-mix": "mask_mix", "maskmix": "mask_mix", "all-a": "all_a", "alla": "all_a",
@@ -22,6 +27,25 @@ _ALIASES = {
     "start-from-structure": "structure", "start_from_structure": "structure",
     "existing-structure": "structure", "existing_structure": "structure",
 }
+
+
+def _retired_mode_error(mode):
+    former = str(mode).strip().lower().replace("-", "_")
+    if former in {"dplm", "rfd3", "rfd_3"}:
+        generator = "rfd3" if former == "rfd_3" else former
+        replacement = f"initializer.kind: generator with initializer.generator: {generator}"
+    elif former in {"structure", "start_from_structure", "existing_structure"}:
+        replacement = "initializer.kind: from_mutator with mutator and structure references"
+    elif former in set(SAMPLING_METHODS) | {"none", "default", "aaset", "all_a", "alla", "xmix", "maskmix"}:
+        method = {"none": "random", "default": "random", "aaset": "aa_set",
+                  "all_a": "aa_set", "alla": "aa_set", "xmix": "x_mix",
+                  "maskmix": "mask_mix"}.get(former, former)
+        replacement = f"initializer.kind: sequence_sampling with initializer.sampling.method: {method}"
+        if former in {"all_a", "alla"}:
+            replacement += " and initializer.sampling.aa_set: A"
+    else:
+        replacement = f"initializer.kind in {KINDS} with a supported sampling method or generator"
+    return ValueError(f"initializer.mode is retired; remove it and use {replacement}; retain the sampling parameters under initializer.sampling")
 
 
 def _plain(value):
@@ -74,47 +98,18 @@ def normalize_initializer(raw, *, legacy_dplm=False):
         raw.pop("structure")
     mode = raw.pop("mode", None)
     kind = raw.get("kind")
-    if mode is not None and kind is not None:
-        raise ValueError("Ambiguous initializer: use kind or legacy mode, never both")
+    if mode is not None:
+        raise _retired_mode_error(mode)
     if legacy_dplm:
-        if kind is not None or mode not in (None, "random", "dplm"):
-            raise ValueError("Ambiguous legacy DPLM flag and initializer configuration")
-        mode = "dplm"
-    # Null compatibility defaults are not selections.
+        raise ValueError("reinitialize_random_segments_with_dplm is retired; remove it and use initializer.kind: generator with initializer.generator: dplm")
+    retired = set(raw) & {"aa_set", "pssm", "mask_fraction", "x_fraction", "sequence_designer"}
+    if retired:
+        raise ValueError(
+            f"Retired initializer fields: {sorted(retired)}; move sampling parameters under "
+            "initializer.sampling and use initializer.mutator instead of sequence_designer"
+        )
     if kind is None:
-        mode = _ALIASES.get(str(mode or "random").lower(), str(mode or "random").lower())
-        allowed_modes = {"random", "aa_set", "mask_mix", "all_a", "x_mix", "pssm", "structure", "dplm", "rfd3"}
-        if mode not in allowed_modes:
-            raise ValueError(f"Unknown initializer.mode={mode!r}; use initializer.kind in {KINDS}")
-        canonical_fields = {"sampling", "generator", "mutator"}
-        if any(raw.get(key) is not None for key in canonical_fields):
-            raise ValueError("Ambiguous legacy initializer.mode with canonical sampling/generator/mutator fields")
-        kind = "from_mutator" if mode == "structure" else "generator" if mode in {"dplm", "rfd3"} else "sequence_sampling"
-        raw["kind"] = kind
-        if kind != "sequence_sampling" and any(raw.get(key) is not None for key in ("aa_set", "pssm", "mask_fraction", "x_fraction")):
-            raise ValueError("Ambiguous legacy initializer: sampling parameters with a structure/generator mode")
-        if kind == "sequence_sampling" and raw.get("sequence_designer"):
-            raise ValueError("Sequence sampling cannot also select a legacy sequence_designer")
-        if kind == "sequence_sampling":
-            sampling = {"method": "aa_set" if mode in {"all_a", "x_mix"} else mode}
-            for key in ("aa_set", "pssm", "mask_fraction", "x_fraction"):
-                if raw.get(key) is not None:
-                    sampling[key] = raw[key]
-            if mode == "all_a":
-                if "x_fraction" in sampling:
-                    raise ValueError("Ambiguous all_a with x_fraction; use explicit aa_set parameters")
-                if sampling.get("aa_set") not in (None, "A", ["A"]):
-                    raise ValueError("Ambiguous all_a with a different aa_set")
-                sampling["aa_set"] = "A"
-            if mode == "x_mix":
-                sampling.setdefault("x_fraction", 0.8)
-            raw["sampling"] = sampling
-        else:
-            raw["mutator"] = raw.get("sequence_designer")
-            if kind == "generator":
-                raw["generator"] = mode
-        for key in ("aa_set", "pssm", "mask_fraction", "x_fraction", "sequence_designer"):
-            raw.pop(key, None)
+        kind = raw["kind"] = "sequence_sampling"
     allowed = {"kind", "sampling", "mutator", "structure", "generator", "dplm", "dplm_alias", "rfd3"}
     unknown = set(raw) - allowed
     if unknown:
@@ -141,24 +136,26 @@ def normalize_initializer(raw, *, legacy_dplm=False):
         if unknown:
             raise ValueError(f"Unknown initializer.sampling fields: {sorted(unknown)}")
         method = sampling.setdefault("method", "random")
-        if method not in {"random", "aa_set", "mask_mix", "pssm"}:
-            raise ValueError("initializer.sampling.method must be random, aa_set, mask_mix or pssm; all_a/x_mix are aa_set parameters")
+        if method not in SAMPLING_METHODS:
+            raise ValueError(f"initializer.sampling.method must be one of {SAMPLING_METHODS}; use aa_set with aa_set: A instead of all_a")
         required = {"pssm": "pssm", "mask_mix": "mask_fraction"}.get(method)
         if required and sampling.get(required) is None:
             raise ValueError(f"initializer.sampling.{required} is required for {method}")
         for field in ("mask_fraction", "x_fraction"):
             if field in sampling:
                 _fraction(sampling[field], f"initializer.sampling.{field}")
-        if "x_fraction" in sampling and method != "aa_set":
-            raise ValueError("x_fraction parameterizes aa_set only")
+        if "x_fraction" in sampling and method != "x_mix":
+            raise ValueError("initializer.sampling.x_fraction requires method: x_mix; replace method: aa_set with x_mix and retain aa_set and x_fraction")
         if "mask_fraction" in sampling and method != "mask_mix":
             raise ValueError("mask_fraction requires mask_mix")
         if sampling.get("pssm") is not None and method != "pssm":
             raise ValueError("pssm cannot be combined with another sampling method")
-        if sampling.get("aa_set") is not None and method not in {"aa_set", "mask_mix"}:
-            raise ValueError("aa_set requires aa_set or mask_mix sampling")
-        if method == "aa_set":
+        if sampling.get("aa_set") is not None and method not in {"aa_set", "x_mix", "mask_mix"}:
+            raise ValueError("aa_set requires aa_set, x_mix or mask_mix sampling")
+        if method in {"aa_set", "x_mix"}:
             sampling.setdefault("aa_set", None)
+        if method == "x_mix":
+            sampling.setdefault("x_fraction", 0.8)
         return {"kind": kind, "sampling": sampling}
     if raw.get("sampling") is not None:
         raise ValueError(f"initializer.kind={kind} cannot also configure sampling")
@@ -174,10 +171,9 @@ def normalize_initializer(raw, *, legacy_dplm=False):
         return {"kind": kind, "mutator": raw["mutator"], "structure": raw["structure"]}
     if raw.get("structure") is not None:
         raise ValueError("generator cannot also select initializer.structure; use named-file inputs in its specification")
-    if generator not in {"dplm", "rfd3"}:
-        raise ValueError("initializer.generator must be dplm or rfd3")
-    if generator == "dplm" and raw.get("mutator"):
-        raise ValueError("DPLM post-generator Mutator requires coordinates; sequence-only DPLM does not provide them")
+    capabilities = generator_capabilities(generator, role="initializer")
+    if raw.get("mutator"):
+        capabilities.require_structure()
     for field in ("dplm", "rfd3"):
         if raw.get(field) is not None and not isinstance(raw[field], Mapping):
             raise ValueError(f"initializer.{field} must be a mapping")
@@ -241,7 +237,7 @@ def dplm_runner_configuration(cfg, *, resolve=False):
 
 
 def normalize_construction_config(cfg):
-    """Translate legacy config once, publishing only canonical effective fields.
+    """Publish canonical effective construction fields without model execution.
 
     No RNG, structures or model code is touched. Errors occur before publishing
     any change. Legacy direct paths are rejected: named_files owns file inputs.
@@ -288,26 +284,21 @@ def normalize_construction_config(cfg):
     updates = {"initializer": init, "structure_references": references, "reference_selection": selection}
     if mutator is not None:
         updates["mutator"] = mutator
-    # Saved legacy callers can reference the old sampling fields. Translate
-    # those references along with their producer, without retaining aliases.
-    def migrate_sampling_references(value):
+    def validate_sampling_references(value):
         if isinstance(value, dict):
-            return {key: migrate_sampling_references(item) for key, item in value.items()}
-        if isinstance(value, list):
-            return [migrate_sampling_references(item) for item in value]
-        if isinstance(value, str):
+            for item in value.values():
+                validate_sampling_references(item)
+        elif isinstance(value, list):
+            for item in value:
+                validate_sampling_references(item)
+        elif isinstance(value, str):
             for key in ("aa_set", "pssm", "mask_fraction", "x_fraction"):
                 old_reference = "${initializer." + key + "}"
                 canonical_reference = "${initializer.sampling." + key + "}"
-                value = value.replace(old_reference, canonical_reference)
-        return value
+                if old_reference in value:
+                    raise ValueError(f"Retired sampling reference {old_reference}; replace it with {canonical_reference}")
 
-    updates = migrate_sampling_references(updates)
-    for key, value in raw.items():
-        if key not in updates:
-            translated = migrate_sampling_references(value)
-            if translated != value:
-                updates[key] = translated
+    validate_sampling_references(raw)
     if OmegaConf.is_config(cfg):
         with open_dict(cfg):
             for key, value in updates.items():

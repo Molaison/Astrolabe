@@ -9,15 +9,32 @@ complete assignment proposal.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
+from contextlib import nullcontext
+from dataclasses import dataclass
+import logging
 import inspect
 from pathlib import Path
 import threading
-from typing import Any, Callable
+from typing import Any, Callable, TYPE_CHECKING
 
 from astrolabe.core import global_config
 from astrolabe.profiling import span
 from astrolabe.mutators.rfd4_types import GenerationResult
+
+# Shared scientific stack owner for ordinary Trial and typed refinement.
+if TYPE_CHECKING:
+    from astrolabe.mutators.base import Mutator
+    from .proposal_rejection import ProposalInfeasible
+    from .continuation import TransportWait
+    from astrolabe.mutators.trajectory_proposal import OrdinaryMutationProposals
+from astrolabe.evaluators.scores import Scores
+from astrolabe.mutators.utils import build_mutator_runtime_config
+from astrolabe.utils.base import (
+    extract_secondary_structure_by_proto, log_mutator_sequence_changes,
+    snapshot_segment_mutation_site_metrics, summarize_sequence_changes,
+)
+from astrolabe.utils.log_events import event_span
 
 from .generated_structure import (
     GENERATED_STRUCTURE_REFERENCE_CODECS,
@@ -63,6 +80,8 @@ from .types import (
     manifest,
 )
 
+
+logger = logging.getLogger(__name__)
 
 _RUNTIME_CONFIG_CODEC = JSONCodec()
 _SCOPES = frozenset({"mutable", "all"})
@@ -841,3 +860,261 @@ __all__ = [
     "UnsupportedNativeMutation",
     "make_mutator_operation",
 ]
+
+
+@dataclass(frozen=True)
+class MutationStepRequest:
+    mutators: Sequence[Mutator]
+    scores: Scores
+    runtime_config: dict[str, Any]
+    step: int
+    cooperative: bool = True
+    record_rejection: bool = False
+    ordinary_proposals: OrdinaryMutationProposals | None = None
+    accepted_revision: int | None = None
+
+    def __post_init__(self):
+        if not isinstance(self.scores, Scores):
+            raise TypeError("Mutation requires canonical Scores")
+        if type(self.step) is not int or self.step < 0:
+            raise ValueError("Mutation step must be a nonnegative integer")
+
+
+@dataclass(frozen=True)
+class MutationStepResult:
+    rejection: ProposalInfeasible | None = None
+
+
+def execute_mutation(request: MutationStepRequest) -> MutationStepResult:
+    from .continuation import complete
+    return complete(execute_mutation_continuation(request))
+
+
+def execute_mutation_continuation(request: MutationStepRequest) -> Generator[TransportWait, object, MutationStepResult]:
+    from .native_flow import native_call
+    mutators, evaluation_result = request.mutators, request.scores
+    runtime_config, step = request.runtime_config, request.step
+    cooperative, record_rejection = request.cooperative, request.record_rejection
+    ordinary_proposals, accepted_revision = request.ordinary_proposals, request.accepted_revision
+    """Execute mutation for all mutators."""
+    from astrolabe.profiling import event as profile_event
+    from astrolabe.mutators.ligandmpnn import LigandMPNNMutator
+    from astrolabe.mutators.native_daemons import NativeSequenceRunner
+    from astrolabe.design.proposal_rejection import ProposalInfeasible
+    from astrolabe.design.runtime import outcome_is_unknown
+    from astrolabe.mutators.utils import EmptyMutationSelection
+    from astrolabe.mutation_budget import exceeded_stack_reference_budget, stack_reference_constraints
+    from astrolabe.mutation_budget import current_mutation_count, proposal_allocation
+    from astrolabe.mutators.proposal_contract import MutationSequenceProvenance, mutation_sequence_view
+
+    def invoke(mutator, slot):
+        try:
+            if ordinary_proposals is not None:
+                return ordinary_proposals.mutate(
+                    mutator, global_config.design_state.mutable_protomers, evaluation_result, runtime_config,
+                    slot=slot, stage=getattr(global_config.components.stage_manager, 'current_stage', None), accepted_revision=accepted_revision,
+                )
+            return mutator.mutate(global_config.design_state.mutable_protomers, evaluation_result, runtime_config)
+        except EmptyMutationSelection as skipped:
+            runtime_config["mutator_skip_reason"] = skipped.reason
+            return None
+        except ProposalInfeasible as error:
+            if outcome_is_unknown(error):
+                raise
+            return error
+
+    eligible = (
+        cooperative and ordinary_proposals is None and len(mutators) == 1
+        and type(mutators[0]) is LigandMPNNMutator
+        and type(mutators[0].runner) is NativeSequenceRunner
+        and mutators[0].runner.supports_cooperative_transport
+        and not runtime_config.get("mutator_stack_pre_update", False)
+        and mutators[0].predocker is None
+    )
+    if cooperative:
+        profile_event("proposal.staged" if eligible else "proposal.synchronous_fallback",
+                      mutators=[type(item).__name__ for item in mutators],
+                      staged_count=int(eligible), synchronous_fallback_count=int(not eligible),
+                      step=step, reason=None if eligible else "unsupported_mutation_stack_or_remote_runner")
+    # Never carry a prior proposal forward, including sequence-identical proposals.
+    runtime_config["generated_structure_records"] = {}
+    runtime_config.pop("vdm_pair_roles", None)
+    runtime_config.pop("vdm_pair_preview", None)
+    if len(mutators) > 1 and any(
+        getattr(mutator, "requires_exclusive_mutation", False) for mutator in mutators
+    ):
+        raise ValueError("The selected joint mutator cannot run in a mutation stack")
+    pre_update = bool(runtime_config.get("mutator_stack_pre_update", False))
+    if len(mutators) > 1 and not pre_update and any(
+        getattr(mutator, "requires_pre_update_stack", False)
+        and mutator.see_previous_mutations is not True for mutator in mutators
+    ):
+        raise ValueError("Proton-PottsMPNN mutation stacks require explicit pre-update.")
+    secondary_structure_by_proto = extract_secondary_structure_by_proto(evaluation_result)
+    runtime_config["mutator_selector_score_contexts"] = []
+    runtime_config.pop("mutator_stack_source_sequences", None)
+    manager = global_config.design_state.segment_manager
+    parent_segments = {manager.primary_names[key]: str(segment.sequence)
+                       for key, segment in manager.unique_segments.items()}
+    parent_sequences = {name: str(proto.sequence)
+                        for name, proto in global_config.design_state.protomers.items()}
+    sequence_provenance = MutationSequenceProvenance(manager)
+    total_budget = current_mutation_count()
+    alias_budgets = {mutator.alias: current_mutation_count(alias=mutator.alias,
+                      weight=getattr(mutator, "mutation_weight", 1.0)) for mutator in mutators}
+    if pre_update or any(index and mutator.see_previous_mutations is True
+                         for index, mutator in enumerate(mutators)):
+        runtime_config["mutator_stack_source_sequences"] = parent_sequences
+        manager.begin_pre_update_step()
+    sequence_constraints = []
+    rejection = None
+    empty_selections = 0
+    max_entropy = runtime_config.get("mutator_stack_pre_update_max_entropy")
+    max_entropy = None if max_entropy in (None, "null", "None") else float(max_entropy)
+    for index, mutator in enumerate(mutators):
+        visibility = mutator.see_previous_mutations
+        show_previous = pre_update if visibility is None else visibility
+        if visibility is True and index:
+            runtime_config["mutator_stack_source_sequences"] = parent_sequences
+            sequence_provenance.apply(manager, pre_update=True, max_entropy=max_entropy)
+        protect_stack = (visibility is not None or pre_update or manager._pre_update_snapshot is not None)
+        occupied = {(manager.primary_names[key], position)
+                    for key, segment in manager.unique_segments.items()
+                    for position, (before, after) in enumerate(zip(
+                        parent_segments[manager.primary_names[key]], segment.mutated_sequence))
+                    if before != after} if protect_stack else set()
+        runtime_config = build_mutator_runtime_config(
+            step=step,
+            outprefix="test",
+            former_config=runtime_config,
+        )
+        runtime_config["current_mutator_alias"] = (
+            getattr(mutator, "alias", None)
+            or getattr(mutator, "name", None)
+            or type(mutator).__name__
+        )
+        runtime_config["mutator_stack_pre_update"] = pre_update or manager._pre_update_snapshot is not None
+        runtime_config.pop("mutator_skip_reason", None)
+        before_sequences = {
+            name: protomer.mutated_sequence
+            for name, protomer in global_config.design_state.protomers.items()
+        }
+        with event_span(
+            logger=logger,
+            component="mutator",
+            alias=getattr(mutator, "alias", getattr(mutator, "name", mutator.__class__.__name__)),
+            stage=getattr(global_config.components.stage_manager, 'current_stage', None),
+            step=step,
+            detail=getattr(mutator, "name", mutator.__class__.__name__),
+        ) as span:
+            view = (mutation_sequence_view(manager, parent_sequences=None if show_previous else parent_segments,
+                                           occupied=occupied) if protect_stack else nullcontext())
+            budget = (proposal_allocation(mutator.alias, min(alias_budgets[mutator.alias],
+                       max(0, total_budget - len(occupied)))) if protect_stack else nullcontext())
+            with view as input_sequences, budget:
+                runtime_config["proposal_selector_protomers"] = global_config.design_state.protomers
+                runtime_config["mutator_visible_upstream_sequences"] = (
+                    input_sequences if show_previous and input_sequences != parent_sequences else None
+                )
+                runtime_config["mutator_visible_upstream_binding"] = (
+                    sequence_provenance.binding(occupied)
+                    if runtime_config["mutator_visible_upstream_sequences"] is not None else None
+                )
+                if eligible:
+                    mutation_result = yield from mutator.mutate_continuation(
+                        global_config.design_state.mutable_protomers, evaluation_result, runtime_config,
+                    )
+                elif ordinary_proposals is not None:
+                    # The prepared request is the native call. Its result is
+                    # applied to the request-local queue after terminal delivery.
+                    mutation_result = invoke(mutator, index)
+                else:
+                    mutation_result = native_call("mutation", invoke, mutator, index)
+            runtime_config.pop("mutator_visible_upstream_sequences", None)
+            runtime_config.pop("mutator_visible_upstream_binding", None)
+            runtime_config.pop("proposal_selector_protomers", None)
+            skip_reason = runtime_config.pop("mutator_skip_reason", None)
+            if skip_reason is not None:
+                empty_selections += 1
+                span.finish(result="skipped", reason=skip_reason)
+                continue
+            if isinstance(mutation_result, ProposalInfeasible):
+                rejection = mutation_result
+                span.finish(result="infeasible", reason=rejection.reason)
+                break
+            if protect_stack:
+                sequence_provenance.record_pending(manager, f"{step}:{index}:{mutator.alias}")
+            sequence_constraints.extend(stack_reference_constraints(mutator))
+            if exceeded_stack_reference_budget(
+                sequence_constraints, lambda binder: str(global_config.design_state.protomers[binder].mutated_sequence),
+            ) is not None:
+                raise ValueError("Mutation stack exceeds the original-parent reference mutation budget.")
+            from astrolabe.design.native_flow import native_generated_publication
+            from astrolabe.mutators.rfd4_types import GenerationResult
+
+            attempt = f"{step}:{runtime_config['current_mutator_alias']}"
+            generated_index = None
+            if isinstance(mutation_result, GenerationResult):
+                generated_index = native_generated_publication(
+                    mutation_result, Path(global_config.runtime_resources.out_dir) / "generated_structures",
+                    attempt=attempt,
+                )
+            if generated_index is not None:
+                runtime_config["generated_structure_records"][mutation_result.assembly] = {
+                    "step": int(step),
+                    "attempt": attempt,
+                    "index_path": str(generated_index.resolve()),
+                    "request_digest": mutation_result.generated.request_digest,
+                    "structure_digest": mutation_result.generated.structure_digest,
+                }
+            after_sequences = {
+                name: protomer.mutated_sequence
+                for name, protomer in global_config.design_state.protomers.items()
+            }
+            mutation_summary = summarize_sequence_changes(
+                before_sequences,
+                after_sequences,
+            )
+            span.finish(
+                result=(
+                    "changed"
+                    if mutation_summary["changed_positions"] > 0
+                    else "unchanged"
+                ),
+                **mutation_summary,
+            )
+        site_metrics_snapshot = snapshot_segment_mutation_site_metrics()
+        telemetry = getattr(mutator, "last_mutation_telemetry", None)
+        if telemetry is None or not isinstance(telemetry, dict):
+            telemetry = {"metrics": {}}
+        else:
+            telemetry = dict(telemetry)
+            telemetry["metrics"] = dict(telemetry.get("metrics", {}) or {})
+        if site_metrics_snapshot:
+            telemetry["site_metrics_by_proto"] = site_metrics_snapshot
+        if secondary_structure_by_proto:
+            telemetry["metrics"]["secondary_structure"] = "computed"
+            telemetry["secondary_structure_by_proto"] = secondary_structure_by_proto
+        else:
+            telemetry["metrics"].setdefault("secondary_structure", "N/A")
+        log_mutator_sequence_changes(
+            mutator.name,
+            before_sequences,
+            after_sequences,
+            telemetry=telemetry,
+        )
+        if pre_update and index < len(mutators) - 1:
+            sequence_provenance.apply(manager, pre_update=True, max_entropy=max_entropy)
+            if getattr(mutator, "requires_pre_update_stack", False):
+                mutator._validate_input_contract(global_config.design_state.mutable_protomers)
+
+    if mutators and empty_selections == len(mutators):
+        logger.warning("All Mutators at step %s have empty Position Selectors; no mutation was proposed.", step)
+    if rejection is not None and not record_rejection:
+        raise rejection
+    return MutationStepResult(rejection)
+
+
+def finalize_mutation_stack(runtime_config: dict, accepted: bool) -> None:
+    global_config.design_state.segment_manager.finish_pre_update_step(accepted=bool(accepted))
+    runtime_config.pop("mutator_stack_source_sequences", None)

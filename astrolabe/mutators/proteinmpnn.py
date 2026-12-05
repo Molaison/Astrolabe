@@ -14,6 +14,7 @@ import numpy as np
 from prody import parsePDB, writePDBStream
 
 from astrolabe.core import global_config
+from astrolabe.mutator_config import validate_mpnn_state_contract
 from astrolabe.mutators.ligandmpnn import LigandMPNNMutator
 from astrolabe.mutators.utils import probabilities_to_numpy
 from astrolabe.utils.constant import restype_3to1
@@ -124,38 +125,13 @@ class MultistateProteinMPNNMutator(ProteinMPNNMutator):
 
     def _infer_state_contract(self, oligos) -> None:
         state_oligos = [str(oligo) for oligo in oligos]
-        if len(state_oligos) != 2 or len(set(state_oligos)) != 2:
-            raise ValueError(
-                "MultistateProteinMPNN requires exactly two distinct non-ignored "
-                f"oligos in the current stage, got {state_oligos!r}."
-            )
-        shared_candidates = [
-            protomer
-            for protomer in dict.fromkeys(state_oligos[0])
-            if protomer != "+"
-            and all(oligo.count(protomer) == 1 for oligo in state_oligos)
-        ]
-        if len(shared_candidates) != 1:
-            raise ValueError(
-                "MultistateProteinMPNN must infer exactly one shared protomer that "
-                "appears once in each non-ignored stage oligo; "
-                f"oligos={state_oligos!r}, candidates={shared_candidates!r}."
-            )
+        shared_protomer = validate_mpnn_state_contract(state_oligos, self.state_betas)
         if self.state_betas is not None:
-            expected = set(state_oligos)
-            observed = set(self.state_betas)
-            if observed != expected:
-                missing = sorted(expected - observed)
-                unexpected = sorted(observed - expected)
-                raise ValueError(
-                    "state_betas keys must exactly match the non-ignored stage oligos; "
-                    f"missing={missing!r}, unexpected={unexpected!r}."
-                )
             self.state_betas = {
                 oligo: self.state_betas[oligo] for oligo in state_oligos
             }
         self.state_oligos = state_oligos
-        self.shared_protomer = shared_candidates[0]
+        self.shared_protomer = shared_protomer
 
     def _resolve_state_betas(
         self, primary_features: dict[str, dict[str, object]]

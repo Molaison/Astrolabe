@@ -1,7 +1,8 @@
 """Shared ``Decisions`` adapter for the static portable-native profile.
 
-The adapter delegates root initialization and evaluated-step decisions to the
-same ``run.py`` helpers used by the legacy loop.  It restores only explicit
+The adapter consumes typed requests at the shared native scientific owner.
+The retired run.py scientific callback route is not used for execution.
+It restores only explicit
 typed mutation artifacts and never reconstructs pending mutations by comparing
 candidate sequences.
 """
@@ -96,17 +97,6 @@ def _callable_source(value: Any) -> str:
             f"{getattr(value, '__module__', type(value).__module__)}."
             f"{getattr(value, '__qualname__', type(value).__qualname__)}"
         )
-
-
-def _require_helpers(run_module: Any) -> tuple[Any, Any]:
-    initialize = getattr(run_module, "_initialize_optimization_state", None)
-    decide = getattr(run_module, "_decide_evaluated_optimization_state", None)
-    if not callable(initialize) or not callable(decide):
-        raise UnsupportedPortableNativeMath(
-            "portable native requires run._initialize_optimization_state and "
-            "run._decide_evaluated_optimization_state"
-        )
-    return initialize, decide
 
 
 def _candidate_sequence(candidate: Candidate, variable: str) -> str:
@@ -778,7 +768,17 @@ def build_portable_native_math(
             "portable native decisions require an explicit MutationContextPolicy"
         )
     run_module = context.run_module if run_module is None else run_module
-    initialize, decide = _require_helpers(run_module)
+    from .native_flow import (
+        NativeScientificContext, NativeInitializationRequest, NativeStepRequest,
+        initialize_optimization, decide_evaluated,
+    )
+
+    def scientific_context(runtime_config):
+        return NativeScientificContext(
+            context.args, context.components.loss_computer, context.components.stage_manager,
+            runtime_config, run_module.perform_evaluation, run_module._evaluate_trajectory_proposal,
+        )
+
     data = context.bindings.data
     if not isinstance(data, DataStore):
         raise TypeError("portable math context bindings.data must be a DataStore")
@@ -793,13 +793,10 @@ def build_portable_native_math(
             raise ContractConflict("portable root math received another DataStore")
         runtime_config = dict(root_runtime_config)
         runtime_config["step"] = 0
-        decisions, accepted_scores = initialize(
-            context.args,
-            context.components.loss_computer,
-            scores,
-            context.components.stage_manager,
-            runtime_config,
-        )
+        initialized = initialize_optimization(NativeInitializationRequest(
+            scientific_context(runtime_config), scores,
+        ))
+        decisions, accepted_scores = initialized.decisions, initialized.scores
         if accepted_scores is not scores:
             raise UnsupportedPortableNativeMath(
                 "root stage entry changed the accepted evaluation before portable "
@@ -870,15 +867,10 @@ def build_portable_native_math(
             candidate=request.before.candidate,
         )
 
-        accepted_scores, accepted, early_stop = decide(
-            context.args,
-            context.components.loss_computer,
-            scores,
-            context.components.stage_manager,
-            runtime_config,
-            decisions,
-            request.step,
-        )
+        result = decide_evaluated(NativeStepRequest(
+            scientific_context(runtime_config), scores, decisions, request.step,
+        ))
+        accepted_scores, accepted, early_stop = result.scores, result.accepted, result.stopped
         if accepted_scores is not decisions.evaluation_results[
             decisions.last_accepted
         ]:
@@ -918,8 +910,8 @@ def build_portable_native_math(
         )
 
     helper_source = (
-        _callable_source(initialize),
-        _callable_source(decide),
+        _callable_source(initialize_optimization),
+        _callable_source(decide_evaluated),
     )
     return PortableNativeMath(
         identity=key_for(

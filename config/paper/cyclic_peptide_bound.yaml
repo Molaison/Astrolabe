@@ -17,7 +17,8 @@ mutator:
   selector_expression: null
   mutator_terms:
     mpnn:
-      _type: LigandMPNN
+      _type: mpnn
+      backend: ligandmpnn
       temperature: 0.5
 evaluator:
   evaluator_terms:

@@ -40,7 +40,8 @@ mutator:
       _type: DPLM
       temperature: 1.0
     ligandmpnn:
-      _type: LigandMPNN
+      _type: mpnn
+      backend: ligandmpnn
       temperature: 0.3
       predocker: [alanine, vina]
 evaluator:

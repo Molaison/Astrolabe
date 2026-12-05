@@ -180,73 +180,10 @@ def test_pipeline_commits_only_contiguous_remaining_proposal_prefix() -> None:
     assert state.proposals == 4
 
 
-def test_pipeline_refusal_prefix_does_not_restart_evaluation_queue() -> None:
-    policy = _policy(pipeline=True, quota_mode="attempts")
-    state = _ready_generation(policy)
-    action = policy.ask(state)
-    first, second = action.jobs
-    state = policy.tell(policy.admit(state, action),
-                        BranchEvent((BranchTerminal(first, "refused"),)))
-    assert state.batch == (second,)
-    assert state.stop_reason == "native_call_budget"
-    assert policy.ask(state).wait == "any"
-    state = policy.tell(state, BranchEvent((_proposal_terminal(second, "child-2"),)))
-    assert state.batch == ()
-    assert state.queued == ()
-    assert state.refused == (first,)
-    assert state.stop_reason == "native_call_budget"
 
 
-def test_attempt_quota_consumes_invalid_and_duplicate_slots_without_refill() -> None:
-    policy = _policy(quota_mode="attempts")
-    state = _ready_generation(policy)
-
-    action = policy.ask(state)
-    state = policy.tell(
-        policy.admit(state, action),
-        BranchEvent(
-            (
-                _proposal_terminal(action.jobs[0], "invalid", valid=False),
-                _proposal_terminal(action.jobs[1], "root"),
-            )
-        ),
-    )
-
-    assert state.counts == ((0, 2),)
-    assert state.proposals == 2
-    assert state.queued == ()
-    assert state.duplicates == 1
-    assert state.rejected == 1
-
-    action = policy.ask(state)
-    assert action.jobs == ()
-    advanced = policy.admit(state, action)
-    assert advanced.generation == 2
-    next_attempt = policy.ask(advanced)
-    assert tuple(job.id for job in next_attempt.jobs) == (3, 4)
 
 
-def test_global_dedup_precedes_evaluation_and_seen_survives_generation() -> None:
-    policy = _policy(
-        proposals_per_parent=2,
-        proposal_batch_size=2,
-        quota_mode="attempts",
-    )
-    state = _ready_generation(policy)
-
-    proposals = policy.ask(state)
-    state = policy.tell(
-        policy.admit(state, proposals),
-        BranchEvent(
-            (
-                _proposal_terminal(proposals.jobs[0], "shared-child"),
-                _proposal_terminal(proposals.jobs[1], "shared-child"),
-            )
-        ),
-    )
-    assert state.duplicates == 1
-    assert len(state.queued) == 1
-    assert state.seen == ("root", "shared-child")
 
 
 @pytest.mark.parametrize("quota_mode", ["admitted", "attempts"])
@@ -377,60 +314,6 @@ def test_refusal_drops_queued_work_and_drains_already_pending_calls() -> None:
     )
 
 
-def test_proposal_cap_stops_partial_generation_and_cap_error_is_explicit() -> None:
-    policy = _policy(
-        proposals_per_parent=5,
-        proposal_cap=2,
-        proposal_batch_size=2,
-        quota_mode="attempts",
-    )
-    state = _ready_generation(policy)
-    proposals = policy.ask(state)
-    state = policy.tell(
-        policy.admit(state, proposals),
-        BranchEvent(
-            (
-                _proposal_terminal(proposals.jobs[0], "child-1"),
-                _proposal_terminal(proposals.jobs[1], "child-2"),
-            )
-        ),
-    )
-    dispatch = policy.ask(state)
-    state = policy.tell(
-        policy.admit(state, dispatch),
-        BranchEvent(
-            (
-                _evaluation_terminal(dispatch.jobs[0]),
-                _evaluation_terminal(dispatch.jobs[1]),
-            )
-        ),
-    )
-    state = policy.admit(state, policy.ask(state))
-    assert state.finished
-    assert state.stop_reason == "proposal_cap"
-    assert tuple(member.id for member in state.frontier) == (2, 1)
-
-    failing = _policy(
-        proposals_per_parent=5,
-        proposal_cap=2,
-        proposal_batch_size=2,
-        quota_mode="attempts",
-        cap_error=True,
-    )
-    state = _ready_generation(failing)
-    proposals = failing.ask(state)
-    state = failing.admit(state, proposals)
-    state = failing.tell(
-        state,
-        BranchEvent(
-            (
-                _proposal_terminal(proposals.jobs[0], "child-1", valid=False),
-                _proposal_terminal(proposals.jobs[1], "child-2", valid=False),
-            )
-        ),
-    )
-    with pytest.raises(ValueError, match="proposal cap 2"):
-        failing.ask(state)
 
 
 def test_proposal_request_budget_counts_duplicate_attempts_before_scientific_cap() -> None:

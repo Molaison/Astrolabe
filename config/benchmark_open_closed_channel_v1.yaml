@@ -30,7 +30,8 @@ mutator:
   selector_expression: null
   mutator_terms:
     membrane_ligand_mpnn:
-      _type: LigandMPNN
+      _type: mpnn
+      backend: membranempnn
       model_type: per_residue_label_membrane_mpnn
       temperature: 0.3
       membrane_label_selectors:

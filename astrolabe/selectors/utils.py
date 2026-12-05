@@ -286,6 +286,11 @@ class _SelectionEvaluation:
         if self.identity != "chain":
             raise ValueError(f"{name} returns protomer masks; it only supports chain identity")
         evaluation = self.context.evaluation_result
+        if name == "legacy_bfactor":
+            from astrolabe.selectors.structure import require_bfactor_measurement
+
+            for assembly, path in self.context.structures.items():
+                require_bfactor_measurement(path, evaluation=evaluation, assembly=assembly)
         if registration.context == "evaluation_result,protomers":
             if evaluation is None:
                 raise ValueError(f"{name} requires an evaluation result")
@@ -374,6 +379,13 @@ def select(spec, context: SelectionContext, *, identity=None, ligand_atoms=True)
 def construct_position_selector(expression, evaluation_result, protomers):
     """Compatibility entry point returning protomer masks for existing Mutators."""
     spec = resolve_selector_spec(expression, default_identity="chain", mutation=True)
+    if spec.source is not None:
+        from astrolabe.structure_references import resolve_structure_paths
+
+        paths = resolve_structure_paths(evaluation_result, spec.source)
+        evaluation_result = copy(evaluation_result)
+        evaluation_result.complex_paths = paths
+        evaluation_result.complex_poses = None
     if spec.expression in {"None", "True", "False"}:
         return {
             name: np.full(protomer.length, spec.expression != "False", dtype=bool)

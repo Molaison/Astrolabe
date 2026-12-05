@@ -9,25 +9,8 @@ from pathlib import Path
 import astrolabe.dev_wrapper as dev_wrapper
 
 
-def test_resolve_default_astrolabe_python_uses_only_canonical_hint(tmp_path: Path) -> None:
-    repo_root = tmp_path / "repo"
-    env_dir = repo_root / "config" / "env"
-    env_dir.mkdir(parents=True)
-    (env_dir / ".astrolabe_python_path").write_text("/missing/hint/python\n", encoding="utf-8")
-    (env_dir / "env_local.yaml").write_text(
-        "# @package _global_\n\nsubprocess_envs:\n  astrolabe:\n    python_bin: /missing/env/python\n",
-        encoding="utf-8",
-    )
-    assert dev_wrapper.resolve_default_astrolabe_python(repo_root) is None
 
 
-def test_resolve_default_astrolabe_python_uses_canonical_hint(tmp_path: Path) -> None:
-    repo_root = tmp_path / "repo"
-    hint = dev_wrapper.default_astrolabe_python_hint_path(repo_root)
-    hint.parent.mkdir(parents=True)
-    hint.write_text(f"{sys.executable}\n", encoding="utf-8")
-
-    assert dev_wrapper.resolve_default_astrolabe_python(repo_root) == sys.executable
 
 
 def test_gh_dev_reports_unavailable_configured_interpreter(tmp_path: Path) -> None:

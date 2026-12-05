@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import logging
 from pathlib import Path
 
 import numpy as np
@@ -83,7 +84,7 @@ def _atomic_claim(alias, budget, sample, base):
     if sample.budget_kind == "bounded_reconstruction" and not reconstruction:
         raise ValueError(f"{alias!r}: bounded reconstruction does not identify its replaced Segment")
     if len(edits) > budget:
-        raise ValueError(f"{alias!r}: atomic native sample exceeds its point mutation allocation")
+        raise ValueError(f"{alias!r}: atomic native sample exceeds its point mutation budget")
     sequences = base.apply(edits, reconstruction)
     values = {**sample.segment_sequences, **reconstruction}
     locked = dict(reconstruction)
@@ -103,17 +104,13 @@ def _row_conflicts(claim, site, value):
     segment, position = site
     if segment in claim.reconstruction:
         return True
+    if site in claim.edits:
+        return True
     if segment in claim.locked_segments:
         required = claim.locked_segments[segment][position]
-    elif site in claim.edits:
-        required = claim.edits[site]
     else:
         return False
-    if isinstance(value, str):
-        return value != required
-    # A row with a distinct alternative must not silently become a hard edit
-    # inside another model's joint sample.
-    return any(letter != required and p > 0 for letter, p in value)
+    return value != required
 
 
 def _atomic_conflict(first, second):
@@ -131,28 +128,23 @@ def _atomic_conflict(first, second):
     return False
 
 
-def combine_atomic(draw, selected_samples, point_pools, base, rng):
-    """Each alias draws a priority only when atomic claims need arbitration.
+def combine_atomic(draw, selected_samples, point_pools, base, rng, *, total=None):
+    """Use one random alias priority to arbitrate indivisible claims.
 
     A losing atomic claim contributes nothing. Lower-priority point proposals
-    lose only conflicting sites. Among remaining point aliases, the ordinary
-    equal-weight per-site rule still applies.
+    lose only conflicting sites. Point proposals already contain realized edits.
     """
     if not selected_samples:
         return
     claims = [_atomic_claim(alias, budget, sample, base) for alias, budget, sample in selected_samples]
-    competitors = {}
-    for site, aliases in point_pools.items():
-        alphabet = get_aa_order(base.site_kind[site])
-        for alias, value in aliases.items():
-            if isinstance(value, np.ndarray):
-                value = tuple(zip(alphabet, value, strict=True))
-            competitors[site, alias] = value
+    competitors = {(site, alias): residue
+                   for site, aliases in point_pools.items() for alias, residue in aliases.items()}
     aliases = sorted({claim.alias for claim in claims} | {alias for _, alias in competitors})
     priority = dict(zip(aliases, rng.permutation(len(aliases)), strict=True)) if len(aliases) > 1 else dict.fromkeys(aliases, 0)
     accepted = []
     for claim in sorted(claims, key=lambda item: priority[item.alias]):
-        if (any(_atomic_conflict(claim, prior) for prior in accepted)
+        if ((total is not None and len(draw.edits.keys() | claim.edits.keys()) > total)
+                or any(_atomic_conflict(claim, prior) for prior in accepted)
                 or any(alias != claim.alias and priority[alias] < priority[claim.alias]
                        and _row_conflicts(claim, site, value)
                        for (site, alias), value in competitors.items())):
@@ -180,167 +172,117 @@ def _retain_claim(draw, claim):
         draw.native_samples[claim.alias] = claim.sample.native_metadata
 
 
-def _parent_confidence(base, scores):
-    """Project the current parent's normalized pLDDT onto shared Segment sites."""
-    by_site = {}
-    for protomer, arrays in (scores.per_proto_scores or {}).items():
-        if protomer not in base.sites or not arrays:
-            continue
-        sites = base.sites[protomer]
-        matrix = np.asarray(arrays, dtype=float)
-        if (matrix.ndim != 2 or matrix.shape[1] != len(sites)
-                or not np.isfinite(matrix).all() or (matrix < 0).any() or (matrix > 1).any()):
-            raise ValueError("ranked_pool requires finite normalized parent pLDDT with mapped residue axes")
-        for site, value in zip(sites, matrix.mean(axis=0), strict=True):
-            by_site.setdefault(site, []).append(float(value))
-    return {site: float(np.mean(values)) for site, values in by_site.items()}
+def proposal_entropy(row):
+    positive = row[row > 0]
+    return float(-np.sum(positive * np.log2(positive)))
 
 
-def ranked_pool_draw(results, base, scores, rng, total, *, rank_by, temperature, weighted=False):
-    """One stage-wide draw. Lower metric values rank first; no candidate is refolded here."""
+def _probability_row(result, base, site):
+    if site not in base.before or site in base.protected:
+        raise ValueError(f"{result.alias!r}: unknown or protected probability site {site!r}")
+    row = np.asarray(result.distributions[site], dtype=float)
+    alphabet = get_aa_order(base.site_kind[site])
+    if (row.shape != (len(alphabet),) or not np.isfinite(row).all()
+            or (row < 0).any() or row.sum() <= 0):
+        raise ValueError(f"{result.alias!r}: invalid probabilities at {site!r}")
+    return row / row.sum()
+
+
+def realized_pool_draw(results, base, rng, atomic_draws, *, total=None):
+    """Realize each alias independently, then arbitrate overlapping edits.
+
+    Entropy is measured in bits from this alias's supplied sampling row.
+    Missing rows never become zero-entropy evidence for a concrete sample.
+    A point-site atomic sample applies the cutoff only to its realized edits.
+    """
     draw = Draw()
-    if total == 0:
-        return draw
+    pools = {}
+    selected_samples = []
+    for result in sorted(results, key=lambda item: item.alias):
+        cutoff = result.entropy_cutoff
+        if cutoff is not None and (not np.isfinite(cutoff) or cutoff < 0):
+            raise ValueError(f"{result.alias!r}: entropy_cutoff must be finite non-negative bits")
+        rows = {site: _probability_row(result, base, site) for site in sorted(result.distributions)}
 
-    parent = _parent_confidence(base, scores) if rank_by != "entropy" else {}
-    by_site = {}
-    options = []
+        def excluded(site):
+            if cutoff is None:
+                return False
+            if site not in rows:
+                raise ValueError(f"{result.alias!r}: entropy_cutoff requires sampling probabilities at {site!r}")
+            return proposal_entropy(rows[site]) > cutoff
 
-    def confidence(sites):
-        if any(site not in parent for site in sites):
-            if rank_by == "parent_plddt_when_available":
-                return None
-            raise ValueError("ranked_pool is missing parent pLDDT for an offered edit; no zero imputation")
-        return float(np.mean([parent[site] for site in sites]))
-
-    for result in results:
         if result.atomic_samples:
-            for sample in result.atomic_samples:
-                claim = _atomic_claim(result.alias, result.budget, sample, base)
-                if claim.reconstruction:
-                    raise ValueError("Ranked point-site budgets do not cover native reconstruction")
-                if not claim.edits:
-                    # No displacement sites to rank; report as a proposal
-                    # result, but do not add a free mutation to the pool.
-                    continue
-                # A realized, indivisible placement has conditional entropy 0.
-                # This is not an estimate of its native generator's entropy.
-                options.append((0.0 if rank_by == "entropy" else confidence(claim.edits),
-                                result.alias, claim, None, 1))
+            sample = atomic_draws.next(result)
+            claim = _atomic_claim(result.alias, result.budget, sample, base)
+            if cutoff is not None and claim.reconstruction:
+                raise ValueError(f"{result.alias!r}: entropy_cutoff lacks mapped reconstruction probabilities")
+            blocked = [site for site in sorted(claim.edits) if excluded(site)]
+            if blocked:
+                logging.getLogger(__name__).warning(
+                    "Mutator %r rejected its whole joint sample: entropy exceeds %s bits at %s",
+                    result.alias, cutoff, blocked,
+                )
+                continue
+            selected_samples.append((result.alias, result.budget, sample))
             continue
 
-        concrete = {}
-        for sample in result.samples:
-            for site, residue in sample.items():
-                concrete.setdefault(site, []).append(residue)
-        for site, residue in result.committed.items():
-            concrete[site] = [residue]
-        for site in sorted(result.distributions.keys() | concrete.keys()):
-            if site in base.protected or site not in base.before:
-                raise ValueError("ranked_pool received an unknown or protected edit site")
-            alphabet = list(get_aa_order(base.site_kind[site]))
-            original = base.before[site]
-            probabilities = result.distributions.get(site)
-            if probabilities is not None:
-                probabilities = np.asarray(probabilities, dtype=float)
-                if (probabilities.shape != (len(alphabet),) or not np.isfinite(probabilities).all()
-                        or (probabilities < 0).any() or probabilities.sum() <= 0):
-                    raise ValueError("ranked_pool received invalid site probabilities")
-                probabilities = probabilities / probabilities.sum()
-                positive = probabilities[probabilities > 0]
-                entropy = float(-np.sum(positive * np.log2(positive)))
-                if result.entropy_cutoff is not None and entropy > result.entropy_cutoff and site not in concrete:
-                    continue
-            if site in concrete:
-                frequencies = {}
-                for residue in concrete[site]:
-                    if residue != original:
-                        frequencies[residue] = frequencies.get(residue, 0) + 1
-            else:
-                frequencies = {residue: float(prob) for residue, prob in zip(alphabet, probabilities, strict=True)
-                               if residue != original and prob > 0}
-            mass = sum(frequencies.values())
-            if mass == 0:
+        sampled = {}
+        if result.samples:
+            sampled.update(result.samples[int(rng.integers(len(result.samples)))])
+        sampled.update(result.committed)
+        if len(sampled) > result.budget:
+            raise ValueError(f"{result.alias!r}: concrete proposal exceeds its mutation budget")
+        base.apply(sampled)
+        concrete_sites = set(sampled)
+        sampled = {site: residue for site, residue in sampled.items() if residue != base.before[site]}
+        blocked = [site for site in sorted(sampled) if excluded(site)]
+        for site in blocked:
+            del sampled[site]
+        available = []
+        for site, row in rows.items():
+            if site in concrete_sites:
                 continue
-            if probabilities is None:
-                empirical = np.asarray(list(frequencies.values()), dtype=float) / mass
-                entropy = float(-np.sum(empirical * np.log2(empirical)))
-            metric = entropy / np.log2(len(alphabet)) if rank_by == "entropy" else confidence((site,))
-            pool_size = int(mass) if site in concrete else 1
-            by_site.setdefault(site, []).append((result.alias, metric,
-                                                {aa: value / mass for aa, value in frequencies.items()}, pool_size))
+            alphabet = get_aa_order(base.site_kind[site])
+            if not row[alphabet != base.before[site]].any():
+                continue
+            if excluded(site):
+                blocked.append(site)
+                continue
+            available.append((proposal_entropy(row), float(rng.random()), site, row))
+        if blocked:
+            logging.getLogger(__name__).warning(
+                "Mutator %r excluded independent sites: entropy exceeds %s bits at %s",
+                result.alias, cutoff, sorted(blocked),
+            )
+        available.sort(key=lambda item: (item[0], item[1], item[2]))
+        for _, _, site, row in available[:max(0, result.budget - len(sampled))]:
+            alphabet = get_aa_order(base.site_kind[site])
+            residue = str(alphabet[int(rng.choice(len(row), p=row))])
+            if residue != base.before[site]:
+                sampled[site] = residue
+        for site, residue in sorted(sampled.items()):
+            alphabet = set(get_aa_order(base.site_kind[site])) | {"X"}
+            if residue not in alphabet:
+                raise ValueError(f"{result.alias!r}: unexpected sampled identity {residue!r} at {site!r}")
+            pools.setdefault(site, {})[result.alias] = residue
+            row = rows.get(site)
+            if row is not None:
+                draw.eligibility.append({
+                    "alias": result.alias, "sites": [[site[0], site[1] + 1]],
+                    "entropy_bits": proposal_entropy(row), "residue": residue,
+                    "sampling_probability": float(row[list(get_aa_order(base.site_kind[site])).index(residue)])
+                    if residue != "X" else None,
+                })
 
-    for site, arms in sorted(by_site.items()):
-        # Legacy reduction normalizes aliases; explicit pool keeps supply mass.
-        votes = {}
-        for alias, value, frequencies, size in arms:
-            weight = size * np.exp(max(-700.0, -value / temperature)) if weighted else 1 / len(arms)
-            for residue, mass in frequencies.items():
-                votes.setdefault(residue, {})[alias] = mass * weight
-            if weighted:
-                draw.eligibility.append({"alias": alias, "sites": [[site[0], site[1] + 1]],
-                                         "metric": rank_by, "value": value, "pool_size": size,
-                                         "weight": float(weight)})
-        metrics = [metric for _, metric, _, _ in arms if metric is not None]
-        options.append((float(np.mean(metrics)) if metrics else None, "", site, votes,
-                        sum(sum(masses.values()) for masses in votes.values()) if weighted else 1))
-
-    if weighted:
-        for value, alias, claim, votes, size in options:
-            if votes is None:
-                draw.eligibility.append({"alias": alias,
-                                         "sites": [[name, pos + 1] for name, pos in sorted(claim.edits)],
-                                         "metric": rank_by, "value": value, "pool_size": size,
-                                         "weight": float(size * np.exp(max(-700.0, -value / temperature)))})
-
-    # With no comparable score, sample among the unranked options at the
-    # same priority after measured options. Do not make up a pLDDT value.
-    values = sorted({option[0] for option in options}, key=lambda value: (value is None, value or 0.0))
-    ranks = {value: index + 1 for index, value in enumerate(values)}
-    accepted = []
-    used_aliases = set()
-    remaining = total
-    def fits(option):
-        _, alias, item, votes, _ = option
-        if votes is not None:
-            return (remaining > 0 and item not in draw.edits
-                    and any(not any(_row_conflicts(claim, item, aa) for claim in accepted) for aa in votes))
-        return (alias not in used_aliases and len(item.edits) <= remaining
-                and not set(item.edits) & draw.edits.keys()
-                and not any(_row_conflicts(item, site, value) for site, value in draw.edits.items())
-                and not any(_atomic_conflict(item, previous) for previous in accepted))
-
-    while candidates := [option for option in options if fits(option)]:
-        rank_array = np.asarray([ranks[option[0]] for option in candidates], dtype=float)
-        weights = (np.asarray([option[4] * np.exp(max(-700.0, -option[0] / temperature))
-                               if option[3] is None else option[4] for option in candidates])
-                   if weighted else np.exp(-(rank_array - rank_array.min()) / temperature))
-        if not np.isfinite(weights).all() or weights.sum() <= 0:
-            raise ValueError("pool weights must have positive finite mass; increase rank_temperature")
-        chosen_index = int(rng.choice(len(candidates), p=weights / weights.sum()))
-        chosen = candidates[chosen_index]
-        value, alias, item, votes, _ = chosen
-        probability = float(weights[chosen_index] / weights.sum())
-        if votes is None:
-            _retain_claim(draw, item)
-            accepted.append(item)
-            used_aliases.add(alias)
-            cost = len(item.edits)
-            sources = [alias]
-            sites = tuple(sorted(item.edits))
-        else:
-            available = {aa: masses for aa, masses in votes.items()
-                         if not any(_row_conflicts(claim, item, aa) for claim in accepted)}
-            letters = sorted(available)
-            weights = np.asarray([sum(available[aa].values()) for aa in letters])
-            residue = letters[int(rng.choice(len(letters), p=weights / weights.sum()))]
-            draw.edits[item] = residue
-            sources = sorted(available[residue])
-            draw.sources[item] = sources
-            cost = 1
-            sites = (item,)
-        remaining -= cost
-        draw.ranking.append({"metric": rank_by, "value": value, "rank": ranks[value], "cost": cost,
-                             "sites": [[name, pos + 1] for name, pos in sites], "sources": sources,
-                             **({"probability": probability} if weighted else {})})
+    combine_atomic(draw, selected_samples, pools, base, rng, total=total)
+    sites = sorted(site for site, by_alias in pools.items() if by_alias)
+    remaining = len(sites) if total is None else max(0, total - len(draw.edits))
+    if len(sites) > remaining:
+        sites = [sites[int(index)] for index in rng.choice(len(sites), size=remaining, replace=False)]
+    for site in sorted(sites):
+        by_alias = pools[site]
+        aliases = sorted(by_alias)
+        alias = aliases[int(rng.integers(len(aliases)))] if len(aliases) > 1 else aliases[0]
+        draw.edits[site] = by_alias[alias]
+        draw.sources[site] = [alias]
     return draw

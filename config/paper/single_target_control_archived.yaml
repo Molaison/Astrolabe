@@ -24,12 +24,14 @@ mutator:
       _type: DPLM
       temperature: 1
     LigandMPNN_itf:
-      _type: LigandMPNN
+      _type: mpnn
+      backend: ligandmpnn
       temperature: 0.3
       position_selector: interface(interface_distance=5.0)
       ligand_mpnn_use_side_chain_context: 1
     LigandMPNN_noitf:
-      _type: LigandMPNN
+      _type: mpnn
+      backend: ligandmpnn
       temperature: 0.3
       position_selector: not interface(interface_distance=5.0)
 evaluator:

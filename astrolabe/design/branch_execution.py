@@ -51,7 +51,12 @@ def _job_order(job: BranchJob) -> tuple[str, int]:
 
 
 class BranchExecutor:
-    """Execute one bounded branch action over a caller-owned pool."""
+    """Observe transport completion independently of ordered terminal delivery.
+
+    Raw results stay within the caller's pending-job bound until conversion
+    and terminal identity validation succeed. Only the caller thread records
+    observations or resolves scientific results.
+    """
 
     request_type = BranchAction
     result_type = BranchEvent
@@ -95,6 +100,7 @@ class BranchExecutor:
         self._waiter = waiter
         self._progress = progress
         self.one_pending: dict[Future[Any], BranchJob] = {}
+        self._raw_results: dict[Future[Any], object] = {}
         self.observed: dict[str, BranchTerminal] = {}
         self._admitted: dict[str, BranchJob] = {}
 
@@ -182,6 +188,32 @@ class BranchExecutor:
             )
         return terminal
 
+    def _observe_ready(self, ready: Iterable[Future[Any]]) -> None:
+        raw_results, raw_errors = _observe_futures(
+            future for future in ready if future not in self._raw_results
+        )
+        observation_errors = []
+        for future, raw in raw_results.items():
+            try:
+                if self._on_observed is not None:
+                    self._on_observed(self.one_pending[future], raw)
+                self._raw_results[future] = raw
+            except BaseException as error:
+                observation_errors.append((future, error))
+        raw_errors += tuple(observation_errors)
+        if raw_errors:
+            callback_error: BaseException | None = None
+            if self._on_error is not None:
+                for future, error in raw_errors:
+                    try:
+                        self._on_error(self.one_pending[future], error)
+                    except BaseException as error_callback_error:
+                        if callback_error is None:
+                            callback_error = error_callback_error
+            if callback_error is not None:
+                raise callback_error
+            raise raw_errors[0][1]
+
     def perform(self, action: BranchAction) -> BranchEvent:
         if type(action) is not BranchAction:
             raise TypeError("BranchExecutor expects BranchAction")
@@ -200,63 +232,39 @@ class BranchExecutor:
         pending = sorted(
             self.one_pending, key=lambda future: _job_order(self.one_pending[future])
         )
-        waiting = pending
-        if self._ordered_results and action.wait == "any":
-            # A ready suffix is not publishable. Wait only on each phase's
-            # earliest pending ID, so it cannot cause a zero-progress spin or
-            # prevent the independent phase from advancing.
-            heads: dict[str, Future[Any]] = {}
-            for future in pending:
-                heads.setdefault(self.one_pending[future].phase, future)
-            waiting = list(heads.values())
-        progress = BranchEvent(()) if self._progress is None else self._progress(action)
-        with span("beam.wait", mode=action.wait, pending=len(pending), waiting=len(waiting)):
-            if (progress.prediction_done or progress.score_admitted or progress.score_done
-                    or progress.credit_epoch is not None):
-                ready = {future for future in waiting if future.done()}
+        while True:
+            ready = [future for future in pending if future.done()]
+            # Persist terminal transport evidence even behind a slow prefix.
+            # Conversion/measurement below still runs in scientific order.
+            self._observe_ready(ready)
+            if self._ordered_results:
+                ordered = []
+                blocked: set[str] = set()
+                for future in pending:
+                    phase = self.one_pending[future].phase
+                    if phase in blocked:
+                        continue
+                    if future not in self._raw_results:
+                        blocked.add(phase)
+                        continue
+                    ordered.append(future)
             else:
-                ready, _ = (self._waiter or wait)(waiting, return_when=return_when)
-                progress = BranchEvent(()) if self._progress is None else self._progress(action)
-        if self._ordered_results:
-            ordered = []
-            blocked: set[str] = set()
-            for future in pending:
-                phase = self.one_pending[future].phase
-                if phase in blocked:
-                    continue
-                if not future.done():
-                    blocked.add(phase)
-                    continue
-                ordered.append(future)
-        else:
-            ordered = sorted(ready, key=lambda future: _job_order(self.one_pending[future]))
-        # Future.result() is the only background-result observation phase. Raw
-        # owner adapter records may therefore be native DTOs or JSON projections.
-        raw_results, raw_errors = _observe_futures(ordered)
-        observation_errors = []
-        if self._on_observed is not None:
-            for future, raw in raw_results.items():
-                try:
-                    self._on_observed(self.one_pending[future], raw)
-                except BaseException as error:
-                    observation_errors.append((future, error))
-        raw_errors += tuple(observation_errors)
-        if raw_errors:
-            callback_error: BaseException | None = None
-            if self._on_error is not None:
-                for future, error in raw_errors:
-                    try:
-                        self._on_error(self.one_pending[future], error)
-                    except BaseException as error_callback_error:
-                        if callback_error is None:
-                            callback_error = error_callback_error
-            if callback_error is not None:
-                raise callback_error
-            raise raw_errors[0][1]
+                ordered = ready
+            if action.wait == "all" and len(ready) != len(pending):
+                ordered = []
+            progress = BranchEvent(()) if self._progress is None else self._progress(action)
+            if (ordered or progress.prediction_done or progress.score_admitted
+                    or progress.score_done or progress.credit_epoch is not None):
+                break
+            # Already recorded suffixes remain in the bounded pending map;
+            # excluding them from the wait prevents a ready-result spin.
+            waiting = [future for future in pending if future not in self._raw_results]
+            with span("beam.wait", mode=action.wait, pending=len(pending), waiting=len(waiting)):
+                (self._waiter or wait)(waiting, return_when=return_when)
         terminals = tuple(
             self._resolve_terminal(
                 self.one_pending[future],
-                raw_results[future],
+                self._raw_results[future],
             )
             for future in ordered
         )
@@ -266,6 +274,7 @@ class BranchExecutor:
         for future, terminal in zip(ordered, terminals):
             self.observed[self.one_pending[future].identity] = terminal
             self.one_pending.pop(future)
+            self._raw_results.pop(future)
         return BranchEvent(terminals, progress.prediction_done, progress.score_admitted,
                            progress.score_done, progress.credit_epoch)
 

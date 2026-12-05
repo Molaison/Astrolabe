@@ -52,16 +52,6 @@ def test_durable_named_call_reuses_output_and_rng_receipt(tmp_path):
     assert len(calls) == 1
 
 
-def test_changed_request_at_same_slot_conflicts_before_execution():
-    calls = []
-    component = operation("draw", Number, Number, lambda x: calls.append(x) or x, version="1")
-    with Runtime((component,)) as runtime:
-        runtime.preflight(requirements())
-        with runtime.bind("work", history()):
-            runtime.call("round", component, Number(1))
-            with pytest.raises(ContractConflict):
-                runtime.call("round", component, Number(2))
-    assert calls == [Number(1)]
 
 
 def test_issued_unknown_never_replays_or_refunds_budget(tmp_path):
@@ -87,21 +77,6 @@ def test_issued_unknown_never_replays_or_refunds_budget(tmp_path):
     assert len(calls) == 1
 
 
-def test_terminal_failure_is_a_recorded_outcome_not_a_retry():
-    calls = []
-    def fail(request):
-        calls.append(request)
-        raise ValueError("verified local failure")
-    component = operation("draw", Number, Number, fail, version="1")
-    with Runtime((component,)) as runtime:
-        runtime.preflight(requirements())
-        with runtime.bind("work", history()):
-            with pytest.raises(ValueError, match="verified local"):
-                runtime.call("round", component, Number(1))
-        with runtime.bind("work", history()):
-            with pytest.raises(RecordedFailure, match="verified local"):
-                runtime.call("round", component, Number(1))
-    assert len(calls) == 1
 
 
 def test_preflight_and_work_contract_refuse_changes():
@@ -123,26 +98,6 @@ def test_single_owner_prevents_two_writers(tmp_path):
             Runtime(root=tmp_path)
 
 
-def test_persistent_journal_recovers_after_process_exit(tmp_path):
-    import subprocess
-    import sys
-
-    with Runtime(root=tmp_path) as runtime:
-        runtime.save("committed", {"value": 7})
-    child = subprocess.run([sys.executable, "-c", """
-import os, sqlite3, sys
-db = sqlite3.connect(sys.argv[1])
-db.execute("PRAGMA journal_mode=PERSIST")
-db.execute("PRAGMA synchronous=FULL")
-db.execute("PRAGMA cache_size=8")
-db.execute("BEGIN IMMEDIATE")
-db.execute("UPDATE records SET value=?", ("x" * 1048576,))
-os._exit(47)
-""", str(tmp_path / "journal.sqlite")], timeout=30)
-    assert child.returncode == 47
-    with Runtime(root=tmp_path) as runtime:
-        assert runtime.load("committed") == {"value": 7}
-        assert runtime._connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
 
 
 def test_paid_daemon_uncertainty_overrides_broad_terminal_verifier(

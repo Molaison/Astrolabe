@@ -38,20 +38,17 @@ homologies:
 initializer:
   kind: sequence_sampling
   sampling:
-    method: aa_set
+    method: x_mix
     x_fraction: 1.0
     aa_set: null
 mutator:
   selector_expression: null
   mutator_terms:
     VHH_FarApartProteinMPNN:
-      _type: FarApartTiedMultitargetLigandMPNN
-      model_type: protein_mpnn
+      _type: mpnn
+      backend: proteinmpnn
+      multistate: far_apart
       temperature: 0.15
-      state_oligos:
-      - AB
-      - AC
-      shared_protomer: A
       translation_x: 5000.0
 loss:
   loss_terms: {}

@@ -14,6 +14,46 @@ import numpy as np
 from astrolabe.selectors.selection import AtomName, Chain, Site
 
 
+UNMEASURED_BFACTOR_REMARK = "ASTROLABE working_sequence_sync: B-factor confidence unavailable"
+
+
+def require_bfactor_measurement(path, *, evaluation=None, assembly=None):
+    """Reject B-factor evidence invalidated by sequence threading.
+
+    Follow the existing delivery lineage through later coordinate transforms.
+    Native coordinate remarks also protect consumers that receive only a path
+    rather than the Scores carrying that lineage.
+    """
+    path = Path(path)
+    unavailable = False
+    histories = getattr(evaluation, "derived_structures", None) or {}
+    for records in ([histories.get(assembly, ())] if assembly is not None else histories.values()):
+        current = path.absolute()
+        for record in reversed(records):
+            if record.output_path is None or Path(record.output_path).absolute() != current:
+                continue
+            if record.operation == "working_sequence_sync":
+                unavailable = True
+                break
+            current = Path(record.source_path).absolute()
+    if not unavailable:
+        import gemmi
+
+        if path.name.lower().endswith((".cif", ".mmcif", ".cif.gz", ".mmcif.gz")):
+            block = gemmi.cif.read_file(str(path)).sole_block()
+            remarks = block.find_values("_database_PDB_remark.text")
+        else:
+            remarks = gemmi.read_structure(str(path)).raw_remarks
+        unavailable = any(UNMEASURED_BFACTOR_REMARK in str(remark) for remark in remarks)
+    if unavailable:
+        raise ValueError(
+            f"{assembly or path}: B-factor measurement unavailable after "
+            "working_sequence_sync; new atoms are unmeasured and retained parent B-factors "
+            "are not confidence for the derived sequence. Use measured source coordinates "
+            "or an explicitly requested new evaluation."
+        )
+
+
 def read_model(path, *, contents=None, format_name=None):
     import gemmi
 

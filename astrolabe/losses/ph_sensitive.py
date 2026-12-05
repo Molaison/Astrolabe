@@ -202,6 +202,8 @@ def _histidine_pattern_counts(pose, binder, target, phase, core, max_energy):
     required_params=["binder_chain", "target_chain"],
     optional_params=["hbond_max_energy"],
     supports_oligomer_specific=True,
+    result_scope="object",
+    unit="dimensionless",
 )
 def ph_score(eval_result, binder_chain: str, target_chain: str, hbond_max_energy: float = 0.0):
     if not math.isfinite(hbond_max_energy) or hbond_max_energy > 0:
@@ -231,6 +233,8 @@ def ph_score(eval_result, binder_chain: str, target_chain: str, hbond_max_energy
     required_params=["binder_chain", "target_chain"],
     optional_params=["hbond_max_energy"],
     supports_oligomer_specific=True,
+    result_scope="object",
+    unit="count",
 )
 def ph_histidine_cation_acceptors(
     eval_result, binder_chain: str, target_chain: str, hbond_max_energy: float = 0.0,
@@ -260,6 +264,8 @@ def ph_histidine_cation_acceptors(
     required_params=["chain"],
     optional_params=["phase"],
     supports_oligomer_specific=True,
+    result_scope="object",
+    unit="count",
 )
 def ph_positive_charge_count(eval_result, chain: str, phase: str = "high"):
     if phase not in {"low", "high"}:
@@ -327,6 +333,7 @@ def _electrostatic_binding_energy(pose, binder, target, pack_separated=False):
     required_params=["binder_chain", "target_chain"],
     optional_params=["pack_separated"],
     supports_oligomer_specific=True,
+    result_scope="object",
 )
 def ph_dddg_elec(eval_result, binder_chain: str, target_chain: str, pack_separated: bool = False):
     scores = {}
@@ -374,6 +381,7 @@ def _primary_network_hbond(pose, histidine_residue, partner_residue):
     description="Most favorable side-chain His-(His/Lys/Arg) H-bond energy; no bond returns zero",
     required_params=["histidine_residue", "partner_residue"],
     supports_oligomer_specific=True,
+    result_scope="object",
 )
 def ph_histidine_hbond_energy(eval_result, histidine_residue: int, partner_residue: int):
     scores = {}
@@ -390,6 +398,8 @@ def ph_histidine_hbond_energy(eval_result, histidine_residue: int, partner_resid
     required_params=["histidine_residue", "partner_residue"],
     optional_params=["probe_radius", "resolution"],
     supports_oligomer_specific=True,
+    result_scope="object",
+    unit="angstrom",
 )
 def ph_histidine_hbond_depth(
     eval_result, histidine_residue: int, partner_residue: int,
@@ -420,6 +430,7 @@ def ph_histidine_hbond_depth(
     description="Network interaction E(H,P)-E(G,P)-E(H,G)+E(G,G), fixed-backbone ref2015 units",
     required_params=["histidine_residue", "partner_residue"],
     supports_oligomer_specific=True,
+    result_scope="object",
 )
 def ph_histidine_pair_energy(eval_result, histidine_residue: int, partner_residue: int):
     pr = _pyrosetta()
@@ -474,6 +485,8 @@ def _rotamer_sidechain_coordinates(pose, positions, atom_mode):
     required_params=["binder_chain", "target_chain", "distance_cutoff"],
     optional_params=["atom_mode"],
     supports_oligomer_specific=True,
+    result_scope="object",
+    unit="count",
 )
 def ph_histidine_cation_contacts(
     eval_result, binder_chain: str, target_chain: str, distance_cutoff: float,

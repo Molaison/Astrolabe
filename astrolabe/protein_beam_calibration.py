@@ -74,15 +74,23 @@ def calibrate_root(cfg, output, state, root):
     return evidence
 
 
-def validate_native_result(task, result, output):
+def validate_native_result(task, result, output, *, require_geometry=True, require_holes=True):
     """Check dispatched identity and local ownership before importing terminal data."""
     required = {'id', 'kind', 'generation', 'parent_id', 'sequence', 'seed', 'status',
-                'metrics', 'holes', 'geometry', 'score', 'snapshot', 'structure_path'}
+                'metrics', 'score', 'snapshot', 'structure_path'}
+    if require_geometry:
+        required.add("geometry")
+    if require_holes:
+        required.add("holes")
     if not required <= set(result):
         raise ValueError('Native terminal result is missing required fields')
-    for key in ('id', 'kind', 'generation', 'parent_id', 'sequence', 'seed', 'af3_call_token'):
+    for key in ('id', 'kind', 'generation', 'parent_id', 'seed', 'af3_call_token', '_request_hash'):
         if result.get(key) != task.get(key):
             raise ValueError(f'Native terminal result changed dispatched {key}')
+    if result["sequence"] != task.get("inputs", task).get("sequence"):
+        raise ValueError("Native terminal result changed dispatched sequence")
+    if "inputs" in task and result.get("inputs") != task["inputs"]:
+        raise ValueError("Native terminal result changed dispatched inputs")
     if result.get('attempt', 1) != task.get('attempt', 1) or result.get('status') != 'done':
         raise ValueError('Native terminal result has an invalid attempt/status')
     root = Path(output).resolve()

@@ -9,6 +9,8 @@ from astrolabe.losses.base import loss_registry
     required_params=["metric"],
     description="Read an oligomer-level metric emitted by RosettaCrystalEvaluator",
     supports_oligomer_specific=True,
+    result_scope="object",
+    # Unit depends on the requested native metric, not the Rosetta evaluator name.
 )
 def rosetta_crystal_metric(eval_result, metric: str) -> dict[str, float]:
     raw = getattr(eval_result, "rosetta_metrics", None)

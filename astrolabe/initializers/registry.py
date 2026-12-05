@@ -42,7 +42,7 @@ class InitializerRegistry(OperationOwner):
             raise ValueError(f"initializer.kind={name!r} requires initialized Mutators")
         implementation = getattr(import_module(registration.module), registration.class_name)
         if name == "sequence_sampling":
-            return implementation(lambda: callbacks["sequence_sampling"](args))
+            return implementation(args=args, callbacks=callbacks)
         options = dict(args=args, mutators=mutators, segment_plan=segment_plan)
         if name == "generator":
             options["callbacks"] = callbacks

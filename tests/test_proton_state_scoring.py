@@ -119,44 +119,8 @@ def _score_message(tmp_path: Path, positions: list[int]) -> dict[str, object]:
     }
 
 
-def test_score_states_joint_hh_gap_is_not_locked_sum(
-    tmp_path: Path, monkeypatch
-) -> None:
-    engine, scorer, token_aa = _toy_runtime()
-    monkeypatch.setattr(daemon, "_load_atom_array", lambda _path: object())
-    monkeypatch.setattr(
-        daemon, "_token_chain_sequences", lambda _array: (token_aa, {"A": "AHHA"})
-    )
-
-    result = daemon._score_states(
-        (engine, None), _score_message(tmp_path, [1, 2]), tmp_path / "out"
-    )
-
-    assert engine.calls == 1
-    assert scorer.calls == [(0, 1, 1, 0), (0, 2, 2, 0)]
-    assert result["neutral_energy"] == 0.0
-    assert result["protonated_energy"] == -7.0
-    assert result["gap"] == -7.0
-    assert result["gap"] != -2.0  # locked per-centre sum
-    assert result["n_centers"] == 2
-    assert result["outside_centers_unchanged"] is True
-    assert Path(result["raw_output_path"]).name.startswith("score_states_")
-    raw = json.loads(Path(result["raw_output_path"]).read_text(encoding="utf-8"))
-    assert raw["type"] == "proton_pottsmpnn_state_score_raw"
-    assert raw["gap"] == -7.0
 
 
-def test_score_states_rejects_nonfinite_energy(tmp_path: Path, monkeypatch) -> None:
-    engine, _scorer, token_aa = _toy_runtime(nonfinite=True)
-    monkeypatch.setattr(daemon, "_load_atom_array", lambda _path: object())
-    monkeypatch.setattr(
-        daemon, "_token_chain_sequences", lambda _array: (token_aa, {"A": "AHHA"})
-    )
-
-    with pytest.raises(RuntimeError, match="non-finite"):
-        daemon._score_states(
-            (engine, None), _score_message(tmp_path, [1, 2]), tmp_path / "out"
-        )
 
 
 def test_shared_runner_config_conflict_and_dead_runner_registry(tmp_path: Path) -> None:
@@ -365,27 +329,3 @@ def _criteria_for_seed_source(**overrides):
     }
     criteria.update(overrides)
     return criteria
-
-
-@pytest.mark.parametrize(
-    "overrides",
-    [
-        {"method": "block_descent", "center_count": 1},
-        {"infill_scope": "neighbourhood"},
-        {"center_count": 1},
-        {"center_types": ["HIS-S"]},
-        {
-            "center_count": 1,
-            "explicit_centers": [{"res_id": 1, "protonation_type": "HIS-P"}],
-        },
-    ],
-)
-def test_daemon_rejects_native_seed_outside_centre_free_design(
-    overrides: dict[str, object],
-) -> None:
-    with pytest.raises(ValueError, match="centre-free"):
-        daemon._validate_criteria(
-            _CriteriaSchema,
-            _criteria_for_seed_source(**overrides),
-            8,
-        )

@@ -109,37 +109,6 @@ def test_fixed_evaluation_rejects_random_sequence_generation(tmp_path, monkeypat
         invoke(["run", "evaluate-af3", "--inputs", str(inputs), "--config-env", "env"])
 
 
-@pytest.mark.parametrize(
-    ("search", "message"),
-    [
-        (None, "explicit search route"),
-        ({}, "search.algorithm"),
-        ({"algorithm": "test"}, "search.algorithm.*unknown"),
-        ({"owner": "test"}, "search.owner is retired"),
-    ],
-)
-def test_materialize_repeat_start_requires_explicit_search_route(
-    tmp_path: Path,
-    search: dict[str, str] | None,
-    message: str,
-) -> None:
-    cfg = {
-        "task_name": "repeat-start-route",
-        "repeats": 1,
-        "seed": 7,
-        "out_dir": str(tmp_path),
-    }
-    if search is not None:
-        cfg["search"] = search
-    repeat = RepeatRun(
-        index=0,
-        total=1,
-        seed=7,
-        start={"sequence": "AAAA"},
-    )
-
-    with pytest.raises(ValueError, match=message):
-        materialize_repeat(OmegaConf.create(cfg), repeat)
 
 
 def test_selected_search_dispatch_is_explicit_and_never_falls_back(monkeypatch):

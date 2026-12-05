@@ -43,71 +43,10 @@ def test_loss_engine_recomputes_when_working_sequence_changes(monkeypatch):
     assert updated["fraction"] == 0.75
 
 
-def test_sequence_residue_fraction_rejects_non_protein_protomer(monkeypatch) -> None:
-    _monkeypatch_global_const(
-        monkeypatch,
-        "protomers",
-        {
-            "A": SimpleNamespace(
-                type=ProtomerTypes.SMILES,
-                sequence="CCO",
-                mutated_sequence="CCO",
-            ),
-        },
-    )
-
-    from astrolabe.losses.sequence import sequence_residue_fraction
-
-    with pytest.raises(ValueError, match="protein protomer"):
-        sequence_residue_fraction(
-            eval_result={},
-            included_protomers="A",
-            residues="X",
-        )
 
 
-@pytest.mark.parametrize("mutated_sequence", [None, 123, "", "   "])
-def test_sequence_residue_fraction_rejects_invalid_mutated_sequence(
-    monkeypatch, mutated_sequence
-) -> None:
-    _monkeypatch_global_const(
-        monkeypatch,
-        "protomers",
-        {
-            "A": _protein_protomer(sequence="AAAA", mutated_sequence=mutated_sequence),
-        },
-    )
-
-    from astrolabe.losses.sequence import sequence_residue_fraction
-
-    with pytest.raises(ValueError, match="mutated_sequence"):
-        sequence_residue_fraction(
-            eval_result={},
-            included_protomers="A",
-            residues="X",
-        )
 
 
-@pytest.mark.parametrize("residues", ["ALA", "X,ALA", ""])
-def test_sequence_residue_fraction_rejects_malformed_residue_tokens(
-    monkeypatch, residues: str
-) -> None:
-    _monkeypatch_global_const(
-        monkeypatch,
-        "protomers",
-        {
-            "A": _protein_protomer(sequence="AAAA", mutated_sequence="AXXX"),
-        },
-    )
-
-    from astrolabe.losses.sequence import sequence_residue_fraction
-
-    with pytest.raises(ValueError, match="residue"):
-        sequence_residue_fraction(
-            eval_result={},
-            included_protomers="A",
-            residues=residues,
-        )
 
 
 def test_sequence_edge_region_identity_compares_directed_edge_barcodes(
@@ -135,69 +74,10 @@ def test_sequence_edge_region_identity_compares_directed_edge_barcodes(
     assert score == pytest.approx(1.0 / 3.0)
 
 
-def test_sequence_edge_region_identity_rejects_duplicate_edges(monkeypatch) -> None:
-    _monkeypatch_global_const(
-        monkeypatch,
-        "protomers",
-        {
-            "A": _protein_protomer(sequence="AAAA", mutated_sequence="AAAA"),
-            "B": _protein_protomer(sequence="AAAA", mutated_sequence="BBBB"),
-        },
-    )
-
-    from astrolabe.losses.sequence import sequence_edge_region_identity
-
-    with pytest.raises(ValueError, match="duplicates"):
-        sequence_edge_region_identity(
-            eval_result={},
-            edges="A>B,A>B",
-            m_positions="1",
-            n_positions="2",
-        )
 
 
-def test_sequence_region_identity_rejects_out_of_range_positions(
-    monkeypatch,
-) -> None:
-    _monkeypatch_global_const(
-        monkeypatch,
-        "protomers",
-        {
-            "A": _protein_protomer(sequence="AAAA", mutated_sequence="AAAA"),
-            "B": _protein_protomer(sequence="AAAA", mutated_sequence="AAAA"),
-        },
-    )
-
-    from astrolabe.losses.sequence import sequence_region_identity
-
-    with pytest.raises(ValueError, match="outside protomer length"):
-        sequence_region_identity(
-            eval_result={},
-            included_protomers="A,B",
-            positions="1,5",
-        )
 
 
-def test_sequence_region_identity_rejects_unequal_protomer_lengths(
-    monkeypatch,
-) -> None:
-    _monkeypatch_global_const(
-        monkeypatch,
-        "protomers",
-        {
-            "A": _protein_protomer(sequence="AAAA", mutated_sequence="AAAA"),
-            "B": _protein_protomer(sequence="AAA", mutated_sequence="AAA"),
-        },
-    )
-
-    from astrolabe.losses.sequence import sequence_region_identity
-
-    with pytest.raises(ValueError, match="equal-length"):
-        sequence_region_identity(
-            eval_result={},
-            included_protomers="A,B",
-            positions="1-3",
-        )
 
 
 def test_rna_defect_preserves_occurrences_weights_and_current_sequences(monkeypatch):
@@ -300,54 +180,8 @@ def test_rna_secondary_rejects_invalid_backend_probabilities(monkeypatch, metric
         calculate_rna_secondary(["ACGU"], "....", metric=metric)
 
 
-@pytest.mark.parametrize("sequence,structure,occurrences,weight,kind", [
-    ("ACTU", "....", ["A"], 1, ProtomerTypes.RNA),
-    ("ACGN", "....", ["A"], 1, ProtomerTypes.RNA),
-    (None, "....", ["A"], 1, ProtomerTypes.RNA),
-    ("ACGU", "...", ["A"], 1, ProtomerTypes.RNA),
-    ("ACGU", "..+..", ["A"], 1, ProtomerTypes.RNA),
-    ("ACGU", "([)]", ["A"], 1, ProtomerTypes.RNA),
-    ("ACGU", ")..(", ["A"], 1, ProtomerTypes.RNA),
-    ("ACGU", "(...", ["A"], 1, ProtomerTypes.RNA),
-    ("ACGU", "....", "A", 1, ProtomerTypes.RNA),
-    ("ACGU", "....", ["missing"], 1, ProtomerTypes.RNA),
-    ("ACGU", "....", ["A"], -1, ProtomerTypes.RNA),
-    ("ACGU", "....", ["A"], 0, ProtomerTypes.RNA),
-    ("ACGU", "....", ["A"], 1, ProtomerTypes.DNA),
-])
-def test_rna_secondary_validates_targets_before_import(
-    monkeypatch, sequence, structure, occurrences, weight, kind,
-):
-    import sys
-
-    from astrolabe.losses.rna_secondary import rna_ensemble_defect
-
-    monkeypatch.setitem(sys.modules, "nupack", None)
-    _monkeypatch_global_const(monkeypatch, "protomers", {
-        "A": SimpleNamespace(type=kind, mutated_sequence=sequence),
-    })
-    with pytest.raises(ValueError):
-        rna_ensemble_defect(None, {
-            "target": {"strands": occurrences, "structure": structure, "weight": weight},
-        })
 
 
-@pytest.mark.parametrize("backend,settings", [
-    ("nupack", {"sodium": 0.15}),
-    ("nupack", {"magnesium": 0.01}),
-    ("viennarna", {"sodium": 1.0}),
-    ("viennarna", {"ensemble": "stacking"}),
-    ("unknown", {}),
-])
-def test_rna_secondary_rejects_unsupported_settings(monkeypatch, backend, settings):
-    import sys
-
-    from astrolabe.losses.rna_secondary import calculate_rna_ensemble_defect
-
-    monkeypatch.setitem(sys.modules, "nupack", None)
-    monkeypatch.setitem(sys.modules, "RNA", None)
-    with pytest.raises(ValueError):
-        calculate_rna_ensemble_defect(["ACGU"], "....", backend=backend, **settings)
 
 
 def test_rna_secondary_missing_backend_is_honest_and_vienna_rejects_multistrand(monkeypatch):

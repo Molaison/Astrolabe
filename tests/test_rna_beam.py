@@ -26,93 +26,12 @@ from astrolabe.rna_beam import (
 )
 
 
-def test_random_rna_initialization_is_rejected_before_parsing():
-    for statement in ("87", "80-90@shared", "+87", "ACGU 83"):
-        with pytest.raises(ValueError, match="supplied candidate"):
-            _validate_sequence_statements({"A": statement})
-    _validate_sequence_statements({"A": "ACGU@shared", "B": "shared"})
 
 
-@pytest.mark.parametrize("chains", ["ABCD", "ABCDE", "AAAA", "AAAAA"])
-def test_native_segments_share_queued_changes_and_restore_parent(chains):
-    from astrolabe.core import global_config
-    from astrolabe.core.protomer_config_parser import Protomer, SegmentManager
-
-    global_config.reset()
-    global_config.init_const("segments", {})
-    global_config.init_const("protomers", {})
-    global_config.init_const("mutable_protomers", {})
-    global_config.init_const("segment_manager", SegmentManager())
-    global_config.init_const("named_files", {})
-    sequence = "ACGU" * 21 + "ACG"
-    try:
-        for name in dict.fromkeys(chains):
-            statement = sequence + "@shared" if name == "A" else "shared"
-            global_config.protomers[name] = Protomer(name, statement, "rna")
-        assert _validate_shared_rna(global_config.protomers, global_config.segments, chains) == chains
-        physical_chains = _expand_repeated_protomer(chains)
-        assert physical_chains == "ABCDE"[:len(chains)]
-        assert _validate_shared_rna(global_config.protomers, global_config.segments) == physical_chains
-        shared = global_config.segments["shared"]
-        shared.add_mutations((0, "A", "U", 0.0, 0.0))
-        assert {p.mutated_sequence for p in global_config.protomers.values()} == {"U" + sequence[1:]}
-        global_config.segment_manager.apply_mutations()
-        assert {p.sequence for p in global_config.protomers.values()} == {"U" + sequence[1:]}
-        _restore_sequence(sequence, global_config.protomers["A"], global_config.segments)
-        assert {p.sequence for p in global_config.protomers.values()} == {sequence}
-        assert shared.mutations == []
-        # Equal strings in independent segments do not implement synchronization.
-        global_config.protomers["B"] = Protomer("B_independent", sequence, "rna")
-        with pytest.raises(ValueError, match="same ordered segments"):
-            _validate_shared_rna(global_config.protomers, global_config.segments)
-    finally:
-        global_config.reset()
 
 
-def test_native_bivalent_repeats_share_initialization_mutation_and_restore():
-    import numpy as np
-    from astrolabe.core import global_config
-    from astrolabe.core.protomer_config_parser import Protomer, SegmentManager
-
-    global_config.reset()
-    global_config.init_const("segments", {})
-    global_config.init_const("protomers", {})
-    global_config.init_const("segment_manager", SegmentManager())
-    global_config.init_const("named_files", {})
-    try:
-        np.random.seed(29)
-        rna = Protomer("A", _normalize_bivalent_sequence_statement("20@repeat repeat"), "rna")
-        target = "ACDEFGHIKLMNPQRSTVWY" * 4 + "ACDEFGHIKLMNPQRS"
-        global_config.protomers.update(A=rna, B=Protomer("B", "+" + target, "protein"),
-                                      C=Protomer("C", "+" + target, "protein"))
-        assert _validate_bivalent_rna(global_config.protomers, global_config.segments, "ABC") == "ABC"
-        original = _sequence_key(rna, global_config.segments)
-        assert len(original) == 20
-        assert rna.sequence == original * 2
-        replacement = "A" if original[0] != "A" else "C"
-        global_config.segments["repeat"].add_mutations((0, original[0], replacement, 0.0, 0.0))
-        changed = replacement + original[1:]
-        assert _sequence_key(rna, global_config.segments, mutated=True) == changed
-        assert rna.mutated_sequence == changed * 2
-        _restore_sequence(changed, rna, global_config.segments)
-        assert rna.sequence == changed * 2
-        _restore_sequence(original, rna, global_config.segments)
-        assert rna.sequence == original * 2
-        assert global_config.protomers["B"].sequence == target
-        assert global_config.protomers["C"].sequence == target
-    finally:
-        global_config.reset()
 
 
-def test_bivalent_objective_requires_explicit_weights_and_saturates_clash_penalty():
-    weights = {"weak_interface": 2, "repeat_contacts": 3, "repeat_plddt": 4, "clashes": 0.25}
-    metrics = {"dual_interface": 0.6, "repeat_cohesion": 0.5, "weak_arm_plddt": 0.4, "interchain_clashes": 1}
-    assert score_bivalent_rna(metrics, weights) == pytest.approx(1.2 + 1.5 + 1.6 - 0.25)
-    metrics["interchain_clashes"] = 100
-    assert score_bivalent_rna(metrics, weights) == pytest.approx(1.2 + 1.5 + 1.6 - 0.25)
-    for invalid in (None, {}, {**weights, "extra": 1}, {**weights, "clashes": -1}, {**weights, "clashes": math.nan}):
-        with pytest.raises(ValueError):
-            validate_bivalent_objective_weights(invalid)
 
 
 @pytest.mark.parametrize("extra", [

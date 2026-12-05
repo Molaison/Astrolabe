@@ -347,7 +347,8 @@ def _binding_site_allowed_min_dist_from_config(
     for oligo_name, path_like in eval_result.artifacts.structures.items():
         if binding_site_cfg is None:
             if missing_value is not None:
-                out[oligo_name] = float(missing_value)
+                if math.isfinite(missing_value):
+                    out[oligo_name] = float(missing_value)
                 continue
             raise BindingSiteLossError(
                 f"{context_name} losses require `{context_name}` config, but it is not configured."
@@ -357,7 +358,8 @@ def _binding_site_allowed_min_dist_from_config(
             spec = parse_binding_site(binding_site_cfg, oligo_name=oligo_name)
             if spec is None:
                 if missing_value is not None:
-                    out[oligo_name] = float(missing_value)
+                    if math.isfinite(missing_value):
+                        out[oligo_name] = float(missing_value)
                     continue
                 raise BindingSiteLossError(
                     f"Failed to parse {context_name} config for oligo {oligo_name!r}."
@@ -424,6 +426,8 @@ def _scoped_binding_site_distances(evaluation, name, path, binders, targets, ato
 
 
 @loss_registry.register(
+    result_scope="object",
+    unit="angstrom",
     description="Min atom-atom distance (Å) between binding_site-selected residues and allowed residues on the opposite chain; when one side omits positions, that side expands to the whole chain."
 )
 def binding_site_allowed_min_dist(eval_result, atom_mode: str | None = None, use_ca: bool | None = None,
@@ -439,9 +443,12 @@ def binding_site_allowed_min_dist(eval_result, atom_mode: str | None = None, use
 
 
 @loss_registry.register(
+    result_scope="object",
+    unit="angstrom",
     description=(
         "Min atom-atom distance (Å) using runtime dynamic_binding_site residues; "
-        "returns missing_value before a predocker publishes dynamic contacts."
+        "uses a finite missing_value before dynamic contacts are published, "
+        "otherwise remains unavailable."
     )
 )
 def dynamic_binding_site_allowed_min_dist(
@@ -464,6 +471,8 @@ def dynamic_binding_site_allowed_min_dist(
 
 
 @loss_registry.register(
+    result_scope="object",
+    unit="angstrom",
     description=(
         "Min heavy-atom distance (Å) between binder chain(s) and target chain(s); "
         "target defaults to all non-binder chains in the evaluated oligo."
@@ -539,6 +548,8 @@ def binder_target_min_dist(
 
 
 @loss_registry.register(
+    result_scope="object",
+    unit="angstrom",
     description="Min atom-atom distance (Å) between the target-side binding site (or full target chain) and binder framework residues."
 )
 def binding_site_framework_min_dist(eval_result, atom_mode: str | None = None, use_ca: bool | None = None,

@@ -35,10 +35,18 @@ def resolve_selector_spec(spec, *, default_identity=None, mutation=False):
         if not required <= spec.keys() or spec.keys() - required - {"source"}:
             raise ValueError("Selector mappings require 'expression' and 'identity', with optional 'source'")
         if "source" in spec:
-            if mutation:
-                raise ValueError("Mutator selectors do not support 'source'")
             source = spec["source"]
-            if not isinstance(source, str) or source not in {EVALUATION, SAMPLE}:
+            if mutation:
+                from astrolabe.mutator_config import structure_source_alias
+
+                try:
+                    structure_source_alias(source)
+                except ValueError as exc:
+                    raise ValueError(
+                        "Mutator Selector source requires '<alias>.structure'; "
+                        "omit source to follow the Mutator input coordinates"
+                    ) from exc
+            elif not isinstance(source, str) or source not in {EVALUATION, SAMPLE}:
                 raise ValueError("Selector source must be 'evaluation' or 'sample'")
         expression, identity = spec["expression"], spec["identity"]
     else:

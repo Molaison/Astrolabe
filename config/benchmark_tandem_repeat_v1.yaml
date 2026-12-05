@@ -22,8 +22,8 @@ mutator:
   selector_expression: null
   mutator_terms:
     ligand_mpnn:
-      _type: LigandMPNN
-      model_type: soluble_mpnn
+      _type: mpnn
+      backend: solublempnn
       temperature: 0.3
     dplm:
       _type: DPLM

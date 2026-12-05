@@ -406,6 +406,10 @@ def build_persisted_run_config(args: Any, *, resolve: bool = False) -> Any:
     mutator_preserve_keys = {"proposal_batch", "trajectory_mode"}
     if isinstance(mutator_cfg, dict):
         from astrolabe.mutator_config import MUTATOR_DEFAULTS, mutator_implementation
+        initializer = raw["initializer"]
+        if initializer["kind"] == "generator" and initializer.get("generator") == "dplm":
+            # Initialization composes these defaults without a DPLM Mutator alias.
+            mutator_preserve_keys.update(MUTATOR_DEFAULTS["dplm"])
         aliases = set(mutator_cfg.get("enabled_aliases") or ())
         for alias, term in (mutator_cfg.get("mutator_terms") or {}).items():
             if alias in aliases and isinstance(term, dict):

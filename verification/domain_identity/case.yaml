@@ -16,10 +16,6 @@ types:
   B: protein
   C: rna
   D: dna
-evaluator:
-  evaluator_terms:
-    sequence:
-      _type: sequence
 mutator:
   mutator_terms:
     substitutions:
@@ -36,7 +32,7 @@ loss:
 stages:
   default:
     oligo: [AAB, ACD]
-    evaluator: sequence
+    evaluator: []
     mutators: [substitutions]
     mutation_num: 1
     weighted_score_expression: alanine

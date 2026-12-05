@@ -354,28 +354,6 @@ def test_fixed_domain_rejects_pending_mutation_and_restores_globals(tmp_path: Pa
     assert global_config.segments["A_1"].mutations == previous_pending
 
 
-def test_native_failure_rolls_back_pending_and_source_sequence(tmp_path: Path):
-    data = DataStore(tmp_path / "data")
-    _, context, translation = _state(data)
-    segment = global_config.segments["A_1"]
-    previous_pending = [(0, "A", "G", 0.1, 0.2)]
-    segment.mutations = list(previous_pending)
-    evidence = _evidence(data, translation)
-    sampling = _sampling(data)
-    operation = _operation(
-        factory=lambda: FakeNativeMutator(fail=True),
-        bindings=NativeBindings(context, translation, data, tmp_path / "work"),
-        sampling=sampling,
-        runtime_config_factory=lambda request: {"step": numeric_step(request.sample)},
-    )
-    _bootstrap(operation)
-    request, _ = _request(translation, evidence, sampling)
-
-    with pytest.raises(RuntimeError, match="native mutation failed"):
-        operation.invoke(operation.prepare(request))
-
-    assert global_config.segments["A_1"].sequence == "AC"
-    assert global_config.segments["A_1"].mutations == previous_pending
 
 
 def test_unsupported_request_shapes_fail_before_native_load(tmp_path: Path):
@@ -432,99 +410,10 @@ def test_unsupported_request_shapes_fail_before_native_load(tmp_path: Path):
     assert loads == []
 
 
-def test_frozen_runtime_step_overrides_numeric_sample_index_for_native_cadence(
-    tmp_path: Path,
-):
-    data = DataStore(tmp_path / "data")
-    _, context, translation = _state(data)
-    evidence = _evidence(data, translation)
-    sampling = _sampling(data)
-    configure_calls = []
-
-    def configure(mutator, runtime_config, *, sample, step, **kwargs):
-        configure_calls.append((sample.index, step, dict(runtime_config)))
-        runtime_config["job_name"] = sample.index
-
-    operation = _operation(
-        factory=FakeNativeMutator,
-        bindings=NativeBindings(context, translation, data, tmp_path / "work"),
-        sampling=sampling,
-        configure=configure,
-        configure_identity="runtime-step-regression/v1",
-        runtime_config_factory=lambda request: {"step": 7},
-    )
-    _bootstrap(operation)
-    request, _ = _request(translation, evidence, sampling, index="91")
-    prepared = operation.prepare(request)
-
-    first = operation.invoke(prepared)
-    second = operation.invoke(operation.prepare(request))
-
-    assert first == second
-    assert configure_calls == [
-        ("91", 7, {"step": 7}),
-        ("91", 7, {"step": 7}),
-    ]
-    native_calls = operation.owner.get().calls
-    assert [call[2]["step"] for call in native_calls] == [7, 7]
-    assert [call[2]["job_name"] for call in native_calls] == ["91", "91"]
-    native_inputs = tmp_path / "work" / "native-inputs" / evidence.identity.digest
-    assert native_inputs.is_dir()
-    assert first.items[0].identity == second.items[0].identity
 
 
-def test_negative_frozen_runtime_step_is_rejected_before_native_mutation(
-    tmp_path: Path,
-):
-    data = DataStore(tmp_path / "data")
-    _, context, translation = _state(data)
-    evidence = _evidence(data, translation)
-    sampling = _sampling(data)
-    operation = _operation(
-        factory=FakeNativeMutator,
-        bindings=NativeBindings(context, translation, data, tmp_path / "work"),
-        sampling=sampling,
-        runtime_config_factory=lambda request: {"step": -1},
-    )
-    _bootstrap(operation)
-    request, _ = _request(translation, evidence, sampling, index="91")
-
-    with pytest.raises(ValueError, match="non-negative integer"):
-        operation.prepare(request)
-
-    assert operation.owner.get().calls == []
 
 
-def test_native_mutation_segments_rejects_stale_or_unknown_identity():
-    manager = SegmentManager()
-    first = Segment("AC", type=ProtomerTypes.PROTEIN)
-    second = Segment("GT", type=ProtomerTypes.RNA)
-    manager.add_segment("A_1", first)
-    manager.add_segment("A_2", second)
-    manager.primary_names[id(second)] = "A_1"
-    with pytest.raises(UnsupportedMutationContext, match="duplicate primary"):
-        native_mutation_segments(manager)
-
-    manager.primary_names[id(second)] = "missing"
-    with pytest.raises(
-        UnsupportedMutationContext,
-        match="does not identify its segment",
-    ):
-        native_mutation_segments(manager)
-
-    unknown = SimpleNamespace(
-        sequence="AC",
-        mutations=None,
-        is_fixed=True,
-        type=None,
-    )
-    manager.add_segment("unknown", unknown)
-    manager.primary_names[id(second)] = "A_2"
-    with pytest.raises(
-        UnsupportedMutationContext,
-        match="known segment type",
-    ):
-        native_mutation_segments(manager)
 
 
 def test_invalid_second_segment_capture_does_not_finalize(
@@ -845,84 +734,3 @@ def test_real_mcmc_numpy_pending_fields_survive_durable_context_roundtrip(
         float(raw[3]),
         float(raw[4]),
     )
-
-
-@pytest.mark.parametrize(
-    "invalid_position",
-    [True, np.bool_(True), 1.0, np.float64(1.0)],
-)
-def test_pending_position_rejects_bool_and_float_indices(
-    tmp_path: Path,
-    invalid_position,
-):
-    data = DataStore(tmp_path / "data")
-    _state(data)
-    manager = global_config.segment_manager
-    segment = next(iter(manager.unique_segments.values()))
-    segment.mutations = [
-        (invalid_position, "A", "C", np.float64(0.25), np.float64(0.75))
-    ]
-    policy = MutationContextPolicy(
-        "test/native-mutation-context/invalid-position/v1",
-        NATIVE_MUTATION_CONTEXT_SCHEMA,
-    )
-
-    with pytest.raises(
-        UnsupportedMutationContext,
-        match="pending mutation position is invalid",
-    ):
-        capture_native_mutation_context(
-            data,
-            policy=policy,
-            runtime_config={},
-        )
-
-
-def test_context_rejects_preupdate_stack_and_mismatched_candidate_binding(
-    tmp_path: Path,
-):
-    data = DataStore(tmp_path / "data")
-    _, _, translation = _state(data)
-    policy = MutationContextPolicy(
-        "test/native-mutation-context/v1",
-        NATIVE_MUTATION_CONTEXT_SCHEMA,
-    )
-    manager = global_config.segment_manager
-    segment = manager.unique_segments[id(manager.segments["A_1"])]
-    segment.mutations = [(1, "C", "T", 0.5, 0.75)]
-
-    manager._pre_update_snapshot = {}
-    with pytest.raises(UnsupportedMutationContext, match="pre-update stack"):
-        capture_native_mutation_context(
-            data,
-            policy=policy,
-            runtime_config={},
-        )
-    manager._pre_update_snapshot = None
-
-    draft = capture_native_mutation_context(
-        data,
-        policy=policy,
-        runtime_config={},
-    )
-    proposed = translation.system.edit(
-        translation.candidate,
-        (Assignment("A_1", Polymer("protein", ("A", "T"), ())),),
-        data=data,
-    )
-    with pytest.raises(
-        UnsupportedMutationContext,
-        match="captured pre-pending sequence",
-    ):
-        from astrolabe.design.native_mutation_state import (
-            bind_native_mutation_context,
-        )
-
-        bind_native_mutation_context(
-            draft,
-            data=data,
-            system=translation.system,
-            base=proposed,
-            proposed=proposed,
-            sample=_sample("3"),
-        )

@@ -1,18 +1,17 @@
 import copy
 import logging
 import re
-import ast
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, List, Optional
 
 from omegaconf import OmegaConf
 
 from astrolabe.core import global_config
-from astrolabe.expression_typecheck import parse_expression
 from astrolabe.stage_config import STAGE_EXPRESSIONS, expression_text, resolve_mutation_num
 from astrolabe.losses.base import LossEngine
 from astrolabe.stage_transition import (
+    TransitionConsistencyGateAssessment,
     TransitionConsistencyGateConfig,
     TransitionConsistencyGateContext,
     TransitionConsistencyGateResult,
@@ -22,9 +21,6 @@ from astrolabe.stage_transition import (
     write_transition_gate_manifest,
 )
 from astrolabe.utils.log_events import build_stage_enter_message
-
-
-
 
 def _extract_missing_var_names(exc: Exception) -> set[str]:
     missing: set[str] = set()
@@ -54,17 +50,6 @@ def _extract_missing_var_names(exc: Exception) -> set[str]:
     return missing
 
 
-def _extract_attribute_roots(expr: str | None) -> set[str]:
-    if not expr:
-        return set()
-    tree = parse_expression(expression_text(expr))
-    roots: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-            roots.add(node.value.id)
-    return roots
-
-
 @dataclass
 class StageUnit:
     oligo: List[str] | None = None
@@ -75,7 +60,7 @@ class StageUnit:
     prefix_early_stopping: str | None = None
     ignored_complexes: List[str] | None = field(default_factory=list)
     negative_design_complexes: List[str] | None = field(default_factory=list)
-    evaluator: str | None = None
+    evaluator: str | tuple[str, ...] | None = None
     active_loss_terms: List[str] | None = None
     mutators: List[str] | None = None
     mutator_weights: list[float] | None = None
@@ -89,6 +74,11 @@ class StageUnit:
     _has_prefix_early_stopping: bool = field(init=False, default=False)
 
     def __post_init__(self):
+        if self.evaluator is not None:
+            from astrolabe.evaluators.aggregation import evaluator_aliases
+
+            aliases = evaluator_aliases(self.evaluator)
+            self.evaluator = aliases[0] if len(aliases) == 1 else aliases
         for name in STAGE_EXPRESSIONS:
             setattr(self, name, expression_text(getattr(self, name)))
         if self.oligo is not None:
@@ -123,7 +113,7 @@ class StageState:
     stage_name: str
     execution_stage_name: str
     entrance_condition: str | None
-    evaluator_alias: str
+    evaluator_alias: str | tuple[str, ...]
     oligos: tuple[str, ...]
     ignored_complexes: tuple[str, ...]
     negative_design_complexes: tuple[str, ...]
@@ -137,6 +127,7 @@ class StageState:
     active_loss_terms: tuple[str, ...] | None
     mutation_num: int | float | str | None
     transition_consistency_gate: TransitionConsistencyGateConfig | None
+    transition_consistency_gate_assessment: TransitionConsistencyGateAssessment | None = None
 
 
 class StageManager:
@@ -198,6 +189,7 @@ class StageManager:
         if self.default_setting.transition_consistency_gate is not None:
             raise ValueError("Default stage cannot define 'transition_consistency_gate'.")
         self.transition_consistency_gate_context: TransitionConsistencyGateContext | None = None
+        self._transition_consistency_gate_result: TransitionConsistencyGateResult | None = None
         self.current_transition_input_scores = None
         self.transition_consistency_gate_attempts = 0
         self.stage_entry_reference_scores = {}
@@ -218,6 +210,13 @@ class StageManager:
             raise ValueError(
                 "Default stage must define 'mutation_num' since no global fallback is provided."
             )
+        # Resolve configuration once into the typed owner. StageUnit and the
+        # current_setting/stage_args attributes remain compatibility views for
+        # callers that have not migrated yet; runtime decisions use these states.
+        self._stage_states = {
+            stage_name: self._resolve_stage_state(stage_name)
+            for stage_name in self.stage_names
+        }
         self.set_stage("default")
 
     def _resolve_stage_state(
@@ -261,7 +260,7 @@ class StageManager:
             stage_name=stage_name,
             execution_stage_name=execution_name,
             entrance_condition=setting._entrance,
-            evaluator_alias=setting.evaluator or default.evaluator,
+            evaluator_alias=default.evaluator if setting.evaluator is None else setting.evaluator,
             oligos=tuple(oligos or ()),
             ignored_complexes=tuple(ignored or ()),
             negative_design_complexes=tuple(negative or ()),
@@ -302,15 +301,39 @@ class StageManager:
         execution_name = (
             self.transition_consistency_gate_context.target_stage
             if self.transition_consistency_gate_context is not None
-            else self.current_stage
+            else self._current_stage
         )
-        return self._resolve_stage_state(
-            self.current_stage, execution_stage_name=execution_name
+        state = replace(
+            self._stage_states[execution_name],
+            stage_name=self._current_stage,
+            execution_stage_name=execution_name,
+        )
+        context = self.transition_consistency_gate_context
+        result = self._transition_consistency_gate_result
+        if context is None or result is None:
+            return state
+        return replace(
+            state,
+            transition_consistency_gate_assessment=TransitionConsistencyGateAssessment(
+                result=result,
+                source_stage=context.source_stage or "",
+                target_stage=context.target_stage,
+                attempt=self.transition_consistency_gate_attempts + 1,
+            ),
         )
 
     def state_for_stage(self, stage_name: str) -> StageState:
         """Resolve a target stage without mutating the active stage."""
-        return self._resolve_stage_state(stage_name)
+        try:
+            return self._stage_states[stage_name]
+        except KeyError as exc:
+            raise ValueError(f"Stage '{stage_name}' does not exist.") from exc
+
+    def legacy_stage_unit(self, stage_name: str) -> StageUnit:
+        """Return the legacy StageUnit adapter for an unchanged caller."""
+        if stage_name not in self._stage_states:
+            raise ValueError(f"Stage '{stage_name}' does not exist.")
+        return self.stage_args[stage_name]
 
     def _configure_loss_for_state(self, state: StageState) -> None:
         self.loss_computer.setup(
@@ -329,8 +352,8 @@ class StageManager:
         """Set the current stage to a new stage."""
         if stage_name not in self.stage_names:
             raise ValueError(f"Stage '{stage_name}' does not exist.")
-        self.last_stage = getattr(self, "current_stage", None)
-        self.current_stage = stage_name
+        self.last_stage = getattr(self, "_current_stage", None)
+        self._current_stage = stage_name
         self.last_setting = (
             self.current_setting
             if hasattr(self, "current_setting")
@@ -346,7 +369,7 @@ class StageManager:
         evaluator_alias = state.evaluator_alias
         logging.info(
             build_stage_enter_message(
-                stage_name=self.current_stage,
+                stage_name=self.stage_state.stage_name,
                 evaluator=evaluator_alias,
                 oligo=self.current_oligo,
                 mutators=mutator_aliases,
@@ -409,7 +432,12 @@ class StageManager:
 
     def get_current_stage(self) -> str:
         """Get the name of the current stage."""
-        return self.current_stage
+        return self.stage_state.stage_name
+
+    @property
+    def current_stage(self) -> str:
+        """Compatibility projection of the committed typed stage state."""
+        return self.stage_state.stage_name
 
     @property
     def current_oligo(self) -> List[str]:
@@ -422,8 +450,7 @@ class StageManager:
         ordered: list[str] = []
         seen: set[str] = set()
         for stage_name in self.stage_names:
-            stage = self.stage_args[stage_name]
-            for oligo in stage.oligo or []:
+            for oligo in self.state_for_stage(stage_name).oligos:
                 if oligo not in seen:
                     ordered.append(oligo)
                     seen.add(oligo)
@@ -462,9 +489,7 @@ class StageManager:
     def get_transition_consistency_gate(
         self, stage_name: str
     ) -> TransitionConsistencyGateConfig | None:
-        if stage_name == "default":
-            return None
-        return self.stage_args[stage_name].transition_consistency_gate
+        return self.state_for_stage(stage_name).transition_consistency_gate
 
     @property
     def current_transition_consistency_gate(self) -> TransitionConsistencyGateConfig | None:
@@ -475,14 +500,55 @@ class StageManager:
         return self.get_transition_consistency_gate(self.current_stage)
 
     def resolve_stage_evaluator(self, stage_unit: StageUnit | None) -> str | None:
-        if stage_unit is None:
-            return self.default_setting.evaluator
-        return stage_unit.evaluator or self.default_setting.evaluator
+        stage_name = next(
+            (name for name, candidate in self.stage_args.items() if candidate is stage_unit),
+            "default" if stage_unit is None else None,
+        )
+        if stage_name is None:
+            raise ValueError("StageUnit is not owned by this StageManager.")
+        return self.state_for_stage(stage_name).evaluator_alias
+
+    def resolve_state_evaluator_instance(self, state: StageState):
+        """Consume the immutable plan, without rediscovering a legacy unit by identity."""
+        if not isinstance(state, StageState) or state != self.state_for_stage(state.stage_name):
+            raise ValueError("StageState does not match this StageManager's resolved plan")
+        return self._resolve_evaluator_selection(state.evaluator_alias, stage=state.stage_name)
 
     def resolve_stage_evaluator_instance(self, stage_unit: StageUnit | None):
         alias = self.resolve_stage_evaluator(stage_unit)
+        stage = next((name for name, unit in self.stage_args.items() if unit is stage_unit), "default")
+        return self._resolve_evaluator_selection(alias, stage=stage)
+
+    def _resolve_evaluator_selection(self, selection, *, stage):
+        from astrolabe.evaluators.aggregation import (
+            EvaluatorGroup, SCALAR_CONTRACTS, evaluator_aliases,
+        )
+
+        aliases = evaluator_aliases(selection)
+        if len(aliases) > 1:
+            raise ValueError(
+                f"stages.{stage}.evaluator: multiple Evaluators are disabled because "
+                "native backend and Loss consumer qualification has not passed"
+            )
+        if not aliases:
+            return None
+        evaluators = self.runtime_context.components.evaluators
+        if len(aliases) > 1:
+            select = getattr(evaluators, "select_evaluators", None)
+            if select is not None:
+                return select(aliases, stage=stage)
+            backends = {}
+            for alias in aliases:
+                if alias not in evaluators:
+                    raise ValueError(f"stages.{stage}: unknown/disabled evaluator alias {alias!r}")
+                member = evaluators[alias]
+                implementation = (type(member).__module__, type(member).__name__)
+                backends[alias] = next((name for name, contract in SCALAR_CONTRACTS.items()
+                                        if implementation == contract.implementation), None)
+            return EvaluatorGroup(evaluators, backends, stage=stage)
+        alias = aliases[0]
         try:
-            return self.runtime_context.components.evaluators[alias]
+            return evaluators[alias]
         except KeyError as exc:
             missing = str(exc.args[0]) if exc.args else "<unknown>"
             available = sorted((self.runtime_context.components.evaluators or {}).keys())
@@ -493,13 +559,16 @@ class StageManager:
             ) from exc
 
     def resolve_transition_consistency_gate_evaluator(self, stage_name: str) -> str | None:
-        transition_gate = self.get_transition_consistency_gate(stage_name)
+        target_state = self.state_for_stage(stage_name)
+        transition_gate = target_state.transition_consistency_gate
         if transition_gate is not None and transition_gate.evaluator:
             return transition_gate.evaluator
-        return self.resolve_stage_evaluator(self.stage_args[stage_name])
+        return target_state.evaluator_alias
 
     def resolve_transition_consistency_gate_evaluator_instance(self, stage_name: str):
         alias = self.resolve_transition_consistency_gate_evaluator(stage_name)
+        if isinstance(alias, tuple):
+            raise ValueError("Multi-Evaluator transition consistency gate correspondence is unverified; refusing before model construction")
         try:
             return self.runtime_context.components.evaluators[alias]
         except KeyError as exc:
@@ -512,22 +581,48 @@ class StageManager:
             ) from exc
 
     def resolve_stage_oligo(self, stage_unit: StageUnit | None) -> List[str]:
-        if stage_unit is None or stage_unit.oligo is None:
-            return list(self.default_setting.oligo or [])
-        return list(stage_unit.oligo)
+        stage_name = next(
+            (name for name, candidate in self.stage_args.items() if candidate is stage_unit),
+            "default" if stage_unit is None else None,
+        )
+        if stage_name is None:
+            raise ValueError("StageUnit is not owned by this StageManager.")
+        return list(self.state_for_stage(stage_name).oligos)
 
     def clear_transition_consistency_gate(self) -> None:
         self.transition_consistency_gate_context = None
+        self._transition_consistency_gate_result = None
         self.current_transition_input_scores = None
         self.transition_consistency_gate_attempts = 0
+
+    def clear_transition_consistency_gate_result(self) -> None:
+        """Clear the current attempt while preserving an active retry context."""
+        self._transition_consistency_gate_result = None
+
+    def record_transition_consistency_gate_result(
+        self, result: TransitionConsistencyGateResult
+    ) -> TransitionConsistencyGateAssessment:
+        if self.transition_consistency_gate_context is None:
+            raise RuntimeError("Cannot record a transition result without an active gate.")
+        if not isinstance(result, TransitionConsistencyGateResult):
+            raise TypeError("Transition-gate decisions require typed gate results.")
+        self._transition_consistency_gate_result = result
+        assessment = self.stage_state.transition_consistency_gate_assessment
+        if assessment is None:
+            raise RuntimeError("Active transition gate did not publish its typed assessment.")
+        return assessment
 
     def register_stage_entry_reference(
         self,
         *,
         target_stage: str,
-        previous_stage_result,
+        previous_stage_result: "Scores",
         previous_stage_oligo: list[str] | None,
     ) -> None:
+        from astrolabe.evaluators.scores import Scores
+
+        if not isinstance(previous_stage_result, Scores):
+            raise TypeError("Stage-entry references require typed Scores.")
         if previous_stage_result is None:
             raise ValueError(
                 f"Stage '{target_stage}' requested a stage-entry reference, but no previous stage result is available."
@@ -556,12 +651,16 @@ class StageManager:
         self,
         *,
         target_stage: str,
-        previous_stage_result,
+        previous_stage_result: "Scores",
         previous_stage_oligo: list[str] | None,
-        gate_seed_scores,
+        gate_seed_scores: "Scores",
         artifact_root=None,
         activation_step: int | None = None,
     ) -> None:
+        from astrolabe.evaluators.scores import Scores
+
+        if not isinstance(previous_stage_result, Scores) or not isinstance(gate_seed_scores, Scores):
+            raise TypeError("Transition-gate inputs require typed Scores.")
         transition_gate = self.get_transition_consistency_gate(target_stage)
         if transition_gate is None:
             self.clear_transition_consistency_gate()
@@ -644,8 +743,12 @@ class StageManager:
 
     def evaluate_transition_consistency(
         self,
-        eval_result,
+        eval_result: "Scores",
     ) -> TransitionConsistencyGateResult:
+        from astrolabe.evaluators.scores import Scores
+
+        if not isinstance(eval_result, Scores):
+            raise TypeError("Transition consistency requires typed Scores.")
         if self.transition_consistency_gate_context is None:
             raise RuntimeError(
                 "Transition consistency requested without an active transition-consistency gate."
@@ -672,6 +775,7 @@ class StageManager:
             reference_scores=context.reference_scores,
             threshold=context.consistency_threshold,
         )
+        self._transition_consistency_gate_result = result
         if context.artifact_root is not None:
             write_transition_gate_manifest(
                 artifact_root=context.artifact_root,
@@ -694,16 +798,9 @@ class StageManager:
             return self.resolve_transition_consistency_gate_evaluator_instance(
                 self.transition_consistency_gate_context.target_stage
             )
-        alias = self.stage_state.evaluator_alias
-        try:
-            return self.runtime_context.components.evaluators[alias]
-        except KeyError as exc:
-            available = sorted((self.runtime_context.components.evaluators or {}).keys())
-            raise ValueError(
-                "Stage references an unknown/disabled evaluator alias "
-                f"{alias!r}. Available evaluators: {available}. "
-                "Fix by defining it under `evaluator.evaluator_terms` (stages reference those aliases)."
-            ) from exc
+        return self._resolve_evaluator_selection(
+            self.stage_state.evaluator_alias, stage=self.stage_state.execution_stage_name,
+        )
 
     def _mutator_aliases_and_weights(self):
         state = self.stage_state
@@ -789,49 +886,21 @@ class StageManager:
         )
         self.runtime_context.current_run_state.mutation_num = resolved
 
-    def find_entrance_stage(self, eval_result, loss_computer: "LossEngine"):
-        current_index = self.stage_names.index(self.current_stage)
+    def find_entrance_stage(self, eval_result: "Scores", loss_computer: "LossEngine"):
+        from astrolabe.evaluators.scores import Scores
+
+        if not isinstance(eval_result, Scores):
+            raise TypeError("Stage-entry decisions require typed Scores.")
+        current_index = self.stage_names.index(self.stage_state.stage_name)
         for stage_name in self.stage_names[current_index + 1 :]:
             if stage_name == "default":
                 continue
             target_state = self.state_for_stage(stage_name)
             entrance_condition = target_state.entrance_condition
             try:
-                score_context_for_expressions = getattr(
-                    loss_computer, "score_context_for_expressions", None
+                total_env = loss_computer.score_context_for_expressions(
+                    eval_result, [entrance_condition]
                 )
-                score_context = getattr(loss_computer, "score_context", None)
-                current_eval_names = set(getattr(eval_result, "names", []) or [])
-                required_attr_roots: set[str] = set()
-                ordered_expression_terms = getattr(
-                    loss_computer, "_ordered_expression_terms_for_expressions", None
-                )
-                expression_terms = getattr(loss_computer, "expression_terms", {}) or {}
-                if callable(ordered_expression_terms):
-                    required_attr_roots.update(
-                        _extract_attribute_roots(entrance_condition)
-                    )
-                    for term_name in ordered_expression_terms([entrance_condition]):
-                        required_attr_roots.update(
-                            _extract_attribute_roots(expression_terms.get(term_name))
-                        )
-
-                if callable(score_context) and "score_context" in vars(loss_computer):
-                    total_env = score_context(eval_result)
-                elif (
-                    callable(score_context_for_expressions)
-                    and required_attr_roots.issubset(current_eval_names)
-                ):
-                    total_env = score_context_for_expressions(
-                        eval_result, [entrance_condition]
-                    )
-                elif callable(score_context):
-                    total_env = score_context(eval_result)
-                else:
-                    per_oligo_scores, per_terms_score = (
-                        loss_computer._extract_scores_with_registry(eval_result)
-                    )
-                    total_env = {**per_oligo_scores, **per_terms_score}
                 is_entrance = loss_computer.eval_condition(
                     total_env, entrance_condition
                 )
@@ -853,10 +922,10 @@ class StageManager:
                 return stage_name
         return None
 
-    def decide_entrance(self, eval_result, loss_computer: "LossEngine"):
+    def decide_entrance(self, eval_result: "Scores", loss_computer: "LossEngine"):
         stage_name = self.find_entrance_stage(eval_result, loss_computer)
         if stage_name is None:
             return None
-        if self.get_transition_consistency_gate(stage_name) is None:
+        if self.state_for_stage(stage_name).transition_consistency_gate is None:
             self.set_stage(stage_name)
         return stage_name

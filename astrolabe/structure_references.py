@@ -1,4 +1,4 @@
-"""Run-scoped named-file structure references shared by every consumer.
+"""Request-bound producer references and run-scoped named-file references.
 
 Sources retain author chain/residue identity. A normalized score projection is
 materialized once per reference for oligomer consumers, never as prediction
@@ -16,6 +16,59 @@ from typing import Any
 from astrolabe.core import global_config
 from astrolabe.structure_reference_config import StructureReferenceSpec, reference_directory_name
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
+
+
+def resolve_structure_paths(evaluation, reference: str) -> dict[str, Path]:
+    """Resolve a singular producer reference within the supplied request only.
+
+    Evaluator records publish their canonical original structure. Derived
+    records publish a separate delivery and retain their original source.
+    Multiple deliveries require an explicit selection by the caller.
+    """
+    from astrolabe.mutator_config import structure_source_alias
+
+    alias = structure_source_alias(reference)
+    names = tuple(evaluation.names or ())
+    if not names:
+        raise ValueError(f"{reference}: no assemblies are bound to this request")
+    paths = {}
+    for assembly in names:
+        predictions = [
+            record for record in evaluation.evaluation_records or ()
+            if record.evaluator_alias == alias
+            and record.input.oligomer == assembly
+        ]
+        deliveries = [
+            record for record in (evaluation.derived_structures or {}).get(assembly, ())
+            if record.operation == alias
+        ]
+        sources = [
+            source for source in evaluation.artifacts.sources
+            if source.artifact.producer == alias and source.artifact.assembly == assembly
+        ]
+        count = len(predictions) + len(deliveries) + len(sources)
+        if count != 1:
+            raise ValueError(
+                f"{reference}: expected exactly one bound structure for {assembly!r}, "
+                f"found {count}; bind an unambiguous producer delivery"
+            )
+        if predictions:
+            path = predictions[0].original_complex_path
+        elif sources:
+            source, = sources
+            source.verify()
+            path = source.artifact.path
+        else:
+            record = deliveries[0]
+            path = record.output_path
+            if record.assembly is not None and record.assembly != assembly:
+                raise ValueError(f"{reference}: derived delivery belongs to {record.assembly!r}, not {assembly!r}")
+            if record.status is not None:
+                record.verify_delivery(assembly, path, input_role="primary")
+        if path is None or not Path(path).is_file() or Path(path).stat().st_size == 0:
+            raise ValueError(f"{reference}: missing coordinate delivery for {assembly!r}: {path}")
+        paths[assembly] = Path(path)
+    return paths
 
 
 def named_structure_path(alias, named_files):

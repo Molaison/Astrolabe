@@ -187,7 +187,7 @@ def _verify_native_record(record, output):
     return artifacts
 
 
-def _verify_native_jobs(state, output, data, job_codec, receipts):
+def _verify_native_jobs(cfg, state, output, data, job_codec, receipts):
     from astrolabe.protein_beam_calibration import validate_native_result
 
     records = {int(record["id"]): record for record in state["records"]}
@@ -204,7 +204,11 @@ def _verify_native_jobs(state, output, data, job_codec, receipts):
             raise ValueError(f"Completed beam has duplicate evaluation receipt for candidate {candidate_id}")
         if candidate_id not in records:
             raise ValueError(f"Evaluation receipt has no completed beam record: {candidate_id}")
-        validate_native_result(task, raw, output)
+        requirements = dict(
+            require_geometry=bool((cfg.protein_beam.get("gates") or {}).get("geometry_max")),
+            require_holes=cfg.protein_beam.get("holes_ranking", "raw_sum") == "per_atom",
+        )
+        validate_native_result(task, raw, output, **requirements)
         record = records[candidate_id]
         if any(record.get(key) != value for key, value in raw.items()):
             raise ValueError(f"Checkpoint candidate {candidate_id} differs from its native receipt")
@@ -212,7 +216,7 @@ def _verify_native_jobs(state, output, data, job_codec, receipts):
         if not terminal.is_file():
             raise FileNotFoundError(f"Candidate terminal result is missing: {terminal}")
         terminal_value = json.loads(terminal.read_text())
-        validate_native_result(task, terminal_value, output)
+        validate_native_result(task, terminal_value, output, **requirements)
         if terminal_value != raw:
             raise ValueError(f"Candidate terminal result changed: {terminal}")
         _verify_native_record(raw, output)
@@ -354,10 +358,14 @@ def validate_completed_beam(
     require_exports=True,
 ):
     """Validate a completed beam without loading a model or changing its files."""
-    from astrolabe.protein_beam import select_beam, validate_config
+    from astrolabe.protein_beam import _beam_settings, select_beam, validate_config
     from astrolabe.protein_beam_policy import candidate_rejections, pareto_select
+    from omegaconf import open_dict, read_write
 
     validate_config(cfg)
+    cfg = copy.deepcopy(cfg)
+    with read_write(cfg), open_dict(cfg):
+        cfg.protein_beam = _beam_settings(cfg)
     output = Path(output).expanduser().resolve()
     checkpoint = output / "beam_state.json"
     if state is None:
@@ -386,7 +394,7 @@ def validate_completed_beam(
 
     _verify_scientific_identity(state, cfg)
     data, record_codec, job_codec, control, receipts = _load_control_journal(output, state)
-    _verify_native_jobs(state, output, data, job_codec, receipts)
+    _verify_native_jobs(cfg, state, output, data, job_codec, receipts)
     for record in state["records"]:
         _verify_native_record(record, output)
     _verify_paid_ledger(cfg, output, state)

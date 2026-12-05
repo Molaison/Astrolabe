@@ -39,7 +39,9 @@
 
 **评分边界：**[`LossEngine`](../../astrolabe/losses/base.py) 从 `Scores` 和已配置的 Loss 条目构造表达式上下文；Loss 条目目前既包括读取 pLDDT 等观测，也包括结构测量。搜索策略再消费目标值和/或多个指标。一个候选的预测成功、通过 gate、进入 Beam 前沿和普通轨迹接受，分别是不同事件；执行失败或 unknown 不能归为科学拒绝。
 
-**建议供用户决定，未实施：**将三种 Beam 入口收敛到共同 Beam 搜索合同，把蛋白界面及 RNA 的特定评分、gate、去重和输入约束放进显式可组合的协议/配置；保留已有科学算法，不把加权排序、Pareto、普通轨迹接受或 RNA 测量替换成同一个公式。迁移前须逐条核对配置、模型调用、候选去重、参考根、预算、恢复、选代和实际消费者；已决定退役的旧入口报错并提示新写法，不静默改变旧运行或删除历史产物。具体公开语法及哪些协议能表达为通用组件仍待设计，不以共同调用 `BranchingPolicy` 推断整套入口已经统一。
+**用户选择 A，待实施：**将三种 Beam 入口收敛到共同 Beam 搜索合同，把蛋白界面及 RNA 的特定评分、gate、去重和输入约束放进显式可组合的协议/配置；保留已有科学算法，不把加权排序、Pareto、普通轨迹接受或 RNA 测量替换成同一个公式。迁移前须逐条核对配置、模型调用、候选去重、参考根、预算、恢复、选代和实际消费者；退役的旧入口报错并提示新写法，不静默改变旧运行或删除历史产物。具体公开语法及哪些协议能表达为通用组件仍待设计，不以共同调用 `BranchingPolicy` 推断整套入口已经统一。
+
+**继续审 Score / Loss：**当前 [`evaluation_metric_reference`](../../astrolabe/evaluation_metric_reference.py) 支持 Evaluator 的 `plddt`、`ptm`、`iptm` 报表标量，以及符合特定合同的 Rosetta scoped scalar；但不支持用户要求的统一 Mutator 原生能量和任意生产者的带轴数值引用。此前误写“仅覆盖三个标量”，已按 [`resolve_evaluation_scalar`](../../astrolabe/evaluators/evidence.py) 和 [`startup_validation`](../../astrolabe/startup_validation.py) 更正。[`LossEngine`](../../astrolabe/losses/base.py) 则同时提取观测、调用评分函数并计算目标表达式。来源、作用域、计算阶段和搜索消费边界见 [Score / Loss 分析](loss.md#score-search-review-20261205)。
 
 ### 全局审视顺序：Mutator 之后先看 Evaluator（2026-12-05，分析建议）
 

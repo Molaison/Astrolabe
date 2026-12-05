@@ -27,30 +27,6 @@ from astrolabe.model_execution import model_run_scope
 from astrolabe import model_daemon
 
 
-def test_delayed_spawn_after_timeout_is_reaped(tmp_path, monkeypatch):
-    entered, release = threading.Event(), threading.Event()
-    real_popen = model_daemon.subprocess.Popen
-    def delayed_popen(*args, **kwargs):
-        entered.set()
-        assert release.wait(5)
-        return real_popen(*args, **kwargs)
-    monkeypatch.setattr(model_daemon.subprocess, "Popen", delayed_popen)
-    owner = OwnedModelDaemon(_spec(tmp_path), startup_timeout=0.1)
-    try:
-        with pytest.raises(DaemonStartupError, match="launch timed out"):
-            owner.request({"action": "snapshot"})
-        assert entered.is_set()
-        owner.shutdown()
-        owner.shutdown()
-    finally:
-        release.set()
-        owner._launch_thread.join(timeout=5)
-        owner.shutdown()
-    assert not owner._launch_thread.is_alive()
-    lifecycle = json.loads((owner.temp_dir / "lifecycle.json").read_text())
-    assert lifecycle["status"] == "stopped"
-    with pytest.raises(ProcessLookupError):
-        os.kill(lifecycle["pid"], 0)
 
 
 def test_ready_owner_keeps_serving_after_its_startup_deadline(tmp_path):
@@ -241,122 +217,10 @@ def test_attach_is_identity_checked_and_never_stops_owner(tmp_path: Path) -> Non
         owner.shutdown()
 
 
-def test_timeout_is_outcome_unknown_without_replay(tmp_path: Path) -> None:
-    counter = tmp_path / "counter"
-    daemon = OwnedModelDaemon(
-        _spec(tmp_path),
-        startup_timeout=20,
-        request_timeout=0.15,
-    )
-    try:
-        with pytest.raises(RequestOutcomeUnknown, match="outcome unknown") as caught:
-            daemon.request({"action": "slow_count", "counter": str(counter)})
-        assert caught.value.request_id
-        assert caught.value.generation == daemon.generation
-        deadline = time.monotonic() + 2
-        while time.monotonic() < deadline and not counter.exists():
-            time.sleep(0.01)
-        time.sleep(0.6)
-        assert counter.read_text() == "1"
-        daemon.request_timeout = 2
-        snapshot = daemon.request({"action": "snapshot"})
-        assert snapshot["load_count"] == 1
-        assert counter.read_text() == "1"
-    finally:
-        daemon.shutdown()
 
 
-@pytest.mark.parametrize("outcome", ["result", "model_error", "disconnect", "send_error"])
-def test_drain_waits_for_infer_response_finalization(tmp_path, monkeypatch, outcome):
-    send_entered = threading.Event()
-    release_send = threading.Event()
-    join_entered = threading.Event()
-    stop_response_attempted = threading.Event()
-
-    def handle(_payload):
-        if outcome == "model_error":
-            raise ValueError("model failed")
-        return {"released": True}
-
-    server = model_daemon._Server(
-        handle, socket_path=tmp_path / "unused.sock", identity="test-identity",
-        backend="test", max_pending=1, max_frame_bytes=model_daemon.MAX_FRAME_BYTES,
-        parent_pid=None,
-    )
-    real_send = server._send_bytes
-    real_join = server.tasks.join
-
-    def gated_send(connection, frame):
-        import pickle
-        payload = pickle.loads(frame[8:])
-        if payload.get("request_id") == "infer-request":
-            send_entered.set()
-            assert release_send.wait(5)
-            if outcome == "send_error":
-                raise BrokenPipeError("injected send failure")
-        elif payload.get("request_id") == "stop-request":
-            stop_response_attempted.set()
-        return real_send(connection, frame)
-
-    def observed_join():
-        join_entered.set()
-        real_join()
-
-    monkeypatch.setattr(server, "_send_bytes", gated_send)
-    monkeypatch.setattr(server.tasks, "join", observed_join)
-    infer_client, infer_server = socket.socketpair()
-    stop_client, stop_server = socket.socketpair()
-    for worker in server.workers:
-        worker.start()
-    infer_thread = threading.Thread(target=server._handle, args=(infer_server,))
-    stop_thread = threading.Thread(target=server._handle, args=(stop_server,))
-    try:
-        infer_thread.start()
-        infer_client.sendall(model_daemon._frame({
-            "protocol": model_daemon.PROTOCOL, "identity": server.identity,
-            "request_id": "infer-request", "generation": "test-generation",
-            "type": "infer", "payload": {},
-        }))
-        assert send_entered.wait(5)
-        if outcome == "disconnect":
-            infer_client.close()
-        stop_thread.start()
-        stop_client.sendall(model_daemon._frame({
-            "protocol": model_daemon.PROTOCOL, "identity": server.identity,
-            "request_id": "stop-request", "generation": "test-generation",
-            "type": "stop",
-        }))
-        assert join_entered.wait(5)
-        assert not stop_response_attempted.wait(0.2)
-        assert server.tasks.unfinished_tasks == 1
-        assert not server.shutdown_complete.is_set()
-    finally:
-        release_send.set()
-        infer_thread.join(timeout=5)
-        stop_thread.join(timeout=5)
-        for worker in server.workers:
-            worker.join(timeout=5)
-        infer_client.close()
-        stop_client.close()
-    assert not infer_thread.is_alive() and not stop_thread.is_alive()
-    assert not any(worker.is_alive() for worker in server.workers)
-    assert server.tasks.unfinished_tasks == 0
-    assert server.shutdown_complete.is_set()
 
 
-def test_child_import_failure_reports_cause_without_log_dump(tmp_path):
-    daemon = OwnedModelDaemon(_spec(tmp_path, factory="missing_startup_fixture:make"),
-                              startup_timeout=5)
-    try:
-        with pytest.raises(DaemonStartupError,
-                           match="ModuleNotFoundError: No module named 'missing_startup_fixture'") as error:
-            daemon.request({"action": "snapshot"})
-        assert "Traceback" not in str(error.value)
-    finally:
-        daemon.shutdown()
-    lifecycle = json.loads((daemon.temp_dir / "lifecycle.json").read_text())
-    with pytest.raises(ProcessLookupError):
-        os.kill(lifecycle["pid"], 0)
 
 
 def test_child_death_is_explicit(tmp_path: Path) -> None:

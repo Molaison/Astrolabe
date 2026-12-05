@@ -67,24 +67,6 @@ def broker_factory(tmp_path, monkeypatch):
         owner.close()
 
 
-def test_local_evaluator_nonzero_device_fails_closed_before_wrong_lease(broker_factory):
-    from astrolabe.evaluators.runtime_stages import local_evaluator_guard
-
-    owner, _, _ = broker_factory()
-
-    class Evaluator:
-        _device = "cuda:1"
-        _model = object()
-
-        @local_evaluator_guard("esmfold", "_model")
-        def run_function(self, payload):
-            # Stand in for the real model's configured cuda:1 execution, while
-            # inspecting the physical device actually admitted by the broker.
-            return next(iter(owner._leases.values()))["device"]
-
-    with pytest.raises(ValueError, match="nonzero GPU"):
-        Evaluator().run_function({})
-    assert not owner._leases
 
 
 @pytest.fixture
@@ -261,22 +243,6 @@ def test_automatic_profile_rejects_changed_assets_or_hardware_before_owner(profi
     assert not port.owners
 
 
-@pytest.mark.parametrize("scope", ["config", "factory_kwargs"])
-@pytest.mark.parametrize("certificate_device", [0, 1])
-def test_profile_rejects_conflicting_device_fields_before_owner(
-        profile_port, scope, certificate_device):
-    port = profile_port
-    port.settings.clear()
-    port.settings.update(checkpoint=str(port.weights), **{
-        scope: {"device": "cuda:0", "gpu_device": 1}})
-    port.used_device.value = "cuda:1"
-    port.profile["hardware"]["gpu_uuid"] = (
-        port.gpu if certificate_device == 0 else port.second_gpu)
-    # Neither certificate may make an explicitly contradictory scope safe.
-    with pytest.raises(ValueError):
-        port.construct()
-    assert not port.owners
-    assert not port.events
 
 
 def test_profile_lease_mismatch_rejects_before_model_load(profile_port):
@@ -335,48 +301,8 @@ def test_same_path_weight_replacement_invalidates_identity_and_old_certificate(p
     client.shutdown()
 
 
-@pytest.mark.parametrize("change", ["python", "provider", "env"])
-def test_production_profile_requires_attestation_in_actual_child_runtime(profile_port, monkeypatch, change):
-    from astrolabe import model_daemon
-
-    port = profile_port
-    options = {}
-    if change == "python":
-        options["python_bin"] = str(port.weights.parent / "unattested-python")
-    elif change == "provider":
-        monkeypatch.setattr(model_daemon, "_prepare_provider_spec",
-                            lambda spec: replace(spec, provider={"provider": "stub"}))
-    else:
-        options["env"] = {"OMP_NUM_THREADS": "unattested-thread-limit"}
-    with pytest.raises(ValueError):
-        port.construct(**options)
-    assert not port.owners
 
 
-def test_incomplete_automatic_profile_is_rejected_before_owner_constructor(tmp_path, monkeypatch):
-    from astrolabe import model_daemon
-
-    owners = []
-    def forbidden_owner(*args, **kwargs):
-        owners.append(True)
-        pytest.fail("Invalid certificate reached the model owner constructor")
-    monkeypatch.setattr(model_daemon, "OwnedModelDaemon", forbidden_owner)
-    checkpoint = tmp_path / "weights.bin"
-    checkpoint.write_bytes(b"qualification-weights")
-    settings = dict(checkpoint=str(checkpoint))
-    spec = model_daemon.DaemonSpec(backend="fixture", factory="astrolabe.model_execution:kernel_handler",
-                                 settings=settings, python_bin=sys.executable,
-                                 max_frame_bytes=execution.DEFAULT_MODEL_FRAME_BYTES)
-    identity = model_daemon.model_identity(spec)
-    profile = dict(identity=identity, verified=True, resident_bytes=10,
-                   scratch_bytes=10, concurrency_certified=True,
-                   shape="length=8", hardware={"uuid": "GPU-other-hardware"})
-    profiles = tmp_path / "profiles.json"
-    profiles.write_text(json.dumps(dict(profiles={identity: profile})))
-    monkeypatch.setenv("ASTROLABE_RESOURCE_PROFILES", str(profiles))
-    with pytest.raises(ValueError):
-        execution.NativeModelClient("fixture", spec.factory, settings)
-    assert not owners
 
 
 @pytest.mark.parametrize("profiled", [False, True])

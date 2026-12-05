@@ -109,17 +109,17 @@ TY 可量化 driver 窗口共 5134.46 GPU 秒；含历史累计 13835.46 GPU 秒
 
 ## CPU 检查与分发边界
 
-提交前使用已有只读测试依赖与原许可容器运行以下 6 个测试文件：
+2026-12-05 合并测试裁剪后，当前保留并可复跑的 pH 正式集合如下。原始六文件回执保留在历史记录中，其中已退役文件不再作为当前入口。
 
 ```bash
 rtk proxy bash logs/proton_pottsmpnn_20261020/02_run_acceptance.sh \
-  tests/test_af3_service.py tests/test_ph_sensitive_losses.py \
-  tests/test_proton_pottsmpnn_mutator.py tests/test_cli_run_dry_configs.py \
-  tests/test_env_setup_selection.py tests/test_third_party_license_inventory.py
+  tests/test_ph_sensitive_losses.py \
+  tests/test_proton_pottsmpnn_mutator.py
 ```
 
-结果 **103 passed in 42.34s**，日志 `46_precommit_tests.log`。覆盖真实本地 RPC/排空、
-CPU worker 隔离、真实 PyRosetta loss/iRMSD、mutator、overlay、source/license inventory。
+历史六文件验收记录为 **103 passed in 42.34s**，日志 `46_precommit_tests.log`。当前集合继续覆盖
+pH-sensitive Loss 与真实 Proton-PottsMPNN mutator 行为；安装和许可检查由保留的
+`tests/test_install.py` 验收项承担，source inventory 不再作为独立测试入口。
 首次误用模型 launcher 时缺 pytest；改用既有 acceptance harness 后通过，未安装新依赖。
 native mask 回归另在专用 Python 3.12 中已有 4 passed；本轮不重复运行。
 早期全套为 2135 passed / 9 failed / 3 skipped，9 个失败 nodeid 随后定向复验通过；

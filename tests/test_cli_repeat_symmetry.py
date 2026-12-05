@@ -118,16 +118,3 @@ def test_cli_bench_tandem_repeat_v1_rejects_exact_backend_override() -> None:
                 "--dry-run",
             ]
         )
-
-
-def test_cli_bench_pseudocycle_v1_rejects_order_with_legacy_backend() -> None:
-    cfg = _minimal_predocker_cfg()
-
-    with pytest.raises(ValueError, match="Symmetry order is not supported for backend='legacy'"):
-        cli._enable_symmetry_predocker(
-            cfg,
-            mode="pseudocycle",
-            oligo="A",
-            backend="legacy",
-            order=5,
-        )

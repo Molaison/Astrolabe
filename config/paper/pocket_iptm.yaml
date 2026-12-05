@@ -24,7 +24,8 @@ initializer:
 mutator:
   mutator_terms:
     ligandmpnn:
-      _type: LigandMPNN
+      _type: mpnn
+      backend: ligandmpnn
       temperature: 0.3
 evaluator:
   evaluator_terms:

@@ -1,5 +1,243 @@
 # Architecture convergence implementation ledger
 
+<a id="typed-science-and-branch-pipeline-closure"></a>
+## Typed science and branch-pipeline migration
+
+`Astrolabe-8pm.8.1`, `.6.3` and `.1.6` now use the domain scientific owners,
+same-parent bounded supplies, shared native request queues and independent CPU
+Score capacity. The registry has 201 explicit Loss scopes (194 object,
+7 aggregate); unknown units stay unknown. Required unavailable values reject
+instead of becoming numerical zero. Mutation acceptance and stage entry keep
+separate commits. A deduplicated proposal retains its own scoring context,
+not the context whose ordinal happens to equal its evaluation ID.
+
+Independent read-only review and actual CLI checks cover the clean source at
+`7d8c3459`: fixed-seed ordinary/stage/prefix controls, multi-parent batch Beam,
+native CPU queue overlap and unknown/cancellation, and FK/MCTS startup/recovery.
+The final BioEmu2 Uplift no-wait canary on f101 RTX3090 delivered one root and
+two children with the existing preview snapshot, seed17, bf16/EDM and one
+frame per evaluation. All three coordinates and measured objectives were
+managed into Structset. Exact commands, Gate evidence, retained failures and
+specialized-method limits are in
+`/tmp/astrolabe-final-evidence/22_acceptance.md` and its linked records.
+
+This does not qualify same-card simultaneous inference, multi-GPU execution,
+all specialized native numerical methods, convergence or speedup. AF3's
+same-instance serialization and broker fence remain; count>1 crash resume is
+explicitly rejected, and Score receipts are count-bounded rather than covered
+by a new byte/RSS admission policy. Existing unseeded Rosetta repacking remains
+numerically unqualified in its broad comparison; scope declarations do not
+change its algorithm or native seed protocol.
+
+<a id="mutator-visibility-structure-sync"></a>
+## 2026-12-05 · Mutator visibility and structure synchronization
+
+**Status: partial.** `Astrolabe-4o9.3` and `.4` bind each Mutator's
+`see_previous_mutations` to its input sequence. Explicit `true` reads confirmed
+upstream edits; explicit `false` reads the parent. Omission preserves the
+existing route-specific default. Already edited shared sites remain protected
+against a second mutation. No residue allocation is introduced.
+
+On local `main@ff63d269`, the public CLI ran the same synthetic shared-Segment
+input, seed 17 and budget 2 twice. At the first accepted step, the A sequence
+was `ACDEWRHIKLMNP` with XMix visibility enabled and `ACDEWGHIKLMNP` with it
+disabled; see `/tmp/astrolabe-4o9/main-visibility-true/mutator_composition/001_run/scores.csv`
+and the corresponding `main-visibility-false` path. This is a sequence-only
+CPU control, not a model prediction.
+
+When a Mutator is explicitly allowed to see confirmed upstream point edits,
+the structure-input owner can synchronize those edits using the existing
+PyRosetta `MutateResidue` route. Original coordinates remain separate. A
+binding records the actual producer, edit and parent constraints. A temporary
+sampling lock prevents a second edit without being mistaken for an original
+fixed-site constraint. The original combined implementation failed on that
+distinction; the corrected real ordinary and proposal-batch input paths, along
+with fixed/locked/PTM/covalent rejection controls, are recorded in
+`/tmp/astrolabe-4o9/visibility-sync-constraints/astrolabe/mutators/logs/visibility-sync-constraints/reproduction.md`.
+No sync JSON sidecar is added. B-factor confidence consumers reject the derived
+coordinates rather than treating newly modeled atoms or parent confidence as
+measurements for the edited sequence.
+
+**Acceptance:** A3/B4/F5 PASS for the listed CPU sequence, coordinate-input,
+constraint and rejection controls. A3/A5/C7/F6 remain BLOCKED for complete
+native-model inference, all Mutator families, transition-gate inputs, full
+search/recovery and PyRosetta C++ RNG equivalence. The empty-Selector warning
+and skip rule is still being implemented; it is not implied by this result.
+
+## 2026-12-05 · Best-candidate sample evidence
+
+**Status: partial.** For serial configured refinement with a declared native
+sample plan, `Astrolabe-4o9.7` binds existing saved samples to the actual
+candidate, producer and comparison context, and retains all candidates tied for
+the highest scalar score. It does not change Beam width or selection. In a
+four-evaluation CPU control with scores `0.2, 0.8, 0.8, 0.4` and width 1,
+both best candidates' saved two-sample evidence survived scratch cleanup and
+cold DataStore reopening. The original and missing-reference controls are in
+`/tmp/astrolabe-4o9/retention/outputs/4o9-7-retention/acceptance.txt`.
+
+If sample retention is required but the isolated handoff is not implemented,
+or a best candidate's saved reference or field coverage is incomplete, the
+existing raw directory is retained with a warning and an unavailable cleanup
+status. This does not turn a successful evaluation into a scientific rejection.
+With no native sample retention requirement, the existing cleanup rule remains.
+The real cleanup controls and their inputs are recorded in
+`/tmp/astrolabe-4o9/retention/outputs/4o9-7-retention/cleanup-fix-acceptance.txt`.
+No per-candidate provenance JSON is added. Existing historical data was not
+removed.
+
+**Acceptance:** C7/D6/F5 PASS only for the recorded serial native sample and
+cleanup controls. A6/C2/D6/F6 remain BLOCKED for the full contract: isolated
+handoff, ordinary trajectory, Pareto fronts, incomparable stage contexts,
+additional user filters and other raw formats are not covered. A saved Raw's
+coverage is the declared sample fields, not arbitrary future Loss queries.
+
+<a id="bioemu2-configured-beam-cold-start"></a>
+## 2026-12-05 · BioEmu2 configured Beam cold start
+
+**Status: partial; the later three-evaluation Beam control is recorded below.** Starting
+from `3a6e4147`, the actual `astrolabe run --standalone ... --dry-run` rejected
+BioEmu2 `model_sharing: shared` because its static isolation declaration still
+described the old private client. The declaration now permits daemon registry
+attachment; shared subprocess mode still fails before dispatch. The existing
+`parallel_refinement._shared_models` collector now calls the root Evaluator's
+`prepare_shared_model()` as it already did for nested Evaluators. This changes
+no search loop, evaluation seed, candidate admission, ordering or GPU slots.
+
+The real configured Beam CLI completed the legal root `ACDEFGHIKLMNPQRSTVWY`,
+seed 17, on f102 RTX 3090 GPU0 using the existing BioEmu2 preview snapshot,
+`bf16-mixed`, `matmul_precision: high`, EDM, one sample and no compilation.
+Admission remained no-wait with a 10 GiB GPU budget, two CPU slots, 24 GiB RAM,
+1 GiB output and one device execution slot. Native owner PID 3903720 loaded
+once; predictor PID 3908392 attached through the published resident registry,
+and CPU Score PID 3903683 consumed the raw receipt. Evaluation 0 retained
+candidate `ef7e43d1d6d3a16b10fe2e2baba7db3c8831ad8f152438c5478d655252359550`,
+System, seed, request and scoring identity across raw and Score receipts. The
+declared request-contract metric `sequence_residue_fraction(W)` was 0.05 and
+the final Beam selected evaluation 0. One real frame passed native physicality.
+All leases released, the owner was reaped, pending peaked at zero, and observed
+owner VRAM peaked at 2432 MiB; this is not a request-memory qualification.
+
+Evidence and exact configuration are in
+`/tmp/astrolabe-4o9/beam-bioemu2-evidence`: `root-run-cache.log`,
+`root-contract-cache.yaml`, `runtime-cache.json`, `observed.json`, raw/Score
+receipts, native owner logs and `admission-cache.jsonl`. The first startup
+failed on a read-only container cache before any infer; `root-run.log`, its
+ledger and `attempts.json` retain that failure and the linked cache-only
+technical attempt. Profiling's 0.1 s NVIDIA probes timed out and observed
+process exit; the healthy admission ledger supplies resource evidence. No
+validation scripts, unit/hash tests or queued jobs were added or run.
+
+The frozen pairs `(ACDEFGHIKLMNPQRSTVWY, 17)` and
+`(WYVTSRQPNMLKIHGFEDCA, 18)` cannot form the requested simultaneous batch
+under the existing configured Beam contract: policy starts with one root,
+only admits child proposals after a measured parent exists, deduplicates the
+root's candidate label, and fixes every evaluation to the repeat seed. With
+only those two candidate sequences, at most one unseen child remains; a
+second seed is not a second candidate. The second frozen request was not
+issued. Input/seed-policy expansion requires a scientific decision, not a
+runtime fallback. The existing owner remains the implementation location.
+Multi-candidate ordered delivery, cross-candidate host/infer overlap, crash
+recovery and throughput are unverified. No CUDA-kernel or multi-infer overlap
+is claimed; the earlier 108 ms native infer-lease observation is not a Beam
+observation. B3/B4/C3/F3/F5 PASS for the stated wiring and single-root
+request. At that checkpoint A6/C1/C2/C7/F6/G1 remained blocked for the
+two-candidate run.
+
+### Follow-up: one root and two children on configured Beam
+
+The first request to reuse two independently sampled sequences with different
+seeds could not represent one Beam run: the existing policy starts from one
+root and uses the repeat seed for all evaluations. A separate synthetic control
+therefore used the existing policy with one root, two distinct MCMC children,
+and seed 17 for each of the three evaluations. The configured BioEmu2 preview
+model and weights, `bf16-mixed`, EDM, `matmul_precision=high` and one frame per
+evaluation were unchanged within this control. It used f102 RTX 3090 GPU0,
+no-wait admission, a 10 GiB GPU budget, 24 GiB RAM, two CPU slots and one infer
+slot. The three candidates completed in evaluation order 0, 1, 2; the Beam
+retained 0 and 1 under its existing tie rule. Each of the three actual sequences
+had one W among 20 residues, so the configured sequence-fraction score was
+`0.05` for each. The native sample for each candidate passed physicality.
+
+One resident model PID loaded weights once. For this single three-evaluation
+control, evaluation 2's CPU preparation lease overlapped evaluation 1's infer
+lease by approximately `0.742 ms`; evaluation 1's CPU Score lease overlapped
+evaluation 2's infer lease by approximately `37.984 ms`. Peak active infer
+leases were one. All 22 issued leases were released and the owner was reaped.
+See `/tmp/astrolabe-4o9/beam-bioemu2-synthetic-evidence/handoff.md` and
+`observed.json` in that directory for identities, request intervals, input
+configuration and failures. These are lease intervals, not CUDA kernel traces,
+and one control is not a throughput comparison. It does not establish concurrent
+infer on one GPU, general backend support, a speedup, or crash/unknown recovery.
+
+## 2026-12-05 · Initializer modes and BioEmu2 preparation
+
+**Status: partial.** `Astrolabe-4o9.10` unifies random, amino-acid-set and
+XMix sampling under `initializer.kind: sequence_sampling` and explicit
+`sampling.method`. `mask_mix` and PSSM retain their distinct algorithms.
+Retired `initializer.mode`, top-level sampling fields and old interpolations
+fail before dispatch with migration guidance. On the recorded synthetic CPU
+inputs, twelve baseline/candidate CLI pairs with seed 17 preserved the initial
+sequences and first MCMC proposal; commands and results are in
+`/tmp/astrolabe-4o9/initializer-evidence`. XMix at zero probability still
+consumes its Bernoulli RNG, so it is not declared equivalent to random.
+DPLM/RFD3/RFD4 cross-role reuse is not covered by this change.
+
+`Astrolabe-4o9.5` extends the existing BioEmu2 resident owner with a two-request
+bounded CPU preparation pipeline and one model-execution thread. On f102 RTX
+3090, two distinct candidates each produced one native frame with the existing
+BioEmu2 model, `bf16-mixed`, `matmul_precision=high`, no compilation and
+no-wait admission. The native request record observed 108.346 ms of CPU
+preparation overlapping another request's infer lease; peak device execution
+was one. A separate real `BioEmu2Evaluator.evaluate_core` call for each
+candidate attached to one model PID and returned one frame each. Evidence is
+`/tmp/astrolabe-4o9/cpu-prepare/.v1-bioemu2-native/observed.json` and
+`/tmp/astrolabe-4o9/cpu-prepare/.v1-bioemu2-evaluator/observed.json`.
+The public-evaluator observation did not itself record overlap. These runs do
+not prove a CUDA-kernel overlap, concurrent GPU tasks, Beam/Score pipelining,
+memory-byte bounds, end-to-end recovery or throughput improvement.
+
+**Acceptance:** B4/F5/G1 PASS for the tested Initializer CLI inputs and
+retired-config diagnostics. C1/C3/F5/G1 PASS only for the specified BioEmu2
+native and public Evaluator requests. A2/A3/A6/C2/C7/D6/F6 remain BLOCKED at
+the full cross-role and Beam-pipeline boundary. Other models, precisions,
+weights, sample sizes and GPU scheduling behavior were not tested here.
+
+## 2026-12-05 · `Astrolabe-4o9` first integration batch
+
+**Status: partial.** The six independently owned worktrees started from
+`0b9d4f02`; their accepted changes are integrated on `codex/4o9-integration`.
+The task, dependencies, worktree paths and remaining work are recorded in
+`bd show Astrolabe-4o9`. Original runs, inputs and the separately modified
+`vendor/protenix` worktree were not changed.
+
+| Boundary | Evidence obtained | Not established |
+|---|---|---|
+| Scoped Scores and Loss | CPU `LossEngine → measure_configured_scores → snapshot/restore → scores_to_evidence → ObjectiveRegistry.scalar` preserved actual candidate, request, alias, units and missing status. A real serial Sequence/MCMC Beam run evaluated one root and one proposal with seed 17 and read the configured Loss at `/tmp/astrolabe-4o9/serial-integration-v1/trial_prefetch/001_run`. Observation provenance is inline in the existing typed record; no per-observation provenance file is added. | Most registered Loss methods lack reviewed scope declarations. Multiple Evaluator averaging and ordinary decision/stage bindings are not implemented. The real isolated Score worker has not been verified. |
+| MPNN family | The CPU native runner compared ligand, protein, soluble, per-residue membrane and global membrane weights against `0b9d4f02`; the tested probabilities matched. Three backends' conditional logits and protein/soluble far-apart calls also matched on the recorded inputs. Global membrane label 1 is an intentional fix: the baseline did not forward the configured label. | NeMO did not become ready within the 45-second initialization attempt; the normal 600-second limit was not tested. Guided membrane composition screening and GPU execution remain unverified. Eight `config/test*.yaml` legacy examples are not migrated. |
+| Mutator composition | Real `astrolabe run --proposal-only` on `verification/trial/composition.yaml` with `mode=pool`, seed 17 and budget 2 produced one unique candidate from four draws, with independent MCMC and XMix edits; public receipt `/tmp/astrolabe-4o9/merged-pool/mutator_composition/001_run/proposals.json` reports `selection=realized`. The worker also checked overlap, cutoff, joint samples, and ordinary durable recovery at `/tmp/astrolabe-4o9/proposal/outputs/4o9-proposal-check`. New ordinary `mutation_proposals/<step>/<slot>.json` files are not written. | Per-Mutator visibility and all ordinary combination paths remain incomplete. High-entropy cutoff units and unavailable probabilities are not interchangeable across all backends. Existing historical files were not removed. |
+| Selector structure source | CPU `construct_position_selector`, `prepare_exclude_sites` and `PredockerInvocation` used two explicit coordinate inputs; configuration rejected a missing or ambiguous alias before dispatch. Commands and inputs are in `/tmp/astrolabe-4o9/structures/astrolabe/selectors/logs/source-c73301f1/reproduction.md`. | Category-qualified references, structure-set selection, upstream sequence-to-structure synchronization and all empty-selection warning/skip paths remain incomplete. |
+| Branch completion and recovery | `NativeBranchTrial.perform/recover` on CPU observed jobs 2 then 1 while delivering 1 then 2; a completed suffix survived durable Runtime reopen. An unknown earlier request remained unknown and was not resent. | CPU preparation overlapping GPU inference, same-GPU multi-request qualification and throughput are not established. A real isolated shared-Score attempt with Sequence exited because that evaluator has no shareable native model client; see `Astrolabe-4o9.5` and `Astrolabe-4o9.6`. |
+
+The public CLI preview on `verification/trial/composition.yaml` showed
+`mode=pool`, `selection=realized` and no cross-Mutator ranking. An explicit
+old `rank_by=entropy` was rejected with a migration message. The synthetic CPU
+runs used the existing a13 Apptainer runtime and no GPU or queue. The preceding
+isolated attempts that lacked a shared owner, contained an unsupported gate,
+or selected the non-shareable Sequence backend are failures, not successful
+evaluations or new scientific samples.
+
+**Acceptance:** A2/A5 pass only for the explicit Score/Loss/typed projection
+and snapshot inputs above; full multi-producer and invalidation coverage is
+blocked. A3 passes only for the described CPU proposal and recovery paths;
+ordinary visibility and native GPU samples are blocked. A6/C2/C3 remain
+blocked on complete Beam behavior and real staged GPU execution. B4 passes for
+the exercised MPNN, ranking and Selector startup diagnostics; the remaining
+legacy callers and backend combinations are not closed. C7 passes only for the
+described Runtime and ordinary trajectory recoveries. D6/F4/F5/F6/G1/G6 are
+BLOCKED at the full-migration level; evidence and pending owners are linked in
+the Beads children. No GPU speedup, full numerical equivalence or complete
+retirement of legacy paths is claimed.
+
 This is in-place migration on baseline `b537b8a`, not a second engine. Public CLI, Hydra/Python entry points, family registries, search rules and CSV consumers remain the compatibility boundary. No end-to-end model or GPU test was run for this change.
 
 The [module roadmap](development/module_roadmap.md) links the current development
@@ -15,8 +253,9 @@ distinguishes existing AF3 evidence from unimplemented or unverified capabilitie
 The [implementation dependency order](development/10_evaluator_unification_remaining.md#beam-evaluator-dependencies)
 places issued/unknown reconciliation and resource fencing before concurrent dispatch;
 CPU preparation, GPU qualification and Beam interface work can then progress in
-parallel. Retry defaults remain a user decision. All stages remain pending.
-No implementation, GPU run, or new performance qualification is claimed here.
+parallel. Retry defaults remain a user decision. Full staged execution remains
+pending; bounded completion-receipt work is recorded in the integration batch
+above. No GPU run or new performance qualification is claimed here.
 
 | Area | Implemented | Limit |
 |---|---|---|
@@ -1050,7 +1289,9 @@ The actual replicated route reached the resource-owner check with
 `execution.mode=legacy`. The Dummy control kept the unselected BioEmu2 alias
 in the config and completed one root evaluation each with queue sizes 0
 and 2. `daemon backends --json` exposed the same private/replicated capability.
-BioEmu2 model execution and attachment to a common owner remain unverified.
+That historical preflight did not verify native execution or common-owner
+attachment. The later [configured Beam cold-start entry](#bioemu2-configured-beam-cold-start)
+records daemon attachment and the remaining fixed-input batch boundary.
 
 ### Mutator daemon proposal batch v1
 
@@ -2325,13 +2566,14 @@ journals and incompatible old codecs remain unqualified. The 642 collected
 tests were not run; neither the full CPU suite nor migrated assertion bodies
 were behaviorally validated by pytest.
 
-Retained old-owner sites: historical finalization and its frozen fixture;
-in-memory migration of external historical protein recipes in
-`test_protein_beam_config.py`; the two immutable
+Retained old-owner sites: historical finalization and its frozen fixture; the
+two immutable
 `verification/evaluator_unification/izo29-raw-requery` YAML records; new-run
 migration guards and explicit rejection fixtures/assertions; migration and
-historical-boundary documentation. Only the historical finalization boundary
-accepts an old selector at runtime. All new-run legacy selectors still fail.
+historical-boundary documentation. The old in-memory protein-recipe migration
+test was retired with the test-suite compression. Only the historical
+finalization boundary accepts an old selector at runtime. All new-run legacy
+selectors still fail.
 
 
 <a id="scientific-identity-hierarchy"></a>
@@ -3521,3 +3763,419 @@ No GPU/native-model run, scientific efficacy, cross-platform replay, parallel
 MCTS, FK concurrency equivalence, throughput, long-run convergence, full
 crash/unknown recovery or clean-room install is established. The receipts
 validate this bounded Sequence-evaluator control path only.
+
+## Test suite deletion merge
+
+On 2026-12-05 the test pruning from `codex/test-suite-cleanup` was merged onto
+`main@0b9d4f02`. The four `cleanup-r2-w1` through `cleanup-r2-w4` worktrees were
+based on `7aa2924`; `main` already contains their integrated result in
+`7c7e23e2`. Reapplying their file states would have reintroduced old tests, so
+the merge used test-node sets instead. A test remains when both the current
+`main` and `08aeb940` retain it, plus tests newly added to `main` after the
+shared `28664b60` baseline.
+
+The resulting suite has 138 files and 533 declared tests, down from 342 files
+and 1,662 tests on `main`. Relative to the 4,073 declarations at the original
+baseline, 86.9% are removed. The release runner keeps 80 retained files and the
+execution suite keeps 100. The merge does not copy old test file bodies over
+newer `main` code and does not reintroduce files removed by `7c7e23e2`.
+
+## 2026-12-05: empty selections and prediction-free candidate sources
+
+On `main@69f479c2`, an explicitly empty Position Selector warns and skips its
+Mutator instead of widening its selection. The integration with visibility and
+occupied-position protection was checked through the real CPU CLI using
+`verification/trial/composition.yaml`, seed 17: both ordinary and sequential
+batch paths skipped MCMC and continued to XMix, which changed the sequence.
+Commands, environment and broader controls are in
+`/tmp/astrolabe-4o9/empty-selector/astrolabe/mutators/logs/empty-selection/reproduction.md`;
+the combined-tree logs are `/tmp/astrolabe-4o9/empty-integrated-{ordinary,batch}.log`.
+CarbonDesign and MotifBreaker have not yet been qualified for pre-inference
+skipping. All-empty rounds still follow the existing search evaluation and
+acceptance policy; this change does not decide a new budget or history rule.
+
+On `main@c083018e`, a stage can select `evaluator: []` for explicitly
+sequence-only losses without constructing a pseudo Evaluator. Old
+`_type: sequence` configurations fail with a migration hint. On the combined
+tree, the real CPU composition CLI produced the initial state and four
+candidates; old Sequence and structure-dependent Loss without a producer each
+failed during startup (exit 2). Logs and results are under
+`/tmp/astrolabe-4o9/source-integrated-{normal,old,missing}.log` and
+`/tmp/astrolabe-4o9/source-integrated-run`. Independent baseline, durable
+completion and completed-resume details are in
+`/tmp/astrolabe-4o9/evaluator-retirement-evidence/verification.json`.
+
+Candidate-source helpers can also read bound initial or generated structures
+without pretending they are predictions. A real retained RFD4 publication was
+checked for source, step, attempt, assembly and sequence; the non-batch
+proposal-only CLI no longer invokes an Evaluator for its explicit initial
+structure. See `/tmp/astrolabe-4o9/evaluator-retirement-evidence/generated-source/verification.json`.
+The `generated_structure` legacy Evaluator and its old configuration remain
+active: typed generated-candidate recovery and all consumers are not yet
+migrated. No new RFD4 inference or unknown-attempt recovery is claimed.
+
+Multiple Evaluator aggregation is present as guarded implementation, **not an
+available capability**: startup and StageManager reject more than one alias
+until real backend output and the Loss consumer are qualified. The combined
+tree's public `--explain` rejects `[E1,E2]` with the explicit qualification
+message (exit 2). `[]` and one alias remain available. The native qualification
+limits and checks are recorded in
+`/tmp/astrolabe-4o9/evaluator-mean/outputs/01_native_qualification/`.
+
+| Applicable gates | Status | Actual evidence and limitation |
+| --- | --- | --- |
+| A1, A3, A5 | PARTIAL | Real CPU sequence and Mutator paths above; additional backends, full Loss publication and multi-Evaluator native consumer remain unverified. |
+| B1, B3, B4 | PASS for exercised paths | Existing candidate, proposal and CLI owners reused; unsupported sequence-only structure Loss and gated multi-alias fail before model dispatch. |
+| B5 | PARTIAL | Sequence Evaluator configuration retired; generated-structure configuration and other consumers remain. |
+| C1–C7 | BLOCKED where applicable | No GPU throughput, model concurrency or interrupted unknown-attempt recovery demonstrated by these changes. |
+| D1, D2 | PASS for exercised paths | Actual CLI and saved run output above; multiple-alias startup gate checked on the combined tree. |
+| E1–E9 | N/A | No structural benchmark or scientific superiority claim. |
+| F1–F6, G1–G6 | PARTIAL | Isolated owners, integrated real CPU checks and explicit pending boundaries; full native backends and all affected consumers remain open. |
+
+### Current retained-structure consumption
+
+`main@d5fc68e9` connects a declared retained candidate source directly to the
+current runtime and canonical `Scores.artifacts.sources`, without a prediction
+invocation. Explicit structure resolution can distinguish that original source
+from a subsequently derived structure; the native Scores codec preserves and
+restores the source binding. An actual historical RFD4 publication was used
+for a CPU initial evaluation and a proposal-only batch with a structure-based
+Selector: 3/3 proposals, draws, budget and native seeds matched the recorded
+baseline. Initial CLI scores matched and Evaluator invocations changed from 1
+to 0. The original `.Retained.structure` and derived `.AllA.structure` were
+observed separately. Commands, inputs, failures and limits are recorded in
+`/tmp/astrolabe-4o9/current-structure-source-evidence/verification.json`.
+
+Gates A1/A2/A3 and B1/B3/B4 are PASS for these named CPU/source paths; A4,
+B5, C7 and F5 are BLOCKED for native typed RFD4 production and interrupted
+recovery. The old `generated_structure` class, factory and declaration remain
+active. This is not a full alias-scheme migration or a fresh RFD4 run.
+
+### Isolated CPU Loss identity
+
+`main@227725c7` passes the admitted Candidate, System and native request
+identities to the existing configured Loss publisher in the isolated Score
+worker. The original completed BioEmu2 root task was rescored on CPU: its
+sequence fraction and weighted objective remained 0.05, both canonical records
+survived native persistence and a cold typed-Evidence read, and the decoded RNG
+state remained unchanged. Missing or conflicting identity was rejected; a
+different request without a completed receipt remained `OutcomeUnknown`.
+Existing completed pending receipts were not fabricated into new evidence.
+Actual commands, input identity and positive/negative results are in
+`/tmp/astrolabe-4o9/loss-runtime-binding/astrolabe/design/logs/loss-runtime-binding/reproduction.md`.
+
+A5/B4 and F5 PASS for the actual isolated Score worker and Evidence consumer;
+full isolated CLI remains BLOCKED by the baseline root-import asset provenance
+gate before dispatch. Ordinary Decision/Stage binding, other Loss methods,
+AF3-specific paths and multi-Evaluator consumers remain unverified. This is not
+a new BioEmu2 inference or proof of full end-to-end recovery.
+
+### Specialized Mutator empty-selection preflight
+
+`main@e41a3af9` makes CarbonDesign and MotifBreaker check provably empty
+positions before native inference. MotifBreaker's existing whole-helix/loop
+center semantics are retained; a motif requiring edits outside an explicit
+selection errors instead of widening it. Missing geometry and incorrect
+mappings also remain errors. In the actual prepared ordinary owner, empty
+CarbonDesign and MotifBreaker warned and skipped; XMix alone received a CPU
+request and produced `WGSLK`. CarbonDesign's original scoring source remained
+distinct from its AllAlanine-derived structure. The same checks passed on the
+combined tree after retained-source integration. Commands and controls:
+`/tmp/astrolabe-4o9/specialized-empty-selector/astrolabe/mutators/logs/specialized-empty-selection/`;
+the exact combined-tree record is
+`/tmp/astrolabe-4o9/specialized-empty-selector/astrolabe/mutators/logs/specialized-empty-selection/integration-b0cca936/reproduction.md`.
+
+Gates A3, B1/B3/B4 and F5 PASS for the exercised input, preparation and ordinary
+owner paths. CarbonDesign native model inference is BLOCKED/not run. The
+pre-existing `long_loop_terminal()` default was not registered at that commit
+and errored; it was not silently changed to `long_loop()`. The registration was
+subsequently repaired at `844929d8`, as recorded below.
+
+### Evaluator alias parsing
+
+`main@c55b6cc9` collects stage Evaluator aliases as individual names and keeps
+`None` inheritance distinct from explicit `[]`. Seven actual CLI controls
+cover empty, singleton, inherited and multi-alias-gated configurations; nine
+additional actual `parse_arguments` calls cover composed inputs. Commands and
+results: `/tmp/astrolabe-4o9/evaluator-alias-parser/outputs/01_native_qualification/05_parser_fix_receipt.json`
+and the adjacent `06_actual_commands.txt`. Gates B4/D1/D2 PASS for the exercised startup
+paths; native multi-Evaluator and downstream Loss remain BLOCKED, so the public
+multiple-alias gate remains in force. A subsequent related Uplift attempt got
+past this parser but found another tuple-as-alias defect in the initial AF3
+check; its failed attempt is retained, not counted as a new sample.
+
+### NeMO native retry
+
+The earlier NeMO ready timeout used an explicit 45-second limit and sent no
+inference request. A linked technical retry at `cb9948f3`, with the component's
+600-second startup and 300-second request defaults, succeeded on CPU: actual
+`_type: mpnn, backend: nemo` native model load and one request, 1BC8 chain C,
+seed 17, mutation budget 2, editable positions C1/C2. It changed M→K and D→G
+and kept the other 91 positions fixed. Model load count and native sample count
+were each one; the owner closed its worker. This is one observation, not two,
+and does not establish numerical equivalence to another backend. Exact command,
+settings, environment, original failure and result:
+`/tmp/astrolabe-4o9/nemo-ready-evidence/01_retry/validation.json`.
+Gate A3/F5 PASS for this native CPU backend path; guided membrane filtering,
+other NeMO inputs and full search integration remain separately unverified.
+
+### MotifBreaker's default loop selector
+
+`main@844929d8` registers the existing `long_loop_terminal()` provider with the
+unified Selector. This resolves the earlier default-entry error without
+substituting `long_loop()`: the retained implementation selects the middle
+three residues of a continuous loop of at least ten residues, not the whole
+loop. On an actual 12-residue loop Pose the old class and unified entry both
+selected residues 5–7; default MotifBreaker and the prepared ordinary owner
+produced `PPPPPGSPPPPP`. A nine-residue loop skipped with a warning and the
+next XMix proceeded. Invalid arguments and missing coordinates still error.
+Gates A3/B4/F5 PASS for these CPU paths; full model or search results are not
+claimed. Commands and baseline failure:
+`/tmp/astrolabe-4o9/loop-terminal-selector/astrolabe/selectors/logs/loop-terminal/reproduction.md`.
+
+### Native recovery roots across stores
+
+`main@323f8c32` lets the existing root-prediction importer copy the explicitly
+referenced immutable codec closure across DataStores without re-encoding it or
+transferring source ownership. The combined tree imported an actual older AF3
+completed receipt, preserved its request, Candidate/System, Scores and RNG,
+and restored the structure and finite pLDDT in an independent process without
+access to the source. An actual issued-only receipt was rejected without
+creating the target. Evidence and exact commands:
+`/tmp/astrolabe-store-import-integration-taqvqge_/evidence.txt`.
+
+Gates A2/D6/F5 PASS for that existing native receipt. Its missing attempt,
+sample identity and PAE publication were not invented. This receipt has no
+`configured_sample_raw` and no retained-source records, so typed per-sample
+Raw handoff, unknown reconciliation, terminal Pareto retention and selective
+reclamation remain BLOCKED. No model inference or asset deletion occurred.
+
+### Evaluator preflight on the combined runtime
+
+`main@31a73390` normalizes Evaluator selections in AF3/nonstandard backend
+preflight through `StageManager.resolve_stage_evaluator`, preserving explicit
+`[]`. After conflict integration with retained candidate sources, actual
+sequence-only and retained-structure CPU CLI controls both exited 0; logs are
+`/tmp/astrolabe-4o9/evaluator-runtime-{seq,source}.log`. The related
+multi-alias native attempt progressed through parser, initialization and two
+model placements but failed on an ESMFold `RuntimeContext` access before a
+qualified Loss result; see
+`/tmp/astrolabe-4o9/evaluator-native-qualification/outputs/01_native_qualification/33_run_fixed_attempt.json`.
+The multiple-Evaluator gate remains in place. B4/D1 PASS for these CLI
+controls; A1/A5/F5 remain BLOCKED for native multi-Evaluator completion.
+
+`main@65d9ccab` subsequently binds ESMFold/ESMFold2 state and segment lengths
+to their explicit runtime context rather than nonexistent/global context
+fields. The original failed owner was confirmed stopped with its GPU lease
+released before a linked technical retry. In an isolated qualification tree
+with only the multi-alias gate temporarily removed, the same request completed:
+ESMFold1 aliases E1 and E2 each ran once on A=`ACDE`, seed 71; each reported
+pLDDT 0.5831782913208008 and pTM 0.01603771559894085. The public CSV Loss
+`P` and weighted score were 0.5831782913208008. Four prior terminal attempts
+remain attached to this one candidate; they are not additional observations.
+Attempt and owner shutdown evidence:
+`/tmp/astrolabe-4o9/evaluator-native-qualification/outputs/01_native_qualification/`.
+
+The saved audit has `sample_identity=null` and no canonical Scores snapshot;
+qualified lookup, complete native request/sample identity and missing-E2
+aggregation were not verified. Therefore multi-Evaluator remains gated despite
+the successful two-alias inference. A1/F5 PASS for the specified ESMFold1
+native calls; A5 and the full multi-source Loss contract remain BLOCKED.
+
+### Guided MembraneMPNN actual sampling and filtering
+
+`main@1efc31cf` fixes six stale molecular-state accesses to the existing
+`design_state` owner. With the recorded BL1 v4 PDB, reference, checkpoint,
+seed 20261118 and identical CPU settings, the valid old `7e20e8f4` owner and
+canonical `mpnn`/`membranempnn` component both produced 0/20 then 13/20
+joint-filter passes and selected sample 12 in round 2. The final sequences and
+1,444 telemetry values matched exactly; 61 edits stayed within 66 allowed
+positions, and A:13/ZBV remained unchanged. The canonical component used the
+old owner's actual prepared inputs; this is not an end-to-end CLI result.
+Exact commands, native outputs and both startup failures:
+`/tmp/astrolabe-4o9/guided-membrane-evidence/validation.json` and
+`compare.json` in that directory.
+
+A3/F5 PASS for the specified native sampling/filter/output CPU comparison.
+Full current CLI remains BLOCKED: the retained-source owner rejects its
+required covalent bond, and the hotspot Selector accesses a stale context field.
+Neither bond nor Selector was silently removed. B5/full migration and other
+inputs remain pending.
+
+`main@6f98cff1` subsequently fixes the hotspot Selector to read explicitly
+bound `SelectionContext.protomers`, without global fallback. The original
+guided expression on actual input returned 171 selectable and 67 excluded
+positions, including excluded Cys13, even after the global map was cleared;
+bad alias, length and missing-binding controls errored. A3/B4/F5 PASS for that
+Selector path. Details:
+`/tmp/astrolabe-4o9/retained-covalent-source/astrolabe/selectors/logs/guided-hotspot/reproduction.md`.
+The covalent condition remains BLOCKED: the original PDB has the named atoms
+but no LINK/CONECT/SSBOND or Gemmi cross-chain connection, and component-internal
+CCD bonds do not prove the required Cys13–ZBV bond. Source does not infer it
+from distance or drop the condition. Evidence:
+`/tmp/astrolabe-4o9/retained-covalent-source/astrolabe/evaluators/logs/retained-covalent-source/reproduction.md`.
+
+After the hotspot fix, the actual `execute_mutation_step →
+MembraneMPNNMutator.mutate` path was run from the bound source through current
+input preparation, native CPU sampling/filtering and Segment output, without
+reusing old prepared parameters. Against the same recorded `7e20e8f4` BL1 v4
+control, 1,446 values and the final sequence matched exactly; two rounds gave
+0/20 then 13/20 passes and selected round-2 sample 12. Full CLI still rejected
+the required covalent condition before inference (the model client was already
+ready). No bond was inferred or removed. A3/F5 PASS for that actual Mutator
+path; full CLI/required-source condition remains BLOCKED. Evidence:
+`/tmp/astrolabe-4o9/guided-membrane-evidence/selector-fixed/validation.json`.
+
+### Protein Beam shared controls: one native protocol
+
+`main@61c5ec3a` accepts common `search.width`, `proposals_per_parent`,
+`max_evaluations` and `proposal_batch_size` for the existing protein Beam
+owner, rejects conflicting old/new values and preserves the existing budget,
+gates and RNG owners. It also adapts admitted immutable native inputs versus
+mutable output status at the protein boundary; the shared native receipt
+identity checks remain unchanged. Old protein Beam fields still work and this
+is **not** retirement of old search entries or general Beam unification.
+
+The fixed old/public-config control each performed one real LigandMPNN
+proposal and two AF3 evaluations under the same input, weights, seed 20261028,
+precision and gate settings. Candidate sequence/order, mutation positions,
+gate decisions and all five metrics plus weighted objective matched. A new,
+separately identified qualification on the combined source repeated two AF3
+evaluations and one proposal, agreed on 24 metric comparisons (maximum observed
+absolute difference 0), and its own completed resume made zero additional
+prediction requests. The gate-rejected child was retained in the Structset
+record. Across all these efforts nine AF3 inference calls and their earlier
+failures are retained in the cost history; the combined run's initial long
+socket-path failure caused one model load but no inference. This is not nine
+independent scientific samples, a performance claim or general equivalence.
+
+Gates A2/A3/A6, B1/B3, C1/C3, D6 and E7 PASS for the specified native control;
+C7/B5 and F5 remain BLOCKED for active crash/unknown recovery, geometry gates,
+other seeds and complete migration/retirement. Both legacy and public old
+completed runs correctly refuse the changed implementation's scientific
+fingerprint and were not rewritten. Details, exact commands, Structset and
+resource release:
+`/tmp/astrolabe-4o9/protein-beam-native-control/integration-qualification-3b1a4eb2-ksv7j6gi/REPORT.md`.
+
+### Remaining LigandMPNN example configurations
+
+`main@8ca2d2fe` migrates 15 retired `_type: LigandMPNN` entries in eight
+`config/test*.yaml` examples to `_type: mpnn` and `backend: ligandmpnn`.
+No sequences, scientific parameters, mutation budgets, weights or stage
+choices were changed. Before migration, the actual public `--explain` for
+`config/test_af2.yaml` exited 2 with the expected old-entry migration hint.
+After migration the public CLI `--explain` exited 0 for all eight examples
+and displayed the selected Mutator as `mpnn` with `backend="ligandmpnn"`.
+The host was f101, using
+`/xcf26/zpzeng/miniconda/envs/alphafold3/bin/python` (OmegaConf 2.3.0),
+`PYTHONDONTWRITEBYTECODE=1`; no models or GPU were run.
+
+The exact command pattern, from the checked-out repository, was:
+
+```bash
+rtk proxy env PYTHONDONTWRITEBYTECODE=1 /xcf26/zpzeng/miniconda/envs/alphafold3/bin/python -m astrolabe run --standalone config/test_af2.yaml --no-chdir --explain
+```
+
+The other seven checked files were `test.yaml`, `test_autodock.yaml`,
+`test_autodock_gpu.yaml`, `test_ligand_bun.yaml`,
+`test_predocker_condition.yaml`, `test_smiles.yaml` and `test_stages.yaml`.
+Gates B4 and D1/D2 PASS for these configuration previews and the explicit old
+entry error. A3/F5 are BLOCKED for model inference and end-to-end scientific
+behavior of these examples; a preview is not an executed design run.
+
+### Direct generated-source consumption on f101
+
+`main@f1c6620d` allows the existing `GeneratedStructureSource` object to enter
+the current work-item/initial source path directly, without an Evaluator
+wrapper. It also rejects populated Core fields such as legacy bond or cyclic
+encoding that a retained source cannot satisfy; required covalent conditions
+remain rejected rather than inferred from distance.
+
+On f101, the actual historical R14 publication was consumed by the real work
+item, `.rfd4.structure` reference and `clash_pairs` Loss, without an Evaluator
+invocation. Its original attempt, request and coordinates were retained;
+incorrect request, attempt, step, sequence and unsupported required conditions
+were rejected. The artifact's B-factor was nonfinite, so a confidence-like Loss
+was not reported as available. Full commands and results:
+`/tmp/astrolabe-4o9-source-f101-evidence/11_delivery.json` and adjacent
+`14_actual_commands.txt`.
+
+A1/A2/A3, B4 and F5 PASS for these specified CPU source/consumer controls.
+B5/C7 remain BLOCKED for complete retirement of the old generated-structure
+Evaluator, typed RFD4 production and interrupted recovery: the provided
+publication does not contain their Proposal/Sample/checkpoint identities.
+No new RFD4 model inference, synthetic identity or change to the original input
+is claimed.
+
+### RNA startup and rooted checkpoint path
+
+`main@eaabfa6f` makes the generic task preflight stop requiring a
+`stages.default` placeholder for the existing RNA-native workflow, while
+preserving that requirement for ordinary sequence-driven workflows. It also
+resolves the NA-MPNN repository interpolation against the rooted configuration
+before constructing the real default checkpoint path. An RNA configuration
+preview succeeded; an ordinary workflow with `stages=null` was rejected.
+
+The original RNA Uplift task had three terminal pre-model failures. A further
+attempt to retry it using the changed executable was rejected by Uplift as a
+runtime change before creating an attempt; its records remain untouched.
+An explicitly separate software-qualification run used the same RNA input,
+seed 67101, AF3/NA-MPNN weights, precision and evaluation budget, with the
+previous default `search.proposal_batch_size: 1` written explicitly. Its first
+attempt failed before model use because a detached interpolation made the
+NA-MPNN checkpoint path relative. After the rooted-path fix and a verified
+closed prior queue, a linked technical retry reached actual AF3 and emitted
+five sample-ranking rows. No child proposal or successful objective was
+delivered: bivalent scoring could not find the raw result under its expected
+path and the internal Score call is `OutcomeUnknown`. The native raw output
+is under `raw_model_results/evaluators/alias-Alphafold3/alphafold3`, whereas
+the current resolver looks under `raw_model_results/alphafold3`. This is a
+diagnosed path mismatch, not proof that an arbitrary file can be substituted.
+
+Uplift reports the outer attempt terminal/failed, while the internal Score
+request remains unknown. At the last observation the qualification queue was
+alive with no listed resources; no retry, cancellation, or acceptance was
+performed after the unknown result. The original owner and evidence must be
+reconciled before any replay. Receipts, configuration and queue observation:
+`/tmp/astrolabe-4o9-rna-parent-f101-evidence/`, run
+`d3fdb4f5f2014e1ba0d5b9ff43f7c75f`, attempt
+`bd62b7fe957c4f30812125e78ae14b6e`. B4/C6/D1 PASS only for the fixed
+startup/path boundaries; A5/A6/C7/F5 remain BLOCKED for actual bivalent Score,
+selection and unknown recovery. The proposed public RNA batch-size change is
+not part of this merge and remains unqualified.
+
+### Initializer generation capabilities
+
+`main@91d58427` declares the currently implemented generation roles: DPLM is
+sequence-only and has Initializer/Mutator adapters; RFD3 is a backbone
+Initializer whose selected native structure retains its sequence; RFD4 has a
+joint sequence–structure Mutator adapter requiring a matching parent structure.
+Initializer configuration and factory reject undeclared roles and a post-DPLM
+operation requiring coordinates. These declarations do not provide the
+requested shared generator execution superclass or shared resident instances.
+
+An actual f101 CPU DPLM-150M Initializer request, seed 17 and one 48-residue
+sample, preserved 40 fixed positions and filled eight masks; sequence Loss
+consumed the same output and returned WFrac 2/48. The CLI negative configurations
+and actual native command/receipt are recorded in
+`/tmp/astrolabe-4o9-init-f101/outputs/01_generation_capabilities/05_verification.json`.
+At that commit, the separate DPLM-only Initializer plus MCMC configuration
+still had an environment-pruning defect and was not covered by that canary.
+RFD3/RFD4 native generation and cross-role reuse remain unverified.
+
+**Verification limitation:** the delegated worker also wrote and ran
+`03_factory_qualification.py`, a unit-style boundary check using artificial
+arguments. This violated the user's prohibition on unit tests. Its result is
+not used as acceptance evidence; the file is retained as the record of the
+mistake. B4/F5 PASS only for the actual CLI configurations and the actual
+DPLM native path; A4/B5 remain BLOCKED for the full generator/role migration.
+
+`main@cbb6bcb9` subsequently fixes the persisted-config owner to retain DPLM
+defaults when the normalized Initializer needs DPLM, even if the stage enables
+only MCMC. With the same 48-aa input, seed 17, original 150M weights and CPU
+settings, the actual public CLI changed from a pre-model missing-default error
+to one native sample and WFrac 2/48. A real non-DPLM CLI control still pruned
+the DPLM defaults. No DPLM Mutator alias was added. B3/C6/D1/D2/F5 PASS for
+these actual CLI paths; cross-role resident reuse is not established. Exact
+commands, outputs and the retained failed attempt:
+`/tmp/astrolabe-4o9-init-f101/outputs/02_dplm_initializer_dependencies/08_acceptance.md`.

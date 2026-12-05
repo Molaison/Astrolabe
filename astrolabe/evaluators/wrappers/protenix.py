@@ -130,6 +130,11 @@ def _resolve_path(p: str | os.PathLike[str] | None) -> str | None:
     s = os.fspath(p)
     s = os.path.expanduser(s)
     s = os.path.expandvars(s)
+    if "???" in Path(s).parts:
+        raise ValueError(
+            "Protenix asset path contains the unresolved '???' placeholder; "
+            "configure an explicit checkpoint or CCD cache path before startup"
+        )
     return os.path.abspath(s)
 
 
@@ -155,27 +160,27 @@ def _ensure_protenix_ccd_cache_files_exist() -> None:
         _dep_urls = {}
 
     protenix_root = Path(
-        os.environ.get(
+        _resolve_path(os.environ.get(
             "PROTENIX_ROOT_DIR",
             str(Path.home() / ".gh_envs" / "repos" / "Protenix"),
-        )
+        ))
     )
     os.environ.setdefault("PROTENIX_ROOT_DIR", str(protenix_root))
     release_data = protenix_root / "release_data"
     common_data = protenix_root / "common"
-    release_data.mkdir(parents=True, exist_ok=True)
     src_cif = Path(
-        os.environ.get(
+        _resolve_path(os.environ.get(
             "GH_PROTENIX_CCD",
             str(release_data / "components.v20240608.cif"),
-        )
+        ))
     )
     src_pkl = Path(
-        os.environ.get(
+        _resolve_path(os.environ.get(
             "GH_PROTENIX_CCD_RDKIT",
             str(release_data / "components.v20240608.cif.rdkit_mol.pkl"),
-        )
+        ))
     )
+    release_data.mkdir(parents=True, exist_ok=True)
     common_cif = common_data / "components.cif"
     common_pkl = common_data / "components.cif.rdkit_mol.pkl"
 

@@ -379,7 +379,7 @@ def softplus_radius_penalty_from_min_radii(
     """Return a smooth negative penalty over all supplied channel radii."""
     values = [float(value) for value in min_radii]
     if not values:
-        return 0.0
+        raise ValueError("Channel radius penalty requires at least one valid HOLE scan")
     temp = max(float(temperature), 1e-6)
     target = float(target_min_radius)
     deficits = (target - np.asarray(values, dtype=float)) / temp
@@ -423,16 +423,7 @@ def channel_hole_metrics_from_scan_rows(
             )
         )
     if not parsed_rows:
-        return {
-            "best_channel_scan_id": "",
-            "best_channel_effective_path_len": 0.0,
-            "best_channel_min_radius": 0.0,
-            "channel_hole": 0.0,
-            "channel_softplus_radius": 0.0,
-            "max_geometric_channel_scan_id": "",
-            "max_geometric_channel_effective_path_len": 0.0,
-            "max_geometric_channel_min_radius": 0.0,
-        }
+        raise ValueError("Channel metrics require at least one valid HOLE scan")
     best_score, best_scan_id, best_path_len, best_min_radius = max(
         parsed_rows,
         key=lambda item: (item[0], item[3], item[2], item[1]),
@@ -964,6 +955,8 @@ def _channel_hole_metrics_by_oligo(
         "hole_radius_file",
     ],
     description="Best-of-9 HOLE score using a reference-spheres frame or the current exact-cyclic axis.",
+    result_scope="object",
+    unit="dimensionless",
 )
 def channel_hole(
     eval_result,
@@ -1010,6 +1003,8 @@ def channel_hole(
         "hole_radius_file",
     ],
     description="Effective path length of the best channel_hole scan.",
+    result_scope="object",
+    unit="angstrom",
 )
 def best_channel_effective_path_len(
     eval_result,
@@ -1059,6 +1054,8 @@ def best_channel_effective_path_len(
         "hole_radius_file",
     ],
     description="Minimum radius of the best channel_hole scan.",
+    result_scope="object",
+    unit="angstrom",
 )
 def best_channel_min_radius(
     eval_result,
@@ -1110,6 +1107,8 @@ def best_channel_min_radius(
         "hole_radius_file",
     ],
     description="Smooth negative softplus penalty over all valid HOLE scan minimum radii.",
+    result_scope="object",
+    unit="angstrom",
 )
 def channel_softplus_radius(
     eval_result,

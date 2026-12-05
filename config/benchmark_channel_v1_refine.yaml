@@ -26,7 +26,8 @@ mutator:
   selector_expression: null
   mutator_terms:
     LMPNN_channel:
-      _type: LigandMPNN
+      _type: mpnn
+      backend: ligandmpnn
       temperature: 0.3
       position_selector: >-
         hole_surface(

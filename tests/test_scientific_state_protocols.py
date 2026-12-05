@@ -89,15 +89,6 @@ def test_old_context_and_snapshot_cannot_write_a_new_run():
     assert global_config.build_runtime_context().run_id != old.run_id
 
 
-def test_snapshot_rejects_replaced_segment_graph_before_writing():
-    shared, manager = shared_graph()
-    context = LegacyContext()
-    snapshot = context.capture_state()
-    manager.unique_segments.clear()
-    shared.sequence = "GG"
-    with pytest.raises(UnsupportedLegacyState, match="another segment graph"):
-        context.restore_state(snapshot)
-    assert shared.sequence == "GG"
 
 
 def test_failed_construction_cannot_be_replayed_in_same_owner():

@@ -10,6 +10,7 @@ from omegaconf import DictConfig, OmegaConf, open_dict
 from astrolabe.backend_catalog import normalize_initializer_mode
 from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import register_files
+from astrolabe.evaluators.aggregation import evaluator_aliases
 from astrolabe import run_config_lifecycle
 from astrolabe.utils.run_dirs import format_run_dir_name, parse_run_dir_index
 from astrolabe.utils.logging_utils import normalize_logging_config
@@ -272,34 +273,32 @@ def parse_arguments(
         ordered: list[str] = []
         seen: set[str] = set()
 
-        default_alias = None
+        default_selection = None
         default_unit = stage_cfg.get("default")
         if default_unit is not None:
-            default_alias = default_unit.get("evaluator")
-            if default_alias:
-                alias = str(default_alias)
-                if alias and alias not in seen:
+            default_selection = default_unit.get("evaluator")
+            if default_selection is not None:
+                for alias in evaluator_aliases(default_selection):
                     ordered.append(alias)
                     seen.add(alias)
 
         for stage_name, unit in stage_cfg.items():
             if unit is None or str(stage_name) == "default":
                 continue
-            alias = unit.get("evaluator")
-            alias = alias or default_alias
-            aliases = [alias]
+            selection = unit.get("evaluator")
+            if selection is None:
+                selection = default_selection
+            selections = [selection]
             gate = unit.get("transition_consistency_gate")
             if gate is not None:
-                gate_eval = gate.get("evaluator")
-                if gate_eval:
-                    aliases.append(gate_eval)
-            for alias in aliases:
-                if not alias:
+                selections.append(gate.get("evaluator"))
+            for selection in selections:
+                if selection is None:
                     continue
-                alias = str(alias)
-                if alias and alias not in seen:
-                    ordered.append(alias)
-                    seen.add(alias)
+                for alias in evaluator_aliases(selection):
+                    if alias not in seen:
+                        ordered.append(alias)
+                        seen.add(alias)
 
         return ordered
 
@@ -313,9 +312,11 @@ def parse_arguments(
                 "Stages reference evaluators that are not defined under evaluator.evaluator_terms: "
                 f"{missing_eval_defs}. Available evaluator_terms: {available}."
             )
-        enabled_eval_aliases = required_eval_aliases or sorted(
-            str(k) for k, v in evaluator_terms.items() if v is not None
-        )
+        enabled_eval_aliases = required_eval_aliases
+        if not getattr(args, "stages", None):
+            enabled_eval_aliases = sorted(
+                str(k) for k, v in evaluator_terms.items() if v is not None
+            )
         with open_dict(args.evaluator):
             args.evaluator.enabled_aliases = enabled_eval_aliases
 

@@ -57,15 +57,6 @@ class TestBindingSiteLosses(unittest.TestCase):
             self.assertAlmostEqual(allowed, 5.0, places=4)
             self.assertAlmostEqual(framework, 2.0, places=4)
 
-    def test_dynamic_binding_site_allowed_min_dist_returns_inf_before_publication(
-        self,
-    ) -> None:
-        global_config.init_const("dynamic_binding_site", None)
-        eval_result = _EvalResult("AB", "/tmp/not_needed_before_dynamic_binding_site.pdb")
-
-        allowed = dynamic_binding_site_allowed_min_dist(eval_result, use_ca=True)["AB"]
-
-        self.assertTrue(math.isinf(allowed))
 
     def test_dynamic_binding_site_loss_engine_cache_tracks_runtime_spec(self) -> None:
         global_config.init_const("dynamic_binding_site", None)

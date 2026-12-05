@@ -10,7 +10,6 @@ from omegaconf import OmegaConf
 from astrolabe.core import global_config
 from astrolabe.runtime_support import ResourceOwner
 from astrolabe.evaluators.registry import EvaluatorRegistry, register_evaluator_factory
-from astrolabe.evaluators.sequence import SequenceEvaluator
 from astrolabe.utils.mmcif_fallback import (
     ensure_centered_pdb_fallback,
     load_pose_with_optional_mmcif_pdb_fallback,
@@ -142,8 +141,8 @@ def construct_evaluators(
     try:
         from astrolabe.evaluator_startup import initialization_options, initialize_plan
 
-        if isinstance(evaluator_conf, list):
-            raise NotImplementedError("Multiple evaluators are not supported yet")
+        if isinstance(evaluator_conf, list) or OmegaConf.is_list(evaluator_conf):
+            raise ValueError("evaluator must be a mapping; select multiple aliases with stages.<stage>.evaluator: [alias1, alias2]")
         workers, seed = initialization_options(evaluator_conf)
         selected_aliases = (
             {str(a) for a in enabled_aliases} if enabled_aliases is not None else None
@@ -653,11 +652,14 @@ def _build_dummy_evaluator(
     return DummyEvaluator(**kwargs)
 
 
-@register_evaluator_factory("sequence", contract=SequenceEvaluator.core_contract)
+@register_evaluator_factory("sequence", _existing=True)
 def _build_sequence_evaluator(
     term_conf, *, alias, raw_model_results_dir, oligo_names, evaluator_conf,
 ):
-    return SequenceEvaluator()
+    raise ValueError(
+        "Evaluator _type: sequence is retired; remove this evaluator term and set "
+        "stages.<stage>.evaluator: [] for sequence-only Loss without structure prediction."
+    )
 
 
 def _rna_evaluator_factory(backend):

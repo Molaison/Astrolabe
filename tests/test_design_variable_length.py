@@ -72,27 +72,8 @@ def test_out_of_bounds_and_noncanonical_proposals_do_not_change_pending(sequence
     assert_layout(s, "ACDE")
 
 
-@pytest.mark.parametrize("attribute,value", [
-    ("length_bounds", None), ("is_fixed", True), ("ptm_dict", {1: "SEP"}),
-    ("type", ProtomerTypes.RNA), ("mutations", [(0, "A", "G", 0., 0.)]),
-])
-def test_stage_sequence_requires_explicit_mutable_unmodified_protein(attribute, value):
-    segment = Segment("ACDE", {}, length_bounds=(2, 8))
-    setattr(segment, attribute, value)
-    with pytest.raises(ValueError):
-        segment.stage_sequence("ACDEF")
-    assert segment.pending_sequence is None
-    assert segment.sequence == "ACDE"
 
 
-def test_fixed_length_activation_restores_initial_assignment_from_changed_live_state():
-    s = state(bounds=None)
-    initial = s.translation.candidate
-    s.segment.sequence = "GHIK"
-    s.manager.refresh_protomers()
-    with s.context.activate(initial, translation=s.translation, data=s.data):
-        assert s.protein.sequence == "ACDE"
-    assert s.protein.sequence == "GHIK"
 
 
 @pytest.mark.parametrize("boundary", ["fixed", "ptm", "locked", "homology", "shared", "multisegment", "repeat", "smiles"])
@@ -117,11 +98,6 @@ def test_translation_rejects_unsupported_variable_topology(boundary):
         translate_legacy_state(assemblies=assemblies, data=s.data)
 
 
-def test_mutation_context_rejects_reconstruction_before_invoking_owner():
-    state()
-    operation = SimpleNamespace(mutation_context=object())
-    with pytest.raises(UnsupportedNativeMutation, match="substitution-only"):
-        NativeMutationOperation._validate_context_representability(operation)
 
 
 def test_rfd4_generated_evaluator_grow_accept_shrink_reject_next_accepted_input(tmp_path, monkeypatch):

@@ -110,6 +110,7 @@ def open_trajectory(cfg, run_module):
 
 def validate_trajectory_recovery(cfg, stages, mutator_terms, evaluator_terms):
     """Bound the live owners whose complete scientific state can be restored."""
+    from astrolabe.evaluators.aggregation import evaluator_aliases
     from .portable_native_builder import PortableRecoveryPolicy
 
     raw = cfg["recovery"]
@@ -164,9 +165,12 @@ def validate_trajectory_recovery(cfg, stages, mutator_terms, evaluator_terms):
     for stage in stages.values():
         if stage is None:
             continue
-        evaluators.add(stage.get("evaluator") or default["evaluator"])
+        selection = stage.get("evaluator")
+        if selection is None:
+            selection = default["evaluator"]
+        evaluators.update(evaluator_aliases(selection))
         if gate := stage.get("transition_consistency_gate"):
-            evaluators.add(gate.get("evaluator") or stage.get("evaluator") or default["evaluator"])
+            evaluators.update(evaluator_aliases(gate.get("evaluator") or selection))
         names = stage.get("mutators") or default["mutators"]
         stack = (names,) if isinstance(names, str) else tuple(names)
         stage_stacks.append(stack)
@@ -373,6 +377,7 @@ class DurableTrajectory:
         from .types import Blob
 
         self.args = args
+        self.run_module = run_module
         self.resuming = recovery.resume
         self.reevaluate_missing = recovery.reevaluate_missing
         self.root_dir = Path(args.out_dir).resolve() / JOURNAL_DIR
@@ -1001,9 +1006,9 @@ class DurableTrajectory:
 
     def root(self, candidate, runtime):
         self._ordinals = {}
-        self.decisions, self.current = self.initialize(
-            self.args, self.loss, self.initial_loader(), self.stages, self.runtime_config,
-        )
+        from .native_flow import NativeInitializationRequest, initialize_optimization
+        result = initialize_optimization(NativeInitializationRequest(self.scientific_context, self.initial_loader()))
+        self.decisions, self.current = result.decisions, result.scores
         return self._snapshot()
 
     def perform(self, work, runtime):
@@ -1012,15 +1017,15 @@ class DurableTrajectory:
         parent, = work.parents
         self._restore(parent)
         self._ordinals = {}
-        self.current, _accepted, stopped = self.advance(
-            self.args, self.loss, self.current, self.stages, self.runtime_config,
-            self.decisions, int(work.sample.index),
-        )
+        from .native_flow import NativeStepRequest, advance_optimization
+        result = advance_optimization(NativeStepRequest(
+            self.scientific_context, self.current, self.decisions, int(work.sample.index)))
+        self.current, stopped = result.scores, result.stopped
         successor = self._snapshot()
         return TrialOutcome(work.identity, "completed", (), (successor,), (),
                             Continuation(successor, "scientific_early_stop" if stopped else None))
 
-    def optimize(self, loss, stages, runtime_config, *, initial_loader, initialize, advance):
+    def optimize(self, loss, stages, runtime_config, *, initial_loader):
         from .coordinator import run
         from .legacy import LegacyContext
         from .native_flow import _ACTIVE, _write_execution_summary
@@ -1039,7 +1044,12 @@ class DurableTrajectory:
             proposals.journal = self
         if self.supply is not None and self.supply.prefetch is not None:
             self.supply.prefetch.journal = self.prefetch_journal
-        self.initial_loader, self.initialize, self.advance = initial_loader, initialize, advance
+        from .native_flow import NativeScientificContext
+        self.initial_loader = initial_loader
+        self.scientific_context = NativeScientificContext(
+            self.args, loss, stages, runtime_config,
+            self.run_module.perform_evaluation, self.run_module._evaluate_trajectory_proposal,
+        )
         self.decisions = self.current = None
         self.context = LegacyContext()
         for mutator in global_config.components.mutators.values():

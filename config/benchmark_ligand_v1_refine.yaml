@@ -56,7 +56,8 @@ mutator:
   selector_expression: null
   mutator_terms:
     LMPNN_allala_vina:
-      _type: LigandMPNN
+      _type: mpnn
+      backend: ligandmpnn
       temperature: 0.5
       predocker:
         - autodock_vina_box

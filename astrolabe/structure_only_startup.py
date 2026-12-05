@@ -43,9 +43,12 @@ def validate_structure_only_scores(*, active_evaluators, active_mutators,
         if not isinstance(stage, Mapping):
             continue
         current = {**default, **{key: value for key, value in stage.items() if value is not None}}
-        evaluator = current.get("evaluator")
-        if stages and evaluator not in structure_aliases:
-            continue
+        if stages:
+            from astrolabe.evaluators.aggregation import evaluator_aliases
+
+            aliases = evaluator_aliases(current.get("evaluator"))
+            if not aliases or any(alias not in structure_aliases for alias in aliases):
+                continue
         explanation = f"stages.{name}: structure-only evaluator provides no confidence metrics"
         loss_names = current.get("active_loss_terms")
         if not isinstance(loss_names, (list, tuple)):

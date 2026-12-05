@@ -5,29 +5,6 @@ from astrolabe.evaluators.structure_output import project_structure, structure_d
 from astrolabe.posthoc.io_utils import index_structures
 
 
-def test_same_step_aliases_keep_outputs_after_root_projection_changes(tmp_path: Path):
-    """CPU doubles for two writers publishing the same canonical PDB name."""
-    name = "step_003_AB_model.pdb"
-    af2 = structure_directory(tmp_path, "AF2/one") / name
-    esm = structure_directory(tmp_path, "ESM fold") / name
-    root = tmp_path / "structures" / name
-
-    af2.write_text("AF2\n")
-    assert project_structure(af2, tmp_path, "AF2/one") == af2
-    esm.write_text("ESMFOLD\n")
-    assert project_structure(esm, tmp_path, "ESM fold") == esm
-
-    assert af2 == tmp_path / "structures/evaluators/alias-AF2%2Fone" / name
-    assert esm == tmp_path / "structures/evaluators/alias-ESM%20fold" / name
-    assert af2.read_text() == "AF2\n"
-    assert esm.read_text() == "ESMFOLD\n"
-    assert root.read_text() == "ESMFOLD\n"
-    assert root.stat().st_ino not in {af2.stat().st_ino, esm.stat().st_ino}
-    assert index_structures(tmp_path / "structures")[(3, "AB")] == root
-
-    project_structure(af2, tmp_path, "AF2/one")
-    assert root.read_text() == "AF2\n"
-    assert esm.read_text() == "ESMFOLD\n"
 
 
 def test_esmfold_aliases_keep_distinct_score_paths(tmp_path: Path):

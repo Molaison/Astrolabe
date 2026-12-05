@@ -115,16 +115,11 @@ class NativeBranchTrial:
         task = self.data.get(receipt.task, _JSON)
         if raw.get("id") != task.get("id"):
             raise ValueError("Native result identity mismatch")
-        for field in ("kind", "generation", "parent_id", "seed"):
-            if raw.get(field) != task.get(field):
+        for field, expected in task.items():
+            if field not in raw or raw[field] != expected:
                 raise ContractConflict(f"Native result changed its admitted {field}")
         if raw.get("attempt", 1) != task.get("attempt", 1):
             raise ContractConflict("Native result changed its admitted attempt")
-        if job.phase == "evaluate" and raw.get("sequence") != task.get("sequence"):
-            raise ContractConflict("Native evaluation returned another candidate assignment")
-        expected = task.get("_request_hash")
-        if expected is not None and raw.get("_request_hash") != expected:
-            raise ContractConflict("Native result belongs to another request or scientific context")
         # Preserve the native result before CPU conversion/measurement. A failed
         # scoring step can reuse verified native output without another model call.
         self._save(job, task, "completed", result=raw)

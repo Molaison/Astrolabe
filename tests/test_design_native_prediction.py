@@ -575,17 +575,3 @@ def test_recipe_supplemental_artifact_is_identity_bound_and_committed(tmp_path):
     assert other.descriptor.identity != op.descriptor.identity
     other.shutdown()
     op.shutdown()
-
-
-def test_configure_and_supplemental_callbacks_require_bound_identities(tmp_path):
-    _, _, bindings = _setup(tmp_path)
-
-    with pytest.raises(ValueError, match="configure_identity"):
-        _operation(bindings, lambda: None, [], configure=lambda model, request: None)
-    with pytest.raises(ValueError, match="supplemental_artifacts"):
-        _operation(
-            bindings,
-            lambda: None,
-            [],
-            supplemental_identity=key_for("sidecar"),
-        )

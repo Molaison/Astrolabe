@@ -112,7 +112,8 @@ def _pair_confidence(
 
 
 @loss_registry.register(description="Mean predicted aligned error (PAE) score",
-                        optional_params=["normalize_factor", "selector", "left", "right"])
+                        optional_params=["normalize_factor", "selector", "left", "right"],
+                        result_scope="object")
 def pae(eval_result, normalize_factor=20, selector=None, *, selector_mode=None, left=None, right=None,
         selector_context=None, selector_protomers=None):
     return _pair_confidence(
@@ -122,7 +123,8 @@ def pae(eval_result, normalize_factor=20, selector=None, *, selector_mode=None, 
 
 
 @loss_registry.register(description="Mean predicted distance error (PDE) score",
-                        optional_params=["normalize_factor", "selector", "left", "right"])
+                        optional_params=["normalize_factor", "selector", "left", "right"],
+                        result_scope="object")
 def pde(eval_result, normalize_factor=20, selector=None, *, selector_mode=None, left=None, right=None,
         selector_context=None, selector_protomers=None):
     return _pair_confidence(
@@ -131,14 +133,14 @@ def pde(eval_result, normalize_factor=20, selector=None, *, selector_mode=None, 
     )
 
 
-@loss_registry.register(description="Mean predicted TM score")
+@loss_registry.register(description="Mean predicted TM score", result_scope="object", unit="unitless")
 def ptm(eval_result):
     """Calculate mean predicted TM score."""
     return {name: eval_result.confidence.mean("ptm", name) for name in eval_result.names}
 
 
 @loss_registry.register(description="Mean predicted LDDT score normalized to [0,1]",
-                        optional_params=["selector"])
+                        optional_params=["selector"], result_scope="object", unit="fraction")
 def plddt(eval_result, selector=None, *, selector_mode=None, selector_context=None, selector_protomers=None):
     """Calculate mean predicted LDDT score."""
     source, specs = resolve_confidence_selectors("plddt", {"selector_mode": selector_mode, "selector": selector})
@@ -154,7 +156,7 @@ def plddt(eval_result, selector=None, *, selector_mode=None, selector_context=No
     return {name: eval_result.confidence.mean("plddt", name) for name in eval_result.names}
 
 
-@loss_registry.register(description="Mean interfacial predicted TM score")
+@loss_registry.register(description="Mean interfacial predicted TM score", result_scope="object", unit="unitless")
 def iptm(eval_result):
     """Calculate mean interfacial predicted TM score."""
     return {name: eval_result.confidence.mean("iptm", name) for name in eval_result.names}
@@ -298,6 +300,8 @@ def _mean_summary_array(
         raise ValueError(
             f"{context}: expected {expected_ndim}D summary after averaging, got shape {tuple(averaged.shape)}."
         )
+    if not np.all(np.isfinite(averaged)):
+        raise ValueError(f"{context}: confidence summaries must be finite.")
     return averaged
 
 
@@ -322,6 +326,7 @@ def _mean_chain_pair_matrix(mats, *, context: str) -> np.ndarray:
     description="Binder chain interface pTM (Protenix chain_iptm definition: mean of chain_pair_iptm pairs involving binder chain)",
     optional_params=["binder_chain"],
     supports_oligomer_specific=True,
+    result_scope="object", unit="unitless",
 )
 def binder_iptm(eval_result, binder_chain: str | None = None):
     """
@@ -360,7 +365,9 @@ def binder_iptm(eval_result, binder_chain: str | None = None):
             vals = [float(averaged[b_idx, j]) for j in range(n) if j != b_idx]
             if vals:
                 by_chain_vals.append(float(np.mean(vals)))
-        scores[oligo_name] = float(np.mean(by_chain_vals)) if by_chain_vals else 0.0
+        if not by_chain_vals:
+            raise ValueError(f"Missing selected confidence values for {oligo_name!r}")
+        scores[oligo_name] = float(np.mean(by_chain_vals))
     return scores
 
 
@@ -369,6 +376,7 @@ def binder_iptm(eval_result, binder_chain: str | None = None):
     description="Mean chain-pair iPTM for the selected chain_a/chain_b pairs",
     required_params=["chain_a", "chain_b"],
     supports_oligomer_specific=True,
+    result_scope="object", unit="unitless",
 )
 def chain_pair_iptm(eval_result, chain_a, chain_b):
     scores: dict[str, float] = {}
@@ -388,7 +396,9 @@ def chain_pair_iptm(eval_result, chain_a, chain_b):
             context="chain_pair_iptm",
         )
         values = [float(averaged[left, right]) for left, right in pairs]
-        scores[oligo_name] = float(np.mean(values)) if values else 0.0
+        if not values:
+            raise ValueError(f"Missing selected confidence values for {oligo_name!r}")
+        scores[oligo_name] = float(np.mean(values))
     return scores
 
 
@@ -397,6 +407,7 @@ def chain_pair_iptm(eval_result, chain_a, chain_b):
     description="Binder chain pTM (from per-chain chain_ptm in AF3/Protenix summary_confidence)",
     optional_params=["binder_chain"],
     supports_oligomer_specific=True,
+    result_scope="object", unit="unitless",
 )
 def binder_ptm(eval_result, binder_chain: str | None = None):
     """
@@ -425,7 +436,9 @@ def binder_ptm(eval_result, binder_chain: str | None = None):
         if not b_indices:
             raise ValueError(f"Missing confidence observations, coordinates or selected chain values for {oligo_name!r}")
         vals = [float(averaged[b_idx]) for b_idx in b_indices if b_idx < n]
-        scores[oligo_name] = float(np.mean(vals)) if vals else 0.0
+        if not vals:
+            raise ValueError(f"Missing selected confidence values for {oligo_name!r}")
+        scores[oligo_name] = float(np.mean(vals))
     return scores
 
 
@@ -434,6 +447,7 @@ def binder_ptm(eval_result, binder_chain: str | None = None):
     description="Mean residue-level pLDDT over an explicitly configured target hotspot window",
     required_params=["target"],
     supports_oligomer_specific=True,
+    result_scope="object", unit="fraction",
 )
 def target_hotspot_plddt(eval_result, target):
     spec = _parse_target_hotspot_target(target)
@@ -458,7 +472,9 @@ def target_hotspot_plddt(eval_result, target):
                     f"length {len(arr)} for oligo {oligo_name!r}."
                 )
             selected_vals.extend(float(arr[pos - 1]) for pos in spec.positions)
-        scores[oligo_name] = float(np.mean(selected_vals)) if selected_vals else 0.0
+        if not selected_vals:
+            raise ValueError(f"Missing selected confidence values for {oligo_name!r}")
+        scores[oligo_name] = float(np.mean(selected_vals))
     return scores
 
 
@@ -476,6 +492,31 @@ cross_chain_keys = [
 ]
 
 
+def _chain_pair_matrices(eval_result, oligo_name, metric, *, cross_chain):
+    """Require complete square observations before selecting their diagonals."""
+    summaries = (eval_result.overall.chain_pair_metrics or {}).get(oligo_name) or {}
+    values = summaries.get(metric)
+    if values is None:
+        values = ()
+    matrices = [
+        np.asarray(value, dtype=float)
+        for value in values
+    ]
+    if not matrices:
+        raise ValueError(f"Missing {metric} observations for {oligo_name!r}")
+    shape = matrices[0].shape
+    minimum_size = 2 if cross_chain else 1
+    if (len(shape) != 2 or shape[0] != shape[1] or shape[0] < minimum_size
+            or any(matrix.shape != shape or not np.all(np.isfinite(matrix)) for matrix in matrices)):
+        raise ValueError(
+            f"{metric} requires finite square chain-pair observations with "
+            f"at least {minimum_size} chains for {oligo_name!r}"
+        )
+    return matrices
+
+
+# These wrappers forward raw chain summaries without converting producer units;
+# their overridable metric key also makes a fixed result unit inappropriate.
 for key in intra_chain_keys:
     chain_pair_key = key.replace("intra", "chain_pair")
 
@@ -483,16 +524,16 @@ for key in intra_chain_keys:
         name=key,
         description=f"Mean intra-chain {key.replace('_', ' ')} score",
         supports_oligomer_specific=True,
+        result_scope="object",
     )
     def intra_chain_loss(eval_result, _chain_pair_key=chain_pair_key):
         """Calculate mean intra-chain loss."""
-        chain_pair_scores = eval_result.overall.chain_pair_metrics or {}
         scores = {}
         for oligo_name in eval_result.names:
-            score_mats = (chain_pair_scores.get(oligo_name) or {}).get(_chain_pair_key)
-            if not score_mats:
-                raise ValueError(f"Missing {_chain_pair_key} observations for {oligo_name!r}")
-            first = np.asarray(score_mats[0], dtype=float)
+            score_mats = _chain_pair_matrices(
+                eval_result, oligo_name, _chain_pair_key, cross_chain=False,
+            )
+            first = score_mats[0]
             mask = np.eye(int(first.shape[0]), dtype=bool)
             scores[oligo_name] = float(
                 np.mean([np.asarray(s, dtype=float)[mask] for s in score_mats])
@@ -507,16 +548,16 @@ for key in cross_chain_keys:
         name=key,
         description=f"Mean cross-chain {key.replace('_', ' ')} score",
         supports_oligomer_specific=True,
+        result_scope="object",
     )
     def cross_chain_loss(eval_result, _chain_pair_key=chain_pair_key):
         """Calculate mean cross-chain loss."""
-        chain_pair_scores = eval_result.overall.chain_pair_metrics or {}
         scores = {}
         for oligo_name in eval_result.names:
-            score_mats = (chain_pair_scores.get(oligo_name) or {}).get(_chain_pair_key)
-            if not score_mats:
-                raise ValueError(f"Missing {_chain_pair_key} observations for {oligo_name!r}")
-            first = np.asarray(score_mats[0], dtype=float)
+            score_mats = _chain_pair_matrices(
+                eval_result, oligo_name, _chain_pair_key, cross_chain=True,
+            )
+            first = score_mats[0]
             mask = ~np.eye(int(first.shape[0]), dtype=bool)
             scores[oligo_name] = float(
                 np.mean([np.asarray(s, dtype=float)[mask] for s in score_mats])
@@ -849,11 +890,13 @@ def _ipsae_directional(
     pae_cutoff: float,
 ) -> float:
     if chain_a_idx.size == 0 or chain_b_idx.size == 0:
-        return 0.0
-    if pae.ndim != 2 or pae.shape[0] != pae.shape[1]:
-        return 0.0
+        raise ValueError("Pair confidence requires mapped residues in both chains")
+    if pae.ndim != 2 or pae.shape[0] != pae.shape[1] or not np.isfinite(pae).all():
+        raise ValueError("Pair confidence requires a finite square PAE matrix")
+    if int(np.min(chain_a_idx)) < 0 or int(np.min(chain_b_idx)) < 0:
+        raise ValueError("Pair confidence residue indices must be nonnegative")
     if int(np.max(chain_a_idx)) >= pae.shape[0] or int(np.max(chain_b_idx)) >= pae.shape[0]:
-        return 0.0
+        raise ValueError("Pair confidence PAE axes are shorter than the mapped structure")
 
     pae_sub = pae[np.ix_(chain_a_idx, chain_b_idx)]
     valid = pae_sub < float(pae_cutoff)
@@ -874,6 +917,7 @@ def _ipsae_directional(
     required_params=["chain_a", "chain_b"],
     optional_params=["pae_cutoff"],
     supports_oligomer_specific=True,
+    result_scope="object", unit="unitless",
 )
 def ipsae(eval_result, chain_a, chain_b, pae_cutoff: float = 10.0):
     """Compute IPsaE independently for each selected chain pair, then average.
@@ -946,6 +990,7 @@ def ipsae(eval_result, chain_a, chain_b, pae_cutoff: float = 10.0):
     required_params=["chain_a", "chain_b"],
     optional_params=["pae_cutoff"],
     supports_oligomer_specific=True,
+    result_scope="object", unit="unitless",
 )
 def ipsae_min(eval_result, chain_a, chain_b, pae_cutoff: float = 10.0):
     """Take the minimum of both directions and every selected chain pair."""
@@ -982,11 +1027,13 @@ def _pae_min_between_chains(
     pae: np.ndarray, *, chain_a_idx: np.ndarray, chain_b_idx: np.ndarray
 ) -> float:
     if chain_a_idx.size == 0 or chain_b_idx.size == 0:
-        return 0.0
-    if pae.ndim != 2 or pae.shape[0] != pae.shape[1]:
-        return 0.0
+        raise ValueError("Pair confidence requires mapped residues in both chains")
+    if pae.ndim != 2 or pae.shape[0] != pae.shape[1] or not np.isfinite(pae).all():
+        raise ValueError("Pair confidence requires a finite square PAE matrix")
+    if int(np.min(chain_a_idx)) < 0 or int(np.min(chain_b_idx)) < 0:
+        raise ValueError("Pair confidence residue indices must be nonnegative")
     if int(np.max(chain_a_idx)) >= pae.shape[0] or int(np.max(chain_b_idx)) >= pae.shape[0]:
-        return 0.0
+        raise ValueError("Pair confidence PAE axes are shorter than the mapped structure")
     sub_ab = pae[np.ix_(chain_a_idx, chain_b_idx)]
     sub_ba = pae[np.ix_(chain_b_idx, chain_a_idx)]
     return float(min(float(np.min(sub_ab)), float(np.min(sub_ba))))
@@ -997,6 +1044,7 @@ def _pae_min_between_chains(
     description="Minimum cross-chain PAE between chain_a and chain_b; target-group selectors are reduced per chain pair then averaged",
     required_params=["chain_a", "chain_b"],
     supports_oligomer_specific=True,
+    result_scope="object",
 )
 def pae_min(eval_result, chain_a: str, chain_b: str):
     """Compute cross-chain PAE minimum for a specified chain pair.
@@ -1095,7 +1143,9 @@ def pae_min(eval_result, chain_a: str, chain_b: str):
                     per_matrix_vals.append(float(np.mean(pair_vals)))
                 else:
                     per_matrix_vals.append(float(min(pair_vals)))
-        scores[oligo_name] = float(np.mean(per_matrix_vals)) if per_matrix_vals else 0.0
+        if not per_matrix_vals:
+            raise ValueError(f"Missing selected confidence values for {oligo_name!r}")
+        scores[oligo_name] = float(np.mean(per_matrix_vals))
 
     return scores
 
@@ -1106,6 +1156,7 @@ def pae_min(eval_result, chain_a: str, chain_b: str):
     required_params=["chain_a", "chain_b"],
     optional_params=["cutoff"],
     supports_oligomer_specific=True,
+    result_scope="object", unit="fraction",
 )
 def scaled_pae_min(eval_result, chain_a: str, chain_b: str, cutoff: float = 10.0):
     """Return a [0,1] score with scaling applied per target chain pair."""
@@ -1154,7 +1205,7 @@ def scaled_pae_min(eval_result, chain_a: str, chain_b: str, cutoff: float = 10.0
 
         raw = pae_min(eval_result, chain_a=chain_a, chain_b=chain_b).get(oligo_name)
         if raw is None:
-            scores[oligo_name] = 0.0
+            raise ValueError(f"Missing PAE minimum for {oligo_name!r}")
         else:
             scores[oligo_name] = float(np.clip(1.0 - (float(raw) / cutoff_val), 0.0, 1.0))
     return scores

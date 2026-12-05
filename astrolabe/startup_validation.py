@@ -37,6 +37,99 @@ _STAGE_FIELDS = frozenset({
     "negative_design_complexes", "evaluator", "active_loss_terms", "mutators",
     "mutator_weights", "transition_consistency_gate", "mutation_num", "_entrance",
 })
+
+
+def _check_evaluator_aggregation(cfg, errors):
+    from astrolabe.evaluators.aggregation import evaluator_aliases, scalar_aggregation_plan
+
+    stages = cfg.get("stages") or {}
+    if not isinstance(stages, Mapping):
+        return
+    default = stages.get("default") or {}
+    if not isinstance(default, Mapping):
+        return
+    section = cfg.get("evaluator") or {}
+    terms = section.get("evaluator_terms") or {} if isinstance(section, Mapping) else {}
+    if not isinstance(terms, Mapping):
+        return
+    for name, stage in stages.items():
+        if not isinstance(stage, Mapping):
+            continue
+        selection = stage.get("evaluator")
+        if selection is None:
+            selection = default.get("evaluator")
+        if selection is None:
+            continue
+        try:
+            aliases = evaluator_aliases(selection)
+            if len(aliases) > 1:
+                errors.append(
+                    f"stages.{name}.evaluator: multiple Evaluators are disabled because "
+                    "native backend and Loss consumer qualification has not passed; "
+                    "select one Evaluator, or [] for a sequence-only stage"
+                )
+                continue
+            if not aliases:
+                # Match StageManager._resolve_stage_state: explicit [] and None
+                # differ; active_loss_terms does not inherit; expression flags
+                # inherit by field presence, and nondefault acceptance does not.
+                effective_stage = dict(stage)
+                effective_stage["evaluator"] = []
+                for field in ("oligo", "mutators", "mutation_num"):
+                    effective_stage[field] = default.get(field) if stage.get(field) is None else stage[field]
+                effective_stage["oligo"] = [
+                    value[1:] if isinstance(value, str) and value.startswith(("-", "~")) else value
+                    for value in effective_stage["oligo"] or ()
+                ]
+                for field in _INHERITED_STAGE_EXPRESSIONS:
+                    effective_stage[field] = stage[field] if field in stage else default.get(field)
+                for field in ("acceptance_gate", "acceptance_threshold", "active_loss_terms"):
+                    effective_stage[field] = stage.get(field)
+                try:
+                    from astrolabe.candidate_sources import validate_sequence_only_stage
+                except ModuleNotFoundError as exc:
+                    if exc.name != "astrolabe.candidate_sources":
+                        raise
+                    errors.append(
+                        f"stages.{name}: empty evaluator selection requires astrolabe.candidate_sources."
+                        "validate_sequence_only_stage from evaluator-retirement integration"
+                    )
+                else:
+                    errors.extend(validate_sequence_only_stage(name, effective_stage, cfg.get("loss") or {}))
+                continue
+            if len(aliases) < 2:
+                continue
+            missing = [alias for alias in aliases if terms.get(alias) is None]
+            if missing:
+                errors.append(f"stages.{name}.evaluator: undefined/disabled evaluator aliases {missing}")
+            backends = {alias: str(terms[alias].get("_type", "")).strip().lower()
+                        if isinstance(terms.get(alias), Mapping) else None for alias in aliases}
+            scalar_aggregation_plan(backends, stage=name)
+            if stage.get("transition_consistency_gate") is not None:
+                errors.append(f"stages.{name}: multi-Evaluator transition consistency gate correspondence is unverified")
+            if cfg.get("post_eval_hooks"):
+                errors.append(f"stages.{name}: multi-Evaluator post-evaluation structure hooks require an explicit source and are unverified")
+            if cfg.get("explicit_core") is not None:
+                errors.append(f"stages.{name}.evaluator: multi-Evaluator explicit_core execution is unsupported")
+            oligomers = stage.get("oligo") or default.get("oligo") or []
+            active = stage.get("active_loss_terms")
+            loss_section = cfg.get("loss") or {}
+            loss_terms = loss_section.get("loss_terms") or {}
+            for loss_alias, term in loss_terms.items():
+                if term is None or active is not None and loss_alias not in active:
+                    continue
+                if not isinstance(term, Mapping):
+                    continue
+                if term.get("_type") not in {"plddt", "ptm"}:
+                    errors.append(f"stages.{name}: multi-Evaluator Loss {loss_alias!r} requires an unverified metric/object; only whole-protein plddt and ptm are supported")
+                elif term.get("selector") is not None or term.get("selector_mode") is not None:
+                    errors.append(f"stages.{name}: multi-Evaluator selected residue metrics are unverified")
+                elif loss_needs_sample_evidence(term, set(oligomers)):
+                    errors.append(f"stages.{name}: multi-Evaluator sample-level Loss {loss_alias!r} is unverified")
+        except (ValueError, TypeError, OmegaConfBaseException) as exc:
+            errors.append(str(exc))
+
+
 def _literal_names(path, decorator):
     """Built-in registry fallback; loaded runtime registrations take precedence."""
     names = set()
@@ -60,7 +153,10 @@ def _check_stage_metric_references(stages, expression_dependencies, qualified, e
             oligomers = default.get("oligo")
         if not isinstance(oligomers, (list, tuple)):
             return None
-        return (stage.get("evaluator") or default.get("evaluator"),
+        selection = stage.get("evaluator")
+        if selection is None:
+            selection = default.get("evaluator")
+        return (selection,
                 {value.removeprefix("-").removeprefix("~")
                  for value in oligomers if isinstance(value, str)})
 
@@ -87,7 +183,8 @@ def _check_stage_metric_references(stages, expression_dependencies, qualified, e
         for source, references in sources(expression, origin):
             for ref in references:
                 if not scopes or any(
-                    ref.alias == alias and ref.oligomer in oligomers
+                    ref.alias in (alias if isinstance(alias, (list, tuple)) else (alias,))
+                    and ref.oligomer in oligomers
                     for alias, oligomers in scopes
                 ):
                     continue
@@ -309,6 +406,11 @@ def validate_startup_config(
     except (TypeError, ValueError) as exc:
         errors.append(f"profiling: {exc}")
 
+    aggregation_errors = []
+    _check_evaluator_aggregation(cfg, aggregation_errors)
+    if aggregation_errors:
+        raise StartupValidationError("Startup configuration errors:\n- " + "\n- ".join(errors + aggregation_errors))
+
     reference_info = {}
     errors.extend(validate_task_config(
         cfg, raw=raw, resolve_environment=resolve_environment,
@@ -394,6 +496,8 @@ def validate_startup_config(
             errors.append(f"stages.{name}._entrance: required for nondefault stage")
         if name == "default":
             for key in ("evaluator", "mutators", "weighted_score_expression", "mutation_num"):
+                if key == "evaluator" and stage.get(key) == []:
+                    continue
                 if not stage.get(key) and stage.get(key) != 0:
                     errors.append(f"stages.default.{key}: required")
         if "mutation_num" in stage:
@@ -406,6 +510,13 @@ def validate_startup_config(
         for family in selected:
             stage_key = "mutators" if family == "mutator" else family
             aliases = stage.get(stage_key)
+            if family == "evaluator" and aliases is not None:
+                from astrolabe.evaluators.aggregation import evaluator_aliases
+
+                try:
+                    evaluator_aliases(aliases)
+                except ValueError as exc:
+                    errors.append(f"stages.{name}.evaluator: {exc}")
             aliases = aliases if isinstance(aliases, list) else [aliases]
             for alias in aliases:
                 if alias is not None:
@@ -432,7 +543,7 @@ def validate_startup_config(
             else:
                 for alias in aliases - set(enabled):
                     errors.append(f"{family}.enabled_aliases: stage-selected alias {alias!r} is disabled")
-                if family != "mutator" or not aliases:
+                if family == "evaluator" and not stages or family == "mutator" and not aliases:
                     aliases.update(enabled)
         for alias in sorted(aliases):
             if terms_by_family[family].get(alias) is None:
@@ -481,6 +592,8 @@ def validate_startup_config(
     active_loss_names = set()
     default_stage = stages.get("default") or {}
     default_evaluator_alias = default_stage.get("evaluator") if isinstance(default_stage, dict) else None
+    if isinstance(default_evaluator_alias, list):
+        default_evaluator_alias = default_evaluator_alias[0] if len(default_evaluator_alias) == 1 else None
     default_evaluator_kind = None
     if explicit_core_evaluator is not None:
         oligo = default_stage.get("oligo") if isinstance(default_stage, dict) else None
@@ -512,6 +625,14 @@ def validate_startup_config(
             errors.append(f"stages.*.active_loss_terms: unknown loss alias {alias!r}")
     for family, terms in terms_by_family.items():
         for alias, term in terms.items():
+            if (family == "evaluator" and isinstance(term, dict)
+                    and str(term.get("_type", "")).strip().lower() == "sequence"):
+                errors.append(
+                    f"evaluator.evaluator_terms.{alias}._type: sequence is retired; "
+                    "remove this evaluator term and set stages.<stage>.evaluator: [] "
+                    "for sequence-only Loss without structure prediction"
+                )
+                continue
             if family == "predocker":
                 if stages and alias not in active_predocker_aliases:
                     continue
@@ -521,7 +642,8 @@ def validate_startup_config(
                 if family == "predocker":
                     errors.append(f"predocker.predocker_terms.{alias}: null processor is not constructible")
                 continue
-            if family in selected and selected[family] and alias not in selected[family]:
+            if (family == "evaluator" and stages and alias not in selected[family]
+                    or family == "mutator" and selected[family] and alias not in selected[family]):
                 continue
             if family == "loss" and not all_losses and alias not in active_loss_names:
                 continue
@@ -987,6 +1109,11 @@ def validate_startup_config(
                 cfg.search.get("execution", {}),
                 alias=default_evaluator_alias,
                 kind=default_evaluator_kind,
+                options=next(
+                    (options for alias, _kind, _raw, options in active_evaluators
+                     if alias == default_evaluator_alias),
+                    {},
+                ),
             )
         validate_proposal_batch(
             raw, stages, terms_by_family["mutator"], terms_by_family["evaluator"],
