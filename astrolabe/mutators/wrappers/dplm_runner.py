@@ -32,6 +32,37 @@ def _terminate_process(proc: subprocess.Popen) -> None:
         pass
 
 
+class DPLMInitializerLease:
+    """Own the initializer daemon until it is transferred or closed once."""
+
+    def __init__(self, runner: "DPLMRunner") -> None:
+        self.runner = runner
+        self._cleanup_attempted = False
+        self._cleanup_error: BaseException | None = None
+
+    def transfer(self) -> "DPLMRunner":
+        if self.runner is None or self._cleanup_attempted:
+            raise RuntimeError("DPLM initializer ownership is no longer transferable")
+        runner = self.runner
+        self.runner = None
+        return runner
+
+    def shutdown(self) -> None:
+        if self._cleanup_error is not None:
+            raise self._cleanup_error
+        if self.runner is None:
+            return
+        if self._cleanup_attempted:
+            raise RuntimeError("DPLM initializer cleanup remains unresolved")
+        self._cleanup_attempted = True
+        try:
+            self.runner.shutdown()
+        except BaseException as error:
+            self._cleanup_error = error
+            raise
+        self.runner = None
+
+
 class DPLMRunner:
     """Thin wrapper that launches the external DPLM interpreter for sequence completion."""
 
