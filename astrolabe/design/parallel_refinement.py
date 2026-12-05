@@ -599,13 +599,15 @@ class ParallelRefinementOwner(DurableNativeRefinementOwner):
         )
         reference = self.data.put(prediction, _RAW_PREDICTION_CODEC)
         self.data.persist((reference,))
+        wrapped_evaluator = self.models.get().evaluator
+        evaluator = getattr(wrapped_evaluator, "value", wrapped_evaluator)
         self.spec.event(
             "prediction_import_received" if "root_prediction_import" in raw else "prediction_received",
             evaluation_id=job.id,
             worker_pid=raw["worker_pid"],
             worker_constructor_count=raw["constructor_count"],
             prediction_wall_s=raw["prediction_wall_s"],
-            inference_count=0 if "root_prediction_import" in raw else 1,
+            inference_count=0 if "root_prediction_import" in raw or evaluator is None else 1,
         )
         raw_dir = Path(raw["job_raw_dir"]).resolve()
         if not raw_dir.is_relative_to(worker_root):

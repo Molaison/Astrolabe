@@ -2237,10 +2237,12 @@ def run_configured_refinement(cfg: Any, repeat: RepeatRun) -> dict[str, Any]:
 
     with resource_session(_plain_mapping(run_cfg.get("execution"))) as resources:
         if search.execution_mode == "isolated" and resources is None:
-            terms = _plain_mapping(_plain_mapping(run_cfg.get("evaluator")).get("evaluator_terms"))
+            # The asset owner already resolved the static stage's selection.
+            # Inactive model terms must not block a CPU-only candidate lane.
             if any(
-                str(_plain_mapping(term).get("_type", "")).lower() != "dummy"
-                for term in terms.values() if term is not None
+                component.type.lower() != "dummy"
+                for component in selected_assets.components
+                if component.role.startswith("evaluator:")
             ):
                 raise ValueError(
                     "Isolated evaluator workers require a shared resource owner: "
