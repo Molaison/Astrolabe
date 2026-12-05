@@ -111,6 +111,34 @@ class StageUnit:
         self._has_prefix_early_stopping = "prefix_early_stopping" in source_dict
 
 
+@dataclass(frozen=True)
+class StageState:
+    """Resolved immutable view of the committed and executing stage.
+
+    During a consistency gate, ``stage_name`` remains the committed source while
+    ``execution_stage_name`` identifies the target whose evaluator and objective
+    are active. This keeps stage commits separate from gate execution.
+    """
+
+    stage_name: str
+    execution_stage_name: str
+    entrance_condition: str | None
+    evaluator_alias: str
+    oligos: tuple[str, ...]
+    ignored_complexes: tuple[str, ...]
+    negative_design_complexes: tuple[str, ...]
+    mutators: tuple[str, ...]
+    mutator_weights: tuple[float, ...] | None
+    weighted_score_expression: str
+    acceptance_gate: str | None
+    acceptance_threshold: str | None
+    early_stopping: str | None
+    prefix_early_stopping: str | None
+    active_loss_terms: tuple[str, ...] | None
+    mutation_num: int | float | str | None
+    transition_consistency_gate: TransitionConsistencyGateConfig | None
+
+
 class StageManager:
     def __init__(self, stage_args, *, loss_computer: "LossEngine", runtime_context=None):
         # Allow disabling stages via overlays by setting them to `null`.
@@ -192,6 +220,111 @@ class StageManager:
             )
         self.set_stage("default")
 
+    def _resolve_stage_state(
+        self, stage_name: str, *, execution_stage_name: str | None = None
+    ) -> StageState:
+        if stage_name not in self.stage_args:
+            raise ValueError(f"Stage '{stage_name}' does not exist.")
+        execution_name = execution_stage_name or stage_name
+        if execution_name not in self.stage_args:
+            raise ValueError(f"Stage '{execution_name}' does not exist.")
+        setting = self.stage_args[execution_name]
+        default = self.default_setting
+        oligos = setting.oligo if setting.oligo is not None else default.oligo
+        ignored = (
+            setting.ignored_complexes
+            if setting.ignored_complexes is not None
+            else default.ignored_complexes
+        )
+        negative = (
+            setting.negative_design_complexes
+            if setting.negative_design_complexes is not None
+            else default.negative_design_complexes
+        )
+        mutators = setting.mutators if setting.mutators is not None else default.mutators
+        weights = setting.mutator_weights
+        if setting.mutators is None and weights is None:
+            weights = default.mutator_weights
+        if execution_name == "default":
+            acceptance_gate = default.acceptance_gate
+            acceptance_threshold = default.acceptance_threshold
+        else:
+            acceptance_gate = (
+                setting.acceptance_gate if setting._has_acceptance_gate else None
+            )
+            acceptance_threshold = (
+                setting.acceptance_threshold
+                if setting._has_acceptance_threshold
+                else None
+            )
+        return StageState(
+            stage_name=stage_name,
+            execution_stage_name=execution_name,
+            entrance_condition=setting._entrance,
+            evaluator_alias=setting.evaluator or default.evaluator,
+            oligos=tuple(oligos or ()),
+            ignored_complexes=tuple(ignored or ()),
+            negative_design_complexes=tuple(negative or ()),
+            mutators=tuple(mutators or ()),
+            mutator_weights=None if weights is None else tuple(weights),
+            weighted_score_expression=(
+                setting.weighted_score_expression
+                if setting._has_weighted_score_expression
+                else default.weighted_score_expression
+            ),
+            acceptance_gate=acceptance_gate,
+            acceptance_threshold=acceptance_threshold,
+            early_stopping=(
+                setting.early_stopping
+                if setting._has_early_stopping
+                else default.early_stopping
+            ),
+            prefix_early_stopping=(
+                setting.prefix_early_stopping
+                if setting._has_prefix_early_stopping
+                else default.prefix_early_stopping
+            ),
+            active_loss_terms=(
+                None
+                if setting.active_loss_terms is None
+                else tuple(setting.active_loss_terms)
+            ),
+            mutation_num=(
+                setting.mutation_num
+                if setting.mutation_num is not None
+                else default.mutation_num
+            ),
+            transition_consistency_gate=setting.transition_consistency_gate,
+        )
+
+    @property
+    def stage_state(self) -> StageState:
+        execution_name = (
+            self.transition_consistency_gate_context.target_stage
+            if self.transition_consistency_gate_context is not None
+            else self.current_stage
+        )
+        return self._resolve_stage_state(
+            self.current_stage, execution_stage_name=execution_name
+        )
+
+    def state_for_stage(self, stage_name: str) -> StageState:
+        """Resolve a target stage without mutating the active stage."""
+        return self._resolve_stage_state(stage_name)
+
+    def _configure_loss_for_state(self, state: StageState) -> None:
+        self.loss_computer.setup(
+            state.weighted_score_expression,
+            state.early_stopping,
+            state.acceptance_threshold,
+            state.acceptance_gate,
+            prefix_early_stopping=state.prefix_early_stopping,
+            active_loss_terms=(
+                None if state.active_loss_terms is None else list(state.active_loss_terms)
+            ),
+            stage_state=state,
+        )
+
     def set_stage(self, stage_name: str) -> None:
         """Set the current stage to a new stage."""
         if stage_name not in self.stage_names:
@@ -206,19 +339,11 @@ class StageManager:
         self.current_setting = self.stage_args[stage_name]
         self.clear_transition_consistency_gate()
         self._sync_design_complexes()
-        self.loss_computer.setup(
-            self.current_weighted_score_expression,
-            self.current_early_stopping,
-            self.current_acceptance_threshold,
-            self.current_acceptance_gate,
-            prefix_early_stopping=self.current_prefix_early_stopping,
-            active_loss_terms=self.current_active_loss_terms,
-        )
+        self._configure_loss_for_state(self.stage_state)
         self._apply_mutation_num()
-        mutator_aliases = list(
-            self.current_setting.mutators or self.default_setting.mutators or []
-        )
-        evaluator_alias = self.current_setting.evaluator or self.default_setting.evaluator
+        state = self.stage_state
+        mutator_aliases = list(state.mutators)
+        evaluator_alias = state.evaluator_alias
         logging.info(
             build_stage_enter_message(
                 stage_name=self.current_stage,
@@ -289,11 +414,7 @@ class StageManager:
     @property
     def current_oligo(self) -> List[str]:
         """Get the current oligo for the current stage."""
-        stage_setting = self.execution_setting
-        if stage_setting.oligo is None:
-            return self.default_setting.oligo
-
-        return stage_setting.oligo
+        return list(self.stage_state.oligos)
 
     @property
     def all_oligos(self) -> List[str]:
@@ -311,20 +432,12 @@ class StageManager:
     @property
     def current_ignored_complexes(self) -> List[str]:
         """Get the current ignored complexes for the current stage."""
-        stage_setting = self.execution_setting
-        if stage_setting.ignored_complexes is None:
-            return self.default_setting.ignored_complexes
-
-        return stage_setting.ignored_complexes
+        return list(self.stage_state.ignored_complexes)
 
     @property
     def current_negative_design_complexes(self) -> List[str]:
         """Get the negative-design complexes for the current stage."""
-        stage_setting = self.execution_setting
-        if stage_setting.negative_design_complexes is None:
-            return self.default_setting.negative_design_complexes
-
-        return stage_setting.negative_design_complexes
+        return list(self.stage_state.negative_design_complexes)
 
     def _sync_design_complexes(self) -> None:
         self.runtime_context.current_run_state.ignored_complexes = self.current_ignored_complexes
@@ -333,15 +446,12 @@ class StageManager:
     @property
     def current_weighted_score_expression(self) -> str:
         """Get the current weighted score expression for the current stage."""
-        stage_setting = self.execution_setting
-        if not stage_setting._has_weighted_score_expression:
-            return self.default_setting.weighted_score_expression
-
-        return stage_setting.weighted_score_expression
+        return self.stage_state.weighted_score_expression
 
     @property
     def current_active_loss_terms(self) -> List[str] | None:
-        return self.execution_setting.active_loss_terms
+        terms = self.stage_state.active_loss_terms
+        return None if terms is None else list(terms)
 
     @property
     def execution_setting(self) -> StageUnit:
@@ -495,14 +605,7 @@ class StageManager:
         self.current_transition_input_scores = input_scores
         self.transition_consistency_gate_attempts = attempts
         self._sync_design_complexes()
-        self.loss_computer.setup(
-            self.current_weighted_score_expression,
-            self.current_early_stopping,
-            self.current_acceptance_threshold,
-            self.current_acceptance_gate,
-            prefix_early_stopping=self.current_prefix_early_stopping,
-            active_loss_terms=self.current_active_loss_terms,
-        )
+        self._configure_loss_for_state(self.stage_state)
         self._apply_mutation_num()
 
     def record_transition_consistency_gate_failure(self) -> bool:
@@ -535,14 +638,7 @@ class StageManager:
             )
         self.clear_transition_consistency_gate()
         self._sync_design_complexes()
-        self.loss_computer.setup(
-            self.current_weighted_score_expression,
-            self.current_early_stopping,
-            self.current_acceptance_threshold,
-            self.current_acceptance_gate,
-            prefix_early_stopping=self.current_prefix_early_stopping,
-            active_loss_terms=self.current_active_loss_terms,
-        )
+        self._configure_loss_for_state(self.stage_state)
         self._apply_mutation_num()
         return rollback_scores
 
@@ -598,17 +694,20 @@ class StageManager:
             return self.resolve_transition_consistency_gate_evaluator_instance(
                 self.transition_consistency_gate_context.target_stage
             )
-        return self.resolve_stage_evaluator_instance(self.execution_setting)
+        alias = self.stage_state.evaluator_alias
+        try:
+            return self.runtime_context.components.evaluators[alias]
+        except KeyError as exc:
+            available = sorted((self.runtime_context.components.evaluators or {}).keys())
+            raise ValueError(
+                "Stage references an unknown/disabled evaluator alias "
+                f"{alias!r}. Available evaluators: {available}. "
+                "Fix by defining it under `evaluator.evaluator_terms` (stages reference those aliases)."
+            ) from exc
 
     def _mutator_aliases_and_weights(self):
-        stage_setting = self.execution_setting
-        mutator_names = stage_setting.mutators
-        weights = stage_setting.mutator_weights
-        if stage_setting.mutators is None:
-            mutator_names = self.default_setting.mutators or []
-            if weights is None:
-                weights = self.default_setting.mutator_weights
-        return mutator_names, weights
+        state = self.stage_state
+        return list(state.mutators), state.mutator_weights
 
     @property
     def has_explicit_mutator_weights(self):
@@ -654,48 +753,25 @@ class StageManager:
     @property
     def current_acceptance_threshold(self) -> str | None:
         """Get the current acceptance threshold for the current stage."""
-        stage_setting = self.execution_setting
-        if stage_setting is self.default_setting:
-            return self.default_setting.acceptance_threshold
-        if not stage_setting._has_acceptance_threshold:
-            return None
-
-        return stage_setting.acceptance_threshold
+        return self.stage_state.acceptance_threshold
 
     @property
     def current_acceptance_gate(self) -> str | None:
         """Get the hard acceptance gate for the current stage."""
-        stage_setting = self.execution_setting
-        if stage_setting is self.default_setting:
-            return self.default_setting.acceptance_gate
-        if not stage_setting._has_acceptance_gate:
-            return None
-
-        return stage_setting.acceptance_gate
+        return self.stage_state.acceptance_gate
 
     @property
     def current_early_stopping(self) -> str:
         """Get the current early stopping condition for the current stage."""
-        stage_setting = self.execution_setting
-        if not stage_setting._has_early_stopping:
-            return self.default_setting.early_stopping
-
-        return stage_setting.early_stopping
+        return self.stage_state.early_stopping
 
     @property
     def current_prefix_early_stopping(self) -> str | None:
         """Get the prefix-history early stopping condition for the current stage."""
-        stage_setting = self.execution_setting
-        if not stage_setting._has_prefix_early_stopping:
-            return self.default_setting.prefix_early_stopping
-
-        return stage_setting.prefix_early_stopping
+        return self.stage_state.prefix_early_stopping
 
     def _resolve_stage_mutation_value(self):
-        raw_value = self.execution_setting.mutation_num
-        if raw_value is None:
-            raw_value = self.default_setting.mutation_num
-        return raw_value
+        return self.stage_state.mutation_num
 
     def _apply_mutation_num(self):
         raw_value = self._resolve_stage_mutation_value()
@@ -718,8 +794,8 @@ class StageManager:
         for stage_name in self.stage_names[current_index + 1 :]:
             if stage_name == "default":
                 continue
-            args = self.stage_args[stage_name]
-            entrance_condition = args._entrance
+            target_state = self.state_for_stage(stage_name)
+            entrance_condition = target_state.entrance_condition
             try:
                 score_context_for_expressions = getattr(
                     loss_computer, "score_context_for_expressions", None
@@ -761,7 +837,7 @@ class StageManager:
                 )
             except Exception as e:
                 missing_vars = _extract_missing_var_names(e)
-                stage_oligos = set(getattr(args, "oligo", None) or [])
+                stage_oligos = set(target_state.oligos)
                 if missing_vars and stage_oligos and missing_vars.issubset(stage_oligos):
                     logging.debug(
                         "Skip stage entrance for %s; missing vars %s are expected before stage oligos %s exist.",
