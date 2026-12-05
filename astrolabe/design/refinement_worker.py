@@ -771,7 +771,7 @@ def read_raw_receipt(data_root, output_root, task):
 
 
 def initializer(config_yaml: str, data_root: str, assemblies: tuple[str, ...], state: str,
-                output_root: str, role: str = "combined") -> None:
+                output_root: str, role: str = "combined", readiness_barrier=None) -> None:
     """Initialize once through a multiprocessing ``spawn`` pool initializer."""
     global _WORKER
     if _WORKER is not None and not _WORKER.closed:
@@ -781,6 +781,11 @@ def initializer(config_yaml: str, data_root: str, assemblies: tuple[str, ...], s
         os.environ["JAX_PLATFORMS"] = "cpu"
         os.environ["GH_CUDA_PREINITIALIZE"] = "0"
     _WORKER = _Worker(config_yaml, data_root, assemblies, state, output_root, role)
+    if readiness_barrier is not None:
+        # No readiness task can succeed while another resident is still
+        # initializing. An initializer failure breaks the existing pool, which
+        # also terminates peers waiting here; it never authorizes a retry.
+        readiness_barrier.wait()
 
 
 def ready() -> dict[str, Any]:

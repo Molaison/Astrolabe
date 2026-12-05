@@ -712,6 +712,7 @@ def run_parallel_native_refinement(
         raise ValueError("score_workers must be a positive integer")
     context = mp.get_context("spawn")
     score_pool = None
+    score_readiness = None
     handoff = None
     owner = None
     try:
@@ -719,9 +720,10 @@ def run_parallel_native_refinement(
         share_models = model_sharing == "shared" and not root_score_only
         if share_models:
             role = "prediction"
+            score_readiness = context.Barrier(score_workers)
             score_pool = ProcessPoolExecutor(
                 max_workers=score_workers, mp_context=context, initializer=initialize,
-                initargs=(*initargs, "score"),
+                initargs=(*initargs, "score", score_readiness),
             )
             # Spawn every CPU resident before bootstrap/model load, but do not
             # wait for readiness on the GPU critical path.
@@ -784,6 +786,20 @@ def run_parallel_native_refinement(
                     runtime.data.get(persisted.state, codec), request=None, report=False,
                 )
             with _shared_models(owner, share_models):
+                if score_pool is not None:
+                    # Keep CPU initialization parallel with model bootstrap, but
+                    # never issue candidates into an unusable Score pool. The
+                    # initializer barrier covers every resident, even if one
+                    # process consumes several of these short readiness tasks.
+                    try:
+                        with span("pipeline.score_ready", workers=score_workers):
+                            for future in warm:
+                                future.result()
+                    except Exception as error:
+                        raise RuntimeError(
+                            "CPU Score initialization failed before candidate dispatch; "
+                            "inspect the worker startup traceback and repair its runtime"
+                        ) from error
                 final = Astrolabe(ControlRun(
                     policy, owner, initial, runtime, codec,
                     branch_codec(BranchAction), branch_codec(BranchEvent),
@@ -791,6 +807,10 @@ def run_parallel_native_refinement(
             owner.checkpoint(final, request=None, report=False)
             return NativeRefinementResult(final.frontier, final, owner)
     finally:
+        if score_readiness is not None:
+            # Startup may stop before every resident was spawned. Release any
+            # initialized peers before waiting for the existing pool to close.
+            score_readiness.abort()
         if owner is not None:
             owner.proposal_pool.close()
         if handoff is not None:
