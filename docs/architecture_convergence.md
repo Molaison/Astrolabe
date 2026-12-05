@@ -4353,3 +4353,17 @@ integrated main. B1/B3/B4, D1/D2, E1/E5 and F1–F5 pass for this configuration
 boundary only. No model was run; the prior RNA Score `OutcomeUnknown` and raw
 structure path remain unresolved. Commands and Gates:
 `/tmp/astrolabe-4o9-beam-config-f101-evidence/15_verification.json`.
+
+### CPU Beam selected-resource preflight (Astrolabe-4o9.5)
+
+`main@fbbbbe53` uses the existing selected-component manifest for isolated
+Beam resource preflight; an unselected ESMFold term no longer blocks an
+`evaluator: []` CPU stage. The isolated result event reports zero inference
+for a no-Evaluator candidate. In the real f101 CPU CLI, seed 17 and the
+original budget produced three evaluated candidates and four proposals;
+candidate identities, seeds, Loss and final Beam matched the valid baseline.
+Actually selecting ESMFold still requires a shared resource owner. The same
+three-candidate workflow also completed on integrated main. A6, B1/B3/B4,
+C6, D1/D6, E1/E2/E5 and F1–F5 pass only for this CPU boundary. GPU overlap,
+concurrent inference and unknown recovery are not established. Evidence:
+`/tmp/astrolabe-4o9-cpu-beam-evidence/12_delivery.md`.
