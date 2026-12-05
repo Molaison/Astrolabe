@@ -17,11 +17,12 @@ import json
 import logging
 import math
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from astrolabe.evaluators.contract import CoreProjectionRejected
 
 from . import coordinator
-from .legacy import LEGACY_REFERENCE_CODECS, scores_to_evidence, translate_legacy_state
+from .legacy import LEGACY_REFERENCE_CODECS, translate_legacy_state
 from .operations import Components, operation
 from .owner import SCIENTIFIC_OWNER
 from .runtime import ContractConflict, Runtime
@@ -29,6 +30,9 @@ from .store import DataStore
 from .types import (
     Assessment, Blob, Continuation, Dependency, Scored, TrialOutcome, key_for, manifest,
 )
+
+if TYPE_CHECKING:
+    from astrolabe.evaluators.scores import Scores
 
 
 _ACTIVE = ContextVar("astrolabe_native_scientific_composition", default=None)
@@ -106,10 +110,10 @@ def _translate(stage_manager, data):
     return translate_legacy_state(assemblies=stage_manager.all_oligos, data=data)
 
 
-def _project(scores, translation, data, decisions, stage_manager, history, *,
+def _project(scores: Scores, translation, data, decisions, stage_manager, history, *,
              process_resource=None, checkpoint=None):
     candidate = translation.candidate
-    evidence = scores_to_evidence(scores, translation.system, candidate, data,
+    evidence = scores.to_evidence(translation.system, candidate, data,
         state=translation.state, process_resource=process_resource)
     # Decisions already computed this value under the active objective. A
     # projection must not call the loss or draw acceptance RNG a second time.

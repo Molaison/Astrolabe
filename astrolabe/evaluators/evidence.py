@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
     import numpy as np
 
-    from astrolabe.core.folding_input import Input
+    from astrolabe.core.folding_input import CoreInput
     from astrolabe.evaluators.contract import CoreEvaluation, SampleKey, StatePrediction
     from astrolabe.evaluators.scores import Scores
     from astrolabe.selectors.selection import Site
@@ -159,6 +159,8 @@ def bind_sample_loss_evidence(
     can replace the evaluator's public path. Replay callers supply an immutable
     archive and are responsible for keeping it available during scoring.
     """
+    from astrolabe.evaluators.contract import SampleKey
+
     by_state = {item.oligomer: item for item in observations}
     if len(by_state) != len(observations) or set(by_state) != set(core.scores.names):
         raise ValueError("Sample loss evidence does not match the dispatched states")
@@ -173,6 +175,10 @@ def bind_sample_loss_evidence(
             raise ValueError(f"Unexpected or duplicate sample evidence for {state!r}")
         samples = []
         for sample_index, sample in enumerate(prediction.samples):
+            if (not isinstance(sample.key, SampleKey)
+                    or not isinstance(sample.key.native_id, str) or not sample.key.native_id
+                    or (sample.key.seed is not None and type(sample.key.seed) is not int)):
+                raise ValueError(f"{state!r}: invalid native sample identity")
             path = sample.structure
             if path is not None:
                 source = Path(path).resolve()
@@ -180,6 +186,8 @@ def bind_sample_loss_evidence(
                     raise ValueError(f"{state!r} {sample.key}: sample coordinate path is not unique")
                 source_paths.add(source)
                 if root is not None and not source.is_relative_to(root):
+                    # Indices allocate paths within this snapshot. The sample
+                    # retains its backend-provided key through the copy.
                     target = root / f"state-{state_index}-sample-{sample_index}{source.suffix}"
                     copyfile(source, target)
                     sample = replace(sample, structure=target)
@@ -187,13 +195,13 @@ def bind_sample_loss_evidence(
         evidence[state] = SampleLossEvidence(
             core.request_id, by_state[state], replace(prediction, samples=tuple(samples)), coordinates,
         )
-    core.scores.sample_loss_evidence = evidence
     producers = {origin.producer for origin in core.scores.origins.values() if origin.producer is not None}
     core.scores.bind_predictions(
         tuple(item.prediction for item in evidence.values()),
         producer=next(iter(producers)) if len(producers) == 1 else None,
         request_id=core.request_id,
     )
+    core.scores.sample_loss_evidence = evidence
     return core.scores
 
 
@@ -321,8 +329,13 @@ def _published_pae(
     try:
         order = (getattr(result, "residue_order", None) or {}).get(oligomer)
         if order is not None:
-            matrices = (result.pae or {}).get(oligomer, ())
-            if len(matrices) != 1 or len((result.plddt or {}).get(oligomer, ())) > 1:
+            matrices = result.residue_pair.values("pae", oligomer)
+            if matrices is None:
+                matrices = result.overall.values("pae", oligomer)
+            plddt = result.per_residue.values("plddt", oligomer)
+            if plddt is None:
+                plddt = result.overall.values("plddt", oligomer)
+            if matrices is None or len(matrices) != 1 or len(plddt or ()) > 1:
                 return None
             import numpy as np
 
@@ -410,7 +423,7 @@ class CandidateGroup:
     origin_id: int | str | None = None
 
 
-def observe_evaluation_inputs(inputs: Mapping[str, Input]) -> tuple[InputObservation, ...]:
+def observe_evaluation_inputs(inputs: Mapping[str, CoreInput]) -> tuple[InputObservation, ...]:
     """Capture dispatch inputs before the evaluator can mutate them."""
     return tuple(
         InputObservation(
@@ -442,7 +455,7 @@ def attach_evaluation_records(
     not claim that path identifies the candidate or any particular sample.
     HiPAE consumers opt in to capturing the native PAE axis and its provenance.
     """
-    paths = result.complex_paths or {}
+    paths = result.artifacts.structures or {}
     records = []
     for observation in observations:
         oligo = observation.oligomer
@@ -470,7 +483,7 @@ def attach_evaluation_records(
         # earlier ones or the canonical result partially annotated.
         group = CandidateGroup(
             candidate_paths=tuple(
-                tuple((name, Path(path)) for name, path in candidate.complex_paths.items())
+                tuple((name, Path(path)) for name, path in candidate.artifacts.structures.items())
                 for candidate in candidates
             ),
             invocation_ids=(invocation_id,),
@@ -601,18 +614,21 @@ def merge_evidence_metadata(
         sample_evidence.update(getattr(result, "sample_loss_evidence", {}))
         confidence_raws.update(getattr(result, "default_confidence_raws", {}))
         order = getattr(result, "residue_order", {})
-        for metric in ("plddt", "pae", "pde"):
-            for assembly in getattr(result, metric, None) or {}:
-                # Legacy numerical fields use the last supplied value per metric
-                # and assembly. Never carry a previous producer's axis over it.
-                residue_axes.setdefault(assembly, {})[metric] = order.get(assembly)
+        for metric, detailed_scope in (("plddt", result.per_residue),
+                                       ("pae", result.residue_pair),
+                                       ("pde", result.residue_pair)):
+            for scope in (result.overall, detailed_scope):
+                for assembly in scope.metrics.get(metric) or {}:
+                    # Keep residue order with the publication that supplied
+                    # the evaluation-view metric for this assembly.
+                    residue_axes.setdefault(assembly, {})[metric] = order.get(assembly)
         if result.candidate_groups:
             groups.extend(result.candidate_groups)
         elif result.candidate_scores:
             ids = tuple(dict.fromkeys(record.invocation_id for record in result.evaluation_records or ()))
             groups.append(CandidateGroup(
                 candidate_paths=tuple(tuple((name, Path(path)) for name, path in
-                                            candidate.complex_paths.items())
+                                            candidate.artifacts.structures.items())
                                       for candidate in result.candidate_scores),
                 invocation_ids=ids,
             ))
