@@ -4133,10 +4133,13 @@ the current resolver looks under `raw_model_results/alphafold3`. This is a
 diagnosed path mismatch, not proof that an arbitrary file can be substituted.
 
 Uplift reports the outer attempt terminal/failed, while the internal Score
-request remains unknown. At the last observation the qualification queue was
-alive with no listed resources; no retry, cancellation, or acceptance was
-performed after the unknown result. The original owner and evidence must be
-reconciled before any replay. Receipts, configuration and queue observation:
+request remains unknown. After confirming no running Uplift tasks or held
+queue resources, the two queues created for this qualification were drained
+using the native `uplift queue --stop` command; both subsequently reported
+`alive=false` and `resources={}` in `13_queue_closed.json`. Draining did not
+reconcile the internal Score request. No retry or acceptance was performed
+after the unknown result; the original owner and evidence must be reconciled
+before any replay. Receipts, configuration and queue observation:
 `/tmp/astrolabe-4o9-rna-parent-f101-evidence/`, run
 `d3fdb4f5f2014e1ba0d5b9ff43f7c75f`, attempt
 `bd62b7fe957c4f30812125e78ae14b6e`. B4/C6/D1 PASS only for the fixed
