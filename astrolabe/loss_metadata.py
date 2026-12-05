@@ -76,11 +76,12 @@ class LossSpec:
     optional_params: tuple[str, ...]
     description: str
     supports_oligomer_specific: bool
+    result_scope: str | None = None
 
 
 _REGISTRATION_FIELDS = (
     "name", "params", "required_params", "optional_params", "description",
-    "supports_oligomer_specific",
+    "supports_oligomer_specific", "result_scope",
 )
 _INJECTED_ARGUMENTS = {"eval_result", "runtime_config", "oligo2complex"}
 
@@ -218,5 +219,6 @@ def loss_index() -> Mapping[str, LossSpec]:
             specs[name] = LossSpec(
                 required, optional, options.get("description", ""),
                 options.get("supports_oligomer_specific", False),
+                options.get("result_scope"),
             )
     return MappingProxyType(specs)

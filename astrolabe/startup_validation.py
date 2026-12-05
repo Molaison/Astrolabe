@@ -565,9 +565,14 @@ def validate_startup_config(
         evaluator_names.update(registry_module.EvaluatorRegistry.list_available())
     source_losses = loss_index()
     loss_names = set(source_losses)
+    loss_result_scopes = {name: metadata.result_scope for name, metadata in source_losses.items()}
     losses_module = sys.modules.get("astrolabe.losses.base")
     if losses_module is not None:
         loss_names.update(losses_module.loss_registry.valid_losses)
+        loss_result_scopes.update({
+            name: losses_module.loss_registry.get_metadata(name).result_scope
+            for name in losses_module.loss_registry.valid_losses
+        })
     mutator_names = _literal_names(Path(__file__).parent / "mutators" / "base.py", "register_mutator_factory")
     mutator_module = sys.modules.get("astrolabe.mutators.registry")
     if mutator_module is not None:
@@ -819,6 +824,7 @@ def validate_startup_config(
                 if losses_module is not None and kind in losses_module.loss_registry.valid_losses:
                     metadata = losses_module.loss_registry.get_metadata(kind)
                 if metadata is not None:
+                    loss_result_scopes[alias] = metadata.result_scope
                     errors.extend(loss_parameter_errors(
                         resolved, path=path, kind=kind, required=metadata.required_params,
                         optional=metadata.optional_params,
@@ -1036,6 +1042,7 @@ def validate_startup_config(
         loss_names=set(active_losses) | loss_names, oligomers=oligos,
         protomers=(reference_info.get("protomers") or raw.get("seqs") or {}),
         metric_references=qualified_references, extra_expressions=extra_expressions,
+        loss_result_scopes=loss_result_scopes,
         runtime_symbols=REFERENCE_SCORE_SYMBOLS if raw.get("reference_selection") else (),
         decision_symbols=mutator_selector_expression_symbols(
             selected["mutator"], raw.get("seqs") or {}, raw.get("per_residue_scores") or {},

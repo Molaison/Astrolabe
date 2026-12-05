@@ -390,7 +390,7 @@ def _annotation_types(annotation):
 def validate_score_expressions(*, stages, expression_terms, loss_names, oligomers,
                                protomers, metric_references, extra_expressions=(),
                                runtime_symbols=(), decision_symbols=(), invalid_paths=(),
-                               required_loss_parameters=None):
+                               required_loss_parameters=None, loss_result_scopes=None):
     """Traverse effective score consumers and their derived Loss dependencies."""
     from astrolabe.evaluation_metric_reference import score_expression_contract
     from astrolabe.stage_config import (
@@ -418,6 +418,12 @@ def validate_score_expressions(*, stages, expression_terms, loss_names, oligomer
         if loss in (required_loss_parameters or {}):
             required = ", ".join(sorted(required_loss_parameters[loss]))
             raise ValueError(f"Loss {loss!r} requires configured parameters ({required}); define loss.loss_terms.{loss}")
+        if (len(parts) == 2 and parts[0] in oligomers
+                and (loss_result_scopes or {}).get(loss) == "aggregate"):
+            raise ValueError(
+                f"Loss term {loss!r} is aggregate-only; use {loss} instead of {name}. "
+                "It was not measured independently per complex."
+            )
         if name in names or name in metrics or name in {"math.pi", "math.e", "math.tau", "np.pi", "np.e"}:
             if name in {"step", "iteration", "prefix_steps"} or name.endswith("_length"):
                 return INTEGER
