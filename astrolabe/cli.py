@@ -4417,6 +4417,8 @@ def _cmd_refold_run(ns: argparse.Namespace) -> int:
         _print_core_refold_counts(summary)
         if summary.get("failure_report"):
             print(f"failure_report: {summary['failure_report']}")
+        for failure in summary.get("preview_failures", []):
+            print(f"preview_failure: {json.dumps(failure, sort_keys=True)}")
     return 0
 
 
@@ -5615,7 +5617,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     refrun_p.add_argument(path_options.CONFIG_YAML, default=None, help="Optional external YAML/config.yaml to reuse for evaluator settings instead of each manifest item src_config.")
     refrun_p.add_argument("--workers", type=int, default=1, help="Number of refold worker processes over run groups (default: 1).")
-    refrun_p.add_argument("--dry-run", action="store_true", help="Validate and count work without running models.")
+    refrun_p.add_argument("--dry-run", action="store_true", help="Validate and count work without running models or writing output files.")
     cli_defs.add_output_format_argument(refrun_p)
     cli_defs.set_handler(refrun_p, _cmd_refold_run, requirements=_refold_requirements)
 

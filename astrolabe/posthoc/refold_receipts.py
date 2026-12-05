@@ -526,6 +526,29 @@ class RefoldReceiptSlot:
         return self.directory / "sample_evidence"
 
     @contextmanager
+    def read_lock(self) -> Iterator[None]:
+        """Inspect a preview without creating a slot or refreshing its lock file.
+
+        A missing lock is only a preview snapshot, never dispatch admission.
+        Execution always acquires the ordinary exclusive lock and rechecks.
+        """
+        try:
+            descriptor = os.open(self.lock_path, os.O_RDONLY)
+        except FileNotFoundError:
+            yield
+            return
+        try:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise RefoldReceiptConflict(
+                    f"Refold slot lock is held: {self.lock_path}"
+                ) from exc
+            yield
+        finally:
+            os.close(descriptor)
+
+    @contextmanager
     def lock(self) -> Iterator[None]:
         self.directory.mkdir(parents=True, exist_ok=True)
         key = str(self.lock_path)

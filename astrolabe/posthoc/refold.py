@@ -1732,7 +1732,8 @@ def run_refold(
     evaluator_backends = refold_backends.refold_backend_names(evaluators)
     manifest_jsonl = Path(manifest_jsonl).expanduser().resolve()
     out_root = Path(out_root).expanduser().resolve()
-    out_root.mkdir(parents=True, exist_ok=True)
+    if not dry_run:
+        out_root.mkdir(parents=True, exist_ok=True)
     maps = _parse_path_maps(list(path_map))
     if relpath_base is not None:
         relpath_base = Path(relpath_base).expanduser().resolve()
@@ -1794,7 +1795,7 @@ def run_refold(
         rec = {
             "task": str(it.get("task", "")),
             "run": str(it.get("run", "")),
-            "step": int(it.get("step", -1) or -1),
+            "step": int(it["step"]) if it.get("step") is not None else -1,
             "oligo": str(it.get("oligo", "")),
             "reason": reason,
             "src_run_dir": str(it.get("src_run_dir", "")),
@@ -1866,9 +1867,10 @@ def run_refold(
         } if requested_core_backends else set()
         dst_run_name = group.output_run_name
         dst_run_dir = out_root / sanitize_token(task) / dst_run_name
-        dst_run_dir.mkdir(parents=True, exist_ok=True)
-        (dst_run_dir / "raw_model_results").mkdir(parents=True, exist_ok=True)
-        (dst_run_dir / "structures").mkdir(parents=True, exist_ok=True)
+        if not dry_run:
+            dst_run_dir.mkdir(parents=True, exist_ok=True)
+            (dst_run_dir / "raw_model_results").mkdir(parents=True, exist_ok=True)
+            (dst_run_dir / "structures").mkdir(parents=True, exist_ok=True)
         group_plan = _RefoldGroupPlan(
             dst_run_dir=dst_run_dir,
             rows_by_step={},
@@ -1916,7 +1918,7 @@ def run_refold(
                         step,
                         oligo,
                     )
-                    with slot.lock():
+                    with slot.read_lock():
                         if (
                             slot.receipt_path.exists()
                             or _backend_outputs_present(
@@ -2095,7 +2097,7 @@ def run_refold(
             )
         slot = _target_slot(payload)
         try:
-            with slot.lock():
+            with slot.read_lock() if payload.dry_run else slot.lock():
                 decision = slot.inspect(
                     payload.identity,
                     marker_present=_backend_outputs_present(
@@ -2570,7 +2572,7 @@ def run_refold(
                 skipped += 1
 
         # Pure receipt cache hits leave the existing paid output tree untouched.
-        if group_plan.rows_by_step and group_plan.write_scores:
+        if not dry_run and group_plan.rows_by_step and group_plan.write_scores:
             _merge_backend_metrics_into_rows(
                 rows_by_step=group_plan.rows_by_step,
                 run_dir=group_plan.dst_run_dir,
@@ -2582,7 +2584,7 @@ def run_refold(
                 rows_by_step=group_plan.rows_by_step,
             )
 
-    if failure_records:
+    if failure_records and not dry_run:
         failure_jsonl.parent.mkdir(parents=True, exist_ok=True)
         tmp = failure_jsonl.with_suffix(failure_jsonl.suffix + ".tmp")
         with tmp.open("w", encoding="utf-8") as f:
@@ -2611,5 +2613,6 @@ def run_refold(
         "target_chain": str(target_chain),
         "relpath_base": str(relpath_base) if relpath_base else None,
         "path_map": [f"{m.src}={m.dst}" for m in maps],
-        "failure_report": str(failure_jsonl) if failure_records else None,
+        "failure_report": str(failure_jsonl) if failure_records and not dry_run else None,
+        **({"preview_failures": failure_records} if dry_run else {}),
     }
