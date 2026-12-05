@@ -4327,3 +4327,17 @@ RNG consumption. The combined main also completed a real XMix-0.8 proposal
 workflow. A3, B1/B3/B5, E1/E5/E8 and F1–F5 pass for these CPU paths; native
 RFD3/RFD4, GPU and interrupted recovery are not qualified. Commands and
 boundaries: `/tmp/astrolabe-4o9-initializer-sampling/outputs/01_shared_sequence_sampling/07_delivery.md`.
+
+### Membrane MPNN selector configuration (Astrolabe-4o9.2)
+
+`main@31d0a7c0` rejects simultaneously active `membrane_selector` and
+`membrane_label_selectors` rather than silently ignoring one; duplicate
+normalized labels are also rejected. Existing empty/null settings remain
+valid. Public startup rejects conflicting, duplicate and unknown labels before
+dispatch. Four real f101 CPU membrane-backend configurations used a separate
+1BC8 chain C-derived 93-residue input, original weights, seed 17 and budget 2;
+the mapping control matched its baseline and fixed residues remained fixed.
+The integrated main repeated the real mapping proposal and conflict preflight.
+A3, B1/B3/B4, D1/D2, E1/E5/E8 and F1–F5 pass for these paths; guided BL1's
+missing covalent evidence, GPU and interrupted recovery remain unqualified.
+Exact conditions and Gates: `/tmp/astrolabe-4o9-mpnn-label-contract-evidence/18_reproduction.md`.
