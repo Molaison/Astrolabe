@@ -808,9 +808,15 @@ class DurableTrajectory:
                 "mutators": self._mutator_states(),
             }
 
-        result = self._record("native_proposal_batch", (
-            step, parent, snapshot_scores(scores, self.data),
-        ), produce)
+        from astrolabe.decision_policy import rejection_supply_binding
+
+        # Bind a new refill to its completed decisions. A restored prepared batch
+        # is consumed by the existing supply cursor and never reweighted.
+        binding = rejection_supply_binding()
+        request = (step, parent, snapshot_scores(scores, self.data))
+        if binding is not None:
+            request = (*request, binding)
+        result = self._record("native_proposal_batch", request, produce)
         for reference in result["coordinates"]:
             validate_reference(reference)
         for expected in result["input_files"]:

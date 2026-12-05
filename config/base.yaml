@@ -20,8 +20,8 @@ homologies: {}
 ligand_resnames: {}
 dynamic_binding_site_enabled: false
 use_metropolis_acceptance: false
-# Weight queries are available; enabling proposal downweighting is gated until
-# the proposal owner consumes complete-plan weights. No implicit coefficient.
+# Opt-in complete-plan weighting for one MCMC/XMix alias in pool/realized batches
+# with count >= 2. exp(-decay*n); requires both parameters, changes no acceptance rule.
 rejection_penalty:
   enabled: false
   decay: null

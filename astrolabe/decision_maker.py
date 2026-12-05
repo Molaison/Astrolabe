@@ -238,6 +238,10 @@ class Decisions:
         native Candidate/Proposal/Sample ID. Structural/joint methods need their
         producer's genuine proposal binding and remain unsupported here.
         """
+        return self.sequence_plan(self.sequences[step], stage=self.stage_history[step])
+
+    def sequence_plan(self, sequences: dict, *, stage: str) -> dict | None:
+        """Use the same full-plan binding before sampling and at decision commit."""
         from astrolabe.mutators.random_substitution import RandomSubstitutionMutator
         from astrolabe.mutators.x_mix import XMixMutator
 
@@ -259,10 +263,10 @@ class Decisions:
             "schema": "astrolabe.decision.sequence-plan/v1",
             "parent_assessment_id": parent.assessment_id,
             "parent_revision": parent.accepted_revision,
-            "stage": self.stage_history[step],
+            "stage": stage,
             "mutators": tuple(item.alias for item in mutators),
             "parent_sequences": tuple(sorted(parent.sequences.items())),
-            "candidate_sequences": tuple(sorted(self.sequences[step].items())),
+            "candidate_sequences": tuple(sorted(sequences.items())),
         }
 
     def rejection_weight(self, assessment_id: int, *, decay: float, window: int):

@@ -187,6 +187,82 @@ def _probability_row(result, base, site):
     return row / row.sum()
 
 
+class _RejectionSampleChoice:
+    """One frozen window for this prepared batch, one existing choice per draw."""
+
+    def __init__(self, results, base, total):
+        from astrolabe.core import global_config
+        from astrolabe.decision_policy import rejection_supply_binding
+
+        self.binding = rejection_supply_binding()
+        self.probabilities = None
+        if self.binding is None:
+            return
+        if len(results) != 1:
+            raise ValueError("rejection_penalty requires exactly one concrete-sample producer")
+        result, = results
+        if (len(result.samples) < 2 or result.distributions or result.committed
+                or result.atomic_samples or result.structures or result.entropy_cutoff is not None
+                or len(result.requests) != 1):
+            raise ValueError("rejection_penalty requires multiple complete native samples "
+                             "from one request without distributions, geometry or filtering")
+        self.request_id = result.requests[0].get("request_id")
+        if not isinstance(self.request_id, str) or not self.request_id:
+            raise ValueError("rejection_penalty requires a real native request_id")
+        decisions = global_config.components.decisions
+        stage = global_config.components.stage_manager.current_stage
+        self.counts = []
+        self.matches = []
+        self.parent_plan = None
+        def decision_sequences(sequences):
+            # Decisions uses molecule-type-prefixed protomer names (pA/rB/...).
+            return {f"{base.protomers[name].type.value}{name}": sequence
+                    for name, sequence in sequences.items()}
+
+        for sample in result.samples:
+            if len(sample) > result.budget or total is None or len(sample) > total:
+                raise ValueError("rejection_penalty cannot trim a complete native sample to budget")
+            if any(site not in base.before or site in base.protected
+                   or residue not in set(get_aa_order(base.site_kind[site])) | {"X"}
+                   for site, residue in sample.items()):
+                raise ValueError("rejection_penalty sample has an invalid or protected edit")
+            plan = decisions.sequence_plan(decision_sequences(base.apply(sample)), stage=stage)
+            if (plan is None or plan["parent_sequences"] != tuple(sorted(decision_sequences(base.sequences).items()))
+                    or plan["mutators"] != (result.alias,)):
+                raise ValueError("rejection_penalty lacks an authentic same-parent complete-plan binding")
+            self.parent_plan = {key: value for key, value in plan.items()
+                                if key != "candidate_sequences"}
+            matched = [item["assessment_id"] for item in self.binding["history"]
+                       if item["deterministic_rejection"] is True and not item["accepted"]
+                       and item["sequence_plan"] == plan]
+            self.matches.append(matched)
+            self.counts.append(len(matched))
+        decay = self.binding["policy"]["decay"]
+        # Shift log weights before exponentiation; even very large lambda must
+        # leave at least one finite nonzero weight. No plan is discarded.
+        with np.errstate(over="ignore", under="ignore"):
+            weights = np.exp(-decay * (np.asarray(self.counts, dtype=float) - min(self.counts)))
+        self.probabilities = weights / weights.sum()
+
+    def choose(self, result, rng, draw):
+        if self.binding is None:
+            return int(rng.integers(len(result.samples)))
+        # Uniform weights preserve the pre-existing integer draw and RNG use.
+        uniform = len(set(self.counts)) == 1
+        index = (int(rng.integers(len(result.samples))) if uniform else
+                 int(rng.choice(len(result.samples), p=self.probabilities)))
+        draw.native_samples[result.alias] = {
+            "request_id": self.request_id, "sample_index": index,
+            "rejection_penalty": {
+                **self.binding, "parent_plan": self.parent_plan,
+                "counts": self.counts, "matched_assessments": self.matches,
+                "probabilities": self.probabilities.tolist(),
+                "selection": "uniform" if uniform else "weighted",
+            },
+        }
+        return index
+
+
 def realized_pool_draw(results, base, rng, atomic_draws, *, total=None):
     """Realize each alias independently, then arbitrate overlapping edits.
 
@@ -194,6 +270,8 @@ def realized_pool_draw(results, base, rng, atomic_draws, *, total=None):
     Missing rows never become zero-entropy evidence for a concrete sample.
     A point-site atomic sample applies the cutoff only to its realized edits.
     """
+    if not hasattr(atomic_draws, "rejection_choice"):
+        atomic_draws.rejection_choice = _RejectionSampleChoice(results, base, total)
     draw = Draw()
     pools = {}
     selected_samples = []
@@ -229,7 +307,8 @@ def realized_pool_draw(results, base, rng, atomic_draws, *, total=None):
 
         sampled = {}
         if result.samples:
-            sampled.update(result.samples[int(rng.integers(len(result.samples)))])
+            index = atomic_draws.rejection_choice.choose(result, rng, draw)
+            sampled.update(result.samples[index])
         sampled.update(result.committed)
         if len(sampled) > result.budget:
             raise ValueError(f"{result.alias!r}: concrete proposal exceeds its mutation budget")

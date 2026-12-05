@@ -1,7 +1,7 @@
 """Acceptance policy owned by the decision domain."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field
 from collections.abc import Mapping
 import math
 from typing import TYPE_CHECKING, Any
@@ -54,13 +54,89 @@ def validate_rejection_penalty(cfg) -> RejectionPenalty:
         raise ValueError(f"rejection_penalty has unknown fields: {sorted(unknown)!r}")
     policy = RejectionPenalty(**raw)
     if policy.enabled:
-        raise ValueError(
-            "rejection_penalty.enabled=true is unavailable: proposal selection has no "
-            "verified complete-plan weight consumer. Decision history and weight queries "
-            "are available, but do not change proposal sampling or acceptance. "
-            "Set rejection_penalty.enabled=false."
-        )
+        _validate_rejection_supply(cfg)
     return policy
+
+
+def _validate_rejection_supply(cfg):
+    from astrolabe.component_config import merge_component_config
+    from astrolabe.mutator_config import (
+        MUTATOR_DEFAULTS, ProposalBatchConfig, effective_mutator_fields,
+        is_sequence_proposal_selector, legacy_mutator_selectors,
+        mutator_implementation, mutator_position_selector,
+    )
+
+    def unsupported(detail):
+        raise ValueError(f"rejection_penalty: {detail}; supported: one MCMC/XMix alias, "
+                         "mode: pool, selection: realized, count >= 2, sequence-only proposals")
+
+    if cfg.get("search") is not None or cfg.get("proposal_only"):
+        unsupported("requires an ordinary scored trajectory")
+    mutator = cfg.get("mutator") or {}
+    raw_batch = mutator.get("proposal_batch")
+    if raw_batch is None:
+        unsupported("requires mutator.proposal_batch")
+    batch = ProposalBatchConfig.parse(raw_batch)
+    if (batch.mode != "pool" or batch.selection != "realized" or batch.count < 2
+            or batch.structure_refs or batch.commit_probability is not None or batch.prefetch
+            or batch.dispatch_count != 1):
+        unsupported("unsupported batch mode, distribution commit, structure, prefetch or dispatch")
+    stages = cfg.get("stages") or {}
+    default = stages.get("default") or {}
+    terms = mutator.get("mutator_terms") or {}
+    for stage_name, stage in stages.items():
+        stage = stage or {}
+        if stage.get("trial") is not None:
+            unsupported(f"stages.{stage_name}.trial is outside ordinary trajectory supply")
+        aliases = stage.get("mutators")
+        if aliases is None:
+            aliases = default.get("mutators")
+        aliases = [aliases] if isinstance(aliases, str) else list(aliases or ())
+        if len(aliases) != 1:
+            unsupported(f"stages.{stage_name} must select exactly one alias")
+        alias = aliases[0]
+        term = terms.get(alias) or {}
+        kind = mutator_implementation(term)
+        if kind not in {"mcmc", "xmix"}:
+            unsupported(f"{alias!r} is not MCMC/XMix")
+        options = merge_component_config(mutator, MUTATOR_DEFAULTS.get(kind, ()),
+                                         {**term, **effective_mutator_fields(term)}, resolve=False)
+        if (options.get("entropy_cutoff") is not None or options.get("predocker")
+                or (kind == "mcmc" and options.get("mode", "substitution") != "substitution")):
+            unsupported(f"{alias!r} requires complete unfiltered substitution samples")
+        selectors = (legacy_mutator_selectors(mutator.get("selector_expression"), aliases)
+                     if options.get("position_selector") is None else None)
+        spec, _ = mutator_position_selector(alias, kind, options, selectors)
+        if not is_sequence_proposal_selector(spec):
+            unsupported(f"{alias!r} requires a sequence-only Selector")
+
+
+def rejection_supply_binding():
+    """Freeze completed history at refill; never address samples by sequence equality."""
+    from astrolabe.core import global_config
+
+    policy = global_config.decision_policy.rejection_penalty
+    if not policy.enabled:
+        return None
+    decisions = global_config.components.decisions
+    if decisions is None or decisions.observation_errors:
+        raise ValueError("rejection_penalty requires intact completed Decisions history")
+    completed = _completed_mutations(decisions.assessments)[-policy.window:]
+    if any(item.sequence_plan is None or item.decision_reason is None for item in completed):
+        raise ValueError("rejection_penalty cannot consume missing historical plan/reason bindings")
+    return {
+        "policy": asdict(policy),
+        "history": [{name: getattr(item, name) for name in (
+            "assessment_id", "accepted", "decision_reason",
+            "deterministic_rejection", "sequence_plan",
+        )} for item in completed],
+    }
+
+
+def _completed_mutations(assessments):
+    return [item for item in assessments if item.kind == "mutation"
+            and item.weighted_score is not None and math.isfinite(item.weighted_score)
+            and (item.decision_reason is None or type(item.deterministic_rejection) is bool)]
 
 
 @dataclass(frozen=True)
@@ -93,12 +169,8 @@ def sequence_plan_rejection_weight(
     target = matches[0]
     if target.kind != "mutation" or target.sequence_plan is None:
         return RejectionWeight("unsupported_plan", None, None)
-    previous = [
-        item for item in assessments
-        if item.assessment_id < assessment_id and item.kind == "mutation"
-        and item.weighted_score is not None and math.isfinite(item.weighted_score)
-        and (item.decision_reason is None or type(item.deterministic_rejection) is bool)
-    ][-window:]
+    previous = _completed_mutations([item for item in assessments
+                                     if item.assessment_id < assessment_id])[-window:]
     ids = tuple(item.assessment_id for item in previous)
     if any(item.decision_reason is None or item.sequence_plan is None for item in previous):
         return RejectionWeight("incomplete_history", None, None, window_assessments=ids)
@@ -114,6 +186,7 @@ def sequence_plan_rejection_weight(
 class DecisionPolicy:
     use_metropolis_acceptance: bool = False
     initial_temperature: float | None = None
+    rejection_penalty: RejectionPenalty = field(default_factory=RejectionPenalty)
 
     @staticmethod
     def evaluate_stage_conditions(

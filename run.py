@@ -322,6 +322,8 @@ def initialize_global_config(args) -> None:
     global_config.mutation_policy.excluded_amino_acids = list(args.exclude_AA or ())
     global_config.decision_policy.use_metropolis_acceptance = use_metropolis
     global_config.decision_policy.initial_temperature = args.initial_temperature if use_metropolis else None
+    from astrolabe.decision_policy import validate_rejection_penalty
+    global_config.decision_policy.rejection_penalty = validate_rejection_penalty(args)
     resources = global_config.runtime_resources
     resources.out_dir = args.out_dir
     resources.raw_model_results_dir = args.raw_model_results_dir
