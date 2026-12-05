@@ -6,12 +6,14 @@ you need.
 
 ## Install the CPU package
 
-Astrolabe requires Python 3.11 or newer.
+Astrolabe requires Python 3.11 or newer. Run these commands in the full
+checkout and keep it in place. An editable install lets the same CLI find
+`scripts/install.py` when you later select a model profile.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install .
+python -m pip install -e .
 astrolabe setup
 astrolabe doctor
 astrolabe demo --out-dir outputs/cpu-demo

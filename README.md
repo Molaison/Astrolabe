@@ -28,16 +28,18 @@ GPU predictors, sequence models and structural tools. The package also provides
 configuration, input preparation and result analysis on a CPU.
 
 ```bash
-git clone https://github.com/Molaison/Astrolabe.git
+git clone --depth 1 https://github.com/Molaison/Astrolabe.git
 cd Astrolabe
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install .
+python -m pip install -e .
 astrolabe --help
 astrolabe setup
 astrolabe demo --out-dir outputs/first-check
 ```
 
+Keep the checkout: the editable install makes its `scripts/install.py`
+available to `astrolabe setup` for model installation.
 `setup` checks the installed CPU package by default. The demo analyzes bundled
 coordinates and writes a report. It requires no GPU or model download.
 Run `astrolabe doctor` to check the package and find the next setup command.

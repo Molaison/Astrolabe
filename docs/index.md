@@ -10,17 +10,18 @@ Astrolabe 将结构预测、序列提案、评分与接受决策组成闭环，�
 需要 Python 3.11 或更新版本；CPU 持续集成覆盖 Python 3.11 和 3.12。
 
 ```bash
-git clone https://github.com/Molaison/Astrolabe.git
+git clone --depth 1 https://github.com/Molaison/Astrolabe.git
 cd Astrolabe
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install .
+python -m pip install -e .
 astrolabe --help
 astrolabe paper list
 astrolabe paper prepare-inputs --out-dir data/paper
 ```
 
-仓库在论文准备期间可能需要 GitHub 访问权限。也可解压随附的完整源码包
+请保留源码目录：可编辑安装让 `astrolabe setup` 在配置模型时能找到源码中的
+`scripts/install.py`。仓库在论文准备期间可能需要 GitHub 访问权限。也可解压随附的完整源码包
 `astrolabe-source.tar.gz`，进入 `Astrolabe/` 后执行相同安装命令。
 
 配置所选 GPU 模型环境后，可直接调用论文中的设计任务：
