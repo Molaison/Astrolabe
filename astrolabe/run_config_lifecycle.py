@@ -30,6 +30,7 @@ _ENV_PRUNE_SECTION_KEYS = {
     "carbondesign",
     "hmmer",
     "protenix",
+    "rf3",
     "rfd3",
     "rhofold",
     "subprocess_envs",
@@ -59,10 +60,18 @@ def _collect_refold_replay_evaluator_types(raw: dict[str, Any]) -> set[str]:
     evaluator_cfg = raw.get("evaluator")
     if not isinstance(evaluator_cfg, dict):
         return set()
+    # Global environment files define settings for every supported evaluator.
+    # Their mere presence does not make an unused backend part of this run's
+    # replay view: those defaults may contain mandatory environment references
+    # that are intentionally unset on hosts that never selected that backend.
+    selected_types = {
+        str(value).strip().lower()
+        for value in analyze_runtime_usage(raw).evaluator_types
+    }
     return {
         backend
         for backend in _REFOLD_REPLAY_EVALUATOR_TYPES
-        if isinstance(evaluator_cfg.get(backend), dict)
+        if backend in selected_types and isinstance(evaluator_cfg.get(backend), dict)
     }
 
 
