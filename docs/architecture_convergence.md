@@ -4211,6 +4211,22 @@ These are interface checks, not a quality or numerical-equivalence benchmark.
 | C1, D5 | BLOCKED beyond this scope: this run does not measure load count across separate daemon requests, and the full container bootstrap was not rebuilt. Actual inference used a fresh model environment and the existing a13 application image. |
 | F6, G6 | PASS for disclosure: Fast has a distinct checkpoint and offline asset preflight; the above GPU receipts are Full only. Legacy 2.0 GPU replay, all remote deployments and speed/accuracy comparisons were not exercised. No production job or saved paper baseline was migrated. |
 
+**Integrated entry points (F2/F5/G1/G6).** The candidate was replayed onto the
+concurrently consolidated local `main` without importing its previous history.
+The actual `main@9f497d06` launcher ran the same two-state input in the a13
+profile (`R/34_local_main.json`, run `ce7a981d286c45df97bc41e3ae800544`).
+Its terminal provenance names that commit; Structset recorded both structures and
+ten measurements (`R/37_main_batch.json`, `R/38_main_scores.json`). This is an
+integration check, not a second scientific replicate. Uplift's final direct
+`full_msa_2_1` route also delivered one structure/four measurements with the
+two-row `R/39_input.a3m` and no model-path or CCD overrides
+(`R/44_full_msa_catalog.json`, `R/46_full_msa_batch.json`).
+The installed Uplift selected pinned local assets (`R/41_installed_doctor.json`,
+`R/43_global_preview.json`); [custom_scripts PR 18](https://github.com/Molaison/custom_scripts/pull/18)
+was merged without publishing unrelated local commits. Fast inference was not
+attempted with an incomplete snapshot; it requires a complete existing Fast
+snapshot. No further weights were downloaded after the user's clarification.
+
 ### DPLM Initializer and Mutator execution owner
 
 `main@c45641d7` reuses the Initializer's DPLM daemon for the selected DPLM
