@@ -113,6 +113,11 @@ class DecisionAssessment:
     sequences: dict
     evaluation_result: Any
     evidence_snapshot: dict
+    decision_reason: str | None = None
+    # Determinism describes the decision given delivered scores, not the model.
+    # None means no classified, scored decision (including old/infeasible records).
+    deterministic_rejection: bool | None = None
+    sequence_plan: dict | None = None
 
 
 @dataclass
@@ -171,9 +176,9 @@ class Decisions:
         except Exception:
             pass
 
-    def _observe_assessment(self, kind: str, step: int, accepted: bool) -> None:
+    def _observe_assessment(self, kind: str, step: int, accepted: bool, **decision) -> None:
         try:
-            self._record_assessment(kind, step, accepted)
+            self._record_assessment(kind, step, accepted, **decision)
         except Exception as exc:
             if kind == "initial" or (kind == "mutation" and accepted):
                 self._revision_known = False
@@ -192,7 +197,10 @@ class Decisions:
         except Exception as exc:
             self._observation_error("reject_initial_assessment", self.last_accepted, exc)
 
-    def _record_assessment(self, kind: str, step: int, accepted: bool) -> None:
+    def _record_assessment(
+        self, kind: str, step: int, accepted: bool, *, decision_reason=None,
+        deterministic_rejection=None, sequence_plan=None,
+    ) -> None:
         previous = self.assessments[-1] if self.assessments else None
         revision = (previous.accepted_revision if previous else 0) if self._revision_known else None
         if kind == "mutation":
@@ -213,12 +221,57 @@ class Decisions:
             sequences=dict(self.sequences.get(step, {}) or {}),
             evaluation_result=result,
             evidence_snapshot=_snapshot_result(result),
+            decision_reason=decision_reason,
+            deterministic_rejection=deterministic_rejection,
+            sequence_plan=_copy_evidence(sequence_plan),
         )
         self.assessments.append(record)
         if kind == "mutation":
             self._attempt_count = attempt_id
             if accepted:
                 self._accepted_attempt = attempt_id
+
+    def _sequence_plan(self, step: int) -> dict | None:
+        """Bind the whole realized sequence combination before commit/rollback.
+
+        This is a local history address and full content, not a fabricated
+        native Candidate/Proposal/Sample ID. Structural/joint methods need their
+        producer's genuine proposal binding and remain unsupported here.
+        """
+        from astrolabe.mutators.random_substitution import RandomSubstitutionMutator
+        from astrolabe.mutators.x_mix import XMixMutator
+
+        if not self._revision_known:
+            return None
+        stages = global_config.components.stage_manager
+        mutators = () if stages is None else stages.current_mutators
+        if not mutators or any(type(item) not in {RandomSubstitutionMutator, XMixMutator}
+                               for item in mutators):
+            return None
+        parent = next((
+            item for item in reversed(self.assessments)
+            if item.accepted and item.step == self.last_accepted
+            and item.kind in {"initial", "mutation", "stage_reassessment"}
+        ), None)
+        if parent is None or parent.accepted_revision is None:
+            return None
+        return {
+            "schema": "astrolabe.decision.sequence-plan/v1",
+            "parent_assessment_id": parent.assessment_id,
+            "parent_revision": parent.accepted_revision,
+            "stage": self.stage_history[step],
+            "mutators": tuple(item.alias for item in mutators),
+            "parent_sequences": tuple(sorted(parent.sequences.items())),
+            "candidate_sequences": tuple(sorted(self.sequences[step].items())),
+        }
+
+    def rejection_weight(self, assessment_id: int, *, decay: float, window: int):
+        """Read the full-plan factor without modifying search, histories or RNG."""
+        from astrolabe.decision_policy import sequence_plan_rejection_weight
+
+        return sequence_plan_rejection_weight(
+            self.assessments, assessment_id, decay=decay, window=window,
+        )
 
     @staticmethod
     def _merge_default_score_details(
@@ -626,7 +679,6 @@ class Decisions:
                 stage_entry=stage_entry,
             )
             early_stop, _accepted_eval_result, accepted = outcome
-            self._observe_assessment("mutation", step, accepted)
             finish_fields = {
                 "result": "accept" if accepted else "reject",
                 "accepted": accepted,
@@ -654,14 +706,24 @@ class Decisions:
             f"{p.type.value}{name}": p.sequence for name, p in global_config.design_state.protomers.items()
         }
         self._record_score_row(step=step, accepted=False, note=rejection.reason)
-        self._observe_assessment("mutation", step, False)
+        self._observe_assessment(
+            "mutation", step, False, decision_reason=rejection.reason,
+        )
         self.dump_results(global_config.runtime_resources.out_dir, incremental=True)
 
     def _commit_mutation_decision(
         self, *, step: int, accepted: bool, early_stop: bool,
+        decision_reason: str, deterministic_rejection: bool = False,
         acceptance_log: str | None = None, log_before_last: bool = False,
     ):
         """Commit a mutation decision; stage transitions have their own boundary."""
+        try:
+            sequence_plan = self._sequence_plan(step)
+        except Exception as error:
+            # Optional history observations cannot turn a scientific decision
+            # into a failure. The absent binding is unavailable to weight queries.
+            self._observation_error("sequence_plan", step, error)
+            sequence_plan = None
         if accepted:
             self.accepted_steps.append(step)
             if acceptance_log is not None and log_before_last:
@@ -674,6 +736,10 @@ class Decisions:
             global_config.design_state.segment_manager.clear_mutations()
         self._record_score_row(step=step, accepted=accepted)
         self.dump_results(global_config.runtime_resources.out_dir, incremental=True)
+        self._observe_assessment(
+            "mutation", step, accepted, decision_reason=decision_reason,
+            deterministic_rejection=deterministic_rejection, sequence_plan=sequence_plan,
+        )
         return early_stop, self.evaluation_results[self.last_accepted], accepted
 
     def _make_mutation_decision(
@@ -786,7 +852,8 @@ class Decisions:
                 f"hotspot_passed={getattr(reference_gate, 'hotspot_passed', None)}"
             )
             return self._commit_mutation_decision(
-                step=step, accepted=False, early_stop=early_stop
+                step=step, accepted=False, early_stop=early_stop,
+                decision_reason="reference_gate", deterministic_rejection=True,
             )
 
         if not hard_gate_passed:
@@ -795,7 +862,8 @@ class Decisions:
                 f"previous={last_score_text} current={current_score_text}"
             )
             return self._commit_mutation_decision(
-                step=step, accepted=False, early_stop=early_stop
+                step=step, accepted=False, early_stop=early_stop,
+                decision_reason="acceptance_gate", deterministic_rejection=True,
             )
 
         if gate_active:
@@ -805,6 +873,7 @@ class Decisions:
             if passed:
                 return self._commit_mutation_decision(
                     step=step, accepted=True, early_stop=early_stop,
+                    decision_reason="transition_consistency_gate",
                     acceptance_log=(
                         f"step={step} decision=accept reason=transition_consistency_gate "
                         f"previous={last_score_text} current={current_score_text} "
@@ -818,12 +887,14 @@ class Decisions:
                 f"consistency={score_text} threshold={threshold_text}"
             )
             return self._commit_mutation_decision(
-                step=step, accepted=False, early_stop=early_stop
+                step=step, accepted=False, early_stop=early_stop,
+                decision_reason="transition_consistency_gate", deterministic_rejection=True,
             )
 
         if force_accept:
             return self._commit_mutation_decision(
                 step=step, accepted=True, early_stop=early_stop,
+                decision_reason="stage_change",
                 acceptance_log=(
                     f"step={step} decision=accept reason=stage_change "
                     f"previous={last_score_text} current={current_score_text}"
@@ -833,6 +904,8 @@ class Decisions:
         delta = self.scores[self.last_accepted] - score
 
         ACCEPTED = True
+        decision_reason = "better"
+        deterministic_rejection = False
         if delta < 0:
             logging.info(
                 f"step={step} decision=accept reason=better "
@@ -849,10 +922,12 @@ class Decisions:
                         f"previous={last_score_text} current={current_score_text}"
                     )
                     accepted_by_mh = True
+                    decision_reason = "metropolis"
 
             if accepted_by_mh:
                 pass
             elif soft_accepted:
+                decision_reason = "threshold"
                 logging.info(
                     f"step={step} decision=accept reason=threshold "
                     f"previous={last_score_text} current={current_score_text}"
@@ -863,8 +938,11 @@ class Decisions:
                     f"previous={last_score_text} current={current_score_text}"
                 )
                 ACCEPTED = False
+                decision_reason = "metropolis_rejected" if temperature > 0 else "worse"
+                deterministic_rejection = temperature <= 0
         return self._commit_mutation_decision(
-            step=step, accepted=ACCEPTED, early_stop=early_stop
+            step=step, accepted=ACCEPTED, early_stop=early_stop,
+            decision_reason=decision_reason, deterministic_rejection=deterministic_rejection,
         )
 
     def recompute_last_score(self, loss_computer, runtime_config, eval_result=None):

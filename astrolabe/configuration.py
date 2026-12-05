@@ -202,6 +202,9 @@ def selects_repeat_design(cfg: Any) -> bool:
 def validate_execution_selection(cfg: Any) -> SearchAlgorithm | None:
     """Validate trajectory/search routing before planning or model execution."""
 
+    from astrolabe.decision_policy import validate_rejection_penalty
+
+    validate_rejection_penalty(cfg)
     algorithm = selected_search_target(cfg)
     if selects_repeat_design(cfg) and (
         algorithm not in (SearchAlgorithm.SEQUENTIAL, SearchAlgorithm.BEAM)

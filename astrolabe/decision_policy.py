@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from collections.abc import Mapping
+import math
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -9,6 +11,103 @@ import numpy as np
 if TYPE_CHECKING:
     from astrolabe.losses.base import LossEngine
     from astrolabe.stage_manager import StageState
+    from astrolabe.decision_maker import DecisionAssessment
+
+
+@dataclass(frozen=True)
+class RejectionPenalty:
+    """Task intent; window counts completed scored mutation decisions, not steps.
+
+    The factor exp(-decay * n) belongs to complete proposals under one observed
+    parent. It is not an objective adjustment or a new acceptance rule.
+    """
+
+    enabled: bool = False
+    decay: float | None = None
+    window: int | None = None
+
+    def __post_init__(self):
+        if type(self.enabled) is not bool:
+            raise ValueError("rejection_penalty.enabled must be a boolean")
+        if self.decay is not None and (
+            type(self.decay) not in (int, float)
+            or not math.isfinite(self.decay) or self.decay <= 0
+        ):
+            raise ValueError("rejection_penalty.decay must be positive and finite")
+        if self.window is not None and (type(self.window) is not int or self.window < 1):
+            raise ValueError("rejection_penalty.window must be a positive integer decision count")
+        if self.enabled and (self.decay is None or self.window is None):
+            raise ValueError(
+                "rejection_penalty.enabled=true requires explicit decay and window"
+            )
+
+
+def validate_rejection_penalty(cfg) -> RejectionPenalty:
+    """Reject unavailable supply behavior before dispatch; never silently ignore it."""
+    raw = cfg.get("rejection_penalty") if cfg is not None else None
+    if raw is None:
+        return RejectionPenalty()
+    if not isinstance(raw, Mapping):
+        raise ValueError("rejection_penalty must be a mapping")
+    unknown = set(raw) - {"enabled", "decay", "window"}
+    if unknown:
+        raise ValueError(f"rejection_penalty has unknown fields: {sorted(unknown)!r}")
+    policy = RejectionPenalty(**raw)
+    if policy.enabled:
+        raise ValueError(
+            "rejection_penalty.enabled=true is unavailable: proposal selection has no "
+            "verified complete-plan weight consumer. Decision history and weight queries "
+            "are available, but do not change proposal sampling or acceptance. "
+            "Set rejection_penalty.enabled=false."
+        )
+    return policy
+
+
+@dataclass(frozen=True)
+class RejectionWeight:
+    status: str
+    factor: float | None
+    count: int | None
+    matched_assessments: tuple[int, ...] = ()
+    window_assessments: tuple[int, ...] = ()
+
+
+def sequence_plan_rejection_weight(
+    assessments: list[DecisionAssessment], assessment_id: int, *, decay: float, window: int,
+) -> RejectionWeight:
+    """Query a retained real plan, using only decisions before that assessment.
+
+    The last W completed, scored mutation decisions define the window. Accepted
+    and stochastic decisions age it but do not increase n. Initial/stage
+    assessments, infeasibility, exceptions, unknown work and technical attempts
+    do not advance it. History is never pruned. A parent assessment is local to
+    this Decisions history; values from different histories cannot be combined.
+    Missing historical identities or reasons remain unavailable, never zero.
+    """
+    RejectionPenalty(enabled=True, decay=decay, window=window)
+    if type(assessment_id) is not int or assessment_id < 0:
+        raise ValueError("assessment_id must identify a retained decision assessment")
+    matches = [item for item in assessments if item.assessment_id == assessment_id]
+    if len(matches) != 1:
+        raise ValueError("assessment_id must identify one retained decision assessment")
+    target = matches[0]
+    if target.kind != "mutation" or target.sequence_plan is None:
+        return RejectionWeight("unsupported_plan", None, None)
+    previous = [
+        item for item in assessments
+        if item.assessment_id < assessment_id and item.kind == "mutation"
+        and item.weighted_score is not None and math.isfinite(item.weighted_score)
+        and (item.decision_reason is None or type(item.deterministic_rejection) is bool)
+    ][-window:]
+    ids = tuple(item.assessment_id for item in previous)
+    if any(item.decision_reason is None or item.sequence_plan is None for item in previous):
+        return RejectionWeight("incomplete_history", None, None, window_assessments=ids)
+    rejected = tuple(
+        item.assessment_id for item in previous
+        if item.deterministic_rejection is True and not item.accepted
+        and item.sequence_plan == target.sequence_plan
+    )
+    return RejectionWeight("available", math.exp(-decay * len(rejected)), len(rejected), rejected, ids)
 
 
 @dataclass

@@ -20,6 +20,13 @@ homologies: {}
 ligand_resnames: {}
 dynamic_binding_site_enabled: false
 use_metropolis_acceptance: false
+# Weight queries are available; enabling proposal downweighting is gated until
+# the proposal owner consumes complete-plan weights. No implicit coefficient.
+rejection_penalty:
+  enabled: false
+  decay: null
+  # Last N completed scored mutation decisions; not steps or wall-clock time.
+  window: null
 enable_pyrosetta: false
 allow_mmcif_pdb_fallback: false
 per_residue_scores:
