@@ -4442,3 +4442,28 @@ sample. The runner's bound was inspected in the original source, not proven
 by GPU inference; no new RFD3 role or model output was qualified. B1/B3/B4,
 D1/D2 and F1–F5 pass for these startup paths. Evidence and all controls:
 `/tmp/astrolabe-4o9-generation-role-contract/outputs/02_rfd3_interpolation/12_verification.json`.
+
+### Native MPNN entropy cutoff (Astrolabe-4o9.3)
+
+`main@4759aed4` implements optional per-alias cutoff using genuine native
+sampling-probability entropy `-sum(p*ln(p))` in nats; null disables it.
+Only independently editable sites strictly above the cutoff are excluded;
+missing or unqualified distributions and unsupported backend/mode combinations
+fail explicitly. On real f101 CPU ProteinMPNN probabilities for 1BC8-derived
+93 aa, seed 17 and budget 2, H(A1)=0.21515673867968066 and
+H(A2)=1.3318024868956586 nats; cutoff 0.25 kept A1 and excluded A2 in both
+ordinary and batch entry paths. Equality and one-float-step-below boundaries
+were checked, and LigandMPNN, SolubleMPNN and native MembraneMPNN real CPU
+weights were also exercised. The integrated main repeated the actual 0.25
+batch proposal. No-distribution and unqualified modes fail before dispatch.
+
+`main@f2dd4c0d` preserves old sampling control and RNG consumption at near-zero
+probability while reporting and filtering by true nats entropy. On one real
+low-temperature ProteinMPNN case, the uncorrected conversion changed choice
+calls from 35 to 34 and changed the proposal; the fix restored 35 calls and
+the baseline proposal. This does not prove all backends or full RNG state.
+A3/B1/B3/B4, D1/D2, E1/E5/E8 and F1–F5 pass for these CPU controls. Actual
+indivisible joint samples with qualified per-site distributions, GPU and
+recovery remain unverified; they are not exposed as qualified capabilities.
+Full commands, failures, environment and Gates:
+`/tmp/astrolabe-4o9-entropy-evidence/08_delivery.md`.
