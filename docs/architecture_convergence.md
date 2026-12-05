@@ -4381,3 +4381,14 @@ pass for the preview boundary. The separate normal refold control encountered
 an existing boolean configuration parsing failure before dispatch; real model
 execution, receipt reuse and interrupted recovery remain unqualified. Evidence:
 `/tmp/astrolabe-4o9-refold-preview-evidence/31_handoff.md`.
+
+`main@bfd0711c` subsequently fixes that boolean parsing defect: ordinary
+scalar configuration values are kept unchanged, while OmegaConf containers
+still resolve as before. The same real CLI with the original sequence manifest,
+seed 17 and dummy backend completed one item on the worker branch and integrated
+main; reopening the worker output reused its completed receipt without another
+dummy call. Explicitly enabled dynamic binding-site conditions still fail before
+dispatch. This is a CPU control, not real model inference; pretrained models
+and interrupted/unknown recovery remain unqualified. B1/B3/B4/C6, D1/D6 and
+F1–F5 pass for this bounded configuration fix. Commands and evidence:
+`/tmp/astrolabe-4o9-refold-config-evidence/09_handoff.md`.
