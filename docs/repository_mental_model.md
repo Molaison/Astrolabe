@@ -35,6 +35,10 @@ Loss 注册项显式声明实际返回作用域：按复合物键返回的映射
 
 **生成模型扩展方向（2026-12-05，待实施）：**建立生成模型共同父类及骨架、序列、序列–结构联合生成的能力合同，使模型按已验证能力复用于 Initializer、Mutator 或结构处理角色；角色不复制模型 owner、搜索或预算。联合序列–结构不得拆配，结构生产者和样本通过统一 alias 引用；不同产物类型及来源仍保持独立。当前 RFD3、DPLM、RFD4 入口和跨角色待办见[Initializer 盘点](development/module_roadmap.md#initializer-实际入口与生成能力盘点2026-12-05)，结构集合的选取规则见[引用合同](development/module_handoffs.md#references)。
 
+序列 Initializer 的 `aa_set`/`x_mix` 和 XMix Mutator 共用逐位点采样实现，
+各自仍拥有位点、字母表和 RNG：未配置 X 比例时不抽 Bernoulli，显式零仍抽取，
+两种模式不可当成随机数消耗相同。
+
 **多 Mutator 目标方向（2026-12-05，待实施）：**由各 Mutator 控制是否读取上游工作序列；每个 Mutator 先形成实际突变方案，不先跨 Mutator 平均概率。系统不预分配位点；用户需要指定范围时使用 Position Selector。线性组合中前面已突变的位点不再给后续 Mutator 突变，池中重叠的方案随机选一个。缺少可比评分时不自动跨模型排名；对同父态重复未接受的完整方案或组合降权，而不直接归罪单个突变。高熵 cutoff 默认关闭；启用后只排除超阈值的独立位点，不可拆联合方案含超阈值位点时整份拒绝。指标、降权公式及 cutoff 熵口径和缺分行为尚待决定，不能把现有路径当成目标已实现。代码差异及迁移边界见[Mutator 盘点](development/mutator.md#mutator-proposal-direction)。
 
 **Beam 评价流水线方向（2026-12-05，待实施）：**在既有 Search/Trial 和资源 owner 中，让不同候选的 CPU 准备、GPU 前向及 CPU Score 重叠；资源和后端资格允许时一张 GPU 可执行多个请求并及时补位。保持候选身份、预算、Beam 选择与 unknown 围栏；是否自动重试及次数仍待用户决定。源码缺口、各 owner 和验收条件见[待解决清单](development/10_evaluator_unification_remaining.md#beam-evaluator-open-work)。

@@ -4301,3 +4301,29 @@ Evaluator or multi-producer aggregation was qualified. Applicable A5, B1/B3,
 D1/D2, F1–F5 and G1/G2/G3/G6 pass for this scoped change; the larger Loss
 and multi-Evaluator tasks remain open. Commands, controls and Gate boundaries:
 `/tmp/astrolabe-4o9-loss-scope-f101/outputs/01_loss_scope_preflight/02_verification.json`.
+
+### Ordinary Mutator occupancy (Astrolabe-4o9.3)
+
+`main@50e412dd` protects sites already edited by earlier Mutators before later
+sampling even when visibility is omitted. It retains the existing visibility,
+Segment lock and budget owners. On the real CPU CLI, same seed 17 and budget 2,
+an MCMC → XMix overlap changed from one shared-site edit to two distinct edits;
+the shared Segment remained synchronized across A and B. Explicit true/false,
+non-overlap, MCMC/MCMC and three rejected-step controls passed against the
+baseline; the integrated main reproduced the two-edit result. A3, B1/B3,
+D1/D2, E1/E5 and F1–F5 pass for these paths; C7 recovery and other native
+Mutator families remain unqualified. The altered conflict draw is intentional,
+not a claim that the original RNG trajectory is identical. Commands and gates:
+`/tmp/astrolabe-4o9-mutator-occupied-evidence/11_delivery.md`.
+
+### Shared sequence sampling (Astrolabe-4o9.10)
+
+`main@43324193` extracts one per-position sequence sampling owner for the
+Initializer `aa_set`/`x_mix` and XMix Mutator; selection, RNG, budgets and
+validation remain with their existing callers. Six actual fixed-seed CPU CLI
+baseline/current pairs retained initialization, proposals, RNG and complete
+Trial output; `aa_set` and explicit XMix zero intentionally retain different
+RNG consumption. The combined main also completed a real XMix-0.8 proposal
+workflow. A3, B1/B3/B5, E1/E5/E8 and F1–F5 pass for these CPU paths; native
+RFD3/RFD4, GPU and interrupted recovery are not qualified. Commands and
+boundaries: `/tmp/astrolabe-4o9-initializer-sampling/outputs/01_shared_sequence_sampling/07_delivery.md`.
