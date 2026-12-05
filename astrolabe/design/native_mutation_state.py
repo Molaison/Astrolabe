@@ -22,11 +22,15 @@ from .types import (
     Blob,
     Candidate,
     Dependency,
+    InputManifest,
     Key,
+    Proposal,
+    ProposeRequest,
     SequenceEntity,
     Sample,
     System,
     key_for,
+    make_candidate,
     manifest,
 )
 
@@ -63,6 +67,49 @@ NATIVE_MUTATION_CONTEXT_SCHEMA = {
 
 class UnsupportedMutationContext(ValueError):
     """Mutation context cannot be represented without losing scientific state."""
+
+
+def bind_native_mutation_result(
+    request: ProposeRequest,
+    candidate: Candidate,
+    artifacts: tuple[Artifact, ...],
+    *,
+    component: Key,
+    inputs: InputManifest,
+) -> Proposal:
+    """Bind the proposed assignments and artifacts to the issued request."""
+    if make_candidate(request.system, candidate.assignments) != candidate:
+        raise UnsupportedMutationContext("proposal candidate differs from its assignments or system")
+    if any(
+        artifact.candidate != candidate.identity
+        or artifact.sample != request.sample
+        or request.working.identity not in artifact.derived_from
+        for artifact in artifacts
+    ):
+        raise UnsupportedMutationContext("proposal artifacts differ from the issued candidate, base, or sample")
+    parents = tuple(parent.identity for parent in request.parents)
+    evidence = tuple(use.evidence.identity for use in request.evidence)
+    identity = (
+        "proposal/native-mutation/v1",
+        component,
+        inputs,
+        parents,
+        request.working.identity,
+        candidate.identity,
+        evidence,
+        request.sampling.identity,
+    )
+    if artifacts:
+        identity += (artifacts,)
+    return Proposal(
+        identity=key_for(identity),
+        parents=parents,
+        base=request.working.identity,
+        candidate=candidate,
+        used_evidence=evidence,
+        protocol=request.sampling.identity,
+        artifacts=artifacts,
+    )
 
 
 def _canonical_json(value: Any, *, path: str = "$") -> Any:
