@@ -977,7 +977,11 @@ def execute_mutation_continuation(request: MutationStepRequest) -> Generator[Tra
         if visibility is True and index:
             runtime_config["mutator_stack_source_sequences"] = parent_sequences
             sequence_provenance.apply(manager, pre_update=True, max_entropy=max_entropy)
-        protect_stack = (visibility is not None or pre_update or manager._pre_update_snapshot is not None)
+        # Occupancy belongs to composition, independently of whether this alias
+        # reads the parent or materialized upstream sequences. Exclude occupied
+        # sites before sampling, even with the ordinary visibility defaults.
+        protect_stack = (len(mutators) > 1 or visibility is not None
+                         or pre_update or manager._pre_update_snapshot is not None)
         occupied = {(manager.primary_names[key], position)
                     for key, segment in manager.unique_segments.items()
                     for position, (before, after) in enumerate(zip(
