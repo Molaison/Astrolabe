@@ -10,3 +10,4 @@ class InitializerState:
     reference_selection: Any = None
     result: Any = None
     parsed_file: Any = None
+    dplm_execution_owner: Any = None

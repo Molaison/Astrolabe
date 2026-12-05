@@ -88,7 +88,7 @@ from astrolabe.graceful_shutdown import install_handlers, stop_requested
 
 from astrolabe.losses.base import LossEngine
 from astrolabe.mutators.base import build_mutators
-from astrolabe.mutators.wrappers.dplm_runner import DPLMRunner
+from astrolabe.mutators.wrappers.dplm_runner import DPLMInitializerLease, DPLMRunner
 from astrolabe.mutators.wrappers.dplm_quality_filter import (
     build_quality_filter_config,
     filter_dplm_sequences,
@@ -313,6 +313,7 @@ def initialize_global_config(args) -> None:
     initializer.structure_references = None
     initializer.reference_selection = None
     initializer.result = None
+    initializer.dplm_execution_owner = None
 
     global_config.input_factory.reset_from_task(args)
     global_config.current_run_state.dynamic_binding_site = None
@@ -951,6 +952,7 @@ def _apply_dplm_initializer(args):
     path = pathlib.Path(args.out_dir) / "dplm_initialization.json"
     component = {"generator": "dplm", "status": "started", "requests": native}
     active_error = None
+    retained = False
     try:
         for index, (proto_name, segments) in enumerate(plan.items()):
             protomer = global_config.design_state.protomers[proto_name]
@@ -992,6 +994,17 @@ def _apply_dplm_initializer(args):
                     raise ValueError(f"DPLM produced inconsistent values for shared segment {name!r}")
                 updates[identity] = (name, value)
         component["status"] = "completed"
+        alias = args.initializer.get("dplm_alias")
+        mutator_cfg = args.get("mutator") or {}
+        enabled = mutator_cfg.get("enabled_aliases")
+        if enabled is None:
+            enabled = tuple((mutator_cfg.get("mutator_terms") or {}).keys())
+        owner = global_config.components.resource_owner
+        if alias and alias in enabled and runner.device == "cpu" and owner is not None:
+            lease = DPLMInitializerLease(runner)
+            owner.add(lease, "initializer.dplm")
+            global_config.initializer_state.dplm_execution_owner = lease
+            retained = True
     except BaseException as error:
         from astrolabe.design.runtime import outcome_is_unknown
         active_error = error
@@ -1000,7 +1013,8 @@ def _apply_dplm_initializer(args):
         raise
     finally:
         try:
-            runner.shutdown()
+            if not retained:
+                runner.shutdown()
         except BaseException as error:
             component["cleanup_error"] = f"{type(error).__name__}: {error}"
             if active_error is None:
@@ -1818,6 +1832,20 @@ def _load_pipeline_components(args, prepared, *, evaluator_factory=None):
         mutators = build_mutators(args.mutator, args.raw_model_results_dir,
                                   resource_owner=global_config.components.resource_owner)
         global_config.components.mutators = mutators
+    initializer = global_config.initializer_state
+    lease = initializer.dplm_execution_owner
+    if lease is not None:
+        from astrolabe.mutators.dplm import DPLMMutator
+
+        alias = args.initializer.get("dplm_alias")
+        mutator = mutators.get(alias)
+        if (isinstance(mutator, DPLMMutator) and lease.runner is not None
+                and lease.runner.can_share_execution_with(mutator.runner)):
+            mutator.runner.close()
+            mutator.runner = lease.transfer()
+        else:
+            lease.shutdown()
+        initializer.dplm_execution_owner = None
     loss_computer, stage_manager = _initialize_pipeline_math(args, prepared)
     evaluators = (evaluator_factory or LazyEvaluatorMap)(
         args.evaluator,

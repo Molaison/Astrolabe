@@ -32,6 +32,37 @@ def _terminate_process(proc: subprocess.Popen) -> None:
         pass
 
 
+class DPLMInitializerLease:
+    """Own the initializer daemon until it is transferred or closed once."""
+
+    def __init__(self, runner: "DPLMRunner") -> None:
+        self.runner = runner
+        self._cleanup_attempted = False
+        self._cleanup_error: BaseException | None = None
+
+    def transfer(self) -> "DPLMRunner":
+        if self.runner is None or self._cleanup_attempted:
+            raise RuntimeError("DPLM initializer ownership is no longer transferable")
+        runner = self.runner
+        self.runner = None
+        return runner
+
+    def shutdown(self) -> None:
+        if self._cleanup_error is not None:
+            raise self._cleanup_error
+        if self.runner is None:
+            return
+        if self._cleanup_attempted:
+            raise RuntimeError("DPLM initializer cleanup remains unresolved")
+        self._cleanup_attempted = True
+        try:
+            self.runner.shutdown()
+        except BaseException as error:
+            self._cleanup_error = error
+            raise
+        self.runner = None
+
+
 class DPLMRunner:
     """Thin wrapper that launches the external DPLM interpreter for sequence completion."""
 
@@ -69,6 +100,7 @@ class DPLMRunner:
         self.script_path = self._resolve_path(script_path, must_exist=True)
         self.daemon_script_path = pathlib.Path(__file__).resolve().parent / "dplm_daemon.py"
         self._proc: subprocess.Popen | None = None
+        self._spawn_env: dict[str, str] | None = None
         self._proc_finalizer: weakref.finalize | None = None
         self._lock = threading.RLock()
         self._closed = False
@@ -289,8 +321,32 @@ class DPLMRunner:
             start_new_session=True,
         )
         self._proc = proc
+        self._spawn_env = dict(env)
         self._proc_finalizer = weakref.finalize(self, _terminate_process, proc)
         return proc
+
+    def can_share_execution_with(self, other: "DPLMRunner") -> bool:
+        """Use the same live CPU daemon only for identical native settings."""
+        if not isinstance(other, DPLMRunner):
+            return False
+        if (not self.daemon or not other.daemon or self.device != "cpu" or other.device != "cpu"
+                or self._closed or other._closed or self._unknown is not None or other._unknown is not None
+                or self._cleanup_pending or other._cleanup_pending or self._proc is None
+                or self._proc.poll() is not None or other._proc is not None or self._spawn_env is None):
+            return False
+        fields = (
+            "python_bin", "repo_path", "model_name", "script_path", "daemon_script_path",
+            "sampling_strategy", "max_iter", "num_samples", "temperature", "request_timeout",
+            "response_cache", "response_cache_dir",
+        )
+        if any(getattr(self, field) != getattr(other, field) for field in fields):
+            return False
+        # The Triton cache is unused by this explicitly CPU-only path. Keep
+        # every other inherited subprocess environment value identical.
+        before = {key: value for key, value in self._spawn_env.items() if key != "TRITON_CACHE_DIR"}
+        after = {key: value for key, value in other._build_host_subprocess_env().items()
+                 if key != "TRITON_CACHE_DIR"}
+        return before == after
 
     def _daemon_request(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         proc = self._ensure_daemon()
@@ -366,6 +422,7 @@ class DPLMRunner:
                 self._proc_finalizer.detach()
                 self._proc_finalizer = None
             self._proc = None
+            self._spawn_env = None
             self._cleanup_pending = False
 
     def close(self) -> None:
