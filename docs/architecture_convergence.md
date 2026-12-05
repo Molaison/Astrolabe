@@ -4285,3 +4285,19 @@ Applicable B1/B3, D1/D2/D6, F1–F5 and G1/G2/G3/G6 pass for this bounded
 change; D7 clean-room installation and other legacy retirement remain outside
 this check. Commands, controls, environment and full Gate boundary:
 `/tmp/astrolabe-4o9-dry-run-files-evidence/04_handoff.md`.
+
+### Loss aggregate scope preflight (Astrolabe-4o9.6)
+
+`main@da368fba` carries each registered Loss's `result_scope` into expression
+startup validation, resolving configured aliases by their actual Loss type.
+An aggregate-only term cannot be referenced as a complex-specific measurement:
+`AB.WFrac` now fails before dispatch with the actionable `WFrac` spelling.
+The worker checked six invalid objective, derived-expression, gate and best
+references, plus alias collisions and a valid object-scope preview. A real
+seed-17 sequence-only run retained all five baseline CSV rows and real zero.
+After integration on f101 a real invalid CLI returned 2 and the valid original
+input completed its initial candidate and four proposals. CPU only; no native
+Evaluator or multi-producer aggregation was qualified. Applicable A5, B1/B3,
+D1/D2, F1–F5 and G1/G2/G3/G6 pass for this scoped change; the larger Loss
+and multi-Evaluator tasks remain open. Commands, controls and Gate boundaries:
+`/tmp/astrolabe-4o9-loss-scope-f101/outputs/01_loss_scope_preflight/02_verification.json`.
