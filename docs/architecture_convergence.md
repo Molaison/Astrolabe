@@ -4239,3 +4239,18 @@ failure/unknown recovery, GPU sharing and the wider generator migration.
 Actual commands, sample/request identities and comparisons:
 `/tmp/astrolabe-4o9-dplm-clean-integration/outputs/07_dplm_combined/03_acceptance.md`
 and `/tmp/astrolabe-4o9-dplm-share-parent/outputs/05_dplm_shared_final/03_acceptance.md`.
+
+| Applicable gates | Status and evidence boundary |
+| --- | --- |
+| A3 | PASS for the specified DPLM point-edit proposal, budget and recorded composition RNG; unknown-request behavior was not exercised. |
+| B1/B3/F1 | PASS for this change: inspected the existing Initializer, DPLMRunner, Mutator, ResourceOwner and native receipts; no second sampling or budget owner was added. |
+| C1 | PASS for two actual seed-bound requests on one CPU model ID and observed process exit; other devices and concurrent inference are not covered. |
+| B4/C6 | PASS for the actual temperature-mismatch control using separate processes; failure injection and every unsupported configuration were not exercised. |
+| C7/G5 | BLOCKED for unknown native requests, forced cleanup failure and interrupted resume. The baseline's lost shell handle was not reconstructed; completed native audit, output and absent model PIDs are retained instead. |
+| D1/D2/D6 | PASS for the actual existing CLI, saved configuration, two request receipts and proposal output; no public knob or output schema was added. |
+| D7 | BLOCKED: a clean repository-external working-directory qualification was not run. |
+| E1/E2/E3/E5/E8/E9 | PASS within the declared engineering comparison: baseline and matching run retain the same input, model, seed and parameters; the temperature mismatch is a separate control, failures are not converted to observations, and no speedup or sample-independence claim is made. |
+| F2/F3 | PARTIAL: the implementation branch was integrated cleanly without touching the foreign vendor edit; historical f102 worktrees remain unpruned because their owner status is unknown. |
+| F4/F6/G1/G2/G3/G6 | PARTIAL: this ledger and Beads record the CPU path and open work; the shared generator hierarchy, other backends and failure/recovery behavior are not closed by this DPLM case. |
+| G4 | PASS for the immediate f101 CPU execution and recorded owners; no GPU or queue was used for these controls. |
+| A1/A2/A4/A5/A6/B2/B5/C2–C5/D3–D5/E4/E6/E7 | N/A to this bounded sequence-only owner-reuse change; no Evaluator, joint generator, search policy, structure delivery, benchmark or performance claim was introduced. The wider generation migration remains open. |
