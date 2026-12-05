@@ -4341,3 +4341,15 @@ The integrated main repeated the real mapping proposal and conflict preflight.
 A3, B1/B3/B4, D1/D2, E1/E5/E8 and F1–F5 pass for these paths; guided BL1's
 missing covalent evidence, GPU and interrupted recovery remain unqualified.
 Exact conditions and Gates: `/tmp/astrolabe-4o9-mpnn-label-contract-evidence/18_reproduction.md`.
+
+### RNA confidence objective configuration (Astrolabe-4o9.11)
+
+`main@783604b9` rejects non-null `search.objective_weights` when RNA Beam uses
+`measurement: confidence`: that objective is mean pLDDT and never consumed
+the weights. The actual public CLI now exits 2 with a correction before model
+dispatch; absent/null weights and the existing bivalent geometry weights pass
+configuration preview. Both invalid and null controls were repeated on the
+integrated main. B1/B3/B4, D1/D2, E1/E5 and F1–F5 pass for this configuration
+boundary only. No model was run; the prior RNA Score `OutcomeUnknown` and raw
+structure path remain unresolved. Commands and Gates:
+`/tmp/astrolabe-4o9-beam-config-f101-evidence/15_verification.json`.
