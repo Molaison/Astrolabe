@@ -12,6 +12,7 @@ from astrolabe.evaluators.scores import Scores
 from astrolabe.mutators.base import Mutator
 from astrolabe.mutators.capabilities import PROTEIN_ONLY, MutatorCapabilities
 from astrolabe.mutators.utils import prepare_exclude_sites
+from astrolabe.sequence_sampling import sample_sequence
 from astrolabe.utils.constant import aa_order
 
 
@@ -180,25 +181,20 @@ class XMixMutator(Mutator):
         for proto_name, input_feat in mutation_input_features.items():
             sequence = str(input_feat.get("sequence") or "")
             sampled_positions = list(input_feat.get("sampled_positions") or [])
-            tokens = list(sequence)
-
-            x_count = 0
-            for pos in sampled_positions:
-                if rng.random() < x_fraction:
-                    tokens[pos] = "X"
-                    x_count += 1
-                else:
-                    tokens[pos] = rng.choice(residue_set)
+            sample = sample_sequence(
+                sequence, sampled_positions, residue_set,
+                rng=rng, x_fraction=x_fraction,
+            )
 
             mutation_output[proto_name] = {
                 "name": proto_name,
                 "feature_dict": input_feat,
-                "sampled_sequence": "".join(tokens),
+                "sampled_sequence": sample.sequence,
             }
             per_proto_telemetry[proto_name] = {
                 "sampled": len(sampled_positions),
-                "x_count": x_count,
-                "x_fraction_observed": (x_count / len(sampled_positions)) if sampled_positions else 0.0,
+                "x_count": sample.masked_count,
+                "x_fraction_observed": (sample.masked_count / len(sampled_positions)) if sampled_positions else 0.0,
             }
 
         telemetry = {

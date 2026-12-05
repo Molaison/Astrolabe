@@ -804,6 +804,8 @@ def _normalize_protomer_pssm_rows(rows_obj, *, protomer_name: str, expected_leng
 
 
 def _apply_aa_set_initializer(args) -> None:
+    from astrolabe.sequence_sampling import sample_sequence
+
     random_plan = _collect_unique_random_protein_segments()
     if not random_plan:
         logging.info("No randomly initialized protein segments detected for aa_set initialization.")
@@ -828,11 +830,12 @@ def _apply_aa_set_initializer(args) -> None:
             residues = segment_residues_by_id.get(id(segment), default_residues)
             if residues is None:
                 continue
-            tokens = list(segment.sequence)
-            for rel in mutable_positions:
-                masked = "x_fraction" in init_cfg and random.random() < float(init_cfg["x_fraction"])
-                tokens[int(rel)] = "X" if masked else random.choice(residues)
-            segment.sequence = "".join(tokens)
+            sample = sample_sequence(
+                segment.sequence, (int(rel) for rel in mutable_positions), residues,
+                rng=random,
+                x_fraction=float(init_cfg["x_fraction"]) if "x_fraction" in init_cfg else None,
+            )
+            segment.sequence = sample.sequence
             segment.initialized_from_random = False
             updated_segments += 1
 
