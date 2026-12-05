@@ -1355,7 +1355,7 @@ def _run_rna_scientific_composition(
                       "score_scale": None if bivalent else [0, 1], "objective_weights": objective_weights,
                       "sequence_key_length": len(initial_sequence),
                       "initialization": initialization,
-                      "af3_samples_per_evaluation": int(af3_conf.num_samples),
+                      "af3_samples_per_evaluation": selection["af3_samples_per_evaluation"],
                       "score_aggregation": "ranking-selected sample contact/PAE objective" if bivalent else "mean pLDDT over all diffusion samples and residues",
                       "structure_selection": "AF3 ranking_score",
                       "proposal_order": "round_robin", "proposal_cap": 10 * max_evaluations,
@@ -1461,7 +1461,7 @@ def _validate_static_inputs(cfg, *, bivalent):
         raise ValueError("Archived RNA beam search uses exactly one fixed AF3 seed")
     if cfg.get("reference_selection") is not None:
         raise ValueError("RNA beam search re-predicts its starting sequence; remove reference_selection")
-    return selection
+    return dict(selection, af3_samples_per_evaluation=int(af3_conf.num_samples))
 
 
 def execution_plan_settings(cfg, *, repeat=None) -> dict:
