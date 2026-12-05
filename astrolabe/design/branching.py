@@ -12,7 +12,7 @@ import inspect
 import math
 from typing import Literal
 
-from astrolabe.profiling import span
+from astrolabe.profiling import event as profile_event, span
 
 from .branch_types import (
     BranchAction,
@@ -692,6 +692,13 @@ class BranchingPolicy:
             and state.proposals >= self._proposal_request_limit()
         )
 
+    def _proposal_batch_capacity(self, state: BranchingState) -> int:
+        return min(
+            self.proposal_batch_size,
+            self._proposal_request_limit() - state.proposals,
+            self._evaluation_room(state),
+        )
+
     def _proposal_phase_complete(self, state: BranchingState) -> bool:
         if state.generation == 0:
             return bool(state.records or state.refused)
@@ -748,53 +755,18 @@ class BranchingPolicy:
         )
 
     def _can_issue_proposals(self, state: BranchingState) -> bool:
-        if (state.batch or state.generation == 0
-                or self._evaluation_room(state) == 0
-                or self._proposal_request_budget_reached(state)
-                or state.proposals >= self.proposal_cap):
-            return False
-        counts = self._counts(state)
-        if self.algorithm == "mcts":
-            return self._mcts_parent(state) is not None
-        if self.algorithm == "feynman_kac":
-            population = state.feynman_kac
-            if population is None:
-                return False
-            return any(
-                counts.get(particle.id, 0) < self.proposals_per_parent
-                for particle in population.particles
-            )
-        if not state.parents:
-            return False
-        return any(
-            counts.get(parent.id, 0) < self.proposals_per_parent
-            for parent in state.parents
+        # A pipeline may stage one proposal batch ahead of running evaluations.
+        # Refill when the previous batch's ready jobs have all been dispatched,
+        # while the last jobs from that batch can still be running.
+        return (
+            state.generation > 0
+            and not state.batch
+            and (not self.pipeline or not state.queued)
+            and self._proposal_batch_capacity(state) > 0
+            and not self._proposal_phase_complete(state)
         )
 
     def _proposal_plan(self, state: BranchingState) -> _ProposalPlan:
-        if (
-            state.batch
-            or state.generation == 0
-            or self._proposal_phase_complete(state)
-        ):
-            return _ProposalPlan((), state)
-        if self._evaluation_room(state) == 0:
-            return _ProposalPlan(
-                (), replace(state, stop_reason="evaluation_budget")
-            )
-        if self._proposal_request_budget_reached(state):
-            return _ProposalPlan(
-                (), replace(state, stop_reason="native_call_budget")
-            )
-        if state.proposals >= self.proposal_cap:
-            if self.cap_error:
-                raise ValueError(
-                    f"proposal cap {self.proposal_cap} would be exceeded"
-                )
-            return _ProposalPlan(
-                (), replace(state, stop_reason="proposal_cap")
-            )
-
         planned = self._counts(state)
         jobs: list[BranchJob] = []
         if self.algorithm == "mcts":
@@ -818,14 +790,7 @@ class BranchingPolicy:
             by_id = {member.id: member for member in state.records}
             if population is None:
                 return _ProposalPlan((), state)
-            remaining_cap = min(
-                self.proposal_cap,
-                self.proposal_request_budget or self.proposal_cap,
-            ) - state.proposals
-            target = min(
-                self.proposal_batch_size, remaining_cap,
-                self._evaluation_room(state),
-            )
+            target = self._proposal_batch_capacity(state)
             while len(jobs) < target:
                 feasible = [
                     particle for particle in population.particles
@@ -860,15 +825,7 @@ class BranchingPolicy:
     ) -> _ProposalPlan:
         jobs: list[BranchJob] = []
         parent_order = {parent.id: index for index, parent in enumerate(state.parents)}
-        remaining_cap = min(
-            self.proposal_cap,
-            self.proposal_request_budget or self.proposal_cap,
-        ) - state.proposals
-        target = min(
-            self.proposal_batch_size,
-            remaining_cap,
-            self._evaluation_room(state),
-        )
+        target = self._proposal_batch_capacity(state)
         while len(jobs) < target:
             feasible = [
                 parent
@@ -1060,10 +1017,7 @@ class BranchingPolicy:
                 wait = "all"
             return BranchAction(state=reserved, jobs=jobs, wait=wait)
 
-        if state.batch:
-            return self._wait_action(state)
-
-        if self.pipeline or not self._proposal_phase_complete(state):
+        if self._can_issue_proposals(state):
             plan = self._proposal_plan(state)
             if plan.jobs:
                 return BranchAction(
@@ -1071,8 +1025,6 @@ class BranchingPolicy:
                     jobs=plan.jobs,
                     wait="any" if state.pending or self.pipeline else "all",
                 )
-            if plan.state.stop_reason != state.stop_reason:
-                return BranchAction(state=plan.state, wait="none")
 
         if state.pending or state.batch:
             return self._wait_action(state)
@@ -1112,6 +1064,16 @@ class BranchingPolicy:
 
         jobs = action.jobs
         if not jobs:
+            if self.pipeline and action.wait != "none":
+                profile_event(
+                    "pipeline.branch_wait",
+                    generation=state.generation,
+                    proposals_outstanding=len(state.batch),
+                    evaluations_ready=len(state.queued),
+                    evaluations_pending=len(state.pending),
+                    prediction_holding=len(state.pending) - len(state.score_admitted),
+                    score_pending=len(state.score_admitted) - len(state.score_done),
+                )
             return action.state
         if len({job.identity for job in jobs}) != len(jobs):
             raise ValueError("BranchAction contains duplicate job identities")
@@ -1121,8 +1083,12 @@ class BranchingPolicy:
         phase = next(iter(phases))
 
         if phase == "propose":
-            if state.batch or action.state.batch != jobs:
+            if not self._can_issue_proposals(state):
+                raise ValueError("proposal action has no available staging capacity")
+            if action.state.batch != jobs:
                 raise ValueError("proposal action did not reserve its exact batch")
+            if len(jobs) > self._proposal_batch_capacity(state):
+                raise ValueError("proposal action exceeds batch or budget capacity")
             if action.state.generation != state.generation:
                 raise ValueError("proposal action changed generation")
             expected_ids = tuple(
@@ -1161,6 +1127,15 @@ class BranchingPolicy:
                     raise ValueError("attempt quota was not reserved exactly")
             elif action.state.counts != state.counts:
                 raise ValueError("admitted quota changed before evaluation")
+            if self.pipeline:
+                profile_event(
+                    "pipeline.proposal_batch",
+                    generation=state.generation,
+                    proposal_ids=tuple(job.id for job in jobs),
+                    parent_ids=tuple(job.parent.id for job in jobs),
+                    evaluations_pending=len(state.pending),
+                    capacity=self.proposal_batch_size,
+                )
         else:
             jobs = tuple(jobs)
             if action.state.queued != state.queued[len(jobs):]:
