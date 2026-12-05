@@ -4367,3 +4367,17 @@ three-candidate workflow also completed on integrated main. A6, B1/B3/B4,
 C6, D1/D6, E1/E2/E5 and F1–F5 pass only for this CPU boundary. GPU overlap,
 concurrent inference and unknown recovery are not established. Evidence:
 `/tmp/astrolabe-4o9-cpu-beam-evidence/12_delivery.md`.
+
+### Refold preview files (Astrolabe-4o9.8)
+
+`main@55899152` makes `posthoc refold-run --dry-run` inspect existing slots
+without creating output directories, scores or lock files; an existing held
+lock is reported without waiting. Execution retains the original exclusive
+lock and rechecks before dispatch. Preview failures remain in CLI output and
+retain step 0 rather than rewriting it as -1. A two-record real CLI preview
+on integrated main returned 0 and created no output root; the baseline wrote
+one score table and four locks. B1/B3/C6, D1/D6, F1–F5 and G1/G2/G3/G4/G6
+pass for the preview boundary. The separate normal refold control encountered
+an existing boolean configuration parsing failure before dispatch; real model
+execution, receipt reuse and interrupted recovery remain unqualified. Evidence:
+`/tmp/astrolabe-4o9-refold-preview-evidence/31_handoff.md`.
