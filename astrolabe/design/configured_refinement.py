@@ -789,7 +789,8 @@ def _selected_asset_manifest(cfg: Any) -> _SelectedAssetManifest:
     for raw_alias in mutator_aliases:
         alias = str(raw_alias)
         term = _resolved_mapping(mutator_terms.get(alias))
-        component_type = str(term.get("_type") or "").strip()
+        from astrolabe.mutator_config import mutator_implementation
+        component_type = mutator_implementation(term)
         base = _matching_component_base(mutator_config, component_type)
         effective = _merge_component_mapping(base, term)
         component, selected_files = _model_component_assets(
@@ -1789,6 +1790,9 @@ def _resolved_active_config(
             if not isinstance(term, Mapping):
                 continue
             component_type = str(term.get("_type") or "").strip()
+            if section_name == "mutator":
+                from astrolabe.mutator_config import mutator_implementation
+                component_type = mutator_implementation(term)
             if component_type:
                 base_name = _component_base_name(component_type)
                 active_component_names.add(component_type.casefold())
