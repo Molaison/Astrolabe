@@ -40,6 +40,23 @@ class DeclaredSourceBond:
 
 
 @dataclass(frozen=True)
+class DeclaredSourceAuthorization:
+    producer: str
+    assembly: str
+    path: Path
+    coordinate: object
+    chemistry: DeclaredStructureChemistry
+
+    def verify(self, path, folding_input):
+        from astrolabe.evaluators.evidence import StructureCoordinate
+
+        if Path(path).resolve() != self.path or StructureCoordinate.read(path) != self.coordinate:
+            raise ValueError("Declared source coordinates changed after startup authorization")
+        self.chemistry.verify_input(folding_input)
+        self.chemistry.verify(path)
+
+
+@dataclass(frozen=True)
 class DeclaredStructureChemistry:
     """The task declares connectivity; the file supplies atoms and coordinates.
 
@@ -109,6 +126,8 @@ def _input_specifications(fold):
         raise ValueError("Declared topology requires unique physical chain IDs")
     conditions = []
     for condition in fold.conditions:
+        if not condition.required:
+            raise ValueError("Declared source projection currently requires required=True; optional declarations are unsupported")
         if type(condition.value) is not CovalentBond or condition.value.order not in (None, "single"):
             raise ValueError("Only explicit CovalentBond with unspecified or single order is supported")
         validate_condition_scope(fold, condition.value)
@@ -268,6 +287,12 @@ def verify_declared_source_consumer(scores, mutator, protomers):
         raise ValueError("This Mutator has no declared covalent source projection contract")
     for source in bindings:
         source.verify()
+        from astrolabe.startup_validation import declared_source_authorization
+
+        authorized = declared_source_authorization(source.artifact.producer, source.artifact.assembly)
+        if (source.artifact.path != authorized.path or source.coordinate != authorized.coordinate
+                or source.chemistry != authorized.chemistry):
+            raise ValueError("Declared source binding differs from its startup authorization")
         if Path(scores.artifacts.structures.get(source.artifact.assembly, "")) != source.artifact.path:
             raise ValueError("Declared source delivery changed without a new chemical binding")
         chemistry = source.chemistry
@@ -318,7 +343,7 @@ def persist_declared_source_scores(scores, directory):
                                        if source.chemistry is not None]}
 
 
-def validate_declared_source_config(cfg, evaluators, mutators, stages):
+def validate_declared_source_config(cfg, evaluators, mutators, stages, *, record=None):
     """Read real literal initial inputs during public startup, without model owners.
 
     This narrow preflight deliberately rejects unresolved sequence construction;
@@ -329,11 +354,13 @@ def validate_declared_source_config(cfg, evaluators, mutators, stages):
     from astrolabe.core.nonstandard_residues import build_nonstandard_aliases_and_user_ccd
     from astrolabe.evaluators.aggregation import evaluator_aliases
 
-    if not cfg.get("covalent_bonds"):
-        return []
     sources = {alias: options for alias, kind, _raw, options in evaluators
                if str(kind).lower() == "generated_structure"}
     if not sources:
+        return []
+    condition_fields = ("covalent_bonds", "cyclization", "binding_site", "chai_restraints",
+                        "protenix_constraint", "dynamic_binding_site_enabled")
+    if not any(cfg.get(field) for field in (*condition_fields, "nonstandard_residues", "user_ccd")):
         return []
     from astrolabe.configuration import selects_proposal_only
 
@@ -346,9 +373,12 @@ def validate_declared_source_config(cfg, evaluators, mutators, stages):
         if not direct.lstrip().startswith("data_") and "\n" not in direct:
             direct = Path(direct).expanduser().read_text()
         user_ccd = f"{user_ccd.rstrip()}\n{direct.strip()}\n" if user_ccd else direct
-    if cfg.get("cyclization") or cfg.get("binding_site") or cfg.get("dynamic_binding_site_enabled"):
-        raise ValueError("Declared source preflight supports explicit covalent topology only")
-    factory = InputFactory(covalent_bonds=tuple(cfg.covalent_bonds))
+    factory = InputFactory()
+    factory.reset_from_task(cfg)
+    if factory.dynamic_binding_site_enabled:
+        raise ValueError("Declared sources do not support dynamic prediction conditions")
+    if any(value for value in (cfg.get("homologies") or {}).values()):
+        raise ValueError("Declared source preflight does not support prediction MSA/template inputs")
     options_by_mutator = {alias: (kind, options) for alias, kind, options in mutators}
     default = stages.get("default") or {}
     reports = []
@@ -388,7 +418,15 @@ def validate_declared_source_config(cfg, evaluators, mutators, stages):
                          user_ccd=user_ccd, conditions=factory.project_conditions(assembly, lengths))
             if assembly not in paths:
                 raise ValueError(f"Missing explicit initial structure for {assembly}")
-            binding = bind_declared_topology(Path(paths[assembly]).expanduser().resolve(strict=True), fold)
+            from astrolabe.evaluators.evidence import StructureCoordinate
+
+            path = Path(paths[assembly]).expanduser().resolve(strict=True)
+            coordinate = StructureCoordinate.read(path)
+            binding = bind_declared_topology(path, fold)
+            if StructureCoordinate.read(path) != coordinate:
+                raise ValueError("Declared source changed while startup was binding its atoms")
+            if record is not None:
+                record(DeclaredSourceAuthorization(active[0], assembly, path, coordinate, binding))
             endpoints = ", ".join(f"{bond.first.chain_id}:{bond.first.residue_index}:{bond.first.atom_name}--"
                                   f"{bond.second.chain_id}:{bond.second.residue_index}:{bond.second.atom_name} "
                                   f"required={bond.required} order={bond.order!r}" for bond in binding.bonds)

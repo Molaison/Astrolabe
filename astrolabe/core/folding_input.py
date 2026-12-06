@@ -199,9 +199,21 @@ class InputFactory:
                     )))
 
         for bond in self.covalent_bonds or ():
+            if set(bond) - {"atom1", "atom2", "order", "required"}:
+                raise ValueError("covalent_bonds has unsupported declaration fields")
+            required = bond.get("required", True)
+            if type(required) is not bool:
+                raise ValueError("covalent_bonds.required must be a boolean")
             atom1, atom2 = dict(bond.get("atom1") or {}), dict(bond.get("atom2") or {})
             endpoints = []
             for atom in (atom1, atom2):
+                if set(atom) != {"chain_id", "resseq", "atom_name"}:
+                    raise ValueError("Each covalent endpoint needs exactly chain_id, resseq and atom_name")
+                if type(atom["resseq"]) is not int or atom["resseq"] < 1:
+                    raise ValueError("covalent_bonds resseq must be a positive integer, without coercion")
+                if any(not isinstance(atom[key], str) or not atom[key] or atom[key].strip() != atom[key]
+                       for key in ("chain_id", "atom_name")):
+                    raise ValueError("Covalent chain_id and atom_name must be explicit nonempty strings")
                 selector = str(atom.get("chain_id") or "").strip()
                 chain_id = resolve_single_chain_id(oligo_name, selector, context="covalent_bonds")
                 if chain_id is None:
@@ -211,7 +223,7 @@ class InputFactory:
                 except (KeyError, TypeError, ValueError) as error:
                     raise ValueError("Each covalent_bonds endpoint needs chain_id, resseq and atom_name") from error
             if endpoints:
-                projected.append(Condition(CovalentBond(endpoints[0], endpoints[1], bond.get("order"))))
+                projected.append(Condition(CovalentBond(endpoints[0], endpoints[1], bond.get("order")), required=required))
 
         binding_site_cfg = self.binding_site if self.binding_site is not None else dynamic_binding_site
         for binding_site_cfg in (binding_site_cfg,):

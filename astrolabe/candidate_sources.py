@@ -119,9 +119,11 @@ def initial_structure_scores(inputs, initial_structures, *, producer=None):
         path = Path(initial_structures[assembly]).expanduser().resolve()
         observe_proposal_input_file(path)
         if folding_input.conditions and folding_input.user_ccd:
-            from astrolabe.structure_chemistry import bind_declared_topology
+            from astrolabe.startup_validation import declared_source_authorization
 
-            chemistry[assembly] = bind_declared_topology(path, folding_input)
+            authorized = declared_source_authorization(producer, assembly)
+            authorized.verify(path, folding_input)
+            chemistry[assembly] = authorized.chemistry
         chains = _structure_input_chains(folding_input, initial=True, declared_chemistry=chemistry.get(assembly))
         # The chemistry owner verifies the full physical chains and atom map.
         # RFD4's own reader continues rejecting its unsupported covalent inputs.

@@ -237,19 +237,45 @@ def _config_revision(cfg):
 
 @contextmanager
 def startup_validation_scope(cfg, *, require_inputs=False):
-    if isinstance(cfg, Mapping):
-        validate_startup_config(cfg, require_inputs=require_inputs)
     previous = _VALIDATED_CONFIG.get()
+    # Nested application layers may normalize/copy configuration, but must not
+    # approve a different source after the outer startup boundary accepted it.
+    inherited = previous[3] if previous is not None else None
+    authorizations = dict(inherited or {})
+
+    def record_source(authorization):
+        key = authorization.producer, authorization.assembly
+        if inherited is not None and inherited.get(key) != authorization:
+            raise ValueError("Declared source authorization changed after startup validation")
+        if key in authorizations and authorizations[key] != authorization:
+            raise ValueError("Conflicting declared source authorizations across stages")
+        authorizations[key] = authorization
+
+    if isinstance(cfg, Mapping):
+        if (previous is not None and previous[0] is cfg and previous[2] == _config_revision(cfg)
+                and (previous[1] or not require_inputs)):
+            authorizations.update(previous[3])
+        else:
+            validate_startup_config(cfg, require_inputs=require_inputs, record_declared_source=record_source)
     revision = _config_revision(cfg)
     input_requirement = require_inputs or (
         previous is not None and previous[0] is cfg and previous[1]
         and previous[2] == revision
     )
-    token = _VALIDATED_CONFIG.set((cfg, input_requirement, revision))
+    token = _VALIDATED_CONFIG.set((cfg, input_requirement, revision, authorizations))
     try:
         yield
     finally:
         _VALIDATED_CONFIG.reset(token)
+
+
+def declared_source_authorization(producer, assembly):
+    """Read the exact source approved by the active application startup scope."""
+    validated = _VALIDATED_CONFIG.get()
+    key = producer, assembly
+    if validated is None or key not in validated[3]:
+        raise ValueError("Declared source requires an active, matching startup authorization")
+    return validated[3][key]
 
 
 @lru_cache(maxsize=1)
@@ -286,6 +312,7 @@ def validate_startup_config(
     cfg, *, check_dependencies=True, resolve_environment=True, require_inputs=False,
     preview_messages: list[str] | None = None,
     record_backend_resource=None,
+    record_declared_source=None,
 ):
     """Validate selected configuration, leaving unused backend defaults unresolved.
 
@@ -301,7 +328,7 @@ def validate_startup_config(
     except (ValueError, TypeError, OmegaConfBaseException) as exc:
         raise StartupValidationError(str(exc)) from exc
     validated = _VALIDATED_CONFIG.get()
-    if (preview_messages is None and record_backend_resource is None
+    if (preview_messages is None and record_backend_resource is None and record_declared_source is None
             and validated is not None and validated[0] is cfg
             and (validated[1] or not require_inputs)
             and validated[2] == _config_revision(cfg)):
@@ -1142,7 +1169,9 @@ def validate_startup_config(
     from astrolabe.structure_chemistry import validate_declared_source_config
 
     try:
-        source_messages = validate_declared_source_config(cfg, active_evaluators, active_mutators, stages)
+        source_messages = validate_declared_source_config(
+            cfg, active_evaluators, active_mutators, stages, record=record_declared_source,
+        )
     except (ValueError, TypeError, KeyError, OSError) as exc:
         raise StartupValidationError(f"Declared structure source: {exc}") from exc
     if preview_messages is not None:
