@@ -1767,6 +1767,7 @@ def sample_mutations_by_aa_probs(
     legacy_entropy_bits = {}
     mutations = (sampling_manager if sampling_manager is not None else manager).collect_mutations(
         legacy_entropy_bits=legacy_entropy_bits,
+        sampling_probabilities=(runtime_config or {}).get("mutator_sampling_probabilities"),
     )
 
     # todo filter out by position_selector

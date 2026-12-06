@@ -358,7 +358,8 @@ class Segment:
 
         self.scores.append(scores)
 
-    def sample_mutations(self, *, rng=None, legacy_entropy_bits=None) -> Tuple[int, str, str, float, float]:
+    def sample_mutations(self, *, rng=None, legacy_entropy_bits=None,
+                         sampling_probabilities=None) -> Tuple[int, str, str, float, float]:
         if (
             self.probs is None
             or len(self.probs) == 0
@@ -422,6 +423,8 @@ class Segment:
             score = average_scores[idx]
             if to_base == from_base:
                 continue
+            if sampling_probabilities is not None:
+                sampling_probabilities[idx] = tuple(float(value) for value in position_probs)
             result.append((idx, from_base, to_base, entropy_value, score))
         return result
 
@@ -1100,13 +1103,17 @@ class SegmentManager:
             self.primary_names[segment_id] = name
         self.segments[name] = segment
 
-    def collect_mutations(self, *, legacy_entropy_bits=None) -> List[(Tuple[str, Tuple[int, str, str, float, float]])]:
+    def collect_mutations(self, *, legacy_entropy_bits=None, sampling_probabilities=None) -> List[(Tuple[str, Tuple[int, str, str, float, float]])]:
         """Collect mutations, optionally returning invocation-local sampling keys."""
         mutations = []
         for segment_id, segment in self.unique_segments.items():
             name = self.primary_names[segment_id]
             entropies = {} if legacy_entropy_bits is not None else None
-            segment_mutations = segment.sample_mutations(legacy_entropy_bits=entropies)
+            rows = {} if sampling_probabilities is not None else None
+            segment_mutations = segment.sample_mutations(legacy_entropy_bits=entropies,
+                                                        sampling_probabilities=rows)
+            if sampling_probabilities is not None:
+                sampling_probabilities.update({(name, position): row for position, row in rows.items()})
             if legacy_entropy_bits is not None:
                 legacy_entropy_bits[name] = entropies
             segment_mutations = list(
@@ -1208,15 +1215,33 @@ class SegmentManager:
             for segment_id, segment in self.unique_segments.items()
         }
 
-    def preapply_pending_mutations(self, *, max_entropy: float | None = None) -> None:
+    def preapply_pending_mutations(self, *, max_entropy: float | None = None,
+                                  sampling_probabilities=None) -> None:
         """Expose queued mutations as the working sequence for later mutators.
 
         The snapshot created by ``begin_pre_update_step`` lets the caller roll the
         sequence back when the whole mutation step is rejected.
         """
+        # Validate all source rows before changing any Segment. The fourth
+        # legacy edit field may contain composition entropy or another score.
+        eligible = set()
+        if max_entropy is not None:
+            from astrolabe.mutators.proposal_contract import probability_entropy
+
+            if sampling_probabilities is None:
+                raise ValueError("stack_pre_update_max_entropy requires actual sampling probability rows")
+            for key, segment in self.unique_segments.items():
+                name = self.primary_names[key]
+                for mutation in segment.mutations or ():
+                    site = (name, mutation[0])
+                    if site not in sampling_probabilities:
+                        raise ValueError(f"stack_pre_update_max_entropy: missing real sampling distribution at {site!r}; "
+                                         "disable with stack_pre_update_max_entropy: null")
+                    if float(probability_entropy(sampling_probabilities[site])) <= max_entropy:
+                        eligible.add(site)
         if self._pre_update_snapshot is None:
             self.begin_pre_update_step()
-        for segment in self.unique_segments.values():
+        for key, segment in self.unique_segments.items():
             if max_entropy is None:
                 segment.apply_mutations()
                 segment.clear_mutations()
@@ -1226,12 +1251,12 @@ class SegmentManager:
             to_apply = [
                 mutation
                 for mutation in pending
-                if len(mutation) < 4 or float(mutation[3]) <= float(max_entropy)
+                if (self.primary_names[key], mutation[0]) in eligible
             ]
             to_keep = [
                 mutation
                 for mutation in pending
-                if len(mutation) >= 4 and float(mutation[3]) > float(max_entropy)
+                if (self.primary_names[key], mutation[0]) not in eligible
             ]
             segment.mutations = to_apply
             segment.apply_mutations()

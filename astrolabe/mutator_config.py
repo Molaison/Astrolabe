@@ -193,17 +193,57 @@ def validate_mutator_entropy_cutoff(term):
     if (isinstance(cutoff, bool) or not isinstance(cutoff, (int, float))
             or not math.isfinite(cutoff) or cutoff < 0):
         raise ValueError("entropy_cutoff must be null (disabled) or a finite non-negative number in nats (natural logarithm)")
+    validate_sampling_entropy_source(term, setting="entropy_cutoff")
+
+
+def validate_sampling_entropy_source(term, *, setting):
+    """Qualify the producer, without translating one entropy policy to another."""
     kind = str(term.get("_type") or "").strip().lower()
     backend = str(term.get("backend") or "").strip().lower()
     if (kind != "mpnn" or backend not in MPNN_MODEL_TYPES
             or term.get("membrane_reference") not in (None, "")
             or term.get("multistate", "probability") != "probability"):
         raise ValueError(
-            "entropy_cutoff requires real mapped sampling probabilities; this backend/mode "
-            "has no qualified entropy distribution. Disable it with entropy_cutoff: null. "
+            f"{setting} requires real mapped sampling probabilities; this backend/mode "
+            f"has no qualified entropy distribution. Disable it with {setting}: null. "
             "Qualified producers are mpnn ligandmpnn/proteinmpnn/solublempnn/native membranempnn "
             "with multistate: probability; empirical frequencies and confidence scores are not entropy."
         )
+
+
+def validate_stack_pre_update_entropy(mutator, stages, terms):
+    """The gate reveals eligible edits early; it never discards final edits."""
+    setting = "stack_pre_update_max_entropy"
+    threshold = mutator.get(setting)
+    if threshold is None:
+        return
+    if (isinstance(threshold, bool) or not isinstance(threshold, (int, float))
+            or not math.isfinite(threshold) or threshold < 0):
+        raise ValueError(f"mutator.{setting}: expected null or finite non-negative nats")
+    if mutator.get("proposal_batch") is not None or ordinary_mutation_mode(mutator) != "auto":
+        raise ValueError(f"mutator.{setting} requires the ordinary auto trajectory; "
+                         f"set {setting}: null for batch/legacy. This visibility gate is not entropy_cutoff.")
+    default = stages.get("default") or {}
+    gated = set()
+    for name, stage in stages.items():
+        if not isinstance(stage, Mapping):
+            continue
+        aliases = stage.get("mutators")
+        if aliases is None:
+            aliases = default.get("mutators") or []
+        aliases = [aliases] if isinstance(aliases, str) else list(aliases)
+        for index, alias in enumerate(aliases):
+            if index and (mutator.get("stack_pre_update", False)
+                          or terms.get(alias, {}).get("see_previous_mutations") is True):
+                for producer in aliases[:index]:
+                    try:
+                        validate_sampling_entropy_source(terms.get(producer) or {}, setting=setting)
+                    except ValueError as error:
+                        raise ValueError(f"stages.{name}, upstream Mutator {producer!r}: {error}") from error
+                    gated.add(producer)
+    if not gated:
+        raise ValueError(f"mutator.{setting} needs a later Mutator reading pre-updated sequences; "
+                         f"enable stack_pre_update or see_previous_mutations, or set {setting}: null")
 
 
 def mpnn_mutator_variant(term):
@@ -419,6 +459,7 @@ def validate_proposal_batch(cfg, stages, terms, evaluator_terms, *,
     batch = None if raw is None else ProposalBatchConfig.parse(raw)
     for alias, options in (effective_mutators or {}).items():
         mutator_sequence_visibility(options, alias=alias)
+    validate_stack_pre_update_entropy(mutator, stages, effective_mutators or terms)
     exclusive = {
         "nemo": "NeMO",
         "membranempnn": "MembraneMPNN",

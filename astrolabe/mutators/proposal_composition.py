@@ -9,7 +9,9 @@ from pathlib import Path
 import numpy as np
 
 from astrolabe.core.protomer_config_parser import get_aa_order
-from astrolabe.mutators.proposal_contract import AtomicSample, Site, StructureProposal, probability_entropy
+from astrolabe.mutators.proposal_contract import (
+    AtomicSample, RealizedPointPlan, Site, StructureProposal, probability_entropy,
+)
 
 
 @dataclass
@@ -25,6 +27,7 @@ class Draw:
     native_samples: dict = field(default_factory=dict)
     ranking: list[dict] = field(default_factory=list)
     eligibility: list[dict] = field(default_factory=list)
+    alias_plans: list[dict] = field(default_factory=list)
 
 
 class AtomicDraws:
@@ -263,7 +266,52 @@ class _RejectionSampleChoice:
         return index
 
 
-def realized_pool_draw(results, base, rng, atomic_draws, *, total=None):
+def realize_point_plan(result, base, rng, rows, excluded, *, sample_index, draw_index):
+    """Finish this alias's original sampling rule, without any other alias."""
+    sampled = {} if sample_index is None else dict(result.samples[sample_index])
+    sampled.update(result.committed)
+    if len(sampled) > result.budget:
+        raise ValueError(f"{result.alias!r}: concrete proposal exceeds its mutation budget")
+    base.apply(sampled)
+    concrete_sites = set(sampled)
+    sampled = {site: residue for site, residue in sampled.items() if residue != base.before[site]}
+    blocked = [site for site in sorted(sampled) if excluded(site)]
+    for site in blocked:
+        del sampled[site]
+    available = []
+    for site, row in rows.items():
+        if site in concrete_sites:
+            continue
+        alphabet = get_aa_order(base.site_kind[site])
+        if not row[alphabet != base.before[site]].any():
+            continue
+        if excluded(site):
+            blocked.append(site)
+            continue
+        available.append((proposal_entropy(row), float(rng.random()), site, row))
+    if blocked:
+        logging.getLogger(__name__).warning(
+            "Mutator %r excluded independent sites: entropy exceeds %s nats at %s",
+            result.alias, result.entropy_cutoff, sorted(blocked),
+        )
+    available.sort(key=lambda item: (item[0], item[1], item[2]))
+    for _, _, site, row in available[:max(0, result.budget - len(sampled))]:
+        alphabet = get_aa_order(base.site_kind[site])
+        residue = str(alphabet[int(rng.choice(len(row), p=row))])
+        if residue != base.before[site]:
+            sampled[site] = residue
+    for site, residue in sorted(sampled.items()):
+        alphabet = set(get_aa_order(base.site_kind[site])) | {"X"}
+        if residue not in alphabet:
+            raise ValueError(f"{result.alias!r}: unexpected sampled identity {residue!r} at {site!r}")
+    return RealizedPointPlan(
+        result.alias, result.budget, sampled,
+        {site: rows[site] for site in sampled if site in rows},
+        result.requests, result.realization, draw_index, sample_index,
+    )
+
+
+def realized_pool_draw(results, base, rng, atomic_draws, *, total=None, draw_index=None):
     """Realize each alias independently, then arbitrate overlapping edits.
 
     Entropy is measured in nats from this alias's supplied sampling row.
@@ -279,6 +327,7 @@ def realized_pool_draw(results, base, rng, atomic_draws, *, total=None):
     draw = Draw()
     pools = {}
     selected_samples = []
+    plans = []
     for result in sorted(results, key=lambda item: item.alias):
         cutoff = result.entropy_cutoff
         if cutoff is not None and (not np.isfinite(cutoff) or cutoff < 0):
@@ -309,50 +358,22 @@ def realized_pool_draw(results, base, rng, atomic_draws, *, total=None):
             selected_samples.append((result.alias, result.budget, sample))
             continue
 
-        sampled = {}
+        sample_index = None
         if result.samples:
-            index = atomic_draws.rejection_choice.choose(result, rng, draw)
-            sampled.update(result.samples[index])
-        sampled.update(result.committed)
-        if len(sampled) > result.budget:
-            raise ValueError(f"{result.alias!r}: concrete proposal exceeds its mutation budget")
-        base.apply(sampled)
-        concrete_sites = set(sampled)
-        sampled = {site: residue for site, residue in sampled.items() if residue != base.before[site]}
-        blocked = [site for site in sorted(sampled) if excluded(site)]
-        for site in blocked:
-            del sampled[site]
-        available = []
-        for site, row in rows.items():
-            if site in concrete_sites:
-                continue
-            alphabet = get_aa_order(base.site_kind[site])
-            if not row[alphabet != base.before[site]].any():
-                continue
-            if excluded(site):
-                blocked.append(site)
-                continue
-            available.append((proposal_entropy(row), float(rng.random()), site, row))
-        if blocked:
-            logging.getLogger(__name__).warning(
-                "Mutator %r excluded independent sites: entropy exceeds %s nats at %s",
-                result.alias, cutoff, sorted(blocked),
-            )
-        available.sort(key=lambda item: (item[0], item[1], item[2]))
-        for _, _, site, row in available[:max(0, result.budget - len(sampled))]:
-            alphabet = get_aa_order(base.site_kind[site])
-            residue = str(alphabet[int(rng.choice(len(row), p=row))])
-            if residue != base.before[site]:
-                sampled[site] = residue
-        for site, residue in sorted(sampled.items()):
-            alphabet = set(get_aa_order(base.site_kind[site])) | {"X"}
-            if residue not in alphabet:
-                raise ValueError(f"{result.alias!r}: unexpected sampled identity {residue!r} at {site!r}")
-            pools.setdefault(site, {})[result.alias] = residue
-            row = rows.get(site)
+            sample_index = atomic_draws.rejection_choice.choose(result, rng, draw)
+        plans.append(realize_point_plan(
+            result, base, rng, rows, excluded, sample_index=sample_index, draw_index=draw_index,
+        ))
+
+    # No probability rows cross this boundary: conflicts consume actual plans.
+    for plan in plans:
+        draw.alias_plans.append(plan.payload(base))
+        for site, residue in sorted(plan.edits.items()):
+            pools.setdefault(site, {})[plan.alias] = residue
+            row = plan.probabilities.get(site)
             if row is not None:
                 draw.eligibility.append({
-                    "alias": result.alias, "sites": [[site[0], site[1] + 1]],
+                    "alias": plan.alias, "sites": [[site[0], site[1] + 1]],
                     "entropy_nats": proposal_entropy(row), "residue": residue,
                     "sampling_probability": float(row[list(get_aa_order(base.site_kind[site])).index(residue)])
                     if residue != "X" else None,

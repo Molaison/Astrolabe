@@ -999,6 +999,8 @@ def execute_mutation_continuation(request: MutationStepRequest) -> Generator[Tra
         )
         runtime_config["mutator_stack_pre_update"] = pre_update or manager._pre_update_snapshot is not None
         runtime_config.pop("mutator_skip_reason", None)
+        if max_entropy is not None:
+            runtime_config["mutator_sampling_probabilities"] = {}
         before_sequences = {
             name: protomer.mutated_sequence
             for name, protomer in global_config.design_state.protomers.items()
@@ -1047,7 +1049,10 @@ def execute_mutation_continuation(request: MutationStepRequest) -> Generator[Tra
                 span.finish(result="infeasible", reason=rejection.reason)
                 break
             if protect_stack:
-                sequence_provenance.record_pending(manager, f"{step}:{index}:{mutator.alias}")
+                sequence_provenance.record_pending(
+                    manager, f"{step}:{index}:{mutator.alias}",
+                    sampling_probabilities=runtime_config.pop("mutator_sampling_probabilities", None),
+                )
             sequence_constraints.extend(stack_reference_constraints(mutator))
             if exceeded_stack_reference_budget(
                 sequence_constraints, lambda binder: str(global_config.design_state.protomers[binder].mutated_sequence),

@@ -31,6 +31,7 @@ class ConfirmedSequenceEdit:
     site: Site
     before: str
     after: str
+    sampling_probabilities: tuple[float, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -110,7 +111,7 @@ class MutationSequenceProvenance:
         self.recorded = {}
         self.materialized = {}
 
-    def record_pending(self, manager, producer):
+    def record_pending(self, manager, producer, *, sampling_probabilities=None):
         """Record actual native queue entries after the producing invocation."""
         for key, segment in manager.unique_segments.items():
             name = manager.primary_names[key]
@@ -127,7 +128,8 @@ class MutationSequenceProvenance:
                     continue
                 if site in self.protected or self.parent_sequences[name][position] != before:
                     raise ValueError("Upstream proposal edits a parent fixed, locked or modified site")
-                self.recorded[site] = ConfirmedSequenceEdit(producer, site, before, after)
+                row = (sampling_probabilities or {}).get(site)
+                self.recorded[site] = ConfirmedSequenceEdit(producer, site, before, after, row)
 
     def apply(self, manager, *, pre_update=False, max_entropy=None):
         """Observe the native materialization boundary without resampling."""
@@ -135,18 +137,25 @@ class MutationSequenceProvenance:
         for key, segment in manager.unique_segments.items():
             for mutation in segment.mutations or ():
                 position, before, after, *_ = mutation
-                if before == after or (pre_update and max_entropy is not None
-                                       and not (len(mutation) < 4 or float(mutation[3]) <= max_entropy)):
+                if before == after:
                     continue
                 edit = self.recorded.get((manager.primary_names[key], position))
                 if edit is None or (edit.before, edit.after) != (before, after):
                     raise ValueError("Cannot materialize an upstream edit without its producing proposal")
                 applied.append(edit)
         if pre_update:
-            manager.preapply_pending_mutations(max_entropy=max_entropy)
+            manager.preapply_pending_mutations(
+                max_entropy=max_entropy,
+                sampling_probabilities={site: edit.sampling_probabilities
+                                        for site, edit in self.recorded.items()
+                                        if edit.sampling_probabilities is not None},
+            )
         else:
             manager.apply_mutations()
         for edit in applied:
+            if (pre_update and max_entropy is not None
+                    and manager.segments[edit.site[0]].sequence[edit.site[1]] == edit.before):
+                continue
             if manager.segments[edit.site[0]].sequence[edit.site[1]] != edit.after:
                 raise ValueError("SegmentManager did not materialize the recorded upstream edit")
             self.materialized[edit.site] = edit
@@ -301,6 +310,42 @@ class AliasProposal:
     committed: dict[Site, str] = field(default_factory=dict)
     native_sampling: dict = field(default_factory=dict)
     atomic_samples: tuple[AtomicSample, ...] = ()
+    realization: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class RealizedPointPlan:
+    """One alias's actual independent edits, before cross-alias arbitration.
+
+    A draw from reduced probabilities is not one of the native joint samples.
+    Its native requests and probability definition remain explicit; only a
+    selected concrete bank entry has a source_sample_index.
+    """
+
+    alias: str
+    budget: int
+    edits: dict[Site, str]
+    probabilities: dict[Site, np.ndarray]
+    requests: tuple[dict, ...]
+    definition: dict[str, Any]
+    draw_index: int | None
+    source_sample_index: int | None
+
+    def payload(self, base):
+        return {
+            "alias": self.alias, "budget": self.budget,
+            "draw_index": self.draw_index, "source_sample_index": self.source_sample_index,
+            "requests": self.requests, "definition": self.definition,
+            "input_sequences": dict(base.sequences),
+            "edits": [
+                {"segment": site[0], "position": site[1] + 1,
+                 "from": base.before[site], "to": residue,
+                 **({"sampling_probs": self.probabilities[site].tolist(),
+                     "entropy_nats": float(probability_entropy(self.probabilities[site]))}
+                    if site in self.probabilities else {})}
+                for site, residue in sorted(self.edits.items())
+            ],
+        }
 
 
 @dataclass(frozen=True)

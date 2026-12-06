@@ -651,6 +651,17 @@ def _mpnn_proposal(mutator, base, scores, runtime, budget):
     return AliasProposal(
         mutator.alias, budget, (), rows,
         tuple(requests), structures, mutator.entropy_cutoff, native_sampling=native_sampling,
+        realization={
+            "kind": "independent_draw_from_native_probability_reduction",
+            "value_domain": "sampling_probs",
+            "reduction": ("per-state mean followed by equal state and shared-Segment projection"
+                          if getattr(mutator, "proposal_multistate", None) == "probability"
+                          else "native probability planes and shared-Segment projection"),
+            "native_samples": native_sampling,
+            # The plan is resampled from declared reduced probabilities. It is
+            # not any selected S row of the original native sequence bank.
+            "selected_native_sample": None,
+        },
     )
 
 
@@ -673,8 +684,8 @@ def _commit_confident_rows(result, base, threshold):
     return replace(result, committed=committed)
 
 
-def _draw(results, base, rng, atomic_draws, *, total=None):
-    return realized_pool_draw(results, base, rng, atomic_draws, total=total)
+def _draw(results, base, rng, atomic_draws, *, total=None, draw_index=None):
+    return realized_pool_draw(results, base, rng, atomic_draws, total=total, draw_index=draw_index)
 
 
 def _edits_payload(edits, base, sources):
@@ -744,6 +755,7 @@ def _candidate_payload(base, draw, total):
         "structures": _structure_payload(draw.structures),
         "generated": draw.generated,
         "native_samples": draw.native_samples,
+        "alias_plans": draw.alias_plans,
         **({"ranked_selection": draw.ranking} if draw.ranking else {}),
         **({"pool_eligibility": draw.eligibility} if draw.eligibility else {}),
     }
@@ -1048,6 +1060,7 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
         draw_sources.append(candidate["edits"])
         draw_attempts.append({
             "candidate_index": index, "edits": candidate["edits"], "native_samples": candidate["native_samples"],
+            "alias_plans": candidate["alias_plans"],
             **({"steps": candidate["steps"]} if "steps" in candidate else {}),
             **({"ranked_selection": candidate["ranked_selection"]} if "ranked_selection" in candidate else {}),
             **({"pool_eligibility": candidate["pool_eligibility"]} if "pool_eligibility" in candidate else {}),
@@ -1083,6 +1096,7 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
         structures, handoff, generated, native_samples, reconstructions = {}, {}, {}, {}, set()
         handoff_keys = []
         contexts = []
+        alias_plans = []
         with _stack_workspace(manager):
             sequence_provenance = MutationSequenceProvenance(manager)
             for mutator in mutators:
@@ -1106,7 +1120,8 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
                         steps.append({"alias": mutator.alias, "status": "skipped_empty_selection"})
                         continue
                     result, selected_contexts, call = frame
-                    selected = _draw((result,), current, rng, atomic_draws, total=remaining)
+                    selected = _draw((result,), current, rng, atomic_draws, total=remaining, draw_index=draw_index)
+                alias_plans.extend(selected.alias_plans)
                 contexts.extend(selected_contexts)
                 occupied.update(selected.edits)
                 occupied.update((name, position) for name, sequence in selected.reconstruction.items()
@@ -1144,6 +1159,7 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
                 sources=last_source,
                 reconstruction={name: final.segment_sequences[name] for name in reconstructions},
                 native_samples=native_samples,
+                alias_plans=alias_plans,
                 structures={
                     alias: {name: item for name, item in items.items() if item.matches(final.sequences)}
                     for alias, items in structures.items()
@@ -1205,8 +1221,8 @@ def run_proposal_batch(args, stage_manager, scores, runtime_config, *, step=1, p
                     raise last_pool_error
                 proposals = [frame[0] for frame in frames_for_draw]
                 contexts = [item for frame in frames_for_draw for item in frame[1]]
-                for _ in range(count):
-                    selected = _draw(proposals, base, rng, atomic_draws, total=total)
+                for draw_index in range(count):
+                    selected = _draw(proposals, base, rng, atomic_draws, total=total, draw_index=draw_index)
                     candidate = _candidate_payload(base, selected, total)
                     try:
                         check_reference_budget(selected.reference_constraints, candidate)
