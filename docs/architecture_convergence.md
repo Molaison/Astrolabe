@@ -4658,3 +4658,16 @@ score rows of the prior run and created neither the old mutation proposal
 directory nor a slot directory. The reviewed recovery used a completed step
 with no active slot; active prefetch, hard-crash, unknown, other backends and
 joint sequence–structure recovery remain unqualified.
+
+### Proton declared fixed mask (Astrolabe-4o9.1)
+
+`main@e185e0aa` installs the existing mask-preserving adapter at the Proton
+daemon boundary and makes preservation the runner and preset default. In the
+actual native parser diagnostic the declared editable set stayed at 46 of
+120 binder positions instead of incorrectly expanding to 120; the original
+fixed position 51 remained fixed. One original Proton request completed but
+made zero sequence edits, so this is not evidence of a nonzero-edit trajectory.
+No energy or Score-reference interface is enabled by this change. The
+independent review and input/command evidence are in
+`/tmp/astrolabe-4o9-public-score-reference-independent-review/01_review.md`
+and `/tmp/astrolabe-4o9/public-score-reference/outputs/01_public_scores/35_handoff.md`.
