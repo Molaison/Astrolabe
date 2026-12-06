@@ -729,37 +729,47 @@ def _stop_unready_score_pool(pool):
     """Stop only CPU residents that have not accepted candidate work.
 
     Python 3.11 has no public ProcessPoolExecutor termination method. Keep the
-    executor's process inventory access here; signals and joins use Process APIs.
-    A stopped initializer may not handle SIGTERM, so escalate after a bounded join.
+    executor's process inventory access here; signals use Process APIs. The pool
+    manager owns waitpid/reaping: wait on sentinels here instead of racing its
+    Process.join(). A stopped initializer may require escalation to SIGKILL.
     """
+    from multiprocessing.connection import wait as wait_connections
+
     processes = tuple((pool._processes or {}).copy().values())
+    pending = {process.sentinel: process for process in processes}
+
+    def wait_exits(timeout):
+        deadline = time.monotonic() + timeout
+        while pending:
+            ready = wait_connections(tuple(pending), timeout=max(0.0, deadline - time.monotonic()))
+            for sentinel in ready:
+                pending.pop(sentinel, None)
+            if not ready or time.monotonic() >= deadline:
+                break
+
     for process in processes:
-        if process.is_alive():
-            process.terminate()
-    deadline = time.monotonic() + 2.0
-    for process in processes:
-        process.join(timeout=max(0.0, deadline - time.monotonic()))
-    for process in processes:
-        if process.is_alive():
-            process.kill()
-    deadline = time.monotonic() + 2.0
-    for process in processes:
-        process.join(timeout=max(0.0, deadline - time.monotonic()))
-    live = [process.pid for process in processes if process.is_alive()]
+        process.terminate()
+    wait_exits(2.0)
+    for process in tuple(pending.values()):
+        process.kill()
+    wait_exits(2.0)
+    unconfirmed = [process.pid for process in pending.values()]
     profile_event(
         "pipeline.score_startup_cleanup",
         workers=[process.pid for process in processes],
-        exitcodes=[process.exitcode for process in processes],
-        still_alive=live,
+        exit_confirmed=[process.pid for process in processes if process.sentinel not in pending],
+        exit_unconfirmed=unconfirmed,
     )
-    if live:
-        raise RuntimeError(f"CPU Score startup cleanup is blocked by live workers {live}")
+    if unconfirmed:
+        raise RuntimeError(
+            f"CPU Score startup cleanup is blocked; worker exit is unconfirmed {unconfirmed}"
+        )
 
 
 def run_parallel_native_refinement(
     spec, *, policy, protocol, runtime, config_yaml, workers, worker_output,
     score_workers=None,
-    score_startup_timeout_s=300.0,
+    score_startup_timeout_s=None,
     model_sharing="replicated", score_queue_size=0, prediction_width=None,
     async_mutator=False,
     loss_order=None,
@@ -767,7 +777,15 @@ def run_parallel_native_refinement(
     root_prediction_import=None,
     root_score_only=False,
 ):
-    """Run the same branching policy with spawn-isolated resident evaluators."""
+    """Run the same branching policy with spawn-isolated resident evaluators.
+
+    score_startup_timeout_s is an optional execution deadline in seconds. None
+    preserves the existing unbounded readiness wait; a finite positive value
+    opts in for the separate shared CPU Score pool only. It does not change a
+    request's scientific identity, authorize retries, bound model bootstrap,
+    or support the root_score_only pool. Cleanup confirms only these resident
+    process sentinels, not arbitrary descendant processes or external jobs.
+    """
     from astrolabe.app import Astrolabe
     from .composition import ControlRun
     from .control_journal import _CHECKPOINT
@@ -780,10 +798,15 @@ def run_parallel_native_refinement(
     score_workers = workers if score_workers is None else score_workers
     if type(score_workers) is not int or score_workers < 1:
         raise ValueError("score_workers must be a positive integer")
-    if (type(score_startup_timeout_s) not in (int, float)
+    if score_startup_timeout_s is not None and (type(score_startup_timeout_s) not in (int, float)
             or not math.isfinite(score_startup_timeout_s)
             or score_startup_timeout_s <= 0):
-        raise ValueError("score_startup_timeout_s must be finite and positive")
+        raise ValueError("score_startup_timeout_s must be None or finite and positive")
+    if score_startup_timeout_s is not None and (root_score_only or model_sharing != "shared"):
+        raise ValueError(
+            "score_startup_timeout_s requires a separate shared CPU Score pool; "
+            "root_score_only and replicated execution do not support this deadline"
+        )
     context = mp.get_context("spawn")
     score_pool = None
     score_readiness = None
@@ -798,7 +821,8 @@ def run_parallel_native_refinement(
         share_models = model_sharing == "shared" and not root_score_only
         if share_models:
             role = "prediction"
-            score_startup_deadline = time.monotonic() + score_startup_timeout_s
+            score_startup_deadline = (None if score_startup_timeout_s is None
+                                      else time.monotonic() + score_startup_timeout_s)
             score_readiness = context.Barrier(score_workers)
             score_pool = ProcessPoolExecutor(
                 max_workers=score_workers, mp_context=context, initializer=initialize,
@@ -812,7 +836,8 @@ def run_parallel_native_refinement(
                 os.environ.update(CUDA_VISIBLE_DEVICES="", JAX_PLATFORMS="cpu",
                                   GH_CUDA_PREINITIALIZE="0")
                 warm = [score_pool.submit(ready) for _ in range(score_workers)]
-                score_startup, score_timer = _score_startup_watch(warm, score_startup_deadline)
+                if score_startup_deadline is not None:
+                    score_startup, score_timer = _score_startup_watch(warm, score_startup_deadline)
             finally:
                 for name, value in previous.items():
                     if value is None:
@@ -874,7 +899,11 @@ def run_parallel_native_refinement(
                     try:
                         with span("pipeline.score_ready", workers=score_workers,
                                   timeout_s=score_startup_timeout_s):
-                            score_startup.result()
+                            if score_startup is None:
+                                for future in warm:
+                                    future.result()
+                            else:
+                                score_startup.result()
                         score_ready = True
                     except TimeoutError as error:
                         raise RuntimeError(

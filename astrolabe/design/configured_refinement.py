@@ -150,7 +150,7 @@ class _SearchSettings:
     reuse_durable_closures: bool = False
     async_mutator: bool = False
     score_queue_size: int = 0
-    score_startup_timeout_s: float = 300.0
+    score_startup_timeout_s: float | None = None
     max_generations: int | None = None
     inverse_temperature: float | None = None
     resampling: str | None = None
@@ -334,14 +334,15 @@ def _search_setting_values(cfg: Any, search: Mapping[str, Any]) -> _SearchSettin
     available_cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
     workers = execution.get("workers", min(2, available_cpus) if mode == "isolated" else 1)
     score_workers = execution.get("score_workers", workers)
-    score_startup_timeout_s = execution.get("score_startup_timeout_s", 300.0)
-    if (type(score_startup_timeout_s) not in (int, float)
+    score_startup_timeout_s = execution.get("score_startup_timeout_s")
+    if score_startup_timeout_s is not None and (
+            type(score_startup_timeout_s) not in (int, float)
             or not math.isfinite(score_startup_timeout_s)
             or score_startup_timeout_s <= 0):
         raise ValueError(
-            "search.execution.score_startup_timeout_s must be finite and positive seconds"
+            "search.execution.score_startup_timeout_s must be null (disabled) or finite positive seconds"
         )
-    if "score_startup_timeout_s" in execution and (mode != "isolated" or sharing != "shared"):
+    if score_startup_timeout_s is not None and (mode != "isolated" or sharing != "shared"):
         raise ValueError(
             "search.execution.score_startup_timeout_s requires isolated shared-model execution"
         )
@@ -408,7 +409,8 @@ def _search_setting_values(cfg: Any, search: Mapping[str, Any]) -> _SearchSettin
         execution_mode=mode,
         workers=workers,
         score_workers=score_workers,
-        score_startup_timeout_s=float(score_startup_timeout_s),
+        score_startup_timeout_s=(None if score_startup_timeout_s is None
+                                 else float(score_startup_timeout_s)),
         evaluation_width=in_flight,
         prediction_rng=prediction_rng,
         model_sharing=sharing,
@@ -1688,7 +1690,7 @@ def _canonical_config(cfg: Any, repeat: RepeatRun, search: _SearchSettings) -> A
                 "workers": search.workers,
                 "score_workers": search.score_workers,
                 **({"score_startup_timeout_s": search.score_startup_timeout_s}
-                   if search.execution_mode == "isolated" and search.model_sharing == "shared" else {}),
+                   if search.score_startup_timeout_s is not None else {}),
                 "in_flight": search.evaluation_width,
                 "reuse_durable_closures": search.reuse_durable_closures,
                 "async_mutator": search.async_mutator,
@@ -2030,6 +2032,11 @@ def _scientific_config_payload(args: Any) -> dict[str, Any]:
             result = {}
             for name, item in value.items():
                 key = str(name)
+                # This optional CPU readiness deadline is execution-only. Keep
+                # the exact pre-deadline scientific payload for old configs; do
+                # not exempt similarly named backend or scientific parameters.
+                if path == "cfg.search.execution" and key == "score_startup_timeout_s":
+                    continue
                 if key in _EXCLUDED_SCIENTIFIC_KEYS:
                     continue
                 result[key] = normalize(item, path=f"{path}.{key}")
@@ -2243,6 +2250,13 @@ def run_configured_refinement(cfg: Any, repeat: RepeatRun) -> dict[str, Any]:
     if not isinstance(repeat, RepeatRun):
         raise TypeError("repeat must be a design.repeats.RepeatRun")
     search = _search_settings(cfg)
+    if (search.score_startup_timeout_s is not None
+            and cfg.get("root_prediction_receipt") is not None
+            and (search.max_evaluations == 1 or search.max_generations == 0)):
+        raise ValueError(
+            "search.execution.score_startup_timeout_s is unsupported for root_score_only; "
+            "remove it or set null to use the existing raw-import Score path without a deadline"
+        )
     if cfg.get("root_prediction_receipt") is not None and (repeat.total != 1 or repeat.index != 0):
         raise ValueError("root_prediction_receipt requires exactly one repeat")
     run_cfg = _canonical_config(cfg, repeat, search)
@@ -2845,7 +2859,7 @@ def _run_configured_refinement_locked(
                                 "workers": search.workers,
                                 "score_workers": search.score_workers,
                                 **({"score_startup_timeout_s": search.score_startup_timeout_s}
-                                   if search.execution_mode == "isolated" and search.model_sharing == "shared" else {}),
+                                   if search.score_startup_timeout_s is not None else {}),
                                 "in_flight": search.evaluation_width,
                                 "reuse_durable_closures": search.reuse_durable_closures,
                                 "async_mutator": search.async_mutator,
@@ -2986,7 +3000,7 @@ def _run_configured_refinement_locked(
                             "workers": search.workers,
                             "score_workers": search.score_workers,
                             **({"score_startup_timeout_s": search.score_startup_timeout_s}
-                               if search.execution_mode == "isolated" and search.model_sharing == "shared" else {}),
+                               if search.score_startup_timeout_s is not None else {}),
                             "in_flight": search.evaluation_width,
                             "reuse_durable_closures": search.reuse_durable_closures,
                             "async_mutator": search.async_mutator,
