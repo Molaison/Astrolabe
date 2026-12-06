@@ -1389,7 +1389,7 @@ class TrajectoryProposalSupply:
                           "preparation_failures": [],
                           "evaluator_windows_omitted": 0, "handoffs_omitted": 0,
                           "preparation_failures_omitted": 0}
-        self.slot_dir = None
+        self.receipt_dir = None
         self._clear_pool()
 
     def _clear_pool(self):
@@ -1528,13 +1528,9 @@ class TrajectoryProposalSupply:
                              default=str, allow_nan=False)
         return hashlib.sha256(payload.encode()).hexdigest()
 
-    def _slot_path(self, slot_id):
-        return self.slot_dir / f"{slot_id}.json"
-
-    def _write_slot(self, slot):
+    def _record_slot(self, slot):
+        """Update live dispatch state; the trajectory checkpoint persists it."""
         with self._slot_lock:
-            if self.slot_dir is not None:
-                self._publish(self._slot_path(slot["slot_id"]), slot)
             if slot["state"] in {"consumed", "stale", "proposal_rejected", "failed"}:
                 self.slot_records.pop(slot["slot_id"], None)
             else:
@@ -1554,7 +1550,7 @@ class TrajectoryProposalSupply:
             slot.setdefault("transitions", []).append({
                 "state": state, "reason": reason, "time_ns": time.monotonic_ns(),
             })
-            self._write_slot(slot)
+            self._record_slot(slot)
 
     def _record_readiness_event(self, name, event):
         events = self.readiness.setdefault(name, [])
@@ -1690,7 +1686,7 @@ class TrajectoryProposalSupply:
 
     def _write_readiness(self):
         with self._slot_lock:
-            if self.slot_dir is None:
+            if self.receipt_dir is None:
                 return
             requests = self.readiness["requests"]
             handoffs = self.readiness["evaluator_handoffs"]
@@ -1734,7 +1730,7 @@ class TrajectoryProposalSupply:
                 "handoffs": self.readiness.get("handoffs", ()),
                 "preparation_failures": self.readiness.get("preparation_failures", ()),
             }
-            self._publish(self.slot_dir.parent / "readiness.json", payload)
+            self._publish(self.receipt_dir / "readiness.json", payload)
 
     def _new_slot(self, *, candidate, attempt, draw, step, source):
         with self._slot_lock:
@@ -1767,7 +1763,7 @@ class TrajectoryProposalSupply:
                 "state": slot["state"], "event": "supply_reused" if existing else "supply_created",
                 "time_ns": time.monotonic_ns(),
             })
-            self._write_slot(slot)
+            self._record_slot(slot)
             return slot
 
     def _record_prefetch_metrics(self, receipt):
@@ -1829,8 +1825,7 @@ class TrajectoryProposalSupply:
         out = Path(args.out_dir) / "proposal_steps"
         if self.supply_id is not None:
             out = out / self.supply_id
-        self.slot_dir = out / "slots"
-        self.slot_dir.mkdir(parents=True, exist_ok=True)
+        self.receipt_dir = out
         self.parent_revision = accepted_revision
         self.stage_identity = stage_manager.current_stage
         self.evaluator_identity = stage_manager.execution_setting.evaluator
