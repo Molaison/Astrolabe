@@ -4517,3 +4517,24 @@ failure and all unknown fences remain unchanged. D1/F5 and full finalization
 remain BLOCKED for the fixed final-summary behavior; the original record's
 provenance cannot be recovered by inventing bindings. Evidence:
 `/tmp/astrolabe-4o9-rna-summary-config-evidence/26_finalization_delivery.md`.
+
+### Composed membrane label validation (Astrolabe-4o9.2)
+
+`main@92f5e1cc` validates the merged MPNN defaults and alias configuration:
+an explicit `membrane_label` requires a single `membrane_selector` and cannot
+be combined with per-label mappings. Those three label fields are routed to
+the adapter even when they originate in the defaults layer. `main@71294217`
+allows the inherited `entropy_cutoff: null` in guided mode; non-null cutoffs
+and other unsupported guided options still fail before dispatch. An independent
+review examined both diffs, saved effective configuration, original BL1
+constraints and native controls; it found no integration-blocking defect.
+
+The worker's real CPU 1BC8-derived 93-residue, seed-17, budget-2 controls
+exercised both cross-layer directions and changed only A2 D→S; integrated main
+repeated one actual native proposal with that result. The original guided BL1
+CLI still fails at its required covalent-source guard, before model sampling;
+no bond was inferred or input changed. A3/B3/B4/C6, D1/D2, E1/E2/E3/E5/E8 and
+F1–F5 pass only for the recorded configuration/CPU paths; full guided execution,
+GPU and unknown recovery remain blocked. Evidence:
+`/tmp/astrolabe-4o9-mpnn-followup-evidence/39_handoff.md` and
+`/tmp/astrolabe-4o9-guided-null-evidence/15_handoff.md`.
