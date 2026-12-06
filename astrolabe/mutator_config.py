@@ -211,12 +211,26 @@ def validate_sampling_entropy_source(term, *, setting):
         )
 
 
-def validate_stack_pre_update_entropy(mutator, stages, terms):
+def validate_stack_pre_update_entropy(cfg, stages, terms):
     """The gate reveals eligible edits early; it never discards final edits."""
+    mutator = cfg.get("mutator") or {}
     setting = "stack_pre_update_max_entropy"
     threshold = mutator.get(setting)
     if threshold is None:
         return
+    from omegaconf import OmegaConf
+    from omegaconf.errors import OmegaConfBaseException
+
+    try:
+        # Read only selected task fields, leaving unused backend defaults lazy.
+        selected = cfg if OmegaConf.is_config(cfg) else OmegaConf.create(cfg)
+        node = selected.get("mutator")
+        threshold = node.get(setting)
+        if threshold is None:
+            return
+        pre_update = node.get("stack_pre_update", False)
+    except OmegaConfBaseException as error:
+        raise ValueError(f"mutator.{setting}: cannot resolve selected setting: {error}") from error
     if (isinstance(threshold, bool) or not isinstance(threshold, (int, float))
             or not math.isfinite(threshold) or threshold < 0):
         raise ValueError(f"mutator.{setting}: expected null or finite non-negative nats")
@@ -233,7 +247,7 @@ def validate_stack_pre_update_entropy(mutator, stages, terms):
             aliases = default.get("mutators") or []
         aliases = [aliases] if isinstance(aliases, str) else list(aliases)
         for index, alias in enumerate(aliases):
-            if index and (mutator.get("stack_pre_update", False)
+            if index and (pre_update
                           or terms.get(alias, {}).get("see_previous_mutations") is True):
                 for producer in aliases[:index]:
                     try:
@@ -459,7 +473,7 @@ def validate_proposal_batch(cfg, stages, terms, evaluator_terms, *,
     batch = None if raw is None else ProposalBatchConfig.parse(raw)
     for alias, options in (effective_mutators or {}).items():
         mutator_sequence_visibility(options, alias=alias)
-    validate_stack_pre_update_entropy(mutator, stages, effective_mutators or terms)
+    validate_stack_pre_update_entropy(cfg, stages, effective_mutators or terms)
     exclusive = {
         "nemo": "NeMO",
         "membranempnn": "MembraneMPNN",

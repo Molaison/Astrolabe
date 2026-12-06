@@ -326,6 +326,7 @@ class RealizedPointPlan:
     budget: int
     edits: dict[Site, str]
     probabilities: dict[Site, np.ndarray]
+    committed_sites: frozenset[Site]
     requests: tuple[dict, ...]
     definition: dict[str, Any]
     draw_index: int | None
@@ -340,6 +341,9 @@ class RealizedPointPlan:
             "edits": [
                 {"segment": site[0], "position": site[1] + 1,
                  "from": base.before[site], "to": residue,
+                 "selection_method": ("committed_argmax" if site in self.committed_sites else
+                                      "concrete_sample" if self.source_sample_index is not None else
+                                      "sampled_probability_row"),
                  **({"sampling_probs": self.probabilities[site].tolist(),
                      "entropy_nats": float(probability_entropy(self.probabilities[site]))}
                     if site in self.probabilities else {})}

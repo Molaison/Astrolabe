@@ -652,7 +652,7 @@ def _mpnn_proposal(mutator, base, scores, runtime, budget):
         mutator.alias, budget, (), rows,
         tuple(requests), structures, mutator.entropy_cutoff, native_sampling=native_sampling,
         realization={
-            "kind": "independent_draw_from_native_probability_reduction",
+            "kind": "independent_plan_from_native_probability_reduction",
             "value_domain": "sampling_probs",
             "reduction": ("per-state mean followed by equal state and shared-Segment projection"
                           if getattr(mutator, "proposal_multistate", None) == "probability"

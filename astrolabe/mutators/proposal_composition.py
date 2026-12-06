@@ -307,6 +307,7 @@ def realize_point_plan(result, base, rng, rows, excluded, *, sample_index, draw_
     return RealizedPointPlan(
         result.alias, result.budget, sampled,
         {site: rows[site] for site in sampled if site in rows},
+        frozenset(result.committed),
         result.requests, result.realization, draw_index, sample_index,
     )
 
