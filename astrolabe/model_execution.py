@@ -464,11 +464,13 @@ class EvaluatorStages(KernelStages):
     reserved; prepare then owns input transfer. Execute contains
     the complete model algorithm and must return a Pending completion (or an
     already completed value). Finalize owns native reductions and output
-    materialization. With host_prepare, the remaining native device chain stays
-    inside one execution slot, including upload and materialization. Other
-    adapters retain their declared prepare/infer/finalize admission. Host memory
-    is retained from host_prepare through finalize; device
-    capacity starts at prepare and lasts through finalize.
+    materialization. With ``host_prepare``, the remaining native device chain
+    stays inside one execution slot, including upload, model completion and
+    materialization. ``host_finalize`` is a post-materialization CPU stage: it
+    runs only after the device completion boundary and after device capacity can
+    be released. Other adapters retain their declared prepare/infer/finalize
+    admission. Host memory is retained from host_prepare through host_finalize;
+    device capacity starts at prepare and lasts through materialization.
 
     Default-generator inference remains serial. Explicit RNG-free CPU host
     stages may overlap it, but never authorize concurrent device inference.
@@ -481,6 +483,7 @@ class EvaluatorStages(KernelStages):
     request_local_rng: bool = False
     adaptive: Any = None
     host_prepare: Callable[[Any], Any] | None = None
+    host_finalize: Callable[[Any], Any] | None = None
 
 
 @contextmanager
@@ -948,6 +951,9 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
     if isinstance(infer, EvaluatorStages) and type(infer.request_local_rng) is not bool:
         raise ValueError("request_local_rng must be boolean")
     request_local_rng = isinstance(infer, EvaluatorStages) and infer.request_local_rng
+    if (isinstance(infer, EvaluatorStages) and "request_local_rng" in declaration
+            and declaration["request_local_rng"] is not request_local_rng):
+        raise ValueError("Evaluator request-local RNG differs from its pre-load owner declaration")
     require_private_evaluator_owner(request_local_rng, broker=client)
     controller = None
     if request_local_rng:
@@ -1014,12 +1020,17 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
     if isinstance(infer, EvaluatorStages):
         if infer.host_prepare is not None and not callable(infer.host_prepare):
             raise TypeError("Evaluator host_prepare must be callable")
+        if infer.host_finalize is not None and not callable(infer.host_finalize):
+            raise TypeError("Evaluator host_finalize must be callable")
         for resource in (infer.prepare_resource, infer.finalize_resource):
             if resource not in {"cpu", "gpu"}:
                 raise ValueError(f"Unknown evaluator stage resource {resource!r}")
-        status["stage_contract"] = ("host_prepare_prepare_complete_model_finalize"
-                                    if infer.host_prepare is not None else
-                                    "prepare_complete_model_finalize")
+        status["stage_contract"] = (
+            ("host_prepare_prepare_complete_model_materialize_host_finalize"
+             if infer.host_finalize is not None else
+             "host_prepare_prepare_complete_model_finalize")
+            if infer.host_prepare is not None else
+            "prepare_complete_model_finalize")
         status["native_outputs_until_finalize"] = True
     if controller is not None:
         status["pipeline_contract"] = "af3_request_local_jax_rng"
@@ -1050,42 +1061,37 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
         begin = time.perf_counter()
         evidence = bool(os.environ.get("ASTROLABE_MODEL_REQUEST_TRACE_PATH"))
         wall_begin = time.time() if evidence else None
-        invoked = False
+        attempted = False
+        dispatched = False
+        confirmed = False
+        pending_completion = False
+        acquired_lease = None
+        handled_error = False
+        stage_record = {
+            "stage": name, "resource": resource, "attempted": False,
+            "dispatched": False, "confirmed": False,
+        }
+        if device_state is not None:
+            device_state.setdefault("history", []).append(stage_record)
+
+        def record_state():
+            stage_record.update(attempted=attempted, dispatched=dispatched,
+                                confirmed=confirmed,
+                                inference_confirmed=(device_state.get("inference_confirmed", False)
+                                                     if device_state is not None else False))
+            if device_state is not None:
+                device_state.update(attempted=attempted, dispatched=dispatched,
+                                    confirmed=confirmed,
+                                    uncertain=(resource == "gpu"
+                                               and dispatched and not confirmed
+                                               and not (name == "finalize"
+                                                        and device_state.get("inference_confirmed", False))))
+
         admitted = begin
         wall_admitted = None
-        try:
-            with lease(resource, name, shape, profile_active, concurrency_allowed,
-                       reservation=reservation,
-                       host_reserved=host_reserved,
-                       evaluator_inference=strict and (name == "infer" or infer.host_prepare is not None)):
-                admitted = time.perf_counter()
-                wall_admitted = time.time() if evidence else None
-                with status_lock:
-                    if resource == "gpu" and status["state"] == "quarantined":
-                        raise EvaluatorRequestCancelled("Kernel is quarantined; device stage was not executed")
-                    invoked = True
-                if device_state is not None and resource == "gpu":
-                    device_state["uncertain"] = True
-                # Completed timing encloses only dispatch plus the existing native
-                # completion boundary, not admission or later finalization.
-                completed = (span("evaluator.infer_completed", resource=resource)
-                             if strict and name == "infer" else nullcontext())
-                with completed:
-                    stage_name = (("evaluator.infer_host" if name == "infer" else
-                                   "evaluator." + name) if strict else "model." + name + "_host")
-                    with span(stage_name, resource=resource, stage=name):
-                        result = function(value)
-                    if strict:
-                        with span("evaluator.completion_wait", resource=resource, stage=name):
-                            result = _complete_native(result)
-                    elif resource == "gpu":
-                        with span("model.completion_wait", resource=resource, stage=name):
-                            result = _complete_device(result)
-                    if not strict and resource == "gpu":
-                        event("model.stage_completed", resource=resource, stage=name)
-                if device_state is not None:
-                    device_state["uncertain"] = False
-        except BaseException as error:
+        def handle_error(error):
+            nonlocal handled_error
+            handled_error = True
             finished = time.perf_counter()
             timings[name] = {
                 "wait_seconds": admitted - begin,
@@ -1096,9 +1102,13 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
                 timings[name].update(started_unix=wall_begin,
                                      admitted_unix=wall_admitted,
                                      finished_unix=time.time())
-            if resource == "gpu" and invoked:
-                # The broker fences exceptional GPU exits until this worker
-                # ends. A new request must not queue behind its own live fence.
+            known_post_infer_finalize = (name == "finalize"
+                                         and device_state is not None
+                                         and device_state.get("inference_confirmed", False))
+            unknown = (getattr(error, "outcome_unknown", False)
+                       or (resource == "gpu" and dispatched and not confirmed
+                           and not known_post_infer_finalize))
+            if unknown:
                 with status_lock:
                     status["state"] = "quarantined"
                 if controller is not None:
@@ -1106,11 +1116,66 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
                 from astrolabe.model_daemon import RequestOutcomeUnknown
 
                 if not getattr(error, "outcome_unknown", False):
-                    raise RequestOutcomeUnknown(
+                    original_error = error
+                    error = RequestOutcomeUnknown(
                         f"{backend} {name} device completion is unverified "
                         f"({type(error).__name__}: {error}); not replayed"
-                    ) from error
-            raise
+                    )
+                    error.__cause__ = original_error
+            elif acquired_lease is not None:
+                # Finish known failures while the broker context is still
+                # open; __exit__ must never mistake them for an unsafe abort.
+                acquired_lease.finish(error=error)
+            record_state()
+            if unknown and device_state is not None:
+                device_state["uncertain"] = True
+            raise error
+
+        try:
+            with lease(resource, name, shape, profile_active, concurrency_allowed,
+                       reservation=reservation,
+                       host_reserved=host_reserved,
+                       evaluator_inference=strict and (name == "infer" or infer.host_prepare is not None)):
+                active_lease = _ACTIVE_DEVICE_LEASE.get() if resource == "gpu" else None
+                acquired_lease = active_lease[1] if active_lease is not None else None
+                admitted = time.perf_counter()
+                wall_admitted = time.time() if evidence else None
+                attempted = True
+                record_state()
+                try:
+                    with status_lock:
+                        if resource == "gpu" and status["state"] == "quarantined":
+                            raise EvaluatorRequestCancelled("Kernel is quarantined; device stage was not executed")
+                    completed = (span("evaluator.infer_completed", resource=resource)
+                                 if strict and name == "infer" else nullcontext())
+                    with completed:
+                        stage_name = (("evaluator.infer_host" if name == "infer" else
+                                       "evaluator." + name) if strict else "model." + name + "_host")
+                        with span(stage_name, resource=resource, stage=name):
+                            dispatched = resource == "gpu"
+                            record_state()
+                            result = function(value)
+                        from astrolabe.inference_pipeline import Pending
+                        pending_completion = isinstance(result, Pending)
+                        if strict:
+                            with span("evaluator.completion_wait", resource=resource, stage=name):
+                                result = _complete_native(result)
+                        elif resource == "gpu":
+                            with span("model.completion_wait", resource=resource, stage=name):
+                                result = _complete_device(result)
+                        confirmed = True
+                        if name == "infer" and device_state is not None:
+                            device_state["inference_confirmed"] = True
+                        record_state()
+                        if not strict and resource == "gpu":
+                            event("model.stage_completed", resource=resource, stage=name)
+                    record_state()
+                except BaseException as error:
+                    handle_error(error)
+        except BaseException as error:
+            if handled_error:
+                raise
+            handle_error(error)
         timings[name] = {
             "wait_seconds": admitted - begin,
             "run_seconds": time.perf_counter() - admitted,
@@ -1148,6 +1213,9 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
                 retained_value = (prepared.get("value", prepared)
                                   if isinstance(prepared, Mapping) else prepared)
                 retained_host_bytes = _estimated_host_bytes((payload, retained_value))
+                # Do not let this temporary alias pin device arrays after the
+                # AF3 materializer removes them from the shared prepared item.
+                del retained_value
                 extra_host_bytes = max(0, retained_host_bytes - admitted_host_bytes)
                 if extra_host_bytes and host_reservation is not None and not broker_host_reserved:
                     # Grow only after observing native host features, and fail
@@ -1169,7 +1237,8 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
         resource = infer.resource(payload) if callable(infer.resource) else infer.resource
         if resource not in {"cpu", "gpu"}:
             raise ValueError(f"Unknown evaluator inference resource {resource!r}")
-        needs_gpu = "gpu" in (resource, infer.prepare_resource, infer.finalize_resource)
+        needs_gpu = (resource == "gpu" or infer.finalize_resource == "gpu"
+                     or (infer.host_prepare is None and infer.prepare_resource == "gpu"))
         device_chain = infer.host_prepare is not None and needs_gpu
         broker_host_reserved = bool(getattr(payload, "host_capacity_reserved", False))
         with evaluator_memory(payload, timings, shape, profile_active, needs_gpu) as memory:
@@ -1186,15 +1255,24 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
                                   host_reserved=broker_host_reserved)
                 return value
 
+            host_only = (infer.host_prepare is not None and isinstance(value, Mapping)
+                         and "extract" in value)
+            if host_only:
+                value = stage("finalize", "cpu", infer.finalize, value)
+                if infer.host_finalize is not None:
+                    value = stage("host_finalize", "cpu", infer.host_finalize, value)
+                return value
+
             try:
                 if not device_chain and (infer.host_prepare is not None or not host_prepare):
                     value = stage("prepare", infer.prepare_resource, infer.prepare, value)
                 # The local infer slot covers complete native completion only.
                 # Capacity and raw outputs remain live until finalize below.
                 gate = (controller.inference_slot() if controller is not None and resource == "gpu"
-                        else device_limit)
+                        else device_limit if needs_gpu else nullcontext())
                 entered_device_slot = False
                 finalized_inside_device_slot = False
+                materialized_for_host_finalize = False
                 try:
                     # Only native inference consumes default generators. The
                     # same kernel lock owns all its requests, not CPU prepare
@@ -1220,7 +1298,10 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
                                             "finalize", infer.finalize_resource,
                                             lambda raw: host_result(_complete_native(infer.finalize(raw))),
                                             value)
-                                        finalized_inside_device_slot = True
+                                        if infer.host_finalize is not None:
+                                            materialized_for_host_finalize = True
+                                        else:
+                                            finalized_inside_device_slot = True
                             finally:
                                 if rng_receipt is not None:
                                     rng_receipt["after"] = capture_random_state()
@@ -1239,9 +1320,20 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
                 # through native reduction, transfer, decoding and I/O.
                 if finalized_inside_device_slot:
                     return value
-                return stage(
+                if materialized_for_host_finalize:
+                    # AF3's materializer has returned host arrays and dropped
+                    # device outputs. Release device capacity before bounded
+                    # CPU extraction; host RAM remains reserved by the outer
+                    # evaluation_memory context.
+                    if reservation is not None:
+                        reservation.finish()
+                    return stage("host_finalize", "cpu", infer.host_finalize, value)
+                value = stage(
                     "finalize", infer.finalize_resource,
                     lambda raw: host_result(_complete_native(infer.finalize(raw))), value)
+                if infer.host_finalize is not None:
+                    return stage("host_finalize", "cpu", infer.host_finalize, value)
+                return value
             except BaseException as error:
                 if reservation is not None and not device_state["uncertain"]:
                     reservation.finish(error=error)

@@ -295,6 +295,10 @@ class ModelRunner:
 
         def materialize(item):
             result = self.materialize_result(item.pop('device_result'))
+            # Do not keep request device arrays alive through host extraction
+            # or until the enclosing host-memory reservation is released.
+            item.pop('device_features', None)
+            item.pop('rng_key', None)
             if target_name is None:
                 return result
             return item['batch'], result

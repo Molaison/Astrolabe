@@ -6,6 +6,14 @@ from astrolabe.inference_pipeline import Pending, PipelineExecutor, Stage
 from astrolabe.evaluators.inference_service import mark, serve_staged
 
 
+class _HostFinalizeResult:
+    """Host-only materialization plus optional bounded CPU extraction."""
+
+    def __init__(self, materialized, extraction):
+        self.materialized = materialized
+        self.extraction = extraction
+
+
 def validate_request(runner, request, settings=None):
     """Reject protocol/configuration errors before device admission."""
     if request.get("operation") == "extract_structures":
@@ -43,13 +51,17 @@ def split_inference_stages(runner, rng_key, *, target_name=None):
     if not native[index + 1:]:
         raise ValueError("AF3 requires native output materialization after af3_model")
 
-    def finalize(value):
-        for stage in native[index + 1:]:
-            value = complete_stage(stage, value)
-        return value
+    materialize = native[index + 1]
+    if materialize.name != "af3_materialize" or materialize.executor != "cpu":
+        raise ValueError("AF3 requires CPU af3_materialize after confirmed model completion")
+    if len(native) > index + 3:
+        raise ValueError("AF3 native pipeline has unsupported stages after extraction")
+    extraction = native[index + 2] if len(native) > index + 2 else None
+    if extraction is not None and (extraction.name != "af3_extract"
+                                   or extraction.executor != "cpu"):
+        raise ValueError("AF3 extraction must be a bounded CPU host stage")
 
-    return (native[0], native[1], native[index],
-            Stage("af3_finalize", "gpu", finalize))
+    return (native[0], native[1], native[index], materialize, extraction)
 
 
 def evaluator_stages(runner, config=None, *, allow_extraction=False, adaptive=None):
@@ -100,7 +112,18 @@ def evaluator_stages(runner, config=None, *, allow_extraction=False, adaptive=No
 
     def prepare(item):
         if "extract" not in item:
-            item["value"] = complete_stage(item["stages"][1], item["value"])
+            output = item["stages"][1].run(item["value"])
+            if isinstance(output, Pending):
+                def complete_upload():
+                    if isinstance(output.completion, Future):
+                        output.completion.result()
+                    else:
+                        output.completion()
+                    item["value"] = output.value
+                    return item
+
+                return Pending(item, complete_upload, (output, output.keepalive))
+            item["value"] = output
         return item
 
     def execute(item):
@@ -138,16 +161,40 @@ def evaluator_stages(runner, config=None, *, allow_extraction=False, adaptive=No
             request = item["extract"]
             return runner.extract_structures(request["batch"], request["result"],
                                              request["target_name"])
-        return complete_stage(item["stages"][3], item["value"])
+        stages = item.pop("stages")
+        extraction = stages[4]
+        device_value = item.pop("value")
+        try:
+            materialized = complete_stage(stages[3], device_value)
+        finally:
+            # Drop closures retaining this request's RNG key and any residual
+            # native payload references before the device capacity is released.
+            item.pop("value", None)
+            del device_value
+            del stages
+        from astrolabe.model_execution import host_result
+        return _HostFinalizeResult(host_result(materialized), extraction)
+
+    def host_finalize(value):
+        # Materialization has completed before this callback. Extraction only
+        # consumes the host pair (batch, result), so it may run after the
+        # device execution slot and its GPU-capacity lease are released.
+        if not isinstance(value, _HostFinalizeResult):
+            return value
+        materialized, extraction = value.materialized, value.extraction
+        if extraction is None:
+            return materialized
+        return complete_stage(extraction, materialized)
 
     device_resource = "cpu" if getattr(getattr(runner, "_device", None), "platform", None) == "cpu" else "gpu"
     resource = (lambda request: "cpu" if request.get("operation") == "extract_structures"
                 else device_resource) if allow_extraction else device_resource
     return EvaluatorStages(prepare, execute, finalize, resource=resource,
-                           prepare_resource=device_resource, finalize_resource=device_resource, pipeline_slots=1,
-                           request_local_rng=True,
+                           prepare_resource=device_resource, finalize_resource=device_resource,
+                           pipeline_slots=1,
+                           request_local_rng=bool(adaptive.enabled or resident),
                            adaptive=adaptive if device_resource == "gpu" else None,
-                           host_prepare=host_prepare)
+                           host_prepare=host_prepare, host_finalize=host_finalize)
 
 
 def stage_factory(runner, config, *, admit_device=True, device_kernel=None):

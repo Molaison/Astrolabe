@@ -319,6 +319,25 @@ seed 17。首次生成 4 个后端回执，2 个 Evaluator 实例各处理 2 条
 5. 无 broker 时仍保持完成等待与默认 RNG 串行；不凭空声称已执行容量准入。
 6. 设备完成失败时，不把异步 dispatch 当作成功；存在未知设备工作时隔离 owner，
    不自动重发。协议错误应在设备准入前拒绝，健康模型可继续接收正确请求。
+7. 已确认模型推理后的 native 物化仍在设备容量/执行槽内完成；AF3 物化后移除
+   request 的设备数组及持有 RNG key 的阶段闭包，再释放设备容量。CPU 结构提取
+   只消费 host 结果，在设备槽外运行；仅有设备未知完成时隔离，不重放。
+8. 阶段记录区分 attempted、dispatched 与 confirmed：准入前失败是已知失败；
+   dispatched 的异步完成失败是未知；推理已 confirmed 后的 finalize/物化错误是已知失败。
+   已知 GPU lease 在仍处于 lease context 时 finish，防止异常退出路径取消已知失败。
+   普通 evaluator 继续使用进程级 RNG fence；request-local 路径须在加载前、后声明一致。
+9. Daemon 响应输出和 drain 不依赖 stdout 事件写入成功；输出 telemetry 异常只累积
+   诊断计数/类型，不吞掉响应发送错误或改变请求执行结果。
+
+本 checkpoint 的 CPU 控制回放位于仓库外的
+`/tmp/astrolabe-evaluator-cpu-gpu-stage-final-evidence/01_cpu_stage_replay.py`。
+它调用真实 stage/owner 与 daemon output-loop 代码，但 AF3 runner、资源 broker、
+GPU completion 由 doubles 控制；不是原生 AF3 权重或真实 GPU 验收。它覆盖普通/
+resident/adaptive RNG 声明、pre/post-load 声明不一致、两组独立请求的 native stage
+顺序与 payload、CPU owner 链路、known/unknown/predispatch 错误及不重试、lease
+context 顺序、resident 推理槽先于 CPU extraction 释放，以及真实 socketpair 上
+telemetry sink 失败仍发送/排空响应。它没有验证真实 broker、普通 RNG 并发 fence、
+真实 GPU 数值/吞吐、完整 daemon accept/drain/handler-close 生命周期；这些仍待验证。
 
 AF3 原生 owner 加载时按配置的可见设备 ordinal 放置权重，并等待放置完成；
 每次请求的 seed 在 owner 中创建，seed 与输入转移在 prepare 完成。

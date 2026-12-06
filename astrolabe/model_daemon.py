@@ -552,6 +552,16 @@ def _event(event: str, **fields: Any) -> None:
     sys.stdout.flush()
 
 
+def _output_event(server, event: str, **fields: Any) -> None:
+    """Output telemetry is diagnostic; it must not own response delivery."""
+    try:
+        _event(event, **fields)
+    except Exception as error:
+        with server.admission:
+            server.telemetry_errors += 1
+            server.last_telemetry_error = type(error).__name__
+
+
 class _Server:
     """Bound accepted sockets and wire buffers independently of broker leases.
 
@@ -589,6 +599,8 @@ class _Server:
         self.failed = 0
         self.cancelled = 0
         self.unknown = 0
+        self.telemetry_errors = 0
+        self.last_telemetry_error = None
         self.handler_closed = False
         self.handler_close_error = None
         concurrency = getattr(handler, "max_concurrency", 1)
@@ -686,6 +698,8 @@ class _Server:
             "failed_count": self.failed,
             "cancelled_count": self.cancelled,
             "unknown_count": self.unknown,
+            "telemetry_error_count": self.telemetry_errors,
+            "last_telemetry_error": self.last_telemetry_error,
             "model_load_count": 1,
             "model_load_count_scope": "factory_initializations",
             "started_at": self.started_at,
@@ -752,10 +766,10 @@ class _Server:
                             self.failed += 1
                         item["done"].set()
                         self.available.notify_all()
-                    _event("inference_end", backend=self.backend,
-                           request_id=item["request_id"], generation=item["generation"],
-                           ok=successful, request_status=("unknown" if unknown else
-                           "cancelled" if cancelled else "completed" if successful else "failed"))
+                    _output_event(self, "inference_end", backend=self.backend,
+                                  request_id=item["request_id"], generation=item["generation"],
+                                  ok=successful, request_status=("unknown" if unknown else
+                                  "cancelled" if cancelled else "completed" if successful else "failed"))
                 del item, frame
 
     def _worker(self) -> None:
