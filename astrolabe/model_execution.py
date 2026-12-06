@@ -1057,7 +1057,7 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
 
     def run_stage(name, resource, function, value, timings, shape, profile_active,
                   concurrency_allowed=True, reservation=None, strict=False,
-                  device_state=None, host_reserved=False):
+                  device_state=None, host_reserved=False, postprocess=None):
         begin = time.perf_counter()
         evidence = bool(os.environ.get("ASTROLABE_MODEL_REQUEST_TRACE_PATH"))
         wall_begin = time.time() if evidence else None
@@ -1070,6 +1070,7 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
         stage_record = {
             "stage": name, "resource": resource, "attempted": False,
             "dispatched": False, "confirmed": False,
+            "pending_completion": False,
         }
         if device_state is not None:
             device_state.setdefault("history", []).append(stage_record)
@@ -1077,15 +1078,19 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
         def record_state():
             stage_record.update(attempted=attempted, dispatched=dispatched,
                                 confirmed=confirmed,
+                                pending_completion=pending_completion,
                                 inference_confirmed=(device_state.get("inference_confirmed", False)
                                                      if device_state is not None else False))
             if device_state is not None:
                 device_state.update(attempted=attempted, dispatched=dispatched,
                                     confirmed=confirmed,
+                                    stage_completion_confirmed=confirmed,
+                                    pending_completion=pending_completion,
                                     uncertain=(resource == "gpu"
                                                and dispatched and not confirmed
                                                and not (name == "finalize"
-                                                        and device_state.get("inference_confirmed", False))))
+                                                        and device_state.get("inference_confirmed", False)
+                                                        and not pending_completion)))
 
         admitted = begin
         wall_admitted = None
@@ -1104,7 +1109,8 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
                                      finished_unix=time.time())
             known_post_infer_finalize = (name == "finalize"
                                          and device_state is not None
-                                         and device_state.get("inference_confirmed", False))
+                                         and device_state.get("inference_confirmed", False)
+                                         and not pending_completion)
             unknown = (getattr(error, "outcome_unknown", False)
                        or (resource == "gpu" and dispatched and not confirmed
                            and not known_post_infer_finalize))
@@ -1167,6 +1173,8 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
                         if name == "infer" and device_state is not None:
                             device_state["inference_confirmed"] = True
                         record_state()
+                        if postprocess is not None:
+                            result = postprocess(result)
                         if not strict and resource == "gpu":
                             event("model.stage_completed", resource=resource, stage=name)
                     record_state()
@@ -1237,7 +1245,11 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
         resource = infer.resource(payload) if callable(infer.resource) else infer.resource
         if resource not in {"cpu", "gpu"}:
             raise ValueError(f"Unknown evaluator inference resource {resource!r}")
-        needs_gpu = (resource == "gpu" or infer.finalize_resource == "gpu"
+        host_only_request = (infer.host_prepare is not None
+                            and isinstance(payload, Mapping)
+                            and payload.get("operation") == "extract_structures")
+        needs_gpu = (resource == "gpu"
+                     or (not host_only_request and infer.finalize_resource == "gpu")
                      or (infer.host_prepare is None and infer.prepare_resource == "gpu"))
         device_chain = infer.host_prepare is not None and needs_gpu
         broker_host_reserved = bool(getattr(payload, "host_capacity_reserved", False))
@@ -1245,14 +1257,15 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
             reservation, host_reservation, host_prepare, value = memory
             device_state = {"uncertain": False}
 
-            def stage(name, kind, function, value):
+            def stage(name, kind, function, value, postprocess=None):
                 value = run_stage(name, kind, function, value, timings, shape,
                                   profile_active, concurrency_allowed=concurrency_allowed,
                                   reservation=(host_reservation if host_reservation is not None
                                                and kind == "cpu"
                                                else reservation), strict=True,
                                   device_state=device_state,
-                                  host_reserved=broker_host_reserved)
+                                  host_reserved=broker_host_reserved,
+                                  postprocess=postprocess)
                 return value
 
             host_only = (infer.host_prepare is not None and isinstance(value, Mapping)
@@ -1296,8 +1309,7 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
                                     if device_chain:
                                         value = stage(
                                             "finalize", infer.finalize_resource,
-                                            lambda raw: host_result(_complete_native(infer.finalize(raw))),
-                                            value)
+                                            infer.finalize, value, postprocess=host_result)
                                         if infer.host_finalize is not None:
                                             materialized_for_host_finalize = True
                                         else:
@@ -1330,7 +1342,7 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
                     return stage("host_finalize", "cpu", infer.host_finalize, value)
                 value = stage(
                     "finalize", infer.finalize_resource,
-                    lambda raw: host_result(_complete_native(infer.finalize(raw))), value)
+                    infer.finalize, value, postprocess=host_result)
                 if infer.host_finalize is not None:
                     return stage("host_finalize", "cpu", infer.host_finalize, value)
                 return value

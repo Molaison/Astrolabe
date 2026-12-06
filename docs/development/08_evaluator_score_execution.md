@@ -323,7 +323,10 @@ seed 17。首次生成 4 个后端回执，2 个 Evaluator 实例各处理 2 条
    request 的设备数组及持有 RNG key 的阶段闭包，再释放设备容量。CPU 结构提取
    只消费 host 结果，在设备槽外运行；仅有设备未知完成时隔离，不重放。
 8. 阶段记录区分 attempted、dispatched 与 confirmed：准入前失败是已知失败；
-   dispatched 的异步完成失败是未知；推理已 confirmed 后的 finalize/物化错误是已知失败。
+   GPU 阶段 dispatched 后的 Pending completion 失败是未知，必须隔离 owner 并保留
+   capacity/reservation。只有 inference 已 confirmed 后 finalize callable 同步抛出的
+   普通异常，以及 finalize completion confirmed 后的物化或 CPU extraction 异常，才是
+   已知失败并 finish 一次；finalize 自身返回 Pending 后的 completion 失败仍是未知。
    已知 GPU lease 在仍处于 lease context 时 finish，防止异常退出路径取消已知失败。
    普通 evaluator 继续使用进程级 RNG fence；request-local 路径须在加载前、后声明一致。
 9. Daemon 响应输出和 drain 不依赖 stdout 事件写入成功；输出 telemetry 异常只累积

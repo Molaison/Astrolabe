@@ -837,7 +837,8 @@ class _Server:
                 result_value = response.get("result")
                 successful = (
                     response["type"] == "result"
-                    and not (isinstance(result_value, dict) and result_value.get("ok") is False)
+                    and not (isinstance(result_value, Mapping)
+                             and result_value.get("ok") is False)
                 )
                 cancelled = (
                     response.get("code") == "request_cancelled"
