@@ -16,11 +16,13 @@ from dataclasses import asdict, replace
 import hashlib
 import inspect
 import json
+import math
 import multiprocessing as mp
 import os
 from pathlib import Path
 import sys
 import threading
+import time
 
 from astrolabe.profiling import event as profile_event, span
 
@@ -687,9 +689,77 @@ class ParallelRefinementOwner(DurableNativeRefinementOwner):
             return self.trial.recover(request)
 
 
+def _score_startup_watch(warm, deadline):
+    """Remember readiness by its deadline while model bootstrap continues."""
+    result = Future()
+    lock = threading.Lock()
+    remaining = len(warm)
+
+    def expire():
+        with lock:
+            if not result.done():
+                result.set_exception(TimeoutError("CPU Score initialization deadline expired"))
+
+    def completed(future):
+        nonlocal remaining
+        with lock:
+            if result.done():
+                return
+            if time.monotonic() > deadline:
+                result.set_exception(TimeoutError("CPU Score initialization deadline expired"))
+                return
+            try:
+                future.result()
+            except BaseException as error:
+                result.set_exception(error)
+                return
+            remaining -= 1
+            if not remaining:
+                result.set_result(None)
+
+    timer = threading.Timer(max(0.0, deadline - time.monotonic()), expire)
+    timer.daemon = True
+    timer.start()
+    for future in warm:
+        future.add_done_callback(completed)
+    return result, timer
+
+
+def _stop_unready_score_pool(pool):
+    """Stop only CPU residents that have not accepted candidate work.
+
+    Python 3.11 has no public ProcessPoolExecutor termination method. Keep the
+    executor's process inventory access here; signals and joins use Process APIs.
+    A stopped initializer may not handle SIGTERM, so escalate after a bounded join.
+    """
+    processes = tuple((pool._processes or {}).copy().values())
+    for process in processes:
+        if process.is_alive():
+            process.terminate()
+    deadline = time.monotonic() + 2.0
+    for process in processes:
+        process.join(timeout=max(0.0, deadline - time.monotonic()))
+    for process in processes:
+        if process.is_alive():
+            process.kill()
+    deadline = time.monotonic() + 2.0
+    for process in processes:
+        process.join(timeout=max(0.0, deadline - time.monotonic()))
+    live = [process.pid for process in processes if process.is_alive()]
+    profile_event(
+        "pipeline.score_startup_cleanup",
+        workers=[process.pid for process in processes],
+        exitcodes=[process.exitcode for process in processes],
+        still_alive=live,
+    )
+    if live:
+        raise RuntimeError(f"CPU Score startup cleanup is blocked by live workers {live}")
+
+
 def run_parallel_native_refinement(
     spec, *, policy, protocol, runtime, config_yaml, workers, worker_output,
     score_workers=None,
+    score_startup_timeout_s=300.0,
     model_sharing="replicated", score_queue_size=0, prediction_width=None,
     async_mutator=False,
     loss_order=None,
@@ -710,9 +780,17 @@ def run_parallel_native_refinement(
     score_workers = workers if score_workers is None else score_workers
     if type(score_workers) is not int or score_workers < 1:
         raise ValueError("score_workers must be a positive integer")
+    if (type(score_startup_timeout_s) not in (int, float)
+            or not math.isfinite(score_startup_timeout_s)
+            or score_startup_timeout_s <= 0):
+        raise ValueError("score_startup_timeout_s must be finite and positive")
     context = mp.get_context("spawn")
     score_pool = None
     score_readiness = None
+    score_ready = False
+    score_startup_deadline = None
+    score_startup = None
+    score_timer = None
     handoff = None
     owner = None
     try:
@@ -720,6 +798,7 @@ def run_parallel_native_refinement(
         share_models = model_sharing == "shared" and not root_score_only
         if share_models:
             role = "prediction"
+            score_startup_deadline = time.monotonic() + score_startup_timeout_s
             score_readiness = context.Barrier(score_workers)
             score_pool = ProcessPoolExecutor(
                 max_workers=score_workers, mp_context=context, initializer=initialize,
@@ -733,6 +812,7 @@ def run_parallel_native_refinement(
                 os.environ.update(CUDA_VISIBLE_DEVICES="", JAX_PLATFORMS="cpu",
                                   GH_CUDA_PREINITIALIZE="0")
                 warm = [score_pool.submit(ready) for _ in range(score_workers)]
+                score_startup, score_timer = _score_startup_watch(warm, score_startup_deadline)
             finally:
                 for name, value in previous.items():
                     if value is None:
@@ -792,9 +872,16 @@ def run_parallel_native_refinement(
                     # initializer barrier covers every resident, even if one
                     # process consumes several of these short readiness tasks.
                     try:
-                        with span("pipeline.score_ready", workers=score_workers):
-                            for future in warm:
-                                future.result()
+                        with span("pipeline.score_ready", workers=score_workers,
+                                  timeout_s=score_startup_timeout_s):
+                            score_startup.result()
+                        score_ready = True
+                    except TimeoutError as error:
+                        raise RuntimeError(
+                            f"CPU Score initialization exceeded {score_startup_timeout_s:g}s "
+                            "before candidate dispatch; inspect worker startup and repair "
+                            "the runtime or increase search.execution.score_startup_timeout_s"
+                        ) from error
                     except Exception as error:
                         raise RuntimeError(
                             "CPU Score initialization failed before candidate dispatch; "
@@ -807,15 +894,37 @@ def run_parallel_native_refinement(
             owner.checkpoint(final, request=None, report=False)
             return NativeRefinementResult(final.frontier, final, owner)
     finally:
-        if score_readiness is not None:
-            # Startup may stop before every resident was spawned. Release any
-            # initialized peers before waiting for the existing pool to close.
-            score_readiness.abort()
+        primary = sys.exception()
+        cleanup_errors = []
+
+        def cleanup(operation):
+            try:
+                operation()
+            except BaseException as error:
+                cleanup_errors.append(error)
+
+        if score_timer is not None:
+            score_timer.cancel()
+        # A paused worker may own the barrier lock. Never acquire it while
+        # aborting startup: stop this CPU-only pool directly before joining it.
+        score_stop_failed = False
+        if score_pool is not None and not score_ready:
+            cleanup(lambda: _stop_unready_score_pool(score_pool))
+            score_stop_failed = bool(cleanup_errors)
         if owner is not None:
-            owner.proposal_pool.close()
+            cleanup(owner.proposal_pool.close)
         if handoff is not None:
-            handoff.drain()
+            cleanup(handoff.drain)
         if score_pool is not None:
-            score_pool.shutdown(wait=True)
+            cleanup(lambda: score_pool.shutdown(wait=not score_stop_failed, cancel_futures=not score_ready))
         if owner is not None:
-            owner.shutdown()
+            cleanup(owner.shutdown)
+        if cleanup_errors:
+            if primary is not None:
+                for error in cleanup_errors:
+                    primary.add_note(f"Parallel refinement cleanup failed: {error!r}")
+            else:
+                error = cleanup_errors[0]
+                for additional in cleanup_errors[1:]:
+                    error.add_note(f"Additional cleanup failure: {additional!r}")
+                raise error

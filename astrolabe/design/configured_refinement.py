@@ -150,6 +150,7 @@ class _SearchSettings:
     reuse_durable_closures: bool = False
     async_mutator: bool = False
     score_queue_size: int = 0
+    score_startup_timeout_s: float = 300.0
     max_generations: int | None = None
     inverse_temperature: float | None = None
     resampling: str | None = None
@@ -326,12 +327,24 @@ def _search_setting_values(cfg: Any, search: Mapping[str, Any]) -> _SearchSettin
     execution = search.get("execution", {})
     mode, sharing, score_queue_size = refinement_model_sharing(execution)
     unknown_execution = set(execution) - {"mode", "workers", "score_workers", "in_flight", "model_sharing",
-                                            "reuse_durable_closures", "async_mutator", "score_queue_size"}
+                                            "reuse_durable_closures", "async_mutator", "score_queue_size",
+                                            "score_startup_timeout_s"}
     if unknown_execution:
         raise ValueError(f"Unsupported search.execution fields: {sorted(unknown_execution)}")
     available_cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
     workers = execution.get("workers", min(2, available_cpus) if mode == "isolated" else 1)
     score_workers = execution.get("score_workers", workers)
+    score_startup_timeout_s = execution.get("score_startup_timeout_s", 300.0)
+    if (type(score_startup_timeout_s) not in (int, float)
+            or not math.isfinite(score_startup_timeout_s)
+            or score_startup_timeout_s <= 0):
+        raise ValueError(
+            "search.execution.score_startup_timeout_s must be finite and positive seconds"
+        )
+    if "score_startup_timeout_s" in execution and (mode != "isolated" or sharing != "shared"):
+        raise ValueError(
+            "search.execution.score_startup_timeout_s requires isolated shared-model execution"
+        )
     in_flight = execution.get("in_flight", workers)
     if type(workers) is not int or workers < 1:
         raise ValueError("search.execution.workers must be a positive integer")
@@ -395,6 +408,7 @@ def _search_setting_values(cfg: Any, search: Mapping[str, Any]) -> _SearchSettin
         execution_mode=mode,
         workers=workers,
         score_workers=score_workers,
+        score_startup_timeout_s=float(score_startup_timeout_s),
         evaluation_width=in_flight,
         prediction_rng=prediction_rng,
         model_sharing=sharing,
@@ -1673,6 +1687,8 @@ def _canonical_config(cfg: Any, repeat: RepeatRun, search: _SearchSettings) -> A
                 "mode": search.execution_mode,
                 "workers": search.workers,
                 "score_workers": search.score_workers,
+                **({"score_startup_timeout_s": search.score_startup_timeout_s}
+                   if search.execution_mode == "isolated" and search.model_sharing == "shared" else {}),
                 "in_flight": search.evaluation_width,
                 "reuse_durable_closures": search.reuse_durable_closures,
                 "async_mutator": search.async_mutator,
@@ -2828,6 +2844,8 @@ def _run_configured_refinement_locked(
                                 "mode": search.execution_mode,
                                 "workers": search.workers,
                                 "score_workers": search.score_workers,
+                                **({"score_startup_timeout_s": search.score_startup_timeout_s}
+                                   if search.execution_mode == "isolated" and search.model_sharing == "shared" else {}),
                                 "in_flight": search.evaluation_width,
                                 "reuse_durable_closures": search.reuse_durable_closures,
                                 "async_mutator": search.async_mutator,
@@ -2892,6 +2910,7 @@ def _run_configured_refinement_locked(
                         config_yaml=_worker_config_yaml(run_cfg),
                         workers=search.workers,
                         score_workers=search.score_workers,
+                        score_startup_timeout_s=search.score_startup_timeout_s,
                         worker_output=output / ".prediction_workers",
                         model_sharing=search.model_sharing,
                         score_queue_size=search.score_queue_size,
@@ -2966,6 +2985,8 @@ def _run_configured_refinement_locked(
                             "mode": search.execution_mode,
                             "workers": search.workers,
                             "score_workers": search.score_workers,
+                            **({"score_startup_timeout_s": search.score_startup_timeout_s}
+                               if search.execution_mode == "isolated" and search.model_sharing == "shared" else {}),
                             "in_flight": search.evaluation_width,
                             "reuse_durable_closures": search.reuse_durable_closures,
                             "async_mutator": search.async_mutator,
