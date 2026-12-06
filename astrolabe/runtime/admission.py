@@ -1851,6 +1851,19 @@ class Lease:
         self._used = False
         self._finished = False
         self._finish_unconfirmed = False
+        self._finish_error = None
+
+    @property
+    def finish_unconfirmed(self):
+        """Whether finish was attempted but broker confirmation was not received."""
+        with self._lock:
+            return self._finish_unconfirmed
+
+    @property
+    def finish_error(self):
+        """The last error raised while trying to confirm lease release, if any."""
+        with self._lock:
+            return self._finish_error
 
     def __enter__(self):
         with self._lock:
@@ -1884,10 +1897,21 @@ class Lease:
         request = dict(op="finish", token=token, error=None if error is None else str(error), oom=oom)
         if conn is None:
             if token is not None:
-                self.client._rpc(request)
+                try:
+                    self.client._rpc(request)
+                except (EOFError, OSError) as exc:
+                    release_error = BrokerClosed("broker disconnected while finishing lease")
+                    with self._lock:
+                        self._finish_error = release_error
+                    raise release_error from exc
+                except BaseException as exc:
+                    with self._lock:
+                        self._finish_error = exc
+                    raise
                 with self._lock:
                     self._finished = True
                     self._finish_unconfirmed = False
+                    self._finish_error = None
             return
         try:
             conn.settimeout(5.0)
@@ -1896,8 +1920,16 @@ class Lease:
             with self._lock:
                 self._finished = True
                 self._finish_unconfirmed = False
+                self._finish_error = None
         except (EOFError, OSError) as exc:
-            raise BrokerClosed("broker disconnected while finishing lease") from exc
+            error = BrokerClosed("broker disconnected while finishing lease")
+            with self._lock:
+                self._finish_error = error
+            raise error from exc
+        except BaseException as exc:
+            with self._lock:
+                self._finish_error = exc
+            raise
         finally:
             conn.close()
 
@@ -1923,7 +1955,8 @@ class Lease:
                 try:
                     self.finish(error=exc)
                 except AdmissionError:
-                    pass
+                    if self._finish_unconfirmed:
+                        raise
         else:
             self.finish()
         return False

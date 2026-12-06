@@ -1,0 +1,210 @@
+{"event": "gpu_start", "ts": 1796590052.4231436, "pid": 385, "request_id": null, "identity": null, "stage": "infer"}
+{"event": "gpu_end", "ts": 1796590052.4232063, "pid": 385, "ok": true, "request_id": null, "identity": null, "stage": "infer"}
+{"event": "gpu_start", "ts": 1796590052.4237049, "pid": 385, "request_id": null, "identity": null, "stage": "infer"}
+{"event": "gpu_end", "ts": 1796590052.4237368, "pid": 385, "ok": true, "request_id": null, "identity": null, "stage": "infer"}
+{"event": "gpu_start", "ts": 1796590052.424844, "pid": 385, "request_id": null, "identity": null, "stage": "infer"}
+{"event": "gpu_end", "ts": 1796590052.4248793, "pid": 385, "ok": true, "request_id": null, "identity": null, "stage": "infer"}
+Traceback (most recent call last):
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1435, in serial_handle
+    result = run_evaluator(
+             ^^^^^^^^^^^^^^
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1328, in run_evaluator
+    value = stage("finalize", "cpu", infer.finalize, value)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1315, in stage
+    value = run_stage(name, kind, function, value, timings, shape,
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1236, in run_stage
+    handle_error(error)
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1192, in handle_error
+    raise error
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1217, in run_stage
+    result = function(value)
+             ^^^^^^^^^^^^^^^
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/evaluators/af3_pipeline.py", line 162, in finalize
+    return runner.extract_structures(request["batch"], request["result"],
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/verification/evaluator_unification/cpu-gpu-stage-release/01_cpu_stage_replay.py", line 98, in extract_structures
+    raise RuntimeError("controlled CPU extraction failure")
+RuntimeError: controlled CPU extraction failure
+{"event": "gpu_start", "ts": 1796590052.4268937, "pid": 385, "request_id": null, "identity": null, "stage": "infer"}
+{"event": "gpu_end", "ts": 1796590052.4269247, "pid": 385, "ok": true, "request_id": null, "identity": null, "stage": "infer"}
+{"event": "gpu_start", "ts": 1796590052.4278352, "pid": 385, "request_id": null, "identity": null, "stage": "infer"}
+{"event": "gpu_end", "ts": 1796590052.427909, "pid": 385, "ok": true, "request_id": null, "identity": null, "stage": "infer"}
+{"event": "gpu_start", "ts": 1796590052.428438, "pid": 385, "request_id": null, "identity": null, "stage": "infer"}
+{"event": "gpu_end", "ts": 1796590052.4284782, "pid": 385, "ok": true, "request_id": null, "identity": null, "stage": "infer"}
+Traceback (most recent call last):
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1435, in serial_handle
+    result = run_evaluator(
+             ^^^^^^^^^^^^^^
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1364, in run_evaluator
+    value = stage(
+            ^^^^^^
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1315, in stage
+    value = run_stage(name, kind, function, value, timings, shape,
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1236, in run_stage
+    handle_error(error)
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1192, in handle_error
+    raise error
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1217, in run_stage
+    result = function(value)
+             ^^^^^^^^^^^^^^^
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/verification/evaluator_unification/cpu-gpu-stage-release/01_cpu_stage_replay.py", line 317, in failed_finalizer
+    raise RuntimeError("known finalize failure")
+RuntimeError: known finalize failure
+Traceback (most recent call last):
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1222, in run_stage
+    result = _complete_native(result)
+             ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 552, in _complete_native
+    completion.result()
+  File "/xcf26/zpzeng/.local/share/uv/python/cpython-3.12.12-linux-x86_64-gnu/lib/python3.12/concurrent/futures/_base.py", line 449, in result
+    return self.__get_result()
+           ^^^^^^^^^^^^^^^^^^^
+  File "/xcf26/zpzeng/.local/share/uv/python/cpython-3.12.12-linux-x86_64-gnu/lib/python3.12/concurrent/futures/_base.py", line 401, in __get_result
+    raise self._exception
+RuntimeError: finalize completion failed
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1435, in serial_handle
+    result = run_evaluator(
+             ^^^^^^^^^^^^^^
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1364, in run_evaluator
+    value = stage(
+            ^^^^^^
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1315, in stage
+    value = run_stage(name, kind, function, value, timings, shape,
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1236, in run_stage
+    handle_error(error)
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1192, in handle_error
+    raise error
+astrolabe.model_daemon.RequestOutcomeUnknown: protenix finalize device completion is unverified (RuntimeError: finalize completion failed); not replayed
+Traceback (most recent call last):
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1435, in serial_handle
+    result = run_evaluator(
+             ^^^^^^^^^^^^^^
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1396, in run_evaluator
+    return stage("host_finalize", "cpu", infer.host_finalize, value)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1315, in stage
+    value = run_stage(name, kind, function, value, timings, shape,
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1236, in run_stage
+    handle_error(error)
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1192, in handle_error
+    raise error
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1217, in run_stage
+    result = function(value)
+             ^^^^^^^^^^^^^^^
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/verification/evaluator_unification/cpu-gpu-stage-release/01_cpu_stage_replay.py", line 366, in <lambda>
+    host_finalize=lambda _value: (_ for _ in ()).throw(RuntimeError("CPU extraction failed")),
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/verification/evaluator_unification/cpu-gpu-stage-release/01_cpu_stage_replay.py", line 366, in <genexpr>
+    host_finalize=lambda _value: (_ for _ in ()).throw(RuntimeError("CPU extraction failed")),
+RuntimeError: CPU extraction failed
+Traceback (most recent call last):
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1435, in serial_handle
+    result = run_evaluator(
+             ^^^^^^^^^^^^^^
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1310, in run_evaluator
+    with evaluator_memory(payload, timings, shape, profile_active, needs_gpu) as memory:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/xcf26/zpzeng/.local/share/uv/python/cpython-3.12.12-linux-x86_64-gnu/lib/python3.12/contextlib.py", line 137, in __enter__
+    return next(self.gen)
+           ^^^^^^^^^^^^^^
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1269, in evaluator_memory
+    prepared = run_stage(
+               ^^^^^^^^^^
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1236, in run_stage
+    handle_error(error)
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1192, in handle_error
+    raise error
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1217, in run_stage
+    result = function(value)
+             ^^^^^^^^^^^^^^^
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/verification/evaluator_unification/cpu-gpu-stage-release/01_cpu_stage_replay.py", line 386, in <lambda>
+    host_prepare=lambda _value: (_ for _ in ()).throw(ValueError("host validation")),
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/verification/evaluator_unification/cpu-gpu-stage-release/01_cpu_stage_replay.py", line 386, in <genexpr>
+    host_prepare=lambda _value: (_ for _ in ()).throw(ValueError("host validation")),
+ValueError: host validation
+Traceback (most recent call last):
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1222, in run_stage
+    result = _complete_native(result)
+             ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 554, in _complete_native
+    completion()
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/evaluators/af3_pipeline.py", line 119, in complete_upload
+    output.completion.result()
+  File "/xcf26/zpzeng/.local/share/uv/python/cpython-3.12.12-linux-x86_64-gnu/lib/python3.12/concurrent/futures/_base.py", line 449, in result
+    return self.__get_result()
+           ^^^^^^^^^^^^^^^^^^^
+  File "/xcf26/zpzeng/.local/share/uv/python/cpython-3.12.12-linux-x86_64-gnu/lib/python3.12/concurrent/futures/_base.py", line 401, in __get_result
+    raise self._exception
+RuntimeError: upload completion unknown
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1435, in serial_handle
+    result = run_evaluator(
+             ^^^^^^^^^^^^^^
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1361, in run_evaluator
+    value = stage("prepare", infer.prepare_resource, infer.prepare, value)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1315, in stage
+    value = run_stage(name, kind, function, value, timings, shape,
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1236, in run_stage
+    handle_error(error)
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1192, in handle_error
+    raise error
+astrolabe.model_daemon.RequestOutcomeUnknown: alphafold3 prepare device completion is unverified (RuntimeError: upload completion unknown); not replayed
+Traceback (most recent call last):
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1217, in run_stage
+    result = function(value)
+             ^^^^^^^^^^^^^^^
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/verification/evaluator_unification/cpu-gpu-stage-release/01_cpu_stage_replay.py", line 421, in <lambda>
+    execute=lambda _value: (_ for _ in ()).throw(RuntimeError("dispatch failed")),
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/verification/evaluator_unification/cpu-gpu-stage-release/01_cpu_stage_replay.py", line 421, in <genexpr>
+    execute=lambda _value: (_ for _ in ()).throw(RuntimeError("dispatch failed")),
+RuntimeError: dispatch failed
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1435, in serial_handle
+    result = run_evaluator(
+             ^^^^^^^^^^^^^^
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1362, in run_evaluator
+    value = stage("infer", resource, infer.execute, value)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1315, in stage
+    value = run_stage(name, kind, function, value, timings, shape,
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1236, in run_stage
+    handle_error(error)
+  File "/tmp/astrolabe-evaluator-cpu-gpu-stage-final/astrolabe/model_execution.py", line 1192, in handle_error
+    raise error
+astrolabe.model_daemon.RequestOutcomeUnknown: controlled infer device completion is unverified (RuntimeError: dispatch failed); not replayed
+{"backend": "cpu", "cancelled": false, "event": "inference_start", "generation": "g", "pid": 385, "protocol": "astrolabe-model-daemon/1", "request_id": "mapping-1", "time": 1796590052.4378376}
+{"backend": "cpu", "cancelled": false, "event": "inference_start", "generation": "g", "pid": 385, "protocol": "astrolabe-model-daemon/1", "request_id": "scalar-2", "time": 1796590052.438266}
+{"backend": "cpu", "event": "inference_end", "generation": "g", "ok": false, "pid": 385, "protocol": "astrolabe-model-daemon/1", "request_id": "mapping-1", "request_status": "failed", "time": 1796590052.438395}
+{"backend": "cpu", "event": "inference_end", "generation": "g", "ok": true, "pid": 385, "protocol": "astrolabe-model-daemon/1", "request_id": "scalar-2", "request_status": "completed", "time": 1796590052.4387898}
+PASS ordinary/adaptive/resident RNG declarations
+PASS AF3 native stage order and per-request payload identity
+PASS AF3 CPU-only extraction skips GPU capacity and normal prediction keeps it
+PASS CPU extraction exception is known and finishes its lease once
+PASS CPU-backed AF3 stage chain invokes materialization and extraction
+PASS AF3 drops request device references before CPU extraction and releases device slot
+PASS known GPU finalize finishes leases; pre-dispatch is known; dispatch failure is unknown
+PASS Protenix-style Pending finalize completion stays unknown and quarantines
+PASS CPU host-finalize failure stays known with one finish
+PASS Pending upload completion failure quarantines and is not retried
+PASS daemon output sends/drains after telemetry sink failure
+PASS daemon custom Mapping error receipt matches client terminal status

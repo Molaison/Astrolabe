@@ -802,12 +802,53 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
     resident_ram = int(declaration.get("resident_ram_bytes",
                                       declaration.get("ram_bytes", 0)))
     scratch_ram = int(declaration.get("scratch_ram_bytes", 0))
+    status_lock = threading.RLock()
+    status = None
+
+    def ensure_owner_accepting():
+        if status is None:
+            return
+        with status_lock:
+            if status["state"] == "quarantined":
+                raise EvaluatorRequestCancelled(
+                    "Kernel is quarantined; request was not executed; rebuild its owner"
+                )
+
+    def quarantine_unconfirmed_release(error, acquired_lease):
+        # The lease state, not exception text, is authoritative. This covers
+        # BrokerClosed and equivalent failures while retaining the broker fence.
+        if not bool(getattr(acquired_lease, "finish_unconfirmed", False)):
+            return
+        if status is None:
+            return
+        request = getattr(acquired_lease, "request", {})
+        with status_lock:
+            status.update(
+                state="quarantined",
+                quarantine_reason="broker_release_unconfirmed",
+                quarantine_error_type=type(error).__name__,
+                quarantine_phase=(request.get("phase")
+                                  if isinstance(request, Mapping) else None),
+            )
+        if controller is not None:
+            controller.quarantine()
+
+    def unconfirmed_release_error(acquired_lease, fallback=None):
+        from astrolabe.runtime.admission import BrokerClosed
+
+        release_error = getattr(acquired_lease, "finish_error", None)
+        if isinstance(release_error, BaseException):
+            return release_error
+        if isinstance(fallback, BrokerClosed):
+            return fallback
+        return BrokerClosed("broker did not confirm evaluator lease finish")
 
     @contextmanager
     def lease(resource, phase, shape="", profile_active=True, concurrency_allowed=True,
               prepared_model_id=None, reservation=None, capacity_only=False,
               evaluator_inference=False, host_reserved=False, ram_bytes_override=None,
               timeout=None):
+        ensure_owner_accepting()
         if client is None:
             yield None
             return
@@ -816,42 +857,53 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
                      resident_ram + scratch_ram if phase == "load" else scratch_ram)
         if ram_bytes_override is not None and not borrowed and not host_reserved:
             ram_bytes = max(ram_bytes, int(ram_bytes_override))
-        with client.lease(
-            resource=resource, backend=backend, identity=identity, shape=shape,
-            phase=phase,
-            resident_bytes=(int(declaration.get("resident_bytes", 0))
-                            if resource == "gpu" and phase == "load" else 0),
-            scratch_bytes=(int(declaration.get("scratch_bytes", 0))
-                           if resource == "gpu" and profile_active and not borrowed else 0),
-            ram_bytes=ram_bytes,
-            output_bytes=0 if borrowed or host_reserved else int(declaration.get("output_bytes", 0)),
-            concurrency_certified=(profile_active and concurrency_allowed and
-                                   bool(declaration.get("concurrency_certified", False))),
-            timeout=timeout,
-            device=device_hint if resource == "gpu" else None,
-            **({"prepared_model_id": prepared_model_id}
-               if prepared_model_id is not None else {}),
-            **({"reservation_token": reservation.token,
-                "evaluator_inference": evaluator_inference and resource == "gpu"}
-               if borrowed else {}),
-            **({"capacity_only": True} if capacity_only else {}),
-        ) as acquired:
-            if resource != "gpu" or capacity_only:
-                yield acquired
-                return
-            certified_device = (profile.get("hardware") or {}).get("gpu_uuid")
-            if certified_device and acquired.device != certified_device:
-                # No backend/device operation has run yet. Complete this empty
-                # lease before rejecting the physical admission mismatch.
-                finish = getattr(acquired, "finish", None)
-                if callable(finish):
-                    finish()
-                raise ValueError("Resource profile does not match the admitted physical GPU")
-            token = _ACTIVE_DEVICE_LEASE.set((str(client.socket_path), acquired))
-            try:
-                yield acquired
-            finally:
-                _ACTIVE_DEVICE_LEASE.reset(token)
+        acquired = None
+        try:
+            with client.lease(
+                resource=resource, backend=backend, identity=identity, shape=shape,
+                phase=phase,
+                resident_bytes=(int(declaration.get("resident_bytes", 0))
+                                if resource == "gpu" and phase == "load" else 0),
+                scratch_bytes=(int(declaration.get("scratch_bytes", 0))
+                               if resource == "gpu" and profile_active and not borrowed else 0),
+                ram_bytes=ram_bytes,
+                output_bytes=0 if borrowed or host_reserved else int(declaration.get("output_bytes", 0)),
+                concurrency_certified=(profile_active and concurrency_allowed and
+                                       bool(declaration.get("concurrency_certified", False))),
+                timeout=timeout,
+                device=device_hint if resource == "gpu" else None,
+                **({"prepared_model_id": prepared_model_id}
+                   if prepared_model_id is not None else {}),
+                **({"reservation_token": reservation.token,
+                    "evaluator_inference": evaluator_inference and resource == "gpu"}
+                   if borrowed else {}),
+                **({"capacity_only": True} if capacity_only else {}),
+            ) as acquired:
+                if resource != "gpu" or capacity_only:
+                    yield acquired
+                else:
+                    certified_device = (profile.get("hardware") or {}).get("gpu_uuid")
+                    if certified_device and acquired.device != certified_device:
+                        # No backend/device operation has run yet. Complete this empty
+                        # lease before rejecting the physical admission mismatch.
+                        finish = getattr(acquired, "finish", None)
+                        if callable(finish):
+                            finish()
+                        raise ValueError("Resource profile does not match the admitted physical GPU")
+                    token = _ACTIVE_DEVICE_LEASE.set((str(client.socket_path), acquired))
+                    try:
+                        yield acquired
+                    finally:
+                        _ACTIVE_DEVICE_LEASE.reset(token)
+            if bool(getattr(acquired, "finish_unconfirmed", False)):
+                raise unconfirmed_release_error(acquired)
+        except BaseException as error:
+            if bool(getattr(acquired, "finish_unconfirmed", False)):
+                release_error = unconfirmed_release_error(acquired, fallback=error)
+                quarantine_unconfirmed_release(release_error, acquired)
+                if release_error is not error:
+                    raise release_error from error
+            raise
 
     from astrolabe.runtime.loading import StagedLoader
 
@@ -979,7 +1031,6 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
                 and (not isinstance(infer, EvaluatorStages)
                      or (infer.prepare_resource == infer.finalize_resource == "cpu"))):
             pipeline_slots = infer.pipeline_slots
-    status_lock = threading.RLock()
     pipeline_limit = threading.BoundedSemaphore(pipeline_slots)
     device_limit = threading.BoundedSemaphore(1)
     active_requests = 0
@@ -997,6 +1048,9 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
         "backend": backend, "identity": identity, "model_id": model_id,
         "pid": os.getpid(), "epoch": model_id.rsplit(":", 1)[1],
         "process_alive": True, "loader_count": 1,
+        "quarantine_reason": None,
+        "quarantine_error_type": None,
+        "quarantine_phase": None,
         "residency": declaration.get("residency", "unknown"),
         "weights_loaded": declaration.get("weights_loaded"),
         "gpu_resident": declaration.get("gpu_resident"),
@@ -1181,7 +1235,7 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
                 except BaseException as error:
                     handle_error(error)
         except BaseException as error:
-            if handled_error:
+            if handled_error or bool(getattr(acquired_lease, "finish_unconfirmed", False)):
                 raise
             handle_error(error)
         timings[name] = {
@@ -1347,7 +1401,8 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
                     return stage("host_finalize", "cpu", infer.host_finalize, value)
                 return value
             except BaseException as error:
-                if reservation is not None and not device_state["uncertain"]:
+                if (reservation is not None and not device_state["uncertain"]
+                        and not bool(getattr(reservation, "finish_unconfirmed", False))):
                     reservation.finish(error=error)
                 raise
 
@@ -1561,7 +1616,10 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
                 status["failures"] += 1
                 uncertain = bool(getattr(error, "outcome_unknown", False))
                 if uncertain:
-                    status["state"] = "quarantined"
+                    status.update(state="quarantined",
+                                  quarantine_reason="inference_outcome_unknown",
+                                  quarantine_error_type=type(error).__name__,
+                                  quarantine_phase=None)
             if controller is not None and uncertain:
                 controller.quarantine()
             traceback.print_exc(file=sys.stderr)

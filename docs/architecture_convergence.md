@@ -4788,3 +4788,53 @@ mount and Python runtime setup before entering the application. Therefore no
 integrated-main run is claimed for this change. Validation still occurs at Loss
 consumption, not necessarily before a predictive model is loaded; startup
 preflight remains pending.
+
+### Evaluator release confirmation and stage placement
+
+`codex/evaluator-cpu-gpu-stage-final` extends the evaluator owner lifecycle so an
+unconfirmed stage-lease or capacity-reservation finish quarantines the owner and
+keeps the broker fence, with release phase and exception type in the lifecycle.
+The response remains a known resource-release failure rather than inference
+`outcome_unknown`; future requests are refused before broker admission until the
+owner is torn down and rebuilt. The lease exposes its finish-confirmation state;
+the owner does not retry an unconfirmed finish. A paired CPU fake-lease control
+exercises stage and capacity failures, normal release, known inference failure,
+and refusal before new admission; the existing CPU stage replay retains the
+unknown-Pending-capacity control.
+
+The execution overview now distinguishes the generic three-stage contract from
+AF3's CPU `host_prepare`, device upload/infer/materialize, and CPU
+`host_finalize`. `OwnedModelDaemon.request` also supplements any `Mapping`
+result without mutating it unless new response metadata must be added. CPU
+controls: [`01_cpu_stage_replay.py`](../verification/evaluator_unification/cpu-gpu-stage-release/01_cpu_stage_replay.py)
+and [`02_broker_release_control.py`](../verification/evaluator_unification/cpu-gpu-stage-release/02_broker_release_control.py).
+
+**验收记录（2026-12-06；限定为 CPU 控制回放）。** 输入为合成 CPU
+`EvaluatorStages` 请求（分别让 `infer`、`evaluation_host_memory` 的 finish
+丢失确认）、已知推理异常、以及不可变成功/失败 `Mapping`；环境为 worktree
+`/tmp/astrolabe-evaluator-cpu-gpu-stage-final`、Python 3.12.12、无 Torch/NumPy、
+无 GPU。命令（均 exit 0）：
+
+```sh
+PYTHONPATH=$PWD /xcf26/zpzeng/.local/bin/python3.12 verification/evaluator_unification/cpu-gpu-stage-release/01_cpu_stage_replay.py
+PYTHONPATH=$PWD /xcf26/zpzeng/.local/bin/python3.12 verification/evaluator_unification/cpu-gpu-stage-release/02_broker_release_control.py
+```
+
+| ID | 结论 | 结果与范围 |
+| --- | --- | --- |
+| B1 | PASS | 复用 `model_execution.py`、`runtime/admission.Lease`、`OwnedModelDaemon.request`；未建第二套 owner。只在本授权 worktree 检视/修改，其他 worktree 未触碰。 |
+| C1 | BLOCKED | CPU 回放覆盖同一 fake owner 的不同请求输入/回执；未加载真实常驻模型，故 load-count、worker identity 与真实 daemon 生命周期未验。 |
+| C2 | BLOCKED | 受控单请求生命周期和隔离后拒绝通过；真实 bounded-queue 并发、取消/超时与完整资源回收未运行。 |
+| C7 | BLOCKED | unknown Pending 保留容量、不重试及 release-unconfirmed fence 由 CPU double 覆盖；无真实 broker 断连、进程恢复/分布式恢复。 |
+| F1 | PASS | 变更留在现有 admission、evaluator owner 与 daemon response 三个权威调用点。 |
+| F2 | N/A | 本任务未创建、集成或退役 branch/worktree；既有其他 worktree 均保持不变。 |
+| F3 | PASS | 变更仅限三处 owner 代码、三份相关文档及本目录的编号回放/日志；提交前检查 diff/status。 |
+| F4 | PASS | 文档区分通用 stages 与 AF3 CPU host hooks；链接指向存在的文件与章节；release 错误明确不等价于 scientific `outcome_unknown`。 |
+| F5 | PASS（限定） | 实际入口 CPU 控制回放通过；不声称原生 broker、GPU 数值、吞吐或科学等价性。 |
+| F6 | PASS（限定） | 本次实现闭合；真实 broker/GPU 生命周期作为待验边界保留，不以控制回放宣称通过。 |
+
+结果日志分别保存在 `verification/evaluator_unification/cpu-gpu-stage-release/`
+的 `01_cpu_stage_replay.log` 和 `02_broker_release_control.log`。第二个回放特意
+模拟旧 CPU context manager 吞掉 release 异常，验证 owner 仍从 lease 状态恢复
+`BrokerClosed`、隔离且不重试；另直接调用原生 `Lease.__exit__` 验证其保留
+`finish_error` 并传播异常。以上是受控代码路径证据，不是 broker/GPU 资格认证。

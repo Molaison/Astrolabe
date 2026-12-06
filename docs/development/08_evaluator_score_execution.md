@@ -309,19 +309,34 @@ seed 17。首次生成 4 个后端回执，2 个 Evaluator 实例各处理 2 条
 
 ## 阶段的资源与数据生命周期
 
-`EvaluatorStages.prepare` 包括特征处理与输入转移；`execute` 包括完整模型算法；
-`finalize` 保持原生归约、dtype、计算顺序、结构提取和输出物化。
+通用 `EvaluatorStages` 的 `prepare → execute → finalize` 是后端声明的三段式
+接口：`prepare` 可做特征准备与输入转移，`execute` 覆盖完整模型算法，
+`finalize` 按后端既有顺序完成归约、dtype 处理和输出物化。它不是所有后端都必须
+增加的额外主阶段，也不隐含固定的 CPU/GPU 放置。
 
-1. 请求容量在 prepare 前取得，finalize 完成后释放。
+AF3 在这条通用接口外有专用的 host 钩子，不应把它们泛化为所有 Evaluator 的
+三阶段要求：GPU 请求先在 GPU 容量准入前由 `host_prepare` 完成 CPU 特征阶段
+（`af3_features`）；准入后 `prepare` 执行 `af3_upload`，`execute` 执行
+`af3_model`，`finalize` 等待并运行 `af3_materialize`，将结果物化到 host 并丢弃
+请求的设备数组及 RNG 闭包；随后释放 GPU 容量，再由 `host_finalize` 在 CPU 上
+运行可选的 `af3_extract`。CPU 提取只消费已物化的 host 结果；AF3 的这些专用钩子
+与普通后端的三阶段接口是不同层次的合同。
+
+1. 通用三阶段请求在 prepare 前取得容量、finalize 后释放。AF3 的专用
+   `host_prepare` 在 GPU 准入前运行；GPU 容量从设备 prepare 持有至 native
+   materialize，释放后才运行 CPU `host_finalize`。
 2. 推理占用只覆盖完整模型 execute，包含 `Pending` 的真实完成等待。
 3. GPU prepare/finalize 仍占容量，但不占模型推理槽。
 4. 原始 tensor 进入原生 finalize 前不做通用 host 转换。
 5. 无 broker 时仍保持完成等待与默认 RNG 串行；不凭空声称已执行容量准入。
 6. 设备完成失败时，不把异步 dispatch 当作成功；存在未知设备工作时隔离 owner，
-   不自动重发。协议错误应在设备准入前拒绝，健康模型可继续接收正确请求。
+   不自动重发。lease 或容量 reservation 的 `finish` 未获 broker 确认时也隔离 owner，
+   保留 broker 围栏并拒绝后续请求，直到 teardown/rebuild；将 `BrokerClosed` 和
+   lease 的 `finish_unconfirmed` 状态报告为资源释放错误，而不改成科学结果
+   `outcome_unknown`。协议错误应在设备准入前拒绝，健康模型可继续接收正确请求。
 7. 已确认模型推理后的 native 物化仍在设备容量/执行槽内完成；AF3 物化后移除
    request 的设备数组及持有 RNG key 的阶段闭包，再释放设备容量。CPU 结构提取
-   只消费 host 结果，在设备槽外运行；仅有设备未知完成时隔离，不重放。
+   只消费 host 结果，在设备槽外运行；设备未知完成时隔离，不重放。
 8. 阶段记录区分 attempted、dispatched 与 confirmed：准入前失败是已知失败；
    GPU 阶段 dispatched 后的 Pending completion 失败是未知，必须隔离 owner 并保留
    capacity/reservation。只有 inference 已 confirmed 后 finalize callable 同步抛出的
@@ -332,15 +347,8 @@ seed 17。首次生成 4 个后端回执，2 个 Evaluator 实例各处理 2 条
 9. Daemon 响应输出和 drain 不依赖 stdout 事件写入成功；输出 telemetry 异常只累积
    诊断计数/类型，不吞掉响应发送错误或改变请求执行结果。
 
-本 checkpoint 的 CPU 控制回放位于仓库外的
-`/tmp/astrolabe-evaluator-cpu-gpu-stage-final-evidence/01_cpu_stage_replay.py`。
-它调用真实 stage/owner 与 daemon output-loop 代码，但 AF3 runner、资源 broker、
-GPU completion 由 doubles 控制；不是原生 AF3 权重或真实 GPU 验收。它覆盖普通/
-resident/adaptive RNG 声明、pre/post-load 声明不一致、两组独立请求的 native stage
-顺序与 payload、CPU owner 链路、known/unknown/predispatch 错误及不重试、lease
-context 顺序、resident 推理槽先于 CPU extraction 释放，以及真实 socketpair 上
-telemetry sink 失败仍发送/排空响应。它没有验证真实 broker、普通 RNG 并发 fence、
-真实 GPU 数值/吞吐、完整 daemon accept/drain/handler-close 生命周期；这些仍待验证。
+本 checkpoint 的 CPU 控制回放保存在
+[`verification/evaluator_unification/cpu-gpu-stage-release/`](../../verification/evaluator_unification/cpu-gpu-stage-release/)：`01_cpu_stage_replay.py` 调用真实 stage/owner 与 daemon output-loop 代码；配对的 `02_broker_release_control.py` 控制 stage/capacity release 断连、owner quarantine、后续拒绝及 immutable `Mapping` 补充。AF3 runner、资源 broker 与 GPU completion 由 doubles 控制；不是原生 AF3 权重或真实 GPU 验收。基础回放覆盖普通/resident/adaptive RNG 声明、pre/post-load 声明不一致、两组独立请求的 native stage 顺序与 payload、CPU owner 链路、known/unknown/predispatch 错误及不重试、lease context 顺序、resident 推理槽先于 CPU extraction 释放，以及真实 socketpair 上 telemetry sink 失败仍发送/排空响应。回放日志同目录保留。它没有验证真实 broker、普通 RNG 并发 fence、真实 GPU 数值/吞吐、完整 daemon accept/drain/handler-close 生命周期；这些仍待验证。
 
 AF3 原生 owner 加载时按配置的可见设备 ordinal 放置权重，并等待放置完成；
 每次请求的 seed 在 owner 中创建，seed 与输入转移在 prepare 完成。

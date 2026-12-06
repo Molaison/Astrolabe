@@ -1863,11 +1863,13 @@ class OwnedModelDaemon:
         response = self._exchange(request, timeout=timeout)
         self._startup_request_complete = True
         result = response.get("result")
-        if queue_receipt is not None and isinstance(result, dict):
-            result = dict(result)
-            result["queue_sequence"] = response.get("queue_sequence")
-        if isinstance(result, dict) and result.get("ok") is False:
-            result = dict(result)
+        queue_sequence = response.get("queue_sequence")
+        add_queue_sequence = (
+            queue_receipt is not None and isinstance(result, Mapping)
+            and ("queue_sequence" not in result or result["queue_sequence"] != queue_sequence)
+        )
+        outer_fields = {}
+        if isinstance(result, Mapping) and result.get("ok") is False:
             outer_fields = {
                 "daemon_request_id": response.get("request_id"),
                 "daemon_generation": response.get("generation"),
@@ -1879,9 +1881,15 @@ class OwnedModelDaemon:
                 "seed": response.get("seed"),
                 "device": response.get("device"),
             }
-            for name, value in outer_fields.items():
-                if result.get(name) is None and value is not None:
-                    result[name] = value
+            outer_fields = {
+                name: value for name, value in outer_fields.items()
+                if result.get(name) is None and value is not None
+            }
+        if add_queue_sequence or outer_fields:
+            result = dict(result)
+            if add_queue_sequence:
+                result["queue_sequence"] = queue_sequence
+            result.update(outer_fields)
         return result
 
     def status(self) -> dict[str, Any]:
