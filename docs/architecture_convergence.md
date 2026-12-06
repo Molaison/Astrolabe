@@ -4508,6 +4508,27 @@ actual receipts and call path; integrated main repeated a zero-budget enabled
 cross-stage and unknown recovery remain unqualified. Commands and evidence:
 `/tmp/astrolabe-4o9-empty-proposals-evidence/03_handoff.md`.
 
+### DPLM-only generator execution contract (Astrolabe-4o9.10)
+
+`main@e0096e8b` introduces `NativeGenerator` and routes DPLM's existing
+`design_proposal_bank` through a typed request and one native dispatch. The
+existing DPLM owner retains its model, RNG, sample selection, budget and
+cleanup. RFD3/RFD4 execution and role declarations remain unchanged. A first
+broader patch that also rerouted RFD3/RFD4 was withheld after independent
+review because neither new path had native qualification; the DPLM-only
+replacement was independently reviewed against the actual artifacts.
+
+On f101 the original 48-aa input, 40 fixed residues, DPLM-150M weights,
+seed 17, 500 iterations and CPU completed one Initializer and one Mutator
+request in the same model process. Against the prior real workflow, products
+matched after excluding only native request/model/PID identities. Integrated
+main repeated the actual two-request workflow from an external working
+directory; proposal status, initial sequence, candidate sequences and
+composition RNG matched the reviewed execution. A3, B1/B3/B5, C1, D1/D6/D7,
+E1/E2/E3/E5/E8 and F1–F5 pass only for this CPU path. RFD3/RFD4 new-role
+dispatch, GPU, hard-crash and unknown recovery remain unqualified. Evidence:
+`/tmp/astrolabe-4o9-dplm-generator-contract/outputs/01_dplm_contract/06_acceptance.json`.
+
 ### RNA final summary and original-record recovery (Astrolabe-4o9.11)
 
 The independent no-wait run `18dfbc6cbbf2448bb67d19971f39680d` recorded two
