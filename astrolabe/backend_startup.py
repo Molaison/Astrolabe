@@ -927,7 +927,7 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
                     'membrane_label_selectors', 'multistate', 'predocker', 'supplemental_structures',
                     'supplemental_structure_weight',
                 ):
-                    if field in cfg:
+                    if field in cfg and not (field == 'entropy_cutoff' and value(field) is None):
                         fail(field, 'is not a guided MembraneMPNN option')
             if normalized_kind == 'mpnn':
                 choice('multistate', {'probability', 'logits', 'tied'}, 'probability')
