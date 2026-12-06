@@ -209,7 +209,7 @@ def capture_sample_confidence(evaluator, inputs, runtime_config, *, request_id, 
     from .configured_frozen_af3 import _store_folds
 
     folding = _store_folds(data, inputs)
-    directory = Path(directory)
+    directory = Path(directory) / request_id
     directory.mkdir(parents=True, exist_ok=True)
     # Scores publishes these paths both as sample artifacts and inside native
     # observations. Their owner is the prediction request, not folding-input
