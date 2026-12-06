@@ -144,10 +144,6 @@ def mutator_implementation(term):
     )):
         raise ValueError("Guided membranempnn options require membrane_reference; omit them for native membrane labels")
     if backend == "membranempnn":
-        normalize_membrane_label_selectors(
-            term.get("membrane_label_selectors"),
-            membrane_selector=term.get("membrane_selector"),
-        )
         model_type = term.get("model_type") or MPNN_MODEL_TYPES[backend][0]
         if model_type == "global_label_membrane_mpnn":
             label = term.get("global_transmembrane_label", 0)
@@ -274,11 +270,11 @@ MOTIFBREAKER_SELECTOR_DEFAULTS = {
 }
 
 
-def normalize_membrane_label_selectors(raw, *, membrane_selector=None) -> dict[str, str]:
-    if raw is None:
-        return {}
-    if isinstance(raw, str) and raw in ("", "None"):
-        return {}
+def normalize_membrane_label_selectors(
+    raw, *, membrane_selector=None, membrane_label=None,
+) -> dict[str, str]:
+    if raw is None or (isinstance(raw, str) and raw in ("", "None")):
+        raw = {}
     if not hasattr(raw, "items"):
         raise ValueError(
             "membrane_label_selectors must be a mapping of label to selector."
@@ -306,6 +302,16 @@ def normalize_membrane_label_selectors(raw, *, membrane_selector=None) -> dict[s
             "use membrane_selector with membrane_label for one label, or "
             "membrane_label_selectors for explicit per-label selectors."
         )
+    if membrane_label not in (None, "", "None"):
+        label = str(membrane_label).strip().lower()
+        if label not in {"interface", "buried"}:
+            raise ValueError("membrane_label must be 'interface' or 'buried'.")
+        if result or membrane_selector in (None, "", "None"):
+            raise ValueError(
+                "MPNN membrane_label only applies to membrane_selector; "
+                "provide membrane_selector, or remove membrane_label and use "
+                "membrane_label_selectors for explicit per-label selectors."
+            )
     return result
 
 

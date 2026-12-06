@@ -46,7 +46,7 @@ class LigandMPNNMutator(Mutator):
         position_selector=None,
         fallback_to_all_mutable_if_selector_empty=False,
         membrane_selector=None,
-        membrane_label="interface",
+        membrane_label=None,
         membrane_label_selectors=None,
         global_transmembrane_label=None,
         predocker=None,
@@ -63,11 +63,13 @@ class LigandMPNNMutator(Mutator):
             raise ValueError("Position Selector fallback to all mutable positions is no longer supported")
         self.fallback_to_all_mutable_if_selector_empty = False
         self.membrane_selector = membrane_selector
-        self.membrane_label = str(membrane_label or "interface").strip().lower()
-        if self.membrane_label not in {"interface", "buried"}:
-            raise ValueError("membrane_label must be 'interface' or 'buried'.")
+        self.membrane_label = (
+            "interface" if membrane_label in (None, "", "None")
+            else str(membrane_label).strip().lower()
+        )
         self.membrane_label_selectors = normalize_membrane_label_selectors(
             membrane_label_selectors, membrane_selector=membrane_selector,
+            membrane_label=membrane_label,
         )
         self.global_transmembrane_label = global_transmembrane_label
         self.predocker = predocker

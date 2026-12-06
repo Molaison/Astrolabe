@@ -14,6 +14,7 @@ from astrolabe.mutation_budget import current_mutation_count
 from astrolabe.mutator_config import (
     MPNN_MODEL_TYPES, MUTATOR_DEFAULTS, effective_mutator_fields, retired_mpnn_error,
     mpnn_mutator_variant, mutator_implementation, mutator_position_selector, mutator_sequence_visibility,
+    normalize_membrane_label_selectors,
     validate_mutator_entropy_cutoff,
 )
 from astrolabe.model_execution import ExecutionMode, execution_mode
@@ -374,6 +375,10 @@ def _build_mpnn_mutator(
     mode_value = term_conf.pop("execution_mode", None)
     entropy_cutoff = term_conf.pop("entropy_cutoff", None)
     runner_conf, mutator_kwargs = _merge_runner_conf(mutator_conf.LigandMPNN, term_conf)
+    # Label selectors belong to the adapter even when supplied in the defaults layer.
+    for field in ("membrane_selector", "membrane_label", "membrane_label_selectors"):
+        if field in runner_conf:
+            mutator_kwargs[field] = runner_conf.pop(field)
     # This filters proposals after inference; it is not a native model option.
     runner_conf.pop("entropy_cutoff", None)
     if entropy_cutoff is not None:
@@ -432,6 +437,12 @@ def _build_canonical_mpnn_mutator(term_conf, *, alias, mutator_conf, raw_model_r
     term_conf = dict(term_conf)
     mutator_implementation({"_type": "mpnn", **term_conf})
     backend = str(term_conf.pop("backend")).strip().lower()
+    if backend == "membranempnn" and not term_conf.get("membrane_reference"):
+        normalize_membrane_label_selectors(
+            term_conf.get("membrane_label_selectors"),
+            membrane_selector=term_conf.get("membrane_selector"),
+            membrane_label=term_conf.get("membrane_label"),
+        )
     if backend in MPNN_MODEL_TYPES:
         term_conf["model_type"] = term_conf.get("model_type") or MPNN_MODEL_TYPES[backend][0]
     if backend == "nemo":
