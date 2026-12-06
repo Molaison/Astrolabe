@@ -194,6 +194,7 @@ class EvaluationDispatchReceipt:
     error: str | None = None
     daemon_sequence: int | None = None
     outcome_unknown: bool = False
+    cancelled: bool = False
 
 
 class EvaluationDispatchContext:
@@ -243,6 +244,7 @@ class EvaluationDispatchContext:
             request_id=f"{self.request_id}:model:{sequence:04d}",
             evaluation_request_id=self.request_id, sequence=sequence, seed=seed,
             input_identity=input_identity, status="queued",
+            cancelled=False,
         )
 
     def record(self, receipt: EvaluationDispatchReceipt) -> None:

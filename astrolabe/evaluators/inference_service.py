@@ -20,6 +20,7 @@ import time
 import traceback
 
 from astrolabe.profiling import event as profile_event, profiled
+from astrolabe.model_daemon import request_failure, raise_request_failure
 
 
 def mark(event, **fields):
@@ -66,14 +67,18 @@ def _check_opaque_reply(frame):
             type(frame.get("ok")) is not bool or
             (frame["ok"] and (set(frame) != {_OPAQUE, "ok", "body"} or
                               type(frame["body"]) is not bytes)) or
-            (not frame["ok"] and (set(frame) != {_OPAQUE, "ok", "error"} or
+            (not frame["ok"] and (set(frame) - {_OPAQUE, "ok", "error", "error_type",
+                                   "outcome_unknown", "cancelled", "request_id", "generation",
+                                   "identity", "evaluation_request_id", "input_identity", "seed"} or
                                   type(frame["error"]) is not str))):
         raise ValueError("Invalid opaque AF3 reply envelope")
     return frame
 
 
-def _opaque_wire(ok, value):
-    return pickle.dumps({_OPAQUE: 1, "ok": ok, "body" if ok else "error": value}, protocol=5)
+def _opaque_wire(ok, value, *, failure=None):
+    envelope = dict(failure or {})
+    envelope.update({_OPAQUE: 1, "ok": ok, "body" if ok else "error": value})
+    return pickle.dumps(envelope, protocol=5)
 
 
 def _checked_path(socket_path):
@@ -105,7 +110,7 @@ def _opaque_exchange(socket_path, frame):
         wire = connection.recv_bytes()
     reply = _check_opaque_reply(pickle.loads(wire))
     if not reply["ok"]:
-        raise RuntimeError(reply["error"])
+        raise_request_failure(reply)
     return wire
 
 
@@ -122,7 +127,7 @@ def call(socket_path, payload, *, opaque=False):
         connection.send_bytes(pickle.dumps(payload, protocol=5))
         response = pickle.loads(connection.recv_bytes())
     if not response["ok"]:
-        raise RuntimeError(response["error"])
+        raise_request_failure(response)
     return response["result"]
 
 
@@ -158,7 +163,7 @@ def json_call(socket_path, payload):
     if type(response.get("ok")) is not bool:
         raise ValueError("Invalid inference control response")
     if not response["ok"]:
-        raise RuntimeError(response["error"])
+        raise_request_failure(response)
     return response["result"]
 
 
@@ -223,12 +228,17 @@ def serve(handler, socket_path, max_pending=4, *, transport="pickle"):
                     finally:
                         mark("evaluation_end" if request_local_rng else "gpu_end", ok=ok, **fields)
                 response = dict(ok=True, result=result)
-            except Exception:
-                response = dict(ok=False, error=traceback.format_exc())
+            except Exception as error:
+                response = request_failure(
+                    error, request_id=getattr(error, "request_id", None) or request_id,
+                    identity=payload.get("identity"),
+                    evaluation_request_id=payload.get("evaluation_request_id"),
+                    input_identity=payload.get("input_identity"), seed=payload.get("rng_seed"))
+                response["error"] = traceback.format_exc()
             if opaque:
                 wire = (result if response["ok"] and getattr(handler, "opaque_proxy", False)
                         else _opaque_wire(True, pickle.dumps(result, protocol=5)) if response["ok"]
-                        else _opaque_wire(False, response["error"]))
+                        else _opaque_wire(False, response["error"], failure=response))
             else:
                 wire = dumps(response)
             connection.send_bytes(wire)
@@ -355,8 +365,15 @@ def serve_staged(stages_factory, socket_path, pipeline, max_pending=4):
         fields = dict(request_id=item['request_id'], identity=item['payload'].get('identity'))
         try:
             response = (dict(ok=True, result=item['value']) if error is None else
-                        dict(ok=False, error=''.join(traceback.format_exception(
-                            type(error), error, error.__traceback__))))
+                        request_failure(
+                            error, request_id=item['payload'].get('request_id') or item['request_id'],
+                            identity=item['payload'].get('identity'),
+                            evaluation_request_id=item['payload'].get('evaluation_request_id'),
+                            input_identity=item['payload'].get('input_identity'),
+                            seed=item['payload'].get('rng_seed')))
+            if error is not None:
+                response['error'] = ''.join(traceback.format_exception(
+                    type(error), error, error.__traceback__))
             mark('transport_start', **fields)
             item['connection'].send_bytes(pickle.dumps(response, protocol=5))
             mark('transport_end', ok=response['ok'], **fields)

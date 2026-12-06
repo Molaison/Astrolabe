@@ -1,4 +1,4 @@
-"""One immutable AF3 owner and the native prepare / model / finalize boundary."""
+"""One immutable AF3 owner with host features before device admission."""
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack
 
@@ -27,7 +27,7 @@ def validate_request(runner, request, settings=None):
 
 
 def split_inference_stages(runner, rng_key, *, target_name=None):
-    """Group native stages without moving upload or materialization into infer."""
+    """Expose CPU features separately; keep native device completion/order."""
     from astrolabe.evaluators.runtime_stages import complete_stage
 
     kwargs = {} if target_name is None else {"target_name": target_name}
@@ -36,20 +36,19 @@ def split_inference_stages(runner, rng_key, *, target_name=None):
     if len(models) != 1:
         raise ValueError("AF3 requires exactly one complete af3_model stage")
     index = models[0]
+    if (index != 2 or native[0].name != "af3_features" or native[0].executor != "cpu"
+            or native[1].name != "af3_upload" or native[1].executor != "transfer"
+            or native[index].executor != "gpu"):
+        raise ValueError("AF3 requires CPU af3_features then transfer af3_upload before af3_model")
     if not native[index + 1:]:
         raise ValueError("AF3 requires native output materialization after af3_model")
-
-    def prepare(value):
-        for stage in native[:index]:
-            value = complete_stage(stage, value)
-        return value
 
     def finalize(value):
         for stage in native[index + 1:]:
             value = complete_stage(stage, value)
         return value
 
-    return (Stage("af3_prepare", "gpu", prepare), native[index],
+    return (native[0], native[1], native[index],
             Stage("af3_finalize", "gpu", finalize))
 
 
@@ -82,7 +81,7 @@ def evaluator_stages(runner, config=None, *, allow_extraction=False, adaptive=No
     # Native ModelRunner setters also enforce immutability after this binding.
     runner._inference_owner_settings = (cyclic_ids, cyclic_patches)
 
-    def prepare(request):
+    def host_prepare(request):
         request = dict(request)
         if allow_extraction and request.get("operation") == "extract_structures":
             return {"extract": request}
@@ -99,6 +98,11 @@ def evaluator_stages(runner, config=None, *, allow_extraction=False, adaptive=No
                 "fields": {"request_id": request.get("request_id"),
                            "identity": request.get("identity")}}
 
+    def prepare(item):
+        if "extract" not in item:
+            item["value"] = complete_stage(item["stages"][1], item["value"])
+        return item
+
     def execute(item):
         if "extract" in item:
             # Compatibility RPC: extraction is finalize work, not inference.
@@ -106,7 +110,7 @@ def evaluator_stages(runner, config=None, *, allow_extraction=False, adaptive=No
         fields = dict(item["fields"], stage="infer")
         mark("gpu_start", **fields)
         try:
-            output = item["stages"][1].run(item["value"])
+            output = item["stages"][2].run(item["value"])
         except BaseException:
             mark("gpu_end", ok=False, **fields)
             raise
@@ -134,18 +138,20 @@ def evaluator_stages(runner, config=None, *, allow_extraction=False, adaptive=No
             request = item["extract"]
             return runner.extract_structures(request["batch"], request["result"],
                                              request["target_name"])
-        return complete_stage(item["stages"][2], item["value"])
+        return complete_stage(item["stages"][3], item["value"])
 
     device_resource = "cpu" if getattr(getattr(runner, "_device", None), "platform", None) == "cpu" else "gpu"
     resource = (lambda request: "cpu" if request.get("operation") == "extract_structures"
                 else device_resource) if allow_extraction else device_resource
     return EvaluatorStages(prepare, execute, finalize, resource=resource,
                            prepare_resource=device_resource, finalize_resource=device_resource, pipeline_slots=1,
-                           request_local_rng=adaptive.enabled or resident, adaptive=adaptive)
+                           request_local_rng=True,
+                           adaptive=adaptive if device_resource == "gpu" else None,
+                           host_prepare=host_prepare)
 
 
 def stage_factory(runner, config, *, admit_device=True, device_kernel=None):
-    """RPC envelope only; the shared kernel owns all three admitted stages."""
+    """RPC envelope only; the shared kernel owns all admitted stages."""
     if not admit_device:
         raise ValueError("Use evaluator_stages inside an existing native owner")
     if device_kernel is None:

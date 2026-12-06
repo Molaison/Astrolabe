@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar, copy_context
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, fields, is_dataclass, replace
@@ -40,6 +40,39 @@ _EVALUATOR_QUEUE_ITEM = ContextVar("astrolabe_evaluator_queue_item", default=Non
 # Python, NumPy and Torch default generators are process global. A transport
 # worker is not an independent RNG owner.
 _KERNEL_RANDOM_LOCK = threading.RLock()
+
+
+def _estimated_host_bytes(value):
+    """Estimate a Python/native input graph without mistaking it for RSS."""
+    seen = set()
+    pending = [value]
+    total = 0
+    while pending:
+        current = pending.pop()
+        identity = id(current)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        size = sys.getsizeof(current, 0)
+        native_size = getattr(current, "nbytes", None)
+        if isinstance(native_size, Integral) and native_size >= 0:
+            size = max(size, int(native_size))
+        total += size
+        if type(current).__module__.startswith("numpy") and hasattr(current, "base"):
+            # Views retain their backing allocation; count its base chain once.
+            base = current.base
+            if base is not None:
+                pending.append(base)
+        elif isinstance(current, Mapping):
+            pending.extend(current.keys())
+            pending.extend(current.values())
+        elif isinstance(current, (tuple, list, set, frozenset)):
+            pending.extend(current)
+        else:
+            attributes = getattr(current, "__dict__", None)
+            if isinstance(attributes, dict):
+                pending.append(attributes)
+    return total
 
 
 class EvaluatorRequestCancelled(RuntimeError):
@@ -427,11 +460,15 @@ class KernelStages:
 class EvaluatorStages(KernelStages):
     """Strict model boundary, retaining native outputs until finalize.
 
-    Prepare includes feature construction and input transfer. Execute contains
+    Optional host_prepare constructs CPU features before device capacity is
+    reserved; prepare then owns input transfer. Execute contains
     the complete model algorithm and must return a Pending completion (or an
     already completed value). Finalize owns native reductions and output
-    materialization. GPU prepare/finalize borrow capacity, never an inference
-    slot. All request memory is retained from before prepare through finalize.
+    materialization. With host_prepare, the remaining native device chain stays
+    inside one execution slot, including upload and materialization. Other
+    adapters retain their declared prepare/infer/finalize admission. Host memory
+    is retained from host_prepare through finalize; device
+    capacity starts at prepare and lasts through finalize.
 
     Default-generator inference remains serial. Explicit RNG-free CPU host
     stages may overlap it, but never authorize concurrent device inference.
@@ -443,6 +480,7 @@ class EvaluatorStages(KernelStages):
     # process-global RNG transfer. Other device backends remain fenced.
     request_local_rng: bool = False
     adaptive: Any = None
+    host_prepare: Callable[[Any], Any] | None = None
 
 
 @contextmanager
@@ -765,11 +803,16 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
     @contextmanager
     def lease(resource, phase, shape="", profile_active=True, concurrency_allowed=True,
               prepared_model_id=None, reservation=None, capacity_only=False,
-              evaluator_inference=False, host_reserved=False):
+              evaluator_inference=False, host_reserved=False, ram_bytes_override=None,
+              timeout=None):
         if client is None:
             yield None
             return
         borrowed = reservation is not None
+        ram_bytes = (0 if prepared_model_id is not None or borrowed or host_reserved else
+                     resident_ram + scratch_ram if phase == "load" else scratch_ram)
+        if ram_bytes_override is not None and not borrowed and not host_reserved:
+            ram_bytes = max(ram_bytes, int(ram_bytes_override))
         with client.lease(
             resource=resource, backend=backend, identity=identity, shape=shape,
             phase=phase,
@@ -777,11 +820,11 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
                             if resource == "gpu" and phase == "load" else 0),
             scratch_bytes=(int(declaration.get("scratch_bytes", 0))
                            if resource == "gpu" and profile_active and not borrowed else 0),
-            ram_bytes=(0 if prepared_model_id is not None or borrowed or host_reserved else
-                       resident_ram + scratch_ram if phase == "load" else scratch_ram),
+            ram_bytes=ram_bytes,
             output_bytes=0 if borrowed or host_reserved else int(declaration.get("output_bytes", 0)),
             concurrency_certified=(profile_active and concurrency_allowed and
                                    bool(declaration.get("concurrency_certified", False))),
+            timeout=timeout,
             device=device_hint if resource == "gpu" else None,
             **({"prepared_model_id": prepared_model_id}
                if prepared_model_id is not None else {}),
@@ -969,10 +1012,14 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
         "peak_active_requests": 0,
     }
     if isinstance(infer, EvaluatorStages):
+        if infer.host_prepare is not None and not callable(infer.host_prepare):
+            raise TypeError("Evaluator host_prepare must be callable")
         for resource in (infer.prepare_resource, infer.finalize_resource):
             if resource not in {"cpu", "gpu"}:
                 raise ValueError(f"Unknown evaluator stage resource {resource!r}")
-        status["stage_contract"] = "prepare_complete_model_finalize"
+        status["stage_contract"] = ("host_prepare_prepare_complete_model_finalize"
+                                    if infer.host_prepare is not None else
+                                    "prepare_complete_model_finalize")
         status["native_outputs_until_finalize"] = True
     if controller is not None:
         status["pipeline_contract"] = "af3_request_local_jax_rng"
@@ -999,20 +1046,23 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
 
     def run_stage(name, resource, function, value, timings, shape, profile_active,
                   concurrency_allowed=True, reservation=None, strict=False,
-                  device_state=None):
+                  device_state=None, host_reserved=False):
         begin = time.perf_counter()
         evidence = bool(os.environ.get("ASTROLABE_MODEL_REQUEST_TRACE_PATH"))
         wall_begin = time.time() if evidence else None
         invoked = False
+        admitted = begin
+        wall_admitted = None
         try:
             with lease(resource, name, shape, profile_active, concurrency_allowed,
                        reservation=reservation,
-                       evaluator_inference=strict and name == "infer"):
+                       host_reserved=host_reserved,
+                       evaluator_inference=strict and (name == "infer" or infer.host_prepare is not None)):
                 admitted = time.perf_counter()
                 wall_admitted = time.time() if evidence else None
                 with status_lock:
-                    if request_local_rng and resource == "gpu" and status["state"] == "quarantined":
-                        raise RuntimeError("Kernel is quarantined; refusing a new device stage")
+                    if resource == "gpu" and status["state"] == "quarantined":
+                        raise EvaluatorRequestCancelled("Kernel is quarantined; device stage was not executed")
                     invoked = True
                 if device_state is not None and resource == "gpu":
                     device_state["uncertain"] = True
@@ -1035,14 +1085,31 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
                         event("model.stage_completed", resource=resource, stage=name)
                 if device_state is not None:
                     device_state["uncertain"] = False
-        except BaseException:
-            if resource == "gpu" and (client is not None or request_local_rng) and invoked:
+        except BaseException as error:
+            finished = time.perf_counter()
+            timings[name] = {
+                "wait_seconds": admitted - begin,
+                "run_seconds": finished - admitted,
+                "failed": True,
+            }
+            if evidence:
+                timings[name].update(started_unix=wall_begin,
+                                     admitted_unix=wall_admitted,
+                                     finished_unix=time.time())
+            if resource == "gpu" and invoked:
                 # The broker fences exceptional GPU exits until this worker
                 # ends. A new request must not queue behind its own live fence.
                 with status_lock:
                     status["state"] = "quarantined"
                 if controller is not None:
                     controller.quarantine()
+                from astrolabe.model_daemon import RequestOutcomeUnknown
+
+                if not getattr(error, "outcome_unknown", False):
+                    raise RequestOutcomeUnknown(
+                        f"{backend} {name} device completion is unverified "
+                        f"({type(error).__name__}: {error}); not replayed"
+                    ) from error
             raise
         timings[name] = {
             "wait_seconds": admitted - begin,
@@ -1058,28 +1125,53 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
         # CPU feature preparation must not wait for a GPU-memory reservation.
         # Its host envelope stays charged until native finalization, including
         # the time spent waiting for device capacity. No memory is double charged.
-        host_prepare = needs_gpu and infer.prepare_resource == "cpu"
-        host_memory = (lease("cpu", "evaluation_host_memory", shape, profile_active,
-                             capacity_only=True) if host_prepare else nullcontext(None))
-        with host_memory as host_reservation:
+        separate_host = infer.host_prepare is not None
+        host_prepare = separate_host or (needs_gpu and infer.prepare_resource == "cpu")
+        broker_host_reserved = bool(getattr(payload, "host_capacity_reserved", False))
+        needs_host_capacity = host_prepare or (not needs_gpu and not broker_host_reserved)
+        with ExitStack() as host_leases:
+            host_reservation = (host_leases.enter_context(
+                lease("cpu", "evaluation_host_memory", shape, profile_active,
+                      capacity_only=True, host_reserved=broker_host_reserved,
+                      ram_bytes_override=_estimated_host_bytes(payload)))
+                if needs_host_capacity else None)
+            admitted_host_bytes = (host_reservation.request["ram_bytes"]
+                                   if host_reservation is not None else 0)
             prepared = payload
-            if host_prepare:
+            if separate_host or host_prepare:
                 prepared = run_stage(
-                    "prepare", "cpu", infer.prepare, payload, timings, shape, profile_active,
+                    "host_prepare" if separate_host else "prepare", "cpu",
+                    infer.host_prepare if separate_host else infer.prepare,
+                    payload, timings, shape, profile_active,
                     reservation=host_reservation, strict=True,
                 )
-            with lease("gpu" if needs_gpu else "cpu", "evaluation_memory",
-                       shape, profile_active, capacity_only=True,
-                       host_reserved=host_prepare) as reservation:
+                retained_value = (prepared.get("value", prepared)
+                                  if isinstance(prepared, Mapping) else prepared)
+                retained_host_bytes = _estimated_host_bytes((payload, retained_value))
+                extra_host_bytes = max(0, retained_host_bytes - admitted_host_bytes)
+                if extra_host_bytes and host_reservation is not None and not broker_host_reserved:
+                    # Grow only after observing native host features, and fail
+                    # fast rather than waiting while holding the base lease.
+                    host_leases.enter_context(lease(
+                        "cpu", "evaluation_host_memory", shape, profile_active,
+                        capacity_only=True, ram_bytes_override=extra_host_bytes, timeout=0,
+                    ))
+            capacity = (lease("gpu", "evaluation_memory", shape, profile_active,
+                              capacity_only=True,
+                              host_reserved=host_prepare or broker_host_reserved)
+                        if needs_gpu else nullcontext(None))
+            with capacity as reservation:
                 yield reservation, host_reservation, host_prepare, prepared
 
     def run_evaluator(payload, timings, shape, profile_active, concurrency_allowed=False,
                       rng_receipt=None):
-        """One memory lifetime around three independently admitted operations."""
+        """Host preparation precedes device capacity; native order is unchanged."""
         resource = infer.resource(payload) if callable(infer.resource) else infer.resource
         if resource not in {"cpu", "gpu"}:
             raise ValueError(f"Unknown evaluator inference resource {resource!r}")
         needs_gpu = "gpu" in (resource, infer.prepare_resource, infer.finalize_resource)
+        device_chain = infer.host_prepare is not None and needs_gpu
+        broker_host_reserved = bool(getattr(payload, "host_capacity_reserved", False))
         with evaluator_memory(payload, timings, shape, profile_active, needs_gpu) as memory:
             reservation, host_reservation, host_prepare, value = memory
             device_state = {"uncertain": False}
@@ -1087,19 +1179,22 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
             def stage(name, kind, function, value):
                 value = run_stage(name, kind, function, value, timings, shape,
                                   profile_active, concurrency_allowed=concurrency_allowed,
-                                  reservation=(host_reservation if host_prepare and kind == "cpu"
+                                  reservation=(host_reservation if host_reservation is not None
+                                               and kind == "cpu"
                                                else reservation), strict=True,
-                                  device_state=device_state)
+                                  device_state=device_state,
+                                  host_reserved=broker_host_reserved)
                 return value
 
             try:
-                if not host_prepare:
-                    value = stage("prepare", infer.prepare_resource, infer.prepare, payload)
+                if not device_chain and (infer.host_prepare is not None or not host_prepare):
+                    value = stage("prepare", infer.prepare_resource, infer.prepare, value)
                 # The local infer slot covers complete native completion only.
                 # Capacity and raw outputs remain live until finalize below.
                 gate = (controller.inference_slot() if controller is not None and resource == "gpu"
                         else device_limit)
                 entered_device_slot = False
+                finalized_inside_device_slot = False
                 try:
                     # Only native inference consumes default generators. The
                     # same kernel lock owns all its requests, not CPU prepare
@@ -1114,10 +1209,18 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
                             try:
                                 with status_lock:
                                     if status["state"] == "quarantined":
-                                        raise RuntimeError("Kernel is quarantined; refusing inference")
+                                        raise EvaluatorRequestCancelled("Kernel is quarantined; inference was not executed")
                                 with gate:
                                     entered_device_slot = True
+                                    if device_chain:
+                                        value = stage("prepare", infer.prepare_resource, infer.prepare, value)
                                     value = stage("infer", resource, infer.execute, value)
+                                    if device_chain:
+                                        value = stage(
+                                            "finalize", infer.finalize_resource,
+                                            lambda raw: host_result(_complete_native(infer.finalize(raw))),
+                                            value)
+                                        finalized_inside_device_slot = True
                             finally:
                                 if rng_receipt is not None:
                                     rng_receipt["after"] = capture_random_state()
@@ -1134,6 +1237,8 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
                     raise
                 # Inference has ended; raw tensors and capacity remain live
                 # through native reduction, transfer, decoding and I/O.
+                if finalized_inside_device_slot:
+                    return value
                 return stage(
                     "finalize", infer.finalize_resource,
                     lambda raw: host_result(_complete_native(infer.finalize(raw))), value)
@@ -1150,7 +1255,7 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
         if operation != "infer":
             raise ValueError(f"Unknown kernel operation {operation!r}")
         if status["state"] == "quarantined":
-            raise RuntimeError("Kernel is quarantined after device failure; rebuild its owner")
+            raise EvaluatorRequestCancelled("Kernel is quarantined; request was not executed; rebuild its owner")
         timings = {}
         status["state"] = "busy"
         status["requests"] += 1
@@ -1199,9 +1304,16 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
                     or "out of memory" in str(error).lower()):
                 status["state"] = "quarantined"
             traceback.print_exc(file=sys.stderr)
-            response = {"ok": False, "error": str(error),
-                        "error_type": type(error).__name__,
-                        "outcome_unknown": bool(getattr(error, "outcome_unknown", False))}
+            from astrolabe.model_daemon import request_failure
+            runtime_request_id = request.get("runtime_request_id")
+            response = request_failure(
+                error, request_id=runtime_request_id,
+                runtime_request_id=runtime_request_id,
+                runtime_timings=timings,
+                identity=request.get("payload", {}).get("identity"),
+                evaluation_request_id=request.get("payload", {}).get("evaluation_request_id"),
+                input_identity=request.get("payload", {}).get("input_identity"),
+                seed=request.get("payload", {}).get("rng_seed"))
         finally:
             if status["state"] != "quarantined":
                 status["state"] = "ready"
@@ -1229,7 +1341,7 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
         profile_active = False
         with status_lock:
             if status["state"] == "quarantined":
-                raise RuntimeError("Kernel is quarantined after device failure; rebuild its owner")
+                raise EvaluatorRequestCancelled("Kernel is quarantined; request was not executed; rebuild its owner")
             active_requests += 1
             status["active_requests"] = active_requests
             status["peak_active_requests"] = max(status["peak_active_requests"], active_requests)
@@ -1260,7 +1372,7 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
                                             "run_seconds": 0.0}
                     with status_lock:
                         if status["state"] == "quarantined":
-                            raise RuntimeError("Kernel is quarantined after device failure; rebuild its owner")
+                            raise EvaluatorRequestCancelled("Kernel is quarantined; device stage was not executed")
                     with _kernel_random_scope(state, torch_device):
                         try:
                             value = run_stage(
@@ -1291,9 +1403,16 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
                         or "out of memory" in str(error).lower()):
                     status["state"] = "quarantined"
             traceback.print_exc(file=sys.stderr)
-            response = {"ok": False, "error": str(error),
-                        "error_type": type(error).__name__,
-                        "outcome_unknown": bool(getattr(error, "outcome_unknown", False))}
+            from astrolabe.model_daemon import request_failure
+            runtime_request_id = request.get("runtime_request_id")
+            response = request_failure(
+                error, request_id=runtime_request_id,
+                runtime_request_id=runtime_request_id,
+                runtime_timings=timings,
+                identity=request.get("payload", {}).get("identity"),
+                evaluation_request_id=request.get("payload", {}).get("evaluation_request_id"),
+                input_identity=request.get("payload", {}).get("input_identity"),
+                seed=request.get("payload", {}).get("rng_seed"))
         finally:
             with status_lock:
                 active_requests -= 1
@@ -1319,7 +1438,7 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
         profile_active = False
         with status_lock:
             if status["state"] == "quarantined":
-                raise RuntimeError("Kernel is quarantined after device failure; rebuild its owner")
+                raise EvaluatorRequestCancelled("Kernel is quarantined; request was not executed; rebuild its owner")
             active_requests += 1
             status.update(state="busy", active_requests=active_requests,
                           peak_active_requests=max(status["peak_active_requests"], active_requests),
@@ -1334,17 +1453,24 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
                                    concurrency_allowed=request.get("concurrency_certified") is not False)
             response = {"ok": True, "result": result}
         except Exception as error:
-            cancelled = isinstance(error, EvaluatorRequestCancelled)
             with status_lock:
                 status["failures"] += 1
-                status["state"] = "quarantined"
-            if controller is not None:
+                uncertain = bool(getattr(error, "outcome_unknown", False))
+                if uncertain:
+                    status["state"] = "quarantined"
+            if controller is not None and uncertain:
                 controller.quarantine()
             traceback.print_exc(file=sys.stderr)
-            response = {"ok": False, "error": str(error), "error_type": type(error).__name__,
-                        "outcome_unknown": bool(getattr(error, "outcome_unknown", False))}
-            if cancelled:
-                response["cancelled"] = True
+            from astrolabe.model_daemon import request_failure
+            runtime_request_id = request.get("runtime_request_id")
+            response = request_failure(
+                error, request_id=runtime_request_id,
+                runtime_request_id=runtime_request_id,
+                runtime_timings=timings,
+                identity=request.get("payload", {}).get("identity"),
+                evaluation_request_id=request.get("payload", {}).get("evaluation_request_id"),
+                input_identity=request.get("payload", {}).get("input_identity"),
+                seed=request.get("payload", {}).get("rng_seed"))
         finally:
             with status_lock:
                 active_requests -= 1
@@ -1640,6 +1766,7 @@ class EvaluatorRequestQueue:
                     status=entry["status"], error=entry["error"],
                     daemon_sequence=entry["daemon_sequence"],
                     outcome_unknown=entry["outcome_unknown"],
+                    cancelled=entry["status"] == "cancelled",
                 )
             dispatch.record(completed)
 
@@ -2007,21 +2134,16 @@ class NativeModelClient:
                                   request_id=request_id, ok=response["ok"],
                                   runtime=runtime)
                 if not response["ok"]:
-                    if response.get("outcome_unknown"):
-                        from astrolabe.model_daemon import RequestOutcomeUnknown
-
-                        raise RequestOutcomeUnknown(
-                            response["error"], request_id=request_id,
-                            generation=getattr(self.owner, "generation", None),
-                        )
-                    if response.get("cancelled"):
-                        raise EvaluatorRequestCancelled(
-                            f"Evaluator request cancelled during shutdown: {response['error']}"
-                        )
-                    raise RuntimeError(f"{response['error_type']}: {response['error']}")
+                    from astrolabe.model_daemon import raise_request_failure
+                    raise_request_failure(response, request_id=request_id,
+                                          generation=getattr(self.owner, "generation", None))
                 _record_native_proposal_request(self, request_id, runtime)
                 return response["result"]
             except BaseException as error:
+                if queue_item is not None:
+                    sequence = getattr(error, "daemon_sequence", None)
+                    if sequence is not None:
+                        self.request_queue.record_daemon_sequence(request_id, sequence)
                 try:
                     _request_evidence(
                         "request_error", self.owner, self.metadata, request_id=request_id,

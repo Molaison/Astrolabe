@@ -10,8 +10,8 @@ from collections.abc import Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
-import builtins
 import os
+import uuid
 
 
 _LOCAL_EVALUATOR = ContextVar("astrolabe_local_evaluator_lease", default=None)
@@ -197,15 +197,34 @@ class DirectKernel:
     def __call__(self, payload):
         from astrolabe.model_execution import capture_random_state
 
-        response = self.handle({
-            "operation": "infer", "payload": payload,
-            "random_state": {} if self.request_local_rng else capture_random_state(),
-        })
+        runtime_request_id = payload.get("request_id") or uuid.uuid4().hex
+        try:
+            response = self.handle({
+                "operation": "infer", "payload": payload,
+                "random_state": {} if self.request_local_rng else capture_random_state(),
+                "runtime_request_id": runtime_request_id,
+            })
+        except BaseException as error:
+            # Entry guards can fail before kernel_handler builds its response.
+            # Preserve the inner runtime identity through the daemon bridge.
+            if not hasattr(error, "runtime_request_id"):
+                error.runtime_request_id = runtime_request_id
+            if not hasattr(error, "identity") and payload.get("identity") is not None:
+                error.identity = payload["identity"]
+            if not hasattr(error, "evaluation_request_id") and payload.get("evaluation_request_id") is not None:
+                error.evaluation_request_id = payload["evaluation_request_id"]
+            if not hasattr(error, "input_identity") and payload.get("input_identity") is not None:
+                error.input_identity = payload["input_identity"]
+            if not hasattr(error, "seed") and payload.get("rng_seed") is not None:
+                error.seed = payload["rng_seed"]
+            raise
         if not response["ok"]:
-            error_type = getattr(builtins, response["error_type"], RuntimeError)
-            if not isinstance(error_type, type) or not issubclass(error_type, Exception):
-                error_type = RuntimeError
-            raise error_type(response["error"])
+            from astrolabe.model_daemon import raise_request_failure
+            runtime = response.get("runtime") or {}
+            failure = dict(response)
+            failure.setdefault("runtime_request_id", runtime.get("request_id"))
+            failure.setdefault("runtime_timings", runtime.get("timings"))
+            raise_request_failure(failure)
         return response["result"]
 
 

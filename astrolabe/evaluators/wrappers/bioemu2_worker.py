@@ -4,10 +4,12 @@ import json
 import os
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 import sys
+from sys import getsizeof
 from threading import RLock
 
 
@@ -24,6 +26,9 @@ class PreparedRequest(Mapping):
     system: object
     msa: object
     start: object
+    host_reservation: object = None
+    host_capacity_reserved: bool = False
+    host_reserved_bytes: int = 0
 
     def __getitem__(self, key):
         return self.request[key]
@@ -33,6 +38,12 @@ class PreparedRequest(Mapping):
 
     def __len__(self):
         return len(self.request)
+
+    def release_host_reservation(self):
+        if self.host_reservation is not None:
+            self.host_reservation.__exit__(None, None, None)
+            object.__setattr__(self, "host_reservation", None)
+            object.__setattr__(self, "host_capacity_reserved", False)
 
 
 def prepare(request):
@@ -51,6 +62,41 @@ def prepare(request):
     start = (map_cif_atom_order(system, request["initial_cif"])
              if request["mode"] == "propagation" else None)
     return PreparedRequest(request, system, msa, start)
+
+
+def _estimated_host_bytes(value):
+    """Estimate the retained Python/native object graph, not process RSS."""
+    import numpy as np
+
+    seen = set()
+    pending = [value]
+    total = 0
+    while pending:
+        current = pending.pop()
+        identity = id(current)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        size = getsizeof(current, 0)
+        native_size = getattr(current, "nbytes", None)
+        if isinstance(native_size, int) and native_size >= 0:
+            size = max(size, native_size)
+        total += size
+        if isinstance(current, np.ndarray):
+            # A view may retain a larger backing allocation than its own nbytes.
+            if current.base is not None:
+                pending.append(current.base)
+            continue
+        if isinstance(current, Mapping):
+            pending.extend(current.keys())
+            pending.extend(current.values())
+        elif isinstance(current, (list, tuple, set, frozenset)):
+            pending.extend(current)
+        else:
+            attributes = getattr(current, "__dict__", None)
+            if isinstance(attributes, dict):
+                pending.append(attributes)
+    return total
 
 
 def load(settings):
@@ -123,6 +169,7 @@ class PreparationPipeline:
         self.settings = deepcopy(settings)
         self._lock = RLock()
         self._outputs = set()
+        self._unknown_prepared = []
         self._cpu = ThreadPoolExecutor(max_workers=1, thread_name_prefix="bioemu2-prepare")
         self._model = ThreadPoolExecutor(max_workers=1, thread_name_prefix="bioemu2-model")
         self._pipeline = PipelineExecutor(
@@ -130,7 +177,8 @@ class PreparationPipeline:
             max_pending=self.max_concurrency, on_event=None,
         )
         self._stages = (Stage("bioemu2_prepare", "cpu", self._prepare),
-                        Stage("bioemu2_evaluate", "model", kernel))
+                        Stage("bioemu2_evaluate", "model", self._evaluate),
+                        Stage("bioemu2_handoff", "cpu", self._handoff))
 
     def _prepare(self, request):
         from contextlib import nullcontext
@@ -138,13 +186,66 @@ class PreparationPipeline:
         from astrolabe.runtime.admission import GPU_ADMISSION_WAIT_ENV
 
         client = _resource_client()
-        lease = (client.lease(
-            resource="cpu", backend="bioemu2", phase="prepare",
-            identity=request["output_dir"], shape=resource_shape(request),
-            timeout=0 if os.environ.get(GPU_ADMISSION_WAIT_ENV) == "no-wait" else None,
-        ) if client is not None else nullcontext())
-        with lease:
-            return prepare(request)
+        declared = self.settings.get("preparation_ram_bytes",
+                                     self.settings.get("scratch_ram_bytes", 0))
+        if type(declared) is not int or declared < 0:
+            raise ValueError("BioEmu2 preparation RAM declaration must be nonnegative bytes")
+        shape = resource_shape(request)
+        # Reserve for the request plus its preparation copy before constructing
+        # System/MSA. The post-prepare estimate is reconciled as a delta under
+        # the same live lease stack, before the value can enter a pipeline queue.
+        base_bytes = max(declared, 2 * _estimated_host_bytes(request))
+        reservations = ExitStack()
+        wait = 0 if os.environ.get(GPU_ADMISSION_WAIT_ENV) == "no-wait" else None
+        try:
+            if client is not None:
+                reservations.enter_context(client.lease(
+                    resource="cpu", backend="bioemu2", phase="prepare",
+                    identity=request["output_dir"], shape=shape,
+                    ram_bytes=base_bytes, output_bytes=0, capacity_only=True, timeout=wait,
+                ))
+            if client is None:
+                prepared = prepare(request)
+            else:
+                with client.lease(
+                    resource="cpu", backend="bioemu2", phase="prepare",
+                    identity=request["output_dir"], shape=shape,
+                    ram_bytes=0, output_bytes=0, capacity_only=False, timeout=wait,
+                ):
+                    prepared = prepare(request)
+            retained_bytes = _estimated_host_bytes(
+                (prepared.request, prepared.system, prepared.msa, prepared.start))
+            extra_bytes = max(0, retained_bytes - base_bytes)
+            if client is not None and extra_bytes:
+                reservations.enter_context(client.lease(
+                    resource="cpu", backend="bioemu2", phase="prepare",
+                    identity=request["output_dir"], shape=shape,
+                    ram_bytes=extra_bytes, output_bytes=0, capacity_only=True, timeout=0,
+                ))
+            return PreparedRequest(
+                prepared.request, prepared.system, prepared.msa, prepared.start,
+                reservations if client is not None else None, client is not None,
+                max(base_bytes, retained_bytes),
+            )
+        except BaseException:
+            reservations.close()
+            raise
+
+    def _evaluate(self, prepared):
+        return prepared, self.kernel(prepared)
+
+    def _handoff(self, completed):
+        prepared, result = completed
+        prepared.release_host_reservation()
+        return result
+
+    def _release_failed_preparation(self, value, error):
+        prepared = value[0] if isinstance(value, tuple) and value else value
+        if isinstance(prepared, PreparedRequest):
+            if getattr(error, "outcome_unknown", False):
+                self._unknown_prepared.append(prepared)
+            else:
+                prepared.release_host_reservation()
 
     def submit(self, request):
         request = deepcopy(request)
@@ -157,7 +258,9 @@ class PreparationPipeline:
                 raise ValueError("BioEmu2 requests cannot share an active output directory")
             self._outputs.add(output)
         try:
-            future = self._pipeline.submit(self._stages, request, identity=output)
+            future = self._pipeline.submit(
+                self._stages, request, identity=output,
+                finalize=self._release_failed_preparation, finalizer_executor="cpu")
         except BaseException:
             with self._lock:
                 self._outputs.remove(output)
