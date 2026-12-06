@@ -118,10 +118,12 @@ def initial_structure_scores(inputs, initial_structures, *, producer=None):
             raise ValueError(f"Missing explicit initial structure for {assembly}")
         path = Path(initial_structures[assembly]).expanduser().resolve()
         observe_proposal_input_file(path)
-        if folding_input.conditions and folding_input.user_ccd:
-            from astrolabe.startup_validation import declared_source_authorization
+        from astrolabe.startup_validation import declared_source_authorization
 
-            authorized = declared_source_authorization(producer, assembly)
+        authorized = declared_source_authorization(
+            producer, assembly, required=bool(folding_input.conditions and folding_input.user_ccd),
+        )
+        if authorized is not None:
             authorized.verify(path, folding_input)
             chemistry[assembly] = authorized.chemistry
         chains = _structure_input_chains(folding_input, initial=True, declared_chemistry=chemistry.get(assembly))

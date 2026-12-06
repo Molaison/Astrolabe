@@ -242,6 +242,7 @@ def startup_validation_scope(cfg, *, require_inputs=False):
     # approve a different source after the outer startup boundary accepted it.
     inherited = previous[3] if previous is not None else None
     authorizations = dict(inherited or {})
+    observed = set()
 
     def record_source(authorization):
         key = authorization.producer, authorization.assembly
@@ -250,6 +251,7 @@ def startup_validation_scope(cfg, *, require_inputs=False):
         if key in authorizations and authorizations[key] != authorization:
             raise ValueError("Conflicting declared source authorizations across stages")
         authorizations[key] = authorization
+        observed.add(key)
 
     if isinstance(cfg, Mapping):
         if (previous is not None and previous[0] is cfg and previous[2] == _config_revision(cfg)
@@ -257,6 +259,8 @@ def startup_validation_scope(cfg, *, require_inputs=False):
             authorizations.update(previous[3])
         else:
             validate_startup_config(cfg, require_inputs=require_inputs, record_declared_source=record_source)
+            if inherited is not None and observed != set(inherited):
+                raise StartupValidationError("Declared source authorization removed after startup validation")
     revision = _config_revision(cfg)
     input_requirement = require_inputs or (
         previous is not None and previous[0] is cfg and previous[1]
@@ -269,11 +273,13 @@ def startup_validation_scope(cfg, *, require_inputs=False):
         _VALIDATED_CONFIG.reset(token)
 
 
-def declared_source_authorization(producer, assembly):
+def declared_source_authorization(producer, assembly, *, required=True):
     """Read the exact source approved by the active application startup scope."""
     validated = _VALIDATED_CONFIG.get()
     key = producer, assembly
     if validated is None or key not in validated[3]:
+        if not required:
+            return None
         raise ValueError("Declared source requires an active, matching startup authorization")
     return validated[3][key]
 
