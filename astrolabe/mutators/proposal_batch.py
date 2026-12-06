@@ -1971,6 +1971,8 @@ class TrajectoryProposalSupply:
             **self.receipt["candidates"][attempt["candidate_index"]],
             "edits": attempt["edits"],
             "native_samples": attempt["native_samples"],
+            # A deduplicated sequence can have a different producing draw.
+            "alias_plans": attempt.get("alias_plans", []),
         }
         for field in ("steps", "ranked_selection", "pool_eligibility"):
             if field in attempt:
