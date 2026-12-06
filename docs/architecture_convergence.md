@@ -4671,3 +4671,19 @@ No energy or Score-reference interface is enabled by this change. The
 independent review and input/command evidence are in
 `/tmp/astrolabe-4o9-public-score-reference-independent-review/01_review.md`
 and `/tmp/astrolabe-4o9/public-score-reference/outputs/01_public_scores/35_handoff.md`.
+
+### Finite cyclic Loss parameters (Astrolabe-4o9.6)
+
+`main@13dcd0c9` rejects non-finite sigma or margin in four cyclic-closure
+Loss methods before measuring the corresponding Loss. Previously `sigma=nan`
+could produce a false score of 1.0. The reviewed real 9TP coordinate control
+preserved six Loss values and all 26 CSV fields for valid parameters; each of
+12 NaN/positive-infinity/negative-infinity cases failed without a score CSV.
+These checks ran on the pre-commit worktree; the independent reviewer verified
+the final one-file diff and retained evidence at
+`/tmp/astrolabe-4o9-loss-cyclic-finite-review/01_independent_review.md`.
+Two integrated-main reruns could not start: the container launcher failed its
+mount and Python runtime setup before entering the application. Therefore no
+integrated-main run is claimed for this change. Validation still occurs at Loss
+consumption, not necessarily before a predictive model is loaded; startup
+preflight remains pending.
