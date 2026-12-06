@@ -77,9 +77,17 @@ def _validate_runtime_profile(profile, field="runtime profile"):
         value = profile.get(key, [] if key != "command" else None)
         if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
             raise ValueError(f"{field}.{key}: expected a list of nonempty strings")
-    for key in ("engine", "image"):
+    backend = profile.get("backend", "apptainer")
+    if backend not in ("apptainer", "native"):
+        raise ValueError(f"{field}.backend: unsupported runtime backend {backend!r}")
+    required_paths = ("python",) if backend == "native" else ("engine", "image")
+    for key in required_paths:
         if not isinstance(profile.get(key), str) or not profile[key].strip():
             raise ValueError(f"{field}.{key}: expected a nonempty path")
+    if backend == "native" and not _is_executable_interpreter(profile["python"]):
+        raise ValueError(f"{field}.python: expected an executable absolute interpreter")
+    if backend == "native" and any(profile.get(key) for key in ("engine", "image", "binds")):
+        raise ValueError(f"{field}: native runtime profiles do not support container engines, images or binds")
     for key in ("python", "repo_mount"):
         if key in profile and (not isinstance(profile[key], str) or not profile[key].strip()):
             raise ValueError(f"{field}.{key}: expected a nonempty string")
@@ -158,6 +166,16 @@ def _input_mounts(argv, cwd):
 
 def runtime_command(root, argv, profile, environment=None, cwd=None):
     """Build one direct engine exec with unchanged native CLI arguments."""
+    _validate_runtime_profile(profile)
+    if profile.get("backend") == "native":
+        env = dict(os.environ if environment is None else environment)
+        env.update({key: str(value) for key, value in profile.get("env", {}).items()})
+        env["ASTROLABE_RUNTIME_ACTIVE"] = "1"
+        python = profile["python"]
+        env["PATH"] = str(Path(python).parent) + os.pathsep + env.get("PATH", "")
+        env["PYTHONPATH"] = str(root) + os.pathsep + env.get("PYTHONPATH", "")
+        return [python, "-P", "-m", "astrolabe", *argv], env
+
     from astrolabe.runtime.admission import (
         AdmissionError, CONTAINER_GPU_LOCK_DIRECTORY, GPU_ADMISSION_WAIT_ENV,
         GPU_LOCK_MOUNT_ID_ENV, HOST_GPU_LOCK_DIRECTORY, RESOURCE_SOCKET_ENV,

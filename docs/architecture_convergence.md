@@ -1,5 +1,93 @@
 # Architecture convergence implementation ledger
 
+## 2026-12-06 · Native protein installation on Huahui
+
+**Status: native installation and strict doctor passed; the original GPU
+acceptance task is being repaired and retried with authorization.** The public entry is `astrolabe setup --software
+protein,alphafold3 --runner-backend native --root ROOT --af3-weights AF3_DIR`.
+`scripts/install.py` reuses the existing selected-submodule preparation,
+repository patches, host environment installer and public AF2/MPNN downloads.
+The native dependency recipe contains only this selected stack and does not
+install PyRosetta or another prediction model. The launcher executes the
+declared native Python and profile environment directly; model consumers and
+scientific controls are unchanged.
+
+On `HH-GPUSVR-01` (Ubuntu 24.04), the existing source checkout and authorized AF3
+parameters are reused under `/data/zengzhengpeng`. The installation invocation is:
+
+```bash
+cd /data/zengzhengpeng/Astrolabe
+.venv/bin/astrolabe setup --software protein,alphafold3 \
+  --runner-backend native --root /data/zengzhengpeng/astrolabe-assets \
+  --af3-weights /data/zengzhengpeng/astrolabe-assets/weights/af3
+```
+
+The original installation process exited successfully. Its single-owner lock
+is `ROOT/.locks/native-install.lock`, receipt is
+`ROOT/assets/native-install.json` (`installed`, import smoke `passed`) and log is
+`ROOT/protein-native-setup.log`. CUDA devices are hidden during installation.
+The receipt's `inference_executed: false` describes setup, not later acceptance.
+The prepared environment includes Python 3.11.17, PyTorch 2.8.0, JAX 0.6.0,
+AF3 3.0.1, AF2 2.3.2 and ProDy 2.6.1. AF3 C++ build and `build_data` completed;
+the actual resource package reads a 52,302-entry CCD.
+
+Strict `astrolabe doctor --task release_protein --python-deps --strict
+--show-ok` passed in the activated environment. Editable AF3 installations can
+split their top-level search paths: checks now locate the data through the
+same `alphafold3.constants.converters` resource package used by the model,
+rather than assuming the first top-level package location owns the pickles.
+
+GPU acceptance retains one Uplift run and one frozen input under
+`ROOT/cache/native-check`: run `6d9de079e7ef4a389263981c79e2101c`, output
+`03_huahui_native`, task `02_release_protein`. The input keeps seed 1729, one
+80-residue protein, AF3 one sample and three recycles, with `steps: 3` and
+the canonical `mpnn` mutator backend `ligandmpnn`. Three steps mean the initial
+AF3 evaluation plus two mutation/evaluation rounds. AF3 explicitly selects
+logical CUDA device 0. The physical device is RTX 5090
+`GPU-3ec7eab5-bb9a-5a8c-75e8-2603f09fd292`, with a 24,576 MiB shared reservation
+and no-wait admission. No Slurm job or new installation is submitted.
+
+The first two attempts (`b2d13b964d7842aa91a779225030211e` and
+`aa461bd7d36044cc90fa0acc6043f032`) exited before model loading because two
+initialization paths directly resolved the unused mandatory `ananas_path`.
+Both paths now use the existing optional-resource selection semantics. Public
+attempt diagnoses are retained as `11_attempt_diagnosis.json` and
+`13_retry_diagnosis.json`; original failures remain in the same run. The user
+explicitly authorized further technical retries of this task. A GPU claim alone
+does not establish GPU inference.
+
+Attempt `b29c1a13a4174c5380ec35535ca3087f` passed both initialization sites and
+reached AF3 inference, but structure extraction rejected NaN/inf coordinates.
+Its public diagnosis is `16_retry_diagnosis.json`; a targeted native-log check
+identified the underlying error hidden by the outer `OutcomeUnknown` wrapper.
+The model process had exited and no owned GPU process remained. Native setup
+now retains AF3 v3.0.1's upstream
+`XLA_FLAGS=--xla_gpu_enable_triton_gemm=false` setting. The existing
+`--no-setup-host-envs` option refreshes activation from the installed Python and
+assets without source preparation, bootstrap, dependency installation or
+downloads. That actual configuration refresh and import check passed
+(`19_native_config_refresh.txt`), and the active profiles contain the flag.
+Its effect on the NaN failure remains under GPU acceptance in
+`20_gpu_retry.jsonl`; the seed, model, attention implementation and input are
+unchanged.
+
+Applicable acceptance boundaries:
+
+| IDs | Status | Evidence / boundary |
+|---|---|---|
+| B1, B3, F1 | PASS | Scoped owner/consumer inventory; existing host installer, downloads, launcher and model consumers retained. Isolated branch `codex/huahui-native-setup` from `96170988`. |
+| B4, C6 | PASS for CLI controls | Actual source installer rejects unsupported native software. An invalid native Python path exits 2 before CLI/model initialization. |
+| D1, D2 | PASS for plan/dispatch | Public `setup --dry-run` selects native; complete source installer dry-run lists native Python, sources and assets. Actual native-profile `astrolabe doctor` succeeds with the existing CPU Python. |
+| D5, D7, F5 | PASS for installation | Original native setup completed, AF3 C++/CCD preparation and import smoke passed, and activated strict doctor passed. Existing checkout, not a new clean clone. |
+| F3, F4, F6 | PENDING | Commit integration, final documentation and installation outcome to be recorded at completion. |
+| C3, E8 | PENDING | Authorized retry of the same three-step input is in progress; actual GPU/model completion is not yet qualified. |
+
+The recipe's unified pip dependency resolution and existing `env_setup.py
+--plan` succeeded on Python 3.11. Installation checks do not establish GPU
+execution, three design steps, numerical equivalence or model quality. AF2/AF3 use `--no-deps` to retain the explicit
+Blackwell runtime pins; upstream distribution metadata still declares older
+dependencies, so `pip check` alone is not the acceptance criterion.
+
 <a id="typed-science-and-branch-pipeline-closure"></a>
 ## Typed science and branch-pipeline migration
 

@@ -1,5 +1,13 @@
 # Repository Mental Model
 
+Native installation of the combined `protein,alphafold3` selection is owned by
+`scripts/install.py` and the existing resumable host environment installer.
+`config/third_party_envs_native.yaml` owns its dependency pins. The launcher
+consumes a `backend: native` command profile by executing the declared Python
+directly with the profile environment; no model, proposal or search owner is
+replaced. Native setup records installation separately from GPU inference
+qualification; see [the installation guide](getting_started.md#install-without-containers).
+
 **Astrolabe 统一的是一次设计中各步骤交换的对象、允许的操作和提交规则，不是把不同方法改成同一种算法。** 同一个任务可以选不同的模型、结构方法和搜索策略；换执行位置不应改变这项实验，换科学方法则必须显式改变有效配置和结果来源。架构页定义职责与不变量；[逐模块路线](development/module_roadmap.md)定义交接顺序；模块文档定义方法和兼容条件；[实施台账](architecture_convergence.md)记录运行证据与未完成事项。
 
 **实际科学执行的 owner：**`design/native_mutation.py` 执行有序提案、预算和编辑应用；

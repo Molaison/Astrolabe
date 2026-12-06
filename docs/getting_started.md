@@ -195,6 +195,47 @@ software IDs.
 The default installation root is `~/.gh_envs`. Select another persistent root
 with `--root`.
 
+## Install without containers
+
+For the combined public protein runtime and AlphaFold 3, select the native
+backend explicitly. Supply a directory containing your authorized `af3.bin`:
+
+```bash
+astrolabe setup --software protein,alphafold3 \
+  --runner-backend native --root /data/your-user/astrolabe-assets \
+  --af3-weights /data/your-user/astrolabe-assets/weights/af3
+```
+
+This reuses the host environment installer and creates the isolated Python 3.11
+environment `ROOT/envs/protein_native`. The environment includes AF2,
+LigandMPNN, ProDy and AF3. It prepares the selected vendored sources, AF3 chemical
+component data, and public AF2/MPNN parameters. It does not require Docker,
+Apptainer, root access or user namespaces. Installation and compilation can take
+tens of minutes and download several GB; rerun the same command to resume the
+installer's completed dependency and asset steps.
+
+Setup activates this checkout through its existing interpreter hint,
+`config/env/env_local.yaml` and command-scoped `runtime_local.json`. The native
+runtime profile provides the declared weight and cache paths to the selected
+Python process. `setup` itself remains outside the scientific runtime profile.
+The installation receipt is `ROOT/assets/native-install.json`.
+
+To refresh the runtime configuration of an existing native environment, repeat
+the same command with `--no-setup-host-envs`. This reuses the Python and model
+assets already at `ROOT`, skips source preparation, dependency installation and
+downloads, and checks the existing assets/imports before activating the profile.
+Native profiles retain AF3's upstream `XLA_FLAGS=--xla_gpu_enable_triton_gemm=false`
+setting; an explicit `--env-default XLA_FLAGS=...` can override it.
+
+Native setup currently accepts exactly `protein,alphafold3`; other selections
+and container image/build/bind options fail before installation. It uses a
+Blackwell-capable CUDA 12 runtime rather than the older container dependency
+resolution; those pins belong to `config/third_party_envs_native.yaml`. This
+runtime choice does not establish numerical equivalence to the container.
+Installation only checks imports and assets. It does not initialize models,
+submit jobs or run GPU inference. A GPU prediction is a separate acceptance
+step.
+
 ## Install AlphaFold 3
 
 AlphaFold 3 parameters are restricted and require an authorized local

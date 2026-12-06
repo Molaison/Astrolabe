@@ -3860,6 +3860,7 @@ def _run_host_env_setup(
     root: Path,
     only_envs: Iterable[str] | None = None,
     env_overrides: dict[str, Path | None] | None = None,
+    spec: Path | None = None,
 ) -> None:
     if not args.setup_host_envs:
         return
@@ -3875,6 +3876,8 @@ def _run_host_env_setup(
     ]
     if args.host_env_yes:
         cmd.append("-y")
+    if spec is not None:
+        cmd.extend(["--spec", str(spec)])
     if args.clone_root:
         cmd.extend(["--clone-root", str(_expand(args.clone_root))])
     if args.host_env_skip_commands:
@@ -4083,6 +4086,177 @@ def _write_runner_from_profile(profile_path: Path, *, dry_run: bool) -> None:
         container_python=profile["container_python"],
         use_nv=bool(profile["use_nv"]),
     )
+
+
+def _install_native_protein(args: argparse.Namespace, selected: tuple[str, ...]) -> int:
+    """Reuse host environment preparation, asset downloads and native consumers."""
+    expected = {"alphafold2", "ligandmpnn", "prody", "alphafold3"}
+    if set(selected) != expected:
+        raise SystemExit(
+            "The native runtime currently supports --software protein,alphafold3. "
+            "Other software selections are not yet supported without containers."
+        )
+    if args.command is not None or args.task or args.config:
+        raise SystemExit("Native setup currently uses --software protein,alphafold3, not task selection.")
+    if (args.fakeroot or args.remote or args.sif or args.from_sif or args.extra_bind
+            or args.site_software or args.skip_build or args.no_nv
+            or args.container_builder != "apptainer"):
+        raise SystemExit("Native setup does not accept container build, image, bind or site-software options.")
+    if args.host_env_skip_commands:
+        raise SystemExit("Native setup requires AF3 build_data; omit --host-env-skip-commands.")
+    if args.asset_download_jobs < 1 or args.host_env_jobs < 1:
+        raise SystemExit("Asset download and host environment job counts must be positive.")
+    root = _expand(args.root)
+    weights, _ = _expand_arg_or_env(args.af3_weights, "GH_WEIGHT_AF3")
+    if weights is None:
+        raise SystemExit("Native AF3 setup requires --af3-weights with authorized parameters.")
+    if not args.dry_run:
+        _require_path(weights / "af3.bin", label="authorized AF3 parameters")
+    af2, _ = _expand_arg_or_env(args.af2_params, "GH_WEIGHT_AF2")
+    af2 = _normalize_af2_data_dir(str(af2)) if af2 else root / "assets/alphafold2"
+    ligandmpnn, _ = _expand_arg_or_env(args.ligandmpnn_params, "GH_WEIGHT_LIGANDMPNN")
+    ligandmpnn = ligandmpnn or root / "assets/ligandmpnn"
+    python = root / "envs/protein_native/bin/python"
+    reuse_environment = not args.setup_host_envs
+    if reuse_environment and not args.dry_run:
+        _require_path(python, label="existing native Python for --no-setup-host-envs")
+    runtime_env = {
+        "GH_WEIGHT_AF3": str(weights),
+        "GH_WEIGHT_AF2": str(af2),
+        "GH_WEIGHT_LIGANDMPNN": str(ligandmpnn),
+        "XDG_CACHE_HOME": str(root / "cache/xdg"),
+        "PIP_CACHE_DIR": str(root / "cache/pip"),
+        "MPLCONFIGDIR": str(root / "cache/matplotlib"),
+        "JAX_COMPILATION_CACHE_DIR": str(root / "cache/jax"),
+        # Retain AF3's upstream/container compilation setting in native runs.
+        "XLA_FLAGS": "--xla_gpu_enable_triton_gemm=false",
+        "PYTHONNOUSERSITE": "1",
+    }
+    runtime_env.update(dict(_parse_assignment(raw, "--env-default") for raw in args.env_default))
+    spec = REPO_ROOT / "config/third_party_envs_native.yaml"
+    paths = selected_submodules(selected)
+    record_path = root / "assets/native-install.json"
+    record = {
+        "schema_version": 1, "backend": "native", "status": "installing",
+        "operation": "configure" if reuse_environment else "install",
+        "software": list(selected), "python": str(python), "source": str(REPO_ROOT),
+        "spec": str(spec), "environment": runtime_env,
+        "invocation": sys.argv, "inference_executed": False,
+    }
+    if args.dry_run:
+        print(json.dumps(record, indent=2))
+    else:
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    lock = None
+    owns_lock = False
+    original_env = {key: os.environ.get(key) for key in (*runtime_env, "CUDA_VISIBLE_DEVICES")}
+    try:
+        if not args.dry_run:
+            (root / ".locks").mkdir(exist_ok=True)
+            lock = (root / ".locks/native-install.lock").open("a")
+            try:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise SystemExit(f"Another native installation owns {root}; reuse its existing process/log.") from exc
+            owns_lock = True
+            _write_json(record_path, record)
+            os.environ.update(runtime_env)
+            os.environ["CUDA_VISIBLE_DEVICES"] = ""
+        if not args.skip_submodules and not reuse_environment:
+            _prepare_source_archive(dry_run=args.dry_run)
+            _run(["git", "submodule", "sync", "--recursive", "--", *paths],
+                 cwd=REPO_ROOT, dry_run=args.dry_run)
+            source_command = _submodule_update_command(
+                submodule_set="runtime", depth=args.submodule_depth, jobs=args.submodule_jobs,
+                extra_paths=paths, selected_only=True,
+            )
+            # Some site proxies interrupt HTTP/2 clone streams (curl 92).
+            # Limit this transport choice to the selected source preparation.
+            _run(["git", "-c", "http.version=HTTP/1.1", "-c", "http.lowSpeedLimit=1024",
+                  "-c", "http.lowSpeedTime=120", *source_command[1:]],
+                 cwd=REPO_ROOT, dry_run=args.dry_run)
+            _validate_submodule_indexes(dry_run=args.dry_run, selected_paths=paths)
+            _apply_vendor_patches(dry_run=args.dry_run, selected_paths=paths)
+        if not args.dry_run and not reuse_environment:
+            _bootstrap_micromamba(root / ".bin", dry_run=False)
+        args.host_env_yes = True
+        _run_host_env_setup(args, root=root, only_envs=("protein_native",), spec=spec)
+        if args.download_public_assets and not reuse_environment:
+            _download_public_assets(
+                root=root, af2_data_dir=af2, ligandmpnn_dir=ligandmpnn,
+                protenix_dir=root / "assets/protenix", selected=selected,
+                jobs=args.asset_download_jobs, dry_run=args.dry_run,
+            )
+        if not args.dry_run:
+            _validate_af2_params_dir(af2 / "params")
+            for name in LIGANDMPNN_CKPTS:
+                _require_path(ligandmpnn / name, label="LigandMPNN checkpoint")
+        if not args.skip_import_smoke:
+            code = (
+                "import os; os.environ['CUDA_VISIBLE_DEVICES']=''; "
+                "import torch, jax, prody; import alphafold3.cpp; "
+                "from alphafold3.constants import chemical_components; "
+                "from alphafold.model import model; "
+                "print('Native imports passed; no GPU computation or model initialization executed')"
+            )
+            _run([str(python), "-c", code], cwd=REPO_ROOT, dry_run=args.dry_run)
+        profile = {
+            "version": 1,
+            "profiles": [{"command": [command], "backend": "native", "python": str(python),
+                          "env": runtime_env}
+                         for command in ("run", "env", "doctor", "config", "refold", "design", "posthoc")],
+        }
+        if args.activate_checkout:
+            config_env = REPO_ROOT / "config/env"
+            if args.dry_run:
+                print(f"+ activate native Python and environment at {config_env}")
+            else:
+                from astrolabe.dev_wrapper import write_astrolabe_python_hint
+                from omegaconf import OmegaConf
+                env_local = config_env / "env_local.yaml"
+                existing = OmegaConf.load(env_local) if env_local.exists() else OmegaConf.create({})
+                for key, value in {
+                    "weight_path.alphafold3": str(weights), "weight_path.alphafold": str(af2),
+                    "weight_path.ligandmpnn": str(ligandmpnn),
+                    "subprocess_envs.astrolabe.python_bin": str(python),
+                }.items():
+                    OmegaConf.update(existing, key, value, force_add=True)
+                # Replace the overlay itself, never follow an old container symlink on write.
+                target = env_local.with_suffix(".yaml.tmp")
+                target.write_text("# @package _global_\n\n" + OmegaConf.to_yaml(existing))
+                os.replace(target, env_local)
+                _write_json(config_env / "runtime_local.json", profile)
+                write_astrolabe_python_hint(REPO_ROOT, str(python))
+        if not args.dry_run:
+            record["status"] = "installed"
+            record["import_smoke"] = "skipped" if args.skip_import_smoke else "passed"
+            record["runtime_profile"] = profile
+            record["packages"] = json.loads(subprocess.check_output(
+                [str(python), "-m", "pip", "list", "--format=json"], text=True,
+            ))
+            record["source_commit"] = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, text=True,
+            ).strip()
+            record["source_status"] = subprocess.check_output(
+                ["git", "status", "--short"], cwd=REPO_ROOT, text=True,
+            ).splitlines()
+            _write_json(record_path, record)
+        label = "Native installation plan" if args.dry_run else "Native environment ready"
+        print(f"{label}: {python}. Inference has not been executed.")
+        return 0
+    except BaseException as exc:
+        if not args.dry_run and owns_lock:
+            record.update(status="failed", error=str(exc), error_type=type(exc).__name__)
+            _write_json(record_path, record)
+        raise
+    finally:
+        for key, value in original_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        if lock is not None:
+            lock.close()
 
 
 def _write_checkout_activation(runner: Path, *, dry_run: bool) -> None:
@@ -4387,11 +4561,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--runner-backend",
-        choices=("apptainer", "docker-apptainer"),
+        choices=("apptainer", "docker-apptainer", "native"),
         default="apptainer",
         help=(
             "Generated runner backend. 'docker-apptainer' runs Apptainer inside "
-            "Docker for hosts where SIF exec cannot run directly."
+            "Docker for hosts where SIF exec cannot run directly. 'native' prepares "
+            "protein,alphafold3 in a user-owned micromamba environment without containers."
         ),
     )
     p.add_argument(
@@ -4792,6 +4967,8 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f"Task composition needs the AstroLabe CPU installation: {exc}") from exc
     except (ValueError, OSError) as exc:
         raise SystemExit(str(exc)) from exc
+    if args.runner_backend == "native":
+        return _install_native_protein(args, selected_software)
     args.partial_runtime = from_config or bool(args.software) or bool(args.from_sif)
     command_deps = (selection or {}).get("command_requirements")
     unresolved_command_inputs = command_deps["unresolved"] if command_deps else []

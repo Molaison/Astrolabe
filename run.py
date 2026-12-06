@@ -331,11 +331,9 @@ def initialize_global_config(args) -> None:
     resources.enable_pyrosetta = bool(getattr(args, "enable_pyrosetta", False))
     resources.skip_complex_poses = bool(getattr(args, "skip_complex_poses", False))
     resources.allow_mmcif_pdb_fallback = bool(getattr(args, "allow_mmcif_pdb_fallback", False))
-    for name in ("hole_path", "hole_radius_file"):
+    for name in ("hole_path", "hole_radius_file", "obabel_path", "molfile_to_params", "dssp_path", "usalign_path", "ananas_path"):
         value = OmegaConf.select(args, name, throw_on_resolution_failure=False) if OmegaConf.is_config(args) else getattr(args, name, None)
         setattr(resources, name, value)
-    for name in ("obabel_path", "molfile_to_params", "dssp_path", "usalign_path", "ananas_path"):
-        setattr(resources, name, getattr(args, name, None))
 
     current = global_config.current_run_state
     current.seed = getattr(args, "seed", None)
@@ -1680,9 +1678,9 @@ def _initialize_pipeline_inputs(
     else:
         # Avoid resolving missing mandatory values for tasks that don't need Rosetta.
         global_config.runtime_resources.molfile_to_params = None
-    global_config.runtime_resources.dssp_path = getattr(args, "dssp_path", None)
-    global_config.runtime_resources.usalign_path = getattr(args, "usalign_path", None)
-    global_config.runtime_resources.ananas_path = getattr(args, "ananas_path", None)
+    for name in ("dssp_path", "usalign_path", "ananas_path"):
+        value = OmegaConf.select(args, name, throw_on_resolution_failure=False) if OmegaConf.is_config(args) else getattr(args, name, None)
+        setattr(global_config.runtime_resources, name, value)
     selection = getattr(args, "reference_selection", None)
     if selection is not None and bool(selection.get("hotspot_gate", {}).get("enabled", False)):
         _init_pyrosetta_runtime()

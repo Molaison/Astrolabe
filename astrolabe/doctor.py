@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-import importlib.util
+import importlib
 import json
 import os
 import pathlib
@@ -552,9 +552,7 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
             if getattr(ns, "task_requirements", None) and p.name in {
                 "ccd.pickle", "chemical_component_sets.pickle",
             }:
-                spec = importlib.util.find_spec("alphafold3")
-                if spec and spec.submodule_search_locations:
-                    p = pathlib.Path(next(iter(spec.submodule_search_locations))) / "constants/converters" / p.name
+                p = runtime_requirements.af3_data_file(p.name)
             items.append(
                 DoctorItem(
                     key=f"repo_file::{p.name}",

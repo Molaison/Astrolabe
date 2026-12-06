@@ -1,0 +1,93 @@
+# Native AF2 + LigandMPNN/ProDy + AF3 runtime for Ubuntu 24.04 / RTX 5090.
+# Python/source dependency recipe only; model parameters are installed separately.
+# Keep the checkout and --root-prefix under /data/your-user on the target host:
+#   python3 scripts/installation/env_setup.py \
+#     --spec config/third_party_envs_native.yaml --only protein_native \
+#     --root-prefix /data/your-user/astrolabe-assets -y
+# Initialize the vendored submodules before installation. The installer applies
+# their repository-owned patches through its existing pip installation path.
+# Compatibility sources (checked 2026-12-06; not GPU execution evidence):
+#   https://github.com/google-deepmind/alphafold3/issues/394
+#   https://pypi.org/pypi/torch/2.8.0/json
+#   https://pypi.org/pypi/jax-cuda12-plugin/0.6.0/json
+#   https://pypi.org/pypi/tensorflow-cpu/2.19.1/json
+
+envs:
+  - name: protein_native
+    manager: micromamba
+    python: "3.11"
+    channels: ["conda-forge"]
+    pip_env:
+      PYTHONNOUSERSITE: "1"
+      PYTHONPATH: ""
+      PIP_NO_USER: "1"
+      PIP_NO_INPUT: "1"
+      PIP_CONFIG_FILE: "/dev/null"
+      PIP_USER: "0"
+      PIP_CACHE_DIR: "{{ROOT_PREFIX}}/pip-cache"
+      # The prefix already exists when pip runs; do not spill builds into /tmp.
+      TMPDIR: "{{PREFIX}}"
+      # Reuse container/Astrolabe.af3.def's vendored CMake source mappings.
+      # Native build_data needs components.cif, so CCD downloading stays enabled.
+      CMAKE_ARGS: >-
+        -DBUILD_TESTING=OFF
+        -DCMAKE_PREFIX_PATH={{PREFIX}};{{REPO_ROOT}}/vendor
+        -DAF3_THIRD_PARTY_DIR={{REPO_ROOT}}/vendor
+        -DCIFPP_DOWNLOAD_CCD=ON
+        -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+        -DFETCHCONTENT_SOURCE_DIR_LIBMCFP={{REPO_ROOT}}/vendor/libmcfp-source
+        -DFETCHCONTENT_SOURCE_DIR_MY-EIGEN3={{REPO_ROOT}}/vendor/eigen-source
+        -DFETCHCONTENT_SOURCE_DIR_BOOST-RX={{REPO_ROOT}}/vendor/boost-regex-source
+      CMAKE_BUILD_PARALLEL_LEVEL: "4"
+    conda:
+      - "pip"
+      # ProDy 2.6.1 has a Python 3.11 conda-forge binary; avoid an sdist build.
+      - "prody==2.6.1"
+      - "numpy==1.26.4"
+      # The final SciPy pin comes from PyPI below; this conda channel does not
+      # publish 1.15.3. Let ProDy's conda dependency resolve during bootstrap.
+      - "scipy"
+      - "biopython==1.85"
+      - "pyparsing==3.1.1"
+      # AF3's C++20 extension and vendored libcifpp/dssp dependencies.
+      - "gxx>=12"
+      - "cmake>=3.28,<4"
+      - "ninja"
+      - "make"
+      - "pkg-config"
+      - "zlib"
+      - "eigen>=3.4.0"
+      - "boost-cpp>=1.80"
+    pip:
+      # Resolve the shared Python/CUDA stack together. PyPI's Linux x86_64
+      # torch 2.8.0 wheel uses CUDA 12.8, cuDNN 9.10.2.21 and Triton 3.4.0.
+      # Its cuDNN satisfies JAX's >=9.8,<10 requirement. Pin JAX's extra NVCC
+      # dependency to 12.8 too, rather than selecting a newer CUDA toolchain.
+      # ProDy's pyparsing upper bound and the conda NumPy ABI stay explicit.
+      - >-
+        --index-url https://pypi.org/simple
+        numpy==1.26.4 scipy==1.15.3 biopython==1.85 pyparsing==3.1.1
+        torch==2.8.0 triton==3.4.0
+        jax[cuda12]==0.6.0 jaxlib==0.6.0
+        jax-cuda12-plugin==0.6.0 jax-cuda12-pjrt==0.6.0
+        nvidia-cuda-nvcc-cu12==12.8.93 nvidia-cudnn-cu12==9.10.2.21
+        dm-haiku==0.0.14 dm-tree==0.1.9 chex==0.1.89
+        jax-triton==0.3.0 jaxtyping==0.3.2 typeguard==2.13.3
+        tensorflow-cpu==2.19.1 ml-dtypes==0.5.1
+        rdkit==2024.3.5 ml_collections==1.1.0
+        scikit-build-core==0.11.4 pybind11==2.12.0
+        setuptools==71.1.0 wheel==0.45.1
+        absl-py>=2.1,<3 tqdm>=4.66 requests==2.32.3 zstandard
+        gemmi>=0.7,<1 biotite==1.5.0 modelcif>=1.2 tmtools>=0.0.3
+      # Blackwell deliberately overrides AF2/AF3's older upstream dependency
+      # pins. Do not let their package metadata replace the shared stack above.
+      - "-e {{REPO_ROOT}}/vendor/alphafold3 --no-deps --no-build-isolation"
+      - "-e {{REPO_ROOT}}/vendor/alphafold2 --no-deps"
+      # Base Astrolabe dependencies are owned by setup.py at this revision.
+      # LigandMPNN's implementation is already part of the Astrolabe package.
+      - "-e {{REPO_ROOT}}"
+    cwd: "{{REPO_ROOT}}/vendor/alphafold3"
+    commands:
+      - "build_data"
+    export:
+      subprocess_envs.astrolabe.python_bin: "{{PREFIX}}/bin/python"

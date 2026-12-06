@@ -945,7 +945,8 @@ def register_commands(subparsers: argparse._SubParsersAction) -> None:
     )
     setup_parser.add_argument(
         "--runner-backend",
-        choices=("apptainer", "docker-apptainer"),
+        choices=("apptainer", "docker-apptainer", "native"),
+        help="Runtime backend; native installs protein,alphafold3 without a container.",
     )
     setup_parser.add_argument(
         "--bootstrap-apptainer",
