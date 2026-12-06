@@ -806,7 +806,7 @@ class AlphaFold3Evaluator(Evaluator):
                 coordinate_root = None
                 if sample_directory is not None:
                     coordinate_root = sample_directory / f"state-{state_index}"
-                    coordinate_root.mkdir()
+                    coordinate_root.mkdir(exist_ok=True)
                 elif core_archive is not None:
                     archive_state = core_archive / f"state-{state_index}"
                     archive_state.mkdir()
