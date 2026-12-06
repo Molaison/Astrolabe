@@ -4495,6 +4495,19 @@ and hard-crash unknown recovery remain unqualified. The canary attempt
 retried. Full conditions, commands, gates and evidence:
 `/tmp/astrolabe-4o9-rejection-decay-selection-evidence/11_handoff.md`.
 
+An independent review subsequently identified an empty-proposal boundary:
+enabled weighting rejected zero mutation budget or a legally empty Selector.
+`main@7d04e661` preserves the existing empty Draw without constructing a
+weight selector; infeasible nonempty proposals still fail through their owner.
+Real CPU CLI controls reproduced both original failures and confirmed zero
+native proposal calls, retained empty-Selector warnings, unchanged Decision
+rows and RNG versus the old disabled path. The original enabled/nonempty and
+committed-step resume controls also passed. A separate reviewer examined the
+actual receipts and call path; integrated main repeated a zero-budget enabled
+13-step run, exit 0. A3/A6/F5 pass for this boundary; multi-alias, joint,
+cross-stage and unknown recovery remain unqualified. Commands and evidence:
+`/tmp/astrolabe-4o9-empty-proposals-evidence/03_handoff.md`.
+
 ### RNA final summary and original-record recovery (Astrolabe-4o9.11)
 
 The independent no-wait run `18dfbc6cbbf2448bb67d19971f39680d` recorded two
