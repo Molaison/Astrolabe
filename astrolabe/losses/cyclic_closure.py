@@ -168,8 +168,8 @@ def cyclic_closure_norm(
     aggregate: str = "min",
     selector=None,
 ):
-    if float(sigma) <= 0:
-        raise ValueError(f"cyclic_closure_norm sigma must be > 0, got {sigma}")
+    if not math.isfinite(float(sigma)) or float(sigma) <= 0:
+        raise ValueError(f"cyclic_closure_norm sigma must be finite and > 0, got {sigma}")
     aggregate_norm = str(aggregate or "min").strip().lower()
     if aggregate_norm not in {"min", "mean"}:
         raise ValueError(
@@ -217,8 +217,8 @@ def cyclic_closure_max_excess(eval_result, selector=None):
 )
 def cyclic_all_bonds_closed(eval_result, margin: float = 0.30, selector=None):
     margin_value = float(margin)
-    if margin_value < 0:
-        raise ValueError(f"cyclic_all_bonds_closed margin must be >= 0, got {margin}")
+    if not math.isfinite(margin_value) or margin_value < 0:
+        raise ValueError(f"cyclic_all_bonds_closed margin must be finite and >= 0, got {margin}")
     out: dict[str, float | None] = {}
     for oligo_name in eval_result.names:
         max_excess = _max_excess(_selected_distances(eval_result, str(oligo_name), selector=selector))
@@ -253,9 +253,9 @@ def cyclic_max_bond_error(eval_result, selector=None):
 )
 def cyclic_all_bonds_within_error(eval_result, margin: float = 0.30, selector=None):
     margin_value = float(margin)
-    if margin_value < 0:
+    if not math.isfinite(margin_value) or margin_value < 0:
         raise ValueError(
-            f"cyclic_all_bonds_within_error margin must be >= 0, got {margin}"
+            f"cyclic_all_bonds_within_error margin must be finite and >= 0, got {margin}"
         )
     return {
         name: None if error is None else float(math.isfinite(error) and error <= margin_value)
@@ -270,9 +270,9 @@ def cyclic_all_bonds_within_error(eval_result, margin: float = 0.30, selector=No
 )
 def cyclic_closure_distance_score(eval_result, margin: float = 0.30, selector=None):
     margin_value = float(margin)
-    if margin_value <= 0:
+    if not math.isfinite(margin_value) or margin_value <= 0:
         raise ValueError(
-            f"cyclic_closure_distance_score margin must be > 0, got {margin}"
+            f"cyclic_closure_distance_score margin must be finite and > 0, got {margin}"
         )
     out: dict[str, float | None] = {}
     for oligo_name in eval_result.names:
