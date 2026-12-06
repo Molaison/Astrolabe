@@ -4598,3 +4598,15 @@ The review found that `28_inspect_revision.py` overwrites its JSON output and
 must not be described as read-only; `22_null.log` is an actual CPU run, not
 only a preview. Evidence and full Gate boundaries:
 `/tmp/astrolabe-4o9-pipeline-recovery-evidence/36_review_corrections/32_delivery.md`.
+
+On integrated `main@04a8231f`, the same 13-residue seed-17 CPU configuration
+completed three evaluations and four proposals with an explicit 120-second
+deadline; completed-run resume with only that execution deadline changed to
+240 seconds returned the same evaluation and proposal counts and scores.
+Input and output are under
+`/tmp/astrolabe-4o9-pipeline-recovery-evidence/36_review_corrections/37_integrated_main`;
+the commands reuse `15_cpu_task.yaml` and the existing a13 container with
+`/xcf26/zpzeng/gitrepo/Astrolabe` bound as `/work`, first running with
+`+search.execution.score_startup_timeout_s=120`, then the same output with
+`search.resume=true` and the deadline set to `240`. This is a CPU
+completed-resume control, not GPU or interrupted-recovery qualification.
