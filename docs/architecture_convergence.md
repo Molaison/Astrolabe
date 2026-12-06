@@ -4551,3 +4551,29 @@ F1–F5 pass only for the recorded configuration/CPU paths; full guided executio
 GPU and unknown recovery remain blocked. Evidence:
 `/tmp/astrolabe-4o9-mpnn-followup-evidence/39_handoff.md` and
 `/tmp/astrolabe-4o9-guided-null-evidence/15_handoff.md`.
+
+### CPU Score startup deadline (Astrolabe-4o9.5)
+
+`main@f485a95c` plus `main@97142f5b` add an optional CPU Score startup
+deadline. Omitted or null leaves the prior unbounded-wait behavior unchanged;
+an explicit positive deadline is an execution setting, excluded only at
+`search.execution.score_startup_timeout_s` from scientific identity. For the
+unqualified root Score-only path, an explicit deadline fails before dispatch.
+The deadline does not interrupt synchronous GPU bootstrap or bound the whole
+CLI. Cleanup targets only this Score pool's resident processes and reports
+unresolved cleanup; it does not claim to terminate descendant processes.
+
+An independent reviewer first rejected the initial patch because its default
+and scientific identity would break legitimate resume; the author corrected
+both issues before integration. Actual CPU controls paused initialization for
+32.933 seconds with the deadline disabled, then continued the same process;
+an explicit 20-second deadline stopped before candidate dispatch. Completed
+same-source runs resumed with the deadline disabled, 120 and 240 seconds while
+eight Runtime record identities/statuses/results remained unchanged. A real
+old-writer run passed the specific config comparison but remained blocked by
+the existing control/trial/codec identity guard; no old record was rewritten.
+Full GPU overlap, child-process cleanup and unknown recovery remain unqualified.
+The review found that `28_inspect_revision.py` overwrites its JSON output and
+must not be described as read-only; `22_null.log` is an actual CPU run, not
+only a preview. Evidence and full Gate boundaries:
+`/tmp/astrolabe-4o9-pipeline-recovery-evidence/36_review_corrections/32_delivery.md`.
