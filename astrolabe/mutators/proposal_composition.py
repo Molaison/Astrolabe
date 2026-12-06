@@ -270,6 +270,10 @@ def realized_pool_draw(results, base, rng, atomic_draws, *, total=None):
     Missing rows never become zero-entropy evidence for a concrete sample.
     A point-site atomic sample applies the cutoff only to its realized edits.
     """
+    if not results:
+        # Zero budgets and skipped Selectors have no native sample to choose.
+        # Preserve their empty draw without binding feedback or consuming RNG.
+        return Draw()
     if not hasattr(atomic_draws, "rejection_choice"):
         atomic_draws.rejection_choice = _RejectionSampleChoice(results, base, total)
     draw = Draw()
