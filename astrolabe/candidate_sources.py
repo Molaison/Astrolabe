@@ -54,18 +54,24 @@ def sequence_candidate_scores(inputs):
     return Scores(names=inputs, artifacts=ScoreArtifacts())
 
 
-def _structure_input_chains(folding_input, *, initial):
+def _structure_input_chains(folding_input, *, initial, declared_chemistry=None):
     from astrolabe.core.folding_input import DnaChain, Ligand, ProteinChain, RnaChain
     from astrolabe.evaluators.contract import CoreInputField, populated_input_fields
     from astrolabe.mutators.rfd4_types import ChainSpec
 
-    for condition in folding_input.conditions:
+    if declared_chemistry is not None:
+        if not initial:
+            raise ValueError("Declared topology is qualified only for explicit initial structures")
+        declared_chemistry.verify_input(folding_input)
+    for condition in (() if declared_chemistry is not None else folding_input.conditions):
         if condition.required:
             raise ValueError(f"A retained structure cannot execute required prediction condition {condition.feature.value}")
         logging.getLogger(__name__).warning(
             "Skipping optional prediction condition %s while reading a retained structure", condition.feature.value,
         )
     supported = {CoreInputField.PROTEIN, CoreInputField.RNA, CoreInputField.DNA, CoreInputField.CCD}
+    if declared_chemistry is not None:
+        supported.add(CoreInputField.USER_CCD)
     unsupported = populated_input_fields(folding_input) - supported
     if unsupported:
         fields = ", ".join(sorted(field.value for field in unsupported))
@@ -106,18 +112,26 @@ def initial_structure_scores(inputs, initial_structures, *, producer=None):
     from astrolabe.evaluators.scores import ScoreArtifact, ScoreArtifacts, ScoreOrigin, Scores, SourceStructure
     from astrolabe.proposal_input_files import observe_proposal_input_file
 
-    paths = {}
+    paths, chemistry = {}, {}
     for assembly, folding_input in inputs.items():
         if assembly not in initial_structures:
             raise ValueError(f"Missing explicit initial structure for {assembly}")
         path = Path(initial_structures[assembly]).expanduser().resolve()
         observe_proposal_input_file(path)
-        _verify_structure_sequence(path, _structure_input_chains(folding_input, initial=True))
+        if folding_input.conditions and folding_input.user_ccd:
+            from astrolabe.structure_chemistry import bind_declared_topology
+
+            chemistry[assembly] = bind_declared_topology(path, folding_input)
+        chains = _structure_input_chains(folding_input, initial=True, declared_chemistry=chemistry.get(assembly))
+        # The chemistry owner verifies the full physical chains and atom map.
+        # RFD4's own reader continues rejecting its unsupported covalent inputs.
+        if assembly not in chemistry:
+            _verify_structure_sequence(path, chains)
         paths[assembly] = path
     origins = {assembly: ScoreOrigin(producer=producer, definition="explicit initial structure; no generated sample or prediction")
                for assembly in paths}
     sources = tuple(SourceStructure(ScoreArtifact(assembly, path, producer, None, None),
-                                    StructureCoordinate.read(path), "imported")
+                                    StructureCoordinate.read(path), "imported", chemistry.get(assembly))
                     for assembly, path in paths.items())
     return Scores(names=inputs, artifacts=ScoreArtifacts(structures=paths, origins=origins, sources=sources), origins=origins)
 

@@ -2900,6 +2900,11 @@ def _propose_from_initial(args, stage_manager, runtime_config, initial_loader):
     source = _merge_conf_with_defaults(args.evaluator, "generated_structure", term, alias=alias)
     inputs = construct_standard_input(stage_manager.current_oligo, args.seed)
     scores = initial_structure_scores(inputs, source.initial_structures, producer=alias)
+    from astrolabe.structure_chemistry import persist_declared_source_scores
+
+    scores, declared_source_receipt = persist_declared_source_scores(
+        scores, pathlib.Path(args.out_dir) / "source_scores",
+    )
     mutators = stage_manager.current_mutators
     initial = {name: str(proto.sequence) for name, proto in global_config.design_state.protomers.items()}
     global_config.current_run_state.step = 1
@@ -2921,6 +2926,8 @@ def _propose_from_initial(args, stage_manager, runtime_config, initial_loader):
             telemetry={mutator.alias: getattr(mutator, "last_mutation_telemetry", {})
                        for mutator in mutators},
         )
+        if declared_source_receipt is not None:
+            receipt["declared_source_scores"] = declared_source_receipt
     finally:
         _finalize_mutator_stack_pre_update(runtime_config, accepted=False)
     with atomic_text_writer(pathlib.Path(args.out_dir) / "proposal.json") as stream:

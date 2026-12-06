@@ -462,6 +462,7 @@ _LEGACY_DERIVED_STRUCTURE_FIELDS = frozenset({"source_path", "output_path", "ope
 
 def _evaluator_evidence_types():
     from astrolabe.evaluators import evidence
+    from astrolabe import structure_chemistry
 
     types = {name: getattr(evidence, name) for name in (
         "CandidateGroup", "DerivedStructure", "EvaluationRecord", "InputObservation", "ScopedScalar",
@@ -473,6 +474,7 @@ def _evaluator_evidence_types():
     from astrolabe.evaluators import contract, scores
 
     for module, names in ((contract, ("Axis", "CoordinateLabel", "Metric", "SampleKey")),
+                          (structure_chemistry, ("DeclaredSourceChain", "DeclaredSourceAtom", "DeclaredSourceBond", "DeclaredStructureChemistry")),
                           (scores, ("ScoreOrigin", "ScoreObservation", "OverallScores", "PerResidueScores", "ResiduePairScores", "SourceStructure"))):
         types.update({name: getattr(module, name) for name in names})
     return types
@@ -687,7 +689,9 @@ def _decode_value(
         # Old envelopes can still restore their dispatch observations; they
         # cannot supply qualified metrics that were not captured at dispatch.
         allowed = [expected]
-        if kind == "EvaluationRecord":
+        if kind == "SourceStructure":
+            allowed.append(expected - {"chemistry"})
+        elif kind == "EvaluationRecord":
             prior = expected - {"scoped_scalars"}
             allowed.extend((prior, prior - {"evaluator_alias", "scalar_scores"}))
             # Pre-publication snapshots retain unknown PAE correspondence.

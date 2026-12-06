@@ -21,6 +21,7 @@ from astrolabe.score_contributions import normalize_score_contributions
 
 if typing.TYPE_CHECKING:
     from astrolabe.evaluators.evidence import StructureCoordinate
+    from astrolabe.structure_chemistry import DeclaredStructureChemistry
 
 SITE_AXIS_KINDS = frozenset({"residue", "token", "atom", "unmapped_position", "unmapped_protomer_position"})
 CONFIDENCE_ALIASES = {
@@ -184,6 +185,7 @@ class SourceStructure:
     artifact: ScoreArtifact
     coordinate: StructureCoordinate
     kind: str
+    chemistry: DeclaredStructureChemistry | None = None
 
     def verify(self) -> None:
         from astrolabe.evaluators.evidence import StructureCoordinate
@@ -196,6 +198,12 @@ class SourceStructure:
             raise ValueError("A generated source requires its actual request and sample")
         if StructureCoordinate.read(self.artifact.path).sha256 != self.coordinate.sha256:
             raise ValueError("Original source coordinates changed or were replaced")
+        if self.chemistry is not None:
+            from astrolabe.structure_chemistry import DeclaredStructureChemistry
+
+            if self.kind != "imported" or type(self.chemistry) is not DeclaredStructureChemistry:
+                raise ValueError("Declared chemistry requires an explicit imported source")
+            self.chemistry.verify(self.artifact.path)
 
 
 @dataclass

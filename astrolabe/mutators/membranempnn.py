@@ -52,6 +52,7 @@ WINDOWS = (
 
 class MembraneMPNNMutator(LigandMPNNMutator):
     name = "MembraneMPNN"
+    declared_covalent_projection = "protein_backbone_locked_endpoints"
     requires_exclusive_mutation = True
     capabilities = MutatorCapabilities(supported_types=PROTEIN_ONLY, needs_structure=True)
     sampling_probability_atol = 2e-6
@@ -125,6 +126,19 @@ class MembraneMPNNMutator(LigandMPNNMutator):
         protected = set(excluded[name]) | set(protein.ptm_dict)
         protected.update(runtime.get("proposal_protected_positions", {}).get(name, ()))
         designable[np.asarray(sorted(protected), dtype=int)] = False
+        from astrolabe.structure_chemistry import declared_endpoint_positions
+
+        endpoints = declared_endpoint_positions(scores, assembly, chain)
+        if any(designable[index] for index in endpoints):
+            raise ValueError("Guided protein projection requires every declared covalent endpoint to be locked")
+        if endpoints:
+            self.last_mutation_telemetry["declared_topology"] = {
+                "projection": self.declared_covalent_projection,
+                "model_consumes_bond_graph": False,
+                "locked_protein_positions": [index + 1 for index in sorted(endpoints)],
+                "sources": [source.chemistry.summary() for source in scores.artifacts.sources
+                            if source.chemistry is not None],
+            }
         mutable = np.flatnonzero(designable)
         budget = self.n_mutations(maximum=len(mutable))
         self.last_mutation_telemetry.update(
@@ -190,14 +204,18 @@ class MembraneMPNNMutator(LigandMPNNMutator):
             "transmembrane_buried": " ".join(buried), "transmembrane_interface": " ".join(interface),
             "bias_AA_per_residue": bias, "proposal_all_samples": True,
             "_binding": (name, parent, ids, budget), "_windows": windows,
+            "_covalent_endpoints": tuple(sorted(endpoints)),
         }
 
     def compute_mutation_continuation(self, mutation_input_features, *, _cooperative=True):
         inputs = dict(mutation_input_features)
+        endpoints = inputs.pop("_covalent_endpoints", ())
         binding = inputs.pop("_binding")
         _, parent, ids, _ = binding
         fixed_sites = set(inputs["fixed_residues"].split())
         mutable = torch.tensor([site not in fixed_sites for site in ids])
+        if endpoints and mutable[list(endpoints)].any():
+            raise ValueError("Prepared guided request unlocked a declared covalent endpoint")
         parent_indices = torch.tensor([self.aa_order.index(aa) for aa in parent])
         surface_sites = inputs.pop("_windows")
         window_sites = {key: surface_sites[key] for key, *_ in WINDOWS}
@@ -433,6 +451,16 @@ class MembraneMPNNMutator(LigandMPNNMutator):
 
     def prepare_mutation_output(self, output, protomers, _scores, _runtime, *, mutation_manager=None):
         (name, parent, _ids, budget), sequence, entropy, confidence = output
+        from astrolabe.structure_chemistry import declared_endpoint_positions, verify_declared_source_consumer
+
+        verify_declared_source_consumer(_scores, self, global_config.design_state.protomers)
+        from astrolabe.core.chain_resolution import chain_to_protomer
+
+        for assembly in _scores.names:
+            for chain, proto_name in chain_to_protomer(assembly).items():
+                if proto_name == name and any(sequence[index] != parent[index]
+                        for index in declared_endpoint_positions(_scores, assembly, chain)):
+                    raise ValueError("Native guided sample changed a locked declared covalent endpoint")
         protomer = protomers[name]
         if str(protomer.sequence) != parent:
             raise ValueError("MembraneMPNN proposal does not bind the current working sequence.")

@@ -1139,6 +1139,14 @@ def validate_startup_config(
         errors.append(str(exc))
     if errors:
         raise StartupValidationError("Startup configuration errors:\n- " + "\n- ".join(dict.fromkeys(errors)))
+    from astrolabe.structure_chemistry import validate_declared_source_config
+
+    try:
+        source_messages = validate_declared_source_config(cfg, active_evaluators, active_mutators, stages)
+    except (ValueError, TypeError, KeyError, OSError) as exc:
+        raise StartupValidationError(f"Declared structure source: {exc}") from exc
+    if preview_messages is not None:
+        preview_messages.extend(source_messages)
     from astrolabe.selectors.requirements import selected_selector_backends, selector_conditional_software
 
     selector_usage = {**raw, "stages": stages, "initializer": initializer}

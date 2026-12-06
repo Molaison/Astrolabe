@@ -112,6 +112,11 @@ class PredockerInvocation:
 
 def verify_score_structure_inputs(scores, *, input_role):
     """A bound current delivery is authoritative; old path-only scores still work."""
+    for source in scores.artifacts.sources:
+        if source.chemistry is not None:
+            source.verify()
+            if scores.artifacts.structures.get(source.artifact.assembly) != source.artifact.path:
+                raise ValueError("Declared covalent source delivery changed without rebinding")
     for assembly, records in (scores.derived_structures or {}).items():
         if not records or getattr(records[-1], "status", None) is None:
             continue
