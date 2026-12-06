@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.resources
 import importlib.util
 import os
 import shutil
@@ -22,6 +23,17 @@ from astrolabe.runtime_usage import analyze_runtime_usage
 
 def _repo_root() -> Path:
     return Path(__file__).resolve().parents[1]
+
+
+def af3_data_file(name: str, *, inspect_installation: bool = True) -> Path:
+    """Locate AF3 data in the same resource package used by build_data.
+
+    Editable C++ installs can split the top-level package between site-packages
+    and the source tree, so its first search location is not the data owner.
+    """
+    if inspect_installation and importlib.util.find_spec("alphafold3") is not None:
+        return Path(str(importlib.resources.files("alphafold3.constants.converters").joinpath(name)))
+    return _repo_root() / "vendor" / "alphafold3" / "src" / "alphafold3" / "constants" / "converters" / name
 
 
 def resolve_required_command(key: str, command: str, config: Any, *, resolve: bool):
@@ -201,14 +213,8 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
         # search executables belong exclusively to the remote service.
         # Validate the package Python will actually import, not a fresh vendor
         # checkout that can hide the container's already-built data files.
-        spec = importlib.util.find_spec("alphafold3") if inspect_installation else None
-        af3_root = (
-            Path(next(iter(spec.submodule_search_locations)))
-            if spec is not None and spec.submodule_search_locations
-            else _repo_root() / "vendor" / "alphafold3" / "src" / "alphafold3"
-        )
         for name in ("ccd.pickle", "chemical_component_sets.pickle"):
-            req_repo_files.add(str(af3_root / "constants" / "converters" / name))
+            req_repo_files.add(str(af3_data_file(name, inspect_installation=inspect_installation)))
         # AlphaFold3 python deps (we install vendor/alphafold3 with --no-deps).
         # These imports are cheap and catch missing deps before a long run.
         req_imports |= {
