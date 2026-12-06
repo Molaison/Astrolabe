@@ -4634,3 +4634,27 @@ limits are recorded in
 the integrated run is under `runs/50_integrated_main` in the same evidence
 directory. Full resolved-config capture, general search/recovery, RFD4 and GPU
 remain unqualified; historical inputs and prior failures are retained.
+
+### Realized mutation plans and slot files (Astrolabe-4o9.3, .8, .9)
+
+`main@e2edde3c`, `2ad4ee0b`, `361e88b8`, and `d67dcef7` materialize
+per-alias plans before composition and bind the pre-update entropy gate to
+the actual sampling probability row, measured in nats. Draw metadata follows
+the selected attempt even when candidates deduplicate; committed argmax edits
+are distinguished from probability-row draws. Entropy is not inferred from
+unrelated scores or sequence composition. Review and fixed-CPU evidence:
+`/tmp/astrolabe-4o9-a-preupdate-evidence/51_independent_review.md` and
+`49_handoff.md` in that directory.
+
+The same batch stops creating `proposal_steps/slots/<slot_id>.json` while
+retaining the in-memory slot state, checkpoint, and existing supply, step,
+prefetch and readiness receipts. Terminal slot records are no longer retained
+as a full per-slot JSON history; those other receipts are not exact substitutes.
+Historical files were not deleted. Independent review of the removed output:
+`/tmp/astrolabe-4o9-a-preupdate-evidence/58_slot_handoff.md`. The integrated
+main real CPU composition run at
+`/tmp/astrolabe-4o9-sidecar-evidence/07_integrated_main` reproduced all five
+score rows of the prior run and created neither the old mutation proposal
+directory nor a slot directory. The reviewed recovery used a completed step
+with no active slot; active prefetch, hard-crash, unknown, other backends and
+joint sequence–structure recovery remain unqualified.
