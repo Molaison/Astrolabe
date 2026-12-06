@@ -204,15 +204,21 @@ def publish_sample_confidence(core, folds, folding, plan, data, *, scores=None):
     return envelope
 
 
-def capture_sample_confidence(evaluator, inputs, runtime_config, *, request_id, plan, data):
+def capture_sample_confidence(evaluator, inputs, runtime_config, *, request_id, plan, data, directory):
     from .configured_frozen_af3 import _store_folds
 
     folding = _store_folds(data, inputs)
-    with TemporaryDirectory(prefix="astrolabe-configured-samples-") as directory:
-        root = Path(directory)
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    # Scores publishes these paths both as sample artifacts and inside native
+    # observations. Their owner is the prediction request, not folding-input
+    # scratch: snapshot_scores reads every reference after this capture returns
+    # and the native runtime then persists the complete snapshot closure.
+    samples = directory / "sample-coordinates"
+    samples.mkdir(exist_ok=True)
+    with TemporaryDirectory(prefix="astrolabe-configured-samples-", dir=directory) as scratch:
+        root = Path(scratch)
         folds = _load_folding_inputs(data, folding, root / "conditions")
-        samples = root / "coordinates"
-        samples.mkdir()
         core = evaluator.evaluate_core(
             EvaluationRequest(folds, runtime_config, request_id), sample_directory=samples,
         )

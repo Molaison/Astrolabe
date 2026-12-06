@@ -1658,7 +1658,7 @@ def _prediction_capture(mode, data, directory, request_id, frozen_plan, sample_p
         from .configured_sample_confidence import capture_sample_confidence
 
         return {"capture": partial(capture_sample_confidence, request_id=request_id,
-                                   plan=sample_plan, data=data)}
+                                   plan=sample_plan, data=data, directory=directory)}
     from .configured_frozen_af3 import capture_frozen_af3
 
     required, contact_plan, region_plan, mixed_plan, summary_plan = frozen_plan
