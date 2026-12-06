@@ -789,9 +789,13 @@ def _selected_asset_manifest(cfg: Any) -> _SelectedAssetManifest:
     for raw_alias in mutator_aliases:
         alias = str(raw_alias)
         term = _resolved_mapping(mutator_terms.get(alias))
-        from astrolabe.mutator_config import mutator_implementation
+        from astrolabe.mutator_config import MUTATOR_DEFAULTS, mutator_implementation
         component_type = mutator_implementation(term)
-        base = _matching_component_base(mutator_config, component_type)
+        base: dict[str, Any] = {}
+        for default_name in MUTATOR_DEFAULTS.get(component_type, (component_type,)):
+            base = _merge_component_mapping(
+                base, _case_value(mutator_config, default_name) or {},
+            )
         effective = _merge_component_mapping(base, term)
         component, selected_files = _model_component_assets(
             f"mutator:{alias}",
@@ -1790,17 +1794,20 @@ def _resolved_active_config(
             if not isinstance(term, Mapping):
                 continue
             component_type = str(term.get("_type") or "").strip()
+            default_names = (_component_base_name(component_type),)
             if section_name == "mutator":
-                from astrolabe.mutator_config import mutator_implementation
+                from astrolabe.mutator_config import MUTATOR_DEFAULTS, mutator_implementation
                 component_type = mutator_implementation(term)
+                default_names = MUTATOR_DEFAULTS.get(component_type, (component_type,))
             if component_type:
-                base_name = _component_base_name(component_type)
                 active_component_names.add(component_type.casefold())
-                active_component_names.add(base_name)
                 override_keys = {str(key).casefold() for key in term}
-                overwritten_defaults.setdefault(
-                    (section_name, base_name), set(override_keys)
-                ).intersection_update(override_keys)
+                for default_name in default_names:
+                    base_name = str(default_name).casefold()
+                    active_component_names.add(base_name)
+                    overwritten_defaults.setdefault(
+                        (section_name, base_name), set(override_keys)
+                    ).intersection_update(override_keys)
 
     unresolved_cfg = OmegaConf.create(unresolved)
     filtered = dict(unresolved)
