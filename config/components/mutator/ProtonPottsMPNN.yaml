@@ -6,7 +6,7 @@ checkpoint_path: ${weight_path.proton_pottsmpnn}/potts_v6_afdb_edge_his0.3_acid0
 hbplus_bin: ${subprocess_envs.proton_pottsmpnn.hbplus_bin}
 extended_vocab: v6
 device: auto
-design_mask_adapter: none
+design_mask_adapter: preserve
 daemon: true
 startup_timeout: 600
 request_timeout: null

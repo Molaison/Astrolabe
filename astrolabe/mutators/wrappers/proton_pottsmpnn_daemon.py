@@ -258,10 +258,12 @@ def _load_runtime(args: argparse.Namespace):
     )
     _timing("import_engine", started)
 
-    if getattr(args, "design_mask_adapter", "none") == "preserve":
-        # The daemon's script directory is on sys.path in the isolated Python.
-        from proton_design_mask_adapter import install_design_mask_adapter
-        install_design_mask_adapter()
+    # Every request supplies a design mask. The native parser rebuilds atoms
+    # before featurization and otherwise drops that annotation, causing its
+    # designed_chains default to make fixed binder positions editable. Keeping
+    # caller constraints is an adapter invariant, independent of legacy flags.
+    from proton_design_mask_adapter import install_design_mask_adapter
+    install_design_mask_adapter()
 
     device = None if args.device == "auto" else args.device
     started = time.perf_counter()

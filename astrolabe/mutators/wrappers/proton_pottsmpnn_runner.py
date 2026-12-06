@@ -371,7 +371,7 @@ class ProtonPottsMPNNRunner:
                 "Proton-PottsMPNN device must be auto, cpu, cuda, or cuda:<index>; "
                 f"got {self.device!r}."
             )
-        self.design_mask_adapter = str(cfg.get("design_mask_adapter") or "none")
+        self.design_mask_adapter = str(cfg.get("design_mask_adapter") or "preserve")
         if self.design_mask_adapter not in {"none", "preserve"}:
             raise ValueError("design_mask_adapter must be 'none' or 'preserve'.")
 
