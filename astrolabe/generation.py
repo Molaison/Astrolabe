@@ -3,16 +3,54 @@
 Declarations describe the existing adapters, not every capability of the
 underlying model. Role support does not imply a shared resident instance.
 Execution, sample selection, RNG and cleanup remain with the named native owner.
+The NativeGenerator execution contract is currently used by DPLM only.
+RFD3/RFD4 capability declarations do not migrate their execution paths.
 """
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Literal
+from typing import ClassVar, Generic, Literal, TypeVar
 
 
 GenerationKind = Literal["backbone", "sequence", "joint_sequence_structure"]
 GenerationRole = Literal["initializer", "mutator", "predocker"]
+NativeRequest = TypeVar("NativeRequest")
+NativeResult = TypeVar("NativeResult")
+
+
+class NativeGenerator(ABC, Generic[NativeRequest, NativeResult]):
+    """Dispatch a backend-owned request without adding workflow policy.
+
+    The concrete owner retains model loading, request identity, native products,
+    cache, RNG, sample selection, budgets and cleanup. Adopting this contract
+    requires qualification through the backend's actual role entry points;
+    capability declarations alone do not select this execution path.
+    """
+
+    generation_backend: ClassVar[str]
+    generation_request_type: ClassVar[type]
+
+    @property
+    def generation_capabilities(self) -> "GeneratorCapabilities":
+        return GENERATOR_CAPABILITIES[self.generation_backend]
+
+    def generate(self, request: NativeRequest) -> NativeResult:
+        if not isinstance(request, self.generation_request_type):
+            raise TypeError(
+                f"Generator {self.generation_backend!r} requires "
+                f"{self.generation_request_type.__name__}; got {type(request).__name__}"
+            )
+        return self._generate_native(request)
+
+    @abstractmethod
+    def _generate_native(self, request: NativeRequest) -> NativeResult:
+        """Consume the native request once and return its original products."""
+
+    @abstractmethod
+    def shutdown(self) -> None:
+        """Release this owner's resources using its existing cleanup protocol."""
 
 
 @dataclass(frozen=True, slots=True)

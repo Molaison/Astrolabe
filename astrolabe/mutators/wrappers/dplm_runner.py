@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from dataclasses import dataclass
 import fcntl
 import hashlib
 import json
@@ -14,6 +15,7 @@ import weakref
 from typing import Any, Dict, Iterable, Iterator, List, Sequence
 
 from astrolabe.mutators.runtime_stages import device_guard
+from astrolabe.generation import NativeGenerator
 from astrolabe.model_daemon import RequestOutcomeUnknown
 from astrolabe.model_execution import record_native_proposal_receipt
 from astrolabe.stdio_daemon import json_line_request, positive_timeout, stop_owned_stdio_process
@@ -63,8 +65,17 @@ class DPLMInitializerLease:
         self.runner = None
 
 
-class DPLMRunner:
+@dataclass(frozen=True, slots=True)
+class DPLMGenerationRequest:
+    task: Dict[str, Any]
+    seed: int
+
+
+class DPLMRunner(NativeGenerator[DPLMGenerationRequest, tuple]):
     """Thin wrapper that launches the external DPLM interpreter for sequence completion."""
+
+    generation_backend = "dplm"
+    generation_request_type = DPLMGenerationRequest
 
     def __init__(self, args: Any) -> None:
         self.args = args
@@ -399,6 +410,10 @@ class DPLMRunner:
 
     def design_proposal_bank(self, task, *, seed):
         """One seed-bound resident request; the legacy cache omits seeds."""
+        return self.generate(DPLMGenerationRequest(task=task, seed=seed))
+
+    def _generate_native(self, request: DPLMGenerationRequest):
+        task, seed = request.task, request.seed
         if not self.daemon:
             raise ValueError("DPLM unified proposals require daemon=true")
         with self._lock:
