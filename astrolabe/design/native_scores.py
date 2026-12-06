@@ -444,6 +444,7 @@ def _encode_value(
                             field.name: _encode_value(getattr(value, field.name), data, active)
                             for field in members
                             if field.name != "scoped_scalars" or value.scoped_scalars
+                            if type(value) is not SourceStructure or field.name != "chemistry" or value.chemistry is not None
                         },
                     }
                 }
