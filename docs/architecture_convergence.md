@@ -4635,6 +4635,19 @@ the integrated run is under `runs/50_integrated_main` in the same evidence
 directory. Full resolved-config capture, general search/recovery, RFD4 and GPU
 remain unqualified; historical inputs and prior failures are retained.
 
+**Known main regression:** the current startup guard also rejects a retained
+structure with `cyclization.signal_mode: none`, even when the cyclization
+configuration is used only to measure Loss and emits no prediction condition.
+The original 9TP Loss input in
+`/tmp/astrolabe-4o9-loss-cyclic-finite-evidence/02_input.yaml` demonstrates
+this. A candidate fix exists as `d4bcf888` on
+`codex/4o9-measurement-only-cyclization`, but is not merged pending independent
+review of the condition and authorization boundaries. On that branch the real
+9TP run produced the same CSV as the valid baseline; a `both` signal and a
+per-bond `both` override remained guarded, and the original BL1 declared bond
+passed its proposal-only preflight. These controls do not qualify general
+search or recovery for declared bonds.
+
 ### Realized mutation plans and slot files (Astrolabe-4o9.3, .8, .9)
 
 `main@e2edde3c`, `2ad4ee0b`, `361e88b8`, and `d67dcef7` materialize
