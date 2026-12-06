@@ -848,6 +848,30 @@ class AlphaFold3Evaluator(Evaluator):
             chain_pair_scores=chain_pair_scores,
             complex_paths=complex_dump_paths,
         )
+        # The legacy sidecar reader cannot follow a main CIF after a durable
+        # snapshot relocates it. Publish the *selected* sample's full PAE with
+        # explicit residue labels before returning the Core result. Keep the
+        # existing AF3 token-to-residue mean and native sample selection.
+        if predictions is not None:
+            from astrolabe.evaluators.contract import Axis, CoordinateLabel
+            from astrolabe.losses.utils import pae_residue_aggregation
+
+            for prediction in predictions:
+                selected = next(sample for sample in prediction.samples
+                                if sample.key == prediction.selected)
+                metric, = (metric for metric in selected.metrics if metric.name == "full_pae")
+                left, right = metric.axes
+                if left.labels is None or left.labels != right.labels:
+                    raise ValueError("AF3 selected PAE requires matching explicit token axes")
+                matrix, labels = pae_residue_aggregation(
+                    [label.residue_index for label in left.labels],
+                    [label.chain_id for label in left.labels], metric.values,
+                )
+                axes = (Axis("residue", tuple(CoordinateLabel(str(chain), int(position))
+                                              for chain, position in labels)),) * 2
+                scores.residue_pair.publish(
+                    "pae", prediction.state, [matrix], unit=metric.unit, axes=axes,
+                )
         if self._pre_eval_hook_reports:
             scores.pre_eval_hook_reports = self._pre_eval_hook_reports
         if soft_select_candidates and candidate_keys_by_oligo:

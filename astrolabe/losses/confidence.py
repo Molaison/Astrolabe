@@ -718,7 +718,9 @@ def _structure_residue_order(structure_path):
     labels = []
     for chain in read_model(structure_path):
         for residue in chain:
-            if not any(atom.name == "CA" for atom in residue):
+            if not any(atom.name == "CA" for atom in residue) and (
+                residue.het_flag != "H" or residue.is_water()
+            ):
                 continue
             if residue.seqid.icode.strip():
                 raise ValueError("Residue PAE consumers require explicit mapping for insertion codes")

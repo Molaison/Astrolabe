@@ -11,7 +11,8 @@ from tempfile import TemporaryDirectory
 
 from astrolabe.core import global_config
 from astrolabe.evaluators.contract import (
-    Axis, ConditionReceipt, CoordinateLabel, EvaluationRequest, SampleKey,
+    Axis, ConditionReceipt, CoordinateLabel, CoreEvaluation, EvaluationRequest, SampleKey,
+    SamplePrediction, StatePrediction,
 )
 from astrolabe.evaluators.evidence import bind_sample_loss_evidence, observe_evaluation_inputs
 from astrolabe.losses.sample_confidence import (
@@ -392,13 +393,49 @@ def configured_sample_score_view(scores, data, *, request_id, plan, frozen_af3=N
     except ValueError as error:
         raise ValueError(f"Loss {plan.required[0][0]!r}: {error}") from error
     requires_samples = raw.retain_pde_matrix or any(query.metric != "pde" for _, query in plan.required)
-    view = bind_stored_sample_scores(copy(scores), raw.request_id, folds, raw.states, data) if requires_samples else scores
+    view = _measurement_sample_scores(scores, raw, folds, data) if requires_samples else scores
     try:
         with frozen_pde_score_context(None if raw.retain_pde_matrix else partial(_covered_pde, frozen)):
             yield view
     finally:
         if view is not scores:
             view.sample_loss_evidence.clear()
+
+
+def _measurement_sample_scores(scores, raw, folds, data):
+    """Bind sample coordinates without replacing the restored score publication.
+
+    The Raw attachment records recomputation coverage; its polymer-only arrays
+    are not a replacement for the complete native observations in Scores.
+    Restored ScoreArtifacts already have request-owned coordinate lifetimes.
+    """
+    predictions = []
+    for state in raw.states:
+        samples = []
+        for sample in state.samples:
+            artifacts = [artifact for artifact in scores.artifacts.samples
+                         if artifact.assembly == state.state and artifact.sample == sample.key
+                         and artifact.request_id == raw.request_id]
+            if not artifacts:
+                # Imported older Raw envelopes may lack a complete native view.
+                return bind_stored_sample_scores(copy(scores), raw.request_id, folds, raw.states, data)
+            if len(artifacts) != 1:
+                raise ValueError("Configured sample has ambiguous restored coordinate publications")
+            artifact, = artifacts
+            if (sample.coordinates is None or artifact.path.read_bytes() !=
+                    data.get(sample.coordinates.content, NATIVE_STRUCTURE_BYTES_CODEC)):
+                raise ValueError("Restored sample coordinates differ from the configured Raw")
+            records = tuple(record for owner in scores.scopes.values() for record in owner.native
+                            if record.subject == state.state and record.sample == sample.key
+                            and record.request_id == raw.request_id
+                            and record.producer == artifact.producer)
+            if not records or any(record.artifact != artifact for record in records):
+                raise ValueError("Restored native observations do not match their sample coordinates")
+            samples.append(SamplePrediction(sample.key, artifact.path, tuple(row.metric for row in records)))
+        predictions.append(StatePrediction(state.state, tuple(samples), state.selected))
+    core = CoreEvaluation(raw.request_id, copy(scores), tuple(predictions),
+                          tuple(receipt for state in raw.states for receipt in state.conditions))
+    return bind_sample_loss_evidence(core, observe_evaluation_inputs(folds))
 
 
 def require_configured_sample_queries(scores, data, *, request_id, plan, frozen_af3=None):

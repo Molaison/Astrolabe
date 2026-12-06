@@ -13,6 +13,7 @@ from astrolabe.selectors.frozen_reference import (
     frozen_references_active, paired_sample_sites, sample_selection_context as _sample_context,
 )
 from astrolabe.selectors.selection import AtomName
+from astrolabe.selectors.spec import resolve_selector_spec
 from astrolabe.selectors.utils import select
 from astrolabe.evaluators.scores import Confidence, confidence_scale
 
@@ -104,7 +105,11 @@ def _axis_indices(axis, size, context, polymer_labels, selected):
 
     def physical_order(site):
         if isinstance(site.position, AtomName):
-            return site.chain, 1, context.ligand_atom_ids[site]
+            atom = site.position
+            canonical = context.ligand_atom_ids.get(site)
+            identity = ((0, canonical) if canonical is not None else
+                        (1, atom.residue_number, atom.insertion_code, atom.component, atom.name))
+            return site.chain, 1, identity
         return site.chain, 0, site.position
 
     # Keep the native array unchanged. Gather each axis in physical label
@@ -120,7 +125,9 @@ def _select_sample_sites(spec, context, side):
         raise ValueError(f"{side}: {exc}") from exc
     if not selected:
         raise ValueError(f"{side} selected no sites")
-    if any(isinstance(site.position, AtomName) and site not in context.ligand_atom_ids for site in selected):
+    if resolve_selector_spec(spec).identity != "complex" and any(
+        isinstance(site.position, AtomName) and site not in context.ligand_atom_ids for site in selected
+    ):
         raise ValueError(f"{side}: selected ligand atom lacks explicit canonical identity")
     return selected
 
