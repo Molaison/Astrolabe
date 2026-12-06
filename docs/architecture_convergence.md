@@ -4610,3 +4610,27 @@ the commands reuse `15_cpu_task.yaml` and the existing a13 container with
 `+search.execution.score_startup_timeout_s=120`, then the same output with
 `search.resume=true` and the deadline set to `240`. This is a CPU
 completed-resume control, not GPU or interrupted-recovery qualification.
+
+### Declared covalent sources for guided proposals (Astrolabe-4o9.2)
+
+`main@f10a32ce`, `7cfc3fa7`, `561408eb`, and `4ae1e373` bind the
+explicitly declared chemical topology, original coordinates and USER_CCD to
+the retained structure source. Required declarations are preserved; unsupported
+optional declarations and non-integral residue numbers fail before dispatch.
+Startup and the consumer verify the approved inputs, including removal of an
+already approved declaration. Bonds are never inferred from distances. The
+guided MPNN consumes a protein projection; this does **not** mean the neural
+network conditions on the bond graph.
+
+An independent review identified three initial P1 failures; the author fixed
+them and the reviewer rechecked the final version. On integrated main the real
+BL1 CPU proposal, seed 20261118, completed two 20-sample rounds and 61 edits;
+initial/final sequences, budget, seed, telemetry and status matched the frozen
+reviewed run. Cys13 and the ZBV ligand were preserved. The actual model request
+is a software qualification, not an additional scientific observation. Source
+identity, original CCD, negative startup/changed-input controls and detailed
+limits are recorded in
+`/tmp/astrolabe-4o9-declared-covalent-evidence/45_independent_recheck.md`;
+the integrated run is under `runs/50_integrated_main` in the same evidence
+directory. Full resolved-config capture, general search/recovery, RFD4 and GPU
+remain unqualified; historical inputs and prior failures are retained.
