@@ -94,6 +94,119 @@ def _historical_search_settings(cfg):
     return settings, dict(algorithm=search.algorithm)
 
 
+def _reject_unverifiable_rna(source, rows, data, verify, checkpoint):
+    """Diagnose legacy RNA evidence without granting it an export contract.
+
+    RNA prepared/v1 commits an opaque protocol key, not its original config,
+    source and asset manifests. A live config or a ranking CSV beside a model
+    cannot replace those committed identities or absent native SampleKeys.
+    Never call the RNA runner, reconstruct an execution owner, or reinterpret
+    this as permission to resume with today's source.
+    """
+    config_path = source / "04_config.yaml"
+    if not config_path.is_file():
+        config_path = source / "config.yaml"
+    has_prepared = ("checkpoint", "rna/prepared") in rows
+    if not config_path.is_file():
+        if has_prepared:
+            raise ContractConflict("RNA finalization: original RNA configuration is missing")
+        return
+    cfg = OmegaConf.load(config_path)
+    if cfg.get("search", {}).get("algorithm") != "rna_beam" and not has_prepared:
+        return
+    from astrolabe.rna_beam import _RNA_PREPARED_CODEC
+    from astrolabe.rna_prepared import (
+        RNA_PREPARED_CODEC, RNA_PROVENANCE_CODEC, read_rna_prepared,
+    )
+    from .native_refinement_runtime import RawPredictionReceipt
+    from .native_scores import restore_scores
+
+    data.register(_RNA_PREPARED_CODEC)
+    data.register(RNA_PREPARED_CODEC)
+    data.register(RNA_PROVENANCE_CODEC)
+    if not has_prepared:
+        raise ContractConflict("RNA finalization: committed prepared provenance is missing")
+    prepared = checkpoint("rna/prepared")
+    modern = _blob(rows["checkpoint", "rna/prepared"]).codec == RNA_PREPARED_CODEC.identity
+    if modern:
+        cold_prepared, _, _ = read_rna_prepared(source)
+        if cold_prepared != prepared:
+            raise ContractConflict("RNA finalization: prepared index/journal mismatch")
+    contract = rows.get(("meta", "contract"))
+    if (not isinstance(contract, dict)
+            or contract.get("revision") != prepared.protocol.digest
+            or contract.get("journal_version") != 1):
+        raise ContractConflict("RNA finalization: prepared/journal protocol mismatch")
+    control = checkpoint("control/state")
+    state = verify(control.state)
+    if (not isinstance(state, BranchingState) or not state.finished
+            or state.stop_reason != "evaluation_budget"
+            or control.request is not None or control.rng is None
+            or state.pending or state.queued or state.batch or state.refused
+            or state.next_evaluation != len(state.records)
+            or len(state.records) != cfg.search.get(
+                "max_evaluations", (cfg.search.get("policy") or {}).get("max_evaluations"))):
+        raise ContractConflict("RNA finalization: no drained evaluation-budget checkpoint")
+    by_id = {member.id: member for member in state.records}
+    if (set(by_id) != set(range(state.next_evaluation))
+            or any(by_id.get(member.id) != member for member in state.frontier)):
+        raise ContractConflict("RNA finalization: ambiguous committed members/frontier")
+
+    predictions = {}
+    sample_gaps = []
+    completed = 0
+    for (kind, name), row in rows.items():
+        if kind == "checkpoint" and name.startswith("control/issued/"):
+            if ("checkpoint", name.replace("control/issued/", "control/result/", 1)) not in rows:
+                raise ContractConflict(f"RNA finalization: unresolved control issue {name}")
+        if kind != "attempt":
+            continue
+        if row.get("status") != "completed" or row.get("result") is None or row.get("rng") is None:
+            raise ContractConflict(f"RNA finalization: unresolved native attempt {name}")
+        for field in ("key", "inputs", "request", "result", "before", "rng"):
+            verify(_blob(row[field]))
+        for reference in row["references"]:
+            verify(_blob(reference))
+        completed += 1
+        if row.get("boundary") != "predict":
+            continue
+        request = verify(_blob(row["request"]))
+        raw = verify(_blob(row["result"]))
+        if (not isinstance(raw, RawPredictionReceipt)
+                or raw.job != request.job or request.protocol != prepared.protocol
+                or raw.job.seed != cfg.seed or raw.job.id in predictions
+                or raw.job.id not in by_id):
+            raise ContractConflict("RNA finalization: conflicting prediction request/candidate")
+        member = verify(by_id[raw.job.id].value)
+        if member.candidate != raw.candidate:
+            raise ContractConflict("RNA finalization: prediction/member candidate mismatch")
+        # This codec checks the original coordinate bytes. preserve_paths=True
+        # reads only; it must never relocate files into the historical run.
+        scores = restore_scores(raw.scores, data, source, preserve_paths=True)
+        predictions[raw.job.id] = raw
+        if (not scores.artifacts.samples or not scores.artifacts.selected_predictions
+                or any(origin.request_id is None for origin in scores.origins.values())):
+            sample_gaps.append(raw.job.id)
+    if set(predictions) != set(by_id):
+        raise ContractConflict("RNA finalization: missing required completed predictions")
+
+    sample_detail = (f"; evaluations {sorted(sample_gaps)} lack committed native request/sample "
+                     "and selected-prediction bindings" if sample_gaps else "")
+    reason = (
+        "prepared/v2 proves original preparation, but RNA journal/measurement "
+        "conversion is outside the configured-refinement export contract"
+        if modern else
+        "prepared/v1 retains only an opaque protocol; trusted original "
+        "config/source/asset identity manifests are not persisted"
+    )
+    raise ContractConflict(
+        f"RNA read-only finalization BLOCKED ({completed} completed calls, "
+        f"{len(by_id)} evaluations): " + reason
+        + sample_detail + ". Ranking CSVs and present-day files cannot supply missing "
+        "committed provenance. No derivative output was written; source state is unchanged."
+    )
+
+
 def _validate(source, output, connection):
     rows = {(kind, name): json.loads(value) for kind, name, value in
             connection.execute("SELECT kind,name,value FROM records")}
@@ -111,6 +224,7 @@ def _validate(source, output, connection):
     def checkpoint(name):
         return verify(_blob(rows["checkpoint", name]))
 
+    _reject_unverifiable_rna(source, rows, data, verify, checkpoint)
     config_path = source / "config.yaml"
     config_sha256 = _sha256(config_path)
     provenance = json.loads((source / "provenance.json").read_text())

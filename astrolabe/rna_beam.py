@@ -4,6 +4,12 @@ Search control is the generic branching coordinator. This module validates
 the archived RNA protocol, supplies native proposal/evaluation/measurement
 callbacks, and projects completed branch records into the historical output
 files. It contains no search loop or second budget/frontier owner.
+
+``search.prepare_only`` is a boolean execution control (default false). True
+persists model-free preparation and returns without a final Beam. Its artifacts
+are readable through ``rna_prepared.read_rna_prepared``; they are not a native
+execution-resume checkpoint. Remote AF3 services and unverified daemon runtime
+changes are outside this local prepared contract.
 """
 
 from __future__ import annotations
@@ -26,7 +32,7 @@ from astrolabe.design.legacy import (
 from astrolabe.design.repeats import RepeatRun
 from astrolabe.design.owner import scientific_session
 from astrolabe.design.store import DataclassCodec
-from astrolabe.design.types import Blob, Key, key_for
+from astrolabe.design.types import Blob, Key
 
 
 @dataclass(frozen=True)
@@ -470,6 +476,7 @@ def _rna_scientific_config(
     max_evaluations: int,
     objective_weights,
     initialization: str,
+    proposal_batch_size: int,
 ) -> dict:
     from omegaconf import OmegaConf
 
@@ -504,6 +511,7 @@ def _rna_scientific_config(
         "proposals_per_parent": proposals_per_parent,
         "max_evaluations": max_evaluations,
         "max_proposal_requests": proposal_request_budget,
+        "proposal_batch_size": proposal_batch_size,
         "objective_weights": objective_weights,
         "initialization": initialization,
     }
@@ -527,9 +535,61 @@ def _selected_mapping(value) -> dict:
     return dict(value) if isinstance(value, Mapping) else {}
 
 
+def _validate_rna_af3_context(effective) -> dict[str, str]:
+    """Keep parent source/asset manifests within their attested local context."""
+    import os
+    import sys
+    from astrolabe.component_contracts import af3_service_socket
+    from astrolabe.evaluators.utils import _execution_controls
+    from astrolabe.model_daemon import DaemonSpec
+    from astrolabe.model_execution import execution_directory
+    from astrolabe.provider_runtime import _provider_config
+
+    if af3_service_socket(effective.get("service_socket")):
+        raise ValueError(
+            "RNA prepared provenance requires local AF3 execution; "
+            "a local source/assets manifest cannot attest the remote service owner"
+        )
+    mode, options = _execution_controls(copy.deepcopy(effective))
+    if mode.value != "daemon":
+        return dict(mode=mode.value)  # The factory ignores child-only options.
+    # Do not resolve interpreter symlinks: distinct virtual environments can
+    # point at the same binary while importing different packages.
+    if str(options.get("python_bin") or sys.executable) != sys.executable:
+        raise ValueError(
+            "RNA prepared provenance cannot attest AF3 execution_python_bin; "
+            "use the current interpreter or omit this override"
+        )
+    if any(value != os.environ.get(key) for key, value in (options.get("env") or {}).items()):
+        raise ValueError(
+            "RNA prepared provenance cannot attest AF3 execution_env changes; "
+            "omit overrides that differ from the current environment"
+        )
+    spec = DaemonSpec("alphafold3", "", {}, env=options.get("env"))
+    if _provider_config(spec) is not None:
+        raise ValueError(
+            "RNA prepared provenance cannot attest an AF3 runtime provider; "
+            "use the default local runtime without an AF3 provider"
+        )
+    child_cwd = Path(execution_directory(options.get("cwd")))
+    if child_cwd != Path(execution_directory()):
+        raise ValueError(
+            "RNA prepared provenance cannot attest AF3 execution_cwd changes; "
+            "use the default execution directory or omit this override"
+        )
+    if (not Path(str(effective.model_dir)).is_absolute()
+            and child_cwd != Path.cwd().resolve()):
+        raise ValueError(
+            "RNA prepared provenance cannot bind relative AF3 model_dir across "
+            "execution directories; use an absolute model_dir"
+        )
+    return dict(mode=mode.value, python_bin=sys.executable, cwd=str(child_cwd))
+
+
 def _rna_selection_projection(
     scientific_config,
     *,
+    config_root,
     evaluator_alias: str,
     mutator_alias: str,
 ):
@@ -538,7 +598,20 @@ def _rna_selection_projection(
     This copy exists only while computing scientific and asset identities. It
     never replaces or writes the configuration used to construct native models.
     """
+    from astrolabe.component_config import merge_component_config
     from omegaconf import OmegaConf, open_dict
+
+    # Every factory resolves against the original root. Resolve all selected
+    # components before changing defaults OR the identity-only stage selection.
+    resolved = []
+    for family, alias, default_key in (
+        ("mutator", mutator_alias, "NAMPNN"),
+        ("evaluator", evaluator_alias, "alphafold3"),
+    ):
+        section = config_root[family]
+        term = section[f"{family}_terms"][alias]
+        effective = merge_component_config(section, default_key, term, family=family)
+        resolved.append((family, alias, default_key, effective))
 
     projection = OmegaConf.create(copy.deepcopy(scientific_config))
     projection._set_flag("allow_objects", True)
@@ -548,64 +621,47 @@ def _rna_selection_projection(
     default["evaluator"] = evaluator_alias
     stages["default"] = default
 
-    mutator = _selected_mapping(projection.get("mutator"))
-    nampnn = _selected_mapping(mutator.get("NAMPNN"))
-    if nampnn.get("checkpoint") in (None, "", "null", "None"):
-        # Resolve against the original configuration root before treating the
-        # value as a filesystem path.  The detached mapping retains OmegaConf
-        # interpolations, which otherwise become a relative literal here.
-        repo_path = _configured_path(OmegaConf.select(projection, "mutator.NAMPNN.repo_path"))
-        if repo_path is not None:
-            # Materialize the runner's actual default checkpoint in the
-            # identity-only projection. The real mutator config is unchanged.
-            nampnn["checkpoint"] = str(
-                repo_path / "models" / "design_model" / "s_19137.pt"
-            )
-    if nampnn:
-        mutator["NAMPNN"] = nampnn
-
     with open_dict(projection):
         projection.stages = stages
-        if mutator:
-            projection.mutator = mutator
+    for family, alias, default_key, effective in resolved:
+        section = projection[family]
+        if family == "mutator":
+            repo_path = _configured_path(effective.get("repo_path"))
+            if repo_path is None:
+                raise ValueError("Selected RNA NA-MPNN repo_path is required")
+            checkpoint = effective.get("checkpoint")
+            checkpoint = (repo_path / "models" / "design_model" / "s_19137.pt"
+                          if checkpoint is None else Path(str(checkpoint)).expanduser())
+            if not checkpoint.is_absolute():
+                checkpoint = repo_path / checkpoint
+            if not checkpoint.is_file():
+                raise FileNotFoundError(f"Selected RNA NA-MPNN checkpoint is not a file: {checkpoint}")
+            effective.repo_path = str(repo_path)
+            effective.checkpoint = str(checkpoint.resolve())
+        else:
+            context = _validate_rna_af3_context(effective)
+            with open_dict(effective):
+                effective.execution_mode = context["mode"]
+                if context["mode"] == "daemon":
+                    effective.execution_python_bin = context["python_bin"]
+                    effective.execution_cwd = context["cwd"]
+        with open_dict(section):
+            section[default_key] = effective
+            section[f"{family}_terms"] = {alias: {"_type": str(effective._type)}}
     return projection
-
-
-def _rna_selected_scientific_identity(
-    scientific_config,
-    *,
-    evaluator_alias: str,
-    mutator_alias: str,
-) -> Key:
-    from astrolabe.design.configured_refinement import _scientific_config_payload
-
-    payload = _scientific_config_payload(
-        _rna_selection_projection(
-            scientific_config,
-            evaluator_alias=evaluator_alias,
-            mutator_alias=mutator_alias,
-        )
-    )
-    return key_for(("astrolabe.rna-beam.selected-config/v1", payload))
 
 
 def _rna_resource_content(
     scientific_config,
     *,
-    evaluator_alias: str,
-    mutator_alias: str,
-) -> Key:
+    projection,
+) -> tuple[dict, tuple]:
     from astrolabe.design.configured_refinement import (
-        _asset_manifest_identity,
+        _asset_manifest_record,
         _selected_asset_manifest,
     )
     from astrolabe.design.portable_native_builder import content_manifest
 
-    projection = _rna_selection_projection(
-        scientific_config,
-        evaluator_alias=evaluator_alias,
-        mutator_alias=mutator_alias,
-    )
     manifest = _selected_asset_manifest(projection)
     if not manifest.complete:
         details = [
@@ -635,16 +691,10 @@ def _rna_resource_content(
         if path is not None:
             supplemental_paths[f"inputs/homologies/{role}"] = path
     supplemental = content_manifest(supplemental_paths, prefix="asset")
-    return key_for(
-        (
-            "astrolabe.rna-beam.resources/v2",
-            _asset_manifest_identity(manifest),
-            key_for(("astrolabe.rna-beam.inputs/v1", supplemental)),
-        )
-    )
+    return _asset_manifest_record(manifest), supplemental
 
 
-def _rna_source_content():
+def _rna_source_content(selected_config):
     from astrolabe.app import _load_run_module
     from astrolabe.design.portable_native_builder import source_manifest
 
@@ -690,10 +740,11 @@ def _rna_source_content():
             "source/utils/base": root / "utils" / "base.py",
             "source/argparser": root / "argparser.py",
         },
+        args=selected_config,
     )
 
 
-def _rna_protocol(
+def _rna_provenance(
     args,
     *,
     seed: int,
@@ -706,7 +757,12 @@ def _rna_protocol(
     mutator_alias: str,
     requested_oligo: str,
     oligo: str,
-) -> Key:
+    proposal_batch_size: int,
+):
+    from astrolabe.design.configured_refinement import _scientific_config_payload
+    from astrolabe.design.portable_native_builder import _selected_scientific_payload
+    from astrolabe.rna_prepared import RNAProvenance
+
     scientific_config = _rna_scientific_config(
         args,
         seed=seed,
@@ -715,46 +771,29 @@ def _rna_protocol(
         max_evaluations=max_evaluations,
         objective_weights=objective_weights,
         initialization=initialization,
+        proposal_batch_size=proposal_batch_size,
     )
-    config_identity = key_for(
-        (
-            "astrolabe.rna-beam.scientific-config/v2",
-            scientific_config,
-            _rna_selected_scientific_identity(
-                scientific_config,
-                evaluator_alias=evaluator_alias,
-                mutator_alias=mutator_alias,
-            ),
-        )
+    projection = _rna_selection_projection(
+        scientific_config, config_root=args,
+        evaluator_alias=evaluator_alias, mutator_alias=mutator_alias,
     )
-    source_identity = key_for(
-        ("astrolabe.rna-beam.source/v1", _rna_source_content())
+    assets, inputs = _rna_resource_content(
+        scientific_config, projection=projection,
     )
-    resource_identity = key_for(
-        (
-            "astrolabe.rna-beam.resources/v2",
-            _rna_resource_content(
-                scientific_config,
-                evaluator_alias=evaluator_alias,
-                mutator_alias=mutator_alias,
-            ),
-        )
-    )
-    return key_for(
-        (
-            "astrolabe.rna-beam/v2",
-            config_identity,
-            source_identity,
-            resource_identity,
-            seed,
-            beam_width,
-            proposals_per_parent,
-            max_evaluations,
-            objective_weights,
-            initialization,
-            requested_oligo,
-            oligo,
-        )
+    return RNAProvenance(
+        scientific_config=scientific_config,
+        selected_config=_scientific_config_payload(projection),
+        selected_components=_selected_scientific_payload(projection),
+        sources=_rna_source_content(projection),
+        assets=assets,
+        inputs=inputs,
+        controls=dict(
+            seed=seed, beam_width=beam_width, proposals_per_parent=proposals_per_parent,
+            max_evaluations=max_evaluations, objective_weights=objective_weights,
+            initialization=initialization, requested_oligo=requested_oligo, oligo=oligo,
+            evaluator_alias=evaluator_alias, mutator_alias=mutator_alias,
+            proposal_batch_size=proposal_batch_size,
+        ),
     )
 
 
@@ -783,7 +822,7 @@ def _validate_archived_search(cfg):
         "algorithm", "policy", "width", "proposals_per_parent",
         "max_evaluations", "measurement", "initialization", "start",
         "archived_starts", "archived_start", "objective_weights", "summary_format",
-        "resume", "max_proposal_requests",
+        "resume", "max_proposal_requests", "prepare_only", "proposal_batch_size",
     }
     if unknown:
         raise ValueError(f"unsupported archived search fields: {sorted(unknown)!r}")
@@ -802,6 +841,8 @@ def _validate_archived_search(cfg):
     resume = search.get("resume", False)
     if type(resume) is not bool:
         raise ValueError("search.resume must be boolean")
+    if type(search.get("prepare_only", False)) is not bool:
+        raise ValueError("search.prepare_only must be boolean")
     proposal_request_budget = search.get("max_proposal_requests")
     if proposal_request_budget is not None and (
         type(proposal_request_budget) is not int
@@ -815,12 +856,15 @@ def _validate_archived_search(cfg):
         policy = {}
     if not hasattr(policy, "get"):
         raise TypeError("cfg.search.policy must be a mapping")
-    controls = {"width", "proposals_per_parent", "max_evaluations"}
+    controls = {"width", "proposals_per_parent", "max_evaluations", "proposal_batch_size"}
     if set(policy) - controls:
         raise ValueError("cfg.search.policy contains unsupported controls")
     for name in controls.intersection(search).intersection(policy):
         if search[name] != policy[name]:
             raise ValueError(f"conflicting cfg.search.{name} and policy.{name}")
+    batch_size = search.get("proposal_batch_size", policy.get("proposal_batch_size", 1))
+    if type(batch_size) is not int or batch_size < 1:
+        raise ValueError("cfg.search proposal_batch_size must be a positive integer")
 
 
 def run_rna_beam(
@@ -903,10 +947,15 @@ def run_bivalent_rna_beam(
 @scientific_session
 def _run_rna_scientific_composition(
     cfg, *, out_dir, seed, beam_width, proposals_per_parent, max_evaluations,
-    objective_weights, persisted_config=None, resume: bool = False,
+    objective_weights, persisted_config=None, resume: bool = False, prepare_only: bool = False,
+    proposal_batch_size: int = 1,
 ) -> dict:
     if type(resume) is not bool:
         raise TypeError("resume must be boolean")
+    if type(prepare_only) is not bool:
+        raise TypeError("prepare_only must be boolean")
+    if type(proposal_batch_size) is not int or proposal_batch_size < 1:
+        raise ValueError("proposal_batch_size must be a positive integer")
     bivalent = objective_weights is not None
     if type(proposals_per_parent) is not int or proposals_per_parent < 1:
         raise ValueError("proposals_per_parent must be a positive integer")
@@ -954,6 +1003,10 @@ def _run_rna_scientific_composition(
     from astrolabe.evaluators.utils import construct_evaluators
     from astrolabe.mutators.base import build_mutators
     from astrolabe.utils.base import construct_standard_input
+    from astrolabe.rna_prepared import (
+        RNAPreparedCheckpoint, RNA_PREPARED_CODEC, RNA_PROVENANCE_CODEC,
+        prepared_index, publish_rna_prepared, read_rna_prepared,
+    )
 
     run_module = _load_run_module()
 
@@ -981,7 +1034,15 @@ def _run_rna_scientific_composition(
             args.seqs.A = _normalize_bivalent_sequence_statement(str(args.seqs.A))
     requested_oligo = selection["requested_oligo"]
     oligo = selection["oligo"]
-    protocol = _rna_protocol(
+    if resume:
+        # V1 has no original manifests; present-day files cannot fill that gap.
+        read_rna_prepared(output)
+        if not (output / "01_evaluations.jsonl").is_file():
+            raise ContractConflict(
+                "RNA preparation-only artifacts support cold provenance reads, "
+                "not execution resume; select a fresh output for a native run"
+            )
+    provenance = _rna_provenance(
         args,
         seed=seed,
         beam_width=beam_width,
@@ -993,7 +1054,9 @@ def _run_rna_scientific_composition(
         mutator_alias=mutator_alias,
         requested_oligo=requested_oligo,
         oligo=oligo,
+        proposal_batch_size=proposal_batch_size,
     )
+    protocol = provenance.protocol
 
     if resume:
         if not output.is_dir():
@@ -1014,7 +1077,8 @@ def _run_rna_scientific_composition(
     args.raw_model_results_dir.mkdir(exist_ok=resume)
     framework = output / ".framework"
     data = DataStore(framework / "data")
-    data.register(_RNA_PREPARED_CODEC)
+    data.register(RNA_PREPARED_CODEC)
+    data.register(RNA_PROVENANCE_CODEC)
     runtime = Runtime(
         root=framework,
         data=data,
@@ -1033,6 +1097,8 @@ def _run_rna_scientific_composition(
                 "measurement": "bivalent_geometry" if bivalent else "confidence",
                 "initialization": initialization,
                 "resume": resume,
+                "prepare_only": prepare_only,
+                "proposal_batch_size": proposal_batch_size,
             }
             if bivalent:
                 persisted_config.search.objective_weights = objective_weights
@@ -1049,7 +1115,7 @@ def _run_rna_scientific_composition(
     if not resume:
         OmegaConf.save(persisted_config, output / "04_config.yaml")
 
-    prepared = runtime.load("rna/prepared", _RNA_PREPARED_CODEC)
+    prepared = runtime.load("rna/prepared", RNA_PREPARED_CODEC)
     if resume and prepared is None:
         raise ContractConflict(
             "RNA durable resume has no prepared checkpoint"
@@ -1102,15 +1168,28 @@ def _run_rna_scientific_composition(
     else:
         initial_candidate = translation.candidate
         candidate_ref = data.put(initial_candidate, design_codec)
-        runtime.save(
-            "rna/prepared",
-            _RNAPreparedCheckpoint(
+        publish_rna_prepared(
+            runtime,
+            RNAPreparedCheckpoint(
                 protocol,
                 candidate_ref,
                 rng_before,
                 runtime._capture_rng(),
+                data.put(provenance, RNA_PROVENANCE_CODEC),
             ),
-            _RNA_PREPARED_CODEC,
+        )
+    stored_prepared, _, stored_candidate = read_rna_prepared(output)
+    if stored_prepared != runtime.load("rna/prepared", RNA_PREPARED_CODEC):
+        raise ContractConflict("RNA prepared index differs from its native checkpoint")
+    if prepare_only:
+        # Preparation stops before constructing the lazy model owner. No
+        # evaluation/proposal budget is consumed and no final Beam is emitted.
+        runtime.close()
+        return dict(
+            state="prepared", out_dir=str(output), protocol=protocol.digest,
+            candidate_id=stored_candidate.identity.digest,
+            prepared_index=str(prepared_index(output)),
+            evaluations=0, proposals=0, prepare_only=True,
         )
     aliases = {
         alias: variable
@@ -1226,14 +1305,15 @@ def _run_rna_scientific_composition(
         )
     policy = BranchingPolicy(
         **_branching_policy_settings(beam_width, proposals_per_parent,
-                                     max_evaluations, proposal_request_budget),
+                                     max_evaluations, proposal_request_budget,
+                                     proposal_batch_size),
         seed=seed,
         evaluation_seed=seed,
         proposal_seed=proposal_seed,
         quota_mode="attempts",
         expansion="round_robin",
         pipeline=False,
-        immediate_evaluation=True,
+        immediate_evaluation=proposal_batch_size == 1,
         cap_error=True,
     )
 
@@ -1426,11 +1506,13 @@ def _archived_start_options(search, repeat, initialization):
     return archived_starts, archived_start
 
 
-def _branching_policy_settings(width, proposals_per_parent, max_evaluations, request_budget):
+def _branching_policy_settings(
+    width, proposals_per_parent, max_evaluations, request_budget, proposal_batch_size=1,
+):
     return dict(width=width, proposals_per_parent=proposals_per_parent,
                 max_evaluations=max_evaluations, proposal_cap=10 * max_evaluations,
                 proposal_request_budget=request_budget,
-                proposal_batch_size=1, evaluation_width=1)
+                proposal_batch_size=proposal_batch_size, evaluation_width=1)
 
 
 def _execution_selection(cfg):
@@ -1486,6 +1568,9 @@ def execution_plan_settings(cfg, *, repeat=None) -> dict:
         policy.get("max_evaluations"),
     )
     proposal_request_budget = search.get("max_proposal_requests")
+    proposal_batch_size = search.get(
+        "proposal_batch_size", policy.get("proposal_batch_size", 1),
+    )
     for name, value in (
         ("width", width),
         ("proposals_per_parent", proposals_per_parent),
@@ -1521,7 +1606,8 @@ def execution_plan_settings(cfg, *, repeat=None) -> dict:
     selection = _validate_static_inputs(cfg, bivalent=measurement == "bivalent_geometry")
 
     return dict(**_branching_policy_settings(width, proposals_per_parent,
-                                             max_evaluations, proposal_request_budget),
+                                             max_evaluations, proposal_request_budget,
+                                             proposal_batch_size),
                 measurement=measurement, initialization=initialization,
                 objective_weights=objective_weights,
                 **selection)
@@ -1557,11 +1643,12 @@ def run_configured_refinement(cfg, repeat: RepeatRun) -> dict:
         legacy_search["archived_start"] = archived_start
 
     from omegaconf import OmegaConf, open_dict
+    from astrolabe.component_config import merge_component_config
 
     with open_dict(translated):
-        if "search" in translated:
-            del translated.search
-        translated.beam_search = OmegaConf.create(legacy_search)
+        translated.seed = repeat.seed
+        translated.out_dir = str(repeat.output)
+        translated.raw_model_results_dir = str(repeat.output / "raw_model_results")
         if repeat.initial_sequence is not None:
             target = str(repeat.initial_sequence.get("target", ""))
             value = repeat.initial_sequence.get("value")
@@ -1572,11 +1659,27 @@ def run_configured_refinement(cfg, repeat: RepeatRun) -> dict:
             if translated.get("seqs") is None:
                 translated.seqs = {}
             translated.seqs[target] = value
+        # Keep the original root available until the selected factories have
+        # resolved their interpolations. The archived bridge removes search
+        # below, but must not change what those factories would consume.
+        for family, alias, default_key in (
+            ("mutator", controls["mutator"], "NAMPNN"),
+            ("evaluator", controls["evaluator"], "alphafold3"),
+        ):
+            section = translated[family]
+            effective = merge_component_config(
+                section, default_key, section[f"{family}_terms"][alias], family=family,
+            )
+            section[f"{family}_terms"][alias] = effective
+        if "search" in translated:
+            del translated.search
+        translated.beam_search = OmegaConf.create(legacy_search)
 
     objective_weights = controls["objective_weights"]
 
     output = repeat.output
     resume = search.get("resume", False)
+    prepare_only = search.get("prepare_only", False)
 
     persisted = copy.deepcopy(cfg)
     selected_start = None
@@ -1614,4 +1717,6 @@ def run_configured_refinement(cfg, repeat: RepeatRun) -> dict:
         objective_weights=objective_weights,
         persisted_config=persisted,
         resume=resume,
+        prepare_only=prepare_only,
+        proposal_batch_size=controls["proposal_batch_size"],
     )
