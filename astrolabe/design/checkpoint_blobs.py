@@ -105,6 +105,34 @@ def load(path, reference):
     return row[0] if row else None
 
 
+def existing(path, references):
+    """Return the references already committed in the packed object table."""
+    references = tuple(references)
+    if not references or not path.exists():
+        return set()
+    keys = [(reference.codec, reference.identity.digest) for reference in references]
+    found = set()
+    with _connect(path) as connection:
+        table = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='objects'"
+        ).fetchone()
+        if table is None:
+            return set()
+        # Stay below SQLite's host-parameter limit while batching lookups.
+        for start in range(0, len(keys), 400):
+            chunk = keys[start:start + 400]
+            values = ",".join("(?,?)" for _ in chunk)
+            parameters = [item for key in chunk for item in key]
+            found.update(connection.execute(
+                f"SELECT codec, digest FROM objects WHERE (codec, digest) IN (VALUES {values})",
+                parameters,
+            ))
+    return {
+        reference for reference in references
+        if (reference.codec, reference.identity.digest) in found
+    }
+
+
 def persist(path, objects):
     if not objects:
         return

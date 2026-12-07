@@ -504,6 +504,13 @@ class _DurableMember:
     directories: tuple[tuple[Path, tuple[int, int]], ...]
 
 
+@dataclass(frozen=True)
+class _CheckpointMember:
+    codec: Codec[Any]
+    compatibility: Any
+    children: tuple[Blob, ...]
+
+
 class DataStore:
     """Content-addressed storage with memory-only and optional durable modes."""
 
@@ -519,6 +526,8 @@ class DataStore:
         self._codecs: dict[str, Codec[Any]] = {}
         self._durable_members: OrderedDict[Blob, _DurableMember] = OrderedDict()
         self._durable_directories: OrderedDict[Path, tuple[int, ...]] = OrderedDict()
+        self._checkpoint_members: OrderedDict[Blob, _CheckpointMember] = OrderedDict()
+        self._checkpoint_scope: tuple[int, Path] | None = None
         self._durable_scope: tuple[int, Path] | None = None
         self.reuse_durable_closures = reuse_durable_closures
 
@@ -537,6 +546,8 @@ class DataStore:
     def _clear_durable_proofs(self) -> None:
         self._durable_members.clear()
         self._durable_directories.clear()
+        self._checkpoint_members.clear()
+        self._checkpoint_scope = None
         self._durable_scope = None
 
     def register(self, codec: Codec[Any]) -> Codec[Any]:
@@ -687,8 +698,11 @@ class DataStore:
             self._persist_references(references)
 
     def _persist_references(self, references: tuple[Blob, ...]) -> None:
-        if self.reuse_durable_closures and self._checkpoint_db is None:
-            self._persist_reusing(references)
+        if self.reuse_durable_closures:
+            if self._checkpoint_db is None:
+                self._persist_reusing(references)
+            else:
+                self._persist_checkpoint_reusing(references)
             return
 
         queue = list(references)
@@ -742,6 +756,85 @@ class DataStore:
                 os.fsync(descriptor)
             finally:
                 os.close(descriptor)
+
+    def _persist_checkpoint_reusing(self, references: tuple[Blob, ...]) -> None:
+        scope = (os.getpid(), self._checkpoint_db.absolute())
+        if scope != self._checkpoint_scope:
+            self._checkpoint_members.clear()
+            self._checkpoint_scope = scope
+        queue = deque(references)
+        seen: set[Blob] = set()
+        pending: dict[Blob, tuple[bytes, Codec[Any], Any, tuple[Blob, ...]]] = {}
+        checked = served = unsupported = 0
+
+        while queue:
+            reference = queue.popleft()
+            if reference in seen:
+                continue
+            seen.add(reference)
+            codec = self._codecs.get(reference.codec)
+            if codec is None:
+                self._checkpoint_members.pop(reference, None)
+                raise KeyError(f"cannot persist unknown codec {reference.codec!r}")
+            if getattr(codec, "persistent", True) is False:
+                self._checkpoint_members.pop(reference, None)
+                raise ValueError(
+                    "Process-local resources cannot be persisted, including through another value"
+                )
+            reusable = type(codec) in (JSONCodec, ArrayCodec, DataclassCodec)
+            if not reusable:
+                unsupported += 1
+                self._checkpoint_members.pop(reference, None)
+            compatibility = _codec_compatibility(codec) if reusable else None
+            proof = self._checkpoint_members.get(reference)
+            if proof is not None:
+                checked += 1
+                if codec is proof.codec and compatibility == proof.compatibility:
+                    served += 1
+                    self._checkpoint_members.move_to_end(reference)
+                    queue.extend(proof.children)
+                    continue
+                self._checkpoint_members.pop(reference, None)
+
+            encoded = self._load_bytes(reference)
+            if hashlib.sha256(encoded).hexdigest() != reference.identity.digest:
+                raise ValueError(
+                    f"content digest mismatch for {reference.codec}:"
+                    f"{reference.identity.digest}"
+                )
+            value = codec.decode(encoded)
+            children = codec.references(value)
+            if not isinstance(children, tuple) or any(
+                not isinstance(child, Blob) for child in children
+            ):
+                raise TypeError("codec.references() must return tuple[Blob, ...]")
+            pending[reference] = (encoded, codec, deepcopy(compatibility), children)
+            queue.extend(children)
+
+        existing = checkpoint_blobs.existing(self._checkpoint_db, tuple(pending))
+        written = {
+            reference: encoded
+            for reference, (encoded, _, _, _) in pending.items()
+            if reference not in existing
+        }
+        checkpoint_blobs.persist(self._checkpoint_db, written)
+
+        # Publish proof only after the packed transaction and parent-directory
+        # barrier succeed. Custom codecs remain fully revalidated every time.
+        for reference, (_, codec, compatibility, children) in pending.items():
+            if type(codec) not in (JSONCodec, ArrayCodec, DataclassCodec):
+                continue
+            self._checkpoint_members[reference] = _CheckpointMember(
+                codec, compatibility, children,
+            )
+            self._checkpoint_members.move_to_end(reference)
+        while len(self._checkpoint_members) > self._PROOF_LIMIT:
+            self._checkpoint_members.popitem(last=False)
+        event(
+            "datastore.persist.reuse", layout="sqlite", checked=checked,
+            served=served, miss=len(pending), existing=len(existing),
+            written=len(written), unsupported=unsupported, members=len(seen),
+        )
 
     def _persist_reusing(self, references: tuple[Blob, ...]) -> None:
         # Forks, root changes and cwd changes for relative roots start cold.
