@@ -5182,7 +5182,27 @@ evidence for these rows are the matrix above and `E/13_acceptance_summary.json`:
 Open owner: `Astrolabe-5nt` / SIF acceptance integrator, active on
 `codex/sif-clean-v2`. The remaining criterion is one separately authorized
 GPU0 no-wait run delivering exactly the four original seed/sample identities,
-nonempty unique coordinates and finite scores, with exit 0 and public native
-delivery/Structset receipts under the same 20 GiB contract. Available GPU0
+completed statuses, nonempty unique CIFs and finite pLDDT, pTM and ranking_score.
+Single-chain A ipTM is not applicable: native NaN/null must be preserved, while
+multi-chain ipTM must be finite. Exit 0 and public native delivery/Structset
+receipts remain required under the same 20 GiB contract. Available GPU0
 capacity is the next external dependency. This acceptance does not authorize
 another run or merging the still-unqualified full GPU workflow into main.
+
+Validator-only correction (2026-12-07, baseline `3b073bc3`):
+`scripts/validation/sif_af3_smoketest.py` uses the receipt's physical-chain state
+(`A` versus `AA`/`AB`) to allow explicitly present single-chain ipTM NaN/null
+without rewriting the receipt. Missing ipTM fields, infinity, failed/unsupported
+statuses, invalid identities and invalid coordinates still fail. No scientific
+configuration, image, weights, seeds, sample counts, resource budget or dispatch
+rule changed.
+
+CPU checks on `f102.hn.org`, Python 3.9.21 (`/xcf26/zpzeng/miniconda/bin/python`):
+`rtk proxy env PYTHONPYCACHEPREFIX=/tmp/zpzeng/sif-canary-pycache python -m py_compile
+scripts/validation/sif_af3_smoketest.py` passed. An inline `rtk proxy python -`
+AST/control check confirmed unchanged imports/CLI/dispatch outside the verifier
+against `3b073bc3` and passed 24 synthetic receipt controls through the actual
+`_verify_outputs` entry, including rejection cases; receipt contents stayed
+unchanged. These controls produced no scientific structures or scores.
+Full native GPU verification remains **BLOCKED**: the caller reports both GPU0
+and GPU1 occupied. This repair ran no build, GPU work, network access or pytest.

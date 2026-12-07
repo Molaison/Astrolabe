@@ -4,6 +4,8 @@ End-to-end smoke test: run AlphaFold3 evaluator inside the SIF.
 
 This requires AF3 model params to be available on the host and mounted to the
 container path used by `config/env_container.yaml` (default: /models/alphafold3).
+Single-chain ipTM is not applicable: preserve native NaN/null while requiring
+finite pLDDT, pTM and ranking_score. Multi-chain ipTM must be finite.
 """
 
 from __future__ import print_function
@@ -59,6 +61,9 @@ def _verify_outputs(run_dir):
         )
 
     structures = (run_dir / "structures").resolve()
+    # The v1 receipt state lists physical chain copies (e.g. A, AA or AB).
+    state = receipt.get("state")
+    single_chain = isinstance(state, str) and len(state) == 1
     seen = set()
     coordinates = set()
     required_metrics = ("residue_plddt", "ptm", "iptm", "ranking_score")
@@ -91,6 +96,11 @@ def _verify_outputs(run_dir):
         for name in required_metrics:
             metric = metrics.get(name) if isinstance(metrics, dict) else None
             values = metric.get("values") if isinstance(metric, dict) else None
+            if (name == "iptm" and single_chain and isinstance(metric, dict)
+                    and "values" in metric
+                    and (values is None or (type(values) is float and math.isnan(values)))):
+                # AF3 has no interface to score; leave the native value untouched.
+                continue
             if name != "residue_plddt":
                 values = [values]
             if (not isinstance(values, list) or not values
