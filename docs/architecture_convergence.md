@@ -4838,3 +4838,68 @@ PYTHONPATH=$PWD /xcf26/zpzeng/.local/bin/python3.12 verification/evaluator_unifi
 模拟旧 CPU context manager 吞掉 release 异常，验证 owner 仍从 lease 状态恢复
 `BrokerClosed`、隔离且不重试；另直接调用原生 `Lease.__exit__` 验证其保留
 `finish_error` 并传播异常。以上是受控代码路径证据，不是 broker/GPU 资格认证。
+
+## AF3 SIF final GPU capacity check (2026-12-07)
+
+**BLOCKED：GPU0、GPU1 均不满足原定 20 GiB 即时准入条件；本次没有启动 AF3。**
+2026-12-07 22:31:55（Asia/Hong_Kong），f102 的一次 `nvidia-smi`
+检查得到以下结果。显存数据是检查时的快照，不代表持续可用容量。
+
+| 物理设备 | UUID | 空闲 MiB | 已有计算进程 PID / 显存 MiB | GPU 利用率 |
+| --- | --- | ---: | --- | ---: |
+| GPU0 | `GPU-b3a1062e-f48d-03e4-a705-8a783a7f7192` | 7,907 | 261876 / 16,210 | 97% |
+| GPU1 | `GPU-30d927cc-acb0-e77b-3b40-57758b615824` | 7,907 | 264631 / 16,210 | 95% |
+
+两卡均为 RTX 3090，报告总显存 24,576 MiB。每卡空闲容量距原定
+20,480 MiB 尚差 12,573 MiB，且均有冲突计算进程。因此未选择设备，未调用
+canary、容器、模型加载或 runtime admission；没有排队、等待、抢占、增加预算
+或重发。没有新 AF3 forward、OOM 或 unknown issued work。
+
+证据目录（`E`）：
+`/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-sif-7bf9fa4d/20261207T120453Z/final_gpu_20261207T143155Z`。
+`E/01_gpu_snapshot.*` 保存本次实际检查命令、exit 0、GPU/进程 CSV
+及采集限制；工具合并 stdout/stderr，未单独采集 stderr。
+`E/03_resource_decision.json` 记录不派发决定、冻结条件和四个未启动样本。
+未伪造 native `admission.jsonl`、canary exit 或 `core_evaluation.json`。
+
+冻结对象与原始证据：
+
+- SIF：同一父目录 `04_rebuild/astrolabe-af3-7bf9fa4d.sif`，
+  4,230,955,008 bytes；镜像源码 `7bf9fa4dd10b74607e2a87a0263275968851a728`。
+- 指定工作树：`/tmp/zpzeng/worktrees/astrolabe-sif-clean`，实际 HEAD
+  `3b073bc35db47faa1f9ab4ee49f392a420a3d90e`；较镜像源码仅增加既有验收文档。
+- 原配置 `config/af3_explicit_core.yaml`，输入序列 `ACDEFGHIKLMNPQRSTVWY`，
+  RNG seeds 17/18，每 seed 2 samples，1 recycle，单卡单请求、20 GiB、no-wait。
+- 原权重 `/xcfhome/pubdata/folding/alphafold3/models/af3.bin`。
+  原镜像环境 `XLA_PYTHON_CLIENT_PREALLOCATE=false`；本次未启动容器，
+  未设置外部 `PYTHONPATH`、overlay，也未使用网络、Slurm 或 pytest。
+- `E/02_*` 留存原配置及前次命令/环境引用；标为 `not_executed` 的命令本次未执行。
+  既有 build/clean import/CPU PASS 引用同父目录 `05_final_acceptance`，本次未重验，
+  不计入 GPU 结果，也不混入旧镜像的 partial-forward 记录。
+
+本次计划 4 个样本，完成 0，科学失败样本 0，未启动/缺失 4，排除 0；
+已派发且终态 unknown 的请求为 0。seed 17 与 seed 18 各两个样本均未执行，
+实际 runtime sample 坐标与分数未产生。新增结构 0、带分数样本 0；
+没有可供读取的 `core_evaluation.json` 或可供 Structset 入库的新交付。
+本次新增 GPU allocation、job、lease、常驻模型进程均为 0，无遗留等待任务。
+
+| 适用 ID | 状态 | 实际证据与边界 |
+| --- | --- | --- |
+| C3 | BLOCKED | `E/01_gpu_snapshot.*`：两张卡均不足 20,480 MiB 且有计算进程；未启动 native admission。 |
+| E2, E3, E8 | PASS | `E/03_resource_decision.json`：四个计划样本完整保留，冻结镜像/配置/seed/预算及前次证据可追溯；不混批、不虚构科学结果。 |
+| E7 | BLOCKED | 本次未派发，无结构/分数可交付或入库；未创建空 batch 冒充结果。 |
+| F1, F4, F6 | PASS | 沿用 `Astrolabe-5nt` 与本 ledger；CONTEXT 导航、证据、未验边界和下一依赖一并更新。 |
+| F2 | PASS | 既有 `codex/sif-clean-v2` 继续 active，保留原 HEAD；仅验收记录提交本地 main，不合入未验收 SIF 实现。 |
+| F3 | PASS | `git diff --check`、本次两份文档的 scoped diff；SIF/运行产物不入 Git，原有 `vendor/protenix` 改动保持不变。 |
+| F5 | BLOCKED | 实际 `nvidia-smi` 资源检查完成；四样本真实 AF3/GPU、坐标及分数验收未运行。 |
+| G4, G5, G6 | PASS | 无等待/抢占/重发、零派发和零 unknown；BLOCKED 与未执行结果分开记录。 |
+
+全部清单 ID 的适用性、命令、输入、环境、状态和限制见
+`E/05_engineering_acceptance.tsv`；文档检查及提交回执同存 `E`。
+未涉及实现修改、性能比较、模型替换、故障恢复或独立结构分析的条目标为 N/A，
+不将本次资源检查升级为安装或科学验收通过。
+
+持久 owner：`Astrolabe-5nt` / SIF acceptance integrator。完整 GPU 验收仍 BLOCKED。
+后续需另获授权，且 GPU0 或 GPU1 即时空闲至少 20,480 MiB、无冲突进程时，
+才可执行一次相同 SIF/配置/权重/seed 的四样本 canary，核对真实样本坐标、
+结构和有限分数。此次授权在本次资源检查停止；未留下自动重试或后台监控。

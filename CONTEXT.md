@@ -1,6 +1,6 @@
 # Project Context
 
-Updated: 2026-12-06
+Updated: 2026-12-07
 
 ## Goal And Success Criteria
 
@@ -34,6 +34,12 @@ Keep scientific inputs, seeds, budgets and model identity explicit. Runtime setu
 and import validation do not authorize or replace inference acceptance.
 
 ## Task Tracker And Evidence Locations
+
+AF3 SIF acceptance remains owned by `Astrolabe-5nt`. The
+[final local GPU capacity check](docs/architecture_convergence.md#af3-sif-final-gpu-capacity-check-2026-12-07)
+links the frozen candidate, four-sample contract and durable evidence. Source
+branch `codex/sif-clean-v2` remains active pending GPU acceptance; this record
+does not integrate its unqualified SIF implementation into `main`.
 
 Implementation evidence and open boundaries are maintained in
 [the implementation ledger](docs/architecture_convergence.md). Installation
