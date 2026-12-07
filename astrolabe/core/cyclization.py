@@ -163,6 +163,15 @@ def parse_cyclization(cyclization_cfg: Any) -> CyclizationSpec | None:
             raise ValueError(f"cyclization.bonds[{idx}] must have keys: a, b")
         a = _as_mapping(bcfg["a"])
         b = _as_mapping(bcfg["b"])
+        for endpoint_name, endpoint in (("a", a), ("b", b)):
+            for field in ("proto", "pos", "atom"):
+                value = endpoint.get(field)
+                if value is None or (field != "pos" and (
+                    not isinstance(value, str) or not value.strip()
+                )):
+                    raise ValueError(
+                        f"cyclization.bonds[{idx}].{endpoint_name} endpoint missing valid {field}"
+                    )
         bonds.append(
             CyclizationBond(
                 a=CyclizationAtomRef(

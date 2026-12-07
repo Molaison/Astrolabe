@@ -358,9 +358,21 @@ def validate_declared_source_config(cfg, evaluators, mutators, stages, *, record
                if str(kind).lower() == "generated_structure"}
     if not sources:
         return []
-    condition_fields = ("covalent_bonds", "cyclization", "binding_site", "chai_restraints",
+    condition_fields = ("covalent_bonds", "binding_site", "chai_restraints",
                         "protenix_constraint", "dynamic_binding_site_enabled")
-    if not any(cfg.get(field) for field in (*condition_fields, "nonstandard_residues", "user_ccd")):
+    # Cyclization can also describe bonds solely for measurement. Match the
+    # input projection's per-bond signal modes: a measurement-only bond does
+    # not become a prediction condition or require a covalent source binding.
+    from astrolabe.core.cyclization import parse_cyclization
+
+    cyclization = parse_cyclization(cfg.get("cyclization"))
+    has_cyclic_signal = cyclization is not None and any(
+        (bond.signal_mode or cyclization.signal_mode) != "none"
+        for bond in cyclization.bonds
+    )
+    if not has_cyclic_signal and not any(
+        cfg.get(field) for field in (*condition_fields, "nonstandard_residues", "user_ccd")
+    ):
         return []
     from astrolabe.configuration import selects_proposal_only
 
