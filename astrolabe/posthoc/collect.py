@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import tarfile
@@ -14,8 +15,11 @@ from omegaconf import OmegaConf
 from astrolabe.posthoc.db import (
     commit_collection,
     get_collection_receipt,
+    get_meta,
     merge_out_roots,
     owned_db,
+    require_record_schema,
+    set_meta,
 )
 from astrolabe.posthoc.derive import (
     derive_af3,
@@ -28,6 +32,7 @@ from astrolabe.posthoc.io_utils import (
     chain_order_from_structure,
     file_signature,
     index_structures,
+    iter_scores_csv_rows,
     parse_scores_csv,
     scan_run_dirs,
 )
@@ -41,7 +46,7 @@ class MissingRequiredMetricsError(RuntimeError):
     pass
 
 
-_COLLECTION_DERIVATION_VERSION = 4
+_COLLECTION_DERIVATION_VERSION = 6
 _ALIAS_METRIC_EXACT_EXCLUDES = {
     "task",
     "run",
@@ -165,9 +170,9 @@ def _normalize_out_roots(
     return ordered
 
 
-def _collection_context(*, binder_chain: str, target_chain: str) -> Dict[str, Any]:
+def _collection_context(*, binder_chain: str, target_chain: str, assessment_rows: bool = False) -> Dict[str, Any]:
     return {
-        "derivation_version": _COLLECTION_DERIVATION_VERSION,
+        "derivation_version": _COLLECTION_DERIVATION_VERSION if assessment_rows else 6,
         "binder_chain": str(binder_chain),
         "target_chain": str(target_chain),
     }
@@ -178,7 +183,10 @@ def _collection_input_identity(run_dir: Path, context: Dict[str, Any]) -> str:
     # external source-run alias configuration and symlinked structures' bytes.
     paths = [run_dir / "scores.csv", run_dir / "config.yaml",
              run_dir / "structures", run_dir / "raw_model_results"]
-    for metrics in parse_scores_csv(run_dir / "scores.csv").values():
+    source_rows = (iter_scores_csv_rows(run_dir / "scores.csv")
+                   if context["derivation_version"] >= 5
+                   else enumerate(parse_scores_csv(run_dir / "scores.csv").values()))
+    for _, metrics in source_rows:
         source = str(metrics.get("src_run_dir") or "").strip()
         if source:
             paths.append(Path(source).expanduser() / "config.yaml")
@@ -432,6 +440,7 @@ def collect_scores(
     required_metrics: Iterable[str] | None = None,
     required_metrics_preset: Path | None = None,
     fail_on_missing_required: bool = True,
+    assessment_rows: bool = False,
 ) -> dict[str, Any]:
     roots = _normalize_out_roots(out_root=out_root, out_roots=out_roots)
     db_path = Path(db_path).expanduser().resolve()
@@ -463,7 +472,7 @@ def collect_scores(
         filtered.append(run_dir)
     run_dirs = filtered
 
-    with owned_db(db_path) as conn:
+    with owned_db(db_path, assessment_rows=assessment_rows) as conn:
         return _collect_runs(
             conn=conn, roots=roots, run_dirs=run_dirs, db_path=db_path,
             workers=workers, binder_chain=binder_chain, target_chain=target_chain,
@@ -479,10 +488,22 @@ def _collect_runs(
     export_csv: Path | None, archive_dir: Path | None, archive_workers: int,
     archive_overwrite: bool, fail_on_missing_required: bool,
 ) -> dict[str, Any]:
+    assessment_rows = get_meta(conn, key="schema_version") == "4"
+    if assessment_rows:
+        require_record_schema(conn)
+        existing_records = conn.execute("SELECT 1 FROM records LIMIT 1").fetchone()
+        if ((existing_records and get_meta(conn, key="record_granularity") != "csv_assessment_rows")
+                or conn.execute("SELECT 1 FROM records WHERE source_row <= 0 LIMIT 1").fetchone()):
+            raise ValueError(
+                "This database contains a legacy projection or records without original CSV row locators. "
+                "Keep it and collect the original outputs with --assessment-rows into a NEW --db path."
+            )
+        set_meta(conn, key="record_granularity", value="csv_assessment_rows")
     merge_out_roots(conn, roots=[str(root) for root in roots])
     collection_context = _collection_context(
         binder_chain=binder_chain,
         target_chain=target_chain,
+        assessment_rows=assessment_rows,
     )
     to_process: List[Path] = []
     identities: Dict[Path, str] = {}
@@ -532,7 +553,14 @@ def _collect_runs(
         run_invalid_required_counts: Dict[str, int] = {}
         run_required_failed_records = 0
 
-        step_rows = parse_scores_csv(scores_path)
+        original_score_rows = list(iter_scores_csv_rows(scores_path))
+        score_rows = (original_score_rows if assessment_rows else
+                      [(0, metrics) for metrics in parse_scores_csv(scores_path).values()])
+        step_counts: Dict[int, int] = {}
+        for _, metrics in original_score_rows:
+            step = int(metrics["step"])
+            step_counts[step] = step_counts.get(step, 0) + 1
+        warned_steps: set[int] = set()
         structures = index_structures(run_dir / "structures")
         evaluator_context = _load_run_evaluator_context(run_dir)
         run_evaluator_context = _merge_evaluator_contexts(evaluator_context)
@@ -571,7 +599,7 @@ def _collect_runs(
                 d = {}
                 outcomes[name] = {"status": "FAILED", "outcome": {
                     "metrics": [], "error": f"{type(exc).__name__}: {exc}"}}
-                if not step_rows:
+                if not score_rows:
                     key = (0, "__step__")
                     derived.setdefault(key, {}).setdefault("__parse_errors__", []).append(
                         f"derive_failed:{type(exc).__name__}:{exc}"
@@ -581,7 +609,8 @@ def _collect_runs(
 
         # Prefer structure path in structures/, but fall back to raw_model_results if present.
         records: List[Dict[str, Any]] = []
-        for step, base_metrics in step_rows.items():
+        for source_row, base_metrics in score_rows:
+            step = int(base_metrics["step"])
             # Candidate oligomers: those with structures, or those with derived metrics.
             oligos: set[str] = set()
             for (s, o) in structures.keys():
@@ -590,25 +619,49 @@ def _collect_runs(
             for (s, o) in derived.keys():
                 if s == step:
                     oligos.add(o)
+            ambiguous_assets = step_counts[step] > 1
+            if ambiguous_assets:
+                if step not in warned_steps:
+                    warned_steps.add(step)
+                    logging.warning(
+                        "%s step %s has multiple assessments: preserving original numerical rows; "
+                        "step-only structures and derived metrics are unavailable for row binding.",
+                        scores_path, step,
+                    )
+                oligos = {"__step__"}
+            elif assessment_rows:
+                # Preserve a complete CSV-row view independently of whether
+                # any coordinate/derived projection can bind this assessment.
+                oligos.add("__step__")
             if not oligos:
                 # Still keep a row for step-level inspection.
                 oligos = {"__step__"}
 
             for oligo in sorted(oligos):
                 metrics = dict(base_metrics)
-                metrics.update(derived.get((step, oligo), {}))
+                can_bind_assets = not ambiguous_assets and (not assessment_rows or oligo != "__step__")
+                if assessment_rows:
+                    metrics["posthoc_record_kind"] = "csv_assessment" if oligo == "__step__" else "oligo_projection"
+                if can_bind_assets:
+                    metrics.update(derived.get((step, oligo), {}))
+                elif ambiguous_assets:
+                    metrics["posthoc_ambiguous_step"] = True
+                    metrics["posthoc_structure_availability"] = "unavailable"
+                    metrics["posthoc_structure_reason"] = "multiple CSV assessments share this step; step-only assets cannot identify a source row"
+                    metrics["posthoc_derived_metrics_availability"] = "unavailable"
                 metrics["task"] = task
                 metrics["run"] = run
                 metrics["step"] = step
                 metrics["oligo"] = oligo
                 metrics["binder_chain"] = binder_chain
                 metrics["target_chain"] = target_chain
-                _augment_with_scalar_defaults(metrics=metrics, oligo=str(oligo))
+                if can_bind_assets:
+                    _augment_with_scalar_defaults(metrics=metrics, oligo=str(oligo))
 
                 structure_path = None
-                if (step, oligo) in structures:
+                if can_bind_assets and (step, oligo) in structures:
                     structure_path = structures[(step, oligo)]
-                else:
+                elif can_bind_assets:
                     # AF3 fallback
                     p = run_dir / "raw_model_results" / "alphafold3" / f"step_{step:03d}_{oligo}" / f"step_{step:03d}_{oligo}_model.cif"
                     if p.exists():
@@ -684,10 +737,11 @@ def _collect_runs(
                         run_evaluator_context,
                         source_evaluator_context,
                     )
-                _apply_evaluator_alias_metrics(
-                    metrics=metrics,
-                    evaluator_context=row_evaluator_context,
-                )
+                if can_bind_assets:
+                    _apply_evaluator_alias_metrics(
+                        metrics=metrics,
+                        evaluator_context=row_evaluator_context,
+                    )
 
                 parse_errors = metrics.get("__parse_errors__", [])
                 if not isinstance(parse_errors, list):
@@ -735,6 +789,7 @@ def _collect_runs(
                         "run": run,
                         "step": step,
                         "oligo": oligo,
+                        "source_row": source_row,
                         "structure_path": str(structure_path) if structure_path else None,
                         "metrics": metrics,
                         "scores_mtime_ns": scores_sig[0],
@@ -854,6 +909,8 @@ def _collect_runs(
                     archive_failed += 1
 
     summary = {
+        "record_granularity": "csv_assessment_rows" if assessment_rows else "legacy_last_assessment_per_step",
+        "schema_version": 4 if assessment_rows else 3,
         "out_root": str(roots[0]) if len(roots) == 1 else "",
         "out_roots": [str(root) for root in roots],
         "db_path": str(db_path),
@@ -940,24 +997,26 @@ def _export_records_to_csv(*, conn: Any, csv_path: Path, oligo: str | None = Non
     import json
 
     from astrolabe.posthoc.db import iter_records
+    assessment_rows = get_meta(conn, key="schema_version") == "4"
 
     # First pass: union keys
     keys: set[str] = set()
-    for row in iter_records(conn, oligo=oligo):
+    for row in iter_records(conn, oligo=oligo, include_assessments=assessment_rows):
         try:
             d = json.loads(row["metrics_json"])
         except (TypeError, json.JSONDecodeError):
             d = {}
         if isinstance(d, dict):
             keys.update(d.keys())
-    fixed = ["task", "run", "step", "oligo", "run_dir", "structure_path"]
+    fixed = ["task", "run", "step", "oligo",
+             *(["source_row"] if assessment_rows else []), "run_dir", "structure_path"]
     fieldnames = fixed + sorted(k for k in keys if k not in set(fixed))
 
     tmp = csv_path.with_suffix(csv_path.suffix + f".{os.getpid()}.tmp")
     with tmp.open("w", encoding="utf-8", newline="") as f:
         w = csv.DictWriter(f, fieldnames=fieldnames)
         w.writeheader()
-        for row in iter_records(conn, oligo=oligo):
+        for row in iter_records(conn, oligo=oligo, include_assessments=assessment_rows):
             try:
                 d = json.loads(row["metrics_json"])
             except (TypeError, json.JSONDecodeError):
@@ -969,10 +1028,12 @@ def _export_records_to_csv(*, conn: Any, csv_path: Path, oligo: str | None = Non
             out["run"] = row["run"]
             out["step"] = row["step"]
             out["oligo"] = row["oligo"]
+            if assessment_rows:
+                out["source_row"] = row["source_row"]
             out["run_dir"] = row["run_dir"]
             out["structure_path"] = row["structure_path"] or ""
             for k, v in d.items():
-                if k in out:
+                if k in out and (k != "source_row" or not assessment_rows):
                     out[k] = v
             w.writerow(out)
     os.replace(str(tmp), str(csv_path))

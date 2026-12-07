@@ -3809,6 +3809,7 @@ def _cmd_collect_scores(ns: argparse.Namespace) -> int:
             fail_on_missing_required=not bool(
                 getattr(ns, "allow_missing_required", False)
             ),
+            assessment_rows=bool(getattr(ns, "assessment_rows", False)),
         )
         if len(raw_out_roots) == 1:
             kwargs["out_root"] = pathlib.Path(raw_out_roots[0])
@@ -5327,6 +5328,16 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     collect_p.add_argument("--out-root", "--outputs", dest="out_root", action="append", required=True, help="Output root directory to scan recursively. Repeat to collect multiple outputs roots into one DB.")
     collect_p.add_argument("--db", "--sqlite", dest="db", required=True, help="SQLite DB path to write (created if missing).")
+    collect_p.add_argument(
+        "--assessment-rows", action="store_true",
+        help=(
+            "Explicitly create a schema-4 database retaining every original CSV assessment. "
+            "Existing schema-3 databases are not migrated. New databases default to schema3; "
+            "existing schema4 keeps its assessment-row format. "
+            "For repeated steps, unbound structures/derived metrics are unavailable; original "
+            "numerical rows remain as __step__ records."
+        ),
+    )
     collect_p.add_argument("--export-csv", "--csv", dest="export_csv", default=None, help="Optional: export a wide CSV from the DB.")
     collect_p.add_argument("--archive-dir", default=None, help="Optional archive destination. When set, package each processed run's raw_model_results into tar.gz files under this directory after DB upsert.")
     collect_p.add_argument("--archive-workers", type=int, default=0, help="Archive worker threads (default: min(4, processed runs)).")
@@ -5456,7 +5467,17 @@ def _build_parser() -> argparse.ArgumentParser:
     filt_p.add_argument("--prefer-oligo", "--oligo", dest="prefer_oligo", default="AB", help="Which oligo to filter/link (default: AB).")
     cli_defs.add_run_selection_argument(
         filt_p,
-        help="How to choose records per run before filtering: all passing rows, or only the representative row from the last stage (highest weighted_score wins, ties prefer later step).",
+        choices=cli_defs.RETENTION_RUN_SELECTION_CHOICES,
+        help=(
+            "Choose records before filtering: all-passing uses the legacy last row per step; "
+            "representative-per-run uses one last-stage maximum (ties prefer later step); "
+            "best-per-stage-with-ties keeps every maximum within each physical run directory "
+            "and stage, without comparing stages or merging refold runs. The last mode "
+            "requires --prefer-oligo __step__, a lossless schema-4 CSV collection, "
+            "a non-empty stage and finite "
+            "weighted_score for every row. For schema3, recollect original CSVs using "
+            "posthoc collect --assessment-rows into a new --db path; no implicit migration."
+        ),
     )
     filt_p.add_argument("--flat", action="store_true", help="Write all outputs directly under --dst (no task subdirs).")
     filt_p.add_argument("--overwrite", action="store_true", help="Overwrite existing output files.")

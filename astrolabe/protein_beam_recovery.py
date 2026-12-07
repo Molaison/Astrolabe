@@ -325,11 +325,28 @@ def _verify_exports(cfg, output, state):
         for key in ("beam", "status", "budget_complete", "wall_s", "config_hash")
     }
     final_path = Path(output) / "final_beam.json"
-    if not final_path.is_file() or json.loads(final_path.read_text()) != expected_final:
+    if not final_path.is_file():
+        raise FileNotFoundError(f"Completed final export is missing: {final_path}")
+    saved_final = json.loads(final_path.read_text())
+    expected_archive = None
+    if "raw_evidence_retention" in saved_final:
+        if str(settings.get("selection", "weighted")) != "pareto":
+            raise ValueError("Non-Pareto export has a Pareto Raw retention receipt")
+        from astrolabe.protein_beam import pareto_cleanup_plan, pareto_retention_export
+
+        expected_archive, metadata, retention = pareto_retention_export(state, holes_ranking)
+        if "raw_cleanup" in saved_final["raw_evidence_retention"]:
+            cleanup = pareto_cleanup_plan(state, output, metadata, retention)
+            if cleanup["action"] == "pruned" and any(Path(path).exists() for path in cleanup["paths"]):
+                raise ValueError("Completed Pareto Raw cleanup is incomplete")
+            metadata["raw_cleanup"] = cleanup
+        expected_final["raw_evidence_retention"] = metadata
+    if saved_final != expected_final:
         raise ValueError("Completed final_beam.json differs from the checkpoint")
     if str(settings.get("selection", "weighted")) == "pareto":
-        archive = pareto_select(copy.deepcopy(state["records"]), len(state["records"]), holes_ranking)
-        expected_archive = [record for record in archive if record["selection"]["pareto_front"] == 0]
+        if expected_archive is None:
+            archive = pareto_select(copy.deepcopy(state["records"]), len(state["records"]), holes_ranking)
+            expected_archive = [record for record in archive if record["selection"]["pareto_front"] == 0]
         archive_path = Path(output) / "pareto_archive.json"
         if not archive_path.is_file() or json.loads(archive_path.read_text()) != expected_archive:
             raise ValueError("Completed pareto_archive.json differs from the checkpoint")

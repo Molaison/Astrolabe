@@ -37,16 +37,20 @@ def scan_run_dirs(out_root: Path) -> List[Path]:
 
 
 def parse_scores_csv(path: Path) -> Dict[int, Dict[str, Any]]:
-    """
-    Dependency-light CSV parser.
+    """Legacy last-assessment-per-step projection of the original CSV."""
+    return {int(metrics["step"]): metrics for _, metrics in iter_scores_csv_rows(path)}
 
-    Returns: {step_int: metrics_dict}.
+
+def iter_scores_csv_rows(path: Path) -> Iterator[tuple[int, Dict[str, Any]]]:
+    """Yield every valid CSV record with its ordinal (header is record 1).
+
+    The ordinal locates a source record, including repeated step/stage rows.
+    It is not a candidate, request, sample or independent-observation identity.
     """
-    rows_by_step: Dict[int, Dict[str, Any]] = {}
     with Path(path).open("r", encoding="utf-8", newline="") as f:
         r = csv.DictReader(f)
         if r.fieldnames is None:
-            return rows_by_step
+            return
         fieldnames = [str(name).strip() for name in r.fieldnames]
         if any(not name for name in fieldnames):
             raise ValueError(f"scores.csv contains an empty column name: {path}")
@@ -59,7 +63,7 @@ def parse_scores_csv(path: Path) -> Dict[int, Dict[str, Any]]:
                 + ", ".join(duplicate_names)
             )
         r.fieldnames = fieldnames
-        for row in r:
+        for source_row, row in enumerate(r, start=2):
             raw_step = row.get("step", "")
             try:
                 step = int(raw_step)
@@ -92,8 +96,8 @@ def parse_scores_csv(path: Path) -> Dict[int, Dict[str, Any]]:
                         out[k] = int(vv)
                 except Exception:
                     out[k] = vv
-            rows_by_step[step] = out
-    return rows_by_step
+            out["step"] = step
+            yield source_row, out
 
 
 def index_structures(structure_dir: Path) -> Dict[tuple[int, str], Path]:

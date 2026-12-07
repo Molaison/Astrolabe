@@ -39,7 +39,7 @@ def candidate_rejections(candidate, root_metrics, gates):
     return reasons
 
 
-def pareto_select(candidates, width, holes_ranking='raw_sum'):
+def pareto_select(candidates, width, holes_ranking='raw_sum', *, preserve_observations=False):
     """Nondominated fronts, then range-normalized crowding, then stable ID.
 
     Each metric's monotone positive affine rescaling preserves this order.
@@ -51,9 +51,9 @@ def pareto_select(candidates, width, holes_ranking='raw_sum'):
             continue
         if not all(math.isfinite(float(candidate['metrics'][m])) for m in DIRECTIONS):
             raise ValueError('Pareto selection requires complete finite metrics')
-        sequence = candidate['sequence']
-        if sequence not in unique or candidate['id'] < unique[sequence]['id']:
-            unique[sequence] = candidate
+        identity = candidate['id'] if preserve_observations else candidate['sequence']
+        if identity not in unique or candidate['id'] < unique[identity]['id']:
+            unique[identity] = candidate
     remaining = sorted(unique.values(), key=lambda c:c['id'])
     if holes_ranking not in {'raw_sum','per_atom'}:
         raise ValueError('Unknown holes ranking definition')

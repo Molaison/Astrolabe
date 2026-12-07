@@ -11,11 +11,14 @@ import argparse
 from collections.abc import Mapping
 from contextlib import contextmanager
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass
 import copy
 import csv
 import fcntl
 import hashlib
 import json
+import logging
+import shutil
 import math
 import multiprocessing as mp
 import os
@@ -94,6 +97,118 @@ def select_beam(candidates, width):
         if previous is None or (-score, candidate["id"]) < (-previous["score"], previous["id"]):
             unique[sequence] = candidate
     return sorted(unique.values(), key=lambda c: (-c["score"], c["id"]))[:width]
+
+
+def pareto_sample_plan():
+    """Retain native coordinates and labelled confidence used by this owner."""
+    from astrolabe.design.configured_sample_confidence import ConfiguredSamplePlan, SampleConfidenceQuery
+
+    whole_sample = {"expression": "True", "identity": "protomer"}
+    query = SampleConfidenceQuery.from_specs("AB", "pae", (whole_sample, whole_sample))
+    return ConfiguredSamplePlan(frozenset({"plddt", "pae"}), False,
+                                (("pareto_native_pae", query),), retain_coordinates=True)
+
+
+def publish_pareto_sample_binding(scores, candidate, task, data, *, producer):
+    """Bind this dispatch's saved Raw without another per-candidate file."""
+    from astrolabe.design.configured_sample_confidence import saved_sample_evidence
+    from astrolabe.design.store import BlobUnavailable
+
+    evidence = saved_sample_evidence(
+        scores, data, request_id=task["prediction_request_id"], plan=pareto_sample_plan(),
+        candidate_id=candidate.identity.digest, system_id=candidate.system.digest,
+        comparison_context=task["comparison_context"], producer=producer,
+    )
+    try:
+        data.persist((scores.configured_sample_raw,))
+    except (OSError, BlobUnavailable) as error:
+        evidence.update(availability="unavailable", reason=f"native Raw persistence unavailable: {error}")
+    return evidence
+
+
+def capture_pareto_native_samples(evaluator, inputs, task, data):
+    """Archive the existing Core dispatch without selecting a sample-loss route.
+
+    Supplying sample_directory to AF3.evaluate_core can select legacy input
+    preparation for an unconditioned request. Keep the ordinary Core entry
+    and archive its original returned predictions without a second inference.
+    """
+    from astrolabe.design.configured_frozen_af3 import _store_folds
+    from astrolabe.design.configured_sample_confidence import publish_sample_confidence
+    from astrolabe.evaluators.contract import EvaluationRequest
+
+    core = evaluator.evaluate_core(EvaluationRequest(inputs, {}, task["prediction_request_id"]))
+    if core.request_id != task["prediction_request_id"] or set(core.scores.names) != set(inputs):
+        raise ValueError("Pareto Core reply differs from the issued request")
+    scores = publish_sample_confidence(core, inputs, _store_folds(data, inputs), pareto_sample_plan(), data)
+    directories = sorted({str(Path(sample.structure).parent.parent)
+                          for state in core.predictions for sample in state.samples
+                          if sample.structure is not None})
+    return scores, directories
+
+
+@dataclass(frozen=True)
+class _ParetoRawRetention:
+    closures: tuple
+    unavailable_ids: tuple[int, ...]
+
+    def validate_cleanup(self, raw_dir):
+        if self.unavailable_ids:
+            raise ValueError(f"Pareto native sample evidence unavailable for candidates {self.unavailable_ids}")
+        for closure in self.closures:
+            closure.validate_cleanup(Path(raw_dir))
+
+
+def _pareto_record_evidence(record, comparison_context):
+    """Read the explicitly issued candidate/request and the same pickle Raw."""
+    from astrolabe.design.configured_refinement import _RawEvidenceRetention
+    from astrolabe.design.configured_sample_confidence import (
+        CONFIGURED_SAMPLE_REFERENCE_CODECS, saved_sample_evidence,
+    )
+    from astrolabe.design.store import DataStore
+    from astrolabe.design.types import Blob, Key
+
+    unavailable = {"availability": "unavailable", "raw": None}
+    evidence = record.get("raw_evidence")
+    if not evidence or not evidence.get("raw"):
+        unavailable["reason"] = (evidence or {}).get(
+            "reason", "no explicit candidate-to-native-sample Raw handoff",
+        )
+        return unavailable, None
+    expected = {
+        "candidate_identity": record.get("candidate_identity"),
+        "system_identity": record.get("system_identity"),
+        "comparison_context": comparison_context, "producer": record.get("producer"),
+        "request_id": record.get("prediction_request_id"),
+    }
+    if (any(not value or evidence.get(name) != value for name, value in expected.items())
+            or record.get("comparison_context") != comparison_context
+            or not record.get("raw_store_root")):
+        unavailable["reason"] = "candidate/system/producer/request/comparison context handoff mismatch"
+        return unavailable, None
+    try:
+        data = DataStore(Path(record["raw_store_root"]))
+        for codec in CONFIGURED_SAMPLE_REFERENCE_CODECS:
+            data.register(codec)
+        with Path(record["snapshot"]).open("rb") as handle:
+            scores = pickle.load(handle)
+        reference = Blob(Key(evidence["raw"]["identity"]), evidence["raw"]["codec"])
+        if reference != getattr(scores, "configured_sample_raw", None):
+            raise ValueError("Raw reference differs from the candidate's saved Scores")
+        observed = saved_sample_evidence(
+            scores, data, request_id=expected["request_id"], plan=pareto_sample_plan(),
+            candidate_id=expected["candidate_identity"], system_id=expected["system_identity"],
+            comparison_context=comparison_context, producer=expected["producer"],
+        )
+        if evidence["availability"] == "unavailable" or (
+            evidence["availability"] == "partial" and observed["availability"] == "present"
+        ):
+            observed.update(availability=evidence["availability"], reason=evidence.get("reason", "incomplete original handoff"))
+        resolved = observed["availability"] == "present"
+        return observed, _RawEvidenceRetention(data, (reference,), resolved)
+    except (OSError, KeyError, ValueError, TypeError, EOFError, pickle.UnpicklingError) as error:
+        unavailable["reason"] = str(error)
+        return unavailable, None
 
 
 def _beam_settings(cfg):
@@ -641,6 +756,9 @@ def worker_task(task):
         proposal_dir.mkdir(parents=True, exist_ok=True)
         atomic_json(proposal_dir/"result.json", result)
     else:
+        pareto_raw = str(cfg.protein_beam.get("selection", "weighted")) == "pareto"
+        raw_data = candidate = None
+        native_sample_directories = []
         if task['kind']=='rescore':
             with open(task['snapshot'],'rb') as handle:
                 scores=pickle.load(handle)
@@ -649,9 +767,16 @@ def worker_task(task):
                 from astrolabe.protein_beam_budget import claim_call
                 claim_call(cfg.protein_beam.af3_call_budget,task)
             from astrolabe.evaluators.contract import EvaluationRequest
-            scores = evaluator.evaluate_core(
-                EvaluationRequest(construct_standard_input(["AB"], int(task["seed"]))),
-            ).scores
+            inputs = construct_standard_input(["AB"], int(task["seed"]))
+            if pareto_raw and task.get("prediction_request_id") and task.get("comparison_context"):
+                from astrolabe.design.legacy import translate_legacy_state
+                from astrolabe.design.store import DataStore
+
+                raw_data = DataStore(output / "candidates" / f"{task['id']:06d}" / "native_samples")
+                candidate = translate_legacy_state(assemblies=("AB",), data=raw_data).candidate
+                scores, native_sample_directories = capture_pareto_native_samples(evaluator, inputs, task, raw_data)
+            else:
+                scores = evaluator.evaluate_core(EvaluationRequest(inputs)).scores
             from astrolabe.evaluators.scores import ScoreOrigin
             producer, request_id, sample = scores.artifacts.selected_predictions["AB"]
             observation, = scores.confidence.read(
@@ -695,6 +820,22 @@ def worker_task(task):
                       prediction_s=prediction_end-start, scoring_s=time.time()-prediction_end,
                       wall_s=time.time()-start)
         result['evaluation_origin']='reused_native_cpu_rescored' if task['kind']=='rescore' else 'fresh_af3'
+        if pareto_raw:
+            result["raw_directory"] = str(cfg.raw_model_results_dir)
+            result["native_raw_path"] = str(evaluator.output_dir / f"step_{task['id']:03d}_AB")
+            result["native_sample_directories"] = native_sample_directories
+            if raw_data is not None:
+                producer = str(cfg.stages.default.evaluator)
+                result.update(
+                    candidate_identity=candidate.identity.digest, system_identity=candidate.system.digest,
+                    producer=producer, raw_store_root=str(raw_data.root),
+                    raw_evidence=publish_pareto_sample_binding(scores, candidate, task, raw_data, producer=producer),
+                )
+            else:
+                result["raw_evidence"] = {
+                    "availability": "unavailable", "raw": None,
+                    "reason": "rescore or request without an explicit native sample dispatch binding",
+                }
         from astrolabe.protein_beam_contract import native_artifact_manifest
         result['native_artifacts'] = native_artifact_manifest(result)
         if scores.collect_interface_holes_details:
@@ -1005,10 +1146,12 @@ def run_beam(cfg, output, socket_path, *, workers=3, in_flight=3, resume=False, 
                 if job.proposal is not None:
                     proposal = data.get(job.proposal.value, record_codec)
                     return _native_request_record(dict(proposal, id=job.id, proposal_id=job.proposal.id,
-                        kind="evaluate", generation=job.generation, seed=job.seed))
+                        kind="evaluate", generation=job.generation, seed=job.seed,
+                        prediction_request_id=job.identity, comparison_context=context.digest))
                 if job.source is None:
                     raise ValueError("Root job requires an immutable native input")
-                return _native_request_record(data.get(job.source, record_codec))
+                return _native_request_record(dict(data.get(job.source, record_codec),
+                    prediction_request_id=job.identity, comparison_context=context.digest))
 
             def native_result(job, raw):
                 if job.phase == "propose":
@@ -1151,14 +1294,103 @@ def run_beam(cfg, output, socket_path, *, workers=3, in_flight=3, resume=False, 
         return state
 
 
+def pareto_retention_export(state, holes_ranking):
+    """Derive the complete existing archive and its original Raw coverage."""
+    from astrolabe.protein_beam_policy import pareto_select
+    from astrolabe.design.types import key_for
+
+    archive = pareto_select(copy.deepcopy(state["records"]), len(state["records"]), holes_ranking,
+                            preserve_observations=True)
+    archive = [record for record in archive if record["selection"]["pareto_front"] == 0]
+    context = key_for(("native-comparison/v1", state["config_hash"])).digest
+    closures, unavailable = [], []
+    for record in archive:
+        record["raw_evidence"], closure = _pareto_record_evidence(record, context)
+        if closure is not None:
+            closures.append(closure)
+        if record["raw_evidence"]["availability"] != "present":
+            unavailable.append(record["id"])
+    status = ("not_applicable" if not archive else "present" if not unavailable else
+              "unavailable" if len(unavailable) == len(archive) else "partial")
+    summary = {
+        "rule": "pareto_nondominated_archive", "comparison_context": context,
+        "evaluation_ids": [record["id"] for record in archive], "availability": status,
+        "unavailable_ids": unavailable,
+        "raw_owners": sorted({record["raw_directory"] for record in archive if record.get("raw_directory")}),
+        "unknown_raw_owner_ids": [record["id"] for record in archive if not record.get("raw_directory")],
+        "coverage": "saved native sample coordinates, labelled pLDDT/PAE only; not all Loss inputs",
+    }
+    retention = _ParetoRawRetention(tuple(closures), tuple(unavailable)) if archive else None
+    return archive, summary, retention
+
+
+def pareto_cleanup_plan(state, output, metadata, retention):
+    """Authorize only explicit candidate Raw paths after a complete terminal handoff.
+
+    Candidate snapshots and delivered coordinates stay available for recovery.
+    The frontier's saved sample stores and native output directories stay intact.
+    A path or evidence gap blocks the entire cleanup before any deletion.
+    """
+    preserved = {"action": "preserved", "paths": []}
+    if state.get("status") != "complete" or state.get("pending"):
+        return dict(preserved, reason="Beam has not reached a reconciled terminal state")
+    if retention is None or metadata["availability"] != "present":
+        return dict(preserved, reason="frontier native sample evidence is incomplete")
+    root = Path(output).resolve()
+    frontier = set(metadata["evaluation_ids"])
+    paths = []
+    try:
+        for record in state["records"]:
+            raw_root = Path(record["raw_directory"]).absolute()
+            native = Path(record["native_raw_path"]).absolute()
+            store = Path(record["raw_store_root"]).absolute()
+            samples = [Path(path).absolute() for path in record["native_sample_directories"]]
+            expected_store = root / "candidates" / f"{record['id']:06d}" / "native_samples"
+            if (raw_root.name != "raw_model_results" or raw_root.parent.parent != root / "workers"
+                    or native.parent.parent != raw_root
+                    or native.name != f"step_{record['id']:03d}_AB" or store != expected_store):
+                raise ValueError(f"candidate {record['id']} Raw paths lack exclusive local ownership")
+            if not samples or any(path.parent != native.parent / "core_samples"
+                                  or not path.name.startswith("core-") for path in samples):
+                raise ValueError(f"candidate {record['id']} native sample paths lack exclusive local ownership")
+            for path in (raw_root, native, store, *samples):
+                if path.resolve() != path or any(parent.is_symlink() for parent in path.parents if parent != root):
+                    raise ValueError(f"candidate {record['id']} Raw path traverses a symlink")
+            if record["id"] not in frontier:
+                for path in (native, store, *samples):
+                    retention.validate_cleanup(path)
+                    for observed in state["records"]:
+                        if observed["id"] in frontier and any(
+                            Path(directory).resolve().is_relative_to(path)
+                            for directory in observed.get("native_sample_directories", ())
+                        ):
+                            raise ValueError("Raw cleanup would remove frontier native samples")
+                        for name in ("snapshot", "structure_path"):
+                            if Path(observed[name]).resolve().is_relative_to(path):
+                                raise ValueError(f"Raw cleanup would remove a recovery artifact: {observed[name]}")
+                    paths.append(str(path))
+    except (KeyError, TypeError, ValueError) as error:
+        return dict(preserved, reason=str(error))
+    return {"action": "pruned", "paths": sorted(set(paths))}
+
+
 def export_results(state, output, settings, holes_ranking):
     """Idempotent CPU exports, including recovery after a complete checkpoint."""
-    from astrolabe.protein_beam_policy import pareto_select
     output = Path(output)
-    atomic_json(output/"final_beam.json", {k: state[k] for k in ("beam", "status", "budget_complete", "wall_s", "config_hash")})
+    summary = {k: state[k] for k in ("beam", "status", "budget_complete", "wall_s", "config_hash")}
+    retention = None
     if str(settings.get('selection','weighted'))=='pareto':
-        archive=pareto_select(copy.deepcopy(state['records']),len(state['records']),holes_ranking)
-        atomic_json(output/'pareto_archive.json',[r for r in archive if r['selection']['pareto_front']==0])
+        archive, metadata, retention = pareto_retention_export(state, holes_ranking)
+        summary["raw_evidence_retention"] = metadata
+        unavailable = metadata["unavailable_ids"]
+        if unavailable:
+            logging.warning(
+                "Pareto native sample evidence unavailable for candidates %s; keeping existing raw owners %s; "
+                "unknown raw owners %s", unavailable,
+                summary["raw_evidence_retention"]["raw_owners"],
+                summary["raw_evidence_retention"]["unknown_raw_owner_ids"],
+            )
+        atomic_json(output/'pareto_archive.json', archive)
     temporary = output/'scores.csv.tmp'
     with temporary.open("w") as handle:
         fields = ["id", "parent_id", "generation", "sequence", "score", *METRICS, "structure_path"]
@@ -1169,6 +1401,17 @@ def export_results(state, output, settings, holes_ranking):
         handle.flush()
         os.fsync(handle.fileno())
     os.replace(temporary, output/'scores.csv')
+    if retention is not None or "raw_evidence_retention" in summary:
+        cleanup = pareto_cleanup_plan(state, output, metadata, retention)
+        if cleanup["action"] == "pruned":
+            for path in cleanup["paths"]:
+                if Path(path).exists():
+                    shutil.rmtree(path)
+        else:
+            logging.warning("Preserving Pareto Raw: %s", cleanup["reason"])
+        summary["raw_evidence_retention"]["raw_cleanup"] = cleanup
+    atomic_json(output/"final_beam.json", summary)
+    return retention
 
 
 

@@ -9,9 +9,9 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, Optional
 
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
-_RECORD_IDENTITY_KEYS = frozenset({"task", "run", "step", "oligo"})
+_RECORD_IDENTITY_KEYS = frozenset({"task", "run", "step", "oligo", "source_row"})
 
 
 def _json_dumps_compact(value: Any) -> str:
@@ -31,13 +31,13 @@ def _compact_record_metrics(record: Dict[str, Any]) -> Dict[str, Any]:
     return compact
 
 
-def open_db(path: str | Path) -> sqlite3.Connection:
+def open_db(path: str | Path, *, assessment_rows: bool = False) -> sqlite3.Connection:
     db_path = Path(path).expanduser().resolve()
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path))
     try:
         conn.row_factory = sqlite3.Row
-        _init_schema(conn)
+        _init_schema(conn, assessment_rows=assessment_rows)
     except BaseException as exc:
         _close_db(conn, error=exc)
         raise
@@ -62,8 +62,8 @@ def _close_db(conn: sqlite3.Connection, *, error: BaseException | None = None) -
 
 
 @contextmanager
-def owned_db(path: str | Path) -> Iterator[sqlite3.Connection]:
-    conn = open_db(path)
+def owned_db(path: str | Path, *, assessment_rows: bool = False) -> Iterator[sqlite3.Connection]:
+    conn = open_db(path, assessment_rows=assessment_rows)
     error = None
     try:
         yield conn
@@ -91,6 +91,27 @@ def get_meta(conn: sqlite3.Connection, *, key: str) -> Optional[str]:
     if row is None:
         return None
     return str(row["value"])
+
+
+def require_record_schema(conn: sqlite3.Connection) -> None:
+    if get_meta(conn, key="schema_version") != str(SCHEMA_VERSION):
+        raise ValueError(
+            "Posthoc schema 3 stores only the last assessment per step; lost CSV rows "
+            "cannot be recovered from that database. Keep the existing database and "
+            "run posthoc collect --assessment-rows from the original outputs with a NEW --db path. "
+            "No implicit database migration is performed."
+        )
+
+
+def require_csv_assessments(conn: sqlite3.Connection) -> None:
+    require_record_schema(conn)
+    if get_meta(conn, key="record_granularity") != "csv_assessment_rows":
+        raise ValueError(
+            "This database contains a legacy step projection, not all CSV assessments. "
+            "Collect the original outputs with --assessment-rows into a NEW --db path before selecting stage maxima."
+        )
+    if conn.execute("SELECT 1 FROM records WHERE source_row <= 0 LIMIT 1").fetchone():
+        raise ValueError("CSV assessment source rows are missing; recollect with --assessment-rows into a new database.")
 
 
 def get_out_roots(conn: sqlite3.Connection) -> list[str]:
@@ -189,7 +210,23 @@ def infer_db_out_root(conn: sqlite3.Connection) -> Optional[str]:
     return str(common)
 
 
-def _init_schema(conn: sqlite3.Connection) -> None:
+def _init_schema(conn: sqlite3.Connection, *, assessment_rows: bool = False) -> None:
+    schema = SCHEMA_VERSION if assessment_rows else 3
+    tables = {row["name"] for row in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('meta', 'records')"
+    )}
+    if "meta" in tables:
+        version = get_meta(conn, key="schema_version")
+        if version == "3":
+            if assessment_rows:
+                require_record_schema(conn)
+            # Existing schema3 collection/query behavior stays unchanged.
+            return
+        if version != str(SCHEMA_VERSION):
+            raise ValueError(f"Unsupported posthoc schema {version!r}; keep it and collect into a new database.")
+        schema = SCHEMA_VERSION
+    elif "records" in tables:
+        raise ValueError("Unversioned posthoc records cannot be migrated implicitly; collect into a new database.")
     cur = conn.cursor()
     cur.execute("PRAGMA journal_mode=WAL;")
     cur.execute("PRAGMA synchronous=NORMAL;")
@@ -216,20 +253,23 @@ def _init_schema(conn: sqlite3.Connection) -> None:
         );
         """
     )
+    source_column = "source_row INTEGER NOT NULL DEFAULT 0," if schema == 4 else ""
+    record_key = "run_dir, step, oligo, source_row" if schema == 4 else "run_dir, step, oligo"
     cur.execute(
-        """
+        f"""
         CREATE TABLE IF NOT EXISTS records (
             run_dir TEXT NOT NULL,
             task TEXT NOT NULL,
             run TEXT NOT NULL,
             step INTEGER NOT NULL,
             oligo TEXT NOT NULL,
+            {source_column}
             structure_path TEXT,
             metrics_json TEXT NOT NULL,
             scores_mtime_ns INTEGER NOT NULL,
             scores_size INTEGER NOT NULL,
             updated_at REAL NOT NULL,
-            PRIMARY KEY (run_dir, step, oligo)
+            PRIMARY KEY ({record_key})
         );
         """
     )
@@ -261,7 +301,7 @@ def _init_schema(conn: sqlite3.Connection) -> None:
     """)
     cur.execute(
         "INSERT OR IGNORE INTO meta(key, value) VALUES(?, ?)",
-        ("schema_version", str(SCHEMA_VERSION)),
+        ("schema_version", str(schema)),
     )
     cur.execute(
         """
@@ -269,7 +309,7 @@ def _init_schema(conn: sqlite3.Connection) -> None:
         SET value = ?
         WHERE key = 'schema_version' AND value != ?;
         """,
-        (str(SCHEMA_VERSION), str(SCHEMA_VERSION)),
+        (str(schema), str(schema)),
     )
     conn.commit()
 
@@ -340,6 +380,10 @@ def get_run_metadata(conn: sqlite3.Connection, *, run_dir: str | Path) -> Dict[s
 def upsert_records(
     conn: sqlite3.Connection, records: Iterable[Dict[str, Any]], *, commit: bool = True
 ) -> int:
+    schema = get_meta(conn, key="schema_version")
+    if schema not in {"3", "4"}:
+        raise ValueError(f"Unsupported posthoc record schema {schema!r}")
+    assessment_rows = schema == "4"
     rows = []
     now = time.time()
     for r in records:
@@ -350,6 +394,7 @@ def upsert_records(
                 str(r["run"]),
                 int(r["step"]),
                 str(r["oligo"]),
+                *((int(r.get("source_row", 0)),) if assessment_rows else ()),
                 str(r["structure_path"]) if r.get("structure_path") else None,
                 _json_dumps_compact(_compact_record_metrics(r)),
                 int(r["scores_mtime_ns"]),
@@ -360,14 +405,17 @@ def upsert_records(
 
     if not rows:
         return 0
+    source_column = "source_row," if assessment_rows else ""
+    record_key = "run_dir, step, oligo, source_row" if assessment_rows else "run_dir, step, oligo"
+    placeholders = ", ".join("?" for _ in range(11 if assessment_rows else 10))
     conn.executemany(
-        """
+        f"""
         INSERT INTO records(
-          run_dir, task, run, step, oligo, structure_path,
+          run_dir, task, run, step, oligo, {source_column} structure_path,
           metrics_json, scores_mtime_ns, scores_size, updated_at
         )
-        VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(run_dir, step, oligo) DO UPDATE SET
+        VALUES({placeholders})
+        ON CONFLICT({record_key}) DO UPDATE SET
           task=excluded.task,
           run=excluded.run,
           structure_path=excluded.structure_path,
@@ -434,7 +482,15 @@ def iter_records(
     *,
     oligo: str | None = None,
     task: str | None = None,
+    include_assessments: bool = False,
 ) -> Iterator[sqlite3.Row]:
+    """Default to the legacy last-row-per-step view for existing consumers.
+
+    Explicit assessment consumers require a lossless schema-4 collection or
+    an assessment-preserving filtered snapshot, never inferred legacy IDs.
+    """
+    if include_assessments:
+        require_csv_assessments(conn)
     where = []
     params = []
     if oligo is not None:
@@ -443,9 +499,18 @@ def iter_records(
     if task is not None:
         where.append("task = ?")
         params.append(str(task))
+    current_schema = get_meta(conn, key="schema_version") == str(SCHEMA_VERSION)
+    if current_schema and not include_assessments:
+        where.append(
+            "source_row = (SELECT MAX(previous.source_row) FROM records AS previous "
+            "WHERE previous.run_dir = records.run_dir AND previous.step = records.step "
+            "AND previous.oligo = records.oligo)"
+        )
     sql = "SELECT * FROM records"
     if where:
         sql += " WHERE " + " AND ".join(where)
     sql += " ORDER BY task, run, step, oligo"
+    if current_schema:
+        sql += ", source_row"
     cur = conn.execute(sql, params)
     yield from cur

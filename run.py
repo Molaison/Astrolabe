@@ -2316,6 +2316,9 @@ def _evaluate_with_observability(evaluator, inputs, runtime_config, **kwargs):
                     oligo=_format_oligo_names(list(inputs)), detail=kwargs.get("detail"),
                 ) as span:
                     scores = evaluate_candidate_source(source, EvaluationRequest(inputs, runtime_config), step=kwargs["step"])
+                    from astrolabe.evaluators.structure_output import publish_source_structures
+
+                    publish_source_structures(scores, global_config.runtime_resources.out_dir, step=kwargs["step"])
                     span.finish(artifact=_evaluation_artifact_summary(scores), result="retained_structures",
                                 artifact_count=len(scores.artifacts.sources), sample_count=len(scores.artifacts.samples))
         except Exception as exc:

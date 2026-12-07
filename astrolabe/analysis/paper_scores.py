@@ -48,7 +48,7 @@ from pathlib import Path
 
 import numpy as np
 
-from astrolabe.posthoc.io_utils import parse_scores_csv
+from astrolabe.posthoc.io_utils import iter_scores_csv_rows
 
 
 _KEY = ("unit_id", "method", "group")
@@ -139,23 +139,19 @@ def collect_records(planned_csv: str | Path, output_csv: str | Path) -> dict:
             run = planned_csv.parent / run
         path = run / "scores.csv" if run is not None else None
         status = "observed"
-        native = {}
+        native = []
         if run is None or not run.is_dir():
             status = "missing_run"
         elif not path.is_file():
             status = "missing_scores"
         else:
-            native = parse_scores_csv(path)
             source_rows, _ = _read_csv(path)
-            steps = []
             for row in source_rows:
                 try:
                     step = int(row.get("step", ""))
                 except ValueError as exc:
                     raise ValueError(f"Invalid native step in {path}: {row.get('step')!r}") from exc
-                steps.append(step)
-            if len(steps) != len(set(steps)):
-                raise ValueError(f"Duplicate step in {path}; parse_scores_csv would overwrite source states")
+            native = list(iter_scores_csv_rows(path))
             if not native:
                 status = "empty_scores"
         statuses[status] += 1
@@ -163,9 +159,9 @@ def collect_records(planned_csv: str | Path, output_csv: str | Path) -> dict:
         if status != "observed":
             records.append({**meta, "record_id": "", "record_status": status})
             continue
-        for index, row in enumerate(native.values()):
+        for index, (source_row, row) in enumerate(native):
             records.append({**row, **meta, "record_id": f"{plan['method']}/{plan['group']}/{plan['unit_id']}:{index}",
-                            "source_row": index + 2, "record_status": "observed"})
+                            "source_row": source_row, "record_status": "observed"})
     output_csv.parent.mkdir(parents=True, exist_ok=True)
     _write_csv(output_csv, records, (*_KEY, "record_id", "record_status"))
     return {"output_csv": str(output_csv), "planned_units": len(plans), "observed_units": statuses["observed"],

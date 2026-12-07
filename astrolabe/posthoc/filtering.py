@@ -59,9 +59,11 @@ _OP_SYMBOLS = {
 }
 _RUN_SELECTION_ALL = "all-passing"
 _RUN_SELECTION_REPRESENTATIVE = "representative-per-run"
+_RUN_SELECTION_STAGE_BEST = "best-per-stage-with-ties"
 _VALID_RUN_SELECTIONS = {
     _RUN_SELECTION_ALL,
     _RUN_SELECTION_REPRESENTATIVE,
+    _RUN_SELECTION_STAGE_BEST,
 }
 _ROW_METADATA_KEYS = (
     "task",
@@ -70,6 +72,7 @@ _ROW_METADATA_KEYS = (
     "oligo",
     "run_dir",
     "structure_path",
+    "source_row",
 )
 _REPORT_METRIC_ORDER = (
     "weighted_score",
@@ -292,9 +295,14 @@ def _write_filtered_db_snapshot(
     records: list[dict[str, Any]],
 ) -> str:
     out_db_path = _prepare_fresh_sqlite_output(out_db_path, source_db=source_db_path)
-    conn = open_db(out_db_path)
+    conn = open_db(out_db_path, assessment_rows=run_selection == _RUN_SELECTION_STAGE_BEST)
     try:
         set_meta(conn, key="dataset_kind", value="posthoc_filtered")
+        set_meta(
+            conn, key="record_granularity",
+            value=("csv_assessment_rows" if run_selection == _RUN_SELECTION_STAGE_BEST
+                   else "legacy_step_projection"),
+        )
         set_meta(conn, key="filtered_source_db", value=str(source_db_path))
         set_meta(conn, key="filtered_dst_dir", value=str(dst_dir))
         set_meta(conn, key="filtered_report_csv", value=str(report_csv) if report_csv else "")
@@ -343,6 +351,8 @@ def build_filter_context(row: Any, metrics: Dict[str, Any]) -> Dict[str, Any]:
     context["oligo"] = str(row["oligo"])
     context["run_dir"] = str(row["run_dir"])
     context["structure_path"] = str(row["structure_path"] or "")
+    if "source_row" in row.keys():
+        context["source_row"] = int(row["source_row"])
     return context
 
 
@@ -414,9 +424,33 @@ def iter_selected_rows(
     prefer_oligo: str,
     run_selection: str,
 ):
+    """Reject oligomer selection that would silently omit step-only evidence."""
     normalized_selection = _normalize_run_selection(run_selection)
+    if str(prefer_oligo) != "__step__":
+        # A CSV assessment view can coexist with valid oligomer projections.
+        # Only steps with no such projection require explicit numerical selection;
+        # inspect the whole DB before yielding, including mixed covered/uncovered runs.
+        step_only = conn.execute(
+            "SELECT task, run, step FROM records AS assessment "
+            "WHERE assessment.oligo = '__step__' AND NOT EXISTS ("
+            "SELECT 1 FROM records AS projection "
+            "WHERE projection.run_dir = assessment.run_dir "
+            "AND projection.step = assessment.step AND projection.oligo <> '__step__'"
+            ") LIMIT 1"
+        ).fetchone()
+        if step_only is not None:
+            raise ValueError(
+                "Database contains step-only numerical records without an oligomer "
+                f"projection (task={step_only['task']!r}, run={step_only['run']!r}, "
+                f"step={step_only['step']}); --prefer-oligo {str(prefer_oligo)!r} "
+                "would silently omit them. Use --prefer-oligo __step__ to select "
+                "the recorded numerical values; ambiguous structures remain unavailable."
+            )
     if normalized_selection == _RUN_SELECTION_ALL:
         yield from iter_records(conn, oligo=str(prefer_oligo))
+        return
+    if normalized_selection == _RUN_SELECTION_STAGE_BEST:
+        yield from _iter_stage_best_rows(conn, prefer_oligo=str(prefer_oligo))
         return
 
     grouped: Dict[tuple[str, str, str], list[tuple[Any, Dict[str, Any]]]] = {}
@@ -450,6 +484,43 @@ def iter_selected_rows(
                 best_weighted_score = row_weighted_score
         if best_row is not None:
             yield best_row
+
+
+def _iter_stage_best_rows(conn, *, prefer_oligo: str):
+    """Select recorded stage maxima without changing search or sample identity.
+
+    A physical run directory bounds one recorded evaluation context. Refold
+    rows may point back to that run through src_run_dir; that link must not
+    make their separately evaluated scores comparable. Missing stages or
+    scores cannot establish a maximum and therefore reject the selection.
+    """
+    if prefer_oligo != "__step__":
+        raise ValueError(
+            "best-per-stage-with-ties requires --prefer-oligo __step__ for the complete "
+            "original CSV assessment view; oligomer coordinate projections are not "
+            "qualified as complete assessment retention."
+        )
+    groups: dict[tuple[str, str, str, str], tuple[float, list[Any]]] = {}
+    for row in iter_records(conn, oligo=prefer_oligo, include_assessments=True):
+        metrics = load_metrics_json(row)
+        stage = metrics.get("stage")
+        score = _coerce_weighted_score(metrics)
+        if not isinstance(stage, str) or not stage.strip() or score is None:
+            raise ValueError(
+                f"{_RUN_SELECTION_STAGE_BEST} requires a non-empty stage and finite "
+                f"weighted_score for every record; run_dir={row['run_dir']!r}, "
+                f"step={row['step']}, oligo={row['oligo']!r}. "
+                "Collect the original stage/score records before selecting stage maxima."
+            )
+        key = (str(row["run_dir"]), str(row["task"]), str(row["run"]), stage)
+        previous = groups.get(key)
+        if previous is None or score > previous[0]:
+            groups[key] = (score, [row])
+        elif score == previous[0]:
+            previous[1].append(row)
+
+    for key in sorted(groups):
+        yield from sorted(groups[key][1], key=lambda row: (int(row["step"]), int(row["source_row"])))
 
 
 _load_metrics_json = load_metrics_json
@@ -983,6 +1054,7 @@ def _filter_structures(
                 "link_issue",
                 "src_structure",
                 "dst_structure",
+                *(["source_row"] if run_selection == _RUN_SELECTION_STAGE_BEST else []),
                 *extra_keys,
             ],
         )
@@ -1071,6 +1143,7 @@ def _filter_structures(
                         "run": str(row["run"]),
                         "step": int(row["step"]),
                         "oligo": str(row["oligo"]),
+                        "source_row": int(row["source_row"]) if "source_row" in row.keys() else 0,
                         "structure_path": str(dst),
                         "metrics": filtered_metrics,
                         "scores_mtime_ns": int(row["scores_mtime_ns"]),
@@ -1092,6 +1165,8 @@ def _filter_structures(
                     "src_structure": src or "",
                     "dst_structure": dst,
                 }
+                if run_selection == _RUN_SELECTION_STAGE_BEST:
+                    out_row["source_row"] = int(row["source_row"])
                 for key in extra_keys:
                     out_row[key] = _format_cell(context.get(key))
                 writer.writerow(out_row)
@@ -1123,6 +1198,14 @@ def _filter_structures(
             msg += f"- missing_required: {_fmt_counts(missing_required_counts)}\n"
         if invalid_required_counts:
             msg += f"- invalid_required: {_fmt_counts(invalid_required_counts)}\n"
+        if run_selection == _RUN_SELECTION_STAGE_BEST:
+            msg += (
+                "This retention mode selects existing recorded stage maxima only. "
+                "Restore and collect the missing completed metrics before rerunning filter. "
+                "Refold export is not qualified for this selection mode; no model request "
+                "has been issued.\n"
+            )
+            raise MissingRequiredMetricsError(msg.rstrip())
         manifest = dst_dir / "refold_manifest.jsonl"
         refold_root = dst_dir / "refold_runs"
         export_command = [
@@ -1173,6 +1256,8 @@ def _filter_structures(
         "filter_expr": compiled_expr.source if compiled_expr is not None else "",
         "prefer_oligo": str(prefer_oligo),
         "run_selection": run_selection,
+        "record_view": ("csv_assessment_rows" if run_selection == _RUN_SELECTION_STAGE_BEST
+                        else "legacy_last_assessment_per_step"),
         "dst_dir": str(dst_dir),
         "dry_run": bool(dry_run),
         "records_considered": total,
@@ -1197,6 +1282,11 @@ def prune_outputs(
     report_csv: Path | None = None,
     dry_run: bool = True,
 ) -> dict[str, Any]:
+    if _normalize_run_selection(run_selection) == _RUN_SELECTION_STAGE_BEST:
+        raise ValueError(
+            "best-per-stage-with-ties is a retention selection for posthoc filter; "
+            "it does not establish ownership or recovery safety for directory deletion."
+        )
     if bool(preset_path) == bool(filter_expr):
         raise ValueError("Exactly one of preset_path or filter_expr must be provided")
     normalized_scope = str(delete_scope or "").strip()

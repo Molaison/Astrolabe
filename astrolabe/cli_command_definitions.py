@@ -11,6 +11,7 @@ COMPLETION_SHELL_CHOICES = ("bash", "zsh")
 APTAMER_TYPE_CHOICES = ("rna", "dna")
 DOMAIN_SPLIT_MODE_CHOICES = ("full", "template")
 RUN_SELECTION_CHOICES = ("all-passing", "representative-per-run")
+RETENTION_RUN_SELECTION_CHOICES = (*RUN_SELECTION_CHOICES, "best-per-stage-with-ties")
 DELETE_SCOPE_CHOICES = ("raw_model_results", "run_dir")
 CONFIG_BASE_CHOICES = ("base", "template")
 SYMMETRY_PREDOCKER_BACKEND_CHOICES = ("legacy", "rfdiffusion", "rpxdock")
@@ -110,10 +111,11 @@ def add_run_selection_argument(
     parser: argparse.ArgumentParser,
     *,
     help: str,
+    choices: Sequence[str] = RUN_SELECTION_CHOICES,
 ) -> argparse.Action:
     return parser.add_argument(
         "--run-selection",
-        choices=RUN_SELECTION_CHOICES,
+        choices=choices,
         default="all-passing",
         help=help,
     )
