@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "profiles": [
+    {
+      "name": "af3-native-triton31-temp",
+      "command": ["run"],
+      "engine": "/xcf26/zpzeng/.gh_container/envs/_gh_apptainer/bin/apptainer",
+      "image": "/xcf26/zpzeng/.gh_container/images/Astrolabe_a13_schema_runtime_20261118.sif",
+      "python": "/alphafold3_venv/bin/python",
+      "binds": [
+        "/xcf26/zpzeng/scientific-tool-runtimes/uplift-suite/venvs/af3_jax/native-triton31:/opt/astrolabe-af3-runtime/native-triton31:ro",
+        "/xcf26/zpzeng/.gh_container/envs/astrolabe-startup-deps-20261106:/opt/astrolabe-af3-runtime/startup-deps:ro",
+        "/xcfhome/pubdata/folding/alphafold3/models:/models/alphafold3:ro"
+      ],
+      "env": {
+        "PYTHONPATH": "/opt/astrolabe-af3-runtime/native-triton31:/opt/astrolabe-af3-runtime/startup-deps",
+        "GH_WEIGHT_AF3": "/models/alphafold3",
+        "XLA_PYTHON_CLIENT_PREALLOCATE": "false",
+        "OMP_NUM_THREADS": "4",
+        "OPENBLAS_NUM_THREADS": "1",
+        "MKL_NUM_THREADS": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "HOME": "/tmp"
+      },
+      "forward_env": [],
+      "metadata": {
+        "compatible_config": "config/af3_explicit_core.yaml",
+        "compatibility_basis": "AF3 model_dir /models/alphafold3 maps to GH_WEIGHT_AF3; the config's triton attention dependency resolves from native-triton31 before other third-party paths.",
+        "validation_boundary": "Profile parsing and import visibility only; no AF3 weights were loaded and no real GPU forward was run against the current source tree."
+      }
+    }
+  ]
+}
