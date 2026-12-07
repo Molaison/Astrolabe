@@ -169,7 +169,9 @@ def validate_config(cfg):
     implementation = mutator_implementation(term)
     term = merge_component_config(
         cfg.mutator, MUTATOR_DEFAULTS.get(implementation, ()),
-        OmegaConf.merge(term, effective_mutator_fields(term)), resolve=False,
+        OmegaConf.merge(
+            OmegaConf.to_container(term, resolve=False), effective_mutator_fields(term)
+        ), resolve=False,
     )
     if (implementation != "mpnn" or term.get("backend") != "ligandmpnn"
             or mpnn_mutator_variant(term) != "ligandmpnn"

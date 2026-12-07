@@ -111,29 +111,51 @@ def guard_owner_parent():
         raise RuntimeError('Owned AF3 coordinator ended during startup')
 
 
-def _owner_command(config_path, socket_path):
-    return [sys.executable, '-u', '-m', 'astrolabe.evaluators.af3_service',
+def _owner_command(config_path, socket_path, python_bin=None):
+    return [str(python_bin or sys.executable), '-u', '-m', 'astrolabe.evaluators.af3_service',
             '--config', str(config_path), '--socket', str(socket_path)]
 
 
 def _resolve_python(python_bin):
-    value = os.fspath(python_bin)
+    value = os.path.expanduser(os.fspath(python_bin))
     resolved = shutil.which(value) if not os.path.isabs(value) else value
     if resolved is None:
         raise FileNotFoundError(f'AF3 child interpreter does not exist: {value}')
-    path = Path(resolved).expanduser().resolve()
+    # Keep a venv's invocation path intact. Resolving bin/python can follow
+    # it to the shared interpreter and bypass the venv's site-packages.
+    path = Path(resolved).expanduser()
     if not path.is_file() or not os.access(path, os.X_OK):
         raise FileNotFoundError(f'AF3 child interpreter is not executable: {path}')
     return path
 
 
+def af3_runtime_python(python_bin, image_python):
+    """Select the image AF3 interpreter and reject a conflicting override."""
+    if not image_python:
+        return python_bin
+    executable = _resolve_python(image_python).absolute()
+    if python_bin is None:
+        return str(executable)
+    configured = _resolve_python(python_bin).absolute()
+    if not (configured.parent == executable.parent and configured.samefile(executable)):
+        raise ValueError(
+            f"AF3 execution_python_bin={python_bin!r} conflicts with "
+            f"ASTROLABE_AF3_PYTHON={str(executable)!r}; remove the override or use the image interpreter."
+        )
+    return str(executable)
+
+
 def _target_sysconfig_paths(python_bin):
     if python_bin == Path(sys.executable).resolve():
-        paths = sysconfig.get_paths()
+        paths = [sysconfig.get_paths(), sysconfig.get_paths(
+            vars={"base": sys.base_prefix, "platbase": sys.base_exec_prefix}
+        )]
     else:
         command = [
-            str(python_bin), '-I', '-S', '-B', '-c',
-            'import json,sysconfig; print(json.dumps(sysconfig.get_paths(),sort_keys=True))',
+            str(python_bin), '-I', '-B', '-c',
+            'import json,sys,sysconfig; '
+            'print(json.dumps([sysconfig.get_paths(),sysconfig.get_paths('
+            'vars={"base":sys.base_prefix,"platbase":sys.base_exec_prefix})],sort_keys=True))',
         ]
         completed = subprocess.run(command, capture_output=True, text=True)
         if completed.returncode:
@@ -147,23 +169,26 @@ def _target_sysconfig_paths(python_bin):
             raise RuntimeError(
                 f'AF3 child interpreter returned invalid sysconfig data: {python_bin}'
             ) from error
-    if not isinstance(paths, Mapping):
+    if not isinstance(paths, list) or not paths or any(not isinstance(item, Mapping) for item in paths):
         raise RuntimeError(f'AF3 child interpreter has invalid sysconfig data: {python_bin}')
-    missing = [name for name in ('purelib', 'platlib') if not isinstance(paths.get(name), str)]
-    if missing:
-        raise RuntimeError(
-            f'AF3 child interpreter sysconfig lacks: {", ".join(missing)}'
-        )
-    return paths
+    roots = []
+    for item in paths:
+        missing = [name for name in ('purelib', 'platlib') if not isinstance(item.get(name), str)]
+        if missing:
+            raise RuntimeError(
+                f'AF3 child interpreter sysconfig lacks: {", ".join(missing)}'
+            )
+        for name in ('purelib', 'platlib', 'stdlib', 'platstdlib'):
+            if not isinstance(item.get(name), str):
+                continue
+            root = Path(item[name]).resolve()
+            if root not in roots:
+                roots.append(root)
+    return roots
 
 
 def _nvidia_library_directories(python_bin):
-    sys_paths = _target_sysconfig_paths(python_bin)
-    roots = []
-    for name in ('purelib', 'platlib'):
-        root = Path(sys_paths[name]).resolve()
-        if root not in roots:
-            roots.append(root)
+    roots = _target_sysconfig_paths(python_bin)
     directories = []
     for root in roots:
         for directory in sorted((root / 'nvidia').glob('*/lib')):
@@ -184,6 +209,8 @@ def af3_child_environment(python_bin, environment):
     child_environment = {
         str(key): str(value) for key, value in environment.items()
     }
+    child_environment.pop('PYTHONPATH', None)
+    child_environment.pop('PYTHONHOME', None)
     if directories:
         existing = child_environment.get('LD_LIBRARY_PATH', '')
         entries, seen = [], set()
@@ -314,6 +341,15 @@ class OwnedAF3:
         require_private_evaluator_owner(self.service_settings.adaptive.enabled
                                         or self.service_settings.concurrency_mode == "resident",
                                         environment=gpu_environment)
+        from astrolabe.component_config import merge_component_config
+
+        owner = merge_component_config(cfg.evaluator, "alphafold3", {}, family="evaluator")
+        self.environment = dict(gpu_environment)
+        image_python = os.environ.get("ASTROLABE_AF3_PYTHON") or self.environment.get("ASTROLABE_AF3_PYTHON")
+        if image_python:
+            self.environment["ASTROLABE_AF3_PYTHON"] = image_python
+        selected_python = af3_runtime_python(owner.get("execution_python_bin"), image_python)
+        self.python_bin = str(_resolve_python(selected_python or sys.executable))
         self.startup_timeout = self.service_settings.startup_timeout_s
         self.shutdown_timeout = self.service_settings.shutdown_timeout_s
         self.terminate_timeout = self.service_settings.terminate_timeout_s
@@ -324,9 +360,6 @@ class OwnedAF3:
         self.log_path = self.directory / 'owner.jsonl'
         self.diagnostics_path = self.directory / 'owner.stderr.log'
         self.state_path = self.directory / 'lifecycle.json'
-        from astrolabe.component_config import merge_component_config
-
-        owner = merge_component_config(cfg.evaluator, "alphafold3", {}, family="evaluator")
         owner.service_socket = None
         self.transport = str(owner.get('service_transport', 'pickle'))
         if self.transport not in {'pickle', 'buffers'}:
@@ -334,13 +367,11 @@ class OwnedAF3:
         owner._service_adaptive = asdict(self.service_settings.adaptive)
         owner._service_settings = asdict(self.service_settings)
         self.config_path.write_text(OmegaConf.to_yaml(owner))
-        self.environment = dict(gpu_environment)
         # Native request preparation constructs RNG keys on CPU. Keep CUDA
         # first; load_runner still explicitly requires a real GPU device.
         self.environment.update(JAX_PLATFORMS='cuda,cpu', GH_CUDA_PREINITIALIZE='0',
                                 PYTHONUNBUFFERED='1', ASTROLABE_AF3_PARENT_PID=str(os.getpid()))
         self.environment.pop('JAX_PLATFORM_NAME', None)
-        self.python_bin = str(Path(sys.executable).resolve())
         self.library_directories = ()
         self.process = None
         self.log = None
@@ -371,7 +402,7 @@ class OwnedAF3:
             # on interrupted resume, even for very long project output paths.
             self.socket_directory = tempfile.mkdtemp(prefix='astrolabe-af3-')
             self.socket_path = Path(self.socket_directory) / 'owner.sock'
-            command = _owner_command(self.config_path, self.socket_path)
+            command = _owner_command(self.config_path, self.socket_path, self.python_bin)
             command += ['--max-pending', str(self.max_pending)]
             child_runtime = af3_child_environment(command[0], self.environment)
             self.environment = child_runtime.environment

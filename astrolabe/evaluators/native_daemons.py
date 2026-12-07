@@ -228,6 +228,21 @@ class NativeAF3Runner:
         request_timeout: float | None = None,
         max_frame_bytes: int = SCIENTIFIC_FRAME_BYTES,
     ) -> None:
+        from astrolabe.evaluators.af3_lifecycle import af3_runtime_python
+
+        image_python = os.environ.get("ASTROLABE_AF3_PYTHON")
+        if image_python:
+            python_bin = af3_runtime_python(python_bin, image_python)
+            if env is not None:
+                env = {
+                    key: value for key, value in env.items()
+                    if key not in {"PYTHONPATH", "PYTHONHOME", "ASTROLABE_AF3_PYTHON"}
+                }
+        elif python_bin is None and env is not None:
+            # Preserve the pre-image temporary-profile behavior when the
+            # caller supplies its interpreter through the legacy environment.
+            python_bin = env.get("ASTROLABE_AF3_PYTHON")
+
         from omegaconf import OmegaConf
         from astrolabe.evaluators.wrappers.alphafold3 import service_model_settings
         from astrolabe.runtime.af3_qualification import active_trial

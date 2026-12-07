@@ -79,12 +79,51 @@ Apptainer is required for `--from-sif`; Docker/remote builds can only build
 a fresh image through this installer.
 
 All managed images use **Torch 2.7.1, JAX/JAXLIB 0.4.34** and the same
-locked CUDA plugins, Triton and Conda prefix. The child inherits those
+locked CUDA plugins, shared Triton 3.3.1 and Conda prefix. The child inherits those
 packages and rejects a parent with another lock or versions. Child packages
 are resolved against the same lock. Larger weights, databases and unrelated
 isolated Python environments are not copied into the SIF. External
 interpreters with incompatible upstream requirements stay external; their
 versions are not claimed to match the managed image.
+
+AF3 images additionally create `/opt/af3-runtime` inside the image. This Python
+3.11 venv inherits the image's shared packages and installs only the hash-locked
+Triton 3.1.0 from `requirements.af3-runtime.lock`. Refresh that lock with
+`just container-af3-runtime-lock`. The shared Torch interpreter keeps Triton
+3.3.1; no AF3 path is added to its import path. The image sets
+`ASTROLABE_AF3_PYTHON` for both the native AF3 daemon and the owned AF3 service.
+Run AF3 through those process boundaries. An in-process AF3 request from the
+shared interpreter fails before constructing a model with a diagnostic to use
+the daemon or service. An in-process request using the AF3 interpreter itself
+is supported. No host Python path, package mount or overlay is required.
+
+Both full images and partial images selecting AF3 run the shared accelerator
+contract and the isolated AF3 import contract in `%test`. The probe checks
+Python 3.11, JSON Schema, AF3, JAX, Triton 3.1.0 and
+`JITFunction._get_config`, and separately checks the shared Triton 3.3.1. It
+also runs the existing native CPU smoke. These checks establish import and CPU
+execution only. GPU inference requires an additional real canary:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python scripts/validation/sif_af3_smoketest.py --sif /path/to/new.sif \
+  --af3-models /authorized/af3/parameters --nv --device 0 \
+  --device-uuid '<GPU-UUID>' \
+  --out-dir /path/to/acceptance-output
+```
+
+This command uses the image's `af3_explicit_core` task (seed 17/18, two samples
+per seed, one recycle and Triton attention). It mounts parameters, the output
+directory and the native broker's host UUID lock directory, preserves the host
+PID namespace for NVML attestation, clears the host environment and tries GPU
+admission once. The lock mount carries no Python packages or overlay.
+The process uses container scratch for HOME and keeps its JAX compilation cache
+under the writable acceptance output directory.
+Admission refusal is a failed canary, with no queued retry. Building a SIF does
+not establish successful AF3 inference.
+Use the complete UUID reported for that physical device. The wrapper searches
+`PATH` for Apptainer/Singularity, or accepts `--apptainer-bin /path/to/apptainer`.
+The run is created under `out-dir/af3_explicit_core/###_run`; repeated invocations
+verify the newly allocated directory rather than a previous run's outputs.
 
 | Selected tool | Installation routes |
 |---|---|

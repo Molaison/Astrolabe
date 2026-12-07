@@ -15,6 +15,23 @@ Reuse the registered components, shared execution owners and installation entry.
 Installation prepares dependencies and assets; it does not establish successful
 model inference or numerical equivalence between runtimes.
 
+The supervised AF3 SIF at frozen source `286ac178` passed build, clean imports
+and the installed native CPU workflow. Its original dual-seed GPU canary failed
+no-wait memory admission after one completed infer phase; structures and scores
+remain unaccepted. The [acceptance ledger](docs/architecture_convergence.md#af3-sif-04_rebuild-supervised-acceptance-2026-12-07)
+records its image identity, linked startup repairs and resource boundary.
+
+The newer `7bf9fa4d` SIF also passed build, clean imports and installed native
+CPU acceptance. Its one GPU0, 20 GiB no-wait canary was refused at model-load
+admission while GPU0 had external occupancy: no AF3 inference request was
+issued, all four planned samples remain unverified, and no structures/scores
+were delivered. The [new SIF acceptance record](docs/architecture_convergence.md#af3-sif-7bf9fa4d-final-gpu0-acceptance-2026-12-07)
+retains its image hash, actual command, failure/telemetry and next dependency.
+The reviewed SIF implementation from `codex/sif-clean-v2@234e98ed` is merged
+into local `main`; task `Astrolabe-5nt` remains blocked on GPU acceptance.
+The source branch is retained as merged. The existing SIF was built from
+`7bf9fa4d`; this integration does not rebuild it with the later validator fix.
+
 ## Key Decisions And Reasons
 
 The combined `protein,alphafold3` installation supports an explicit native runtime
@@ -37,9 +54,11 @@ and import validation do not authorize or replace inference acceptance.
 
 AF3 SIF acceptance remains owned by `Astrolabe-5nt`. The
 [final local GPU capacity check](docs/architecture_convergence.md#af3-sif-final-gpu-capacity-check-2026-12-07)
-links the frozen candidate, four-sample contract and durable evidence. Source
-branch `codex/sif-clean-v2` remains active pending GPU acceptance; this record
-does not integrate its unqualified SIF implementation into `main`.
+links the frozen candidate, four-sample contract and durable evidence. The
+[local main integration record](docs/architecture_convergence.md#af3-sif-local-main-integration-2026-12-07)
+separates the merged code/build/import/CPU scope from the still-blocked GPU
+workflow. `Astrolabe-4o9.5` also remains blocked; its prior internal unknown
+attempts are not cleared by this merge.
 
 Implementation evidence and open boundaries are maintained in
 [the implementation ledger](docs/architecture_convergence.md). Installation

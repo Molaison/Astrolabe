@@ -796,7 +796,15 @@ def _stage_build_context(repo_root, stage_root, rel_paths=None):
         if source.is_symlink():
             os.symlink(os.readlink(str(source)), str(destination))
         else:
-            _hardlink_or_copy(str(source), str(destination))
+            # The source checkout may have restrictive umask-derived modes
+            # (for example 0600 on tracked validation scripts).  The staged
+            # tree is copied into a runtime image executed by an ordinary
+            # user, so every regular source file must retain its executable
+            # bit while being readable by all image users.  Do not hardlink
+            # here: chmod on a hardlink would mutate the caller's checkout.
+            shutil.copy2(str(source), str(destination))
+            mode = stat.S_IMODE(source.stat().st_mode)
+            destination.chmod(mode | stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
     print("Staged %d tracked files for container build." % len(rel_paths))
     return stage_repo
 
@@ -814,7 +822,11 @@ def _run(cmd, cwd=None, env=None):
 
 def _write_build_arg_file(path, build_features, *, partial_runtime=False, add_software=(), reuse=False):
     path = pathlib.Path(path)
-    selected = set(add_software) if partial_runtime else set(build_features)
+    # build_features is the final image set, including inherited partial-image
+    # features.  GH_ADD_SOFTWARE remains the install delta; the definition's
+    # %test must receive the former to validate inherited AF3 runtimes too.
+    final_features = tuple(sorted(set(build_features)))
+    selected = set(add_software) if partial_runtime else set(final_features)
     values = {
         "GH_PARTIAL_RUNTIME": int(partial_runtime),
         "GH_REUSE_RUNTIME": int(reuse),
@@ -822,7 +834,7 @@ def _write_build_arg_file(path, build_features, *, partial_runtime=False, add_so
         "GH_INSTALL_PYROSETTA": int("pyrosetta" in selected),
         "GH_INSTALL_ANANAS": int("ananas" in selected),
         "GH_INSTALL_ROSETTA_TOOLS": int("rosetta" in selected),
-        "GH_BUILD_FEATURES": ",".join(sorted(build_features)) if build_features else "core",
+        "GH_BUILD_FEATURES": ",".join(final_features) if final_features else "core",
     }
     path.write_text(
         "".join("%s=%s\n" % item for item in values.items()),

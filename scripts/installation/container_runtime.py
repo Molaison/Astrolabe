@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from importlib.metadata import PackageNotFoundError, version
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -207,10 +208,25 @@ def select_conda(lock, destination, features, *, bootstrap):
         destination.write_text("@EXPLICIT\n" + "\n".join(lines) + "\n")
 
 
-def verify_runtime(root):
+def verify_runtime(root, *, shared_only=False):
     """Inspect the effective interpreter, not the tool list or SIF name."""
     entries = _lock_entries(root / "container/requirements.runtime.lock")
     _check_accelerators(entries)
+    if shared_only:
+        return
+    af3_entries = _lock_entries(root / "container/requirements.af3-runtime.lock")
+    if set(af3_entries) != {"triton"}:
+        raise SystemExit("AF3 runtime lock must contain only the isolated Triton overlay")
+    if af3_entries["triton"][0] != "triton==3.1.0" or not af3_entries["triton"][2]:
+        raise SystemExit("AF3 runtime lock must hash-pin Triton 3.1.0")
+    af3_python = Path("/opt/af3-runtime/bin/python")
+    selected_python = os.environ.get("ASTROLABE_AF3_PYTHON", str(af3_python))
+    if selected_python != str(af3_python):
+        raise SystemExit(f"AF3 child Python must be image-owned: {af3_python}")
+    if not af3_python.is_file():
+        raise SystemExit(f"AF3 child interpreter is missing: {af3_python}")
+    probe = root / "scripts/validation/sif_import_smoketest.py"
+    subprocess.run([sys.executable, str(probe)], check=True)
 
 
 def main():
@@ -220,6 +236,8 @@ def main():
     parser.add_argument("--features", default="")
     parser.add_argument("--bootstrap", action="store_true")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--shared-only", action="store_true",
+                        help="Check the shared runtime without requiring the AF3 layer.")
     args = parser.parse_args()
     features = sorted(set(args.features.replace(",", " ").split()))
     if args.action == "conda":
@@ -228,7 +246,7 @@ def main():
     elif args.action == "python":
         install_python(args.root, features, bootstrap=args.bootstrap)
     else:
-        verify_runtime(args.root)
+        verify_runtime(args.root, shared_only=args.shared_only)
 
 
 if __name__ == "__main__":

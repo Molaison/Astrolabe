@@ -3564,6 +3564,39 @@ def _expected_marker_sha256(
     return None
 
 
+def _check_parent_af3_runtime(args: argparse.Namespace, parent: Path) -> None:
+    """Require the isolated AF3 interpreter before reusing an AF3 parent."""
+    if args.dry_run:
+        print(
+            "+ inspect parent SIF for /opt/af3-runtime/bin/python: "
+            f"{parent}"
+        )
+        return
+    apptainer = (
+        str(_expand(args.apptainer_bin))
+        if args.apptainer_bin
+        else shutil.which("apptainer") or shutil.which("singularity")
+    )
+    if not apptainer:
+        raise SystemExit(
+            "Cannot inspect an AF3 parent SIF without Apptainer/Singularity; "
+            "rebuild the parent with a local Apptainer executable."
+        )
+    probe = _apptainer_command(
+        apptainer,
+        "exec", "--cleanenv", "--containall", "--no-home", str(parent),
+        "/usr/bin/test", "-x", "/opt/af3-runtime/bin/python",
+    )
+    completed = subprocess.run(probe, capture_output=True, text=True, check=False)
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout).strip()
+        suffix = f" ({detail})" if detail else ""
+        raise SystemExit(
+            "Parent SIF advertises alphafold3 but lacks the isolated "
+            f"/opt/af3-runtime/bin/python; rebuild it before reuse{suffix}"
+        )
+
+
 def _setup_parent_sif(args: argparse.Namespace) -> tuple[Path | None, set[str]]:
     if not args.from_sif:
         return None, set()
@@ -3578,6 +3611,8 @@ def _setup_parent_sif(args: argparse.Namespace) -> tuple[Path | None, set[str]]:
     if not metadata.get("build_contract", {}).get("partial_runtime"):
         raise SystemExit("--from-sif requires a managed partial SIF")
     inherited = set(metadata["build_features"])
+    if "alphafold3" in inherited:
+        _check_parent_af3_runtime(args, parent)
     if not inherited.issuperset(args.image_software):
         if not args.sif:
             raise SystemExit("--from-sif needs a distinct --sif output path when adding software.")

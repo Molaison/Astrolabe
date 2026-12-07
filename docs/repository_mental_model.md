@@ -328,6 +328,34 @@ cursor. See [request coordinate binding](architecture_convergence.md#rapidock-re
 
 ## Configuration and mutation ownership
 
+AF3 container dependencies have two process owners. The shared interpreter
+retains the Torch/JAX accelerator lock. The image-owned `/opt/af3-runtime`
+venv inherits that image's packages and selects a separate hash-locked Triton
+3.1.0 for AF3. The native daemon and owned AF3 service consume the image's
+`ASTROLABE_AF3_PYTHON`; other backends keep their existing interpreter selection.
+Partial images export that setting only when the AF3 interpreter is executable.
+Child launch preserves a venv's invocation path and removes host Python path/home
+settings; library discovery includes both venv and base-interpreter sysconfig roots.
+An in-process AF3 request in the shared interpreter is rejected before model
+construction. Container build/import evidence and native GPU inference remain
+separate acceptance levels; see [the container guide](../container/README.md).
+The supervised `286ac178` SIF passed build/import/native CPU acceptance; one GPU
+infer phase completed before the second request failed no-wait memory admission.
+Complete original-canary structures and scores remain unaccepted; the
+[acceptance ledger](architecture_convergence.md#af3-sif-04_rebuild-supervised-acceptance-2026-12-07)
+records the exact image, commands and limits.
+
+The newer `7bf9fa4d` SIF passed the same build/import/native CPU boundaries.
+Its single GPU0/20 GiB no-wait canary was refused at model-load admission amid
+external GPU use, before any AF3 inference request; all four planned samples
+and their structure/score delivery remain unverified. See the
+[new candidate record](architecture_convergence.md#af3-sif-7bf9fa4d-final-gpu0-acceptance-2026-12-07).
+The reviewed implementation at `234e98ed` is merged into local `main`; this
+does not qualify the GPU workflow or rebuild the frozen `7bf9fa4d` image. The
+[final two-GPU capacity check](architecture_convergence.md#af3-sif-final-gpu-capacity-check-2026-12-07)
+and [integration record](architecture_convergence.md#af3-sif-local-main-integration-2026-12-07)
+retain the blocked boundary and recovery conditions.
+
 The configuration migration is grounded at `09f0460feb733b4675923ee580c977c7f7423e13`.
 The ownership contract below guides that work. Its implementation and acceptance
 status are recorded in the [implementation ledger](architecture_convergence.md#configuration-and-mutation-boundaries).
