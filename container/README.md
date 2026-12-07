@@ -116,6 +116,8 @@ per seed, one recycle and Triton attention). It mounts parameters, the output
 directory and the native broker's host UUID lock directory, preserves the host
 PID namespace for NVML attestation, clears the host environment and tries GPU
 admission once. The lock mount carries no Python packages or overlay.
+The process uses container scratch for HOME and keeps its JAX compilation cache
+under the writable acceptance output directory.
 Admission refusal is a failed canary, with no queued retry. Building a SIF does
 not establish successful AF3 inference.
 Use the complete UUID reported for that physical device. The wrapper searches

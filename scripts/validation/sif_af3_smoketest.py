@@ -117,6 +117,8 @@ def main(argv=None):
             "-B", str(host_locks) + ":/run/astrolabe-host-gpu-locks",
             "-B", bind_models + ":ro", "-B", str(out_dir), str(sif)]
     cmd += [
+        "/usr/bin/env", "HOME=/tmp",
+        "JAX_COMPILATION_CACHE_DIR=" + str(out_dir / "jax_cache"),
         "python",
         "/opt/Astrolabe/scripts/validation/01_sif_af3_gpu_canary.py",
         "--task", args.config_name,
