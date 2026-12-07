@@ -261,18 +261,19 @@ def _build_alphafold3_evaluator(
     if af3_conf is None:
         raise ValueError("AlphaFold3 configuration is missing.")
     mode, execution_options = _execution_controls(af3_conf)
-    if (
-        os.environ.get("ASTROLABE_AF3_PYTHON")
-        and pathlib.Path(sys.executable).parent
-        != pathlib.Path(os.environ["ASTROLABE_AF3_PYTHON"]).parent
-        and mode.value != "daemon"
-        and not af3_service_socket(getattr(af3_conf, "service_socket", None))
-    ):
-        raise ValueError(
-            "This image isolates AF3 Triton in its model-owner process; "
-            "select execution_mode=daemon or attach an AF3 service."
-        )
-    if af3_service_socket(getattr(af3_conf, "service_socket", None)):
+    service_socket = af3_service_socket(getattr(af3_conf, "service_socket", None))
+    image_python = os.environ.get("ASTROLABE_AF3_PYTHON")
+    if image_python:
+        from astrolabe.evaluators.af3_lifecycle import af3_runtime_python
+
+        af3_runtime_python(execution_options.get("python_bin"), image_python)
+        if (pathlib.Path(sys.executable).parent != pathlib.Path(image_python).parent
+                and mode.value != "daemon" and not service_socket):
+            raise ValueError(
+                "This image isolates AF3 Triton in its model-owner process; "
+                "select execution_mode=daemon or attach an AF3 service."
+            )
+    if service_socket:
         with featurisation_environment(af3_conf):
             model_runner = alphafold3_setup(af3_conf)
     elif mode.value == "daemon":

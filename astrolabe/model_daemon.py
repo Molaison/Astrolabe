@@ -6,7 +6,7 @@ import argparse
 import atexit
 import builtins
 from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass, field, is_dataclass
+from dataclasses import asdict, dataclass, field, is_dataclass, replace
 import hashlib
 import importlib
 import io
@@ -1398,6 +1398,17 @@ class OwnedModelDaemon:
             raise ValueError("request_timeout must be finite and positive when set")
         if max_frame_bytes is not None and max_frame_bytes <= 0:
             raise ValueError("max_frame_bytes must be positive")
+        self._image_af3_python = (
+            os.environ.get("ASTROLABE_AF3_PYTHON")
+            if spec.backend == "alphafold3" else None
+        )
+        if self._image_af3_python:
+            from astrolabe.evaluators.af3_lifecycle import af3_runtime_python
+
+            spec = replace(
+                spec,
+                python_bin=af3_runtime_python(spec.python_bin, self._image_af3_python),
+            )
         self.spec = _prepare_provider_spec(spec)
         self.startup_timeout = float(startup_timeout)
         self.request_timeout = request_timeout
@@ -1448,10 +1459,15 @@ class OwnedModelDaemon:
     def _child_env(self) -> dict[str, str]:
         environment = os.environ.copy()
         environment.update({str(key): str(value) for key, value in (self.spec.env or {}).items()})
-        inherited = environment.get("PYTHONPATH")
-        environment["PYTHONPATH"] = (
-            str(_REPO_ROOT) if not inherited else f"{_REPO_ROOT}{os.pathsep}{inherited}"
-        )
+        if self._image_af3_python:
+            environment["ASTROLABE_AF3_PYTHON"] = self.spec.python_bin
+            environment.pop("PYTHONPATH", None)
+            environment.pop("PYTHONHOME", None)
+        else:
+            inherited = environment.get("PYTHONPATH")
+            environment["PYTHONPATH"] = (
+                str(_REPO_ROOT) if not inherited else f"{_REPO_ROOT}{os.pathsep}{inherited}"
+            )
         environment["PYTHONUNBUFFERED"] = "1"
         environment["ASTROLABE_MODEL_PARENT_PID"] = str(os.getpid())
         return environment
@@ -1509,6 +1525,8 @@ class OwnedModelDaemon:
                 "--socket",
                 str(self._socket_path),
             ]
+            if self._image_af3_python:
+                command.insert(1, "-I")
             launched = threading.Event()
             launch_error: list[BaseException] = []
             environment = self._child_env()

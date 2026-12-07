@@ -9,6 +9,8 @@ container path used by `config/env_container.yaml` (default: /models/alphafold3)
 from __future__ import print_function
 
 import argparse
+import json
+import math
 import os
 import pathlib
 import shutil
@@ -36,12 +38,73 @@ def _run(cmd, env=None, cwd=None):
 
 
 def _verify_outputs(run_dir):
-    scores = run_dir / "scores.csv"
-    structures = [path for path in (run_dir / "structures").glob("*") if path.is_file()]
-    if not scores.is_file() or scores.stat().st_size == 0:
-        raise RuntimeError("Missing non-empty AF3 scores: %s" % scores)
-    if not any(path.stat().st_size > 0 for path in structures):
-        raise RuntimeError("Missing non-empty AF3 structures under: %s" % (run_dir / "structures"))
+    receipt_path = run_dir / "core_evaluation.json"
+    try:
+        with receipt_path.open(encoding="utf-8") as stream:
+            receipt = json.load(stream)
+    except (OSError, ValueError) as error:
+        raise RuntimeError("Cannot read AF3 core receipt %s: %s" % (receipt_path, error)) from error
+
+    seeds = (17, 18)
+    samples_per_seed = 2
+    expected = {(seed, "sample-%d" % index) for seed in seeds for index in range(samples_per_seed)}
+    if (not isinstance(receipt, dict)
+            or receipt.get("schema") != "astrolabe.af3-explicit-core-result/v1"
+            or receipt.get("rng_seeds") != list(seeds)
+            or receipt.get("samples_per_seed") != samples_per_seed
+            or not isinstance(receipt.get("samples"), list)):
+        raise RuntimeError(
+            "Invalid AF3 canary plan in %s; expected seeds 17 and 18 with two samples each"
+            % receipt_path
+        )
+
+    structures = (run_dir / "structures").resolve()
+    seen = set()
+    coordinates = set()
+    required_metrics = ("residue_plddt", "ptm", "iptm", "ranking_score")
+    for row in receipt["samples"]:
+        key = row.get("key") if isinstance(row, dict) else None
+        if (not isinstance(key, dict) or type(key.get("seed")) is not int
+                or not isinstance(key.get("native_id"), str)):
+            raise RuntimeError("Invalid AF3 sample identity in %s: %r" % (receipt_path, key))
+        identity = (key["seed"], key["native_id"])
+        if identity not in expected or identity in seen:
+            raise RuntimeError("Unexpected or duplicate AF3 sample identity %r in %s" % (identity, receipt_path))
+        seen.add(identity)
+        if row.get("status") != "completed":
+            raise RuntimeError(
+                "AF3 sample %r has terminal status %r in %s"
+                % (identity, row.get("status"), receipt_path)
+            )
+
+        relative = row.get("coordinate")
+        if not isinstance(relative, str) or pathlib.Path(relative).is_absolute():
+            raise RuntimeError("Missing or invalid AF3 coordinate for %r in %s" % (identity, receipt_path))
+        coordinate = (run_dir / relative).resolve()
+        if (not coordinate.is_relative_to(structures) or coordinate.suffix != ".cif"
+                or coordinate in coordinates or not coordinate.is_file()
+                or coordinate.stat().st_size == 0):
+            raise RuntimeError("Missing, invalid or duplicate AF3 coordinate for %r: %s" % (identity, coordinate))
+        coordinates.add(coordinate)
+
+        metrics = row.get("metrics")
+        for name in required_metrics:
+            metric = metrics.get(name) if isinstance(metrics, dict) else None
+            values = metric.get("values") if isinstance(metric, dict) else None
+            if name != "residue_plddt":
+                values = [values]
+            if (not isinstance(values, list) or not values
+                    or any(type(value) not in (int, float) or not math.isfinite(value)
+                           for value in values)):
+                raise RuntimeError("Missing or non-finite AF3 %s for %r in %s" % (name, identity, receipt_path))
+
+    if len(receipt["samples"]) != len(expected):
+        raise RuntimeError(
+            "AF3 receipt %s has %d sample rows; expected exactly %d"
+            % (receipt_path, len(receipt["samples"]), len(expected))
+        )
+    if missing := expected - seen:
+        raise RuntimeError("Missing AF3 sample identities in %s: %s" % (receipt_path, sorted(missing)))
 
 
 def main(argv=None):

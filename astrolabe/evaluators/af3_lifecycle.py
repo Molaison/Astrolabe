@@ -117,7 +117,7 @@ def _owner_command(config_path, socket_path, python_bin=None):
 
 
 def _resolve_python(python_bin):
-    value = os.fspath(python_bin)
+    value = os.path.expanduser(os.fspath(python_bin))
     resolved = shutil.which(value) if not os.path.isabs(value) else value
     if resolved is None:
         raise FileNotFoundError(f'AF3 child interpreter does not exist: {value}')
@@ -127,6 +127,22 @@ def _resolve_python(python_bin):
     if not path.is_file() or not os.access(path, os.X_OK):
         raise FileNotFoundError(f'AF3 child interpreter is not executable: {path}')
     return path
+
+
+def af3_runtime_python(python_bin, image_python):
+    """Select the image AF3 interpreter and reject a conflicting override."""
+    if not image_python:
+        return python_bin
+    executable = _resolve_python(image_python).absolute()
+    if python_bin is None:
+        return str(executable)
+    configured = _resolve_python(python_bin).absolute()
+    if not (configured.parent == executable.parent and configured.samefile(executable)):
+        raise ValueError(
+            f"AF3 execution_python_bin={python_bin!r} conflicts with "
+            f"ASTROLABE_AF3_PYTHON={str(executable)!r}; remove the override or use the image interpreter."
+        )
+    return str(executable)
 
 
 def _target_sysconfig_paths(python_bin):
@@ -325,6 +341,15 @@ class OwnedAF3:
         require_private_evaluator_owner(self.service_settings.adaptive.enabled
                                         or self.service_settings.concurrency_mode == "resident",
                                         environment=gpu_environment)
+        from astrolabe.component_config import merge_component_config
+
+        owner = merge_component_config(cfg.evaluator, "alphafold3", {}, family="evaluator")
+        self.environment = dict(gpu_environment)
+        image_python = os.environ.get("ASTROLABE_AF3_PYTHON") or self.environment.get("ASTROLABE_AF3_PYTHON")
+        if image_python:
+            self.environment["ASTROLABE_AF3_PYTHON"] = image_python
+        selected_python = af3_runtime_python(owner.get("execution_python_bin"), image_python)
+        self.python_bin = str(_resolve_python(selected_python or sys.executable))
         self.startup_timeout = self.service_settings.startup_timeout_s
         self.shutdown_timeout = self.service_settings.shutdown_timeout_s
         self.terminate_timeout = self.service_settings.terminate_timeout_s
@@ -335,9 +360,6 @@ class OwnedAF3:
         self.log_path = self.directory / 'owner.jsonl'
         self.diagnostics_path = self.directory / 'owner.stderr.log'
         self.state_path = self.directory / 'lifecycle.json'
-        from astrolabe.component_config import merge_component_config
-
-        owner = merge_component_config(cfg.evaluator, "alphafold3", {}, family="evaluator")
         owner.service_socket = None
         self.transport = str(owner.get('service_transport', 'pickle'))
         if self.transport not in {'pickle', 'buffers'}:
@@ -345,15 +367,11 @@ class OwnedAF3:
         owner._service_adaptive = asdict(self.service_settings.adaptive)
         owner._service_settings = asdict(self.service_settings)
         self.config_path.write_text(OmegaConf.to_yaml(owner))
-        self.environment = dict(gpu_environment)
         # Native request preparation constructs RNG keys on CPU. Keep CUDA
         # first; load_runner still explicitly requires a real GPU device.
         self.environment.update(JAX_PLATFORMS='cuda,cpu', GH_CUDA_PREINITIALIZE='0',
                                 PYTHONUNBUFFERED='1', ASTROLABE_AF3_PARENT_PID=str(os.getpid()))
         self.environment.pop('JAX_PLATFORM_NAME', None)
-        self.python_bin = str(_resolve_python(
-            self.environment.get('ASTROLABE_AF3_PYTHON', sys.executable)
-        ))
         self.library_directories = ()
         self.process = None
         self.log = None

@@ -228,6 +228,21 @@ class NativeAF3Runner:
         request_timeout: float | None = None,
         max_frame_bytes: int = SCIENTIFIC_FRAME_BYTES,
     ) -> None:
+        from astrolabe.evaluators.af3_lifecycle import af3_runtime_python
+
+        image_python = os.environ.get("ASTROLABE_AF3_PYTHON")
+        if image_python:
+            python_bin = af3_runtime_python(python_bin, image_python)
+            if env is not None:
+                env = {
+                    key: value for key, value in env.items()
+                    if key not in {"PYTHONPATH", "PYTHONHOME", "ASTROLABE_AF3_PYTHON"}
+                }
+        elif python_bin is None and env is not None:
+            # Preserve the pre-image temporary-profile behavior when the
+            # caller supplies its interpreter through the legacy environment.
+            python_bin = env.get("ASTROLABE_AF3_PYTHON")
+
         from omegaconf import OmegaConf
         from astrolabe.evaluators.wrappers.alphafold3 import service_model_settings
         from astrolabe.runtime.af3_qualification import active_trial
@@ -240,8 +255,6 @@ class NativeAF3Runner:
         self._cyclic_relative_patches = tuple(tuple(int(y) for y in x) for x in
                                              getattr(config, "cyclic_relative_patches", ()))
         self._trial = trial = active_trial()
-        if python_bin is None:
-            python_bin = os.environ.get("ASTROLABE_AF3_PYTHON")
         profile = None
         if trial is not None:
             profile = trial.profile()

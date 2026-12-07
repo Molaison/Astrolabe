@@ -312,6 +312,7 @@ def _publish(core, prediction, plan, num_samples, output):
         rows.append({
             "key": asdict(sample.key),
             "coordinate": coordinate.relative_to(output).as_posix() if coordinate is not None else None,
+            **({"status": "completed"} if af3 else {}),
             "metrics": {
                 metric.name: {
                     "unit": metric.unit,
