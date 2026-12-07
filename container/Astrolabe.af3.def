@@ -202,6 +202,15 @@ PY
     fi
     test -n "$AF3_CACHED_WHEEL"
     pip3 install --no-deps "$AF3_CACHED_WHEEL"
+    # Keep the shared Torch/JAX runtime pinned as resolved above. AF3's model
+    # owner is a separate process, so give only that process a venv overlay
+    # containing the historically compatible Triton 3.1.0 wheel. The venv
+    # inherits the image's locked AF3/JAX packages; no host site-packages or
+    # bind-mounted Python paths participate.
+    python -m venv --copies --system-site-packages /opt/af3-runtime
+    /opt/af3-runtime/bin/python -m pip install --no-deps --require-hashes \
+        -r /opt/Astrolabe/container/requirements.af3-runtime.lock
+    /opt/af3-runtime/bin/python -c 'import importlib.metadata as m; from triton.runtime.jit import JITFunction; assert m.version("triton") == "3.1.0"; assert hasattr(JITFunction, "_get_config")'
     AF3_CONVERTERS_DIR="$(python -c 'import alphafold3.constants.converters as c; print(next(iter(c.__path__)))')"
     AF3_BUILD_DATA_CACHE=/cache/af3-build-data
     AF3_SITE_PACKAGES="$(python -c 'import site; print(site.getsitepackages()[0])')"
@@ -465,7 +474,8 @@ EOF
 
 %environment
     export PYTHONUNBUFFERED=1
-    export PYTHONPATH=/opt/Astrolabe:${PYTHONPATH}
+    unset PYTHONPATH PYTHONHOME
+    export ASTROLABE_AF3_PYTHON=/opt/af3-runtime/bin/python
     export PATH="/alphafold3_venv/bin:/opt/micromamba/bin:${PATH}"
     export GH_ANANAS=/usr/local/bin/AnAnaS
     export GH_MOLFILE_TO_PARAMS=/rosetta/molfile_to_params.py
@@ -478,11 +488,18 @@ EOF
     export XLA_CLIENT_MEM_FRACTION=0.95
 
 %test
+    set -eu
     # Import the complete run graph, not just the lightweight CLI parser. This
     # catches tracked modules that depend on a source file omitted from the
     # staged build context before a SIF can be published.
-    if [ '{{ GH_PARTIAL_RUNTIME }}' = 1 ]; then
+    af3_selected=0
+    case ',{{ GH_ADD_SOFTWARE }},' in
+        *,alphafold3,*) af3_selected=1 ;;
+    esac
+    if [ '{{ GH_PARTIAL_RUNTIME }}' = 0 ] || [ "$af3_selected" = 1 ]; then
         python /opt/Astrolabe/scripts/installation/container_runtime.py check --root /opt/Astrolabe
+    else
+        python /opt/Astrolabe/scripts/installation/container_runtime.py check --shared-only --root /opt/Astrolabe
     fi
     python -c 'from astrolabe.app import _load_run_module; _load_run_module()'
     python /opt/Astrolabe/scripts/validation/sif_native_cpu_smoketest.py

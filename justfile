@@ -60,6 +60,9 @@ reproduce-cpu out="outputs/cpu-example":
 container-lock:
     uv pip compile container/requirements.runtime.in --output-file container/requirements.runtime.lock --python-version 3.11 --python-platform x86_64-manylinux_2_28 --generate-hashes --custom-compile-command 'just container-lock'
 
+container-af3-runtime-lock:
+    uv pip compile container/requirements.af3-runtime.in --no-deps --output-file container/requirements.af3-runtime.lock --python-version 3.11 --python-platform x86_64-manylinux_2_28 --generate-hashes --custom-compile-command 'just container-af3-runtime-lock'
+
 container-conda-lock:
     {{mamba_exe}} create --dry-run --json --no-rc --override-channels --channel-alias https://conda.anaconda.org -y -p /tmp/gh_container_prefix_solve -c conda-forge -c bioconda python=3.11.14 pip=25.3 numpy=1.26.4 zlib=1.3.2 openbabel=3.1.1 vina=1.2.7 dssp=4.5.7 | jq -r '"@EXPLICIT", (.actions.LINK[] | .url + "#" + .md5)' | sed 's#https://mirrors.tuna.tsinghua.edu.cn/anaconda/cloud/conda-forge#https://conda.anaconda.org/conda-forge#g' > container/conda-linux-64.lock
 

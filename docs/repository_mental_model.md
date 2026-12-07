@@ -328,6 +328,15 @@ cursor. See [request coordinate binding](architecture_convergence.md#rapidock-re
 
 ## Configuration and mutation ownership
 
+AF3 container dependencies have two process owners. The shared interpreter
+retains the Torch/JAX accelerator lock. The image-owned `/opt/af3-runtime`
+venv inherits that image's packages and selects a separate hash-locked Triton
+3.1.0 for AF3. The native daemon and owned AF3 service consume the image's
+`ASTROLABE_AF3_PYTHON`; other backends keep their existing interpreter selection.
+An in-process AF3 request in the shared interpreter is rejected before model
+construction. Container build/import evidence and native GPU inference remain
+separate acceptance levels; see [the container guide](../container/README.md).
+
 The configuration migration is grounded at `09f0460feb733b4675923ee580c977c7f7423e13`.
 The ownership contract below guides that work. Its implementation and acceptance
 status are recorded in the [implementation ledger](architecture_convergence.md#configuration-and-mutation-boundaries).

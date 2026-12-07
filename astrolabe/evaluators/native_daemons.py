@@ -240,6 +240,8 @@ class NativeAF3Runner:
         self._cyclic_relative_patches = tuple(tuple(int(y) for y in x) for x in
                                              getattr(config, "cyclic_relative_patches", ()))
         self._trial = trial = active_trial()
+        if python_bin is None:
+            python_bin = os.environ.get("ASTROLABE_AF3_PYTHON")
         profile = None
         if trial is not None:
             profile = trial.profile()

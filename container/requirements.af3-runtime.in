@@ -1,0 +1,3 @@
+# Installed only into /opt/af3-runtime, the isolated AF3 model-owner venv.
+# The unified runtime remains pinned separately for Torch and other backends.
+triton==3.1.0

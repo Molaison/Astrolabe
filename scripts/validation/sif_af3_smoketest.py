@@ -24,9 +24,9 @@ def _detect_engine():
     return None
 
 
-def _run(cmd, env=None):
+def _run(cmd, env=None, cwd=None):
     print("+ " + " ".join([str(x) for x in cmd]))
-    subprocess.check_call(cmd, env=env)
+    subprocess.check_call(cmd, env=env, cwd=cwd)
 
 
 def _verify_outputs(run_dir):
@@ -39,8 +39,6 @@ def _verify_outputs(run_dir):
 
 
 def main(argv=None):
-    repo_root = pathlib.Path(__file__).resolve().parents[2]
-
     p = argparse.ArgumentParser(description="Run AF3 smoke test inside the SIF.")
     p.add_argument(
         "--sif",
@@ -55,20 +53,20 @@ def main(argv=None):
     p.add_argument(
         "--nv",
         action="store_true",
-        help="Pass --nv to singularity/apptainer (recommended for GPU inference).",
+        help="Pass --nv to singularity/apptainer (required for this GPU canary).",
     )
     p.add_argument(
         "--config-name",
-        default="container_af3_smoke",
+        default="af3_explicit_core",
         help="Hydra config name under repo config/.",
     )
-    p.add_argument(
-        "--jax-cache-dir",
-        default=None,
-        help="Container path for JAX compilation cache (default: unique /tmp dir).",
-    )
+    p.add_argument("--device", default="0", help="Physical GPU index for the no-wait canary.")
+    p.add_argument("--device-uuid", required=True, help="Complete physical GPU UUID.")
+    p.add_argument("--vram-mib", type=int, default=20480, help="Safe per-device admission budget.")
     p.add_argument("--out-dir", default=None, help="Host-visible smoke output root.")
     args = p.parse_args(argv)
+    if not args.nv:
+        p.error("--nv is required for the AF3 GPU canary")
 
     engine = _detect_engine()
     if not engine:
@@ -82,35 +80,31 @@ def main(argv=None):
     if not (af3_models / "af3.bin").exists():
         raise SystemExit("AF3 weights not found at: %s (expected af3.bin)" % af3_models)
 
-    bind_repo = "%s:/opt/Astrolabe" % str(repo_root)
     bind_models = "%s:/models/alphafold3" % str(af3_models)
-    jax_cache_dir = args.jax_cache_dir or ("/tmp/jax_cache_smoke_%d" % os.getpid())
     out_dir = pathlib.Path(args.out_dir).resolve() if args.out_dir else pathlib.Path(
         "/tmp/gh_af3_container_smoke_%d" % os.getpid()
     )
-    task_name = "sif_af3_smoke_%d" % os.getpid()
+    task_name = str(args.config_name)
+    out_dir.mkdir(parents=True, exist_ok=True)
 
     cmd = [engine, "exec"]
     if args.nv:
         cmd.append("--nv")
-    cmd += ["-B", bind_repo, "-B", bind_models, str(sif)]
+    cmd += ["--cleanenv", "-B", bind_models + ":ro", "-B", str(out_dir), str(sif)]
     cmd += [
-        "astrolabe",
-        "run",
-        "--task",
-        str(args.config_name),
-        # Ensure the AF3 weights are found inside the container.
-        "weight_path.alphafold3=/models/alphafold3",
-        "evaluator.alphafold3.jax_compilation_cache_dir=%s" % jax_cache_dir,
-        "out_dir=%s" % out_dir,
-        "task_name=%s" % task_name,
+        "python",
+        "/opt/Astrolabe/scripts/validation/01_sif_af3_gpu_canary.py",
+        "--task", args.config_name,
+        "--out-dir", str(out_dir),
+        "--device-index", str(args.device),
+        "--device-uuid", args.device_uuid,
+        "--vram-mib", str(args.vram_mib),
     ]
 
-    env = os.environ.copy()
-    if args.nv:
-        env.setdefault("NVIDIA_VISIBLE_DEVICES", "all")
-        env.setdefault("GH_CUDA_PREINITIALIZE", "1")
-    _run(cmd, env=env)
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith(("APPTAINER", "SINGULARITY"))
+           and key not in {"PYTHONPATH", "PYTHONHOME"}}
+    _run(cmd, env=env, cwd=out_dir)
     _verify_outputs(out_dir / task_name / "001_run")
     print("OK: AF3 smoke test passed inside SIF.")
     return 0

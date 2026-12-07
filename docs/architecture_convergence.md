@@ -4838,3 +4838,12 @@ PYTHONPATH=$PWD /xcf26/zpzeng/.local/bin/python3.12 verification/evaluator_unifi
 模拟旧 CPU context manager 吞掉 release 异常，验证 owner 仍从 lease 状态恢复
 `BrokerClosed`、隔离且不重试；另直接调用原生 `Lease.__exit__` 验证其保留
 `finish_error` 并传播异常。以上是受控代码路径证据，不是 broker/GPU 资格认证。
+
+## AF3 self-contained SIF runtime draft (2026-12-07)
+
+The shared image runtime remains unchanged. The OwnedAF3 child service is configured to
+launch /opt/af3-runtime/bin/python, a --system-site-packages venv with only
+hash-locked Triton 3.1.0 overlaid. Runtime preflight checks the exact lock and
+the SIF import probe starts both interpreters with PYTHONPATH and PYTHONHOME
+removed. **This draft has not been built or runtime-accepted.** The SIF build and
+its %test/AF3 import probe remain pending; no inference result is claimed.
