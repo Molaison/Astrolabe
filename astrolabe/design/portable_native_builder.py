@@ -341,13 +341,13 @@ def _selected_loss_payload(args: Any, stage: Mapping[str, Any]) -> dict[str, Any
     needed = set()
     for expression in expressions:
         needed.update(
-            extract_variables(expression).intersection(raw_expression_terms)
+            extract_variables(expression, loss_aliases=raw_expression_terms).intersection(raw_expression_terms)
         )
     pending = list(sorted(needed))
     while pending:
         name = pending.pop()
         expression = raw_expression_terms.get(name)
-        for dependency in extract_variables(expression).intersection(
+        for dependency in extract_variables(expression, loss_aliases=raw_expression_terms).intersection(
             raw_expression_terms
         ):
             if dependency not in needed:
@@ -368,6 +368,7 @@ def _selected_loss_payload(args: Any, stage: Mapping[str, Any]) -> dict[str, Any
                 *expression_payload.values(),
             ),
             excluded_terms=tuple(expression_payload),
+            loss_aliases=set(raw_loss_terms) | set(raw_expression_terms),
         )
     )
     defined_losses = {
@@ -1043,7 +1044,9 @@ def _active_loss_tool_keys(args: Any) -> tuple[str, ...]:
         stage.get("prefix_early_stopping"),
         *selected_loss["expression_terms"].values(),
     ]
-    referenced = set(extract_loss_terms(expressions))
+    referenced = set(extract_loss_terms(
+        expressions, loss_aliases=set(selected_loss["loss_terms"]) | set(selected_loss["expression_terms"]),
+    ))
     referenced.update(
         extract_best_namespace_terms(stage.get("prefix_early_stopping"))
     )
@@ -1492,7 +1495,10 @@ def _validate_loss_outputs(args: Any, run_module: Any) -> None:
         stage.get("prefix_early_stopping"),
         *selected_loss["expression_terms"].values(),
     ]
-    referenced = set(extract_loss_terms(expressions))
+    referenced = set(extract_loss_terms(
+        expressions, loss_aliases=set(selected_loss["loss_terms"]) | set(selected_loss["expression_terms"])
+                                 | set(loss_registry.valid_losses),
+    ))
     referenced.update(
         extract_best_namespace_terms(stage.get("prefix_early_stopping"))
     )

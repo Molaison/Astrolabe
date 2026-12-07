@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import wraps
 import hashlib
 import inspect
@@ -62,6 +62,32 @@ def native_call(phase, function, *args, **kwargs):
     if owner is None:
         return function(*args, **kwargs)
     return owner.call(phase, function, args, kwargs)
+
+
+def native_group_score_capture():
+    """Return the active initial Candidate owner only when explicitly requested."""
+    owner = _ACTIVE.get()
+    return None if owner is None else owner.group_score_capture()
+
+
+def native_decision_candidate_context():
+    owner = _ACTIVE.get()
+    return None if owner is None else owner.decision_candidate_context()
+
+
+def native_loss_binding(scores):
+    owner = _ACTIVE.get()
+    return None if owner is None else owner.loss_binding(scores)
+
+
+def native_bind_live_scores(scores, request_id):
+    """Bind a checked live reply while the issuing scientific owner is active."""
+    owner = _ACTIVE.get()
+    if owner is not None:
+        context = owner.decision_candidate_context()
+        if any(scope.native for scope in scores.scopes.values()):
+            scores.bind_candidate(context.candidate.identity.digest, request_id=request_id)
+        owner.admit_scores(scores, context, request_id=request_id)
 
 
 def native_proposal_refill(function, *, parent, scores, step):
@@ -178,7 +204,7 @@ class NativeFlow:
         self.stages, self.config = stage_manager, runtime_config
         self.initial_result, self.initial_loader = initial_evaluation_result, initial_loader
         self.scientific_context = NativeScientificContext(args, loss_computer, stage_manager,
-            runtime_config, evaluate, evaluate_proposal)
+            runtime_config, self._owned_evaluation(evaluate), self._owned_evaluation(evaluate_proposal))
         self.data = data
         self.resources = ProcessResources(data)
         self.revision = 0
@@ -186,6 +212,8 @@ class NativeFlow:
         self._counts = {}
         self.runtime = None
         self.decisions = self.current = None
+        self.score_capture = None
+        self._root_candidate_context = None
         sources = []
         for function in (initialize_optimization, advance_optimization, decide_evaluated,
                          execute_mutation_continuation, enter_stage, evaluate_live_core,
@@ -267,6 +295,83 @@ class NativeFlow:
             _ACTIVE.reset(token)
             self.runtime = previous
 
+    def decision_candidate_context(self):
+        from astrolabe.decision_context import DecisionCandidateContext
+
+        translated = _translate(self.stages, self.data)
+        if translated.system != self.system:
+            raise ContractConflict("Loss input changed the declared molecular topology")
+        # The translation describes the accepted store. Ordinary point edits
+        # remain queued until Decision commits, but evaluation and Loss consume
+        # the pending sequence. Apply those assignments to the same System.
+        assignments = {row.variable: row.value for row in translated.candidate.assignments}
+        pending = []
+        for variable in translated.variables:
+            value = assignments[variable.identity]
+            if value.kind == "chemical":
+                continue
+            segment = global_config.design_state.segments[variable.segment_name]
+            tokens = tuple(segment.mutated_sequence)
+            if tokens != value.tokens:
+                from .types import Assignment
+
+                pending.append(Assignment(variable.identity, replace(value, tokens=tokens)))
+        candidate = self.system.edit(translated.candidate, tuple(pending), data=self.data)
+        context = DecisionCandidateContext(self.system, candidate)
+        if self._root_candidate_context is not None and context != self._root_candidate_context:
+            raise ContractConflict("Native root Loss input differs from its admitted Candidate")
+        return context
+
+    def admit_scores(self, scores, context, *, request_id=None):
+        if self.decision_candidate_context() != context:
+            raise ContractConflict("Candidate changed during its evaluation")
+        binding = getattr(scores, "loss_input_binding", None)
+        # A precomputed input or composite evaluation owns a distinct scoring
+        # request. It does not acquire any evaluator's request/sample identity.
+        if request_id is None:
+            request_id = (binding["request_id"] if binding is not None else
+                          "loss-input/" + key_for((self.identity, self.revision,
+                                                 context.candidate.identity)).digest)
+        scores.bind_loss_input(candidate_id=context.candidate.identity.digest,
+                               system_id=context.system.identity.digest, request_id=request_id)
+        return scores
+
+    def loss_binding(self, scores):
+        binding = getattr(scores, "loss_input_binding", None)
+        if binding is None:
+            raise ContractConflict("Ordinary Loss input has no admitted Candidate/request binding")
+        context = self.decision_candidate_context()
+        if (binding.get("candidate_id") != context.candidate.identity.digest
+                or binding.get("system_id") != context.system.identity.digest):
+            raise ContractConflict("Ordinary Loss input belongs to another Candidate/System")
+        return dict(binding)
+
+    def _owned_evaluation(self, evaluate):
+        @wraps(evaluate)
+        def invoke(*args, **kwargs):
+            context = self.decision_candidate_context()
+            return self.admit_scores(evaluate(*args, **kwargs), context)
+        return invoke
+
+    def group_score_capture(self):
+        if not getattr(self.args, "native_scores_capture", False):
+            return None
+        if self.score_capture is not None or self.current is not None:
+            raise ValueError("native_scores_capture supports one initial Group request")
+        from .native_score_capture import NativeGroupScoreCapture
+
+        translation = _translate(self.stages, self.data)
+        if translation.system != self.system or translation.candidate != self.initial:
+            raise ContractConflict("Initial capture differs from the formally issued Candidate")
+        self.score_capture = NativeGroupScoreCapture(
+            self.data, translation.system, translation.candidate,
+            output=Path(self.args.out_dir) / "native_scores",
+            protocol={"task_name": self.args.task_name, "seed": int(self.args.seed),
+                      "native_flow": self.identity.digest,
+                      "config_yaml": (Path(self.args.out_dir) / "config.yaml").read_text()},
+        )
+        return self.score_capture
+
     def scored(self, runtime):
         translated = _translate(self.stages, self.data)
         if translated.system != self.system:
@@ -275,19 +380,35 @@ class NativeFlow:
             self.current, label="native-scores", candidate=translated.candidate.identity,
             revision=self.revision,
         )
-        return _project(self.current, translated, self.data, self.decisions,
-                        self.stages, runtime.history, process_resource=resource)
+        scored = _project(self.current, translated, self.data, self.decisions,
+                          self.stages, runtime.history, process_resource=resource)
+        if getattr(self.args, "native_scores_capture", False):
+            if self.score_capture is None:
+                raise ValueError("native_scores_capture requires a real initial EvaluatorGroup reply")
+            self.score_capture.publish(scored.candidate, scored.assessment)
+        return scored
 
     def root(self, candidate, runtime):
+        from astrolabe.decision_context import DecisionCandidateContext
+
+        if candidate != self.initial:
+            raise ContractConflict("Native root differs from the coordinator's initial Candidate")
+        if self._root_candidate_context is not None:
+            raise ContractConflict("Native root already has a decision candidate context")
         with self.active(runtime):
-            if self.initial_result is None:
-                if self.initial_loader is None:
-                    raise ValueError("A native composition requires initial evidence or its loader")
-                self.initial_result = native_call("initial", self.initial_loader)
-            initialized = native_call("prepare", initialize_optimization,
-                NativeInitializationRequest(self.scientific_context, self.initial_result))
-            self.decisions, self.current = initialized.decisions, initialized.scores
-            return self.scored(runtime)
+            self._root_candidate_context = DecisionCandidateContext(self.system, candidate)
+            try:
+                if self.initial_result is None:
+                    if self.initial_loader is None:
+                        raise ValueError("A native composition requires initial evidence or its loader")
+                    self.initial_result = native_call("initial", self.initial_loader)
+                self.admit_scores(self.initial_result, self._root_candidate_context)
+                initialized = native_call("prepare", initialize_optimization,
+                    NativeInitializationRequest(self.scientific_context, self.initial_result))
+                self.decisions, self.current = initialized.decisions, initialized.scores
+                return self.scored(runtime)
+            finally:
+                self._root_candidate_context = None
 
     def perform(self, work, runtime):
         if work.stage != "advance" or len(work.parents) != 1:

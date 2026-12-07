@@ -142,7 +142,7 @@ def _literal_names(path, decorator):
     return names
 
 
-def _check_stage_metric_references(stages, expression_dependencies, qualified, errors):
+def _check_stage_metric_references(stages, expression_dependencies, qualified, errors, *, producer_kinds=None):
     default = stages.get("default")
     if not isinstance(default, dict):
         return
@@ -168,7 +168,9 @@ def _check_stage_metric_references(stages, expression_dependencies, qualified, e
             parsed = parse_score_expression(expression)
         except (SyntaxError, ValueError):
             return  # Already diagnosed when reading the expression.
-        pending = sorted(parsed.names | parsed.best_direct_terms, reverse=True)
+        from astrolabe.evaluation_metric_reference import score_expression_names
+
+        pending = sorted(score_expression_names(parsed, expression_dependencies) | parsed.best_direct_terms, reverse=True)
         visited = set()
         while pending:
             name = pending.pop()
@@ -182,6 +184,8 @@ def _check_stage_metric_references(stages, expression_dependencies, qualified, e
     def check(expression, path, origin, scopes, *, previous=False):
         for source, references in sources(expression, origin):
             for ref in references:
+                if (producer_kinds or {}).get(ref, ref.producer_kind) not in (None, "evaluator"):
+                    continue
                 if not scopes or any(
                     ref.alias in (alias if isinstance(alias, (list, tuple)) else (alias,))
                     and ref.oligomer in oligomers
@@ -902,6 +906,11 @@ def validate_startup_config(
     loss_section = raw.get("loss") if isinstance(raw.get("loss"), dict) else {}
     expression_terms = loss_section.get("expression_terms") or {}
     dependencies = {}
+    from astrolabe.evaluation_metric_reference import score_expression_names
+
+    def expression_names(parsed):
+        return score_expression_names(parsed,
+            terms_by_family["loss"].keys() | expression_terms.keys() | loss_names)
     expression_values = {}
     if isinstance(expression_terms, dict):
         parsed_terms = {}
@@ -914,7 +923,7 @@ def validate_startup_config(
                 )
                 if parsed is not None:
                     parsed_terms[name] = parsed
-                    dependencies[name] = parsed.names & expression_terms.keys()
+                    dependencies[name] = expression_names(parsed) & expression_terms.keys()
             except MissingMandatoryValue:
                 errors.append(f"loss.expression_terms.{name}: mandatory value is missing")
             except (AttributeError, KeyError) as exc:
@@ -932,7 +941,7 @@ def validate_startup_config(
             visiting.remove(name)
             visited.add(name)
         requested_expressions = set().union(*(
-            expr.names | expr.best_direct_terms for expr in stage_expressions.values() if expr
+            expression_names(expr) | expr.best_direct_terms for expr in stage_expressions.values() if expr
         ))
         for name in requested_expressions & dependencies.keys():
             visit(name)
@@ -942,7 +951,7 @@ def validate_startup_config(
             pending = [expr for expr in expressions if expr is not None]
             while pending:
                 expr = pending.pop()
-                names = expr.names | expr.best_direct_terms
+                names = expression_names(expr) | expr.best_direct_terms
                 required.update(names | expr.loss_attributes)
                 for name in (names & parsed_terms.keys()) - visited:
                     visited.add(name)
@@ -1051,16 +1060,103 @@ def validate_startup_config(
     evaluator_settings = raw.get("evaluator") or {}
     enabled = evaluator_settings.get("enabled_aliases") if isinstance(evaluator_settings, dict) else None
     evaluator_options = {alias: (kind, options) for alias, kind, _, options in active_evaluators}
+    from astrolabe.evaluation_metric_reference import PRODUCER_METRICS
+
+    reference_kinds = {}
     for path, references in qualified_references.items():
         for ref in references:
-            if oligos and ref.oligomer not in oligos:
+            candidates = []
+            capability_errors = []
+            for family, terms in terms_by_family.items():
+                if ref.producer_kind is not None and family != ref.producer_kind:
+                    continue
+                term = terms.get(ref.alias)
+                if not isinstance(term, dict):
+                    continue
+                section = raw.get(family) or {}
+                enabled_aliases = section.get("enabled_aliases") if isinstance(section, dict) else None
+                if isinstance(enabled_aliases, list) and ref.alias not in enabled_aliases:
+                    continue
+                kind = str(term.get("_type", "")).strip().lower()
+                if family == "evaluator":
+                    active = evaluator_options.get(ref.alias)
+                    if active is None:
+                        continue
+                    kind, options = active
+                    if ref.oligomer not in oligos:
+                        capability_errors.append(f"Evaluator publishes only stage oligomers {sorted(oligos)}")
+                        continue
+                    if kind == "rosetta_crystal":
+                        from astrolabe.evaluators.rosetta_crystal_metrics import reference_error
+
+                        if reason := reference_error(ref, options):
+                            capability_errors.append(reason)
+                            continue
+                    elif ref.metric not in SCALAR_METRICS:
+                        continue
+                    elif (kind in {"sequence", "generated_structure", "bioemu2"}
+                          or kind == "esmfold" and ref.metric == "iptm"):
+                        capability_errors.append(f"{kind} does not publish this native confidence metric")
+                        continue
+                    candidates.append(family)
+                elif family == "loss" and ref.metric == "value":
+                    candidates.append(family)
+                elif ref.metric in PRODUCER_METRICS.get((family, kind), ()):
+                    candidates.append(family)
+            if (ref.producer_kind in (None, "loss") and ref.alias in expression_values
+                    and ref.metric == "value"):
+                candidates.append("loss")
+            elif (ref.producer_kind in (None, "loss") and ref.alias in loss_names
+                  and ref.alias not in terms_by_family["loss"] and ref.metric == "value"):
+                candidates.append("loss")
+            if len(candidates) != 1:
+                if candidates:
+                    available = ', '.join(f"{kind}.{ref.alias}.{ref.oligomer}.{ref.metric}" for kind in candidates)
+                    errors.append(f"{path}: {ref}: ambiguous producer; available full references: {available}")
+                else:
+                    detail = f"; {'; '.join(capability_errors)}" if capability_errors else ""
+                    errors.append(f"{path}: {ref}: undefined/disabled producer or unverified metric publication capability{detail}")
+                continue
+            family = candidates[0]
+            reference_kinds[ref] = family
+            if oligos and ref.oligomer not in oligos and not (family == "loss" and ref.oligomer == "system"):
                 errors.append(f"{path}: {ref}: unknown stage oligomer {ref.oligomer!r}")
+            if family != "evaluator":
+                if family == "mutator":
+                    errors.append(
+                        f"{path}: {ref}: the root candidate is scored before Mutator {ref.alias!r} "
+                        "produces observations. A declared publication capability is not an available "
+                        "root score; a bound root producer source is not yet supported."
+                    )
+                search_kind = str((raw.get("search") or {}).get("algorithm", "")).lower()
+                if family == "mutator" and search_kind not in {"beam", "feynman_kac", "mcts"}:
+                    errors.append(
+                        f"{path}: {ref}: canonical producer publication requires the configured "
+                        "search pipeline's typed System/Candidate/request binding; ordinary trajectory binding is pending"
+                    )
+                if family == "loss" and ref.alias in expression_values and ref.oligomer != "system":
+                    errors.append(f"{path}: {ref}: expression Loss has only a system publication")
+                if (family == "loss" and ref.alias not in expression_values
+                        and loss_result_scopes.get(ref.alias) is None):
+                    errors.append(f"{path}: {ref}: this Loss has no reviewed canonical publication scope")
+                if ref.reference_state is not None or ref.replicate is not None:
+                    errors.append(f"{path}: {ref}: state/replicate qualifiers require an Evaluator publication")
+                if (family == "loss" and loss_result_scopes.get(ref.alias) == "aggregate"
+                        and ref.oligomer != "system"):
+                    errors.append(f"{path}: {ref}: aggregate-only Loss has no per-complex publication")
+                continue
             if evaluator_terms.get(ref.alias) is None:
                 errors.append(f"{path}: {ref}: undefined evaluator alias {ref.alias!r}")
             elif isinstance(enabled, list) and ref.alias not in enabled:
                 errors.append(f"{path}: {ref}: disabled evaluator alias {ref.alias!r}")
             if ref.metric in SCALAR_METRICS:
-                if ref.scope != (None, None, None):
+                kind, _options = evaluator_options.get(ref.alias, (None, {}))
+                if ref.producer_kind == "evaluator" and (
+                    kind in {"sequence", "generated_structure", "bioemu2", "rosetta_crystal", "dummy"}
+                    or kind == "esmfold" and ref.metric == "iptm"
+                ):
+                    errors.append(f"{path}: {ref}: {kind} does not publish this native confidence metric")
+                if ref.producer_kind is None and ref.scope != (None, None, None):
                     errors.append(f"{path}: {ref}: legacy report scalar takes no qualifiers")
                 continue
             kind, options = evaluator_options.get(ref.alias, (None, {}))
@@ -1073,7 +1169,8 @@ def validate_startup_config(
                 errors.append(
                     f"{path}: {ref}: unsupported scalar metric; available: {', '.join(SCALAR_METRICS)}"
                 )
-    _check_stage_metric_references(stages, dependencies, qualified_references, errors)
+    _check_stage_metric_references(stages, dependencies, qualified_references, errors,
+                                   producer_kinds=reference_kinds)
     from astrolabe.structure_reference_config import REFERENCE_SCORE_SYMBOLS
     from astrolabe.per_residue_scores import mutator_selector_expression_symbols
     errors.extend(validate_score_expressions(
@@ -1082,6 +1179,7 @@ def validate_startup_config(
         protomers=(reference_info.get("protomers") or raw.get("seqs") or {}),
         metric_references=qualified_references, extra_expressions=extra_expressions,
         loss_result_scopes=loss_result_scopes,
+        reference_kinds=reference_kinds,
         runtime_symbols=REFERENCE_SCORE_SYMBOLS if raw.get("reference_selection") else (),
         decision_symbols=mutator_selector_expression_symbols(
             selected["mutator"], raw.get("seqs") or {}, raw.get("per_residue_scores") or {},

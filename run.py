@@ -2356,7 +2356,10 @@ def _observe_evaluation(
                 "Multi-Evaluator execution does not yet support sample Loss, frozen-confidence "
                 "capture or proposal-supply identity; refusing before dispatch"
             )
-        return evaluator.evaluate(inputs, runtime_config, dispatch=lambda member, request: _observe_evaluation(
+        from astrolabe.design.native_flow import native_group_score_capture
+
+        return evaluator.evaluate(inputs, runtime_config, score_capture=native_group_score_capture(),
+            dispatch=lambda member, request: _observe_evaluation(
             member, request.inputs, request.runtime_config, step=step, oligo_names=oligo_names,
             detail=detail, native_request=request,
         ))

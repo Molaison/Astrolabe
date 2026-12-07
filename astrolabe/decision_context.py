@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from astrolabe.design.types import Candidate, System, make_candidate
 from astrolabe.evaluators.score_snapshot import merge_score_details
 from astrolabe.evaluators.scores import Scores
 from astrolabe.per_residue_scores import mutator_selector_score_delta_details
@@ -16,12 +17,27 @@ NOISE_COMPONENT_SUFFIXES = ("_length",)
 
 
 @dataclass(frozen=True)
+class DecisionCandidateContext:
+    """The scientific owner's admitted working candidate, independent of a sample."""
+
+    system: System
+    candidate: Candidate
+
+    def __post_init__(self):
+        if not isinstance(self.system, System) or not isinstance(self.candidate, Candidate):
+            raise TypeError("Decision candidate context requires a typed System and Candidate")
+        if make_candidate(self.system, self.candidate.assignments) != self.candidate:
+            raise ValueError("Decision candidate context has inconsistent System/Candidate identity")
+
+
+@dataclass(frozen=True)
 class DecisionScoreContext:
     weighted_score: Any
     scores_detail: dict[str, Any]
     early_stop: bool = False
     soft_accepted: bool = False
     hard_gate_passed: bool = True
+    candidate_context: DecisionCandidateContext | None = None
 
 
 def get_transition_consistency_gate_result(runtime_config: Any | None):
@@ -218,6 +234,9 @@ def build_decision_score_context(
     evaluate_decision_flags: bool = True,
     evaluate_acceptance_gate: bool = True,
 ) -> DecisionScoreContext:
+    from astrolabe.design.native_flow import native_decision_candidate_context
+
+    candidate_context = native_decision_candidate_context()
     weighted_score, scores_detail = loss_computer.compute_loss(
         eval_result,
         runtime_config,
@@ -273,6 +292,7 @@ def build_decision_score_context(
         early_stop=early_stop,
         soft_accepted=soft_accepted,
         hard_gate_passed=hard_gate_passed,
+        candidate_context=candidate_context,
     )
 
 

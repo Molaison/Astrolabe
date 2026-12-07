@@ -19,7 +19,7 @@ from omegaconf.errors import (
 
 _BOOLEAN_FIELDS = (
     "debug", "enable_pyrosetta", "skip_complex_poses", "allow_mmcif_pdb_fallback",
-    "use_metropolis_acceptance", "dynamic_binding_site_enabled",
+    "use_metropolis_acceptance", "dynamic_binding_site_enabled", "native_scores_capture",
 )
 _MISSING = object()
 _SEQUENCE_SEARCHES = frozenset({"sequential", "beam", "protein_beam", "rna_beam"})
@@ -149,6 +149,17 @@ def validate_task_config(cfg, *, raw, resolve_environment=True, require_inputs=F
     algorithm = read("search", "algorithm")
     if isinstance(algorithm, str):
         algorithm = algorithm.strip()
+    if read("native_scores_capture") is True:
+        if read("steps") != 1 or read("recovery") not in (_MISSING, None):
+            fail("native_scores_capture", "requires one initial-candidate step without recovery")
+        from astrolabe.evaluators.aggregation import evaluator_aliases
+
+        selection = read("stages", "default", "evaluator")
+        try:
+            if len(evaluator_aliases(selection)) < 2:
+                fail("native_scores_capture", "requires an initial EvaluatorGroup selection")
+        except (TypeError, ValueError):
+            fail("native_scores_capture", "requires an explicit initial EvaluatorGroup selection")
     root_receipt = read("root_prediction_receipt")
     if root_receipt is not _MISSING and root_receipt is not None:
         path_value(root_receipt, "root_prediction_receipt")

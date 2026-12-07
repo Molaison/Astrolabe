@@ -694,6 +694,43 @@ class Scores:
                 mapping_origins = self.per_residue.protomer_metric_origins.setdefault(proto, {})
                 mapping_origins[metric] = retain_declared(mapping_origins.get(metric), origin)
 
+    def bind_loss_input(self, *, candidate_id: str, system_id: str, request_id: str) -> None:
+        """Admit a scoring input using identities supplied by its scientific owner.
+
+        This is a Loss computation binding, not a native sample publication.
+        Original evaluator requests, samples and artifacts are never retagged.
+        """
+        binding = dict(candidate_id=candidate_id, system_id=system_id, request_id=request_id)
+        if any(not isinstance(value, str) or not value for value in binding.values()):
+            raise ValueError("Loss input requires explicit Candidate/System/request identities")
+        previous = getattr(self, "loss_input_binding", None)
+        if previous is not None and previous != binding:
+            raise ValueError("Loss input is already bound to another Candidate/System/request")
+        if getattr(self, "score_reference_candidate_id", candidate_id) != candidate_id:
+            raise ValueError("Loss input belongs to another Candidate")
+        if any(record.candidate_id not in (None, candidate_id)
+               for owner in self.scopes.values() for record in owner.native):
+            raise ValueError("Loss input observations belong to another Candidate")
+        self.loss_input_binding = binding
+        self.score_reference_candidate_id = candidate_id
+
+    def bind_candidate(self, candidate_id: str, *, request_id: str) -> None:
+        """Bind a live reply to its explicitly issued formal Candidate.
+
+        The caller owns the Candidate/request association. Existing producer,
+        request and native sample identities remain unchanged.
+        """
+        if not isinstance(candidate_id, str) or not candidate_id or not isinstance(request_id, str) or not request_id:
+            raise ValueError("Candidate binding requires explicit candidate and request identities")
+        observations = [record for owner in self.scopes.values() for record in owner.native]
+        if not observations or any(record.request_id != request_id for record in observations):
+            raise ValueError("Candidate binding requires native observations from the issued request")
+        if any(record.candidate_id not in (None, candidate_id) for record in observations):
+            raise ValueError("Native reply already belongs to another Candidate")
+        for owner in self.scopes.values():
+            owner.native = tuple(dataclasses.replace(record, candidate_id=candidate_id)
+                                 for record in owner.native)
+
     def bind_predictions(self, predictions, *, producer: str | None, request_id: str) -> None:
         pending = {scope: [] for scope in self.scopes}
         artifacts = []
@@ -1067,6 +1104,18 @@ class Scores:
             from astrolabe.evaluators.utils import ComplexPoses
 
             result.artifacts.poses = ComplexPoses(poses)
+        bindings = [getattr(item, "loss_input_binding", None) for item in results]
+        admitted = [binding for binding in bindings if binding is not None]
+        if admitted:
+            if any((binding["candidate_id"], binding["system_id"]) !=
+                   (admitted[0]["candidate_id"], admitted[0]["system_id"]) for binding in admitted):
+                raise ValueError("Cannot merge Loss inputs from different Candidates/Systems")
+            if len(admitted) == len(bindings):
+                requests = {binding["request_id"] for binding in admitted}
+                result.bind_loss_input(
+                    candidate_id=admitted[0]["candidate_id"], system_id=admitted[0]["system_id"],
+                    request_id=next(iter(requests)) if len(requests) == 1 else "loss-input/" + uuid4().hex,
+                )
         result.validate()
         return merge_evidence_metadata(result, results)
 

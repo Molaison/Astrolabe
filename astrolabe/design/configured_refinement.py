@@ -508,6 +508,8 @@ def _component_base_name(component_type: str) -> str:
         "multistate_proteinmpnn": "ligandmpnn",
         "far_apart_tied_multitarget_ligandmpnn": "ligandmpnn",
         "grouped_ligandmpnn": "ligandmpnn",
+        "proton_pottsmpnn": "protonpottsmpnn",
+        "proton-pottsmpnn": "protonpottsmpnn",
     }.get(selected, selected)
 
 
@@ -834,7 +836,7 @@ def _selected_asset_manifest(cfg: Any) -> _SelectedAssetManifest:
                     stage.get("early_stopping"),
                     stage.get("prefix_early_stopping"),
                     *expression_terms.values(),
-                )
+                ), loss_aliases=set(loss_terms) | set(expression_terms),
             )
         )
     except (ImportError, TypeError, ValueError):
@@ -1029,7 +1031,9 @@ def _validate_configured_losses(run_module: Any, cfg: Any):
         stage.get("prefix_early_stopping"),
         *expression_terms.values(),
     ]
-    referenced = set(extract_loss_terms(expressions))
+    referenced = set(extract_loss_terms(
+        expressions, loss_aliases=set(defined_losses) | set(expression_terms) | set(loss_registry.valid_losses),
+    ))
     referenced.update(extract_best_namespace_terms(stage.get("prefix_early_stopping")))
     isolated = _plain_mapping(
         _plain_mapping(cfg.get("search")).get("execution")
@@ -1437,6 +1441,12 @@ def measure_configured_scores(
     from .configured_sample_confidence import configured_sample_score_view
     from .native_refinement import NativeMeasurement
 
+    producer_scores = runtime_config.get("producer_scores")
+    if producer_scores is not None:
+        from astrolabe.evaluation_metric_reference import bind_producer_scores
+
+        bind_producer_scores(scores, producer_scores, candidate_id=candidate_id)
+
     with ExitStack() as stack:
         frozen_af3 = None
         if frozen_request_id is not None or getattr(scores, "frozen_af3_raw", None) is not None:
@@ -1452,15 +1462,16 @@ def measure_configured_scores(
         view = scores if sample_plan is None else stack.enter_context(configured_sample_score_view(
             scores, data, request_id=sample_request_id, plan=sample_plan, frozen_af3=frozen_af3,
         ))
-        weighted_score, terms = loss_computer.compute_loss(view, runtime_config)
+        binding = dict(candidate_id=candidate_id, proposal_id=proposal_id,
+                       system_id=system_id, request_id=request_id)
+        weighted_score, terms = loss_computer.compute_loss(
+            view, runtime_config, **(binding if any(value is not None for value in binding.values()) else {}),
+        )
         score = float(weighted_score)
         if not math.isfinite(score):
             raise ValueError(f"configured refinement score is not finite: {score!r}")
-        if any(value is not None for value in (candidate_id, proposal_id, request_id, system_id)):
-            loss_computer.publish_results(
-                scores, terms, score, candidate_id=candidate_id, proposal_id=proposal_id,
-                request_id=request_id, system_id=system_id, source_scores=view,
-            )
+        if view is not scores and any(value is not None for value in binding.values()):
+            loss_computer.publish_results(scores, terms, score, **binding, source_scores=view)
     score_paths = _structure_paths(scores, assemblies)
     metrics = {
         "structure_paths": score_paths,
@@ -2461,6 +2472,23 @@ def _run_configured_refinement_locked(
             ),
         }
         session_holder: dict[str, _PipelineSession] = {}
+        proposal_score_evidence = {}
+
+        def retain_producer_scores(step):
+            source = runtime_config.get("producer_scores")
+            if source is None or runtime_config.get("producer_scores_step") != step:
+                return
+            from .native_scores import snapshot_scores
+
+            reference = snapshot_scores(source, data)
+            data.persist((reference,))
+            runtime.save(f"configured-refinement/producer-scores/{step}", reference)
+            # A duplicate proposal still owns real observations. Retain them
+            # without forcing another evaluation or changing search dedup.
+            proposal_score_evidence[str(step)] = {
+                "schema": "astrolabe.scores.reference/v1", "store": str(data.root),
+                "reference": {"codec": reference.codec, "digest": reference.identity.digest},
+            }
         from .mutator_state import MutatorStateJournal, STATEFUL_MUTATORS
         mutator_terms = _plain_mapping(_plain_mapping(getattr(args, "mutator", None)).get("mutator_terms"))
         stateful_aliases = tuple(
@@ -2597,8 +2625,13 @@ def _run_configured_refinement_locked(
                 # Candidate permissions and generated evidence belong to one
                 # proposal, never to the next parent restored by LegacyContext.
                 for name in ("proposal_supply_slot", "generated_structure_records",
-                             "mutator_selector_score_contexts"):
+                             "mutator_selector_score_contexts", "producer_scores",
+                             "producer_scores_step"):
                     runtime_config.pop(name, None)
+                runtime_config["producer_candidate_binding"] = (
+                    translation.system, parent,
+                    {variable.identity: variable.segment_name for variable in translation.variables},
+                )
                 if proposal_supplies is None:
                     yield from run_module.execute_mutation_step_continuation(
                         session.stage_manager.current_mutators, scores, runtime_config,
@@ -2648,6 +2681,8 @@ def _run_configured_refinement_locked(
                     if isinstance(rejection, ProposalInfeasible):
                         raise rejection
                     global_config.design_state.segment_manager.apply_mutations()
+                    runtime_config.pop("producer_candidate_binding", None)
+                    retain_producer_scores(int(step))
                     proposal_runtime_contexts[int(step)] = copy.deepcopy(runtime_config)
                     if search.execution_mode == "isolated":
                         runtime.save(
@@ -2676,6 +2711,8 @@ def _run_configured_refinement_locked(
             # Mutators queue whole-step changes.  Apply them before translating
             # the child Candidate; pre-update stacks remain explicitly rejected.
             global_config.design_state.segment_manager.apply_mutations()
+            runtime_config.pop("producer_candidate_binding", None)
+            retain_producer_scores(int(step))
             proposal_runtime_contexts[int(step)] = copy.deepcopy(runtime_config)
             if search.execution_mode == "isolated":
                 runtime.save(
@@ -2949,6 +2986,18 @@ def _run_configured_refinement_locked(
                             slot_id, step=evaluation_id, accepted=evaluation_id in selected_ids,
                             assessment_id=evaluation_id,
                         )
+                def score_evidence(record):
+                    # The native owner snapshots Scores after process-local Pose
+                    # cleanup. Expose that committed reference, never snapshot
+                    # the live measurement view here or inside compute_loss.
+                    return {
+                        "schema": "astrolabe.scores.reference/v1", "store": str(data.root),
+                        "reference": {"codec": record.scores.codec,
+                                      "digest": record.scores.identity.digest},
+                        "candidate_id": record.candidate.identity.digest,
+                        "system_id": record.candidate.system.digest,
+                    }
+
                 evaluations = []
                 for evaluation_id, member in result.member_items():
                     metrics = result.metrics(member)
@@ -2962,10 +3011,18 @@ def _run_configured_refinement_locked(
                             "system_identity": member.candidate.system.digest,
                             "structure_paths": metrics["structure_paths"],
                             "loss": metrics["loss"],
+                            "score_evidence": score_evidence(member),
                             "selected": evaluation_id in selected_ids,
                         }
                     )
                 state = result.state
+                for step in range(1, result.proposals + 1):
+                    reference = runtime.load(f"configured-refinement/producer-scores/{step}")
+                    if reference is not None:
+                        proposal_score_evidence[str(step)] = {
+                            "schema": "astrolabe.scores.reference/v1", "store": str(data.root),
+                            "reference": {"codec": reference.codec, "digest": reference.identity.digest},
+                        }
                 beam = []
                 for member, record in zip(
                     result.selected,
@@ -2980,6 +3037,7 @@ def _run_configured_refinement_locked(
                             "candidate": _candidate_state(record.candidate),
                             "structure_paths": metrics["structure_paths"],
                             "loss": metrics["loss"],
+                            "score_evidence": score_evidence(record),
                         }
                     )
                 summary = {
@@ -3020,6 +3078,7 @@ def _run_configured_refinement_locked(
                         "load_order": ["mutator", "evaluator"],
                     },
                     "evaluations": evaluations,
+                    "proposal_score_evidence": proposal_score_evidence,
                 }
                 if search.algorithm == SearchAlgorithm.BEAM:
                     summary["beam"] = beam

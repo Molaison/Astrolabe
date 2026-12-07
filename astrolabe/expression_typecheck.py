@@ -390,20 +390,32 @@ def _annotation_types(annotation):
 def validate_score_expressions(*, stages, expression_terms, loss_names, oligomers,
                                protomers, metric_references, extra_expressions=(),
                                runtime_symbols=(), decision_symbols=(), invalid_paths=(),
-                               required_loss_parameters=None, loss_result_scopes=None):
+                               required_loss_parameters=None, loss_result_scopes=None, reference_kinds=None):
     """Traverse effective score consumers and their derived Loss dependencies."""
     from astrolabe.evaluation_metric_reference import score_expression_contract
     from astrolabe.stage_config import (
         DECISION_EXPRESSION_PREFIXES, DECISION_EXPRESSION_TYPES, STAGE_EXPRESSION_TYPES,
     )
 
-    metrics = {f"{ref.oligomer}.{ref.alias}.{ref.metric}" for refs in metric_references.values() for ref in refs}
+    metrics = {ref.path for refs in metric_references.values() for ref in refs}
+    loss_references = {ref.path: ref for refs in metric_references.values() for ref in refs
+                       if (reference_kinds or {}).get(ref, ref.producer_kind) == "loss"}
     names = set(loss_names) | set(runtime_symbols)
     names.update({"step", "iteration", "prefix_steps"})
     names.update(f"{name}_length" for name in set(oligomers) | set(protomers))
     active = set()
 
     def reference(name):
+        if name in loss_references:
+            ref = loss_references[name]
+            scope = "aggregate" if ref.alias in expression_terms else (loss_result_scopes or {}).get(ref.alias)
+            if scope == "aggregate" and ref.oligomer != "system":
+                raise ValueError(f"Loss term {ref.alias!r} is aggregate-only; use loss.{ref.alias}.system.value")
+            if ref.alias in expression_terms:
+                return reference(ref.alias)
+            if ref.alias in (required_loss_parameters or {}):
+                required = ", ".join(sorted(required_loss_parameters[ref.alias]))
+                raise ValueError(f"Loss {ref.alias!r} requires configured parameters ({required}); define loss.loss_terms.{ref.alias}")
         if name in expression_terms:
             if name in active:
                 raise ExpressionTypeError(f"loss.expression_terms.{name}", "E_REFERENCE", "cyclic expression dependency")

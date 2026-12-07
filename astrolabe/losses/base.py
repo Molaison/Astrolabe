@@ -139,10 +139,13 @@ def scoped_score_observations(
 class _ScoreContext(dict):
     """Keep dispatch evidence separate from legacy score/report keys."""
 
-    def __init__(self, values=(), *, evaluation_records=()):
+    def __init__(self, values=(), *, evaluation_records=(), bound_scores=None):
         super().__init__(values)
         self.evaluation_records = getattr(values, "evaluation_records", evaluation_records)
+        self.bound_scores = getattr(values, "bound_scores", bound_scores)
+        self.publication_binding = getattr(values, "publication_binding", None)
         self.loss_measurements = getattr(values, "loss_measurements", {})
+        self.loss_reference_definitions = dict(getattr(values, "loss_reference_definitions", {}))
         self.loss_publication = getattr(values, "loss_publication", {
             "status": "pending", "reason": "explicit_candidate_or_proposal_binding_required",
         })
@@ -155,30 +158,44 @@ class _ScoreContext(dict):
     @classmethod
     def from_evaluation(cls, values, evaluation, *, loss_measurements=None):
         records = tuple(getattr(evaluation, "evaluation_records", None) or ())
-        result = cls(values, evaluation_records=records)
+        result = cls(values, evaluation_records=records, bound_scores=evaluation)
         result.loss_measurements = dict(loss_measurements or {})
         return result
 
 
 def _evaluate_score_expression(expression, env, context, globals_):
     parsed = parse_score_expression(expression)
+    from astrolabe.evaluation_metric_reference import loss_reference_aliases
+
+    explicit_loss_aliases = loss_reference_aliases(parsed, getattr(env, "loss_measurements", {}))
+    bare_names = {node.id for node in ast.walk(parse_expression(expression_text(expression)))
+                  if isinstance(node, ast.Name)}
     for name in parsed.names:
+        if name in explicit_loss_aliases and name not in bare_names:
+            continue  # An object reference validates its own published status.
         record = getattr(env, "loss_measurements", {}).get(name)
         if record is not None and record["aggregate"]["status"] != "present":
             raise LossMeasurementUnavailable(LossMeasurement(**record["aggregate"]))
-    resolver = functools.partial(resolve_evaluation_scalar, getattr(env, "evaluation_records", ()))
+    from astrolabe.evaluation_metric_reference import resolve_score_scalar
+
+    resolver = functools.partial(
+        resolve_score_scalar, getattr(env, "bound_scores", None),
+        loss_definitions=getattr(env, "loss_reference_definitions", None),
+    )
     return parsed.evaluate(globals_, context, resolver)
 
 
 def extract_loss_terms(
-    expressions: List[str], excluded_terms: None | List[str] = None
+    expressions: List[str], excluded_terms: None | List[str] = None, *, loss_aliases=(),
 ) -> List[str]:
     """Extract unique loss terms from expressions, including attribute accesses."""
     included_terms = set()
     for expr in expressions:
         if expr:
             parsed = parse_score_expression(expr)
-            included_terms.update(parsed.names - {"best"})
+            from astrolabe.evaluation_metric_reference import score_expression_names
+
+            included_terms.update(score_expression_names(parsed, loss_aliases) - {"best"})
             included_terms.update(parsed.loss_attributes)
     if excluded_terms:
         included_terms -= set(excluded_terms)
@@ -359,6 +376,7 @@ class LossEngine:
                 ],
             ],
             excluded_terms=list(self.expression_terms.keys()),
+            loss_aliases=set(self.defined_losses) | set(self.expression_terms) | set(self.registry.valid_losses),
         )
         included_loss_terms.extend(
             extract_best_namespace_terms(self.prefix_early_stopping)
@@ -494,10 +512,24 @@ class LossEngine:
         )
         return stage_name, self.runtime_context.current_run_state.step
 
-    def compute_loss(self, eval_result: Scores, runtime_config):
+    def compute_loss(self, eval_result: Scores, runtime_config, *, candidate_id=None,
+                     proposal_id=None, system_id=None, request_id=None):
         """Compute loss and record one aggregate execution unit."""
         if not isinstance(eval_result, Scores):
             raise TypeError("LossEngine requires the canonical scoped Scores contract")
+        from astrolabe.design.native_flow import native_loss_binding
+
+        owned_binding = native_loss_binding(eval_result)
+        if owned_binding is not None:
+            supplied = dict(candidate_id=candidate_id, system_id=system_id, request_id=request_id)
+            if proposal_id is not None or any(
+                value is not None and value != owned_binding[name]
+                for name, value in supplied.items()
+            ):
+                raise ValueError("Loss identities differ from the admitted ordinary Candidate/request")
+            candidate_id, system_id, request_id = (
+                owned_binding[name] for name in ("candidate_id", "system_id", "request_id")
+            )
         stage, step = self._event_context()
         with event_span(
             logger=logger,
@@ -507,7 +539,21 @@ class LossEngine:
             step=step,
             detail="compute_loss",
         ) as span:
-            weighted_score, total_env = self._compute_loss(eval_result, runtime_config)
+            binding = None
+            if any(value is not None for value in (candidate_id, proposal_id, system_id, request_id)):
+                if not (candidate_id or proposal_id) or not system_id or not request_id:
+                    raise ValueError("Loss publication requires candidate/proposal, system and request identities")
+                binding = dict(candidate_id=candidate_id, proposal_id=proposal_id,
+                               system_id=system_id, request_id=request_id)
+                admitted = getattr(eval_result, "loss_input_binding", None)
+                if admitted is not None and any(binding[name] != value for name, value in admitted.items()):
+                    raise ValueError("Loss identities differ from the admitted Candidate/System/request")
+                if getattr(eval_result, "score_reference_candidate_id", candidate_id) != candidate_id:
+                    raise ValueError("Loss input belongs to another Candidate")
+                eval_result.score_reference_candidate_id = candidate_id
+            weighted_score, total_env = self._compute_loss(eval_result, runtime_config, binding=binding)
+            if binding is not None:
+                self.publish_results(eval_result, total_env, weighted_score, **binding)
             span.finish(
                 result="aggregate",
                 weighted_score=weighted_score,
@@ -515,7 +561,7 @@ class LossEngine:
             )
             return weighted_score, total_env
 
-    def _compute_loss(self, eval_result, runtime_config):
+    def _compute_loss(self, eval_result, runtime_config, *, binding=None):
         per_oligo_scores, per_terms_score = self._extract_scores_with_registry(
             eval_result
         )
@@ -527,6 +573,11 @@ class LossEngine:
             **per_oligo_scores,
             **per_terms_score,
         }, eval_result, loss_measurements=self._last_loss_measurement_records)
+        total_env.publication_binding = binding
+        if binding is not None:
+            # References in this round's expressions must see this round's
+            # measurements, including explicit missing statuses, before use.
+            self.publish_results(eval_result, total_env, None, **binding)
         self._merge_reference_symbols(total_env, reference_symbols)
         self._merge_score_contribution_symbols(total_env, contribution_symbols)
         required_expression_terms = self._ordered_expression_terms_for_expressions(
@@ -557,7 +608,19 @@ class LossEngine:
             {**default_symbols, **per_oligo_scores, **per_terms_score}, eval_result,
             loss_measurements=self._last_loss_measurement_records,
         )
+        self._bind_context_publication(eval_result, total_env)
         return self.weighted_score(total_env, score_expression)
+
+    def _bind_context_publication(self, scores, context):
+        """Publish measured terms before Stage consumes qualified Loss references."""
+        from astrolabe.design.native_flow import native_loss_binding
+
+        binding = native_loss_binding(scores)
+        if binding is None:
+            binding = getattr(scores, "loss_input_binding", None)
+        if binding is not None:
+            context.publication_binding = dict(binding)
+            self.publish_results(scores, context, None, **binding)
 
     def publish_results(
         self, scores: Scores, terms, weighted_score, *, candidate_id, system_id, request_id,
@@ -565,13 +628,20 @@ class LossEngine:
     ) -> None:
         """Publish reviewed Loss results against an explicit caller-owned binding.
 
-        The computation must finish before publication. Unreviewed registry
+        Each measurement must finish before publication. Unreviewed registry
         outputs remain pending rather than acquiring guessed scope or units.
         No evaluation view, native sample or artifact is rewritten.
         """
         if not (candidate_id or proposal_id) or not system_id or not request_id:
             raise ValueError("Loss publication requires candidate/proposal, system and request identities")
         source = scores if source_scores is None else source_scores
+        binding = dict(candidate_id=candidate_id, system_id=system_id, request_id=request_id)
+        for view in (scores, source):
+            admitted = getattr(view, "loss_input_binding", None)
+            if admitted is not None and admitted != binding:
+                raise ValueError("Loss publication differs from the admitted Candidate/System/request")
+            if getattr(view, "score_reference_candidate_id", candidate_id) != candidate_id:
+                raise ValueError("Loss publication belongs to another Candidate")
         origins = list(source.origins.values())
         for owner in source.scopes.values():
             for mapping in owner.origins.values():
@@ -623,6 +693,8 @@ class LossEngine:
             self.weighted_score_expression, self.early_stopping, self.acceptance_threshold,
             self.acceptance_gate, self.prefix_early_stopping,
         ]):
+            if alias not in terms:
+                continue
             value = terms[alias]
             if isinstance(value, np.generic):
                 value = value.item()
@@ -636,21 +708,25 @@ class LossEngine:
             records.append(observation(
                 alias, "value", value, "unknown", definition, reduction="expression",
             ))
-        records.append(observation(
-            "objective", "weighted_score", weighted_score, "objective",
-            json.dumps({
-                "kind": "objective", "stage": stage,
-                "expression": expression_text(self.weighted_score_expression),
-                "configuration": OmegaConf.to_container(
-                    OmegaConf.create(self.objective_configuration()), resolve=True,
-                ),
-            }, sort_keys=True), reduction="weighted_expression",
-        ))
+        if weighted_score is not None:
+            records.append(observation(
+                "objective", "weighted_score", weighted_score, "objective",
+                json.dumps({
+                    "kind": "objective", "stage": stage,
+                    "expression": expression_text(self.weighted_score_expression),
+                    "configuration": OmegaConf.to_container(
+                        OmegaConf.create(self.objective_configuration()), resolve=True,
+                    ),
+                }, sort_keys=True), reduction="weighted_expression",
+            ))
         # Validate all records on a clone before replacing this owner's slots.
         publication = scores.clone()
         for record in records:
             publication.publish_observation("overall", record, replace=True)
         scores.overall.native = publication.overall.native
+        terms.loss_reference_definitions.update(
+            (record.producer, record.metric.definition) for record in records
+        )
         terms.loss_publication = {
             "status": "partial" if pending else "present",
             "published": len(records), "pending_terms": pending,
@@ -692,6 +768,7 @@ class LossEngine:
             total_env,
             self._runtime_score_contribution_symbols(runtime_config),
         )
+        self._bind_context_publication(eval_result, total_env)
         return total_env
 
     def score_context_for_expressions(
@@ -705,10 +782,12 @@ class LossEngine:
             eval_result,
             loss_specs,
         )
-        return _ScoreContext.from_evaluation(
+        context = _ScoreContext.from_evaluation(
             {**per_oligo_scores, **per_terms_score}, eval_result,
             loss_measurements=self._last_loss_measurement_records,
         )
+        self._bind_context_publication(eval_result, context)
+        return context
 
     def weighted_score(self, total_env, expression):
         """Calculate weighted score based on the configured expression."""
@@ -730,7 +809,7 @@ class LossEngine:
         augmented_env.update(expr_symbols)
 
         # Bare terms consume aggregates; object LossTerms check their own values.
-        variables = extract_variables(expression)
+        variables = extract_variables(expression, loss_aliases=self.expression_terms)
         allowed_symbols = set(augmented_env.keys()) | set(__builtins__.keys()) | set(
             basic_operations.keys()
         )
@@ -873,7 +952,7 @@ class LossEngine:
 
         requested = set()
         for expr in expressions:
-            requested.update(extract_variables(expr).intersection(self.expression_terms.keys()))
+            requested.update(extract_variables(expr, loss_aliases=self.expression_terms).intersection(self.expression_terms.keys()))
             requested.update(extract_best_namespace_terms(expr).intersection(self.expression_terms.keys()))
 
         ordered: list[str] = []
@@ -886,7 +965,7 @@ class LossEngine:
             if name in visiting:
                 raise RuntimeError(f"Cyclic expression term dependency detected at '{name}'")
             visiting.add(name)
-            deps = extract_variables(self.expression_terms[name]).intersection(self.expression_terms.keys())
+            deps = extract_variables(self.expression_terms[name], loss_aliases=self.expression_terms).intersection(self.expression_terms.keys())
             for dep in self.expression_terms.keys():
                 if dep in deps:
                     visit(dep)
@@ -915,6 +994,12 @@ class LossEngine:
                 value = _evaluate_score_expression(expr, env, context, {"__builtins__": {}})
                 results[name] = value
                 context[name] = value
+                if env.publication_binding is not None:
+                    publication = _ScoreContext(env)
+                    publication.update(results)
+                    self.publish_results(env.bound_scores, publication, None,
+                                         **env.publication_binding)
+                    env.loss_reference_definitions.update(publication.loss_reference_definitions)
             except (EvaluatorMetricReferenceError, LossMeasurementUnavailable):
                 raise
             except Exception as exc:
@@ -1331,6 +1416,7 @@ class LossEngine:
                     ],
                 ],
                 excluded_terms=list(self.expression_terms.keys()),
+                loss_aliases=set(self.defined_losses) | set(self.expression_terms) | set(self.registry.valid_losses),
             )
         )
         self._validate_active_loss_dependencies(included_loss_terms)
@@ -1365,10 +1451,12 @@ class LossEngine:
             )
 
 
-def extract_variables(expr):
+def extract_variables(expr, *, loss_aliases=()):
     if not expr:
         return set()
-    return set(parse_score_expression(expr).names)
+    from astrolabe.evaluation_metric_reference import score_expression_names
+
+    return set(score_expression_names(parse_score_expression(expr), loss_aliases))
 
 
 specific_keys = ["plddt", "ptm", "iptm", "pde"]

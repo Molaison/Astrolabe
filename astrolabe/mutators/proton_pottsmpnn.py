@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import logging
 import json
+from dataclasses import replace
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Dict
@@ -1101,7 +1102,7 @@ class ProtonPottsMPNNMutator(Mutator):
                             from_aa,
                             to_aa,
                             0.0,
-                            float(selected.get("final_potts_energy") or 0.0),
+                            None,  # A joint Potts energy is not a per-site measurement.
                         ),
                     )
                 )
@@ -1122,6 +1123,7 @@ class ProtonPottsMPNNMutator(Mutator):
                 "n_edits": len(edits),
                 "edits": edit_records,
                 "selected": dict(selected),
+                "request_id": output.get("request_id"),
                 "designs_considered": output.get("designs_considered"),
                 "raw_output_path": output.get("raw_output_path"),
                 "seed_energies": output.get("seed_energies"),
@@ -1156,6 +1158,18 @@ class ProtonPottsMPNNMutator(Mutator):
                         or segment.pending_sequence != pending_sequence):
                     raise ValueError("Proton-PottsMPNN manager did not retain the complete joint queue.")
             self._validate_output_contract(protomers, mutation_output or {}, segments=manager.segments)
+            producer_scores = self._joint_scores(
+                mutation_output or {}, manager, evaluation_scores,
+                (runtime_config or {}).get("producer_candidate_binding"),
+            )
+            if runtime_config is not None:
+                step = runtime_config.get("step")
+                previous = runtime_config.get("producer_scores")
+                if (producer_scores is not None and previous is not None
+                        and runtime_config.get("producer_scores_step") == step):
+                    if not isinstance(previous, Scores):
+                        raise TypeError("producer_scores must use the canonical Scores owner")
+                    producer_scores = Scores.merge([previous, producer_scores])
         except BaseException:
             for segment, mutations, pending_sequence in snapshots.values():
                 segment.mutations = mutations
@@ -1165,6 +1179,9 @@ class ProtonPottsMPNNMutator(Mutator):
         self.last_mutation_telemetry["network_pair_roles"] = network_pair_roles
         if runtime_config is not None:
             runtime_config["network_pair_roles"] = network_pair_roles
+            if producer_scores is not None:
+                runtime_config["producer_scores"] = producer_scores
+                runtime_config["producer_scores_step"] = step
         for oligo_name, telemetry in pending_telemetry.items():
             logger.info(
                 "Proton-PottsMPNN[%s] applied %d joint-design edit(s); raw=%s",
@@ -1173,3 +1190,62 @@ class ProtonPottsMPNNMutator(Mutator):
                 telemetry.get("raw_output_path"),
             )
         return {"proton_pottsmpnn": self.last_mutation_telemetry}
+
+    def _joint_scores(self, outputs, manager, evaluation_scores, binding):
+        """Publish the verified complete native proposal, never its later edits.
+
+        The formal System and parent Candidate come from the caller. Apply the
+        validated queue to that same System; translating globals again can
+        change topology identity after proposal preparation. Native request identity comes only from the runner
+        reply. The selected design is a declared reduction, not a made-up sample.
+        """
+        from astrolabe.design.types import Assignment
+        from astrolabe.evaluators.contract import Metric
+        from astrolabe.evaluators.scores import ScoreObservation, ScoreOrigin
+
+        if binding is None:
+            logger.warning("Proton numeric publication pending: caller supplied no typed System/Candidate binding")
+            return None
+        system, parent, segment_names = binding
+        if parent.system != system.identity:
+            raise ValueError("Proton publication parent belongs to another System")
+        original = {assignment.variable: assignment.value for assignment in parent.assignments}
+        replacements = []
+        for variable, value in original.items():
+            segment = manager.segments[segment_names[variable]]
+            if value.kind == "chemical":
+                continue
+            tokens = tuple(segment.mutated_sequence)
+            if tokens != value.tokens:
+                replacements.append(Assignment(variable, replace(value, tokens=tokens)))
+        candidate = system.edit(parent, tuple(replacements))
+        result = Scores(names=list(outputs))
+        for subject, output in outputs.items():
+            request_id = output.get("request_id")
+            if not isinstance(request_id, str) or not request_id:
+                raise ValueError("Proton native score publication requires its actual request_id")
+            features = output["feature_dict"]
+            origins = tuple(dict.fromkeys(evaluation_scores.origins.values()))
+            for metric in ("final_potts_energy", "potts_energy", "selective_energy"):
+                value = output["selected"].get(metric)
+                if value is not None:
+                    array = np.asarray(value)
+                    if array.ndim or not np.issubdtype(array.dtype, np.number) or not np.isfinite(array):
+                        raise ValueError(f"Proton {metric} must be a finite scalar or unavailable")
+                    value = float(array)
+                definition = json.dumps({
+                    "method": f"Proton native selected complete-design {metric}",
+                    "checkpoint": str(self.runner.checkpoint_path),
+                    "criteria": features.get("criteria"),
+                    "binder_chain": features["binder_chain"],
+                    "seed": output.get("seed"),
+                }, sort_keys=True)
+                result.publish_observation("overall", ScoreObservation(
+                    Metric(metric, value, "unknown", definition=definition),
+                    subject, "assembly", producer_kind="mutator", producer=self.alias,
+                    candidate_id=candidate.identity.digest, request_id=request_id,
+                    reduction="native selected complete joint design",
+                    availability="missing" if value is None else "present", input_origins=origins,
+                    definition="Original Proton joint proposal; not transferable to a subsequently edited candidate",
+                ))
+        return result

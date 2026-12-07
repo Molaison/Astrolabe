@@ -125,6 +125,9 @@ def selected_explicit_losses(task_cfg):
 
 
 def selected_losses(task_cfg):
+    from astrolabe.evaluation_metric_reference import score_expression_names
+    from astrolabe.loss_metadata import loss_index
+
     terms = _terms(task_cfg, "loss", "loss_terms")
     loss = task_cfg.get("loss") or {}
     expressions = loss.get("expression_terms") or {}
@@ -150,7 +153,8 @@ def selected_losses(task_cfg):
             if not isinstance(expression, str) or not expression or "${" in expression:
                 continue
             parsed = parse_score_expression(expression)
-            for name in parsed.names | parsed.loss_attributes | parsed.best_direct_terms:
+            for name in (score_expression_names(parsed, set(terms) | set(expressions) | loss_index().keys())
+                         | parsed.loss_attributes | parsed.best_direct_terms):
                 if name in expressions and name not in visited:
                     visited.add(name)
                     pending.append(expressions[name])

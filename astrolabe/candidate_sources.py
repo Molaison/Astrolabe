@@ -185,6 +185,7 @@ def generated_candidate_scores(inputs, records, *, step, producer=None):
 def validate_sequence_only_stage(stage_name, effective_stage, loss_config) -> list[str]:
     """Check consumers after the stage owner resolves an empty alias selection."""
     from astrolabe.loss_metadata import loss_index
+    from astrolabe.evaluation_metric_reference import loss_reference_aliases, score_expression_names
 
     stage = {key: value for key, value in effective_stage.items() if key != "_entrance"}
     terms, implicit = selected_losses({"loss": loss_config, "stages": {"default": stage}})
@@ -218,10 +219,15 @@ def validate_sequence_only_stage(stage_name, effective_stage, loss_config) -> li
         if not isinstance(expression, (str, int, float)) or expression == "":
             continue
         parsed = parse_score_expression(expression)
-        if parsed.references:
-            references = ", ".join(map(str, parsed.references))
+        loss_aliases = set(loss_config.get("loss_terms") or {}) | set(expressions) | loss_index().keys()
+        referenced_losses = loss_reference_aliases(parsed, loss_aliases)
+        model_references = [ref for ref in parsed.references
+                            if ref.producer_kind == "evaluator" or ref.producer_kind is None
+                            and not (ref.metric == "value" and ref.alias in referenced_losses)]
+        if model_references:
+            references = ", ".join(map(str, model_references))
             errors.append(f"{prefix}; model metric references have no producer: {references}")
-        for name in parsed.names | parsed.loss_attributes | parsed.best_direct_terms:
+        for name in score_expression_names(parsed, loss_aliases) | parsed.loss_attributes | parsed.best_direct_terms:
             if name in expressions and name not in visited:
                 visited.add(name)
                 pending.append(expressions[name])

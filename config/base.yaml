@@ -15,6 +15,9 @@ task_name: null
 out_dir: null
 # Import a verified original raw root prediction into a fresh native run.
 root_prediction_receipt: null
+# Export typed original Group Scores and its actual initial Loss Assessment.
+# Initial-candidate evidence only; this is not a recovery checkpoint.
+native_scores_capture: false
 initial_temperature: 0.05
 homologies: {}
 ligand_resnames: {}

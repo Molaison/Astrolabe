@@ -99,7 +99,7 @@ class EvaluatorGroup:
         if missing:
             raise ValueError(f"stages.{stage}: undefined/disabled Evaluators {missing}")
 
-    def evaluate(self, inputs, runtime_config=None, *, dispatch=None):
+    def evaluate(self, inputs, runtime_config=None, *, dispatch=None, score_capture=None):
         from astrolabe.evaluators.evidence import attach_evaluation_records, observe_evaluation_inputs
         from astrolabe.evaluators.scores import Scores
 
@@ -117,6 +117,9 @@ class EvaluatorGroup:
                     f"stages.{self.stage}/{state}: multi-Evaluator scalar comparability is verified "
                     "only for unmodified protein sequences without additional conditions, MSA or templates"
                 )
+        request = EvaluationRequest(source, runtime_config or {})
+        if score_capture is not None:
+            score_capture.issue(request, self.contracts, stage=self.stage)
         # Materialize only after all object/capability checks. Constructors and
         # model resources remain with the existing evaluator map.
         members = {}
@@ -126,7 +129,6 @@ class EvaluatorGroup:
             if implementation != contract.implementation or getattr(member, "alias", None) != alias:
                 raise ValueError(f"{alias}: evaluator implementation/alias disagrees with verified {contract.backend} contract")
             members[alias] = member
-        request = EvaluationRequest(source, runtime_config or {})
         results = {}
         for alias, member in members.items():
             # Each member gets the same candidate, seeds and runtime values.
@@ -141,8 +143,13 @@ class EvaluatorGroup:
                 )
             else:
                 result = dispatch(member, request)
+            if score_capture is not None:
+                score_capture.member(alias, result)
             results[alias] = result
-        return Scores.aggregate_evaluators(
+        aggregate = Scores.aggregate_evaluators(
             results, contracts=self.contracts, assemblies=tuple(source),
             request_id=request.request_id, stage=self.stage,
         )
+        if score_capture is not None:
+            score_capture.complete(aggregate)
+        return aggregate

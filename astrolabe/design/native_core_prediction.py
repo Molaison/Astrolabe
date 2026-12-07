@@ -476,8 +476,11 @@ def evaluate_live_core(evaluator, request: EvaluationRequest, *, sample_loss: bo
         if not isinstance(core.scores, Scores) or set(core.scores.names) != set(request.inputs):
             raise ValueError("Core reply states do not match the issued live request")
         _check_receipts(request.inputs, core.condition_receipts)
+        from .native_flow import native_bind_live_scores
+
         if sample_loss:
             bind_sample_loss_evidence(core, observe_evaluation_inputs(request.inputs), coordinates=coordinates)
+        native_bind_live_scores(core.scores, request.request_id)
         return core
     except BaseException:
         if coordinates is not None:
