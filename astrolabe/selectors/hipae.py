@@ -283,7 +283,7 @@ def hipae_interface(evaluator, *, binder_chain, partner_chain, **options):
     context = evaluator.context
     scores = context.evaluation_result
     oligo, binder_proto, selected = _selected_positions(
-        scores, context.design_state.protomers, binder_chain=binder_chain, partner_chain=partner_chain, context=context, **options,
+        scores, context.protomers, binder_chain=binder_chain, partner_chain=partner_chain, context=context, **options,
     )
     chain = context.by_chain.get((oligo, binder_chain))
     if chain is None or chain.protomer != binder_proto or chain.sequence is None:

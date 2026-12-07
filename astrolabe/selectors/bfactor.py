@@ -29,6 +29,7 @@ class BFactorPositionSelector(PositionSelector):
             self.upper_bound,
             self.merge_func,
             complex_paths=getattr(self.complex_poses, "complex_paths", None),
+            coordinate_sources=getattr(self.complex_poses, "coordinate_sources", None),
         )
         return self.sites
 
@@ -43,15 +44,24 @@ class BFactorPositionSelector(PositionSelector):
 
     def bfactor_selector(
         self, poses, lower_bound=0.0, higher_bound=1.0, merge_func=np.any, *, complex_paths=None,
+        coordinate_sources=None,
     ):
         if complex_paths is None or not set(poses) <= complex_paths.keys():
             raise ValueError(
                 "B-factor selector requires source coordinate paths; Pose-only inputs "
                 "cannot establish whether confidence was invalidated by structure synchronization"
             )
+        if coordinate_sources is not None and any(
+            coordinate_sources.get(name) is None for name in poses
+        ):
+            raise ValueError("B-factor selector requires a bound coordinate snapshot for every complex")
+        coordinate_sources = coordinate_sources or {}
         proto2bfactor = defaultdict(list)
         for oligo_name, pose in poses.items():
-            require_bfactor_measurement(complex_paths[oligo_name], assembly=oligo_name)
+            require_bfactor_measurement(
+                complex_paths[oligo_name], assembly=oligo_name,
+                coordinate_source=coordinate_sources.get(oligo_name),
+            )
             bfactor_sele = (
                 pyrosetta.rosetta.core.select.residue_selector.BFactorSelector()
             )

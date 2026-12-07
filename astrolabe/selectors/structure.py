@@ -17,12 +17,13 @@ from astrolabe.selectors.selection import AtomName, Chain, Site
 UNMEASURED_BFACTOR_REMARK = "ASTROLABE working_sequence_sync: B-factor confidence unavailable"
 
 
-def require_bfactor_measurement(path, *, evaluation=None, assembly=None):
+def require_bfactor_measurement(path, *, evaluation=None, assembly=None, coordinate_source=None):
     """Reject B-factor evidence invalidated by sequence threading.
 
     Follow the existing delivery lineage through later coordinate transforms.
     Native coordinate remarks also protect consumers that receive only a path
-    rather than the Scores carrying that lineage.
+    rather than the Scores carrying that lineage. A selection context supplies
+    its bound coordinate source so remarks and atoms describe the same content.
     """
     path = Path(path)
     unavailable = False
@@ -39,7 +40,28 @@ def require_bfactor_measurement(path, *, evaluation=None, assembly=None):
     if not unavailable:
         import gemmi
 
-        if path.name.lower().endswith((".cif", ".mmcif", ".cif.gz", ".mmcif.gz")):
+        if coordinate_source is not None:
+            contents = coordinate_source.contents
+            format_name = coordinate_source.format_name
+            if not isinstance(contents, bytes) or not contents or format_name not in {"Pdb", "Mmcif"}:
+                raise ValueError(f"{assembly or path}: missing or invalid bound coordinate snapshot for B-factor selection")
+            try:
+                if format_name == "Mmcif":
+                    block = gemmi.cif.read_string(contents.decode("utf-8")).sole_block()
+                    remarks = block.find_values("_database_PDB_remark.text")
+                    structure = gemmi.make_structure_from_block(block)
+                else:
+                    structure = gemmi.read_structure_string(contents, format=gemmi.CoorFormat.Pdb)
+                    remarks = structure.raw_remarks
+                if len(structure) != 1 or not any(
+                    len(residue) for chain in structure[0] for residue in chain
+                ):
+                    raise ValueError("expected one nonempty coordinate model")
+            except (RuntimeError, ValueError, TypeError) as error:
+                raise ValueError(
+                    f"{assembly or path}: invalid bound coordinate snapshot for B-factor selection: {error}"
+                ) from error
+        elif path.name.lower().endswith((".cif", ".mmcif", ".cif.gz", ".mmcif.gz")):
             block = gemmi.cif.read_file(str(path)).sole_block()
             remarks = block.find_values("_database_PDB_remark.text")
         else:

@@ -290,15 +290,26 @@ class _SelectionEvaluation:
             from astrolabe.selectors.structure import require_bfactor_measurement
 
             for assembly, path in self.context.structures.items():
-                require_bfactor_measurement(path, evaluation=evaluation, assembly=assembly)
+                require_bfactor_measurement(
+                    path, evaluation=evaluation, assembly=assembly,
+                    coordinate_source=self.context._coordinate_source(assembly),
+                )
         if registration.context == "evaluation_result,protomers":
             if evaluation is None:
                 raise ValueError(f"{name} requires an evaluation result")
-            result = provider(evaluation, self.context.design_state.protomers, *args, **kwargs)
+            result = provider(evaluation, self.context.protomers, *args, **kwargs)
         else:
             from astrolabe.evaluators.utils import ComplexPoses
 
             poses = getattr(evaluation, "complex_poses", None)
+            if name == "legacy_bfactor":
+                # Confidence validation and Rosetta selection must consume the
+                # same bound bytes, even when evaluation still carries a Pose.
+                if self.legacy_poses is None:
+                    if not self.context.structures:
+                        raise ValueError(f"{name} requires evaluated complex coordinates")
+                    self.legacy_poses = self._build_legacy_poses()
+                poses = self.legacy_poses
             if registration.path_only and not getattr(poses, "poses", None) and not self.context.structures:
                 raise ValueError(f"{name} requires evaluated complex coordinates")
             if registration.pose_required and not registration.path_only and not getattr(poses, "poses", None):
@@ -310,6 +321,11 @@ class _SelectionEvaluation:
             # The consumer's paths and loader belong to this selection.
             poses = ComplexPoses({}) if poses is None else copy(poses)
             poses.complex_paths = dict(self.context.structures)
+            if name == "legacy_bfactor":
+                poses.coordinate_sources = {
+                    assembly: self.context._coordinate_source(assembly)
+                    for assembly in self.context.structures
+                }
             if registration.path_only:
                 poses.load_coordinate_structure = self.context._bio_coordinate_structure
             result = provider(poses, *args, **kwargs)

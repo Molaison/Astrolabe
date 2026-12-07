@@ -236,7 +236,10 @@ def bfactor(evaluator, lower_bound=0.0, upper_bound=100.0, *, backend="native"):
     from astrolabe.selectors.structure import require_bfactor_measurement
 
     for assembly, path in evaluator.context.structures.items():
-        require_bfactor_measurement(path, evaluation=evaluator.context.evaluation_result, assembly=assembly)
+        require_bfactor_measurement(
+            path, evaluation=evaluator.context.evaluation_result, assembly=assembly,
+            coordinate_source=evaluator.context._coordinate_source(assembly),
+        )
     if bfactor_backend(backend) == ROSETTA:
         return evaluator.local_sites("legacy_bfactor", lower_bound, upper_bound)
     lower_bound = 0.0 if lower_bound is None else lower_bound

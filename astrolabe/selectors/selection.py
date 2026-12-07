@@ -247,17 +247,21 @@ class SelectionContext:
         return self._snapshots[name]
 
     def _coordinate_source(self, name):
-        from astrolabe.selectors.preparation import read_coordinate_source
+        from astrolabe.selectors.preparation import CoordinateSource, read_coordinate_source
 
         if name not in self.structures:
             raise ValueError(f"Selector requires coordinates for complex {name!r}")
         path = Path(self.structures[name])
         # A path can identify one first read inside this context, not across contexts.
         if path in self._local_snapshots:
-            return self._local_snapshots[path].source
-        if path not in self._coordinate_sources:
-            self._coordinate_sources[path] = read_coordinate_source(path)
-        return self._coordinate_sources[path]
+            source = self._local_snapshots[path].source
+        else:
+            if path not in self._coordinate_sources:
+                self._coordinate_sources[path] = read_coordinate_source(path)
+            source = self._coordinate_sources[path]
+        if not isinstance(source, CoordinateSource):
+            raise ValueError(f"{name}: missing or invalid bound coordinate snapshot")
+        return source
 
     def _coordinate_snapshot(self, name):
         from astrolabe.selectors.preparation import prepare_coordinate_snapshot
