@@ -796,7 +796,15 @@ def _stage_build_context(repo_root, stage_root, rel_paths=None):
         if source.is_symlink():
             os.symlink(os.readlink(str(source)), str(destination))
         else:
-            _hardlink_or_copy(str(source), str(destination))
+            # The source checkout may have restrictive umask-derived modes
+            # (for example 0600 on tracked validation scripts).  The staged
+            # tree is copied into a runtime image executed by an ordinary
+            # user, so every regular source file must retain its executable
+            # bit while being readable by all image users.  Do not hardlink
+            # here: chmod on a hardlink would mutate the caller's checkout.
+            shutil.copy2(str(source), str(destination))
+            mode = stat.S_IMODE(source.stat().st_mode)
+            destination.chmod(mode | stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
     print("Staged %d tracked files for container build." % len(rel_paths))
     return stage_repo
 
