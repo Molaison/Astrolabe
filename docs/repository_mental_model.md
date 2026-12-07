@@ -345,6 +345,12 @@ Complete original-canary structures and scores remain unaccepted; the
 [acceptance ledger](architecture_convergence.md#af3-sif-04_rebuild-supervised-acceptance-2026-12-07)
 records the exact image, commands and limits.
 
+The newer `7bf9fa4d` SIF passed the same build/import/native CPU boundaries.
+Its single GPU0/20 GiB no-wait canary was refused at model-load admission amid
+external GPU use, before any AF3 inference request; all four planned samples
+and their structure/score delivery remain unverified. See the
+[new candidate record](architecture_convergence.md#af3-sif-7bf9fa4d-final-gpu0-acceptance-2026-12-07).
+
 The configuration migration is grounded at `09f0460feb733b4675923ee580c977c7f7423e13`.
 The ownership contract below guides that work. Its implementation and acceptance
 status are recorded in the [implementation ledger](architecture_convergence.md#configuration-and-mutation-boundaries).

@@ -21,6 +21,14 @@ no-wait memory admission after one completed infer phase; structures and scores
 remain unaccepted. The [acceptance ledger](docs/architecture_convergence.md#af3-sif-04_rebuild-supervised-acceptance-2026-12-07)
 records its image identity, linked startup repairs and resource boundary.
 
+The newer `7bf9fa4d` SIF also passed build, clean imports and installed native
+CPU acceptance. Its one GPU0, 20 GiB no-wait canary was refused at model-load
+admission while GPU0 had external occupancy: no AF3 inference request was
+issued, all four planned samples remain unverified, and no structures/scores
+were delivered. The [new SIF acceptance record](docs/architecture_convergence.md#af3-sif-7bf9fa4d-final-gpu0-acceptance-2026-12-07)
+retains its image hash, actual command, failure/telemetry and next dependency.
+Existing task `Astrolabe-5nt` and branch `codex/sif-clean-v2` remain open.
+
 ## Key Decisions And Reasons
 
 The combined `protein,alphafold3` installation supports an explicit native runtime

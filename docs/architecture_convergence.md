@@ -5073,3 +5073,116 @@ scores under the agreed resource contract remain unverified. Resolving the
 memory-policy/budget mismatch requires a separate scoped decision before any
 further run. Numerical equivalence, scientific quality, performance, other
 models, multi-GPU behavior and recovery fault injection were not qualified.
+
+## AF3 SIF 7bf9fa4d final GPU0 acceptance (2026-12-07)
+
+**Build, clean imports and installed native CPU: PASS. Full AF3 canary and
+structure/score delivery: BLOCKED by no-wait GPU0 model-load admission.**
+This is a new image and one new canary attempt; it does not inherit the older
+`286ac178` image's partial-forward result. Existing task `Astrolabe-5nt` remains
+open for full GPU acceptance and integration.
+
+Evidence root (`E`):
+`/xcf26/zpzeng/scientific-tool-runtimes/verification/astrolabe-sif-7bf9fa4d/20261207T120453Z/05_final_acceptance`.
+Build root (`B`): sibling `04_rebuild`. Runtime evidence stays outside Git and
+outside host `/tmp`. The active acceptance worktree is
+`/tmp/zpzeng/worktrees/astrolabe-sif-clean`, branch `codex/sif-clean-v2`.
+
+| Frozen identity | Value |
+|---|---|
+| Image source | `7bf9fa4dd10b74607e2a87a0263275968851a728` |
+| SIF | `B/astrolabe-af3-7bf9fa4d.sif` |
+| Build terminal / features | `B/build.exit=0`; `alphafold3`, `partial_runtime=true`; Apptainer 1.5.2 |
+| SIF size / SHA256 | 4,230,955,008 bytes; `cbd77f519b844fc5ae3c76228cb75300e5171b402d03edae74ff39e462febd5c` (independently read and matched to build manifest) |
+| Build fingerprint | `aeb47c84aa795baa9fd430285e00440a37430e01498969a9c61c3502e92db0cd` |
+| Build command / metadata | `B/run.command`, `B/astrolabe-af3-7bf9fa4d.sif.build.json`; identity and copied manifest in `E/01_*`, `E/02_*` |
+| Scientific input | Image-owned `config/af3_explicit_core.yaml`: sequence `ACDEFGHIKLMNPQRSTVWY`, seed 17, RNG seeds `[17,18]`, two samples per seed, one recycle, Triton attention, bucket 256, no data pipeline, mutation count zero |
+| Original weights | `/xcfhome/pubdata/folding/alphafold3/models/af3.bin`, read-only; 1,146,811,260 bytes; SHA256 `d5ae64bddf52099e4a855aed24dc83ecf87a7263f60c653faf72cf7fcfb5a372` (`E/07_weights.sha256`) |
+| GPU contract | Physical GPU0, UUID `GPU-b3a1062e-f48d-03e4-a705-8a783a7f7192`, RTX 3090, 24,576 MiB total; fixed 20,480 MiB admission budget, `ASTROLABE_GPU_ADMISSION_WAIT=no-wait`, one invocation |
+
+Host was f102.hn.org. Model/runtime checks used image Python 3.11.14 and JAX
+0.4.34. The outer stdlib-only GPU wrapper used isolated host Python 3.9.21;
+it supplied no model packages. CPU invocations used `--cleanenv --containall
+--no-home --pwd /tmp`. GPU containment and mounts are retained verbatim in
+`E/07_gpu_canary.stdout`: read-only original weights, output directory and
+the native host GPU-lock mount; `HOME=/tmp` is container scratch and the JAX
+cache is output-local. No host Python overlay, external `PYTHONPATH`,
+`native-triton31` profile or site-packages bind was used. No pytest, network
+or Slurm was used.
+
+| Acceptance boundary | Status | Actual entry, terminal and evidence |
+|---|---|---|
+| Build | PASS | Existing completed build: `B/run.command`, `build.log`, `build.exit=0`; SIF identity above. No rebuild during acceptance. |
+| Clean AF3 imports | PASS | Image `/opt/af3-runtime/bin/python` imported Triton, jsonschema, alphafold3, JAX and `JITFunction`; asserted and printed `3.1.0 True 4.26.0`, `sys.prefix=/opt/af3-runtime`, `sys.base_prefix=/alphafold3_venv`. Timeout 180 s, exit 0; `E/03_clean_import.*`. |
+| Dual-interpreter import smoke | PASS | Image `/alphafold3_venv/bin/python /opt/Astrolabe/scripts/validation/sif_import_smoketest.py`; shared Triton 3.3.1, AF3 Triton 3.1.0 with `_get_config=true`. Timeout 240 s, exit 0; `E/04_dual_import.*`. |
+| Canary launch environment | PASS | Clean image environment and a read-only probe with the same GPU containment, binds, HOME/cache and AF3 interpreter returned `XLA_PYTHON_CLIENT_PREALLOCATE=false`, `PYTHONPATH=null`, `PYTHONHOME=null`. Exit 0, timeouts 60/180 s; `E/05_image_environment.*`, `E/10_canary_environment_probe.*`. Probe ran no model or broker. The original terminated process did not emit an in-process environment snapshot; this evidence corroborates its frozen launch environment. |
+| Installed native CPU | PASS | Image `/alphafold3_venv/bin/python /opt/Astrolabe/scripts/validation/sif_native_cpu_smoketest.py --installed`; three evaluations through the public CLI, timeout 240 s, exit 0. `E/06_native_cpu.*`. This declared dummy ESMFold workflow is not AF3 inference. |
+| Full four-sample AF3 canary | BLOCKED | One `sif_af3_smoketest.py` invocation delegated to image `01_sif_af3_gpu_canary.py` and `python -m astrolabe run --task af3_explicit_core`; no scientific overrides. Timeout 3,600 s; actual exit 1, `2026-12-07T14:10:47Z`–`14:11:11Z` (22:10:47–22:11:11 Asia/Hong_Kong). `E/07_gpu_canary.{command,stdout,stderr,exit,start,end}`. |
+| Native delivery / public Structset | BLOCKED | No `core_evaluation.json`; native Structset init exited 0, native Astrolabe dry-run ingest exited 2 with `integration_input`: no delivered manifest/candidate result/completed final beam. `E/11_structset_init.*`, `E/12_structset_dryrun.*`. No synthetic batch, scores, selection or export was created. |
+| Denominator / unknown | PASS | Planned 4; completed 0, failed scientific sample records 0, missing/unstarted 4, excluded 0. One canary startup failed; no inference request was issued and no unknown scientific sample record was emitted. All four sample outcomes remain unverified; accepted structures 0, accepted score-bearing samples 0. |
+
+The broker recorded exactly one `admission_no_wait`, in phase `load`, with
+`gpu load admission could not start immediately: no capacity available`.
+There were no acquire/register-model/infer events. Its 21 healthy telemetry
+samples observed GPU0 free memory falling to 17,487,101,952 bytes (16,677 MiB)
+and a non-broker process peaking at 7,801,405,440 bytes (7,440 MiB). At refusal,
+utilization was 98% in the latest preceding sample and 100% in the next sample.
+The AF3 load controller recorded active 0, completions 0, queue 0 and peak 0;
+that is not a measured AF3 inference working set. Device occupancy plus the
+broker's exclusive unknown-load policy explains the immediate capacity
+refusal; it does not establish that the new AF3 image exceeds 20 GiB. No OOM
+or AF3 forward phase occurred. Raw telemetry and before/after device/process
+snapshots are in `E/07_gpu0_canary_output/admission.jsonl` and `E/07_gpu_*.csv`.
+
+The exact native run is `E/07_gpu0_canary_output/af3_explicit_core/001_run`.
+Its public `execution.json` reports `failed`, zero advances and evaluator
+initialization failure; `execution_audit.json` records no invocations or
+assessments. `provenance.json` retains terminal failure, dependency/hardware
+identity and persisted/resolved configuration hashes. Packaged source has no
+`.git`; source identity is supplied by the frozen build manifest above.
+`uplift status/catalog` returned `invalid_output` (`E/08_*`, `E/09_*`) because
+this is a native Astrolabe run, not a managed Uplift run; those errors are not
+delivery counts. Structset's native import is the downstream delivery check.
+
+Initial non-GPU clean probes failed before image startup because the node's
+default squashfuse helper could not load `libsquashfuse.so.0`; originals are
+retained in `E/00_initial_mount_failure.*`. Reusing the previously documented
+host mount-helper shim fixed that host setup only. One shell setup error
+before wrapper invocation is retained in `E/07_prelaunch_setup_failure.txt`
+and did not start Apptainer or create a scientific attempt. The real canary
+was invoked once; no retry, increased budget, alternate GPU, queue, synthetic
+result or unknown-work replay followed the admission refusal.
+
+Applicable engineering checklist; commands, frozen inputs, environment and
+evidence for these rows are the matrix above and `E/13_acceptance_summary.json`:
+
+| ID | Status | Evidence / limit |
+|---|---|---|
+| B1 | PASS | Reused existing build, import, CPU, broker/canary and Structset owners; scoped baseline/current inspection recorded in `E/13_acceptance_summary.json`. |
+| C3 | BLOCKED | GPU0 identity and fixed budget were enforced; immediate native admission refused due to available device capacity. No GPU replacement or waiting. |
+| C7 | BLOCKED | Explicit failed startup and zero issued infer requests were reconciled without replay. Fault-injection/crash-resume qualification was not performed. |
+| D1 | PASS | Existing canary delegates to canonical Astrolabe CLI; no new public entry. `E/07_gpu_canary.stdout`. |
+| D5 | BLOCKED | Build/import/native CPU walkthrough passes; complete AF3 GPU representative workflow does not. |
+| D6, D7 | BLOCKED | Image/input/config/device/failure provenance and clean repository-external CPU work are retained; full AF3 output delivery and repository-external GPU completion remain unqualified. |
+| E2, E3 | PASS | Four planned samples retained, zero accepted and four unstarted; no mixing with older SIF, dummy CPU results or external GPU users. |
+| E7 | BLOCKED | Public native Structset ingest rejects incomplete delivery; no batch scores/selection/export is available. |
+| E8 | PASS | Claims trace to frozen source/image/weights, saved config/provenance, broker telemetry and native consumer receipts. No scientific-quality or performance claim. |
+| F1 | PASS | Existing `Astrolabe-5nt`, canonical runtime and this ledger reference the same source, image and one attempt; no replacement result owner. |
+| F2, F3 | PASS | Branch remains active pending GPU acceptance/integration; documentation-only closeout, no runtime artifacts staged. Main's pre-existing vendor change and other worktrees are preserved. |
+| F4 | PASS | Context and mental model link this candidate separately from the prior SIF evidence; scoped diff/anchor checks retained in `E/14_document_verification.*`. |
+| F5 | PASS | Real image imports, installed native CPU, actual public AF3 startup and native downstream consumer exercised; failures retained. This does not mark full GPU acceptance PASS. |
+| F6 | PASS | Open boundary, acceptance condition, owner and next dependency are recorded below; task remains open. |
+| G1 | PASS | Authorized acceptance executed to an explicit terminal and committed with evidence; scientific output remains blocked. |
+| G2 | N/A | No source or runtime behavior fix in this closeout; documented host helper reused. |
+| G3 | BLOCKED | Capacity refusal diagnosed and preserved; no authorized resource change or rerun to qualify AF3 under the frozen budget. |
+| G4, G5 | PASS | One GPU0/no-wait attempt, no queue/retry/interference; terminal failed startup reconciled, no unknown issued inference work replayed. |
+| G6 | PASS | Build/import/CPU success, actual exit 1, blocked four-sample workflow and absent deliveries are reported separately. |
+| A1–A6, B2–B5, C1/C2/C4/C5/C6, D2–D4, E1/E4–E6/E9 | N/A | No algorithm, component, public parameter, multi-GPU/repeat, performance, orthogonal comparison or representative-structure selection change. |
+
+Open owner: `Astrolabe-5nt` / SIF acceptance integrator, active on
+`codex/sif-clean-v2`. The remaining criterion is one separately authorized
+GPU0 no-wait run delivering exactly the four original seed/sample identities,
+nonempty unique coordinates and finite scores, with exit 0 and public native
+delivery/Structset receipts under the same 20 GiB contract. Available GPU0
+capacity is the next external dependency. This acceptance does not authorize
+another run or merging the still-unqualified full GPU workflow into main.
