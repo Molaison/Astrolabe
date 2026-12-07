@@ -1,6 +1,6 @@
 # Project Context
 
-Updated: 2026-12-06
+Updated: 2026-12-07
 
 ## Goal And Success Criteria
 
@@ -14,6 +14,12 @@ Architecture and scientific acceptance are defined in
 Reuse the registered components, shared execution owners and installation entry.
 Installation prepares dependencies and assets; it does not establish successful
 model inference or numerical equivalence between runtimes.
+
+The supervised AF3 SIF at frozen source `286ac178` passed build, clean imports
+and the installed native CPU workflow. Its original dual-seed GPU canary failed
+no-wait memory admission after one completed infer phase; structures and scores
+remain unaccepted. The [acceptance ledger](docs/architecture_convergence.md#af3-sif-04_rebuild-supervised-acceptance-2026-12-07)
+records its image identity, linked startup repairs and resource boundary.
 
 ## Key Decisions And Reasons
 

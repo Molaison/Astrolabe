@@ -339,6 +339,11 @@ settings; library discovery includes both venv and base-interpreter sysconfig ro
 An in-process AF3 request in the shared interpreter is rejected before model
 construction. Container build/import evidence and native GPU inference remain
 separate acceptance levels; see [the container guide](../container/README.md).
+The supervised `286ac178` SIF passed build/import/native CPU acceptance; one GPU
+infer phase completed before the second request failed no-wait memory admission.
+Complete original-canary structures and scores remain unaccepted; the
+[acceptance ledger](architecture_convergence.md#af3-sif-04_rebuild-supervised-acceptance-2026-12-07)
+records the exact image, commands and limits.
 
 The configuration migration is grounded at `09f0460feb733b4675923ee580c977c7f7423e13`.
 The ownership contract below guides that work. Its implementation and acceptance
