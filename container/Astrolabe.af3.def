@@ -486,7 +486,10 @@ EOF
 
     # Per AlphaFold3 Dockerfile: mitigate known XLA compilation slowdowns.
     export XLA_FLAGS="--xla_gpu_enable_triton_gemm=false"
-    export XLA_PYTHON_CLIENT_PREALLOCATE=true
+    # Do not reserve the whole accelerator at interpreter startup.  The
+    # canary's 20 GiB admission budget must be able to observe the model's
+    # actual working set; callers may override this image default explicitly.
+    export XLA_PYTHON_CLIENT_PREALLOCATE=false
     export XLA_CLIENT_MEM_FRACTION=0.95
 
 %test
@@ -495,7 +498,10 @@ EOF
     # catches tracked modules that depend on a source file omitted from the
     # staged build context before a SIF can be published.
     af3_selected=0
-    case ',{{ GH_ADD_SOFTWARE }},' in
+    # GH_ADD_SOFTWARE contains only the delta in a partial build.  The final
+    # image feature set also includes inherited features and is the authority
+    # for whether the isolated AF3 runtime must be checked.
+    case ',{{ GH_BUILD_FEATURES }},' in
         *,alphafold3,*) af3_selected=1 ;;
     esac
     if [ '{{ GH_PARTIAL_RUNTIME }}' = 0 ] || [ "$af3_selected" = 1 ]; then

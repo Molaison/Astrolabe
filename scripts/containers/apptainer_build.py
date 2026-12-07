@@ -822,7 +822,11 @@ def _run(cmd, cwd=None, env=None):
 
 def _write_build_arg_file(path, build_features, *, partial_runtime=False, add_software=(), reuse=False):
     path = pathlib.Path(path)
-    selected = set(add_software) if partial_runtime else set(build_features)
+    # build_features is the final image set, including inherited partial-image
+    # features.  GH_ADD_SOFTWARE remains the install delta; the definition's
+    # %test must receive the former to validate inherited AF3 runtimes too.
+    final_features = tuple(sorted(set(build_features)))
+    selected = set(add_software) if partial_runtime else set(final_features)
     values = {
         "GH_PARTIAL_RUNTIME": int(partial_runtime),
         "GH_REUSE_RUNTIME": int(reuse),
@@ -830,7 +834,7 @@ def _write_build_arg_file(path, build_features, *, partial_runtime=False, add_so
         "GH_INSTALL_PYROSETTA": int("pyrosetta" in selected),
         "GH_INSTALL_ANANAS": int("ananas" in selected),
         "GH_INSTALL_ROSETTA_TOOLS": int("rosetta" in selected),
-        "GH_BUILD_FEATURES": ",".join(sorted(build_features)) if build_features else "core",
+        "GH_BUILD_FEATURES": ",".join(final_features) if final_features else "core",
     }
     path.write_text(
         "".join("%s=%s\n" % item for item in values.items()),
