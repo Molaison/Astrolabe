@@ -105,8 +105,9 @@ also runs the existing native CPU smoke. These checks establish import and CPU
 execution only. GPU inference requires an additional real canary:
 
 ```bash
-python scripts/validation/sif_af3_smoketest.py --sif /path/to/new.sif \
+CUDA_VISIBLE_DEVICES=0 python scripts/validation/sif_af3_smoketest.py --sif /path/to/new.sif \
   --af3-models /authorized/af3/parameters --nv --device 0 \
+  --device-uuid '<GPU-UUID>' \
   --out-dir /path/to/acceptance-output
 ```
 
@@ -115,6 +116,10 @@ per seed, one recycle and Triton attention). It mounts only parameters and the
 output directory, clears the host environment and tries GPU admission once.
 Admission refusal is a failed canary, with no queued retry. Building a SIF does
 not establish successful AF3 inference.
+Use the complete UUID reported for that physical device. The wrapper searches
+`PATH` for Apptainer/Singularity, or accepts `--apptainer-bin /path/to/apptainer`.
+The run is created under `out-dir/af3_explicit_core/###_run`; repeated invocations
+verify the newly allocated directory rather than a previous run's outputs.
 
 | Selected tool | Installation routes |
 |---|---|

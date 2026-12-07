@@ -16,12 +16,18 @@ import subprocess
 import sys
 
 
-def _detect_engine():
-    for name in ("apptainer", "singularity"):
-        exe = shutil.which(name)
+def _detect_engine(apptainer_bin=None):
+    names = (apptainer_bin,) if apptainer_bin else ("apptainer", "singularity")
+    for name in names:
+        value = os.path.expanduser(os.path.expandvars(name))
+        exe = shutil.which(value)
         if exe:
-            return exe
-    return None
+            return str(pathlib.Path(exe).absolute())
+    if apptainer_bin:
+        raise FileNotFoundError("Container engine is missing or not executable: %s" % apptainer_bin)
+    raise FileNotFoundError(
+        "Could not find `apptainer` or `singularity` in PATH; pass --apptainer-bin /path/to/apptainer."
+    )
 
 
 def _run(cmd, env=None, cwd=None):
@@ -40,6 +46,7 @@ def _verify_outputs(run_dir):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description="Run AF3 smoke test inside the SIF.")
+    p.add_argument("--apptainer-bin", help="Apptainer executable path or command name (default: search PATH).")
     p.add_argument(
         "--sif",
         default=str(pathlib.Path.home() / ".gh_envs" / "images" / "Astrolabe_af3.sif"),
@@ -58,7 +65,8 @@ def main(argv=None):
     p.add_argument(
         "--config-name",
         default="af3_explicit_core",
-        help="Hydra config name under repo config/.",
+        choices=("af3_explicit_core",),
+        help="Frozen image-owned GPU canary task.",
     )
     p.add_argument("--device", default="0", help="Physical GPU index for the no-wait canary.")
     p.add_argument("--device-uuid", required=True, help="Complete physical GPU UUID.")
@@ -68,12 +76,13 @@ def main(argv=None):
     if not args.nv:
         p.error("--nv is required for the AF3 GPU canary")
 
-    engine = _detect_engine()
-    if not engine:
-        raise SystemExit("Could not find `apptainer` or `singularity` in PATH.")
+    try:
+        engine = _detect_engine(args.apptainer_bin)
+    except FileNotFoundError as error:
+        p.error(str(error))
 
     sif = pathlib.Path(os.path.expanduser(os.path.expandvars(args.sif))).resolve()
-    if not sif.exists():
+    if not sif.is_file():
         raise SystemExit("SIF not found: %s" % sif)
 
     af3_models = pathlib.Path(os.path.expanduser(os.path.expandvars(args.af3_models))).resolve()
@@ -81,16 +90,19 @@ def main(argv=None):
         raise SystemExit("AF3 weights not found at: %s (expected af3.bin)" % af3_models)
 
     bind_models = "%s:/models/alphafold3" % str(af3_models)
-    out_dir = pathlib.Path(args.out_dir).resolve() if args.out_dir else pathlib.Path(
-        "/tmp/gh_af3_container_smoke_%d" % os.getpid()
+    out_dir = pathlib.Path(os.path.expanduser(os.path.expandvars(args.out_dir))).resolve() if args.out_dir else pathlib.Path(
+        "/tmp/zpzeng/gh_af3_container_smoke_%d" % os.getpid()
     )
     task_name = str(args.config_name)
     out_dir.mkdir(parents=True, exist_ok=True)
+    task_dir = out_dir / task_name
+    previous_runs = set(task_dir.iterdir()) if task_dir.is_dir() else set()
 
     cmd = [engine, "exec"]
     if args.nv:
         cmd.append("--nv")
-    cmd += ["--cleanenv", "-B", bind_models + ":ro", "-B", str(out_dir), str(sif)]
+    cmd += ["--cleanenv", "--containall", "--no-home", "--pwd", str(out_dir),
+            "-B", bind_models + ":ro", "-B", str(out_dir), str(sif)]
     cmd += [
         "python",
         "/opt/Astrolabe/scripts/validation/01_sif_af3_gpu_canary.py",
@@ -105,7 +117,14 @@ def main(argv=None):
            if not key.startswith(("APPTAINER", "SINGULARITY"))
            and key not in {"PYTHONPATH", "PYTHONHOME"}}
     _run(cmd, env=env, cwd=out_dir)
-    _verify_outputs(out_dir / task_name / "001_run")
+    # parse_arguments/create_run_directory allocates the next ###_run beneath
+    # out_dir/task_name, even with --no-chdir. Never accept an older run.
+    new_runs = [path for path in task_dir.iterdir()
+                if path.is_dir() and path not in previous_runs] if task_dir.is_dir() else []
+    if len(new_runs) != 1:
+        raise RuntimeError("Expected one new AF3 run under %s; found %d" % (task_dir, len(new_runs)))
+    _verify_outputs(new_runs[0])
+    print("run_dir=%s" % new_runs[0])
     print("OK: AF3 smoke test passed inside SIF.")
     return 0
 

@@ -76,7 +76,7 @@ def interface_inputs(tmp_path, native_control_assets):
 
 @pytest.fixture
 def fake_command(monkeypatch):
-    monkeypatch.setattr(lifecycle,'_owner_command',lambda config,socket:[sys.executable,'-u','-c',FAKE,str(socket)])
+    monkeypatch.setattr(lifecycle,'_owner_command',lambda config,socket,python_bin=None:[python_bin or sys.executable,'-u','-c',FAKE,str(socket)])
 
 
 def events(owner):
@@ -102,7 +102,7 @@ serve(lambda payload:payload,sys.argv[1])
 ''')
     monkeypatch.delenv('ASTROLABE_RESOURCE_SOCKET', raising=False)
     monkeypatch.setattr(lifecycle, '_owner_command',
-        lambda config, socket: [sys.executable, '-u', '-c', script, str(socket), str(gate)])
+        lambda config, socket, python_bin=None: [python_bin or sys.executable, '-u', '-c', script, str(socket), str(gate)])
     with open_dict(config):
         config.protein_beam.service.concurrency_mode = 'resident'
     owner = lifecycle.OwnedAF3(config, tmp_path / 'owner', os.environ)
@@ -170,7 +170,7 @@ import socket,time
 sock=socket.socket(socket.AF_UNIX);sock.bind(sys.argv[1]);sock.listen();os.chmod(sys.argv[1],0o600)
 mark('service_ready',socket=sys.argv[1]);time.sleep(600)
 """)
-    monkeypatch.setattr(lifecycle,'_owner_command',lambda config,socket:[sys.executable,'-u','-c',script,str(socket)])
+    monkeypatch.setattr(lifecycle,'_owner_command',lambda config,socket,python_bin=None:[python_bin or sys.executable,'-u','-c',script,str(socket)])
     config.protein_beam.service.shutdown_timeout_s=.2
     owner=lifecycle.OwnedAF3(config,tmp_path,os.environ)
     with pytest.raises(RuntimeError,match='cleanup failed'):
@@ -244,7 +244,7 @@ import json,os,time,sys
 from pathlib import Path
 from astrolabe.protein_beam import load_config
 from astrolabe.evaluators import af3_lifecycle as lifecycle
-lifecycle._owner_command=lambda config,socket:[sys.executable,'-u','-c',{FAKE!r},str(socket)]
+lifecycle._owner_command=lambda config,socket,python_bin=None:[python_bin or sys.executable,'-u','-c',{FAKE!r},str(socket)]
 owner=lifecycle.OwnedAF3(load_config({str(TASK)!r}),{str(output)!r},os.environ)
 with owner as socket:
  Path({str(ready)!r}).write_text(json.dumps(dict(pid=owner.process.pid,socket=socket)))
@@ -278,7 +278,7 @@ import socket,time
 sock=socket.socket(socket.AF_UNIX);sock.bind(sys.argv[1]);sock.listen();os.chmod(sys.argv[1],0o600)
 mark('service_ready',socket=sys.argv[1]);time.sleep(600)
 """)
-    monkeypatch.setattr(lifecycle,'_owner_command',lambda config,socket:[sys.executable,'-u','-c',script,str(socket)])
+    monkeypatch.setattr(lifecycle,'_owner_command',lambda config,socket,python_bin=None:[python_bin or sys.executable,'-u','-c',script,str(socket)])
     config.protein_beam.service.shutdown_timeout_s=.2
     owner=lifecycle.OwnedAF3(config,tmp_path,os.environ)
     done=threading.Event();background=threading.Thread(target=done.wait);background.start()

@@ -131,7 +131,9 @@ def _resolve_python(python_bin):
 
 def _target_sysconfig_paths(python_bin):
     if python_bin == Path(sys.executable).resolve():
-        paths = [sysconfig.get_paths()]
+        paths = [sysconfig.get_paths(), sysconfig.get_paths(
+            vars={"base": sys.base_prefix, "platbase": sys.base_exec_prefix}
+        )]
     else:
         command = [
             str(python_bin), '-I', '-B', '-c',
@@ -160,7 +162,9 @@ def _target_sysconfig_paths(python_bin):
             raise RuntimeError(
                 f'AF3 child interpreter sysconfig lacks: {", ".join(missing)}'
             )
-        for name in ('purelib', 'platlib'):
+        for name in ('purelib', 'platlib', 'stdlib', 'platstdlib'):
+            if not isinstance(item.get(name), str):
+                continue
             root = Path(item[name]).resolve()
             if root not in roots:
                 roots.append(root)

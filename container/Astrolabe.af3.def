@@ -475,7 +475,9 @@ EOF
 %environment
     export PYTHONUNBUFFERED=1
     unset PYTHONPATH PYTHONHOME
-    export ASTROLABE_AF3_PYTHON=/opt/af3-runtime/bin/python
+    if [ -x /opt/af3-runtime/bin/python ]; then
+        export ASTROLABE_AF3_PYTHON=/opt/af3-runtime/bin/python
+    fi
     export PATH="/alphafold3_venv/bin:/opt/micromamba/bin:${PATH}"
     export GH_ANANAS=/usr/local/bin/AnAnaS
     export GH_MOLFILE_TO_PARAMS=/rosetta/molfile_to_params.py

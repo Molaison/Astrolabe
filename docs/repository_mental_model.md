@@ -333,6 +333,9 @@ retains the Torch/JAX accelerator lock. The image-owned `/opt/af3-runtime`
 venv inherits that image's packages and selects a separate hash-locked Triton
 3.1.0 for AF3. The native daemon and owned AF3 service consume the image's
 `ASTROLABE_AF3_PYTHON`; other backends keep their existing interpreter selection.
+Partial images export that setting only when the AF3 interpreter is executable.
+Child launch preserves a venv's invocation path and removes host Python path/home
+settings; library discovery includes both venv and base-interpreter sysconfig roots.
 An in-process AF3 request in the shared interpreter is rejected before model
 construction. Container build/import evidence and native GPU inference remain
 separate acceptance levels; see [the container guide](../container/README.md).
