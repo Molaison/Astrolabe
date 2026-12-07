@@ -112,8 +112,10 @@ CUDA_VISIBLE_DEVICES=0 python scripts/validation/sif_af3_smoketest.py --sif /pat
 ```
 
 This command uses the image's `af3_explicit_core` task (seed 17/18, two samples
-per seed, one recycle and Triton attention). It mounts only parameters and the
-output directory, clears the host environment and tries GPU admission once.
+per seed, one recycle and Triton attention). It mounts parameters, the output
+directory and the native broker's host UUID lock directory, preserves the host
+PID namespace for NVML attestation, clears the host environment and tries GPU
+admission once. The lock mount carries no Python packages or overlay.
 Admission refusal is a failed canary, with no queued retry. Building a SIF does
 not establish successful AF3 inference.
 Use the complete UUID reported for that physical device. The wrapper searches

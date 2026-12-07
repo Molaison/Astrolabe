@@ -101,7 +101,20 @@ def main(argv=None):
     cmd = [engine, "exec"]
     if args.nv:
         cmd.append("--nv")
-    cmd += ["--cleanenv", "--containall", "--no-home", "--pwd", str(out_dir),
+    # Match launcher.runtime_command's host_pid_namespace contract. The broker
+    # attests NVML host PIDs and must use the host's physical UUID lock files.
+    # This stdlib-only wrapper sends the identity checked by admission.py;
+    # the image-owned broker remains the resource authority.
+    host_locks = pathlib.Path("/tmp")
+    lock_info = host_locks.stat()
+    lock_identity = "%s:%s:%s" % (
+        lock_info.st_dev, lock_info.st_ino,
+        pathlib.Path("/proc/self/ns/pid").stat().st_ino,
+    )
+    cmd += ["--cleanenv", "--contain", "--ipc", "--no-home", "--no-mount", "cwd",
+            "--pwd", str(out_dir),
+            "--env", "ASTROLABE_GPU_LOCK_MOUNT_ID=" + lock_identity,
+            "-B", str(host_locks) + ":/run/astrolabe-host-gpu-locks",
             "-B", bind_models + ":ro", "-B", str(out_dir), str(sif)]
     cmd += [
         "python",
