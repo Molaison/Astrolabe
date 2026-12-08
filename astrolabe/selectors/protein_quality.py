@@ -6,35 +6,43 @@ from typing import Mapping
 
 import numpy as np
 
-from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.evaluators.utils import ComplexPoses
 from astrolabe.selectors.base import PositionSelector
+from astrolabe.selectors.utils import resolve_selector_runtime
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
 
 logger = logging.getLogger(__name__)
 
 
-def _chain2proto_for_oligo(oligo_name: str) -> dict[str, str]:
+def _chain2proto_for_oligo(oligo_name: str, *, protomers=None) -> dict[str, str]:
+    resolved_protomers = (
+        resolve_selector_runtime().protomers if protomers is None else protomers
+    )
     return {
         int_id_to_str_id(i + 1): proto
         for i, proto in enumerate(str(oligo_name))
-        if proto in global_config.design_state.protomers
+        if proto in resolved_protomers
     }
 
 
-def _empty_masks() -> dict[str, np.ndarray]:
+def _empty_masks(*, protomers=None) -> dict[str, np.ndarray]:
+    resolved_protomers = (
+        resolve_selector_runtime().protomers if protomers is None else protomers
+    )
     return {
-        proto: np.zeros(global_config.design_state.protomers[proto].length, dtype=bool)
-        for proto in global_config.design_state.protomers
+        proto: np.zeros(resolved_protomers[proto].length, dtype=bool)
+        for proto in resolved_protomers
     }
 
 
 def _merge_proto_masks(
     proto2masks: Mapping[str, list[np.ndarray]],
     merge_func,
+    *,
+    protomers=None,
 ) -> dict[str, np.ndarray]:
-    selected = _empty_masks()
+    selected = _empty_masks(protomers=protomers)
     for proto, masks in proto2masks.items():
         if not masks:
             continue
@@ -166,9 +174,11 @@ class SurfaceHighSAPPositionSelector(PositionSelector):
         complex_poses: ComplexPoses,
         threshold: float = 1.0,
         merge: str = "any",
+        *,
+        runtime_context=None,
     ):
         self.threshold = float(threshold)
-        super().__init__(complex_poses, merge=merge)
+        super().__init__(complex_poses, merge=merge, runtime_context=runtime_context)
 
     def select_positions(self, **_) -> Mapping[str, np.ndarray]:
         self.sites = self._select()
@@ -177,13 +187,14 @@ class SurfaceHighSAPPositionSelector(PositionSelector):
     def _select(self) -> dict[str, np.ndarray]:
         import pyrosetta  # type: ignore
 
+        protomers = resolve_selector_runtime(self.runtime_context).protomers
         proto2masks = defaultdict(list)
         layer_selector = pyrosetta.rosetta.core.select.residue_selector.LayerSelector()
         layer_selector.set_layers(False, False, True)
         layer_selector.set_use_sc_neighbors(False)
 
         for oligo_name, pose in self.complex_poses.poses.items():
-            chain2proto = _chain2proto_for_oligo(oligo_name)
+            chain2proto = _chain2proto_for_oligo(oligo_name, protomers=protomers)
             surface_subset = np.asarray(layer_selector.apply(pose), dtype=bool)
             total_residue = _pose_total_residue(pose)
             try:
@@ -208,7 +219,7 @@ class SurfaceHighSAPPositionSelector(PositionSelector):
                 chain2proto,
             ).items():
                 proto2masks[proto].append(mask)
-        return _merge_proto_masks(proto2masks, self.merge_func)
+        return _merge_proto_masks(proto2masks, self.merge_func, protomers=protomers)
 
 
 class BuriedUnsatPositionSelector(PositionSelector):
@@ -220,12 +231,14 @@ class BuriedUnsatPositionSelector(PositionSelector):
         method: str = "filter",
         max_filter_residues: int = 120,
         merge: str = "any",
+        *,
+        runtime_context=None,
     ):
         self.threshold = float(threshold)
         self.ignore_surface_res = bool(ignore_surface_res)
         self.method = str(method)
         self.max_filter_residues = int(max_filter_residues)
-        super().__init__(complex_poses, merge=merge)
+        super().__init__(complex_poses, merge=merge, runtime_context=runtime_context)
 
     def select_positions(self, **_) -> Mapping[str, np.ndarray]:
         self.sites = self._select()
@@ -268,9 +281,10 @@ class BuriedUnsatPositionSelector(PositionSelector):
             raise ValueError(
                 "buried_unsat method must be one of 'filter', 'buried_polar_proxy', or 'auto'."
             )
+        protomers = resolve_selector_runtime(self.runtime_context).protomers
         proto2masks = defaultdict(list)
         for oligo_name, pose in self.complex_poses.poses.items():
-            chain2proto = _chain2proto_for_oligo(oligo_name)
+            chain2proto = _chain2proto_for_oligo(oligo_name, protomers=protomers)
             total_residue = _pose_total_residue(pose)
             full_mask = np.zeros(total_residue, dtype=bool)
             use_proxy = self.method == "buried_polar_proxy" or (
@@ -310,7 +324,7 @@ class BuriedUnsatPositionSelector(PositionSelector):
                 chain2proto,
             ).items():
                 proto2masks[proto].append(mask)
-        return _merge_proto_masks(proto2masks, self.merge_func)
+        return _merge_proto_masks(proto2masks, self.merge_func, protomers=protomers)
 
 
 class CavityNeighborPositionSelector(PositionSelector):
@@ -323,6 +337,8 @@ class CavityNeighborPositionSelector(PositionSelector):
         max_holes_filter_residues: int = 200,
         packstat_cutoff: float | None = None,
         merge: str = "any",
+        *,
+        runtime_context=None,
     ):
         self.holes_threshold = float(holes_threshold)
         self.neighbor_distance = float(neighbor_distance)
@@ -331,19 +347,24 @@ class CavityNeighborPositionSelector(PositionSelector):
         self.packstat_cutoff = (
             None if packstat_cutoff is None else float(packstat_cutoff)
         )
-        super().__init__(complex_poses, merge=merge)
+        super().__init__(complex_poses, merge=merge, runtime_context=runtime_context)
 
     def select_positions(self, **_) -> Mapping[str, np.ndarray]:
         self.sites = self._select()
         return self.sites
 
-    def _protein_focus_candidates(self, pose, chain2proto: Mapping[str, str]):
+    def _protein_focus_candidates(self, pose, chain2proto: Mapping[str, str], *, protomers=None):
+        resolved_protomers = (
+            resolve_selector_runtime(self.runtime_context).protomers
+            if protomers is None
+            else protomers
+        )
         total_residue = _pose_total_residue(pose)
         for idx in range(1, total_residue + 1):
             residue = pose.residue(idx)
             chain_id = int_id_to_str_id(pose.chain(idx))
             proto = chain2proto.get(chain_id)
-            protomer = global_config.design_state.protomers.get(proto)
+            protomer = resolved_protomers.get(proto)
             if (
                 protomer is None
                 or protomer.type != ProtomerTypes.PROTEIN
@@ -352,14 +373,14 @@ class CavityNeighborPositionSelector(PositionSelector):
                 continue
             yield idx
 
-    def _holes_filter_focus_indices(self, pose, chain2proto: Mapping[str, str]):
+    def _holes_filter_focus_indices(self, pose, chain2proto: Mapping[str, str], *, protomers=None):
         from pyrosetta.rosetta.core.select.residue_selector import (  # type: ignore
             ResidueIndexSelector,
         )
         from pyrosetta.rosetta.protocols.simple_filters import HolesFilter  # type: ignore
 
         focus_indices = []
-        for idx in self._protein_focus_candidates(pose, chain2proto):
+        for idx in self._protein_focus_candidates(pose, chain2proto, protomers=protomers):
             holes = HolesFilter()
             holes.set_residue_selector(ResidueIndexSelector(str(idx)))
             score = float(holes.report_sm(pose))
@@ -367,7 +388,7 @@ class CavityNeighborPositionSelector(PositionSelector):
                 focus_indices.append(str(idx))
         return focus_indices
 
-    def _packstat_focus_indices(self, pose, chain2proto: Mapping[str, str]):
+    def _packstat_focus_indices(self, pose, chain2proto: Mapping[str, str], *, protomers=None):
         total_residue = _pose_total_residue(pose)
         scores = _vector1_to_float_array(
             _compute_residue_packstat_scores(pose),
@@ -379,12 +400,12 @@ class CavityNeighborPositionSelector(PositionSelector):
             else _packstat_cutoff_from_holes_threshold(self.holes_threshold)
         )
         focus_indices = []
-        for idx in self._protein_focus_candidates(pose, chain2proto):
+        for idx in self._protein_focus_candidates(pose, chain2proto, protomers=protomers):
             if scores[idx - 1] <= cutoff:
                 focus_indices.append(str(idx))
         return focus_indices
 
-    def _focus_indices(self, oligo_name: str, pose, chain2proto: Mapping[str, str]):
+    def _focus_indices(self, oligo_name: str, pose, chain2proto: Mapping[str, str], *, protomers=None):
         total_residue = _pose_total_residue(pose)
         method = self.method
         if method not in {"auto", "holes_filter", "packstat"}:
@@ -392,13 +413,13 @@ class CavityNeighborPositionSelector(PositionSelector):
                 "cavity_neighbor method must be one of 'auto', 'holes_filter', or 'packstat'."
             )
         if method == "packstat":
-            return self._packstat_focus_indices(pose, chain2proto)
+            return self._packstat_focus_indices(pose, chain2proto, protomers=protomers)
         use_holes_filter = (
             method == "holes_filter" or total_residue <= self.max_holes_filter_residues
         )
         if use_holes_filter:
             try:
-                return self._holes_filter_focus_indices(pose, chain2proto)
+                return self._holes_filter_focus_indices(pose, chain2proto, protomers=protomers)
             except RuntimeError as exc:
                 if method == "holes_filter":
                     raise
@@ -415,7 +436,7 @@ class CavityNeighborPositionSelector(PositionSelector):
                 total_residue,
                 self.max_holes_filter_residues,
             )
-        return self._packstat_focus_indices(pose, chain2proto)
+        return self._packstat_focus_indices(pose, chain2proto, protomers=protomers)
 
     def _select(self) -> dict[str, np.ndarray]:
         from pyrosetta.rosetta.core.select.residue_selector import (  # type: ignore
@@ -423,10 +444,11 @@ class CavityNeighborPositionSelector(PositionSelector):
             ResidueIndexSelector,
         )
 
+        protomers = resolve_selector_runtime(self.runtime_context).protomers
         proto2masks = defaultdict(list)
         for oligo_name, pose in self.complex_poses.poses.items():
-            chain2proto = _chain2proto_for_oligo(oligo_name)
-            focus_indices = self._focus_indices(oligo_name, pose, chain2proto)
+            chain2proto = _chain2proto_for_oligo(oligo_name, protomers=protomers)
+            focus_indices = self._focus_indices(oligo_name, pose, chain2proto, protomers=protomers)
             if not focus_indices:
                 continue
             focus = ResidueIndexSelector(",".join(focus_indices))
@@ -442,4 +464,4 @@ class CavityNeighborPositionSelector(PositionSelector):
                 chain2proto,
             ).items():
                 proto2masks[proto].append(mask)
-        return _merge_proto_masks(proto2masks, self.merge_func)
+        return _merge_proto_masks(proto2masks, self.merge_func, protomers=protomers)

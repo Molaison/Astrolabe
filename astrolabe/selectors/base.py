@@ -4,8 +4,16 @@ from astrolabe.evaluators.utils import ComplexPoses
 
 
 class PositionSelector:
-    def __init__(self, complex_poses: ComplexPoses | None, sites=None, merge="any"):
+    def __init__(
+        self,
+        complex_poses: ComplexPoses | None,
+        sites=None,
+        merge="any",
+        *,
+        runtime_context=None,
+    ):
         self.complex_poses = complex_poses
+        self.runtime_context = runtime_context
         if sites is not None:
             self.sites = sites
         else:

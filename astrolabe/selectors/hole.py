@@ -7,7 +7,6 @@ from typing import Mapping, Sequence
 import numpy as np
 from Bio.PDB import PDBParser
 
-from astrolabe.core import global_config
 from astrolabe.evaluators.utils import ComplexPoses
 from astrolabe.losses.channel_hole import (
     DEFAULT_RADIUS_GATE_PATH_LEN_THRESHOLD,
@@ -21,6 +20,7 @@ from astrolabe.selectors.base import PositionSelector
 from astrolabe.hole_scan import bound_selector_scan
 from astrolabe.selectors.selection import SelectionContext
 from astrolabe.selectors.spec import SAMPLE
+from astrolabe.selectors.utils import resolve_selector_runtime
 
 _VDW_BY_ELEMENT = {
     "C": 1.85,
@@ -44,7 +44,7 @@ class _HolePositionSelector(PositionSelector):
     def __init__(
         self, complex_poses, reference_structure_path, reference_spheres_path,
         alignment_chains, scan_kind, radius_gate_path_len_threshold,
-        hole_executable, hole_radius_file, merge,
+        hole_executable, hole_radius_file, merge, *, runtime_context=None,
     ):
         self.reference_structure_path = str(reference_structure_path)
         self.reference_spheres_path = str(reference_spheres_path)
@@ -58,10 +58,12 @@ class _HolePositionSelector(PositionSelector):
         self.hole_executable = hole_executable
         self.hole_radius_file = hole_radius_file
         self.merge = merge
+        self.runtime_context = runtime_context
         if complex_poses is None:
+            self.complex_poses = None
             self.set_merge_func(merge)
         else:
-            super().__init__(complex_poses, merge=merge)
+            super().__init__(complex_poses, merge=merge, runtime_context=runtime_context)
 
     def select_positions(self, **_) -> Mapping[str, np.ndarray]:
         # Direct PositionSelector callers still receive one mask per protomer.
@@ -71,8 +73,10 @@ class _HolePositionSelector(PositionSelector):
             complex_paths=paths,
             complex_poses=self.complex_poses,
         )
-        protomers = global_config.design_state.protomers
-        context = SelectionContext.from_evaluation(view, protomers)
+        protomers = resolve_selector_runtime(self.runtime_context).protomers
+        context = SelectionContext.from_evaluation(
+            view, protomers, runtime_context=self.runtime_context,
+        )
         masks = self._merge_occurrence_masks(context, self._occurrence_masks(context))
         self.sites = {
             proto: masks[proto] if proto in masks else np.zeros(protomer.length, dtype=bool)
@@ -180,6 +184,8 @@ class HoleSurfacePositionSelector(_HolePositionSelector):
         hole_executable: str | None = None,
         hole_radius_file: str | None = None,
         merge: str = "any",
+        *,
+        runtime_context=None,
     ):
         self.surface_gap_min = float(surface_gap_min)
         self.surface_gap_max = float(surface_gap_max)
@@ -189,6 +195,7 @@ class HoleSurfacePositionSelector(_HolePositionSelector):
             complex_poses, reference_structure_path, reference_spheres_path,
             alignment_chains, scan_kind, radius_gate_path_len_threshold,
             hole_executable, hole_radius_file, merge,
+            runtime_context=runtime_context,
         )
 
     def _chain_mask(self, residues, sphere_centers, sphere_radii, _min_radius):
@@ -260,6 +267,8 @@ class PoreBottleneckPositionSelector(_HolePositionSelector):
         hole_radius_file: str | None = None,
         sidechain_only: bool = True,
         merge: str = "any",
+        *,
+        runtime_context=None,
     ):
         self.top_n = max(1, int(top_n))
         if max_total_positions in (None, "", 0, "0", "None"):
@@ -288,6 +297,7 @@ class PoreBottleneckPositionSelector(_HolePositionSelector):
             complex_poses, reference_structure_path, reference_spheres_path,
             alignment_chains, scan_kind, radius_gate_path_len_threshold,
             hole_executable, hole_radius_file, merge,
+            runtime_context=runtime_context,
         )
 
     def _chain_mask(self, residues, sphere_centers, sphere_radii, min_radius):
@@ -341,10 +351,10 @@ class PoreBottleneckPositionSelector(_HolePositionSelector):
             return regions
 
         if self.region_offset_source == "step":
-            dynamic_offset = int(global_config.current_run_state.step or 0)
+            dynamic_offset = int(resolve_selector_runtime(self.runtime_context).step or 0)
         elif self.region_offset_source == "activation":
             dynamic_offset = int(
-                global_config.current_run_state.pore_bottleneck_activation_index or 0
+                resolve_selector_runtime(self.runtime_context).pore_bottleneck_activation_index or 0
             )
         else:
             dynamic_offset = 0
@@ -445,10 +455,14 @@ class PoreBottleneckPositionSelector(_HolePositionSelector):
 
 
 def hole_surface(evaluator, *args, **kwargs):
-    selector = HoleSurfacePositionSelector(None, *args, **kwargs)
+    selector = HoleSurfacePositionSelector(
+        None, *args, runtime_context=getattr(evaluator.context, "runtime_context", None), **kwargs
+    )
     return selector.occurrence_sites(evaluator.context, evaluator.identity)
 
 
 def pore_bottleneck(evaluator, *args, **kwargs):
-    selector = PoreBottleneckPositionSelector(None, *args, **kwargs)
+    selector = PoreBottleneckPositionSelector(
+        None, *args, runtime_context=getattr(evaluator.context, "runtime_context", None), **kwargs
+    )
     return selector.occurrence_sites(evaluator.context, evaluator.identity)

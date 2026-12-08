@@ -5,9 +5,10 @@ from __future__ import annotations
 import ast
 from collections.abc import Mapping
 from copy import copy
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 import importlib
+import inspect
 import io
 import operator
 from pathlib import Path
@@ -15,6 +16,7 @@ import re
 from tempfile import TemporaryDirectory
 import tokenize
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 
@@ -32,6 +34,80 @@ _OPERATORS = {
     ast.Sub: operator.sub, ast.Add: operator.and_,  # legacy '+' was intersection
     ast.And: operator.and_, ast.Or: operator.or_,
 }
+
+
+@dataclass(frozen=True)
+class SelectorRuntimeContext:
+    """Explicit runtime state consumed by selector implementations."""
+
+    protomers: Mapping[str, Any] = field(default_factory=dict)
+    step: int = 0
+    pore_bottleneck_activation_index: int = 0
+    out_dir: str | Path | None = None
+    selector_preparation: Any = None
+
+    @classmethod
+    def from_runtime_context(cls, runtime_context: Any) -> SelectorRuntimeContext:
+        design_state = getattr(runtime_context, "design_state", None)
+        current_run_state = getattr(runtime_context, "current_run_state", None)
+        runtime_resources = getattr(runtime_context, "runtime_resources", None)
+        protomers = getattr(design_state, "protomers", None)
+        if protomers is None and hasattr(runtime_context, "protomers"):
+            protomers = getattr(runtime_context, "protomers")
+        step = getattr(current_run_state, "step", None)
+        if step is None and hasattr(runtime_context, "step"):
+            step = getattr(runtime_context, "step")
+        activation = getattr(current_run_state, "pore_bottleneck_activation_index", None)
+        if activation is None and hasattr(runtime_context, "pore_bottleneck_activation_index"):
+            activation = getattr(runtime_context, "pore_bottleneck_activation_index")
+        out_dir = getattr(runtime_resources, "out_dir", None)
+        if out_dir is None and hasattr(runtime_context, "out_dir"):
+            out_dir = getattr(runtime_context, "out_dir")
+        preparation = getattr(runtime_context, "selector_preparation", None)
+        if preparation is None:
+            selector_state = getattr(runtime_context, "selector_state", None)
+            preparation = getattr(selector_state, "preparation", None)
+        return cls(
+            protomers=protomers if protomers is not None else {},
+            step=int(step or 0),
+            pore_bottleneck_activation_index=int(activation or 0),
+            out_dir=out_dir,
+            selector_preparation=preparation,
+        )
+
+
+def resolve_selector_runtime(
+    runtime_context: SelectorRuntimeContext | Any = None,
+    *,
+    protomers: Mapping[str, Any] | None = None,
+) -> SelectorRuntimeContext:
+    """Single boundary resolving live selector runtime state.
+
+    Explicit ``SelectorRuntimeContext`` or ``RuntimeContext`` inputs are read
+    directly without touching ``global_config``. Legacy callers passing ``None``
+    resolve live state from the active run on every invocation.
+    """
+    if isinstance(runtime_context, SelectorRuntimeContext):
+        resolved = runtime_context
+    elif runtime_context is not None:
+        resolved = SelectorRuntimeContext.from_runtime_context(runtime_context)
+    else:
+        from astrolabe.core.global_config import build_runtime_context
+
+        resolved = SelectorRuntimeContext.from_runtime_context(build_runtime_context())
+    if protomers is not None:
+        return replace(resolved, protomers=protomers)
+    return resolved
+
+
+def _accepts_runtime_context(provider: Any) -> bool:
+    try:
+        params = inspect.signature(provider).parameters
+    except (TypeError, ValueError):
+        return False
+    return "runtime_context" in params or any(
+        param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values()
+    )
 
 
 def _arguments(node):
@@ -129,11 +205,20 @@ def _selector_function(name):
     elif name == "hipae_interface":
         provider, skip = "_selected_positions", 2
     spec = _provider_spec(module, provider, skip)
-    if name in {"surface", "hipae_interface"}:
-        hidden = "options" if name == "surface" else "context"
-        spec = replace(spec, signature=spec.signature.replace(parameters=[
-            parameter for parameter in spec.signature.parameters.values() if parameter.name != hidden
-        ]))
+    hidden = {"runtime_context"}
+    if name == "surface":
+        hidden.add("options")
+    elif name == "hipae_interface":
+        hidden.add("context")
+    spec = replace(
+        spec,
+        signature=spec.signature.replace(parameters=[
+            parameter for parameter in spec.signature.parameters.values() if parameter.name not in hidden
+        ]),
+        parameter_types=tuple(
+            (key, value) for key, value in spec.parameter_types if key not in hidden
+        ),
+    )
     return replace(spec, validate=_validate_selector_call)
 
 
@@ -328,7 +413,16 @@ class _SelectionEvaluation:
                 }
             if registration.path_only:
                 poses.load_coordinate_structure = self.context._bio_coordinate_structure
-            result = provider(poses, *args, **kwargs)
+            call_kwargs = dict(kwargs)
+            if "runtime_context" not in call_kwargs and _accepts_runtime_context(provider):
+                if self.context.runtime_context is not None and not self.context.protomers:
+                    call_kwargs["runtime_context"] = self.context.runtime_context
+                elif self.context.runtime_context is not None or self.context.protomers:
+                    call_kwargs["runtime_context"] = resolve_selector_runtime(
+                        self.context.runtime_context,
+                        protomers=self.context.protomers or None,
+                    )
+            result = provider(poses, *args, **call_kwargs)
         sites = set()
         for chain in self.context.chains:
             if chain.sequence is None or chain.protomer not in result.sites:
@@ -392,7 +486,7 @@ def select(spec, context: SelectionContext, *, identity=None, ligand_atoms=True)
     ))
 
 
-def construct_position_selector(expression, evaluation_result, protomers):
+def construct_position_selector(expression, evaluation_result, protomers, *, runtime_context=None):
     """Compatibility entry point returning protomer masks for existing Mutators."""
     spec = resolve_selector_spec(expression, default_identity="chain", mutation=True)
     if spec.source is not None:
@@ -407,11 +501,11 @@ def construct_position_selector(expression, evaluation_result, protomers):
             name: np.full(protomer.length, spec.expression != "False", dtype=bool)
             for name, protomer in protomers.items()
         }
-    from astrolabe.core.global_config import build_runtime_context
-
+    runtime = resolve_selector_runtime(runtime_context)
     context = SelectionContext.from_evaluation(
         evaluation_result, protomers, include_unobserved=True,
-        preparation=build_runtime_context().selector_preparation,
+        preparation=runtime.selector_preparation,
+        runtime_context=runtime_context,
     )
     masks = select(spec.expression, context, identity=spec.identity, ligand_atoms=False).by_design_template(context)
     for name, protomer in protomers.items():

@@ -87,6 +87,7 @@ class SelectionContext:
     unobserved_chains: frozenset[tuple[str, str]] = field(default_factory=frozenset, repr=False)
     require_ligand_atom_ids: bool = field(default=False, repr=False, kw_only=True)
     source: str = field(default=EVALUATION, kw_only=True)
+    runtime_context: object = field(default=None, repr=False, kw_only=True, compare=False)
     _local_snapshots: dict = field(default_factory=dict, init=False, repr=False)
     _coordinate_sources: dict[Path, CoordinateSource] = field(
         default_factory=dict, init=False, repr=False, compare=False,
@@ -119,15 +120,18 @@ class SelectionContext:
                 raise ValueError(f"Segment spans do not cover {chain.key}")
 
     @classmethod
-    def from_sequences(cls, sequences: Mapping[str, str]) -> SelectionContext:
-        return cls(tuple(Chain(name, name, name, seq) for name, seq in sequences.items()))
+    def from_sequences(cls, sequences: Mapping[str, str], *, runtime_context=None) -> SelectionContext:
+        return cls(
+            tuple(Chain(name, name, name, seq) for name, seq in sequences.items()),
+            runtime_context=runtime_context,
+        )
 
     @classmethod
-    def from_structures(cls, paths: Mapping[str, str | Path]) -> SelectionContext:
+    def from_structures(cls, paths: Mapping[str, str | Path], *, runtime_context=None) -> SelectionContext:
         from astrolabe.selectors.structure import infer_structure_chains
 
         chains, snapshots = infer_structure_chains(paths)
-        context = cls(chains, paths)
+        context = cls(chains, paths, runtime_context=runtime_context)
         context._local_snapshots.update(snapshots)
         return context
 
@@ -135,6 +139,7 @@ class SelectionContext:
     def from_evaluation(
         cls, evaluation_result, protomers, *, include_unobserved=False,
         preparation=None, input_observation: InputObservation | None = None,
+        runtime_context=None,
     ):
         """Use dispatch sequences for scoring and the accepted layout for mutation masks.
 
@@ -218,6 +223,7 @@ class SelectionContext:
         context = cls(
             tuple(chains), paths, protomers=protomers, evaluation_result=evaluation_result,
             unobserved_chains=frozenset(unobserved),
+            runtime_context=runtime_context,
         )
         if preparation is not None:
             from astrolabe.selectors.preparation import canonical_coordinate_slots

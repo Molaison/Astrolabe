@@ -11,7 +11,11 @@ import numpy as np
 from astrolabe.selectors.selection import AtomName, SelectionContext
 from astrolabe.expression_typecheck import parse_expression
 from astrolabe.selectors.spec import EVALUATION, resolve_selector_spec
-from astrolabe.selectors.utils import select, validate_selector_occurrences
+from astrolabe.selectors.utils import (
+    resolve_selector_runtime,
+    select,
+    validate_selector_occurrences,
+)
 
 
 def evaluation_metric_selector(spec):
@@ -77,17 +81,23 @@ class CoordinateSelection:
     atoms: dict[str, set[AtomName]]
 
     @classmethod
-    def from_evaluation(cls, evaluation, assembly, spec, *, context=None):
+    def from_evaluation(cls, evaluation, assembly, spec, *, context=None, runtime_context=None):
         parsed = evaluation_metric_selector(spec)
         if context is None:
             if not getattr(evaluation, "complex_paths", None) or assembly not in evaluation.complex_paths:
                 raise ValueError(f"No published evaluation coordinates for {assembly!r}")
             if parsed.identity == "complex":
-                context = SelectionContext.from_structures({assembly: evaluation.complex_paths[assembly]})
+                context = SelectionContext.from_structures(
+                    {assembly: evaluation.complex_paths[assembly]},
+                    runtime_context=runtime_context,
+                )
             else:
-                from astrolabe.core import global_config
-
-                context = SelectionContext.from_evaluation(evaluation, global_config.design_state.protomers)
+                runtime = resolve_selector_runtime(runtime_context)
+                context = SelectionContext.from_evaluation(
+                    evaluation,
+                    runtime.protomers,
+                    runtime_context=runtime_context,
+                )
         validate_selector_occurrences(spec, context)
         _validate_named_ligand_atoms(parsed, context)
         residues, atoms = defaultdict(dict), defaultdict(set)

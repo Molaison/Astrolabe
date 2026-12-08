@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING, Dict, Iterable, Mapping, Optional, Sequence, S
 import numpy as np
 from astrolabe.utils.mmcif_ids import int_id_to_str_id, str_id_to_int_id
 
-from astrolabe.core import global_config
 from astrolabe.core.chain_resolution import chain_to_protomer
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.core.repeat_symmetry import (
@@ -20,6 +19,7 @@ from astrolabe.core.repeat_symmetry import (
 from astrolabe.evaluators.utils import ComplexPoses
 from astrolabe.selectors.base import PositionSelector
 from astrolabe.selectors.spec import SAMPLE
+from astrolabe.selectors.utils import resolve_selector_runtime
 if TYPE_CHECKING:
     from resources.ligand_hbond_filter import LigandHBondFilter
 
@@ -42,6 +42,9 @@ class _LigandSelectionConfig(object):
         cls,
         user_targets: Optional[Union[str, Sequence[str]]],
         default_types: Iterable[ProtomerTypes],
+        *,
+        protomers: Optional[Mapping] = None,
+        runtime_context=None,
     ):
         if user_targets is None:
             return cls(set(), set(), default_types)
@@ -51,11 +54,16 @@ class _LigandSelectionConfig(object):
         else:
             iterable_targets = list(user_targets)
 
+        resolved_protomers = (
+            resolve_selector_runtime(runtime_context).protomers
+            if protomers is None
+            else protomers
+        )
         protomer_names: Set[str] = set()
         chain_ids: Set[str] = set()
 
         for target in iterable_targets:
-            if target in global_config.design_state.protomers:
+            if target in resolved_protomers:
                 protomer_names.add(target)
             else:
                 chain_ids.add(target)
@@ -82,6 +90,8 @@ class LigandUnsatisfiedPolarPositionSelector(PositionSelector):
         exclude_hbond_residues: bool = True,
         polar_elements: Sequence[str] = ("N", "O", "S"),
         merge: str = "any",
+        *,
+        runtime_context=None,
     ):
         """
         Args:
@@ -107,41 +117,46 @@ class LigandUnsatisfiedPolarPositionSelector(PositionSelector):
         self.ligand_config = _LigandSelectionConfig.from_user_input(
             ligand_targets,
             default_types=(ProtomerTypes.SMILES, ProtomerTypes.CCD),
+            runtime_context=runtime_context,
         )
 
-        super().__init__(complex_poses, merge=merge)
+        super().__init__(complex_poses, merge=merge, runtime_context=runtime_context)
 
     def select_positions(self, **_) -> Mapping[str, np.ndarray]:
         self.sites = self._compute_unsatisfied_environment_masks()
         return self.sites
 
     def _compute_unsatisfied_environment_masks(self) -> Dict[str, np.ndarray]:
+        protomers = resolve_selector_runtime(self.runtime_context).protomers
         selected_sites: Dict[str, np.ndarray] = {
-            proto: np.zeros(
-                global_config.design_state.protomers[proto].length, dtype=bool
-            )
-            for proto in global_config.design_state.protomers
+            proto: np.zeros(protomers[proto].length, dtype=bool)
+            for proto in protomers
         }
 
         for oligo_name, pose in self.complex_poses.poses.items():
             chain2proto = {
                 int_id_to_str_id(i + 1): proto
                 for i, proto in enumerate(oligo_name)
-                if proto in global_config.design_state.protomers
+                if proto in protomers
             }
 
-            ligand_chains = self._resolve_ligand_chains(chain2proto)
+            ligand_chains = self._resolve_ligand_chains(chain2proto, protomers=protomers)
             if not ligand_chains:
                 continue
 
             for chain_id in ligand_chains:
                 self._accumulate_unsatisfied_residue_masks(
-                    pose, chain_id, chain2proto, selected_sites
+                    pose, chain_id, chain2proto, selected_sites, protomers=protomers
                 )
 
         return selected_sites
 
-    def _resolve_ligand_chains(self, chain2proto: Mapping[str, str]) -> Set[str]:
+    def _resolve_ligand_chains(
+        self,
+        chain2proto: Mapping[str, str],
+        *,
+        protomers: Optional[Mapping] = None,
+    ) -> Set[str]:
         if self.ligand_config.protomer_names or self.ligand_config.chain_ids:
             return {
                 chain_id
@@ -150,10 +165,15 @@ class LigandUnsatisfiedPolarPositionSelector(PositionSelector):
                 or chain_id in self.ligand_config.chain_ids
             }
 
+        resolved_protomers = (
+            resolve_selector_runtime(self.runtime_context).protomers
+            if protomers is None
+            else protomers
+        )
         return {
             chain_id
             for chain_id, proto in chain2proto.items()
-            if global_config.design_state.protomers[proto].type
+            if resolved_protomers[proto].type
             in self.ligand_config.default_types
         }
 
@@ -163,6 +183,8 @@ class LigandUnsatisfiedPolarPositionSelector(PositionSelector):
         ligand_chain: str,
         chain2proto: Mapping[str, str],
         selected_sites: Mapping[str, np.ndarray],
+        *,
+        protomers: Optional[Mapping] = None,
     ) -> None:
         from resources.ligand_hbond_filter import LigandHBondFilter
 
@@ -185,7 +207,7 @@ class LigandUnsatisfiedPolarPositionSelector(PositionSelector):
                 atom_name, ligand_res_idx=ligand_res_idx
             )
             self._mark_selected_sites(
-                pose, eligible_residues, chain2proto, selected_sites
+                pose, eligible_residues, chain2proto, selected_sites, protomers=protomers
             )
 
     def _get_unsatisfied_polar_atoms(
@@ -216,10 +238,17 @@ class LigandUnsatisfiedPolarPositionSelector(PositionSelector):
         eligible_residues: Sequence[Mapping[str, Union[float, int, str]]],
         chain2proto: Mapping[str, str],
         selected_sites: Mapping[str, np.ndarray],
+        *,
+        protomers: Optional[Mapping] = None,
     ) -> None:
         if not eligible_residues:
             return
 
+        resolved_protomers = (
+            resolve_selector_runtime(self.runtime_context).protomers
+            if protomers is None
+            else protomers
+        )
         for residue_info in eligible_residues:
             residue_index = int(residue_info["residue_num"])
             chain_idx = pose.chain(residue_index)
@@ -229,7 +258,7 @@ class LigandUnsatisfiedPolarPositionSelector(PositionSelector):
             if proto is None:
                 continue
 
-            protomer = global_config.design_state.protomers.get(proto)
+            protomer = resolved_protomers.get(proto)
             if protomer is None or protomer.type != ProtomerTypes.PROTEIN:
                 continue
 
@@ -252,6 +281,8 @@ class LigandContactPositionSelector(PositionSelector):
         protein_elements: Sequence[str] = ("C", "N", "O", "S", "P"),
         ligand_elements: Sequence[str] = ("C", "N", "O", "S", "P", "F", "Cl", "Br", "I"),
         merge: str = "any",
+        *,
+        runtime_context=None,
     ):
         if distance_min < 0:
             raise ValueError("distance_min must be >= 0")
@@ -267,26 +298,28 @@ class LigandContactPositionSelector(PositionSelector):
         self.ligand_config = _LigandSelectionConfig.from_user_input(
             ligand_targets,
             default_types=(ProtomerTypes.SMILES, ProtomerTypes.CCD),
+            runtime_context=runtime_context,
         )
-        super().__init__(complex_poses, merge=merge)
+        super().__init__(complex_poses, merge=merge, runtime_context=runtime_context)
 
     def select_positions(self, **_) -> Mapping[str, np.ndarray]:
         self.sites = self._compute_contact_masks()
         return self.sites
 
     def _compute_contact_masks(self) -> Dict[str, np.ndarray]:
+        protomers = resolve_selector_runtime(self.runtime_context).protomers
         selected_sites: Dict[str, np.ndarray] = {
-            proto: np.zeros(global_config.design_state.protomers[proto].length, dtype=bool)
-            for proto in global_config.design_state.protomers
+            proto: np.zeros(protomers[proto].length, dtype=bool)
+            for proto in protomers
         }
 
         for oligo_name, pose in self.complex_poses.poses.items():
             chain2proto = {
                 int_id_to_str_id(i + 1): proto
                 for i, proto in enumerate(oligo_name)
-                if proto in global_config.design_state.protomers
+                if proto in protomers
             }
-            ligand_chains = self._resolve_ligand_chains(chain2proto)
+            ligand_chains = self._resolve_ligand_chains(chain2proto, protomers=protomers)
             if not ligand_chains:
                 continue
             ligand_residues = self._collect_chain_residue_indices(pose, ligand_chains)
@@ -299,7 +332,7 @@ class LigandContactPositionSelector(PositionSelector):
                 continue
 
             for chain_id, proto in chain2proto.items():
-                protomer = global_config.design_state.protomers.get(proto)
+                protomer = protomers.get(proto)
                 if protomer is None or protomer.type != ProtomerTypes.PROTEIN:
                     continue
                 chain_index = self._chain_id_to_index(chain_id)
@@ -324,7 +357,12 @@ class LigandContactPositionSelector(PositionSelector):
 
         return selected_sites
 
-    def _resolve_ligand_chains(self, chain2proto: Mapping[str, str]) -> Set[str]:
+    def _resolve_ligand_chains(
+        self,
+        chain2proto: Mapping[str, str],
+        *,
+        protomers: Optional[Mapping] = None,
+    ) -> Set[str]:
         if self.ligand_config.protomer_names or self.ligand_config.chain_ids:
             return {
                 chain_id
@@ -332,10 +370,15 @@ class LigandContactPositionSelector(PositionSelector):
                 if proto in self.ligand_config.protomer_names
                 or chain_id in self.ligand_config.chain_ids
             }
+        resolved_protomers = (
+            resolve_selector_runtime(self.runtime_context).protomers
+            if protomers is None
+            else protomers
+        )
         return {
             chain_id
             for chain_id, proto in chain2proto.items()
-            if global_config.design_state.protomers[proto].type in self.ligand_config.default_types
+            if resolved_protomers[proto].type in self.ligand_config.default_types
         }
 
     @staticmethod
@@ -402,6 +445,8 @@ class MembraneOuterSurfacePositionSelector(PositionSelector):
         axial_bin_size: float = 4.0,
         radial_atom: str = "CA",
         merge: str = "any",
+        *,
+        runtime_context=None,
     ):
         self.membrane_thickness = float(membrane_thickness)
         self.outer_surface_depth = float(outer_surface_depth)
@@ -413,7 +458,12 @@ class MembraneOuterSurfacePositionSelector(PositionSelector):
             raise ValueError("outer_surface_depth must be non-negative.")
         if self.axial_bin_size <= 0.0:
             raise ValueError("axial_bin_size must be positive.")
-        super().__init__(complex_poses, sites={} if complex_poses is None else None, merge=merge)
+        super().__init__(
+            complex_poses,
+            sites={} if complex_poses is None else None,
+            merge=merge,
+            runtime_context=runtime_context,
+        )
 
     def occurrence_sites(self, context):
         """Select physical sites, leaving identity projection to the caller."""
@@ -501,6 +551,8 @@ class MembraneOuterSurfacePositionSelector(PositionSelector):
         return self.sites
 
     def _compute_membrane_outer_surface_masks(self) -> Mapping[str, np.ndarray]:
+        runtime = resolve_selector_runtime(self.runtime_context)
+        protomers = runtime.protomers
         proto2masks: dict[str, list[np.ndarray]] = defaultdict(list)
         complex_paths = getattr(self.complex_poses, "complex_paths", None) or {}
         load_bound_structure = getattr(self.complex_poses, "load_coordinate_structure", None)
@@ -516,17 +568,23 @@ class MembraneOuterSurfacePositionSelector(PositionSelector):
                     raise ValueError(
                         f"No pose or structure path available for oligomer {oligo_name!r}."
                     )
-                structure = load_structure(self._dump_pose_for_selector(str(oligo_name), pose))
+                structure = load_structure(
+                    self._dump_pose_for_selector(
+                        str(oligo_name), pose, runtime_context=runtime
+                    )
+                )
             elif load_bound_structure is not None:
                 structure = load_bound_structure(oligo_name)
             else:
                 structure = load_structure(structure_path)
-            per_proto = self._select_from_structure(str(oligo_name), structure)
+            per_proto = self._select_from_structure(
+                str(oligo_name), structure, protomers=protomers
+            )
             for proto, mask in per_proto.items():
                 proto2masks[proto].append(mask)
 
         selected_sites: dict[str, np.ndarray] = {}
-        for proto, protomer in global_config.design_state.protomers.items():
+        for proto, protomer in protomers.items():
             if protomer.type != ProtomerTypes.PROTEIN:
                 selected_sites[proto] = np.zeros(protomer.length, dtype=bool)
                 continue
@@ -537,30 +595,42 @@ class MembraneOuterSurfacePositionSelector(PositionSelector):
         return selected_sites
 
     @staticmethod
-    def _dump_pose_for_selector(oligo_name: str, pose) -> Path:
-        output_dir = Path(global_config.runtime_resources.out_dir) / "raw_model_results"
+    def _dump_pose_for_selector(oligo_name: str, pose, *, runtime_context=None) -> Path:
+        runtime = resolve_selector_runtime(runtime_context)
+        output_dir = Path(runtime.out_dir) / "raw_model_results"
         output_dir.mkdir(parents=True, exist_ok=True)
         structure_path = (
             output_dir
-            / f"membrane_selector_step_{int(global_config.current_run_state.step or 0):03d}_{oligo_name}.pdb"
+            / f"membrane_selector_step_{int(runtime.step or 0):03d}_{oligo_name}.pdb"
         )
         pose.dump_pdb(str(structure_path))
         return structure_path
 
-    def _select_from_structure(self, oligo_name: str, structure) -> Mapping[str, np.ndarray]:
+    def _select_from_structure(
+        self,
+        oligo_name: str,
+        structure,
+        *,
+        protomers: Optional[Mapping] = None,
+    ) -> Mapping[str, np.ndarray]:
+        resolved_protomers = (
+            resolve_selector_runtime(self.runtime_context).protomers
+            if protomers is None
+            else protomers
+        )
         occurrences, positions_by_chain = self._select_occurrence_positions(structure, oligo_name)
         if positions_by_chain is None:
             # Preserve the historical zero mask for every protein when the
             # slab is empty, including its effect on merge='all'.
             return {
                 proto: np.zeros(protomer.length, dtype=bool)
-                for proto, protomer in global_config.design_state.protomers.items()
+                for proto, protomer in resolved_protomers.items()
                 if protomer.type == ProtomerTypes.PROTEIN
             }
 
         per_proto: dict[str, np.ndarray] = {}
         for occurrence in occurrences:
-            protomer = global_config.design_state.protomers.get(occurrence.protomer)
+            protomer = resolved_protomers.get(occurrence.protomer)
             if protomer is None or protomer.type != ProtomerTypes.PROTEIN:
                 continue
             mask = per_proto.setdefault(occurrence.protomer, np.zeros(protomer.length, dtype=bool))

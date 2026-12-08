@@ -5,13 +5,20 @@ import pyrosetta
 from pyrosetta.rosetta.core.pose import get_chain_from_chain_id
 
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
-from astrolabe.core import global_config
 from astrolabe.evaluators.utils import ComplexPoses
 from astrolabe.selectors.base import PositionSelector
+from astrolabe.selectors.utils import resolve_selector_runtime
 
 
 class SecondaryStructurePositionSelector(PositionSelector):
-    def __init__(self, complex_poses: ComplexPoses, sec_struct_sign, merge="any"):
+    def __init__(
+        self,
+        complex_poses: ComplexPoses,
+        sec_struct_sign,
+        merge="any",
+        *,
+        runtime_context=None,
+    ):
 
         if sec_struct_sign is None:
             raise ValueError("Secondary structure sign must be specified.")
@@ -22,7 +29,7 @@ class SecondaryStructurePositionSelector(PositionSelector):
         else:
             self.sec_struct_sign = sec_struct_sign
 
-        super().__init__(complex_poses, merge=merge)
+        super().__init__(complex_poses, merge=merge, runtime_context=runtime_context)
 
     def select_positions(self, **kwargs):
 
@@ -30,15 +37,19 @@ class SecondaryStructurePositionSelector(PositionSelector):
             self.complex_poses.poses,
             self.sec_struct_sign,
             self.merge_func,
+            runtime_context=self.runtime_context,
         )
         return self.sites
 
     def make_protomer_ss(
-        self, poses, sec_struct_sign=None, merge_func=np.any,
+        self, poses, sec_struct_sign=None, merge_func=np.any, *, runtime_context=None,
     ):
         if sec_struct_sign is None:
+            protomers = resolve_selector_runtime(
+                self.runtime_context if runtime_context is None else runtime_context
+            ).protomers
             return {
-                name: range(protomer.length) for name, protomer in global_config.design_state.protomers.items()
+                name: range(protomer.length) for name, protomer in protomers.items()
             }
         elif sec_struct_sign not in ["H", "E", "L"]:
             raise ValueError(
@@ -78,35 +89,54 @@ def _proto_secstruct_map(complex_poses):
     return proto2ss
 
 
-def _empty_mask(proto_name: str) -> np.ndarray:
-    length = len(global_config.design_state.protomers[proto_name].sequence)
+def _empty_mask(proto_name: str, *, protomers=None, runtime_context=None) -> np.ndarray:
+    resolved_protomers = (
+        resolve_selector_runtime(runtime_context).protomers
+        if protomers is None
+        else protomers
+    )
+    length = len(resolved_protomers[proto_name].sequence)
     return np.zeros(length, dtype=bool)
 
 
 class LongHelixCorePositionSelector(PositionSelector):
     """Select core residues of helices longer than ``min_length``."""
 
-    def __init__(self, complex_poses, min_length: int = 12, core_length: int = 4, merge="any"):
+    def __init__(
+        self,
+        complex_poses,
+        min_length: int = 12,
+        core_length: int = 4,
+        merge="any",
+        *,
+        runtime_context=None,
+    ):
         self.min_length = max(1, int(min_length))
         self.core_length = max(1, int(core_length))
-        super().__init__(complex_poses, merge=merge)
+        super().__init__(complex_poses, merge=merge, runtime_context=runtime_context)
 
     def select_positions(self, **kwargs):
+        protomers = resolve_selector_runtime(self.runtime_context).protomers
         proto2ss = _proto_secstruct_map(self.complex_poses)
         sites = {}
-        for proto_name in global_config.design_state.protomers.keys():
+        for proto_name in protomers.keys():
             secstructs = proto2ss.get(proto_name, [])
             if not secstructs:
-                sites[proto_name] = _empty_mask(proto_name)
+                sites[proto_name] = _empty_mask(proto_name, protomers=protomers)
                 continue
-            per_chain_masks = [self._mask_for_chain(ss, proto_name) for ss in secstructs]
+            per_chain_masks = [
+                self._mask_for_chain(ss, proto_name, protomers=protomers)
+                for ss in secstructs
+            ]
             stacked = np.stack(per_chain_masks, axis=0)
             sites[proto_name] = self.merge_func(stacked, axis=0)
         self.sites = sites
         return sites
 
-    def _mask_for_chain(self, secstruct: str, proto_name: str) -> np.ndarray:
-        mask = _empty_mask(proto_name)
+    def _mask_for_chain(self, secstruct: str, proto_name: str, *, protomers=None) -> np.ndarray:
+        mask = _empty_mask(
+            proto_name, protomers=protomers, runtime_context=self.runtime_context
+        )
         i = 0
         limit = len(mask)
         while i < min(len(secstruct), limit):
@@ -129,26 +159,39 @@ class LongHelixCorePositionSelector(PositionSelector):
 class LongLoopPositionSelector(PositionSelector):
     """Select all residues belonging to loops longer than ``min_length``."""
 
-    def __init__(self, complex_poses, min_length: int = 10, merge="any"):
+    def __init__(
+        self,
+        complex_poses,
+        min_length: int = 10,
+        merge="any",
+        *,
+        runtime_context=None,
+    ):
         self.min_length = max(1, int(min_length))
-        super().__init__(complex_poses, merge=merge)
+        super().__init__(complex_poses, merge=merge, runtime_context=runtime_context)
 
     def select_positions(self, **kwargs):
+        protomers = resolve_selector_runtime(self.runtime_context).protomers
         proto2ss = _proto_secstruct_map(self.complex_poses)
         sites = {}
-        for proto_name in global_config.design_state.protomers.keys():
+        for proto_name in protomers.keys():
             secstructs = proto2ss.get(proto_name, [])
             if not secstructs:
-                sites[proto_name] = _empty_mask(proto_name)
+                sites[proto_name] = _empty_mask(proto_name, protomers=protomers)
                 continue
-            per_chain_masks = [self._mask_for_chain(ss, proto_name) for ss in secstructs]
+            per_chain_masks = [
+                self._mask_for_chain(ss, proto_name, protomers=protomers)
+                for ss in secstructs
+            ]
             stacked = np.stack(per_chain_masks, axis=0)
             sites[proto_name] = self.merge_func(stacked, axis=0)
         self.sites = sites
         return sites
 
-    def _mask_for_chain(self, secstruct: str, proto_name: str) -> np.ndarray:
-        mask = _empty_mask(proto_name)
+    def _mask_for_chain(self, secstruct: str, proto_name: str, *, protomers=None) -> np.ndarray:
+        mask = _empty_mask(
+            proto_name, protomers=protomers, runtime_context=self.runtime_context
+        )
         limit = len(mask)
         i = 0
         while i < min(len(secstruct), limit):
@@ -174,27 +217,35 @@ class LongLoopTerminalPositionSelector(PositionSelector):
         min_length: int = 10,
         terminal_span: int = 3,
         merge="any",
+        *,
+        runtime_context=None,
     ):
         self.min_length = max(1, int(min_length))
         self.terminal_span = max(1, int(terminal_span))
-        super().__init__(complex_poses, merge=merge)
+        super().__init__(complex_poses, merge=merge, runtime_context=runtime_context)
 
     def select_positions(self, **kwargs):
+        protomers = resolve_selector_runtime(self.runtime_context).protomers
         proto2ss = _proto_secstruct_map(self.complex_poses)
         sites = {}
-        for proto_name in global_config.design_state.protomers.keys():
+        for proto_name in protomers.keys():
             secstructs = proto2ss.get(proto_name, [])
             if not secstructs:
-                sites[proto_name] = _empty_mask(proto_name)
+                sites[proto_name] = _empty_mask(proto_name, protomers=protomers)
                 continue
-            per_chain_masks = [self._mask_for_chain(ss, proto_name) for ss in secstructs]
+            per_chain_masks = [
+                self._mask_for_chain(ss, proto_name, protomers=protomers)
+                for ss in secstructs
+            ]
             stacked = np.stack(per_chain_masks, axis=0)
             sites[proto_name] = self.merge_func(stacked, axis=0)
         self.sites = sites
         return sites
 
-    def _mask_for_chain(self, secstruct: str, proto_name: str) -> np.ndarray:
-        mask = _empty_mask(proto_name)
+    def _mask_for_chain(self, secstruct: str, proto_name: str, *, protomers=None) -> np.ndarray:
+        mask = _empty_mask(
+            proto_name, protomers=protomers, runtime_context=self.runtime_context
+        )
         limit = len(mask)
         i = 0
         while i < min(len(secstruct), limit):
