@@ -43,6 +43,12 @@ test:
 test-cpu:
     GH_HOST_REPO_ROOT="{{justfile_directory()}}" {{astrolabe_python}} scripts/validation/release_cpu.py -q
 
+arch-ratchet:
+    python3 scripts/validation/architecture_ratchet.py
+
+arch-ratchet-tighten:
+    python3 scripts/validation/architecture_ratchet.py --tighten
+
 # CPU contract tests requiring the configured scientific runtime (including Torch/AF3).
 test-execution:
     GH_HOST_REPO_ROOT="{{justfile_directory()}}" {{astrolabe_python}} scripts/validation/release_cpu.py --suite execution -q

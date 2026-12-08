@@ -35,11 +35,12 @@ and select the applicable Gate A–G IDs from
   with fallback, swallowed exceptions, synthetic scores, or automatic retries of
   unknown work. Do not claim completion from a plan, dry-run, mocked backend, or
   partial artifact when the requested result requires a real run. Before reporting
-  completion, give every applicable checklist row a status of `PASS`, `FAIL`,
-  `BLOCKED`, or `N/A` with the actual command, entry point, input identity,
-  environment, result, and artifact path. Keep untested model, GPU, cluster,
-  numerical-equivalence, and scientific boundaries separate from the checks that
-  passed.
+  completion, run `python3 scripts/validation/architecture_ratchet.py` (must exit 0
+  with zero metric regressions; run `--tighten` after lowering debt) and give every
+  applicable checklist row a status of `PASS`, `FAIL`, `BLOCKED`, or `N/A` with the
+  actual command, entry point, input identity, environment, result, and artifact path.
+  Keep untested model, GPU, cluster, numerical-equivalence, and scientific boundaries
+  separate from the checks that passed.
 
 ## Long-term architectural conventions
 
