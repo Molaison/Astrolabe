@@ -21,9 +21,9 @@ def _register_segments(protomers):
         for name, span in zip(proto.components, proto.components_slices):
             segments[name] = Segment(proto.sequence[span], ptm_dict={})
             manager.add_segment(name, segments[name])
-    global_config.init_const("protomers", protomers)
-    global_config.init_const("segments", segments)
-    global_config.init_const("segment_manager", manager)
+    global_config.design_state.protomers = protomers
+    global_config.design_state.segments = segments
+    global_config.design_state.segment_manager = manager
 
 
 def _executable(path: Path) -> Path:
@@ -116,7 +116,7 @@ def test_prepare_rejects_multiple_active_complexes_before_model(monkeypatch) -> 
         sequence_model_runner=SimpleNamespace(close=lambda: None)
     )
     global_config.reset()
-    global_config.set_variable("mutation_num", 8)
+    global_config.current_run_state.mutation_num = 8
     try:
         with pytest.raises(ValueError, match="exactly one active complex"):
             mutator.prepare_mutation_input(protomers, scores, runtime_config=None)
@@ -161,9 +161,9 @@ def test_greedy_energy_block_rejects_existing_mutable_excluded_residue(
         },
     )
     global_config.reset()
-    global_config.init_const("exclude_AA", ["C"])
+    global_config.mutation_policy.excluded_amino_acids = ["C"]
     _register_segments({"P1": Proto()})
-    global_config.set_variable("mutation_num", 8)
+    global_config.current_run_state.mutation_num = 8
     try:
         with pytest.raises(ValueError, match="greedy_energy_block"):
             mutator.prepare_mutation_input(

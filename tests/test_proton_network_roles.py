@@ -19,9 +19,7 @@ def _pair(i, j, aa_j="LYS", quality=1.0):
 def producer(monkeypatch):
     global_config.reset()
     manager = SegmentManager()
-    global_config.init_const("segments", {})
-    global_config.init_const("segment_manager", manager)
-    global_config.init_const("named_files", {})
+    global_config.design_state.segment_manager = manager
     proto = Protomer("P1", "AAA +A", "p")
     queued = []
     add = manager.add_mutations
@@ -32,8 +30,8 @@ def producer(monkeypatch):
         queued.extend(records)
 
     monkeypatch.setattr(manager, "add_mutations", add_mutations)
-    global_config.init_const("protomers", {"P1": proto})
-    global_config.init_const("exclude_AA", [])
+    global_config.design_state.protomers = {"P1": proto}
+    global_config.mutation_policy.excluded_amino_acids = []
     mutator = adapter.ProtonPottsMPNNMutator(
         sequence_model_runner=SimpleNamespace(close=lambda: None), network_only=True,
     )
@@ -47,7 +45,7 @@ def producer(monkeypatch):
 
 def _set_sequence(proto, sequence):
     for name, span in zip(proto.components, proto.components_slices):
-        segment = global_config.segments[name]
+        segment = global_config.design_state.segments[name]
         segment.sequence = sequence[span]
         segment.clear_mutations()
 

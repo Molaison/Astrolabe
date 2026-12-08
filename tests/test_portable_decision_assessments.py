@@ -21,6 +21,7 @@ from astrolabe.design.portable_native_state import (
 from astrolabe.design.store import DataStore
 from astrolabe.evaluators.evidence import EvaluationRecord, InputObservation
 from astrolabe.evaluators.utils import StandardScores
+from astrolabe.stage_manager import StageState
 
 
 class Loss:
@@ -40,21 +41,26 @@ class Loss:
 @pytest.fixture
 def native_runtime(tmp_path):
     global_config.reset()
-    stage = SimpleNamespace(current_stage="one")
-    for name, value in {
-        "stage_manager": stage,
-        "segment_manager": SimpleNamespace(
-            apply_mutations=lambda: None, clear_mutations=lambda: None,
+    stage = SimpleNamespace(current_mutators=(), stage_state=StageState(
+        stage_name="one", execution_stage_name="one",
+        entrance_condition=None, evaluator_alias="fixture", oligos=("A",),
+        ignored_complexes=(), negative_design_complexes=(), mutators=(),
+        mutator_weights=None, weighted_score_expression="metric_value",
+        acceptance_gate=None, acceptance_threshold=None, early_stopping=None,
+        prefix_early_stopping=None, active_loss_terms=None, mutation_num=1,
+        transition_consistency_gate=None,
+    ))
+    global_config.components.stage_manager = stage
+    global_config.design_state.segment_manager = SimpleNamespace(
+        apply_mutations=lambda: None, clear_mutations=lambda: None,
+    )
+    global_config.runtime_resources.out_dir = tmp_path
+    global_config.design_state.protomers = {
+        "A": SimpleNamespace(
+            type=SimpleNamespace(value="p"), mutated_sequence="BBB",
         ),
-        "out_dir": tmp_path,
-        "protomers": {
-            "A": SimpleNamespace(
-                type=SimpleNamespace(value="p"), mutated_sequence="BBB",
-            ),
-        },
-        "use_metropolis_acceptance": False,
-    }.items():
-        global_config.init_const(name, value)
+    }
+    global_config.decision_policy.use_metropolis_acceptance = False
     try:
         yield stage
     finally:
@@ -125,7 +131,9 @@ def test_cold_history_preserves_rejections_reassessments_and_next_identity(
         2, _scores(tmp_path, "accepted"), Loss(2), {},
     )[2]
     for stage, score in (("two", 3), ("three", 4)):
-        native_runtime.current_stage = stage
+        native_runtime.stage_state = replace(
+            native_runtime.stage_state, stage_name=stage, execution_stage_name=stage,
+        )
         decisions.recompute_last_score(Loss(score), {}, _scores(tmp_path, stage))
     assert [item.kind for item in decisions.assessments] == [
         "initial", "mutation", "mutation", "stage_reassessment", "stage_reassessment",
@@ -198,7 +206,9 @@ def test_cold_observation_errors_and_unknown_revision_are_not_repaired(
                 1, _scores(tmp_path, "failed_observation"), Loss(2), {},
             )[2]
         else:
-            native_runtime.current_stage = "two"
+            native_runtime.stage_state = replace(
+                native_runtime.stage_state, stage_name="two", execution_stage_name="two",
+            )
             decisions.recompute_last_score(Loss(2), {})
     assert decisions.observation_errors[0]["operation"] == operation
     expected_errors = [dict(error) for error in decisions.observation_errors]

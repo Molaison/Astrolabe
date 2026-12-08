@@ -45,11 +45,7 @@ def isolated_registries(monkeypatch):
         dict(MutatorRegistry._operation_factories or {}),
     )
     global_config.reset()
-    global_config.init_const("segments", {})
-    global_config.init_const("protomers", {})
-    global_config.init_const("mutable_protomers", {})
-    global_config.init_const("named_files", {})
-    global_config.init_const("segment_manager", SegmentManager())
+    global_config.design_state.segment_manager = SegmentManager()
     yield
     global_config.reset()
 

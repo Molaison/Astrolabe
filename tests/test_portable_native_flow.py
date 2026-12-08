@@ -162,7 +162,7 @@ class _ScriptedMutator:
         self.observations.append((step, evaluation_result))
         target = self.script[step].sequence
         protomer = mutable_protomers["A"]
-        segment = global_config.segments[protomer.components[0]]
+        segment = global_config.design_state.segments[protomer.components[0]]
         current = protomer.mutated_sequence
         differences = [
             index
@@ -214,20 +214,15 @@ def _configure_legacy(
     initialize_decisions: bool,
     mutator_observations: list | None = None,
 ):
-    global_config.init_const("segments", {})
-    global_config.init_const("protomers", {})
-    global_config.init_const("mutable_protomers", {})
-    global_config.init_const("named_files", {})
-    global_config.init_const("segment_manager", SegmentManager())
+    global_config.design_state.segment_manager = SegmentManager()
     protomer = Protomer("A", "AAAA", "p")
-    global_config.protomers["A"] = protomer
-    global_config.mutable_protomers["A"] = protomer
-    global_config.init_const("out_dir", tmp_path)
-    global_config.init_const("initial_temperature", 1.0)
-    global_config.init_const("use_metropolis_acceptance", metropolis)
+    global_config.design_state.protomers["A"] = protomer
+    global_config.design_state.mutable_protomers["A"] = protomer
+    global_config.runtime_resources.out_dir = tmp_path
+    global_config.decision_policy.initial_temperature = 1.0
+    global_config.decision_policy.use_metropolis_acceptance = metropolis
     if initialize_decisions:
-        global_config.init_const("decisions", None)
-    global_config.init_const("structure_start", None)
+        global_config.components.decisions = None
 
     loss = _ScriptedLoss()
     stages = OmegaConf.create(
@@ -238,6 +233,7 @@ def _configure_legacy(
                 "weighted_score_expression": "weighted",
                 "early_stopping": "early_stop > 0.0",
                 "acceptance_threshold": "soft_accepted > 0.0",
+                "acceptance_gate": "gate_passed > 0.0",
                 "evaluator": "fold",
                 "mutators": ["mutate"],
             }
@@ -248,10 +244,10 @@ def _configure_legacy(
         loss_computer=loss,
         runtime_context=global_config.build_runtime_context(),
     )
-    global_config.init_const("stage_manager", stage_manager)
-    global_config.init_const("loss_computer", loss)
-    global_config.init_const("mutators", {})
-    global_config.init_const("evaluators", {})
+    global_config.components.stage_manager = stage_manager
+    global_config.components.loss_computer = loss
+    global_config.components.mutators = {}
+    global_config.components.evaluators = {}
     data = DataStore(tmp_path / "data")
     translation = capture_legacy_candidate(assemblies=("A",), data=data)
     context = LegacyContext()
@@ -303,9 +299,9 @@ def _root_finalizer(contract, runtime_context):
         decisions = Decisions.create(
             scores,
             {"step": 0},
-            global_config.loss_computer.compute_loss,
+            global_config.components.loss_computer.compute_loss,
         )
-        global_config.update_const("decisions", decisions)
+        global_config.components.decisions = decisions
         decision_state = snapshot_decision_state(decisions, data)
         current_scores = next(
             item.value
@@ -332,7 +328,7 @@ def _step_decider(contract, runtime_context, script):
             data,
             destination / "restored",
         )
-        global_config.update_const("decisions", decisions)
+        global_config.components.decisions = decisions
 
         before_tokens = request.before.candidate.assignments[0].value.tokens
         proposed_tokens = request.proposal.candidate.assignments[0].value.tokens
@@ -345,8 +341,8 @@ def _step_decider(contract, runtime_context, script):
         ]
         assert len(differences) == 1
         index = differences[0]
-        protomer = global_config.mutable_protomers["A"]
-        segment = global_config.segments[protomer.components[0]]
+        protomer = global_config.design_state.mutable_protomers["A"]
+        segment = global_config.design_state.segments[protomer.components[0]]
         segment.add_mutations(
             (index, before_tokens[index], proposed_tokens[index], 0.0, 0.0)
         )
@@ -354,10 +350,10 @@ def _step_decider(contract, runtime_context, script):
         early_stop, _accepted_scores, accepted = decisions.make_mutation_decision(
             request.step,
             scores,
-            global_config.loss_computer,
+            global_config.components.loss_computer,
             {"step": request.step},
         )
-        global_config.update_const("decisions", decisions)
+        global_config.components.decisions = decisions
         decision_state = snapshot_decision_state(decisions, data)
         current_scores = next(
             item.value
@@ -578,7 +574,7 @@ def test_shared_decisions_adapter_preserves_noop_reject_and_metropolis(
 
     result = run_portable_native(case.flow, rounds=1, runtime=case.runtime)
 
-    decisions = global_config.decisions
+    decisions = global_config.components.decisions
     assert decisions.last_accepted == (1 if expected_accepted else 0)
     assert decisions.scores == {0: 1.0, 1: second.weighted}
     assert result.selected[0].assessment.values == (expected_score,)
@@ -865,7 +861,7 @@ def test_portable_early_stop_preserves_current_decision_semantics(tmp_path: Path
     np.random.seed(31)
     result = run_portable_native(case.flow, rounds=4, runtime=case.runtime)
 
-    decisions = global_config.decisions
+    decisions = global_config.components.decisions
     assert decisions.scores == {0: 1.0, 1: 0.6}
     assert decisions.accepted_steps == [0]
     assert result.selected[0].assessment.values == (1.0,)

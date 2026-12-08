@@ -682,7 +682,7 @@ def build_portable_native_operation_hooks(
         return finalize_evaluation(
             context.args,
             raw_scores,
-            context.components.loss_computer,
+            context.loss_computer,
         )
 
     def configure_mutator(
@@ -696,7 +696,7 @@ def build_portable_native_operation_hooks(
     ):
         del request, sample, work_root
         _set_global_step(step)
-        _apply_single_mutator_stage(context.components.stage_manager, mutator)
+        _apply_single_mutator_stage(context.stage_manager, mutator)
         if not isinstance(runtime_config, Mapping):
             raise TypeError("native mutator runtime config must be a mapping")
         return None
@@ -709,7 +709,7 @@ def build_portable_native_operation_hooks(
     ) -> None:
         del protomers
         step = _set_global_step(int(runtime_config.get("step", -1)))
-        _apply_single_mutator_stage(context.components.stage_manager, mutator)
+        _apply_single_mutator_stage(context.stage_manager, mutator)
         execute_mutation(
             [mutator],
             scores,
@@ -775,7 +775,7 @@ def build_portable_native_math(
 
     def scientific_context(runtime_config):
         return NativeScientificContext(
-            context.args, context.components.loss_computer, context.components.stage_manager,
+            context.args, context.loss_computer, context.stage_manager,
             runtime_config, run_module.perform_evaluation, run_module._evaluate_trajectory_proposal,
         )
 

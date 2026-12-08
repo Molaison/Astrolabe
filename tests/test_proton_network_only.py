@@ -1,9 +1,4 @@
-"""Network-only contracts, using AST-extracted solvers and inert runners.
-
-The reused solver vocabulary is deliberately a toy: its HIS token does not
-represent native HIS-S. Native microstate restrictions are checked separately
-on the adapter criteria, without loading a checkpoint or geometry backend.
-"""
+"""Reject network-only edits outside one supported pair without loading a model."""
 
 from __future__ import annotations
 
@@ -88,11 +83,11 @@ def test_output_guard_rejects_edits_outside_one_exact_geometry_pair(
     }
     output = {("P1",): {"feature_dict": features, "selected": selected}}
     global_config.reset()
-    global_config.init_const("protomers", {"P1": SimpleNamespace(name="P1")})
+    global_config.design_state.protomers = {"P1": SimpleNamespace(name="P1")}
     try:
         with pytest.raises(ValueError, match="network_only.*supported.*pair"):
             mutator.prepare_mutation_output(
-                output, global_config.protomers, evaluation_scores=None,
+                output, global_config.design_state.protomers, evaluation_scores=None,
                 runtime_config=None,
             )
         assert mutator.last_mutation_telemetry["oligos"] == {}

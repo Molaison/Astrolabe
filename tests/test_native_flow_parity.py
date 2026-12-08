@@ -24,6 +24,8 @@ from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import Protomer, SegmentManager
 from astrolabe.design import coordinator
 from astrolabe.design.native_flow import NativeFlow
+from astrolabe.evaluators.base import Evaluator
+from astrolabe.evaluators.contract import CoreExecution, CoreInputField, EvaluatorContract
 from astrolabe.evaluators.utils import StandardScores
 from astrolabe.losses.base import LossEngine
 from astrolabe.stage_manager import StageManager
@@ -100,6 +102,7 @@ class _ScriptedLoss(LossEngine):
 class _StagedMutator:
     name = "ParityMCMC"
     alias = "ParityMCMC"
+    see_previous_mutations = None
 
     def __init__(self, script: dict[int, _ScriptedStep]) -> None:
         self._script = script
@@ -110,7 +113,7 @@ class _StagedMutator:
         step = int(runtime_config["step"])
         expected = self._script[step]
         protomer = mutable_protomers["A"]
-        segment = global_config.segments[protomer.components[0]]
+        segment = global_config.design_state.segments[protomer.components[0]]
         before = protomer.mutated_sequence
         differences = [
             (index, current, target)
@@ -128,8 +131,13 @@ class _StagedMutator:
         self.observed_pending.append((step, protomer.mutated_sequence))
 
 
-class _SequenceObserverEvaluator:
+class _SequenceObserverEvaluator(Evaluator):
     alias = "ParityEvaluator"
+    core_contract = EvaluatorContract(
+        conditions=frozenset(),
+        execution=CoreExecution.CONTROL,
+        inputs=frozenset({CoreInputField.PROTEIN}),
+    )
 
     def __init__(
         self,
@@ -145,7 +153,7 @@ class _SequenceObserverEvaluator:
         expected = self._script[step]
         sequence = inputs["A"].chains[0].sequence
         assert sequence == expected.sequence
-        assert global_config.protomers["A"].mutated_sequence == expected.sequence
+        assert global_config.design_state.protomers["A"].mutated_sequence == expected.sequence
         self.observed_inputs.append((step, sequence))
         return _scores(self._tmp_path, step, expected)
 
@@ -164,6 +172,7 @@ def _stage_manager(
                 "weighted_score_expression": "weighted",
                 "early_stopping": "early_stop > 0.0",
                 "acceptance_threshold": "soft_accepted > 0.0",
+                "acceptance_gate": "gate_passed > 0.0",
                 "evaluator": "ParityEvaluator",
                 "mutators": ["ParityMCMC"],
             }
@@ -174,15 +183,9 @@ def _stage_manager(
         loss_computer=loss,
         runtime_context=global_config.build_runtime_context(),
     )
-    global_config.init_const("stage_manager", stage_manager)
-    global_config.init_const(
-        "mutators",
-        {"ParityMCMC": mutator},
-    )
-    global_config.init_const(
-        "evaluators",
-        {"ParityEvaluator": evaluator},
-    )
+    global_config.components.stage_manager = stage_manager
+    global_config.components.mutators = {"ParityMCMC": mutator}
+    global_config.components.evaluators = {"ParityEvaluator": evaluator}
     return stage_manager
 
 
@@ -196,22 +199,18 @@ def _run_default_flow(
     initial_temperature: float,
     script: dict[int, _ScriptedStep],
 ):
-    global_config.init_const("segments", {})
-    global_config.init_const("protomers", {})
-    global_config.init_const("mutable_protomers", {})
-    global_config.init_const("named_files", {})
-    global_config.init_const("segment_manager", SegmentManager())
+    global_config.design_state.segment_manager = SegmentManager()
 
     protomer = Protomer("A", "AAAA", "p")
-    global_config.protomers["A"] = protomer
-    global_config.mutable_protomers["A"] = protomer
+    global_config.design_state.protomers["A"] = protomer
+    global_config.design_state.mutable_protomers["A"] = protomer
 
-    global_config.init_const("out_dir", tmp_path)
-    global_config.init_const("initial_temperature", initial_temperature)
-    global_config.init_const("use_metropolis_acceptance", metropolis)
+    global_config.runtime_resources.out_dir = tmp_path
+    global_config.decision_policy.initial_temperature = initial_temperature
+    global_config.decision_policy.use_metropolis_acceptance = metropolis
 
     loss = _ScriptedLoss()
-    global_config.init_const("loss_computer", loss)
+    global_config.components.loss_computer = loss
     mutator = _StagedMutator(script)
     evaluator = _SequenceObserverEvaluator(tmp_path, script)
     stage_manager = _stage_manager(
@@ -275,11 +274,11 @@ def _run_default_flow(
     )
     return {
         "result": result,
-        "decisions": global_config.decisions,
+        "decisions": global_config.components.decisions,
         "mutator": mutator,
         "evaluator": evaluator,
         "stage_manager": stage_manager,
-        "segment_manager": global_config.segment_manager,
+        "segment_manager": global_config.design_state.segment_manager,
         "observed": observed,
         "coordinator_calls": coordinator_calls,
     }
@@ -357,8 +356,8 @@ def test_default_flow_matches_explicit_decision_trajectory_and_early_stop(
     assert run["mutator"].observed_pending == [
         (step, script[step].sequence) for step in range(1, 7)
     ]
-    assert global_config.protomers["A"].sequence == "GAGG"
-    assert global_config.protomers["A"].mutated_sequence == "GAGG"
+    assert global_config.design_state.protomers["A"].sequence == "GAGG"
+    assert global_config.design_state.protomers["A"].mutated_sequence == "GAGG"
     assert run["segment_manager"]._pre_update_snapshot is None
     assert run["result"].weighted == 1.2
     assert run["observed"]["policy_state"].stop_reason == "scientific_early_stop"
@@ -448,7 +447,7 @@ def test_default_flow_metropolis_rng_stream_matches_independent_mt19937(
         1: {"pA": "GAAA"},
         2: {"pA": "CAAA"},
     }
-    assert global_config.protomers["A"].sequence == "GAAA"
+    assert global_config.design_state.protomers["A"].sequence == "GAAA"
     assert run["result"].weighted == 0.6
     assert run["observed"]["policy_state"].stop_reason is None
     assert uniform_calls == [(0, 1), (0, 1)]
