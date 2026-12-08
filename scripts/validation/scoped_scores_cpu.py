@@ -25,7 +25,7 @@ from astrolabe.decision_context import build_decision_score_context, passes_stag
 from astrolabe.design.legacy import scores_to_evidence
 from astrolabe.design.native_scores import restore_scores, snapshot_scores
 from astrolabe.design.store import DataStore, JSONCodec
-from astrolabe.design.types import Assignment, Chemical, Occurrence, Polymer, key_for, make_candidate, make_system
+from astrolabe.design.types import Assignment, Chemical, SegmentPlacement, SequenceEntity, key_for, make_candidate, make_system
 from astrolabe.evaluators.contract import Axis, CoordinateLabel, EvaluationRequest, Metric
 from astrolabe.evaluators.generated_structure import GeneratedStructureEvaluator
 from astrolabe.evaluators.scores import ScoreObservation, ScoreOrigin, Scores
@@ -744,8 +744,8 @@ def main():
     occurrences, assignments = [], []
     for chain in chains:
         mapping = data.put({"chain": chain.id, "positions": [label.residue_index for label in positions if label.chain_id == chain.id]}, json_codec)
-        occurrences.append(Occurrence(key_for(("cpu-9tp", chain.id)), "cpu", "ABC", chain.id, chain.id, chain.id, mapping))
-        value = (Polymer("protein", tuple(chain.sequence), ()) if isinstance(chain, ProteinChain)
+        occurrences.append(SegmentPlacement(key_for(("cpu-9tp", chain.id)), "cpu", "ABC", chain.id, chain.id, chain.id, mapping))
+        value = (SequenceEntity("protein", tuple(chain.sequence), ()) if isinstance(chain, ProteinChain)
                  else Chemical(data.put({"ccd": chain.ccd_ids[0]}, json_codec)))
         assignments.append(Assignment(chain.id, value))
     system = make_system(tuple(chain.id for chain in chains), tuple(occurrences), data.put({"assembly": "ABC"}, json_codec))

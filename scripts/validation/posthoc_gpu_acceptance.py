@@ -1899,14 +1899,14 @@ def compare_npz(left: Path, right: Path) -> dict[str, Any]:
 def _scores_evidence(pickle_path: Path, root: Path) -> tuple[Path, Path]:
     import pickle
 
-    from astrolabe.evaluators.utils import StandardScores
+    from astrolabe.evaluators.scores import Scores
 
     shared = _shared_validation()
     with pickle_path.open("rb") as handle:
         scores = pickle.load(handle)
-    if type(scores) is not StandardScores:
+    if type(scores) is not Scores:
         raise AcceptanceError(
-            f"expected StandardScores, got {type(scores).__qualname__}"
+            f"expected Scores, got {type(scores).__qualname__}"
         )
     arrays, metadata = shared._score_snapshot(scores)
     npz_path = root / "standard_scores.npz"

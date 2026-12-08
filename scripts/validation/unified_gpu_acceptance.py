@@ -1241,7 +1241,7 @@ def _acceptance_install():
     max_calls = int(maximum)
 
     from astrolabe.evaluators.base import Evaluator
-    from astrolabe.evaluators.utils import StandardScores
+    from astrolabe.evaluators.scores import Scores
     from astrolabe.model_execution import capture_random_state
 
     original = Evaluator.evaluate
@@ -1345,7 +1345,7 @@ def _acceptance_install():
             raise
         elapsed_s = time.perf_counter() - started
         resident_after = _resident_observation(self)
-        if type(result) is StandardScores:
+        if type(result) is Scores:
             try:
                 _record({
                     **base,
@@ -1554,11 +1554,11 @@ def _encode_tree(
 
 
 def _score_snapshot(scores: Any) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
-    from astrolabe.evaluators.utils import StandardScores
+    from astrolabe.evaluators.scores import Scores
 
-    if type(scores) is not StandardScores:
+    if type(scores) is not Scores:
         raise UnsupportedEvidence(
-            f"expected StandardScores, got {type(scores).__module__}.{type(scores).__qualname__}"
+            f"expected Scores, got {type(scores).__module__}.{type(scores).__qualname__}"
         )
     poses = getattr(scores, "complex_poses", None)
     if poses not in (None, {}) and getattr(poses, "poses", None) not in (None, {}):

@@ -1000,12 +1000,12 @@ def _install_crash_injection(
 
 
 def _candidate_payload(candidate: Any, translation: Any) -> dict[str, Any]:
-    from astrolabe.design.types import Chemical, Polymer
+    from astrolabe.design.types import Chemical, SequenceEntity
 
     values = {}
     for assignment in candidate.assignments:
         value = assignment.value
-        if isinstance(value, Polymer):
+        if isinstance(value, SequenceEntity):
             values[assignment.variable] = {
                 "kind": value.kind,
                 "sequence": "".join(value.tokens),
