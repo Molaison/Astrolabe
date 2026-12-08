@@ -9,7 +9,8 @@ import numpy as np
 from omegaconf import OmegaConf
 import pytest
 
-from astrolabe import evaluator_startup, model_execution
+from astrolabe import model_execution
+from astrolabe.config import evaluator_startup
 from astrolabe.evaluators.registry import EvaluatorRegistry
 from astrolabe.evaluators.utils import construct_evaluators
 

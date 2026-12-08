@@ -39,7 +39,7 @@ from astrolabe.loss_config import (
     resolve_sample_loss_selectors, resolve_tmscore_selectors,
 )
 from astrolabe.losses.utils import LossRegistry
-from astrolabe.score_contributions import (
+from astrolabe.evaluators.score_contributions import (
     score_contributions_from_runtime_config,
     score_contributions_to_snapshot,
 )

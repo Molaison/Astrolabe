@@ -288,7 +288,7 @@ def verify_declared_source_consumer(scores, mutator, protomers):
     runtime_ctx = resolve_runtime_context()
     for source in bindings:
         source.verify()
-        from astrolabe.startup_validation import declared_source_authorization
+        from astrolabe.config.startup_validation import declared_source_authorization
 
         authorized = declared_source_authorization(source.artifact.producer, source.artifact.assembly)
         if (source.artifact.path != authorized.path or source.coordinate != authorized.coordinate

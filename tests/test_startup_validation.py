@@ -5,7 +5,7 @@ import sys
 from omegaconf import OmegaConf
 import pytest
 
-from astrolabe.startup_validation import StartupValidationError, validate_startup_config
+from astrolabe.config.startup_validation import StartupValidationError, validate_startup_config
 
 
 def config(**updates):

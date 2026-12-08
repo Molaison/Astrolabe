@@ -133,7 +133,7 @@ def resolve_dalphaball_path(*, required_by: Sequence[str] = ("GH_DALPHABALL",)) 
         if not raw:
             raise _failure(path, required_by, "GH_DALPHABALL is explicitly empty")
         return path
-    return Path(__file__).resolve().parent / "assets" / "DAlphaBall.gcc"
+    return Path(__file__).resolve().parent.parent / "assets" / "DAlphaBall.gcc"
 
 
 def dalphaball_init_options(init_opts: str) -> str:

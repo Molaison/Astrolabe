@@ -1775,7 +1775,7 @@ def scores_to_evidence(
         raise ValueError("state must be a non-empty string")
 
     from astrolabe.evaluators.scores import Scores
-    from astrolabe.score_contributions import normalize_score_contributions
+    from astrolabe.evaluators.score_contributions import normalize_score_contributions
 
     if not isinstance(scores, Scores):
         raise TypeError("scores must be a Scores instance")

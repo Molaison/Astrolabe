@@ -15,7 +15,7 @@ from astrolabe.component_contracts import (
 )
 from astrolabe.structure_processors.hole_assets import DIRECT_HOLE_LOSSES, direct_hole_requirements
 from astrolabe.loss_config import BINDCRAFT_DSSP_LOSSES, DSSP_LOSSES, TMSCORE_LOSSES, odesign_tmscore_cache
-from astrolabe.loss_metadata import pyrosetta_loss_types
+from astrolabe.config.loss_metadata import pyrosetta_loss_types
 from astrolabe.structure_processors.ph_protocol import PROPKA_PYTHON_KEY, PROPKA_PYTHON_REFERENCE, propka_python_path
 from astrolabe.config.predocker_config import AUTODOCK_METHODS, fpocket_command, predocker_implementation
 from astrolabe.runtime_usage import analyze_runtime_usage
@@ -123,7 +123,7 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
         initializer_cfg.get("generator") if isinstance(initializer_cfg, dict) else None,
     )
 
-    from astrolabe.startup_dependencies import dalphaball_required_by
+    from astrolabe.config.startup_dependencies import dalphaball_required_by
 
     dalphaball_reasons = dalphaball_required_by(task_cfg)
     usage = analyze_runtime_usage(task_cfg)

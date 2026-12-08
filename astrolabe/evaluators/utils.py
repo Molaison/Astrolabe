@@ -140,7 +140,7 @@ def construct_evaluators(
 ):
     owner = resource_owner if resource_owner is not None else ResourceOwner()
     try:
-        from astrolabe.evaluator_startup import initialization_options, initialize_plan
+        from astrolabe.config.evaluator_startup import initialization_options, initialize_plan
 
         if isinstance(evaluator_conf, list) or OmegaConf.is_list(evaluator_conf):
             raise ValueError("evaluator must be a mapping; select multiple aliases with stages.<stage>.evaluator: [alias1, alias2]")

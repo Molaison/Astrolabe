@@ -17,7 +17,7 @@ from astrolabe.design.native_scores import (
 )
 from astrolabe.design.store import DataStore
 from astrolabe.evaluators.scores import LEGACY_SCORE_FIELDS, Scores
-from astrolabe.score_contributions import ScoreContribution
+from astrolabe.evaluators.score_contributions import ScoreContribution
 
 
 

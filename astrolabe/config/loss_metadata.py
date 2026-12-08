@@ -195,7 +195,7 @@ def loss_index() -> Mapping[str, LossSpec]:
     registry's responsibility; the index does not track live source edits.
     """
     specs: dict[str, LossSpec] = {}
-    for path in sorted(Path(__file__).with_name("losses").glob("*.py")):
+    for path in sorted((Path(__file__).parent.parent / "losses").glob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for registration, function, bindings in _registrations(tree.body, {}):
             options = {

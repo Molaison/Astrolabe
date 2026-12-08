@@ -8,7 +8,7 @@ from astrolabe.evaluators.registry import EvaluatorRegistry
 from astrolabe.evaluators.utils import construct_evaluators
 from astrolabe.mutators import base as mutator_base
 from astrolabe.mutators.registry import MutatorRegistry
-from astrolabe.evaluator_startup import EvaluatorInitializationError
+from astrolabe.config.evaluator_startup import EvaluatorInitializationError
 from astrolabe.structure_processors.base import StructureProcessorRegistry, initialize_predockers
 
 

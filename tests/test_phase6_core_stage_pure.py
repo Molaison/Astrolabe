@@ -19,7 +19,7 @@ from astrolabe.core.protomer_config_parser import (
     register_files,
 )
 from astrolabe.core.runtime_context import resolve_runtime_context, use_runtime_context
-from astrolabe.decision_policy import RejectionPenalty, rejection_supply_binding
+from astrolabe.design.decision_policy import RejectionPenalty, rejection_supply_binding
 from astrolabe.design.decision_maker import Decisions
 from astrolabe.evaluators.scores import OverallScores, ScoreArtifacts, Scores
 from astrolabe.losses.base import LossEngine
@@ -33,7 +33,7 @@ from astrolabe.reference_selection import (
     evaluate_reference_gate,
 )
 from astrolabe.stage_manager import StageManager
-from astrolabe.structure_references import NamedStructureReference
+from astrolabe.config.structure_references import NamedStructureReference
 from astrolabe.utils import base as utils_base
 from astrolabe.utils import extra_residues
 from astrolabe.utils import pyrosetta_init
@@ -45,15 +45,15 @@ MIGRATED_FILES = (
     "astrolabe/core/mutation_budget.py",
     "astrolabe/core/protomer_config_parser.py",
     "astrolabe/core/repeat_symmetry.py",
-    "astrolabe/decision_policy.py",
+    "astrolabe/design/decision_policy.py",
     "astrolabe/design/decision_maker.py",
     "astrolabe/per_residue_scores.py",
     "astrolabe/post_eval_hooks/rosetta_minimize.py",
     "astrolabe/reference_selection.py",
     "astrolabe/stage_manager.py",
-    "astrolabe/stage_transaction.py",
-    "astrolabe/structure_chemistry.py",
-    "astrolabe/structure_references.py",
+    "astrolabe/design/stage_transaction.py",
+    "astrolabe/core/structure_chemistry.py",
+    "astrolabe/config/structure_references.py",
     "astrolabe/utils/base.py",
     "astrolabe/utils/extra_residues.py",
     "astrolabe/utils/pyrosetta_init.py",
@@ -298,7 +298,7 @@ def test_per_residue_reference_extra_residues_rosetta_and_chemistry_use_scoped_c
     monkeypatch, tmp_path
 ):
     from astrolabe.post_eval_hooks import rosetta_minimize
-    from astrolabe.structure_chemistry import verify_declared_source_consumer
+    from astrolabe.core.structure_chemistry import verify_declared_source_consumer
 
     scoped, ctx = _new_scoped_context(tmp_path)
     scoped.get_owner("input_factory").per_residue_scores = {"enabled": True, "terms": {"sasa": {}}}
@@ -381,7 +381,7 @@ def test_per_residue_reference_extra_residues_rosetta_and_chemistry_use_scoped_c
 
 
 def test_stage_transaction_transition_gate_uses_scoped_out_dir(monkeypatch, tmp_path):
-    from astrolabe import stage_transaction
+    from astrolabe.design import stage_transaction
 
     global_out = tmp_path / "global_tx"
     scoped_out = tmp_path / "scoped_tx"

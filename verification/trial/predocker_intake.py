@@ -31,7 +31,7 @@ def multistate_intake(protomers, source):
             extended.write(line)
     global_config.named_files["intake_AB"] = ParsedFile(str(source))
     global_config.named_files["intake_AC"] = ParsedFile(str(reference_ac))
-    from astrolabe.structure_references import StructureReferences
+    from astrolabe.config.structure_references import StructureReferences
 
     global_config.init_const("structure_references", StructureReferences({
         "positive_reference": {

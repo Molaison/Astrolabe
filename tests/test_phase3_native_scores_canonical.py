@@ -57,7 +57,7 @@ from astrolabe.evaluators.scores import (
     Scores,
     SourceStructure,
 )
-from astrolabe.score_contributions import ScoreContribution
+from astrolabe.evaluators.score_contributions import ScoreContribution
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]

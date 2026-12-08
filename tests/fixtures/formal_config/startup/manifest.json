@@ -6,8 +6,8 @@
     "parameters": [],
     "valid_control": "valid_minimal.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -20,8 +20,8 @@
     ],
     "valid_control": "valid_minimal.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -34,8 +34,8 @@
     ],
     "valid_control": "valid_minimal.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -48,8 +48,8 @@
     ],
     "valid_control": "valid_minimal.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -62,8 +62,8 @@
     ],
     "valid_control": "valid_minimal.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -76,8 +76,8 @@
     ],
     "valid_control": "valid_minimal.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -90,8 +90,8 @@
     ],
     "valid_control": "valid_minimal.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -104,8 +104,8 @@
     ],
     "valid_control": "valid_parallel_plan.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -118,8 +118,8 @@
     ],
     "valid_control": "valid_parallel_plan.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -132,8 +132,8 @@
     ],
     "valid_control": "valid_parallel_plan.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -146,8 +146,8 @@
     ],
     "valid_control": "valid_parallel_plan.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -160,8 +160,8 @@
     ],
     "valid_control": "valid_minimal.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -174,8 +174,8 @@
     ],
     "valid_control": "valid_minimal.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -188,8 +188,8 @@
     ],
     "valid_control": "valid_minimal.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -202,8 +202,8 @@
     ],
     "valid_control": "valid_minimal.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -216,8 +216,8 @@
     ],
     "valid_control": "valid_minimal.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -231,8 +231,8 @@
     ],
     "valid_control": "valid_minimal.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -245,8 +245,8 @@
     ],
     "valid_control": "valid_minimal.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -259,8 +259,8 @@
     ],
     "valid_control": "valid_minimal.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -273,8 +273,8 @@
     ],
     "valid_control": "valid_minimal.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -287,8 +287,8 @@
     ],
     "valid_control": "valid_minimal.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -301,8 +301,8 @@
     ],
     "valid_control": "valid_minimal.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -315,8 +315,8 @@
     ],
     "valid_control": "valid_minimal.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -329,8 +329,8 @@
     ],
     "valid_control": "valid_minimal.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -343,8 +343,8 @@
     ],
     "valid_control": "valid_selector.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -357,8 +357,8 @@
     ],
     "valid_control": "valid_minimal.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -372,8 +372,8 @@
     ],
     "valid_control": "valid_aa_set.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -387,8 +387,8 @@
     ],
     "valid_control": "valid_mask_mix.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -402,8 +402,8 @@
     ],
     "valid_control": "valid_x_mix.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -417,8 +417,8 @@
     ],
     "valid_control": "valid_minimal.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -431,8 +431,8 @@
     ],
     "valid_control": "valid_minimal.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -445,8 +445,8 @@
     ],
     "valid_control": "valid_minimal.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -460,8 +460,8 @@
     ],
     "valid_control": "valid_minimal.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -474,8 +474,8 @@
     ],
     "valid_control": "valid_minimal.yaml",
     "source": [
-      "astrolabe/startup_validation.py",
-      "astrolabe/evaluator_startup.py",
+      "astrolabe/config/startup_validation.py",
+      "astrolabe/config/evaluator_startup.py",
       "config/base.yaml"
     ]
   },
@@ -502,7 +502,7 @@
     "valid_control": "valid_aa_set.yaml",
     "source": [
       "config/base.yaml",
-      "astrolabe/startup_validation.py"
+      "astrolabe/config/startup_validation.py"
     ]
   },
   {
@@ -516,7 +516,7 @@
     "valid_control": "valid_mask_mix.yaml",
     "source": [
       "config/base.yaml",
-      "astrolabe/startup_validation.py"
+      "astrolabe/config/startup_validation.py"
     ]
   },
   {
@@ -530,7 +530,7 @@
     "valid_control": "valid_x_mix.yaml",
     "source": [
       "config/base.yaml",
-      "astrolabe/startup_validation.py"
+      "astrolabe/config/startup_validation.py"
     ]
   },
   {
@@ -543,7 +543,7 @@
     "valid_control": "valid_selector.yaml",
     "source": [
       "config/base.yaml",
-      "astrolabe/startup_validation.py"
+      "astrolabe/config/startup_validation.py"
     ]
   },
   {
@@ -558,7 +558,7 @@
     "valid_control": "valid_parallel_plan.yaml",
     "source": [
       "config/base.yaml",
-      "astrolabe/startup_validation.py"
+      "astrolabe/config/startup_validation.py"
     ]
   }
 ]

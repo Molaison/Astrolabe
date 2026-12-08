@@ -386,7 +386,7 @@ def _run(ns):
             capture(cfg)
             return 0
         if ns.dry_run:
-            from astrolabe.startup_validation import validate_startup_config
+            from astrolabe.config.startup_validation import validate_startup_config
 
             preview = preview_protocol_inputs(cfg)
             if preview is not cfg:

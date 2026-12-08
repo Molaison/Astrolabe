@@ -271,7 +271,7 @@ class Decisions:
 
     def rejection_weight(self, assessment_id: int, *, decay: float, window: int):
         """Read the full-plan factor without modifying search, histories or RNG."""
-        from astrolabe.decision_policy import sequence_plan_rejection_weight
+        from astrolabe.design.decision_policy import sequence_plan_rejection_weight
 
         return sequence_plan_rejection_weight(
             self.assessments, assessment_id, decay=decay, window=window,

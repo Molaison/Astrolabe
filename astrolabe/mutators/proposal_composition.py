@@ -195,7 +195,7 @@ class _RejectionSampleChoice:
 
     def __init__(self, results, base, total):
         from astrolabe.core.runtime_context import resolve_runtime_context
-        from astrolabe.decision_policy import rejection_supply_binding
+        from astrolabe.design.decision_policy import rejection_supply_binding
 
         self.binding = rejection_supply_binding()
         self.probabilities = None

@@ -149,7 +149,7 @@ def test_score_binding_tracks_parameter_change_and_rejects_cross_run():
 
 
 def test_nested_validation_cannot_inherit_input_proof_from_old_revision(monkeypatch):
-    from astrolabe import startup_validation as module, startup_dependencies
+    from astrolabe.config import startup_validation as module, startup_dependencies
     monkeypatch.setattr(startup_dependencies, "check_startup_dependencies", lambda cfg: None)
 
     def task_validator(cfg, *, require_inputs, **kwargs):

@@ -416,7 +416,7 @@ def _encode_value(
         nested_blob = snapshot_scores(value, data, _active=active, **(snapshot_options or {}))
         return {"$native_scores": _blob_record(nested_blob)}
 
-    from astrolabe.score_contributions import ScoreContribution
+    from astrolabe.evaluators.score_contributions import ScoreContribution
 
     if type(value) is ScoreContribution:
         with _active_guard(value, active):
@@ -467,7 +467,7 @@ _LEGACY_DERIVED_STRUCTURE_FIELDS = frozenset({"source_path", "output_path", "ope
 
 def _evaluator_evidence_types():
     from astrolabe.evaluators import evidence
-    from astrolabe import structure_chemistry
+    from astrolabe.core import structure_chemistry
 
     types = {name: getattr(evidence, name) for name in (
         "CandidateGroup", "DerivedStructure", "EvaluationRecord", "InputObservation", "ScopedScalar",
@@ -663,7 +663,7 @@ def _decode_value(
         record = value["$score_contribution"]
         if not isinstance(record, dict):
             raise ValueError("invalid native score contribution")
-        from astrolabe.score_contributions import ScoreContribution
+        from astrolabe.evaluators.score_contributions import ScoreContribution
 
         expected = {field.name for field in fields(ScoreContribution)}
         if set(record) != expected:

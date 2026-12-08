@@ -9,11 +9,11 @@ import pytest
 from astrolabe.evaluators.backend_catalog import BACKENDS, get_backend, normalize_initializer_mode
 from astrolabe.component_config import _declared_backend_defaults
 from astrolabe.config.environment_plan import plan_environment
-from astrolabe.loss_metadata import loss_index, pyrosetta_loss_types
+from astrolabe.config.loss_metadata import loss_index, pyrosetta_loss_types
 from astrolabe.config.predocker_config import SMALL_MOLECULE_METHODS
 from astrolabe.runtime_requirements import task_requirements
 from astrolabe.runtime_usage import analyze_runtime_usage
-from astrolabe.startup_validation import validate_startup_config
+from astrolabe.config.startup_validation import validate_startup_config
 
 
 def _plan_processor(kind, **options):
@@ -153,8 +153,8 @@ def test_startup_validates_against_the_cold_loss_index():
 import sys
 
 from omegaconf import OmegaConf
-from astrolabe.loss_metadata import loss_index
-from astrolabe.startup_validation import StartupValidationError, validate_startup_config
+from astrolabe.config.loss_metadata import loss_index
+from astrolabe.config.startup_validation import StartupValidationError, validate_startup_config
 
 index = loss_index()
 assert index["sequence_residue_fraction"].required_params == ("included_protomers", "residues")

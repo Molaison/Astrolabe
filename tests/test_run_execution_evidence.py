@@ -14,7 +14,7 @@ from astrolabe.core.folding_input import Input, ProteinChain
 from astrolabe.evaluators.evidence import attach_evaluation_records, observe_evaluation_inputs
 from astrolabe.evaluators.contract import CoreEvaluation
 from astrolabe.evaluators.scores import Scores
-from astrolabe.execution_audit import EvaluationJournal, write_execution_audit
+from astrolabe.runtime.execution_audit import EvaluationJournal, write_execution_audit
 
 
 @pytest.fixture(autouse=True)
@@ -94,7 +94,7 @@ def test_audit_write_failure_does_not_replace_old_evidence_or_raise(tmp_path, mo
         args[1].write("partial")
         raise OSError("disk error")
 
-    monkeypatch.setattr("astrolabe.execution_audit.json.dump", fail_dump)
+    monkeypatch.setattr("astrolabe.runtime.execution_audit.json.dump", fail_dump)
     assert write_execution_audit(tmp_path, status="completed") is None
     assert path.read_text() == "old"
     assert not list(tmp_path.glob(".*.tmp"))

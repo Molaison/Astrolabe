@@ -16,17 +16,17 @@ ARMED = False
 STACK = []
 HEAVY = {"torch", "jax", "pyrosetta", "tensorflow", "alphafold", "alphafold3", "run"}
 STAGES = {
-    "astrolabe.startup_validation": {"validate_startup_config": "startup"},
+    "astrolabe.config.startup_validation": {"validate_startup_config": "startup"},
     "astrolabe.config.task_startup": {"validate_task_config": "task"},
     "astrolabe.config.scoring_startup": {"validate_scoring_settings": "scoring"},
     "astrolabe.config.backend_startup": {"validate_backend_settings": "backend"},
-    "astrolabe.startup_dependencies": {
+    "astrolabe.config.startup_dependencies": {
         "check_startup_dependencies": "dependencies",
         "check_core_runtime_dependencies": "core_dependencies",
     },
 }
 BOMBS = {
-    "astrolabe.evaluator_startup": ["initialize_plan"],
+    "astrolabe.config.evaluator_startup": ["initialize_plan"],
     "astrolabe.model_daemon": ["OwnedModelDaemon.__init__", "_load_factory"],
     # CLI software catalog reads declarative RNA metadata from these modules.
     "astrolabe.evaluators.base": ["Evaluator.__init__"],
@@ -34,6 +34,7 @@ BOMBS = {
 }
 ALLOWED_EVALUATOR_METADATA = {
     "astrolabe.evaluators.backend_catalog",
+    "astrolabe.evaluators.explicit_core",
     "astrolabe.evaluators.rna_backend_catalog",
     "astrolabe.evaluators.rna_secondary_backends",
     "astrolabe.evaluators.optimized_backends",

@@ -128,7 +128,7 @@ class MembraneMPNNMutator(LigandMPNNMutator):
         protected = set(excluded[name]) | set(protein.ptm_dict)
         protected.update(runtime.get("proposal_protected_positions", {}).get(name, ()))
         designable[np.asarray(sorted(protected), dtype=int)] = False
-        from astrolabe.structure_chemistry import declared_endpoint_positions
+        from astrolabe.core.structure_chemistry import declared_endpoint_positions
 
         endpoints = declared_endpoint_positions(scores, assembly, chain)
         if any(designable[index] for index in endpoints):
@@ -450,7 +450,7 @@ class MembraneMPNNMutator(LigandMPNNMutator):
 
     def prepare_mutation_output(self, output, protomers, _scores, _runtime, *, mutation_manager=None):
         (name, parent, _ids, budget), sequence, entropy, confidence = output
-        from astrolabe.structure_chemistry import declared_endpoint_positions, verify_declared_source_consumer
+        from astrolabe.core.structure_chemistry import declared_endpoint_positions, verify_declared_source_consumer
 
         design_state = resolve_runtime_context().design_state
         verify_declared_source_consumer(_scores, self, design_state.protomers)

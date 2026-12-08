@@ -33,7 +33,7 @@ def resolve_structure_path(
     field: str,
     runtime_context: Any = None,
 ) -> Path:
-    from astrolabe.structure_references import named_structure_path
+    from astrolabe.config.structure_references import named_structure_path
     return named_structure_path(
         value,
         resolve_runtime_context(runtime_context).initializer_state.named_files,

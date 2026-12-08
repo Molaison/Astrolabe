@@ -583,7 +583,7 @@ class DurableTrajectory:
 
     def _prediction(self, function, evaluator, inputs, runtime_config, **kwargs):
         from astrolabe.evaluators.evidence import observe_evaluation_inputs
-        from astrolabe.execution_audit import _json_value
+        from astrolabe.runtime.execution_audit import _json_value
         from dataclasses import replace
         from .default_confidence import DEFAULT_CONFIDENCE_RAW_CODEC, write_default_confidence_pointer
         from .native_core_prediction import TypedFoldingInputs, TYPED_FOLDING_INPUT_CODEC, store_core_conditions
@@ -756,7 +756,7 @@ class DurableTrajectory:
 
     def proposal_lookahead(self, function, work_items):
         from astrolabe.evaluators.evidence import observe_evaluation_inputs
-        from astrolabe.execution_audit import _json_value
+        from astrolabe.runtime.execution_audit import _json_value
 
         journal = resolve_runtime_context().components.evaluation_journal
         begin = len(journal.invocations)
@@ -811,7 +811,7 @@ class DurableTrajectory:
                 "mutators": self._mutator_states(),
             }
 
-        from astrolabe.decision_policy import rejection_supply_binding
+        from astrolabe.design.decision_policy import rejection_supply_binding
 
         # Bind a new refill to its completed decisions. A restored prepared batch
         # is consumed by the existing supply cursor and never reweighted.
@@ -918,7 +918,7 @@ class DurableTrajectory:
         return records
 
     def _snapshot(self):
-        from astrolabe.execution_audit import _json_value
+        from astrolabe.runtime.execution_audit import _json_value
         from .native_flow import _project, _translate
         from .native_scores import snapshot_scores
         from .portable_native_state import DECISION_STATE_CODEC, NUMERIC_TREE_CODEC, snapshot_decision_state

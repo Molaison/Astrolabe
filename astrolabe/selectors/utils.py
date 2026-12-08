@@ -502,7 +502,7 @@ def construct_position_selector(expression, evaluation_result, protomers, *, run
     """Compatibility entry point returning protomer masks for existing Mutators."""
     spec = resolve_selector_spec(expression, default_identity="chain", mutation=True)
     if spec.source is not None:
-        from astrolabe.structure_references import resolve_structure_paths
+        from astrolabe.config.structure_references import resolve_structure_paths
 
         paths = resolve_structure_paths(evaluation_result, spec.source)
         evaluation_result = copy(evaluation_result)

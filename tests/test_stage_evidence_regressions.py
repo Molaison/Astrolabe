@@ -8,7 +8,7 @@ from astrolabe.core.folding_input import Input, ProteinChain
 from astrolabe.design import native_flow, native_mutation
 from astrolabe.design.native_mutation import MutationStepResult
 from astrolabe.evaluators.scores import Scores
-from astrolabe.execution_audit import EvaluationJournal, build_execution_audit
+from astrolabe.runtime.execution_audit import EvaluationJournal, build_execution_audit
 from astrolabe.design.decision_maker import Decisions
 from astrolabe.stage_manager import StageState
 from astrolabe.reference_selection import ReferenceGateResult

@@ -12,7 +12,7 @@ from typing import Any
 from astrolabe.design.state import DesignState
 from astrolabe.design.mutation_policy import MutationPolicy
 from astrolabe.initializers.runtime_state import InitializerState
-from astrolabe.decision_policy import DecisionPolicy
+from astrolabe.design.decision_policy import DecisionPolicy
 from astrolabe.core.run_progress import CurrentRunState
 from astrolabe.selectors.preparation import SelectorState
 from astrolabe.runtime_resources import RuntimeResources

@@ -122,7 +122,7 @@ def selected_explicit_losses(task_cfg):
 
 def selected_losses(task_cfg):
     from astrolabe.evaluation_metric_reference import score_expression_names
-    from astrolabe.loss_metadata import loss_index
+    from astrolabe.config.loss_metadata import loss_index
 
     terms = _terms(task_cfg, "loss", "loss_terms")
     loss = task_cfg.get("loss") or {}

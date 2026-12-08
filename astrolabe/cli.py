@@ -24,8 +24,8 @@ from astrolabe.config import design_preset_builder
 from astrolabe import runtime_requirements
 from astrolabe.cli_interactive import _compose_validate_basic, _sanitize_name
 from astrolabe.dev_wrapper import default_local_env_path_for_config_dir
-from astrolabe.doctor import _cmd_doctor
-from astrolabe.evaluator_startup import EvaluatorInitializationError
+from astrolabe.runtime.doctor import _cmd_doctor
+from astrolabe.config.evaluator_startup import EvaluatorInitializationError
 # Keep the original helper imports available to callers of astrolabe.cli.
 from astrolabe.config.hydra_compose import (
     _apply_override_config_file,
@@ -96,7 +96,7 @@ def _task_requirements(task_cfg: Any) -> dict:
 
 
 def _run_from_config(cfg: Any, *, autoselect_gpu: bool, planned_repeats=None, gpus=None) -> int:
-    from astrolabe.startup_validation import startup_validation_scope
+    from astrolabe.config.startup_validation import startup_validation_scope
     from astrolabe.profiling.integration import configured_profile
 
     with startup_validation_scope(cfg, require_inputs=True):
@@ -345,7 +345,7 @@ def _cmd_run(ns: argparse.Namespace, *, configure=None) -> int:
     explain = bool(getattr(ns, "explain", False))
     if explain or ns.dry_run:
         from astrolabe.design.repeats import materialize_repeat, plan_repeat_runs
-        from astrolabe.startup_validation import validate_startup_config
+        from astrolabe.config.startup_validation import validate_startup_config
 
         preview_repeats = planned_repeats if planned_repeats is not None else plan_repeat_runs(cfg)
         preview_messages = []

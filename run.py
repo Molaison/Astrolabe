@@ -51,7 +51,7 @@ from astrolabe.evaluators.evidence import (
     attach_evaluation_records,
     observe_evaluation_inputs,
 )
-from astrolabe.execution_audit import EvaluationJournal
+from astrolabe.runtime.execution_audit import EvaluationJournal
 from astrolabe.runtime import pipeline_logging as _pipeline_logging
 from astrolabe.runtime import pipeline_outputs as _pipeline_outputs
 from astrolabe.runtime.pipeline_logging import (
@@ -114,7 +114,7 @@ from astrolabe.design.repeats import (
 )
 from astrolabe.evaluators.utils import ComplexPoses, construct_evaluators
 from astrolabe.evaluators.scores import Scores
-from astrolabe.graceful_shutdown import install_handlers, stop_requested
+from astrolabe.runtime.graceful_shutdown import install_handlers, stop_requested
 
 from astrolabe.losses.base import LossEngine
 from astrolabe.mutators.base import build_mutators
@@ -150,7 +150,7 @@ from astrolabe.core.nonstandard_residues import (
 )
 
 
-from astrolabe.loss_metadata import PYROSETTA_LOSS_TYPES
+from astrolabe.config.loss_metadata import PYROSETTA_LOSS_TYPES
 
 
 logger = logging.getLogger(__name__)
@@ -206,7 +206,7 @@ def initialize_global_config(args) -> None:
     global_config.mutation_policy.excluded_amino_acids = list(args.exclude_AA or ())
     global_config.decision_policy.use_metropolis_acceptance = use_metropolis
     global_config.decision_policy.initial_temperature = args.initial_temperature if use_metropolis else None
-    from astrolabe.decision_policy import validate_rejection_penalty
+    from astrolabe.design.decision_policy import validate_rejection_penalty
     global_config.decision_policy.rejection_penalty = validate_rejection_penalty(args)
     resources = global_config.runtime_resources
     resources.out_dir = args.out_dir
@@ -1299,7 +1299,7 @@ def prepare_pipeline_state(
     runtime_context = global_config.build_runtime_context()
     setup_protomers(args)
     apply_cyclization(args)
-    from astrolabe.structure_references import StructureReferences
+    from astrolabe.config.structure_references import StructureReferences
     global_config.initializer_state.structure_references = StructureReferences(OmegaConf.to_container(args.structure_references, resolve=True))
     if args.initializer.kind == "from_mutator":
         # Validate the selected reference before constructing its native Mutator.
@@ -1448,7 +1448,7 @@ class LazyEvaluatorMap(Mapping):
         with self._construction_lock:
             self._runtime_context.require_current()
             if alias not in self._instances:
-                from astrolabe.evaluator_startup import initialization_options
+                from astrolabe.config.evaluator_startup import initialization_options
 
                 _workers, initialization_seed = initialization_options(self._config)
                 selected = self._aliases if initialization_seed is not None else (alias,)
@@ -2223,7 +2223,7 @@ def _finalize_mutator_stack_pre_update(runtime_config, accepted):
 
 def _handle_stage_entry(*, args, step, evaluation_result, decisions, loss_computer, runtime_config, stage_manager):
     """Legacy bridge; StageTransaction is the sole entry/rollback owner."""
-    from astrolabe.stage_transaction import StageEntryRequest, enter_stage
+    from astrolabe.design.stage_transaction import StageEntryRequest, enter_stage
     from astrolabe.design.native_flow import native_call
     return native_call("stage", enter_stage, StageEntryRequest(args, step, evaluation_result, decisions, loss_computer,
         runtime_config, stage_manager, perform_evaluation, _evaluation_journal())).scores
@@ -2334,7 +2334,7 @@ def _propose_from_initial(args, stage_manager, runtime_config, initial_loader):
             json.dump(receipt, stream, indent=2, allow_nan=False)
             stream.write("\n")
         return
-    from astrolabe.candidate_sources import initial_structure_scores
+    from astrolabe.core.candidate_sources import initial_structure_scores
     from astrolabe.evaluators.aggregation import evaluator_aliases
     from astrolabe.evaluators.utils import _merge_conf_with_defaults
 
@@ -2348,7 +2348,7 @@ def _propose_from_initial(args, stage_manager, runtime_config, initial_loader):
     source = _merge_conf_with_defaults(args.evaluator, "generated_structure", term, alias=alias)
     inputs = construct_standard_input(stage_manager.current_oligo, args.seed)
     scores = initial_structure_scores(inputs, source.initial_structures, producer=alias)
-    from astrolabe.structure_chemistry import persist_declared_source_scores
+    from astrolabe.core.structure_chemistry import persist_declared_source_scores
 
     scores, declared_source_receipt = persist_declared_source_scores(
         scores, pathlib.Path(args.out_dir) / "source_scores",
@@ -2574,7 +2574,7 @@ def run_repeats(
     on_stop_requested: Callable[[int, int], None] | None = None,
 ) -> None:
     """Validate first, then own resources around the scientific repeat lifecycle."""
-    from astrolabe.startup_validation import validate_startup_config
+    from astrolabe.config.startup_validation import validate_startup_config
     from astrolabe.runtime.session import resource_session
     from astrolabe.profiling.integration import configured_profile
 
@@ -2614,7 +2614,7 @@ def _run_repeats_owned(
     repeats = plan_repeat_runs(base_cfg) if planned_repeats is None else planned_repeats
     explicit_core = None
     if base_cfg.get("explicit_core") is not None:
-        from astrolabe.explicit_core import parse_explicit_core
+        from astrolabe.evaluators.explicit_core import parse_explicit_core
 
         explicit_core = parse_explicit_core(base_cfg)
         if len(repeats) != 1:

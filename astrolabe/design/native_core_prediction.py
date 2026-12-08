@@ -490,7 +490,7 @@ def evaluate_live_core(evaluator, request: EvaluationRequest, *, sample_loss: bo
 
 def evaluate_candidate_source(source, request: EvaluationRequest, *, step: int):
     """An empty evaluator selection is candidate evidence, not a model or sample."""
-    from astrolabe.candidate_sources import sequence_candidate_scores
+    from astrolabe.core.candidate_sources import sequence_candidate_scores
     if source is None:
         return sequence_candidate_scores(request.inputs)
     return source.read(request.inputs, request.runtime_config, step=step)

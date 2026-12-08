@@ -15,7 +15,7 @@ from astrolabe.selectors.preparation import CoordinateSource
 from astrolabe.selectors.selection import SelectionContext, Site
 from astrolabe.selectors.structure import UNMEASURED_BFACTOR_REMARK, require_bfactor_measurement
 from astrolabe.selectors.utils import select
-from astrolabe.structure_chemistry import validate_declared_source_config
+from astrolabe.core.structure_chemistry import validate_declared_source_config
 
 
 @pytest.fixture(autouse=True)
@@ -238,7 +238,7 @@ def test_explicit_unsupported_covalent_bonds_still_reject(backend, order, monkey
 
 
 def test_measurement_only_passes_public_startup_without_model_load(tmp_path):
-    from astrolabe.startup_validation import validate_startup_config
+    from astrolabe.config.startup_validation import validate_startup_config
 
     path = write_coordinates(tmp_path / 'initial.pdb')
     cfg = OmegaConf.create({

@@ -397,35 +397,35 @@
     },
     {
       "parameter": "evaluator.evaluator_terms.check._type",
-      "source": "astrolabe/startup_validation.py",
+      "source": "astrolabe/config/startup_validation.py",
       "case_ids": [
         "startup.unknown_evaluator"
       ]
     },
     {
       "parameter": "mutator.mutator_terms.m._type",
-      "source": "astrolabe/startup_validation.py",
+      "source": "astrolabe/config/startup_validation.py",
       "case_ids": [
         "startup.unknown_mutator"
       ]
     },
     {
       "parameter": "evaluator.enabled_aliases",
-      "source": "astrolabe/startup_validation.py",
+      "source": "astrolabe/config/startup_validation.py",
       "case_ids": [
         "startup.disabled_evaluator"
       ]
     },
     {
       "parameter": "mutator.enabled_aliases",
-      "source": "astrolabe/startup_validation.py",
+      "source": "astrolabe/config/startup_validation.py",
       "case_ids": [
         "startup.disabled_mutator"
       ]
     },
     {
       "parameter": "loss.loss_terms.score",
-      "source": "astrolabe/startup_validation.py",
+      "source": "astrolabe/config/startup_validation.py",
       "case_ids": [
         "startup.loss_unknown",
         "startup.loss_required_parameter",
@@ -434,42 +434,42 @@
     },
     {
       "parameter": "stages.default.acceptance_gate",
-      "source": "astrolabe/startup_validation.py",
+      "source": "astrolabe/config/startup_validation.py",
       "case_ids": [
         "startup.acceptance_gate_syntax"
       ]
     },
     {
       "parameter": "stages.default.early_stopping",
-      "source": "astrolabe/startup_validation.py",
+      "source": "astrolabe/config/startup_validation.py",
       "case_ids": [
         "startup.early_stopping_syntax"
       ]
     },
     {
       "parameter": "stages.next",
-      "source": "astrolabe/startup_validation.py",
+      "source": "astrolabe/config/startup_validation.py",
       "case_ids": [
         "startup.entrance_missing"
       ]
     },
     {
       "parameter": "initializer.aa_set",
-      "source": "astrolabe/startup_validation.py",
+      "source": "astrolabe/config/startup_validation.py",
       "case_ids": [
         "startup.initializer_aa_set_empty"
       ]
     },
     {
       "parameter": "initializer.mask_fraction",
-      "source": "astrolabe/startup_validation.py",
+      "source": "astrolabe/config/startup_validation.py",
       "case_ids": [
         "startup.initializer_mask_fraction"
       ]
     },
     {
       "parameter": "initializer.x_fraction",
-      "source": "astrolabe/startup_validation.py",
+      "source": "astrolabe/config/startup_validation.py",
       "case_ids": [
         "startup.initializer_x_fraction"
       ]
@@ -711,7 +711,7 @@
     },
     {
       "parameter": "selected_dependency.DAlphaBall",
-      "source": "astrolabe/startup_dependencies.py:193",
+      "source": "astrolabe/config/startup_dependencies.py:193",
       "case_ids": [
         "semantic.dalphaball_selected_override_missing"
       ]
@@ -733,7 +733,7 @@
     },
     {
       "parameter": "stages.default.acceptance_threshold",
-      "source": "astrolabe/startup_validation.py:272",
+      "source": "astrolabe/config/startup_validation.py:272",
       "case_ids": [
         "semantic.acceptance_threshold_syntax"
       ]

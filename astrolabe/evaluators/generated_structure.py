@@ -33,7 +33,7 @@ class GeneratedStructureEvaluator(Evaluator):
 
     @property
     def candidate_source(self):
-        from astrolabe.candidate_sources import GeneratedStructureSource
+        from astrolabe.core.candidate_sources import GeneratedStructureSource
 
         return GeneratedStructureSource(
             str(getattr(self, "alias", None) or type(self).__name__), self.initial_structures,

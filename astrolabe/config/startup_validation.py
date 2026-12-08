@@ -21,7 +21,7 @@ from astrolabe.component_config import merge_component_config
 from astrolabe.evaluation_metric_reference import SCALAR_METRICS, inspect_score_expression, parse_score_expression
 from astrolabe.config.expression_typecheck import BOOLEAN, SCALAR, validate_score_expressions
 from astrolabe.loss_config import loss_needs_sample_evidence, loss_parameter_errors
-from astrolabe.loss_metadata import loss_index
+from astrolabe.config.loss_metadata import loss_index
 from astrolabe.mutator_config import MUTATOR_DEFAULTS, effective_mutator_fields, mutator_implementation, normalize_membrane_label_selectors, validate_mutator_entropy_cutoff
 from astrolabe.config.predocker_config import merge_predocker_config, predocker_implementation, validate_predocker_options
 from astrolabe.config.stage_config import STAGE_EXPRESSIONS, resolve_mutation_num
@@ -86,12 +86,12 @@ def _check_evaluator_aggregation(cfg, errors):
                 for field in ("acceptance_gate", "acceptance_threshold", "active_loss_terms"):
                     effective_stage[field] = stage.get(field)
                 try:
-                    from astrolabe.candidate_sources import validate_sequence_only_stage
+                    from astrolabe.core.candidate_sources import validate_sequence_only_stage
                 except ModuleNotFoundError as exc:
-                    if exc.name != "astrolabe.candidate_sources":
+                    if exc.name != "astrolabe.core.candidate_sources":
                         raise
                     errors.append(
-                        f"stages.{name}: empty evaluator selection requires astrolabe.candidate_sources."
+                        f"stages.{name}: empty evaluator selection requires astrolabe.core.candidate_sources."
                         "validate_sequence_only_stage from evaluator-retirement integration"
                     )
                 else:
@@ -292,7 +292,7 @@ def declared_source_authorization(producer, assembly, *, required=True):
 def _source_evaluator_names():
     from astrolabe.evaluators.rna_backend_catalog import RNA_BACKENDS
 
-    path = Path(__file__).parent / "evaluators" / "utils.py"
+    path = Path(__file__).parent.parent / "evaluators" / "utils.py"
     names = _literal_names(path, "register_evaluator_factory")
     return frozenset(names.union(RNA_BACKENDS))
 
@@ -384,7 +384,7 @@ def validate_startup_config(
     explicit_core_plan = None
     if raw.get("explicit_core") is not None:
         from astrolabe.design.repeats import configured_repeat_count
-        from astrolabe.explicit_core import parse_explicit_core
+        from astrolabe.evaluators.explicit_core import parse_explicit_core
 
         try:
             explicit_core_plan = parse_explicit_core(cfg)
@@ -610,12 +610,12 @@ def validate_startup_config(
             name: losses_module.loss_registry.get_metadata(name).result_scope
             for name in losses_module.loss_registry.valid_losses
         })
-    mutator_names = _literal_names(Path(__file__).parent / "mutators" / "base.py", "register_mutator_factory")
+    mutator_names = _literal_names(Path(__file__).parent.parent / "mutators" / "base.py", "register_mutator_factory")
     mutator_module = sys.modules.get("astrolabe.mutators.registry")
     if mutator_module is not None:
         mutator_names.update(mutator_module.MutatorRegistry.list_available())
     processor_names = set()
-    processor_source = (Path(__file__).parent / "structure_processors" / "base.py").read_text(encoding="utf-8")
+    processor_source = (Path(__file__).parent.parent / "structure_processors" / "base.py").read_text(encoding="utf-8")
     processor_tree = ast.parse(processor_source)
     for node in processor_tree.body:
         if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == "_PREDOCKER_TYPE_TO_MODULE":
@@ -1239,7 +1239,7 @@ def validate_startup_config(
             errors.append(f"seed: {exc}")
 
     from astrolabe.design.refinement_execution import validate_evaluator_isolation
-    from astrolabe.evaluator_startup import initialization_options, validate_independent_plan
+    from astrolabe.config.evaluator_startup import initialization_options, validate_independent_plan
     from astrolabe.mutator_config import validate_proposal_batch
     evaluator_isolation_preview = None
     try:
@@ -1270,7 +1270,7 @@ def validate_startup_config(
         errors.append(str(exc))
     if errors:
         raise StartupValidationError("Startup configuration errors:\n- " + "\n- ".join(dict.fromkeys(errors)))
-    from astrolabe.structure_chemistry import validate_declared_source_config
+    from astrolabe.core.structure_chemistry import validate_declared_source_config
 
     try:
         source_messages = validate_declared_source_config(
@@ -1290,7 +1290,7 @@ def validate_startup_config(
     if check_dependencies:
         from astrolabe.structure_processors.hole_assets import direct_hole_requirements, require_hole_assets
         from astrolabe.runtime_usage import selected_losses
-        from astrolabe.startup_dependencies import (
+        from astrolabe.config.startup_dependencies import (
             check_core_runtime_dependencies, check_selector_dependencies,
             check_startup_dependencies,
         )

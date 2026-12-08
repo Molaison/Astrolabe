@@ -11,7 +11,7 @@ from types import MappingProxyType
 from typing import Any
 
 from astrolabe.core.runtime_context import resolve_runtime_context
-from astrolabe.score_contributions import (
+from astrolabe.evaluators.score_contributions import (
     ScoreContribution,
     normalize_score_contributions,
 )

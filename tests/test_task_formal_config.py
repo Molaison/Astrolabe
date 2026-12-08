@@ -9,7 +9,7 @@ import sys
 from omegaconf import OmegaConf
 import pytest
 
-from astrolabe.startup_validation import StartupValidationError, validate_startup_config
+from astrolabe.config.startup_validation import StartupValidationError, validate_startup_config
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "formal_config" / "task"
@@ -57,8 +57,8 @@ def test_cli_missing_sequence_fails_before_gpu_or_application(monkeypatch):
 
 
 def test_permissive_scope_does_not_hide_stronger_input_requirement(monkeypatch):
-    from astrolabe import startup_dependencies
-    from astrolabe.startup_validation import startup_validation_scope
+    from astrolabe.config import startup_dependencies
+    from astrolabe.config.startup_validation import startup_validation_scope
     monkeypatch.setattr(startup_dependencies, "check_startup_dependencies", lambda cfg: None)
     cfg = minimal()
     del cfg.seqs

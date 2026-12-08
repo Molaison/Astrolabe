@@ -45,7 +45,8 @@ def test_successful_gpu_run_validates_before_initializing_then_loads_application
         lambda _name: SimpleNamespace(cuInit=_cu_init),
     )
     monkeypatch.setattr(cli, "_cmd_run", _handler)
-    from astrolabe import app, startup_validation
+    from astrolabe import app
+    from astrolabe.config import startup_validation
 
     def _validate_config(cfg, *, require_inputs=False):
         assert require_inputs is True

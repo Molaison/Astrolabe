@@ -30,7 +30,7 @@ from astrolabe.evaluators.evidence import attach_evaluation_records, observe_eva
 from astrolabe.evaluators.scores import Scores
 from astrolabe.losses.base import LossEngine
 from astrolabe.stage_manager import StageManager
-from astrolabe.startup_validation import StartupValidationError, validate_startup_config
+from astrolabe.config.startup_validation import StartupValidationError, validate_startup_config
 
 
 @pytest.fixture(autouse=True)

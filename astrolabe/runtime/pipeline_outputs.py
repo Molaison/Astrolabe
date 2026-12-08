@@ -12,7 +12,7 @@ from omegaconf import OmegaConf
 from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.evaluators.scores import Scores
 from astrolabe.evaluators.utils import ComplexPoses
-from astrolabe.loss_metadata import PYROSETTA_LOSS_TYPES
+from astrolabe.config.loss_metadata import PYROSETTA_LOSS_TYPES
 from astrolabe.losses.base import LossEngine
 from astrolabe.per_residue_scores import (
     attach_per_residue_scores,
@@ -93,7 +93,7 @@ def init_pyrosetta_runtime(structure_files=None, *, runtime_context=None) -> Non
                 )
                 init_opts = f"-ignore_zero_occupancy false -mute all -beta{extra_res}"
 
-                from astrolabe.startup_dependencies import dalphaball_init_options
+                from astrolabe.config.startup_dependencies import dalphaball_init_options
 
                 init_opts = dalphaball_init_options(init_opts)
 

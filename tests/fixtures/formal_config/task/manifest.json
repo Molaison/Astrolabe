@@ -902,7 +902,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/initializers/registry.py:construct_initializer",
-        "astrolabe/startup_validation.py:validate_startup_config (initializer)",
+        "astrolabe/config/startup_validation.py:validate_startup_config (initializer)",
         "config/base.yaml:initializer"
       ]
     },
@@ -916,7 +916,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/initializers/registry.py:construct_initializer",
-        "astrolabe/startup_validation.py:validate_startup_config (initializer)",
+        "astrolabe/config/startup_validation.py:validate_startup_config (initializer)",
         "config/base.yaml:initializer"
       ]
     },

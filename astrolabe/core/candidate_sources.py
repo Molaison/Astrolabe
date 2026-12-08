@@ -118,7 +118,7 @@ def initial_structure_scores(inputs, initial_structures, *, producer=None):
             raise ValueError(f"Missing explicit initial structure for {assembly}")
         path = Path(initial_structures[assembly]).expanduser().resolve()
         observe_proposal_input_file(path)
-        from astrolabe.startup_validation import declared_source_authorization
+        from astrolabe.config.startup_validation import declared_source_authorization
 
         authorized = declared_source_authorization(
             producer, assembly, required=bool(folding_input.conditions and folding_input.user_ccd),
@@ -184,7 +184,7 @@ def generated_candidate_scores(inputs, records, *, step, producer=None):
 
 def validate_sequence_only_stage(stage_name, effective_stage, loss_config) -> list[str]:
     """Check consumers after the stage owner resolves an empty alias selection."""
-    from astrolabe.loss_metadata import loss_index
+    from astrolabe.config.loss_metadata import loss_index
     from astrolabe.evaluation_metric_reference import loss_reference_aliases, score_expression_names
 
     stage = {key: value for key, value in effective_stage.items() if key != "_entrance"}

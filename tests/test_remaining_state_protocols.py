@@ -180,7 +180,7 @@ def test_m11_shared_exit_failure_retains_registration_and_original_owner(monkeyp
 def test_o05_signals_do_not_deadlock_on_reader_lock_or_restore_ignore():
     program = '''
 import os, signal
-from astrolabe import graceful_shutdown as g
+from astrolabe.runtime import graceful_shutdown as g
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
 g.install_handlers()
 with g._LOCK:

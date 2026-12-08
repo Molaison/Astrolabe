@@ -88,7 +88,7 @@ class Astrolabe:
 
     def run(self, *, planned_repeats: Sequence[RepeatRun] | None = None) -> RunResult | None:
         """Run a direct design composition or the configured repeat lifecycle."""
-        from astrolabe.startup_validation import startup_validation_scope
+        from astrolabe.config.startup_validation import startup_validation_scope
         from astrolabe.profiling.integration import configured_profile
 
         with startup_validation_scope(self.config, require_inputs=True):

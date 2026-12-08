@@ -23,7 +23,7 @@ except Exception:  # pragma: no cover
 
 from astrolabe import run_config_lifecycle
 from astrolabe.core.runtime_context import resolve_runtime_context
-from astrolabe.execution_audit import write_execution_audit
+from astrolabe.runtime.execution_audit import write_execution_audit
 from astrolabe.utils.logging_utils import (
     AnsiPolicyFormatter,
     normalize_logging_config,

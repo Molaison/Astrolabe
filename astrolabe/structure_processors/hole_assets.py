@@ -100,7 +100,7 @@ def require_hole_assets(consumer, assets):
         else:
             errors.append(f"{consumer}.{field}: {path or '<unset>'} ({detail})")
     if errors:
-        from astrolabe.startup_dependencies import StartupDependencyError
+        from astrolabe.config.startup_dependencies import StartupDependencyError
 
         raise StartupDependencyError("Required HOLE assets:\n- " + "\n- ".join(errors))
     return paths

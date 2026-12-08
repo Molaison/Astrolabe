@@ -831,7 +831,7 @@ def _cmd_doctor(namespace: argparse.Namespace) -> int:
     if not delegate:
         return 0 if diagnostic["cpu_ready"] else 2
 
-    from astrolabe.doctor import _cmd_doctor as environment_doctor
+    from astrolabe.runtime.doctor import _cmd_doctor as environment_doctor
 
     env_namespace = argparse.Namespace(
         config_dir=getattr(namespace, "config_dir", None),

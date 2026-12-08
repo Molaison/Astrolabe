@@ -6,7 +6,7 @@ from typing import Any
 import numpy as np
 
 from astrolabe.evaluators.scores import confidence_scale
-from astrolabe.score_contributions import merge_score_contribution_snapshot
+from astrolabe.evaluators.score_contributions import merge_score_contribution_snapshot
 
 
 DIRECT_SCORE_FIELDS = ("plddt", "ptm", "iptm", "pde")

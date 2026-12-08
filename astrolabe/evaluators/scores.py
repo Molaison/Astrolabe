@@ -17,11 +17,11 @@ from uuid import uuid4
 import numpy as np
 
 from astrolabe.evaluators.contract import Axis, CoordinateLabel, Metric, SampleKey
-from astrolabe.score_contributions import normalize_score_contributions
+from astrolabe.evaluators.score_contributions import normalize_score_contributions
 
 if typing.TYPE_CHECKING:
     from astrolabe.evaluators.evidence import StructureCoordinate
-    from astrolabe.structure_chemistry import DeclaredStructureChemistry
+    from astrolabe.core.structure_chemistry import DeclaredStructureChemistry
 
 SITE_AXIS_KINDS = frozenset({"residue", "token", "atom", "unmapped_position", "unmapped_protomer_position"})
 CONFIDENCE_ALIASES = {
@@ -199,7 +199,7 @@ class SourceStructure:
         if StructureCoordinate.read(self.artifact.path).sha256 != self.coordinate.sha256:
             raise ValueError("Original source coordinates changed or were replaced")
         if self.chemistry is not None:
-            from astrolabe.structure_chemistry import DeclaredStructureChemistry
+            from astrolabe.core.structure_chemistry import DeclaredStructureChemistry
 
             if self.kind != "imported" or type(self.chemistry) is not DeclaredStructureChemistry:
                 raise ValueError("Declared chemistry requires an explicit imported source")
@@ -818,7 +818,7 @@ class Scores:
 
     def filter_by_oligomer(self, oligomers: list[str]) -> Scores:
         from astrolabe.evaluators.evidence import filter_candidate_groups
-        from astrolabe.score_contributions import filter_score_contributions
+        from astrolabe.evaluators.score_contributions import filter_score_contributions
 
         allowed = set(oligomers)
         result = self.clone()

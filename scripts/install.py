@@ -4910,7 +4910,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             from astrolabe.runtime_requirements import task_requirements
             from astrolabe.posthoc.paper import preview_protocol_inputs
-            from astrolabe.startup_validation import validate_startup_config
+            from astrolabe.config.startup_validation import validate_startup_config
 
             def plan_task(task):
                 resources = []

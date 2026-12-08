@@ -20,7 +20,7 @@ from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import Protomer, SegmentManager
 from astrolabe.evaluators.utils import ComplexPoses, StandardScores
 from astrolabe.losses.base import LossEngine
-from astrolabe.startup_dependencies import dalphaball_init_options
+from astrolabe.config.startup_dependencies import dalphaball_init_options
 from astrolabe.utils.pyrosetta_init import ensure_pyrosetta_initialized
 
 mode, repository, output, group = sys.argv[1:]

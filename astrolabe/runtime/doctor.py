@@ -395,7 +395,7 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
         with open_dict(task_cfg):
             task_cfg = _apply_override_config_file(task_cfg, env_path)
         if task_cfg.get("explicit_core") is not None:
-            from astrolabe.startup_validation import validate_startup_config
+            from astrolabe.config.startup_validation import validate_startup_config
 
             validate_startup_config(task_cfg, check_dependencies=False, resolve_environment=False)
         task_cfg = selected_configuration(task_cfg)
@@ -485,7 +485,7 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
                     )
 
         if resolve and req.get("required_dalphaball"):
-            from astrolabe.startup_dependencies import StartupDependencyError, probe_dalphaball
+            from astrolabe.config.startup_dependencies import StartupDependencyError, probe_dalphaball
 
             try:
                 binary = probe_dalphaball(req["required_dalphaball"])
@@ -594,7 +594,7 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
         if req is not None:
             dep_mods = [m for m in req.get("required_imports", []) or []]
         from astrolabe.selectors.requirements import selector_import_reasons
-        from astrolabe.startup_dependencies import selector_module_error
+        from astrolabe.config.startup_dependencies import selector_module_error
 
         selector_reasons = selector_import_reasons((req or {}).get("selector_backends") or ())
         for mod in dep_mods:

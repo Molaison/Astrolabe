@@ -23,7 +23,7 @@ from astrolabe.dev_wrapper import (
     default_local_env_path_for_config_dir,
     write_astrolabe_python_hint_for_config_dir,
 )
-from astrolabe.doctor import (
+from astrolabe.runtime.doctor import (
     _classify_env_key_kind,
     _cmd_doctor,
     _expand_user_vars,
@@ -59,7 +59,7 @@ def _loss_index_from_source() -> dict[str, dict]:
 
     Returns mapping: loss_type -> {description, required_params, optional_params, supports_oligomer_specific}
     """
-    from astrolabe.loss_metadata import loss_index
+    from astrolabe.config.loss_metadata import loss_index
 
     return {
         name: {

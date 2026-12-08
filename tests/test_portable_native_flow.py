@@ -58,7 +58,7 @@ from astrolabe.design.types import (
 )
 from astrolabe.evaluators.scores import Scores
 from astrolabe.losses.base import LossEngine
-from astrolabe.score_contributions import ScoreContribution
+from astrolabe.evaluators.score_contributions import ScoreContribution
 from astrolabe.stage_manager import StageManager
 
 

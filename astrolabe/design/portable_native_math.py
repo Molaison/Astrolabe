@@ -17,7 +17,7 @@ from types import ModuleType
 from typing import Any
 
 from astrolabe.core.runtime_context import resolve_runtime_context
-from astrolabe.score_contributions import ScoreContribution
+from astrolabe.evaluators.score_contributions import ScoreContribution
 
 from .native_mutation_state import (
     NATIVE_MUTATION_CONTEXT_CODEC,

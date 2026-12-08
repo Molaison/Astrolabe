@@ -142,7 +142,7 @@ def resolve_structure_expression(
 
     command = parse_structure_expression(expression) if isinstance(expression, str) else expression
     named = command.validate_references(structures, named_files)
-    from astrolabe.structure_references import named_structure_path
+    from astrolabe.config.structure_references import named_structure_path
     reference_path = named_structure_path(command.reference, named_files) if named else Path(structures[command.reference])
     mobile_path = Path(structures[command.mobile])
     reference, mobile = load_structure(reference_path), load_structure(mobile_path)

@@ -57,7 +57,7 @@ def mutation_structure_input(mutator, scores, runtime=None, *, working_sequences
     parent constraints and materialized edit provenance in sequence_binding.
     """
     owner = getattr(mutator, "proposal_input_owner", mutator)
-    from astrolabe.structure_chemistry import verify_declared_source_consumer
+    from astrolabe.core.structure_chemistry import verify_declared_source_consumer
 
     verify_declared_source_consumer(
         scores, owner, (runtime or {}).get("proposal_selector_protomers", resolve_runtime_context().design_state.protomers),

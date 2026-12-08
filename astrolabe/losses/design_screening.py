@@ -1189,7 +1189,7 @@ def halludesign_af3_ipae(eval_result):
 
 
 def _maybe_add_dalphaball(init_opts: str) -> str:
-    from astrolabe.startup_dependencies import dalphaball_init_options
+    from astrolabe.config.startup_dependencies import dalphaball_init_options
 
     return dalphaball_init_options(init_opts)
 
