@@ -34,7 +34,13 @@ from astrolabe.evaluators.contract import (
 )
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
 from astrolabe.evaluators.utils import shutdown_model_handles
-from astrolabe.evaluators.scores import Scores
+from astrolabe.evaluators.scores import (
+    OverallScores,
+    PerResidueScores,
+    ResiduePairScores,
+    ScoreArtifacts,
+    Scores,
+)
 from astrolabe.evaluators.wrappers.rf3 import RF3RunnerRequest, RF3RunnerResponse
 from astrolabe.profiling import span
 
@@ -1462,12 +1468,34 @@ class RoseTTAFold3Evaluator(Evaluator):
                         np.asarray(residue_scores["by_chain"][chain_id], dtype=float)
                     )
 
+        scaled_plddt = {
+            oligo: Scores._maybe_scale_unit_interval_list(values)
+            for oligo, values in plddt.items()
+        }
+        protomer_plddt = {
+            proto: Scores._maybe_scale_unit_interval_list(values)
+            for proto, values in per_proto_scores.items()
+        }
+        overall_metrics = {}
+        overall_units = {}
+        if ptm:
+            overall_metrics["ptm"] = ptm
+            overall_units["ptm"] = "fraction"
+        if iptm:
+            overall_metrics["iptm"] = iptm
+            overall_units["iptm"] = "fraction"
         return Scores(
             names=names,
-            plddt=plddt,
-            ptm=ptm or None,
-            iptm=iptm or None,
-            per_proto_scores=dict(per_proto_scores) or None,
-            chain_pair_scores=chain_pair_scores or None,
-            complex_paths=complex_paths,
+            overall=OverallScores(
+                metrics=overall_metrics,
+                units=overall_units,
+                chain_pair_metrics=chain_pair_scores or None,
+            ),
+            per_residue=PerResidueScores(
+                metrics={"plddt": scaled_plddt},
+                units={"plddt": "fraction"} if (scaled_plddt or protomer_plddt) else {},
+                protomer_plddt=protomer_plddt or None,
+            ),
+            residue_pair=ResiduePairScores(),
+            artifacts=ScoreArtifacts(structures=complex_paths),
         )

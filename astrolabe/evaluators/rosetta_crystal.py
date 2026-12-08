@@ -23,7 +23,13 @@ from astrolabe.evaluators.rosetta_crystal_metrics import (
     DEFAULT_REPLICATES, REPLICATE_UNITS, SELECTED_UNITS, aggregate_states, publish_scalars,
 )
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
-from astrolabe.evaluators.scores import Scores
+from astrolabe.evaluators.scores import (
+    OverallScores,
+    PerResidueScores,
+    ResiduePairScores,
+    ScoreArtifacts,
+    Scores,
+)
 
 
 _ONE_TO_THREE = {
@@ -691,13 +697,21 @@ class RosettaCrystalEvaluator(Evaluator):
                     "rosetta_interface_dg",
                     [],
                 ).append(np.asarray(per_chain_interface_dg[chain_id], dtype=float))
+        names = list(output)
         scores = Scores(
-            names=list(output),
-            plddt={name: 0.0 for name in output},
-            complex_paths=complex_paths,
-            per_proto_score_terms=per_proto_score_terms,
-            ptm={name: 0.0 for name in output},
-            iptm={name: 0.0 for name in output},
+            names=names,
+            overall=OverallScores(),
+            per_residue=PerResidueScores(
+                metrics={"plddt": {}},
+                protomer_metrics=per_proto_score_terms or None,
+            ),
+            residue_pair=ResiduePairScores(),
+            artifacts=ScoreArtifacts(structures=complex_paths),
+            availability={
+                (metric, name): "unsupported"
+                for name in names
+                for metric in ("plddt", "ptm", "iptm", "pae", "pde")
+            },
         )
         scores.rosetta_metrics = metrics_by_oligo
         scores.scoped_scalar_publications = scalar_publications

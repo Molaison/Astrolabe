@@ -24,7 +24,13 @@ from astrolabe.evaluators.contract import (
 )
 from astrolabe.evaluators.mol1_contract import active_constraints, constraints_for_chains, explicit_seeds, output_samples
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
-from astrolabe.evaluators.scores import Scores
+from astrolabe.evaluators.scores import (
+    OverallScores,
+    PerResidueScores,
+    ResiduePairScores,
+    ScoreArtifacts,
+    Scores,
+)
 
 
 @dataclass(frozen=True)
@@ -303,6 +309,25 @@ class Mol1Evaluator(Evaluator):
                 pairs[name] = dict(pair_values)
             if core:
                 predictions.append(StatePrediction(name, tuple(observations), observations[0].key))
-        scores = Scores(names=list(output), **fields, pae=None, complex_paths=paths,
-                                per_proto_scores=dict(per_proto), chain_pair_scores=pairs or None)
+        names = list(output)
+        overall_units = {}
+        for field, unit in (("plddt", "fraction"), ("ptm", "fraction"), ("iptm", "fraction"), ("pde", "angstrom")):
+            if fields[field]:
+                overall_units[field] = unit
+        protomer_plddt = dict(per_proto)
+        scores = Scores(
+            names=names,
+            overall=OverallScores(
+                metrics=fields,
+                units=overall_units,
+                chain_pair_metrics=pairs or None,
+            ),
+            per_residue=PerResidueScores(
+                protomer_plddt=protomer_plddt,
+                units={"plddt": "fraction"} if protomer_plddt else {},
+            ),
+            residue_pair=ResiduePairScores(),
+            artifacts=ScoreArtifacts(structures=paths),
+            availability={("pae", name): "unsupported" for name in names},
+        )
         return (scores, tuple(predictions)) if core else scores

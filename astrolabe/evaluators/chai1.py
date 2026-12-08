@@ -29,7 +29,13 @@ from astrolabe.evaluators.contract import (
 )
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
 from astrolabe.evaluators.utils import shutdown_model_handles
-from astrolabe.evaluators.scores import Scores
+from astrolabe.evaluators.scores import (
+    OverallScores,
+    PerResidueScores,
+    ResiduePairScores,
+    ScoreArtifacts,
+    Scores,
+)
 from astrolabe.evaluators.x_masking import (
     patch_chai1_get_esm_embedding_context,
     preserve_unknown_residue_sequence,
@@ -1000,7 +1006,9 @@ class Chai1Evaluator(Evaluator):
                     ]
                     res_idx += len(chain.sequence)
 
-            plddt_per_complex[oligo_name] = np.mean(sample_plddt)
+            plddt_per_complex[oligo_name] = Scores._maybe_scale_unit_interval_list(
+                [np.mean(sample_plddt)]
+            )
             ptm[oligo_name] = [
                 np.asarray(score.ptm_scores.complex_ptm).item()
                 for score in this_score.ranking_data
@@ -1037,14 +1045,36 @@ class Chai1Evaluator(Evaluator):
             shutil.copy(this_score.cif_paths[which_best], complex_paths[oligo_name])
             project_structure(complex_paths[oligo_name], global_config.runtime_resources.out_dir, getattr(self, "alias", None))
 
+        protomer_plddt = {
+            proto: Scores._maybe_scale_unit_interval_list(values)
+            for proto, values in per_chain_plddt.items()
+        }
+        overall_units = {}
+        if plddt_per_complex:
+            overall_units["plddt"] = "fraction"
+        if ptm:
+            overall_units["ptm"] = "fraction"
+        if iptm:
+            overall_units["iptm"] = "fraction"
+        pair_units = {}
+        if pae:
+            pair_units["pae"] = "angstrom"
+        if pde:
+            pair_units["pde"] = "angstrom"
         return Scores(
             names=list(inputs.keys()),
-            plddt=plddt_per_complex,
-            ptm=ptm,
-            pae=pae,
-            iptm=iptm,
-            per_proto_scores=per_chain_plddt,
-            pde=pde,
-            chain_pair_scores=chain_pair_scores,
-            complex_paths=complex_paths,
+            overall=OverallScores(
+                metrics={"plddt": plddt_per_complex, "ptm": ptm, "iptm": iptm},
+                units=overall_units,
+                chain_pair_metrics=chain_pair_scores or None,
+            ),
+            per_residue=PerResidueScores(
+                protomer_plddt=protomer_plddt,
+                units={"plddt": "fraction"} if protomer_plddt else {},
+            ),
+            residue_pair=ResiduePairScores(
+                metrics={"pae": pae, "pde": pde},
+                units=pair_units,
+            ),
+            artifacts=ScoreArtifacts(structures=complex_paths),
         )

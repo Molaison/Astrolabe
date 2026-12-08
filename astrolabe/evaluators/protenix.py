@@ -30,7 +30,13 @@ from astrolabe.evaluators.protenix_msa_cache import ProtenixMSAEncodingCache, pr
 from astrolabe.evaluators.protenix_samples import ProtenixSampleAxes
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
 from astrolabe.evaluators.utils import shutdown_model_handles
-from astrolabe.evaluators.scores import Scores
+from astrolabe.evaluators.scores import (
+    OverallScores,
+    PerResidueScores,
+    ResiduePairScores,
+    ScoreArtifacts,
+    Scores,
+)
 from astrolabe.evaluators.wrappers.protenix import (
     DataDumper, ProtenixRunner, protenix_from_dict_to_feature,
     from_af3_to_protenix,
@@ -627,6 +633,7 @@ class ProtenixEvaluator(Evaluator):
         complex_paths = {}
         plddt = {}
         per_proto_plddt = defaultdict(list)
+        availability: dict[tuple[str, str], str] = {}
         step = int(global_config.current_run_state.step or 0)
         dataset_name = f"step_{step:03d}"
         structures_dir = structure_directory(global_config.runtime_resources.out_dir, getattr(self, "alias", None))
@@ -641,6 +648,7 @@ class ProtenixEvaluator(Evaluator):
                 "per_proto_scores": defaultdict(list),
                 "chain_pair_scores": {},
                 "complex_paths": {},
+                "availability": {},
             }
         )
         sample_indices_by_oligo: dict[str, set[int]] = {}
@@ -652,16 +660,18 @@ class ProtenixEvaluator(Evaluator):
             sample_data = full_data[sample_idx]
             summary = prediction.get("summary_confidence") or []
             sample_summary = summary[sample_idx] if sample_idx < len(summary) else None
-            sample_ptm = 0.0
-            sample_iptm = 0.0
+            sample_ptm = None
+            sample_iptm = None
             sample_chain_pair_scores = {}
             if sample_summary:
-                sample_ptm = self._normalize_summary_scalar(
-                    sample_summary.get("ptm", 0.0), field_name="ptm"
-                )
-                sample_iptm = self._normalize_summary_scalar(
-                    sample_summary.get("iptm", 0.0), field_name="iptm"
-                )
+                if sample_summary.get("ptm") is not None:
+                    sample_ptm = self._normalize_summary_scalar(
+                        sample_summary["ptm"], field_name="ptm"
+                    )
+                if sample_summary.get("iptm") is not None:
+                    sample_iptm = self._normalize_summary_scalar(
+                        sample_summary["iptm"], field_name="iptm"
+                    )
                 for field_name in self._SUMMARY_VECTOR_FIELDS + self._SUMMARY_MATRIX_FIELDS:
                     if field_name not in sample_summary or sample_summary.get(field_name) is None:
                         continue
@@ -716,9 +726,8 @@ class ProtenixEvaluator(Evaluator):
 
             metrics0 = sample_metrics(prediction, 0)
             if metrics0 is None:
-                ptm[oligo_name] = [0.0]
-                iptm[oligo_name] = [0.0]
-                per_residue_plddt = np.array([])
+                for metric_name in ("plddt", "ptm", "iptm", "pae", "pde"):
+                    availability[(metric_name, oligo_name)] = "missing"
             else:
                 (
                     sample_ptm,
@@ -728,21 +737,29 @@ class ProtenixEvaluator(Evaluator):
                     sample_pae,
                     sample_pde,
                 ) = metrics0
-                ptm[oligo_name] = [sample_ptm]
-                iptm[oligo_name] = [sample_iptm]
-                chain_pair_scores[oligo_name] = sample_chain_pair_scores
-                pae[oligo_name] = sample_pae
-                pde[oligo_name] = sample_pde
-            plddt[oligo_name] = [per_residue_plddt]
-            res_idx = 0
-            for chain_id, chain in zip(
-                inputs[oligo_name].name, inputs[oligo_name].chains
-            ):
-                if isinstance(chain, ProteinChain):
-                    per_proto_plddt[chain_id].append(
-                        per_residue_plddt[res_idx : res_idx + len(chain.sequence)]
-                    )
-                    res_idx += len(chain.sequence)
+                per_residue_plddt = Scores._maybe_scale_unit_interval_list([per_residue_plddt])[0]
+                if sample_ptm is not None:
+                    ptm[oligo_name] = [sample_ptm]
+                else:
+                    availability[("ptm", oligo_name)] = "missing"
+                if sample_iptm is not None:
+                    iptm[oligo_name] = [sample_iptm]
+                else:
+                    availability[("iptm", oligo_name)] = "missing"
+                if sample_chain_pair_scores:
+                    chain_pair_scores[oligo_name] = sample_chain_pair_scores
+                pae[oligo_name] = [sample_pae]
+                pde[oligo_name] = [sample_pde]
+                plddt[oligo_name] = [per_residue_plddt]
+                res_idx = 0
+                for chain_id, chain in zip(
+                    inputs[oligo_name].name, inputs[oligo_name].chains
+                ):
+                    if isinstance(chain, ProteinChain):
+                        per_proto_plddt[chain_id].append(
+                            per_residue_plddt[res_idx : res_idx + len(chain.sequence)]
+                        )
+                        res_idx += len(chain.sequence)
 
             if not soft_select_candidates:
                 continue
@@ -775,13 +792,21 @@ class ProtenixEvaluator(Evaluator):
                     sample_pae,
                     sample_pde,
                 ) = metrics
+                per_residue_plddt = Scores._maybe_scale_unit_interval_list([per_residue_plddt])[0]
                 payload = candidate_payloads[sample_idx]
                 payload["plddt"][oligo_name] = [per_residue_plddt]
-                payload["ptm"][oligo_name] = [sample_ptm]
-                payload["iptm"][oligo_name] = [sample_iptm]
-                payload["pae"][oligo_name] = sample_pae
-                payload["pde"][oligo_name] = sample_pde
-                payload["chain_pair_scores"][oligo_name] = sample_chain_pair_scores
+                if sample_ptm is not None:
+                    payload["ptm"][oligo_name] = [sample_ptm]
+                else:
+                    payload["availability"][("ptm", oligo_name)] = "missing"
+                if sample_iptm is not None:
+                    payload["iptm"][oligo_name] = [sample_iptm]
+                else:
+                    payload["availability"][("iptm", oligo_name)] = "missing"
+                payload["pae"][oligo_name] = [sample_pae]
+                payload["pde"][oligo_name] = [sample_pde]
+                if sample_chain_pair_scores:
+                    payload["chain_pair_scores"][oligo_name] = sample_chain_pair_scores
                 payload["complex_paths"][oligo_name] = sample_path
                 res_idx = 0
                 for chain_id, chain in zip(
@@ -794,16 +819,74 @@ class ProtenixEvaluator(Evaluator):
                         res_idx += len(chain.sequence)
                 sample_indices_by_oligo[oligo_name].add(sample_idx)
 
-        scores = Scores(
-            names=list(inputs.keys()),
-            plddt=plddt,
-            ptm=ptm,
-            pae=pae,
-            iptm=iptm,
-            per_proto_scores=per_proto_plddt,
-            pde=pde,
-            chain_pair_scores=chain_pair_scores or None,
-            complex_paths=complex_paths,
+        def build_scores(
+            *,
+            plddt_map,
+            ptm_map,
+            iptm_map,
+            pae_map,
+            pde_map,
+            protomer_plddt_map,
+            chain_pair_map,
+            paths_map,
+            availability_map,
+        ) -> Scores:
+            overall_metrics = {}
+            overall_units = {}
+            pair_metrics = {}
+            pair_units = {}
+            if ptm_map:
+                overall_metrics["ptm"] = ptm_map
+                overall_units["ptm"] = "fraction"
+            if iptm_map:
+                overall_metrics["iptm"] = iptm_map
+                overall_units["iptm"] = "fraction"
+            for metric_name, raw_map in (("pae", pae_map), ("pde", pde_map)):
+                overall_part = {}
+                pair_part = {}
+                for oligo, series in raw_map.items():
+                    ranks = {np.ndim(v) for v in series if v is not None}
+                    if ranks == {2}:
+                        pair_part[oligo] = series
+                    else:
+                        overall_part[oligo] = series
+                if overall_part:
+                    overall_metrics[metric_name] = overall_part
+                    overall_units[metric_name] = "angstrom"
+                if pair_part:
+                    pair_metrics[metric_name] = pair_part
+                    pair_units[metric_name] = "angstrom"
+            protomer_plddt = dict(protomer_plddt_map)
+            return Scores(
+                names=list(inputs.keys()),
+                overall=OverallScores(
+                    metrics=overall_metrics,
+                    units=overall_units,
+                    chain_pair_metrics=chain_pair_map or None,
+                ),
+                per_residue=PerResidueScores(
+                    metrics={"plddt": plddt_map},
+                    units={"plddt": "fraction"} if (plddt_map or protomer_plddt) else {},
+                    protomer_plddt=protomer_plddt or None,
+                ),
+                residue_pair=ResiduePairScores(
+                    metrics=pair_metrics,
+                    units=pair_units,
+                ),
+                artifacts=ScoreArtifacts(structures=paths_map),
+                availability=availability_map,
+            )
+
+        scores = build_scores(
+            plddt_map=plddt,
+            ptm_map=ptm,
+            iptm_map=iptm,
+            pae_map=pae,
+            pde_map=pde,
+            protomer_plddt_map=per_proto_plddt,
+            chain_pair_map=chain_pair_scores,
+            paths_map=complex_paths,
+            availability_map=availability,
         )
         if soft_select_candidates and sample_indices_by_oligo:
             common_indices = set.intersection(*sample_indices_by_oligo.values())
@@ -811,16 +894,16 @@ class ProtenixEvaluator(Evaluator):
             for sample_idx in sorted(common_indices):
                 payload = candidate_payloads[sample_idx]
                 candidates.append(
-                    Scores(
-                        names=list(inputs.keys()),
-                        plddt=payload["plddt"],
-                        ptm=payload["ptm"],
-                        pae=payload["pae"],
-                        iptm=payload["iptm"],
-                        per_proto_scores=dict(payload["per_proto_scores"]),
-                        pde=payload["pde"],
-                        chain_pair_scores=payload["chain_pair_scores"] or None,
-                        complex_paths=payload["complex_paths"],
+                    build_scores(
+                        plddt_map=payload["plddt"],
+                        ptm_map=payload["ptm"],
+                        iptm_map=payload["iptm"],
+                        pae_map=payload["pae"],
+                        pde_map=payload["pde"],
+                        protomer_plddt_map=payload["per_proto_scores"],
+                        chain_pair_map=payload["chain_pair_scores"],
+                        paths_map=payload["complex_paths"],
+                        availability_map=payload["availability"],
                     )
                 )
             if candidates:

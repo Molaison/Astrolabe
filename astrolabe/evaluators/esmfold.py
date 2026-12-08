@@ -30,7 +30,13 @@ from astrolabe.evaluators.contract import (
 )
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
 from astrolabe.evaluators.utils import shutdown_model_handles
-from astrolabe.evaluators.scores import Scores
+from astrolabe.evaluators.scores import (
+    OverallScores,
+    PerResidueScores,
+    ResiduePairScores,
+    ScoreArtifacts,
+    Scores,
+)
 
 
 @contextmanager
@@ -456,48 +462,76 @@ class ESMFoldEvaluator(Evaluator):
             output, residue_plddt = result["output"], result["residue_plddt"]
             pdbs = result["pdbs"]
         structure_path = structure_directory(self._runtime_context.runtime_resources.out_dir, getattr(self, "alias", None))
-        results = defaultdict(dict)
+        complex_paths = {}
+        plddt = {}
+        ptm = {}
+        pae = {}
+        per_proto_scores = defaultdict(list)
         predictions = []
         for i, oligo_name in enumerate(names):
             jobname = f"step_{self._runtime_context.current_run_state.step:03d}_{oligo_name}"
-            with open(structure_path / f"{jobname}_model.pdb", "w") as f:
+            pdb_path = structure_path / f"{jobname}_model.pdb"
+            with open(pdb_path, "w") as f:
                 f.write(renumber_each_chain(pdbs[i]))
-            project_structure(structure_path / f"{jobname}_model.pdb", self._runtime_context.runtime_resources.out_dir, getattr(self, "alias", None))
-            results["complex_paths"][oligo_name] = (
-                structure_path / f"{jobname}_model.pdb"
-            )
+            project_structure(pdb_path, self._runtime_context.runtime_resources.out_dir, getattr(self, "alias", None))
+            complex_paths[oligo_name] = pdb_path
             mask = output["chain_index"][i] != -1
             per_residue = (
                 residue_plddt[i] if residue_plddt is not None
                 else output["plddt"][i, mask].mean(-1)
             ).cpu().numpy() / 100
-            results["per_proto_scores"][oligo_name] = per_residue
             res_idx = 0
-            results["per_proto_scores"] = defaultdict(list)
             chain_spans = self._chain_spans(oligo_name, core_inputs)
             if core_inputs is not None:
                 fold = core_inputs[oligo_name]
             for chain_id, chain_len in chain_spans:
-                results["per_proto_scores"][chain_id].append(
+                per_proto_scores[chain_id].append(
                     per_residue[res_idx : res_idx + chain_len]
                 )
                 res_idx += chain_len
-            results["plddt"][oligo_name] = output["mean_plddt"][i].cpu().numpy() / 100
-            results["ptm"][oligo_name] = output["ptm"][i].cpu().numpy()
-            results["pae"][oligo_name] = (
-                output["predicted_aligned_error"][i][mask][:, mask].cpu().numpy()
-            )
+            mean_plddt_val = output["mean_plddt"][i].cpu().numpy() / 100
+            ptm_val = output["ptm"][i].cpu().numpy()
+            pae_val = output["predicted_aligned_error"][i][mask][:, mask].cpu().numpy()
+            plddt[oligo_name] = [mean_plddt_val]
+            ptm[oligo_name] = [ptm_val]
+            pae[oligo_name] = [pae_val]
             if core_inputs is not None:
                 axis = self._residue_axis(output["chain_index"][i, mask], fold.chains)
                 key = SampleKey("prediction")
                 metrics = (
-                    Metric("plddt_mean", results["plddt"][oligo_name], "fraction"),
+                    Metric("plddt_mean", mean_plddt_val, "fraction"),
                     Metric("plddt", per_residue, "fraction", (axis,)),
-                    Metric("ptm", results["ptm"][oligo_name], "fraction"),
-                    Metric("pae", results["pae"][oligo_name], "angstrom", (axis, axis)),
+                    Metric("ptm", ptm_val, "fraction"),
+                    Metric("pae", pae_val, "angstrom", (axis, axis)),
                 )
-                sample = SamplePrediction(key, results["complex_paths"][oligo_name], metrics)
+                sample = SamplePrediction(key, pdb_path, metrics)
                 predictions.append(StatePrediction(oligo_name, (sample,), key))
 
-        scores = Scores(names=names, **results)
+        overall_units = {}
+        if plddt:
+            overall_units["plddt"] = "fraction"
+        if ptm:
+            overall_units["ptm"] = "fraction"
+        protomer_plddt = dict(per_proto_scores)
+        scores = Scores(
+            names=names,
+            overall=OverallScores(
+                metrics={"plddt": plddt, "ptm": ptm},
+                units=overall_units,
+            ),
+            per_residue=PerResidueScores(
+                protomer_plddt=protomer_plddt or None,
+                units={"plddt": "fraction"} if protomer_plddt else {},
+            ),
+            residue_pair=ResiduePairScores(
+                metrics={"pae": pae},
+                units={"pae": "angstrom"} if pae else {},
+            ),
+            artifacts=ScoreArtifacts(structures=complex_paths),
+            availability={
+                (metric, name): "unsupported"
+                for name in names
+                for metric in ("iptm", "pde")
+            },
+        )
         return scores if core_inputs is None else (scores, tuple(predictions))

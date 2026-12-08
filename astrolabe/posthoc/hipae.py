@@ -300,9 +300,24 @@ def _proposal_task(row, *, legacy=False):
 
 def _selection_scores(prediction, row, oligo, *, round_number, arm, parent_task):
     from astrolabe.evaluators.evidence import InputObservation, attach_evaluation_records
-    from astrolabe.evaluators.scores import Scores
+    from astrolabe.evaluators.scores import (
+        OverallScores,
+        PerResidueScores,
+        ResiduePairScores,
+        ScoreArtifacts,
+        Scores,
+    )
 
-    scores = Scores([oligo], {}, {oligo: Path(row["cif"])}, pae={oligo: prediction.matrix})
+    scores = Scores(
+        names=[oligo],
+        overall=OverallScores(),
+        per_residue=PerResidueScores(metrics={"plddt": {}}),
+        residue_pair=ResiduePairScores(
+            metrics={"pae": {oligo: [prediction.matrix]}},
+            units={"pae": "angstrom"},
+        ),
+        artifacts=ScoreArtifacts(structures={oligo: Path(row["cif"])}),
+    )
     scores.residue_order = {oligo: tuple(prediction.positions)}
     chains = tuple((chain["id"], "ProteinChain", chain["sequence"]) for chain in row["chains"])
     attach_evaluation_records(
@@ -322,7 +337,13 @@ def propose(args):
 
     from astrolabe.argparser import set_random_seeds
     from astrolabe.configuration import load_composed_config
-    from astrolabe.evaluators.scores import Scores
+    from astrolabe.evaluators.scores import (
+        OverallScores,
+        PerResidueScores,
+        ResiduePairScores,
+        ScoreArtifacts,
+        Scores,
+    )
     from astrolabe.mutators.proteinmpnn import ProteinMPNNMutator
     from astrolabe.mutators.wrappers.ligandmpnn_run import LigandMPNN
     from astrolabe.selectors.utils import construct_position_selector
@@ -399,7 +420,16 @@ def propose(args):
                 )
                 pdb_path = case_dir / f"{arm}.pdb"
                 _write_mpnn_pdb(prediction, parent_input["chains"], pdb_path)
-                scores = Scores([oligo], {}, {oligo: pdb_path}, pae={oligo: prediction.matrix})
+                scores = Scores(
+                    names=[oligo],
+                    overall=OverallScores(),
+                    per_residue=PerResidueScores(metrics={"plddt": {}}),
+                    residue_pair=ResiduePairScores(
+                        metrics={"pae": {oligo: [prediction.matrix]}},
+                        units={"pae": "angstrom"},
+                    ),
+                    artifacts=ScoreArtifacts(structures={oligo: pdb_path}),
+                )
                 before = prediction.structure.sequence(binder)
                 seen = set()
                 region = "low" if arm == "lopae" else "high"

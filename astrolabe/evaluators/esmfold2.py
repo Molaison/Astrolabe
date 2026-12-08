@@ -30,7 +30,13 @@ from astrolabe.evaluators.contract import (
     populated_input_fields,
 )
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
-from astrolabe.evaluators.scores import Scores
+from astrolabe.evaluators.scores import (
+    OverallScores,
+    PerResidueScores,
+    ResiduePairScores,
+    ScoreArtifacts,
+    Scores,
+)
 from astrolabe.evaluators.wrappers.esmfold2 import ESMFold2Runner
 from astrolabe.software_catalog import ESMFOLD2_MODEL_REVISIONS
 
@@ -330,15 +336,15 @@ class ESMFold2Evaluator(Evaluator):
 
             # One modified residue can comprise many native atom tokens.
             residue_plddt = _as_array(job.get("residue_plddt", job["plddt"]))
-            plddt[oligo_name] = float(job["plddt_mean"])
+            plddt[oligo_name] = Scores._maybe_scale_unit_interval_list([float(job["plddt_mean"])])
             if job.get("ptm") is not None:
-                ptm[oligo_name] = float(job["ptm"])
+                ptm[oligo_name] = [float(job["ptm"])]
             if job.get("iptm") is not None:
-                iptm[oligo_name] = float(job["iptm"])
+                iptm[oligo_name] = [float(job["iptm"])]
             if job.get("pae") is not None:
-                pae[oligo_name] = _as_array(job["pae"])
+                pae[oligo_name] = [_as_array(job["pae"])]
             if job.get("pde") is not None:
-                pde[oligo_name] = _as_array(job["pde"])
+                pde[oligo_name] = [_as_array(job["pde"])]
             if job.get("chain_ptm") is not None:
                 chain_pair_scores[oligo_name] = {"chain_ptm": [_as_array(job["chain_ptm"])]}
 
@@ -348,16 +354,51 @@ class ESMFold2Evaluator(Evaluator):
                 per_proto_scores[chain_id].append(residue_plddt[offset : offset + chain_len])
                 offset += chain_len
 
+        overall_metrics = {"plddt": plddt}
+        overall_units = {"plddt": "fraction"} if plddt else {}
+        if ptm:
+            overall_metrics["ptm"] = ptm
+            overall_units["ptm"] = "fraction"
+        if iptm:
+            overall_metrics["iptm"] = iptm
+            overall_units["iptm"] = "fraction"
+        pair_metrics = {}
+        pair_units = {}
+        for metric_name, raw_map in (("pae", pae), ("pde", pde)):
+            overall_part = {}
+            pair_part = {}
+            for oligo, series in raw_map.items():
+                ranks = {np.ndim(v) for v in series if v is not None}
+                if ranks == {2}:
+                    pair_part[oligo] = series
+                else:
+                    overall_part[oligo] = series
+            if overall_part:
+                overall_metrics[metric_name] = overall_part
+                overall_units[metric_name] = "angstrom"
+            if pair_part:
+                pair_metrics[metric_name] = pair_part
+                pair_units[metric_name] = "angstrom"
+        protomer_plddt = {
+            proto: Scores._maybe_scale_unit_interval_list(values)
+            for proto, values in per_proto_scores.items()
+        }
         return Scores(
             names=names,
-            plddt=plddt,
-            complex_paths=complex_paths,
-            per_proto_scores=dict(per_proto_scores),
-            ptm=ptm or None,
-            iptm=iptm or None,
-            pae=pae or None,
-            pde=pde or None,
-            chain_pair_scores=chain_pair_scores or None,
+            overall=OverallScores(
+                metrics=overall_metrics,
+                units=overall_units,
+                chain_pair_metrics=chain_pair_scores or None,
+            ),
+            per_residue=PerResidueScores(
+                protomer_plddt=protomer_plddt,
+                units={"plddt": "fraction"} if protomer_plddt else {},
+            ),
+            residue_pair=ResiduePairScores(
+                metrics=pair_metrics,
+                units=pair_units,
+            ),
+            artifacts=ScoreArtifacts(structures=complex_paths),
         )
 
     def _evaluate_core_projected(self, inputs, runtime_config, *, sample_directory=None):

@@ -22,7 +22,13 @@ from astrolabe.evaluators.contract import (
     StatePrediction,
     UnsupportedCondition,
 )
-from astrolabe.evaluators.scores import Scores
+from astrolabe.evaluators.scores import (
+    OverallScores,
+    PerResidueScores,
+    ResiduePairScores,
+    ScoreArtifacts,
+    Scores,
+)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -180,7 +186,19 @@ class BioEmu2Evaluator(Evaluator):
     def prepare_output(self, output, inputs, runtime_config):
         # BioEmu2 does not supply AF-style confidence metrics. Missing keys make
         # confidence-based losses fail rather than inventing pLDDT or pTM.
-        return Scores(names=list(inputs), plddt={}, complex_paths=output)
+        names = list(inputs)
+        return Scores(
+            names=names,
+            overall=OverallScores(),
+            per_residue=PerResidueScores(metrics={"plddt": {}}),
+            residue_pair=ResiduePairScores(),
+            artifacts=ScoreArtifacts(structures=dict(output)),
+            availability={
+                (metric, name): "unsupported"
+                for name in names
+                for metric in ("plddt", "ptm", "iptm", "pae", "pde")
+            },
+        )
 
     def _evaluate_core_projected(self, inputs, runtime_config):
         scores = self.evaluate(inputs, runtime_config)

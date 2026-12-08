@@ -33,7 +33,13 @@ from astrolabe.evaluators.contract import (
 )
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
 from astrolabe.evaluators.utils import shutdown_model_handles
-from astrolabe.evaluators.scores import Scores
+from astrolabe.evaluators.scores import (
+    OverallScores,
+    PerResidueScores,
+    ResiduePairScores,
+    ScoreArtifacts,
+    Scores,
+)
 from astrolabe.core import global_config
 from rhofold.data.balstn import BLASTN
 from rhofold.model.rna_fm.data import get_rna_fm_token
@@ -159,16 +165,40 @@ class RhoFoldEvaluator(Evaluator):
                 path = original_model if original_model.is_file() else None
                 sample = SamplePrediction(key, path, tuple(metrics))
                 predictions.append(StatePrediction(oligo_name, (sample,), key))
+        names = list(inputs.keys())
+        overall_plddt = {}
+        per_residue_plddt = {}
+        protomer_plddt = {}
+        for oligo_name, values in plddt.items():
+            series = Scores._maybe_scale_unit_interval_list(
+                values if isinstance(values, list) else [values]
+            )
+            ranks = {np.ndim(value) for value in series if value is not None}
+            if ranks == {1}:
+                per_residue_plddt[oligo_name] = series
+                protomer_plddt[oligo_name] = series
+            else:
+                overall_plddt[oligo_name] = series
+                protomer_plddt[oligo_name] = [np.asarray(series, dtype=float)]
+        overall_metrics = {"plddt": overall_plddt} if overall_plddt else {}
+        overall_units = {"plddt": "fraction"} if overall_plddt else {}
+        per_residue_metrics = {"plddt": per_residue_plddt} if per_residue_plddt or not overall_plddt else {}
+        per_residue_units = {"plddt": "fraction"} if (per_residue_plddt or protomer_plddt) else {}
         scores = Scores(
-            names=list(inputs.keys()),
-            plddt=plddt,
-            ptm=None,
-            pae=None,
-            iptm=None,
-            per_proto_scores=plddt,
-            pde=None,
-            chain_pair_scores=None,
-            complex_paths=complex_paths,
+            names=names,
+            overall=OverallScores(metrics=overall_metrics, units=overall_units),
+            per_residue=PerResidueScores(
+                metrics=per_residue_metrics,
+                units=per_residue_units,
+                protomer_plddt=protomer_plddt or None,
+            ),
+            residue_pair=ResiduePairScores(),
+            artifacts=ScoreArtifacts(structures=complex_paths),
+            availability={
+                (metric, name): "unsupported"
+                for name in names
+                for metric in ("ptm", "iptm", "pae", "pde")
+            },
         )
         return (scores, tuple(predictions)) if core else scores
 

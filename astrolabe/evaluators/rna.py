@@ -308,7 +308,13 @@ class RnaEvaluator(Evaluator):
     def prepare_output(self, output, inputs, runtime_config=None):
         import numpy as np
 
-        from astrolabe.evaluators.scores import Scores
+        from astrolabe.evaluators.scores import (
+            OverallScores,
+            PerResidueScores,
+            ResiduePairScores,
+            ScoreArtifacts,
+            Scores,
+        )
 
         structures, confidence, per_proto = {}, {}, {}
         for name, item in output.items():
@@ -350,9 +356,34 @@ class RnaEvaluator(Evaluator):
             (root / "astrolabe_prediction.json").write_text(
                 json.dumps(receipt, indent=2) + "\n", encoding="utf-8"
             )
+        names = list(output)
+        scaled_confidence = {
+            name: Scores._maybe_scale_unit_interval_list(values)
+            for name, values in confidence.items()
+        }
+        scaled_per_proto = {
+            proto: Scores._maybe_scale_unit_interval_list(values)
+            for proto, values in per_proto.items()
+        }
+        availability = {
+            (metric, name): "unsupported"
+            for name in names
+            for metric in ("ptm", "iptm", "pae", "pde")
+        }
+        for name in names:
+            if name not in scaled_confidence:
+                availability[("plddt", name)] = "unsupported"
         return Scores(
-            names=list(output), plddt=confidence, complex_paths=structures,
-            per_proto_scores=per_proto or None,
+            names=names,
+            overall=OverallScores(),
+            per_residue=PerResidueScores(
+                metrics={"plddt": scaled_confidence},
+                units={"plddt": "fraction"} if (scaled_confidence or scaled_per_proto) else {},
+                protomer_plddt=scaled_per_proto or None,
+            ),
+            residue_pair=ResiduePairScores(),
+            artifacts=ScoreArtifacts(structures=structures),
+            availability=availability,
         )
 
     def _prepare_core_inputs(self, inputs, runtime_config):

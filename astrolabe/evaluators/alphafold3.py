@@ -50,7 +50,13 @@ from astrolabe.evaluators.contract import (
 )
 from astrolabe.evaluators.structure_output import project_structure, structure_directory
 from astrolabe.evaluators.utils import shutdown_model_handles
-from astrolabe.evaluators.scores import Scores
+from astrolabe.evaluators.scores import (
+    OverallScores,
+    PerResidueScores,
+    ResiduePairScores,
+    ScoreArtifacts,
+    Scores,
+)
 from astrolabe.evaluators.wrappers.alphafold3 import (
     BUCKETS,
     ResultsForSeed,
@@ -304,7 +310,13 @@ class AlphaFold3Evaluator(Evaluator):
                 output = request.run_function(prepared_inputs)
             with span("evaluator.prepare_output", backend=type(self).__name__):
                 if not archive_native_outputs:
-                    scores = Scores(names=list(prepared_inputs), plddt={}, complex_paths={})
+                    scores = Scores(
+                        names=list(prepared_inputs),
+                        overall=OverallScores(),
+                        per_residue=PerResidueScores(metrics={"plddt": {}}),
+                        residue_pair=ResiduePairScores(),
+                        artifacts=ScoreArtifacts(structures={}),
+                    )
                     predictions = request._confidence_samples(output, prepared_inputs, sample_directory)
                 elif include_predictions:
                     scores = request.prepare_output(
@@ -837,16 +849,76 @@ class AlphaFold3Evaluator(Evaluator):
             pae[oligo_name] = scores["inter_o_cross_scores"]["pae_xchain"]
             chain_pair_scores[oligo_name] = scores["chain_pair_scores"]
 
-        scores = Scores(
-            names=list(inputs.keys()),
-            plddt=plddt,
-            ptm=ptm,
-            pae=pae,
-            iptm=iptm,
-            per_proto_scores=per_proto_plddt,
-            pde=pde,
-            chain_pair_scores=chain_pair_scores,
-            complex_paths=complex_dump_paths,
+        def build_scores(
+            *,
+            plddt_map,
+            ptm_map,
+            iptm_map,
+            pae_map,
+            pde_map,
+            protomer_plddt_map,
+            chain_pair_map,
+            paths_map,
+        ) -> Scores:
+            overall_metrics = {}
+            overall_units = {}
+            pair_metrics = {}
+            pair_units = {}
+            if ptm_map:
+                overall_metrics["ptm"] = {
+                    k: (v if isinstance(v, list) else [v]) for k, v in ptm_map.items()
+                }
+                overall_units["ptm"] = "fraction"
+            if iptm_map:
+                overall_metrics["iptm"] = {
+                    k: (v if isinstance(v, list) else [v]) for k, v in iptm_map.items()
+                }
+                overall_units["iptm"] = "fraction"
+            for metric_name, raw_map in (("pae", pae_map), ("pde", pde_map)):
+                overall_part = {}
+                pair_part = {}
+                for oligo, raw_values in raw_map.items():
+                    series = raw_values if isinstance(raw_values, list) else [raw_values]
+                    ranks = {np.ndim(v) for v in series if v is not None}
+                    if ranks == {2}:
+                        pair_part[oligo] = series
+                    else:
+                        overall_part[oligo] = series
+                if overall_part:
+                    overall_metrics[metric_name] = overall_part
+                    overall_units[metric_name] = "angstrom"
+                if pair_part:
+                    pair_metrics[metric_name] = pair_part
+                    pair_units[metric_name] = "angstrom"
+            protomer_plddt = dict(protomer_plddt_map)
+            return Scores(
+                names=list(inputs.keys()),
+                overall=OverallScores(
+                    metrics=overall_metrics,
+                    units=overall_units,
+                    chain_pair_metrics=chain_pair_map or None,
+                ),
+                per_residue=PerResidueScores(
+                    metrics={"plddt": plddt_map},
+                    units={"plddt": "fraction"} if (plddt_map or protomer_plddt) else {},
+                    protomer_plddt=protomer_plddt,
+                ),
+                residue_pair=ResiduePairScores(
+                    metrics=pair_metrics,
+                    units=pair_units,
+                ),
+                artifacts=ScoreArtifacts(structures=paths_map),
+            )
+
+        scores = build_scores(
+            plddt_map=plddt,
+            ptm_map=ptm,
+            iptm_map=iptm,
+            pae_map=pae,
+            pde_map=pde,
+            protomer_plddt_map=per_proto_plddt,
+            chain_pair_map=chain_pair_scores,
+            paths_map=complex_dump_paths,
         )
         # The legacy sidecar reader cannot follow a main CIF after a durable
         # snapshot relocates it. Publish the *selected* sample's full PAE with
@@ -880,16 +952,15 @@ class AlphaFold3Evaluator(Evaluator):
             for key in sorted(common_keys):
                 payload = candidate_payloads[key]
                 candidates.append(
-                    Scores(
-                        names=list(inputs.keys()),
-                        plddt=payload["plddt"],
-                        ptm=payload["ptm"],
-                        pae=payload["pae"],
-                        iptm=payload["iptm"],
-                        per_proto_scores=dict(payload["per_proto_scores"]),
-                        pde=payload["pde"],
-                        chain_pair_scores=payload["chain_pair_scores"],
-                        complex_paths=payload["complex_paths"],
+                    build_scores(
+                        plddt_map=payload["plddt"],
+                        ptm_map=payload["ptm"],
+                        iptm_map=payload["iptm"],
+                        pae_map=payload["pae"],
+                        pde_map=payload["pde"],
+                        protomer_plddt_map=payload["per_proto_scores"],
+                        chain_pair_map=payload["chain_pair_scores"],
+                        paths_map=payload["complex_paths"],
                     )
                 )
             if candidates:

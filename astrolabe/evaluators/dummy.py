@@ -10,7 +10,13 @@ from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.evaluators.base import Evaluator
 from astrolabe.evaluators.contract import CoreExecution, CoreInputField, EvaluatorContract
-from astrolabe.evaluators.scores import Scores
+from astrolabe.evaluators.scores import (
+    OverallScores,
+    PerResidueScores,
+    ResiduePairScores,
+    ScoreArtifacts,
+    Scores,
+)
 
 
 class DummyEvaluator(Evaluator):
@@ -148,9 +154,14 @@ class DummyEvaluator(Evaluator):
                 length = int(protomer.length)
             except Exception:
                 length = len(getattr(protomer, "sequence", "")) or 1
-            per_proto_scores[proto_name] = np.full((length,), self._plddt, dtype=float)
+            per_proto_scores[proto_name] = Scores._maybe_scale_unit_interval_list(
+                [np.full((length,), self._plddt, dtype=float)]
+            )
 
-        plddt = {name: [self._plddt] for name in names}
+        plddt = {
+            name: Scores._maybe_scale_unit_interval_list([self._plddt])
+            for name in names
+        }
         complex_paths = {}
         for name in names:
             if self._write_structure:
@@ -161,11 +172,23 @@ class DummyEvaluator(Evaluator):
                 )
         # A score-only smoke result has no structure artifact. Path("") is the
         # current directory and cannot be persisted as a prediction sidecar.
+        # DummyEvaluator only synthesizes its configured pLDDT; pTM/ipTM/PAE/PDE
+        # are explicitly marked unsupported rather than fabricated as 0.0.
         return Scores(
             names=names,
-            plddt=plddt,
-            complex_paths=complex_paths,
-            per_proto_scores=per_proto_scores,
-            ptm={name: [0.0] for name in names},
-            iptm={name: [0.0] for name in names},
+            overall=OverallScores(
+                metrics={"plddt": plddt},
+                units={"plddt": "fraction"} if plddt else {},
+            ),
+            per_residue=PerResidueScores(
+                protomer_plddt=per_proto_scores,
+                units={"plddt": "fraction"} if per_proto_scores else {},
+            ),
+            residue_pair=ResiduePairScores(),
+            artifacts=ScoreArtifacts(structures=complex_paths),
+            availability={
+                (metric, name): "unsupported"
+                for name in names
+                for metric in ("ptm", "iptm", "pae", "pde")
+            },
         )
