@@ -13,7 +13,6 @@ from typing import Any, Iterable, Sequence
 import numpy as np
 from Bio.PDB import MMCIFParser, PDBIO, PDBParser
 
-from astrolabe.core import global_config
 from astrolabe.core.repeat_symmetry import (
     apply_transform,
     canonicalize_exact_cyclic_cn,
@@ -21,7 +20,7 @@ from astrolabe.core.repeat_symmetry import (
     kabsch_transform,
 )
 from astrolabe.hole_assets import hole_asset_options, require_hole_assets
-from astrolabe.losses.base import loss_registry
+from astrolabe.losses.base import loss_registry, resolve_loss_runtime_context
 
 
 DEFAULT_EFFECTIVE_RADIUS_CUTOFF = 4.0
@@ -536,8 +535,8 @@ def _write_channel_scan_summary(
     return output_path
 
 
-def _resolve_hole_executable(hole_executable: str | None) -> str:
-    configured = hole_executable or global_config.build_runtime_context().runtime_resources.hole_path
+def _resolve_hole_executable(hole_executable: str | None, *, runtime_context=None) -> str:
+    configured = hole_executable or resolve_loss_runtime_context(runtime_context).runtime_resources.hole_path
     if configured:
         name = str(configured)
         path = pathlib.Path(name).expanduser()
@@ -552,10 +551,10 @@ def _resolve_hole_executable(hole_executable: str | None) -> str:
     )
 
 
-def _resolve_hole_radius_file(hole_radius_file: str | None) -> str:
+def _resolve_hole_radius_file(hole_radius_file: str | None, *, runtime_context=None) -> str:
     if hole_radius_file:
         return str(pathlib.Path(str(hole_radius_file)).expanduser())
-    configured = global_config.build_runtime_context().runtime_resources.hole_radius_file
+    configured = resolve_loss_runtime_context(runtime_context).runtime_resources.hole_radius_file
     if configured:
         return str(pathlib.Path(str(configured)).expanduser())
     env_path = os.environ.get("GH_HOLE_RADIUS_FILE", "").strip()
@@ -760,11 +759,12 @@ def _resolve_path_param(
     return _as_path(value).expanduser().resolve()
 
 
-def _channel_hole_output_dir(oligo_name: str) -> pathlib.Path:
-    step = int(global_config.current_run_state.step or 0)
-    root = global_config.runtime_resources.raw_model_results_dir
+def _channel_hole_output_dir(oligo_name: str, *, runtime_context=None) -> pathlib.Path:
+    ctx = resolve_loss_runtime_context(runtime_context)
+    step = int(ctx.current_run_state.step or 0)
+    root = ctx.runtime_resources.raw_model_results_dir
     if root is None:
-        root = pathlib.Path(global_config.runtime_resources.out_dir) / "raw_model_results"
+        root = pathlib.Path(ctx.runtime_resources.out_dir) / "raw_model_results"
     return pathlib.Path(root).expanduser().resolve() / "channel_hole" / f"step_{step:03d}_{oligo_name}"
 
 
@@ -883,7 +883,7 @@ def _channel_hole_metrics_by_oligo(
 ) -> dict[str, dict[str, Any]]:
     from astrolabe.hole_scan import DIRECT_SCAN_DIRECTORY, bound_coordinate_scan
 
-    context = global_config.build_runtime_context()
+    context = resolve_loss_runtime_context()
     options = hole_asset_options(
         {"hole_executable": hole_executable, "hole_radius_file": hole_radius_file},
         {

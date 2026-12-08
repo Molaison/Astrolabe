@@ -7,7 +7,6 @@ from pathlib import Path
 import numpy as np
 import sys
 
-from astrolabe.core import global_config
 from astrolabe.core.binding_site import ChainPositions, parse_chain_positions
 from astrolabe.core.chain_resolution import (
     chain_ids_for_oligo,
@@ -16,7 +15,11 @@ from astrolabe.core.chain_resolution import (
 from astrolabe.evaluators.confidence_sidecar import resolve_af3_confidence_path
 from astrolabe.evaluators.scores import ScoreOrigin, confidence_scale, same_score_publication
 from astrolabe.loss_config import resolve_confidence_selectors
-from astrolabe.losses.base import loss_registry, scoped_score_observations
+from astrolabe.losses.base import (
+    loss_registry,
+    resolve_loss_runtime_context,
+    scoped_score_observations,
+)
 from astrolabe.losses.sample_confidence import selected_sample_confidence
 from astrolabe.losses.utils import pae_residue_aggregation
 from astrolabe.selectors.spec import SAMPLE
@@ -44,7 +47,7 @@ def _selected_confidence(eval_result, metric, selector, *, rank, selector_contex
 
     context = selector_context
     if context is None:
-        context = SelectionContext.from_evaluation(eval_result, global_config.design_state.protomers)
+        context = SelectionContext.from_evaluation(eval_result, resolve_loss_runtime_context().protomers)
     selected = select(selector, context, ligand_atoms=False).sites
     scores = {}
     for name in eval_result.names:
@@ -97,7 +100,7 @@ def _pair_confidence(
         selectors = (specs["selector"],) * 2 if "selector" in specs else (specs["left"], specs["right"])
         scores = selected_sample_confidence(
             eval_result, metric, selectors,
-            protomers=selector_protomers if selector_protomers is not None else global_config.design_state.protomers,
+            protomers=selector_protomers if selector_protomers is not None else resolve_loss_runtime_context().protomers,
         )
         return {name: score / normalize_factor for name, score in scores.items()}
     if specs:
@@ -147,7 +150,7 @@ def plddt(eval_result, selector=None, *, selector_mode=None, selector_context=No
     if source == SAMPLE:
         return selected_sample_confidence(
             eval_result, "plddt", (specs["selector"],),
-            protomers=selector_protomers if selector_protomers is not None else global_config.design_state.protomers,
+            protomers=selector_protomers if selector_protomers is not None else resolve_loss_runtime_context().protomers,
         )
     if specs:
         return _selected_confidence(
@@ -162,13 +165,12 @@ def iptm(eval_result):
     return {name: eval_result.confidence.mean("iptm", name) for name in eval_result.names}
 
 
-def _infer_binder_selector_for_oligo(oligo_name: str) -> str | None:
+def _infer_binder_selector_for_oligo(oligo_name: str, *, runtime_context=None) -> str | None:
     try:
         from astrolabe.core.binding_site import parse_binding_site
-        from astrolabe.core import global_config
 
         spec = parse_binding_site(
-            global_config.input_factory.binding_site,
+            resolve_loss_runtime_context(runtime_context).input_factory.binding_site,
             oligo_name=oligo_name,
         )
         if spec is not None:
@@ -339,7 +341,7 @@ def binder_iptm(eval_result, binder_chain: str | None = None):
 
     Notes:
       - This is a *complex* metric; binder-only single-chain folds do not define an interface.
-      - If binder_chain is not provided, we try to infer it from global_config.input_factory.binding_site (binder.chain).
+      - If binder_chain is not provided, we try to infer it from input_factory.binding_site (binder.chain).
     """
     scores: dict[str, float] = {}
     for oligo_name in eval_result.names:
@@ -583,12 +585,13 @@ def _stack_pae_matrices(value) -> list[np.ndarray]:
     return out
 
 
-def _maybe_get_global_config_value(name: str):
+def _maybe_get_runtime_value(name: str, *, runtime_context=None):
     try:
+        ctx = resolve_loss_runtime_context(runtime_context)
         if name == "raw_model_results_dir":
-            return global_config.runtime_resources.raw_model_results_dir
+            return ctx.runtime_resources.raw_model_results_dir
         if name == "step":
-            return global_config.current_run_state.step
+            return ctx.current_run_state.step
         raise KeyError(name)
     except (AttributeError, RuntimeError, KeyError):
         return None
@@ -599,8 +602,8 @@ def _load_af3_residue_level_pae_matrices(
 ) -> list[np.ndarray]:
     if structure_path is None or not Path(structure_path).name.endswith("_model.cif"):
         return []
-    raw_model_results_dir = _maybe_get_global_config_value("raw_model_results_dir")
-    step_value = _maybe_get_global_config_value("step")
+    raw_model_results_dir = _maybe_get_runtime_value("raw_model_results_dir")
+    step_value = _maybe_get_runtime_value("step")
     step_value = 0 if step_value is None else int(step_value)
     identifier = f"step_{step_value:03d}_{oligo_name}"
     confidence_path = resolve_af3_confidence_path(

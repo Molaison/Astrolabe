@@ -35,9 +35,8 @@ from astrolabe.core.chain_resolution import (
     resolve_single_chain_id,
 )
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
-from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import ProtomerTypes
-from astrolabe.losses.base import loss_registry
+from astrolabe.losses.base import loss_registry, resolve_loss_runtime_context
 from astrolabe.utils.file_parser import parse_mmcif, parse_pdb
 from astrolabe.utils.mmcif_fallback import (
     ensure_centered_pdb_fallback,
@@ -600,11 +599,12 @@ def _normalize_ligand_targets(
         return set(), set()
     if isinstance(ligand_targets, str):
         ligand_targets = [ligand_targets]
+    protomers = resolve_loss_runtime_context().protomers
     proto_targets = set()
     chain_targets = set()
     for target in ligand_targets:
         token = str(target).strip()
-        if token in global_config.design_state.protomers:
+        if token in protomers:
             proto_targets.add(token)
         else:
             chain_targets.add(token)
@@ -616,6 +616,7 @@ def _resolve_ligand_chains(
     ligand_targets: str | Sequence[str] | None = None,
 ) -> tuple[list[tuple[str, str]], dict[str, list[str]]]:
     proto_targets, chain_targets = _normalize_ligand_targets(ligand_targets)
+    protomers = resolve_loss_runtime_context().protomers
     prot2chain = _protomer_chain_map(oligo_name)
     forced_chain_targets = {
         chain_id
@@ -625,7 +626,7 @@ def _resolve_ligand_chains(
     ligands: list[tuple[str, str]] = []
     seen = set()
     for proto, chain_ids in prot2chain.items():
-        protomer = global_config.design_state.protomers.get(proto)
+        protomer = protomers.get(proto)
         if protomer is None:
             continue
         default_ligand = protomer.type in LIGAND_TYPES
@@ -645,10 +646,11 @@ def _protomer_chain_map(oligo_name: str) -> dict[str, list[str]]:
 
 
 def _protein_chains_for_oligo(oligo_name: str) -> list[str]:
+    protomers = resolve_loss_runtime_context().protomers
     prot2chain = _protomer_chain_map(oligo_name)
     protein_chains: list[str] = []
     for proto, chain_ids in prot2chain.items():
-        protomer = global_config.design_state.protomers.get(proto)
+        protomer = protomers.get(proto)
         if protomer is None or protomer.type != ProtomerTypes.PROTEIN:
             continue
         protein_chains.extend(chain_ids)
@@ -890,9 +892,10 @@ def _resolve_dynamic_interface_chain_ids(
                     f"chains {sorted(available)} for oligo {oligo_name!r}."
                 )
     else:
+        protomers = resolve_loss_runtime_context().protomers
         chain_map = chain_to_protomer(oligo_name)
         for chain_id in chain_ids_for_oligo(oligo_name):
-            protomer = global_config.design_state.protomers.get(chain_map.get(chain_id))
+            protomer = protomers.get(chain_map.get(chain_id))
             if protomer is None or protomer.type in LIGAND_TYPES:
                 continue
             if chain_id in available and chain_id not in ligand_set:
@@ -2916,7 +2919,7 @@ def _hotspot_selector_values(
 ) -> dict[str, np.ndarray | None]:
     if not oligo_names:
         return {}
-    protomers = global_config.design_state.protomers
+    protomers = resolve_loss_runtime_context().protomers
     selectors: dict[str, np.ndarray | None] = {}
     for oligo_name in oligo_names:
         selector_parts = []
@@ -4021,14 +4024,15 @@ def ligand_protein_iptm(
         chain_ids_ordered = chain_ids_for_oligo(oligo_name)[: int(averaged_matrix.shape[0])]
         chain_index = {cid: idx for idx, cid in enumerate(chain_ids_ordered)}
         ligand_indices = [chain_index.get(chain) for _, chain in ligands]
+        protomers = resolve_loss_runtime_context().protomers
         chain2proto = chain_to_protomer(oligo_name)
         protein_indices = [
             chain_index[chain]
             for chain in chain_ids_ordered
             if chain in chain_index
             for proto in [chain2proto.get(chain)]
-            if global_config.design_state.protomers.get(proto)
-            and global_config.design_state.protomers[proto].type == ProtomerTypes.PROTEIN
+            if protomers.get(proto)
+            and protomers[proto].type == ProtomerTypes.PROTEIN
         ]
         pair_values = []
         for lig_idx in ligand_indices:
@@ -4184,7 +4188,7 @@ def validate_load_poses(complex_poses, structure_files):
 
 def _current_raw_model_extra_residue_params() -> tuple[tuple[str, float | None], ...]:
     try:
-        raw_dir = pathlib.Path(global_config.runtime_resources.out_dir) / "raw_model_results"
+        raw_dir = pathlib.Path(resolve_loss_runtime_context().runtime_resources.out_dir) / "raw_model_results"
     except RuntimeError:
         return ()
     params = []
@@ -4215,7 +4219,7 @@ def _load_pose_cached(
 ):
     _require_pyrosetta()
     try:
-        allow_mmcif_pdb_fallback = bool(global_config.runtime_resources.allow_mmcif_pdb_fallback)
+        allow_mmcif_pdb_fallback = bool(resolve_loss_runtime_context().runtime_resources.allow_mmcif_pdb_fallback)
     except RuntimeError:
         allow_mmcif_pdb_fallback = False
 

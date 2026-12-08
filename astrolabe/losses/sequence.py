@@ -3,9 +3,8 @@ from __future__ import annotations
 import itertools
 import re
 
-from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import ProtomerTypes
-from astrolabe.losses.base import loss_registry
+from astrolabe.losses.base import loss_registry, resolve_loss_runtime_context
 
 
 def _parse_included_protomers(
@@ -55,8 +54,8 @@ def _parse_residue_codes(residues: str) -> set[str]:
     return set(tokens)
 
 
-def _protein_sequence(protomer_name: str, *, loss_name: str) -> str:
-    protomer = global_config.design_state.protomers.get(protomer_name)
+def _protein_sequence(protomer_name: str, *, loss_name: str, runtime_context=None) -> str:
+    protomer = resolve_loss_runtime_context(runtime_context).protomers.get(protomer_name)
     if protomer is None:
         raise ValueError(
             f"{loss_name} unknown protomer: {protomer_name!r}"

@@ -27,8 +27,7 @@ from astrolabe.core.repeat_symmetry import (
     rotation_axis,
     unique_protomer_chain_map,
 )
-from astrolabe.core import global_config
-from astrolabe.losses.base import loss_registry
+from astrolabe.losses.base import loss_registry, resolve_loss_runtime_context
 from astrolabe.selectors.measurement import CoordinateSelection
 
 
@@ -104,11 +103,15 @@ def _ananas_group_arg(point_group: str | None, order: int | None, chain_count: i
     return f"{group.lower()}{resolved_order}"
 
 
-def _resolve_ananas_path(ananas_path: str | os.PathLike[str] | None = None) -> str:
+def _resolve_ananas_path(
+    ananas_path: str | os.PathLike[str] | None = None,
+    *,
+    runtime_context=None,
+) -> str:
     raw = None if ananas_path in (None, "") else str(ananas_path)
     if raw is None:
         try:
-            configured = global_config.runtime_resources.ananas_path
+            configured = resolve_loss_runtime_context(runtime_context).runtime_resources.ananas_path
         except RuntimeError:
             configured = None
         if configured not in (None, ""):
@@ -130,7 +133,7 @@ def _resolve_ananas_path(ananas_path: str | os.PathLike[str] | None = None) -> s
             return found
         raise FileNotFoundError(
             f"AnAnaS executable not found at {raw!r}. Set loss param `ananas_path` "
-            "or global_config.runtime_resources.ananas_path/GH_ANANAS to an executable path."
+            "or runtime_resources.ananas_path/GH_ANANAS to an executable path."
         )
 
     for candidate in ("AnAnaS", "ananas", "ananas-linux"):
@@ -139,7 +142,7 @@ def _resolve_ananas_path(ananas_path: str | os.PathLike[str] | None = None) -> s
             return found
     raise FileNotFoundError(
         "AnAnaS executable not found. Set loss param `ananas_path`, "
-        "global_config.runtime_resources.ananas_path, or GH_ANANAS."
+        "runtime_resources.ananas_path, or GH_ANANAS."
     )
 
 

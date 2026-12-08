@@ -6,9 +6,8 @@ import logging
 
 import numpy as np
 
-from astrolabe.core import global_config
 from astrolabe.loss_config import resolve_sample_loss_selectors
-from astrolabe.losses.base import loss_registry
+from astrolabe.losses.base import loss_registry, resolve_loss_runtime_context
 from astrolabe.losses.sample_confidence import (
     _axis_indices, _measurement_sites, _native_confidence, _polymer_sites_by_label,
     mean_sample_scores,
@@ -199,7 +198,7 @@ def contact_pae(
             return frozen
     return _selected_pair_pae(
         eval_result, "contact_pae", options,
-        protomers=global_config.design_state.protomers if selector_protomers is None else selector_protomers,
+        protomers=resolve_loss_runtime_context().protomers if selector_protomers is None else selector_protomers,
         alias=loss_alias,
     )
 
@@ -218,6 +217,6 @@ def interchain_pae(
     return _selected_pair_pae(
         eval_result, "interchain_pae",
         dict(left=left, right=right, direction=direction, reduction=reduction),
-        protomers=global_config.design_state.protomers if selector_protomers is None else selector_protomers,
+        protomers=resolve_loss_runtime_context().protomers if selector_protomers is None else selector_protomers,
         alias=loss_alias,
     )

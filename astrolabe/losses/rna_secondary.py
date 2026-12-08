@@ -24,9 +24,8 @@ import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import ProtomerTypes
-from astrolabe.losses.base import loss_registry
+from astrolabe.losses.base import loss_registry, resolve_loss_runtime_context
 from astrolabe.rna_secondary_backends import RNA_SECONDARY_MODULES, rna_secondary_backend
 
 
@@ -78,9 +77,10 @@ def _validate_structure(strands: tuple[str, ...], structure: str) -> None:
         raise ValueError("structure parentheses must be balanced.")
 
 
-def _resolve_targets(targets) -> tuple[_Target, ...]:
+def _resolve_targets(targets, *, runtime_context=None) -> tuple[_Target, ...]:
     if not isinstance(targets, Mapping) or not targets:
         raise ValueError("targets must be a non-empty ordered mapping of target names to specifications.")
+    protomers = resolve_loss_runtime_context(runtime_context).protomers
     resolved = []
     for name, spec in targets.items():
         if not isinstance(name, str) or not name or not isinstance(spec, Mapping):
@@ -92,9 +92,9 @@ def _resolve_targets(targets) -> tuple[_Target, ...]:
             raise ValueError(f"Target {name!r} strands must be an ordered list of protomer names.")
         sequences = []
         for protomer_name in occurrences:
-            if not isinstance(protomer_name, str) or protomer_name not in global_config.design_state.protomers:
+            if not isinstance(protomer_name, str) or protomer_name not in protomers:
                 raise ValueError(f"Target {name!r} has unknown RNA protomer {protomer_name!r}.")
-            protomer = global_config.design_state.protomers[protomer_name]
+            protomer = protomers[protomer_name]
             if getattr(protomer, "type", None) is not ProtomerTypes.RNA:
                 raise ValueError(f"Target {name!r} requires an RNA protomer, got {protomer_name!r}.")
             sequence = getattr(protomer, "mutated_sequence", None)

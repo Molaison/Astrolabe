@@ -16,9 +16,8 @@ from Bio.PDB.Polypeptide import is_aa
 from Bio.PDB import PDBIO, PDBParser, MMCIFParser, Select
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
 
-from astrolabe.core import global_config
 from astrolabe.loss_config import parse_tmscore_selector
-from astrolabe.losses.base import loss_registry
+from astrolabe.losses.base import loss_registry, resolve_loss_runtime_context
 from astrolabe.selectors.measurement import CoordinateSelection
 
 
@@ -218,7 +217,7 @@ def _dssp_list_from_biotite_geometry(file):
 def dssp_wrapper(file):
     """Compute DSSP string on structure."""
     file = str(file)
-    dssp_exec = global_config.runtime_resources.dssp_path
+    dssp_exec = resolve_loss_runtime_context().runtime_resources.dssp_path
     dssp_input = file
     dssp_tmp_file = None
     try:
@@ -272,7 +271,7 @@ def dssp_wrapper(file):
         logging.warning("Failed to create protein-only DSSP input for %s: %s", file, exc)
         dssp_input = file
 
-    dssp_exec = global_config.runtime_resources.dssp_path
+    dssp_exec = resolve_loss_runtime_context().runtime_resources.dssp_path
     dssp_candidates = []
     if dssp_exec:
         cand = str(dssp_exec)
@@ -307,7 +306,7 @@ def dssp_wrapper(file):
 
     if not dssp_bin:
         raise FileNotFoundError(
-            "DSSP executable not found. Install dssp/mkdssp or set global_config.runtime_resources.dssp_path."
+            "DSSP executable not found. Install dssp/mkdssp or set runtime_resources.dssp_path."
         )
 
     # mkdssp has a different CLI from classic DSSP; some builds don't support
@@ -412,9 +411,10 @@ def _protomer_sse_fraction_from_dssp_list(
     if sse_type not in ("E", "H", "L"):
         raise ValueError("sse_type must be one of 'E', 'H', or 'L'")
 
+    protomers = resolve_loss_runtime_context().protomers
     offset = 0
     for proto in oligo_name:
-        length = int(getattr(global_config.design_state.protomers.get(proto), "length", 0) or 0)
+        length = int(getattr(protomers.get(proto), "length", 0) or 0)
         if length <= 0:
             continue
         if proto == proto_name:
@@ -455,10 +455,11 @@ def _protomer_longest_sse_run_fractions_from_dssp_list(
     sse_type: str,
 ) -> list[float]:
     """Return longest-run fractions for every included protomer copy."""
+    protomers = resolve_loss_runtime_context().protomers
     fractions = []
     offset = 0
     for proto in oligo_name:
-        length = int(getattr(global_config.design_state.protomers.get(proto), "length", 0) or 0)
+        length = int(getattr(protomers.get(proto), "length", 0) or 0)
         if length <= 0:
             continue
         chunk = dssp_list[offset : offset + length]
@@ -545,7 +546,7 @@ def _parse_usalign_output(
 
 def _run_usalign(query_structure, reference_structure, force_alignment, *, multimer):
     try:
-        usalign_exec = global_config.runtime_resources.usalign_path
+        usalign_exec = resolve_loss_runtime_context().runtime_resources.usalign_path
     except Exception:
         usalign_exec = None
     usalign_exec = usalign_exec or "USalign"
@@ -787,7 +788,7 @@ def _resolve_tmscore_templates(template_files, template_file_alias):
             isinstance(alias, str) and alias.strip() for alias in aliases
         ):
             raise ValueError("tmscore template_file_alias requires a nonempty alias or list of aliases")
-        named_files = global_config.initializer_state.named_files or {}
+        named_files = resolve_loss_runtime_context().initializer_state.named_files or {}
         resolved: list[str] = []
         for alias in aliases:
             pf = named_files.get(alias)

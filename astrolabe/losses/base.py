@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import ast
+import contextlib
+import contextvars
 import copy
 import functools
 import hashlib
@@ -53,6 +55,99 @@ if TYPE_CHECKING:
 loss_registry = LossRegistry()
 logger = logging.getLogger(__name__)
 DYNAMIC_BINDING_SITE_LOSS = "dynamic_binding_site_allowed_min_dist"
+
+
+@dataclass(frozen=True)
+class LossRuntimeContext:
+    """Single runtime-state boundary for leaf loss modules in `astrolabe.losses`.
+
+    Every property resolves live from the bound `RuntimeContext` without caching
+    mutable run-state fields across steps.
+    """
+
+    runtime_context: Any
+
+    @classmethod
+    def from_runtime_context(cls, runtime_context=None) -> "LossRuntimeContext":
+        if isinstance(runtime_context, cls):
+            return runtime_context
+        if isinstance(runtime_context, global_config.RuntimeState):
+            return cls(global_config.build_runtime_context(runtime_context))
+        if runtime_context is not None:
+            return cls(runtime_context)
+        return cls(global_config.build_runtime_context())
+
+    @property
+    def run_id(self) -> str:
+        return self.runtime_context.run_id
+
+    @property
+    def design_state(self):
+        return self.runtime_context.design_state
+
+    @property
+    def protomers(self):
+        return self.runtime_context.design_state.protomers
+
+    @property
+    def runtime_resources(self):
+        return self.runtime_context.runtime_resources
+
+    @property
+    def current_run_state(self):
+        return self.runtime_context.current_run_state
+
+    @property
+    def input_factory(self):
+        return self.runtime_context.input_factory
+
+    @property
+    def initializer_state(self):
+        return self.runtime_context.initializer_state
+
+    @property
+    def components(self):
+        return self.runtime_context.components
+
+    @property
+    def selector_preparation(self):
+        return self.runtime_context.selector_preparation
+
+
+_ACTIVE_LOSS_RUNTIME_CONTEXT: contextvars.ContextVar[LossRuntimeContext | None] = (
+    contextvars.ContextVar("astrolabe_active_loss_runtime_context", default=None)
+)
+
+
+def resolve_loss_runtime_context(runtime_context=None) -> LossRuntimeContext:
+    """Resolve the active runtime context for loss modules.
+
+    Precedence:
+    1. Explicit `runtime_context` passed by the caller.
+    2. Scoped context bound via `use_loss_runtime_context(...)` (e.g. `LossEngine`).
+    3. Fresh `global_config.build_runtime_context()` for the active process run.
+    """
+    if runtime_context is not None:
+        return LossRuntimeContext.from_runtime_context(runtime_context)
+    active = _ACTIVE_LOSS_RUNTIME_CONTEXT.get()
+    if active is not None:
+        return active
+    return LossRuntimeContext.from_runtime_context()
+
+
+@contextlib.contextmanager
+def use_loss_runtime_context(runtime_context):
+    """Bind a scoped `LossRuntimeContext` for leaf losses in the current context."""
+    bound = (
+        None
+        if runtime_context is None
+        else LossRuntimeContext.from_runtime_context(runtime_context)
+    )
+    token = _ACTIVE_LOSS_RUNTIME_CONTEXT.set(bound)
+    try:
+        yield bound
+    finally:
+        _ACTIVE_LOSS_RUNTIME_CONTEXT.reset(token)
 
 
 @dataclass(frozen=True)
@@ -1148,9 +1243,10 @@ class LossEngine:
                 continue
             from astrolabe.losses.structure import snapshot_tmscore_templates
 
-            tmscore_templates.append((name, snapshot_tmscore_templates(
-                params.get("template_files"), params.get("template_file_alias"),
-            )))
+            with use_loss_runtime_context(self.runtime_context):
+                tmscore_templates.append((name, snapshot_tmscore_templates(
+                    params.get("template_files"), params.get("template_file_alias"),
+                )))
         return ScoreBinding(
             run_id=self.runtime_context.run_id,
             configuration=tuple(
@@ -1261,7 +1357,8 @@ class LossEngine:
                             )
                         call_params["selector_context"] = selector_context
                     try:
-                        scores = loss_func(this_eval_result, **call_params)
+                        with use_loss_runtime_context(self.runtime_context):
+                            scores = loss_func(this_eval_result, **call_params)
                     except ValueError as exc:
                         if not sample_loss:
                             raise

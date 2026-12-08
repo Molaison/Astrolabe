@@ -7,10 +7,9 @@ from typing import Iterable
 
 import numpy as np
 
-from astrolabe.core import global_config
 from astrolabe.core.binding_site import BindingSiteSpec, ChainPositions, parse_binding_site
 from astrolabe.core.chain_resolution import chain_ids_for_oligo, resolve_selector_chain_ids
-from astrolabe.losses.base import loss_registry
+from astrolabe.losses.base import loss_registry, resolve_loss_runtime_context
 from astrolabe.selectors.measurement import CoordinateSelection
 from astrolabe.selectors.selection import AtomName
 
@@ -153,9 +152,9 @@ def _min_distance_between_residue_sets(
     return _min_distance_between_coords(left_arr, right_arr)
 
 
-def _get_binding_site_spec(*, oligo_name: str) -> BindingSiteSpec:
+def _get_binding_site_spec(*, oligo_name: str, runtime_context=None) -> BindingSiteSpec:
     try:
-        raw = global_config.input_factory.binding_site
+        raw = resolve_loss_runtime_context(runtime_context).input_factory.binding_site
     except RuntimeError as exc:
         raise BindingSiteLossError(
             "binding_site losses require `binding_site` config, but it is not configured."
@@ -172,16 +171,16 @@ def _get_binding_site_spec(*, oligo_name: str) -> BindingSiteSpec:
     return spec
 
 
-def _get_dynamic_binding_site_config():
+def _get_dynamic_binding_site_config(runtime_context=None):
     try:
-        return global_config.current_run_state.dynamic_binding_site
+        return resolve_loss_runtime_context(runtime_context).current_run_state.dynamic_binding_site
     except RuntimeError:
         return None
 
 
-def _get_static_binding_site_config():
+def _get_static_binding_site_config(runtime_context=None):
     try:
-        return global_config.input_factory.binding_site
+        return resolve_loss_runtime_context(runtime_context).input_factory.binding_site
     except RuntimeError:
         return None
 

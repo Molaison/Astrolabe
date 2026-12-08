@@ -7,14 +7,13 @@ import pathlib
 
 import numpy as np
 
-from astrolabe.core import global_config
 from astrolabe.core.cyclization import (
     expand_cyclization_bonds_for_oligo,
     filter_expanded_bonds_for_encoding,
     parse_cyclization,
     resolve_cyclization_bond_specs,
 )
-from astrolabe.losses.base import loss_registry
+from astrolabe.losses.base import loss_registry, resolve_loss_runtime_context
 from astrolabe.selectors.measurement import CoordinateSelection
 
 
@@ -78,16 +77,17 @@ def _distance(index, atom1: tuple[str, int, str], atom2: tuple[str, int, str]) -
     return float(np.linalg.norm(p1 - p2))
 
 
-def _cyclization_context():
+def _cyclization_context(runtime_context=None):
+    ctx = resolve_loss_runtime_context(runtime_context)
     try:
-        cyc_cfg = global_config.input_factory.cyclization
+        cyc_cfg = ctx.input_factory.cyclization
     except Exception:
         cyc_cfg = None
     cyc_spec = parse_cyclization(cyc_cfg)
     if cyc_spec is None:
         return None, []
 
-    protomers = global_config.design_state.protomers or {}
+    protomers = ctx.protomers or {}
     protomer_lengths = {name: len(p.sequence) for name, p in protomers.items()}
     resolved_specs = resolve_cyclization_bond_specs(
         cyc_spec,
