@@ -9,7 +9,7 @@ from math import fsum, isfinite
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.evaluators.contract import (
     Axis, ConditionReceipt, CoordinateLabel, CoreEvaluation, EvaluationRequest, SampleKey,
     SamplePrediction, StatePrediction,
@@ -172,7 +172,7 @@ def publish_sample_confidence(core, folds, folding, plan, data, *, scores=None):
                 if state_queries:
                     digest = sha256(path.read_bytes()).hexdigest()
                 context = _sample_context(state.state, path, evidence.input,
-                                          global_config.design_state.protomers, {})
+                                          resolve_runtime_context().design_state.protomers, {})
             except (OSError, RuntimeError, ValueError) as error:
                 missing = str(error)
             metrics = []
@@ -446,7 +446,8 @@ def require_configured_sample_queries(scores, data, *, request_id, plan, frozen_
             try:
                 selected_sample_confidence(
                     view.filter_by_oligomer([query.state]), query.metric,
-                    tuple(asdict(spec) for spec in query.selectors), protomers=global_config.design_state.protomers,
+                    tuple(asdict(spec) for spec in query.selectors),
+                    protomers=resolve_runtime_context().design_state.protomers,
                 )
             except ValueError as error:
                 raise ValueError(f"Loss {alias!r}: {error}") from error

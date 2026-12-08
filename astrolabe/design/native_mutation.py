@@ -18,7 +18,7 @@ from pathlib import Path
 import threading
 from typing import Any, Callable, TYPE_CHECKING
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.profiling import span
 from astrolabe.mutators.rfd4_types import GenerationResult
 
@@ -264,7 +264,7 @@ class NativeMutationOperation(FunctionOperation[ProposeRequest, Proposals]):
                 raise UnsupportedMutationContext(
                     "complete variable-length proposals cannot be reconstructed by the substitution-only mutation context codec"
                 )
-            manager = global_config.design_state.segment_manager
+            manager = resolve_runtime_context().design_state.segment_manager
             if getattr(manager, "_pre_update_snapshot", None) is not None:
                 raise UnsupportedMutationContext(
                     "typed mutation context requires disabled pre-update stack"
@@ -434,10 +434,11 @@ class NativeMutationOperation(FunctionOperation[ProposeRequest, Proposals]):
         )
 
     def _scope_mapping(self) -> Mapping[str, Any]:
+        design_state = resolve_runtime_context().design_state
         if self.protomer_scope == "all":
-            protomers = global_config.design_state.protomers
+            protomers = design_state.protomers
         else:
-            protomers = global_config.design_state.mutable_protomers
+            protomers = design_state.mutable_protomers
         if not isinstance(protomers, Mapping) or not protomers:
             raise UnsupportedNativeMutation(
                 f"legacy {self.protomer_scope} protomer scope is unavailable or empty"
@@ -909,12 +910,13 @@ def execute_mutation_continuation(request: MutationStepRequest) -> Generator[Tra
 
     def invoke(mutator, slot):
         try:
+            runtime_context = resolve_runtime_context()
             if ordinary_proposals is not None:
                 return ordinary_proposals.mutate(
-                    mutator, global_config.design_state.mutable_protomers, evaluation_result, runtime_config,
-                    slot=slot, stage=getattr(global_config.components.stage_manager, 'current_stage', None), accepted_revision=accepted_revision,
+                    mutator, runtime_context.design_state.mutable_protomers, evaluation_result, runtime_config,
+                    slot=slot, stage=getattr(runtime_context.components.stage_manager, 'current_stage', None), accepted_revision=accepted_revision,
                 )
-            return mutator.mutate(global_config.design_state.mutable_protomers, evaluation_result, runtime_config)
+            return mutator.mutate(runtime_context.design_state.mutable_protomers, evaluation_result, runtime_config)
         except EmptyMutationSelection as skipped:
             runtime_config["mutator_skip_reason"] = skipped.reason
             return None
@@ -953,11 +955,12 @@ def execute_mutation_continuation(request: MutationStepRequest) -> Generator[Tra
     secondary_structure_by_proto = extract_secondary_structure_by_proto(evaluation_result)
     runtime_config["mutator_selector_score_contexts"] = []
     runtime_config.pop("mutator_stack_source_sequences", None)
-    manager = global_config.design_state.segment_manager
+    design_state = resolve_runtime_context().design_state
+    manager = design_state.segment_manager
     parent_segments = {manager.primary_names[key]: str(segment.sequence)
                        for key, segment in manager.unique_segments.items()}
     parent_sequences = {name: str(proto.sequence)
-                        for name, proto in global_config.design_state.protomers.items()}
+                        for name, proto in design_state.protomers.items()}
     sequence_provenance = MutationSequenceProvenance(manager)
     total_budget = current_mutation_count()
     alias_budgets = {mutator.alias: current_mutation_count(alias=mutator.alias,
@@ -1001,15 +1004,16 @@ def execute_mutation_continuation(request: MutationStepRequest) -> Generator[Tra
         runtime_config.pop("mutator_skip_reason", None)
         if max_entropy is not None:
             runtime_config["mutator_sampling_probabilities"] = {}
+        runtime_context = resolve_runtime_context()
         before_sequences = {
             name: protomer.mutated_sequence
-            for name, protomer in global_config.design_state.protomers.items()
+            for name, protomer in runtime_context.design_state.protomers.items()
         }
         with event_span(
             logger=logger,
             component="mutator",
             alias=getattr(mutator, "alias", getattr(mutator, "name", mutator.__class__.__name__)),
-            stage=getattr(global_config.components.stage_manager, 'current_stage', None),
+            stage=getattr(runtime_context.components.stage_manager, 'current_stage', None),
             step=step,
             detail=getattr(mutator, "name", mutator.__class__.__name__),
         ) as span:
@@ -1018,7 +1022,7 @@ def execute_mutation_continuation(request: MutationStepRequest) -> Generator[Tra
             budget = (proposal_allocation(mutator.alias, min(alias_budgets[mutator.alias],
                        max(0, total_budget - len(occupied)))) if protect_stack else nullcontext())
             with view as input_sequences, budget:
-                runtime_config["proposal_selector_protomers"] = global_config.design_state.protomers
+                runtime_config["proposal_selector_protomers"] = runtime_context.design_state.protomers
                 runtime_config["mutator_visible_upstream_sequences"] = (
                     input_sequences if show_previous and input_sequences != parent_sequences else None
                 )
@@ -1028,7 +1032,7 @@ def execute_mutation_continuation(request: MutationStepRequest) -> Generator[Tra
                 )
                 if eligible:
                     mutation_result = yield from mutator.mutate_continuation(
-                        global_config.design_state.mutable_protomers, evaluation_result, runtime_config,
+                        runtime_context.design_state.mutable_protomers, evaluation_result, runtime_config,
                     )
                 elif ordinary_proposals is not None:
                     # The prepared request is the native call. Its result is
@@ -1055,7 +1059,7 @@ def execute_mutation_continuation(request: MutationStepRequest) -> Generator[Tra
                 )
             sequence_constraints.extend(stack_reference_constraints(mutator))
             if exceeded_stack_reference_budget(
-                sequence_constraints, lambda binder: str(global_config.design_state.protomers[binder].mutated_sequence),
+                sequence_constraints, lambda binder: str(resolve_runtime_context().design_state.protomers[binder].mutated_sequence),
             ) is not None:
                 raise ValueError("Mutation stack exceeds the original-parent reference mutation budget.")
             from astrolabe.design.native_flow import native_generated_publication
@@ -1065,7 +1069,7 @@ def execute_mutation_continuation(request: MutationStepRequest) -> Generator[Tra
             generated_index = None
             if isinstance(mutation_result, GenerationResult):
                 generated_index = native_generated_publication(
-                    mutation_result, Path(global_config.runtime_resources.out_dir) / "generated_structures",
+                    mutation_result, Path(resolve_runtime_context().runtime_resources.out_dir) / "generated_structures",
                     attempt=attempt,
                 )
             if generated_index is not None:
@@ -1078,7 +1082,7 @@ def execute_mutation_continuation(request: MutationStepRequest) -> Generator[Tra
                 }
             after_sequences = {
                 name: protomer.mutated_sequence
-                for name, protomer in global_config.design_state.protomers.items()
+                for name, protomer in resolve_runtime_context().design_state.protomers.items()
             }
             mutation_summary = summarize_sequence_changes(
                 before_sequences,
@@ -1115,7 +1119,7 @@ def execute_mutation_continuation(request: MutationStepRequest) -> Generator[Tra
         if pre_update and index < len(mutators) - 1:
             sequence_provenance.apply(manager, pre_update=True, max_entropy=max_entropy)
             if getattr(mutator, "requires_pre_update_stack", False):
-                mutator._validate_input_contract(global_config.design_state.mutable_protomers)
+                mutator._validate_input_contract(resolve_runtime_context().design_state.mutable_protomers)
 
     if mutators and empty_selections == len(mutators):
         logger.warning("All Mutators at step %s have empty Position Selectors; no mutation was proposed.", step)
@@ -1125,5 +1129,5 @@ def execute_mutation_continuation(request: MutationStepRequest) -> Generator[Tra
 
 
 def finalize_mutation_stack(runtime_config: dict, accepted: bool) -> None:
-    global_config.design_state.segment_manager.finish_pre_update_step(accepted=bool(accepted))
+    resolve_runtime_context().design_state.segment_manager.finish_pre_update_step(accepted=bool(accepted))
     runtime_config.pop("mutator_stack_source_sequences", None)

@@ -16,7 +16,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.score_contributions import ScoreContribution
 
 from .native_mutation_state import (
@@ -586,16 +586,13 @@ def _apply_pending_mutations(
 
 
 def _set_decisions(decisions: Any) -> None:
-    try:
-        global_config.components.decisions = decisions
-    except (KeyError, RuntimeError):
-        global_config.components.decisions = decisions
+    resolve_runtime_context().components.decisions = decisions
 
 
 def _set_global_step(value: Any) -> int:
     if type(value) is not int or value < 0:
         raise ValueError("portable native step must be a non-negative integer")
-    global_config.current_run_state.step = value
+    resolve_runtime_context().current_run_state.step = value
     return value
 
 

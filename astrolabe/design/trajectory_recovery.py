@@ -16,7 +16,7 @@ import sys
 
 from omegaconf import OmegaConf
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.mutator_config import (
     ProposalBatchConfig, legacy_mutator_selectors,
     mutator_implementation, mutator_position_selector,
@@ -301,7 +301,7 @@ def _scientific_contract(args, run_module):
     config.pop("recovery", None)
     # Preserve ordering where it defines stage priority or the shared graph.
     order = [tuple(config.get(name, {})) for name in ("stages", "seqs")]
-    named_files = global_config.initializer_state.named_files
+    named_files = resolve_runtime_context().initializer_state.named_files
     files = {f"named/{name}": value.file_path for name, value in named_files.items()}
     weight_paths = {}
     for alias in args.mutator.enabled_aliases:
@@ -464,7 +464,7 @@ class DurableTrajectory:
                 result = self.data.get(initial["initializer_result"], _INITIALIZER_RESULT_CODEC)
             except (BlobUnavailable, FileNotFoundError) as error:
                 raise RecoveryDataUnavailable("initial trajectory result", error) from error
-            global_config.initializer_state.result = result
+            resolve_runtime_context().initializer_state.result = result
             prepared = replace(prepared, initializer_result=result)
         return run_module.load_pipeline_components(self.args, prepared)
 
@@ -524,13 +524,14 @@ class DurableTrajectory:
 
     def _bank_states(self):
         return {alias: processor.snapshot_trajectory_state(binding=self.identity.digest)
-                for alias, processor in global_config.components.predockers.items()}
+                for alias, processor in resolve_runtime_context().components.predockers.items()}
 
     def _restore_banks(self, states):
-        if states.keys() != global_config.components.predockers.keys():
+        predockers = resolve_runtime_context().components.predockers
+        if states.keys() != predockers.keys():
             raise ValueError("Checkpoint Predocker aliases differ from the current trajectory")
         for alias, state in states.items():
-            global_config.components.predockers[alias].restore_trajectory_state(state, binding=self.identity.digest)
+            predockers[alias].restore_trajectory_state(state, binding=self.identity.digest)
 
     def predocker(self, processor, scores, input_role):
         """Commit one processor's delivered structure and mutable bank in the same paid call."""
@@ -540,7 +541,7 @@ class DurableTrajectory:
         from .native_scores import NATIVE_STRUCTURE_BYTES_CODEC, snapshot_scores
 
         parent = snapshot_scores(scores, self.data)
-        site = global_config.current_run_state.dynamic_binding_site
+        site = resolve_runtime_context().current_run_state.dynamic_binding_site
         if hasattr(processor, "trajectory_assets"):
             asset = {role: file_reference(path) for role, path in processor.trajectory_assets().items()}
             asset["native_cpu_count"] = processor.num_cpu_cores
@@ -558,11 +559,11 @@ class DurableTrajectory:
             return {
                 "scores": snapshot_scores(result, self.data), "sidecars": sidecars,
                 "bank": processor.snapshot_trajectory_state(binding=self.identity.digest),
-                "site": global_config.current_run_state.dynamic_binding_site,
+                "site": resolve_runtime_context().current_run_state.dynamic_binding_site,
             }
 
         delivered = self._record("native_predocker", (
-            global_config.current_run_state.step, self.stages.current_stage, self.stages.execution_setting.evaluator,
+            resolve_runtime_context().current_run_state.step, self.stages.current_stage, self.stages.execution_setting.evaluator,
             processor.alias, input_role, parent, site, asset,
         ), transform, references=(parent,))
         for path, reference in delivered["sidecars"].items():
@@ -570,7 +571,7 @@ class DurableTrajectory:
                 raise ContractConflict(f"Predocker sidecar changed: {path}")
         result = self._restore_scores(delivered["scores"])
         processor.restore_trajectory_state(delivered["bank"], binding=self.identity.digest)
-        global_config.current_run_state.dynamic_binding_site = delivered["site"]
+        resolve_runtime_context().current_run_state.dynamic_binding_site = delivered["site"]
         return result
 
     def call(self, phase, function, args, kwargs):
@@ -589,7 +590,7 @@ class DurableTrajectory:
         from .native_prediction import FOLDING_INPUT_CODEC
         from .native_scores import snapshot_scores
 
-        journal = global_config.components.evaluation_journal
+        journal = resolve_runtime_context().components.evaluation_journal
         observations = observe_evaluation_inputs(inputs)
         conditions = {name: fold.conditions for name, fold in inputs.items() if fold.conditions}
         folding = self.data.put({
@@ -718,12 +719,13 @@ class DurableTrajectory:
         if request != _request_from_record(prepared["request"], request.structure_path):
             raise ContractConflict("RFD4 result belongs to a different prepared request")
         result, staged = mutator._decode_generated(request, generated)
+        runtime_context = resolve_runtime_context()
         sequences = {
-            name: staged[id(segment)][1] for name, segment in global_config.design_state.segments.items()
+            name: staged[id(segment)][1] for name, segment in runtime_context.design_state.segments.items()
             if id(segment) in staged
         }
         index = publish_generated_structure(
-            result, Path(global_config.runtime_resources.out_dir) / "generated_structures", attempt=attempt,
+            result, Path(runtime_context.runtime_resources.out_dir) / "generated_structures", attempt=attempt,
         )
         return self._bind_generated(result, sequences, seed=request.seed, attempt=attempt,
                                     index_path=index), generated.cache_hit
@@ -756,7 +758,7 @@ class DurableTrajectory:
         from astrolabe.evaluators.evidence import observe_evaluation_inputs
         from astrolabe.execution_audit import _json_value
 
-        journal = global_config.components.evaluation_journal
+        journal = resolve_runtime_context().components.evaluation_journal
         begin = len(journal.invocations)
 
         def produce():
@@ -835,13 +837,14 @@ class DurableTrajectory:
     def _mutator_states(self):
         return {
             alias: mutator.snapshot_state(binding=self.identity.digest).to_dict()
-            for alias, mutator in global_config.components.mutators.items()
+            for alias, mutator in resolve_runtime_context().components.mutators.items()
             if getattr(mutator, "proposal_kind", None) == "rfd4"
         }
 
     def _restore_mutators(self, states):
+        mutators = resolve_runtime_context().components.mutators
         for alias, state in states.items():
-            global_config.components.mutators[alias].restore_state(state, binding=self.identity.digest)
+            mutators[alias].restore_state(state, binding=self.identity.digest)
 
     def bind_generated_proposal(self, result, segment_sequences, *, seed, attempt, index_path):
         """Keep the published coordinates and the actual candidate in the same refill receipt."""
@@ -923,10 +926,11 @@ class DurableTrajectory:
         translated = _translate(self.stages, self.data)
         if translated.system != self.system:
             raise ValueError("Ordinary trajectory changed its declared topology")
-        journal = global_config.components.evaluation_journal
+        runtime_context = resolve_runtime_context()
+        journal = runtime_context.components.evaluation_journal
         state = {
             "candidate": translated.candidate,
-            "step": global_config.current_run_state.step,
+            "step": runtime_context.current_run_state.step,
             "stage": self.stages.current_stage, "last_stage": self.stages.last_stage,
             "stage_references": {
                 name: snapshot_scores(scores, self.data)
@@ -938,7 +942,7 @@ class DurableTrajectory:
                                     NUMERIC_TREE_CODEC),
             "generated_structure_records": self.runtime_config.get("generated_structure_records", {}),
             "banks": self._bank_states(),
-            "dynamic_binding_site": global_config.current_run_state.dynamic_binding_site,
+            "dynamic_binding_site": runtime_context.current_run_state.dynamic_binding_site,
             "mutators": self._mutator_states(),
             "audit": _json_value({name: getattr(journal, name) for name in (
                 "invocations", "transitions", "cache_reuses", "observation_errors",
@@ -982,22 +986,20 @@ class DurableTrajectory:
         current = (decisions.evaluation_results[record.last_accepted] if state["current"] == accepted
                    else self._restore_scores(state["current"]))
         stage_refs = {name: self._restore_scores(blob) for name, blob in state["stage_references"].items()}
+        runtime_context = resolve_runtime_context()
         self._restore_banks(state["banks"])
-        global_config.current_run_state.dynamic_binding_site = state["dynamic_binding_site"]
+        runtime_context.current_run_state.dynamic_binding_site = state["dynamic_binding_site"]
         self._restore_mutators(state["mutators"])
         generated = state.get("generated", {})
         self._verify_generated(generated)
         self._retained_generation = dict(generated)
         self.context.apply_candidate(parent.candidate, data=self.data)
-        global_config.current_run_state.step = state["step"]
+        runtime_context.current_run_state.step = state["step"]
         self.stages.restore_trajectory_stage(
             state["stage"], state["last_stage"], stage_refs,
             transition_gate=state.get("transition_gate"), restore_scores=self._restore_scores,
         )
-        if self.decisions is None:
-            global_config.components.decisions = decisions
-        else:
-            global_config.components.decisions = decisions
+        runtime_context.components.decisions = decisions
         self.decisions, self.current = decisions, current
         supply = read_numeric_tree(self.data, state["supply"])
         if self.supply is not None:
@@ -1008,7 +1010,7 @@ class DurableTrajectory:
         self.runtime_config.update(self._runtime_defaults)
         self.runtime_config["generated_structure_records"] = state["generated_structure_records"]
         for name, values in state["audit"].items():
-            setattr(global_config.components.evaluation_journal, name, values)
+            setattr(runtime_context.components.evaluation_journal, name, values)
         self._live = parent
 
     def root(self, candidate, runtime):
@@ -1043,11 +1045,12 @@ class DurableTrajectory:
         # Trial-local selector, mutation and gate scratch state is rebuilt by
         # its producer before the next consumer, rather than checkpointed.
         self._runtime_defaults = dict(runtime_config)
-        for processor in global_config.components.predockers.values():
+        runtime_context = resolve_runtime_context()
+        for processor in runtime_context.components.predockers.values():
             processor.seed_trajectory_bank(self.args.seed)
-        self.supply = None if _batch_settings(self.args.mutator) is None else global_config.components.proposal_supply
+        self.supply = None if _batch_settings(self.args.mutator) is None else runtime_context.components.proposal_supply
         if self.supply is None:
-            proposals = global_config.components.ordinary_mutation_proposals
+            proposals = runtime_context.components.ordinary_mutation_proposals
             proposals.journal = self
         if self.supply is not None and self.supply.prefetch is not None:
             self.supply.prefetch.journal = self.prefetch_journal
@@ -1059,7 +1062,7 @@ class DurableTrajectory:
         )
         self.decisions = self.current = None
         self.context = LegacyContext()
-        for mutator in global_config.components.mutators.values():
+        for mutator in runtime_context.components.mutators.values():
             declare = getattr(mutator, "declare_variable_topology", None)
             if callable(declare):
                 declare()
@@ -1068,7 +1071,7 @@ class DurableTrajectory:
         if any(domain.length_bounds is not None for domain in self.system.domains):
             from astrolabe.mutators.rfd4 import RFD4Mutator
 
-            mutators = tuple(global_config.components.mutators.values())
+            mutators = tuple(runtime_context.components.mutators.values())
             if len(mutators) != 1 or not isinstance(mutators[0], RFD4Mutator):
                 raise ValueError("Ordinary variable-length recovery requires an exclusive RFD4 Mutator")
         policy = AcceptedSuccessorPolicy(rounds=max(0, int(self.args.steps) - 1), seed=int(self.args.seed))

@@ -8,7 +8,7 @@ from filelock import FileLock
 from omegaconf import DictConfig, OmegaConf, open_dict
 
 from astrolabe.evaluators.backend_catalog import normalize_initializer_mode
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.protomer_config_parser import register_files
 from astrolabe.evaluators.aggregation import evaluator_aliases
 from astrolabe import run_config_lifecycle
@@ -457,10 +457,11 @@ def parse_arguments(
         )
     else:
         register_files({})
+    runtime_resources = resolve_runtime_context().runtime_resources
     if os.getenv("DEBUG") == "1" or args.debug:
-        global_config.runtime_resources.is_debug = True
+        runtime_resources.is_debug = True
     else:
-        global_config.runtime_resources.is_debug = False
+        runtime_resources.is_debug = False
 
     if args.types is None:
         args.types = {key: "p" for key in args.seqs.keys()}

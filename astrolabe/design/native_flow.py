@@ -32,7 +32,7 @@ from .types import (
 )
 
 from astrolabe.evaluators.scores import Scores
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.design.decision_maker import Decisions
 from astrolabe.losses.base import LossEngine
 from astrolabe.stage_manager import StageManager
@@ -306,11 +306,12 @@ class NativeFlow:
         # the pending sequence. Apply those assignments to the same System.
         assignments = {row.variable: row.value for row in translated.candidate.assignments}
         pending = []
+        segments = resolve_runtime_context().design_state.segments
         for variable in translated.variables:
             value = assignments[variable.identity]
             if value.kind == "chemical":
                 continue
-            segment = global_config.design_state.segments[variable.segment_name]
+            segment = segments[variable.segment_name]
             tokens = tuple(segment.mutated_sequence)
             if tokens != value.tokens:
                 from .types import Assignment
@@ -550,7 +551,7 @@ class NativeStepResult:
 
 
 def _evaluation_journal():
-    return global_config.components.evaluation_journal
+    return resolve_runtime_context().components.evaluation_journal
 
 
 def _stage_entry(context, *, step, scores, decisions):
@@ -598,14 +599,15 @@ def initialize_optimization(request: NativeInitializationRequest) -> NativeIniti
     decisions = Decisions.create(
         initial_evaluation_result, runtime_config, loss_computer.compute_loss
     )
-    global_config.components.decisions = decisions
+    runtime_context = resolve_runtime_context()
+    runtime_context.components.decisions = decisions
     step0_reference_gate = runtime_config.get("reference_gate_result")
     if bool(getattr(step0_reference_gate, "gate_active", False)):
         if not bool(getattr(step0_reference_gate, "passed", False)):
             decisions.row_history[-1]["accepted"] = False
             decisions.row_history[-1]["note"] = "reference gate failed"
             decisions.reject_initial_assessment()
-            decisions.dump_results(global_config.runtime_resources.out_dir, incremental=True)
+            decisions.dump_results(runtime_context.runtime_resources.out_dir, incremental=True)
             raise ValueError(
                 "reference_selection step0 reference gate failed: "
                 f"reference_tmscore={getattr(step0_reference_gate, 'score', None)} "
@@ -614,17 +616,17 @@ def initialize_optimization(request: NativeInitializationRequest) -> NativeIniti
                 f"hotspot_threshold={getattr(step0_reference_gate, 'hotspot_threshold', None)} "
                 f"hotspot_passed={getattr(step0_reference_gate, 'hotspot_passed', None)}"
             )
-        decisions.dump_results(global_config.runtime_resources.out_dir, incremental=True)
+        decisions.dump_results(runtime_context.runtime_resources.out_dir, incremental=True)
 
     evaluation_result = initial_evaluation_result
-    global_config.current_run_state.step = 0
+    runtime_context.current_run_state.step = 0
     initial_stage_result = _stage_entry(context, step=0, scores=evaluation_result, decisions=decisions)
     if initial_stage_result is not None:
         evaluation_result = initial_stage_result
     runtime_config.pop("reference_gate_result", None)
 
     if int(args.steps) <= 1:
-        decisions.dump_results(global_config.runtime_resources.out_dir, incremental=False)
+        decisions.dump_results(resolve_runtime_context().runtime_resources.out_dir, incremental=False)
 
     return NativeInitializationResult(decisions, evaluation_result)
 
@@ -686,7 +688,7 @@ def decide_evaluated(request: NativeStepRequest) -> NativeStepResult:
                     target_result,
                 ),
                 dump_results=lambda: decisions.dump_results(
-                    global_config.runtime_resources.out_dir,
+                    resolve_runtime_context().runtime_resources.out_dir,
                     incremental=False,
                 ),
             )
@@ -751,7 +753,7 @@ def advance_optimization(request: NativeStepRequest) -> NativeStepResult:
             stage_name=getattr(stage_manager, "current_stage", None),
         )
     )
-    global_config.current_run_state.step = step
+    resolve_runtime_context().current_run_state.step = step
     mutation_input_scores = (
         stage_manager.current_transition_input_scores
         if getattr(stage_manager, "transition_consistency_gate_context", None)
@@ -769,7 +771,7 @@ def advance_optimization(request: NativeStepRequest) -> NativeStepResult:
     preceding_stage = stage_manager.current_stage
     try:
         if getattr(getattr(args, "mutator", None), "proposal_batch", None) is not None:
-            supply = global_config.components.proposal_supply
+            supply = resolve_runtime_context().components.proposal_supply
             runtime_config["generated_structure_records"] = {}
             runtime_config["mutator_selector_score_contexts"] = []
             runtime_config.pop("vdm_pair_roles", None)
@@ -779,7 +781,7 @@ def advance_optimization(request: NativeStepRequest) -> NativeStepResult:
                 step=step, accepted_revision=decisions.last_accepted,
             )
         else:
-            ordinary_proposals = global_config.build_runtime_context().components.ordinary_mutation_proposals
+            ordinary_proposals = resolve_runtime_context().components.ordinary_mutation_proposals
             rejection = execute_mutation(MutationStepRequest(
                 stage_manager.current_mutators, mutation_input_scores, runtime_config, step,
                 cooperative=False, record_rejection=True, ordinary_proposals=ordinary_proposals,
@@ -823,7 +825,7 @@ def advance_optimization(request: NativeStepRequest) -> NativeStepResult:
 
     except BaseException:
         if supply is not None:
-            global_config.design_state.segment_manager.clear_mutations()
+            resolve_runtime_context().design_state.segment_manager.clear_mutations()
             supply.invalidate()
         finalize_mutation_stack(runtime_config, accepted=False)
         raise
@@ -837,7 +839,7 @@ def advance_optimization(request: NativeStepRequest) -> NativeStepResult:
         if supply is not None:
             # A committed Decision already moved the accepted sequence and
             # removed its queue; clearing here cannot undo that commit.
-            global_config.design_state.segment_manager.clear_mutations()
+            resolve_runtime_context().design_state.segment_manager.clear_mutations()
             supply.invalidate()
         raise
     if supply is not None:

@@ -94,7 +94,7 @@ class NativeArchiveFreeNamedPAEPredictionOperation(
     # Add the archive policy to the base manifest before the named prepare
     # installs the normalized plan on the issued request.
     def invoke(self, prepared) -> Evidence:
-        from astrolabe.core import global_config
+        from astrolabe.core.runtime_context import resolve_runtime_context
         from astrolabe.evaluators.alphafold3 import AlphaFold3Evaluator
 
         request = prepared.request
@@ -118,7 +118,9 @@ class NativeArchiveFreeNamedPAEPredictionOperation(
                     or len(core.scores.names) != len(folds) or set(core.scores.names) != set(folds)):
                 raise ValueError("AF3 Core reply does not match the issued request")
             states = _freeze_states(data, folds, plan, core)
-            rows = _freeze_named_contacts(request.contact_pae, folds, core, global_config.design_state.protomers)
+            rows = _freeze_named_contacts(
+                request.contact_pae, folds, core, resolve_runtime_context().design_state.protomers
+            )
 
         raw = data.put(MatrixFreePredictionRaw(
             request_id, folding, runtime, _PLAN_VERSION, key_for((_PLAN_VERSION, plan)), states,
