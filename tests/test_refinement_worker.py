@@ -202,8 +202,25 @@ def test_root_import_rejects_invalid_evidence_before_prediction(import_source, t
     elif damage == "child":
         task["parent_id"] = 2
     elif damage in {"missing_blob", "corrupt_blob"}:
-        blob_path = owner.data._path_for(worker._blob(raw["raw_scores"]))
-        blob_path.unlink() if damage == "missing_blob" else blob_path.write_bytes(b"corrupt")
+        blob = worker._blob(raw["raw_scores"])
+        if owner.data._checkpoint_db is not None:
+            import sqlite3
+
+            with sqlite3.connect(owner.data._checkpoint_db) as conn:
+                if damage == "missing_blob":
+                    conn.execute(
+                        "DELETE FROM objects WHERE codec=? AND digest=?",
+                        (blob.codec, blob.identity.digest),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE objects SET payload=? WHERE codec=? AND digest=?",
+                        (b"corrupt", blob.codec, blob.identity.digest),
+                    )
+                conn.commit()
+        else:
+            blob_path = owner.data._path_for(blob)
+            blob_path.unlink() if damage == "missing_blob" else blob_path.write_bytes(b"corrupt")
     elif damage in {"missing_sidecar", "corrupt_sidecar"}:
         sidecar = Path(raw["sidecars"][0]["path"])
         sidecar.unlink() if damage == "missing_sidecar" else sidecar.write_bytes(b"corrupt")

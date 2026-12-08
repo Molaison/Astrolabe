@@ -1,8 +1,10 @@
 {
+  "astrolabe_root_loose_py_files": 105,
   "dead_modules_present": 0,
   "duplicate_trajectory_proposal_present": 1,
   "global_config_design_state_refs": 282,
-  "global_config_prod_files": 99,
+  "global_config_prod_files": 98,
+  "hidden_runtime_root_literals": 0,
   "legacy_module_importers": 19,
   "legacy_py_loc": 2244,
   "legacy_type_alias_prod_lines": 6,

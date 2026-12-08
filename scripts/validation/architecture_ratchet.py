@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import argparse
 import ast
+import io
 import json
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tokenize
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BASELINE_PATH = Path(__file__).resolve().with_name("ratchet_baseline.json")
@@ -166,11 +168,25 @@ def collect_metrics() -> tuple[dict[str, int], dict[str, list[str]]]:
         rel = _rel(path)
         text = path.read_text(encoding="utf-8", errors="replace")
         if rel not in hidden_root_owners:
-            tree = ast.parse(text, filename=str(path))
-            for node in ast.walk(tree):
-                if (isinstance(node, ast.Constant) and isinstance(node.value, str)
-                        and node.value in hidden_root_literals):
-                    hidden_runtime_roots.append(f"{rel}:{node.lineno}:{node.value}")
+            try:
+                tree = ast.parse(text, filename=str(path))
+            except SyntaxError:
+                if sys.version_info >= (3, 10):
+                    raise
+                for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+                    if tok.type != tokenize.STRING:
+                        continue
+                    try:
+                        val = ast.literal_eval(tok.string)
+                    except (SyntaxError, ValueError):
+                        continue
+                    if isinstance(val, str) and val in hidden_root_literals:
+                        hidden_runtime_roots.append(f"{rel}:{tok.start[0]}:{val}")
+            else:
+                for node in ast.walk(tree):
+                    if (isinstance(node, ast.Constant) and isinstance(node.value, str)
+                            and node.value in hidden_root_literals):
+                        hidden_runtime_roots.append(f"{rel}:{node.lineno}:{node.value}")
 
         if rel != "astrolabe/core/global_config.py" and re_gc.search(text):
             gc_files.append(rel)
@@ -232,6 +248,11 @@ def collect_metrics() -> tuple[dict[str, int], dict[str, list[str]]]:
     tracked = _tracked_files()
     junk_present = [name for name in ("=4,",) if name in tracked]
 
+    root_loose_py = sorted(
+        _rel(p) for p in (REPO_ROOT / "astrolabe").glob("*.py")
+        if p.name != "__init__.py"
+    )
+
     metrics = {
         "tracked_root_junk_files": len(junk_present),
         "dead_modules_present": len(dead_present),
@@ -255,6 +276,7 @@ def collect_metrics() -> tuple[dict[str, int], dict[str, list[str]]]:
         "global_config_design_state_refs": gc_design_state,
         "subprocess_popen_prod_files": len(popen_files),
         "hidden_runtime_root_literals": len(hidden_runtime_roots),
+        "astrolabe_root_loose_py_files": len(root_loose_py),
     }
 
     details["dead_modules_present"] = dead_present
@@ -264,6 +286,7 @@ def collect_metrics() -> tuple[dict[str, int], dict[str, list[str]]]:
     details["legacy_module_importers"] = legacy_importers
     details["mpnn_mutator_classes"] = mpnn_classes
     details["hidden_runtime_root_literals"] = hidden_runtime_roots
+    details["astrolabe_root_loose_py_files"] = root_loose_py
     return metrics, details
 
 
