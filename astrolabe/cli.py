@@ -2287,7 +2287,7 @@ def _add_aptamer_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _add_antibody_arguments(parser: argparse.ArgumentParser) -> None:
-    from astrolabe.af3_turboab_assets import SUBSETS
+    from astrolabe.evaluators.af3_turboab_assets import SUBSETS
 
     _add_common_one_shot_run_args(parser, task_name_required=False, out_dir_required=False)
     parser.add_argument("--binder-seq", required=False, help="Binder protomer statement for chain A (framework fixed with '+'; CDR/paratope mutable).")

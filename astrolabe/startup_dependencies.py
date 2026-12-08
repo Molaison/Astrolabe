@@ -223,7 +223,7 @@ def check_startup_dependencies(cfg: dict, *, timeout: float = 5.0) -> Path | Non
     through its environment binding and probed once per distinct path.
     """
     from astrolabe.ph_protocol import propka_python_path
-    from astrolabe.propka_runtime import probe_propka_python
+    from astrolabe.structure_processors.propka_runtime import probe_propka_python
     from astrolabe.rna_secondary_backends import RNA_SECONDARY_MODULES, selected_rna_secondary_backends
     from astrolabe.software_catalog import SOFTWARE
 

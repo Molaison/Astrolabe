@@ -261,7 +261,7 @@ def _validate_common_options(family, kind, cfg, root, *, allow_unresolved=False)
                 numeric('membrane_rounds', 1)
                 text('membrane_reference_chain')
         elif normalized == 'nemo':
-            from astrolabe.nemo_assets import option_errors
+            from astrolabe.mutators.nemo_assets import option_errors
 
             errors.extend(f'{root}.{error}' for error in option_errors(
                 cfg, allow_unresolved=allow_unresolved,
@@ -949,7 +949,7 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
             else:
                 asset(_MPNN_CHECKPOINTS[subtype], required=True)
         elif normalized_kind == 'nemo':
-            from astrolabe.nemo_assets import runtime_layout
+            from astrolabe.mutators.nemo_assets import runtime_layout
 
             runtime = asset('runtime_dir', required=True, kind='dir')
             asset('python_bin', required=True, executable=True, path_only=True)

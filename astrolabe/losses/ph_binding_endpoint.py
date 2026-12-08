@@ -208,7 +208,7 @@ def rosetta_endpoint_from_poses(poses, scorefxn, local_residues):
 
 def _run_worker(request, python_bin, evidence_dir=None):
     from contextlib import nullcontext
-    from astrolabe.propka_runtime import endpoint_worker_env
+    from astrolabe.structure_processors.propka_runtime import endpoint_worker_env
 
     kind = request["kind"]
     env = endpoint_worker_env(kind)

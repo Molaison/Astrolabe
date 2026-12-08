@@ -19,7 +19,7 @@ from astrolabe.core.repeat_symmetry import (
     cyclic_oligomer_atom_bundles,
     kabsch_transform,
 )
-from astrolabe.hole_assets import hole_asset_options, require_hole_assets
+from astrolabe.structure_processors.hole_assets import hole_asset_options, require_hole_assets
 from astrolabe.losses.base import loss_registry, resolve_loss_runtime_context
 
 
@@ -881,7 +881,7 @@ def _channel_hole_metrics_by_oligo(
     hole_executable: str | None = None,
     hole_radius_file: str | None = None,
 ) -> dict[str, dict[str, Any]]:
-    from astrolabe.hole_scan import DIRECT_SCAN_DIRECTORY, bound_coordinate_scan
+    from astrolabe.structure_processors.hole_scan import DIRECT_SCAN_DIRECTORY, bound_coordinate_scan
 
     context = resolve_loss_runtime_context()
     options = hole_asset_options(

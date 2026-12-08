@@ -1288,7 +1288,7 @@ def validate_startup_config(
     except ValueError as exc:
         raise StartupValidationError(f"Startup configuration errors:\n- {exc}") from exc
     if check_dependencies:
-        from astrolabe.hole_assets import direct_hole_requirements, require_hole_assets
+        from astrolabe.structure_processors.hole_assets import direct_hole_requirements, require_hole_assets
         from astrolabe.runtime_usage import selected_losses
         from astrolabe.startup_dependencies import (
             check_core_runtime_dependencies, check_selector_dependencies,

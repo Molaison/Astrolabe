@@ -13,7 +13,7 @@ from astrolabe.mutators.mpnn_common import (
     segment_use_counts,
 )
 from astrolabe.mutators.utils import prepare_exclude_sites
-from astrolabe.nemo_assets import ALPHABET
+from astrolabe.mutators.nemo_assets import ALPHABET
 
 
 class NeMOMutator(Mutator):

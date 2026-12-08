@@ -2026,7 +2026,7 @@ def _hole_install_selection(selection, command_deps, provided_env):
 def _prepare_turboab_databases(
     root: Path, databases: dict, *, clone_root: str | None, dry_run: bool,
 ) -> tuple[list[str], dict[str, str], list[Path]]:
-    from astrolabe.af3_turboab_assets import (
+    from astrolabe.evaluators.af3_turboab_assets import (
         DATABASE_ENV, PROTEIN_DATABASES, SUBSETS, TURBOAB_FASTAS, install_database, managed_database,
     )
     from astrolabe.evaluators.af3_turboab import resolve_databases
@@ -6622,7 +6622,7 @@ def main(argv: list[str] | None = None) -> int:
             if key == "GH_FPOCKET":
                 env_defaults["GH_FPOCKET"] = target
     if "propka" in selected_set and "GH_PROPKA_PYTHON" not in provided_env:
-        from astrolabe.propka_runtime import probe_propka_python
+        from astrolabe.structure_processors.propka_runtime import probe_propka_python
 
         python = Path(propka_site) if propka_site else root / "envs" / "propka" / "bin" / "python"
         if not args.dry_run:

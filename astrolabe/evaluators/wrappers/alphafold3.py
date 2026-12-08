@@ -769,7 +769,7 @@ def extract_plddt(atom_chains, atom_residues, atom_b_factors):
     return dict(per_chain)
 
 
-from astrolabe.af3_featurisation_settings import (
+from astrolabe.evaluators.af3_featurisation_settings import (
     _configure_refstructure_env,
     _configure_msa_env,
 )
@@ -783,7 +783,7 @@ def alphafold3_setup(config):
     _configure_msa_env(config)
     if af3_service_socket(getattr(config, "service_socket", None)):
         return RemoteModelRunner(config)
-    from astrolabe.af3_compilation import configure_compilation_cache
+    from astrolabe.evaluators.af3_compilation import configure_compilation_cache
 
     configure_compilation_cache(config)
     device_hint = configured_device_hint(config)

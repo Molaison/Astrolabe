@@ -1150,7 +1150,7 @@ def _setup_one_env(env_spec, ctx):
 
         sys.path.insert(0, str(REPO_ROOT))
         try:
-            from astrolabe.af3_turboab_assets import install_database, validate_existing_database
+            from astrolabe.evaluators.af3_turboab_assets import install_database, validate_existing_database
         finally:
             sys.path.pop(0)
         key = "af3_turboab_db_dir"

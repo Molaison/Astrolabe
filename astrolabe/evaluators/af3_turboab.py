@@ -8,7 +8,7 @@ import shutil
 from collections.abc import Mapping
 from pathlib import Path
 
-from astrolabe.af3_turboab_assets import DATABASE_ENV, PROTEIN_DATABASES, SUBSETS
+from astrolabe.evaluators.af3_turboab_assets import DATABASE_ENV, PROTEIN_DATABASES, SUBSETS
 
 
 @dataclasses.dataclass(frozen=True)

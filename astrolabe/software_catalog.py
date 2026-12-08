@@ -8,7 +8,7 @@ from graphlib import CycleError, TopologicalSorter
 import json
 from typing import Iterable
 
-from astrolabe.af3_turboab_assets import RELEASE, RELEASE_URL
+from astrolabe.evaluators.af3_turboab_assets import RELEASE, RELEASE_URL
 from astrolabe.rna_backend_catalog import RNA_BACKENDS
 
 

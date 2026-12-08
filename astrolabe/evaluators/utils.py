@@ -253,7 +253,7 @@ def _build_alphafold3_evaluator(
     from astrolabe.component_contracts import af3_service_socket
     from astrolabe.evaluators.alphafold3 import AlphaFold3Evaluator
     from astrolabe.evaluators.wrappers.alphafold3 import alphafold3_setup
-    from astrolabe.af3_featurisation_settings import featurisation_environment
+    from astrolabe.evaluators.af3_featurisation_settings import featurisation_environment
 
     af3_conf = _merge_conf_with_defaults(
         evaluator_conf, "alphafold3", term_conf, alias=alias

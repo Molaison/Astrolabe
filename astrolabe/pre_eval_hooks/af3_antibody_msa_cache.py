@@ -11,7 +11,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Mapping
 
-from astrolabe.af3_turboab_assets import TURBOAB_FASTAS
+from astrolabe.evaluators.af3_turboab_assets import TURBOAB_FASTAS
 from astrolabe.core.folding_input import (
     DnaChain,
     Input,

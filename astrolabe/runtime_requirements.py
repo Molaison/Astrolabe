@@ -13,7 +13,7 @@ from astrolabe.component_contracts import (
     PROTENIX_CONSTRAINT_CHECKPOINT_KEY, PROTENIX_CONSTRAINT_CHECKPOINT_REFERENCE,
     af3_service_socket, opendde_python_path, protenix_uses_constraint_checkpoint,
 )
-from astrolabe.hole_assets import DIRECT_HOLE_LOSSES, direct_hole_requirements
+from astrolabe.structure_processors.hole_assets import DIRECT_HOLE_LOSSES, direct_hole_requirements
 from astrolabe.loss_config import BINDCRAFT_DSSP_LOSSES, DSSP_LOSSES, TMSCORE_LOSSES, odesign_tmscore_cache
 from astrolabe.loss_metadata import pyrosetta_loss_types
 from astrolabe.ph_protocol import PROPKA_PYTHON_KEY, PROPKA_PYTHON_REFERENCE, propka_python_path

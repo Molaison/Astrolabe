@@ -17,7 +17,7 @@ from astrolabe.losses.channel_hole import (
     load_channel_scan_summary,
 )
 from astrolabe.selectors.base import PositionSelector
-from astrolabe.hole_scan import bound_selector_scan
+from astrolabe.structure_processors.hole_scan import bound_selector_scan
 from astrolabe.selectors.selection import SelectionContext
 from astrolabe.selectors.spec import SAMPLE
 from astrolabe.selectors.utils import resolve_selector_runtime

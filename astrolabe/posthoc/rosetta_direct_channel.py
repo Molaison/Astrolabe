@@ -826,7 +826,7 @@ def score_mutated_structure(
     hole_radius_file: str | None = None,
     screen_request: str | None = None,
 ) -> dict[str, object]:
-    from astrolabe.hole_scan import DIRECT_SCAN_DIRECTORY, bound_coordinate_scan
+    from astrolabe.structure_processors.hole_scan import DIRECT_SCAN_DIRECTORY, bound_coordinate_scan
     from astrolabe.losses.channel_hole import (
         DEFAULT_SOFTPLUS_RADIUS_TARGET,
         DEFAULT_SOFTPLUS_RADIUS_TEMPERATURE,

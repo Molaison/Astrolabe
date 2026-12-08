@@ -524,7 +524,7 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
                 kind = "executable"
             items.append(DoctorItem(key, str(path), exists, kind if exists else f"missing {kind}"))
 
-        from astrolabe.hole_assets import inspect_hole_asset
+        from astrolabe.structure_processors.hole_assets import inspect_hole_asset
 
         for requirement in req.get("required_hole_assets", ()):
             for field, asset in requirement["assets"].items():
@@ -567,7 +567,7 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
 
     if resolve:
         from astrolabe.ph_protocol import PROPKA_PYTHON_KEY
-        from astrolabe.propka_runtime import probe_propka_python
+        from astrolabe.structure_processors.propka_runtime import probe_propka_python
 
         for index, item in enumerate(items):
             if item.key == PROPKA_PYTHON_KEY and item.exists is True:

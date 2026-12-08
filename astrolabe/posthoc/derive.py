@@ -10,7 +10,7 @@ from typing import Any, Dict, Iterable, Optional, Tuple
 import numpy as np
 from omegaconf import OmegaConf
 
-from astrolabe.hole_scan import AmbiguousDirectScans, direct_step_metrics
+from astrolabe.structure_processors.hole_scan import AmbiguousDirectScans, direct_step_metrics
 
 
 _AF3_DIR_RE = re.compile(r"^step_(\d{3})_(.+)$")

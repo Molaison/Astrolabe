@@ -245,7 +245,7 @@ def runtime_command(root, argv, profile, environment=None, cwd=None):
         values[RESOURCE_SOCKET_ENV] = broker_socket
     # --no-home / HOME=/tmp must not turn the default JAX cache into an
     # ephemeral container path. Resolve and mount it on the host instead.
-    from astrolabe.af3_compilation import DEFAULT_CACHE_DIR
+    from astrolabe.evaluators.af3_compilation import DEFAULT_CACHE_DIR
 
     cache_directory = env.get(
         "JAX_COMPILATION_CACHE_DIR",

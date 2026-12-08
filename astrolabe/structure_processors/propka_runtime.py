@@ -22,7 +22,7 @@ def endpoint_worker_env(kind):
 def probe_propka_python(value=None):
     """Import the actual worker's dependencies with the selected interpreter before scoring."""
     python = propka_python_path(value)
-    worker = Path(__file__).resolve().parent / "losses" / "ph_binding_endpoint.py"
+    worker = Path(__file__).resolve().parent.parent / "losses" / "ph_binding_endpoint.py"
     with tempfile.TemporaryDirectory(prefix="astrolabe-propka-check-") as directory:
         try:
             result = subprocess.run([python, "-B", str(worker), "--check-propka"], cwd=directory,

@@ -25,7 +25,7 @@ from alphafold3.common.folding_input import ProteinChain
 from alphafold3.data import featurisation
 from astrolabe.core.cyclization import serialize_cyclic_relative_patches
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
-from astrolabe.af3_featurisation_settings import (
+from astrolabe.evaluators.af3_featurisation_settings import (
     featurisation_environment,
     msa_caching_enabled,
 )
@@ -106,7 +106,7 @@ class AlphaFold3Evaluator(Evaluator):
             self._turboab_msa = TurboAbMsa(turboab_settings(af3_conf, check_paths=True))
         # The request facade is a shallow copy and shares this immutable-row owner.
         self._msa_rows = MsaRowCache()
-        from astrolabe.af3_buckets import PREFERRED_BUCKETS
+        from astrolabe.evaluators.af3_buckets import PREFERRED_BUCKETS
 
         self._bucket_size = 40
         self._bucket_anchors = PREFERRED_BUCKETS
@@ -602,7 +602,7 @@ class AlphaFold3Evaluator(Evaluator):
         for oligo in inputs.keys():
             num_tokens = num_tokens_by_oligo.get(oligo)
             if self._bucket_size:
-                from astrolabe.af3_buckets import TokenBuckets
+                from astrolabe.evaluators.af3_buckets import TokenBuckets
 
                 buckets_by_oligo[oligo] = TokenBuckets(
                     width=self._bucket_size,
@@ -1051,7 +1051,7 @@ class AlphaFold3Evaluator(Evaluator):
         projected_bonds = kwargs.pop("projected_bonds", ())
         cyclic_chain_order = kwargs.pop("cyclic_chain_order", ())
         feature_masks = kwargs.pop("feature_masks", ())
-        from astrolabe.af3_buckets import TokenBuckets, install_bucket_dispatch
+        from astrolabe.evaluators.af3_buckets import TokenBuckets, install_bucket_dispatch
 
         if isinstance(buckets, TokenBuckets):
             install_bucket_dispatch(featurisation.pipeline)

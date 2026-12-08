@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import re
 
-from astrolabe.af3_turboab_assets import DATABASE_ENV
+from astrolabe.evaluators.af3_turboab_assets import DATABASE_ENV
 from astrolabe.backend_catalog import BACKENDS, get_backend, normalize_initializer_mode
 from astrolabe.ph_protocol import PROPKA_PYTHON_KEY
 from astrolabe.predocker_config import predocker_implementation
