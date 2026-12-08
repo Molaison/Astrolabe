@@ -11,7 +11,7 @@ from astrolabe.evaluators.scores import Scores
 from astrolabe.execution_audit import EvaluationJournal, build_execution_audit
 from astrolabe.decision_maker import Decisions
 from astrolabe.stage_manager import StageState
-from astrolabe.structure_start import ReferenceGateResult
+from astrolabe.reference_selection import ReferenceGateResult
 
 
 def scores(path='a.cif'):

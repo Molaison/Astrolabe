@@ -13,7 +13,7 @@ from astrolabe.evaluators.utils import StandardScores
 from astrolabe.losses.base import LossEngine
 from astrolabe.stage_manager import StageManager
 from astrolabe.stage_transition import compute_reference_consistency
-from astrolabe.structure_start import ReferenceGateResult
+from astrolabe.reference_selection import ReferenceGateResult
 from native_flow_test_support import _project as project_test_scores
 from native_flow_test_support import native_flow_test_projections
 
