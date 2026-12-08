@@ -16,6 +16,7 @@ from astrolabe.core import global_config
 __all__ = [
     "ActiveRuntimeContext",
     "_ACTIVE_RUNTIME_CONTEXT",
+    "reset_runtime_context",
     "resolve_runtime_context",
     "use_runtime_context",
 ]
@@ -116,10 +117,33 @@ class ActiveRuntimeContext:
     def get_owner(self, name: str):
         return self.runtime_context.get_owner(name)
 
+    def register_owner(self, name: str, owner: Any) -> None:
+        register = getattr(self.runtime_context, "register_owner", None)
+        if callable(register):
+            register(name, owner)
+            return
+        self.runtime_context.state.register_owner(name, owner)
+
 
 _ACTIVE_RUNTIME_CONTEXT: contextvars.ContextVar[ActiveRuntimeContext | None] = (
     contextvars.ContextVar("astrolabe_active_runtime_context", default=None)
 )
+
+
+def reset_runtime_context(runtime_context: Any = None) -> ActiveRuntimeContext:
+    """Reset the active process run state when falling back to process globals.
+
+    When an explicit ``runtime_context`` is passed or a scoped context is active
+    via ``use_runtime_context(...)``, returns that resolved context without
+    mutating process-global state.
+    """
+    if runtime_context is not None:
+        return ActiveRuntimeContext.from_runtime_context(runtime_context)
+    active = _ACTIVE_RUNTIME_CONTEXT.get()
+    if active is not None:
+        return active
+    global_config.reset()
+    return ActiveRuntimeContext.from_runtime_context()
 
 
 def resolve_runtime_context(runtime_context: Any = None) -> ActiveRuntimeContext:

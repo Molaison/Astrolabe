@@ -5,13 +5,13 @@ import tempfile
 import random
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, Optional
 from omegaconf import OmegaConf
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context, use_runtime_context
 from astrolabe.runtime_support import ResourceOwner
 from astrolabe.design.operations import OperationOwner
 from astrolabe.utils.log_events import event_span, log_event
@@ -79,33 +79,45 @@ class StructureProcessorRegistry(OperationOwner):
         return list(cls._registry.keys())
 
 
-def initialize_predockers(predocker_args, *, resource_owner: ResourceOwner | None = None):
+def initialize_predockers(
+    predocker_args,
+    *,
+    resource_owner: ResourceOwner | None = None,
+    runtime_context: Any = None,
+):
     owner = resource_owner if resource_owner is not None else ResourceOwner()
-    global_config.components.predockers = {}
+    components = resolve_runtime_context(runtime_context).components
+    components.predockers = {}
+    scope = (
+        use_runtime_context(runtime_context)
+        if runtime_context is not None
+        else nullcontext()
+    )
     try:
-        predocker_terms = predocker_args.get("predocker_terms") or {}
-        enabled = predocker_args.get("enabled_aliases")
-        if enabled is None:
-            enabled = list(predocker_terms)
-        planned = []
-        for alias in enabled:
-            config = predocker_terms.get(alias)
-            if config is None:
-                raise ValueError(f"Predocker alias {alias!r} is undefined or disabled")
-            merged = merge_predocker_config(predocker_args, config)
-            kwargs = OmegaConf.to_container(merged, resolve=True)
-            kind = str(kwargs.get("_type", "")).strip()
-            implementation = predocker_implementation(kind, kwargs)
-            validate_predocker_options(implementation, kwargs)
-            predocker_class = StructureProcessorRegistry.get(kind, options=kwargs)
-            planned.append((alias, predocker_class, kwargs))
-        for alias, predocker_class, kwargs in planned:
-            predocker = predocker_class(**kwargs)
-            owner.add(predocker, f"predockers.{alias}")
-            setattr(predocker, "alias", str(alias))
-            global_config.components.predockers[alias] = predocker
+        with scope:
+            predocker_terms = predocker_args.get("predocker_terms") or {}
+            enabled = predocker_args.get("enabled_aliases")
+            if enabled is None:
+                enabled = list(predocker_terms)
+            planned = []
+            for alias in enabled:
+                config = predocker_terms.get(alias)
+                if config is None:
+                    raise ValueError(f"Predocker alias {alias!r} is undefined or disabled")
+                merged = merge_predocker_config(predocker_args, config)
+                kwargs = OmegaConf.to_container(merged, resolve=True)
+                kind = str(kwargs.get("_type", "")).strip()
+                implementation = predocker_implementation(kind, kwargs)
+                validate_predocker_options(implementation, kwargs)
+                predocker_class = StructureProcessorRegistry.get(kind, options=kwargs)
+                planned.append((alias, predocker_class, kwargs))
+            for alias, predocker_class, kwargs in planned:
+                predocker = predocker_class(**kwargs)
+                owner.add(predocker, f"predockers.{alias}")
+                setattr(predocker, "alias", str(alias))
+                components.predockers[alias] = predocker
     except BaseException:
-        global_config.components.predockers.clear()
+        components.predockers.clear()
         while True:
             try:
                 owner.close()
@@ -116,27 +128,42 @@ def initialize_predockers(predocker_args, *, resource_owner: ResourceOwner | Non
 
 
 def run_nested_predocker_on_structures(
-    predocker_names, structures: Mapping[str, str | Path],
+    predocker_names,
+    structures: Mapping[str, str | Path],
+    *,
+    runtime_context: Any = None,
 ) -> dict[str, Path]:
     """Apply configured processors in order; both input and output are structures."""
-    return _transform_structure_chain(predocker_names, structures)[0]
+    return _transform_structure_chain(
+        predocker_names,
+        structures,
+        runtime_context=runtime_context,
+    )[0]
 
 
 def run_nested_predocker_on_structures_result(
-    predocker_names, structures: Mapping[str, str | Path],
+    predocker_names,
+    structures: Mapping[str, str | Path],
+    *,
+    runtime_context: Any = None,
 ) -> PredockerResult:
     """Return each assembly's ordered deliveries from the public structure chain."""
-    return _transform_structure_chain(predocker_names, structures)[1]
+    return _transform_structure_chain(
+        predocker_names,
+        structures,
+        runtime_context=runtime_context,
+    )[1]
 
 
-def _transform_structure_chain(predocker_names, structures):
+def _transform_structure_chain(predocker_names, structures, *, runtime_context: Any = None):
     paths = {assembly: Path(path) for assembly, path in structures.items()}
     if isinstance(predocker_names, str):
         predocker_names = [predocker_names]
+    predockers = resolve_runtime_context(runtime_context).components.predockers
     records = []
     for alias in predocker_names:
         try:
-            result = global_config.components.predockers[alias].transform_result(paths)
+            result = predockers[alias].transform_result(paths)
         except Exception as error:
             error.predocker_records = (*records, *getattr(error, "predocker_records", ()))
             raise
@@ -145,9 +172,9 @@ def _transform_structure_chain(predocker_names, structures):
     return paths, PredockerResult(tuple(records))
 
 
-def _current_stage_name() -> str | None:
+def _current_stage_name(runtime_context: Any = None) -> str | None:
     try:
-        stage_manager = global_config.components.stage_manager
+        stage_manager = resolve_runtime_context(runtime_context).components.stage_manager
     except RuntimeError:
         return None
     if stage_manager is None:
@@ -155,14 +182,20 @@ def _current_stage_name() -> str | None:
     return getattr(stage_manager, "current_stage", None)
 
 
-def _current_step() -> int | None:
+def _current_step(runtime_context: Any = None) -> int | None:
     try:
-        return global_config.current_run_state.step
+        return resolve_runtime_context(runtime_context).current_run_state.step
     except RuntimeError:
         return None
 
 
-def run_nested_predocker_on_scores(predocker_names, evaluation_scores, *, input_role="primary"):
+def run_nested_predocker_on_scores(
+    predocker_names,
+    evaluation_scores,
+    *,
+    input_role="primary",
+    runtime_context: Any = None,
+):
     """Compatibility projection; normal processors do not receive score arrays."""
     from astrolabe.mutators.structure_inputs import prepared_predocker_input
 
@@ -173,8 +206,9 @@ def run_nested_predocker_on_scores(predocker_names, evaluation_scores, *, input_
     verify_score_structure_inputs(scores, input_role=input_role)
     if isinstance(predocker_names, str):
         predocker_names = [predocker_names]
+    predockers = resolve_runtime_context(runtime_context).components.predockers
     for alias in predocker_names:
-        predocker = global_config.components.predockers[alias]
+        predocker = predockers[alias]
         try:
             from astrolabe.design.native_flow import native_predocker
 
@@ -260,6 +294,7 @@ class StructureProcessor(ABC):
     # Opt in only when calls on one parent cannot consume a changing candidate
     # bank or depend on the Trial step.
     supports_parent_batch_reuse = False
+    _runtime_context: Any = None
 
     def __init__(self, cache_enabled: bool = True, **kwargs):
         """
@@ -270,8 +305,10 @@ class StructureProcessor(ABC):
             out_dir: Output directory for debug mode
             cache_enabled: Whether to enable caching mechanism
         """
-        self.debug = global_config.runtime_resources.is_debug
-        self.out_dir = global_config.runtime_resources.out_dir
+        self._runtime_context = kwargs.get("runtime_context", None)
+        runtime_resources = resolve_runtime_context(self._runtime_context).runtime_resources
+        self.debug = runtime_resources.is_debug
+        self.out_dir = runtime_resources.out_dir
         self.cache_enabled = cache_enabled
         self._operation_dir: Path | None = None
         self._cache: Dict[str, Any] = {}
@@ -312,11 +349,12 @@ class StructureProcessor(ABC):
         return None
 
     def eval_condition(self) -> bool:
+        components = resolve_runtime_context(self._runtime_context).components
         eval_result = _PROPOSAL_SCORE_CONTEXT.get()
         if eval_result is None:
-            decisions = global_config.components.decisions
+            decisions = components.decisions
             eval_result = decisions.evaluation_results[decisions.last_accepted]
-        loss_computer = global_config.components.loss_computer
+        loss_computer = components.loss_computer
         score_context = getattr(loss_computer, "score_context", None)
         if callable(score_context):
             total_env = score_context(eval_result)
@@ -460,8 +498,8 @@ class StructureProcessor(ABC):
             logger=logger,
             component="predocker",
             alias=self._event_alias(),
-            stage=_current_stage_name(),
-            step=_current_step(),
+            stage=_current_stage_name(self._runtime_context),
+            step=_current_step(self._runtime_context),
             input=input_file,
         )
         with span:
@@ -473,8 +511,8 @@ class StructureProcessor(ABC):
                     event="predocker_condition",
                     component="predocker",
                     alias=self._event_alias(),
-                    stage=_current_stage_name(),
-                    step=_current_step(),
+                    stage=_current_stage_name(self._runtime_context),
+                    step=_current_step(self._runtime_context),
                     status="pass" if condition_met else "skip",
                     detail_level="debug",
                     detail=self._condition,
@@ -493,8 +531,8 @@ class StructureProcessor(ABC):
                 event="predocker_preprocess",
                 component="predocker",
                 alias=self._event_alias(),
-                stage=_current_stage_name(),
-                step=_current_step(),
+                stage=_current_stage_name(self._runtime_context),
+                step=_current_step(self._runtime_context),
                 status="success",
                 detail_level="debug",
                 artifact=input_file,
@@ -521,8 +559,8 @@ class StructureProcessor(ABC):
                     event="predocker_cache",
                     component="predocker",
                     alias=self._event_alias(),
-                    stage=_current_stage_name(),
-                    step=_current_step(),
+                    stage=_current_stage_name(self._runtime_context),
+                    step=_current_step(self._runtime_context),
                     status="cache_hit",
                     detail_level="debug",
                     detail=cache_key[:8],
@@ -537,8 +575,8 @@ class StructureProcessor(ABC):
                 event="predocker_cache",
                 component="predocker",
                 alias=self._event_alias(),
-                stage=_current_stage_name(),
-                step=_current_step(),
+                stage=_current_stage_name(self._runtime_context),
+                step=_current_step(self._runtime_context),
                 status="cache_miss",
                 detail_level="debug",
                 detail=cache_key[:8],
@@ -557,8 +595,8 @@ class StructureProcessor(ABC):
                 event="predocker_cache",
                 component="predocker",
                 alias=self._event_alias(),
-                stage=_current_stage_name(),
-                step=_current_step(),
+                stage=_current_stage_name(self._runtime_context),
+                step=_current_step(self._runtime_context),
                 status="cache_store",
                 detail_level="debug",
                 detail=cache_key[:8],

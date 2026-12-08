@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 from Bio.PDB import MMCIFParser, PDBIO, PDBParser
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.binding_site import (
     ChainPositions,
     parse_binding_site,
@@ -238,10 +238,12 @@ class HotspotReferenceAlignmentProcessor(StructureProcessor):
         return values
 
     def _score_context(self, evaluation_scores: Scores) -> Mapping[str, Any]:
-        loss_computer = global_config.components.loss_computer
+        loss_computer = resolve_runtime_context(
+            self._runtime_context
+        ).components.loss_computer
         if loss_computer is None:
             raise ValueError(
-                "hotspot_reference_align requires global_config.components.loss_computer "
+                "hotspot_reference_align requires runtime_context.components.loss_computer "
                 "to resolve configured hotspot score terms."
             )
         score_context = getattr(loss_computer, "score_context", None)
@@ -286,7 +288,7 @@ class HotspotReferenceAlignmentProcessor(StructureProcessor):
             return str(self.binder_chain)
         try:
             spec = parse_binding_site(
-                global_config.input_factory.binding_site,
+                resolve_runtime_context(self._runtime_context).input_factory.binding_site,
                 oligo_name=oligo,
             )
         except Exception:
@@ -410,6 +412,6 @@ class HotspotReferenceAlignmentProcessor(StructureProcessor):
 
     def _current_step(self) -> int:
         try:
-            return int(global_config.current_run_state.step)
+            return int(resolve_runtime_context(self._runtime_context).current_run_state.step)
         except Exception:
             return 0

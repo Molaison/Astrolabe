@@ -1,5 +1,5 @@
 """Predocker adapter for the shared, score-independent structure expression."""
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.config.structure_expressions import parse_structure_expression, resolve_structure_expression
 from astrolabe.structure_processors import StructureProcessor, register_structure_processor
 from astrolabe.structure_processors.delivery import StructureDelivery
@@ -22,8 +22,9 @@ class AlignmentProcessor(StructureProcessor):
             for assembly in invocation.paths:
                 invocation.skip(assembly, "condition_false")
             return
-        configured = global_config.build_runtime_context().initializer_state.named_files or {}
-        references = global_config.build_runtime_context().initializer_state.structure_references
+        initializer_state = resolve_runtime_context(self._runtime_context).initializer_state
+        configured = initializer_state.named_files or {}
+        references = initializer_state.structure_references
         named_files = (references.named_paths(configured) if references is not None
                        else {alias: getattr(value, "file_path", value) for alias, value in configured.items()})
         expression = self.expression

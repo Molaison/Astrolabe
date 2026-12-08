@@ -36,7 +36,7 @@ except Exception:  # pragma: no cover - optional dependency
     PDBQTWriterLegacy = None  # type: ignore[assignment]
     get_gpf_string = None  # type: ignore[assignment]
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.chain_resolution import chain_ids_for_oligo, chain_to_protomer
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.design.io import atomic_json
@@ -295,7 +295,7 @@ class AutoDockProcessorBase(StructureProcessor):
         chain_to_proto = chain_to_protomer(oligo_name)
         ordered_chain_ids = chain_ids_for_oligo(oligo_name)
         try:
-            protomers = global_config.design_state.protomers
+            protomers = resolve_runtime_context(self._runtime_context).protomers
         except RuntimeError as exc:
             raise ValueError(
                 f"Cannot infer ligand chain for oligo {oligo_name!r}: global protomers are unavailable"
@@ -397,7 +397,9 @@ class AutoDockProcessorBase(StructureProcessor):
             )
             return
         try:
-            step_value = int(global_config.current_run_state.step or 0)
+            step_value = int(
+                resolve_runtime_context(self._runtime_context).current_run_state.step or 0
+            )
         except Exception:
             step_value = 0
         payload = {
@@ -437,7 +439,9 @@ class AutoDockProcessorBase(StructureProcessor):
             )
             return
         try:
-            step_value = int(global_config.current_run_state.step or 0)
+            step_value = int(
+                resolve_runtime_context(self._runtime_context).current_run_state.step or 0
+            )
         except Exception:
             step_value = 0
         payload = {
@@ -1053,7 +1057,7 @@ class AutoDockProcessorBase(StructureProcessor):
             return explicit_sequence, "predocker.current_structure_sequence"
 
         try:
-            protomers = global_config.design_state.protomers
+            protomers = resolve_runtime_context(self._runtime_context).protomers
         except RuntimeError:
             protomers = {}
         proto_id = chain_id
@@ -1070,12 +1074,12 @@ class AutoDockProcessorBase(StructureProcessor):
                     reason="binding_site_unavailable",
                     details={
                         "current_chain_id": chain_id,
-                        "current_sequence_source": f"global_config.design_state.protomers[{proto_id!r}].sequence",
+                        "current_sequence_source": f"runtime_context.design_state.protomers[{proto_id!r}].sequence",
                         "current_sequence_length": len(protomer_sequence),
                         "current_polymer_residue_count": len(current_residues),
                     },
                 )
-            return protomer_sequence, f"global_config.design_state.protomers[{proto_id!r}].sequence"
+            return protomer_sequence, f"runtime_context.design_state.protomers[{proto_id!r}].sequence"
 
         return (
             self._sequence_from_residue_list(current_residues),

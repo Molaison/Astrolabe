@@ -21,7 +21,10 @@ from omegaconf.errors import OmegaConfBaseException
 
 from astrolabe.design.collection import Job, JobResult
 from astrolabe.design.fixed_list import FixedTask, run_fixed_task_list
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import (
+    reset_runtime_context,
+    resolve_runtime_context,
+)
 from astrolabe.core.binding_site import has_binding_site_config
 from astrolabe.core.nonstandard_residues import (
     NonstandardResidueDefinitions,
@@ -836,29 +839,34 @@ def _init_refold_global_config(
     cyclization: Any = None,
     nonstandard_aliases: Mapping[str, Mapping[str, Any]] | None = None,
     user_ccd: str | None = None,
-) -> None:
-    global_config.reset()
-    global_config.mutation_policy.excluded_amino_acids = []
-    global_config.input_factory.covalent_bonds = None
-    global_config.design_state.protomers = {}
-    global_config.design_state.segments = {}
-    global_config.design_state.mutable_protomers = {}
-    global_config.initializer_state.named_files = {}
-    global_config.design_state.segment_manager = SegmentManager()
-    global_config.decision_policy.initial_temperature = 0.0
-    global_config.runtime_resources.out_dir = Path(out_dir)
-    global_config.decision_policy.use_metropolis_acceptance = False
-    global_config.runtime_resources.enable_pyrosetta = False
-    global_config.runtime_resources.skip_complex_poses = True
-    global_config.input_factory.backend_constraint_ir = protenix_constraint
-    global_config.input_factory.binding_site = binding_site
-    global_config.current_run_state.dynamic_binding_site = None
-    global_config.input_factory.chai_restraints = chai_restraints
-    global_config.input_factory.cyclization = cyclization
-    global_config.nonstandard_residues = NonstandardResidueDefinitions.from_aliases_and_ccd(
-        dict(nonstandard_aliases or {}), user_ccd,
+    runtime_context: Any = None,
+) -> Any:
+    ctx = reset_runtime_context(runtime_context)
+    ctx.mutation_policy.excluded_amino_acids = []
+    ctx.input_factory.covalent_bonds = None
+    ctx.design_state.protomers = {}
+    ctx.design_state.segments = {}
+    ctx.design_state.mutable_protomers = {}
+    ctx.initializer_state.named_files = {}
+    ctx.design_state.segment_manager = SegmentManager()
+    ctx.decision_policy.initial_temperature = 0.0
+    ctx.runtime_resources.out_dir = Path(out_dir)
+    ctx.decision_policy.use_metropolis_acceptance = False
+    ctx.runtime_resources.enable_pyrosetta = False
+    ctx.runtime_resources.skip_complex_poses = True
+    ctx.input_factory.backend_constraint_ir = protenix_constraint
+    ctx.input_factory.binding_site = binding_site
+    ctx.current_run_state.dynamic_binding_site = None
+    ctx.input_factory.chai_restraints = chai_restraints
+    ctx.input_factory.cyclization = cyclization
+    ctx.register_owner(
+        "nonstandard_residues",
+        NonstandardResidueDefinitions.from_aliases_and_ccd(
+            dict(nonstandard_aliases or {}), user_ccd,
+        ),
     )
-    global_config.current_run_state.num_tokens = {}
+    ctx.current_run_state.num_tokens = {}
+    return ctx
 
 
 def _build_protomers(
@@ -866,7 +874,9 @@ def _build_protomers(
     seqs: Mapping[str, str],
     types: Mapping[str, str],
     homologies: Mapping[str, Any],
+    runtime_context: Any = None,
 ) -> None:
+    design_state = resolve_runtime_context(runtime_context).design_state
     for proto, seq in seqs.items():
         protomer = Protomer(
             proto,
@@ -874,9 +884,9 @@ def _build_protomers(
             types.get(proto, "protein"),
             homologies.get(proto),
         )
-        global_config.design_state.protomers[proto] = protomer
+        design_state.protomers[proto] = protomer
         if protomer.type in (ProtomerTypes.PROTEIN, ProtomerTypes.RNA, ProtomerTypes.DNA):
-            global_config.design_state.mutable_protomers[proto] = protomer
+            design_state.mutable_protomers[proto] = protomer
 
 
 def _load_eval_subcfg(cfg: Any, key: str, *, for_setup=False) -> Dict[str, Any]:
@@ -2251,7 +2261,7 @@ def run_refold(
         try:
             if payload.backend == "protenix":
                 tmp_out = payload.dst_run_dir / "_refold_tmp_protenix"
-                _init_refold_global_config(
+                ctx = _init_refold_global_config(
                     out_dir=tmp_out,
                     **payload.runtime_overrides,
                     **payload.input_context,
@@ -2260,8 +2270,9 @@ def run_refold(
                     seqs=payload.seqs,
                     types=payload.types,
                     homologies=payload.homologies,
+                    runtime_context=ctx,
                 )
-                global_config.current_run_state.step = payload.step
+                ctx.current_run_state.step = payload.step
                 inputs = construct_standard_input([payload.oligo], seed=payload.seed)
                 cache_key = _refold_backend_resource_key(
                     item=payload.item,
@@ -2298,7 +2309,7 @@ def run_refold(
                     sample_evidence=sample_evidence,
                 )
             elif payload.backend == "af3":
-                _init_refold_global_config(
+                ctx = _init_refold_global_config(
                     out_dir=payload.dst_run_dir,
                     **payload.runtime_overrides,
                     **payload.input_context,
@@ -2307,8 +2318,9 @@ def run_refold(
                     seqs=payload.seqs,
                     types=payload.types,
                     homologies=payload.homologies,
+                    runtime_context=ctx,
                 )
-                global_config.current_run_state.step = payload.step
+                ctx.current_run_state.step = payload.step
                 inputs = construct_standard_input([payload.oligo], seed=payload.seed)
                 cache_key = _refold_backend_resource_key(
                     item=payload.item,
@@ -2385,15 +2397,18 @@ def run_refold(
                     (scratch / "sequences").mkdir()
                 else:
                     evals, scratch = evals
-                _init_refold_global_config(
+                ctx = _init_refold_global_config(
                     out_dir=scratch,
                     **payload.runtime_overrides,
                     **payload.input_context,
                 )
                 _build_protomers(
-                    seqs=payload.seqs, types=payload.types, homologies=payload.homologies,
+                    seqs=payload.seqs,
+                    types=payload.types,
+                    homologies=payload.homologies,
+                    runtime_context=ctx,
                 )
-                global_config.current_run_state.step = payload.step
+                ctx.current_run_state.step = payload.step
                 inputs = construct_standard_input([payload.oligo], seed=payload.seed)
                 if evals is None:
                     evaluator_config = _refold_evaluator_config(payload.backend, payload.selected_config, payload.cfg)

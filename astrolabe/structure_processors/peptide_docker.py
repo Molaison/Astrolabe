@@ -12,7 +12,7 @@ import Bio.PDB
 from Bio.PDB import PDBIO
 from Bio.PDB.MMCIFParser import MMCIFParser
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.structure_processors import StructureProcessor
 from astrolabe.structure_processors.wrappers import RAPiDockRunner
 
@@ -187,19 +187,25 @@ def extract_oligomer_name_from_filename(input_file: str) -> str:
     return match.group(1)
 
 
-def create_hotspot_mask(oligo_name: str, hotspot_alias: str) -> np.ndarray:
+def create_hotspot_mask(
+    oligo_name: str,
+    hotspot_alias: str,
+    *,
+    runtime_context: Any = None,
+) -> np.ndarray:
     """Create boolean mask for hotspot residues."""
     try:
+        protomers = resolve_runtime_context(runtime_context).protomers
         hotspot_masks = []
 
         for protomer_id in oligo_name:
-            if protomer_id in global_config.design_state.protomers:
-                mask = global_config.design_state.protomers[protomer_id].select_residues_by_alias(
+            if protomer_id in protomers:
+                mask = protomers[protomer_id].select_residues_by_alias(
                     hotspot_alias
                 )
                 hotspot_masks.append(mask)
             else:
-                logging.warning(f"Protomer {protomer_id} not found in global config")
+                logging.warning(f"Protomer {protomer_id} not found in runtime context")
 
         if not hotspot_masks:
             raise PeptideDockingError(f"No valid protomers found for {oligo_name}")
@@ -230,7 +236,10 @@ class RAPiDockPeptideDockingProcessor(StructureProcessor):
         self.runner = RAPiDockRunner(kwargs)
 
         # Set output directory
-        self.output_dir = global_config.runtime_resources.out_dir / "predocker"
+        self.output_dir = (
+            resolve_runtime_context(self._runtime_context).runtime_resources.out_dir
+            / "predocker"
+        )
 
     def shutdown(self) -> None:
         """Release the existing runner using its idempotent shutdown contract."""
@@ -370,7 +379,11 @@ class RAPiDockPeptideDockingProcessor(StructureProcessor):
             merged_files.append(merged_file)
 
         # Calculate buried surface areas
-        hotspot_mask = create_hotspot_mask(oligo_name, self.hotspot)
+        hotspot_mask = create_hotspot_mask(
+            oligo_name,
+            self.hotspot,
+            runtime_context=self._runtime_context,
+        )
         sasa_scores = {}
 
         for merged_file in merged_files:

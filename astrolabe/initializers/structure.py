@@ -9,7 +9,7 @@ from typing import Any
 
 from omegaconf import OmegaConf
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.initializers.base import Initializer, InitializerResult
 from astrolabe.initializers.mapping import (
@@ -27,9 +27,17 @@ def to_plain(value: Any) -> Any:
     return value
 
 
-def resolve_structure_path(value: Any, *, field: str) -> Path:
+def resolve_structure_path(
+    value: Any,
+    *,
+    field: str,
+    runtime_context: Any = None,
+) -> Path:
     from astrolabe.structure_references import named_structure_path
-    return named_structure_path(value, global_config.initializer_state.named_files)
+    return named_structure_path(
+        value,
+        resolve_runtime_context(runtime_context).initializer_state.named_files,
+    )
 
 
 
@@ -50,10 +58,12 @@ class StructureSequenceInitializer(Initializer):
         mutators: dict[str, Any],
         segment_plan: dict[str, list[tuple[str, slice, list[int]]]],
         mode_config: Any,
+        runtime_context: Any = None,
     ):
         self.mode = str(mode)
         self.args = args
         self.segment_plan = segment_plan
+        self._runtime_context = runtime_context
         self.output_dir = (
             Path(args.out_dir) / "structures" / f"{self.mode}_initializer"
         )
@@ -107,8 +117,9 @@ class StructureSequenceInitializer(Initializer):
             ) from exc
 
     def _validate_segment_plan(self) -> None:
+        protomers = resolve_runtime_context(self._runtime_context).protomers
         mapped_protomers = set(self.chain_map.values())
-        unknown = sorted(mapped_protomers - set(global_config.design_state.protomers))
+        unknown = sorted(mapped_protomers - set(protomers))
         if unknown:
             raise ValueError(
                 f"{self.config_path}.chain_map references unknown protomer(s): "
@@ -117,7 +128,7 @@ class StructureSequenceInitializer(Initializer):
         nonprotein = sorted(
             protomer_name
             for protomer_name in mapped_protomers
-            if global_config.design_state.protomers[protomer_name].type != ProtomerTypes.PROTEIN
+            if protomers[protomer_name].type != ProtomerTypes.PROTEIN
         )
         if nonprotein:
             raise ValueError(
@@ -144,13 +155,16 @@ class StructureSequenceInitializer(Initializer):
         self,
         structure_path: Path,
     ) -> list[ResolvedChainMapping]:
+        runtime = resolve_runtime_context(self._runtime_context)
+        protomers = runtime.protomers
+        segments = runtime.segments
         residues_by_chain = load_structure_residues(structure_path)
         return [
             resolve_chain_mapping(
                 entry,
                 residues_by_chain=residues_by_chain,
-                protomer=global_config.design_state.protomers[entry.protomer],
-                segments=global_config.design_state.segments,
+                protomer=protomers[entry.protomer],
+                segments=segments,
                 context_only=entry.protomer not in self.segment_plan,
             )
             for entry in self.chain_entries.values()
@@ -181,9 +195,10 @@ class StructureSequenceInitializer(Initializer):
             if mapped_any:
                 chains_to_design.append(mapping.structure_chain)
 
+        protomers = resolve_runtime_context(self._runtime_context).protomers
         tied_groups: list[list[str]] = []
         for protomer_name, refs_by_position in refs_by_protomer.items():
-            protomer = global_config.design_state.protomers[protomer_name]
+            protomer = protomers[protomer_name]
             grouped_positions: set[int] = set()
             for group in protomer.tied_positions:
                 mutable_group = sorted(
@@ -279,12 +294,14 @@ class StructureSequenceInitializer(Initializer):
                     + "."
                 )
 
+        runtime = resolve_runtime_context(self._runtime_context)
+        runtime_segments = runtime.segments
         segment_updates: dict[int, tuple[Any, dict[int, str]]] = {}
         initialized_protomers = sorted(designed_residues)
         for protomer_name in initialized_protomers:
             segments = self.segment_plan[protomer_name]
             for segment_name, segment_slice, mutable_positions in segments:
-                segment = global_config.design_state.segments[segment_name]
+                segment = runtime_segments[segment_name]
                 for position in mutable_positions:
                     values = designed_residues[protomer_name].get(int(position))
                     if not values:
@@ -321,7 +338,7 @@ class StructureSequenceInitializer(Initializer):
             segment.sequence = "".join(tokens)
             segment.initialized_from_random = False
         return {
-            protomer_name: global_config.design_state.protomers[protomer_name].sequence
+            protomer_name: runtime.protomers[protomer_name].sequence
             for protomer_name in initialized_protomers
         }
 
@@ -343,8 +360,9 @@ class StructureSequenceInitializer(Initializer):
             residues = load_structure_residues(prepared.path)
             sequences_by_chain = {chain: "".join(residue.amino_acid for residue in chain_residues)
                                   for chain, chain_residues in residues.items()}
+            protomers = resolve_runtime_context(self._runtime_context).protomers
             for mapping in mappings:
-                protomer = global_config.design_state.protomers[mapping.protomer]
+                protomer = protomers[mapping.protomer]
                 mutable = self._mutable_positions(mapping.protomer)
                 for structure_index, position in zip(mapping.structure_indices, mapping.protomer_positions, strict=True):
                     if position not in mutable and sequences_by_chain[mapping.structure_chain][structure_index] != protomer.sequence[position]:
@@ -392,11 +410,17 @@ class StructureSequenceInitializer(Initializer):
 
 
 class ExistingStructureInitializer(StructureSequenceInitializer):
-    def __init__(self, *, args, mutators, segment_plan):
-        reference = global_config.initializer_state.structure_references.resolve(args.initializer.structure)
+    def __init__(self, *, args, mutators, segment_plan, runtime_context: Any = None):
+        reference = resolve_runtime_context(
+            runtime_context
+        ).initializer_state.structure_references.resolve(args.initializer.structure)
         super().__init__(
-            mode="from_mutator", args=args, mutators=mutators, segment_plan=segment_plan,
+            mode="from_mutator",
+            args=args,
+            mutators=mutators,
+            segment_plan=segment_plan,
             mode_config={"chain_map": reference.chain_map},
+            runtime_context=runtime_context,
         )
         self.reference = reference
         self.source_path = reference.mutator_path

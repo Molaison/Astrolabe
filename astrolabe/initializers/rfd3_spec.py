@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.initializers.mapping import (
     ChainMapEntry,
     find_sequence_matches,
@@ -81,10 +81,12 @@ class RFD3SpecificationBuilder:
         mode_config: dict[str, Any],
         chain_entries: dict[str, ChainMapEntry],
         resolve_path: Callable[[Any], Path],
+        runtime_context: Any = None,
     ):
         self.mode_config = dict(mode_config)
         self.chain_entries = dict(chain_entries)
         self.resolve_path = resolve_path
+        self._runtime_context = runtime_context
         raw_motif_map = self.mode_config.get("motif_map") or {}
         if not isinstance(raw_motif_map, dict):
             raise ValueError("initializer.rfd3.motif_map must be a mapping.")
@@ -211,12 +213,15 @@ class RFD3SpecificationBuilder:
         motif_assignments: list[dict[str, Any]] = []
         has_motif = False
         total_length = 0
+        runtime = resolve_runtime_context(self._runtime_context)
+        protomers = runtime.protomers
+        segments = runtime.segments
         for entry in entries:
-            protomer = global_config.design_state.protomers[entry.protomer]
+            protomer = protomers[entry.protomer]
             total_length += protomer.length
             components = []
             for segment_index, segment_name in enumerate(protomer.components, start=1):
-                segment = global_config.design_state.segments[segment_name]
+                segment = segments[segment_name]
                 if not segment.is_fixed:
                     components.append(str(len(segment.sequence)))
                     continue

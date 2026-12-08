@@ -16,7 +16,7 @@ import numpy as np
 from Bio.PDB import MMCIFParser, Model, PDBIO, PDBParser, Select, Structure
 from Bio.SVDSuperimposer import SVDSuperimposer
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.evaluators.scores import Scores
 from astrolabe.structure_processors import StructureProcessor, register_structure_processor
 from astrolabe.structure_processors.delivery import StructureDelivery
@@ -548,10 +548,13 @@ class HADDOCK3NucleicDockingProcessor(StructureProcessor):
         if not oligo_name:
             return
         try:
-            current = global_config.current_run_state.dynamic_binding_site
+            current_run_state = resolve_runtime_context(
+                self._runtime_context
+            ).current_run_state
+            current = current_run_state.dynamic_binding_site
         except RuntimeError:
             logger.debug(
-                "Skipping dynamic binding_site publication because global_config.current_run_state.dynamic_binding_site is not initialized."
+                "Skipping dynamic binding_site publication because runtime_context.current_run_state.dynamic_binding_site is not initialized."
             )
             return
         if current is None:
@@ -561,7 +564,7 @@ class HADDOCK3NucleicDockingProcessor(StructureProcessor):
         else:
             current_map = {}
         current_map[str(oligo_name)] = spec
-        global_config.current_run_state.dynamic_binding_site = current_map
+        current_run_state.dynamic_binding_site = current_map
         logger.info(
             "Updated dynamic binding_site for %s from HADDOCK3 predocked contacts: binder=%s target=%s mode=%s.",
             oligo_name,
