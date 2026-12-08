@@ -13,7 +13,7 @@ from typing import Any
 import numpy as np
 from prody import parsePDB, writePDBStream
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.mutator_config import validate_mpnn_state_contract
 from astrolabe.mutators.ligandmpnn import LigandMPNNMutator
 from astrolabe.mutators.mpnn_common import (
@@ -772,11 +772,12 @@ class MultistateProteinMPNNMutator(LigandMPNNMutator):
         return float(np.sqrt(min_sq))
 
     def _payload_dir(self, fallback_pdb_path: pathlib.Path) -> pathlib.Path:
+        runtime_resources = resolve_runtime_context().runtime_resources
         try:
-            root = pathlib.Path(global_config.runtime_resources.raw_model_results_dir)
+            root = pathlib.Path(runtime_resources.raw_model_results_dir)
         except RuntimeError:
             try:
-                root = pathlib.Path(global_config.runtime_resources.out_dir) / "raw_model_results"
+                root = pathlib.Path(runtime_resources.out_dir) / "raw_model_results"
             except RuntimeError:
                 root = fallback_pdb_path.parent / "raw_model_results"
         return resolve_payload_dir(
@@ -788,4 +789,4 @@ class MultistateProteinMPNNMutator(LigandMPNNMutator):
 
     @staticmethod
     def _safe_group_name(value: str) -> str:
-        return safe_group_name(value, step=global_config.current_run_state.step)
+        return safe_group_name(value, step=resolve_runtime_context().current_run_state.step)

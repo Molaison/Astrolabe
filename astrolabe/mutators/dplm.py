@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.protomer_config_parser import Protomer, ProtomerTypes
 from astrolabe.evaluators.scores import Scores
 from astrolabe.mutators.base import Mutator
@@ -325,7 +325,7 @@ class DPLMMutator(Mutator):
                     remaining.append(t)
             tasks = remaining
 
-        step = int(global_config.current_run_state.step or 0)
+        step = int(resolve_runtime_context().current_run_state.step or 0)
         if self._prefetch_save:
             prefetch_root = self._prefetch_dir()
             prefetch_root.mkdir(parents=True, exist_ok=True)
@@ -623,7 +623,7 @@ class DPLMMutator(Mutator):
 
         mutation_limit = self.n_mutations(maximum=len(planned_mutations))
         if mutation_limit > 0:
-            manager = global_config.design_state.segment_manager if mutation_manager is None else mutation_manager
+            manager = resolve_runtime_context().design_state.segment_manager if mutation_manager is None else mutation_manager
             manager.add_mutations(
                 planned_mutations,
                 mutation_limit,

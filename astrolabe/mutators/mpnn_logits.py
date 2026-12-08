@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.design.continuation import complete
 from astrolabe.mutators.ligandmpnn import LigandMPNNMutator
@@ -52,7 +52,7 @@ class LogitMPNNMutator(LigandMPNNMutator):
         # Resolve from the live Segment graph here, not from PDB residue names
         # or equality of letters. Protect a site even if only a different
         # protomer alias of the same Segment has a lock or a PTM.
-        design_state = global_config.design_state
+        design_state = resolve_runtime_context().design_state
         manager = design_state.segment_manager
         prototypes = design_state.protomers
         site_lists = {}

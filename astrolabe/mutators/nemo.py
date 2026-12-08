@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.design.proposal_rejection import ProposalInfeasible
 from astrolabe.mutators.base import Mutator
 from astrolabe.mutators.capabilities import PROTEIN_ONLY, MutatorCapabilities
@@ -34,7 +34,7 @@ class NeMOMutator(Mutator):
         names = self.structure_input_assemblies(evaluation_scores, runtime_config)
         if len(names) != 1:
             raise ValueError("NeMO requires exactly one active backbone assembly")
-        design_state = global_config.design_state
+        design_state = resolve_runtime_context().design_state
         all_protomers = design_state.protomers
         segments = design_state.segments
         assembly = names[0]
@@ -111,7 +111,7 @@ class NeMOMutator(Mutator):
         parent = features["parent"]
         if str(protomer.sequence) != parent:
             raise ValueError("NeMO proposal does not bind the current working sequence")
-        manager = global_config.design_state.segment_manager
+        manager = resolve_runtime_context().design_state.segment_manager
         queue = mutation_manager if mutation_manager is not None else manager.sampling_copy(include_pending=True)
         edits = []
         for component, region in zip(protomer.components, protomer.components_slices, strict=True):

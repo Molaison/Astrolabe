@@ -26,7 +26,7 @@ from pathlib import Path
 
 import numpy as np
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.design.proposal_rejection import ProposalInfeasible
 from astrolabe.core.proposal_input_files import observe_proposal_input_file
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
@@ -180,12 +180,13 @@ def _pair_queue(protomer, before, pair):
     """Only the complete native vdM pair may already be pending, never edits
     from another mutator. Return its exact queue for the final atomic merge.
     """
+    segments = resolve_runtime_context().segments
     expected = {}
     for pos, old, new in canonical_edits(before, pair):
         segment, site = _segment_site(protomer, pos)
-        expected[(id(global_config.design_state.segments[segment]), site)] = (old, new)
+        expected[(id(segments[segment]), site)] = (old, new)
     observed, snapshot, seen = {}, {}, set()
-    for name, segment in global_config.design_state.segments.items():
+    for name, segment in segments.items():
         if id(segment) in seen:
             continue
         seen.add(id(segment))
@@ -280,7 +281,7 @@ class VdmProtonMutator(ProtonPottsMPNNMutator):
         native cap is resolved separately from n_mutations(), below. Neither
         global mutation_num nor either alias's mutation_weight is changed.
         """
-        budget = global_config.current_run_state.mutation_num
+        budget = resolve_runtime_context().current_run_state.mutation_num
         if type(budget) is not int or budget < 0:
             raise ValueError("vdm_proton global mutation_num must be a nonnegative integer.")
         return budget
@@ -641,7 +642,7 @@ class VdmProtonMutator(ProtonPottsMPNNMutator):
             criteria = copy.deepcopy(features["criteria"])
             criteria.update(explicit_centers=centers, center_count=len(centers),
                             center_types=[], max_mutations=local_cap)
-            criteria = _apply_excluded_amino_acids(criteria, global_config.mutation_policy.excluded_amino_acids)
+            criteria = _apply_excluded_amino_acids(criteria, resolve_runtime_context().mutation_policy.excluded_amino_acids)
             evidence = dict(
                 mode="native_runtime" if live else "cached_pairset_handoff" if pairset else "cached_packet",
                 role_contract=role_contract, current_structure=features["pdb_path"],

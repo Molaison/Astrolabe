@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.repeat_symmetry import load_structure, protein_residues
 from astrolabe.design.membrane_composition import (
     assign_layer_counts,
@@ -83,7 +83,7 @@ class MembraneMPNNMutator(LigandMPNNMutator):
         active = self.structure_input_assemblies(evaluation_scores, runtime)
         if len(active) != 1:
             raise ValueError("MembraneMPNN requires exactly one active backbone assembly.")
-        design_state = global_config.design_state
+        design_state = resolve_runtime_context().design_state
         all_protomers = design_state.protomers
         segments = design_state.segments
         assembly = active[0]
@@ -452,7 +452,8 @@ class MembraneMPNNMutator(LigandMPNNMutator):
         (name, parent, _ids, budget), sequence, entropy, confidence = output
         from astrolabe.structure_chemistry import declared_endpoint_positions, verify_declared_source_consumer
 
-        verify_declared_source_consumer(_scores, self, global_config.design_state.protomers)
+        design_state = resolve_runtime_context().design_state
+        verify_declared_source_consumer(_scores, self, design_state.protomers)
         from astrolabe.core.chain_resolution import chain_to_protomer
 
         for assembly in _scores.names:
@@ -463,7 +464,7 @@ class MembraneMPNNMutator(LigandMPNNMutator):
         protomer = protomers[name]
         if str(protomer.sequence) != parent:
             raise ValueError("MembraneMPNN proposal does not bind the current working sequence.")
-        manager = global_config.design_state.segment_manager
+        manager = design_state.segment_manager
         queue = mutation_manager if mutation_manager is not None else manager.sampling_copy(include_pending=True)
         edits = []
         for component, region in zip(protomer.components, protomer.components_slices, strict=True):

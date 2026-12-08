@@ -12,7 +12,7 @@ from typing import Any, Dict, List
 import numpy as np
 import torch
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.evaluators.scores import Scores
 from astrolabe.model_execution import (
@@ -266,10 +266,11 @@ class ESM3Mutator(Mutator):
             mutator_alias=getattr(self, "alias", self.name),
         )
 
+        all_protomers = resolve_runtime_context().protomers
         protein_seqs = {
-            proto: global_config.design_state.protomers[proto].sequence
-            for proto in global_config.design_state.protomers
-            if global_config.design_state.protomers[proto].type == ProtomerTypes.PROTEIN
+            proto: all_protomers[proto].sequence
+            for proto in all_protomers
+            if all_protomers[proto].type == ProtomerTypes.PROTEIN
         }
 
         masked_protomer_sequences = {}

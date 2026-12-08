@@ -5,7 +5,7 @@ from typing import Dict, Iterable, Optional, Set, Tuple
 
 import torch
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.mutators.base import Mutator
 from astrolabe.mutators.utils import prepare_exclude_sites, sample_mutations_by_aa_probs
@@ -123,7 +123,8 @@ class NucleicAcidDesignMutator(Mutator):
         excluded_positions: Set[int],
         budget: Optional[int],
     ) -> int:
-        protomer = global_config.design_state.protomers.get(proto)
+        design_state = resolve_runtime_context().design_state
+        protomer = design_state.protomers.get(proto)
         if protomer is None:
             logger.warning("Proto %s not found in global configuration.", proto)
             return 0
@@ -160,7 +161,7 @@ class NucleicAcidDesignMutator(Mutator):
                 break
         if not candidates:
             return 0
-        global_config.design_state.segment_manager.add_mutations(candidates, len(candidates))
+        design_state.segment_manager.add_mutations(candidates, len(candidates))
         return len(candidates)
 
     def _has_sampling_probs(self, mutation_output) -> bool:
@@ -248,9 +249,10 @@ class NucleicAcidDesignMutator(Mutator):
         return probs
 
     def _resolve_segment_position(self, protomer, absolute_index: int):
+        segments = resolve_runtime_context().segments
         offset = 0
         for segment_name in protomer.components:
-            segment = global_config.design_state.segments[segment_name]
+            segment = segments[segment_name]
             seg_len = len(segment.sequence)
             if absolute_index < offset + seg_len:
                 return segment_name, absolute_index - offset
@@ -288,7 +290,8 @@ class NucleicAcidDesignMutator(Mutator):
         if len(protos) == 1:
             return {next(iter(protos)): total_budget}
 
-        lengths = {proto: global_config.design_state.protomers[proto].length for proto in protos}
+        all_protomers = resolve_runtime_context().protomers
+        lengths = {proto: all_protomers[proto].length for proto in protos}
         total_length = sum(lengths.values())
         if total_length == 0:
             return {proto: 0 for proto in protos}
@@ -311,7 +314,7 @@ class NucleicAcidDesignMutator(Mutator):
         return budgets
 
     def _is_target_proto(self, proto: str) -> bool:
-        proto_obj = global_config.design_state.protomers.get(proto)
+        proto_obj = resolve_runtime_context().protomers.get(proto)
         return proto_obj is not None and proto_obj.type == self.target_type
 
     def _base_to_index(self, residue: str) -> Optional[int]:

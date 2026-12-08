@@ -4,7 +4,7 @@ from typing import Dict, Any
 import esm2
 import torch
 import numpy as np
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.evaluators.scores import Scores
 from astrolabe.model_execution import (
@@ -113,10 +113,11 @@ class ESM2Mutator(Mutator):
             mutator_alias=getattr(self, "alias", self.name),
         )
         mutation_input_features = {}
+        all_protomers = resolve_runtime_context().protomers
         protein_seqs = {
-            proto: global_config.design_state.protomers[proto].sequence
-            for proto in global_config.design_state.protomers
-            if global_config.design_state.protomers[proto].type == ProtomerTypes.PROTEIN
+            proto: all_protomers[proto].sequence
+            for proto in all_protomers
+            if all_protomers[proto].type == ProtomerTypes.PROTEIN
         }
         batch_converter = self.alphabet.get_batch_converter()
         for oligo_name in evaluation_scores.names:
@@ -129,7 +130,7 @@ class ESM2Mutator(Mutator):
             for proto in oligo_name:
                 if proto in excluded_positions and proto in protein_seqs:
                     fixed_indices += [i + offset for i in excluded_positions[proto]]
-                    offset += len(global_config.design_state.protomers[proto].sequence)
+                    offset += len(all_protomers[proto].sequence)
 
             masked_sequence = ["<mask>"] * len(sequence)
 

@@ -7,7 +7,7 @@ import numpy as np
 
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.evaluators.scores import Scores
 from astrolabe.mutators.base import Mutator
 from astrolabe.mutators.capabilities import PROTEIN_ONLY, MutatorCapabilities
@@ -856,7 +856,7 @@ class LigandMPNNMutator(Mutator):
         self,
         feature_by_oligo: Mapping[str, Mapping[str, object]],
     ) -> list[list[tuple[str, dict[str, object]]]]:
-        design_state = global_config.design_state
+        design_state = resolve_runtime_context().design_state
         try:
             segments = design_state.segments
         except RuntimeError:
@@ -868,10 +868,11 @@ class LigandMPNNMutator(Mutator):
         )
 
     def _multi_state_payload_dir(self, *, name: str | None = None) -> pathlib.Path:
+        runtime_resources = resolve_runtime_context().runtime_resources
         try:
-            root = pathlib.Path(global_config.runtime_resources.raw_model_results_dir)
+            root = pathlib.Path(runtime_resources.raw_model_results_dir)
         except RuntimeError:
-            root = pathlib.Path(global_config.runtime_resources.out_dir) / "raw_model_results"
+            root = pathlib.Path(runtime_resources.out_dir) / "raw_model_results"
         return resolve_payload_dir(
             root=root,
             name=name or self.name,
@@ -880,7 +881,7 @@ class LigandMPNNMutator(Mutator):
 
     @staticmethod
     def _safe_group_name(value: str) -> str:
-        return safe_group_name(value, step=global_config.current_run_state.step)
+        return safe_group_name(value, step=resolve_runtime_context().current_run_state.step)
 
 
 def GroupedLigandMPNNMutator(sequence_model_runner, **kwargs) -> LigandMPNNMutator:
