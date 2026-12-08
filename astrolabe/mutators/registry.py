@@ -8,6 +8,11 @@ from astrolabe.design.operations import OperationOwner
 
 MutatorFactory = Callable[..., object]
 
+# Lightweight startup metadata, checked against every built-in factory below.
+_STRUCTURE_INITIALIZATION_MUTATORS = frozenset({
+    "ligandmpnn", "grouped_ligandmpnn",
+})
+
 
 class MutatorRegistry(OperationOwner):
     """Registry for mutator factories keyed by mutator `_type` (case-insensitive)."""
@@ -61,22 +66,7 @@ class MutatorRegistry(OperationOwner):
                 key = "ligandmpnn"
         if key in cls._registry:
             return bool(getattr(cls._registry[key], "initialization_from_structure", False))
-        # Match startup's source-based inventory until first-party factories
-        # are imported. The decorator is the declaration, not a second list.
-        import ast
-        from pathlib import Path
-
-        tree = ast.parse(Path(__file__).with_name("base.py").read_text())
-        for node in tree.body:
-            for decorator in getattr(node, "decorator_list", ()):
-                if (isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Name)
-                        and decorator.func.id == "register_mutator_factory" and decorator.args
-                        and isinstance(decorator.args[0], ast.Constant)
-                        and cls._key(decorator.args[0].value) == key):
-                    return any(keyword.arg == "initialization_from_structure"
-                               and isinstance(keyword.value, ast.Constant) and keyword.value.value is True
-                               for keyword in decorator.keywords)
-        return False
+        return key in _STRUCTURE_INITIALIZATION_MUTATORS
 
     @classmethod
     def build_operation(cls, name: str, *, alias: str, options: dict, context):
@@ -95,6 +85,13 @@ def register_mutator_factory(name: str, *, initialization_from_structure: bool =
     """Decorator to register a mutator factory under a given `_type`."""
 
     def decorator(factory: MutatorFactory) -> MutatorFactory:
+        if getattr(factory, "__module__", None) == "astrolabe.mutators.base":
+            expected = MutatorRegistry._key(name) in _STRUCTURE_INITIALIZATION_MUTATORS
+            if initialization_from_structure != expected:
+                raise ValueError(
+                    f"Mutator {name!r} initialization_from_structure declaration "
+                    "does not match registry startup metadata"
+                )
         factory.initialization_from_structure = initialization_from_structure
         MutatorRegistry.register(name, factory)
         return factory

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+import subprocess
+import sys
+import textwrap
 from types import SimpleNamespace
 
 from omegaconf import OmegaConf
@@ -28,6 +31,74 @@ from astrolabe.mutators.registry import MutatorRegistry
 
 
 JSON = JSONCodec()
+
+
+def test_structure_initialization_metadata_matches_cold_and_registered_factories():
+    # A fresh interpreter exercises startup before any test imports base.py.
+    script = textwrap.dedent("""
+        import ast
+        import sys
+        from unittest.mock import patch
+
+        from astrolabe.mutator_config import mpnn_mutator_variant
+        from astrolabe.mutators.registry import MutatorRegistry
+
+        cases = [
+            ("ligandmpnn", {}, True),
+            (" GROUPED_LIGANDMPNN ", {}, True),
+            ("mpnn", {}, True),
+            ("mpnn", {"multistate": "logits"}, True),
+            ("mpnn", {"backend": "proteinmpnn"}, True),
+            ("mpnn", {"backend": "proteinmpnn", "multistate": "far_apart"}, False),
+            ("mpnn", {"backend": "proteinmpnn", "multistate": "tied"}, False),
+            ("mpnn", {"backend": "nemo"}, False),
+            ("mpnn", {"backend": "membranempnn", "membrane_reference": "ref"}, False),
+            ("proteinmpnn", {}, False),
+            ("mpnn_logits", {}, False),
+            ("mcmc", {}, False),
+            ("rfd4", {}, False),
+            ("unknown", {}, False),
+        ]
+
+        def check_queries():
+            with patch.object(ast, "parse", side_effect=AssertionError("source parsing is forbidden")):
+                for name, options, expected in cases:
+                    assert MutatorRegistry.supports_structure_initialization(name, options) is expected, (name, options)
+
+        assert "astrolabe.mutators.base" not in sys.modules
+        check_queries()
+        assert "astrolabe.mutators.base" not in sys.modules
+
+        import astrolabe.mutators.base
+
+        check_queries()
+        for name, factory in MutatorRegistry._registry.items():
+            if factory.__module__ == "astrolabe.mutators.base" and name != "mpnn":
+                assert MutatorRegistry.supports_structure_initialization(name) is factory.initialization_from_structure, name
+        for name, options, expected in cases:
+            if name != "mpnn":
+                continue
+            variant = mpnn_mutator_variant(options)
+            if variant == "mpnn_logits":
+                variant = "ligandmpnn"
+            assert MutatorRegistry.get(variant).initialization_from_structure is expected
+        for backend in ("ligandmpnn", "mpnn_logits", "proteinmpnn", "rfd4"):
+            assert f"astrolabe.mutators.{backend}" not in sys.modules, backend
+    """)
+    result = subprocess.run([sys.executable, "-c", script], text=True, capture_output=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("name, declared", [("ligandmpnn", False), ("mcmc", True)])
+def test_builtin_structure_initialization_metadata_cannot_drift(name, declared):
+    from astrolabe.mutators.registry import register_mutator_factory
+
+    def factory():
+        raise AssertionError("metadata checks must not construct a model")
+
+    factory.__module__ = "astrolabe.mutators.base"
+    with pytest.raises(ValueError, match="does not match registry startup metadata"):
+        register_mutator_factory(name, initialization_from_structure=declared)(factory)
 
 
 @pytest.fixture(autouse=True)

@@ -24,6 +24,14 @@ seqs:
 named_files:
   initial_complex: ???
 
+# 结构输入使用命名引用；case 接通相应消费者后填写。
+# 启动前仍须接通与 Mol1 的 bootstrap；不能把结构路径当作 Mol1 模板。
+# structure_references:
+#   initial_complex:
+#     file: initial_complex
+#     oligo: AB
+#     chain_map: {A: A, B: B}
+
 mutator:
   mutator_terms:
     rfd4:
@@ -45,12 +53,6 @@ evaluator:
   evaluator_terms:
     Mol1:
       _type: mol-1
-    # 声明结构输入，尚未启用为设计阶段 evaluator。
-    # 启动前须接通它与 Mol1 的 bootstrap；不能把结构路径当作 Mol1 模板。
-    initial_structure:
-      _type: generated_structure
-      initial_structures:
-        AB: ${named_files.initial_complex}
 
 loss:
   loss_terms:
