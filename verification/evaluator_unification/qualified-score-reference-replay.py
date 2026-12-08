@@ -9,7 +9,7 @@ from omegaconf import OmegaConf
 
 from astrolabe.core import global_config
 from astrolabe.core.folding_input import CoreInput, ProteinChain
-from astrolabe.decision_maker import Decisions
+from astrolabe.design.decision_maker import Decisions
 from astrolabe.evaluators.dummy import DummyEvaluator
 from astrolabe.evaluators.utils import construct_evaluators
 from astrolabe.losses.base import LossEngine

@@ -1004,7 +1004,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/utils/base.py:calculate_temperature",
-        "astrolabe/decision_maker.py:Decisions",
+        "astrolabe/design/decision_maker.py:Decisions",
         "config/base.yaml:initial_temperature"
       ]
     },
@@ -1019,7 +1019,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/utils/base.py:calculate_temperature",
-        "astrolabe/decision_maker.py:Decisions",
+        "astrolabe/design/decision_maker.py:Decisions",
         "config/base.yaml:initial_temperature"
       ]
     },
@@ -1034,7 +1034,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/utils/base.py:calculate_temperature",
-        "astrolabe/decision_maker.py:Decisions",
+        "astrolabe/design/decision_maker.py:Decisions",
         "config/base.yaml:initial_temperature"
       ]
     },
@@ -1049,7 +1049,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/utils/base.py:calculate_temperature",
-        "astrolabe/decision_maker.py:Decisions",
+        "astrolabe/design/decision_maker.py:Decisions",
         "config/base.yaml:initial_temperature"
       ]
     },
@@ -1064,7 +1064,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/utils/base.py:calculate_temperature",
-        "astrolabe/decision_maker.py:Decisions",
+        "astrolabe/design/decision_maker.py:Decisions",
         "config/base.yaml:initial_temperature"
       ]
     },
@@ -1079,7 +1079,7 @@
       "valid_control": "valid_minimal.yaml",
       "source": [
         "astrolabe/utils/base.py:calculate_temperature",
-        "astrolabe/decision_maker.py:Decisions",
+        "astrolabe/design/decision_maker.py:Decisions",
         "config/base.yaml:initial_temperature"
       ]
     },
@@ -2635,7 +2635,7 @@
       "valid_control": "valid_inactive_temperature.yaml",
       "source": [
         "astrolabe/utils/base.py:calculate_temperature",
-        "astrolabe/decision_maker.py:Decisions",
+        "astrolabe/design/decision_maker.py:Decisions",
         "config/base.yaml:initial_temperature"
       ]
     },
@@ -2690,7 +2690,7 @@
       "valid_control": "valid_negative_metropolis_temperature.yaml",
       "source": [
         "astrolabe/utils/base.py:calculate_temperature",
-        "astrolabe/decision_maker.py:Decisions",
+        "astrolabe/design/decision_maker.py:Decisions",
         "config/base.yaml:initial_temperature"
       ]
     },
@@ -2943,7 +2943,7 @@
       "valid_control": "valid_zero_metropolis_temperature.yaml",
       "source": [
         "astrolabe/utils/base.py:calculate_temperature",
-        "astrolabe/decision_maker.py:Decisions",
+        "astrolabe/design/decision_maker.py:Decisions",
         "config/base.yaml:initial_temperature"
       ]
     },

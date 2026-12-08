@@ -18,7 +18,7 @@ _ASTROLABE_ROOT = str(Path(__file__).resolve().parents[3])
 if _ASTROLABE_ROOT not in sys.path:
     sys.path.insert(0, _ASTROLABE_ROOT)
 
-from astrolabe.stdio_daemon import serve_json_lines
+from astrolabe.runtime.stdio_daemon import serve_json_lines
 
 _REQUEST_ONLY_META_KEYS = frozenset(
     {

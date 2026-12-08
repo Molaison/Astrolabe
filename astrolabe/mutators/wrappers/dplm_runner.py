@@ -19,7 +19,7 @@ from astrolabe.mutators.runtime_stages import device_guard
 from astrolabe.generation import NativeGenerator
 from astrolabe.model_daemon import RequestOutcomeUnknown
 from astrolabe.model_execution import record_native_proposal_receipt
-from astrolabe.stdio_daemon import json_line_request, positive_timeout, stop_owned_stdio_process
+from astrolabe.runtime.stdio_daemon import json_line_request, positive_timeout, stop_owned_stdio_process
 
 
 def _terminate_process(proc: subprocess.Popen) -> None:

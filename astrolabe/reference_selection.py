@@ -9,7 +9,7 @@ from typing import Any
 from astrolabe.core import global_config
 from astrolabe.evaluators.scores import Scores
 from astrolabe.evaluators.utils import ComplexPoses
-from astrolabe.stage_transition import (
+from astrolabe.design.stage_transition import (
     TransitionConsistencyGateResult,
     compute_reference_consistency,
 )

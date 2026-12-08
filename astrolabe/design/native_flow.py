@@ -33,7 +33,7 @@ from .types import (
 
 from astrolabe.evaluators.scores import Scores
 from astrolabe.core import global_config
-from astrolabe.decision_maker import Decisions
+from astrolabe.design.decision_maker import Decisions
 from astrolabe.losses.base import LossEngine
 from astrolabe.stage_manager import StageManager
 from astrolabe.reference_selection import select_reference_candidate
@@ -296,7 +296,7 @@ class NativeFlow:
             self.runtime = previous
 
     def decision_candidate_context(self):
-        from astrolabe.decision_context import DecisionCandidateContext
+        from astrolabe.design.decision_context import DecisionCandidateContext
 
         translated = _translate(self.stages, self.data)
         if translated.system != self.system:
@@ -389,7 +389,7 @@ class NativeFlow:
         return scored
 
     def root(self, candidate, runtime):
-        from astrolabe.decision_context import DecisionCandidateContext
+        from astrolabe.design.decision_context import DecisionCandidateContext
 
         if candidate != self.initial:
             raise ContractConflict("Native root differs from the coordinator's initial Candidate")

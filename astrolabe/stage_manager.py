@@ -10,7 +10,7 @@ from omegaconf import OmegaConf
 from astrolabe.core import global_config
 from astrolabe.config.stage_config import STAGE_EXPRESSIONS, expression_text, resolve_mutation_num
 from astrolabe.losses.base import LossEngine
-from astrolabe.stage_transition import (
+from astrolabe.design.stage_transition import (
     TransitionConsistencyGateAssessment,
     TransitionConsistencyGateConfig,
     TransitionConsistencyGateContext,

@@ -15,7 +15,7 @@ import pytest
 
 from astrolabe.evaluators.wrappers import rf3
 from astrolabe.model_daemon import RequestOutcomeUnknown
-from astrolabe.stdio_daemon import json_line_request, stop_owned_stdio_process
+from astrolabe.runtime.stdio_daemon import json_line_request, stop_owned_stdio_process
 
 
 def _worker(program, frames):
@@ -30,7 +30,7 @@ def test_shared_jsonl_isolates_stdio_and_binds_every_reply_through_eof():
         r'''
 import os
 import sys
-from astrolabe.stdio_daemon import serve_json_lines
+from astrolabe.runtime.stdio_daemon import serve_json_lines
 
 sys.set_int_max_str_digits(640)
 
@@ -104,7 +104,7 @@ raise SystemExit(daemon.main())
 def test_custom_scientific_type_fences_an_unproven_error():
     proc = subprocess.Popen(
         [sys.executable, "-u", "-c", '''
-from astrolabe.stdio_daemon import serve_json_lines
+from astrolabe.runtime.stdio_daemon import serve_json_lines
 def fail(request):
     raise RuntimeError("unproven failure")
 serve_json_lines(fail)

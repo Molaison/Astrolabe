@@ -10,7 +10,7 @@ from typing import Any, Dict
 
 from astrolabe.runtime_support import ResourceOwner
 from astrolabe.core import global_config
-from astrolabe.mutation_budget import current_mutation_count
+from astrolabe.core.mutation_budget import current_mutation_count
 from astrolabe.mutator_config import (
     MPNN_MODEL_TYPES, MUTATOR_DEFAULTS, effective_mutator_fields, retired_mpnn_error,
     mpnn_mutator_variant, mutator_implementation, mutator_position_selector, mutator_sequence_visibility,

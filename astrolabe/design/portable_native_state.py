@@ -757,7 +757,7 @@ def read_numeric_tree(data: DataStore, blob: Blob) -> Any:
 
 def snapshot_decision_state(decisions: Any, data: DataStore) -> DecisionState:
     """Freeze every scientific field currently held by legacy ``Decisions``."""
-    from astrolabe.decision_maker import DecisionAssessment, Decisions
+    from astrolabe.design.decision_maker import DecisionAssessment, Decisions
     from astrolabe.evaluators.scores import Scores
 
     if type(decisions) is not Decisions:
@@ -910,7 +910,7 @@ def restore_decision_state(
     preserve_paths: bool = False,
 ) -> Any:
     """Reconstruct the legacy owner without replaying its scientific methods."""
-    from astrolabe.decision_maker import DecisionAssessment, Decisions
+    from astrolabe.design.decision_maker import DecisionAssessment, Decisions
 
     if not isinstance(state, DecisionState):
         raise TypeError("state must be DecisionState")

@@ -903,8 +903,8 @@ def execute_mutation_continuation(request: MutationStepRequest) -> Generator[Tra
     from astrolabe.design.proposal_rejection import ProposalInfeasible
     from astrolabe.design.runtime import outcome_is_unknown
     from astrolabe.mutators.utils import EmptyMutationSelection
-    from astrolabe.mutation_budget import exceeded_stack_reference_budget, stack_reference_constraints
-    from astrolabe.mutation_budget import current_mutation_count, proposal_allocation
+    from astrolabe.core.mutation_budget import exceeded_stack_reference_budget, stack_reference_constraints
+    from astrolabe.core.mutation_budget import current_mutation_count, proposal_allocation
     from astrolabe.mutators.proposal_contract import MutationSequenceProvenance, mutation_sequence_view
 
     def invoke(mutator, slot):

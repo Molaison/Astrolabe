@@ -5,7 +5,7 @@ import csv
 import pytest
 
 from astrolabe.core import global_config
-from astrolabe.decision_maker import Decisions
+from astrolabe.design.decision_maker import Decisions
 from astrolabe.evaluators.scores import Scores
 from astrolabe.stage_manager import StageState
 
@@ -132,7 +132,7 @@ def test_commit_failure_keeps_existing_mutation_boundary(tmp_path, monkeypatch, 
 
 def test_observation_failure_does_not_undo_decision_and_marks_revision_unknown(tmp_path, monkeypatch):
     import json
-    import astrolabe.decision_maker as module
+    import astrolabe.design.decision_maker as module
 
     global_config.reset()
     events = []
@@ -166,7 +166,7 @@ def test_observation_failure_does_not_undo_decision_and_marks_revision_unknown(t
 
 def test_observation_failure_preserves_rng_and_policy_outcome(tmp_path, monkeypatch):
     import numpy as np
-    import astrolabe.decision_maker as module
+    import astrolabe.design.decision_maker as module
 
     original_snapshot = module._snapshot_result
 

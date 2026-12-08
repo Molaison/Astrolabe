@@ -22,7 +22,7 @@ if str(_REPO_ROOT) not in sys.path:
 from astrolabe.mutators.wrappers.dplm_infer import _resolve_model_name
 from astrolabe.model_execution import KernelStages, host_result
 from astrolabe.mutators.runtime_stages import mutator_kernel_handler, protocol_infer, device_resource
-from astrolabe.stdio_daemon import json_line_stdout, serve_json_lines
+from astrolabe.runtime.stdio_daemon import json_line_stdout, serve_json_lines
 
 
 def _ensure_byprot_on_path() -> None:

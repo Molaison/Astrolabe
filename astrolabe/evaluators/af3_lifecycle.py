@@ -105,7 +105,7 @@ def guard_owner_parent():
         return
     if os.getppid() != int(expected):
         raise RuntimeError('Owned AF3 coordinator has already ended')
-    from astrolabe.process_lifetime import protect_worker_lifetime
+    from astrolabe.runtime.process_lifetime import protect_worker_lifetime
     protect_worker_lifetime()
     if os.getppid() != int(expected):
         raise RuntimeError('Owned AF3 coordinator ended during startup')

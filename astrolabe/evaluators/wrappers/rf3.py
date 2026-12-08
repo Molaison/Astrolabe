@@ -18,7 +18,7 @@ import numpy as np
 from omegaconf import OmegaConf
 
 from astrolabe.model_daemon import RequestOutcomeUnknown
-from astrolabe.stdio_daemon import json_line_request, positive_timeout, stop_owned_stdio_process
+from astrolabe.runtime.stdio_daemon import json_line_request, positive_timeout, stop_owned_stdio_process
 
 _REQUEST_ONLY_META_KEYS = frozenset(
     {

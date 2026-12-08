@@ -21,7 +21,7 @@ from Bio.SeqUtils import seq1
 
 from astrolabe.core import global_config
 from astrolabe.core.folding_input import Input, Ligand, ProteinChain
-from astrolabe.decision_context import build_decision_score_context, passes_stage_entry_acceptance_gate
+from astrolabe.design.decision_context import build_decision_score_context, passes_stage_entry_acceptance_gate
 from astrolabe.design.legacy import scores_to_evidence
 from astrolabe.design.native_scores import restore_scores, snapshot_scores
 from astrolabe.design.store import DataStore, JSONCodec
@@ -30,7 +30,7 @@ from astrolabe.evaluators.contract import Axis, CoordinateLabel, EvaluationReque
 from astrolabe.evaluators.generated_structure import GeneratedStructureEvaluator
 from astrolabe.evaluators.scores import ScoreObservation, ScoreOrigin, Scores
 from astrolabe.losses.base import LossEngine
-from astrolabe.stage_transition import snapshot_standard_scores
+from astrolabe.design.stage_transition import snapshot_standard_scores
 
 
 def review_counterexamples(output, archive, source, positions):

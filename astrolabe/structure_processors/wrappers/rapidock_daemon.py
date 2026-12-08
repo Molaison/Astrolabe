@@ -9,7 +9,7 @@ import sys
 
 from astrolabe.model_execution import KernelStages, kernel_handler
 from astrolabe.mutators.state_protocol import file_reference
-from astrolabe.stdio_daemon import json_line_stdout, serve_json_lines
+from astrolabe.runtime.stdio_daemon import json_line_stdout, serve_json_lines
 
 try:
     from .rapidock_runtime import build_rapidock_runtime

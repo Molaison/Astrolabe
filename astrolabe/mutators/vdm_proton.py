@@ -28,7 +28,7 @@ import numpy as np
 
 from astrolabe.core import global_config
 from astrolabe.design.proposal_rejection import ProposalInfeasible
-from astrolabe.proposal_input_files import observe_proposal_input_file
+from astrolabe.core.proposal_input_files import observe_proposal_input_file
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
 from astrolabe.mutators.proton_pottsmpnn import (
     CANONICAL_AA,

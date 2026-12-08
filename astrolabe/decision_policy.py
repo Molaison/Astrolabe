@@ -11,7 +11,7 @@ import numpy as np
 if TYPE_CHECKING:
     from astrolabe.losses.base import LossEngine
     from astrolabe.stage_manager import StageState
-    from astrolabe.decision_maker import DecisionAssessment
+    from astrolabe.design.decision_maker import DecisionAssessment
 
 
 @dataclass(frozen=True)

@@ -110,7 +110,7 @@ def initial_structure_scores(inputs, initial_structures, *, producer=None):
     """Read an explicit assembly-to-file assignment without claiming a generated sample."""
     from astrolabe.evaluators.evidence import StructureCoordinate
     from astrolabe.evaluators.scores import ScoreArtifact, ScoreArtifacts, ScoreOrigin, Scores, SourceStructure
-    from astrolabe.proposal_input_files import observe_proposal_input_file
+    from astrolabe.core.proposal_input_files import observe_proposal_input_file
 
     paths, chemistry = {}, {}
     for assembly, folding_input in inputs.items():

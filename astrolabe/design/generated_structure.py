@@ -170,7 +170,7 @@ def read_generated_structures(proposal, data) -> tuple[GeneratedStructureRecord,
 
 def read_generated_publication(index_path):
     """Read an existing publication without producing files or loading a model."""
-    from astrolabe.proposal_input_files import observe_proposal_input_file
+    from astrolabe.core.proposal_input_files import observe_proposal_input_file
 
     index_path = Path(index_path)
     observe_proposal_input_file(index_path)

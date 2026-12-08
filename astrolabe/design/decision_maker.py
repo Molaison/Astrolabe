@@ -14,7 +14,7 @@ except Exception:  # pragma: no cover - optional dependency
     pd = None
 
 from astrolabe.core import global_config
-from astrolabe.decision_context import (
+from astrolabe.design.decision_context import (
     build_decision_score_context,
     component_deltas,
     get_reference_gate_result,
@@ -28,7 +28,7 @@ from astrolabe.evaluators.evidence import (
     CandidateGroup, DerivedStructure, EvaluationRecord, InputObservation,
 )
 from astrolabe.losses.base import LossTerms
-from astrolabe.stage_transition import transition_consistency_gate_assessment_context
+from astrolabe.design.stage_transition import transition_consistency_gate_assessment_context
 from astrolabe.utils.log_events import (
     build_component_score_summary,
     build_weighted_score_summary,

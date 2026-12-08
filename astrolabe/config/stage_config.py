@@ -2,7 +2,7 @@
 
 import math
 
-from astrolabe.mutation_budget import resolve_mutation_num
+from astrolabe.core.mutation_budget import resolve_mutation_num
 from astrolabe.config.expression_typecheck import BOOLEAN, NUMBER, SCALAR, STRING
 
 STAGE_EXPRESSIONS = frozenset({

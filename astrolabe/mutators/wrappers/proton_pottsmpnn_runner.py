@@ -25,7 +25,7 @@ from astrolabe.model_daemon import RequestOutcomeUnknown
 from astrolabe.runtime import ResourceClient
 from astrolabe.runtime.admission import _epoch
 from astrolabe.runtime.cpu_scope import cpu_lock_scope, yield_cpu_slot
-from astrolabe.stdio_daemon import stop_owned_stdio_process
+from astrolabe.runtime.stdio_daemon import stop_owned_stdio_process
 
 from .proton_pottsmpnn_daemon import (
     _validated_encoded_binder_tokens,

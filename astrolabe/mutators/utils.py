@@ -13,7 +13,7 @@ except Exception:  # pragma: no cover
     torch = None
 
 from astrolabe.core import global_config
-from astrolabe.mutation_budget import current_mutation_count
+from astrolabe.core.mutation_budget import current_mutation_count
 from astrolabe.mutators.proposal_contract import probability_entropy
 from astrolabe.core.protomer_config_parser import MutableTypes, ProtomerTypes
 from astrolabe.selectors.utils import construct_position_selector

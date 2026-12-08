@@ -9,8 +9,8 @@ import numpy as np
 import pytest
 
 from astrolabe.core import global_config
-import astrolabe.decision_maker as decision_module
-from astrolabe.decision_maker import DecisionAssessment, Decisions
+import astrolabe.design.decision_maker as decision_module
+from astrolabe.design.decision_maker import DecisionAssessment, Decisions
 from astrolabe.design.portable_native_state import (
     DECISION_STATE_CODEC,
     NUMERIC_TREE_CODEC,

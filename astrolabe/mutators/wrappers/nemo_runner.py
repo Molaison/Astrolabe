@@ -15,7 +15,7 @@ from Bio.SeqUtils import seq1
 
 from astrolabe.model_execution import record_native_proposal_receipt
 from astrolabe.mutators.nemo_assets import ALPHABET, option_errors, runtime_layout, sampling_temperatures
-from astrolabe.stdio_daemon import json_line_request, positive_timeout, stop_owned_stdio_process
+from astrolabe.runtime.stdio_daemon import json_line_request, positive_timeout, stop_owned_stdio_process
 
 
 def _write_backbone(source, chain_id, destination, parent):

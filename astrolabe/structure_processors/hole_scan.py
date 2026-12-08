@@ -22,7 +22,7 @@ from astrolabe.losses.channel_hole import (
     compute_channel_hole_metrics_for_structure,
     load_channel_scan_summary,
 )
-from astrolabe.proposal_input_files import observe_proposal_input_file
+from astrolabe.core.proposal_input_files import observe_proposal_input_file
 
 _MANIFEST = "scan-binding.json"
 _ALIGNED = "input__channel_hole_aligned.pdb"

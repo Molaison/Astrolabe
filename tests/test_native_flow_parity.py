@@ -18,7 +18,7 @@ import numpy as np
 from omegaconf import OmegaConf
 import pytest
 
-import astrolabe.decision_maker as decision_module
+import astrolabe.design.decision_maker as decision_module
 import run as run_module
 from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import Protomer, SegmentManager

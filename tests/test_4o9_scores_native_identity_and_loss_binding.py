@@ -14,7 +14,7 @@ import pytest
 from astrolabe.core import global_config
 from astrolabe.core.folding_input import CoreInput, ProteinChain
 from astrolabe.core.protomer_config_parser import Protomer, SegmentManager
-from astrolabe.decision_context import DecisionCandidateContext
+from astrolabe.design.decision_context import DecisionCandidateContext
 from astrolabe.design.legacy import LEGACY_REFERENCE_CODECS, translate_legacy_state
 from astrolabe.design.native_core_prediction import evaluate_live_core
 from astrolabe.design.native_flow import NativeFlow, run_native_optimization

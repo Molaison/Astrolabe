@@ -100,4 +100,4 @@ def scientific_contract(cfg):
     return contract,digest
 
 
-from astrolabe.process_lifetime import protect_worker_lifetime
+from astrolabe.runtime.process_lifetime import protect_worker_lifetime

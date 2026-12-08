@@ -12,7 +12,7 @@ import pytest
 import run as run_module
 from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import Protomer, SegmentManager
-from astrolabe.decision_maker import Decisions
+from astrolabe.design.decision_maker import Decisions
 from astrolabe.design.legacy import LegacyContext, capture_legacy_candidate
 from astrolabe.design.native_mutation import make_mutator_operation
 from astrolabe.design.native_mutation_state import (

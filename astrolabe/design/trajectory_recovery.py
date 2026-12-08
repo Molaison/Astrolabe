@@ -644,8 +644,8 @@ class DurableTrajectory:
     def ordinary_proposal(self, binding, prepared, scores, mutator, produce):
         """Freeze one already prepared alias request, then hand its reply to the original apply."""
         from astrolabe.mutators.proposal_batch import OrdinaryProposalComputation
-        from astrolabe.mutation_budget import current_mutation_count
-        from astrolabe.proposal_input_files import file_stamp, observe_proposal_input_files
+        from astrolabe.core.mutation_budget import current_mutation_count
+        from astrolabe.core.proposal_input_files import file_stamp, observe_proposal_input_files
         from .native_scores import snapshot_scores
         from .portable_native_state import NUMERIC_TREE_CODEC, read_numeric_tree
 
@@ -774,7 +774,7 @@ class DurableTrajectory:
 
     def proposal_refill(self, function, parent, scores, step):
         from astrolabe.mutators.state_protocol import file_reference, validate_reference
-        from astrolabe.proposal_input_files import (
+        from astrolabe.core.proposal_input_files import (
             file_stamp, observe_proposal_input_file, observe_proposal_input_files,
         )
         from .native_scores import snapshot_scores

@@ -7,7 +7,7 @@ from astrolabe.design.types import Candidate, System, make_candidate
 from astrolabe.evaluators.score_snapshot import merge_score_details
 from astrolabe.evaluators.scores import Scores
 from astrolabe.per_residue_scores import mutator_selector_score_delta_details
-from astrolabe.stage_transition import transition_consistency_gate_score_context
+from astrolabe.design.stage_transition import transition_consistency_gate_score_context
 from astrolabe.config.stage_config import DECISION_EXPRESSION_PREFIXES as SCORE_CONTEXT_PREFIXES
 from astrolabe.utils.logging_utils import to_numeric
 

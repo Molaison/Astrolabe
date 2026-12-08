@@ -689,7 +689,7 @@ def _compose_validate_basic(overlay_obj: dict) -> List[str]:
                 errs.append("stages.default.transition_consistency_gate is not allowed")
                 continue
             try:
-                from astrolabe.stage_transition import (
+                from astrolabe.design.stage_transition import (
                     TransitionConsistencyGateConfig,
                 )
 

@@ -7,13 +7,13 @@ from typing import Any, Callable, TYPE_CHECKING
 
 from astrolabe.evaluators.scores import Scores
 from astrolabe.stage_manager import StageManager, StageState
-from astrolabe.stage_transition import TransitionConsistencyGateResult
+from astrolabe.design.stage_transition import TransitionConsistencyGateResult
 
 from astrolabe.core import global_config
-from astrolabe.decision_context import passes_stage_entry_acceptance_gate
+from astrolabe.design.decision_context import passes_stage_entry_acceptance_gate
 
 if TYPE_CHECKING:
-    from astrolabe.decision_maker import Decisions
+    from astrolabe.design.decision_maker import Decisions
     from astrolabe.losses.base import LossEngine
 
 logger = logging.getLogger(__name__)
@@ -329,7 +329,7 @@ def preserve_seed_transition_source(
     out_dir: Any,
     step: int,
 ) -> PreservedSeedTransitionSource:
-    from astrolabe.stage_transition import (
+    from astrolabe.design.stage_transition import (
         build_transition_gate_artifact_root,
         snapshot_standard_scores,
     )
