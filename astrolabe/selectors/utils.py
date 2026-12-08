@@ -20,6 +20,10 @@ from typing import Any
 
 import numpy as np
 
+from astrolabe.core.runtime_context import (
+    ActiveRuntimeContext,
+    resolve_runtime_context,
+)
 from astrolabe.selectors.registry import SelectorRegistry
 from astrolabe.selectors.selection import Selection, SelectionContext
 from astrolabe.selectors.spec import resolve_selector_spec, selector_expression
@@ -48,24 +52,33 @@ class SelectorRuntimeContext:
 
     @classmethod
     def from_runtime_context(cls, runtime_context: Any) -> SelectorRuntimeContext:
-        design_state = getattr(runtime_context, "design_state", None)
-        current_run_state = getattr(runtime_context, "current_run_state", None)
-        runtime_resources = getattr(runtime_context, "runtime_resources", None)
+        if isinstance(runtime_context, cls):
+            return runtime_context
+        source = (
+            runtime_context.runtime_context
+            if isinstance(runtime_context, ActiveRuntimeContext)
+            else ActiveRuntimeContext.from_runtime_context(runtime_context).runtime_context
+        )
+        if isinstance(source, cls):
+            return source
+        design_state = getattr(source, "design_state", None)
+        current_run_state = getattr(source, "current_run_state", None)
+        runtime_resources = getattr(source, "runtime_resources", None)
         protomers = getattr(design_state, "protomers", None)
-        if protomers is None and hasattr(runtime_context, "protomers"):
-            protomers = getattr(runtime_context, "protomers")
+        if protomers is None and hasattr(source, "protomers"):
+            protomers = getattr(source, "protomers")
         step = getattr(current_run_state, "step", None)
-        if step is None and hasattr(runtime_context, "step"):
-            step = getattr(runtime_context, "step")
+        if step is None and hasattr(source, "step"):
+            step = getattr(source, "step")
         activation = getattr(current_run_state, "pore_bottleneck_activation_index", None)
-        if activation is None and hasattr(runtime_context, "pore_bottleneck_activation_index"):
-            activation = getattr(runtime_context, "pore_bottleneck_activation_index")
+        if activation is None and hasattr(source, "pore_bottleneck_activation_index"):
+            activation = getattr(source, "pore_bottleneck_activation_index")
         out_dir = getattr(runtime_resources, "out_dir", None)
-        if out_dir is None and hasattr(runtime_context, "out_dir"):
-            out_dir = getattr(runtime_context, "out_dir")
-        preparation = getattr(runtime_context, "selector_preparation", None)
+        if out_dir is None and hasattr(source, "out_dir"):
+            out_dir = getattr(source, "out_dir")
+        preparation = getattr(source, "selector_preparation", None)
         if preparation is None:
-            selector_state = getattr(runtime_context, "selector_state", None)
+            selector_state = getattr(source, "selector_state", None)
             preparation = getattr(selector_state, "preparation", None)
         return cls(
             protomers=protomers if protomers is not None else {},
@@ -81,20 +94,19 @@ def resolve_selector_runtime(
     *,
     protomers: Mapping[str, Any] | None = None,
 ) -> SelectorRuntimeContext:
-    """Single boundary resolving live selector runtime state.
+    """Resolve live selector runtime fields via ``astrolabe.core.runtime_context``.
 
     Explicit ``SelectorRuntimeContext`` or ``RuntimeContext`` inputs are read
-    directly without touching ``global_config``. Legacy callers passing ``None``
-    resolve live state from the active run on every invocation.
+    directly without falling back to process-wide defaults. Callers passing
+    ``None`` resolve live state from the active runtime context on every
+    invocation.
     """
     if isinstance(runtime_context, SelectorRuntimeContext):
         resolved = runtime_context
-    elif runtime_context is not None:
-        resolved = SelectorRuntimeContext.from_runtime_context(runtime_context)
     else:
-        from astrolabe.core.global_config import build_runtime_context
-
-        resolved = SelectorRuntimeContext.from_runtime_context(build_runtime_context())
+        resolved = SelectorRuntimeContext.from_runtime_context(
+            resolve_runtime_context(runtime_context)
+        )
     if protomers is not None:
         return replace(resolved, protomers=protomers)
     return resolved

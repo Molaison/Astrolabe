@@ -1,0 +1,153 @@
+"""Canonical runtime context boundary for Astrolabe consumers.
+
+This module is the single owner in ``astrolabe.core`` for resolving the active
+``RuntimeContext`` across scoped execution (via ``contextvars.ContextVar``) and
+legacy process-global fallback (via ``global_config.build_runtime_context()``).
+"""
+from __future__ import annotations
+
+import contextlib
+import contextvars
+from dataclasses import dataclass
+from typing import Any
+
+from astrolabe.core import global_config
+
+__all__ = [
+    "ActiveRuntimeContext",
+    "_ACTIVE_RUNTIME_CONTEXT",
+    "resolve_runtime_context",
+    "use_runtime_context",
+]
+
+
+@dataclass(frozen=True)
+class ActiveRuntimeContext:
+    """Read-through wrapper over a live ``RuntimeContext``.
+
+    Every property delegates directly to the underlying ``RuntimeContext``
+    without caching mutable run-state fields across steps.
+    """
+
+    runtime_context: Any
+
+    @classmethod
+    def from_runtime_context(cls, runtime_context: Any = None) -> ActiveRuntimeContext:
+        if isinstance(runtime_context, cls):
+            return runtime_context
+        if isinstance(runtime_context, global_config.RuntimeState):
+            return cls(global_config.build_runtime_context(runtime_context))
+        if runtime_context is not None:
+            return cls(runtime_context)
+        return cls(global_config.build_runtime_context())
+
+    @property
+    def state(self):
+        return self.runtime_context.state
+
+    @property
+    def run_id(self) -> str:
+        return self.runtime_context.run_id
+
+    @property
+    def design_state(self):
+        return self.runtime_context.design_state
+
+    @property
+    def protomers(self):
+        design_state = getattr(self.runtime_context, "design_state", None)
+        if design_state is not None:
+            return design_state.protomers
+        return self.runtime_context.protomers
+
+    @property
+    def segments(self):
+        design_state = getattr(self.runtime_context, "design_state", None)
+        if design_state is not None:
+            return design_state.segments
+        return self.runtime_context.segments
+
+    @property
+    def runtime_resources(self):
+        return self.runtime_context.runtime_resources
+
+    @property
+    def current_run_state(self):
+        return self.runtime_context.current_run_state
+
+    @property
+    def input_factory(self):
+        return self.runtime_context.input_factory
+
+    @property
+    def initializer_state(self):
+        return self.runtime_context.initializer_state
+
+    @property
+    def components(self):
+        return self.runtime_context.components
+
+    @property
+    def decision_policy(self):
+        return self.runtime_context.decision_policy
+
+    @property
+    def mutation_policy(self):
+        return self.runtime_context.mutation_policy
+
+    @property
+    def nonstandard_residues(self):
+        return self.runtime_context.nonstandard_residues
+
+    @property
+    def selector_state(self):
+        return self.runtime_context.selector_state
+
+    @property
+    def selector_preparation(self):
+        if hasattr(self.runtime_context, "selector_preparation"):
+            return self.runtime_context.selector_preparation
+        selector_state = getattr(self.runtime_context, "selector_state", None)
+        return getattr(selector_state, "preparation", None)
+
+    def require_current(self) -> None:
+        self.runtime_context.require_current()
+
+    def get_owner(self, name: str):
+        return self.runtime_context.get_owner(name)
+
+
+_ACTIVE_RUNTIME_CONTEXT: contextvars.ContextVar[ActiveRuntimeContext | None] = (
+    contextvars.ContextVar("astrolabe_active_runtime_context", default=None)
+)
+
+
+def resolve_runtime_context(runtime_context: Any = None) -> ActiveRuntimeContext:
+    """Resolve the active runtime context.
+
+    Precedence:
+    1. Explicit ``runtime_context`` passed by the caller.
+    2. Scoped context bound via ``use_runtime_context(...)``.
+    3. Fresh ``global_config.build_runtime_context()`` for the active process run.
+    """
+    if runtime_context is not None:
+        return ActiveRuntimeContext.from_runtime_context(runtime_context)
+    active = _ACTIVE_RUNTIME_CONTEXT.get()
+    if active is not None:
+        return active
+    return ActiveRuntimeContext.from_runtime_context()
+
+
+@contextlib.contextmanager
+def use_runtime_context(runtime_context: Any):
+    """Bind a scoped ``ActiveRuntimeContext`` for the current execution context."""
+    bound = (
+        None
+        if runtime_context is None
+        else ActiveRuntimeContext.from_runtime_context(runtime_context)
+    )
+    token = _ACTIVE_RUNTIME_CONTEXT.set(bound)
+    try:
+        yield bound
+    finally:
+        _ACTIVE_RUNTIME_CONTEXT.reset(token)

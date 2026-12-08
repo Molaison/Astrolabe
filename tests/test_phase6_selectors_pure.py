@@ -107,14 +107,14 @@ def test_leaf_selector_modules_contain_zero_global_config_references():
                 assert node.attr != "global_config", f"Attribute global_config in {path}"
 
 
-def test_only_utils_references_global_config_under_selectors():
+def test_no_selector_module_references_global_config():
     token_re = re.compile(r"\bglobal_config\b")
     referencing = sorted(
         path.name
         for path in SELECTORS_DIR.glob("*.py")
         if token_re.search(path.read_text(encoding="utf-8"))
     )
-    assert referencing == ["utils.py"]
+    assert referencing == []
 
 
 def test_expression_typechecker_hides_internal_runtime_context_kwarg():

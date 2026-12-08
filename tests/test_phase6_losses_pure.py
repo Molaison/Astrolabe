@@ -35,6 +35,7 @@ from astrolabe.losses.base import (
 
 
 LOSSES_DIR = Path(__file__).resolve().parents[1] / "astrolabe" / "losses"
+SELECTORS_DIR = Path(__file__).resolve().parents[1] / "astrolabe" / "selectors"
 WAVE2_LEAF_MODULES = (
     "structure.py",
     "channel_hole.py",
@@ -98,7 +99,7 @@ def _make_scores(
 
 
 def test_leaf_loss_modules_have_no_global_config_references():
-    """AST and source boundary check: only astrolabe/losses/base.py may reference global_config."""
+    """AST and source boundary check: zero global_config refs in astrolabe/losses and astrolabe/selectors."""
     present_files = sorted(p.name for p in LOSSES_DIR.glob("*.py"))
     for leaf_name in WAVE2_LEAF_MODULES:
         assert leaf_name in present_files, f"Expected leaf loss module missing: {leaf_name}"
@@ -107,34 +108,33 @@ def test_leaf_loss_modules_have_no_global_config_references():
     offenders_ast: list[str] = []
     token_re = re.compile(r"\bglobal_config\b")
 
-    for path in sorted(LOSSES_DIR.glob("*.py")):
-        if path.name == "base.py":
-            continue
-        source = path.read_text(encoding="utf-8")
-        if token_re.search(source):
-            offenders_regex.append(path.name)
+    for pkg_dir in (LOSSES_DIR, SELECTORS_DIR):
+        for path in sorted(pkg_dir.glob("*.py")):
+            rel = f"{pkg_dir.name}/{path.name}"
+            source = path.read_text(encoding="utf-8")
+            if token_re.search(source):
+                offenders_regex.append(rel)
 
-        tree = ast.parse(source, filename=str(path))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    if "global_config" in alias.name.split(".") or alias.asname == "global_config":
-                        offenders_ast.append(f"{path.name}:{node.lineno}")
-            elif isinstance(node, ast.ImportFrom):
-                module_parts = (node.module or "").split(".")
-                if "global_config" in module_parts or any(
-                    alias.name == "global_config" or alias.asname == "global_config"
-                    for alias in node.names
-                ):
-                    offenders_ast.append(f"{path.name}:{node.lineno}")
-            elif isinstance(node, ast.Name) and node.id == "global_config":
-                offenders_ast.append(f"{path.name}:{node.lineno}")
-            elif isinstance(node, ast.Attribute) and node.attr == "global_config":
-                offenders_ast.append(f"{path.name}:{node.lineno}")
+            tree = ast.parse(source, filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if "global_config" in alias.name.split(".") or alias.asname == "global_config":
+                            offenders_ast.append(f"{rel}:{node.lineno}")
+                elif isinstance(node, ast.ImportFrom):
+                    module_parts = (node.module or "").split(".")
+                    if "global_config" in module_parts or any(
+                        alias.name == "global_config" or alias.asname == "global_config"
+                        for alias in node.names
+                    ):
+                        offenders_ast.append(f"{rel}:{node.lineno}")
+                elif isinstance(node, ast.Name) and node.id == "global_config":
+                    offenders_ast.append(f"{rel}:{node.lineno}")
+                elif isinstance(node, ast.Attribute) and node.attr == "global_config":
+                    offenders_ast.append(f"{rel}:{node.lineno}")
 
-    assert offenders_regex == [], f"Leaf loss modules referencing global_config in source: {offenders_regex}"
-    assert offenders_ast == [], f"Leaf loss modules referencing global_config in AST: {offenders_ast}"
-    assert token_re.search((LOSSES_DIR / "base.py").read_text(encoding="utf-8")) is not None
+    assert offenders_regex == [], f"Modules referencing global_config in source: {offenders_regex}"
+    assert offenders_ast == [], f"Modules referencing global_config in AST: {offenders_ast}"
 
 
 def test_loss_runtime_context_tracks_live_state_reset_monkeypatch_and_scope(monkeypatch):
