@@ -516,8 +516,7 @@ def _collect_mutable_protein_segments():
 
 
 def _resolve_initializer_mode(args) -> str:
-    from astrolabe.initializers.config import normalize_construction_config
-    return normalize_construction_config(args)["kind"]
+    return run_config_lifecycle.resolve_construction_config(args)["kind"]
 
 
 def _normalize_aa_set(raw_values) -> list[str]:
@@ -1037,8 +1036,7 @@ def _apply_dplm_initializer(args):
 def reinitialize_random_segments_with_dplm(args) -> None:
     if not getattr(args, "reinitialize_random_segments_with_dplm", False):
         return
-    from astrolabe.initializers.config import normalize_construction_config
-    normalize_construction_config(args)
+    run_config_lifecycle.resolve_construction_config(args)
     apply_initializer(args, mutators=global_config.components.mutators)
 
 
@@ -1587,8 +1585,7 @@ def prepare_pipeline_state(
 ) -> PreparedPipelineState:
     """Run the legacy prelude without constructing evaluators or predictors."""
 
-    from astrolabe.initializers.config import normalize_construction_config
-    normalize_construction_config(args)
+    mode = run_config_lifecycle.resolve_construction_config(args)["kind"]
     initialize_global_config(args)
     resource_owner = ResourceOwner()
     global_config.components.resource_owner = resource_owner
@@ -1602,7 +1599,6 @@ def prepare_pipeline_state(
         # Validate the selected reference before constructing its native Mutator.
         global_config.initializer_state.structure_references.resolve(args.initializer.structure).validate_sequences()
 
-    mode = _resolve_initializer_mode(args)
     from astrolabe.initializers.registry import InitializerRegistry
 
     registration = InitializerRegistry.get(mode)

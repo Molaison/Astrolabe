@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from omegaconf import OmegaConf
-
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
@@ -44,10 +42,8 @@ def analyze_runtime_usage(task_cfg: Any) -> RuntimeUsage:
     if not isinstance(task_cfg, Mapping):
         return RuntimeUsage()
 
-    from astrolabe.initializers.config import normalize_construction_config
-    from copy import deepcopy
-    task_cfg = OmegaConf.to_container(task_cfg, resolve=False) if OmegaConf.is_config(task_cfg) else deepcopy(task_cfg)
-    normalize_construction_config(task_cfg)
+    from astrolabe.run_config_lifecycle import prepare_effective_config
+    task_cfg = prepare_effective_config(task_cfg, to_container=True)
     evaluator_terms = _terms(task_cfg, "evaluator", "evaluator_terms")
     mutator_terms = selected_mutator_terms(task_cfg)
     predocker_terms = _terms(task_cfg, "predocker", "predocker_terms")

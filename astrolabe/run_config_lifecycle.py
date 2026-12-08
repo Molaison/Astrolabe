@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Mapping
+from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any
 
@@ -20,8 +21,6 @@ from omegaconf import OmegaConf
 
 from astrolabe.git_provenance import collect_checkout_git, read_host_git_provenance
 from astrolabe.loss_config import canonicalize_legacy_loss_selectors
-from astrolabe.runtime_requirements import task_requirements
-from astrolabe.runtime_usage import analyze_runtime_usage
 from astrolabe.stage_config import STAGE_EXPRESSIONS
 
 
@@ -57,6 +56,8 @@ _TRUE_VALUES = {True, 1, "true", "True", "TRUE", "1", "yes", "Yes", "YES"}
 
 
 def _collect_refold_replay_evaluator_types(raw: dict[str, Any]) -> set[str]:
+    from astrolabe.runtime_usage import analyze_runtime_usage
+
     evaluator_cfg = raw.get("evaluator")
     if not isinstance(evaluator_cfg, dict):
         return set()
@@ -76,6 +77,8 @@ def _collect_refold_replay_evaluator_types(raw: dict[str, Any]) -> set[str]:
 
 
 def _collect_enabled_predocker_aliases(raw: dict[str, Any]) -> list[str]:
+    from astrolabe.runtime_usage import analyze_runtime_usage
+
     return analyze_runtime_usage(raw).used_predocker_aliases
 
 
@@ -115,6 +118,8 @@ def _prune_env_sections(
     replay_evaluator_types: set[str] | None = None,
     usage: dict[str, Any] | None = None,
 ) -> None:
+    from astrolabe.runtime_requirements import task_requirements
+
     requirements = task_requirements(raw if usage is None else usage)
     required_env_keys = {
         str(key)
@@ -158,13 +163,46 @@ def _values_equivalent(left: Any, right: Any) -> bool:
     return str(left) == str(right)
 
 
-def _normalize_initializer(raw: dict[str, Any]) -> None:
+def resolve_construction_config(cfg: Any) -> dict[str, Any]:
+    """Single canonical boundary for normalizing and validating construction config.
+
+    Idempotently validates and publishes canonical `initializer`,
+    `structure_references`, and `reference_selection` fields in-place on `cfg`
+    (OmegaConf DictConfig or mutable dict) and returns the normalized
+    initializer mapping.
+    """
     from astrolabe.initializers.config import normalize_construction_config
-    normalize_construction_config(raw)
+
+    return normalize_construction_config(cfg)
+
+
+def prepare_effective_config(
+    cfg: Any,
+    *,
+    copy: bool = False,
+    to_container: bool = False,
+) -> Any:
+    """Return `cfg` with canonical construction fields normalized and validated.
+
+    When `copy=True` or `to_container=True`, leaves the caller's mapping
+    unmodified and normalizes an isolated copy instead.
+    """
+    if to_container:
+        target = (
+            OmegaConf.to_container(cfg, resolve=False)
+            if OmegaConf.is_config(cfg)
+            else deepcopy(cfg)
+        )
+    elif copy:
+        target = deepcopy(cfg)
+    else:
+        target = cfg
+    resolve_construction_config(target)
+    return target
 
 
 def _cleanup_legacy_root_fields(raw: dict[str, Any]) -> None:
-    _normalize_initializer(raw)
+    resolve_construction_config(raw)
 
     if raw.get("use_metropolis_acceptance") in _FALSE_VALUES:
         raw.pop("initial_temperature", None)

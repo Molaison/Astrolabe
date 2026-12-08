@@ -332,9 +332,9 @@ def validate_startup_config(
     """
     if not isinstance(cfg, Mapping):
         raise StartupValidationError("config: expected a mapping")
-    from astrolabe.initializers.config import normalize_construction_config
+    from astrolabe.run_config_lifecycle import resolve_construction_config
     try:
-        normalize_construction_config(cfg)
+        resolve_construction_config(cfg)
     except (ValueError, TypeError, OmegaConfBaseException) as exc:
         raise StartupValidationError(str(exc)) from exc
     validated = _VALIDATED_CONFIG.get()

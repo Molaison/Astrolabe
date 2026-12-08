@@ -310,8 +310,8 @@ def _cmd_run(ns: argparse.Namespace, *, configure=None) -> int:
     from astrolabe.configuration import validate_execution_selection
     validate_execution_selection(cfg)
 
-    from astrolabe.initializers.config import normalize_construction_config
-    normalize_construction_config(cfg)
+    from astrolabe.run_config_lifecycle import resolve_construction_config
+    resolve_construction_config(cfg)
 
     if capture is not None:
         capture(cfg)

@@ -72,10 +72,8 @@ def _opendde_config_path(value: Any) -> str | None:
 
 
 def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> dict:
-    from copy import deepcopy
-    from astrolabe.initializers.config import normalize_construction_config
-    task_cfg = deepcopy(task_cfg)
-    normalize_construction_config(task_cfg)
+    from astrolabe.run_config_lifecycle import prepare_effective_config
+    task_cfg = prepare_effective_config(task_cfg, copy=True)
     req_env_keys: set[str] = set()
     req_repo_files: set[str] = set()
     req_env_repo_files: set[tuple[str, str, str]] = set()

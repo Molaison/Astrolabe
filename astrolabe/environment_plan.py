@@ -96,8 +96,8 @@ def selected_configuration(cfg, *, runner_commands: dict[str, str] | None = None
         value = planning_value(options, field)
         return reference if value == "???" else value
 
-    from astrolabe.initializers.config import normalize_construction_config
-    normalize_construction_config(cfg)
+    from astrolabe.run_config_lifecycle import resolve_construction_config
+    resolve_construction_config(cfg)
     raw = OmegaConf.to_container(cfg, resolve=False)
     from astrolabe.configuration import selects_repeat_design
     if selects_repeat_design(raw):
