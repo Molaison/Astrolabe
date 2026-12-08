@@ -15,7 +15,13 @@ import numpy as np
 from astrolabe.core import global_config
 from astrolabe.core.folding_input import Input, ProteinChain
 from astrolabe.evaluators.contract import CoreEvaluation, EvaluationRequest
-from astrolabe.evaluators.scores import Scores
+from astrolabe.evaluators.scores import (
+    OverallScores,
+    PerResidueScores,
+    ResiduePairScores,
+    ScoreArtifacts,
+    Scores,
+)
 
 from .native_confidence_prediction import (
     MATRIX_FREE_PREDICTION_RAW_CODEC, NAMED_CONTACT_PAE_RAW_CODEC,
@@ -462,8 +468,29 @@ def _legacy_projection(
         path = directory / filename
         _write_exact(path, data.get(content, NATIVE_STRUCTURE_BYTES_CODEC), sync=sync_files)
         paths[name] = path
-    return Scores(names=list(folds), plddt=plddt, ptm=ptm, iptm=iptm,
-                          per_proto_scores=dict(per_proto_plddt), complex_paths=paths)
+    overall_metrics: dict[str, dict[str, list[Any]]] = {}
+    overall_units: dict[str, str] = {}
+    if ptm:
+        overall_metrics["ptm"] = ptm
+        overall_units["ptm"] = "fraction"
+    if iptm:
+        overall_metrics["iptm"] = iptm
+        overall_units["iptm"] = "fraction"
+    protomer_plddt = dict(per_proto_plddt)
+    return Scores(
+        names=list(folds),
+        overall=OverallScores(
+            metrics=overall_metrics,
+            units=overall_units,
+        ),
+        per_residue=PerResidueScores(
+            metrics={"plddt": plddt},
+            units={"plddt": "fraction"} if (plddt or protomer_plddt) else {},
+            protomer_plddt=protomer_plddt,
+        ),
+        residue_pair=ResiduePairScores(),
+        artifacts=ScoreArtifacts(structures=paths),
+    )
 
 
 def capture_frozen_af3(

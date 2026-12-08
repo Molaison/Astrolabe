@@ -1053,6 +1053,103 @@ def _validate_field_layout(
     return extensions
 
 
+def _split_ranked_legacy_metric(
+    metric: str,
+    mapping: Mapping[str, Any] | None,
+    detailed_rank: int,
+) -> tuple[dict[str, list[Any]] | None, dict[str, list[Any]] | None]:
+    if mapping is None:
+        return None, None
+    import numpy as np
+
+    allowed_ranks = {0, detailed_rank, 1} if metric in {"pae", "pde"} else {0, detailed_rank}
+    summary: dict[str, list[Any]] = {}
+    detailed: dict[str, list[Any]] = {}
+    for subject, raw in mapping.items():
+        series = raw if isinstance(raw, list) else [raw]
+        ranks = {np.ndim(item) for item in series if item is not None}
+        if len(ranks) > 1 or ranks - allowed_ranks:
+            raise ValueError(f"{metric}[{subject}]: mixed or invalid score ranks {ranks}")
+        (detailed if ranks == {detailed_rank} else summary)[subject] = series
+    return summary, detailed
+
+
+def _restore_legacy_scores(values: Mapping[str, Any]) -> Scores:
+    from astrolabe.evaluators.scores import (
+        OverallScores,
+        PerResidueScores,
+        ResiduePairScores,
+        ScoreArtifacts,
+        ScoreOrigin,
+        Scores,
+    )
+
+    names = list(values["names"])
+    # Old snapshots leave publication identity unknown rather than acquiring a fresh ID.
+    origins = {name: ScoreOrigin() for name in names}
+    plddt_mapping = values["plddt"] or {}
+    plddt_summary, plddt_detailed = _split_ranked_legacy_metric("plddt", plddt_mapping, 1)
+    pae_summary, pae_detailed = _split_ranked_legacy_metric("pae", values["pae"], 2)
+    pde_summary, pde_detailed = _split_ranked_legacy_metric("pde", values["pde"], 2)
+
+    overall_metrics: dict[str, dict[str, list[Any]] | None] = {
+        "plddt": plddt_summary,
+        "ptm": values["ptm"],
+        "iptm": values["iptm"],
+        "pae": pae_summary,
+        "pde": pde_summary,
+    }
+    overall_units: dict[str, str] = {}
+    per_residue_units: dict[str, str] = {}
+    residue_pair_units: dict[str, str] = {}
+    if plddt_mapping:
+        overall_units["plddt"] = "fraction"
+        per_residue_units["plddt"] = "fraction"
+    if values["ptm"]:
+        overall_units["ptm"] = "fraction"
+    if values["iptm"]:
+        overall_units["iptm"] = "fraction"
+    if values["pae"]:
+        overall_units["pae"] = "angstrom"
+        residue_pair_units["pae"] = "angstrom"
+    if values["pde"]:
+        overall_units["pde"] = "angstrom"
+        residue_pair_units["pde"] = "angstrom"
+
+    structures = values["complex_paths"] or {}
+    artifact_origins = {name: origins.get(name, ScoreOrigin()) for name in structures}
+    return Scores(
+        names=names,
+        overall=OverallScores(
+            metrics=overall_metrics,
+            units=overall_units,
+            chain_pair_metrics=values["chain_pair_scores"],
+            contributions=values["score_contributions"],
+        ),
+        per_residue=PerResidueScores(
+            metrics={"plddt": plddt_detailed},
+            units=per_residue_units,
+            protomer_plddt=values["per_proto_scores"],
+            protomer_metrics=values["per_proto_score_terms"],
+        ),
+        residue_pair=ResiduePairScores(
+            metrics={"pae": pae_detailed, "pde": pde_detailed},
+            units=residue_pair_units,
+        ),
+        artifacts=ScoreArtifacts(
+            structures=structures,
+            poses=values["complex_poses"],
+            origins=artifact_origins,
+        ),
+        origins=origins,
+        candidate_scores=values["candidate_scores"],
+        post_eval_hook_reports=values["post_eval_hook_reports"],
+        derived_structures=values["derived_structures"],
+        evaluation_records=values["evaluation_records"],
+        candidate_groups=values["candidate_groups"],
+    )
+
+
 def _restore_scores(
     blob: Blob,
     data: DataStore,
@@ -1137,16 +1234,28 @@ def _restore_scores(
     if scoped is None:
         # Legacy payloads are already normalized. Do not heuristically rescale
         # a second time, and do not invent missing producer/sample/axis labels.
-        restored = Scores(**{name: values[name] for name in expected_fields}, _normalized=True)
+        restored = _restore_legacy_scores(values)
     else:
-        evidence = {name: values[name] for name in expected_fields if name not in LEGACY_NUMERICAL_FIELDS}
         restored = Scores(
-            names=values["names"], overall=scoped["overall"], per_residue=scoped["per_residue"],
-            residue_pair=scoped["residue_pair"], origins=scoped["origins"],
+            names=values["names"],
+            overall=scoped["overall"],
+            per_residue=scoped["per_residue"],
+            residue_pair=scoped["residue_pair"],
+            origins=scoped["origins"],
             availability={(metric, subject): status for metric, subject, status in scoped["availability"]},
-            artifacts=ScoreArtifacts(values["complex_paths"], values["complex_poses"], scoped["sample_artifacts"], scoped["selected_predictions"],
-                                     scoped.get("structure_origins", {}), scoped.get("structure_sources", ())),
-            **evidence,
+            artifacts=ScoreArtifacts(
+                values["complex_paths"],
+                values["complex_poses"],
+                scoped["sample_artifacts"],
+                scoped["selected_predictions"],
+                scoped.get("structure_origins", {}),
+                scoped.get("structure_sources", ()),
+            ),
+            candidate_scores=values["candidate_scores"],
+            post_eval_hook_reports=values["post_eval_hook_reports"],
+            derived_structures=values["derived_structures"],
+            evaluation_records=values["evaluation_records"],
+            candidate_groups=values["candidate_groups"],
         )
     for row in extensions:
         if row is not scoped_row:
