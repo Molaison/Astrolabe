@@ -12,7 +12,7 @@ try:
 except Exception:  # pragma: no cover
     torch = None
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.mutation_budget import current_mutation_count
 from astrolabe.mutators.proposal_contract import probability_entropy
 from astrolabe.core.protomer_config_parser import MutableTypes, ProtomerTypes
@@ -101,11 +101,11 @@ def _state_conflict_output_dir(runtime_config) -> Path:
     raw_output_dir = _config_get(cfg, "output_dir", None)
     if raw_output_dir not in (None, "", "null", "None"):
         return Path(str(raw_output_dir))
-    return Path(global_config.runtime_resources.out_dir) / "mutator_state_conflicts"
+    return Path(resolve_runtime_context().runtime_resources.out_dir) / "mutator_state_conflicts"
 
 
 def state_conflict_output_path(runtime_config) -> Path:
-    step = _runtime_get(runtime_config, "step", global_config.current_run_state.step or 0)
+    step = _runtime_get(runtime_config, "step", resolve_runtime_context().current_run_state.step or 0)
     alias = _runtime_get(runtime_config, "current_mutator_alias", "unknown")
     return _state_conflict_output_dir(runtime_config) / f"step_{int(step):03d}_{str(alias)}.csv"
 
@@ -118,7 +118,7 @@ def _collect_state_proto_probabilities(
 ):
     supported_types = _normalize_supported_types(protomer_type)
     state_values: dict[str, dict[str, list[np.ndarray]]] = defaultdict(lambda: defaultdict(list))
-    protomers = global_config.design_state.protomers
+    protomers = resolve_runtime_context().design_state.protomers
 
     for oligo_name in getattr(evaluation_scores, "names", []) or []:
         oligo_name = str(oligo_name)
@@ -238,12 +238,13 @@ def write_state_conflict_diagnostics(
         mutation_output,
         protomer_type=protomer_type,
     )
+    ctx = resolve_runtime_context()
     rows: list[dict[str, Any]] = []
-    step = _runtime_get(runtime_config, "step", global_config.current_run_state.step or 0)
+    step = _runtime_get(runtime_config, "step", ctx.current_run_state.step or 0)
     mutator_alias = _runtime_get(runtime_config, "current_mutator_alias", "unknown")
     stage_name = None
     try:
-        stage_name = getattr(global_config.components.stage_manager, "current_stage", None)
+        stage_name = getattr(ctx.components.stage_manager, "current_stage", None)
     except RuntimeError:
         stage_name = None
 
@@ -251,7 +252,7 @@ def write_state_conflict_diagnostics(
         oligos = sorted(by_oligo)
         if len(oligos) < 2:
             continue
-        protomer = global_config.design_state.protomers[proto_name]
+        protomer = ctx.design_state.protomers[proto_name]
         sequence = str(getattr(protomer, "sequence", ""))
         for left_index, oligo_a in enumerate(oligos[:-1]):
             probs_a = _mean_distribution(by_oligo[oligo_a])
@@ -347,7 +348,7 @@ def _collect_proto_probabilities_from_proto_sequences(
         for proto_name, proto_output in proto_map.items():
             if not isinstance(proto_output, dict) or value_key not in proto_output:
                 continue
-            protomer = global_config.design_state.protomers.get(proto_name)
+            protomer = resolve_runtime_context().design_state.protomers.get(proto_name)
             if protomer is None:
                 continue
             if supported_types is not None and protomer.type not in supported_types:
@@ -385,8 +386,9 @@ def collect_proto_probabilities(
                 str(oligo_name): mutation_output[str(oligo_name)][value_key]
                 for oligo_name in current_names
             }
-            excluded_complexes = set(global_config.current_run_state.ignored_complexes or [])
-            excluded_complexes.update(global_config.current_run_state.negative_design_complexes or [])
+            run_state = resolve_runtime_context().current_run_state
+            excluded_complexes = set(run_state.ignored_complexes or [])
+            excluded_complexes.update(run_state.negative_design_complexes or [])
             proto_probabilities.update(
                 aggregate_proto_aa_probs(
                     current_names,
@@ -441,12 +443,13 @@ def collect_blended_proto_probabilities(
     )
 
     supported_types = _normalize_supported_types(protomer_type)
+    active_protomers = resolve_runtime_context().design_state.protomers
     allowed_protos = {
         proto
         for oligo_name in getattr(evaluation_scores, "names", []) or []
         for proto in str(oligo_name)
-        if global_config.design_state.protomers.get(proto) is not None
-        and (supported_types is None or global_config.design_state.protomers[proto].type in supported_types)
+        if active_protomers.get(proto) is not None
+        and (supported_types is None or active_protomers[proto].type in supported_types)
     }
 
     blended = dict(current_proto_probabilities)
@@ -598,7 +601,7 @@ def aggregate_proto_aa_probs(
     """
     # First pass: collect chain-level probabilities from complexes
     proto_probabilities = defaultdict(list)
-    protomers = global_config.design_state.protomers
+    protomers = resolve_runtime_context().design_state.protomers
     for oligo_name in oligomer_names:
         residue_index = 0
         if oligo_name in ignored_complexes:
@@ -606,7 +609,7 @@ def aggregate_proto_aa_probs(
         for i, proto in enumerate(oligo_name):
             if protomers[proto].type != type:
                 continue
-            chain_length = global_config.design_state.protomers[proto].length
+            chain_length = protomers[proto].length
             probs = complex_sample_probs[oligo_name][
                 :, residue_index : residue_index + chain_length
             ]
@@ -651,7 +654,7 @@ def aggregate_per_proto_scores(
             for proto_name, score_values in combined_scores.items()
         }
 
-    protomer_names = set(global_config.design_state.protomers.keys())
+    protomer_names = set(resolve_runtime_context().design_state.protomers.keys())
     raw_scores = getattr(evaluation_scores, "per_proto_scores", None) or {}
     explicit_chain2proto = dict((runtime_config or {}).get("chain2proto") or {})
     try:
@@ -689,10 +692,11 @@ def propagate_evaluation_scores_to_protomers(
     *,
     segments=None,
 ) -> None:
+    active_protomers = resolve_runtime_context().design_state.protomers
     for proto_name, scores in aggregate_per_proto_scores(
         evaluation_scores, runtime_config
     ).items():
-        protomer = global_config.design_state.protomers[proto_name]
+        protomer = active_protomers[proto_name]
         if segments is None:
             protomer.propagating_scores(scores)
         else:
@@ -856,7 +860,7 @@ def select_positions(
 def mutate(method, proto_sequences, mutable_positions=None):
     """Mutate mutable positions based on a specific method."""
     # aa_freq = cached_aa_freq(self.exclude_AA)
-    aa_freq = cached_aa_freq(global_config.mutation_policy.excluded_amino_acids)
+    aa_freq = cached_aa_freq(resolve_runtime_context().mutation_policy.excluded_amino_acids)
     mutated_proto_sequences = {}
     mutated_sites = {
         proto: {} for proto in proto_sequences.keys()
@@ -966,8 +970,9 @@ def build_mutator_runtime_config(
 ):
     former_config = former_config or {}
     stage_oligos = former_config.get("oligo")
+    ctx = resolve_runtime_context()
     try:
-        stage_manager = global_config.components.stage_manager
+        stage_manager = ctx.components.stage_manager
     except Exception:
         stage_manager = None
     current_stage_oligos = (
@@ -983,12 +988,12 @@ def build_mutator_runtime_config(
     ignored_complexes = None
     negative_design_complexes = None
     try:
-        ignored_complexes = list(global_config.current_run_state.ignored_complexes or [])
+        ignored_complexes = list(ctx.current_run_state.ignored_complexes or [])
     except Exception:
         ignored_complexes = former_config.get("ignored_complexes")
     try:
         negative_design_complexes = list(
-            global_config.current_run_state.negative_design_complexes or []
+            ctx.current_run_state.negative_design_complexes or []
         )
     except Exception:
         negative_design_complexes = former_config.get("negative_design_complexes")
@@ -1100,11 +1105,12 @@ def prepare_exclude_sites(
 
     explicit = position_selector is not None and position_selector != "None"
     if explicit and not any(np.any(mask) for mask in mutable_mask_wt_selector.values()):
+        ctx = resolve_runtime_context()
         alias = mutator_alias or _runtime_get(runtime_config, "current_mutator_alias", "mutator")
-        stage = getattr(global_config.components.stage_manager, "current_stage", None)
+        stage = getattr(ctx.components.stage_manager, "current_stage", None)
         message = (
             f"Skipping Mutator {alias!r} in stage {stage!r}, step "
-            f"{_runtime_get(runtime_config, 'step', global_config.current_run_state.step)}: "
+            f"{_runtime_get(runtime_config, 'step', ctx.current_run_state.step)}: "
             "explicit Position Selector has no editable positions in "
             f"{list(mutable_mask_wt_selector)}; continuing with subsequent Mutators."
         )
@@ -1689,6 +1695,8 @@ def sample_mutations_by_aa_probs(
     *,
     sampling_manager=None,
 ):
+    ctx = resolve_runtime_context()
+    design_state = ctx.design_state
     segments = sampling_manager.segments if sampling_manager is not None else None
     if propagate_scores:
         per_proto_scores = aggregate_per_proto_scores(
@@ -1696,7 +1704,7 @@ def sample_mutations_by_aa_probs(
             runtime_config=runtime_config,
         )
         for name, scores in per_proto_scores.items():
-            protomer = global_config.design_state.protomers.get(name)
+            protomer = design_state.protomers.get(name)
             if protomer is None or protomer.type != protomer_type:
                 continue
             scores_array = np.asarray(scores)
@@ -1741,7 +1749,7 @@ def sample_mutations_by_aa_probs(
         )
 
     for name, probs in proto_probabilities.items():
-        protomer = global_config.design_state.protomers[name]
+        protomer = design_state.protomers[name]
         sorted_probs = sort_probabilities_by_aaorder(probs, aa_order)
         if enforce_mutation_num:
             if name not in proto_log_probabilities:
@@ -1763,7 +1771,7 @@ def sample_mutations_by_aa_probs(
             protomer.propagating_probs(sorted_probs)
         else:
             protomer.propagating_probs(sorted_probs, segments=segments)
-    manager = global_config.design_state.segment_manager
+    manager = design_state.segment_manager
     legacy_entropy_bits = {}
     mutations = (sampling_manager if sampling_manager is not None else manager).collect_mutations(
         legacy_entropy_bits=legacy_entropy_bits,
@@ -1814,7 +1822,7 @@ def sample_mutations_by_aa_probs(
 
     if per_proto_limits:
         segment_to_proto = {}
-        for proto_name, proto in global_config.design_state.protomers.items():
+        for proto_name, proto in design_state.protomers.items():
             for segment_name in proto.components:
                 segment_to_proto[segment_name] = proto_name
 
@@ -1832,7 +1840,7 @@ def sample_mutations_by_aa_probs(
         shuffled_mutations = budgeted
 
     requested_mutations = current_mutation_count(
-        weight=mutation_weight, alias=mutation_alias, runtime=global_config
+        weight=mutation_weight, alias=mutation_alias, runtime=ctx
     )
     if (
         enforce_mutation_num

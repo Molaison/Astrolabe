@@ -173,7 +173,7 @@ def analyze_interface(
     from Bio.Data.PDBData import protein_letters_3to1
     from io import StringIO
     import pyrosetta
-    from astrolabe.core import global_config
+    from astrolabe.core.runtime_context import resolve_runtime_context
     from astrolabe.utils.mmcif_fallback import _generate_nonstandard_residue_set
 
     path = Path(structure_path)
@@ -235,7 +235,12 @@ def analyze_interface(
     ensure_pyrosetta_initialized(pyrosetta, "-mute all")
     if extra_residue_params is None:
         try:
-            extra_residue_params = sorted(Path(global_config.runtime_resources.out_dir).glob("raw_model_results/*.params"))
+            out_dir = resolve_runtime_context().runtime_resources.out_dir
+            extra_residue_params = (
+                sorted(Path(out_dir).glob("raw_model_results/*.params"))
+                if out_dir is not None
+                else ()
+            )
         except RuntimeError:
             extra_residue_params = ()
     if isinstance(extra_residue_params, (str, Path)):

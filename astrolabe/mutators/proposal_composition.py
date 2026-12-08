@@ -194,7 +194,7 @@ class _RejectionSampleChoice:
     """One frozen window for this prepared batch, one existing choice per draw."""
 
     def __init__(self, results, base, total):
-        from astrolabe.core import global_config
+        from astrolabe.core.runtime_context import resolve_runtime_context
         from astrolabe.decision_policy import rejection_supply_binding
 
         self.binding = rejection_supply_binding()
@@ -212,8 +212,9 @@ class _RejectionSampleChoice:
         self.request_id = result.requests[0].get("request_id")
         if not isinstance(self.request_id, str) or not self.request_id:
             raise ValueError("rejection_penalty requires a real native request_id")
-        decisions = global_config.components.decisions
-        stage = global_config.components.stage_manager.current_stage
+        components = resolve_runtime_context().components
+        decisions = components.decisions
+        stage = components.stage_manager.current_stage
         self.counts = []
         self.matches = []
         self.parent_plan = None

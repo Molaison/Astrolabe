@@ -7,7 +7,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Iterable
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.evaluators.scores import Scores
 from astrolabe.mutators.proposal_contract import VisibleSequenceBinding
 from astrolabe.structure_processors.base import run_nested_predocker_on_scores
@@ -60,7 +60,7 @@ def mutation_structure_input(mutator, scores, runtime=None, *, working_sequences
     from astrolabe.structure_chemistry import verify_declared_source_consumer
 
     verify_declared_source_consumer(
-        scores, owner, (runtime or {}).get("proposal_selector_protomers", global_config.design_state.protomers),
+        scores, owner, (runtime or {}).get("proposal_selector_protomers", resolve_runtime_context().design_state.protomers),
     )
     aliases = getattr(owner, "predocker", None)
     if working_sequences is None and not aliases:
@@ -75,7 +75,7 @@ def mutation_structure_input(mutator, scores, runtime=None, *, working_sequences
     if working_sequences is not None:
         if not isinstance(working_sequences, Mapping):
             raise ValueError("Mutator working_sequences must map protomer names to visible sequences")
-        protomers = (runtime or {}).get("proposal_selector_protomers", global_config.design_state.protomers)
+        protomers = (runtime or {}).get("proposal_selector_protomers", resolve_runtime_context().design_state.protomers)
         working_sequences = dict(working_sequences)
         required = {name for assembly in selected for name in assembly}
         if required - working_sequences.keys() or working_sequences.keys() - protomers.keys():
@@ -203,7 +203,7 @@ def prepare_structure_input_scores(
     )
     supplemental, skipped = [], []
     for source in normalize_supplemental_structures(supplemental_structures):
-        reference = global_config.initializer_state.structure_references.resolve(source)
+        reference = resolve_runtime_context().initializer_state.structure_references.resolve(source)
         if not reference.oligo:
             raise ValueError(f"{mutator_name}: structure reference {source!r} needs an oligo")
         if reference.oligo not in evaluation_scores.names:
@@ -241,7 +241,7 @@ def _resolve_supplemental_structure_scores(
     active = _PREPARED_INPUT.get()
     if active is not None and source in active[1]:
         return active[1][source][1]
-    references = global_config.initializer_state.structure_references
+    references = resolve_runtime_context().initializer_state.structure_references
     reference = references.resolve(source)
     scores = reference.scores()
     selected = [name for name in evaluation_scores.names if name in scores.names]

@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.protomer_config_parser import Protomer, ProtomerTypes
 from astrolabe.evaluators.scores import Scores
 from astrolabe.mutators.base import Mutator
@@ -78,7 +78,7 @@ def _resolve_residue_set(raw_aa_set) -> list[str]:
 
     excluded = {
         str(residue or "").strip().upper()
-        for residue in (global_config.mutation_policy.excluded_amino_acids or [])
+        for residue in (resolve_runtime_context().mutation_policy.excluded_amino_acids or [])
         if str(residue or "").strip()
     }
     residues = [aa for aa in CANONICAL_AMINO_ACIDS if aa not in excluded]
@@ -148,7 +148,7 @@ class XMixMutator(Mutator):
                 site = self._map_global_to_segment(protomer, position)
                 if site is not None:
                     segment_name, offset = site
-                    segment = global_config.design_state.segments[segment_name]
+                    segment = resolve_runtime_context().design_state.segments[segment_name]
                     candidates.setdefault((id(segment), offset), (proto_name, position))
 
         sites = list(candidates.values())
@@ -248,7 +248,7 @@ class XMixMutator(Mutator):
                 )
 
         if planned_mutations:
-            manager = global_config.design_state.segment_manager if mutation_manager is None else mutation_manager
+            manager = resolve_runtime_context().design_state.segment_manager if mutation_manager is None else mutation_manager
             manager.add_mutations(
                 planned_mutations,
                 len(planned_mutations),

@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from astrolabe.core.protomer_config_parser import ProtomerTypes, Segment
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.model_daemon import RequestOutcomeUnknown, _load_factory
 from astrolabe.mutators import proposal_batch
 from astrolabe.mutators.proposal_batch import (
@@ -197,7 +198,7 @@ def test_ordinary_mutation_proposals_verifies_reply_and_uses_daemon_pool(monkeyp
             added_resources.append((resource, label))
 
     monkeypatch.setattr(proposal_batch, "NativeModelClient", FakeClient)
-    monkeypatch.setattr(proposal_batch.global_config.components, "resource_owner", FakeResourceOwner())
+    monkeypatch.setattr(resolve_runtime_context().components, "resource_owner", FakeResourceOwner())
 
     pool = ProposalDaemonPool()
     proposals = OrdinaryMutationProposals(daemons=pool)

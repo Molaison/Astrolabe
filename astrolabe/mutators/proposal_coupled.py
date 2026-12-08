@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 import random
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.mutators.proposal_contract import AliasProposal, AtomicSample, StructureProposal
 from astrolabe.mutators.proton_pottsmpnn import ProtonPottsMPNNMutator
 from astrolabe.mutators.rfd4 import RFD4Mutator
@@ -86,8 +86,9 @@ def _proton_proposal(request):
         pending, telemetry, roles = mutator._decode_joint_output(
             normalized, base.protomers, budget=request.budget,
         )
+        active_segments = resolve_runtime_context().design_state.segments
         edits = {
-            (canonical_by_id[id(global_config.design_state.segments[name])], position): after
+            (canonical_by_id[id(active_segments[name])], position): after
             for name, (position, before, after, *_scores) in pending
         }
         projected = base.apply(edits)

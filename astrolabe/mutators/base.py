@@ -9,7 +9,7 @@ from astrolabe.profiling import span
 from typing import Any, Dict
 
 from astrolabe.runtime_support import ResourceOwner
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.mutation_budget import current_mutation_count
 from astrolabe.mutator_config import (
     MPNN_MODEL_TYPES, MUTATOR_DEFAULTS, effective_mutator_fields, retired_mpnn_error,
@@ -52,7 +52,7 @@ class Mutator:
         """Materialize queued segment mutations before candidate capture."""
         from astrolabe.design.legacy import finalize_pending_mutations
 
-        finalize_pending_mutations(global_config.design_state.segment_manager)
+        finalize_pending_mutations(resolve_runtime_context().design_state.segment_manager)
 
     @abstractmethod
     def compute_mutation(self, input_feat):
@@ -70,7 +70,7 @@ class Mutator:
                       clear_segment_scores=True, record_selector_scores=True):
         prepare_input = self.prepare_mutation_input if prepare_input is None else prepare_input
         if clear_segment_scores:
-            for segment in global_config.design_state.segments.values():
+            for segment in resolve_runtime_context().design_state.segments.values():
                 segment.clean_up()
         sentinel = object()
         previous_alias = sentinel
@@ -215,7 +215,7 @@ class Mutator:
             weight=getattr(self, "mutation_weight", 1.0),
             alias=getattr(self, "alias", None),
             maximum=maximum,
-            runtime=global_config,
+            runtime=resolve_runtime_context(),
         )
 
 
@@ -297,7 +297,7 @@ def build_mutators(mutator_conf, raw_model_results_dir: "pathlib.Path", *,
             mutator.proposal_kind = raw_kind
             mutator.see_previous_mutations = visibility
             try:
-                protomers = global_config.design_state.protomers
+                protomers = resolve_runtime_context().design_state.protomers
             except RuntimeError:
                 protomers = {}
             validate_mutator_capabilities(mutator, alias=str(alias), protomers=protomers)

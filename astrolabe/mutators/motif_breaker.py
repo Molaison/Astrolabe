@@ -4,7 +4,7 @@ from typing import Any, Dict, List
 
 import numpy as np
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.protomer_config_parser import MutableTypes
 from astrolabe.evaluators.scores import Scores
 from astrolabe.mutator_config import MOTIFBREAKER_SELECTOR_DEFAULTS
@@ -77,7 +77,7 @@ class MotifBreakerMutator(Mutator):
     ) -> Dict[str, Any]:
         selector_protomers = (runtime_config or {}).get("proposal_selector_protomers")
         if selector_protomers is None:
-            selector_protomers = global_config.build_runtime_context().design_state.protomers
+            selector_protomers = resolve_runtime_context().design_state.protomers
         for spec in (self.helix_selector, self.loop_selector):
             if spec not in (None, "None"):
                 validate_selector(spec, default_identity="chain", mutation=True)
@@ -158,10 +158,11 @@ class MotifBreakerMutator(Mutator):
         return {"motif_targets": targets}
 
     def _skip_empty(self, runtime, reason):
-        stage = getattr(global_config.components.stage_manager, "current_stage", None)
+        ctx = resolve_runtime_context()
+        stage = getattr(ctx.components.stage_manager, "current_stage", None)
         message = (
             f"Skipping Mutator {getattr(self, 'alias', self.name)!r} in stage {stage!r}, "
-            f"step {(runtime or {}).get('step', global_config.current_run_state.step)}: {reason}; "
+            f"step {(runtime or {}).get('step', ctx.current_run_state.step)}: {reason}; "
             "continuing with subsequent Mutators."
         )
         logging.warning(message)
@@ -223,7 +224,7 @@ class MotifBreakerMutator(Mutator):
                 if total_mutations_allowed is None
                 else min(len(planned_mutations), total_mutations_allowed)
             )
-            manager = global_config.design_state.segment_manager if mutation_manager is None else mutation_manager
+            manager = resolve_runtime_context().design_state.segment_manager if mutation_manager is None else mutation_manager
             manager.add_mutations(
                 planned_mutations,
                 limit,
@@ -309,7 +310,7 @@ class MotifBreakerMutator(Mutator):
             seg_name, seg_idx = self._map_global_to_segment(protomer, global_pos)
             if seg_name is None:
                 continue
-            segment = global_config.design_state.segments[seg_name]
+            segment = resolve_runtime_context().design_state.segments[seg_name]
             current_res = segment.sequence[seg_idx]
             new_res = motif_chars[offset % len(motif_chars)]
             if current_res == new_res:

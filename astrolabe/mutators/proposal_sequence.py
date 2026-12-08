@@ -6,7 +6,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.protomer_config_parser import ProtomerTypes, get_aa_order
 from astrolabe.design.proposal_rejection import ProposalInfeasible
 from astrolabe.mutators.native_daemons import proposal_daemon_receipt
@@ -18,7 +18,8 @@ from astrolabe.utils.mmcif_ids import int_id_to_str_id
 def _axes(request, exclusions):
     """Keep physical chain occurrence, protomer offset and Segment site distinct."""
     base = request.base
-    ignored = set(global_config.current_run_state.ignored_complexes or ()) | set(global_config.current_run_state.negative_design_complexes or ())
+    run_state = resolve_runtime_context().current_run_state
+    ignored = set(run_state.ignored_complexes or ()) | set(run_state.negative_design_complexes or ())
     axes, eligible = {}, {}
     for assembly in sorted(set(request.scores.names) - ignored):
         offset = 0

@@ -50,9 +50,9 @@ class VisibleSequenceBinding:
     sampling_locks: frozenset[Site]
 
     def validate(self, protomers, sequences):
-        from astrolabe.core import global_config
+        from astrolabe.core.runtime_context import resolve_runtime_context
 
-        manager = global_config.design_state.segment_manager
+        manager = resolve_runtime_context().design_state.segment_manager
         edits = {edit.site: edit for edit in self.edits}
         if len(edits) != len(self.edits):
             raise ValueError("Duplicate upstream sequence edit identity")
@@ -85,16 +85,17 @@ class MutationSequenceProvenance:
     """Invocation-local evidence; SegmentManager still owns all mutations."""
 
     def __init__(self, manager):
-        from astrolabe.core import global_config
+        from astrolabe.core.runtime_context import resolve_runtime_context
         from astrolabe.core.protomer_config_parser import MutableTypes
 
+        protomers = resolve_runtime_context().design_state.protomers
         self.parent_sequences = {manager.primary_names[key]: str(segment.sequence)
                                  for key, segment in manager.unique_segments.items()}
         self.parent_protomers = {name: str(proto.sequence)
-                                for name, proto in global_config.design_state.protomers.items()}
+                                for name, proto in protomers.items()}
         self.protomer_sites = {}
         protected = set()
-        for name, proto in global_config.design_state.protomers.items():
+        for name, proto in protomers.items():
             if proto.type not in MutableTypes:
                 continue
             sites = tuple((manager.primary_names[id(manager.segments[component])], position - span.start)
@@ -174,7 +175,7 @@ def mutation_sequence_view(manager, *, parent_sequences=None, occupied=()):
     edits remain in the candidate; occupied sites are locked in every occurrence.
     Only same-length parent views have an unambiguous residue mapping.
     """
-    from astrolabe.core import global_config
+    from astrolabe.core.runtime_context import resolve_runtime_context
     from astrolabe.core.protomer_config_parser import MutableTypes
 
     segments = {manager.primary_names[key]: segment for key, segment in manager.unique_segments.items()}
@@ -188,7 +189,7 @@ def mutation_sequence_view(manager, *, parent_sequences=None, occupied=()):
     saved_queues = {name: segment.mutations for name, segment in segments.items()}
     saved_reconstructions = {name: segment.pending_sequence for name, segment in segments.items()}
     completed = False
-    protomers = global_config.design_state.protomers
+    protomers = resolve_runtime_context().design_state.protomers
     saved = []
     protected = set(occupied)
     # A restriction on any occurrence protects the shared Segment site.

@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 import tempfile
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.chain_resolution import chain_to_protomer
 from astrolabe.evaluators.evidence import DerivedStructure, StructureCoordinate
 from astrolabe.selectors.structure import UNMEASURED_BFACTOR_REMARK
@@ -70,7 +70,7 @@ def _chain_edits(structure, assembly, protomers, working_sequences, sequence_bin
                 raise ValueError(f"{assembly}.{chain_id}: broken backbone prevents reliable residue mapping")
         planned.append((chain, residues, target, changes))
     if planned:
-        factory = global_config.input_factory
+        factory = resolve_runtime_context().input_factory
         if structure.connections or structure.conect_map or factory.covalent_bonds or factory.cyclization:
             raise ValueError(f"{assembly}: sequence synchronization does not support covalent/disulfide/cyclic constraints")
         sulfurs = [(chain.name, residue.seqid, atom.pos) for chain in structure[0] for residue in chain
@@ -212,7 +212,7 @@ def synchronize_working_structure_scores(scores, protomers, assemblies, *, worki
             plans.append((assembly, Path(path), source, structure, edits))
     if not plans:
         return scores
-    root = (runtime or {}).get("raw_model_results_dir") or global_config.runtime_resources.raw_model_results_dir
+    root = (runtime or {}).get("raw_model_results_dir") or resolve_runtime_context().runtime_resources.raw_model_results_dir
     if root is None:
         raise ValueError("Working-sequence synchronization requires the run's raw_model_results_dir")
     root = Path(root) / "sequence_sync"

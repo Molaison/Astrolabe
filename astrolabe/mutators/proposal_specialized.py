@@ -313,11 +313,12 @@ def _dynamic(request, *, prepared_input=None, seed_for=None, state_outputs=None)
 
 def prepare_ordinary_dynamic(mutator, scores, runtime):
     """Use the joint model's validated coordinate axes in an ordinary alias."""
-    from astrolabe.core import global_config
+    from astrolabe.core.runtime_context import resolve_runtime_context
     from astrolabe.mutators.proposal_batch import _Base
     from astrolabe.mutators.proposal_contract import ProposalRequest
 
-    base = _Base(global_config.design_state.protomers, global_config.design_state.segment_manager.sampling_copy())
+    design_state = resolve_runtime_context().design_state
+    base = _Base(design_state.protomers, design_state.segment_manager.sampling_copy())
     request = ProposalRequest(
         mutator, base, scores, runtime, mutator.n_mutations(), 1, 0, None, None,
         int(runtime["step"]), 0,
