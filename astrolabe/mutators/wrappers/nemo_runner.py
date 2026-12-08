@@ -13,7 +13,7 @@ from Bio.PDB import MMCIFParser, PDBIO, PDBParser
 from Bio.PDB.Chain import Chain
 from Bio.SeqUtils import seq1
 
-from astrolabe.model_execution import record_native_proposal_receipt
+from astrolabe.runtime.model_execution import record_native_proposal_receipt
 from astrolabe.mutators.nemo_assets import ALPHABET, option_errors, runtime_layout, sampling_temperatures
 from astrolabe.runtime.stdio_daemon import json_line_request, positive_timeout, stop_owned_stdio_process
 

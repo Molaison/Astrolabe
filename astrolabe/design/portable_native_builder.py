@@ -1995,13 +1995,13 @@ def _check_loaded_stage(
 
 
 def _rng_snapshot() -> Any:
-    from astrolabe.model_execution import capture_random_state
+    from astrolabe.runtime.model_execution import capture_random_state
 
     return capture_random_state()
 
 
 def _restore_rng(snapshot: Any) -> None:
-    from astrolabe.model_execution import restore_random_state
+    from astrolabe.runtime.model_execution import restore_random_state
 
     restore_random_state(snapshot)
 

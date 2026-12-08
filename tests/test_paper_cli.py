@@ -9,7 +9,7 @@ import pytest
 from omegaconf import OmegaConf
 
 from astrolabe import cli
-from astrolabe.configuration import (
+from astrolabe.config.configuration import (
     SearchAlgorithm,
     dispatch_selected_search,
 )

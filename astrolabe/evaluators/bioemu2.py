@@ -89,7 +89,7 @@ class BioEmu2Evaluator(Evaluator):
     def _resident_client(self):
         with self._model_lock:
             if self._client is None:
-                from astrolabe.model_execution import NativeModelClient
+                from astrolabe.runtime.model_execution import NativeModelClient
 
                 # The old subprocess never advanced the coordinator's random stream.
                 self._client = NativeModelClient(

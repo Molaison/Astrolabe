@@ -39,7 +39,7 @@ MIGRATED_FILES = (
     "astrolabe/design/trajectory_recovery.py",
     "astrolabe/posthoc/hipae.py",
     "astrolabe/design/beam/protein_beam.py",
-    "astrolabe/run_config_lifecycle.py",
+    "astrolabe/config/run_config_lifecycle.py",
 )
 
 
@@ -177,7 +177,7 @@ def test_argparser_sets_is_debug_on_scoped_runtime_resources(monkeypatch, tmp_pa
 
 
 def test_run_config_lifecycle_reads_scoped_evaluation_journal(monkeypatch, tmp_path):
-    from astrolabe import run_config_lifecycle
+    from astrolabe.config import run_config_lifecycle
 
     run_dir = tmp_path / "run"
     run_dir.mkdir()

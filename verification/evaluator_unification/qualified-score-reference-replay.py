@@ -14,7 +14,7 @@ from astrolabe.evaluators.dummy import DummyEvaluator
 from astrolabe.evaluators.utils import construct_evaluators
 from astrolabe.losses.base import LossEngine
 from astrolabe.mutators.proposal_batch import _structure_scores
-from astrolabe.runtime_support import ResourceOwner
+from astrolabe.runtime.runtime_support import ResourceOwner
 from astrolabe.structure_processors.base import initialize_predockers, proposal_condition_scores
 from run import _evaluate_with_observability, _merge_standard_scores
 

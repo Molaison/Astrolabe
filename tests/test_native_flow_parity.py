@@ -28,7 +28,7 @@ from astrolabe.evaluators.base import Evaluator
 from astrolabe.evaluators.contract import CoreExecution, CoreInputField, EvaluatorContract
 from astrolabe.evaluators.scores import Scores
 from astrolabe.losses.base import LossEngine
-from astrolabe.stage_manager import StageManager
+from astrolabe.design.stage_manager import StageManager
 
 
 @dataclass(frozen=True)

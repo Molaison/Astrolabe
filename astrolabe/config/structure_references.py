@@ -25,7 +25,7 @@ def resolve_structure_paths(evaluation, reference: str) -> dict[str, Path]:
     records publish a separate delivery and retain their original source.
     Multiple deliveries require an explicit selection by the caller.
     """
-    from astrolabe.mutator_config import structure_source_alias
+    from astrolabe.config.mutator_config import structure_source_alias
 
     alias = structure_source_alias(reference)
     names = tuple(evaluation.names or ())

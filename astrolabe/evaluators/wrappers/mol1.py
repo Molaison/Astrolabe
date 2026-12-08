@@ -39,7 +39,7 @@ class Mol1Runner:
 
     def prepare_shared_model(self, job=None):
         from astrolabe.runtime.model_daemon import _content_identity
-        from astrolabe.model_execution import NativeModelClient
+        from astrolabe.runtime.model_execution import NativeModelClient
 
         if self._cleanup_pending:
             raise RuntimeError("Mol-1 owner cleanup is unresolved")

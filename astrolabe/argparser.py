@@ -11,7 +11,7 @@ from astrolabe.evaluators.backend_catalog import normalize_initializer_mode
 from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.protomer_config_parser import register_files
 from astrolabe.evaluators.aggregation import evaluator_aliases
-from astrolabe import run_config_lifecycle
+from astrolabe.config import run_config_lifecycle
 from astrolabe.utils.run_dirs import format_run_dir_name, parse_run_dir_index
 from astrolabe.utils.logging_utils import normalize_logging_config
 
@@ -94,7 +94,7 @@ def set_random_seeds(seed: int):
         torch = None
 
     if torch is not None:
-        from astrolabe.model_execution import reset_remote_random_state
+        from astrolabe.runtime.model_execution import reset_remote_random_state
 
         reset_remote_random_state()
         torch.manual_seed(seed)
@@ -324,7 +324,7 @@ def parse_arguments(
     # Configure the mutator config
     # selector_expression, separated by ";" for multiple selectors. Each selector is a list of strings separated by ":", e.g. "MCMC: expression"
     # -------------------------------------------------
-    from astrolabe.mutator_config import legacy_mutator_selectors
+    from astrolabe.config.mutator_config import legacy_mutator_selectors
 
     name2expression = legacy_mutator_selectors(args.mutator.selector_expression, enabled_aliases)
     with open_dict(args.mutator):

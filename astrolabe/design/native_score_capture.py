@@ -15,7 +15,7 @@ import numpy as np
 from omegaconf import OmegaConf
 
 from astrolabe.evaluators.aggregation import EvaluatorScalarContract, SCALAR_CONTRACTS
-from astrolabe.runtime_support import atomic_text_writer
+from astrolabe.runtime.runtime_support import atomic_text_writer
 
 from .native_prediction import FOLDING_INPUT_CODEC
 from .native_scores import NATIVE_SCORES_REFERENCE_CODECS, restore_scores, snapshot_scores

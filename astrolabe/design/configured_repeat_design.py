@@ -130,7 +130,7 @@ def lower_configured_repeat_design(cfg, *, data, seed, inspect_coordinates=True)
 
     if configured_repeat_count(cfg) != 1 or cfg.get("repeat_index", 0) != 0:
         raise ValueError("repeat_design requires exactly one outer repeat; set expansion and Trial rounds separately")
-    from astrolabe.configuration import validate_execution_selection
+    from astrolabe.config.configuration import validate_execution_selection
 
     validate_execution_selection(cfg)
     resume = _resume(cfg)
@@ -250,8 +250,8 @@ def validate_configured_repeat_design(cfg, *, preview_messages=None, inspect_coo
 
 
 def run_configured_repeat_design(cfg, repeat):
-    from astrolabe import run_config_lifecycle
-    from astrolabe.runtime_support import atomic_text_writer
+    from astrolabe.config import run_config_lifecycle
+    from astrolabe.runtime.runtime_support import atomic_text_writer
 
     if repeat.total != 1 or repeat.output is None or repeat.start is not None or repeat.initial_sequence is not None:
         raise ValueError("repeat_design requires one output and the configured archive start")

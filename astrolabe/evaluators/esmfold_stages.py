@@ -80,7 +80,7 @@ def native_encoding_boundary(model):
         return raw
 
     def finalize(raw):
-        from astrolabe.model_execution import host_result
+        from astrolabe.runtime.model_execution import host_result
 
         if raw[0]["operation"] == "output_to_pdb":
             return model.output_to_pdb(raw[1])
@@ -111,7 +111,7 @@ def native_encoding_boundary(model):
 
 def evaluator_stages(model, *, device=None):
     from astrolabe.evaluators.runtime_stages import operation_resource
-    from astrolabe.model_execution import EvaluatorStages
+    from astrolabe.runtime.model_execution import EvaluatorStages
 
     boundary = native_encoding_boundary(model)
     if boundary is None:

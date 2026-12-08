@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
 
-from astrolabe import model_execution
+from astrolabe.runtime import model_execution
 
 _ADMITTED = ContextVar("astrolabe_mutator_admitted", default=False)
 

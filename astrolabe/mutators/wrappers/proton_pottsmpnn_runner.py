@@ -806,7 +806,7 @@ class ProtonPottsMPNNRunner:
                         f"{len(canonical_sequence)} does not match binder length "
                         f"{len(binder_sequence)}."
                     )
-                from astrolabe.model_execution import record_native_proposal_receipt
+                from astrolabe.runtime.model_execution import record_native_proposal_receipt
 
                 record_native_proposal_receipt({
                     "request_id": request_id, "pid": response.get("pid"),

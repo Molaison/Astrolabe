@@ -27,7 +27,7 @@ from astrolabe.mutators.utils import (
     sample_mutations_by_aa_probs,
 )
 from astrolabe.structure_processors.base import run_nested_predocker_on_scores
-from astrolabe.mutator_config import normalize_membrane_label_selectors
+from astrolabe.config.mutator_config import normalize_membrane_label_selectors
 from astrolabe.selectors.utils import construct_position_selector
 from astrolabe.utils.constant import aa_order
 

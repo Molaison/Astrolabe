@@ -32,7 +32,7 @@ def check(family, kind, options, *, check_paths=False):
 
 
 def test_native_asset_checks_use_effective_mode_and_default_child_directory(tmp_path, monkeypatch):
-    from astrolabe.model_execution import execution_directory
+    from astrolabe.runtime.model_execution import execution_directory
     parent = tmp_path / 'parent'; parent.mkdir()
     child = tmp_path / 'child'; child.mkdir()
     monkeypatch.chdir(parent)

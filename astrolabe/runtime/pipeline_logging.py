@@ -21,7 +21,7 @@ try:  # pragma: no cover - optional (should be installed via deps)
 except Exception:  # pragma: no cover
     absl_logging = None
 
-from astrolabe import run_config_lifecycle
+from astrolabe.config import run_config_lifecycle
 from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.runtime.execution_audit import write_execution_audit
 from astrolabe.utils.logging_utils import (

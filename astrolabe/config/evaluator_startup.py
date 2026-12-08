@@ -50,7 +50,7 @@ def validate_independent_plan(plan, seed):
     if seed is None:
         return
     from astrolabe.core.component_contracts import af3_service_socket
-    from astrolabe.model_execution import execution_mode
+    from astrolabe.runtime.model_execution import execution_mode
     for alias, name, _factory, conf in plan:
         if name not in _INDEPENDENT_IMPORTS:
             raise ValueError(f"evaluator {alias!r} ({name}): independent initialization is unsupported")
@@ -61,7 +61,7 @@ def validate_independent_plan(plan, seed):
 
 def initialize_plan(plan, build, close, *, workers, seed):
     """Build independent owners, cancel native siblings on failure, retain order."""
-    from astrolabe.model_execution import independent_initialization, model_construction_scope, startup_scope
+    from astrolabe.runtime.model_execution import independent_initialization, model_construction_scope, startup_scope
 
     validate_independent_plan(plan, seed)
     # Imports may affect process-global state. Complete them before starting

@@ -17,7 +17,7 @@ from astrolabe.core.runtime_context import (
 )
 from astrolabe.design.repeats import RepeatRun
 from astrolabe.runtime import pipeline_driver, pipeline_setup
-from astrolabe.runtime_support import ResourceOwner
+from astrolabe.runtime.runtime_support import ResourceOwner
 
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]

@@ -7,7 +7,7 @@ import pytest
 from astrolabe.core import global_config
 from astrolabe.design.decision_maker import Decisions
 from astrolabe.evaluators.scores import Scores
-from astrolabe.stage_manager import StageState
+from astrolabe.design.stage_manager import StageState
 
 
 def stage_manager():

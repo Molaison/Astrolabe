@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from astrolabe.config.loss_config import BINDCRAFT_DSSP_LOSSES, odesign_tmscore_cache
-from astrolabe.mutator_config import PROTEIN_MPNN_MODEL_TYPES
+from astrolabe.config.mutator_config import PROTEIN_MPNN_MODEL_TYPES
 
 
 _RNA = frozenset({'drfold2', 'numonomer', 'zfold', 'rnabpflow'})
@@ -444,7 +444,7 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
                                            allow_unresolved=allow_unresolved))
     child_base = None
     if family == 'evaluator' and kind in {'alphafold2', 'alphafold3', 'esmfold', 'rhofold'}:
-        from astrolabe.model_execution import execution_directory, execution_mode
+        from astrolabe.runtime.model_execution import execution_directory, execution_mode
         try:
             selected_mode = cfg.get('execution_mode')
             if selected_mode is None:

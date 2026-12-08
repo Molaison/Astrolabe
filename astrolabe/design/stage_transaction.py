@@ -6,7 +6,7 @@ import logging
 from typing import Any, Callable, TYPE_CHECKING
 
 from astrolabe.evaluators.scores import Scores
-from astrolabe.stage_manager import StageManager, StageState
+from astrolabe.design.stage_manager import StageManager, StageState
 from astrolabe.design.stage_transition import TransitionConsistencyGateResult
 
 from astrolabe.core.runtime_context import resolve_runtime_context

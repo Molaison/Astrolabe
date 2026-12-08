@@ -8,7 +8,7 @@ import pytest
 from astrolabe.core import global_config
 from astrolabe.evaluators.scores import Scores
 from astrolabe.losses.base import LossEngine
-from astrolabe.stage_manager import StageManager
+from astrolabe.design.stage_manager import StageManager
 
 
 @pytest.mark.parametrize("entrance, terms", [

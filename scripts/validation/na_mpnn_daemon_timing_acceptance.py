@@ -294,7 +294,7 @@ class TimingResidentHandler:
             self.device = str(getattr(resident_model, "device", "unknown"))
 
     def infer(self, payload: Mapping[str, Any]) -> Any:
-        from astrolabe.model_execution import capture_random_state
+        from astrolabe.runtime.model_execution import capture_random_state
 
         with self._lock:
             if self.request_count >= self.maximum_requests:
@@ -671,7 +671,7 @@ def _compare_reference(
 
 def _run(args: argparse.Namespace) -> dict[str, Any]:
     import torch
-    from astrolabe.model_execution import capture_random_state
+    from astrolabe.runtime.model_execution import capture_random_state
 
     if not torch.cuda.is_available():
         raise TimingAcceptanceError(

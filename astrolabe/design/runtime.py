@@ -17,7 +17,7 @@ from threading import RLock
 
 from astrolabe.profiling import profiled
 
-from astrolabe.model_execution import capture_random_state, restore_random_state
+from astrolabe.runtime.model_execution import capture_random_state, restore_random_state
 from astrolabe.runtime.model_daemon import (
     DaemonChildExited,
     DaemonDisconnected,

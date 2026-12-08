@@ -11,7 +11,7 @@ from astrolabe.runtime.model_daemon import (
     RequestOutcomeUnknown,
     model_identity,
 )
-from astrolabe.model_execution import register_model_owner
+from astrolabe.runtime.model_execution import register_model_owner
 from astrolabe.runtime.model_pool import (
     LifecycleDependencyError, get_local_model_pool, import_lifecycle_dependency,
     local_model_pool, pool_owns_registration,

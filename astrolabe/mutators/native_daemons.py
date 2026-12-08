@@ -8,7 +8,7 @@ from typing import Any
 
 from omegaconf import OmegaConf
 
-from astrolabe.model_execution import NativeModelClient, KernelStages, host_result
+from astrolabe.runtime.model_execution import NativeModelClient, KernelStages, host_result
 from astrolabe.mutators.runtime_stages import mutator_kernel_handler, device_resource, admitted_kernel, torch_load_device
 
 
@@ -148,8 +148,8 @@ class NativeSequenceRunner:
         import os
         import uuid
         from astrolabe.design.continuation import TransportWait
-        from astrolabe.model_execution import _request_evidence
-        from astrolabe.model_execution import capture_random_state, restore_random_state
+        from astrolabe.runtime.model_execution import _request_evidence
+        from astrolabe.runtime.model_execution import capture_random_state, restore_random_state
         from astrolabe.profiling import span
 
         client = self.client

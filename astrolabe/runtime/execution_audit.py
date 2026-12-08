@@ -9,7 +9,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from astrolabe.runtime_support import atomic_text_writer
+from astrolabe.runtime.runtime_support import atomic_text_writer
 
 logger = logging.getLogger(__name__)
 

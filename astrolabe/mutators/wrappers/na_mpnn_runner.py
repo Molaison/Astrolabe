@@ -75,7 +75,7 @@ class NAMPNNRunner:
         return options
 
     def _request_proposal(self, payload):
-        from astrolabe.model_execution import NativeModelClient
+        from astrolabe.runtime.model_execution import NativeModelClient
 
         with self._daemon_lock:
             if getattr(self, "_cleanup_pending", False):
@@ -155,7 +155,7 @@ class NAMPNNRunner:
         best_entry["fasta_path"] = best_fasta_path
         best_entry["probabilities"] = self._load_specificity_matrix(job_dir, structure_path)
         if receipt is not None:
-            from astrolabe.model_execution import record_native_proposal_receipt
+            from astrolabe.runtime.model_execution import record_native_proposal_receipt
 
             entries = [entry for entry in self._parse_fasta(best_fasta_path)
                        if "id" in entry["metadata"] and "overall_confidence" in entry["metadata"]]

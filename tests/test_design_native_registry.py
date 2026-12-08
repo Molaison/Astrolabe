@@ -40,7 +40,7 @@ def test_structure_initialization_metadata_matches_cold_and_registered_factories
         import sys
         from unittest.mock import patch
 
-        from astrolabe.mutator_config import mpnn_mutator_variant
+        from astrolabe.config.mutator_config import mpnn_mutator_variant
         from astrolabe.mutators.registry import MutatorRegistry
 
         cases = [

@@ -10,7 +10,7 @@ import numpy as np
 
 if TYPE_CHECKING:
     from astrolabe.losses.base import LossEngine
-    from astrolabe.stage_manager import StageState
+    from astrolabe.design.stage_manager import StageState
     from astrolabe.design.decision_maker import DecisionAssessment
 
 
@@ -60,7 +60,7 @@ def validate_rejection_penalty(cfg) -> RejectionPenalty:
 
 def _validate_rejection_supply(cfg):
     from astrolabe.config.component_config import merge_component_config
-    from astrolabe.mutator_config import (
+    from astrolabe.config.mutator_config import (
         MUTATOR_DEFAULTS, ProposalBatchConfig, effective_mutator_fields,
         is_sequence_proposal_selector, legacy_mutator_selectors,
         mutator_implementation, mutator_position_selector,

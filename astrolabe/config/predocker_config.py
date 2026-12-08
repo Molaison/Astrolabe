@@ -96,7 +96,7 @@ def referenced_predockers(chains):
 def selected_mutator_predockers(cfg, aliases):
     """Resolve only predocker references, not paths/weights in these mutators."""
     from astrolabe.config.component_config import merge_component_config
-    from astrolabe.mutator_config import MUTATOR_DEFAULTS
+    from astrolabe.config.mutator_config import MUTATOR_DEFAULTS
 
     chains = []
     for alias in aliases:

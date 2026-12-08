@@ -41,7 +41,7 @@ from astrolabe.config.hydra_compose import (
     _split_overrides_string,
     _strip_defaults_key,
 )
-from astrolabe.mutator_config import DISABLED_MUTATOR_TYPES, MUTATOR_DEFAULTS
+from astrolabe.config.mutator_config import DISABLED_MUTATOR_TYPES, MUTATOR_DEFAULTS
 from astrolabe.runtime.runtime_requirements import task_requirements as _task_requirements
 
 

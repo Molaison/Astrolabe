@@ -15,7 +15,7 @@ from importlib import metadata as importlib_metadata
 from functools import wraps
 from typing import Any, Dict, Iterator, List, Mapping
 
-from astrolabe.model_execution import device_operation
+from astrolabe.runtime.model_execution import device_operation
 
 
 def _admitted(phase):

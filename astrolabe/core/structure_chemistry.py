@@ -375,7 +375,7 @@ def validate_declared_source_config(cfg, evaluators, mutators, stages, *, record
         cfg.get(field) for field in (*condition_fields, "nonstandard_residues", "user_ccd")
     ):
         return []
-    from astrolabe.configuration import selects_proposal_only
+    from astrolabe.config.configuration import selects_proposal_only
 
     if not selects_proposal_only(cfg):
         raise ValueError("Declared covalent source consumption is qualified only for --proposal-only; prediction/search/recovery remain guarded")

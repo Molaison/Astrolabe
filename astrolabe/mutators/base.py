@@ -8,16 +8,16 @@ from contextlib import nullcontext
 from astrolabe.profiling import span
 from typing import Any, Dict
 
-from astrolabe.runtime_support import ResourceOwner
+from astrolabe.runtime.runtime_support import ResourceOwner
 from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.mutation_budget import current_mutation_count
-from astrolabe.mutator_config import (
+from astrolabe.config.mutator_config import (
     MPNN_MODEL_TYPES, MUTATOR_DEFAULTS, effective_mutator_fields, retired_mpnn_error,
     mpnn_mutator_variant, mutator_implementation, mutator_position_selector, mutator_sequence_visibility,
     normalize_membrane_label_selectors,
     validate_mutator_entropy_cutoff,
 )
-from astrolabe.model_execution import ExecutionMode, execution_mode
+from astrolabe.runtime.model_execution import ExecutionMode, execution_mode
 from astrolabe.mutators.capabilities import (
     MutatorCapabilities,
     validate_mutator_capabilities,

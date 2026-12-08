@@ -264,7 +264,7 @@ def acceptance_config(
 
     from omegaconf import open_dict
 
-    from astrolabe.configuration import load_composed_config
+    from astrolabe.config.configuration import load_composed_config
 
     root = Path(out_root).expanduser().resolve()
     cfg = load_composed_config(DEFAULT_PROFILE)

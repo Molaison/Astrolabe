@@ -182,7 +182,7 @@ class PreparationPipeline:
 
     def _prepare(self, request):
         from contextlib import nullcontext
-        from astrolabe.model_execution import _resource_client, resource_shape
+        from astrolabe.runtime.model_execution import _resource_client, resource_shape
         from astrolabe.runtime.admission import GPU_ADMISSION_WAIT_ENV
 
         client = _resource_client()
@@ -284,7 +284,7 @@ class PreparationPipeline:
 def daemon_factory(settings):
     import torch
     from astrolabe.evaluators.runtime_stages import DirectKernel, configured_device_hint
-    from astrolabe.model_execution import EvaluatorStages
+    from astrolabe.runtime.model_execution import EvaluatorStages
 
     device = configured_device_hint(settings, default="cuda:0")
     resource = "cpu" if device == "cpu" else "gpu"

@@ -475,7 +475,7 @@ class Capture:
 
     def client_request(self, original):
         def wrapped(client, payload, *args, **kwargs):
-            from astrolabe.model_execution import resource_shape
+            from astrolabe.runtime.model_execution import resource_shape
             backend = self.backend_by_client[id(client)]
             shape = self.collect(lambda: resource_shape(payload))
             # Settings are untouched. Bind the explicit trial envelope only to
@@ -562,7 +562,7 @@ class Capture:
             stack.enter_context(patch(LigandMPNNMutator, "design_initial_sequences",
                 self.lifecycle("initial_sequence_design", self.initializer_calls)))
             if self.lane != "direct":
-                from astrolabe import model_execution
+                from astrolabe.runtime import model_execution
                 NativeModelClient = model_execution.NativeModelClient
                 stack.enter_context(patch(model_execution, "kernel_handler", self.kernel))
                 stack.enter_context(patch(NativeModelClient, "__init__", self.client_init))

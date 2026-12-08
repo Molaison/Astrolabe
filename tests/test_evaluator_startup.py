@@ -9,7 +9,7 @@ import numpy as np
 from omegaconf import OmegaConf
 import pytest
 
-from astrolabe import model_execution
+from astrolabe.runtime import model_execution
 from astrolabe.config import evaluator_startup
 from astrolabe.evaluators.registry import EvaluatorRegistry
 from astrolabe.evaluators.utils import construct_evaluators
@@ -25,7 +25,7 @@ def test_real_cpu_daemons_overlap_preserve_seed_and_release_pids(tmp_path, monke
     (tmp_path / "startup_fixture.py").write_text(
         "import os, random, time\n"
         "from pathlib import Path\n"
-        "from astrolabe.model_execution import kernel_handler\n"
+        "from astrolabe.runtime.model_execution import kernel_handler\n"
         "def factory(settings):\n"
         "    def load(cfg):\n"
         "        if cfg['barrier']:\n"

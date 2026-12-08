@@ -57,7 +57,7 @@ from astrolabe.runtime.pipeline_outputs import (
     init_pyrosetta_runtime,
     needs_sample_loss_evidence,
 )
-from astrolabe.runtime_support import ordered_cpu_overlap
+from astrolabe.runtime.runtime_support import ordered_cpu_overlap
 from astrolabe.utils.base import (
     construct_standard_input,
     make_evaluation_runtime_config,
@@ -819,7 +819,7 @@ def _evaluate_trajectory_proposal(
 ):
     with _context_scope(runtime_context), _hooks_scope(hooks):
         active_hooks = _resolve_hooks(hooks)
-        from astrolabe.mutator_config import ProposalBatchConfig
+        from astrolabe.config.mutator_config import ProposalBatchConfig
 
         build_fn = _hook(
             active_hooks, "_build_evaluation_work_items", _build_evaluation_work_items

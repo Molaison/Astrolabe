@@ -61,7 +61,7 @@ def test_disconnected_validation_client_does_not_stop_owner(tmp_path):
 def af3_broker(monkeypatch):
  """CPU admission double, including shared request-capacity lifetime."""
  from contextlib import contextmanager
- from astrolabe import model_execution
+ from astrolabe.runtime import model_execution
  class Broker:
   socket_path='/synthetic/af3-broker'
   def __init__(self):self.active=[];self.events=[]

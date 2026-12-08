@@ -12,7 +12,7 @@ import uuid
 
 import pytest
 
-from astrolabe import model_execution as execution
+from astrolabe.runtime import model_execution as execution
 from astrolabe.runtime import admission, session
 
 
@@ -157,7 +157,7 @@ def profile_port(tmp_path, monkeypatch):
             pass
 
     monkeypatch.setattr(model_daemon, "OwnedModelDaemon", CPUOwner)
-    factory = "astrolabe.model_execution:kernel_handler"
+    factory = "astrolabe.runtime.model_execution:kernel_handler"
     spec = model_daemon.DaemonSpec(
         backend="fixture", factory=factory, settings=settings,
         python_bin=sys.executable, max_frame_bytes=execution.DEFAULT_MODEL_FRAME_BYTES)

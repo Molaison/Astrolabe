@@ -467,7 +467,7 @@ def _nvidia_manifest() -> dict[str, Any]:
 
 
 def _compose_smoke(profile: Path) -> Any:
-    from astrolabe.configuration import load_composed_config
+    from astrolabe.config.configuration import load_composed_config
 
     return load_composed_config(profile)
 
@@ -1242,7 +1242,7 @@ def _acceptance_install():
 
     from astrolabe.evaluators.base import Evaluator
     from astrolabe.evaluators.scores import Scores
-    from astrolabe.model_execution import capture_random_state
+    from astrolabe.runtime.model_execution import capture_random_state
 
     original = Evaluator.evaluate
 
@@ -2546,7 +2546,7 @@ def _run_native_reference(cfg: Any) -> None:
     """Perform the configured bounded native root/advance callbacks."""
     from astrolabe.app import _load_run_module
     from astrolabe.core import global_config
-    from astrolabe.model_execution import model_run_scope
+    from astrolabe.runtime.model_execution import model_run_scope
 
     run = _load_run_module()
     global_config.reset()
@@ -2613,7 +2613,7 @@ def _run_native_generic_reference(cfg: Any) -> None:
     from astrolabe.argparser import set_random_seeds
     from astrolabe.core import global_config
     from astrolabe.design.configured_refinement import _generic_proposal_seed
-    from astrolabe.model_execution import model_run_scope
+    from astrolabe.runtime.model_execution import model_run_scope
 
     run = _load_run_module()
     global_config.reset()

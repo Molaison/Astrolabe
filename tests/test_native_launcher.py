@@ -35,7 +35,7 @@ def test_public_astrolabe_cold_route_builds_recipe_before_any_model_load(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from astrolabe import app as app_module
-    from astrolabe.configuration import load_composed_config
+    from astrolabe.config.configuration import load_composed_config
     from astrolabe.core import global_config
     from astrolabe.design.portable_native_builder import PortableNativeRecipe
     from omegaconf import open_dict

@@ -32,7 +32,7 @@ from astrolabe.design.runtime import ContractConflict, OutcomeUnknown, Runtime
 from astrolabe.design.store import DataStore, design_codec
 from astrolabe.design.types import Blob, History, Key, key_for
 from astrolabe.evaluators.scores import ScoreOrigin, Scores
-from astrolabe.model_execution import capture_random_state
+from astrolabe.runtime.model_execution import capture_random_state
 
 
 PROTOCOL = Key("a" * 64)

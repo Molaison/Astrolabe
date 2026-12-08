@@ -266,7 +266,7 @@ def _execution_source_manifest() -> dict[str, str]:
     paths = (
         Path(__file__).resolve(),
         ROOT / "astrolabe" / "runtime" / "model_daemon.py",
-        ROOT / "astrolabe" / "model_execution.py",
+        ROOT / "astrolabe" / "runtime" / "model_execution.py",
         ROOT / "astrolabe" / "mutators" / "na_mpnn.py",
         ROOT / "astrolabe" / "mutators" / "wrappers" / "na_mpnn_runner.py",
         ROOT / "astrolabe" / "mutators" / "wrappers" / "na_mpnn_daemon.py",
@@ -984,7 +984,7 @@ def _counted_subprocess_run(
 
 def _run(args: argparse.Namespace) -> dict[str, Any]:
     import torch
-    from astrolabe.model_execution import capture_random_state
+    from astrolabe.runtime.model_execution import capture_random_state
 
     if not torch.cuda.is_available():
         raise AcceptanceError("The NA-MPNN canary requires a visible CUDA device")

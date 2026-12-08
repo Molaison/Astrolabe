@@ -14,10 +14,10 @@ from omegaconf.errors import OmegaConfBaseException
 
 from astrolabe.config.component_config import merge_component_config
 from astrolabe.core.component_contracts import INFERENCE_FIELDS
-from astrolabe.configuration import (
+from astrolabe.config.configuration import (
     SearchAlgorithm, selects_proposal_only, validate_execution_selection,
 )
-from astrolabe.mutator_config import (
+from astrolabe.config.mutator_config import (
     MUTATOR_DEFAULTS, ProposalBatchConfig, effective_mutator_fields,
     mutator_implementation,
 )
@@ -225,7 +225,7 @@ def build_execution_plan(cfg, *, repeats=None, gpus=None) -> ExecutionPlan:
 
 def _repeat_facts(cfg, repeat):
     """Read the stage owner's selection properties without activating a stage."""
-    from astrolabe.configuration import selects_repeat_design
+    from astrolabe.config.configuration import selects_repeat_design
     if selects_repeat_design(cfg):
         from astrolabe.design.configured_repeat_design import _search
 
@@ -240,7 +240,7 @@ def _repeat_facts(cfg, repeat):
 
     from astrolabe.core.runtime_context import RuntimeContext
     from astrolabe.core.runtime_owners import RuntimeState
-    from astrolabe.stage_manager import StageManager
+    from astrolabe.design.stage_manager import StageManager
 
     class StagePlanView(StageManager):
         # StageManager owns parsing, inheritance and weights. A preview only

@@ -6,8 +6,8 @@ import threading
 
 import pytest
 
-from astrolabe import model_execution as execution
-from astrolabe.runtime_support import CleanupRecord, CloseReport, ResourceOwner
+from astrolabe.runtime import model_execution as execution
+from astrolabe.runtime.runtime_support import CleanupRecord, CloseReport, ResourceOwner
 
 
 class IdempotentOwner:

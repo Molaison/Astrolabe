@@ -83,7 +83,7 @@ def selected_configuration(cfg, *, runner_commands: dict[str, str] | None = None
     from omegaconf.errors import OmegaConfBaseException
 
     from astrolabe.config.component_config import merge_component_config
-    from astrolabe.mutator_config import MUTATOR_DEFAULTS
+    from astrolabe.config.mutator_config import MUTATOR_DEFAULTS
     from astrolabe.config.predocker_config import merge_predocker_config
 
     def planning_value(options, field):
@@ -96,10 +96,10 @@ def selected_configuration(cfg, *, runner_commands: dict[str, str] | None = None
         value = planning_value(options, field)
         return reference if value == "???" else value
 
-    from astrolabe.run_config_lifecycle import resolve_construction_config
+    from astrolabe.config.run_config_lifecycle import resolve_construction_config
     resolve_construction_config(cfg)
     raw = OmegaConf.to_container(cfg, resolve=False)
-    from astrolabe.configuration import selects_repeat_design
+    from astrolabe.config.configuration import selects_repeat_design
     if selects_repeat_design(raw):
         # These are typed coordinate operations, not ordinary trajectory models.
         return {key: raw[key] for key in ("stages", "components")}

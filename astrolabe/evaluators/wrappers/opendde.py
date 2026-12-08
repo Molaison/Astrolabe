@@ -545,7 +545,7 @@ class OpenDDERunner:
         served = self._uses_served_runner()
         if self.execution_mode != "daemon":
             return None
-        from astrolabe.model_execution import NativeModelClient
+        from astrolabe.runtime.model_execution import NativeModelClient
 
         with self._daemon_lock:
             if getattr(self, "_cleanup_pending", False):

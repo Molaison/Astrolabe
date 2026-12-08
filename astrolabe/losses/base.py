@@ -51,7 +51,7 @@ from astrolabe.selectors.utils import selector_backends
 from astrolabe.utils.log_events import event_span, summarize_event_items
 
 if TYPE_CHECKING:
-    from astrolabe.stage_manager import StageState
+    from astrolabe.design.stage_manager import StageState
 
 # Global registry instance
 loss_registry = LossRegistry()
@@ -897,7 +897,7 @@ class LossEngine:
         )
         if result is None:
             return {}
-        from astrolabe.reference_selection import reference_gate_score_context
+        from astrolabe.core.reference_selection import reference_gate_score_context
 
         return reference_gate_score_context(result)
 

@@ -339,7 +339,7 @@ class RF3RunnerService:
             execution_provider = response.get("execution_provider")
             lifecycle = response.get("runtime_lifecycle")
             if lifecycle is not None:
-                from astrolabe.model_execution import _request_evidence
+                from astrolabe.runtime.model_execution import _request_evidence
 
                 _request_evidence(
                     "request_finished",

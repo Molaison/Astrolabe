@@ -14,7 +14,7 @@ import numpy as np
 from prody import parsePDB, writePDBStream
 
 from astrolabe.core.runtime_context import resolve_runtime_context
-from astrolabe.mutator_config import validate_mpnn_state_contract
+from astrolabe.config.mutator_config import validate_mpnn_state_contract
 from astrolabe.mutators.ligandmpnn import LigandMPNNMutator
 from astrolabe.mutators.mpnn_common import (
     resolve_payload_dir,

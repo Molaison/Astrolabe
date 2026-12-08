@@ -303,7 +303,7 @@ class _Worker:
         self.lock = threading.Lock()
         self.closed = False
         self._cleanup_requested = False
-        from astrolabe.runtime_support import ResourceOwner
+        from astrolabe.runtime.runtime_support import ResourceOwner
         self._cleanup = ResourceOwner()
         self.evaluators = {}
         self.constructor_count = 0
@@ -432,7 +432,7 @@ class _Worker:
             raise
 
     def _close_pipeline(self):
-        from astrolabe.runtime_support import cleanup_retry_allowed
+        from astrolabe.runtime.runtime_support import cleanup_retry_allowed
 
         report = self.pipeline_owner.close(retry_failed=cleanup_retry_allowed())
         if report.failed:
@@ -441,7 +441,7 @@ class _Worker:
             raise RuntimeError("Worker pipeline cleanup is still in progress")
 
     def shutdown(self):
-        from astrolabe.runtime_support import cleanup_retry_allowed
+        from astrolabe.runtime.runtime_support import cleanup_retry_allowed
         if self.closed:
             return
         self._cleanup_requested = True
@@ -564,7 +564,7 @@ class _Worker:
 
     def _compute_score(self, task, raw_receipt, complete):
         from astrolabe.core.runtime_context import resolve_runtime_context
-        from astrolabe.model_execution import capture_random_state, restore_random_state
+        from astrolabe.runtime.model_execution import capture_random_state, restore_random_state
         from .configured_refinement import measure_configured_scores
 
         if complete.exists():
@@ -679,7 +679,7 @@ class _Worker:
     def execute(self, task):
         from astrolabe.argparser import set_random_seeds
         from astrolabe.core.runtime_context import resolve_runtime_context
-        from astrolabe.model_execution import capture_random_state
+        from astrolabe.runtime.model_execution import capture_random_state
 
         started = time.perf_counter()
         if self.closed or self._cleanup_requested or os.getpid() != self.pid:

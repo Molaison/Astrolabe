@@ -80,7 +80,7 @@ def test_compose_uses_catalog_choices_and_saves_selected_type(
 
     from astrolabe import cli
     from astrolabe.evaluators import backend_catalog
-    from astrolabe.mutator_config import DISABLED_MUTATOR_TYPES
+    from astrolabe.config.mutator_config import DISABLED_MUTATOR_TYPES
 
     expected = {
         alias for backend in backend_catalog.BACKENDS if backend.component == component

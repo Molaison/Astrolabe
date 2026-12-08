@@ -10,8 +10,8 @@ from astrolabe.design.native_mutation import MutationStepResult
 from astrolabe.evaluators.scores import Scores
 from astrolabe.runtime.execution_audit import EvaluationJournal, build_execution_audit
 from astrolabe.design.decision_maker import Decisions
-from astrolabe.stage_manager import StageState
-from astrolabe.reference_selection import ReferenceGateResult
+from astrolabe.design.stage_manager import StageState
+from astrolabe.core.reference_selection import ReferenceGateResult
 
 
 def scores(path='a.cif'):

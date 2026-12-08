@@ -15,7 +15,7 @@ import numpy as np
 from astrolabe.core.folding_input import ProteinChain
 from astrolabe.evaluators.contract import Axis, ConditionReceipt, CoordinateLabel, CoreExecution, EvaluationRequest, SampleKey
 from astrolabe.losses.ipsae2 import protein_direction
-from astrolabe.runtime_support import atomic_text_writer
+from astrolabe.runtime.runtime_support import atomic_text_writer
 from astrolabe.selectors.spec import SelectorSpec
 
 from .configured_frozen_af3 import CONFIGURED_FROZEN_AF3_CODECS, _store_folds

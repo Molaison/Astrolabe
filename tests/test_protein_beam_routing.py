@@ -5,7 +5,7 @@ from pathlib import Path
 from omegaconf import OmegaConf
 import pytest
 
-import astrolabe.configuration as configuration
+import astrolabe.config.configuration as configuration
 import astrolabe.design.beam.protein_beam as beam
 from astrolabe.design.repeats import RepeatRun
 

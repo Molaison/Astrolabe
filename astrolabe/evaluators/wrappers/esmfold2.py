@@ -583,7 +583,7 @@ class _ESMFold2Worker:
         }
 
     def stages(self):
-        from astrolabe.model_execution import EvaluatorStages
+        from astrolabe.runtime.model_execution import EvaluatorStages
 
         resource = "cpu" if self.device == "cpu" else "gpu"
         return EvaluatorStages(
@@ -598,7 +598,7 @@ class _ESMFold2Worker:
 
     def _prepare_native(self, value):
         from esm.models.esmfold2 import StructurePredictionInput
-        from astrolabe.model_execution import preserve_remote_cuda_state
+        from astrolabe.runtime.model_execution import preserve_remote_cuda_state
 
         request, capture_logs = value
         if request.get("model_identity") != self.identity:
@@ -633,7 +633,7 @@ class _ESMFold2Worker:
     def _execute_native(self, prepared):
         import torch
         from esm.models.esmfold2.processor import _seed_context
-        from astrolabe.model_execution import preserve_remote_cuda_state
+        from astrolabe.runtime.model_execution import preserve_remote_cuda_state
 
         options = dict(prepared.request["fold_kwargs"])
         seed = options.pop("seed", None)
@@ -985,7 +985,7 @@ class ESMFold2Runner:
             return self._daemon
         self.shutdown()
 
-        from astrolabe.model_execution import NativeModelClient
+        from astrolabe.runtime.model_execution import NativeModelClient
 
         spec = self._daemon_spec(identity)
         self._daemon = NativeModelClient(

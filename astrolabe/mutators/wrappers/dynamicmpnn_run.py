@@ -15,7 +15,7 @@ from astrolabe.mutators.runtime_stages import device_guard
 import numpy as np
 from omegaconf import OmegaConf
 
-from astrolabe.model_execution import (
+from astrolabe.runtime.model_execution import (
     ExecutionMode,
     NativeModelClient,
     capture_random_state,

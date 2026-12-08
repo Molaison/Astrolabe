@@ -4032,7 +4032,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_enabled",
       "config/base.yaml:evaluator.alphafold2",
       "astrolabe/evaluators/utils.py:_execution_controls",
-      "astrolabe/model_execution.py:execution_mode"
+      "astrolabe/runtime/model_execution.py:execution_mode"
     ]
   },
   {
@@ -4048,7 +4048,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_enabled",
       "config/base.yaml:evaluator.alphafold2",
       "astrolabe/evaluators/utils.py:_execution_controls",
-      "astrolabe/model_execution.py:execution_mode"
+      "astrolabe/runtime/model_execution.py:execution_mode"
     ]
   },
   {
@@ -4064,7 +4064,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_enabled",
       "config/base.yaml:evaluator.alphafold2",
       "astrolabe/evaluators/utils.py:_execution_controls",
-      "astrolabe/model_execution.py:execution_mode"
+      "astrolabe/runtime/model_execution.py:execution_mode"
     ]
   },
   {
@@ -4080,7 +4080,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_enabled",
       "config/base.yaml:evaluator.alphafold2",
       "astrolabe/evaluators/utils.py:_execution_controls",
-      "astrolabe/model_execution.py:execution_mode"
+      "astrolabe/runtime/model_execution.py:execution_mode"
     ]
   },
   {
@@ -4096,7 +4096,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_enabled",
       "config/base.yaml:evaluator.alphafold2",
       "astrolabe/evaluators/utils.py:_execution_controls",
-      "astrolabe/model_execution.py:execution_mode"
+      "astrolabe/runtime/model_execution.py:execution_mode"
     ]
   },
   {
@@ -4112,7 +4112,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_enabled",
       "config/base.yaml:evaluator.alphafold2",
       "astrolabe/evaluators/utils.py:_execution_controls",
-      "astrolabe/model_execution.py:execution_mode"
+      "astrolabe/runtime/model_execution.py:execution_mode"
     ]
   },
   {
@@ -4128,7 +4128,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_enabled",
       "config/base.yaml:evaluator.alphafold2",
       "astrolabe/evaluators/utils.py:_execution_controls",
-      "astrolabe/model_execution.py:execution_mode"
+      "astrolabe/runtime/model_execution.py:execution_mode"
     ]
   },
   {
@@ -4144,7 +4144,7 @@
       "astrolabe/evaluators/alphafold3.py:_should_use_default_buckets",
       "config/binder_interface_beam.yaml:evaluator.alphafold3",
       "astrolabe/evaluators/utils.py:_execution_controls",
-      "astrolabe/model_execution.py:execution_mode"
+      "astrolabe/runtime/model_execution.py:execution_mode"
     ]
   },
   {
@@ -4160,7 +4160,7 @@
       "astrolabe/evaluators/alphafold3.py:_should_use_default_buckets",
       "config/binder_interface_beam.yaml:evaluator.alphafold3",
       "astrolabe/evaluators/utils.py:_execution_controls",
-      "astrolabe/model_execution.py:execution_mode"
+      "astrolabe/runtime/model_execution.py:execution_mode"
     ]
   },
   {
@@ -4176,7 +4176,7 @@
       "astrolabe/evaluators/alphafold3.py:_should_use_default_buckets",
       "config/binder_interface_beam.yaml:evaluator.alphafold3",
       "astrolabe/evaluators/utils.py:_execution_controls",
-      "astrolabe/model_execution.py:execution_mode"
+      "astrolabe/runtime/model_execution.py:execution_mode"
     ]
   },
   {
@@ -4192,7 +4192,7 @@
       "astrolabe/evaluators/alphafold3.py:_should_use_default_buckets",
       "config/binder_interface_beam.yaml:evaluator.alphafold3",
       "astrolabe/evaluators/utils.py:_execution_controls",
-      "astrolabe/model_execution.py:execution_mode"
+      "astrolabe/runtime/model_execution.py:execution_mode"
     ]
   },
   {
@@ -4208,7 +4208,7 @@
       "astrolabe/evaluators/alphafold3.py:_should_use_default_buckets",
       "config/binder_interface_beam.yaml:evaluator.alphafold3",
       "astrolabe/evaluators/utils.py:_execution_controls",
-      "astrolabe/model_execution.py:execution_mode"
+      "astrolabe/runtime/model_execution.py:execution_mode"
     ]
   },
   {
@@ -4224,7 +4224,7 @@
       "astrolabe/evaluators/alphafold3.py:_should_use_default_buckets",
       "config/binder_interface_beam.yaml:evaluator.alphafold3",
       "astrolabe/evaluators/utils.py:_execution_controls",
-      "astrolabe/model_execution.py:execution_mode"
+      "astrolabe/runtime/model_execution.py:execution_mode"
     ]
   },
   {
@@ -4240,7 +4240,7 @@
       "astrolabe/evaluators/alphafold3.py:_should_use_default_buckets",
       "config/binder_interface_beam.yaml:evaluator.alphafold3",
       "astrolabe/evaluators/utils.py:_execution_controls",
-      "astrolabe/model_execution.py:execution_mode"
+      "astrolabe/runtime/model_execution.py:execution_mode"
     ]
   },
   {
@@ -4255,7 +4255,7 @@
       "astrolabe/evaluators/esmfold.py:ESMFoldEvaluator._ensure_model",
       "config/release_protein.yaml",
       "astrolabe/evaluators/utils.py:_execution_controls",
-      "astrolabe/model_execution.py:execution_mode"
+      "astrolabe/runtime/model_execution.py:execution_mode"
     ]
   },
   {
@@ -4270,7 +4270,7 @@
       "astrolabe/evaluators/esmfold.py:ESMFoldEvaluator._ensure_model",
       "config/release_protein.yaml",
       "astrolabe/evaluators/utils.py:_execution_controls",
-      "astrolabe/model_execution.py:execution_mode"
+      "astrolabe/runtime/model_execution.py:execution_mode"
     ]
   },
   {
@@ -4285,7 +4285,7 @@
       "astrolabe/evaluators/esmfold.py:ESMFoldEvaluator._ensure_model",
       "config/release_protein.yaml",
       "astrolabe/evaluators/utils.py:_execution_controls",
-      "astrolabe/model_execution.py:execution_mode"
+      "astrolabe/runtime/model_execution.py:execution_mode"
     ]
   },
   {
@@ -4300,7 +4300,7 @@
       "astrolabe/evaluators/esmfold.py:ESMFoldEvaluator._ensure_model",
       "config/release_protein.yaml",
       "astrolabe/evaluators/utils.py:_execution_controls",
-      "astrolabe/model_execution.py:execution_mode"
+      "astrolabe/runtime/model_execution.py:execution_mode"
     ]
   },
   {
@@ -4315,7 +4315,7 @@
       "astrolabe/evaluators/esmfold.py:ESMFoldEvaluator._ensure_model",
       "config/release_protein.yaml",
       "astrolabe/evaluators/utils.py:_execution_controls",
-      "astrolabe/model_execution.py:execution_mode"
+      "astrolabe/runtime/model_execution.py:execution_mode"
     ]
   },
   {
@@ -4330,7 +4330,7 @@
       "astrolabe/evaluators/esmfold.py:ESMFoldEvaluator._ensure_model",
       "config/release_protein.yaml",
       "astrolabe/evaluators/utils.py:_execution_controls",
-      "astrolabe/model_execution.py:execution_mode"
+      "astrolabe/runtime/model_execution.py:execution_mode"
     ]
   },
   {
@@ -4345,7 +4345,7 @@
       "astrolabe/evaluators/esmfold.py:ESMFoldEvaluator._ensure_model",
       "config/release_protein.yaml",
       "astrolabe/evaluators/utils.py:_execution_controls",
-      "astrolabe/model_execution.py:execution_mode"
+      "astrolabe/runtime/model_execution.py:execution_mode"
     ]
   },
   {
@@ -4361,7 +4361,7 @@
       "astrolabe/evaluators/alphafold3.py:_should_use_default_buckets",
       "config/binder_interface_beam.yaml:evaluator.alphafold3",
       "astrolabe/evaluators/utils.py:_execution_controls",
-      "astrolabe/model_execution.py:execution_mode"
+      "astrolabe/runtime/model_execution.py:execution_mode"
     ]
   },
   {
@@ -4377,7 +4377,7 @@
       "astrolabe/evaluators/alphafold3.py:_should_use_default_buckets",
       "config/binder_interface_beam.yaml:evaluator.alphafold3",
       "astrolabe/evaluators/utils.py:_execution_controls",
-      "astrolabe/model_execution.py:execution_mode"
+      "astrolabe/runtime/model_execution.py:execution_mode"
     ]
   },
   {
@@ -4393,7 +4393,7 @@
       "astrolabe/evaluators/alphafold3.py:_should_use_default_buckets",
       "config/binder_interface_beam.yaml:evaluator.alphafold3",
       "astrolabe/evaluators/utils.py:_execution_controls",
-      "astrolabe/model_execution.py:execution_mode"
+      "astrolabe/runtime/model_execution.py:execution_mode"
     ]
   },
   {
@@ -4412,7 +4412,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_enabled",
       "config/base.yaml:evaluator.alphafold2",
       "astrolabe/evaluators/utils.py:_execution_controls",
-      "astrolabe/model_execution.py:execution_mode"
+      "astrolabe/runtime/model_execution.py:execution_mode"
     ]
   },
   {
@@ -4492,7 +4492,7 @@
       "config/base.yaml:mutator.LigandMPNN",
       "config/binder_interface_beam.yaml",
       "astrolabe/evaluators/utils.py:_execution_controls",
-      "astrolabe/model_execution.py:execution_mode"
+      "astrolabe/runtime/model_execution.py:execution_mode"
     ]
   },
   {
@@ -4869,7 +4869,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -4888,7 +4888,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -4907,7 +4907,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -4925,7 +4925,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -4944,7 +4944,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -4963,7 +4963,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -4982,7 +4982,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5001,7 +5001,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5019,7 +5019,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5038,7 +5038,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5056,7 +5056,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5074,7 +5074,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5088,7 +5088,7 @@
     "valid_control": "valid_af3_cache_existing.yaml",
     "source": [
       "astrolabe/evaluators/wrappers/alphafold3.py:alphafold3_setup",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/binder_interface_beam.yaml:evaluator.alphafold3.jax_compilation_cache_dir"
     ]
   },
@@ -5102,7 +5102,7 @@
     "valid_control": "valid_af3_cache_new.yaml",
     "source": [
       "astrolabe/evaluators/wrappers/alphafold3.py:alphafold3_setup",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/binder_interface_beam.yaml:evaluator.alphafold3.jax_compilation_cache_dir"
     ]
   },
@@ -5116,7 +5116,7 @@
     "valid_control": "valid_af3_cache_null.yaml",
     "source": [
       "astrolabe/evaluators/wrappers/alphafold3.py:alphafold3_setup",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/binder_interface_beam.yaml:evaluator.alphafold3.jax_compilation_cache_dir"
     ]
   },
@@ -5130,7 +5130,7 @@
     "valid_control": "valid_af3_cache_attached.yaml",
     "source": [
       "astrolabe/evaluators/wrappers/alphafold3.py:alphafold3_setup",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/binder_interface_beam.yaml:evaluator.alphafold3.jax_compilation_cache_dir"
     ]
   },
@@ -5148,7 +5148,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5166,7 +5166,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5184,7 +5184,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5202,7 +5202,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5220,7 +5220,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5238,7 +5238,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5256,7 +5256,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5274,7 +5274,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5292,7 +5292,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5310,7 +5310,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5328,7 +5328,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5346,7 +5346,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5364,7 +5364,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5382,7 +5382,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5400,7 +5400,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5418,7 +5418,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5436,7 +5436,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5454,7 +5454,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5472,7 +5472,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5490,7 +5490,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5508,7 +5508,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5526,7 +5526,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5544,7 +5544,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5562,7 +5562,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5580,7 +5580,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5598,7 +5598,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5616,7 +5616,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5634,7 +5634,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5652,7 +5652,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5670,7 +5670,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5688,7 +5688,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5706,7 +5706,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5724,7 +5724,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },
@@ -5738,7 +5738,7 @@
     "valid_control": "valid_af3_cache_existing.yaml",
     "source": [
       "astrolabe/evaluators/wrappers/alphafold3.py:alphafold3_setup",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/binder_interface_beam.yaml:evaluator.alphafold3.jax_compilation_cache_dir"
     ]
   },
@@ -5752,7 +5752,7 @@
     "valid_control": "valid_af3_cache_existing.yaml",
     "source": [
       "astrolabe/evaluators/wrappers/alphafold3.py:alphafold3_setup",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/binder_interface_beam.yaml:evaluator.alphafold3.jax_compilation_cache_dir"
     ]
   },
@@ -5766,7 +5766,7 @@
     "valid_control": "valid_af3_cache_existing.yaml",
     "source": [
       "astrolabe/evaluators/wrappers/alphafold3.py:alphafold3_setup",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/binder_interface_beam.yaml:evaluator.alphafold3.jax_compilation_cache_dir"
     ]
   },
@@ -5780,7 +5780,7 @@
     "valid_control": "valid_af3_cache_existing.yaml",
     "source": [
       "astrolabe/evaluators/wrappers/alphafold3.py:alphafold3_setup",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/binder_interface_beam.yaml:evaluator.alphafold3.jax_compilation_cache_dir"
     ]
   },
@@ -5794,7 +5794,7 @@
     "valid_control": "valid_af3_cache_existing.yaml",
     "source": [
       "astrolabe/evaluators/wrappers/alphafold3.py:alphafold3_setup",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/binder_interface_beam.yaml:evaluator.alphafold3.jax_compilation_cache_dir"
     ]
   },
@@ -5808,7 +5808,7 @@
     "valid_control": "valid_af3_cache_existing.yaml",
     "source": [
       "astrolabe/evaluators/wrappers/alphafold3.py:alphafold3_setup",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/binder_interface_beam.yaml:evaluator.alphafold3.jax_compilation_cache_dir"
     ]
   },
@@ -5826,7 +5826,7 @@
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_source_chain_id",
       "astrolabe/evaluators/alphafold2.py:_initial_guess_positions",
-      "astrolabe/model_execution.py:execution_directory",
+      "astrolabe/runtime/model_execution.py:execution_directory",
       "config/base.yaml:evaluator.alphafold2.initial_guess"
     ]
   },

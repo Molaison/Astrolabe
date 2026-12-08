@@ -21,7 +21,7 @@ from astrolabe.design.portable_native_state import (
 from astrolabe.design.store import DataStore
 from astrolabe.evaluators.evidence import EvaluationRecord, InputObservation
 from astrolabe.evaluators.scores import Scores
-from astrolabe.stage_manager import StageState
+from astrolabe.design.stage_manager import StageState
 
 
 class Loss:

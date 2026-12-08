@@ -38,7 +38,7 @@ import time
 from typing import Any
 
 from astrolabe.evaluators.scores import Scores
-from astrolabe.model_execution import register_model_owner
+from astrolabe.runtime.model_execution import register_model_owner
 from astrolabe.profiling import event as profile_event, span
 
 from .branch_execution import BranchExecutor
@@ -928,7 +928,7 @@ def _source_identity(value: Any) -> str:
 
 class _LoadedModels:
     def __init__(self, mutator: Any, evaluator: Any) -> None:
-        from astrolabe.runtime_support import ResourceOwner
+        from astrolabe.runtime.runtime_support import ResourceOwner
         self.mutator = mutator
         self.evaluator = evaluator
         self._shutdown = False
@@ -937,7 +937,7 @@ class _LoadedModels:
         self._cleanup.add(mutator, "refinement.mutator")
 
     def shutdown(self) -> None:
-        from astrolabe.runtime_support import cleanup_retry_allowed
+        from astrolabe.runtime.runtime_support import cleanup_retry_allowed
         if self._shutdown:
             return
         # Each explicit shutdown may retry failed native lifecycle operations;
@@ -1122,7 +1122,7 @@ class DurableNativeRefinementOwner:
         try:
             evaluator = self.spec.load_evaluator()
         except BaseException as error:
-            from astrolabe.runtime_support import ResourceOwner
+            from astrolabe.runtime.runtime_support import ResourceOwner
             self._partial_cleanup = ResourceOwner()
             self._partial_cleanup.add(mutator, "partial-refinement.mutator")
             report = self._partial_cleanup.close()
@@ -1954,7 +1954,7 @@ class DurableNativeRefinementOwner:
         return result
 
     def shutdown(self) -> None:
-        from astrolabe.runtime_support import cleanup_retry_allowed
+        from astrolabe.runtime.runtime_support import cleanup_retry_allowed
         if self._shutdown:
             return
         self.models.shutdown()
@@ -2023,7 +2023,7 @@ def run_durable_native_refinement(
     except BaseException as error:
         # The run scope also sees this owner. Use a registry drain here so the
         # same unwind never implicitly retries a failed inner cleanup.
-        from astrolabe.runtime_support import ResourceOwner
+        from astrolabe.runtime.runtime_support import ResourceOwner
         cleanup = ResourceOwner()
         cleanup.add(owner, "refinement")
         report = cleanup.close()
@@ -2101,7 +2101,7 @@ def _shared_models(owner, enabled):
     if not enabled:
         yield
         return
-    from astrolabe.model_execution import NativeModelClient
+    from astrolabe.runtime.model_execution import NativeModelClient
     from astrolabe.evaluators.dummy import DummyEvaluator
 
     wrapped = owner.models.get().evaluator

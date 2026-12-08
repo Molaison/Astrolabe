@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from omegaconf import OmegaConf
 
 from astrolabe.core.runtime_context import resolve_runtime_context
-from astrolabe.runtime_support import ResourceOwner
+from astrolabe.runtime.runtime_support import ResourceOwner
 from astrolabe.evaluators.registry import EvaluatorRegistry, register_evaluator_factory
 from astrolabe.utils.mmcif_fallback import (
     ensure_centered_pdb_fallback,
@@ -18,7 +18,7 @@ from astrolabe.utils.mmcif_fallback import (
 
 
 def _execution_controls(conf) -> tuple[typing.Any, dict[str, typing.Any]]:
-    from astrolabe.model_execution import execution_mode
+    from astrolabe.runtime.model_execution import execution_mode
 
     if conf is None:
         return execution_mode(), {}

@@ -7,7 +7,7 @@ import argparse
 import pathlib
 import sys
 
-from astrolabe.model_execution import KernelStages, kernel_handler
+from astrolabe.runtime.model_execution import KernelStages, kernel_handler
 from astrolabe.mutators.state_protocol import file_reference
 from astrolabe.runtime.stdio_daemon import json_line_stdout, serve_json_lines
 

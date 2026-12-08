@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from astrolabe.runtime_support import atomic_text_writer
+from astrolabe.runtime.runtime_support import atomic_text_writer
 
 import hashlib
 import importlib.metadata
@@ -443,7 +443,7 @@ def build_persisted_run_config(args: Any, *, resolve: bool = False) -> Any:
     # Proposal composition is run intent, not a replaceable backend default.
     mutator_preserve_keys = {"proposal_batch", "trajectory_mode"}
     if isinstance(mutator_cfg, dict):
-        from astrolabe.mutator_config import MUTATOR_DEFAULTS, mutator_implementation
+        from astrolabe.config.mutator_config import MUTATOR_DEFAULTS, mutator_implementation
         initializer = raw["initializer"]
         if initializer["kind"] == "generator" and initializer.get("generator") == "dplm":
             # Initialization composes these defaults without a DPLM Mutator alias.
@@ -552,7 +552,7 @@ def _source_root() -> pathlib.Path:
     resolver = getattr(astrolabe, "install_root", None)
     if callable(resolver):
         return pathlib.Path(resolver())
-    return pathlib.Path(__file__).resolve().parents[1]
+    return pathlib.Path(__file__).resolve().parents[2]
 
 
 def collect_git_provenance(source_root: Any = None) -> dict[str, Any]:

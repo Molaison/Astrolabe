@@ -236,7 +236,7 @@ def proposal_runtime_requirements(args):
     from omegaconf import OmegaConf
     from omegaconf.errors import OmegaConfBaseException
     from astrolabe.cli_command_definitions import CommandRequirements
-    from astrolabe.configuration import load_composed_config
+    from astrolabe.config.configuration import load_composed_config
 
     cfg = load_composed_config(args.config_yaml)
     runner = cfg.mutator.LigandMPNN
@@ -337,7 +337,7 @@ def propose(args):
     import torch
 
     from astrolabe.argparser import set_random_seeds
-    from astrolabe.configuration import load_composed_config
+    from astrolabe.config.configuration import load_composed_config
     from astrolabe.evaluators.scores import (
         OverallScores,
         PerResidueScores,

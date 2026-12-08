@@ -12,7 +12,7 @@ import pytest
 
 from astrolabe import cli
 from astrolabe.config.environment_plan import plan_environment, selected_configuration
-from astrolabe.run_config_lifecycle import (
+from astrolabe.config.run_config_lifecycle import (
     build_persisted_run_config,
     prepare_effective_config,
     resolve_construction_config,
@@ -364,7 +364,7 @@ def test_run_module_helpers_delegate_to_single_lifecycle_boundary():
 @pytest.mark.parametrize(
     "first_module",
     [
-        "astrolabe.run_config_lifecycle",
+        "astrolabe.config.run_config_lifecycle",
         "astrolabe.runtime.runtime_usage",
         "astrolabe.runtime.runtime_requirements",
         "astrolabe.config.environment_plan",
@@ -378,7 +378,7 @@ import importlib
 import sys
 
 importlib.import_module({first_module!r})
-from astrolabe.run_config_lifecycle import resolve_construction_config, prepare_effective_config
+from astrolabe.config.run_config_lifecycle import resolve_construction_config, prepare_effective_config
 from astrolabe.runtime.runtime_usage import analyze_runtime_usage
 from astrolabe.runtime.runtime_requirements import task_requirements
 from astrolabe.config.environment_plan import plan_environment

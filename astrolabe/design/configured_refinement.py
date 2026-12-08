@@ -26,7 +26,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from astrolabe.configuration import SearchAlgorithm, validate_execution_selection
+from astrolabe.config.configuration import SearchAlgorithm, validate_execution_selection
 from astrolabe.design.refinement_execution import refinement_model_sharing
 from astrolabe.design.repeats import RepeatRun
 from astrolabe.design.owner import SCIENTIFIC_OWNER
@@ -828,7 +828,7 @@ def _selected_asset_manifest(cfg: Any) -> _SelectedAssetManifest:
     for raw_alias in mutator_aliases:
         alias = str(raw_alias)
         term = _resolved_mapping(mutator_terms.get(alias))
-        from astrolabe.mutator_config import MUTATOR_DEFAULTS, mutator_implementation
+        from astrolabe.config.mutator_config import MUTATOR_DEFAULTS, mutator_implementation
         component_type = mutator_implementation(term)
         base: dict[str, Any] = {}
         for default_name in MUTATOR_DEFAULTS.get(component_type, (component_type,)):
@@ -1911,7 +1911,7 @@ def _resolved_active_config(
 ) -> dict[str, Any]:
     """Resolve selected science inputs without optional inactive roots."""
 
-    from astrolabe import run_config_lifecycle
+    from astrolabe.config import run_config_lifecycle
     from omegaconf import OmegaConf
 
     persisted = (
@@ -1973,7 +1973,7 @@ def _resolved_active_config(
             component_type = str(term.get("_type") or "").strip()
             default_names = (_component_base_name(component_type),)
             if section_name == "mutator":
-                from astrolabe.mutator_config import MUTATOR_DEFAULTS, mutator_implementation
+                from astrolabe.config.mutator_config import MUTATOR_DEFAULTS, mutator_implementation
                 component_type = mutator_implementation(term)
                 default_names = MUTATOR_DEFAULTS.get(component_type, (component_type,))
             if component_type:
@@ -2717,7 +2717,7 @@ def _run_configured_refinement_locked(
         mutator_state = MutatorStateJournal(runtime, protocol, stateful_aliases)
         proposal_batch = getattr(getattr(args, "mutator", None), "proposal_batch", None)
         if proposal_batch is not None:
-            from astrolabe.mutator_config import ProposalBatchConfig
+            from astrolabe.config.mutator_config import ProposalBatchConfig
 
             if ProposalBatchConfig.parse(proposal_batch).count <= 1:
                 proposal_batch = None
@@ -2855,7 +2855,7 @@ def _run_configured_refinement_locked(
                         int(step), cooperative=search.async_mutator,
                     )
                 else:
-                    from astrolabe.mutator_config import ProposalBatchConfig
+                    from astrolabe.config.mutator_config import ProposalBatchConfig
                     from astrolabe.mutators.proposal_batch import ProposalInfeasible
 
                     parent_key = (generation, parent_id, parent.identity,

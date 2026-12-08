@@ -13,7 +13,7 @@ from astrolabe.core.evaluation_conditions import (
     RF3ReplaceGroundTruthConformer, RNASecondaryStructure, StructureReference,
 )
 from astrolabe.evaluators.contract import EvaluationRequest, SampleKey, validate_condition_scope
-from astrolabe.runtime_support import atomic_text_writer
+from astrolabe.runtime.runtime_support import atomic_text_writer
 
 
 _AF3_SCHEMA = "astrolabe.af3-explicit-core/v1"

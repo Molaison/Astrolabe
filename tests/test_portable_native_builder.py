@@ -7,7 +7,7 @@ from omegaconf.errors import ConfigAttributeError
 import pytest
 
 import run as run_module
-from astrolabe import run_config_lifecycle
+from astrolabe.config import run_config_lifecycle
 from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import Protomer, SegmentManager
 from astrolabe.design import portable_native_builder as builder_module

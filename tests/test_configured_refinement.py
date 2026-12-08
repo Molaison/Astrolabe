@@ -20,7 +20,7 @@ from astrolabe.design.configured_refinement import (
 from astrolabe.design.repeats import RepeatRun
 from astrolabe.design.runtime import OutcomeUnknown
 from astrolabe.evaluators.scores import Scores
-from astrolabe.stage_manager import StageManager
+from astrolabe.design.stage_manager import StageManager
 
 
 @pytest.fixture(autouse=True)

@@ -546,7 +546,7 @@ def _validate_rna_af3_context(effective) -> dict[str, str]:
     from astrolabe.core.component_contracts import af3_service_socket
     from astrolabe.evaluators.utils import _execution_controls
     from astrolabe.runtime.model_daemon import DaemonSpec
-    from astrolabe.model_execution import execution_directory
+    from astrolabe.runtime.model_execution import execution_directory
     from astrolabe.runtime.provider_runtime import _provider_config
 
     if af3_service_socket(effective.get("service_socket")):
@@ -708,7 +708,7 @@ def _rna_source_content(selected_config):
         _load_run_module(),
         {
             "source/extra/rna_beam": Path(__file__).resolve(),
-            "source/extra/model_execution": root / "model_execution.py",
+            "source/extra/model_execution": root / "runtime" / "model_execution.py",
             "source/extra/runtime": design / "runtime.py",
             "source/extra/control_journal": design / "control_journal.py",
             "source/extra/branching": design / "branching.py",
@@ -815,7 +815,7 @@ def _validate_archived_search(cfg):
     search = cfg.get("search")
     if search is None:
         return
-    from astrolabe.configuration import validate_execution_selection
+    from astrolabe.config.configuration import validate_execution_selection
 
     if validate_execution_selection(cfg) != "rna_beam":
         raise ValueError("archived refinement requires search.algorithm='rna_beam'")

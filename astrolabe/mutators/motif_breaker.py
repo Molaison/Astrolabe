@@ -7,7 +7,7 @@ import numpy as np
 from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.protomer_config_parser import MutableTypes
 from astrolabe.evaluators.scores import Scores
-from astrolabe.mutator_config import MOTIFBREAKER_SELECTOR_DEFAULTS
+from astrolabe.config.mutator_config import MOTIFBREAKER_SELECTOR_DEFAULTS
 from astrolabe.mutators.base import Mutator
 from astrolabe.mutators.capabilities import PROTEIN_ONLY, MutatorCapabilities
 from astrolabe.mutators.utils import EmptyMutationSelection, prepare_exclude_sites

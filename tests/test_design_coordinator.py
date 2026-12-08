@@ -127,7 +127,7 @@ def test_saved_work_restores_exit_rng_before_a_new_sibling(tmp_path, monkeypatch
 
 
 def test_composition_releases_its_owned_models_on_failure(tmp_path):
-    from astrolabe.model_execution import register_model_owner
+    from astrolabe.runtime.model_execution import register_model_owner
     closed = []
     class Owner:
         attached = False

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from astrolabe.model_execution import KernelStages
+from astrolabe.runtime.model_execution import KernelStages
 from astrolabe.mutators.runtime_stages import (guarded_device, mutator_kernel_handler, device_resource, protocol_infer, torch_load_device)
 
 import argparse

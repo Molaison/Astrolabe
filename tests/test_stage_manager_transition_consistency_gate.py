@@ -8,7 +8,7 @@ from omegaconf import OmegaConf
 from astrolabe.core import global_config
 from astrolabe.evaluators.scores import Scores
 from astrolabe.losses.base import LossEngine
-from astrolabe.stage_manager import StageManager
+from astrolabe.design.stage_manager import StageManager
 
 
 def _init_loss() -> LossEngine:

@@ -42,7 +42,7 @@ def analyze_runtime_usage(task_cfg: Any) -> RuntimeUsage:
     if not isinstance(task_cfg, Mapping):
         return RuntimeUsage()
 
-    from astrolabe.run_config_lifecycle import prepare_effective_config
+    from astrolabe.config.run_config_lifecycle import prepare_effective_config
     task_cfg = prepare_effective_config(task_cfg, to_container=True)
     evaluator_terms = _terms(task_cfg, "evaluator", "evaluator_terms")
     mutator_terms = selected_mutator_terms(task_cfg)
@@ -96,7 +96,7 @@ def selected_mutator_aliases(task_cfg):
 
 
 def selected_mutator_terms(task_cfg):
-    from astrolabe.mutator_config import effective_mutator_fields
+    from astrolabe.config.mutator_config import effective_mutator_fields
 
     terms = _select_terms(_terms(task_cfg, "mutator", "mutator_terms"), selected_mutator_aliases(task_cfg))
     section = task_cfg.get("mutator") or {}

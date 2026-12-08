@@ -16,7 +16,7 @@ from astrolabe.design.runtime import OutcomeUnknown
 from astrolabe.evaluators.scores import Scores
 from astrolabe.evaluators.utils import ComplexPoses
 from astrolabe.losses.base import LossEngine
-from astrolabe.stage_manager import StageManager
+from astrolabe.design.stage_manager import StageManager
 
 
 @pytest.fixture(autouse=True)

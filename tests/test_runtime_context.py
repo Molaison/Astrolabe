@@ -40,7 +40,7 @@ def test_explicit_store_drives_real_stage_and_loss_consumers_and_thread():
     from types import SimpleNamespace
     from omegaconf import OmegaConf
     from astrolabe.losses.base import LossEngine
-    from astrolabe.stage_manager import StageManager
+    from astrolabe.design.stage_manager import StageManager
 
     global_config.reset()
     global_config.current_run_state.step = 100

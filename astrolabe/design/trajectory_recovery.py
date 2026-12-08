@@ -17,7 +17,7 @@ import sys
 from omegaconf import OmegaConf
 
 from astrolabe.core.runtime_context import resolve_runtime_context
-from astrolabe.mutator_config import (
+from astrolabe.config.mutator_config import (
     ProposalBatchConfig, legacy_mutator_selectors,
     mutator_implementation, mutator_position_selector,
 )
@@ -87,7 +87,7 @@ def _batch_settings(mutator):
 
 def open_trajectory(cfg, run_module):
     from astrolabe.config.component_config import merge_component_config
-    from astrolabe.mutator_config import MUTATOR_DEFAULTS, effective_mutator_fields
+    from astrolabe.config.mutator_config import MUTATOR_DEFAULTS, effective_mutator_fields
 
     mutator = cfg.mutator
     terms = {
@@ -130,7 +130,7 @@ def validate_trajectory_recovery(cfg, stages, mutator_terms, evaluator_terms):
     batch = _batch_settings(cfg["mutator"])
     if batch is None:
         try:
-            from astrolabe.mutator_config import ordinary_mutation_mode
+            from astrolabe.config.mutator_config import ordinary_mutation_mode
             from astrolabe.mutators import proposal_batch
         except ImportError as error:
             raise ValueError("ordinary trajectory recovery requires the prepared ordinary Mutator owner") from error
@@ -193,7 +193,7 @@ def validate_trajectory_recovery(cfg, stages, mutator_terms, evaluator_terms):
         if kind not in {"sequence", "dummy", "generated_structure"} | _NATIVE_EVALUATORS:
             raise ValueError(f"ordinary trajectory recovery does not support evaluator {alias!r}")
         if kind in _NATIVE_EVALUATORS:
-            from astrolabe.model_execution import execution_mode
+            from astrolabe.runtime.model_execution import execution_mode
 
             if execution_mode() != "daemon":
                 raise ValueError(f"ordinary trajectory recovery requires the native daemon for {alias!r}")
@@ -293,7 +293,7 @@ def _native_evaluator_assets(args):
 
 def _scientific_contract(args, run_module):
     from astrolabe.config.component_config import merge_component_config
-    from astrolabe.run_config_lifecycle import build_persisted_run_config
+    from astrolabe.config.run_config_lifecycle import build_persisted_run_config
     from .portable_native_builder import content_manifest, source_manifest
     from .types import key_for
 

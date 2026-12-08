@@ -4,7 +4,7 @@ import csv
 import os
 import pytest
 
-from astrolabe.runtime_support import ResourceOwner, atomic_text_writer, ordered_cpu_overlap
+from astrolabe.runtime.runtime_support import ResourceOwner, atomic_text_writer, ordered_cpu_overlap
 
 
 def test_resource_owner_deduplicates_identity_and_continues_after_failure(caplog):

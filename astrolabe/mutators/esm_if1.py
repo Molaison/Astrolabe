@@ -15,7 +15,7 @@ from astrolabe.utils.mmcif_ids import int_id_to_str_id
 from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.evaluators.scores import Scores
-from astrolabe.model_execution import (
+from astrolabe.runtime.model_execution import (
     host_result,
     ExecutionMode,
     execution_mode as resolve_execution_mode,

@@ -10,7 +10,7 @@ from astrolabe.config.loss_config import (
     SAMPLE_SELECTOR_LOSSES, STRUCTURE_SELECTOR_LOSSES, TMSCORE_LOSSES,
     resolve_sample_loss_selectors, resolve_structure_loss_selectors, resolve_tmscore_selectors,
 )
-from astrolabe.mutator_config import (
+from astrolabe.config.mutator_config import (
     MEMBRANE_SELECTOR_MUTATORS, MOTIFBREAKER_SELECTOR_DEFAULTS, MUTATOR_DEFAULTS,
     legacy_mutator_selectors, mutator_position_selector, normalize_membrane_label_selectors,
     structure_source_alias,

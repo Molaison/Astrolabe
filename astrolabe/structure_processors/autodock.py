@@ -14,7 +14,7 @@ from io import StringIO
 
 import numpy as np
 import prody as pr
-from astrolabe.model_execution import device_operation
+from astrolabe.runtime.model_execution import device_operation
 from astrolabe.mutators.state_protocol import file_reference, validate_reference
 from Bio import Align
 from Bio.PDB import MMCIFParser, PDBParser, PDBIO, Structure

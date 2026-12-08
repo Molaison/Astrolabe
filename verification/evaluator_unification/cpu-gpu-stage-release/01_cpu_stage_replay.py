@@ -11,10 +11,10 @@ from types import ModuleType
 import uuid
 
 import astrolabe.runtime.model_daemon as daemon
-import astrolabe.model_execution as execution
+import astrolabe.runtime.model_execution as execution
 from astrolabe.evaluators.af3_pipeline import evaluator_stages
 from astrolabe.evaluators.inference_pipeline import Pending, Stage
-from astrolabe.model_execution import EvaluatorStages, capture_random_state, kernel_handler
+from astrolabe.runtime.model_execution import EvaluatorStages, capture_random_state, kernel_handler
 
 # Exercise the owned AF3 pipeline without importing its optional model stack.
 wrapper = ModuleType("astrolabe.evaluators.wrappers.alphafold3")

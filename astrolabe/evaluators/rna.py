@@ -58,7 +58,7 @@ def _host_only(value: Any) -> None:
 
 
 def _backend_kernel(settings: dict):
-    from astrolabe import model_execution
+    from astrolabe.runtime import model_execution
 
     name = settings["backend"]
     spec = RNA_BACKENDS[name]
@@ -189,7 +189,7 @@ class RnaEvaluator(Evaluator):
 
     def _runner(self):
         if self.model_runner is None:
-            from astrolabe.model_execution import NativeModelClient
+            from astrolabe.runtime.model_execution import NativeModelClient
 
             self.model_runner = NativeModelClient(
                 self.backend,

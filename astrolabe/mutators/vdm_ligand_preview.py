@@ -8,7 +8,7 @@ from Bio.PDB.MMCIF2Dict import MMCIF2Dict
 from Bio.SeqUtils import seq1
 
 from astrolabe.mutators.vdm_geometry import MAINCHAIN, replace_preview_sidechain
-from astrolabe.runtime_support import atomic_text_writer
+from astrolabe.runtime.runtime_support import atomic_text_writer
 
 
 def _atom_key(atom):

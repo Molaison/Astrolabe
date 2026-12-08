@@ -50,8 +50,8 @@
         "astrolabe/evaluators/alphafold2.py:_resolve_initial_guess_cfg",
         "astrolabe/evaluators/utils.py:_execution_controls",
         "astrolabe/evaluators/wrappers/alphafold.py:alphafold_setup",
-        "astrolabe/model_execution.py:execution_directory",
-        "astrolabe/model_execution.py:execution_mode",
+        "astrolabe/runtime/model_execution.py:execution_directory",
+        "astrolabe/runtime/model_execution.py:execution_mode",
         "config/base.yaml:evaluator.alphafold2",
         "config/base.yaml:evaluator.alphafold2.initial_guess"
       ]
@@ -94,8 +94,8 @@
         "astrolabe/evaluators/alphafold3.py:_should_use_default_buckets",
         "astrolabe/evaluators/utils.py:_execution_controls",
         "astrolabe/evaluators/wrappers/alphafold3.py:alphafold3_setup",
-        "astrolabe/model_execution.py:execution_directory",
-        "astrolabe/model_execution.py:execution_mode",
+        "astrolabe/runtime/model_execution.py:execution_directory",
+        "astrolabe/runtime/model_execution.py:execution_mode",
         "config/binder_interface_beam.yaml:evaluator.alphafold3",
         "config/binder_interface_beam.yaml:evaluator.alphafold3.jax_compilation_cache_dir"
       ]
@@ -122,7 +122,7 @@
       "source": [
         "astrolabe/evaluators/esmfold.py:ESMFoldEvaluator._ensure_model",
         "astrolabe/evaluators/utils.py:_execution_controls",
-        "astrolabe/model_execution.py:execution_mode",
+        "astrolabe/runtime/model_execution.py:execution_mode",
         "config/release_protein.yaml"
       ]
     },
@@ -320,7 +320,7 @@
       },
       "source": [
         "astrolabe/evaluators/utils.py:_execution_controls",
-        "astrolabe/model_execution.py:execution_mode",
+        "astrolabe/runtime/model_execution.py:execution_mode",
         "astrolabe/mutators/base.py:_build_mpnn_mutator",
         "astrolabe/mutators/ligandmpnn.py:LigandMPNNMutator.__init__",
         "astrolabe/mutators/wrappers/ligandmpnn_run.py:LigandMPNN",

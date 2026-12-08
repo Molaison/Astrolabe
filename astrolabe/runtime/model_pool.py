@@ -294,7 +294,7 @@ class LocalModelPool:
             raise LifecycleDependencyError(str(error)) from error
 
     def _import_dependency(self, name):
-        from astrolabe.model_execution import capture_random_state, restore_random_state
+        from astrolabe.runtime.model_execution import capture_random_state, restore_random_state
 
         before = capture_random_state()
         cpu = lambda state: {key: value for key, value in state.items()

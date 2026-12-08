@@ -28,7 +28,7 @@ import hydra
 # Local imports
 from astrolabe.argparser import parse_arguments
 from astrolabe.config.loss_metadata import PYROSETTA_LOSS_TYPES
-from astrolabe.configuration import (
+from astrolabe.config.configuration import (
     dispatch_selected_search,
     selects_proposal_only,
     validate_execution_selection,
@@ -47,7 +47,7 @@ from astrolabe.evaluators.structure_output import publish_source_structures
 from astrolabe.evaluators.utils import ComplexPoses, construct_evaluators
 from astrolabe.losses.base import LossEngine
 from astrolabe.mutators.base import build_mutators
-from astrolabe.reference_selection import build_reference_selection
+from astrolabe.core.reference_selection import build_reference_selection
 from astrolabe.runtime import pipeline_driver as _pipeline_driver
 from astrolabe.runtime import pipeline_eval as _pipeline_eval
 from astrolabe.runtime import pipeline_init as _pipeline_init
@@ -114,8 +114,8 @@ from astrolabe.runtime.pipeline_setup import (
     initialize_global_config,
     setup_protomers,
 )
-from astrolabe.runtime_support import CloseReport, ResourceOwner
-from astrolabe.stage_manager import StageManager
+from astrolabe.runtime.runtime_support import CloseReport, ResourceOwner
+from astrolabe.design.stage_manager import StageManager
 from astrolabe.structure_processors.base import initialize_predockers
 from astrolabe.utils.base import (
     construct_standard_input,

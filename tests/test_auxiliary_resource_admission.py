@@ -16,7 +16,7 @@ import uuid
 
 import pytest
 
-import astrolabe.model_execution as execution
+import astrolabe.runtime.model_execution as execution
 from astrolabe.initializers.wrappers import rfd3_worker
 from astrolabe.structure_processors.wrappers import placer_daemon, rapidock_daemon
 

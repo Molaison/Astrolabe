@@ -106,7 +106,7 @@ def _checked_factory(name: str, factory: EvaluatorFactory, contract: EvaluatorCo
             if contract.conditions and adapter._project_core_condition is Evaluator._project_core_condition:
                 raise TypeError(f"{name}: declared conditions require an adapter projection")
             if contract.execution is CoreExecution.DAEMON:
-                from astrolabe.model_execution import NativeModelClient
+                from astrolabe.runtime.model_execution import NativeModelClient
 
                 if adapter._evaluate_core_projected is Evaluator._evaluate_core_projected:
                     raise TypeError(f"{name}: daemon evaluators must implement unified output projection")

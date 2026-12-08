@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from astrolabe.model_execution import KernelStages, kernel_handler
+from astrolabe.runtime.model_execution import KernelStages, kernel_handler
 
 
 _DAEMON_FACTORY = "astrolabe.initializers.wrappers.rfd3_worker:daemon_factory"

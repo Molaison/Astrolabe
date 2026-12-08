@@ -28,11 +28,11 @@ from astrolabe.evaluators.per_residue_scores import (
     _protein_score_protomer,
     _score_config,
 )
-from astrolabe.reference_selection import (
+from astrolabe.core.reference_selection import (
     ReferenceSelectionState,
     evaluate_reference_gate,
 )
-from astrolabe.stage_manager import StageManager
+from astrolabe.design.stage_manager import StageManager
 from astrolabe.config.structure_references import NamedStructureReference
 from astrolabe.utils import base as utils_base
 from astrolabe.utils import extra_residues
@@ -49,8 +49,8 @@ MIGRATED_FILES = (
     "astrolabe/design/decision_maker.py",
     "astrolabe/evaluators/per_residue_scores.py",
     "astrolabe/post_eval_hooks/rosetta_minimize.py",
-    "astrolabe/reference_selection.py",
-    "astrolabe/stage_manager.py",
+    "astrolabe/core/reference_selection.py",
+    "astrolabe/design/stage_manager.py",
     "astrolabe/design/stage_transaction.py",
     "astrolabe/core/structure_chemistry.py",
     "astrolabe/config/structure_references.py",

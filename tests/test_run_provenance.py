@@ -16,7 +16,7 @@ import pytest
 from omegaconf import OmegaConf
 
 from astrolabe import app
-from astrolabe import run_config_lifecycle as lifecycle
+from astrolabe.config import run_config_lifecycle as lifecycle
 from astrolabe.argparser import parse_arguments
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]

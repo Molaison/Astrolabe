@@ -4,18 +4,18 @@ import threading
 import numpy as np
 import pytest
 
-from astrolabe.model_execution import (
+from astrolabe.runtime.model_execution import (
     capture_random_state,
     kernel_handler,
     restore_random_state,
     reset_remote_random_state,
 )
-from astrolabe import model_execution
+from astrolabe.runtime import model_execution
 
 
 def test_real_cpu_clients_serialize_caller_rng_transfer(tmp_path):
     (tmp_path / "rng_fixture.py").write_text(
-        "import random\nfrom astrolabe.model_execution import kernel_handler\n"
+        "import random\nfrom astrolabe.runtime.model_execution import kernel_handler\n"
         "def factory(settings):\n"
         "    return kernel_handler(settings, lambda cfg: (lambda payload: random.random(), {}))\n",
         encoding="utf-8")

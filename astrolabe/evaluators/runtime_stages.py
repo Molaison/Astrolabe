@@ -107,7 +107,7 @@ def local_evaluator_guard(backend, handle_attr):
 @contextmanager
 def local_evaluator_operation(evaluator, backend=None, handle_attr=None):
     """Legacy evaluate includes any native-tensor scoring under one lease."""
-    from astrolabe.model_execution import device_operation
+    from astrolabe.runtime.model_execution import device_operation
 
     if getattr(evaluator, "_staged_evaluation", False):
         # Converted backends admit their actual model stages in the owner.
@@ -170,7 +170,7 @@ class DirectKernel:
     """
     def __init__(self, settings, loader, *, torch_device=None, lifecycle=None,
                  provider_owns_load=False):
-        from astrolabe.model_execution import kernel_handler
+        from astrolabe.runtime.model_execution import kernel_handler
 
         self.handle = kernel_handler(
             settings, loader, torch_device=torch_device, lifecycle=lifecycle,
@@ -195,7 +195,7 @@ class DirectKernel:
         self.handle.close()
 
     def __call__(self, payload):
-        from astrolabe.model_execution import capture_random_state
+        from astrolabe.runtime.model_execution import capture_random_state
 
         payload_map = payload if isinstance(payload, Mapping) else {}
         runtime_request_id = payload_map.get("request_id") or uuid.uuid4().hex
@@ -273,7 +273,7 @@ def resident_engine_kernel(engine_cls, config, *, provider_request=None):
 
 def cli_bridge_kernel(function, *, backend, device_hint=None):
     """Admit a complete CLI process tree on its configured logical device."""
-    from astrolabe.model_execution import KernelStages
+    from astrolabe.runtime.model_execution import KernelStages
 
     metadata = {"backend": backend, "device": device_hint,
                 "residency": "resident_bridge", "weights_loaded": False,

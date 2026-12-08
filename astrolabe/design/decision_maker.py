@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from astrolabe.runtime_support import atomic_text_writer
+from astrolabe.runtime.runtime_support import atomic_text_writer
 import logging
 import csv
 from dataclasses import asdict, dataclass, field, fields, replace
@@ -41,7 +41,7 @@ from astrolabe.utils.logging_utils import (
 )
 
 if TYPE_CHECKING:
-    from astrolabe.stage_manager import StageState
+    from astrolabe.design.stage_manager import StageState
 
 
 def _current_stage_state() -> StageState | None:

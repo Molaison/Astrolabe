@@ -23,7 +23,7 @@ from astrolabe.runtime.model_daemon import (
     RequestOutcomeUnknown,
     model_identity,
 )
-from astrolabe.model_execution import model_run_scope
+from astrolabe.runtime.model_execution import model_run_scope
 from astrolabe.runtime import model_daemon
 
 

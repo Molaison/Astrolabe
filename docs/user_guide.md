@@ -332,7 +332,7 @@ Protenix 模型 preset，也不要把请求输入/输出路径写进 AF3 任务�
 它从 base 继承 `steps`、`repeats` 和 `seed`。
 其中 `???` 保留为待接入的输入和评分，不能直接运行，也不把缺失的 PAE 当作 PDE。
 Python 工具需要完整配置时使用
-`astrolabe.configuration.load_composed_config(path)`，单独 `OmegaConf.load(base.yaml)`
+`astrolabe.config.configuration.load_composed_config(path)`，单独 `OmegaConf.load(base.yaml)`
 不会展开 Hydra defaults。
 
 ### 3.1 三类配置来源

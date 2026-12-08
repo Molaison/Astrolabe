@@ -209,7 +209,7 @@ class OpenDDEHandler:
         return self._kernel.metadata
 
     def stages(self):
-        from astrolabe.model_execution import EvaluatorStages
+        from astrolabe.runtime.model_execution import EvaluatorStages
 
         resource = "cpu" if str(self.runner.device) == "cpu" else "gpu"
         return EvaluatorStages(
@@ -417,7 +417,7 @@ class OpenDDEHandler:
     def __call__(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         if payload.get("operation") == "describe":
             return self._kernel.handle(payload)
-        from astrolabe.model_execution import _KERNEL_RANDOM_LOCK
+        from astrolabe.runtime.model_execution import _KERNEL_RANDOM_LOCK
 
         # Seeding, loader workers, config updates and dumping share the owner's RNG.
         with _KERNEL_RANDOM_LOCK:
@@ -489,7 +489,7 @@ def _verify_v2_checkpoint(checkpoint):
 
 def create_served_handler(settings: Mapping[str, Any]):
     """Keep a release-matched native OpenDDE runner resident across requests."""
-    from astrolabe.model_execution import kernel_handler
+    from astrolabe.runtime.model_execution import kernel_handler
     from astrolabe.runtime.provider_runtime import PROVIDER_REQUEST_KEY
 
     v2 = settings.get("model_name") == "opendde_v2"

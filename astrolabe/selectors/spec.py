@@ -37,7 +37,7 @@ def resolve_selector_spec(spec, *, default_identity=None, mutation=False):
         if "source" in spec:
             source = spec["source"]
             if mutation:
-                from astrolabe.mutator_config import structure_source_alias
+                from astrolabe.config.mutator_config import structure_source_alias
 
                 try:
                     structure_source_alias(source)

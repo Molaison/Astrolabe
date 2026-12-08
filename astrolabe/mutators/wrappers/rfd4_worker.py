@@ -585,7 +585,7 @@ def _load(settings):
 
 
 def create_handler(settings):
-    from astrolabe.model_execution import kernel_handler
+    from astrolabe.runtime.model_execution import kernel_handler
     return kernel_handler(settings, _load, torch_device="cuda")
 
 

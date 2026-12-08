@@ -336,7 +336,7 @@ def plan_repeat_runs(base_cfg: Any, *, seed: str | None = None) -> tuple[RepeatR
 
 def plan_cli_repeats(cfg: Any, *, count: int | None, seed: str | None) -> tuple[RepeatRun, ...]:
     """Apply CLI controls and isolate fresh repeats that share an output root."""
-    from astrolabe.configuration import SearchAlgorithm, validate_execution_selection
+    from astrolabe.config.configuration import SearchAlgorithm, validate_execution_selection
 
     algorithm = validate_execution_selection(cfg)
     if count is not None:
@@ -404,7 +404,7 @@ def materialize_repeat(base_cfg: Any, repeat: RepeatRun) -> Any:
                     "repeat start requires an explicit search route; "
                     "materialize_repeat will not create search"
                 )
-            from astrolabe.configuration import SearchAlgorithm, validate_execution_selection
+            from astrolabe.config.configuration import SearchAlgorithm, validate_execution_selection
 
             algorithm = validate_execution_selection(run_cfg)
             if algorithm is None or algorithm == SearchAlgorithm.SEQUENTIAL:

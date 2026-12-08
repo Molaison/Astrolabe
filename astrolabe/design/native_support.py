@@ -11,7 +11,7 @@ import importlib
 import threading
 from typing import Callable
 
-from astrolabe.model_execution import capture_random_state, restore_random_state, register_model_owner
+from astrolabe.runtime.model_execution import capture_random_state, restore_random_state, register_model_owner
 
 from .legacy import LegacyContext, LegacyTranslation
 from .native_scores import (
@@ -160,7 +160,7 @@ class LazyNativeOwner:
         return self._value
 
     def shutdown(self):
-        from astrolabe.runtime_support import cleanup_retry_allowed
+        from astrolabe.runtime.runtime_support import cleanup_retry_allowed
         with self._cleanup_lock:
             if self._constructing:
                 raise RuntimeError("Native model construction is still in progress")

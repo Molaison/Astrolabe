@@ -71,7 +71,7 @@ def evaluator_stages(runner, config=None, *, allow_extraction=False, adaptive=No
     cyclic configuration is fixed for this owner; mismatches never fall back to
     an unclassified, monolithic model call.
     """
-    from astrolabe.model_execution import EvaluatorStages
+    from astrolabe.runtime.model_execution import EvaluatorStages
     from astrolabe.evaluators.runtime_stages import complete_stage
     from astrolabe.runtime.evaluation import adaptive_settings
 
@@ -172,7 +172,7 @@ def evaluator_stages(runner, config=None, *, allow_extraction=False, adaptive=No
             item.pop("value", None)
             del device_value
             del stages
-        from astrolabe.model_execution import host_result
+        from astrolabe.runtime.model_execution import host_result
         return _HostFinalizeResult(host_result(materialized), extraction)
 
     def host_finalize(value):

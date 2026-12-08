@@ -11,9 +11,9 @@ from astrolabe.core import global_config
 from astrolabe.design import native_flow
 from astrolabe.evaluators.scores import Scores
 from astrolabe.losses.base import LossEngine
-from astrolabe.stage_manager import StageManager
+from astrolabe.design.stage_manager import StageManager
 from astrolabe.design.stage_transition import compute_reference_consistency
-from astrolabe.reference_selection import ReferenceGateResult
+from astrolabe.core.reference_selection import ReferenceGateResult
 from native_flow_test_support import _project as project_test_scores
 from native_flow_test_support import native_flow_test_projections
 

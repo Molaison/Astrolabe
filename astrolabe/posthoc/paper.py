@@ -11,7 +11,7 @@ from pathlib import Path
 import tarfile
 
 from astrolabe import cli_command_definitions as cli_defs
-from astrolabe.configuration import SearchAlgorithm, validate_execution_selection
+from astrolabe.config.configuration import SearchAlgorithm, validate_execution_selection
 
 # One inventory supplies parser choices, completion, and the reader-facing list.
 PROTOCOLS = {

@@ -128,7 +128,7 @@ class StartupScope:
 
     @property
     def cleanup_report(self):
-        from astrolabe.runtime_support import CloseReport
+        from astrolabe.runtime.runtime_support import CloseReport
         with self.lock:
             cleanups = list(self._cleanups.values())
         reports = [cleanup.report for cleanup in cleanups]
@@ -145,7 +145,7 @@ class StartupScope:
         return [record.error for record in self.cleanup_report.failed]
 
     def add(self, owner, *, source=None):
-        from astrolabe.runtime_support import ResourceOwner
+        from astrolabe.runtime.runtime_support import ResourceOwner
         if owner is None:
             return
         # Look up shared receipts before taking the lifecycle lock. Never invoke
@@ -182,7 +182,7 @@ class StartupScope:
 
     def cancel(self, *, retry_failed=False):
         """Retry only when the caller asserts adapter shutdown is idempotent."""
-        from astrolabe.runtime_support import cleanup_pass
+        from astrolabe.runtime.runtime_support import cleanup_pass
         with self.lock:
             self.cancelled = True
             cleanups = [self._cleanups[id(owner)] for owner in reversed(self.owners)]
@@ -383,14 +383,14 @@ def _validate_production_profile(profile, backend, settings, factory, cwd=None, 
     factory_module = factory.split(":", 1)[0]
     module_spec = importlib.util.find_spec(factory_module)
     required_source = {Path(__file__).resolve(),
-                       (Path(__file__).parent / "runtime/model_daemon.py").resolve(),
-                       Path(__file__).parent / "runtime/admission.py",
-                       Path(__file__).parent / "runtime/session.py"}
+                       Path(__file__).with_name("model_daemon.py").resolve(),
+                       Path(__file__).with_name("admission.py").resolve(),
+                       Path(__file__).with_name("session.py").resolve()}
     if module_spec is None or not module_spec.origin:
         raise ValueError("Cannot resolve selected model factory implementation")
     required_source.add(Path(module_spec.origin).resolve())
     if not require_verified:
-        required_source.add(Path(__file__).parent / "runtime/af3_qualification.py")
+        required_source.add(Path(__file__).with_name("af3_qualification.py").resolve())
     if weight_loader_source is not None:
         required_source.add(weight_loader_source)
     if not required_source <= {Path(path).resolve() for path in assets}:
@@ -630,7 +630,7 @@ def execution_mode(value=None) -> ExecutionMode:
 
 
 def execution_directory(cwd=None) -> str:
-    return str(Path(cwd).expanduser().resolve() if cwd else Path(__file__).resolve().parents[1])
+    return str(Path(cwd).expanduser().resolve() if cwd else Path(__file__).resolve().parents[2])
 
 
 def capture_random_state() -> dict:

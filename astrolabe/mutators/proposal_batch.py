@@ -30,11 +30,11 @@ from astrolabe.evaluators.scores import (
     OverallScores, PerResidueScores, ResiduePairScores, ScoreArtifacts, Scores,
 )
 from astrolabe.runtime.model_daemon import RequestOutcomeUnknown
-from astrolabe.model_execution import NativeModelClient, capture_native_proposal_requests, kernel_handler
+from astrolabe.runtime.model_execution import NativeModelClient, capture_native_proposal_requests, kernel_handler
 from astrolabe.core.mutation_budget import (
     current_mutation_count, exceeded_stack_reference_budget, proposal_allocation, stack_reference_constraints,
 )
-from astrolabe.mutator_config import (
+from astrolabe.config.mutator_config import (
     MPNN_PROPOSAL_TYPES, PROPOSAL_ADAPTERS, ProposalBatchConfig, is_sequence_proposal_selector,
     structure_source_alias,
 )
@@ -61,7 +61,7 @@ from astrolabe.mutators.utils import (
 )
 from astrolabe.core.proposal_input_files import file_stamp, observe_proposal_input_files
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
-from astrolabe.runtime_support import atomic_text_writer
+from astrolabe.runtime.runtime_support import atomic_text_writer
 from astrolabe.structure_processors.base import proposal_condition_scores
 
 

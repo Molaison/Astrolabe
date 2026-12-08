@@ -15,7 +15,7 @@ from omegaconf import OmegaConf
 if TYPE_CHECKING:  # pragma: no cover
     from astrolabe.core.folding_input import Input
 
-from astrolabe import run_config_lifecycle
+from astrolabe.config import run_config_lifecycle
 from astrolabe.core.nonstandard_residues import build_nonstandard_aliases_and_user_ccd
 from astrolabe.core.protomer_config_parser import MutableTypes, Protomer, SegmentManager
 from astrolabe.core.runtime_context import (
@@ -25,7 +25,7 @@ from astrolabe.core.runtime_context import (
 from astrolabe.evaluators.utils import construct_evaluators
 from astrolabe.losses.base import LossEngine
 from astrolabe.mutators.base import build_mutators
-from astrolabe.reference_selection import build_reference_selection
+from astrolabe.core.reference_selection import build_reference_selection
 from astrolabe.runtime.execution_audit import EvaluationJournal
 from astrolabe.runtime.pipeline_init import (
     _needs_molfile_to_params,
@@ -39,8 +39,8 @@ from astrolabe.runtime.pipeline_outputs import (
     init_pyrosetta_runtime,
     sync_enable_pyrosetta_from_loss_computer,
 )
-from astrolabe.runtime_support import CloseReport, ResourceOwner
-from astrolabe.stage_manager import StageManager
+from astrolabe.runtime.runtime_support import CloseReport, ResourceOwner
+from astrolabe.design.stage_manager import StageManager
 from astrolabe.structure_processors.base import initialize_predockers
 from astrolabe.utils.base import construct_standard_input
 from astrolabe.utils.extra_residues import setup_extra_residues

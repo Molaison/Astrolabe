@@ -30,7 +30,7 @@ from astrolabe.evaluators.dummy import DummyEvaluator
 from astrolabe.evaluators.evidence import attach_evaluation_records, observe_evaluation_inputs
 from astrolabe.evaluators.scores import Scores
 from astrolabe.losses.base import LossEngine
-from astrolabe.stage_manager import StageManager
+from astrolabe.design.stage_manager import StageManager
 from astrolabe.config.startup_validation import StartupValidationError, validate_startup_config
 
 
@@ -388,7 +388,7 @@ def test_isolated_score_owner_uses_fresh_real_poses_then_cleans_them(tmp_path):
     from astrolabe.design.native_refinement import _SCORE_RECEIPT_CODEC
     from astrolabe.design.native_scores import restore_scores, snapshot_scores
     from astrolabe.design.store import design_codec
-    from astrolabe.model_execution import capture_random_state
+    from astrolabe.runtime.model_execution import capture_random_state
 
     cfg = startup_config("distance")
     cfg.task_name = "4o9-pose-lifetime"

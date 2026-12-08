@@ -72,7 +72,7 @@ def _opendde_config_path(value: Any) -> str | None:
 
 
 def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> dict:
-    from astrolabe.run_config_lifecycle import prepare_effective_config
+    from astrolabe.config.run_config_lifecycle import prepare_effective_config
     task_cfg = prepare_effective_config(task_cfg, copy=True)
     req_env_keys: set[str] = set()
     req_repo_files: set[str] = set()
@@ -103,7 +103,7 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
     # Native operation descriptors validate selected options before execution.
     req_imports.add("jsonschema")
 
-    from astrolabe.configuration import selects_repeat_design
+    from astrolabe.config.configuration import selects_repeat_design
     if selects_repeat_design(task_cfg):
         from astrolabe.design.configured_repeat_design import uses_rosetta_transform
 

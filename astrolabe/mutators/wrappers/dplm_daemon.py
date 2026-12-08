@@ -20,7 +20,7 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from astrolabe.mutators.wrappers.dplm_infer import _resolve_model_name
-from astrolabe.model_execution import KernelStages, host_result
+from astrolabe.runtime.model_execution import KernelStages, host_result
 from astrolabe.mutators.runtime_stages import mutator_kernel_handler, protocol_infer, device_resource
 from astrolabe.runtime.stdio_daemon import json_line_stdout, serve_json_lines
 

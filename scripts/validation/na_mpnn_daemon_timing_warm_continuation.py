@@ -345,7 +345,7 @@ def _single_resident_summary(
 
 def _run(args: argparse.Namespace) -> dict[str, Any]:
     import torch
-    from astrolabe.model_execution import capture_random_state
+    from astrolabe.runtime.model_execution import capture_random_state
 
     if not torch.cuda.is_available():
         raise ContinuationError("Warm continuation requires a visible CUDA device")

@@ -93,7 +93,7 @@ def attach_reference_gate_details(
     if result is None:
         return _copy_mapping_preserve_type(scores_detail)
 
-    from astrolabe.reference_selection import reference_gate_score_context
+    from astrolabe.core.reference_selection import reference_gate_score_context
 
     scores_detail = _deep_override(
         _copy_mapping_preserve_type(scores_detail),

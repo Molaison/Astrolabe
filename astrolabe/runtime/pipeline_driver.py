@@ -12,7 +12,7 @@ from typing import Any, Callable, Dict
 from omegaconf import OmegaConf, open_dict
 
 from astrolabe.argparser import parse_arguments
-from astrolabe.configuration import (
+from astrolabe.config.configuration import (
     dispatch_selected_search,
     selects_proposal_only,
     validate_execution_selection,
@@ -153,7 +153,7 @@ def _propose_from_initial(
     hooks=None,
 ):
     """Materialize the proposed genotype without evaluating or accepting it."""
-    from astrolabe.runtime_support import atomic_text_writer
+    from astrolabe.runtime.runtime_support import atomic_text_writer
 
     active_hooks = _resolve_hooks(hooks)
     with _context_scope(runtime_context), _hooks_scope(active_hooks):
@@ -368,7 +368,7 @@ def _run_pipeline(
                     getattr(args.mutator, "proposal_batch", None) is not None
                     and not proposal_only
                 ):
-                    from astrolabe.mutator_config import ProposalBatchConfig
+                    from astrolabe.config.mutator_config import ProposalBatchConfig
                     from astrolabe.mutators.proposal_batch import (
                         TrajectoryProposalSupply,
                     )
@@ -386,7 +386,7 @@ def _run_pipeline(
                             supply, "mutator.proposal_prefetch"
                         )
                 elif not proposal_only:
-                    from astrolabe.mutator_config import ordinary_mutation_mode
+                    from astrolabe.config.mutator_config import ordinary_mutation_mode
 
                     if ordinary_mutation_mode(args.mutator) == "auto":
                         from astrolabe.mutators.proposal_batch import (
@@ -624,7 +624,7 @@ def _run_repeats_owned(
             validate_selection_fn(run_cfg)
             reset_runtime_context(runtime_context)
             print(f"=== Repeat {repeat.number}/{repeat.total} ===")
-            from astrolabe.model_execution import model_run_scope
+            from astrolabe.runtime.model_execution import model_run_scope
             from astrolabe.profiling import span
 
             with span("run.repeat", repeat=repeat.number, seed=repeat.seed), model_run_scope():

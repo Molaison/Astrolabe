@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Dict
 
 from omegaconf import OmegaConf
 
-from astrolabe import run_config_lifecycle
+from astrolabe.config import run_config_lifecycle
 from astrolabe.core.cyclization import (
     derive_aa_constraints,
     derive_locked_positions,

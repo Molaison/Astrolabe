@@ -42,7 +42,7 @@ def test_hook_failure_does_not_publish_partial_metadata(monkeypatch, tmp_path):
 
 def test_single_dispatch_selected_candidate_keeps_all_original_sibling_paths(monkeypatch):
     from types import SimpleNamespace
-    from astrolabe import reference_selection
+    from astrolabe.core import reference_selection
     from astrolabe.core import global_config
 
     first, second = scores('AB', 'AC'), scores('AB', 'AC')

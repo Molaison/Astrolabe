@@ -12,7 +12,7 @@ from typing import Any, Dict, Optional
 from omegaconf import OmegaConf
 
 from astrolabe.core.runtime_context import resolve_runtime_context, use_runtime_context
-from astrolabe.runtime_support import ResourceOwner
+from astrolabe.runtime.runtime_support import ResourceOwner
 from astrolabe.design.operations import OperationOwner
 from astrolabe.utils.log_events import event_span, log_event
 from astrolabe.config.predocker_config import (

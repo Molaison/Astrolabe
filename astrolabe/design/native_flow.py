@@ -36,8 +36,8 @@ from astrolabe.evaluators.scores import Scores
 from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.design.decision_maker import Decisions
 from astrolabe.losses.base import LossEngine
-from astrolabe.stage_manager import StageManager
-from astrolabe.reference_selection import select_reference_candidate
+from astrolabe.design.stage_manager import StageManager
+from astrolabe.core.reference_selection import select_reference_candidate
 from astrolabe.design.stage_transaction import (
     StageEntryRequest, enter_stage, reevaluate_stage,
     begin_active_transition_gate_attempt, clear_transition_gate_runtime,

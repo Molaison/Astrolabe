@@ -7,7 +7,7 @@ import pytest
 
 from astrolabe import cli
 from astrolabe.posthoc import paper
-from astrolabe.configuration import (
+from astrolabe.config.configuration import (
     validate_execution_selection,
 )
 import run as run_module

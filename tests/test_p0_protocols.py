@@ -275,7 +275,7 @@ def test_pipeline_cleanup_failure_retains_raw_and_original_science_error(
 
 def test_worker_cleanup_failure_retains_resource_and_blocks_execution():
     from astrolabe.design.refinement_worker import _Worker
-    from astrolabe.runtime_support import ResourceOwner
+    from astrolabe.runtime.runtime_support import ResourceOwner
 
     calls = []
 
@@ -307,7 +307,7 @@ def test_worker_cleanup_failure_retains_resource_and_blocks_execution():
 def test_partial_refinement_load_preserves_original_error_and_retry_owner():
     from types import SimpleNamespace
     from astrolabe.design.native_refinement import DurableNativeRefinementOwner
-    from astrolabe.model_execution import model_run_scope, register_model_owner
+    from astrolabe.runtime.model_execution import model_run_scope, register_model_owner
 
     original, calls = ValueError("evaluator constructor"), []
 

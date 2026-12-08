@@ -28,7 +28,7 @@ def load_service_config(path):
     from astrolabe.core.component_contracts import normalize_evaluator_options
     config = OmegaConf.load(path)
     if "defaults" in config or "evaluator" in config:
-        from astrolabe.configuration import load_composed_config as load_config
+        from astrolabe.config.configuration import load_composed_config as load_config
         from astrolabe.evaluators.af3_lifecycle import service_settings
         task = load_config(path)
         adaptive = service_settings(task).adaptive

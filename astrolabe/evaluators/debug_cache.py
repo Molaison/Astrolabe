@@ -20,7 +20,7 @@ from omegaconf import OmegaConf
 from astrolabe.design.native_scores import snapshot_scores
 from astrolabe.design.store import DataStore
 from astrolabe.design.types import key_for
-from astrolabe.model_execution import capture_random_state
+from astrolabe.runtime.model_execution import capture_random_state
 
 logger = logging.getLogger(__name__)
 _MAGIC = b"astrolabe.debug-initial/v1\n"

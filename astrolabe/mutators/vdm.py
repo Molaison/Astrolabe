@@ -120,7 +120,7 @@ def _compute_native_pair(features):
 
 def vdm_pair_daemon_factory(settings):
     """Keep one trajectory's sample bank for the exact current input frame."""
-    from astrolabe.model_execution import kernel_handler
+    from astrolabe.runtime.model_execution import kernel_handler
 
     def load(_):
         current_key = None

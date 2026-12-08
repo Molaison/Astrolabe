@@ -39,7 +39,7 @@ It does not select candidates, modify seeds, change sample counts or precision,
 or decide whether a mutation is accepted. Independent legacy trajectories run
 in separate processes because their global configuration and RNG are mutable.
 
-`astrolabe.model_execution.KernelStages` separates proven CPU preparation,
+`astrolabe.runtime.model_execution.KernelStages` separates proven CPU preparation,
 device execution, and CPU finalization. Its loader runs once per private model
 owner. The existing `NativeModelClient` transport keeps a model alive across
 requests and transfers the scientific RNG state. Backends with a monolithic
@@ -362,7 +362,7 @@ The same configuration is honored by `Astrolabe(cfg).run()` and the
 `run_repeats` entrypoint. It can also be provided around direct model APIs:
 
 ```python
-from astrolabe.model_execution import model_run_scope
+from astrolabe.runtime.model_execution import model_run_scope
 from astrolabe.runtime.session import resource_session
 
 with resource_session({

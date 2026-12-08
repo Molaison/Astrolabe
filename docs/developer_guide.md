@@ -122,17 +122,17 @@ astrolabe/cli_interactive.py config compose/scaffold 等交互 builder
 astrolabe/shell_completion.py Bash/Zsh 共用 completion engine
 astrolabe/app.py             repeat lifecycle；延迟加载 run.py
 run.py                           单次 run 的编排与兼容接线
-astrolabe/configuration.py   search factory 选择与共享配置加载
+astrolabe/config/configuration.py search factory 选择与共享配置加载
 astrolabe/design/            typed 科学数据、操作、搜索控制、存储和恢复
-astrolabe/model_execution.py 模型 owner、执行与 RNG 生命周期
+astrolabe/runtime/model_execution.py 模型 owner、执行与 RNG 生命周期
 astrolabe/argparser.py       runtime normalization、schema validation、run dir
-astrolabe/run_config_lifecycle.py
+astrolabe/config/run_config_lifecycle.py
                                  persisted config normalization/pruning
 astrolabe/core/              输入、protomer/chain/structure 等 domain model
 astrolabe/initializers/       第一个序列/结构状态
-astrolabe/structure_references.py named-file 结构引用
-astrolabe/reference_selection.py 引用的 select/gate 消费端
-astrolabe/stage_manager.py   当前 stage 的解析和可见设置
+astrolabe/config/structure_references.py named-file 结构引用
+astrolabe/core/reference_selection.py 引用的 select/gate 消费端
+astrolabe/design/stage_manager.py 当前 stage 的解析和可见设置
 astrolabe/stage_transaction.py
                                  stage entry 的 plan/attempt/decision/commit/rollback
 astrolabe/stage_transition.py
@@ -205,7 +205,7 @@ lifecycle”。例如：
 `ProcessResources` 中的 Pose、模型和 live score handle 属于当前进程，
 不能随科学快照持久化。
 
-[configuration.py](../astrolabe/configuration.py) 的 `SearchAlgorithm` 和固定
+[config/configuration.py](../astrolabe/config/configuration.py) 的 `SearchAlgorithm` 和固定
 `match` 分派选择搜索实现，只在选中分支直接导入对应函数。搜索不接受运行期注册、
 替换 factory 或 `module:function` 字符串。evaluator 和 mutator 仍由各自的
 family registry 选择组件工厂。

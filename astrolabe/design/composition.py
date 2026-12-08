@@ -61,7 +61,7 @@ class ControlRun(Generic[S]):
 
     def run(self):
         from . import coordinator
-        from astrolabe.model_execution import model_run_scope
+        from astrolabe.runtime.model_execution import model_run_scope
         with model_run_scope():
             if self.runtime is None:
                 return coordinator.drive(self.policy, self.trial, self.initial_state)

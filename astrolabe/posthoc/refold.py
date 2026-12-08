@@ -51,7 +51,7 @@ from astrolabe.posthoc.filtering import (
 )
 from astrolabe.posthoc.io_utils import sanitize_token
 from astrolabe.posthoc.publication import acquire_publication_lock, resolve_output_path
-from astrolabe.runtime_support import ResourceOwner
+from astrolabe.runtime.runtime_support import ResourceOwner
 from astrolabe.utils.base import construct_standard_input
 
 

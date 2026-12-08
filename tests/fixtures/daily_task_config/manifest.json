@@ -203,14 +203,14 @@
     },
     {
       "parameter": "stages.default.oligo",
-      "source": "astrolabe/stage_manager.py:StageUnit.__post_init__;StageManager.__init__;StageManager.current_mutators",
+      "source": "astrolabe/design/stage_manager.py:StageUnit.__post_init__;StageManager.__init__;StageManager.current_mutators",
       "case_ids": [
         "task.invalid_oligo_undefined"
       ]
     },
     {
       "parameter": "stages.default.evaluator",
-      "source": "astrolabe/stage_manager.py:StageUnit.__post_init__;StageManager.__init__;StageManager.current_mutators",
+      "source": "astrolabe/design/stage_manager.py:StageUnit.__post_init__;StageManager.__init__;StageManager.current_mutators",
       "case_ids": [
         "task.invalid_evaluator_alias_type",
         "startup.missing_evaluator_alias"
@@ -218,7 +218,7 @@
     },
     {
       "parameter": "stages.default.mutators",
-      "source": "astrolabe/stage_manager.py:StageUnit.__post_init__;StageManager.__init__;StageManager.current_mutators",
+      "source": "astrolabe/design/stage_manager.py:StageUnit.__post_init__;StageManager.__init__;StageManager.current_mutators",
       "case_ids": [
         "task.invalid_mutators_scalar",
         "startup.missing_mutator_alias"
@@ -226,21 +226,21 @@
     },
     {
       "parameter": "stages.default.mutation_num",
-      "source": "astrolabe/stage_manager.py:StageUnit.__post_init__;StageManager.__init__;StageManager.current_mutators",
+      "source": "astrolabe/design/stage_manager.py:StageUnit.__post_init__;StageManager.__init__;StageManager.current_mutators",
       "case_ids": [
         "task.invalid_mutation_boolean"
       ]
     },
     {
       "parameter": "stages.default.mutator_weights",
-      "source": "astrolabe/stage_manager.py:StageUnit.__post_init__;StageManager.__init__;StageManager.current_mutators",
+      "source": "astrolabe/design/stage_manager.py:StageUnit.__post_init__;StageManager.__init__;StageManager.current_mutators",
       "case_ids": [
         "task.invalid_weights_mismatch"
       ]
     },
     {
       "parameter": "stages.default.weighted_score_expression",
-      "source": "astrolabe/stage_manager.py:StageUnit.__post_init__;StageManager.__init__;StageManager.current_mutators",
+      "source": "astrolabe/design/stage_manager.py:StageUnit.__post_init__;StageManager.__init__;StageManager.current_mutators",
       "case_ids": [
         "task.invalid_expression_mapping",
         "startup.loss_expression_cycle"
@@ -248,7 +248,7 @@
     },
     {
       "parameter": "stages.default.active_loss_terms",
-      "source": "astrolabe/stage_manager.py:StageUnit.__post_init__;StageManager.__init__;StageManager.current_mutators",
+      "source": "astrolabe/design/stage_manager.py:StageUnit.__post_init__;StageManager.__init__;StageManager.current_mutators",
       "case_ids": [
         "task.invalid_active_loss_entry"
       ]
@@ -292,21 +292,21 @@
     },
     {
       "parameter": "search.execution.in_flight",
-      "source": "astrolabe/configuration.py:selected_search_target;dispatch_selected_search",
+      "source": "astrolabe/config/configuration.py:selected_search_target;dispatch_selected_search",
       "case_ids": [
         "task.invalid_execution_capacity"
       ]
     },
     {
       "parameter": "search.execution.retry_interrupted",
-      "source": "astrolabe/configuration.py:selected_search_target;dispatch_selected_search",
+      "source": "astrolabe/config/configuration.py:selected_search_target;dispatch_selected_search",
       "case_ids": [
         "task.invalid_execution_retry_without_resume"
       ]
     },
     {
       "parameter": "search.execution.socket_path",
-      "source": "astrolabe/configuration.py:selected_search_target;dispatch_selected_search",
+      "source": "astrolabe/config/configuration.py:selected_search_target;dispatch_selected_search",
       "case_ids": [
         "task.invalid_execution_socket_type"
       ]

@@ -212,7 +212,7 @@ def counted_torch_load(torch_module: Any, reads: list[str]):
 def _daemon_factory(settings: Mapping[str, Any]) -> Callable[[dict[str, Any]], Any]:
     """Load one real ProteinMPNN owner in the daemon process."""
     import torch
-    from astrolabe.model_execution import kernel_handler
+    from astrolabe.runtime.model_execution import kernel_handler
     from astrolabe.mutators.native_daemons import _load_ligandmpnn
 
     if not torch.cuda.is_available():
@@ -312,7 +312,7 @@ def _prepare_pdb(*, source: Path, chain: str, destination: Path) -> Path:
 
 def _model_config(*, seed: int, checkpoint: Path, output_dir: Path) -> dict[str, Any]:
     from omegaconf import OmegaConf
-    from astrolabe.configuration import load_composed_config
+    from astrolabe.config.configuration import load_composed_config
 
     cfg = load_composed_config(ROOT / "config" / "base.yaml")
     cfg.seed = seed
@@ -333,7 +333,7 @@ def _source_identity() -> dict[str, str]:
         ROOT / "config" / "env" / "env.yaml",
         ROOT / "config" / "base.yaml",
         *sorted((ROOT / "config" / "components").glob("*.yaml")),
-        ROOT / "astrolabe" / "model_execution.py",
+        ROOT / "astrolabe" / "runtime" / "model_execution.py",
         ROOT / "astrolabe" / "runtime" / "model_daemon.py",
         ROOT / "astrolabe" / "mutators" / "native_daemons.py",
         ROOT / "astrolabe" / "mutators" / "wrappers" / "ligandmpnn_run.py",
@@ -677,7 +677,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
     import torch
     from omegaconf import OmegaConf
 
-    from astrolabe.model_execution import (
+    from astrolabe.runtime.model_execution import (
         NativeModelClient,
         capture_random_state,
     )

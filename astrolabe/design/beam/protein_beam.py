@@ -68,7 +68,7 @@ def validate_pae_matrices(matrices, expected_residues):
 
 from astrolabe.design.io import atomic_json
 from astrolabe.design.retention import PersistenceLayout
-from astrolabe.configuration import (
+from astrolabe.config.configuration import (
     load_composed_config as load_config,
     selected_search_target,
     validate_execution_selection,
@@ -254,7 +254,7 @@ def _beam_settings(cfg):
 def validate_config(cfg):
     from omegaconf import OmegaConf
     from astrolabe.config.component_config import merge_component_config
-    from astrolabe.mutator_config import (
+    from astrolabe.config.mutator_config import (
         MUTATOR_DEFAULTS, effective_mutator_fields, mpnn_mutator_variant,
         mutator_implementation,
     )

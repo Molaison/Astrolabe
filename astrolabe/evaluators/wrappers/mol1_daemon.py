@@ -15,7 +15,7 @@ from astrolabe.evaluators.mol1_contract import BASE_MODEL_NAME, active_constrain
 
 class Mol1Handler:
     def __init__(self, settings):
-        from astrolabe.model_execution import _verify_asset_hashes
+        from astrolabe.runtime.model_execution import _verify_asset_hashes
 
         self.settings = settings
         if int(os.environ.get("WORLD_SIZE", "1")) != 1 or int(os.environ.get("LOCAL_RANK", "0")) != 0:
@@ -145,7 +145,7 @@ class Mol1Handler:
 
 def create_handler(settings):
     from astrolabe.evaluators.runtime_stages import configured_device_hint
-    from astrolabe.model_execution import KernelStages, kernel_handler
+    from astrolabe.runtime.model_execution import KernelStages, kernel_handler
 
     hint = configured_device_hint(settings)
     # This port does not qualify inference concurrency, even if a caller supplies

@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from astrolabe.model_execution import (
+from astrolabe.runtime.model_execution import (
     ExecutionMode,
     KernelStages,
     NativeModelClient,

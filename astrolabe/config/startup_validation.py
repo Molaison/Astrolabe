@@ -22,7 +22,7 @@ from astrolabe.evaluators.evaluation_metric_reference import SCALAR_METRICS, ins
 from astrolabe.config.expression_typecheck import BOOLEAN, SCALAR, validate_score_expressions
 from astrolabe.config.loss_config import loss_needs_sample_evidence, loss_parameter_errors
 from astrolabe.config.loss_metadata import loss_index
-from astrolabe.mutator_config import MUTATOR_DEFAULTS, effective_mutator_fields, mutator_implementation, normalize_membrane_label_selectors, validate_mutator_entropy_cutoff
+from astrolabe.config.mutator_config import MUTATOR_DEFAULTS, effective_mutator_fields, mutator_implementation, normalize_membrane_label_selectors, validate_mutator_entropy_cutoff
 from astrolabe.config.predocker_config import merge_predocker_config, predocker_implementation, validate_predocker_options
 from astrolabe.config.stage_config import STAGE_EXPRESSIONS, resolve_mutation_num
 from astrolabe.config.task_startup import validate_task_config
@@ -332,7 +332,7 @@ def validate_startup_config(
     """
     if not isinstance(cfg, Mapping):
         raise StartupValidationError("config: expected a mapping")
-    from astrolabe.run_config_lifecycle import resolve_construction_config
+    from astrolabe.config.run_config_lifecycle import resolve_construction_config
     try:
         resolve_construction_config(cfg)
     except (ValueError, TypeError, OmegaConfBaseException) as exc:
@@ -359,7 +359,7 @@ def validate_startup_config(
             "Callable leaves are registered in SelectorRegistry, not config aliases"
         )
 
-    from astrolabe.configuration import SearchAlgorithm, selects_repeat_design, validate_execution_selection
+    from astrolabe.config.configuration import SearchAlgorithm, selects_repeat_design, validate_execution_selection
 
     try:
         search_target = validate_execution_selection(cfg)
@@ -788,7 +788,7 @@ def validate_startup_config(
                 if kind not in evaluator_names:
                     errors.append(f"{path}._type: unknown evaluator {kind!r}")
                 active_evaluators.append((alias, kind, None, resolved))
-                from astrolabe.model_execution import execution_mode
+                from astrolabe.runtime.model_execution import execution_mode
                 try:
                     mode, legacy = resolved.get("execution_mode"), resolved.get("execution")
                     value = mode if mode is not None else legacy
@@ -1240,7 +1240,7 @@ def validate_startup_config(
 
     from astrolabe.design.refinement_execution import validate_evaluator_isolation
     from astrolabe.config.evaluator_startup import initialization_options, validate_independent_plan
-    from astrolabe.mutator_config import validate_proposal_batch
+    from astrolabe.config.mutator_config import validate_proposal_batch
     evaluator_isolation_preview = None
     try:
         # Native refinement evaluates only the alias selected by its static stage.

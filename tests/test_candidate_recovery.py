@@ -20,7 +20,7 @@ from astrolabe.design.collection_search import CollectionAction
 from astrolabe.design.runtime import ContractConflict, OutcomeUnknown
 from astrolabe.design.runtime import Runtime
 from astrolabe.design.types import key_for
-from astrolabe.model_execution import capture_random_state
+from astrolabe.runtime.model_execution import capture_random_state
 
 
 def _base_config(tmp_path: Path, *, seed: int = 16) -> Path:

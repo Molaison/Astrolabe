@@ -307,10 +307,10 @@ def _cmd_run(ns: argparse.Namespace, *, configure=None) -> int:
         with open_dict(cfg):
             cfg.proposal_only = True
 
-    from astrolabe.configuration import validate_execution_selection
+    from astrolabe.config.configuration import validate_execution_selection
     validate_execution_selection(cfg)
 
-    from astrolabe.run_config_lifecycle import resolve_construction_config
+    from astrolabe.config.run_config_lifecycle import resolve_construction_config
     resolve_construction_config(cfg)
 
     if capture is not None:

@@ -123,7 +123,7 @@ def raise_request_failure(receipt, *, request_id=None, generation=None):
     if receipt.get("outcome_unknown"):
         error = RequestOutcomeUnknown(message)
     elif receipt.get("cancelled"):
-        from astrolabe.model_execution import EvaluatorRequestCancelled
+        from astrolabe.runtime.model_execution import EvaluatorRequestCancelled
         error = EvaluatorRequestCancelled(message)
     else:
         error_type = getattr(builtins, receipt.get("error_type", ""), RuntimeError)
@@ -292,7 +292,7 @@ def model_identity(spec: DaemonSpec, *, max_pending: int = 4) -> str:
         "execution_sha256": {
             str(path.relative_to(_REPO_ROOT)): _content_identity(path)
             for path in (
-                _REPO_ROOT / "astrolabe/model_execution.py",
+                _REPO_ROOT / "astrolabe/runtime/model_execution.py",
                 _REPO_ROOT / "astrolabe/runtime/model_daemon.py",
                 _REPO_ROOT / "astrolabe/runtime/admission.py",
                 _REPO_ROOT / "astrolabe/runtime/loading.py",
@@ -814,7 +814,7 @@ class _Server:
                     }
                 else:
                     try:
-                        from astrolabe.model_execution import model_kernel_context
+                        from astrolabe.runtime.model_execution import model_kernel_context
                         with model_kernel_context(self.backend, self.identity):
                             result = self.handler(dict(item["payload"]))
                         response = {"type": "result", "result": result}
@@ -1292,7 +1292,7 @@ def serve(
     if max_frame_bytes <= 0:
         raise ValueError("max_frame_bytes must be positive")
     _event("model_load_start", backend=backend)
-    from astrolabe.model_execution import model_kernel_context
+    from astrolabe.runtime.model_execution import model_kernel_context
 
     with model_kernel_context(backend, identity):
         handler = _handler_from(factory(settings))
@@ -1323,7 +1323,7 @@ class LocalModelOwner:
     log_path = None
 
     def __init__(self, spec, *, max_pending=4, **kwargs):
-        from astrolabe.model_execution import (
+        from astrolabe.runtime.model_execution import (
             _resource_client, model_kernel_context, register_model_owner,
         )
         client = _resource_client()
@@ -1366,7 +1366,7 @@ class LocalModelOwner:
         self._main_thread()
         if self._closed:
             raise ModelDaemonError("trajectory model owner is closed")
-        from astrolabe.model_execution import model_kernel_context
+        from astrolabe.runtime.model_execution import model_kernel_context
         with model_kernel_context(self.spec.backend, self.identity):
             return self._copy_message(self.handle(self._copy_message(request)))
 
@@ -1440,7 +1440,7 @@ class OwnedModelDaemon:
         self.log_path: Path | None = None
         if not self._attached:
             atexit.register(self._atexit)
-            from astrolabe.model_execution import register_model_owner
+            from astrolabe.runtime.model_execution import register_model_owner
 
             register_model_owner(self)
 
@@ -1536,7 +1536,7 @@ class OwnedModelDaemon:
             def launch_child() -> None:
                 proc: ManagedProcess[bytes] | None = None
                 try:
-                    from astrolabe.model_execution import execution_directory
+                    from astrolabe.runtime.model_execution import execution_directory
 
                     proc = spawn_managed_process(
                         command,

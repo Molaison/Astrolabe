@@ -11,7 +11,7 @@ import inspect
 import json
 from pathlib import Path
 
-from astrolabe.model_execution import model_run_scope
+from astrolabe.runtime.model_execution import model_run_scope
 
 from .runtime import BudgetExhausted, ContractConflict, OutcomeUnknown
 from .store import design_codec
@@ -29,7 +29,7 @@ def drive(policy, trial, state, *, transition=None):
     def change(function, *args):
         if transition is not None:
             return transition(function, *args)
-        from astrolabe.model_execution import capture_random_state, restore_random_state
+        from astrolabe.runtime.model_execution import capture_random_state, restore_random_state
         before = capture_random_state()
         try:
             result = function(*args)

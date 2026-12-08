@@ -21,7 +21,7 @@ if str(ROOT) not in sys.path:
 
 def daemon_factory(settings):
     import torch
-    from astrolabe.model_execution import kernel_handler
+    from astrolabe.runtime.model_execution import kernel_handler
     from astrolabe.mutators.native_daemons import _load_ligandmpnn
 
     checkpoint_reads = []
@@ -53,7 +53,7 @@ def digest(path):
 
 
 def source_identity():
-    paths = ("astrolabe/model_execution.py", "astrolabe/runtime/model_daemon.py",
+    paths = ("astrolabe/runtime/model_execution.py", "astrolabe/runtime/model_daemon.py",
              "astrolabe/mutators/native_daemons.py",
              "astrolabe/mutators/wrappers/ligandmpnn_run.py",
              "config/base.yaml", "config/env/env.yaml",
@@ -80,8 +80,8 @@ def main(argv=None):
     import torch
     from Bio.PDB import MMCIFParser, PDBIO, PDBParser, Select
     from omegaconf import OmegaConf
-    from astrolabe.configuration import load_composed_config
-    from astrolabe.model_execution import NativeModelClient, capture_random_state
+    from astrolabe.config.configuration import load_composed_config
+    from astrolabe.runtime.model_execution import NativeModelClient, capture_random_state
     from astrolabe.mutators.wrappers.ligandmpnn_run import LigandMPNN
 
     if args.device == "cuda" and not torch.cuda.is_available():

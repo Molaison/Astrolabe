@@ -551,7 +551,7 @@ def format_observed_duration(
 
 def _run(args: argparse.Namespace) -> dict[str, Any]:
     import torch
-    from astrolabe.model_execution import capture_random_state
+    from astrolabe.runtime.model_execution import capture_random_state
 
     if not torch.cuda.is_available():
         raise FinalWarmError("Final warm canary requires a visible CUDA device")

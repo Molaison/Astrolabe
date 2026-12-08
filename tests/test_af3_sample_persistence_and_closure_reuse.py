@@ -672,7 +672,7 @@ def test_durable_closure_process_death_keeps_partial_state_uncommitted(
 def _configured_pair_member(root, reuse, monkeypatch):
     import test_configured_refinement as configured
     from astrolabe.design.repeats import RepeatRun
-    from astrolabe.stage_manager import StageManager
+    from astrolabe.design.stage_manager import StageManager
     from astrolabe.evaluators.base import Evaluator
     from astrolabe.evaluators.contract import CoreExecution, EvaluatorContract
     from astrolabe.losses.base import LossEngine

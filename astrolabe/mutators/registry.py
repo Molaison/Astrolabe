@@ -76,7 +76,7 @@ class MutatorRegistry(OperationOwner):
         """Read the effective variant's capability without loading native models."""
         key = cls._key(name)
         if key == "mpnn":
-            from astrolabe.mutator_config import mpnn_mutator_variant
+            from astrolabe.config.mutator_config import mpnn_mutator_variant
 
             key = mpnn_mutator_variant(options or {})
             # LogitMPNN inherits LigandMPNN's initial sequence design method

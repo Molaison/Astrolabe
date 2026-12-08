@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 from typing import Any, Callable
 
-from astrolabe.model_execution import (
+from astrolabe.runtime.model_execution import (
     DEFAULT_MODEL_FRAME_BYTES,
     NativeModelClient as _KernelClient,
 )
@@ -47,7 +47,7 @@ def _factory_settings(settings: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _af2_factory(settings: dict[str, Any]) -> Callable[[dict[str, Any]], Any]:
-    from astrolabe.model_execution import kernel_handler
+    from astrolabe.runtime.model_execution import kernel_handler
     device_hint = configured_device_hint(settings["factory_kwargs"])
 
     def loader(raw_settings: dict[str, Any]):
@@ -144,7 +144,7 @@ def build_af2_daemon_runners(
 
 
 def _af3_factory(settings: dict[str, Any]) -> Callable[[dict[str, Any]], Any]:
-    from astrolabe.model_execution import kernel_handler
+    from astrolabe.runtime.model_execution import kernel_handler
     from astrolabe.evaluators.af3_pipeline import validate_request
 
     loaded = []
@@ -362,7 +362,7 @@ class NativeAF3Runner:
 
 
 def _boltz_factory(settings: dict[str, Any]) -> Callable[[dict[str, Any]], Any]:
-    from astrolabe.model_execution import (
+    from astrolabe.runtime.model_execution import (
         KernelStages, capture_random_state, kernel_handler, resource_shape,
     )
 
@@ -532,7 +532,7 @@ class NativeBoltz1Runner:
 
 
 def _protenix_factory(settings: dict[str, Any]) -> Callable[[dict[str, Any]], Any]:
-    from astrolabe.model_execution import kernel_handler
+    from astrolabe.runtime.model_execution import kernel_handler
 
     layernorm = os.environ.setdefault("LAYERNORM_TYPE", "torch")
 
@@ -644,7 +644,7 @@ class NativeProtenixRunner:
 
 
 def _esmfold_factory(settings: dict[str, Any]) -> Callable[[dict[str, Any]], Any]:
-    from astrolabe.model_execution import kernel_handler
+    from astrolabe.runtime.model_execution import kernel_handler
     from astrolabe.runtime.loading import StagedLoader
 
     def prepare_loader(raw_settings: dict[str, Any]):
@@ -724,7 +724,7 @@ class NativeESMFoldModel:
 
 
 def _rhofold_factory(settings: dict[str, Any]) -> Callable[[dict[str, Any]], Any]:
-    from astrolabe.model_execution import KernelStages, host_result, kernel_handler
+    from astrolabe.runtime.model_execution import KernelStages, host_result, kernel_handler
 
     def loader(raw_settings: dict[str, Any]):
         clean = _factory_settings(raw_settings)
@@ -907,7 +907,7 @@ def _install_chai_component_cache(module: Any, *, provider_identity: str | None)
 def _chai1_factory(settings: dict[str, Any]) -> Callable[[dict[str, Any]], Any]:
     from inspect import signature
 
-    from astrolabe.model_execution import kernel_handler
+    from astrolabe.runtime.model_execution import kernel_handler
     from astrolabe.runtime.provider_runtime import PROVIDER_REQUEST_KEY
 
     provider_request = settings.get(PROVIDER_REQUEST_KEY) or {}
