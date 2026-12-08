@@ -4,14 +4,29 @@ from contextlib import closing, contextmanager
 import os
 import sqlite3
 
+from .types import Blob
+
 STORAGE_ENV = "ASTROLABE_FRAMEWORK_STORAGE"
 
 
 def _is_checkpoint_root(root):
-    return root is not None and root.name == "data" and root.parent.name == ".framework"
+    return (
+        root is not None
+        and root.name in {"data", "data.sqlite"}
+        and root.parent.name == ".framework"
+    )
+
+
+def _logical_root(root):
+    if root is None:
+        return None
+    if root.name == "data.sqlite" and root.parent.name == ".framework":
+        return root.with_name("data")
+    return root
 
 
 def _published_layout(root):
+    root = _logical_root(root)
     database = root.with_suffix(".sqlite")
     directory = root.exists() or root.is_symlink()
     packed = database.exists() or database.is_symlink()
@@ -29,10 +44,11 @@ def _published_layout(root):
 def checkpoint_db(root):
     if not _is_checkpoint_root(root):
         return None
+    root = _logical_root(root)
     layout = _published_layout(root)
     # Existing checkpoints always keep their original layout, including on resume.
     if layout is None:
-        layout = os.environ.get(STORAGE_ENV, "directory")
+        layout = os.environ.get(STORAGE_ENV, "sqlite")
         if layout not in ("directory", "sqlite"):
             raise ValueError(f"{STORAGE_ENV} must be directory or sqlite, got {layout!r}")
     if layout == "sqlite":
@@ -47,6 +63,7 @@ def publish_layout(root, *, packed):
         yield
         return
 
+    root = _logical_root(root)
     requested = "sqlite" if packed else "directory"
 
     def check_layout():
@@ -164,3 +181,58 @@ def persist(path, objects):
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
+
+
+def prune(path, keep_references):
+    """Remove packed objects outside a committed reference set."""
+
+    keep = set()
+    for reference in keep_references:
+        if not isinstance(reference, Blob):
+            raise TypeError("keep_references must contain Blob values")
+        keep.add((reference.codec, reference.identity.digest))
+
+    path = _logical_root(path)
+    if path is None:
+        return {"kept": 0, "removed": 0, "bytes_before": 0, "bytes_after": 0}
+    if path.name == "data":
+        path = path.with_suffix(".sqlite")
+    before = path.stat().st_size if path.is_file() else 0
+    if not path.is_file():
+        return {"kept": 0, "removed": 0, "bytes_before": before, "bytes_after": before}
+
+    kept = removed = 0
+    with _connect(path) as connection:
+        connection.execute("PRAGMA synchronous=EXTRA")
+        connection.execute("BEGIN IMMEDIATE")
+        table = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='objects'"
+        ).fetchone()
+        if table is not None:
+            keys = connection.execute("SELECT codec, digest FROM objects").fetchall()
+            to_remove = [key for key in keys if key not in keep]
+            kept = len(keys) - len(to_remove)
+            if to_remove:
+                connection.executemany(
+                    "DELETE FROM objects WHERE codec=? AND digest=?",
+                    to_remove,
+                )
+                removed = len(to_remove)
+        connection.commit()
+        if removed:
+            connection.execute("VACUUM")
+
+    parent = path.parent
+    if parent.is_dir():
+        descriptor = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+    after = path.stat().st_size if path.is_file() else 0
+    return {
+        "kept": kept,
+        "removed": removed,
+        "bytes_before": before,
+        "bytes_after": after,
+    }

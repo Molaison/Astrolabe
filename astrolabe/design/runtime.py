@@ -8,6 +8,7 @@ from __future__ import annotations
 from contextlib import closing, contextmanager
 from concurrent.futures.process import BrokenProcessPool
 from copy import deepcopy
+from collections.abc import Iterable
 import fcntl
 import json
 from pathlib import Path
@@ -24,6 +25,7 @@ from astrolabe.model_daemon import (
 )
 from .operations import INVOKE
 from .owner import SCIENTIFIC_OWNER
+from .retention import parse_retention_mode
 from .store import ArrayCodec, BlobUnavailable, DataStore, JSONCodec, design_codec
 from .types import (
     Attempt, Blob, CallKey, History, Key, Preflight, Reconciliation, RNGReceipt,
@@ -128,7 +130,8 @@ class Runtime:
     def __init__(self, operations=(), *, root: Path | str | None = None,
                  data: DataStore | None = None, budgets=None,
                  scientific_contract: Key | None = None, on_checkpoint=None,
-                 require_existing=False):
+                 require_existing=False, retention: str = "normal"):
+        self.retention_mode = parse_retention_mode(retention)
         self.root = Path(root).resolve() if root is not None else None
         self.data = data if data is not None else DataStore(self.root / "data" if self.root else None)
         self.data.register(design_codec)
@@ -194,6 +197,7 @@ class Runtime:
                     )
             if existing is None:
                 self._write("meta", "contract", contract)
+            self._write("meta", "retention", {"mode": self.retention_mode})
         except BaseException:
             self.close()
             raise
@@ -257,6 +261,67 @@ class Runtime:
             return self.data.get(_blob(record), codec) if record else None
         except (BlobUnavailable, FileNotFoundError) as error:
             raise RecoveryDataUnavailable(f"checkpoint {name}", error) from error
+
+    def compact_storage(
+        self, *, keep_checkpoints: Iterable[str] | None = None,
+        extra_blobs: Iterable[Blob] = (),
+    ) -> dict[str, int]:
+        """Collect storage while preserving frontier, work and uncertain calls.
+
+        Retention metadata is operational and never changes the scientific
+        contract. Explicit checkpoint selection permits removal of terminal
+        request/result history; RNG receipts and all non-terminal references
+        remain authoritative regardless of that selection.
+        """
+        with self._journal_lock:
+            if self._closed:
+                raise RuntimeError("Runtime is closed")
+            selected = None if keep_checkpoints is None else set(keep_checkpoints)
+            checkpoints = self._records("checkpoint")
+            removed_names = [name for name in checkpoints
+                             if selected is not None and name not in selected]
+            keep_blobs = list(extra_blobs)
+
+            def collect_records(value):
+                if isinstance(value, dict):
+                    if "identity" in value and "codec" in value:
+                        keep_blobs.append(_blob(value))
+                    else:
+                        for child in value.values():
+                            collect_records(child)
+                elif isinstance(value, (tuple, list)):
+                    for child in value:
+                        collect_records(child)
+
+            for name, record in checkpoints.items():
+                if selected is None or name in selected:
+                    collect_records(record)
+            for record in self._records("work").values():
+                collect_records(record.get("payload"))
+                # bind() restores this entry RNG independently of its payload.
+                collect_records(record.get("rng"))
+            for record in self._records("attempt").values():
+                if selected is None or record.get("status") not in ("completed", "failed"):
+                    collect_records(record)
+                else:
+                    collect_records(record.get("before"))
+                    collect_records(record.get("rng"))
+
+            if self._connection is None:
+                stats = self.data.compact(tuple(keep_blobs))
+                for name in removed_names:
+                    del self._memory["checkpoint", name]
+            else:
+                # A failed closure validation must not publish checkpoint loss.
+                with self._connection:
+                    self._connection.executemany(
+                        "DELETE FROM records WHERE kind='checkpoint' AND name=?",
+                        ((name,) for name in removed_names),
+                    )
+                    stats = self.data.compact(tuple(keep_blobs))
+                if removed_names:
+                    self._connection.execute("VACUUM")
+            return stats
 
     def _capture_rng(self):
         return self.data.put(capture_random_state(), design_codec)

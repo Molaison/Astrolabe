@@ -16,9 +16,10 @@ import json
 import math
 import os
 from pathlib import Path
+import stat
 import tempfile
 from typing import Any, Generic, TypeVar
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 from astrolabe.profiling import event, profiled
 
@@ -520,7 +521,7 @@ class DataStore:
     def __init__(
         self, root: Path | None = None, *, reuse_durable_closures: bool = False,
     ) -> None:
-        self.root = None if root is None else Path(root)
+        self.root = checkpoint_blobs._logical_root(None if root is None else Path(root))
         self._checkpoint_db = checkpoint_blobs.checkpoint_db(self.root)
         self._memory: dict[Blob, bytes] = {}
         self._codecs: dict[str, Codec[Any]] = {}
@@ -530,6 +531,11 @@ class DataStore:
         self._checkpoint_scope: tuple[int, Path] | None = None
         self._durable_scope: tuple[int, Path] | None = None
         self.reuse_durable_closures = reuse_durable_closures
+
+    @property
+    def storage_path(self) -> Path | None:
+        """Physical storage path; root remains the logical object root."""
+        return self._checkpoint_db if self._checkpoint_db is not None else self.root
 
     @property
     def reuse_durable_closures(self) -> bool:
@@ -681,6 +687,98 @@ class DataStore:
             {reference: encoded for reference, (_, encoded) in staged.items()}
         )
         return references
+
+    def collect_closure(self, references: tuple[Blob, ...]) -> set[Blob]:
+        """Validate and discover all live codec dependencies without writing."""
+        if not isinstance(references, tuple) or any(
+            not isinstance(reference, Blob) for reference in references
+        ):
+            raise TypeError("references must be tuple[Blob, ...]")
+        pending = deque(references)
+        closure: set[Blob] = set()
+        while pending:
+            reference = pending.popleft()
+            if reference in closure:
+                continue
+            codec = self._codecs.get(reference.codec)
+            if codec is None:
+                raise KeyError(f"cannot collect unknown codec {reference.codec!r}")
+            value = self.get(reference)
+            children = codec.references(value)
+            if not isinstance(children, tuple) or any(
+                not isinstance(child, Blob) for child in children
+            ):
+                raise TypeError("codec.references() must return tuple[Blob, ...]")
+            closure.add(reference)
+            pending.extend(children)
+        return closure
+
+    def compact(self, keep_references: tuple[Blob, ...]) -> dict[str, int]:
+        """Remove objects outside the complete live closure.
+
+        Discover and validate dependencies before deleting anything. Directory
+        traversal follows only canonical object names and never symlinks or
+        decoded codec paths. Durable closure proofs expire after collection.
+        """
+        closure = self.collect_closure(tuple(keep_references))
+        if self.root is None:
+            before = sum(len(value) for value in self._memory.values())
+            removed = len(self._memory.keys() - closure)
+            stats = {
+                "kept": len(closure), "removed": removed,
+                "bytes_before": before,
+                "bytes_after": sum(len(value) for reference, value in self._memory.items()
+                                   if reference in closure),
+            }
+        elif self._checkpoint_db is not None:
+            stats = checkpoint_blobs.prune(self._checkpoint_db, closure)
+        else:
+            objects: list[tuple[Path, Blob, int]] = []
+            directories: list[Path] = []
+            if self.root.is_symlink():
+                raise ValueError("cannot compact a symlink object root")
+            if self.root.exists():
+                for codec_dir in self.root.iterdir():
+                    if not stat.S_ISDIR(codec_dir.lstat().st_mode):
+                        continue
+                    try:
+                        codec = unquote(codec_dir.name, errors="strict")
+                    except UnicodeDecodeError:
+                        continue
+                    if not codec or quote(codec, safe="") != codec_dir.name:
+                        continue
+                    directories.append(codec_dir)
+                    for prefix_dir in codec_dir.iterdir():
+                        if (len(prefix_dir.name) != 2
+                                or any(c not in "0123456789abcdef" for c in prefix_dir.name)
+                                or not stat.S_ISDIR(prefix_dir.lstat().st_mode)):
+                            continue
+                        directories.append(prefix_dir)
+                        for path in prefix_dir.iterdir():
+                            digest = path.name
+                            status = path.lstat()
+                            if (len(digest) == 64 and digest.startswith(prefix_dir.name)
+                                    and all(c in "0123456789abcdef" for c in digest)
+                                    and stat.S_ISREG(status.st_mode)):
+                                objects.append((path, Blob(Key(digest), codec), status.st_size))
+            removed = 0
+            for path, reference, _ in objects:
+                if reference not in closure:
+                    path.unlink()
+                    removed += 1
+            for directory in sorted(directories, key=lambda path: len(path.parts), reverse=True):
+                if not any(directory.iterdir()):
+                    directory.rmdir()
+            stats = {
+                "kept": len(objects) - removed, "removed": removed,
+                "bytes_before": sum(size for _, _, size in objects),
+                "bytes_after": sum(path.stat().st_size for path, reference, _ in objects
+                                   if reference in closure),
+            }
+        self._clear_durable_proofs()
+        for reference in self._memory.keys() - closure:
+            del self._memory[reference]
+        return stats
 
     @profiled("datastore.persist")
     def persist(self, references: tuple[Blob, ...]) -> None:
