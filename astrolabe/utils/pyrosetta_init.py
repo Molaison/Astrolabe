@@ -148,7 +148,7 @@ class PyRosettaInitializationOwner:
             return receipt
 
 
-# Runtime/global_config reset deliberately cannot replace this native owner.
+# Runtime context resets deliberately cannot replace this native owner.
 _OWNER = PyRosettaInitializationOwner()
 
 

@@ -7,7 +7,7 @@ from typing import Any, List, Optional
 
 from omegaconf import OmegaConf
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.config.stage_config import STAGE_EXPRESSIONS, expression_text, resolve_mutation_num
 from astrolabe.losses.base import LossEngine
 from astrolabe.design.stage_transition import (
@@ -134,7 +134,7 @@ class StageManager:
     def __init__(self, stage_args, *, loss_computer: "LossEngine", runtime_context=None):
         # Allow disabling stages via overlays by setting them to `null`.
         self.loss_computer = loss_computer
-        self.runtime_context = runtime_context or global_config.build_runtime_context()
+        self.runtime_context = resolve_runtime_context(runtime_context)
         stage_args = {k: v for k, v in stage_args.items() if v is not None}
         if "default" not in stage_args:
             raise ValueError("Stage arguments must contain a 'default' stage.")
@@ -754,7 +754,7 @@ class StageManager:
                 "Transition consistency requested without an active transition-consistency gate."
             )
         context = self.transition_consistency_gate_context
-        step = int(global_config.current_run_state.step or 0)
+        step = int(self.runtime_context.current_run_state.step or 0)
         label = "seed"
         current_scores = eval_result
         use_seed_snapshot = (

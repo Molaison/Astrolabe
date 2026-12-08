@@ -13,7 +13,7 @@ try:
 except Exception:  # pragma: no cover - optional dependency
     pd = None
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.design.decision_context import (
     build_decision_score_context,
     component_deltas,
@@ -45,7 +45,7 @@ if TYPE_CHECKING:
 
 
 def _current_stage_state() -> StageState | None:
-    stage_manager = getattr(global_config.components, "stage_manager", None)
+    stage_manager = getattr(resolve_runtime_context().components, "stage_manager", None)
     return None if stage_manager is None else stage_manager.stage_state
 
 
@@ -247,7 +247,7 @@ class Decisions:
 
         if not self._revision_known:
             return None
-        stages = global_config.components.stage_manager
+        stages = resolve_runtime_context().components.stage_manager
         mutators = () if stages is None else stages.current_mutators
         if not mutators or any(type(item) not in {RandomSubstitutionMutator, XMixMutator}
                                for item in mutators):
@@ -401,7 +401,7 @@ class Decisions:
             return False
         best_context = self._build_prefix_best_score_context(through_step=step)
         if stage_state is not None:
-            triggered = global_config.decision_policy.evaluate_prefix_early_stopping(
+            triggered = resolve_runtime_context().decision_policy.evaluate_prefix_early_stopping(
                 stage_state,
                 loss_computer,
                 scores_detail,
@@ -582,7 +582,7 @@ class Decisions:
         sequences = {
             0: {
                 f"{p.type.value}{name}": p.sequence
-                for name, p in global_config.design_state.protomers.items()
+                for name, p in resolve_runtime_context().design_state.protomers.items()
             }
         }
         current_stage = _current_stage_name("default")
@@ -632,7 +632,7 @@ class Decisions:
         self.stage_history[step] = current_stage
         self.sequences[step] = {
             f"{p.type.value}{name}": p.mutated_sequence
-            for name, p in global_config.design_state.protomers.items()
+            for name, p in resolve_runtime_context().design_state.protomers.items()
         }
         return score, scores_detail, context.early_stop, context.soft_accepted
 
@@ -702,18 +702,19 @@ class Decisions:
 
     def reject_infeasible_proposal(self, step, rejection) -> None:
         """Record an attempted proposal that never reached the evaluator."""
+        runtime_ctx = resolve_runtime_context()
         logging.info("step=%s decision=reject reason=%s detail=%s", step, rejection.reason, rejection)
-        global_config.design_state.segment_manager.clear_mutations()
+        runtime_ctx.design_state.segment_manager.clear_mutations()
         self.stage_history[step] = _current_stage_name()
         self.scores_detail[step] = {"proposal_rejection": rejection.reason}
         self.sequences[step] = {
-            f"{p.type.value}{name}": p.sequence for name, p in global_config.design_state.protomers.items()
+            f"{p.type.value}{name}": p.sequence for name, p in runtime_ctx.design_state.protomers.items()
         }
         self._record_score_row(step=step, accepted=False, note=rejection.reason)
         self._observe_assessment(
             "mutation", step, False, decision_reason=rejection.reason,
         )
-        self.dump_results(global_config.runtime_resources.out_dir, incremental=True)
+        self.dump_results(runtime_ctx.runtime_resources.out_dir, incremental=True)
 
     def _commit_mutation_decision(
         self, *, step: int, accepted: bool, early_stop: bool,
@@ -721,6 +722,7 @@ class Decisions:
         acceptance_log: str | None = None, log_before_last: bool = False,
     ):
         """Commit a mutation decision; stage transitions have their own boundary."""
+        runtime_ctx = resolve_runtime_context()
         try:
             sequence_plan = self._sequence_plan(step)
         except Exception as error:
@@ -735,11 +737,11 @@ class Decisions:
             self.last_accepted = step
             if acceptance_log is not None and not log_before_last:
                 logging.info(acceptance_log)
-            global_config.design_state.segment_manager.apply_mutations()
+            runtime_ctx.design_state.segment_manager.apply_mutations()
         else:
-            global_config.design_state.segment_manager.clear_mutations()
+            runtime_ctx.design_state.segment_manager.clear_mutations()
         self._record_score_row(step=step, accepted=accepted)
-        self.dump_results(global_config.runtime_resources.out_dir, incremental=True)
+        self.dump_results(runtime_ctx.runtime_resources.out_dir, incremental=True)
         self._observe_assessment(
             "mutation", step, accepted, decision_reason=decision_reason,
             deterministic_rejection=deterministic_rejection, sequence_plan=sequence_plan,
@@ -782,7 +784,7 @@ class Decisions:
                 standard_early_stop,
                 soft_accepted,
                 hard_gate_passed,
-            ) = global_config.decision_policy.evaluate_stage_conditions(
+            ) = resolve_runtime_context().decision_policy.evaluate_stage_conditions(
                 stage_state,
                 scores_detail,
                 loss_computer,
@@ -798,7 +800,7 @@ class Decisions:
         self.stage_history[step] = current_stage
         self.sequences[step] = {
             f"{p.type.value}{name}": p.mutated_sequence
-            for name, p in global_config.design_state.protomers.items()
+            for name, p in resolve_runtime_context().design_state.protomers.items()
         }
         self._log_score_deltas(
             step=step,
@@ -917,7 +919,7 @@ class Decisions:
             )
         else:
             accepted_by_mh = False
-            temperature = global_config.decision_policy.temperature(step)
+            temperature = resolve_runtime_context().decision_policy.temperature(step)
             if temperature > 0:
                 acceptance_probability = np.exp(-delta / temperature)
                 if np.random.uniform(0, 1) < acceptance_probability:
@@ -979,7 +981,7 @@ class Decisions:
                 accepted=step in self.accepted_steps,
                 note="re-evaluate due to stage change",
             )
-        self.dump_results(global_config.runtime_resources.out_dir, incremental=False)
+        self.dump_results(resolve_runtime_context().runtime_resources.out_dir, incremental=False)
         self._observe_assessment("stage_reassessment", step, True)
 
     def dump_results(self, out_dir: Path, incremental: bool = True) -> None:

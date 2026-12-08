@@ -31,7 +31,6 @@ except ImportError:
     RDKIT_AVAILABLE = False
     logging.warning("RDKit not available. SMILES to mol2 conversion may not work properly.")
 
-from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 
 
@@ -352,8 +351,10 @@ def _convert_pdb_to_mol2_with_openbabel(
     pdb_path: Path, mol2_path: Path, resname: str
 ) -> None:
     """使用OpenBabel将PDB转换为mol2格式。"""
+    from astrolabe.core.runtime_context import resolve_runtime_context
+
     cmd = [
-        global_config.runtime_resources.obabel_path or "obabel",
+        resolve_runtime_context().runtime_resources.obabel_path or "obabel",
         str(pdb_path),
         "-O",
         str(mol2_path),
@@ -422,8 +423,10 @@ def generate_pyrosetta_params_commands(
     Returns:
         List of command strings to generate params files
     """
+    from astrolabe.core.runtime_context import resolve_runtime_context
+
     commands: List[str] = []
-    script = global_config.runtime_resources.molfile_to_params
+    script = resolve_runtime_context().runtime_resources.molfile_to_params
     if not script:
         raise RuntimeError(
             "molfile_to_params path is not configured; cannot generate PyRosetta params."
@@ -500,7 +503,9 @@ def _normalize_ccd_field(value: object) -> list[str]:
 
 
 def _infer_polymer_script_path() -> Path:
-    script = global_config.runtime_resources.molfile_to_params
+    from astrolabe.core.runtime_context import resolve_runtime_context
+
+    script = resolve_runtime_context().runtime_resources.molfile_to_params
     if not script:
         raise RuntimeError(
             "molfile_to_params path is not configured; cannot generate Rosetta polymer params."
@@ -1215,11 +1220,12 @@ def _resolve_ligand_resname(
 def get_merged_ligand_resnames(
     ligand_resnames: Optional[Mapping[str, str]] = None,
 ) -> Dict[str, str]:
-    """Return merged ligand resname map from global config and call-site overrides."""
+    """Return merged ligand resname map from runtime config and call-site overrides."""
+    from astrolabe.core.runtime_context import resolve_runtime_context
 
     try:
         configured_map = _normalize_ligand_resnames(
-            global_config.input_factory.ligand_resnames
+            resolve_runtime_context().input_factory.ligand_resnames
         )
     except Exception:
         configured_map = {}
@@ -1546,9 +1552,10 @@ def get_rosetta_builtin_residue_names(residue_types_dir: str) -> Set[str]:
 
 def _get_runtime_rosetta_builtin_residue_names() -> Optional[Set[str]]:
     """Try to load Rosetta built-in residue names using runtime config paths."""
+    from astrolabe.core.runtime_context import resolve_runtime_context
 
     try:
-        molfile_path = global_config.runtime_resources.molfile_to_params
+        molfile_path = resolve_runtime_context().runtime_resources.molfile_to_params
     except Exception:
         molfile_path = None
 
@@ -1814,8 +1821,10 @@ def _convert_smiles_to_mol2(smiles: str, mol2_path: Path, resname: str) -> None:
         writer.close()
         
         # Convert SDF to mol2 using OpenBabel (for proper mol2 format with atom types)
+        from astrolabe.core.runtime_context import resolve_runtime_context
+
         cmd = [
-            global_config.runtime_resources.obabel_path or "obabel",
+            resolve_runtime_context().runtime_resources.obabel_path or "obabel",
             str(tmp_sdf_path),
             "-O",
             str(mol2_path),
@@ -2225,17 +2234,20 @@ def setup_extra_residues(
 
     这个函数替换原来的setup_extra_res函数。
     """
-    protomers = global_config.design_state.protomers
+    from astrolabe.core.runtime_context import resolve_runtime_context
+
+    runtime_ctx = resolve_runtime_context()
+    protomers = runtime_ctx.design_state.protomers
     nonstandard_aliases = _normalize_nonstandard_aliases(
-        global_config.nonstandard_residues.ptm_aliases
-        | global_config.nonstandard_residues.ligand_aliases
+        runtime_ctx.nonstandard_residues.ptm_aliases
+        | runtime_ctx.nonstandard_residues.ligand_aliases
     )
     has_ligand_protomers = any(
         v.type in (ProtomerTypes.SMILES, ProtomerTypes.CCD) for _, v in protomers.items()
     )
     if extra_residue_params is None:
         try:
-            extra_residue_params = global_config.input_factory.extra_residue_params
+            extra_residue_params = runtime_ctx.input_factory.extra_residue_params
         except RuntimeError:
             extra_residue_params = None
     if not has_ligand_protomers and not nonstandard_aliases and not extra_residue_params:
@@ -2243,7 +2255,7 @@ def setup_extra_residues(
         return {}
 
     merged_resname_map = get_merged_ligand_resnames(ligand_resnames)
-    output_dir = global_config.runtime_resources.out_dir / "raw_model_results"
+    output_dir = runtime_ctx.runtime_resources.out_dir / "raw_model_results"
     explicit_params = _reuse_explicit_residue_params(
         extra_residue_params or (), protomers, nonstandard_aliases, merged_resname_map, output_dir,
     )
@@ -2265,7 +2277,7 @@ def setup_extra_residues(
             from astrolabe.utils.af3_compat import request_ccd
 
             try:
-                user_ccd = global_config.nonstandard_residues.custom_ccd
+                user_ccd = runtime_ctx.nonstandard_residues.custom_ccd
             except Exception:
                 user_ccd = None
             ccd_obj = request_ccd(user_ccd)

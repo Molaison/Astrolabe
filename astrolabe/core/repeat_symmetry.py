@@ -10,7 +10,6 @@ from typing import Any
 
 import numpy as np
 
-from astrolabe.core import global_config
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
 
 
@@ -163,7 +162,9 @@ def cyclic_oligomer_atom_bundles(
 
 
 def protomer_component_occurrences(protomer_name: str) -> list[ComponentOccurrence]:
-    protomer = global_config.design_state.protomers[protomer_name]
+    from astrolabe.core.runtime_context import resolve_runtime_context
+
+    protomer = resolve_runtime_context().design_state.protomers[protomer_name]
     occurrences: list[ComponentOccurrence] = []
     for idx, (name, segment_id, seg_slice) in enumerate(
         zip(

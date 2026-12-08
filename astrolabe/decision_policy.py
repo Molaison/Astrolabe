@@ -113,12 +113,13 @@ def _validate_rejection_supply(cfg):
 
 def rejection_supply_binding():
     """Freeze completed history at refill; never address samples by sequence equality."""
-    from astrolabe.core import global_config
+    from astrolabe.core.runtime_context import resolve_runtime_context
 
-    policy = global_config.decision_policy.rejection_penalty
+    ctx = resolve_runtime_context()
+    policy = ctx.decision_policy.rejection_penalty
     if not policy.enabled:
         return None
-    decisions = global_config.components.decisions
+    decisions = ctx.components.decisions
     if decisions is None or decisions.observation_errors:
         raise ValueError("rejection_penalty requires intact completed Decisions history")
     completed = _completed_mutations(decisions.assessments)[-policy.window:]

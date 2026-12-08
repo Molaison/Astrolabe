@@ -8,8 +8,8 @@ from typing import Any, Callable, Mapping
 
 import numpy as np
 
-from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import ProtomerTypes
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.design.operations import OperationOwner
 from astrolabe.utils.mmcif_ids import int_id_to_str_id
 
@@ -106,7 +106,7 @@ def _score_config(runtime_config: Mapping[str, Any] | None = None) -> dict[str, 
     if runtime_config is not None and "per_residue_scores" in runtime_config:
         return _config_mapping(runtime_config.get("per_residue_scores"))
     try:
-        return _config_mapping(global_config.input_factory.per_residue_scores)
+        return _config_mapping(resolve_runtime_context().input_factory.per_residue_scores)
     except RuntimeError:
         return {}
 
@@ -140,10 +140,11 @@ def _mapping_to_array(values, total_residue: int) -> np.ndarray:
 
 
 def _chain2proto_for_oligo(oligo_name: str) -> dict[str, str]:
+    protomers = resolve_runtime_context().design_state.protomers
     return {
         int_id_to_str_id(i + 1): proto_name
         for i, proto_name in enumerate(str(oligo_name))
-        if proto_name in global_config.design_state.protomers
+        if proto_name in protomers
     }
 
 
@@ -153,6 +154,7 @@ def _split_pose_metric_by_proto(
     *,
     oligo_name: str,
 ) -> dict[str, list[np.ndarray]]:
+    protomers = resolve_runtime_context().design_state.protomers
     chain2proto = _chain2proto_for_oligo(oligo_name)
     out: dict[str, list[np.ndarray]] = defaultdict(list)
     values = np.asarray(values, dtype=float)
@@ -164,7 +166,7 @@ def _split_pose_metric_by_proto(
         # not physical-chain identity; retain the loaded chain mapping.
         chain_id = pdb_info.chain(begin + 1) if pdb_info is not None else int_id_to_str_id(chain_index)
         proto_name = chain2proto.get(chain_id)
-        protomer = global_config.design_state.protomers.get(proto_name)
+        protomer = protomers.get(proto_name)
         if protomer is None or protomer.type != ProtomerTypes.PROTEIN:
             continue
         arr = np.asarray(values[begin:end], dtype=float)
@@ -315,7 +317,7 @@ def _metric_packstat(pose, context: PerResidueMetricContext) -> np.ndarray:
 
 def _protein_score_protomer(proto_name: str) -> bool:
     try:
-        protomers = global_config.design_state.protomers
+        protomers = resolve_runtime_context().design_state.protomers
     except RuntimeError:
         # Preserve standalone, protein-only scoring without runtime config.
         return True

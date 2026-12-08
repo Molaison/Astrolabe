@@ -9,7 +9,7 @@ from astrolabe.evaluators.scores import Scores
 from astrolabe.stage_manager import StageManager, StageState
 from astrolabe.design.stage_transition import TransitionConsistencyGateResult
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.design.decision_context import passes_stage_entry_acceptance_gate
 
 if TYPE_CHECKING:
@@ -663,7 +663,7 @@ def _handle_transition_gate_stage_entry(
     preserved_source = preserve_seed_transition_source(
         transition_plan,
         previous_stage_result=previous_stage_result,
-        out_dir=global_config.runtime_resources.out_dir,
+        out_dir=resolve_runtime_context().runtime_resources.out_dir,
         step=step,
     )
     if transition_plan.needs_stage_reevaluation:

@@ -5,7 +5,6 @@ from typing import Dict
 
 import numpy as np
 
-from astrolabe.core import global_config
 from astrolabe.core.protomer_config_parser import Protomer, ProtomerTypes
 from astrolabe.utils.log_events import (
     build_mutation_summary_message,
@@ -117,9 +116,12 @@ def _optional_float(value) -> float | None:
 
 
 def _find_segment_site_scores(proto_name: str, global_idx: int, to_base: str) -> tuple[float | None, float | None]:
+    from astrolabe.core.runtime_context import resolve_runtime_context
+
     try:
-        protomers = global_config.design_state.protomers
-        segments = global_config.design_state.segments
+        design_state = resolve_runtime_context().design_state
+        protomers = design_state.protomers
+        segments = design_state.segments
     except Exception:
         return None, None
 
@@ -145,9 +147,12 @@ def _find_segment_site_scores(proto_name: str, global_idx: int, to_base: str) ->
 
 
 def snapshot_segment_mutation_site_metrics() -> dict[str, dict[int, dict[str, object]]]:
+    from astrolabe.core.runtime_context import resolve_runtime_context
+
     try:
-        protomers = global_config.design_state.protomers
-        segments = global_config.design_state.segments
+        design_state = resolve_runtime_context().design_state
+        protomers = design_state.protomers
+        segments = design_state.segments
     except Exception:
         return {}
 
@@ -424,7 +429,9 @@ def calculate_temperature(step):
     Returns:
         A decision acceptance temperature value.
     """
-    initial_temperature = float(global_config.decision_policy.initial_temperature)
+    from astrolabe.core.runtime_context import resolve_runtime_context
+
+    initial_temperature = float(resolve_runtime_context().decision_policy.initial_temperature)
     if initial_temperature <= 0:
         return 0.0
     return initial_temperature * (
@@ -434,15 +441,19 @@ def calculate_temperature(step):
 
 
 def construct_standard_input(oligo_names, seed, *, sequence_overrides=None):
+    from astrolabe.core.runtime_context import resolve_runtime_context
+
+    runtime_ctx = resolve_runtime_context()
     inputs = {}
     sequence_overrides = sequence_overrides or {}
-    protomers: Dict[Protomer] = global_config.design_state.protomers
-    user_ccd = global_config.nonstandard_residues.custom_ccd
+    protomers: Dict[Protomer] = runtime_ctx.design_state.protomers
+    segments = runtime_ctx.design_state.segments
+    user_ccd = runtime_ctx.nonstandard_residues.custom_ccd
     for name, protomer in protomers.items():
         before_sequence = protomer.sequence
         after_sequence = sequence_overrides.get(name, protomer.mutated_sequence)
         if (len(before_sequence) != len(after_sequence)
-                or any(getattr(global_config.design_state.segments[component], "pending_sequence", None) is not None
+                or any(getattr(segments[component], "pending_sequence", None) is not None
                        for component in getattr(protomer, "components", ()))):
             mutation_markers = f"whole-sequence reconstruction: {len(before_sequence)} -> {len(after_sequence)} residues"
         else:
@@ -474,11 +485,11 @@ def construct_standard_input(oligo_names, seed, *, sequence_overrides=None):
                 )
             )
 
-        input_factory = global_config.input_factory
+        input_factory = runtime_ctx.input_factory
         conditions = input_factory.project_conditions(
             str(oligo_name),
             {name: len(protomer.sequence) for name, protomer in protomers.items()},
-            dynamic_binding_site=global_config.current_run_state.dynamic_binding_site,
+            dynamic_binding_site=runtime_ctx.current_run_state.dynamic_binding_site,
         )
         inputs[oligo_name] = Input(
             chains=chains,

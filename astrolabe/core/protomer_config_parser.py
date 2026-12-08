@@ -11,7 +11,6 @@ from typing import Literal, Tuple, Dict, List
 import numpy as np
 from omegaconf import DictConfig
 
-from astrolabe.core import global_config
 from astrolabe.core.identity import SegmentRef, molecule_kind
 from astrolabe.core.msa_utils import parse_homology_arg, mask_msa_fixpos
 from astrolabe.core.nonstandard_residues import resolve_nonstandard_alias
@@ -96,13 +95,16 @@ class SmilesLiteralHandler(StatementHandlerBase):
 class SmilesFileHandler(StatementHandlerBase):
     def handle(self, config: str):
         """Handle SMILES sequence from a file."""
+        from astrolabe.core.runtime_context import resolve_runtime_context
+
         if not config:
             raise ValueError("SMILES sequence file path cannot be empty.")
         file_alias, statement = config.split(":") if ":" in config else (config, None)
-        if file_alias not in global_config.initializer_state.named_files:
+        named_files = resolve_runtime_context().initializer_state.named_files
+        if file_alias not in named_files:
             raise ValueError(f"File alias '{file_alias}' not found in named files.")
 
-        parsed_file: "ParsedFile" = global_config.initializer_state.named_files[file_alias]
+        parsed_file: "ParsedFile" = named_files[file_alias]
 
         if statement not in parsed_file or not parsed_file[statement]:
             raise ValueError(
@@ -127,10 +129,13 @@ class CcdLiteralHandler(StatementHandlerBase):
 class ProteinRandomHandler(StatementHandlerBase):
     def handle(self, config: str) -> Tuple[str, Dict[int, str]]:
         """Handle random protein sequence generation."""
+        from astrolabe.core.runtime_context import resolve_runtime_context
+
         start, end = parse_random_length_range(config)
         length = np.random.randint(start, end + 1)
         amino_acids_sampler = ResidueSampler(
-            frequencies=aa_freq, exclude=global_config.mutation_policy.excluded_amino_acids
+            frequencies=aa_freq,
+            exclude=resolve_runtime_context().mutation_policy.excluded_amino_acids,
         )
         sequence = "".join(amino_acids_sampler.sample_n(length))
         return sequence, {}
@@ -194,13 +199,16 @@ class ParsedFile:
 class ProteinFileHandler(StatementHandlerBase):
     def handle(self, config: str) -> Tuple[str, Dict[int, str]]:
         """Handle protein sequence from a file."""
+        from astrolabe.core.runtime_context import resolve_runtime_context
+
         if not config:
             raise ValueError("Protein sequence file path cannot be empty.")
         file_alias, statement = config.split(":", 1) if ":" in config else (config, None)
-        if file_alias not in global_config.initializer_state.named_files:
+        named_files = resolve_runtime_context().initializer_state.named_files
+        if file_alias not in named_files:
             raise ValueError(f"File alias '{file_alias}' not found in named files.")
 
-        parsed_file: "ParsedFile" = global_config.initializer_state.named_files[file_alias]
+        parsed_file: "ParsedFile" = named_files[file_alias]
 
         chain_indices: Dict[str, List[int]] = parse_ranges(statement)
         if not chain_indices:
@@ -229,13 +237,16 @@ class ProteinFileHandler(StatementHandlerBase):
 class ProteinPredefinedHandler(StatementHandlerBase):
     def handle(self, config: str) -> Tuple[str, Dict[int, str]]:
         """Handle predefined protein sequence."""
+        from astrolabe.core.runtime_context import resolve_runtime_context
+
         if not config:
             raise ValueError("Predefined protein sequence cannot be empty.")
 
-        if config not in global_config.design_state.predefined_statement:
+        predefined = resolve_runtime_context().design_state.predefined_statement
+        if config not in predefined:
             raise ValueError(f"Predefined statement '{config}' not found.")
 
-        sequence, ptm_dict = global_config.design_state.predefined_statement[config]
+        sequence, ptm_dict = predefined[config]
         return sequence, ptm_dict
 
 
@@ -483,6 +494,11 @@ class Segment:
 
 
 def segment_handler_distributer(type: ProtomerTypes, segment_definition) -> Segment:
+    from astrolabe.core.runtime_context import resolve_runtime_context
+
+    runtime_ctx = resolve_runtime_context()
+    segments = runtime_ctx.design_state.segments
+    named_files = runtime_ctx.initializer_state.named_files
     is_fixed, segment_definition = (
         segment_definition.startswith("+")
         and (True, segment_definition[1:])
@@ -493,10 +509,10 @@ def segment_handler_distributer(type: ProtomerTypes, segment_definition) -> Segm
 
     if (
         (alias := clean_statement(segment_definition))
-        and alias in global_config.design_state.segments
-        and type == global_config.design_state.segments[alias].type
+        and alias in segments
+        and type == segments[alias].type
     ):
-        return global_config.design_state.segments[alias]
+        return segments[alias]
 
     elif set(segment_definition).issubset(set("0123456789-+")) and type in MutableTypes:
         sequence, ptm_dict = StatementHandlerBase.registry.get((type, "random")).handle(
@@ -511,7 +527,7 @@ def segment_handler_distributer(type: ProtomerTypes, segment_definition) -> Segm
         )
     elif (
         file := (clean_statement(segment_definition))
-    ) and file in global_config.initializer_state.named_files:
+    ) and file in named_files:
         if type != ProtomerTypes.PROTEIN:
             # TODO: Add explicit RNA/DNA/ligand extraction from structure files once
             # residue typing is preserved by ParsedFile/StructureParser.
@@ -611,6 +627,9 @@ class Protomer:
         Raises:
             ValueError: If configuration is missing or invalid
         """
+        from astrolabe.core.runtime_context import resolve_runtime_context
+
+        design_state = resolve_runtime_context().design_state
         index = 1
         residue_index = 0
         for config in protomer_config.split():
@@ -623,8 +642,8 @@ class Protomer:
             segment = segment_handler_distributer(self.type, config)
             name = f"{self.name}_{index}"
 
-            global_config.design_state.segments[name] = segment
-            global_config.design_state.segment_manager.add_segment(name, segment)
+            design_state.segments[name] = segment
+            design_state.segment_manager.add_segment(name, segment)
             self.components.append(name)
             self.component_ids.append(id(segment))
             self.components_slices.append(
@@ -635,20 +654,25 @@ class Protomer:
             for alias in aliases:
                 alias = alias.strip()
                 if alias:
-                    global_config.design_state.segments[alias] = segment
+                    design_state.segments[alias] = segment
 
     @property
     def sequence(self):
         """Concatenate all segments to form the full sequence."""
+        from astrolabe.core.runtime_context import resolve_runtime_context
+
         return "".join(
             segment.sequence
-            for name, segment in global_config.design_state.segments.items()
+            for name, segment in resolve_runtime_context().design_state.segments.items()
             if name in self.components
         )
 
     @property
     def segment_refs(self) -> tuple[SegmentRef, ...]:
-        refs = tuple(global_config.design_state.segments[name].identity for name in self.components)
+        from astrolabe.core.runtime_context import resolve_runtime_context
+
+        segments = resolve_runtime_context().design_state.segments
+        refs = tuple(segments[name].identity for name in self.components)
         if any(ref is None for ref in refs):
             raise ValueError(f"Unregistered segment in design template {self.name!r}")
         return refs
@@ -663,10 +687,13 @@ class Protomer:
         if self._ptm_dict:
             return self._ptm_dict
 
+        from astrolabe.core.runtime_context import resolve_runtime_context
+
+        segments = resolve_runtime_context().design_state.segments
         ptm_dict = {}
         index = 0
         for name in self.components:
-            segment = global_config.design_state.segments[name]
+            segment = segments[name]
             if segment.ptm_dict:
                 for pos, ptm in segment.ptm_dict.items():
                     ptm_dict[index + pos] = ptm
@@ -710,7 +737,9 @@ class Protomer:
     @property
     def length(self) -> int:
         """Get the total length of the sequence."""
-        return self.length_for_segments(global_config.design_state.segments)
+        from astrolabe.core.runtime_context import resolve_runtime_context
+
+        return self.length_for_segments(resolve_runtime_context().design_state.segments)
 
     def length_for_segments(self, segments) -> int:
         """Read length from the explicitly supplied design's segments."""
@@ -737,10 +766,13 @@ class Protomer:
             )
         if hasattr(self, "_mutable_mask"):
             return self._mutable_mask
+        from astrolabe.core.runtime_context import resolve_runtime_context
+
+        segments = resolve_runtime_context().design_state.segments
         result = []
         index = 0
         for name in self.components:
-            segment = global_config.design_state.segments[name]
+            segment = segments[name]
             if segment.is_fixed:
                 result.extend([i + index for i in range(len(segment.sequence))])
             index += len(segment.sequence)
@@ -785,11 +817,14 @@ class Protomer:
                 f"Cannot overwrite residue at position {pos1} in protomer {self.name}: PTM present"
             )
 
+        from astrolabe.core.runtime_context import resolve_runtime_context
+
+        segments = resolve_runtime_context().design_state.segments
         for idx, seg_slice in enumerate(self.components_slices):
             if pos0 < seg_slice.start or pos0 >= seg_slice.stop:
                 continue
             segment_name = self.components[idx]
-            segment = global_config.design_state.segments[segment_name]
+            segment = segments[segment_name]
             rel = pos0 - int(seg_slice.start)
             seq = list(segment.sequence)
             if rel < 0 or rel >= len(seq):
@@ -821,10 +856,13 @@ class Protomer:
         # [[segment indices], ...]
         # [[[segment indices 1], [segment indices 2]], ...]
         # fixme this function currently not considering aliases in other protomers
+        from astrolabe.core.runtime_context import resolve_runtime_context
+
+        segments = resolve_runtime_context().design_state.segments
         index = 0
         segment_indices = {}
         for name in self.components:
-            segment_len = len(global_config.design_state.segments[name].sequence)
+            segment_len = len(segments[name].sequence)
             segment_indices[name] = list(range(index, index + segment_len))
             index += segment_len
 
@@ -833,7 +871,7 @@ class Protomer:
             zip(self.components, self.component_ids), key=lambda x: x[1]
         ):
             comps, comp_ids = zip(*pack)
-            segment_len = len(global_config.design_state.segments[comps[0]].sequence)
+            segment_len = len(segments[comps[0]].sequence)
             for i in range(segment_len):
                 tied_positions.append(tuple(segment_indices[comp][i] for comp in comps))
 
@@ -889,7 +927,10 @@ class Protomer:
                 f"Probabilities shape {probs.shape[-2]} does not match protomer length {self.length}."
             )
         averaged_probs = np.mean(probs, axis=0)
-        segments = global_config.design_state.segments if segments is None else segments
+        if segments is None:
+            from astrolabe.core.runtime_context import resolve_runtime_context
+
+            segments = resolve_runtime_context().design_state.segments
         for idx, name in enumerate(self.components):
             segments[name].add_probs(averaged_probs[self.components_slices[idx]])
 
@@ -904,15 +945,21 @@ class Protomer:
             averaged_scores = np.mean(scores, axis=0)
         else:
             averaged_scores = scores
-        segments = global_config.design_state.segments if segments is None else segments
+        if segments is None:
+            from astrolabe.core.runtime_context import resolve_runtime_context
+
+            segments = resolve_runtime_context().design_state.segments
         for idx, name in enumerate(self.components):
             segments[name].add_scores(averaged_scores[self.components_slices[idx]])
 
     def collect_mutations(self) -> List[Tuple[int, str, str, float, float]]:
         """Collect mutations from all segments."""
+        from astrolabe.core.runtime_context import resolve_runtime_context
+
+        segments = resolve_runtime_context().design_state.segments
         mutations = []
         for name in self.components:
-            segment = global_config.design_state.segments[name]
+            segment = segments[name]
             segment_mutations = segment.sample_mutations()
             if segment_mutations:
                 mutations.extend(segment_mutations)
@@ -924,9 +971,12 @@ class Protomer:
     @property
     def mutated_sequence(self) -> str:
         """Get the sequence after applying mutations."""
+        from astrolabe.core.runtime_context import resolve_runtime_context
+
+        segments = resolve_runtime_context().design_state.segments
         mutated_sequence = []
         for name in self.components:
-            segment = global_config.design_state.segments[name]
+            segment = segments[name]
             mutated_sequence.append(segment.mutated_sequence)
         return "".join(mutated_sequence)
 
@@ -955,14 +1005,17 @@ class Protomer:
         self, alias_expr: str, selected_mask: np.ndarray
     ) -> None:
         """Process a single alias expression and update the mask."""
-        segment_name, indices_str = self._parse_alias_expression(alias_expr)
+        from astrolabe.core.runtime_context import resolve_runtime_context
 
-        if segment_name not in global_config.design_state.segments:
+        segment_name, indices_str = self._parse_alias_expression(alias_expr)
+        segments = resolve_runtime_context().design_state.segments
+
+        if segment_name not in segments:
             raise ValueError(
-                f"Segment '{segment_name}' not found in global_config.design_state.segments."
+                f"Segment '{segment_name}' not found in design_state.segments."
             )
 
-        segment_id = id(global_config.design_state.segments[segment_name])
+        segment_id = id(segments[segment_name])
         if segment_id not in self.component_ids:
             return
 
@@ -1180,15 +1233,18 @@ class SegmentManager:
 
     def refresh_protomers(self) -> None:
         """Rebuild accepted component layout and invalidate derived caches."""
+        from astrolabe.core.runtime_context import resolve_runtime_context
+
+        design_state = resolve_runtime_context().design_state
         try:
-            protomers = global_config.design_state.protomers
+            protomers = design_state.protomers
         except RuntimeError:
             protomers = {}
         for protomer in (protomers or {}).values():
             offset = 0
             slices = []
             for name in protomer.components:
-                stop = offset + len(global_config.design_state.segments[name].sequence)
+                stop = offset + len(design_state.segments[name].sequence)
                 slices.append(slice(offset, stop))
                 offset = stop
             protomer.components_slices = slices
@@ -1300,11 +1356,14 @@ def parse_ptm_sequence(s: str):
     if "[" not in s and "(" not in s:
         return s, {}
 
+    from astrolabe.core.runtime_context import resolve_runtime_context
+
     pattern = re.compile(r"([A-Z])|\[([A-Za-z0-9_]+)\]?|\(([A-Za-z0-9_]+)\)")
     sequence = []
     ptm_dict = {}
-    alias_map = global_config.nonstandard_residues.ptm_aliases
-    user_ccd = global_config.nonstandard_residues.custom_ccd
+    nonstandard_residues = resolve_runtime_context().nonstandard_residues
+    alias_map = nonstandard_residues.ptm_aliases
+    user_ccd = nonstandard_residues.custom_ccd
     ccd = cached_ccd(user_ccd=user_ccd)
     i = 0  # Current position index
 
@@ -1315,7 +1374,7 @@ def parse_ptm_sequence(s: str):
             i += 1
         elif ptm_form1 or ptm_form2:
             token = (ptm_form1 or ptm_form2).strip()
-            ligand_aliases = global_config.nonstandard_residues.ligand_aliases
+            ligand_aliases = nonstandard_residues.ligand_aliases
             if token.casefold() in {alias.casefold() for alias in ligand_aliases}:
                 raise ValueError(
                     f"Alias {token!r} is configured as ligand-only and cannot be used in protein PTM sequence."
@@ -1385,15 +1444,18 @@ def parse_predefined_statement(
     if not config.predefined_statement:
         raise ValueError("Predefined statement configuration is empty.")
 
+    from astrolabe.core.runtime_context import resolve_runtime_context
+
+    design_state = resolve_runtime_context().design_state
     try:
-        predefined_statement = global_config.design_state.predefined_statement
+        predefined_statement = design_state.predefined_statement
     except RuntimeError:
-        global_config.design_state.predefined_statement = {}
-        predefined_statement = global_config.design_state.predefined_statement
+        design_state.predefined_statement = {}
+        predefined_statement = design_state.predefined_statement
     else:
         if not isinstance(predefined_statement, dict):
             raise TypeError(
-                "global_config.design_state.predefined_statement must be a dict, got "
+                "design_state.predefined_statement must be a dict, got "
                 f"{type(predefined_statement).__name__}"
             )
         predefined_statement.clear()
@@ -1447,18 +1509,23 @@ class ResidueSampler:
 
 
 def register_files(files: Dict[str, str]) -> None:
-    """Register files in the global configuration."""
-    global_config.initializer_state.named_files = {}
+    """Register files in the active runtime initializer state."""
+    from astrolabe.core.runtime_context import resolve_runtime_context
+
+    initializer_state = resolve_runtime_context().initializer_state
+    initializer_state.named_files = {}
     for alias, file_path in files.items():
-        if alias in global_config.initializer_state.named_files:
+        if alias in initializer_state.named_files:
             raise ValueError(f"File alias '{alias}' already exists.")
-        global_config.initializer_state.named_files[alias] = ParsedFile(file_path)
+        initializer_state.named_files[alias] = ParsedFile(file_path)
 
 
 MutableTypes = [ProtomerTypes.PROTEIN, ProtomerTypes.RNA, ProtomerTypes.DNA]
 
 
 if __name__ == "__main__":
+    from astrolabe.core.runtime_context import resolve_runtime_context
+
     # Example usage
     config = {
         "A": "+CCRIEGDTIS[TPO]VMP[PTR]LLIVAFVLGAL@alias1 alias1",
@@ -1476,7 +1543,8 @@ if __name__ == "__main__":
         "example_1": "test/inputs/1BC8_1.pdb",
     }
     exclude_AA = ["C"]
-    global_config.mutation_policy.excluded_amino_acids = exclude_AA
+    runtime_ctx = resolve_runtime_context()
+    runtime_ctx.mutation_policy.excluded_amino_acids = exclude_AA
 
     register_files(files)
 
@@ -1484,5 +1552,5 @@ if __name__ == "__main__":
         protomer = Protomer(key, value, types[key])
         print(protomer.sequence)  # Output: AB?CD?EF
         print(
-            global_config.design_state.segments
+            runtime_ctx.design_state.segments
         )  # Output: {'example_1': Segment(...), 'alias1': Segment(...), ...}

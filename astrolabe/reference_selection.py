@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from astrolabe.core import global_config
+from astrolabe.core.runtime_context import resolve_runtime_context
 from astrolabe.evaluators.scores import Scores
 from astrolabe.evaluators.utils import ComplexPoses
 from astrolabe.design.stage_transition import (
@@ -42,7 +42,8 @@ class ReferenceGateResult:
 
 
 def build_reference_selection(raw_value: Any, *, loss_computer=None) -> ReferenceSelectionState | None:
-    references = global_config.initializer_state.structure_references
+    runtime_ctx = resolve_runtime_context()
+    references = runtime_ctx.initializer_state.structure_references
     specs = {name: {"file": ref.file, "oligo": ref.oligo, "chain_map": ref.chain_map}
              for name, ref in references.references.items()}
     config = ReferenceSelectionConfig.from_raw(raw_value, specs)
@@ -65,7 +66,7 @@ def build_reference_selection(raw_value: Any, *, loss_computer=None) -> Referenc
             config.hotspot_gate.floor,
             config.hotspot_gate.reference_fraction * reference_hotspot_score - config.hotspot_gate.tolerance,
         )
-    manifest_path = Path(global_config.runtime_resources.out_dir) / "structure_references" / "selection.json"
+    manifest_path = Path(runtime_ctx.runtime_resources.out_dir) / "structure_references" / "selection.json"
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(json.dumps({
         "mode": config.mode, "references": list(raw_value["references"]),
@@ -124,7 +125,7 @@ def evaluate_reference_gate(
     selected_candidate_index: int = 0,
 ) -> ReferenceGateResult | None:
     try:
-        state = global_config.initializer_state.reference_selection
+        state = resolve_runtime_context().initializer_state.reference_selection
     except RuntimeError:
         return None
     if state is None:
@@ -189,7 +190,7 @@ def select_reference_candidate(
     compare_fn=None,
 ) -> tuple[Scores, ReferenceGateResult | None]:
     try:
-        state = global_config.initializer_state.reference_selection
+        state = resolve_runtime_context().initializer_state.reference_selection
     except RuntimeError:
         state = None
     if state is None or timing not in state.config.gate_timing or state.config.mode != "soft_select":

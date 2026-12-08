@@ -50,14 +50,16 @@ def _ensure_pyrosetta_initialized():
 def _pose_from_path(path: Path):
     pyrosetta = _ensure_pyrosetta_initialized()
 
-    from astrolabe.core import global_config
+    from astrolabe.core.runtime_context import resolve_runtime_context
     from astrolabe.utils.mmcif_fallback import (
         ensure_centered_pdb_fallback,
         load_pose_with_optional_mmcif_pdb_fallback,
     )
 
     try:
-        allow_mmcif_pdb_fallback = bool(global_config.runtime_resources.allow_mmcif_pdb_fallback)
+        allow_mmcif_pdb_fallback = bool(
+            resolve_runtime_context().runtime_resources.allow_mmcif_pdb_fallback
+        )
     except RuntimeError:
         allow_mmcif_pdb_fallback = False
     return load_pose_with_optional_mmcif_pdb_fallback(

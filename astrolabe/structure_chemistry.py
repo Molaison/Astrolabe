@@ -276,15 +276,16 @@ def bind_declared_topology(path, folding_input):
 
 def verify_declared_source_consumer(scores, mutator, protomers):
     """A qualified projection must preserve the declaration and every endpoint."""
-    from astrolabe.core import global_config
     from astrolabe.core.chain_resolution import chain_to_protomer
     from astrolabe.core.evaluation_conditions import CovalentBond
+    from astrolabe.core.runtime_context import resolve_runtime_context
 
     bindings = [source for source in scores.artifacts.sources if source.chemistry is not None]
     if not bindings:
         return
     if getattr(mutator, "declared_covalent_projection", None) != "protein_backbone_locked_endpoints":
         raise ValueError("This Mutator has no declared covalent source projection contract")
+    runtime_ctx = resolve_runtime_context()
     for source in bindings:
         source.verify()
         from astrolabe.startup_validation import declared_source_authorization
@@ -296,9 +297,9 @@ def verify_declared_source_consumer(scores, mutator, protomers):
         if Path(scores.artifacts.structures.get(source.artifact.assembly, "")) != source.artifact.path:
             raise ValueError("Declared source delivery changed without a new chemical binding")
         chemistry = source.chemistry
-        if global_config.nonstandard_residues.custom_ccd != chemistry.user_ccd:
+        if runtime_ctx.nonstandard_residues.custom_ccd != chemistry.user_ccd:
             raise ValueError("Declared source USER_CCD changed before consumption")
-        conditions = global_config.input_factory.project_conditions(
+        conditions = runtime_ctx.input_factory.project_conditions(
             source.artifact.assembly, {name: len(proto.sequence) for name, proto in protomers.items()},
         )
         actual = tuple((value.value.first.as_triple(), value.value.second.as_triple(), value.required, value.value.order)
