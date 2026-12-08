@@ -15,6 +15,7 @@ from astrolabe.core.cyclization import (
     resolve_cyclization_bonds,
     resolve_cyclization_bond_specs,
 )
+from astrolabe.evaluators.scores import ScoreArtifacts, Scores
 from astrolabe.losses.cyclic_closure import (
     cyclic_all_bonds_within_error,
     cyclic_closure_norm,
@@ -54,12 +55,15 @@ def _context(path: Path | None, *, atom: str = "C", extra_bond: bool = False):
             "order": "single",
             "target_distance": 1.54,
         })
-    global_config.init_const("protomers", {"A": SimpleNamespace(sequence="AAAA")})
-    global_config.init_const("cyclization", {
+    global_config.design_state.protomers = {"A": SimpleNamespace(sequence="AAAA")}
+    global_config.input_factory.cyclization = {
         "bonds": bonds,
         "encoding": {"scope": "head_to_tail_only" if extra_bond else "all_bonds"},
-    })
-    return SimpleNamespace(names=["A"], complex_paths={} if path is None else {"A": path})
+    }
+    return Scores(
+        names=["A"],
+        artifacts=ScoreArtifacts(structures={} if path is None else {"A": path}),
+    )
 
 
 def test_publication_endpoint_includes_bonds_omitted_from_encoding(tmp_path):

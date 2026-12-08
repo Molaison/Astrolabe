@@ -238,7 +238,7 @@ def test_pipeline_cleanup_failure_retains_raw_and_original_science_error(
             raise OSError("cleanup failure")
 
     def initialize(args):
-        global_config.init_const("mutators", {"fixture": Resource()})
+        global_config.components.mutators = {"fixture": Resource()}
         return object(), SimpleNamespace(current_evaluator="fixture"), {}
 
     def optimize(*args, **kwargs):

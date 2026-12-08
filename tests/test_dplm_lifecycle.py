@@ -81,7 +81,7 @@ def test_run_pipeline_shutdowns_mutators_before_raw_cleanup(
     })
 
     def _fake_initialize_pipeline_components(_args):
-        global_config.init_const("mutators", {"dplm": _FakeMutator()})
+        global_config.components.mutators = {"dplm": _FakeMutator()}
         return object(), SimpleNamespace(current_evaluator="fake_evaluator"), {}
 
     global_config.reset()

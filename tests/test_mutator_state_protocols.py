@@ -22,9 +22,7 @@ BINDING = {"assets": "frozen-test-assets", "inputs": "native-input-identity"}
 @pytest.fixture(autouse=True)
 def runtime(tmp_path):
     global_config.reset()
-    global_config.init_const("out_dir", tmp_path)
-    global_config.init_const("is_debug", False)
-    global_config.init_const("segments", {})
+    global_config.runtime_resources.out_dir = tmp_path
     yield
     global_config.reset()
 

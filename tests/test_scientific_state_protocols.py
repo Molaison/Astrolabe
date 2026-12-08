@@ -12,22 +12,25 @@ from astrolabe.design.legacy import LegacyContext, UnsupportedLegacyState
 from astrolabe.design.native_support import LazyNativeOwner
 from astrolabe.design.store import DataStore
 from astrolabe.design.types import key_for
+from astrolabe.evaluators.scores import Scores
+from astrolabe.losses.utils import LossRegistry
+
+
 @pytest.fixture(autouse=True)
 def run_store():
     global_config.reset()
-    for name in ("segments", "protomers", "mutable_protomers", "named_files"):
-        global_config.init_const(name, {})
-    global_config.init_const("segment_manager", SegmentManager())
+    global_config.design_state.segment_manager = SegmentManager()
     yield
     global_config.reset()
 
 
 def shared_graph():
-    global_config.protomers["A"] = Protomer("A", "AC", "p")
-    shared = global_config.segments["A_1"]
-    global_config.segments["shared"] = shared
-    global_config.protomers["B"] = Protomer("B", "shared", "p")
-    return shared, global_config.segment_manager
+    design = global_config.design_state
+    design.protomers["A"] = Protomer("A", "AC", "p")
+    shared = design.segments["A_1"]
+    design.segments["shared"] = shared
+    design.protomers["B"] = Protomer("B", "shared", "p")
+    return shared, design.segment_manager
 
 
 def test_restore_preserves_shared_preupdate_state_and_rejection_rng():
@@ -51,7 +54,7 @@ def test_restore_preserves_shared_preupdate_state_and_rejection_rng():
     manager.finish_pre_update_step(accepted=False)
     assert np.random.random() == expected_next
     assert (shared.sequence, shared.mutations) == baseline
-    assert global_config.segments["shared"] is shared
+    assert global_config.design_state.segments["shared"] is shared
     assert len(manager.unique_segments) == 1
 
 
@@ -72,7 +75,7 @@ def test_invalid_restore_does_not_apply_an_earlier_part_of_snapshot():
     with pytest.raises(OSError, match="snapshot decoding"):
         context.restore_state(broken)
     assert shared.sequence == "GG"
-    assert global_config.protomers["A"].name == "A"
+    assert global_config.design_state.protomers["A"].name == "A"
 
 
 def test_old_context_and_snapshot_cannot_write_a_new_run():
@@ -81,7 +84,7 @@ def test_old_context_and_snapshot_cannot_write_a_new_run():
     context = LegacyContext()
     snapshot = context.capture_state()
     global_config.reset()
-    assert old.get_const("segments")["A_1"] is shared
+    assert old.design_state.segments["A_1"] is shared
     with pytest.raises(RuntimeError, match="not the active run"):
         context.restore_state(snapshot)
     with pytest.raises(RuntimeError, match="not the active run"):
@@ -127,19 +130,22 @@ def test_pipeline_partial_initialization_cannot_repeat(monkeypatch):
 
 def test_score_binding_tracks_parameter_change_and_rejects_cross_run():
     from astrolabe.losses.base import LossEngine
+    registry = LossRegistry()
+
+    @registry.register("metric", result_scope="aggregate", unit="dimensionless")
+    def metric(eval_result, scale):
+        return scale
+
     engine = LossEngine({"loss_terms": {}}, validate_config=False)
-    engine.loss_specs = {"metric": ("metric", lambda result, scale: scale, {"scale": 1})}
-    scores = SimpleHashableScores()
+    engine.registry = registry
+    engine.loss_specs = {"metric": ("metric", metric, {"scale": 1})}
+    scores = Scores(names=["A"])
     assert engine._extract_scores_with_registry(scores)[1]["metric"] == 1
     engine.loss_specs["metric"][2]["scale"] = 2
     assert engine._extract_scores_with_registry(scores)[1]["metric"] == 2
     global_config.reset()
     with pytest.raises(RuntimeError, match="not the active run"):
         engine._extract_scores_with_registry(scores)
-
-
-class SimpleHashableScores:
-    names = ("A",)
 
 
 def test_nested_validation_cannot_inherit_input_proof_from_old_revision(monkeypatch):
@@ -152,9 +158,12 @@ def test_nested_validation_cannot_inherit_input_proof_from_old_revision(monkeypa
     monkeypatch.setattr(module, "validate_task_config", task_validator)
     cfg = OmegaConf.create({
         "seed": 17, "steps": 2,
-        "evaluator": {"evaluator_terms": {"first": {"_type": "sequence"}}},
-        "mutator": {"mutator_terms": {"m": {"_type": "mcmc"}}},
-        "stages": {"default": {"evaluator": "first", "mutators": ["m"],
+        "evaluator": {"evaluator_terms": {}},
+        "mutator": {
+            "MCMC": {"mutation_method": "frequency_adjusted", "select_positions": "plddt"},
+            "mutator_terms": {"m": {"_type": "mcmc"}},
+        },
+        "stages": {"default": {"evaluator": [], "mutators": ["m"],
                                "weighted_score_expression": "0", "mutation_num": 1}},
     })
     with module.startup_validation_scope(cfg, require_inputs=True):
