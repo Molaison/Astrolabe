@@ -31,24 +31,24 @@ from astrolabe.design.types import (
     key_for,
     manifest,
 )
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import Scores
 
 
 @pytest.fixture(autouse=True)
 def clean_legacy_globals():
     global_config.reset()
-    global_config.init_const("segments", {})
-    global_config.init_const("protomers", {})
-    global_config.init_const("mutable_protomers", {})
-    global_config.init_const("named_files", {})
-    global_config.init_const("segment_manager", SegmentManager())
+    global_config.design_state.segments = {}
+    global_config.design_state.protomers = {}
+    global_config.design_state.mutable_protomers = {}
+    global_config.initializer_state.named_files = {}
+    global_config.design_state.segment_manager = SegmentManager()
     yield
     global_config.reset()
 
 
 def add_protomer(name: str, statement: str, kind: str = "p"):
     protomer = Protomer(name, statement, kind)
-    global_config.protomers[name] = protomer
+    global_config.design_state.protomers[name] = protomer
     return protomer
 
 
@@ -68,7 +68,7 @@ def test_molecule_ptm_fixed_locks_and_chemical_metadata_survive_round_trip():
     rna = add_protomer("R", "AU", "r")
     dna = add_protomer("D", "AC", "d")
     ligand = add_protomer("L", "CCO", "s")
-    protein_segment = global_config.segments[protein.components[0]]
+    protein_segment = global_config.design_state.segments[protein.components[0]]
     protein_segment.ptm_dict = {1: "PHOS"}
     protein.add_locked_positions([0])
     data = DataStore()
@@ -105,10 +105,10 @@ def test_molecule_ptm_fixed_locks_and_chemical_metadata_survive_round_trip():
     # The same Candidate assignments restore the mutable global state exactly.
     context = LegacyContext()
     context.apply_candidate(translation.candidate, translation=translation, data=data)
-    assert global_config.segments[protein.components[0]].sequence == "AC"
-    assert global_config.segments[protein.components[0]].ptm_dict == {1: "PHOS"}
-    assert global_config.segments[rna.components[0]].type.name == "RNA"
-    assert global_config.segments[dna.components[0]].type.name == "DNA"
+    assert global_config.design_state.segments[protein.components[0]].sequence == "AC"
+    assert global_config.design_state.segments[protein.components[0]].ptm_dict == {1: "PHOS"}
+    assert global_config.design_state.segments[rna.components[0]].type.name == "RNA"
+    assert global_config.design_state.segments[dna.components[0]].type.name == "DNA"
 
 
 
@@ -126,9 +126,9 @@ def test_activation_rolls_back_after_exception_and_serializes_global_owner():
 
     with pytest.raises(RuntimeError, match="synthetic failure"):
         with context.activate(proposed, translation=translation, data=data):
-            assert global_config.segments["A_1"].sequence == "GG"
+            assert global_config.design_state.segments["A_1"].sequence == "GG"
             raise RuntimeError("synthetic failure")
-    assert global_config.segments["A_1"].sequence == "AC"
+    assert global_config.design_state.segments["A_1"].sequence == "AC"
 
     assert design_legacy._LEGACY_OWNER is design_runtime._SCIENTIFIC_OWNER
     entered = threading.Event()
@@ -219,18 +219,33 @@ def test_variable_edit_invalidates_each_coupled_assembly_only():
 
 def test_mixed_nonfinite_array_keeps_repeated_chain_axes_and_raw_snapshot():
     add_protomer("A", "AC")
-    shared = global_config.segments["A_1"]
-    global_config.segments["shared"] = shared
+    shared = global_config.design_state.segments["A_1"]
+    global_config.design_state.segments["shared"] = shared
     add_protomer("B", "shared")
     data = DataStore()
     translation = translate_legacy_state(assemblies=("AAB",), data=data)
     raw = np.asarray([0.91, np.nan, 0.73, 0.82, 0.67, 0.94], dtype=np.float32)
     original = raw.copy()
-    scores = StandardScores(
+    scores = Scores(
         names=["AAB"],
         plddt={"AAB": [raw]},
         complex_paths={},
     )
+    quantity = "legacy.Scores.per_residue.plddt.AAB.view_0"
+    unlabelled = standard_scores_to_evidence(
+        scores, translation.system, translation.candidate, data
+    )
+    unlabelled_measurement = next(item for item in unlabelled.measurements if item.quantity == quantity)
+    assert unlabelled_measurement.axes[0].kind == "unmapped_position"
+    unlabelled_map = data.get(
+        unlabelled_measurement.axes[0].index_map, JSONCodec("astrolabe.legacy.index-map/v1")
+    )
+    assert unlabelled_map["labels"] is None
+
+    # Confidence axes require producer-declared physical chain/residue labels.
+    scores.residue_order = {"AAB": (
+        ("A", 1), ("A", 2), ("B", 1), ("B", 2), ("C", 1), ("C", 2),
+    )}
 
     evidence = standard_scores_to_evidence(
         scores,
@@ -241,7 +256,7 @@ def test_mixed_nonfinite_array_keeps_repeated_chain_axes_and_raw_snapshot():
     measurement = next(
         item
         for item in evidence.measurements
-        if ".plddt.AAB.prediction_0" in item.quantity
+        if item.quantity == quantity
     )
     values = data.get(measurement.values, ArrayCodec())
     mask = data.get(measurement.valid_mask, ArrayCodec())
@@ -259,7 +274,8 @@ def test_mixed_nonfinite_array_keeps_repeated_chain_axes_and_raw_snapshot():
         np.asarray([True, False, True, True, True, True]),
     )
     assert measurement.axes[0].kind == "residue"
-    assert [entry["chain"] for entry in index_map["entries"]] == [
+    assert index_map["schema"] == "astrolabe.score.native-axis/v1"
+    assert [entry["chain"] for entry in index_map["labels"]] == [
         "A",
         "A",
         "B",
@@ -267,20 +283,20 @@ def test_mixed_nonfinite_array_keeps_repeated_chain_axes_and_raw_snapshot():
         "C",
         "C",
     ]
-    assert {
-        entry["occurrence"] for entry in index_map["entries"][:2]
-    } == {index_map["entries"][0]["occurrence"]}
-    first_copy, second_copy, third_copy = (
-        index_map["entries"][index] for index in (0, 2, 4)
+    assert [entry["position"] for entry in index_map["labels"]] == [1, 2, 1, 2, 1, 2]
+    first_copy, second_copy, third_copy = translation.system.occurrences
+    assert [copy.chain for copy in (first_copy, second_copy, third_copy)] == ["A", "B", "C"]
+    assert measurement.subjects[0].occurrences == (
+        first_copy.identity, second_copy.identity, third_copy.identity,
     )
-    assert first_copy["occurrence"] != second_copy["occurrence"]
-    assert first_copy["variable"] == second_copy["variable"]
-    assert second_copy["variable"] == third_copy["variable"]
+    assert first_copy.identity != second_copy.identity
+    assert first_copy.variable == second_copy.variable
+    assert second_copy.variable == third_copy.variable
     assert len(
         {
-            first_copy["occurrence"],
-            second_copy["occurrence"],
-            third_copy["occurrence"],
+            first_copy.identity,
+            second_copy.identity,
+            third_copy.identity,
         }
     ) == 3
     np.testing.assert_array_equal(raw, original)

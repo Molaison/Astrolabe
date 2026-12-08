@@ -12,7 +12,8 @@ import run
 from astrolabe.core import global_config
 from astrolabe.core.folding_input import Input, ProteinChain
 from astrolabe.evaluators.evidence import attach_evaluation_records, observe_evaluation_inputs
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.contract import CoreEvaluation
+from astrolabe.evaluators.scores import Scores
 from astrolabe.execution_audit import EvaluationJournal, write_execution_audit
 
 
@@ -28,15 +29,15 @@ def _input(name="A"):
 
 
 def _scores(name="A"):
-    return StandardScores(names=[name], plddt={name: [0.75]}, complex_paths={name: Path(f"{name}.pdb")})
+    return Scores(names=[name], plddt={name: [0.75]}, complex_paths={name: Path(f"{name}.pdb")})
 
 
 def _journal(tmp_path):
     journal = EvaluationJournal(str(tmp_path))
-    global_config.init_const("evaluation_journal", journal)
-    global_config.init_const("stage_manager", SimpleNamespace(
+    global_config.components.evaluation_journal = journal
+    global_config.components.stage_manager = SimpleNamespace(
         current_stage="source", transition_consistency_gate_context=SimpleNamespace(target_stage="target")
-    ))
+    )
     return journal
 
 
@@ -47,6 +48,11 @@ def test_dispatch_preserves_caller_inputs_rng_and_requested_stage(tmp_path):
 
     class Backend:
         alias = "ObservedBackend"
+
+        def evaluate_core(self, request):
+            return CoreEvaluation(
+                request.request_id, self.evaluate(request.inputs, request.runtime_config), (), ()
+            )
 
         def evaluate(self, outgoing, runtime):
             calls.append(outgoing)
@@ -103,6 +109,11 @@ def test_observer_failure_never_changes_completed_backend_result(tmp_path, monke
     calls = []
 
     class Backend:
+        def evaluate_core(self, request):
+            return CoreEvaluation(
+                request.request_id, self.evaluate(request.inputs, request.runtime_config), (), ()
+            )
+
         def evaluate(self, outgoing, runtime):
             calls.append("called")
             return result
@@ -135,6 +146,11 @@ def test_cached_origin_is_explicit_and_never_relabelled_a_fresh_prediction(tmp_p
         alias = "backend"
         def debug_cache_identity(self):
             return {"fixture": "stateless/v1"}
+
+        def evaluate_core(self, request):
+            return CoreEvaluation(
+                request.request_id, self.evaluate(request.inputs, request.runtime_config), (), ()
+            )
 
         def evaluate(self, outgoing, runtime):
             calls.append("predicted")

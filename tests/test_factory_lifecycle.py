@@ -42,7 +42,7 @@ def invoke(family, names, factory, tmp_path, monkeypatch, owner=None):
         return mutator_base.build_mutators(OmegaConf.create({"mutator_terms": terms}), tmp_path, resource_owner=owner)
     monkeypatch.setattr(StructureProcessorRegistry, "get", lambda name, *, options: factory)
     initialize_predockers(OmegaConf.create({"predocker_terms": terms}), resource_owner=owner)
-    return global_config.predockers
+    return global_config.components.predockers
 
 
 @pytest.mark.parametrize("family", ["evaluator", "mutator", "predocker"])
@@ -63,7 +63,7 @@ def test_factory_failure_cleans_unique_objects_and_preserves_original(family, tm
     assert (error.value.__cause__ if family == "evaluator" else error.value) is original
     assert events == ["shared", "interrupt", "last"]
     if family == "predocker":
-        assert global_config.predockers == {}
+        assert global_config.components.predockers == {}
 
 
 def test_mutator_validation_failure_also_cleans_just_constructed(tmp_path, monkeypatch):

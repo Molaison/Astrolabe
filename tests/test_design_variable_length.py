@@ -23,9 +23,7 @@ from astrolabe.mutators.rfd4_types import ChainSpec, GeneratedStructure, Generat
 @pytest.fixture(autouse=True)
 def clean_globals():
     global_config.reset()
-    for name in ("segments", "protomers", "mutable_protomers", "named_files"):
-        global_config.init_const(name, {})
-    global_config.init_const("segment_manager", SegmentManager())
+    global_config.design_state.segment_manager = SegmentManager()
     yield
     global_config.reset()
 
@@ -33,14 +31,14 @@ def clean_globals():
 def state(*, bounds=(2, 8)):
     protein = Protomer("A", "ACDE", "p")
     ligand = Protomer("L", "+CFF", "c")
-    global_config.protomers.update(A=protein, L=ligand)
-    global_config.mutable_protomers.update(A=protein)
-    segment = global_config.segments["A_1"]
+    global_config.design_state.protomers.update(A=protein, L=ligand)
+    global_config.design_state.mutable_protomers.update(A=protein)
+    segment = global_config.design_state.segments["A_1"]
     segment.length_bounds = bounds
     data, context = DataStore(), LegacyContext()
     translation = context.capture_candidate(assemblies=("AL",), data=data)
     return SimpleNamespace(protein=protein, segment=segment, data=data, context=context,
-                           translation=translation, manager=global_config.segment_manager)
+                           translation=translation, manager=global_config.design_state.segment_manager)
 
 
 def edit(s, sequence, *, base=None):
@@ -93,7 +91,7 @@ def test_translation_rejects_unsupported_variable_topology(boundary):
     elif boundary == "repeat":
         assemblies = ("AAL",)
     elif boundary == "smiles":
-        global_config.segments["L_1"].type = ProtomerTypes.SMILES
+        global_config.design_state.segments["L_1"].type = ProtomerTypes.SMILES
     with pytest.raises(UnsupportedLegacyState):
         translate_legacy_state(assemblies=assemblies, data=s.data)
 
@@ -197,10 +195,10 @@ def test_rfd4_generated_evaluator_grow_accept_shrink_reject_next_accepted_input(
         previous = capture(s)
         runtime = {"step": step, "seed": 17}
         if step == 2:
-            prepared = mutator.prepare_native_mutation(global_config.mutable_protomers, accepted_scores, runtime)
-            result = mutator.mutate_prepared(prepared, global_config.mutable_protomers, accepted_scores, runtime)
+            prepared = mutator.prepare_native_mutation(global_config.design_state.mutable_protomers, accepted_scores, runtime)
+            result = mutator.mutate_prepared(prepared, global_config.design_state.mutable_protomers, accepted_scores, runtime)
         else:
-            result = mutator.mutate(global_config.mutable_protomers, accepted_scores, runtime)
+            result = mutator.mutate(global_config.design_state.mutable_protomers, accepted_scores, runtime)
         assert isinstance(result, GenerationResult)
         assert result.chains[0].sequence == accepted_sequence
         assert s.segment.pending_sequence == sequence

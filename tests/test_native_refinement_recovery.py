@@ -33,7 +33,7 @@ from astrolabe.design.native_scores import restore_scores
 from astrolabe.design.runtime import ContractConflict, OutcomeUnknown, Runtime
 from astrolabe.design.store import DataStore, design_codec
 from astrolabe.design.types import Blob, History, Key, key_for
-from astrolabe.evaluators.utils import StandardScores
+from astrolabe.evaluators.scores import ScoreOrigin, Scores
 from astrolabe.model_execution import capture_random_state
 
 
@@ -128,18 +128,19 @@ def _case(
     recorder: Recorder | None = None,
     *,
     max_evaluations: int = 2,
+    proposal_sequences: tuple[str, ...] | None = None,
 ) -> Case:
     recorder = recorder or Recorder(calls=[], loads=[])
     global_config.reset()
-    global_config.init_const("segments", {})
-    global_config.init_const("protomers", {})
-    global_config.init_const("mutable_protomers", {})
-    global_config.init_const("named_files", {})
-    global_config.init_const("segment_manager", SegmentManager())
+    global_config.design_state.segments = {}
+    global_config.design_state.protomers = {}
+    global_config.design_state.mutable_protomers = {}
+    global_config.initializer_state.named_files = {}
+    global_config.design_state.segment_manager = SegmentManager()
 
     protomer = Protomer("A", "AC@shared", "p")
-    global_config.protomers["A"] = protomer
-    global_config.mutable_protomers["A"] = protomer
+    global_config.design_state.protomers["A"] = protomer
+    global_config.design_state.mutable_protomers["A"] = protomer
 
     output = root / "output"
     framework = root / "framework"
@@ -183,8 +184,11 @@ def _case(
             output=str(output),
             score=float(np.asarray(scores.plddt["A"][0]).mean()),
         )
-        segment = global_config.segments[protomer.components[0]]
-        segment.sequence = "GC" if step % 2 else "GU"
+        segment = global_config.design_state.segments[protomer.components[0]]
+        segment.sequence = (
+            proposal_sequences[step - 1]
+            if proposal_sequences is not None else ("GC" if step % 2 else "GU")
+        )
         captured = context.capture_candidate(
             assemblies=("A",),
             state=translation.state,
@@ -218,8 +222,14 @@ def _case(
         structure.write_text(f"data_{proposal_id}\n# {_label(candidate)}\n")
         base = np.float32(0.25 + value[1] / 100.0)
         plddt = np.asarray([base, base + np.float32(0.25)], dtype=np.float32)
-        return StandardScores(
+        return Scores(
             names=["A"],
+            # The fake producer identifies each publication deterministically
+            # so independent baseline/recovery runs compare the full snapshot.
+            origins={"A": ScoreOrigin(
+                producer="fake-fold", request_id=f"evaluate/{proposal_id}",
+                publication_id=f"fake-fold/{seed}/{proposal_id}",
+            )},
             plddt={"A": [plddt]},
             complex_paths={"A": structure},
             per_proto_scores={"A": [plddt.astype(np.float64)]},
@@ -229,10 +239,10 @@ def _case(
     def measure(candidate, scores, job):
         value = np.asarray(scores.plddt["A"][0], dtype=np.float32)
         expected = _label(candidate)
-        active_protomer = global_config.protomers["A"]
-        primary = global_config.segments[active_protomer.components[0]]
-        shared = global_config.segments["shared"]
-        assert global_config.mutable_protomers["A"] is active_protomer
+        active_protomer = global_config.design_state.protomers["A"]
+        primary = global_config.design_state.segments[active_protomer.components[0]]
+        shared = global_config.design_state.segments["shared"]
+        assert global_config.design_state.mutable_protomers["A"] is active_protomer
         assert shared is primary
         assert active_protomer.mutated_sequence == expected
         assert shared.mutated_sequence == expected
@@ -419,7 +429,7 @@ def _mixed_pipeline_prefix(case: Case):
         quota_mode="attempts",
         expansion="round_robin",
         proposal_batch_size=2,
-        evaluation_width=1,
+        evaluation_width=2,
         pipeline=True,
         immediate_evaluation=False,
         cap_error=True,
@@ -448,7 +458,7 @@ def _mixed_pipeline_prefix(case: Case):
     state = policy.tell(state, perform(2, proposals))
 
     evaluation = policy.ask(state)
-    assert tuple(job.identity for job in evaluation.jobs) == ("evaluate/1",)
+    assert tuple(job.identity for job in evaluation.jobs) == ("evaluate/1", "evaluate/2")
     state = policy.admit(state, evaluation)
     deferred_evaluation = replace(evaluation, wait="none")
     state = policy.tell(state, perform(3, deferred_evaluation))
@@ -468,8 +478,9 @@ def _mixed_pipeline_prefix(case: Case):
         for entry in buffer
     ) == (
         ("evaluate/1", 0),
-        ("propose/3", 1),
-        ("propose/4", 2),
+        ("evaluate/2", 1),
+        ("propose/3", 2),
+        ("propose/4", 3),
     )
     assert {
         entry.origin_action for entry in buffer
@@ -481,17 +492,16 @@ def _mixed_pipeline_prefix(case: Case):
         replace(deferred_proposals, wait="all")
     )
 
-    evaluation_terminal = buffer[0].terminal
-    owner._save_terminal_buffer(buffer[1:])
+    # Refill now requires the entire ready batch to be dispatched. Deliver
+    # both evaluations and proposal 3, leaving proposal 4 buffered while its
+    # sibling's newly queued evaluation performs fresh RNG-consuming work.
+    owner._save_terminal_buffer(buffer[3:])
     state = policy.tell(
-        state,
-        BranchEvent((evaluation_terminal,)),
+        state, BranchEvent(tuple(entry.terminal for entry in buffer[:3]))
     )
     assert tuple(job.identity for job in state.pending) == ()
-    assert tuple(job.identity for job in state.batch) == (
-        "propose/3",
-        "propose/4",
-    )
+    assert tuple(job.identity for job in state.queued) == ("evaluate/3",)
+    assert tuple(job.identity for job in state.batch) == ("propose/4",)
     return owner, policy, state, empty
 
 
@@ -552,14 +562,14 @@ def _branching_state_semantics(state) -> tuple:
 def test_mixed_outstanding_collection_does_not_rewind_rng(
     tmp_path: Path,
 ):
-    mixed_case = _case(tmp_path / "mixed", max_evaluations=6)
+    sequences = ("GC", "GU", "GD", "GC")
+    mixed_case = _case(tmp_path / "mixed", max_evaluations=6, proposal_sequences=sequences)
     mixed_owner, mixed_policy, mixed_state, mixed_empty = _mixed_pipeline_prefix(
         mixed_case
     )
     action = mixed_policy.ask(mixed_state)
-    assert tuple(job.identity for job in action.jobs) == ("evaluate/2",)
+    assert tuple(job.identity for job in action.jobs) == ("evaluate/3",)
     assert tuple(job.identity for job in action.state.batch) == (
-        "propose/3",
         "propose/4",
     )
     mixed_state = mixed_policy.admit(mixed_state, action)
@@ -603,7 +613,7 @@ def test_mixed_outstanding_collection_does_not_rewind_rng(
     mixed_owner.shutdown()
     mixed_case.close()
 
-    sequential_case = _case(tmp_path / "sequential", max_evaluations=6)
+    sequential_case = _case(tmp_path / "sequential", max_evaluations=6, proposal_sequences=sequences)
     sequential_owner, sequential_policy, sequential_state, sequential_empty = (
         _mixed_pipeline_prefix(sequential_case)
     )
@@ -617,11 +627,11 @@ def test_mixed_outstanding_collection_does_not_rewind_rng(
         )
     assert tuple(
         terminal.job.identity for terminal in collected.terminals
-    ) == ("propose/3", "propose/4")
+    ) == ("propose/4",)
     sequential_state = sequential_policy.tell(sequential_state, collected)
 
     action = sequential_policy.ask(sequential_state)
-    assert tuple(job.identity for job in action.jobs) == ("evaluate/2",)
+    assert tuple(job.identity for job in action.jobs) == ("evaluate/3",)
     sequential_state = sequential_policy.admit(sequential_state, action)
     with sequential_case.runtime.bind(
         "sequential-control/5",
@@ -651,8 +661,8 @@ def test_mixed_outstanding_collection_does_not_rewind_rng(
     assert mixed_calls == sequential_calls
     assert mixed_attempts == sequential_attempts
     assert sum(call[0] == "propose" for call in mixed_calls) == 4
-    assert sum(call[0] == "evaluate" for call in mixed_calls) == 3
-    assert sum(call[0] == "measure" for call in mixed_calls) == 3
+    assert sum(call[0] == "evaluate" for call in mixed_calls) == 4
+    assert sum(call[0] == "measure" for call in mixed_calls) == 4
     assert {
         named_round
         for named_round, _, status in mixed_attempts
@@ -671,6 +681,9 @@ def test_mixed_outstanding_collection_does_not_rewind_rng(
         "native-refinement/evaluate/2/prediction",
         "native-refinement/evaluate/2/score",
         "native-refinement/evaluate/2/measurement",
+        "native-refinement/evaluate/3/prediction",
+        "native-refinement/evaluate/3/score",
+        "native-refinement/evaluate/3/measurement",
     }
 
 
@@ -740,7 +753,7 @@ def _extended_score_spec(case: Case):
             candidate_scores=scores.candidate_scores,
             posthoc_metric=scores.posthoc_metric,
         )
-        segment = global_config.segments["shared"]
+        segment = global_config.design_state.segments["shared"]
         segment.sequence = "GC" if step == 1 else "GD"
         captured = case.spec.context.capture_candidate(
             assemblies=("A",),
