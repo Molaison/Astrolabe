@@ -131,11 +131,11 @@ def validate_trajectory_recovery(cfg, stages, mutator_terms, evaluator_terms):
     if batch is None:
         try:
             from astrolabe.mutator_config import ordinary_mutation_mode
-            from astrolabe.mutators import trajectory_proposal
+            from astrolabe.mutators import proposal_batch
         except ImportError as error:
             raise ValueError("ordinary trajectory recovery requires the prepared ordinary Mutator owner") from error
 
-        if (not hasattr(trajectory_proposal, "OrdinaryProposalBinding")
+        if (not hasattr(proposal_batch, "OrdinaryProposalBinding")
                 or ordinary_mutation_mode(cfg["mutator"]) != "auto"):
             raise ValueError("ordinary trajectory recovery requires the prepared ordinary Mutator owner")
     if cfg.get("explicit_core") is not None or cfg.get("search") is not None:
@@ -643,7 +643,7 @@ class DurableTrajectory:
 
     def ordinary_proposal(self, binding, prepared, scores, mutator, produce):
         """Freeze one already prepared alias request, then hand its reply to the original apply."""
-        from astrolabe.mutators.trajectory_proposal import OrdinaryProposalComputation
+        from astrolabe.mutators.proposal_batch import OrdinaryProposalComputation
         from astrolabe.mutation_budget import current_mutation_count
         from astrolabe.proposal_input_files import file_stamp, observe_proposal_input_files
         from .native_scores import snapshot_scores

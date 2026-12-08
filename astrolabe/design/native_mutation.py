@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from astrolabe.mutators.base import Mutator
     from .proposal_rejection import ProposalInfeasible
     from .continuation import TransportWait
-    from astrolabe.mutators.trajectory_proposal import OrdinaryMutationProposals
+    from astrolabe.mutators.proposal_batch import OrdinaryMutationProposals
 from astrolabe.evaluators.scores import Scores
 from astrolabe.mutators.utils import build_mutator_runtime_config
 from astrolabe.utils.base import (

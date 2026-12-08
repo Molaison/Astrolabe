@@ -3025,7 +3025,7 @@ def _run_pipeline(cfg, *, explicit_core=None) -> None:
                 from astrolabe.mutator_config import ordinary_mutation_mode
 
                 if ordinary_mutation_mode(args.mutator) == "auto":
-                    from astrolabe.mutators.trajectory_proposal import OrdinaryMutationProposals
+                    from astrolabe.mutators.proposal_batch import OrdinaryMutationProposals
 
                     global_config.components.ordinary_mutation_proposals = OrdinaryMutationProposals()
             # Retain an eligible parent evaluation for selectors in later stages.
