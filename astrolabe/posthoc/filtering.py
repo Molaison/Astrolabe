@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from omegaconf import OmegaConf
-from astrolabe.evaluation_metric_reference import score_function
+from astrolabe.evaluators.evaluation_metric_reference import score_function
 from astrolabe.config.expression_typecheck import (
     ANY, BOOLEAN, ExpressionChecker, ExpressionContract, ExpressionTypeError,
     FunctionSpec, expression_source, parse_expression,

@@ -265,7 +265,7 @@ def _repo_source_manifest(repo: Path) -> dict[str, str]:
 def _execution_source_manifest() -> dict[str, str]:
     paths = (
         Path(__file__).resolve(),
-        ROOT / "astrolabe" / "model_daemon.py",
+        ROOT / "astrolabe" / "runtime" / "model_daemon.py",
         ROOT / "astrolabe" / "model_execution.py",
         ROOT / "astrolabe" / "mutators" / "na_mpnn.py",
         ROOT / "astrolabe" / "mutators" / "wrappers" / "na_mpnn_runner.py",
@@ -754,7 +754,7 @@ def daemon_factory(settings: Mapping[str, Any]) -> _AuditedResidentHandler:
 
 
 def _audited_daemon_runner_class():
-    from astrolabe.model_daemon import DaemonSpec, OwnedModelDaemon
+    from astrolabe.runtime.model_daemon import DaemonSpec, OwnedModelDaemon
     from astrolabe.mutators.wrappers.na_mpnn_runner import NAMPNNRunner
 
     class AuditedDaemonRunner(NAMPNNRunner):

@@ -10,7 +10,7 @@ import select
 import sys
 import time
 
-from astrolabe.model_daemon import DaemonStartupError, RequestOutcomeUnknown
+from astrolabe.runtime.model_daemon import DaemonStartupError, RequestOutcomeUnknown
 
 
 def positive_timeout(value, *, default=None):

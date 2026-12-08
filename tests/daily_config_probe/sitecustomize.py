@@ -27,13 +27,14 @@ STAGES = {
 }
 BOMBS = {
     "astrolabe.config.evaluator_startup": ["initialize_plan"],
-    "astrolabe.model_daemon": ["OwnedModelDaemon.__init__", "_load_factory"],
+    "astrolabe.runtime.model_daemon": ["OwnedModelDaemon.__init__", "_load_factory"],
     # CLI software catalog reads declarative RNA metadata from these modules.
     "astrolabe.evaluators.base": ["Evaluator.__init__"],
     "astrolabe.evaluators.rna": ["RnaEvaluator.__init__", "_backend_kernel"],
 }
 ALLOWED_EVALUATOR_METADATA = {
     "astrolabe.evaluators.backend_catalog",
+    "astrolabe.evaluators.evaluation_metric_reference",
     "astrolabe.evaluators.explicit_core",
     "astrolabe.evaluators.per_residue_scores",
     "astrolabe.evaluators.rna_backend_catalog",

@@ -20,7 +20,7 @@ from astrolabe.design.branching import BranchingPolicy
 from astrolabe.design.runtime import ContractConflict, OutcomeUnknown, Runtime
 from astrolabe.design.store import DataclassCodec, JSONCodec
 from astrolabe.design.types import key_for
-from astrolabe.model_daemon import (
+from astrolabe.runtime.model_daemon import (
     DaemonRequestFailed,
     RequestOutcomeUnknown,
 )

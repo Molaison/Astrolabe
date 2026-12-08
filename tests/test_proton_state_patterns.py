@@ -170,7 +170,7 @@ def _kwargs(toy):
 ])
 def test_runner_rejects_invalid_audit_response(toy, monkeypatch, damage):
     runner, _ = _runner(toy, monkeypatch, damage)
-    from astrolabe.model_daemon import RequestOutcomeUnknown
+    from astrolabe.runtime.model_daemon import RequestOutcomeUnknown
 
     with pytest.raises(RequestOutcomeUnknown, match="invalid state audit"):
         runner.score_states(**_kwargs(toy), state_patterns=["SS", "SP", "PS", "PP"])

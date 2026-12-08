@@ -33,7 +33,7 @@ import uuid
 
 PROTOCOL = "astrolabe-model-daemon/1"
 MAX_FRAME_BYTES = 8 * 1024 * 1024
-_REPO_ROOT = Path(__file__).resolve().parents[1]
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 class ModelDaemonError(RuntimeError):
@@ -291,7 +291,7 @@ def model_identity(spec: DaemonSpec, *, max_pending: int = 4) -> str:
             str(path.relative_to(_REPO_ROOT)): _content_identity(path)
             for path in (
                 _REPO_ROOT / "astrolabe/model_execution.py",
-                _REPO_ROOT / "astrolabe/model_daemon.py",
+                _REPO_ROOT / "astrolabe/runtime/model_daemon.py",
                 _REPO_ROOT / "astrolabe/runtime/admission.py",
                 _REPO_ROOT / "astrolabe/runtime/loading.py",
                 _REPO_ROOT / "astrolabe/runtime/model_pool.py",
@@ -315,7 +315,7 @@ def _provider_selected(spec: DaemonSpec) -> bool:
 def _prepare_provider_spec(spec: DaemonSpec) -> DaemonSpec:
     if not _provider_selected(spec):
         return spec
-    from astrolabe.provider_runtime import prepare_provider_spec
+    from astrolabe.runtime.provider_runtime import prepare_provider_spec
 
     prepared = prepare_provider_spec(spec)
     if not isinstance(prepared, DaemonSpec):
@@ -326,7 +326,7 @@ def _prepare_provider_spec(spec: DaemonSpec) -> DaemonSpec:
 def _activate_child_provider(spec: DaemonSpec) -> dict[str, Any] | None:
     if not _provider_selected(spec):
         return None
-    from astrolabe.provider_runtime import activate_child_provider
+    from astrolabe.runtime.provider_runtime import activate_child_provider
 
     report = activate_child_provider(spec)
     return dict(report) if isinstance(report, Mapping) else None
@@ -1518,7 +1518,7 @@ class OwnedModelDaemon:
                 self.spec.python_bin,
                 "-u",
                 "-m",
-                "astrolabe.model_daemon",
+                "astrolabe.runtime.model_daemon",
                 "child",
                 "--spec",
                 str(spec_path),

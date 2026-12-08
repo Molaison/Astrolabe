@@ -45,7 +45,7 @@ class ProviderConfig:
 
 def validate_staged_esmfold2_provider(model_name: str, options) -> None:
     """Diagnose an explicit provider request before scientific work is issued."""
-    from astrolabe.model_daemon import DaemonSpec
+    from astrolabe.runtime.model_daemon import DaemonSpec
 
     spec = DaemonSpec(
         backend="esmfold2", factory="",
@@ -75,7 +75,7 @@ def _require_esmfold2_owned_mode(environment):
 
 
 def uses_opendde_served_runner() -> bool:
-    from astrolabe.model_daemon import DaemonSpec
+    from astrolabe.runtime.model_daemon import DaemonSpec
 
     config = _provider_config(DaemonSpec(backend="opendde", factory="", settings={}))
     return config is not None and config.provider == "anthropic"
@@ -123,7 +123,7 @@ def _validate_opendde_v2_served(config, options):
 
 def validate_evaluator_provider(backend, options):
     """Reject unsupported providers and signal when OpenDDE uses the served route."""
-    from astrolabe.model_daemon import DaemonSpec
+    from astrolabe.runtime.model_daemon import DaemonSpec
 
     if backend == "esmfold2":
         from astrolabe.component_contracts import ESMFOLD2_DEFAULT_MODEL

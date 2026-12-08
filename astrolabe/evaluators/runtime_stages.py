@@ -220,7 +220,7 @@ class DirectKernel:
                 error.seed = payload_map["rng_seed"]
             raise
         if not response["ok"]:
-            from astrolabe.model_daemon import raise_request_failure
+            from astrolabe.runtime.model_daemon import raise_request_failure
             runtime = response.get("runtime") or {}
             failure = dict(response)
             failure.setdefault("runtime_request_id", runtime.get("request_id"))
@@ -231,7 +231,7 @@ class DirectKernel:
 
 def resident_engine_kernel(engine_cls, config, *, provider_request=None):
     """RF3 keeps its existing initialize/run API and scientific RNG owner."""
-    from astrolabe.provider_runtime import PROVIDER_REQUEST_KEY
+    from astrolabe.runtime.provider_runtime import PROVIDER_REQUEST_KEY
 
     loaded = []
     settings = dict(config)

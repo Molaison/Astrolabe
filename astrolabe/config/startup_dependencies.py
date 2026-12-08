@@ -20,7 +20,7 @@ import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 
-from astrolabe.evaluation_metric_reference import parse_score_expression
+from astrolabe.evaluators.evaluation_metric_reference import parse_score_expression
 
 # Verified against losses/interaction.py, interface_holes.py and
 # design_screening.py. The listed BindCraft fields all call the shared

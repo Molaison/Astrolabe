@@ -131,7 +131,7 @@ class NativeSequenceRunner:
 
     @property
     def supports_cooperative_transport(self):
-        from astrolabe.model_daemon import OwnedModelDaemon
+        from astrolabe.runtime.model_daemon import OwnedModelDaemon
         # LocalModelOwner and BorrowedOwner both enforce main-thread scientific
         # ownership, even when a borrowed owner exposes a daemon socket.
         return (isinstance(self.client.owner, OwnedModelDaemon)

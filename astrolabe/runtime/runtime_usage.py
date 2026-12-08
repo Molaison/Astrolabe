@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping
 
 from astrolabe.evaluators.backend_catalog import normalize_initializer_mode
-from astrolabe.evaluation_metric_reference import parse_score_expression
+from astrolabe.evaluators.evaluation_metric_reference import parse_score_expression
 from astrolabe.config.predocker_config import referenced_predockers
 
 
@@ -121,7 +121,7 @@ def selected_explicit_losses(task_cfg):
 
 
 def selected_losses(task_cfg):
-    from astrolabe.evaluation_metric_reference import score_expression_names
+    from astrolabe.evaluators.evaluation_metric_reference import score_expression_names
     from astrolabe.config.loss_metadata import loss_index
 
     terms = _terms(task_cfg, "loss", "loss_terms")

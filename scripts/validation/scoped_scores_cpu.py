@@ -40,7 +40,7 @@ def review_counterexamples(output, archive, source, positions):
     """
     from astrolabe.evaluators.evidence import attach_evaluation_records, observe_evaluation_inputs, resolve_evaluation_scalar
     from astrolabe.evaluators.score_snapshot import build_standard_score_snapshot
-    from astrolabe.evaluation_metric_reference import parse_score_expression
+    from astrolabe.evaluators.evaluation_metric_reference import parse_score_expression
     from astrolabe.losses.confidence import (
         _resolve_residue_level_pae_matrices, pae, pae_min, pde, plddt, target_hotspot_plddt,
     )

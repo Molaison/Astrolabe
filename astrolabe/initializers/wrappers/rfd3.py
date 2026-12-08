@@ -98,7 +98,7 @@ class RFD3Runner:
         return env
 
     def _daemon_spec(self, settings: dict[str, Any]) -> Any:
-        from astrolabe.model_daemon import DaemonSpec
+        from astrolabe.runtime.model_daemon import DaemonSpec
 
         return DaemonSpec(
             backend="rfd3",
@@ -116,7 +116,7 @@ class RFD3Runner:
             return self._daemon
         self.shutdown()
 
-        from astrolabe.model_daemon import OwnedModelDaemon
+        from astrolabe.runtime.model_daemon import OwnedModelDaemon
 
         self._daemon = OwnedModelDaemon(
             self._daemon_spec(settings),

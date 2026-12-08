@@ -17,7 +17,7 @@ from typing import Any
 import numpy as np
 from omegaconf import OmegaConf
 
-from astrolabe.model_daemon import RequestOutcomeUnknown
+from astrolabe.runtime.model_daemon import RequestOutcomeUnknown
 from astrolabe.runtime.stdio_daemon import json_line_request, positive_timeout, stop_owned_stdio_process
 
 _REQUEST_ONLY_META_KEYS = frozenset(
@@ -168,8 +168,8 @@ class RF3RunnerService:
             label="python_bin",
         )
         self.request_timeout = positive_timeout(self.base_config.get("request_timeout"), default=600.0)
-        from astrolabe.model_daemon import DaemonSpec
-        from astrolabe.provider_runtime import PROVIDER_REQUEST_KEY, prepare_provider_spec
+        from astrolabe.runtime.model_daemon import DaemonSpec
+        from astrolabe.runtime.provider_runtime import PROVIDER_REQUEST_KEY, prepare_provider_spec
 
         if os.environ.get("ROSETTAFOLD3_OPT", "").strip().lower() not in {"", "off"}:
             raise ValueError("Select RF3 exact through ASTROLABE_MODEL_PROVIDERS, not ROSETTAFOLD3_OPT")
@@ -364,7 +364,7 @@ class RF3RunnerService:
                     error=error,
                 )
             if self._exact_provider is not None:
-                from astrolabe.provider_runtime import assert_provider_attestation
+                from astrolabe.runtime.provider_runtime import assert_provider_attestation
 
                 assert_provider_attestation(self._exact_provider, execution_provider)
                 (Path(request.output_dir) / "rf3_execution_provider.json").write_text(
@@ -441,7 +441,7 @@ _RUNNER_CACHE: dict[str, RF3RunnerService] = {}
 
 def rf3_setup(config: Any) -> RF3RunnerService:
     normalized = _normalize_config(config)
-    from astrolabe.provider_runtime import PROVIDER_ENV
+    from astrolabe.runtime.provider_runtime import PROVIDER_ENV
 
     cache_key = _config_cache_key({"config": normalized, "provider": os.environ.get(PROVIDER_ENV)})
     runner = _RUNNER_CACHE.get(cache_key)

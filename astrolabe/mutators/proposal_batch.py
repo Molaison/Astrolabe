@@ -29,7 +29,7 @@ from astrolabe.design.runtime import ContractConflict, outcome_is_unknown
 from astrolabe.evaluators.scores import (
     OverallScores, PerResidueScores, ResiduePairScores, ScoreArtifacts, Scores,
 )
-from astrolabe.model_daemon import RequestOutcomeUnknown
+from astrolabe.runtime.model_daemon import RequestOutcomeUnknown
 from astrolabe.model_execution import NativeModelClient, capture_native_proposal_requests, kernel_handler
 from astrolabe.core.mutation_budget import (
     current_mutation_count, exceeded_stack_reference_budget, proposal_allocation, stack_reference_constraints,

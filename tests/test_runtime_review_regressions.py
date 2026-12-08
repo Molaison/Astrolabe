@@ -72,7 +72,7 @@ def broker_factory(tmp_path, monkeypatch):
 @pytest.fixture
 def profile_port(tmp_path, monkeypatch):
     """Exercise real certificate/client/kernel code with CPU model/lease stubs."""
-    from astrolabe import model_daemon
+    from astrolabe.runtime import model_daemon
 
     weights = tmp_path / "weights.bin"
     weights.write_bytes(b"selected-weight-contents")
@@ -287,7 +287,7 @@ def test_profile_lease_mismatch_rejects_before_model_compute(profile_port):
 
 
 def test_same_path_weight_replacement_invalidates_identity_and_old_certificate(profile_port):
-    from astrolabe import model_daemon
+    from astrolabe.runtime import model_daemon
 
     port = profile_port
     previous = model_daemon.model_identity(port.spec)

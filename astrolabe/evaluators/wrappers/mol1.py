@@ -38,7 +38,7 @@ class Mol1Runner:
         return self._client
 
     def prepare_shared_model(self, job=None):
-        from astrolabe.model_daemon import _content_identity
+        from astrolabe.runtime.model_daemon import _content_identity
         from astrolabe.model_execution import NativeModelClient
 
         if self._cleanup_pending:
@@ -122,7 +122,7 @@ class Mol1Runner:
             reply = client.request({"input_json": str(Path(input_json).resolve()), "out_dir": str(target.resolve())})
             if reply != {"output_dir": str(target.resolve()), "job": job["name"], "modelSeeds": job["modelSeeds"],
                          "model_name": self._owned_settings["model_name"]}:
-                from astrolabe.model_daemon import RequestOutcomeUnknown
+                from astrolabe.runtime.model_daemon import RequestOutcomeUnknown
 
                 raise RequestOutcomeUnknown("Mol-1 returned mismatched output identity; native request must not be replayed")
         except BaseException as error:

@@ -308,7 +308,7 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
         req_imports |= {"boltz", "pytorch_lightning"}
 
     if any(t.lower() == "opendde" for t in evaluator_types_used):
-        from astrolabe.provider_runtime import uses_opendde_served_runner
+        from astrolabe.runtime.provider_runtime import uses_opendde_served_runner
 
         opendde_defaults = (task_cfg.get("evaluator") or {}).get("opendde") or {}
         if not isinstance(opendde_defaults, dict):

@@ -383,7 +383,7 @@ def _validate_production_profile(profile, backend, settings, factory, cwd=None, 
     factory_module = factory.split(":", 1)[0]
     module_spec = importlib.util.find_spec(factory_module)
     required_source = {Path(__file__).resolve(),
-                       Path(__file__).with_name("model_daemon.py").resolve(),
+                       (Path(__file__).parent / "runtime/model_daemon.py").resolve(),
                        Path(__file__).parent / "runtime/admission.py",
                        Path(__file__).parent / "runtime/session.py"}
     if module_spec is None or not module_spec.origin:
@@ -987,7 +987,7 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
 
         with lease("cpu" if cpu_only else "gpu", "load"):
             if provider_owns_load:
-                from astrolabe.provider_runtime import load_with_model_provider
+                from astrolabe.runtime.provider_runtime import load_with_model_provider
                 # The kit sets its allocator policy before the random scope
                 # initializes CUDA and restores the model's initial RNG state.
                 (infer, metadata), provider_report = load_with_model_provider(
@@ -1173,7 +1173,7 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
                     status["state"] = "quarantined"
                 if controller is not None:
                     controller.quarantine()
-                from astrolabe.model_daemon import RequestOutcomeUnknown
+                from astrolabe.runtime.model_daemon import RequestOutcomeUnknown
 
                 if not getattr(error, "outcome_unknown", False):
                     original_error = error
@@ -1464,7 +1464,7 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
                     or "out of memory" in str(error).lower()):
                 status["state"] = "quarantined"
             traceback.print_exc(file=sys.stderr)
-            from astrolabe.model_daemon import request_failure
+            from astrolabe.runtime.model_daemon import request_failure
             runtime_request_id = request.get("runtime_request_id")
             payload_obj = request.get("payload")
             payload_map = payload_obj if isinstance(payload_obj, Mapping) else {}
@@ -1565,7 +1565,7 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
                         or "out of memory" in str(error).lower()):
                     status["state"] = "quarantined"
             traceback.print_exc(file=sys.stderr)
-            from astrolabe.model_daemon import request_failure
+            from astrolabe.runtime.model_daemon import request_failure
             runtime_request_id = request.get("runtime_request_id")
             payload_obj = request.get("payload")
             payload_map = payload_obj if isinstance(payload_obj, Mapping) else {}
@@ -1628,7 +1628,7 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
             if controller is not None and uncertain:
                 controller.quarantine()
             traceback.print_exc(file=sys.stderr)
-            from astrolabe.model_daemon import request_failure
+            from astrolabe.runtime.model_daemon import request_failure
             runtime_request_id = request.get("runtime_request_id")
             payload_obj = request.get("payload")
             payload_map = payload_obj if isinstance(payload_obj, Mapping) else {}
@@ -2066,7 +2066,7 @@ class NativeModelClient:
                     request_timeout, max_frame_bytes, socket_path, startup_timeout,
                     shutdown_timeout, max_pending, provider, resource_profile,
                     direct_payload, independent_state, poolable):
-        from astrolabe.model_daemon import (
+        from astrolabe.runtime.model_daemon import (
             DaemonSpec, LocalModelOwner, OwnedModelDaemon,
             model_identity, _prepare_provider_spec,
         )
@@ -2303,7 +2303,7 @@ class NativeModelClient:
                                   request_id=request_id, ok=response["ok"],
                                   runtime=runtime)
                 if not response["ok"]:
-                    from astrolabe.model_daemon import raise_request_failure
+                    from astrolabe.runtime.model_daemon import raise_request_failure
                     raise_request_failure(response, request_id=request_id,
                                           generation=getattr(self.owner, "generation", None))
                 _record_native_proposal_request(self, request_id, runtime)

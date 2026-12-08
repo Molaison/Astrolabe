@@ -17,7 +17,7 @@ from typing import Any, Dict, Iterable, Iterator, List, Sequence
 
 from astrolabe.mutators.runtime_stages import device_guard
 from astrolabe.core.generation import NativeGenerator
-from astrolabe.model_daemon import RequestOutcomeUnknown
+from astrolabe.runtime.model_daemon import RequestOutcomeUnknown
 from astrolabe.model_execution import record_native_proposal_receipt
 from astrolabe.runtime.stdio_daemon import json_line_request, positive_timeout, stop_owned_stdio_process
 

@@ -5,7 +5,7 @@ import os
 import random
 import pytest
 
-from astrolabe.model_daemon import (
+from astrolabe.runtime.model_daemon import (
     DaemonSpec,
     LocalModelOwner,
     RequestOutcomeUnknown,

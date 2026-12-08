@@ -541,7 +541,7 @@ def _protenix_factory(settings: dict[str, Any]) -> Callable[[dict[str, Any]], An
         from omegaconf import OmegaConf
         from astrolabe.evaluators.wrappers.protenix import ProtenixRunner, load_kit_runner
         from astrolabe.evaluators.protenix_stages import evaluator_stages
-        from astrolabe.provider_runtime import PROVIDER_REQUEST_KEY
+        from astrolabe.runtime.provider_runtime import PROVIDER_REQUEST_KEY
         import tempfile
 
         model_config = dict(clean["config"])
@@ -908,7 +908,7 @@ def _chai1_factory(settings: dict[str, Any]) -> Callable[[dict[str, Any]], Any]:
     from inspect import signature
 
     from astrolabe.model_execution import kernel_handler
-    from astrolabe.provider_runtime import PROVIDER_REQUEST_KEY
+    from astrolabe.runtime.provider_runtime import PROVIDER_REQUEST_KEY
 
     provider_request = settings.get(PROVIDER_REQUEST_KEY) or {}
     stock = provider_request.get("provider") == "anthropic"

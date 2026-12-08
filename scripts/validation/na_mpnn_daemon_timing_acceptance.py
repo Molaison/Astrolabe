@@ -438,7 +438,7 @@ def daemon_factory(settings: Mapping[str, Any]) -> TimingResidentHandler:
 
 
 def _daemon_runner_class():
-    from astrolabe.model_daemon import DaemonSpec, OwnedModelDaemon
+    from astrolabe.runtime.model_daemon import DaemonSpec, OwnedModelDaemon
     from astrolabe.mutators.wrappers.na_mpnn_runner import NAMPNNRunner
 
     class TimingDaemonRunner(NAMPNNRunner):

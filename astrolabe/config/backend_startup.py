@@ -427,7 +427,7 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
             or (kind == 'esmfold2' and (os.environ.get('ESMFOLD2_OPT') or os.environ.get('ESMFOLD2_OPT_FORCE')))
         )):
             from astrolabe.evaluators.optimized_backends import OptimizedBackendError
-            from astrolabe.provider_runtime import validate_evaluator_provider
+            from astrolabe.runtime.provider_runtime import validate_evaluator_provider
 
             try:
                 served_opendde = validate_evaluator_provider(kind, cfg)

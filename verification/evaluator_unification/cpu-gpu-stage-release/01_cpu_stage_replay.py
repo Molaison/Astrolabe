@@ -10,7 +10,7 @@ import sys
 from types import ModuleType
 import uuid
 
-import astrolabe.model_daemon as daemon
+import astrolabe.runtime.model_daemon as daemon
 import astrolabe.model_execution as execution
 from astrolabe.evaluators.af3_pipeline import evaluator_stages
 from astrolabe.evaluators.inference_pipeline import Pending, Stage

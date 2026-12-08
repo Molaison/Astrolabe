@@ -236,7 +236,7 @@ def bivalent_preview_config(cfg):
         if cfg.get("stages"):
             # Trajectory stages can select other complexes. Check the RNA
             # search's selected site even when none of those stages uses ABC.
-            from astrolabe.task_references import validate_references
+            from astrolabe.config.task_references import validate_references
 
             def fail(path, message):
                 raise ValueError(f"{path}: {message}")
@@ -545,9 +545,9 @@ def _validate_rna_af3_context(effective) -> dict[str, str]:
     import sys
     from astrolabe.component_contracts import af3_service_socket
     from astrolabe.evaluators.utils import _execution_controls
-    from astrolabe.model_daemon import DaemonSpec
+    from astrolabe.runtime.model_daemon import DaemonSpec
     from astrolabe.model_execution import execution_directory
-    from astrolabe.provider_runtime import _provider_config
+    from astrolabe.runtime.provider_runtime import _provider_config
 
     if af3_service_socket(effective.get("service_socket")):
         raise ValueError(

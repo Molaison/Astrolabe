@@ -22,7 +22,7 @@ from typing import Any, Mapping, Sequence
 
 from astrolabe.evaluators.backend_catalog import catalog_payload
 from astrolabe.cli_command_definitions import CommandRequirements, core_requirements, set_handler
-from astrolabe.model_daemon import (
+from astrolabe.runtime.model_daemon import (
     MAX_FRAME_BYTES,
     PROTOCOL,
     DaemonChildExited,

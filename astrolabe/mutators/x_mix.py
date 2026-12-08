@@ -12,7 +12,7 @@ from astrolabe.evaluators.scores import Scores
 from astrolabe.mutators.base import Mutator
 from astrolabe.mutators.capabilities import PROTEIN_ONLY, MutatorCapabilities
 from astrolabe.mutators.utils import prepare_exclude_sites
-from astrolabe.sequence_sampling import sample_sequence
+from astrolabe.core.sequence_sampling import sample_sequence
 from astrolabe.utils.constant import aa_order
 
 

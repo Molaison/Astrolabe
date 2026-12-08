@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 
-from astrolabe.evaluation_metric_reference import EvaluatorMetricReference
+from astrolabe.evaluators.evaluation_metric_reference import EvaluatorMetricReference
 from astrolabe.evaluators.evidence import ScopedScalar
 
 

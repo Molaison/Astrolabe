@@ -12,7 +12,7 @@ from shutil import copyfile
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Iterable, Literal, Mapping
 
-from astrolabe.evaluation_metric_reference import (
+from astrolabe.evaluators.evaluation_metric_reference import (
     EvaluatorMetricReference,
     EvaluatorMetricReferenceError,
     SCALAR_METRICS,

@@ -14,7 +14,7 @@ import time
 import pytest
 
 from astrolabe.evaluators.wrappers import rf3
-from astrolabe.model_daemon import RequestOutcomeUnknown
+from astrolabe.runtime.model_daemon import RequestOutcomeUnknown
 from astrolabe.runtime.stdio_daemon import json_line_request, stop_owned_stdio_process
 
 

@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from astrolabe.design.runtime import OutcomeUnknown
-from astrolabe.model_daemon import RequestOutcomeUnknown
+from astrolabe.runtime.model_daemon import RequestOutcomeUnknown
 
 
 def make_runner(tmp_path, backend, fault="disconnect"):
@@ -176,7 +176,7 @@ def test_stdio_unknown_survives_durable_reopen_and_keeps_charge(tmp_path, backen
     "protocol", "request_id", "generation", "identity", "frame", "serialization",
 ])
 def test_invalid_socket_response_retains_unknown_request_identity(tmp_path, field):
-    from astrolabe import model_daemon as transport
+    from astrolabe.runtime import model_daemon as transport
 
     path = tmp_path / "daemon.sock"
     requests = []

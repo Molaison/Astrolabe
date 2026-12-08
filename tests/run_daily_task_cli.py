@@ -147,7 +147,7 @@ def main():
     snippets = {
         "model_import": "import astrolabe.cli; import torch",
         "evaluator_factory": "import astrolabe.cli; from astrolabe.config.evaluator_startup import initialize_plan; initialize_plan([], None, None, workers=1, seed=None)",
-        "model_owner": "import astrolabe.cli; from astrolabe.model_daemon import OwnedModelDaemon; OwnedModelDaemon(None)",
+        "model_owner": "import astrolabe.cli; from astrolabe.runtime.model_daemon import OwnedModelDaemon; OwnedModelDaemon(None)",
         "evaluator_import": "import astrolabe.cli; import astrolabe.evaluators.utils",
         "child_process": "import astrolabe.cli; import subprocess; subprocess.run(['true'])",
         "output_directory": "import astrolabe.cli; import os; os.mkdir(" + repr(str(scratch / "blocked-directory")) + ")",
@@ -156,7 +156,7 @@ def main():
     expected_events = {
         "model_import": ("forbidden_import", "module", "torch"),
         "evaluator_factory": ("forbidden_factory", "target", "astrolabe.config.evaluator_startup.initialize_plan"),
-        "model_owner": ("forbidden_factory", "target", "astrolabe.model_daemon.OwnedModelDaemon.__init__"),
+        "model_owner": ("forbidden_factory", "target", "astrolabe.runtime.model_daemon.OwnedModelDaemon.__init__"),
         "evaluator_import": ("forbidden_evaluator_import", "module", "astrolabe.evaluators.utils"),
         "child_process": ("forbidden_effect", "operation", "subprocess.Popen"),
         "output_directory": ("forbidden_effect", "operation", "os.mkdir"),

@@ -334,7 +334,7 @@ def _source_identity() -> dict[str, str]:
         ROOT / "config" / "base.yaml",
         *sorted((ROOT / "config" / "components").glob("*.yaml")),
         ROOT / "astrolabe" / "model_execution.py",
-        ROOT / "astrolabe" / "model_daemon.py",
+        ROOT / "astrolabe" / "runtime" / "model_daemon.py",
         ROOT / "astrolabe" / "mutators" / "native_daemons.py",
         ROOT / "astrolabe" / "mutators" / "wrappers" / "ligandmpnn_run.py",
         ROOT / "astrolabe" / "mutators" / "wrappers" / "ligandmpnn_utils.py",

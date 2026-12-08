@@ -16,7 +16,7 @@ import time
 import pytest
 
 from astrolabe import daemon_cli
-from astrolabe.model_daemon import MAX_FRAME_BYTES, PROTOCOL
+from astrolabe.runtime.model_daemon import MAX_FRAME_BYTES, PROTOCOL
 
 
 def _write_dead_record(

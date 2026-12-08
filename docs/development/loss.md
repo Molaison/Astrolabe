@@ -9,7 +9,7 @@
 
 用户要求按组件类别、alias、复合物/物理链/残基等 identity 和 metric 引用已发布数值；简写仅在有效作用域内含义唯一时允许，有歧义则 fail fast 并列出可用完整引用。静态可知的错误在模型加载前拒绝，运行时才能确定的歧义在消费前拒绝。结构和数值引用的公共方向及动态检查边界见[跨模块引用合同](module_handoffs.md#references)。精确语法及可省略字段仍待设计，不把示意路径当成已可执行语法。
 
-当前 [`evaluation_metric_reference.py`](../../astrolabe/evaluation_metric_reference.py) 解析 `<oligomer>.<evaluator_alias>.<metric>` 形式的已发布 Evaluator 标量；[`expression_typecheck.py`](../../astrolabe/expression_typecheck.py) 对静态表达式做启动检查。标准 [`Scores`](../../astrolabe/evaluators/scores.py) 将数值分为 overall、per_residue、residue_pair，结构独立存于 artifacts。它们是扩展的现有 owner，不证明 Mutator 数值已经能按新方案被引用。
+当前 [`evaluation_metric_reference.py`](../../astrolabe/evaluators/evaluation_metric_reference.py) 解析 `<oligomer>.<evaluator_alias>.<metric>` 形式的已发布 Evaluator 标量；[`expression_typecheck.py`](../../astrolabe/expression_typecheck.py) 对静态表达式做启动检查。标准 [`Scores`](../../astrolabe/evaluators/scores.py) 将数值分为 overall、per_residue、residue_pair，结构独立存于 artifacts。它们是扩展的现有 owner，不证明 Mutator 数值已经能按新方案被引用。
 
 具体例子：[`ProtonPottsMPNNRunner`](../../astrolabe/mutators/wrappers/proton_pottsmpnn_runner.py) 返回 `selected` 和可选 `seed_energies`；[`ProtonPottsMPNNMutator`](../../astrolabe/mutators/proton_pottsmpnn.py) 将它们保存在 proposal telemetry，当前 capability 声明 `outputs_scores=False`。现有编辑元组还使用 `selected.get("final_potts_energy") or 0.0`：缺值会变成 0，不能把该兼容投影当作可靠的逐残基能量或统一数值发布。迁移时须从实际原生结果界定该值对应的候选、结构、质子化状态、请求、单位、计算方法及是否真有残基轴；没有证据的轴和单位保持未知，不将总能量复制为各残基独立测量。缺值不能默认为 0，也不能为满足引用隐式触发额外打分。`score_states` 的独立固定结构状态打分有自己的请求和状态身份，不得混为同一值。
 
@@ -77,7 +77,7 @@ Scores 中的一条记录：
 **适配顺序与真实入口：**
 
 1. **生产者发布：**Evaluator 将原生样本/数值接到 `Scores`；Mutator 将真实方案分数接到同一 owner；Predocker 的真实数值和独立结构测量按其实际作用域发布。保留来源、单位和缺失，不把 Vina 失败状态、Proton 缺值或外部文件路径当成数值。
-2. **引用与验证：**扩展 [`evaluation_metric_reference`](../../astrolabe/evaluation_metric_reference.py)、[`startup_validation`](../../astrolabe/startup_validation.py) 及实际消费者，解析生产者 alias、对象、样本和需要的归约；唯一时允许简写，多义列出完整引用。用户确认的多 Evaluator 可比同名平均是明确定义的聚合视图，不是任意生产者同名自动合并。
+2. **引用与验证：**扩展 [`evaluation_metric_reference`](../../astrolabe/evaluators/evaluation_metric_reference.py)、[`startup_validation`](../../astrolabe/startup_validation.py) 及实际消费者，解析生产者 alias、对象、样本和需要的归约；唯一时允许简写，多义列出完整引用。用户确认的多 Evaluator 可比同名平均是明确定义的聚合视图，不是任意生产者同名自动合并。
 3. **测量和目标：**将 `confidence.py`、结构/序列测量等 registry 方法按真实输入输出逐项适配；保留原生 PAE 的 Å 单位及已配置 Loss 的 `normalize_factor` 等变换，不将同名但不同定义强行平均。Loss 和 gate 读取同一绑定值，数组先明确选区与轴/归约，统一表达式语义，不让取值隐式启动另一个模型。
 4. **搜索和恢复：**普通 `Decisions`、Beam/Pareto、阶段入口、Predocker 条件与 Selector 使用同一候选/阶段绑定；保留加权表达式、Pareto 方向、tie、gate、样本和 RNG 的原科学定义。缓存按原始证据、结构/序列、选区、方法和阶段依赖失效；typed Evidence、native codec、CSV/posthoc 消费逐一迁移与核对，旧入口按已决定规则明确报错并提示新写法，不删除历史科学资产。
 
@@ -184,7 +184,7 @@ Rosetta Crystal 可进一步从现有注册表逐键定位：replicate 指标为
 | 消费入口 | 静态现状及迁移动作 |
 | --- | --- |
 | [`LossEngine`](../../astrolabe/losses/base.py)、[`ScoreContribution`](../../astrolabe/score_contributions.py) | 前者收集 LossTerms、表达式和 weighted score，后者提供组件数值投影；逐项追溯读取并改为同一候选 `Scores` 记录，保留原表达式、 `_for` 和归约语义。旧基线的空 dict 零值处理已改变；global 值复制到多个 oligomer 的兼容投影仍需迁移，见上文。 |
-| [`evaluation_metric_reference`](../../astrolabe/evaluation_metric_reference.py)、[`startup_validation`](../../astrolabe/startup_validation.py) | 不只扩展语法，还要读取实际 producer 能力及拓展后的存储键；不存在、不支持、歧义、缺失分别报告，歧义列出完整引用。 |
+| [`evaluation_metric_reference`](../../astrolabe/evaluators/evaluation_metric_reference.py)、[`startup_validation`](../../astrolabe/startup_validation.py) | 不只扩展语法，还要读取实际 producer 能力及拓展后的存储键；不存在、不支持、歧义、缺失分别报告，歧义列出完整引用。 |
 | [`design/native_scores.py`](../../astrolabe/design/native_scores.py)、[`design/legacy.py`](../../astrolabe/design/legacy.py)、[`design/types.py`](../../astrolabe/design/types.py) | 逐类核对 snapshot/restore 和 typed Evidence/Measurement 投影保留来源、缺失、单位和轴；未知来源维持未知，Assessment 只是决策快照。 |
 | [`design/configured_refinement.py`](../../astrolabe/design/configured_refinement.py)、[`design/native_refinement.py`](../../astrolabe/design/native_refinement.py)、搜索/决策入口 | Loss 上下文、候选记录、beam/Pareto、普通接受与 stage 重评估须绑定同一候选及阶段；不能因为新调度或缓存改变 RNG、样本选择或接受规则。各入口逐条验收，不假设一处改动覆盖全部搜索。 |
 | [`selectors`](../../astrolabe/selectors)、[`structure_processors`](../../astrolabe/structure_processors)、[`evaluators/per_residue_scores.py`](../../astrolabe/evaluators/per_residue_scores.py) | 检查数值引用、选区和结构来源；默认 Selector 跟随 Mutator 输入结构。下游配置看见前面修改时先同步派生结构，再对其选择，不能把原结构当已同步。 |

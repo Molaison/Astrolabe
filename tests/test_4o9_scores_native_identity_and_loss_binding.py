@@ -23,7 +23,7 @@ from astrolabe.design.native_score_capture import NativeGroupScoreCapture, read_
 from astrolabe.design.runtime import ContractConflict, Runtime
 from astrolabe.design.store import DataStore, JSONCodec
 from astrolabe.design.types import Assessment, Assignment, key_for, manifest
-from astrolabe.evaluation_metric_reference import EvaluatorMetricReferenceError, resolve_score_scalar
+from astrolabe.evaluators.evaluation_metric_reference import EvaluatorMetricReferenceError, resolve_score_scalar
 from astrolabe.evaluators.aggregation import SCALAR_CONTRACTS
 from astrolabe.evaluators.contract import EvaluationRequest, Metric, SampleKey, SamplePrediction, StatePrediction
 from astrolabe.evaluators.dummy import DummyEvaluator
@@ -140,7 +140,7 @@ def test_native_evidence_cold_process_resolves_qualified_loss(tmp_path):
         import json, sys
         from astrolabe.design.native_score_capture import read_native_group_scores
         from astrolabe.losses.base import LossEngine
-        from astrolabe.evaluation_metric_reference import resolve_score_scalar
+        from astrolabe.evaluators.evaluation_metric_reference import resolve_score_scalar
         restored = read_native_group_scores(sys.argv[1], sys.argv[2], candidate_id=sys.argv[3], request_id='native-request')
         scores = restored.aggregate
         engine = LossEngine({'loss_terms': {}}, validate_config=False)

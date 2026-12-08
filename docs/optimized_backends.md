@@ -50,7 +50,7 @@ Call `provider_environment(...)` before starting a child interpreter. Call
 the provider's documented construction/import boundary. Repeated compatible
 calls return the cached report and call the provider hook once.
 
-`astrolabe.provider_runtime` provides the daemon boundary:
+`astrolabe.runtime.provider_runtime` provides the daemon boundary:
 
 ```python
 ProviderConfig(

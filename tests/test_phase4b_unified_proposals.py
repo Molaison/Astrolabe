@@ -12,7 +12,7 @@ import pytest
 
 from astrolabe.core.protomer_config_parser import ProtomerTypes, Segment
 from astrolabe.core.runtime_context import resolve_runtime_context
-from astrolabe.model_daemon import RequestOutcomeUnknown, _load_factory
+from astrolabe.runtime.model_daemon import RequestOutcomeUnknown, _load_factory
 from astrolabe.mutators import proposal_batch
 from astrolabe.mutators.proposal_batch import (
     TRAJECTORY_PROPOSAL_PROTOCOL,

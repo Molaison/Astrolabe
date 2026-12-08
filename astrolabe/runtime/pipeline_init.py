@@ -486,7 +486,7 @@ def _normalize_protomer_pssm_rows(rows_obj, *, protomer_name: str, expected_leng
 
 
 def _apply_aa_set_initializer(args, *, runtime_context=None) -> None:
-    from astrolabe.sequence_sampling import sample_sequence
+    from astrolabe.core.sequence_sampling import sample_sequence
 
     ctx = resolve_runtime_context(runtime_context)
     random_plan = _collect_unique_random_protein_segments(runtime_context=ctx)

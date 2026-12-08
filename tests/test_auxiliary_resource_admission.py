@@ -219,7 +219,7 @@ def check(phase):
 
 def test_rapidock_raw_jsonl_runner_has_only_child_leases(tmp_path, monkeypatch, broker):
     from astrolabe.structure_processors.wrappers.rapidock_runner import RAPiDockRunner
-    from astrolabe.model_daemon import RequestOutcomeUnknown
+    from astrolabe.runtime.model_daemon import RequestOutcomeUnknown
 
     repo = tmp_path / "vendor"
     repo.mkdir()

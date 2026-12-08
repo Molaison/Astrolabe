@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
 
-from astrolabe.evaluation_metric_reference import parse_score_expression
+from astrolabe.evaluators.evaluation_metric_reference import parse_score_expression
 from astrolabe.runtime.runtime_usage import selected_losses
 
 
@@ -185,7 +185,7 @@ def generated_candidate_scores(inputs, records, *, step, producer=None):
 def validate_sequence_only_stage(stage_name, effective_stage, loss_config) -> list[str]:
     """Check consumers after the stage owner resolves an empty alias selection."""
     from astrolabe.config.loss_metadata import loss_index
-    from astrolabe.evaluation_metric_reference import loss_reference_aliases, score_expression_names
+    from astrolabe.evaluators.evaluation_metric_reference import loss_reference_aliases, score_expression_names
 
     stage = {key: value for key, value in effective_stage.items() if key != "_entrance"}
     terms, implicit = selected_losses({"loss": loss_config, "stages": {"default": stage}})

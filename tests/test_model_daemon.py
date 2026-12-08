@@ -13,7 +13,7 @@ import time
 import numpy as np
 import pytest
 
-from astrolabe.model_daemon import (
+from astrolabe.runtime.model_daemon import (
     DaemonChildExited,
     DaemonSpec,
     DaemonStartupError,
@@ -24,7 +24,7 @@ from astrolabe.model_daemon import (
     model_identity,
 )
 from astrolabe.model_execution import model_run_scope
-from astrolabe import model_daemon
+from astrolabe.runtime import model_daemon
 
 
 

@@ -21,7 +21,7 @@ from typing import Any
 
 from omegaconf import OmegaConf
 
-from astrolabe.model_daemon import RequestOutcomeUnknown
+from astrolabe.runtime.model_daemon import RequestOutcomeUnknown
 from astrolabe.runtime import ResourceClient
 from astrolabe.runtime.admission import _epoch
 from astrolabe.runtime.cpu_scope import cpu_lock_scope, yield_cpu_slot

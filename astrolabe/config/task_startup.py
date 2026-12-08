@@ -501,7 +501,7 @@ def validate_task_config(cfg, *, raw, resolve_environment=True, require_inputs=F
                     fail(f"protein_beam.af3_call_budget.{key}", "expected a non-empty string")
 
     if not errors:
-        from astrolabe.task_references import validate_references
+        from astrolabe.config.task_references import validate_references
         reference_values = {
             key: selected(key) if resolve_environment else raw[key] for key in (
                 "stages", "binding_site",

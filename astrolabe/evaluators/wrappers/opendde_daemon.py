@@ -442,7 +442,7 @@ class OpenDDEHandler:
 
 
 def create_handler(settings: Mapping[str, Any]):
-    from astrolabe.provider_runtime import PROVIDER_REQUEST_KEY
+    from astrolabe.runtime.provider_runtime import PROVIDER_REQUEST_KEY
 
     if (settings.get(PROVIDER_REQUEST_KEY) or {}).get("provider") == "anthropic":
         raise ValueError("The OpenDDE Anthropic provider requires the 1.1.1 served runner")
@@ -490,7 +490,7 @@ def _verify_v2_checkpoint(checkpoint):
 def create_served_handler(settings: Mapping[str, Any]):
     """Keep a release-matched native OpenDDE runner resident across requests."""
     from astrolabe.model_execution import kernel_handler
-    from astrolabe.provider_runtime import PROVIDER_REQUEST_KEY
+    from astrolabe.runtime.provider_runtime import PROVIDER_REQUEST_KEY
 
     v2 = settings.get("model_name") == "opendde_v2"
     if v2 and os.environ.get("OPENDDE_KERNEL") != "0":

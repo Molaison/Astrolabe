@@ -8,7 +8,7 @@ import sys
 from threading import Lock
 import time
 
-from astrolabe import model_daemon
+from astrolabe.runtime import model_daemon
 from astrolabe.design import native_core_prediction
 from astrolabe.evaluators.dummy import DummyEvaluator
 

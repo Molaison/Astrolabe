@@ -10,7 +10,7 @@ from astrolabe.design.runtime import (
 )
 from astrolabe.design.types import Capability, History, Requirement, Reconciliation, key_for
 from astrolabe.design.store import JSONCodec
-from astrolabe.model_daemon import (
+from astrolabe.runtime.model_daemon import (
     DaemonDisconnected,
     DaemonRequestFailed,
 )

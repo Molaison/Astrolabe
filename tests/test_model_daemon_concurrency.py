@@ -11,7 +11,7 @@ import threading
 import time
 import pytest
 
-from astrolabe.model_daemon import (
+from astrolabe.runtime.model_daemon import (
     MAX_FRAME_BYTES,
     PROTOCOL,
     DaemonRequestFailed,

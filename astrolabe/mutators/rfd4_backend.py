@@ -205,7 +205,7 @@ class RFD4Backend(NativeGenerator[GenerationRequest, GeneratedStructure]):
             adapter = {str(path.relative_to(_REPO)): self._identity_file(path) for path in
                        (_WORKER, Path(__file__), _REPO / "astrolabe/core/generation.py",
                         _REPO / "astrolabe/mutators/rfd4_types.py",
-                        _REPO / "astrolabe/model_execution.py", _REPO / "astrolabe/model_daemon.py",
+                        _REPO / "astrolabe/model_execution.py", _REPO / "astrolabe/runtime/model_daemon.py",
                         *sorted(_WORKER.parent.glob("rfd4_*worker.py")))}
             device = {key: os.environ.get(key) for key in
                       ("CUDA_VISIBLE_DEVICES", "NVIDIA_VISIBLE_DEVICES", "CUBLAS_WORKSPACE_CONFIG",

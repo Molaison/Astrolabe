@@ -138,7 +138,7 @@ def _daemon_state(repo_root: Path) -> dict:
 
 
 def test_rapidock_runner_does_not_retry_unproven_daemon_error(rapidock_case) -> None:
-    from astrolabe.model_daemon import RequestOutcomeUnknown
+    from astrolabe.runtime.model_daemon import RequestOutcomeUnknown
 
     create_runner, request, repo_root = rapidock_case
     runner = create_runner(error_once=True)

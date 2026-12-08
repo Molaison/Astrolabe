@@ -10,7 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from astrolabe.core import global_config
-from astrolabe.model_daemon import RequestOutcomeUnknown
+from astrolabe.runtime.model_daemon import RequestOutcomeUnknown
 from astrolabe.mutators.dplm import DPLMMutator
 from astrolabe.mutators.rfd4 import RFD4Mutator
 from astrolabe.mutators.rfd4_types import AtomRef, ConditionPlan, HBondCondition

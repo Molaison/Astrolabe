@@ -26,7 +26,7 @@ from astrolabe.core.runtime_context import (
     resolve_runtime_context,
     use_runtime_context,
 )
-from astrolabe.evaluation_metric_reference import (
+from astrolabe.evaluators.evaluation_metric_reference import (
     EvaluatorMetricReferenceError, parse_score_expression,
 )
 from astrolabe.config.expression_typecheck import parse_expression
@@ -174,7 +174,7 @@ class _ScoreContext(dict):
 
 def _evaluate_score_expression(expression, env, context, globals_):
     parsed = parse_score_expression(expression)
-    from astrolabe.evaluation_metric_reference import loss_reference_aliases
+    from astrolabe.evaluators.evaluation_metric_reference import loss_reference_aliases
 
     explicit_loss_aliases = loss_reference_aliases(parsed, getattr(env, "loss_measurements", {}))
     bare_names = {node.id for node in ast.walk(parse_expression(expression_text(expression)))
@@ -185,7 +185,7 @@ def _evaluate_score_expression(expression, env, context, globals_):
         record = getattr(env, "loss_measurements", {}).get(name)
         if record is not None and record["aggregate"]["status"] != "present":
             raise LossMeasurementUnavailable(LossMeasurement(**record["aggregate"]))
-    from astrolabe.evaluation_metric_reference import resolve_score_scalar
+    from astrolabe.evaluators.evaluation_metric_reference import resolve_score_scalar
 
     resolver = functools.partial(
         resolve_score_scalar, getattr(env, "bound_scores", None),
@@ -202,7 +202,7 @@ def extract_loss_terms(
     for expr in expressions:
         if expr:
             parsed = parse_score_expression(expr)
-            from astrolabe.evaluation_metric_reference import score_expression_names
+            from astrolabe.evaluators.evaluation_metric_reference import score_expression_names
 
             included_terms.update(score_expression_names(parsed, loss_aliases) - {"best"})
             included_terms.update(parsed.loss_attributes)
@@ -1465,7 +1465,7 @@ class LossEngine:
 def extract_variables(expr, *, loss_aliases=()):
     if not expr:
         return set()
-    from astrolabe.evaluation_metric_reference import score_expression_names
+    from astrolabe.evaluators.evaluation_metric_reference import score_expression_names
 
     return set(score_expression_names(parse_score_expression(expr), loss_aliases))
 

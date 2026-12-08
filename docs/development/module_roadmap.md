@@ -41,7 +41,7 @@
 
 **用户选择 A，待实施：**将三种 Beam 入口收敛到共同 Beam 搜索合同，把蛋白界面及 RNA 的特定评分、gate、去重和输入约束放进显式可组合的协议/配置；保留已有科学算法，不把加权排序、Pareto、普通轨迹接受或 RNA 测量替换成同一个公式。迁移前须逐条核对配置、模型调用、候选去重、参考根、预算、恢复、选代和实际消费者；退役的旧入口报错并提示新写法，不静默改变旧运行或删除历史产物。具体公开语法及哪些协议能表达为通用组件仍待设计，不以共同调用 `BranchingPolicy` 推断整套入口已经统一。
 
-**继续审 Score / Loss：**当前 [`evaluation_metric_reference`](../../astrolabe/evaluation_metric_reference.py) 支持 Evaluator 的 `plddt`、`ptm`、`iptm` 报表标量，以及符合特定合同的 Rosetta scoped scalar；但不支持用户要求的统一 Mutator 原生能量和任意生产者的带轴数值引用。此前误写“仅覆盖三个标量”，已按 [`resolve_evaluation_scalar`](../../astrolabe/evaluators/evidence.py) 和 [`startup_validation`](../../astrolabe/startup_validation.py) 更正。[`LossEngine`](../../astrolabe/losses/base.py) 则同时提取观测、调用评分函数并计算目标表达式。来源、作用域、计算阶段和搜索消费边界见 [Score / Loss 分析](loss.md#score-search-review-20261205)。
+**继续审 Score / Loss：**当前 [`evaluation_metric_reference`](../../astrolabe/evaluators/evaluation_metric_reference.py) 支持 Evaluator 的 `plddt`、`ptm`、`iptm` 报表标量，以及符合特定合同的 Rosetta scoped scalar；但不支持用户要求的统一 Mutator 原生能量和任意生产者的带轴数值引用。此前误写“仅覆盖三个标量”，已按 [`resolve_evaluation_scalar`](../../astrolabe/evaluators/evidence.py) 和 [`startup_validation`](../../astrolabe/startup_validation.py) 更正。[`LossEngine`](../../astrolabe/losses/base.py) 则同时提取观测、调用评分函数并计算目标表达式。来源、作用域、计算阶段和搜索消费边界见 [Score / Loss 分析](loss.md#score-search-review-20261205)。
 
 ### 全局审视顺序：Mutator 之后先看 Evaluator（2026-12-05，分析建议）
 
@@ -124,7 +124,7 @@ Beads 的 `Astrolabe-izo` 有 78 个子工单，76 个已关闭，`.54` 阻塞�
 | 07 | 公开 CLI 提供 CPU 首次使用、任务依赖计划和诊断 | 通过 | Python 3.11 禁用 site 包时可预览 CPU 安装，既有 a13 中 CPU demo、普通 Doctor 和 `container_smoke` 严格 Doctor 通过。本次基线的 `setup --json --command run -t container_smoke` 解析一个任务配置。[安装入口](../../astrolabe/onboarding.py) · [入门](../getting_started.md) |
 | 08 | 已登记模型后端可查执行策略 | 通过 | `daemon backends --json` 列出 57 条组件策略，包括 20 条 Evaluator 策略。Evaluator 中 16 条为 daemon、4 条为 local，Mol-1 两个别名同条。[后端目录](../../astrolabe/backend_catalog.py) |
 | 09 | 启用的常驻模型路径跨请求复用已加载模型 | 实现不完整 | AF3、BioEmu2、OpenDDE v2 有同 owner 执行记录。固定 Chai-1 stock GPU 的两个请求同 PID，每次仍加载组件。BioEmu2 仍提供按请求运行的兼容 subprocess 模式。[常驻对照](08_evaluator_score_execution.md#exact-provider-gpu-qualification) · [BioEmu2 路径](../../astrolabe/evaluators/bioemu2.py) |
-| 10 | 逐后端验证连续请求、请求错误、超时未知和停机 | 缺验收 | 通用 daemon 的状态、请求身份及 unknown 围栏已实现，CPU Mutator 有故障注入回放。仍缺其余模型逐项的一次加载、请求失败及退出清理组合证据。[daemon owner](../../astrolabe/model_daemon.py) · [运行剩余项](10_evaluator_unification_remaining.md) |
+| 10 | 逐后端验证连续请求、请求错误、超时未知和停机 | 缺验收 | 通用 daemon 的状态、请求身份及 unknown 围栏已实现，CPU Mutator 有故障注入回放。仍缺其余模型逐项的一次加载、请求失败及退出清理组合证据。[daemon owner](../../astrolabe/runtime/model_daemon.py) · [运行剩余项](10_evaluator_unification_remaining.md) |
 | 11 | 固定优化源、校验模式和模型身份 | 通过 | 固定 Anthropic kit revision。原 AF3、Boltz-1、ESMFold v1、通用 AF2、Mol-1 等无语义匹配时按原资产预检拒绝。允许接入的 provider 另查激活回执。[优化预检](08_evaluator_score_execution.md#当前主线其余入口的-provider-拒绝) |
 | 12 | 已接入的优化在拟替换的原条件下达到数值验收 | 验收未通过 | RF3 的通过证据限固定 Foundry。Chai-1、ESMFold2 有指定确定性配方对照。Protenix v2 仍有扩散差异，BioEmu2 编译超原精确容差，OpenDDE v1 原数值设置未通过跨 runner 等价。各路径保持已验收范围。[扩散对照](08_evaluator_score_execution.md#protenix-v2-扩散阶段数值定位) · [OpenDDE 原设定](08_evaluator_score_execution.md#opendde-v1-原数值设置的重复性) |
 

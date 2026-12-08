@@ -98,7 +98,7 @@ def test_native_load_sibling_is_cancelled_before_its_timeout(tmp_path, monkeypat
 
 
 def test_delayed_spawn_sibling_failure_returns_before_deadline_and_reaps(tmp_path, monkeypatch):
-    from astrolabe import model_daemon
+    from astrolabe.runtime import model_daemon
     monkeypatch.setattr(evaluator_startup, "_INDEPENDENT_IMPORTS", {"a": (), "b": ()})
     (tmp_path / "late_factory.py").write_text(
         "def make(settings):\n    return lambda payload: payload\n", encoding="utf-8")
@@ -161,7 +161,7 @@ def test_base_exception_preserves_original_and_reports_cleanup(monkeypatch):
 
 
 def test_real_failing_factory_reports_alias_type_and_checkpoint(tmp_path, monkeypatch):
-    from astrolabe import model_daemon
+    from astrolabe.runtime import model_daemon
     monkeypatch.setattr(evaluator_startup, "_INDEPENDENT_IMPORTS", {"a": ()})
     (tmp_path / "bad_factory.py").write_text(
         "def make(settings):\n    raise ValueError('checkpoint header is corrupt')\n",

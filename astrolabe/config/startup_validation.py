@@ -18,7 +18,7 @@ from astrolabe.evaluators.backend_catalog import normalize_initializer_mode
 from astrolabe.config.backend_startup import validate_backend_settings
 from astrolabe.config.scoring_startup import validate_scoring_settings
 from astrolabe.component_config import merge_component_config
-from astrolabe.evaluation_metric_reference import SCALAR_METRICS, inspect_score_expression, parse_score_expression
+from astrolabe.evaluators.evaluation_metric_reference import SCALAR_METRICS, inspect_score_expression, parse_score_expression
 from astrolabe.config.expression_typecheck import BOOLEAN, SCALAR, validate_score_expressions
 from astrolabe.config.loss_config import loss_needs_sample_evidence, loss_parameter_errors
 from astrolabe.config.loss_metadata import loss_index
@@ -168,7 +168,7 @@ def _check_stage_metric_references(stages, expression_dependencies, qualified, e
             parsed = parse_score_expression(expression)
         except (SyntaxError, ValueError):
             return  # Already diagnosed when reading the expression.
-        from astrolabe.evaluation_metric_reference import score_expression_names
+        from astrolabe.evaluators.evaluation_metric_reference import score_expression_names
 
         pending = sorted(score_expression_names(parsed, expression_dependencies) | parsed.best_direct_terms, reverse=True)
         visited = set()
@@ -877,7 +877,7 @@ def validate_startup_config(
     if explicit_core_evaluator is not None and default_evaluator_kind != explicit_core_evaluator:
         errors.append(f"stages.default.evaluator: explicit_core requires the {explicit_core_evaluator} evaluator")
 
-    from astrolabe.task_references import validate_loss_references
+    from astrolabe.config.task_references import validate_loss_references
     # Alias/complex membership needs no model or structure-coordinate runtime.
     files = resolve(cfg.get("named_files", {}), "named_files") or {}
     oligos = {
@@ -906,7 +906,7 @@ def validate_startup_config(
     loss_section = raw.get("loss") if isinstance(raw.get("loss"), dict) else {}
     expression_terms = loss_section.get("expression_terms") or {}
     dependencies = {}
-    from astrolabe.evaluation_metric_reference import score_expression_names
+    from astrolabe.evaluators.evaluation_metric_reference import score_expression_names
 
     def expression_names(parsed):
         return score_expression_names(parsed,
@@ -1060,7 +1060,7 @@ def validate_startup_config(
     evaluator_settings = raw.get("evaluator") or {}
     enabled = evaluator_settings.get("enabled_aliases") if isinstance(evaluator_settings, dict) else None
     evaluator_options = {alias: (kind, options) for alias, kind, _, options in active_evaluators}
-    from astrolabe.evaluation_metric_reference import PRODUCER_METRICS
+    from astrolabe.evaluators.evaluation_metric_reference import PRODUCER_METRICS
 
     reference_kinds = {}
     for path, references in qualified_references.items():

@@ -241,7 +241,7 @@ class NAMPNNRunner:
         }
 
     def _request_daemon(self, payload):
-        from astrolabe.model_daemon import DaemonSpec, OwnedModelDaemon
+        from astrolabe.runtime.model_daemon import DaemonSpec, OwnedModelDaemon
 
         with self._daemon_lock:
             if getattr(self, "_cleanup_pending", False):

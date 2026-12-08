@@ -465,7 +465,7 @@ class OpenDDERunner:
         return out_dir
 
     def _uses_served_runner(self) -> bool:
-        from astrolabe.provider_runtime import validate_evaluator_provider
+        from astrolabe.runtime.provider_runtime import validate_evaluator_provider
 
         return bool(validate_evaluator_provider(
             "opendde", {

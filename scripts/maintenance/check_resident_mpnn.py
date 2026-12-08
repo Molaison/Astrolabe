@@ -53,7 +53,7 @@ def digest(path):
 
 
 def source_identity():
-    paths = ("astrolabe/model_execution.py", "astrolabe/model_daemon.py",
+    paths = ("astrolabe/model_execution.py", "astrolabe/runtime/model_daemon.py",
              "astrolabe/mutators/native_daemons.py",
              "astrolabe/mutators/wrappers/ligandmpnn_run.py",
              "config/base.yaml", "config/env/env.yaml",

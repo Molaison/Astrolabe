@@ -1599,7 +1599,7 @@ def measure_configured_scores(
 
     producer_scores = runtime_config.get("producer_scores")
     if producer_scores is not None:
-        from astrolabe.evaluation_metric_reference import bind_producer_scores
+        from astrolabe.evaluators.evaluation_metric_reference import bind_producer_scores
 
         bind_producer_scores(scores, producer_scores, candidate_id=candidate_id)
 

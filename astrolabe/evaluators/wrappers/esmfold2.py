@@ -771,7 +771,7 @@ def _load_worker(identity, device):
 
 
 def daemon_factory(settings: dict[str, Any]) -> _ESMFold2Worker:
-    from astrolabe.provider_runtime import esmfold2_exact_variant, validate_staged_esmfold2_provider
+    from astrolabe.runtime.provider_runtime import esmfold2_exact_variant, validate_staged_esmfold2_provider
 
     loaded = []
     identity = dict(settings["identity"])
@@ -825,8 +825,8 @@ def daemon_factory(settings: dict[str, Any]) -> _ESMFold2Worker:
 
 
 def _worker_run(payload: dict[str, Any]) -> dict[str, Any]:
-    from astrolabe.model_daemon import DaemonSpec
-    from astrolabe.provider_runtime import activate_child_provider, prepare_provider_spec
+    from astrolabe.runtime.model_daemon import DaemonSpec
+    from astrolabe.runtime.provider_runtime import activate_child_provider, prepare_provider_spec
 
     _validate_jobs(payload)
     identity = _model_identity(payload)
@@ -962,7 +962,7 @@ class ESMFold2Runner:
         }
 
     def _daemon_spec(self, identity: dict[str, Any]) -> Any:
-        from astrolabe.model_daemon import DaemonSpec
+        from astrolabe.runtime.model_daemon import DaemonSpec
 
         env = {}
         import_roots = [str(_repo_root())]
@@ -1068,7 +1068,7 @@ class ESMFold2Runner:
             raise FileNotFoundError(f"ESMFold2 python_bin not found: {python_bin}")
         env = os.environ.copy()
         if env.get("ASTROLABE_MODEL_PROVIDERS") or env.get("ESMFOLD2_OPT") or env.get("ESMFOLD2_OPT_FORCE"):
-            from astrolabe.provider_runtime import validate_staged_esmfold2_provider
+            from astrolabe.runtime.provider_runtime import validate_staged_esmfold2_provider
 
             validate_staged_esmfold2_provider(payload["model_name"], payload)
         pythonpath = [str(_repo_root())]

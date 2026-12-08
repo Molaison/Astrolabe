@@ -20,7 +20,7 @@ import time
 import traceback
 
 from astrolabe.profiling import event as profile_event, profiled
-from astrolabe.model_daemon import request_failure, raise_request_failure
+from astrolabe.runtime.model_daemon import request_failure, raise_request_failure
 
 
 def mark(event, **fields):
