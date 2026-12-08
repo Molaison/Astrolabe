@@ -22,12 +22,12 @@ from astrolabe.stage_manager import StageManager
 @pytest.fixture(autouse=True)
 def clean_default_coordinator_globals():
     global_config.reset()
-    global_config.init_const("segments", {})
-    global_config.init_const("protomers", {})
-    global_config.init_const("mutable_protomers", {})
-    global_config.init_const("named_files", {})
-    global_config.init_const("segment_manager", SegmentManager())
-    global_config.init_const("use_metropolis_acceptance", False)
+    global_config.design_state.segments = {}
+    global_config.design_state.protomers = {}
+    global_config.design_state.mutable_protomers = {}
+    global_config.initializer_state.named_files = {}
+    global_config.design_state.segment_manager = SegmentManager()
+    global_config.decision_policy.use_metropolis_acceptance = False
     yield
     global_config.reset()
 
@@ -35,15 +35,15 @@ def clean_default_coordinator_globals():
 def _shared_segment_state(tmp_path: Path):
     first = Protomer("A", "AC@shared", "p")
     second = Protomer("B", "shared", "p")
-    global_config.protomers.update({"A": first, "B": second})
-    global_config.mutable_protomers["A"] = first
-    shared = global_config.segments["A_1"]
-    assert global_config.segments["shared"] is shared
-    assert global_config.segments["B_1"] is shared
+    global_config.design_state.protomers.update({"A": first, "B": second})
+    global_config.design_state.mutable_protomers["A"] = first
+    shared = global_config.design_state.segments["A_1"]
+    assert global_config.design_state.segments["shared"] is shared
+    assert global_config.design_state.segments["B_1"] is shared
 
     loss = LossEngine({"loss_terms": {}})
-    global_config.init_const("loss_computer", loss)
-    global_config.init_const("out_dir", tmp_path)
+    global_config.components.loss_computer = loss
+    global_config.runtime_resources.out_dir = tmp_path
     stages = StageManager(
         {
             "default": {
@@ -56,7 +56,7 @@ def _shared_segment_state(tmp_path: Path):
         },
         loss_computer=loss,
     )
-    global_config.init_const("stage_manager", stages)
+    global_config.components.stage_manager = stages
     args = SimpleNamespace(
         steps=2,
         seed=17,

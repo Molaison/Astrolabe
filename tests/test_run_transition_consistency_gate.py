@@ -48,8 +48,8 @@ def _scores_at(tmp_path: Path, *names: str) -> Scores:
 def _init_loss() -> LossEngine:
     global_config.reset()
     loss_computer = LossEngine({"loss_terms": {}})
-    global_config.init_const("loss_computer", loss_computer)
-    global_config.init_const("protomers", {})
+    global_config.components.loss_computer = loss_computer
+    global_config.design_state.protomers = {}
     return loss_computer
 
 
@@ -58,9 +58,9 @@ def test_run_optimization_loop_stays_in_source_stage_after_attempt_limit(
     tmp_path: Path,
 ) -> None:
     loss_computer = _init_loss()
-    global_config.init_const("mutators", {"MCMC": SimpleNamespace()})
-    global_config.init_const("evaluators", {"Eval0": object(), "Eval1": object()})
-    global_config.init_const("out_dir", tmp_path)
+    global_config.components.mutators = {"MCMC": SimpleNamespace()}
+    global_config.components.evaluators = {"Eval0": object(), "Eval1": object()}
+    global_config.runtime_resources.out_dir = tmp_path
 
     stage_args = {
         "default": {
@@ -82,7 +82,7 @@ def test_run_optimization_loop_stays_in_source_stage_after_attempt_limit(
         },
     }
     stage_manager = StageManager(stage_args, loss_computer=loss_computer)
-    global_config.init_const("stage_manager", stage_manager)
+    global_config.components.stage_manager = stage_manager
 
     initial_eval = _scores_at(tmp_path, "A")
     accepted_eval = _scores_at(tmp_path, "A")
@@ -115,7 +115,7 @@ def test_run_optimization_loop_stays_in_source_stage_after_attempt_limit(
     monkeypatch.setattr(
         stage_manager,
         "find_entrance_stage",
-        lambda evaluation_result, loss_computer: "stage_1" if int(global_config.step) == 1 else None,
+        lambda evaluation_result, loss_computer: "stage_1" if int(global_config.current_run_state.step) == 1 else None,
     )
     monkeypatch.setattr(
         stage_manager,
@@ -147,9 +147,9 @@ def test_initial_gated_stage_entry_strips_reference_gate_from_seed_acceptance(
     tmp_path: Path,
 ) -> None:
     loss_computer = _init_loss()
-    global_config.init_const("mutators", {"MCMC": SimpleNamespace()})
-    global_config.init_const("evaluators", {"Eval0": object()})
-    global_config.init_const("out_dir", tmp_path)
+    global_config.components.mutators = {"MCMC": SimpleNamespace()}
+    global_config.components.evaluators = {"Eval0": object()}
+    global_config.runtime_resources.out_dir = tmp_path
 
     stage_args = {
         "default": {
@@ -169,7 +169,7 @@ def test_initial_gated_stage_entry_strips_reference_gate_from_seed_acceptance(
         },
     }
     stage_manager = StageManager(stage_args, loss_computer=loss_computer)
-    global_config.init_const("stage_manager", stage_manager)
+    global_config.components.stage_manager = stage_manager
 
     initial_eval = _scores_at(tmp_path, "AB")
     passed_gate = SimpleNamespace(
@@ -226,7 +226,7 @@ def test_initial_gated_stage_entry_strips_reference_gate_from_seed_acceptance(
         stage_manager,
         "find_entrance_stage",
         lambda evaluation_result, loss_computer: "stage_1"
-        if int(global_config.step) == 0
+        if int(global_config.current_run_state.step) == 0
         else None,
     )
     monkeypatch.setattr(
@@ -259,9 +259,9 @@ def test_run_optimization_loop_blocks_seed_pass_on_acceptance_gate(
     tmp_path: Path,
 ) -> None:
     loss_computer = _init_loss()
-    global_config.init_const("mutators", {"MCMC": SimpleNamespace()})
-    global_config.init_const("evaluators", {"Eval0": object(), "Eval1": object()})
-    global_config.init_const("out_dir", tmp_path)
+    global_config.components.mutators = {"MCMC": SimpleNamespace()}
+    global_config.components.evaluators = {"Eval0": object(), "Eval1": object()}
+    global_config.runtime_resources.out_dir = tmp_path
 
     stage_args = {
         "default": {
@@ -282,7 +282,7 @@ def test_run_optimization_loop_blocks_seed_pass_on_acceptance_gate(
         },
     }
     stage_manager = StageManager(stage_args, loss_computer=loss_computer)
-    global_config.init_const("stage_manager", stage_manager)
+    global_config.components.stage_manager = stage_manager
 
     initial_eval = _scores_at(tmp_path, "A")
     accepted_eval = _scores_at(tmp_path, "A")
@@ -332,7 +332,7 @@ def test_run_optimization_loop_blocks_seed_pass_on_acceptance_gate(
     monkeypatch.setattr(
         stage_manager,
         "find_entrance_stage",
-        lambda evaluation_result, loss_computer: "stage_1" if int(global_config.step) == 1 else None,
+        lambda evaluation_result, loss_computer: "stage_1" if int(global_config.current_run_state.step) == 1 else None,
     )
     monkeypatch.setattr(
         stage_manager,
@@ -371,9 +371,9 @@ def test_run_optimization_loop_preserves_source_reference_before_target_reevalua
     tmp_path: Path,
 ) -> None:
     loss_computer = _init_loss()
-    global_config.init_const("mutators", {"MCMC": SimpleNamespace()})
-    global_config.init_const("evaluators", {"Eval0": object(), "Eval1": object()})
-    global_config.init_const("out_dir", tmp_path)
+    global_config.components.mutators = {"MCMC": SimpleNamespace()}
+    global_config.components.evaluators = {"Eval0": object(), "Eval1": object()}
+    global_config.runtime_resources.out_dir = tmp_path
 
     stage_args = {
         "default": {
@@ -393,7 +393,7 @@ def test_run_optimization_loop_preserves_source_reference_before_target_reevalua
         },
     }
     stage_manager = StageManager(stage_args, loss_computer=loss_computer)
-    global_config.init_const("stage_manager", stage_manager)
+    global_config.components.stage_manager = stage_manager
 
     canonical = tmp_path / "structures" / "step_001_AB_model.cif"
     canonical.parent.mkdir(parents=True, exist_ok=True)
@@ -442,7 +442,7 @@ def test_run_optimization_loop_preserves_source_reference_before_target_reevalua
     monkeypatch.setattr(
         stage_manager,
         "find_entrance_stage",
-        lambda evaluation_result, loss_computer: "stage_1" if int(global_config.step) == 1 else None,
+        lambda evaluation_result, loss_computer: "stage_1" if int(global_config.current_run_state.step) == 1 else None,
     )
 
     def _evaluate_transition_consistency(eval_result):
@@ -487,17 +487,14 @@ def test_run_optimization_loop_keeps_active_gate_after_acceptance_gate_reject(
         0.0,
         {"pair_hotspot_support": 0.0},
     )
-    global_config.init_const(
-        "segment_manager",
-        SimpleNamespace(
-            apply_mutations=lambda: None,
-            clear_mutations=lambda: None,
-        ),
+    global_config.design_state.segment_manager = SimpleNamespace(
+        apply_mutations=lambda: None,
+        clear_mutations=lambda: None,
     )
-    global_config.init_const("mutators", {"MCMC": SimpleNamespace()})
-    global_config.init_const("evaluators", {"Eval0": object(), "Eval1": object()})
-    global_config.init_const("out_dir", tmp_path)
-    global_config.init_const("use_metropolis_acceptance", False)
+    global_config.components.mutators = {"MCMC": SimpleNamespace()}
+    global_config.components.evaluators = {"Eval0": object(), "Eval1": object()}
+    global_config.runtime_resources.out_dir = tmp_path
+    global_config.decision_policy.use_metropolis_acceptance = False
 
     stage_args = {
         "default": {
@@ -519,7 +516,7 @@ def test_run_optimization_loop_keeps_active_gate_after_acceptance_gate_reject(
         },
     }
     stage_manager = StageManager(stage_args, loss_computer=loss_computer)
-    global_config.init_const("stage_manager", stage_manager)
+    global_config.components.stage_manager = stage_manager
 
     initial_eval = _scores_at(tmp_path, "A")
     accepted_default = _scores_at(tmp_path, "A")
@@ -537,7 +534,7 @@ def test_run_optimization_loop_keeps_active_gate_after_acceptance_gate_reject(
         stage_manager,
         "find_entrance_stage",
         lambda evaluation_result, loss_computer: "stage_1"
-        if int(global_config.step) == 1
+        if int(global_config.current_run_state.step) == 1
         else None,
     )
     monkeypatch.setattr(

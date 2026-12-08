@@ -151,14 +151,14 @@ class _FakeMutator:
             }
         )
         if self.alias == "first":
-            segment = global_config.segments[protomers["A"].components[0]]
+            segment = global_config.design_state.segments[protomers["A"].components[0]]
             target = _next_residue(segment.sequence[0])
             mutation = (0, segment.sequence[0], target, 0.0, 1.0)
         else:
-            segment = global_config.segments[protomers["B"].components[0]]
+            segment = global_config.design_state.segments[protomers["B"].components[0]]
             target = _next_residue(segment.sequence[0])
             mutation = (0, segment.sequence[0], target, 0.0, 1.0)
-        global_config.segment_manager.add_mutations(
+        global_config.design_state.segment_manager.add_mutations(
             [(segment_name_for(segment), mutation)],
             1,
         )
@@ -168,7 +168,7 @@ class _FakeMutator:
 
 
 def segment_name_for(segment) -> str:
-    for name, candidate in global_config.segments.items():
+    for name, candidate in global_config.design_state.segments.items():
         if candidate is segment:
             return name
     raise AssertionError("segment is not registered")
@@ -254,14 +254,14 @@ class _Probe:
         self.prepare_calls += 1
         self.prepare_apply_flags.append(apply_initialization)
         manager = SegmentManager()
-        global_config.init_const("segments", {})
-        global_config.init_const("segment_manager", manager)
-        global_config.init_const("named_files", {})
-        global_config.init_const("out_dir", args.out_dir)
-        global_config.init_const("raw_model_results_dir", args.raw_model_results_dir)
-        global_config.init_const("skip_complex_poses", bool(args.skip_complex_poses))
-        global_config.init_const("enable_pyrosetta", bool(args.enable_pyrosetta))
-        global_config.init_const("pre_eval_hooks", None)
+        global_config.design_state.segments = {}
+        global_config.design_state.segment_manager = manager
+        global_config.initializer_state.named_files = {}
+        global_config.runtime_resources.out_dir = args.out_dir
+        global_config.runtime_resources.raw_model_results_dir = args.raw_model_results_dir
+        global_config.runtime_resources.skip_complex_poses = bool(args.skip_complex_poses)
+        global_config.runtime_resources.enable_pyrosetta = bool(args.enable_pyrosetta)
+        global_config.components.pre_eval_hooks = None
 
         protomers = {}
         mutable_protomers = {}
@@ -275,8 +275,8 @@ class _Probe:
             protomers[name] = protomer
             if protomer.type.value in {"p", "r", "d"}:
                 mutable_protomers[name] = protomer
-        global_config.init_const("protomers", protomers)
-        global_config.init_const("mutable_protomers", mutable_protomers)
+        global_config.design_state.protomers = protomers
+        global_config.design_state.mutable_protomers = mutable_protomers
 
         return run.PreparedPipelineState(
             runtime_context=global_config.build_runtime_context(),
@@ -300,10 +300,10 @@ class _Probe:
         }
         self.evaluator = _FakeEvaluator(self.root, self)
         self.stage_manager = stage_manager
-        global_config.init_const("loss_computer", loss)
-        global_config.init_const("stage_manager", stage_manager)
-        global_config.init_const("mutators", self.mutators)
-        global_config.init_const("evaluators", {"fold": self.evaluator})
+        global_config.components.loss_computer = loss
+        global_config.components.stage_manager = stage_manager
+        global_config.components.mutators = self.mutators
+        global_config.components.evaluators = {"fold": self.evaluator}
         return loss, stage_manager, {}
 
 
@@ -342,7 +342,7 @@ def test_stateful_mutator_resume_restores_next_proposal_without_reconsumption(tm
         self.probe.mutator_calls[-1]["cursor"] = self.cursor
         # Make subsequent proposals depend on the restored cursor.
         name = "A" if self.alias == "first" else "B"
-        segment = global_config.segments[protomers[name].components[0]]
+        segment = global_config.design_state.segments[protomers[name].components[0]]
         old = segment.mutations[0]
         segment.mutations[0] = (old[0], old[1], "ACDEFGHIK"[self.cursor], old[3], old[4])
     monkeypatch.setattr(_FakeMutator, "mutate", mutate)

@@ -46,8 +46,8 @@ def _run(argv: list[str]) -> int:
 
 def test_symmetry_predocker_requires_manual_interface_at_runtime(tmp_path: Path) -> None:
     global_config.reset()
-    global_config.init_const("is_debug", False)
-    global_config.init_const("out_dir", tmp_path)
+    global_config.runtime_resources.is_debug = False
+    global_config.runtime_resources.out_dir = tmp_path
     with pytest.raises(ValueError, match="requires interface"):
         SymmetryRescueProcessor(
             mode="pseudocycle",

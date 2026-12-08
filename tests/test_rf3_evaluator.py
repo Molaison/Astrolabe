@@ -196,9 +196,9 @@ def test_rf3_prepare_input_materializes_templated_protein_as_structure_start(
     tmp_path: Path,
 ) -> None:
     global_config.reset()
-    global_config.init_const("out_dir", tmp_path)
-    global_config.init_const("channel", None)
-    global_config.set_variable("step", 4)
+    global_config.runtime_resources.out_dir = tmp_path
+    global_config.input_factory.channel = None
+    global_config.current_run_state.step = 4
 
     protein_template_pdb = _write_protein_pdb(
         tmp_path / "protein_template.pdb",
@@ -285,9 +285,9 @@ def test_rf3_prepare_input_uses_structure_residue_even_when_generated_standalone
     tmp_path: Path,
 ) -> None:
     global_config.reset()
-    global_config.init_const("out_dir", tmp_path)
-    global_config.init_const("channel", None)
-    global_config.set_variable("step", 0)
+    global_config.runtime_resources.out_dir = tmp_path
+    global_config.input_factory.channel = None
+    global_config.current_run_state.step = 0
 
     source_path = _write_ligand_pdb(
         tmp_path / "channel_input.pdb",
@@ -356,9 +356,9 @@ def test_rf3_prepare_input_uses_override_component_cif_name_for_bonds_and_select
     tmp_path: Path,
 ) -> None:
     global_config.reset()
-    global_config.init_const("out_dir", tmp_path)
-    global_config.init_const("channel", None)
-    global_config.set_variable("step", 0)
+    global_config.runtime_resources.out_dir = tmp_path
+    global_config.input_factory.channel = None
+    global_config.current_run_state.step = 0
 
     component_path = _write_component_cif(tmp_path / "R13SB.cif")
     evaluator = RoseTTAFold3Evaluator(
@@ -407,7 +407,7 @@ def test_rf3_prepare_output_uses_structure_residue_atom_set_for_structure_residu
     tmp_path: Path,
 ) -> None:
     global_config.reset()
-    global_config.init_const("out_dir", tmp_path)
+    global_config.runtime_resources.out_dir = tmp_path
 
     reference_path = _write_ligand_pdb(
         tmp_path / "reference.pdb",
@@ -513,7 +513,7 @@ def test_rf3_prepare_output_trims_component_cif_and_renames_for_rosetta(
     tmp_path: Path,
 ) -> None:
     global_config.reset()
-    global_config.init_const("out_dir", tmp_path)
+    global_config.runtime_resources.out_dir = tmp_path
 
     component_path = _write_component_cif(tmp_path / "R13SB.cif")
     evaluator = RoseTTAFold3Evaluator(

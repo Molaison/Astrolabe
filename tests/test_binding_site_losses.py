@@ -26,15 +26,12 @@ class TestBindingSiteLosses(unittest.TestCase):
         global_config.reset()
 
     def test_allowed_vs_framework_min_dist(self) -> None:
-        global_config.init_const(
-            "binding_site",
-            {
-                "binder": ["A:1-2"],
-                "target": "B:258",
-                "mode": "pocket",
-                "max_distance": 10.0,
-            },
-        )
+        global_config.input_factory.binding_site = {
+            "binder": ["A:1-2"],
+            "target": "B:258",
+            "mode": "pocket",
+            "max_distance": 10.0,
+        }
         pdb = "\n".join(
             [
                 "ATOM      1  CA  ALA A   1       5.000   0.000   0.000  1.00 20.00           C",
@@ -59,7 +56,7 @@ class TestBindingSiteLosses(unittest.TestCase):
 
 
     def test_dynamic_binding_site_loss_engine_cache_tracks_runtime_spec(self) -> None:
-        global_config.init_const("dynamic_binding_site", None)
+        global_config.current_run_state.dynamic_binding_site = None
         pdb = "\n".join(
             [
                 "ATOM      1  CA  ALA A   1       5.000   0.000   0.000  1.00 20.00           C",
@@ -96,17 +93,14 @@ class TestBindingSiteLosses(unittest.TestCase):
             )
 
             _weighted, before_scores = loss.compute_loss(eval_result, {})
-            global_config.update_const(
-                "dynamic_binding_site",
-                {
-                    "AB": {
-                        "binder": "A:1",
-                        "target": "B:10",
-                        "mode": "both",
-                        "max_distance": 10.0,
-                    }
-                },
-            )
+            global_config.current_run_state.dynamic_binding_site = {
+                "AB": {
+                    "binder": "A:1",
+                    "target": "B:10",
+                    "mode": "both",
+                    "max_distance": 10.0,
+                }
+            }
             _weighted, after_scores = loss.compute_loss(eval_result, {})
 
             self.assertTrue(
@@ -135,27 +129,21 @@ class TestBindingSiteLosses(unittest.TestCase):
             path.write_text(pdb, encoding="utf-8")
             eval_result = _EvalResult("AAB", str(path))
 
-            global_config.init_const(
-                "binding_site",
-                {
-                    "binder": "A",
-                    "target": "B:1",
-                    "mode": "pocket",
-                    "max_distance": 10.0,
-                },
-            )
+            global_config.input_factory.binding_site = {
+                "binder": "A",
+                "target": "B:1",
+                "mode": "pocket",
+                "max_distance": 10.0,
+            }
             chain_default = binding_site_allowed_min_dist(eval_result, use_ca=True)["AAB"]
             self.assertAlmostEqual(chain_default, 8.0, places=4)
 
             global_config.reset()
-            global_config.init_const(
-                "binding_site",
-                {
-                    "binder": "chain:A",
-                    "target": "chain:B:1",
-                    "mode": "pocket",
-                    "max_distance": 10.0,
-                },
-            )
+            global_config.input_factory.binding_site = {
+                "binder": "chain:A",
+                "target": "chain:B:1",
+                "mode": "pocket",
+                "max_distance": 10.0,
+            }
             chain_override = binding_site_allowed_min_dist(eval_result, use_ca=True)["AAB"]
             self.assertAlmostEqual(chain_override, 8.0, places=4)

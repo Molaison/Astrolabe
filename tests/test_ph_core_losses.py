@@ -36,10 +36,11 @@ class _FakeBackend:
 def runtime_context(monkeypatch):
     state = global_config.RuntimeState()
     monkeypatch.setattr(global_config, "_current_state", state)
-    state.init_const("stage_manager", SimpleNamespace(current_stage="test"))
-    state.init_const("protomers", {})
-    state.set_variable("step", 1)
-    return global_config.build_runtime_context(state)
+    context = global_config.build_runtime_context(state)
+    context.components.stage_manager = SimpleNamespace(current_stage="test")
+    context.design_state.protomers = {}
+    context.current_run_state.step = 1
+    return context
 
 
 @pytest.fixture(autouse=True)

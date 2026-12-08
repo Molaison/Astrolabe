@@ -42,7 +42,7 @@ class QueueSource(Mutator):
     def mutate(self, protomers, scores, runtime):
         proto = protomers["A"]
         self.calls.append(proto.sequence)
-        global_config.segment_manager.add_mutations(
+        global_config.design_state.segment_manager.add_mutations(
             [(proto.components[0], (self.position, proto.sequence[self.position],
                                     self.target, self.entropy, 0.0))], 1)
 
@@ -50,14 +50,16 @@ class QueueSource(Mutator):
 @pytest.fixture
 def science(monkeypatch, tmp_path):
     global_config.reset()
-    for name, value in (("segments", {}), ("protomers", {}), ("mutable_protomers", {}),
-                        ("named_files", {}), ("segment_manager", SegmentManager()),
-                        ("exclude_AA", [])):
-        global_config.init_const(name, value)
-    global_config.set_variable("mutation_num", 2)
+    global_config.design_state.segments = {}
+    global_config.design_state.protomers = {}
+    global_config.design_state.mutable_protomers = {}
+    global_config.initializer_state.named_files = {}
+    global_config.design_state.segment_manager = SegmentManager()
+    global_config.mutation_policy.excluded_amino_acids = []
+    global_config.current_run_state.mutation_num = 2
     proto = Protomer("A", "AAAA", "p")
-    global_config.protomers["A"] = proto
-    global_config.mutable_protomers["A"] = proto
+    global_config.design_state.protomers["A"] = proto
+    global_config.design_state.mutable_protomers["A"] = proto
     calls = []
 
     def selector(*args, **kwargs):
@@ -67,7 +69,7 @@ def science(monkeypatch, tmp_path):
     monkeypatch.setattr(proton, "prepare_exclude_sites", selector)
     monkeypatch.setattr(vdm, "prepare_exclude_sites", selector)
     scores = Scores(names=["A"], plddt={}, complex_paths={"A": tmp_path / "source.pdb"})
-    yield SimpleNamespace(proto=proto, manager=global_config.segment_manager,
+    yield SimpleNamespace(proto=proto, manager=global_config.design_state.segment_manager,
                           scores=scores, selectors=calls, root=tmp_path)
     global_config.reset()
 
@@ -91,7 +93,7 @@ def test_all_contexts_excluded_never_selects_or_models(science, runtime, names):
     mutator, runner = plain()
     assert mutator._active_scores(science.scores, runtime).names == []
     with pytest.raises(ValueError, match="exactly one active complex"):
-        mutator.mutate(global_config.protomers, science.scores, runtime)
+        mutator.mutate(global_config.design_state.protomers, science.scores, runtime)
     assert science.selectors == []
     assert runner.calls == []
 
@@ -102,9 +104,9 @@ def test_all_contexts_excluded_never_selects_or_models(science, runtime, names):
 @pytest.mark.parametrize("boundary", ["model", "output"])
 def test_plain_detects_input_change_after_preparation(science, change, boundary):
     mutator, runner = plain()
-    features = mutator.prepare_mutation_input(global_config.protomers, science.scores, {})
+    features = mutator.prepare_mutation_input(global_config.design_state.protomers, science.scores, {})
     output = None if boundary == "model" else mutator.compute_mutation(features)
-    segment = global_config.segments[science.proto.components[0]]
+    segment = global_config.design_state.segments[science.proto.components[0]]
     if change == "sequence":
         segment.sequence = "VAAA"
     elif change == "queue":
@@ -113,13 +115,13 @@ def test_plain_detects_input_change_after_preparation(science, change, boundary)
         segment.length_bounds = (4, 4)
         segment.stage_sequence("VAAA")
     else:
-        global_config.set_variable("mutation_num", 3)
+        global_config.current_run_state.mutation_num = 3
     before = copy.deepcopy((segment.sequence, segment.mutations, segment.pending_sequence))
     with pytest.raises(ValueError, match="changed|queue|pending|budget"):
         if boundary == "model":
             mutator.compute_mutation(features)
         else:
-            mutator.prepare_mutation_output(output, global_config.protomers, science.scores, {})
+            mutator.prepare_mutation_output(output, global_config.design_state.protomers, science.scores, {})
     assert len(runner.calls) == (0 if boundary == "model" else 1)
     assert (segment.sequence, segment.mutations, segment.pending_sequence) == before
 
@@ -138,10 +140,10 @@ def test_plain_enqueue_is_atomic_and_delivers_exact_genotype(science, failure, m
             original([(name, (1, "A", "L", 0.0, 0.0))], 1)
 
     monkeypatch.setattr(science.manager, "add_mutations", broken)
-    segment = global_config.segments[science.proto.components[0]]
+    segment = global_config.design_state.segments[science.proto.components[0]]
     before = copy.deepcopy(segment.mutations)
     with pytest.raises((ValueError, OSError)):
-        mutator.mutate(global_config.protomers, science.scores, {})
+        mutator.mutate(global_config.design_state.protomers, science.scores, {})
     assert len(runner.calls) == 1
     assert segment.mutations == before
     assert science.proto.mutated_sequence == "AAAA"
@@ -207,15 +209,15 @@ def structure(path, sequences):
 
 
 def vdm_case(science, monkeypatch, unchanged=False):
-    global_config.segments.clear()
-    global_config.update_const("segment_manager", SegmentManager())
-    science.manager = global_config.segment_manager
+    global_config.design_state.segments.clear()
+    global_config.design_state.segment_manager = SegmentManager()
+    science.manager = global_config.design_state.segment_manager
     binder = Protomer("A", "A +K AA" if unchanged else "AAAA", "p")
     target = Protomer("B", "+GG", "p")
-    global_config.protomers.update(A=binder, B=target)
-    global_config.mutable_protomers.update(A=binder, B=target)
+    global_config.design_state.protomers.update(A=binder, B=target)
+    global_config.design_state.mutable_protomers.update(A=binder, B=target)
     science.proto = binder
-    global_config.set_variable("mutation_num", 4)
+    global_config.current_run_state.mutation_num = 4
     path = structure(science.root / "p10_shard_134_rep33_1" / "parent.pdb",
                      {"A": binder.sequence, "B": target.sequence})
     science.scores = Scores(names=["AB"], plddt={}, complex_paths={"AB": path})
@@ -258,8 +260,8 @@ def vdm_case(science, monkeypatch, unchanged=False):
 def test_vdm_real_handoff_rejects_dirty_queue_before_model(science, monkeypatch, corruption):
     producer, consumer, runner = vdm_case(science, monkeypatch)
     runtime = {}
-    producer.mutate(global_config.mutable_protomers, science.scores, runtime)
-    segment = global_config.segments[science.proto.components[0]]
+    producer.mutate(global_config.design_state.mutable_protomers, science.scores, runtime)
+    segment = global_config.design_state.segments[science.proto.components[0]]
     if corruption == "partial":
         segment.mutations.pop()
     elif corruption == "unrelated":
@@ -270,7 +272,7 @@ def test_vdm_real_handoff_rejects_dirty_queue_before_model(science, monkeypatch,
         segment.stage_sequence("HKAA")
     before = copy.deepcopy((segment.mutations, segment.pending_sequence))
     with pytest.raises(ValueError, match="pair|queue|pending"):
-        consumer.mutate(global_config.mutable_protomers, science.scores, runtime)
+        consumer.mutate(global_config.design_state.mutable_protomers, science.scores, runtime)
     assert runner.calls == []
     assert (segment.mutations, segment.pending_sequence) == before
 
@@ -281,7 +283,7 @@ def test_vdm_consumer_atomic_rollback_retains_complete_producer_queue(science, m
     consumer.microenvironment_mutations = 2
     runner.sequence = "HKLV"
     runtime = {}
-    producer.mutate(global_config.mutable_protomers, science.scores, runtime)
+    producer.mutate(global_config.design_state.mutable_protomers, science.scores, runtime)
     before = {id(s): copy.deepcopy(s.mutations) for s in science.manager.unique_segments.values()}
     original = science.manager.add_mutations
 
@@ -292,7 +294,7 @@ def test_vdm_consumer_atomic_rollback_retains_complete_producer_queue(science, m
 
     monkeypatch.setattr(science.manager, "add_mutations", broken)
     with pytest.raises((ValueError, OSError)):
-        consumer.mutate(global_config.mutable_protomers, science.scores, runtime)
+        consumer.mutate(global_config.design_state.mutable_protomers, science.scores, runtime)
     assert {id(s): s.mutations for s in science.manager.unique_segments.values()} == before
     assert science.proto.mutated_sequence == "HKAA"
     assert "network_pair_roles" not in runtime
@@ -301,8 +303,8 @@ def test_vdm_consumer_atomic_rollback_retains_complete_producer_queue(science, m
 @pytest.fixture
 def source_science(science):
     target = Protomer("B", "+GG", "p")
-    global_config.protomers["B"] = target
-    global_config.mutable_protomers["B"] = target
+    global_config.design_state.protomers["B"] = target
+    global_config.design_state.mutable_protomers["B"] = target
     path = structure(science.root / "source.pdb", {"A": "AAAA", "B": "GG"})
     science.scores = Scores(names=["AB"], plddt={}, complex_paths={"AB": path})
     return science
@@ -328,7 +330,7 @@ def test_preupdate_rejects_methods_without_external_seed_support(source_science,
         criteria["seed_source"] = "native"
     elif mode in proton.WHOLE_CHAIN_METHODS:
         criteria = {"method": mode}
-        global_config.set_variable("mutation_num", 4)
+        global_config.current_run_state.mutation_num = 4
     mutator = proton.ProtonPottsMPNNMutator(sequence_model_runner=runner, criteria=criteria, **kwargs)
     before = copy.deepcopy(mutator.criteria)
     runtime = {"mutator_stack_pre_update": True}
@@ -352,7 +354,7 @@ def test_source_protection_mask_cannot_be_bypassed_by_staged_seed(
     science, monkeypatch, protection, source, position, touch_protected,
 ):
     from astrolabe.losses import ph_sensitive
-    segment = global_config.segments[science.proto.components[0]]
+    segment = global_config.design_state.segments[science.proto.components[0]]
     segment.sequence = source
     path = structure(science.scores.complex_paths["A"], {"A": source})
     pose_calls = []
@@ -430,7 +432,7 @@ def test_real_daemon_rejects_unsupported_source_seed_handoffs(
 ):
     science = source_science
     mutator, _ = plain()
-    features = mutator.prepare_mutation_input(global_config.protomers, science.scores, {})["AB"]
+    features = mutator.prepare_mutation_input(global_config.design_state.protomers, science.scores, {})["AB"]
     features.update(binder_sequence="VAAA", chain_sequences={"A": "VAAA", "B": "GG"},
                     structure_chain_sequences={"A": "AAAA", "B": "GG"})
     if violation == "no_source":

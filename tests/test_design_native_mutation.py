@@ -59,11 +59,11 @@ JSON = JSONCodec()
 @pytest.fixture(autouse=True)
 def clean_legacy_globals():
     global_config.reset()
-    global_config.init_const("segments", {})
-    global_config.init_const("protomers", {})
-    global_config.init_const("mutable_protomers", {})
-    global_config.init_const("named_files", {})
-    global_config.init_const("segment_manager", SegmentManager())
+    global_config.design_state.segments = {}
+    global_config.design_state.protomers = {}
+    global_config.design_state.mutable_protomers = {}
+    global_config.initializer_state.named_files = {}
+    global_config.design_state.segment_manager = SegmentManager()
     yield
     global_config.reset()
 
@@ -81,7 +81,7 @@ class FakeNativeMutator:
         step = int(runtime_config["step"])
         replacement = "T" if step % 2 else "G"
         for protomer in protomers.values():
-            segment = global_config.segments[protomer.components[0]]
+            segment = global_config.design_state.segments[protomer.components[0]]
             segment.mutations = [
                 (
                     1,
@@ -116,8 +116,8 @@ def _state(data: DataStore, *, fixed: bool = False):
     a = Protomer("A", "+GC@shared" if fixed else "AC@shared", "p")
     b = Protomer("B", "shared", "p")
     protomers = {"A": a, "B": b}
-    global_config.protomers.update(protomers)
-    global_config.mutable_protomers.update({"A": a})
+    global_config.design_state.protomers.update(protomers)
+    global_config.design_state.mutable_protomers.update({"A": a})
     context = LegacyContext()
     translation = context.capture_candidate(assemblies=("A", "B"), data=data)
     return protomers, context, translation
@@ -134,8 +134,8 @@ def _multi_state(
     a = Protomer("A", f"{first} {second}", "p")
     b = Protomer("B", "shared second", "p")
     protomers = {"A": a, "B": b}
-    global_config.protomers.update(protomers)
-    global_config.mutable_protomers.update(protomers)
+    global_config.design_state.protomers.update(protomers)
+    global_config.design_state.mutable_protomers.update(protomers)
     context = LegacyContext()
     translation = context.capture_candidate(
         assemblies=("A", "B"),
@@ -325,7 +325,7 @@ def _bootstrap(operation) -> None:
 def test_fixed_domain_rejects_pending_mutation_and_restores_globals(tmp_path: Path):
     data = DataStore(tmp_path / "data")
     _, context, translation = _state(data, fixed=True)
-    segment = global_config.segments["A_1"]
+    segment = global_config.design_state.segments["A_1"]
     previous_pending = [(0, "G", "C", 0.0, 0.0)]
     segment.mutations = list(previous_pending)
     evidence = _evidence(data, translation)
@@ -350,8 +350,8 @@ def test_fixed_domain_rejects_pending_mutation_and_restores_globals(tmp_path: Pa
         operation.invoke(operation.prepare(request))
 
     assert factory_calls == [1]
-    assert global_config.segments["A_1"].sequence == "GC"
-    assert global_config.segments["A_1"].mutations == previous_pending
+    assert global_config.design_state.segments["A_1"].sequence == "GC"
+    assert global_config.design_state.segments["A_1"].mutations == previous_pending
 
 
 
@@ -430,10 +430,10 @@ def test_invalid_second_segment_capture_does_not_finalize(
     class InvalidSecondMutator(FakeNativeMutator):
         def mutate(self, protomers, scores, runtime_config):
             self.calls.append((tuple(protomers), scores, dict(runtime_config)))
-            global_config.segments["A_1"].mutations = [
+            global_config.design_state.segments["A_1"].mutations = [
                 (0, "A", "C", 0.1, 0.2),
             ]
-            global_config.segments["A_2"].mutations = [
+            global_config.design_state.segments["A_2"].mutations = [
                 (0.5, "T", "G", 0.3, 0.4),
             ]
 
@@ -466,10 +466,10 @@ def test_invalid_second_segment_capture_does_not_finalize(
         operation.invoke(operation.prepare(request))
 
     assert finalized == []
-    assert global_config.segments["A_1"].sequence == "AC"
-    assert global_config.segments["A_2"].sequence == "GT"
-    assert global_config.segments["A_1"].mutations in (None, [])
-    assert global_config.segments["A_2"].mutations in (None, [])
+    assert global_config.design_state.segments["A_1"].sequence == "AC"
+    assert global_config.design_state.segments["A_2"].sequence == "GT"
+    assert global_config.design_state.segments["A_1"].mutations in (None, [])
+    assert global_config.design_state.segments["A_2"].mutations in (None, [])
 
 
 @pytest.mark.parametrize(
@@ -494,8 +494,8 @@ def test_chemical_guard_rejects_before_native_invocation(
         type=ProtomerTypes.SMILES,
         mutations=None if pending is None else list(pending),
     )
-    global_config.segments["ligand"] = chemical
-    global_config.segment_manager.add_segment("ligand", chemical)
+    global_config.design_state.segments["ligand"] = chemical
+    global_config.design_state.segment_manager.add_segment("ligand", chemical)
     factory_calls = []
     operation = _operation(
         factory=lambda: factory_calls.append("load") or FakeNativeMutator(),
@@ -527,8 +527,8 @@ def test_direct_fixed_chemical_edit_fails_and_rolls_back(
     data = DataStore(tmp_path / "data")
     polymer = Protomer("A", "AC", "p")
     chemical = Protomer("L", "CCO", "s")
-    global_config.protomers.update({"A": polymer, "L": chemical})
-    global_config.mutable_protomers.update({"A": polymer})
+    global_config.design_state.protomers.update({"A": polymer, "L": chemical})
+    global_config.design_state.mutable_protomers.update({"A": polymer})
     context = LegacyContext()
     translation = context.capture_candidate(
         assemblies=("A", "L"),
@@ -588,7 +588,7 @@ def test_direct_fixed_chemical_edit_fails_and_rolls_back(
             self.calls.append(
                 (tuple(protomers), scores, dict(runtime_config))
             )
-            global_config.segments["L_1"].sequence = "CCN"
+            global_config.design_state.segments["L_1"].sequence = "CCN"
 
     mutator = ChemicalEditMutator()
     operation = _operation(
@@ -616,8 +616,8 @@ def test_direct_fixed_chemical_edit_fails_and_rolls_back(
         operation.invoke(operation.prepare(request))
 
     assert len(mutator.calls) == 1
-    assert global_config.segments["L_1"].sequence == "CCO"
-    assert global_config.segments["L_1"].mutations in (None, [])
+    assert global_config.design_state.segments["L_1"].sequence == "CCO"
+    assert global_config.design_state.segments["L_1"].mutations in (None, [])
 
 
 def test_real_mcmc_numpy_pending_fields_survive_durable_context_roundtrip(
@@ -627,9 +627,9 @@ def test_real_mcmc_numpy_pending_fields_survive_durable_context_roundtrip(
     root = tmp_path / "data"
     data = DataStore(root)
     _, context, translation = _state(data)
-    global_config.init_const("exclude_AA", [])
-    global_config.set_variable("ignored_complexes", [])
-    global_config.set_variable("negative_design_complexes", [])
+    global_config.mutation_policy.excluded_amino_acids = []
+    global_config.current_run_state.ignored_complexes = []
+    global_config.current_run_state.negative_design_complexes = []
     evidence = _evidence(data, translation)
     sampling = _sampling(data)
     observed_pending = []
@@ -637,7 +637,7 @@ def test_real_mcmc_numpy_pending_fields_survive_durable_context_roundtrip(
     original_capture = native_mutation_module.capture_native_mutation_contexts
 
     def record_pending(data, *, policy, runtime_config):
-        manager = global_config.segment_manager
+        manager = global_config.design_state.segment_manager
         assert len(manager.unique_segments) == 1
         segment = next(iter(manager.unique_segments.values()))
         observed_pending.extend(tuple(segment.mutations or ()))
@@ -660,7 +660,7 @@ def test_real_mcmc_numpy_pending_fields_survive_durable_context_roundtrip(
 
     def configure(mutator, runtime_config, **kwargs):
         del runtime_config, kwargs
-        global_config.set_variable("mutation_num", 1)
+        global_config.current_run_state.mutation_num = 1
         mutator.mutation_weight = 1.0
 
     policy = MutationContextPolicy(

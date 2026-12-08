@@ -47,30 +47,27 @@ def test_dynamicmpnn_runner_rejects_sample_only_output(tmp_path: Path) -> None:
 
 def test_dynamicmpnn_mutator_returns_one_joint_output_to_alias_group(tmp_path: Path) -> None:
     global_config.reset()
-    global_config.init_const("out_dir", tmp_path)
-    global_config.init_const("raw_model_results_dir", tmp_path / "raw")
-    global_config.init_const("segments", {})
+    global_config.runtime_resources.out_dir = tmp_path
+    global_config.runtime_resources.raw_model_results_dir = tmp_path / "raw"
+    global_config.design_state.segments = {}
     shared_segment = SimpleNamespace(is_fixed=False)
-    global_config.segments["A_1"] = shared_segment
-    global_config.segments["B_1"] = shared_segment
-    global_config.init_const(
-        "protomers",
-        {
-            "A": SimpleNamespace(
-                type=ProtomerTypes.PROTEIN,
-                mutable_length=1,
-                length=1,
-                components=["A_1"],
-            ),
-            "B": SimpleNamespace(
-                type=ProtomerTypes.PROTEIN,
-                mutable_length=1,
-                length=1,
-                components=["B_1"],
-            ),
-        },
-    )
-    global_config.set_variable("step", 1)
+    global_config.design_state.segments["A_1"] = shared_segment
+    global_config.design_state.segments["B_1"] = shared_segment
+    global_config.design_state.protomers = {
+        "A": SimpleNamespace(
+            type=ProtomerTypes.PROTEIN,
+            mutable_length=1,
+            length=1,
+            components=["A_1"],
+        ),
+        "B": SimpleNamespace(
+            type=ProtomerTypes.PROTEIN,
+            mutable_length=1,
+            length=1,
+            components=["B_1"],
+        ),
+    }
+    global_config.current_run_state.step = 1
 
     class _JointRunner:
         def __init__(self) -> None:

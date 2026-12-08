@@ -39,14 +39,14 @@ from astrolabe.evaluators.scores import Scores
 @pytest.fixture(autouse=True)
 def clean_legacy_globals(monkeypatch):
     global_config.reset()
-    global_config.init_const("segments", {})
-    global_config.init_const("protomers", {})
-    global_config.init_const("mutable_protomers", {})
-    global_config.init_const("named_files", {})
-    global_config.init_const("segment_manager", SegmentManager())
-    global_config.init_const("covalent_bonds", None)
-    global_config.init_const("cyclization", None)
-    global_config.init_const("user_ccd", None)
+    global_config.design_state.segments = {}
+    global_config.design_state.protomers = {}
+    global_config.design_state.mutable_protomers = {}
+    global_config.initializer_state.named_files = {}
+    global_config.design_state.segment_manager = SegmentManager()
+    global_config.input_factory.covalent_bonds = ()
+    global_config.input_factory.cyclization = None
+    global_config.nonstandard_residues.custom_ccd = None
     if importlib.util.find_spec("jsonschema") is None:
         module = ModuleType("jsonschema")
 
@@ -80,8 +80,8 @@ def _sample(index: str) -> Sample:
 
 def _setup(tmp_path):
     protomer = Protomer("A", "AC", "p")
-    global_config.protomers["A"] = protomer
-    segment = global_config.segments["A_1"]
+    global_config.design_state.protomers["A"] = protomer
+    segment = global_config.design_state.segments["A_1"]
     segment.ptm_dict = {1: "PHOS"}
     protomer._homology = {
         "unpairedMsa": ">query\nAC\n",
@@ -220,12 +220,12 @@ def test_prepare_binds_actual_folding_bytes_and_restores_legacy_state(tmp_path):
 
     # Candidate activation is scoped: pending mutation, scores, fixed state and
     # PTMs remain intact after preparation.
-    assert global_config.segments["A_1"].sequence == "AC"
-    assert global_config.segments["A_1"].mutations == [
+    assert global_config.design_state.segments["A_1"].sequence == "AC"
+    assert global_config.design_state.segments["A_1"].mutations == [
         (0, "A", "G", 0.1, 0.2)
     ]
-    assert global_config.segments["A_1"].probs is not None
-    assert global_config.segments["A_1"].ptm_dict == {1: "PHOS"}
+    assert global_config.design_state.segments["A_1"].probs is not None
+    assert global_config.design_state.segments["A_1"].ptm_dict == {1: "PHOS"}
     assert protomer.locked_positions == frozenset({0})
 
     evidence = op.invoke(prepared)

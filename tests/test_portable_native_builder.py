@@ -177,15 +177,15 @@ def _args(tmp_path: Path, *, recovery_resume: bool = False):
 
 
 def _initialize_legacy() -> None:
-    global_config.init_const("segments", {})
-    global_config.init_const("protomers", {})
-    global_config.init_const("mutable_protomers", {})
-    global_config.init_const("named_files", {})
+    global_config.design_state.segments = {}
+    global_config.design_state.protomers = {}
+    global_config.design_state.mutable_protomers = {}
+    global_config.initializer_state.named_files = {}
     manager = SegmentManager()
-    global_config.init_const("segment_manager", manager)
+    global_config.design_state.segment_manager = manager
     protomer = Protomer("A", "AAAA", "p")
-    global_config.protomers["A"] = protomer
-    global_config.mutable_protomers["A"] = protomer
+    global_config.design_state.protomers["A"] = protomer
+    global_config.design_state.mutable_protomers["A"] = protomer
 
 
 def _install_run_module(
@@ -236,7 +236,7 @@ def _install_run_module(
             else None
         )
         if apply_initialization:
-            global_config.init_const("initializer_result", result)
+            global_config.initializer_state.result = result
         return run_module.PreparedPipelineState(
             runtime_context=global_config.build_runtime_context(),
             initializer_mode="random",

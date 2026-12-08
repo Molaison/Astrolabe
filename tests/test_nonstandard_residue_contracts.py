@@ -41,9 +41,9 @@ def _reset_for_construct(
     protomers: dict[str, _ProtomerStub],
 ) -> None:
     global_config.reset()
-    global_config.init_const("protomers", protomers)
-    global_config.init_const("user_ccd", "data_TEST")
-    global_config.init_const("cyclization", cyclization)
+    global_config.design_state.protomers = protomers
+    global_config.nonstandard_residues.custom_ccd = "data_TEST"
+    global_config.input_factory.cyclization = cyclization
 
 
 def _tuple_bonds(raw_bonds):
@@ -59,9 +59,9 @@ def test_backend_wrappers_preserve_ptm_ccd_ligand_and_covalent_contracts(
     tmp_path: Path,
 ) -> None:
     global_config.reset()
-    global_config.init_const("out_dir", tmp_path)
-    global_config.init_const("binding_site", None)
-    global_config.init_const("protenix_constraint", None)
+    global_config.runtime_resources.out_dir = tmp_path
+    global_config.input_factory.binding_site = None
+    global_config.input_factory.backend_constraint_ir = None
 
     inp = Input(
         name="AL",

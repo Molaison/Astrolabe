@@ -14,8 +14,8 @@ from astrolabe.stage_manager import StageManager
 def _init_loss() -> LossEngine:
     global_config.reset()
     loss_computer = LossEngine({"loss_terms": {}})
-    global_config.init_const("loss_computer", loss_computer)
-    global_config.init_const("protomers", {})
+    global_config.components.loss_computer = loss_computer
+    global_config.design_state.protomers = {}
     return loss_computer
 
 
@@ -31,11 +31,11 @@ def _scores(*names: str) -> Scores:
 
 def test_transition_consistency_gate_uses_gate_evaluator_while_active() -> None:
     loss_computer = _init_loss()
-    global_config.init_const("evaluators", {
+    global_config.components.evaluators = {
         "SourceEval": SimpleNamespace(name="source"),
         "TargetEval": SimpleNamespace(name="target"),
         "GateEval": SimpleNamespace(name="gate"),
-    })
+    }
     runtime_context = global_config.build_runtime_context()
     stage_args = OmegaConf.create(
         {

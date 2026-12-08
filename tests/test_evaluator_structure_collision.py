@@ -32,11 +32,11 @@ def test_esmfold_aliases_keep_distinct_score_paths(tmp_path: Path):
             return {"output": output, "residue_plddt": None, "pdbs": [f"REMARK {self.label}\nEND\n"]}
 
     global_config.reset()
-    global_config.init_const("out_dir", tmp_path)
-    global_config.init_const("protomers", {
+    global_config.runtime_resources.out_dir = tmp_path
+    global_config.design_state.protomers = {
         name: SimpleNamespace(type=ProtomerTypes.PROTEIN, length=1) for name in "AB"
-    })
-    global_config.set_variable("step", 3)
+    }
+    global_config.current_run_state.step = 3
     try:
         paths = []
         for label in ("ESM/one", "ESM two"):

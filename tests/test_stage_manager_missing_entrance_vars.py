@@ -20,14 +20,14 @@ def test_decide_entrance_skips_future_stage_when_scores_are_missing(entrance, te
     loss_computer = LossEngine(
         {"loss_terms": {}, "expression_terms": terms}, validate_config=False,
     )
-    global_config.init_const("loss_computer", loss_computer)
-    global_config.init_const("protomers", {})
+    global_config.components.loss_computer = loss_computer
+    global_config.design_state.protomers = {}
     stage_manager = StageManager(OmegaConf.create({
         "default": dict(oligo=["A"], mutation_num=1, weighted_score_expression="plddt",
                         evaluator="Dummy", mutators=["MCMC"], mutator_weights=[1.0]),
         "dual_af3": {"oligo": ["AB", "AC"], "_entrance": entrance},
     }), loss_computer=loss_computer)
-    global_config.init_const("stage_manager", stage_manager)
+    global_config.components.stage_manager = stage_manager
     result = Scores(names=["A"], plddt={"A": [1.0]}, complex_paths={"A": Path("a.pdb")})
 
     assert stage_manager.decide_entrance(result, loss_computer) is None

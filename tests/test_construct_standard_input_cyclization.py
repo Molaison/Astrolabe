@@ -21,8 +21,8 @@ class _ProtomerStub:
 
 def _init_test_state(*, cyclization: dict, protomers: dict[str, _ProtomerStub]) -> None:
     global_config.reset()
-    global_config.init_const("protomers", protomers)
-    global_config.init_const("cyclization", cyclization)
+    global_config.design_state.protomers = protomers
+    global_config.input_factory.cyclization = cyclization
 
 
 @pytest.mark.parametrize(
@@ -36,9 +36,9 @@ def test_construct_standard_input_preserves_legacy_and_pending_sequences(
     _init_test_state(cyclization=None, protomers={"A": protomer})
     if pending_sequence is not None:
         protomer.components = ["binder"]
-        global_config.init_const(
-            "segments", {"binder": SimpleNamespace(pending_sequence=pending_sequence)},
-        )
+        global_config.design_state.segments = {
+            "binder": SimpleNamespace(pending_sequence=pending_sequence),
+        }
 
     with caplog.at_level("DEBUG"):
         result = construct_standard_input(["A"], seed=73)["A"]
