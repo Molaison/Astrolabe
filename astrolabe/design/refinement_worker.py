@@ -121,6 +121,31 @@ def _sidecars(root: Path, *, sync: bool = False) -> list[dict[str, Any]]:
     return manifest
 
 
+def _prediction_capture(
+    mode, data, directory, request_id, frozen_plan, sample_plan, *,
+    deduplicate_structures: bool = False, sync_files: bool = True,
+):
+    """Bind worker materialization options at the existing capture boundary."""
+    from .configured_refinement import _prediction_capture as configured_capture
+
+    if mode is None or (not deduplicate_structures and sync_files):
+        return configured_capture(mode, data, directory, request_id, frozen_plan, sample_plan)
+    from .configured_frozen_af3 import capture_frozen_af3
+
+    required, contacts, regions, mixed, summaries = frozen_plan
+
+    def capture(evaluator, inputs, runtime_config):
+        return capture_frozen_af3(
+            evaluator, inputs, runtime_config, data=data, directory=directory, request_id=request_id,
+            required_queries=required, contact_plan=contacts, region_plan=regions,
+            mixed_plan=mixed, summary_plan=summaries, sample_plan=sample_plan,
+            protein_ipsae2=any(len(fold.chains) > 1 for fold in inputs.values()),
+            deduplicate_structures=deduplicate_structures, sync_files=sync_files,
+        )
+
+    return {"capture": capture}
+
+
 def _private_score_paths(value, raw_root, score_root):
     """Rebind sidecar references while retaining their native container types."""
     from dataclasses import fields, replace
@@ -263,7 +288,10 @@ def import_root_prediction(path, *, source_sha256, task, data, output_root):
 class _Worker:
     @profiled("refinement.worker_init")
     def __init__(self, config_yaml, data_root, assemblies, state, output_root,
-                 role="combined"):
+                 role="combined", *, sync_sidecars: bool = True,
+                 deduplicate_structures: bool = False, structure_store: Path | None = None,
+                 retain_legacy_projection: bool = True, retain_pair_matrices: bool = True,
+                 required_pair_metrics: tuple[str, ...] = ()):
         from omegaconf import OmegaConf, open_dict
         from astrolabe.app import _load_run_module
         from astrolabe.core import global_config
@@ -274,6 +302,14 @@ class _Worker:
         if role not in {"combined", "prediction", "score"}:
             raise ValueError(f"unknown refinement worker role: {role}")
         self.role = role
+        self.sync_sidecars = sync_sidecars
+        self.deduplicate_structures = deduplicate_structures
+        self.structure_store = None if structure_store is None else Path(structure_store).expanduser().resolve()
+        self.snapshot_options = {
+            "retain_legacy_projection": retain_legacy_projection,
+            "retain_pair_matrices": retain_pair_matrices,
+            "required_pair_metrics": tuple(required_pair_metrics),
+        }
         self.lock = threading.Lock()
         self.closed = False
         self._cleanup_requested = False
@@ -632,14 +668,14 @@ class _Worker:
                     finally:
                         # Poses are process-local scratch, not transport state.
                         scores.complex_poses = None
-                    measured = snapshot_scores(scores, self.data)
+                    measured = snapshot_scores(scores, self.data, **self.snapshot_options)
                     after_rng = self.data.put(capture_random_state(), design_codec)
                     reference = self.data.put(ScoreReceipt(
                         Key(task["_request_hash"]), _blob(raw_receipt["raw_scores"]),
                         Key(task["scoring_identity"]), measured, measurement, after_rng,
                     ), _SCORE_RECEIPT_CODEC)
                     self.data.persist((reference,))
-                    sidecars = _sidecars(raw, sync=True)
+                    sidecars = _sidecars(raw, sync=self.sync_sidecars)
         receipt = {
             **raw_receipt, "score_receipt": asdict(reference),
             "score_worker_pid": self.pid, "score_raw_dir": str(raw),
@@ -653,7 +689,6 @@ class _Worker:
         from astrolabe.argparser import set_random_seeds
         from astrolabe.core import global_config
         from astrolabe.model_execution import capture_random_state
-        from .configured_refinement import _prediction_capture
 
         started = time.perf_counter()
         if self.closed or self._cleanup_requested or os.getpid() != self.pid:
@@ -727,8 +762,12 @@ class _Worker:
                                 task["step"], list(self.assemblies), loss_computer=self.loss,
                                 **_prediction_capture(
                                     self.prediction_artifact, self.data,
-                                    raw.parent / "structures" / "frozen-af3", request_hash,
+                                    (self.structure_store if self.deduplicate_structures
+                                     and self.structure_store is not None else
+                                     raw.parent / "structures" / "frozen-af3"), request_hash,
                                     self.frozen_plan, self.sample_plan,
+                                    deduplicate_structures=self.deduplicate_structures,
+                                    sync_files=self.sync_sidecars,
                                 ),
                             )
                         finally:
@@ -736,9 +775,9 @@ class _Worker:
                         after_rng = self.data.put(capture_random_state(), design_codec)
                         evaluation_seconds = time.perf_counter() - evaluation_started
                         persistence_started = time.perf_counter()
-                        scores_blob = snapshot_scores(scores, self.data)
+                        scores_blob = snapshot_scores(scores, self.data, **self.snapshot_options)
                         self.data.persist((scores_blob, after_rng))
-                        sidecars = _sidecars(raw, sync=True)
+                        sidecars = _sidecars(raw, sync=self.sync_sidecars)
                         persistence_seconds = time.perf_counter() - persistence_started
                 receipt = {
                     **task, "request": task, "schema": _SCHEMA,
@@ -777,7 +816,10 @@ def read_raw_receipt(data_root, output_root, task):
 
 
 def initializer(config_yaml: str, data_root: str, assemblies: tuple[str, ...], state: str,
-                output_root: str, role: str = "combined", readiness_barrier=None) -> None:
+                output_root: str, role: str = "combined", readiness_barrier=None, *,
+                sync_sidecars: bool = True, deduplicate_structures: bool = False,
+                structure_store: Path | None = None, retain_legacy_projection: bool = True,
+                retain_pair_matrices: bool = True, required_pair_metrics: tuple[str, ...] = ()) -> None:
     """Initialize once through a multiprocessing ``spawn`` pool initializer."""
     global _WORKER
     if _WORKER is not None and not _WORKER.closed:
@@ -786,7 +828,12 @@ def initializer(config_yaml: str, data_root: str, assemblies: tuple[str, ...], s
         os.environ["CUDA_VISIBLE_DEVICES"] = ""
         os.environ["JAX_PLATFORMS"] = "cpu"
         os.environ["GH_CUDA_PREINITIALIZE"] = "0"
-    _WORKER = _Worker(config_yaml, data_root, assemblies, state, output_root, role)
+    _WORKER = _Worker(
+        config_yaml, data_root, assemblies, state, output_root, role,
+        sync_sidecars=sync_sidecars, deduplicate_structures=deduplicate_structures,
+        structure_store=structure_store, retain_legacy_projection=retain_legacy_projection,
+        retain_pair_matrices=retain_pair_matrices, required_pair_metrics=required_pair_metrics,
+    )
     if readiness_barrier is not None:
         # No readiness task can succeed while another resident is still
         # initializing. An initializer failure breaks the existing pool, which

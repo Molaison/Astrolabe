@@ -410,7 +410,10 @@ def _freeze_configured_states(data, folds, plan, core, mixed_states):
     return tuple(states)
 
 
-def _legacy_projection(core, raw, folds, directory, data) -> Scores:
+def _legacy_projection(
+    core, raw, folds, directory, data, *,
+    deduplicate_structures: bool = False, sync_files: bool = True,
+) -> Scores:
     from astrolabe.evaluators.wrappers.alphafold3 import extract_plddt
 
     plddt, ptm, iptm, paths = {}, {}, {}, {}
@@ -452,8 +455,12 @@ def _legacy_projection(core, raw, folds, directory, data) -> Scores:
                     raise ValueError(f"AF3 {name} chain {fold_chain.id}: incomplete residue pLDDT")
                 per_proto_plddt[proto].append(np.mean(values, axis=0) / 100.0)
         selected = next(sample for sample in state.samples if sample.key == state.selected)
-        path = directory / f"state-{index}-model.cif"
-        _write_exact(path, data.get(selected.coordinates.content, NATIVE_STRUCTURE_BYTES_CODEC))
+        content = selected.coordinates.content
+        suffix = selected.coordinates.relative_path.suffix or ".cif"
+        filename = (f"{content.identity.digest}{suffix}" if deduplicate_structures
+                    else f"state-{index}-model.cif")
+        path = directory / filename
+        _write_exact(path, data.get(content, NATIVE_STRUCTURE_BYTES_CODEC), sync=sync_files)
         paths[name] = path
     return Scores(names=list(folds), plddt=plddt, ptm=ptm, iptm=iptm,
                           per_proto_scores=dict(per_proto_plddt), complex_paths=paths)
@@ -468,6 +475,7 @@ def capture_frozen_af3(
     mixed_plan: tuple[MixedIPSAE2Query, ...] = (),
     summary_plan: tuple[MixedSummaryQuery, ...] = (),
     sample_plan=None,
+    deduplicate_structures: bool = False, sync_files: bool = True,
 ) -> Scores:
     """Capture AF3 Raw and project legacy scalar/residue scores from one call.
 
@@ -529,7 +537,10 @@ def capture_frozen_af3(
             frozen_summary = freeze_mixed_summary(reference, plan.summaries, folds, core)
             validate_mixed_summary(frozen_summary, reference, raw, folds)
             summary_reference = data.put(frozen_summary, MIXED_SUMMARY_CODEC)
-        scores = _legacy_projection(core, raw, folds, directory / "frozen-af3-structures", data)
+        scores = _legacy_projection(
+            core, raw, folds, directory if deduplicate_structures else directory / "frozen-af3-structures", data,
+            deduplicate_structures=deduplicate_structures, sync_files=sync_files,
+        )
         if sample_plan is not None:
             from .configured_sample_confidence import publish_sample_confidence
 
