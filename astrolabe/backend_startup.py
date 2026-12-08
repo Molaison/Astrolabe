@@ -426,7 +426,7 @@ def validate_backend_settings(family, kind, options, *, path, check_paths,
                 and 'ASTROLABE_MODEL_PROVIDERS' in cfg['execution_env'])
             or (kind == 'esmfold2' and (os.environ.get('ESMFOLD2_OPT') or os.environ.get('ESMFOLD2_OPT_FORCE')))
         )):
-            from astrolabe.optimized_backends import OptimizedBackendError
+            from astrolabe.evaluators.optimized_backends import OptimizedBackendError
             from astrolabe.provider_runtime import validate_evaluator_provider
 
             try:

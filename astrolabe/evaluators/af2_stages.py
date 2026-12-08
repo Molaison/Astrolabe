@@ -80,7 +80,7 @@ def validate_condition_features(runner, names):
 
 def evaluator_stages(runner, *, device_hint=None):
     from astrolabe.evaluators.runtime_stages import jax_device_scope, operation_resource
-    from astrolabe.inference_pipeline import Pending
+    from astrolabe.evaluators.inference_pipeline import Pending
     from astrolabe.model_execution import EvaluatorStages, host_result
 
     method = inspect.unwrap(runner.predict)

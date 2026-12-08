@@ -19,7 +19,7 @@ from typing import Any
 
 from omegaconf import OmegaConf
 
-from astrolabe.git_provenance import collect_checkout_git, read_host_git_provenance
+from astrolabe.utils.git_provenance import collect_checkout_git, read_host_git_provenance
 from astrolabe.loss_config import canonicalize_legacy_loss_selectors
 from astrolabe.stage_config import STAGE_EXPRESSIONS
 

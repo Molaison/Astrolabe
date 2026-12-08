@@ -60,7 +60,7 @@ def _looks_like_path(value: str) -> bool:
 
 
 def _doctor_scan_env(env_path, resolve):  # type: (pathlib.Path, bool) -> List[DoctorItem]
-    from astrolabe.ph_protocol import PROPKA_PYTHON_KEY
+    from astrolabe.structure_processors.ph_protocol import PROPKA_PYTHON_KEY
 
     cfg = OmegaConf.load(str(env_path))
     as_obj = OmegaConf.to_container(cfg, resolve=resolve)
@@ -566,7 +566,7 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
         )
 
     if resolve:
-        from astrolabe.ph_protocol import PROPKA_PYTHON_KEY
+        from astrolabe.structure_processors.ph_protocol import PROPKA_PYTHON_KEY
         from astrolabe.structure_processors.propka_runtime import probe_propka_python
 
         for index, item in enumerate(items):

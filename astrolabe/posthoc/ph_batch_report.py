@@ -10,7 +10,7 @@ import math
 from pathlib import Path
 import re
 
-from astrolabe.ph_protocol import PREFERENCE_SIGN as TARGETS
+from astrolabe.structure_processors.ph_protocol import PREFERENCE_SIGN as TARGETS
 
 
 METRICS = {

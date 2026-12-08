@@ -26,7 +26,7 @@ from dataclasses import dataclass
 
 from astrolabe.core.protomer_config_parser import ProtomerTypes
 from astrolabe.losses.base import loss_registry, resolve_loss_runtime_context
-from astrolabe.rna_secondary_backends import RNA_SECONDARY_MODULES, rna_secondary_backend
+from astrolabe.evaluators.rna_secondary_backends import RNA_SECONDARY_MODULES, rna_secondary_backend
 
 
 _METRICS = {"ensemble_defect", "structure_probability", "ensemble_free_energy"}

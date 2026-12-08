@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from astrolabe.ph_protocol import PROPKA_PYTHON_KEY, propka_python_path
+from astrolabe.structure_processors.ph_protocol import PROPKA_PYTHON_KEY, propka_python_path
 
 
 def endpoint_worker_env(kind):

@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from astrolabe.paper_baselines import METHODS, build_baseline_plan, run_baseline
+from astrolabe.posthoc.paper_baselines import METHODS, build_baseline_plan, run_baseline
 
 
 def _inputs(tmp_path, payload):

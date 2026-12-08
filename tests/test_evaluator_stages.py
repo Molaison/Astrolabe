@@ -7,7 +7,7 @@ import uuid
 import pytest
 
 import astrolabe.model_execution as execution
-from astrolabe.inference_pipeline import Pending
+from astrolabe.evaluators.inference_pipeline import Pending
 from astrolabe.runtime import AdmissionError, AdmissionTimeout, ResourceBroker, ResourceClient, admission
 
 

@@ -7,7 +7,7 @@ import re
 from omegaconf import OmegaConf, open_dict
 import yaml
 
-from astrolabe.ph_protocol import PROPKA_PYTHON_REFERENCE, PhEndpoints
+from astrolabe.structure_processors.ph_protocol import PROPKA_PYTHON_REFERENCE, PhEndpoints
 
 
 _PLACEMENT_ALIAS = "ph_placement"

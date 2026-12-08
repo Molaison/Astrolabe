@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from astrolabe import optimized_backends as optimized
+from astrolabe.evaluators import optimized_backends as optimized
 from astrolabe import provider_runtime as runtime
 
 

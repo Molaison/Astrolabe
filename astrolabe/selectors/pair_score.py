@@ -6,7 +6,7 @@ import math
 def pair_score(evaluator, *, metric, options, chain, partner_chain, minimum):
     # Ranking/thresholding belongs to the Selector, not the score provider.
     # Combine both directed observations for each physical pair if present.
-    from astrolabe.pair_scores import PairScoreRegistry
+    from astrolabe.evaluators.pair_scores import PairScoreRegistry
 
     if type(minimum) not in (int, float) or not math.isfinite(minimum):
         raise ValueError("pair_score.minimum must be finite")

@@ -78,7 +78,7 @@ def operation_resource(cpu_operations, *, device=None):
 
 def complete_stage(stage, value):
     """Drain native Pending objects without mistaking dispatch for completion."""
-    from astrolabe.inference_pipeline import Pending
+    from astrolabe.evaluators.inference_pipeline import Pending
 
     output = stage.run(value)
     if isinstance(output, Pending):

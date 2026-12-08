@@ -11,7 +11,7 @@ import weakref
 
 import pytest
 
-from astrolabe.inference_pipeline import Pending, PipelineExecutor, Stage
+from astrolabe.evaluators.inference_pipeline import Pending, PipelineExecutor, Stage
 
 
 def resources(stack):

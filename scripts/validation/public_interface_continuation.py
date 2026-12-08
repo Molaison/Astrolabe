@@ -223,7 +223,7 @@ def _execute(
         baseline_service_root=paths["service"],
     )
     from astrolabe.evaluators.af3_lifecycle import OwnedAF3
-    from astrolabe.interface import cpu_coordinator_environment
+    from astrolabe.structure_processors.interface import cpu_coordinator_environment
     from astrolabe.protein_beam import run_beam
 
     with cpu_coordinator_environment() as gpu_environment:

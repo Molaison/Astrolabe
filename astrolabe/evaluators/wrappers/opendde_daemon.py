@@ -219,7 +219,7 @@ class OpenDDEHandler:
         )
 
     def _pending(self, value, sample):
-        from astrolabe.inference_pipeline import Pending
+        from astrolabe.evaluators.inference_pipeline import Pending
 
         torch = self.inference.torch
         event = None

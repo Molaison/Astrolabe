@@ -60,7 +60,7 @@ def native_encoding_boundary(model):
         return request, (aatype, mask, residx, linker_mask, chain_index)
 
     def execute(prepared):
-        from astrolabe.inference_pipeline import Pending
+        from astrolabe.evaluators.inference_pipeline import Pending
 
         request, value = prepared
         if request["operation"] == "output_to_pdb":

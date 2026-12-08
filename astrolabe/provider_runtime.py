@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from astrolabe.backend_catalog import get_backend
-from astrolabe.optimized_backends import (
+from astrolabe.evaluators.optimized_backends import (
     KitSelection,
     OptimizedBackendError,
     UnsupportedActivationError,

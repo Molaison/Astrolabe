@@ -163,7 +163,7 @@ class PreparationPipeline:
     max_concurrency = 2
 
     def __init__(self, kernel, settings):
-        from astrolabe.inference_pipeline import PipelineExecutor, Stage
+        from astrolabe.evaluators.inference_pipeline import PipelineExecutor, Stage
 
         self.kernel = kernel
         self.settings = deepcopy(settings)

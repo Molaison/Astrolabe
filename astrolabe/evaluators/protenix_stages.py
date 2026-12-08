@@ -12,7 +12,7 @@ from typing import Any, Mapping, TypedDict
 
 import torch
 
-from astrolabe.inference_pipeline import Pending
+from astrolabe.evaluators.inference_pipeline import Pending
 from astrolabe.model_execution import EvaluatorStages
 
 

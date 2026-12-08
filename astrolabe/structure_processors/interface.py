@@ -184,7 +184,7 @@ def _case_config(name, info, output, budget):
     from omegaconf import open_dict
     from astrolabe.protein_beam import load_config, validate_config
 
-    task_path = Path(__file__).resolve().parents[1] / 'config/interface.yaml'
+    task_path = Path(__file__).resolve().parents[2] / 'config/interface.yaml'
     cfg = load_config(task_path)
     with open_dict(cfg):
         cfg.task_name = name + '_interface'
@@ -246,7 +246,7 @@ def _prepare(input_path, target_homology, output, target_chain, binder_chain, bu
         cases.append(dict(name=name, **info, config=f'{relative}/config.yaml', output=f'cases/{name}'))
     # Pin the entrypoint, all Python implementation and composed task defaults.
     # Hashes are cheap on these source files and do not read model weights.
-    source = Path(__file__).resolve().parent
+    source = Path(__file__).resolve().parents[1]
     implementation = {str(p.relative_to(source)): _sha(p) for p in sorted(source.rglob('*.py'))}
     implementation['../run.py'] = _sha(source.parent / 'run.py')
     plan = dict(schema=1, input=str(path), homology=str(homology_path), homology_sha256=_sha(homology_path),

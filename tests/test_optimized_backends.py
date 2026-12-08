@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from astrolabe import optimized_backends as optimized
+from astrolabe.evaluators import optimized_backends as optimized
 
 
 ROOT = Path(__file__).resolve().parents[1]

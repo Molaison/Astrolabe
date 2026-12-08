@@ -343,11 +343,11 @@ def _evaluate_setup(root: Path, path: str, raw: dict, case: SetupCase, receipt: 
 
 def _auxiliary(root: Path, path: str, raw: dict, install_root: Path, env: dict) -> dict | None:
     if path == "config/anthropic_kits.yaml":
-        from astrolabe.optimized_backends import load_manifest, selected_kit_specs
+        from astrolabe.evaluators.optimized_backends import load_manifest, selected_kit_specs
 
         kits = selected_kit_specs(load_manifest(root / path))
         return {
-            "role": "kit_inventory", "owner": "astrolabe.optimized_backends.load_manifest/selected_kit_specs",
+            "role": "kit_inventory", "owner": "astrolabe.evaluators.optimized_backends.load_manifest/selected_kit_specs",
             "status": "composed", "evidence": {"kits": {name: spec["softwareIds"] for name, spec in kits}},
         }
     if path == "config/env/runtime.example.json":
@@ -407,7 +407,7 @@ def collect(root: Path, *, focus=None) -> dict:
     """Return JSON-serializable per-file receipts and explicit coverage findings."""
     from omegaconf import OmegaConf
 
-    from astrolabe.paper import PROTOCOLS
+    from astrolabe.posthoc.paper import PROTOCOLS
 
     paths = _tracked_configs(root)
     templates = [Path(path).stem for path in paths if Path(path).parent == Path("config")]

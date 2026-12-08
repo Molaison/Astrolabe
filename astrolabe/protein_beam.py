@@ -615,7 +615,7 @@ def run_configured_branching(cfg, repeat):
         run_cfg.seed = repeat.seed
         run_cfg.repeats = 1
         run_cfg.out_dir = str(output)
-    from astrolabe.interface import cpu_coordinator_environment
+    from astrolabe.structure_processors.interface import cpu_coordinator_environment
     from astrolabe.evaluators.af3_lifecycle import OwnedAF3, recover_owned_services
     with cpu_coordinator_environment() as gpu_environment:
         options = {key: execution[key] for key in ("workers", "in_flight", "resume", "retry_interrupted")}

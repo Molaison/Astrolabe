@@ -9,7 +9,7 @@ import json
 from typing import Iterable
 
 from astrolabe.evaluators.af3_turboab_assets import RELEASE, RELEASE_URL
-from astrolabe.rna_backend_catalog import RNA_BACKENDS
+from astrolabe.evaluators.rna_backend_catalog import RNA_BACKENDS
 
 
 # Each Biohub v3.5.1 checkpoint bundles its own ESMC backbone.

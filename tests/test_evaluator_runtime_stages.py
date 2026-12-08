@@ -17,7 +17,7 @@ import torch
 
 from astrolabe import model_execution as execution
 from astrolabe.evaluators import native_daemons as native
-from astrolabe.inference_pipeline import Pending, Stage
+from astrolabe.evaluators.inference_pipeline import Pending, Stage
 
 
 class Broker:

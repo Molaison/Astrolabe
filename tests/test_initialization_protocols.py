@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from astrolabe import optimized_backends as optimized
+from astrolabe.evaluators import optimized_backends as optimized
 from astrolabe.core import global_config
 from astrolabe.pre_eval_hooks import af3_antibody_msa_cache as msa
 from astrolabe.utils import pyrosetta_init as native

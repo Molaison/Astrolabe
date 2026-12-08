@@ -290,7 +290,7 @@ def declared_source_authorization(producer, assembly, *, required=True):
 
 @lru_cache(maxsize=1)
 def _source_evaluator_names():
-    from astrolabe.rna_backend_catalog import RNA_BACKENDS
+    from astrolabe.evaluators.rna_backend_catalog import RNA_BACKENDS
 
     path = Path(__file__).parent / "evaluators" / "utils.py"
     names = _literal_names(path, "register_evaluator_factory")

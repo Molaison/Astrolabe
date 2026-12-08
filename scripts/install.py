@@ -4897,7 +4897,7 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--plan requires --command, --task or --config.")
     try:
         from astrolabe.environment_plan import IMAGE_SOFTWARE, LICENSED_IMAGE_SOFTWARE
-        from astrolabe.ph_protocol import PROPKA_PYTHON_KEY
+        from astrolabe.structure_processors.ph_protocol import PROPKA_PYTHON_KEY
 
         if from_config:
             from omegaconf.errors import OmegaConfBaseException
@@ -4909,7 +4909,7 @@ def main(argv: list[str] | None = None) -> int:
                 selected_configuration, selected_environment_paths,
             )
             from astrolabe.runtime_requirements import task_requirements
-            from astrolabe.paper import preview_protocol_inputs
+            from astrolabe.posthoc.paper import preview_protocol_inputs
             from astrolabe.startup_validation import validate_startup_config
 
             def plan_task(task):

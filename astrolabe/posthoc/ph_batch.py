@@ -14,7 +14,7 @@ import yaml
 
 from astrolabe.losses import ph_binding_endpoint as endpoint
 from astrolabe.posthoc.ph_batch_report import METRICS, normalized_score, resolve_normalization, write_html
-from astrolabe.ph_protocol import PROPKA_PYTHON_ENV, endpoint_rosetta_seed, parse_ph_window, propka_python_path
+from astrolabe.structure_processors.ph_protocol import PROPKA_PYTHON_ENV, endpoint_rosetta_seed, parse_ph_window, propka_python_path
 
 
 CANONICAL = frozenset(endpoint.AA3.values())

@@ -4,7 +4,7 @@ from contextlib import ExitStack
 from types import SimpleNamespace
 import sys,threading,time
 import pytest
-from astrolabe.inference_pipeline import Pending,PipelineExecutor,Stage
+from astrolabe.evaluators.inference_pipeline import Pending,PipelineExecutor,Stage
 from astrolabe.evaluators.af3_pipeline import stage_factory
 from astrolabe.evaluators.inference_service import call,serve_staged
 

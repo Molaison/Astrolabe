@@ -16,7 +16,7 @@ from astrolabe.component_contracts import (
 from astrolabe.structure_processors.hole_assets import DIRECT_HOLE_LOSSES, direct_hole_requirements
 from astrolabe.loss_config import BINDCRAFT_DSSP_LOSSES, DSSP_LOSSES, TMSCORE_LOSSES, odesign_tmscore_cache
 from astrolabe.loss_metadata import pyrosetta_loss_types
-from astrolabe.ph_protocol import PROPKA_PYTHON_KEY, PROPKA_PYTHON_REFERENCE, propka_python_path
+from astrolabe.structure_processors.ph_protocol import PROPKA_PYTHON_KEY, PROPKA_PYTHON_REFERENCE, propka_python_path
 from astrolabe.predocker_config import AUTODOCK_METHODS, fpocket_command, predocker_implementation
 from astrolabe.runtime_usage import analyze_runtime_usage
 
@@ -530,7 +530,7 @@ def task_requirements(task_cfg: Any, *, inspect_installation: bool = True) -> di
         require_software("proton_pottsmpnn", scope)
     for alias in release_terms:
         require_software("proton_pottsmpnn", f"loss.loss_terms.{alias} (metric: release)")
-    from astrolabe.rna_secondary_backends import RNA_SECONDARY_MODULES, selected_rna_secondary_backends
+    from astrolabe.evaluators.rna_secondary_backends import RNA_SECONDARY_MODULES, selected_rna_secondary_backends
 
     for alias, backend in selected_rna_secondary_backends(usage.loss_terms):
         require_software(backend, f"loss.loss_terms.{alias}")

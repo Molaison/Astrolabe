@@ -125,7 +125,7 @@ def register_commands(subparsers) -> None:
     run.add_argument("--dry-run", action="store_true", help="Compose/print only; no model loading or inference.")
     cli_defs.set_handler(run, _run, _composes_run_config=True)
 
-    from astrolabe.paper_baselines import METHODS
+    from astrolabe.posthoc.paper_baselines import METHODS
     baseline = sub.add_parser("baseline", help="Run a source-grounded external comparator or study adapter.")
     baseline.add_argument("method", choices=METHODS)
     baseline.add_argument("--inputs", required=True, help="Launcher YAML naming the method's native inputs.")
@@ -473,7 +473,7 @@ def _baseline_options(ns):
 
 
 def _baseline_requirements(ns, consume_run_config):
-    from astrolabe.paper_baselines import build_baseline_plan
+    from astrolabe.posthoc.paper_baselines import build_baseline_plan
 
     commands: dict[str, str] = {}
     paths: dict[str, str] = {}
@@ -499,7 +499,7 @@ def _baseline_requirements(ns, consume_run_config):
 
 
 def _baseline(ns):
-    from astrolabe.paper_baselines import run_baseline
+    from astrolabe.posthoc.paper_baselines import run_baseline
     import subprocess
     try:
         result = run_baseline(ns.method, **_baseline_options(ns), dry_run=ns.dry_run)

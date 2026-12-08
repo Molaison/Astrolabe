@@ -276,8 +276,8 @@ class ModelRunner:
         model configuration fixed until its accepted requests have drained.
         The JIT model itself remains one explicit device stage.
         """
-        from astrolabe.inference_backends import jax_pending
-        from astrolabe.inference_pipeline import Stage
+        from astrolabe.evaluators.inference_backends import jax_pending
+        from astrolabe.evaluators.inference_pipeline import Stage
 
         def prepare(batch):
             return dict(batch=batch, cleaned=self.prepare_features(batch))

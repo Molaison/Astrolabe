@@ -656,7 +656,7 @@ class _ESMFold2Worker:
     def _pending(self, value, *, keepalive):
         """Fence this request's work on the model stream at every boundary."""
         import torch
-        from astrolabe.inference_pipeline import Pending
+        from astrolabe.evaluators.inference_pipeline import Pending
 
         if self.device == "cpu":
             completion = lambda: None

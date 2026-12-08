@@ -2,7 +2,7 @@
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack
 
-from astrolabe.inference_pipeline import Pending, PipelineExecutor, Stage
+from astrolabe.evaluators.inference_pipeline import Pending, PipelineExecutor, Stage
 from astrolabe.evaluators.inference_service import mark, serve_staged
 
 

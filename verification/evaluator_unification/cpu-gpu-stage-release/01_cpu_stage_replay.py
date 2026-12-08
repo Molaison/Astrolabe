@@ -13,7 +13,7 @@ import uuid
 import astrolabe.model_daemon as daemon
 import astrolabe.model_execution as execution
 from astrolabe.evaluators.af3_pipeline import evaluator_stages
-from astrolabe.inference_pipeline import Pending, Stage
+from astrolabe.evaluators.inference_pipeline import Pending, Stage
 from astrolabe.model_execution import EvaluatorStages, capture_random_state, kernel_handler
 
 # Exercise the owned AF3 pipeline without importing its optional model stack.

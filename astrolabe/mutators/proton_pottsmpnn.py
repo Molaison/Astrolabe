@@ -580,7 +580,7 @@ class ProtonPottsMPNNMutator(Mutator):
             )
             network_proposal = {**dict(network_proposal or {}), "enabled": True}
         self.criteria = _normalize_criteria(criteria)
-        from astrolabe.ph_protocol import TOKENS_BY_RESIDUE
+        from astrolabe.structure_processors.ph_protocol import TOKENS_BY_RESIDUE
 
         if not isinstance(preserve_placed_residues, bool):
             raise ValueError("preserve_placed_residues must be boolean")
@@ -902,7 +902,7 @@ class ProtonPottsMPNNMutator(Mutator):
                 centers = [site for site in placed_sites if site.identity in self.placement_center_tokens]
             if self.selector_center_tokens:
                 from astrolabe.mutators.proposal_contract import PlacedResidue
-                from astrolabe.ph_protocol import select_protein_residues
+                from astrolabe.structure_processors.ph_protocol import select_protein_residues
                 from astrolabe.selectors.selection import SelectionContext
 
                 context = SelectionContext.from_evaluation(active_scores, protomers, include_unobserved=True)

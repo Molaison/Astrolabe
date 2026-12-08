@@ -6,7 +6,7 @@ from typing import Literal
 
 from astrolabe.structure_processors.hole_assets import DIRECT_HOLE_LOSSES
 from astrolabe.loss_config import BINDCRAFT_DSSP_LOSSES, DSSP_LOSSES, TMSCORE_LOSSES
-from astrolabe.rna_backend_catalog import RNA_BACKENDS
+from astrolabe.evaluators.rna_backend_catalog import RNA_BACKENDS
 from astrolabe.startup_dependencies import DALPHABALL_LOSSES
 
 

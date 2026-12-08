@@ -219,7 +219,7 @@ def runtime_command(root, argv, profile, environment=None, cwd=None):
     values["ASTROLABE_RUNTIME_ACTIVE"] = "1"
     values["PYTHONPATH"] = container_root + (":" + values["PYTHONPATH"] if values.get("PYTHONPATH") else "")
     if words[:1] == ["run"] or words[:2] == ["design", "ph-binder"]:
-        from astrolabe.git_provenance import GIT_PROVENANCE_ENV, encode_host_git_provenance
+        from astrolabe.utils.git_provenance import GIT_PROVENANCE_ENV, encode_host_git_provenance
 
         values[GIT_PROVENANCE_ENV] = ""
         if not any(arg in ("--dry-run", "--help", "-h") for arg in argv):

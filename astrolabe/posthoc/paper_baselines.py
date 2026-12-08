@@ -46,7 +46,7 @@ SOURCE_PINS = {
     "rfdiffusion3": "e7601390a5b8a22002bccace9ac0fe240ef1371b",
 }
 
-BASELINE_RESOURCE_DIR = Path(__file__).resolve().parents[1] / "examples/paper/baselines"
+BASELINE_RESOURCE_DIR = Path(__file__).resolve().parents[2] / "examples/paper/baselines"
 
 _SWITCHCRAFT_CALL = """import argparse, os, random, sys
 from pathlib import Path
@@ -323,7 +323,7 @@ def build_baseline_plan(method, *, inputs, tool_dir, out_dir, seed, describe_run
                 "config": engine_config, "input_path": native_input, "n_batches": 100,
                 "output_dir": str(backbone_dir), "response_path": str(manifest_path),
             }, indent=2) + "\n"
-            worker = Path(__file__).resolve().parent / "initializers/wrappers/rfd3_worker.py"
+            worker = Path(__file__).resolve().parents[1] / "initializers/wrappers/rfd3_worker.py"
             required.append(worker)
             generation = [python, "-u", str(worker), str(request_path)]
             notes.append("Uses the existing Foundry worker/API. One model instance samples 100 batches of one backbone; native sampler defaults are preserved unless explicitly set in engine_config.")

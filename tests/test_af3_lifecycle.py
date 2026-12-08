@@ -180,7 +180,7 @@ mark('service_ready',socket=sys.argv[1]);time.sleep(600)
 
 
 def test_batch_auto_starts_one_model_and_completed_resume_starts_none(tmp_path,monkeypatch,fake_command,interface_inputs):
-    from astrolabe.interface import run_interface
+    from astrolabe.structure_processors.interface import run_interface
     import astrolabe.protein_beam as beam
     import astrolabe.protein_beam_recovery as recovery
     # This test stubs the scientific run/checkpoint, so stub its paired recovery

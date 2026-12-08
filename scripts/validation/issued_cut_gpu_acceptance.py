@@ -221,7 +221,7 @@ def _coordinator_main(arguments: argparse.Namespace) -> int:
         recover_owned_services,
         service_settings,
     )
-    from astrolabe.interface import _check_interrupted_attempts, cpu_coordinator_environment
+    from astrolabe.structure_processors.interface import _check_interrupted_attempts, cpu_coordinator_environment
     from astrolabe.protein_beam import load_config, run_beam
 
     fingerprint = _source_fingerprint(_source_manifest())

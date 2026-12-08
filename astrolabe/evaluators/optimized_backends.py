@@ -19,7 +19,7 @@ from typing import Any, Literal
 from astrolabe.backend_catalog import get_backend
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 MANIFEST_PATH = ROOT / "config" / "anthropic_kits.yaml"
 VALID_MODES = frozenset({"off", "exact", "fast", "big"})
 

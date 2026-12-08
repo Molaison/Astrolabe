@@ -530,7 +530,7 @@ def device_operation(backend, *, phase="compute", identity=None, shape="",
 
 def _complete_device(value):
     # Keep a lease until actual completion, including any backend-owned buffers.
-    from astrolabe.inference_pipeline import Pending
+    from astrolabe.evaluators.inference_pipeline import Pending
 
     if isinstance(value, Pending):
         completion = value.completion
@@ -544,7 +544,7 @@ def _complete_device(value):
 
 def _complete_native(value):
     """Wait without D2H, dtype changes, or walking a backend's raw output."""
-    from astrolabe.inference_pipeline import Pending
+    from astrolabe.evaluators.inference_pipeline import Pending
 
     if isinstance(value, Pending):
         completion = value.completion
@@ -1215,7 +1215,7 @@ def kernel_handler(settings: dict, loader, *, torch_device=None, lifecycle=None,
                             dispatched = resource == "gpu"
                             record_state()
                             result = function(value)
-                        from astrolabe.inference_pipeline import Pending
+                        from astrolabe.evaluators.inference_pipeline import Pending
                         pending_completion = isinstance(result, Pending)
                         if strict:
                             with span("evaluator.completion_wait", resource=resource, stage=name):

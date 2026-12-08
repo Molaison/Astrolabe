@@ -2813,7 +2813,7 @@ def _interface_prediction_budget(value):
 
 
 def _cmd_refine_interface(ns):
-    from astrolabe.interface import run_interface
+    from astrolabe.structure_processors.interface import run_interface
     if not ns.prepare_only and not ns.service_socket and "CUDA_VISIBLE_DEVICES" not in os.environ:
         _maybe_autoselect_cuda_visible_devices(enabled=True)
     return run_interface(input_path=ns.input, target_homology=ns.target_homology,
@@ -2824,7 +2824,7 @@ def _cmd_refine_interface(ns):
 
 
 def _refine_interface_requirements(ns, consume_run_config):
-    from astrolabe.interface import interface_run_configs
+    from astrolabe.structure_processors.interface import interface_run_configs
 
     for cfg in interface_run_configs(
         input_path=ns.input, target_homology=ns.target_homology, output_root=ns.out_dir,
@@ -4514,7 +4514,7 @@ def _build_parser() -> argparse.ArgumentParser:
     profile_compare.add_argument("--output", default=None, help="Comparison output directory.")
     cli_defs.set_handler(profile_compare, _cmd_profile_compare, requirements=cli_defs.core_requirements)
 
-    from astrolabe.paper import register_commands as register_paper_commands
+    from astrolabe.posthoc.paper import register_commands as register_paper_commands
     register_paper_commands(sub)
 
     from astrolabe.onboarding import register_commands as register_onboarding_commands

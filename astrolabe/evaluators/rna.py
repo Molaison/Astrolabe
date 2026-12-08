@@ -27,7 +27,7 @@ from astrolabe.evaluators.contract import (
 )
 
 
-from astrolabe.rna_backend_catalog import RNA_BACKENDS, RnaBackend
+from astrolabe.evaluators.rna_backend_catalog import RNA_BACKENDS, RnaBackend
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

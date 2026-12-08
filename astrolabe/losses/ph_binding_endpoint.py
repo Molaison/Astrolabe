@@ -52,9 +52,9 @@ if __name__ == "__main__":
     # PYTHONPATH. Load only the pure endpoint convention from this source tree.
     from runpy import run_path
 
-    TOKENS_BY_RESIDUE = run_path(str(Path(__file__).resolve().parents[1] / "ph_protocol.py"))["TOKENS_BY_RESIDUE"]
+    TOKENS_BY_RESIDUE = run_path(str(Path(__file__).resolve().parents[1] / "structure_processors" / "ph_protocol.py"))["TOKENS_BY_RESIDUE"]
 else:
-    from astrolabe.ph_protocol import TOKENS_BY_RESIDUE
+    from astrolabe.structure_processors.ph_protocol import TOKENS_BY_RESIDUE
 
 SYSTEMS = ("complex", "partner_a", "partner_b")
 TOKENS = ("ALA ARG ASN ASP CYS GLN GLU GLY HIS ILE LEU LYS MET PHE PRO SER THR TRP TYR VAL "
@@ -807,7 +807,7 @@ if __name__ == "__main__":
     raise SystemExit(0)
 
 from astrolabe.losses.base import loss_registry
-from astrolabe.pair_scores import PairScoreObservation, PairScoreRegistry
+from astrolabe.evaluators.pair_scores import PairScoreObservation, PairScoreRegistry
 
 
 def _proton_runtime(proton_config):
@@ -830,7 +830,7 @@ def _validated_proton_residues(residues):
 
 
 def _scored_centers(selector, context, assembly, chains):
-    from astrolabe.ph_protocol import select_protein_residues
+    from astrolabe.structure_processors.ph_protocol import select_protein_residues
 
     if context is None:
         raise ValueError("A centre Selector requires the current evaluated structure and physical chain context")
@@ -907,7 +907,7 @@ def ph_binding_endpoint(eval_result, metric, binder_chains, target_chains, local
              and len(set(binder + target)) == len(binder + target), "Partner chains must be nonempty, unique and disjoint")
     _require((selector is None) != (local_residues is None), "Supply exactly one of local_residues or selector")
     fixed_keys = _mask(local_residues) if selector is None else None
-    from astrolabe.ph_protocol import endpoint_rosetta_seed, parse_ph_window, propka_python_path
+    from astrolabe.structure_processors.ph_protocol import endpoint_rosetta_seed, parse_ph_window, propka_python_path
 
     seed = endpoint_rosetta_seed(seed)
     cfg = None
